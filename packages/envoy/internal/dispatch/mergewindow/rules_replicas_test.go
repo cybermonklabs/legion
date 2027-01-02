@@ -6,12 +6,54 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// readyUnderRules is a harness whose #1 is approved and passes ci-ok, the one check the rules of main
+// require, before any decision.
+func readyUnderRules(t *testing.T) (*mergewindowtest.Harness, string) {
+	t.Helper()
+	requireDatabaseInCI(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Issue("ACME-1", "ACME", 2, "A")
+	head := h.Commit(h.Origin.SHA("main"), "add a file", map[string]string{"a.txt": "a\n"})
+	h.Open(1, "ACME-1", head, "b1", "main")
+	h.Approve(1, head)
+	h.CI.Add(head, cievidence.CheckRun{ID: 101, Name: "ci-ok", AppID: mergewindowtest.RequiredCheckApp, AppSlug: "github-actions",
+		CheckSuiteID: 1, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess})
+	h.SettleAsRecorded(1, head)
+	h.Refresh()
+	return h, head
+}
+
+type windowDecision struct {
+	input     string
+	judgement int64
+	verdict   string
+}
+
+func lastDecision(t *testing.T, h *mergewindowtest.Harness) windowDecision {
+	t.Helper()
+	var d windowDecision
+	if err := h.Store.Pool.QueryRow(t.Context(), `select i.input, i.judgement, coalesce(d.verdict, '')
+		from merge_window_decision_inputs i left join merge_window_decisions d on d.repo = i.repo and d.number = 1
+		where i.repo = $1`, mergewindowtest.Repo).Scan(&d.input, &d.judgement, &d.verdict); err != nil {
+		t.Fatalf("read the window's last decision: %v", err)
+	}
+	return d
+}
+
+func requireReady(t *testing.T, h *mergewindowtest.Harness, head string) {
+	t.Helper()
+	if run, posted := h.GitHub.LatestCheckRun(head); !posted || run.Conclusion != "success" {
+		t.Fatalf("under the rules that require ci-ok alone the window posted %+v (%t), want success", run, posted)
+	}
+}
 
 // A replica whose read of the rules failed waits before it reads them again, and decides nothing
 // while it waits: another replica that read the rules since may have decided under them, and the

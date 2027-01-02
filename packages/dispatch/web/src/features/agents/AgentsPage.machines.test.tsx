@@ -1,12 +1,11 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Agent, SessionAskCount, TmuxPlace } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
 import { answerRegistry } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
-import type { Agent, SessionAskCount, TmuxPlace } from "../../api/types";
 import { AuthGate } from "../../app";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import "./AgentsPage";
@@ -90,7 +89,7 @@ async function openAgents(
         unread.map((title) => [`${title.toLowerCase()}-session`, { unread_replies: 1 }])
       )
     ),
-    spyOn(api, "listAgentMessages").mockResolvedValue([]),
+    spyOn(api, "listAgentComments").mockResolvedValue([]),
     spyOn(api, "listAgentPods").mockResolvedValue([]),
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
@@ -137,6 +136,23 @@ function foldOf(region: HTMLElement, machine: string): HTMLElement {
 function rowsDrawn(region: HTMLElement): (string | undefined)[] {
   return [...region.querySelectorAll<HTMLElement>("[data-agent-row]:not([hidden])")].map((row) =>
     row.dataset.agentRow?.replace("-session", "")
+  );
+}
+
+async function groupBy(
+  user: ReturnType<typeof userEvent.setup>,
+  region: HTMLElement,
+  choice: string
+): Promise<void> {
+  const view = within(region).getByRole("button", { name: "View" });
+  if (view.getAttribute("aria-expanded") !== "true") await user.click(view);
+  await user.click(
+    within(screen.getByRole("dialog", { name: "View" })).getByRole("button", { name: "Group by" })
+  );
+  await user.click(
+    within(screen.getByRole("listbox", { name: "Group by options" })).getByRole("option", {
+      name: choice,
+    })
   );
 }
 
@@ -244,8 +260,7 @@ test("a half-written message outlives a search that hides its machine and a chan
     await waitFor(() => expect(rowsDrawn(region)).toEqual(["cal"]));
     expect(field.isConnected).toBe(true);
 
-    await user.click(within(region).getByRole("button", { name: "View" }));
-    await user.click(screen.getByRole("radio", { name: "State" }));
+    await groupBy(user, region, "State");
     expect(rowsDrawn(region)).toContain("cal");
     expect(field.isConnected).toBe(true);
     expect(field.value).toBe("Half a thought");
@@ -259,11 +274,10 @@ test("View groups the agents by machine and by state, and the address says which
   const { close, region } = await openAgents("/agents?q=w");
   try {
     expect(within(region).queryAllByTestId("agents-machine-heading")).toEqual([]);
-    await user.click(within(region).getByRole("button", { name: "View" }));
-    await user.click(screen.getByRole("radio", { name: "Machine" }));
+    await groupBy(user, region, "Machine");
     expect(machineHeadings(region)).toHaveLength(3);
     expect(screen.getByTestId("address")).toHaveTextContent("/agents?q=w&by=machine");
-    await user.click(screen.getByRole("radio", { name: "State" }));
+    await groupBy(user, region, "State");
     expect(within(region).queryAllByTestId("agents-machine-heading")).toEqual([]);
     expect(screen.getByTestId("address")).toHaveTextContent(/^\/agents\?q=w$/);
   } finally {

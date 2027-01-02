@@ -3,10 +3,10 @@
 # must fail: TestEveryGrantOverlappingAFlowControlFormDeniesBoth/broad-allow
 --- a/packages/envoy/natsgrant/flow_control.go
 +++ b/packages/envoy/natsgrant/flow_control.go
-@@ -24,7 +24,7 @@
- // OverlapsFlowControlForm reports whether some subject matches both subject and a flow-control
- // form (SubjectsOverlap), so a grant that allows subject could answer that flow control.
- func OverlapsFlowControlForm(subject string) bool {
+@@ -22,7 +22,7 @@
+ }
+ 
+ func overlapsFlowControlForm(subject string) bool {
 -	return slices.ContainsFunc(flowControlForms[:], func(form string) bool { return SubjectsOverlap(subject, form) })
 +	return slices.ContainsFunc(flowControlForms[:], func(form string) bool { return bus.SubjectContains(form, subject) })
  }

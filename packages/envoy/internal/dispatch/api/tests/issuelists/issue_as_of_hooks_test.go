@@ -1,32 +1,22 @@
 //go:build testhooks
 
-// issue_as_of_hooks_test.go holds the third part (issue_as_of_test.go): the task count, which the
-// read at a cut counts again where no stamp of this build's rule vouches for the stored one.
 package issuelists_test
 
 import (
 	"net/http"
-	"net/url"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestAReadAtACutCountsAgainACountStampedByAnotherRule: the spec's latest version holds a box that
-// opens a heading and an ordinary task, and a build that reads task items by another rule, one
-// that takes the heading's box for a task, has counted that version 1/2 and stamped the count with
-// the version and its own rule. The present read and listing answer the stored count. The read and
-// the listing at a cut after that version count the version again by this build's rule
-// (docs.TaskProgressRule), 0/1: the count and its stamp name the version, but a stamp vouches for a
-// count only where it names this build's rule too (docs.TaskProgressDrift, tasksAtTheCutStatement).
-// Version 1 counts 1/3, so a read that counted it again could not answer 0/1.
-//
-// Control: with the rule left out of the stamp test of the read at a cut, that read trusts the
-// stamp, answers the stored 1/2, and this test fails on it.
+// A build whose rule takes a heading's box for a task counts the latest version of the spec 1/2, and
+// this build's rule counts it 0/1. Version 1 counts 1/3, so a read that counted version 1 could not
+// answer 0/1.
 func TestAReadAtACutCountsAgainACountStampedByAnotherRule(t *testing.T) {
 	t.Parallel()
 	handler, database, settle := issuestest.NewIssueAtCutServer(t)
@@ -69,14 +59,18 @@ func TestAReadAtACutCountsAgainACountStampedByAnotherRule(t *testing.T) {
 	}
 	requireOtherRuleCount("before the reads,")
 
-	listTarget := "/api/v1/issues?" + url.Values{"project": {project}}.Encode()
 	apitest.WantCount(t, "the present read", apitest.ProgressOf(t, handler, issue.Key).Tasks, 1, 2)
-	apitest.WantCount(t, "the present list", issuestest.ListedTasks(t, handler, listTarget, issue.Key), 1, 2)
+	apitest.WantCount(t, "the present list", apitest.ListedIssue(t, handler, "project="+project, issue.Key).Progress.Tasks, 1, 2)
 	cut := apitest.DatabaseCut(t, database)
 	read, _ := issuestest.ReadAsAlice[struct {
 		Progress model.IssueProgress `json:"progress"`
 	}](t, handler, testserver.WithAsOf(t, "/api/v1/issues/"+issue.Key, cut))
 	apitest.WantCount(t, "the read at the cut", read.Progress.Tasks, 0, 1)
-	apitest.WantCount(t, "the list at the cut", issuestest.ListedTasks(t, handler, testserver.WithAsOf(t, listTarget, cut), issue.Key), 0, 1)
+	rows, _ := issuestest.ReadAsAlice[[]displaymodel.IssueSummary](t, handler, testserver.WithAsOf(t, "/api/v1/issues?project="+project, cut))
+	listed, found := issuestest.ListedRow(rows, issue.Key)
+	if !found {
+		t.Fatalf("the list at the cut holds no %s", issue.Key)
+	}
+	apitest.WantCount(t, "the list at the cut", listed.Progress.Tasks, 0, 1)
 	requireOtherRuleCount("after the reads,")
 }

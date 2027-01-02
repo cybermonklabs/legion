@@ -29,7 +29,7 @@ func TestOwedExcerptsAreFoundThroughTheDriftIndexAndRecordedOnce(t *testing.T) {
 	if _, err := tx.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, 'v1', '[]')`, document); err != nil {
 		t.Fatalf("write version 1: %v", err)
 	}
-	if _, err := replaceRefs(ctx, tx, "artifact", document, text.Extract("see dispatch://CORE-1 and dispatch://CORE-2", text.NewOrigins("https://dispatch.example")), nil, true); err != nil {
+	if _, err := replaceRefs(ctx, tx, "artifact", document, text.Refs(text.ExtractAt("see dispatch://CORE-1 and dispatch://CORE-2", text.NewOrigins("https://dispatch.example"))), nil, true); err != nil {
 		t.Fatalf("index mentions: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -157,7 +157,7 @@ func owedDocument(t *testing.T, database *store.Store, slug string) string {
 	if _, err := tx.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, 'v1', '[]')`, document); err != nil {
 		t.Fatalf("write version 1: %v", err)
 	}
-	if _, err := replaceRefs(ctx, tx, "artifact", document, text.Extract("see dispatch://CORE-1", text.NewOrigins("https://dispatch.example")), nil, true); err != nil {
+	if _, err := replaceRefs(ctx, tx, "artifact", document, text.Refs(text.ExtractAt("see dispatch://CORE-1", text.NewOrigins("https://dispatch.example"))), nil, true); err != nil {
 		t.Fatalf("index mentions: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -394,7 +394,7 @@ func TestRecordExcerptsReportsTheMentionsWhoseExcerptMoved(t *testing.T) {
 	}
 	createReferenceProject(t, tx, "CORE")
 	document, _ := createReferenceArtifact(t, tx, "", "CORE", "design")
-	if _, err := replaceRefs(ctx, tx, "artifact", document, text.Extract("see dispatch://CORE-1, later dispatch://CORE-2", text.NewOrigins("https://dispatch.example")), nil, true); err != nil {
+	if _, err := replaceRefs(ctx, tx, "artifact", document, text.Refs(text.ExtractAt("see dispatch://CORE-1, later dispatch://CORE-2", text.NewOrigins("https://dispatch.example"))), nil, true); err != nil {
 		t.Fatalf("index mentions: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

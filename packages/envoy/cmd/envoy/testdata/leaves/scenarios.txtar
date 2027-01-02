@@ -8,25 +8,25 @@ env SLACK_POST_SECRET_NAME=ACME_SLACK_BOT_TOKEN
 
 # leaf: mcp serve json
 exits 2 $CLI_BINARY mcp serve --json
-! stdout .
+! stdout '(?s).'
 stderr '\A\{[^\n]*"detail":"envoy mcp serve was not called: 1 problem"[^\n]*\}\n\z'
 fake-idle listener
 
 # leaf: mcp serve fields,refused-field
 exits 2 $CLI_BINARY mcp serve --fields id
-! stdout .
+! stdout '(?s).'
 stderr '\Aenvoy mcp serve was not called: 1 problem\n- Unknown flag --fields\.\n'
 fake-idle listener
 
 # leaf: slack-poster serve json
 exits 2 $CLI_BINARY slack-poster serve --json
-! stdout .
+! stdout '(?s).'
 stderr '\A\{[^\n]*"detail":"envoy slack-poster serve was not called: 1 problem"[^\n]*\}\n\z'
 fake-idle slack
 
 # leaf: slack-poster serve fields,refused-field
 exits 2 $CLI_BINARY slack-poster serve --fields ts
-! stdout .
+! stdout '(?s).'
 stderr '\Aenvoy slack-poster serve was not called: 1 problem\n- Unknown flag --fields\.\n'
 fake-idle slack
 

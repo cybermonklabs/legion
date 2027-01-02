@@ -48,6 +48,7 @@ go_test(
         "*_test.go",
         "testdata/**",
     ]),  # keep
+    shards = 3,  # keep
     deps = [
         ":envoytools",
         "//packages/envoy/agentsession",

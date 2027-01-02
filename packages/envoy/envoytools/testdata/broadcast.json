@@ -158,12 +158,12 @@
         "invocation_id": "0f8fad5b-d9cb-469f-a165-70867728950e"
       },
       "want": {
-        "source": "Design 'Writes' (spec.md:1202): stored (202) counts as a failure, so ${C} is not among the sent; the detail 'The broadcast sent to N of M sessions; these failed: SESSION: CODE' of envoyops.go:1190-1217 at 0d11aa843a40",
+        "source": "Design 'Writes' (spec.md:1202): stored (202) counts as a failure, so ${C} is not among the sent; the detail 'The broadcast sent to N of M sessions: SESSION: sent; SESSION: stored, not delivered yet (CODE).' of envoyops.go:1064-1088 at a9c52f9d1967, which shows each recipient as sent, stored or unknown (#envoy-command's shared cases A41 and A42)",
         "error": {
           "code": "BROADCAST_INCOMPLETE",
           "contains": [
             "Step ${B}: applied yes (key 54984824-4698-58c1-8211-4f252df87bac)",
-            "The broadcast sent to 1 of 2 sessions; these failed: ${C}: "
+            "The broadcast sent to 1 of 2 sessions: ${B}: sent; ${C}: stored, not delivered yet (KEPT)."
           ]
         },
         "requests": {

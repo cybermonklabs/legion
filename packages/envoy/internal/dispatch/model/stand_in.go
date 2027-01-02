@@ -2,6 +2,8 @@ package model
 
 import (
 	"encoding/json"
+	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -20,6 +22,8 @@ var standInWholeFields = map[string]bool{
 	"author": true, "target": true, "artifact_name": true,
 }
 
+var standInNamedParts = map[string]bool{"anchor": true, "suggestion": true}
+
 // StandInFrame is frame, which NATS or the listener refused for its size, with the event's payload left
 // out, so that a reader learns which event it is and reads the item itself. In place of the payload it
 // carries payload_omitted: true and the payload's fields of at most StandInFieldBytes. It keeps some
@@ -31,6 +35,11 @@ var standInWholeFields = map[string]bool{
 // bound, text by text, and stand there without their origin, the title and the place that a session gives
 // itself. What else they hold stays, since it tells a reader on whose behalf the writer acted, and the
 // frame rules which project the writer is of.
+//
+// left_out names a comment's anchor and its suggestion where they are missing, with the read that answers the
+// comment whole. A reader's plugin that reads the body drops payload_omitted, so nothing else would then say
+// that they are missing. Only a comment on an issue or a document has it: a listener withholds a person's post
+// to one session that holds a field it does not know.
 //
 // frame is an event, or a delivery that holds one under event. A delivery's reader takes only a complete
 // post, so what is left out of one stands there in short: the body empty and marked cut (body_truncated),
@@ -45,8 +54,18 @@ func StandInFrame(frame string) string {
 	return string(encodedObject(fields))
 }
 
+// WithoutPreviousAnswer is frame, an event, without the answer that the event's own answer replaced.
+func WithoutPreviousAnswer(frame string) string {
+	event := jsonObject([]byte(frame))
+	payload := jsonObject(event["payload"])
+	delete(payload, "previous_answer")
+	event["payload"] = encodedObject(payload)
+	return string(encodedObject(event))
+}
+
 func standInEvent(event map[string]json.RawMessage, inDelivery bool) map[string]json.RawMessage {
 	kept := jsonObject(event["payload"])
+	var leftOut []string
 	for name, value := range kept {
 		if name == "author" {
 			value = withoutOrigin(value)
@@ -59,6 +78,9 @@ func standInEvent(event map[string]json.RawMessage, inDelivery bool) map[string]
 			continue
 		}
 		delete(kept, name)
+		if standInNamedParts[name] {
+			leftOut = append(leftOut, name)
+		}
 		if !inDelivery {
 			continue
 		}
@@ -72,11 +94,21 @@ func standInEvent(event map[string]json.RawMessage, inDelivery bool) map[string]
 		}
 	}
 	kept["payload_omitted"] = json.RawMessage("true")
+	if len(leftOut) > 0 && isPlacedComment(event) {
+		slices.Sort(leftOut)
+		kept["left_out"], _ = json.Marshal(strings.Join(leftOut, ", ") +
+			"; read the comment whole with GET /api/v1/comments/" + jsonText(kept["id"]))
+	}
 	event["payload"] = encodedObject(kept)
 	if actor, named := event["actor"]; named {
 		keepWithin(event, "actor", withoutOrigin(actor), StandInWholeFieldBytes)
 	}
 	return event
+}
+
+func isPlacedComment(event map[string]json.RawMessage) bool {
+	kind, _, _ := strings.Cut(jsonText(event["type"]), ".")
+	return (kind == "comment" || kind == "suggestion") && (jsonText(event["issue_key"]) != "" || jsonText(event["artifact_id"]) != "")
 }
 
 func keepWithin(fields map[string]json.RawMessage, name string, value json.RawMessage, limit int) {
@@ -126,6 +158,12 @@ func jsonObject(encoded []byte) map[string]json.RawMessage {
 		return map[string]json.RawMessage{}
 	}
 	return fields
+}
+
+func jsonText(encoded json.RawMessage) string {
+	var text string
+	_ = json.Unmarshal(encoded, &text)
+	return text
 }
 
 func encodedObject(fields map[string]json.RawMessage) json.RawMessage {

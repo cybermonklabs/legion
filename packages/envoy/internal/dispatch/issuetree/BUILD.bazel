@@ -45,6 +45,7 @@ go_test(
         "conversation_test.go",
         "encode_test.go",
         "fixtures_test.go",
+        "moved_post_test.go",
         "page_prepare_test.go",
         "page_test.go",
         "source_plan_test.go",
@@ -61,6 +62,7 @@ go_test(
     deadline = 55,  # keep
     embed = [":issuetree"],
     services = ["postgres_dispatch"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = [
         "cpu:16",

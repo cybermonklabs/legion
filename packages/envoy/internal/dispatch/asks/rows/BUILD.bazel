@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "answer.go",
         "found.go",
+        "logins.go",
         "rewriting.go",
         "select.go",
         "waiting.go",

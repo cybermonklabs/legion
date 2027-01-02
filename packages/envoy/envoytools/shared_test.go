@@ -79,17 +79,21 @@ func (k socketKind) session(session string) agentsockettest.Answer {
 	return agentsockettest.Session(session, k.member(session))
 }
 
-func (k socketKind) reconnectCase(t *testing.T) *agentsockettest.Server {
+func (k socketKind) reconnectCase(t *testing.T, readsOfA int) *agentsockettest.Server {
 	t.Helper()
 	socket := agentsockettest.NewReconnectCase(t)
-	socket.Script(http.MethodGet, "/session", k.session(sessionA), k.session(sessionB), k.session(sessionA))
+	var answers []agentsockettest.Answer
+	for range readsOfA {
+		answers = append(answers, k.session(sessionA))
+	}
+	socket.Script(http.MethodGet, "/session", append(answers, k.session(sessionB), k.session(sessionA))...)
 	return socket
 }
 
 func TestASessionChangeRefusesThatCallAndEveryLaterCallOfTheProcess(t *testing.T) {
 	for _, k := range socketKinds() {
 		t.Run(k.name, func(t *testing.T) {
-			r := envoyopstest.New(t).WithServer(k.reconnectCase(t), k.kind)
+			r := envoyopstest.New(t).WithServer(k.reconnectCase(t, 2), k.kind)
 			r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: followed})
 			session := open(t, r)
 			succeed(t, session, "envoy_subscribe", followArgs)
@@ -119,7 +123,7 @@ func TestASessionChangeRefusesThatCallAndEveryLaterCallOfTheProcess(t *testing.T
 func TestAnInboxReadThatSeesAnotherSessionReturnsNothingAndLaterWritesAreRefused(t *testing.T) {
 	for _, k := range socketKinds() {
 		t.Run(k.name, func(t *testing.T) {
-			r := envoyopstest.New(t).WithServer(k.reconnectCase(t), k.kind)
+			r := envoyopstest.New(t).WithServer(k.reconnectCase(t, 1), k.kind)
 			r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: followed})
 			session := open(t, r)
 			succeed(t, session, "envoy_whoami", nil)
@@ -147,7 +151,7 @@ func TestOfTwoConcurrentFirstWritesAfterARefusedStartOneBindsTheSession(t *testi
 		for _, start := range agentsockettest.FirstBindingStarts() {
 			t.Run(k.name+"/"+start.Body, func(t *testing.T) {
 				socket := agentsockettest.NewFirstBindingCase(t, start)
-				socket.Script(http.MethodGet, "/session", start, k.session(sessionA), k.session(sessionB))
+				socket.Script(http.MethodGet, "/session", start, k.session(sessionA), k.session(sessionA), k.session(sessionA), k.session(sessionB))
 				socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: followed})
 				r := envoyopstest.New(t).WithServer(socket, k.kind)
 				server, err := envoytools.NewServer(envoytools.Options{Config: r.Config()})

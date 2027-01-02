@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -68,7 +70,7 @@ func TestEagerTemplatesAreMadeBesideEachOtherUpToTheBound(t *testing.T) {
 	for range atOnce + 1 {
 		filled = append(filled, Filled{Key: filledKey(t), Fill: fill})
 	}
-	makeEagerly(raw, atOnce, nil, filled, nil, madeBeforeTests)
+	makeEagerly(raw, atOnce, nil, filled, madeBeforeTests)
 	for _, each := range filled {
 		if err := eagerError(each); err != nil {
 			t.Errorf("template %q: %v", each.Key, err)
@@ -101,7 +103,7 @@ func TestAnEagerTemplateThatFailsKeepsItsOwnErrorAndTheOnesThatStandOnItHoldNoSl
 			return nil
 		}})
 	}
-	makeEagerly(raw, 2, nil, append(slices.Clone(filled), sound), nil, madeBeforeTests)
+	makeEagerly(raw, 2, nil, append(slices.Clone(filled), sound), madeBeforeTests)
 	const own = "fill template database: the base's own failure"
 	if err := eagerError(base); err == nil || err.Error() != own {
 		t.Errorf("the template that fails answers the error %v, want %q", err, own)
@@ -161,45 +163,60 @@ func (f *fatalRecorder) Fatal(args ...any) { f.fatal = fmt.Sprint(args...) }
 //nolint:paralleltest // making its template (`create database … strategy file_copy`) forces a checkpoint on the server's one checkpointer. The package's parallel template tests wait on each, so it runs in the serial phase, before them.
 func TestATemplateMadeBesideTheTestsStartsAtTheFirstAskAndFramesOnlyTheWaitForIt(t *testing.T) {
 	raw := eagerTestServer(t)
-	waits := &framedWaits{began: make(chan struct{})}
-	b := &besideTemplates{limit: time.Minute, wait: waits.wait}
-	started, release := make(chan struct{}), make(chan struct{})
-	filled := Filled{Key: filledKey(t), Fill: func(context.Context, *store.Store) error {
-		close(started)
-		<-release
-		return nil
-	}}
-	b.prepare(raw, 2, []Filled{filled})
-	if _, met := testwait.Within(started, time.Second); met {
-		t.Fatalf("the template's Fill started before any test asked for it")
-	}
-	awaited := make(chan struct{})
-	go func() {
-		defer close(awaited)
-		b.await(t, filled.Key)
-	}()
-	if _, met := testwait.Within(waits.began, eagerMeeting); !met {
-		t.Fatalf("a test that asked for the template while its Fill ran did not wait in a framed wait")
-	}
-	select {
-	case <-awaited:
-		t.Fatalf("the test that asked for the template went on before its Fill returned")
-	default:
-	}
-	close(release)
-	if _, met := testwait.Within(awaited, eagerMeeting); !met {
-		t.Fatalf("the test that asked for the template still waited once it was made")
-	}
-	b.await(t, filled.Key)
-	b.await(t, "a template no one makes beside the tests")
-	if framed := waits.names(); !slices.Equal(framed, []string{t.Name()}) {
-		t.Errorf("framed the waits of %q, want only the first wait of %q", framed, t.Name())
-	}
-	if code := b.end(0); code != 0 {
-		t.Errorf("the end answered code %d, want 0", code)
-	}
-	if err := eagerError(filled); err != nil {
-		t.Errorf("the template: %v", err)
+	for _, kind := range []struct {
+		name   string
+		beside func(key string, build func() error) ([]From, []Filled)
+	}{
+		{"filled", func(key string, build func() error) ([]From, []Filled) {
+			return nil, []Filled{{Key: key, Fill: func(context.Context, *store.Store) error { return build() }}}
+		}},
+		{"from", func(key string, build func() error) ([]From, []Filled) {
+			return []From{{Key: key, Migrate: func(string) error { return build() }}}, nil
+		}},
+	} {
+		t.Run(kind.name, func(t *testing.T) {
+			waits := &framedWaits{began: make(chan struct{})}
+			b := &besideTemplates{limit: time.Minute, wait: waits.wait}
+			started, release := make(chan struct{}), make(chan struct{})
+			key := filledKey(t)
+			from, filled := kind.beside(key, func() error {
+				close(started)
+				<-release
+				return nil
+			})
+			b.prepare(raw, 2, from, filled)
+			if _, met := testwait.Within(started, time.Second); met {
+				t.Fatalf("the template was started before any test asked for it")
+			}
+			awaited := make(chan struct{})
+			go func() {
+				defer close(awaited)
+				b.await(t, key)
+			}()
+			if _, met := testwait.Within(waits.began, eagerMeeting); !met {
+				t.Fatalf("a test that asked for the template while it was being made did not wait in a framed wait")
+			}
+			select {
+			case <-awaited:
+				t.Fatalf("the test that asked for the template went on before it was made")
+			default:
+			}
+			close(release)
+			if _, met := testwait.Within(awaited, eagerMeeting); !met {
+				t.Fatalf("the test that asked for the template still waited once it was made")
+			}
+			b.await(t, key)
+			b.await(t, "a template no one makes beside the tests")
+			if framed := waits.names(); !slices.Equal(framed, []string{t.Name()}) {
+				t.Errorf("framed the waits of %q, want only the first wait of %q", framed, t.Name())
+			}
+			if code := b.end(0); code != 0 {
+				t.Errorf("the end answered code %d, want 0", code)
+			}
+			if err := templateEntry(key).err; err != nil {
+				t.Errorf("the template: %v", err)
+			}
+		})
 	}
 }
 
@@ -210,7 +227,7 @@ func TestATemplateMadeBesideTheTestsThatFailsFailsItsAskerAndTheBinaryInItsOwnNa
 	filled := Filled{Key: filledKey(t), Fill: func(context.Context, *store.Store) error {
 		return errors.New("the planted failure")
 	}}
-	b.prepare(raw, 2, []Filled{filled})
+	b.prepare(raw, 2, nil, []Filled{filled})
 	asker := &fatalRecorder{TB: t}
 	b.await(asker, filled.Key)
 	want := fmt.Sprintf("template %q could not be made after ", filled.Key)
@@ -241,7 +258,7 @@ func TestATemplateMadeBesideTheTestsThatRunsPastItsLimitFailsItsAskerAndTheBinar
 			t.Errorf("the template counts as still being made once its Fill returned, so Run would leave it on the server")
 		}
 	})
-	b.prepare(raw, 2, []Filled{filled, standing})
+	b.prepare(raw, 2, nil, []Filled{filled, standing})
 	asker := &fatalRecorder{TB: t}
 	b.await(asker, filled.Key)
 	want := fmt.Sprintf("template %q could not be made after ", filled.Key)
@@ -281,7 +298,7 @@ func TestATemplateMadeBesideTheTestsThatNoTestAsksForIsNeverMade(t *testing.T) {
 	t.Parallel()
 	b := &besideTemplates{limit: time.Minute}
 	var fills atomic.Int64
-	b.prepare("", 2, []Filled{{Key: "a template no test asks for", Fill: func(context.Context, *store.Store) error {
+	b.prepare("", 2, nil, []Filled{{Key: "a template no test asks for", Fill: func(context.Context, *store.Store) error {
 		fills.Add(1)
 		return nil
 	}}})
@@ -290,5 +307,33 @@ func TestATemplateMadeBesideTheTestsThatNoTestAsksForIsNeverMade(t *testing.T) {
 	}
 	if ran := fills.Load(); ran != 0 {
 		t.Errorf("the Fill of a template no test asked for ran %d times, want none", ran)
+	}
+}
+
+//nolint:paralleltest // making its templates (`create database … strategy file_copy`) forces a checkpoint on the server's one checkpointer for each. The package's parallel template tests wait on each, so it runs in the serial phase, before them.
+func TestAFillsSessionThatNoPoolClosedHasAMomentToEnd(t *testing.T) {
+	eagerTestServer(t)
+	connecting := func(then func(*pgx.Conn)) Filled {
+		return Filled{Key: filledKey(t), Fill: func(ctx context.Context, database *store.Store) error {
+			connection, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+			if err != nil {
+				return err
+			}
+			then(connection)
+			return nil
+		}}
+	}
+	ending := connecting(func(connection *pgx.Conn) {
+		time.AfterFunc(time.Second, func() { _ = connection.Close(context.Background()) })
+	})
+	if err := eagerError(ending); err != nil {
+		t.Errorf("a Fill whose session ends a second after it returned: %v", err)
+	}
+	left := connecting(func(connection *pgx.Conn) {
+		t.Cleanup(func() { _ = connection.Close(context.Background()) })
+	})
+	want := fmt.Sprintf("fill template database: the Fill of Filled %q returned with 1 session(s) still connected to its template ", left.Key)
+	if err := eagerError(left); err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("a Fill that leaves a session open answers the error %v, want it to start with %q", err, want)
 	}
 }

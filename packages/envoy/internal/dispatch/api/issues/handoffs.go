@@ -165,33 +165,38 @@ func (s *Server) listHandoffs(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) readHandoffSummaries(ctx context.Context, key string) ([]model.HandoffSummary, error) {
 	var handoffs []model.HandoffSummary
-	err := legionkit.Of(s.Server).InReadSnapshot(ctx, func(tx pgx.Tx) error {
+	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		ctx, _, err := core.SnapshotViewerOf(ctx, tx)
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `
-			select `+legionkit.HandoffColumns+`
-			from handoffs
-			where issue_key = $1
-			order by created_at desc, phase, version desc
-		`, key)
-		if err != nil {
-			return err
-		}
-		handoffs, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.HandoffSummary, error) {
-			return legionkit.ScanHandoff(row)
-		})
-		if err != nil {
-			return err
-		}
-		summaries := make([]*model.HandoffSummary, len(handoffs))
-		for i := range handoffs {
-			summaries[i] = &handoffs[i]
-		}
-		return core.ProjectHandoffIdentities(ctx, tx, key, summaries)
+		handoffs, err = handoffSummariesIn(ctx, tx, key)
+		return err
 	})
 	return handoffs, err
+}
+
+func handoffSummariesIn(ctx context.Context, tx pgx.Tx, key string) ([]model.HandoffSummary, error) {
+	rows, err := tx.Query(ctx, `
+		select `+legionkit.HandoffColumns+`
+		from handoffs
+		where issue_key = $1
+		order by created_at desc, phase, version desc
+	`, key)
+	if err != nil {
+		return nil, err
+	}
+	handoffs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.HandoffSummary, error) {
+		return legionkit.ScanHandoff(row)
+	})
+	if err != nil {
+		return nil, err
+	}
+	summaries := make([]*model.HandoffSummary, len(handoffs))
+	for i := range handoffs {
+		summaries[i] = &handoffs[i]
+	}
+	return handoffs, core.ProjectHandoffIdentities(ctx, tx, key, summaries)
 }
 
 func (s *Server) getLatestHandoff(w http.ResponseWriter, r *http.Request) {

@@ -153,7 +153,7 @@ func answer(ctx context.Context, lookup func(string) (string, bool), token, user
 	if code := header(posted.header, "Cipher-Proxy-Code"); code != "" && airlockCode.MatchString(code) &&
 		header(posted.header, "Cipher-Proxy-Forwarded") == "false" {
 		said, _, _ := strings.Cut(jsTrim(posted.raw), "\n")
-		units := utf16.Encode([]rune(said))
+		units := utf16.Encode([]rune(strings.ReplaceAll(said, token, "[redacted]")))
 		return `{"airlock":` + jsQuote(code) + `,"said":` + jsQuoteUnits(units[:min(len(units), 600)]) + `}`
 	}
 	reply, _ := parseJSON(posted.raw)

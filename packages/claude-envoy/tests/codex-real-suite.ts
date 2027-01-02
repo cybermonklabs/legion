@@ -335,7 +335,7 @@ function codexTests(group: "exec" | "terminal"): void {
   )
 
   execTest?.(
-    "a side question runs in an ephemeral fork with the plugin off and leaves the session's transcript alone",
+    "a side question runs in an ephemeral fork with the plugin and the question tool off and leaves the session's transcript alone",
     async () => {
       const files = [...new Bun.Glob("**/*.jsonl").scanSync(join(codexHome, "sessions"))]
       const recordFiles = [...new Bun.Glob("codex-sessions/*.json").scanSync(pluginData)]
@@ -343,6 +343,10 @@ function codexTests(group: "exec" | "terminal"): void {
       expect(record).toBeDefined()
       if (record === undefined) return
       const transcript = readFileSync(record.transcript_path ?? "", "utf8")
+      const before = requests.length
+      const offersQuestions = (request: ModelRequest | undefined): boolean =>
+        JSON.stringify(request?.tools).includes('"request_user_input"')
+      expect(offersQuestions(requests[0])).toBe(true)
       const answerText = await askSideQuestion(
         { codexHome, env: environment(), executable: binary() },
         record.session_id,
@@ -350,6 +354,8 @@ function codexTests(group: "exec" | "terminal"): void {
         WAIT_MS,
       )
       expect(answerText).toMatch(/^ECHO \d+$/)
+      expect(requests.length).toBeGreaterThan(before)
+      expect(requests.slice(before).filter(offersQuestions)).toEqual([])
       expect(readFileSync(record.transcript_path ?? "", "utf8")).toBe(transcript)
       expect([...new Bun.Glob("**/*.jsonl").scanSync(join(codexHome, "sessions"))]).toEqual(files)
       expect([...new Bun.Glob("codex-sessions/*.json").scanSync(pluginData)]).toEqual(recordFiles)
@@ -455,6 +461,119 @@ function codexTests(group: "exec" | "terminal"): void {
         expect(openAsksRequests).toHaveLength(2)
       } finally {
         await dispatch.stop(true)
+      }
+    },
+    WAIT_MS * 2,
+  )
+
+  execTest?.(
+    "Codex's own question tools are turned down before they run while Dispatch is on, and run while it is off, also where only the hook's login shell sets Dispatch up",
+    async () => {
+      const dispatch = Bun.serve({
+        port: 0,
+        hostname: loopbackHost(),
+        fetch: () => new Response("not found", { status: 404 }),
+      })
+      onTestFinished(() => dispatch.stop(true))
+      const configHome = join(root, "native-ask-xdg-config")
+      mkdirSync(join(configHome, "legion"), { recursive: true })
+      writeFileSync(
+        join(configHome, "legion", "envoy.json"),
+        JSON.stringify({
+          dispatch: {
+            enabled: true,
+            serverUrl: dispatch.url.origin,
+            token: fixtureSecret("dsp"),
+          },
+        }),
+      )
+      const bundled = Bun.spawnSync([binary(), "debug", "models", "--bundled"], {
+        env: environment(),
+      })
+      const { models } = JSON.parse(bundled.stdout.toString()) as {
+        models: Record<string, unknown>[]
+      }
+      const plain = models.find((entry) => entry["tool_mode"] == null)
+      if (plain === undefined) throw new Error("every bundled model takes its tools in code mode")
+      const catalog = join(root, "native-ask-models.json")
+      writeFileSync(
+        catalog,
+        JSON.stringify({
+          models: [
+            {
+              ...plain,
+              slug: "standin-model",
+              experimental_supported_tools: [
+                "request_user_input_async",
+                "send_message_to_user_async",
+              ],
+            },
+          ],
+        }),
+      )
+      const calls = [
+        {
+          name: "request_user_input_async",
+          arguments: { questions: [{ title: "Which color?", options: ["Blue", "Green"] }] },
+        },
+        { name: "send_message_to_user_async", arguments: { message: "Which color?" } },
+      ]
+      const outputs = async (env: Record<string, string>): Promise<Record<string, string>> => {
+        const before = requests.length
+        respond = (body) =>
+          requests.length === before + 1
+            ? calls.map(({ name, arguments: input }) => ({
+                arguments: JSON.stringify(input),
+                call_id: `call_${name}`,
+                id: `fc_${name}`,
+                name,
+                type: "function_call",
+              }))
+            : answer(body)
+        const exec = Bun.spawn(
+          [
+            binary(),
+            "exec",
+            "--skip-git-repo-check",
+            "--dangerously-bypass-hook-trust",
+            "-c",
+            `model_catalog_json=${JSON.stringify(catalog)}`,
+            "Ask for the color.",
+          ],
+          { cwd: work, env, stderr: "pipe", stdout: "pipe" },
+        )
+        onTestFinished(() => exec.kill())
+        const stderr = new Response(exec.stderr).text()
+        if ((await exec.exited) !== 0) throw new Error(await stderr)
+        const input = requests.at(-1)?.input ?? []
+        return Object.fromEntries(
+          calls.map(({ name }) => [
+            name,
+            JSON.stringify(
+              input.find((item) => item["call_id"] === `call_${name}` && "output" in item),
+            ),
+          ]),
+        )
+      }
+
+      const shellSetup = join(root, "native-ask-bash-env")
+      writeFileSync(
+        shellSetup,
+        `export DISPATCH_URL=${dispatch.url.origin}\nexport DISPATCH_TOKEN=${fixtureSecret("dsp")}\n`,
+      )
+      const on = await outputs({ ...environment(), XDG_CONFIG_HOME: configHome })
+      const off = await outputs(environment())
+      const shellOnly = await outputs({
+        ...environment(),
+        SHELL: "/bin/bash",
+        BASH_ENV: shellSetup,
+      })
+      for (const { name } of calls) {
+        expect(on[name]).toContain(`${name} is off because Dispatch is on in this directory`)
+        expect(off[name]).toContain("accepted")
+        expect(off[name]).not.toContain("Dispatch")
+        expect(shellOnly[name]).toContain("accepted")
+        expect(shellOnly[name]).not.toContain("Dispatch")
       }
     },
     WAIT_MS * 2,

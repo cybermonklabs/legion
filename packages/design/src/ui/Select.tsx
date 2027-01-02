@@ -1,6 +1,5 @@
 import { Select as BaseSelect } from "@base-ui/react/select";
 import { createContext, useContext, useState } from "react";
-import { CONTROL_FACE, CONTROL_TARGET } from "./control-size";
 import {
   isInputMethodKey,
   PANEL_MARKER,
@@ -10,15 +9,9 @@ import {
   usePopupFinalFocus,
   usePopupLayer,
 } from "./layers";
-import {
-  CHECK_PATH,
-  LIST_MARK,
-  LIST_ROW,
-  PICKER_FIELD,
-  POPUP_SURFACE,
-  SCROLL_LIST,
-} from "./list-row";
+import { CHECK_PATH, LIST_MARK, LIST_ROW, POPUP_SURFACE, SCROLL_LIST } from "./list-row";
 import { usePaletteMark } from "./PaletteScope";
+import { PickerFace, type PickerSizing, usePickerLook } from "./PickerFace";
 
 const SelectFocus = createContext<BaseSelect.Popup.Props["finalFocus"]>(undefined);
 
@@ -58,16 +51,20 @@ export function Select<Value, Multiple extends boolean | undefined = false>({
 
 export type SelectTriggerProps = Omit<BaseSelect.Trigger.Props, "className"> & {
   className?: string;
-  sizing?: "fill" | "content";
+  sizing?: PickerSizing;
+  wordsTitle?: string | undefined;
 };
 export function SelectTrigger({
+  children,
   className,
   onKeyDown,
   sizing = "fill",
   render,
+  wordsTitle,
   ...props
 }: SelectTriggerProps) {
   const palette = usePaletteMark();
+  const look = usePickerLook(sizing);
   return (
     <BaseSelect.Trigger
       {...props}
@@ -82,12 +79,10 @@ export function SelectTrigger({
       {...(render ? undefined : palette)}
       data-design-focus=""
       render={render}
-      className={
-        render
-          ? className
-          : `${CONTROL_FACE} ${CONTROL_TARGET} ${PICKER_FIELD} ${sizing === "fill" ? "w-full" : ""} inline-flex items-center justify-between gap-2 whitespace-nowrap aria-disabled:cursor-default aria-disabled:opacity-60 ${className ?? ""}`
-      }
-    />
+      className={render ? className : `${look} ${className ?? ""}`}
+    >
+      {render ? children : <PickerFace wordsTitle={wordsTitle}>{children}</PickerFace>}
+    </BaseSelect.Trigger>
   );
 }
 

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The daemon publishes the documents and the verdict of an issue's design gate with `PATCH /api/v2/issues/{key}`.
+  It needs a Dispatch that holds #18085. An older one takes the documents, leaves out the verdict, and keeps the verdict
+  that it stored before.
+time: 2027-01-02T00:50:00Z
+custom:
+  Issue: INFRA-10463

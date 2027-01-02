@@ -234,14 +234,14 @@
             "invocation_id": "0f8fad5b-d9cb-469f-a165-70867728950e"
           },
           "want": {
-            "source": "the command's problem for the same broadcast, since commands and tools agree on partial refusals and errors (INFRA-9958 check c-acp) and the tool's error is the problem of the Go command (R17 row P6 part (a)): cmd/envoy/testdata/messaging/session-broadcast.txtar gives the code BROADCAST_INCOMPLETE, 'Applied: unknown' and 'Step SESSION: applied unknown (key KEY)'; case table row D-K1: #envoy-command at 0d11aa843a40 envoyops.go:1190-1217 gives the detail 'The broadcast sent to %d of %d sessions; these failed: ...', the line 'Invocation ID: ...' and the hint that names 'envoy session send RECIPIENT --idempotency-key KEY' for each unknown step",
+            "source": "the command's problem for the same broadcast, since commands and tools agree on partial refusals and errors (INFRA-9958 check c-acp) and the tool's error is the problem of the Go command (R17 row P6 part (a)): cmd/envoy/testdata/messaging/session-broadcast.txtar gives the code BROADCAST_INCOMPLETE, 'Applied: unknown' and 'Step SESSION: applied unknown (key KEY)'; case table row D-K1: #envoy-command at a9c52f9d1967 envoyops.go:1064-1096 gives the detail 'The broadcast sent to %d of %d sessions: SESSION: sent; SESSION: unknown (CODE).' (its shared cases A41 and A42), the line 'Invocation ID: ...' and the hint that names 'envoy session send RECIPIENT --idempotency-key KEY' for each unknown step",
             "error": {
               "code": "BROADCAST_INCOMPLETE",
               "applied": "unknown",
               "contains": [
                 "Step ${B}: applied yes (key 54984824-4698-58c1-8211-4f252df87bac)",
                 "Step ${C}: applied unknown (key 5b3a04d4-5d36-56a2-aa30-25f6a2efa887)",
-                "BROADCAST_INCOMPLETE: The broadcast sent to 1 of 2 sessions; these failed: ${C}: ",
+                "BROADCAST_INCOMPLETE: The broadcast sent to 1 of 2 sessions: ${B}: sent; ${C}: unknown (TRANSPORT).",
                 "Invocation ID: 0f8fad5b-d9cb-469f-a165-70867728950e",
                 "envoy session send ${C} --idempotency-key 5b3a04d4-5d36-56a2-aa30-25f6a2efa887"
               ]

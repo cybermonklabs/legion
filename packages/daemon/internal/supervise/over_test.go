@@ -1,16 +1,22 @@
 package supervise
 
 import (
+	"context"
 	"errors"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-func overHarness(t *testing.T) *harness {
+func overHarness(t *testing.T, tune ...func(*Deps)) *harness {
 	t.Helper()
 	h := newBareHarness(t)
+	for _, set := range tune {
+		set(&h.deps)
+	}
 	c := queuedClaim()
 	h.token = c.Token
 	h.store.leaveWorkflow(c.Issue)
@@ -64,6 +70,143 @@ func TestAMachineLeavesTheSupervisorOnlyOnceItsClaimIsOver(t *testing.T) {
 			t.Fatal("evicted the machine of a launching claim")
 		}
 	})
+	pacedOver := func(t *testing.T, start TaskStart) (*harness, <-chan func()) {
+		t.Helper()
+		due := make(chan func(), 2)
+		h := newBareHarness(t)
+		pacedDeps(wakeRate)(&h.deps)
+		h.deps.TaskStartDue = func(_ Claim, passed func()) { due <- passed }
+		c := queuedClaim()
+		h.token = c.Token
+		if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		h.start(h.store.load(c.Token))
+		h.deps.WakePace.Pacer.Join(wakepace.Second)
+		if err := h.m.StartTaskProcess(h.ctx, "", false, start, nil); !errors.Is(err, ErrTaskStartPaced) {
+			t.Fatalf("the start behind another wake returned %v, want it paced", err)
+		}
+		h.store.leaveWorkflow(c.Issue)
+		h.must(OverMoved{Claim: c.Token})
+		return h, due
+	}
+	turn := func(t *testing.T, h *harness, due <-chan func()) func() {
+		t.Helper()
+		h.clock.Advance(wakeInterval + wakePart)
+		passed := testwait.Receive(t, "the turn of the paced start to ask for its launch", due)
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+		if h.m.Evict() {
+			t.Fatal("evicted the machine of a start whose turn came and is not spent")
+		}
+		return passed
+	}
+	t.Run("a task start paced before the close lets its machine go at the close", func(t *testing.T) {
+		t.Parallel()
+		if h, _ := pacedOver(t, EndsWithIssue); !h.m.Evict() {
+			t.Fatal("the machine of a worker whose issue closed stays for a start that never comes")
+		}
+	})
+	t.Run("the issue's own retro paced before the close keeps its turn", func(t *testing.T) {
+		t.Parallel()
+		h, due := pacedOver(t, RetroOfIssue)
+		if h.m.Evict() {
+			t.Fatal("evicted the machine of a retro that waits its turn")
+		}
+		passed := turn(t, h, due)
+		if err := h.m.StartTaskProcess(h.ctx, "", false, RetroAfterClose, nil); err != nil {
+			t.Fatalf("the start whose turn came returned %v", err)
+		}
+		passed()
+		if c := h.claim(); c.State != StateLaunching || c.Over || h.m.Evict() {
+			t.Fatalf("the started claim is %s, over %t, or its machine went; want it launching", c.State, c.Over)
+		}
+	})
+	t.Run("the issue's own retro lets its machine go once its turn started nothing", func(t *testing.T) {
+		t.Parallel()
+		h, due := pacedOver(t, RetroOfIssue)
+		passed := turn(t, h, due)
+		evicted := make(chan struct{}, 1)
+		h.m.OnQuiescent(func(m *Machine) {
+			if m.Evict() {
+				evicted <- struct{}{}
+			}
+		})
+		passed()
+		testwait.Receive(t, "the machine to go at the end of the pass that its turn asked for", evicted)
+	})
+	t.Run("the end of an earlier turn's pass leaves a retro that waits for a later turn", func(t *testing.T) {
+		t.Parallel()
+		h, due := pacedOver(t, RetroOfIssue)
+		passed := turn(t, h, due)
+		refused := func(context.Context, uint64, string) error { return errBoom }
+		if err := h.m.StartTaskProcess(h.ctx, "", false, RetroAfterClose, refused); !errors.Is(err, errBoom) {
+			t.Fatalf("the start that its caller refused returned %v, want that refusal", err)
+		}
+		h.deps.WakePace.Pacer.Join(wakepace.Second)
+		if err := h.m.StartTaskProcess(h.ctx, "", false, RetroAfterClose, nil); !errors.Is(err, ErrTaskStartPaced) {
+			t.Fatalf("the next start behind another wake returned %v, want it paced", err)
+		}
+		passed()
+		if c := h.claim(); !ClaimOver(&c) || h.m.Evict() {
+			t.Fatalf("the retro's claim is %s, over %t, or its machine went; want it over and kept for its later turn", c.State, c.Over)
+		}
+		h.clock.Advance(wakeInterval + wakePart)
+		turn(t, h, due)
+		passed()
+		if h.m.Evict() {
+			t.Fatal("the end of the earlier turn's pass evicted the machine of a later turn that is not spent")
+		}
+	})
+	t.Run("a task start after the close keeps its machine until it spends its paced turn", func(t *testing.T) {
+		t.Parallel()
+		due := make(chan func(), 1)
+		h := overHarness(t, pacedDeps(wakeRate), func(d *Deps) { d.TaskStartDue = func(_ Claim, passed func()) { due <- passed } })
+		h.deps.WakePace.Pacer.Join(wakepace.Second)
+		start := func(start TaskStart) error { return h.m.StartTaskProcess(h.ctx, "", false, start, nil) }
+		for _, refused := range []TaskStart{EndsWithIssue, RetroOfIssue} {
+			if err := start(refused); err == nil || errors.Is(err, ErrTaskStartPaced) {
+				t.Fatalf("a start that does not outlive the close returned %v, want its refusal", err)
+			}
+		}
+		if err := start(RetroAfterClose); !errors.Is(err, ErrTaskStartPaced) {
+			t.Fatalf("the start behind another wake returned %v, want it paced", err)
+		}
+		if h.m.Evict() {
+			t.Fatal("evicted the machine of a start that waits its turn")
+		}
+		turn(t, h, due)
+		if err := start(RetroAfterClose); err != nil {
+			t.Fatalf("the start whose turn came returned %v", err)
+		}
+		if c := h.claim(); c.State != StateLaunching || c.Over {
+			t.Fatalf("the started claim is %s, over %t; want it launching", c.State, c.Over)
+		}
+	})
+}
+
+func TestOnlyTheRetroAfterTheCloseLeavesTheSessionOfAnOverClaim(t *testing.T) {
+	t.Parallel()
+	for start, leaves := range map[TaskStart]bool{EndsWithIssue: false, RetroOfIssue: false, RetroAfterClose: true} {
+		h := newBareHarness(t)
+		c := queuedClaim()
+		c.Session, c.Generation = session, 3
+		c.Locator = &runtime.Locator{Claim: c.Token, Incarnation: "ended"}
+		c.ProcessEnded = EndedProcess{At: h.clock.Now(), Generation: c.Generation, Incarnation: "ended"}
+		h.token = c.Token
+		h.store.leaveWorkflow(c.Issue)
+		if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		h.start(h.store.load(c.Token))
+		over := h.claim()
+		if !ClaimOver(&over) {
+			t.Fatalf("fixture: the claim of the closed issue is %s, over %t", over.State, over.Over)
+		}
+		err := h.m.EndIncompatibleTaskSession(h.ctx, over, start, over.Role, "the confirmed task uses another model")
+		if after := h.claim(); (err == nil) != leaves || (after.Session == "") != leaves {
+			t.Errorf("start %d left session %q with error %v, want the session left: %t", start, after.Session, err, leaves)
+		}
+	}
 }
 
 func TestOverMovedTakesTheMarkItsRowHolds(t *testing.T) {
@@ -127,7 +270,7 @@ func TestOverMovedTakesTheMarkItsRowHolds(t *testing.T) {
 			move  func(*memStore, string)
 		}{
 			"an issue that left":      {newHarness, (*memStore).leaveWorkflow},
-			"an issue that came back": {overHarness, (*memStore).returnToWorkflow},
+			"an issue that came back": {func(t *testing.T) *harness { return overHarness(t) }, (*memStore).returnToWorkflow},
 		} {
 			t.Run(name, func(t *testing.T) {
 				h := tc.build(t)

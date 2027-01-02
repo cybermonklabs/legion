@@ -22,7 +22,6 @@ func (e *openAPIEmitter) declareInPlace(name string, recipients map[string]any) 
 	}
 	if _, present := properties["write_recipients"]; !present {
 		properties["write_recipients"] = recipients
-		e.writeAnswers[name] = true
 	}
 	return true
 }

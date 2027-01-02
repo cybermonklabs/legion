@@ -3,6 +3,7 @@ package native
 import (
 	"regexp"
 	"strconv"
+	"sync"
 )
 
 // RolePassReadSubject is the subject on which the role service asks a listener who holds a role that
@@ -51,13 +52,13 @@ func EncodeRolePassRead(question RolePassRead) ([]byte, error) {
 	}, DecodeRolePassRead, question.Role, question.Project)
 }
 
-var roleGroupNumber = regexp.MustCompile(`^(?:0|[1-9][0-9]{0,15})$`)
+var roleGroupNumber = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^(?:0|[1-9][0-9]{0,15})$`) })
 
 // ParseRoleGroupNumber reads the value of RoleGroupNumberHeader, which is the number in plain decimal
 // digits, and false for a value that names no number.
 func ParseRoleGroupNumber(text string) (uint64, bool) {
 	number, err := strconv.ParseUint(text, 10, 64)
-	if err != nil || !roleGroupNumber.MatchString(text) || number > JSONSequenceMax {
+	if err != nil || !roleGroupNumber().MatchString(text) || number > JSONSequenceMax {
 		return 0, false
 	}
 	return number, true

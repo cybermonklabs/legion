@@ -107,7 +107,7 @@ func TestTheOtherRightWaysHold(t *testing.T) {
 	logs := []string{"a list is open when another log is named", "the log is lost behind an open list", "the log comes back older", "a call hears first of another log"}
 	crossing := []string{"two pages of one read cross", "a full row over a new connection"}
 	for way, names := range map[string][]string{
-		givesUpTheOpenList:              append([]string{"an older try of a list hears of a wait, and then a sign-in is owed", "the newest try of a list hears of a wait, and an older one of a longer wait", "the first try of a list is answered after the sign-in is owed/list 2, answer_unavailable", "two tries of a list hear of a wait, and a sign-in replaces them/list 4, answer_unavailable_short"}, logs...),
+		givesUpTheOpenList:              append([]string{"an older try of a list hears of a wait, and then a sign-in is owed", "the newest try of a list hears of a wait, and an older one of a longer wait", "the first try of a list is answered after the sign-in is owed/list 2, answer_unavailable", "two tries of a list hear of a wait, and a sign-in replaces them/list 4, answer_unavailable_short", "the mail hears no_list after the sign-in for another log has gone out"}, logs...),
 		signsInBeforeItSaves:            logs,
 		dropsPagesForASignIn:            logs,
 		takesTheFirstPageOfARead:        crossing,

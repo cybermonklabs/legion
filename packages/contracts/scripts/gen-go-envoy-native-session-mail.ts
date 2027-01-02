@@ -95,7 +95,10 @@ export function renderEnvoyNativeSessionMailGo(): string {
 
 package native
 
-import "regexp"
+import (
+	"regexp"
+	"sync"
+)
 
 // The verbs of a session's calls for its mail (SessionServiceSubject). Generated from SESSION_CALL_VERBS.
 const (

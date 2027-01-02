@@ -1,6 +1,6 @@
+import type { IssueDetails } from "@legion/contracts";
+import { CONTROL_TARGET } from "@legion/design/ui";
 import type { ReactNode } from "react";
-
-import type { IssueDetails } from "../../api/types";
 import { safeExternalHref } from "../../lib/external-href";
 import { focusVisibleRing, pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { authorText, pageChrome } from "./page-structure";
@@ -16,7 +16,7 @@ export function PullRequestLink({
   if (href === null) return null;
   return (
     <a
-      className={`inline-flex min-h-6 shrink-0 items-center gap-1 text-xs font-medium underline ${pageInkText} ${focusVisibleRing}`}
+      className={`${CONTROL_TARGET} inline-flex min-h-6 shrink-0 items-center gap-1 text-xs font-medium underline ${pageInkText} ${focusVisibleRing}`}
       data-testid="issue-pull-request"
       href={href}
       rel="noreferrer"

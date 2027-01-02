@@ -349,7 +349,7 @@ func TestStaticHandlerLogsARetainedAssetStoreFailure(t *testing.T) {
 		if json.Unmarshal([]byte(line), &record) == nil && record.Level == "ERROR" &&
 			record.Key == "assets/previous-build.js" &&
 			slices.Equal(record.ErrorTypes, []string{"*errors.errorString"}) &&
-			strings.Contains(record.Site, "router.go:") {
+			strings.Contains(record.Site, "dashboard_files.go:") {
 			failures++
 		}
 	}

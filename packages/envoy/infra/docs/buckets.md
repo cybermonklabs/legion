@@ -314,4 +314,5 @@ Each claim gets an epoch above its restored one, read from the clock of the mach
 So run it where the clock is right: behind the last holder change before the restore, it raises every claim, exits 0, and still leaves a claim below an epoch that a listener has answered.
 At any other exit keep the listeners at zero and run it again: a second run raises every claim once more, which is safe.
 For a failed claim it names the role and the cause, which you remove first.
+Where the server lists a claim and cannot read its record, the command raises no claim, prints no count, and names that claim's key on standard error; so does each later run until the record is readable or gone.
 For the claims that it left it gives the number alone: one that a write changed first means that something still writes to the bucket, and an unreadable one holds no claim that this release can decode.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -65,6 +66,7 @@ func underDocumentSchema[T any](ctx context.Context, artifactID string, step fun
 			var zero T
 			return zero, err
 		}
+		accesslog.EditOf(ctx).WorkedAgain(accesslog.EditNewSchema)
 		took = served
 	}
 }

@@ -492,10 +492,12 @@ type grantValuesBody struct {
 	// Optional: the command this release starts, as its argument vector. The broker logs it with
 	// the grant's reason: its first 32 arguments, each cut to 256 bytes, with `[redacted]` in place
 	// of each value of 8 bytes or more that the release hands out, each string of 8 bytes or more
-	// in a stored JSON value, and each credential of a well-known shape. Any other secret in it is
-	// logged as sent. It decides nothing about the release. A broker from before this field
-	// refuses a body that holds it, as INVALID_NARROWING naming the unknown field, and releases
-	// nothing.
+	// in a stored JSON value, each credential of a known form (credentialform) or that the detector
+	// finds (credentials.Spans), the argument a curl reads as a cookie, a password, a proxy, a client
+	// certificate, a passphrase or a bearer token, and the last word of an argument the cut may have
+	// run through. Any other secret in it is logged as sent. It decides nothing about the release.
+	// A broker from before this field refuses a body that holds it, as INVALID_NARROWING naming the
+	// unknown field, and releases nothing.
 	Command []string `json:"command"`
 	// Optional: the reason this call of the session gave, which can differ from the reason of the
 	// request the grant came of when the call got a live grant back. The broker logs it beside the
@@ -766,17 +768,20 @@ func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmen
 	writeJSON(w, http.StatusOK, stateResponse{State: "cancelled"})
 }
 
-// grantValues releases a live grant's values to the session that holds it (requests.Machine.Values):
-// every other session is 403 NOT_YOURS, but before that owner check a session other than the
-// holder is answered 403 GRANT_NOT_LIVE exactly as for an id no grant has when the grant touches a
-// private project the session cannot see, and 503 PROJECT_ACCESS_UNAVAILABLE, releasing nothing,
-// when Dispatch could not say. A stored secret under a proxy block of kind dpop is answered 403
-// MINTED_ONLY, releasing nothing: the refusal is the policy's, never a fault of the broker's. A
-// release whose caller went away before it finished (context.Canceled), so that a mint or a read
-// of the store failed on that end, is 503 REQUEST_ENDED, writes no line and is counted
-// cancelled, as a reread and a held read are: it says nothing of the broker, the store or the
-// upstream. One that passed the request bound (context.DeadlineExceeded) waited on a store or an
-// upstream too slow to answer, which is a failure: it keeps its line and is counted failed.
+// grantValues releases a live grant's values to the session that holds it
+// (requests.Machine.Values): every other session is 403 NOT_YOURS, but before that owner check a
+// session other than the holder is answered 403 GRANT_NOT_LIVE exactly as for an id no grant has
+// when the grant touches a private project the session cannot see, and 503
+// PROJECT_ACCESS_UNAVAILABLE, releasing nothing, when Dispatch could not say. A stored secret under
+// a proxy block of kind dpop is answered 403 MINTED_ONLY, releasing nothing: the refusal is the
+// policy's, never a fault of the broker's. A release that took longer than requests.CheckLife is
+// checked again before it answers, its hold step included (recheckHold), and refused as that step
+// refuses, 403 MEMBERSHIP_HELD or 503 HOLD_UNCHECKABLE. A release whose caller went away before it
+// finished (context.Canceled), so that a mint or a read of the store failed on that end, is 503
+// REQUEST_ENDED, writes no line and is counted cancelled, as a reread and a held read are: it says
+// nothing of the broker, the store or the upstream. One that passed the request bound
+// (context.DeadlineExceeded) waited on a store or an upstream too slow to answer, which is a
+// failure: it keeps its line and is counted failed.
 func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal requests.SessionPrincipal) {
 	enrollmentID := principal.Enrollment
 	id, ok := pathUUID(w, r, "id", "GRANT_ID_INPUT", "grant")
@@ -787,9 +792,11 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 	if r.ContentLength != 0 && !readJSON(w, r, &body, "INVALID_RELEASE") {
 		return
 	}
-	call := requests.ReleaseCall{Command: body.Command, Reason: body.Reason}
+	call := requests.ReleaseCall{Command: body.Command, Reason: body.Reason,
+		Checked: &requests.CallerCheck{Began: answer.FromContext(r.Context()).Arrived(s.clock), Again: s.recheckHold}}
 	var release requests.Release
 	var err error
+	var held heldAgain
 	var narrowing *requests.GitHubAppNarrowing
 	if body.GitHubApp != nil {
 		asked, refused := s.deps.Machine.GitHubAppNarrowing(body.GitHubApp)
@@ -825,6 +832,9 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 	case err != nil && errors.Is(r.Context().Err(), context.Canceled):
 		answer.FromWriter(w).NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the release finished; send it again")
+		return
+	case errors.As(err, &held):
+		writeVerdictRefusal(w, held.Verdict)
 		return
 	case errors.Is(err, requests.ErrAccountTokenLive):
 		writeError(w, http.StatusConflict, "ACCOUNT_TOKEN_LIVE", err.Error())

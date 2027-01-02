@@ -118,7 +118,7 @@ func TestNoListenerMeansNoDirectory(t *testing.T) {
 	}
 	key := testserver.CreateTestIssue(t, handler, "TEST", "An issue")
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/subscribers", nil, "alice")
-	if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response); response.Code != http.StatusServiceUnavailable || refusal.Code != apicode.EnvoyUnavailable.Name() {
+	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != http.StatusServiceUnavailable || refusal.Code != apicode.EnvoyUnavailable.Name() {
 		t.Fatalf("the subscribers with no listener: status=%d body=%s, want 503 %s", response.Code, response.Body.String(), apicode.EnvoyUnavailable.Name())
 	}
 }

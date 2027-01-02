@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/intake/backlog"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/queue"
 )
@@ -96,11 +95,10 @@ func runIntake(ctx context.Context, args []string, stdout, stderr io.Writer, ope
 			}()
 		}
 	}
-	counts := backlog.ForQueues(stdout, backlog.Resend, ci.address, other.address)
-	return resendBatch(ctx, failed.Queue, map[delivery.Lane]queue.Queue{delivery.LaneCI: ci.Queue, delivery.LaneOther: other.Queue}, *limit, stdout, stderr, counts)
+	return resendBatch(ctx, failed.Queue, map[delivery.Lane]queue.Queue{delivery.LaneCI: ci.Queue, delivery.LaneOther: other.Queue}, *limit, stdout, stderr)
 }
 
-func resendBatch(ctx context.Context, failed queue.Queue, work map[delivery.Lane]queue.Queue, limit int, stdout, stderr io.Writer, counts backlog.Report) int {
+func resendBatch(ctx context.Context, failed queue.Queue, work map[delivery.Lane]queue.Queue, limit int, stdout, stderr io.Writer) int {
 	batchCtx, cancel := context.WithTimeout(ctx, queue.LeaseDuration)
 	defer cancel()
 	batch, err := failed.Take(batchCtx, limit)
@@ -123,7 +121,7 @@ func resendBatch(ctx context.Context, failed queue.Queue, work map[delivery.Lane
 	}
 	resent := 0
 	for _, item := range batch {
-		if err := resendDelivery(batchCtx, item, work, stdout, stderr, counts); err != nil {
+		if err := resendDelivery(batchCtx, item, work, stdout, stderr); err != nil {
 			stderrf(stderr, "envoy-infra intake resend: %s\n", err)
 			postponeResend(ctx, item, stderr)
 			continue
@@ -140,7 +138,7 @@ func resendBatch(ctx context.Context, failed queue.Queue, work map[delivery.Lane
 	return 0
 }
 
-func resendDelivery(ctx context.Context, item queue.Taken, work map[delivery.Lane]queue.Queue, stdout, stderr io.Writer, counts backlog.Report) error {
+func resendDelivery(ctx context.Context, item queue.Taken, work map[delivery.Lane]queue.Queue, stdout, stderr io.Writer) error {
 	message := item.Message()
 	stored, err := delivery.Read(message)
 	if err != nil {
@@ -161,7 +159,7 @@ func resendDelivery(ctx context.Context, item queue.Taken, work map[delivery.Lan
 	}
 	lane := delivery.LaneOf(stored.Route, stored.Event())
 	publish, cancelPublish := context.WithTimeout(ctx, resendCallTimeout)
-	err = queue.PutWork(publish, work[lane], message.ForResend(), lane, counts)
+	err = work[lane].Put(publish, message.ForResend())
 	cancelPublish()
 	if err != nil {
 		return fmt.Errorf("delivery %q: could not verify a write to the %s queue", id, lane)

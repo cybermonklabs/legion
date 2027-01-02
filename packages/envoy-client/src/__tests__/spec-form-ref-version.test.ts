@@ -48,7 +48,7 @@ const server = Bun.serve({
   fetch(request) {
     const url = new URL(request.url);
     requests.push(`${request.method} ${url.pathname}${url.search}`);
-    if (url.pathname === "/api/v1/issues/ACME-5") {
+    if (url.pathname === "/api/v2/issues/ACME-5") {
       return Response.json({
         key: "ACME-5",
         title: "Two versions",

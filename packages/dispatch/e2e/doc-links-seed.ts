@@ -1,8 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
-
+import type { Actor } from "@legion/contracts";
 import { expect } from "@playwright/test";
-
-import type { Actor } from "../web/src/api/types";
 import {
   createAsk,
   createComment,
@@ -476,7 +474,7 @@ export async function seedDocLinks(): Promise<DocLinksWorld> {
       },
       message: {
         id: deletedMessage.id,
-        read: `/api/v1/issues/${target.key}/messages/${deletedMessage.id}`,
+        read: `/api/v1/comments/${deletedMessage.id}`,
         text: deletedMessageText,
       },
     },

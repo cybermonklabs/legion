@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/aws"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 )
@@ -63,6 +64,10 @@ func TestEachProviderSaysWhatItsCallersNeed(t *testing.T) {
 			needs: "BROKER_NATS_GOOGLE_AUDIENCE", env: everyIssuer(i),
 			fullEnv: withEnv(everyIssuer(i), map[string]string{"BROKER_NATS_GOOGLE_AUDIENCE": "nats-google"}),
 			site:    identity.Site{Setting: "BROKER_NATS_SERVICES", Entry: "measure/" + refusalMeasureAccount}},
+		{name: "an AWS NATS service with no NATS audience", kind: aws.Kind, use: identity.UseNATS,
+			needs: "BROKER_NATS_AWS_AUDIENCE", env: everyIssuer(i),
+			fullEnv: withEnv(everyIssuer(i), map[string]string{"BROKER_AWS_OIDC_ISSUER": i.google.URL(), "BROKER_NATS_AWS_AUDIENCE": "nats-aws"}),
+			site:    identity.Site{Setting: "BROKER_NATS_SERVICES", Entry: "listener/" + natsListenerRole}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			err := settingsOf(t, c.env).Serves(c.kind, c.use, c.site)

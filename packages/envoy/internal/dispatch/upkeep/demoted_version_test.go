@@ -41,11 +41,11 @@ func TestAWaitingMarkGivesTheTextOfAVersionDemotedAndThenDeleted(t *testing.T) {
 	tx, err := f.Pool.Begin(t.Context())
 	must(t, err)
 	defer func() { _ = tx.Rollback(t.Context()) }()
-	states, err := upkeep.ReadIssueTextStates(t.Context(), tx, []string{x.Key}, upkeep.IssueTextReadOptions{})
+	state, err := w.ReadIssueText(t.Context(), tx, x.Key)
 	must(t, err)
 	want := hash(textAt(t, f, `select issue_embedding_text('X', $1)`, marked))
-	if !slices.ContainsFunc(states[x.Key].Marks, func(mark upkeep.IssueTextMark) bool { return mark.Hash != nil && *mark.Hash == want }) {
-		t.Errorf("no waiting mark of X gives the text of the deleted version: %+v", states[x.Key].Marks)
+	if !slices.ContainsFunc(state.Marks, func(mark upkeep.IssueTextMark) bool { return mark.Hash != nil && *mark.Hash == want }) {
+		t.Errorf("no waiting mark of X gives the text of the deleted version: %+v", state.Marks)
 	}
 	must(t, tx.Rollback(t.Context()))
 	drain(t, w, f)

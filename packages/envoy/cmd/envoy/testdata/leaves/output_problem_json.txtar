@@ -6,7 +6,7 @@ fake-start slack SLACK_POST_API_URL loopback
 env SLACK_POST_SECRET_NAME=ACME_SLACK_BOT_TOKEN
 
 exits 2 $CLI_BINARY slack message send --channel C00000000 --json
-! stdout .
+! stdout '(?s).'
 stderr '\A\{[^\n]*\}\n\z'
 stderr '"type":"[a-z][a-z0-9+.-]*:[^"]+"'
 stderr '"title":"[^"]+"'
@@ -16,13 +16,13 @@ stderr '"applied":"no"'
 ! stderr '"status"'
 
 exits 2 $CLI_BINARY mcp serve --json
-! stdout .
+! stdout '(?s).'
 stderr '\A\{[^\n]*\}\n\z'
 stderr '"detail":"envoy mcp serve was not called: 1 problem"'
 stderr '"code":"USAGE"'
 ! stderr '"status"'
 exits 2 $CLI_BINARY slack-poster serve --json
-! stdout .
+! stdout '(?s).'
 stderr '\A\{[^\n]*\}\n\z'
 stderr '"detail":"envoy slack-poster serve was not called: 1 problem"'
 ! stderr '"status"'
@@ -32,6 +32,7 @@ stderr '"detail":"envoy slack-poster serve was not called: 1 problem"'
 env FAKE_BROKER=denied
 exits 1 $CLI_BINARY slack message send --channel C00000000 --message-file body.txt --json
 ! stdout .
+! stdout '(?s).'
 stderr '\A\{[^\n]*\}\n\z'
 stderr '"type":"[a-z][a-z0-9+.-]*:[^"]+"'
 stderr '"title":"[^"]+"'
@@ -46,7 +47,7 @@ fake-idle slack
 fake-route slack GET /conversations.info channel-info.json
 fake-route slack POST /chat.postMessage not-in-channel.json
 exits 1 $CLI_BINARY slack message send --channel C00000000 --message-file body.txt --json
-! stdout .
+! stdout '(?s).'
 stderr '\A\{[^\n]*\}\n\z'
 stderr '"type":"[a-z][a-z0-9+.-]*:[^"]+"'
 stderr '"title":"[^"]+"'

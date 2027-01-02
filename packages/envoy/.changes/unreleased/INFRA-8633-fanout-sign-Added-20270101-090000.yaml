@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  `envoy-infra fanout sign` lets an operator end a stop of fan-out after a lost message. It gives each
+  NATS server the lead in turn, compares what it shows with fan-out's note, and removes the note when
+  all three servers show the right messages, or all three show that they ended by age. Any other note
+  stays. Where a server shows a wrong message and another the right one, the command writes the entry
+  `person.fanout-sign.<server>` into the ConfigMap `envoy-lacking-servers` of that set of servers, and
+  a person takes it out after the repair. It gives no lead to a server that this ConfigMap names. Where
+  the log and the mailboxes stand on two sets of servers, name the second with `--native-namespace` and
+  `--native-statefulset`. The operator's login may now, outside a writer hold
+  too, move the lead of `ENVOY_NOTIFICATIONS` and `ENVOY_MAILBOXES`, read their messages by
+  number, and read and end the notes `sign.<slice>` of `envoy_fanout`. A hub with a layout step lets
+  these calls into the account `CLIENTS` by their exact names, so deploy the hub's file and the auth
+  service of one release. `packages/envoy/infra/README.md` says what to do when fan-out stops.
+time: 2027-01-01T09:00:00Z
+custom:
+  Issue: INFRA-8633

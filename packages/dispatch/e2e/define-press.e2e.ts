@@ -15,7 +15,7 @@ import {
 import { defineRule, selectJoinedWords } from "./ask-card";
 import { documentEditor, openSpec, placeCaret, selectTextIn } from "./editor";
 import { setModelRules } from "./fake-model-helpers";
-import { inboxPane, selectRow } from "./inbox-pane";
+import { inboxPane, openFootConversation, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
 import { openMarginThread, referenceSession } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
@@ -28,6 +28,7 @@ const FIRST = "The harbour crane lifts every crate before the tide turns.";
 const SECOND = "A tally clerk counts the boxes on the quay.";
 const THIRD = "The night pilot steers the barge past the breakwater.";
 const LATER = "A later version.";
+const ROOT = "Who counts the boxes at night?";
 const REPLY = "The tally clerk, until the pilot leaves.";
 
 const WORDS_AT_KEY = "harbour crane";
@@ -94,8 +95,13 @@ const READ_PLACES: readonly Place[] = [
         .getByRole("textbox", { name: "Document editor" });
       await expect(editor).toContainText(FIRST);
       await expect(editor).toHaveAttribute("contenteditable", "false");
-      await expect(editor.locator("[data-inbox-thread-turn]").getByText(REPLY)).toBeVisible();
-      await expect(editor.locator("[data-inbox-thread-unread]")).toHaveCount(0);
+      await expect(editor.locator("[data-inbox-thread-turn]").getByText(ROOT)).toBeVisible();
+      const foot = inboxPane(page).locator("[data-held-foot]");
+      await openFootConversation(foot);
+      await expect(foot.locator("[data-foot-replies]").getByText(REPLY)).toBeVisible();
+      await expect(
+        inboxPane(page).locator("[data-inbox-thread-unread], [data-foot-line-unread]")
+      ).toHaveCount(0);
       return editor;
     },
   },
@@ -159,7 +165,7 @@ async function seed(): Promise<Seeded> {
   });
   const thread = await createComment(issue.key, {
     anchor: { artifact: "spec", quote: SECOND },
-    body: "Who counts the boxes at night?",
+    body: ROOT,
   });
   await createComment(issue.key, { body: REPLY, reply_to: thread.id }, AGENT);
   await setModelRules([defineRule("the selected words", "What the reader asked about.", [])]);

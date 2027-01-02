@@ -37,6 +37,15 @@ func roomBehind(t *testing.T, service *Service, artifactID string) bool {
 	return cursor.heldThrough() != storedHead(t, service.store, artifactID)
 }
 
+func loadBeforeLock(ctx context.Context, t *testing.T, service *Service, artifactID string) context.Context {
+	t.Helper()
+	loaded, err := loadEdit(ctx, service, artifactID)
+	if err != nil {
+		t.Fatalf("what the edit does before the lock: %v", err)
+	}
+	return loaded
+}
+
 func storedHead(t *testing.T, database *store.Store, artifactID string) int64 {
 	t.Helper()
 	var head int64
@@ -667,7 +676,8 @@ func keptAndFreshRendering(t *testing.T, service *Service, artifactID string) (k
 // room stands behind the head because task B, the other process, appended a browser's deletion of
 // "Second." that the room never took, so the margin write - ProjectMark in a joined transaction, as
 // a reply, a resolve, a reopen and a comment edit run it - forks the stored document (coldFork),
-// which holds that deletion, and publishes into a room that does not. The publish brings the
+// which it loaded while the document was closed and which takes that deletion in, and publishes
+// into a room that does not hold it. The publish brings the
 // margin record and nothing of the fork's text: the room keeps "Second." until the catch-up or its
 // settlement loads it again at the head. A cold fork carries no rendering of the room, so the
 // room's commit note renders the publish as it renders any other update: it records no
@@ -679,12 +689,14 @@ func keptAndFreshRendering(t *testing.T, service *Service, artifactID string) (k
 func TestAMarginWriteFromAColdForkIsRenderedByTheRoomItIsPublishedInto(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
+	closeDocumentRoom(t, pair.taskA, pair.artifactID)
+	loaded := loadBeforeLock(context.Background(), t, pair.taskA, pair.artifactID)
 	classes, room := recordClasses(t, pair.taskA, pair.artifactID)
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	pair.leaveTaskABehindWith(t, 1, bob, withoutTopLevelBlock("Second."))
 	alice := model.Actor{Kind: "user", ID: "alice-on-task-a"}
 	var cold bool
-	if err := joinedWrite(pair.taskA, func(ctx context.Context) error {
+	if err := joinedWriteContext(loaded, pair.taskA, func(ctx context.Context) error {
 		if err := pair.taskA.ProjectMark(ctx, pair.artifactID, "comment-on-task-a", MarkRecord{
 			Kind: "comment", By: "user:alice-on-task-a", CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), Text: "a reply",
 		}, alice); err != nil {
@@ -872,7 +884,7 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 	if err := ledger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit the write while the room loads: %v", err)
 	}
-	if write.unsharedFork() {
+	if write.shadow.unsharedFork() {
 		t.Fatal("the commit installed no shadow for the room whose load was under way, so that room's updates are not measured against the write")
 	}
 	if head := storedHead(t, service.store, artifactID); head != read+1 {

@@ -6,13 +6,17 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type snippetAtBothAddresses struct {
@@ -154,13 +158,61 @@ func TestTheSnippetsReadRefusesABadRequestBeforeGitHubIsAsked(t *testing.T) {
 			if code, text := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_REPOSITORY" || text != want {
 				t.Errorf("answered %d %s, want 400 INVALID_REPOSITORY %s", response.Code, response.Body.String(), want)
 			}
+			if cache := response.Header().Get("Cache-Control"); cache != "private, no-store" {
+				t.Errorf("answered Cache-Control %q, want private, no-store, as the route's description says", cache)
+			}
 			unsigned := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/snippets?"+query, nil, "")
 			if code, _ := testserver.RefusalOf(t, unsigned); unsigned.Code != http.StatusUnauthorized || code != "NO_IDENTITY" {
 				t.Errorf("without a sign-in it answered %d %s, want 401 NO_IDENTITY", unsigned.Code, unsigned.Body.String())
 			}
+			if cache := unsigned.Header().Get("Cache-Control"); cache != "" {
+				t.Errorf("without a sign-in it answered Cache-Control %q, want none, as the route's description says", cache)
+			}
 		})
+	}
+	older := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/repositories/acme%20x/widgets/snippet?"+lines, nil, "alice")
+	if code, _ := testserver.RefusalOf(t, older); older.Code != http.StatusBadRequest || code != "INVALID_REPOSITORY" || older.Header().Get("Cache-Control") != "private, no-store" {
+		t.Errorf("the older address answered %d %s with Cache-Control %q, want 400 INVALID_REPOSITORY with private, no-store", older.Code, older.Body.String(), older.Header().Get("Cache-Control"))
 	}
 	if asked := rig.Github.Since(sent); len(asked) != 0 {
 		t.Errorf("the refused reads asked GitHub %s, want nothing", strings.Join(asked, ", "))
+	}
+}
+
+func TestTheSnippetReadsDeclareEachQueryKeyThatTheyRefuseARequestWithout(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetRig(t)
+	publicProjectNaming(t, rig, "OPEN", apitest.SnippetRepository)
+	ofRepository := apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12)
+	targets := map[string]string{
+		"/api/v1/repositories/{owner}/{repo}/snippet": strings.Replace(ofRepository, "/api/v2", "/api/v1", 1),
+		"/api/v2/repositories/{owner}/{repo}/snippet": ofRepository,
+		"/api/v2/snippets": apitest.SnippetsTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12),
+	}
+	routes := api.ServerRoutesForTest(testserver.DirectServer(rig.Deps))
+	for pattern, target := range targets {
+		t.Run(pattern, func(t *testing.T) {
+			at := slices.IndexFunc(routes, func(route core.ApiRoute) bool { return route.Method == http.MethodGet && route.Pattern == pattern })
+			if at < 0 {
+				t.Fatal("the server serves no such route")
+			}
+			query, err := core.CompileV2Query(routes[at].Query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, field := range query.Fields {
+				address, err := url.Parse(target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				values := address.Query()
+				values.Del(field.Key)
+				address.RawQuery = values.Encode()
+				response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, address.String(), nil, "alice")
+				if refused := response.Code == http.StatusBadRequest; refused != field.Required {
+					t.Errorf("without %s it answers %d %s, and the contract says required: %t", field.Key, response.Code, response.Body.String(), field.Required)
+				}
+			}
+		})
 	}
 }

@@ -20,6 +20,7 @@ export function dispatch_read() {
       "Use issue alone for its summary, or add artifact to summarize one document. Project alone lists documents not attached to an issue. " +
       "Add artifact to project for one document. Use ref to name a specific item. " +
       "Use comment alone to read a comment thread or a direct conversation by its root ID. " +
+      "A message is stored as a comment with the same ID, so comment reads it too. " +
       "Documents lists artifacts. Progress shows completed and total spec checkboxes, including nested ones, and direct children. " +
       "Priority shows the resolved level, with (from KEY) only if inherited. No resolved priority means no line. " +
       "Coverage reports missing checks for marked requirements other than proposals. Once there is a plan, it also reports missing plan tasks. " +
@@ -45,7 +46,8 @@ export function dispatch_read() {
       "Each node gives its kind, state, address, writer, revision where it has one, and words, indented under the node it stands under. " +
       "An ask is open or answered, with the answer. A rejected requirement or check keeps its place, with what stands under it. " +
       "In an issue summary, References and Referenced by list every link set on purpose, and at most the newest 50 mentions each way. " +
-      "Where there are more, a line gives their count and the command for the rest, which uses --references.",
+      "Referenced by also lists each risk and each lens that ends at a part of the issue, such as a check, and gives that part after at. " +
+      "Where there are more mentions, a line gives their count and the command for the rest, which uses --references.",
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z.string().describe("Project key owning the document.").optional(),

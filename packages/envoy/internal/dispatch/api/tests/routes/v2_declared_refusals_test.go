@@ -40,21 +40,20 @@ func writesCode(code apicode.Code) http.HandlerFunc {
 	}
 }
 
-// A handler of a row that the rules of /api/v2 bind that writes a code its row does not
+// A handler of a row, one marked Undecoded included, that writes a code its row does not
 // declare is a violation, reported with the route, the scope it wrote in and the code; and so is
 // one that writes a code only a layer writes, or one the document publishes that its row's columns
 // do not derive. A layer's write outside what the document names for its row is a violation too,
 // and a declared code, the server's own fault, the missing store's DATABASE_UNAVAILABLE and the
 // shutdown's SHUTTING_DOWN, from a handler or a layer, are none. The writer answers a violation as
-// it would have answered it. A row in the plain form, which Undecoded marks, is held to no policy:
-// the same writes record nothing.
+// it would have answered it.
 func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 	t.Parallel()
 
-	declaring := func(plain bool) core.RouteRowForTest {
+	declaring := func(undecoded bool) core.RouteRowForTest {
 		row := testserver.MadeUpRow()
 		row.Refusals = []apicode.Refusal{{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound}}
-		row.Undecoded = plain
+		row.Undecoded = undecoded
 		return row
 	}
 	violation := func(name string, scope apirefusal.Scope, code apicode.Code) apirefusal.Violation {
@@ -64,11 +63,11 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 	t.Run("a handler's write", func(t *testing.T) {
 		t.Parallel()
 		for _, row := range []struct {
-			name    string
-			plain   bool
-			wrote   apicode.Code
-			status  int
-			violate bool
+			name      string
+			undecoded bool
+			wrote     apicode.Code
+			status    int
+			violate   bool
 		}{
 			{"a code the row lacks", false, apicode.NotFound, http.StatusNotFound, true},
 			{"a code only a layer writes", false, apicode.InvalidQuery, http.StatusBadRequest, true},
@@ -78,14 +77,17 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 			{"the shutdown", false, apicode.ShuttingDown, http.StatusServiceUnavailable, false},
 			{"a declared code", false, apicode.IssueNotFound, http.StatusNotFound, false},
 			{"the server's own fault", false, apicode.InternalError, http.StatusInternalServerError, false},
+			{"a document tree of the server's own outside the schema", false, apicode.DocSchemaInternal, http.StatusInternalServerError, false},
 			{"a caller's refusal", false, apicode.Unauthorized, http.StatusUnauthorized, false},
-			{"a code a plain row lacks", true, apicode.NotFound, http.StatusNotFound, false},
-			{"a code only a layer writes on a plain row", true, apicode.InvalidQuery, http.StatusBadRequest, false},
+			{"a code an undecoded row lacks", true, apicode.NotFound, http.StatusNotFound, true},
+			{"a code only a layer writes on an undecoded row", true, apicode.InvalidQuery, http.StatusBadRequest, true},
+			{"a declared code on an undecoded row", true, apicode.IssueNotFound, http.StatusNotFound, false},
+			{"a document tree of the server's own outside the schema, on an undecoded row", true, apicode.DocSchemaInternal, http.StatusInternalServerError, false},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
 				name := strings.NewReplacer(" ", "-", "'", "", ",", "").Replace(row.name)
-				route, mux := probeRoute(t, declaring(row.plain), name, writesCode(row.wrote))
+				route, mux := probeRoute(t, declaring(row.undecoded), name, writesCode(row.wrote))
 				response := apitest.TokenRequest(t, mux, http.MethodGet, "/api/v2/probe-"+name, nil, "agent-token", "")
 				testserver.TakeHeldV2RefusalsOf(http.MethodGet, "/api/v2/probe-"+name)
 				if response.Code != row.status {
@@ -106,10 +108,10 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 	t.Run("a layer's write", func(t *testing.T) {
 		t.Parallel()
 		for _, layer := range []struct {
-			name    string
-			plain   bool
-			wrote   apicode.Code
-			violate bool
+			name      string
+			undecoded bool
+			wrote     apicode.Code
+			violate   bool
 		}{
 			{"a code outside what the document names", false, apicode.FileStoreUnavailable, true},
 			{"a code the document names", false, apicode.QueryKeyUnknown, false},
@@ -117,12 +119,14 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 			{"a code the document leaves out on purpose", false, apicode.OriginRefused, false},
 			{"the missing store", false, apicode.DatabaseUnavailable, false},
 			{"the shutdown", false, apicode.ShuttingDown, false},
-			{"any code on a plain row", true, apicode.FileStoreUnavailable, false},
+			{"a code outside what the document names for an undecoded row", true, apicode.FileStoreUnavailable, true},
+			{"a code the document names for an undecoded row", true, apicode.AsOfNotServed, false},
+			{"a code of the query decoder on an undecoded row, which has none", true, apicode.QueryKeyUnknown, true},
 		} {
 			t.Run(layer.name, func(t *testing.T) {
 				t.Parallel()
-				name := "layer-" + strings.NewReplacer(" ", "-").Replace(layer.name)
-				row := declaring(layer.plain)
+				name := "layer-" + strings.NewReplacer(" ", "-", "'", "", ",", "").Replace(layer.name)
+				row := declaring(layer.undecoded)
 				row.Versions, row.Pattern = routing.OnlyV2, "/probe-"+name
 				route := requestkit.MountRowForTest(row)[0]
 				mux := http.NewServeMux()

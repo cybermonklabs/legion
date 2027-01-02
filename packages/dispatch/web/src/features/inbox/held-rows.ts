@@ -1,0 +1,44 @@
+import { issueFieldWrite } from "../issue/issue-field-writes";
+import { ofKind } from "../writes/write-kind";
+import { isLive, type Write } from "../writes/write-rows";
+import type { InboxGroup } from "./grouping";
+
+/** `bands` with an empty band for each key of `kept` that none of them has, headed as the reader
+ *  last saw it (`previous`, the bands as last drawn) and drawn after the nearest band before it
+ *  there that is still drawn: the band a write out keeps its row in, or the reader's hand keeps
+ *  a moved or dropped row in, once every other row the list holds has left it. */
+export function withHeldBands(
+  bands: readonly InboxGroup[],
+  kept: ReadonlySet<string>,
+  previous: readonly Omit<InboxGroup, "rows">[]
+): readonly InboxGroup[] {
+  let drawn = bands;
+  for (const [at, heading] of previous.entries()) {
+    if (!kept.has(heading.key) || drawn.some(({ key }) => key === heading.key)) continue;
+    let after = -1;
+    for (let index = at - 1; index >= 0 && after === -1; index -= 1) {
+      const before = previous[index];
+      after = before === undefined ? -1 : drawn.findIndex(({ key }) => key === before.key);
+    }
+    drawn = [...drawn.slice(0, after + 1), { ...heading, rows: [] }, ...drawn.slice(after + 1)];
+  }
+  return drawn;
+}
+
+/** The issue of a Priority pick made on this page, or undefined for any other write: only such a
+ *  pick can take a row on the reader's behalf, and a resumed write has no press on this page to
+ *  hand on. */
+export function priorityPickHere(write: Write): string | undefined {
+  const pick = ofKind(write, issueFieldWrite);
+  return pick?.detail.field === "priority" && !pick.resumed ? pick.detail.issueKey : undefined;
+}
+
+/** The issues of the Priority picks made on this page that are still out (`priorityPickHere`). */
+export function priorityPicksOut(writes: readonly Write[]): string[] {
+  const issues = new Set<string>();
+  for (const write of writes) {
+    const issue = isLive(write) ? priorityPickHere(write) : undefined;
+    if (issue !== undefined) issues.add(issue);
+  }
+  return [...issues].sort();
+}

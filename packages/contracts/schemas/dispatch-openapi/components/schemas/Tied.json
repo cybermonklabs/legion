@@ -1,0 +1,26 @@
+{
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "outcome": {
+      "enum": [
+        "passed",
+        "not_made",
+        "forced"
+      ],
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "refusal_unknown": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "id",
+    "outcome"
+  ],
+  "type": "object"
+}

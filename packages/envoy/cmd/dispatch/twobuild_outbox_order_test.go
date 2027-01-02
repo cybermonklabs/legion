@@ -5,13 +5,30 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func requireStoredCommentsOfBothBuilds(t *testing.T, js natsgo.JetStreamContext, head uint64, database *store.Store, issue string, count int, destinations ...commentDestination) {
+	t.Helper()
+	want, stored := readStoredComments(t, js, head, database, issue, count, destinations...)
+	withoutProject := contracts.LegacyDispatchIssueSubject(issue, "comment.created")
+	sent := stored[withoutProject]
+	if inOrder := slices.DeleteFunc(slices.Clone(want), func(comment string) bool { return !slices.Contains(sent, comment) }); !slices.Equal(sent, inOrder) {
+		t.Errorf("%s holds %v, want each comment there once in order %v", withoutProject, sent, inOrder)
+	}
+	delete(stored, withoutProject)
+	requireCommentsOnTheirSubjects(t, want, stored, issue, destinations...)
+}
 
 // TestOneIssuesCommentsAreStoredOnceInOrderThroughARollAndItsRollback witnesses writes from
 // both builds waiting on the same owner lock before either may commit. At each graceful handover,
@@ -74,8 +91,7 @@ func TestOneIssuesCommentsAreStoredOnceInOrderThroughARollAndItsRollback(t *test
 			}
 		}
 		waitForEveryEventPublished(t, builds.database)
-		requireStoredComments(t, js, head, builds.database, issue, written, route)
-		requireFaultCompatibility(t, builds.database, issue)
+		requireStoredCommentsOfBothBuilds(t, js, head, builds.database, issue, written, route)
 
 		held := lockIssue(t, builds.database, issue)
 		answer := beginWrite(to)
@@ -90,8 +106,7 @@ func TestOneIssuesCommentsAreStoredOnceInOrderThroughARollAndItsRollback(t *test
 		written++
 		commentEvent(t, builds, to, issue, fmt.Sprintf("Comment %d.", written))
 		waitForEveryEventPublished(t, builds.database)
-		requireStoredComments(t, js, head, builds.database, issue, written, route)
-		requireFaultCompatibility(t, builds.database, issue)
+		requireStoredCommentsOfBothBuilds(t, js, head, builds.database, issue, written, route)
 	}
 	handOver(previous, current)
 	handOver(current, builds.startPrevious(t, nil))

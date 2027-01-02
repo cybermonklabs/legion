@@ -167,7 +167,6 @@ func TestMigrateChildrenSelectApplicationName(t *testing.T) {
 				options.Env[name] = value
 			}
 			const application = "dispatch-migrate-child-identity"
-			options.Env["DISPATCH_TEST_HOOKS"] = "1"
 			command := releaseCommand(t, namedApplication(options.Env, application), row.args...)
 			command.Dir = options.Dir
 			process := cmdtest.Start(t, row.name, command)

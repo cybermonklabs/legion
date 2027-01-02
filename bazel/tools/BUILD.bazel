@@ -4,17 +4,17 @@ load("//bazel/go:module_command.bzl", "go_module_command")
 load("//bazel/go:sdk_command.bzl", "go_sdk_command")
 load("//bazel/go:stdlib_cache.bzl", "go_cgo_stdlib_cache", "go_stdlib_cache")
 load(":defs.bzl", "go_sdk_tool", "linux_tool", "tool_harness_test")
-load(":envoy_strace.bzl", "envoy_strace")
 load(":quint_home.bzl", "quint_home")
+load(":strace.bzl", "strace")
 
 exports_files(
     [
         "alpine-tools.lock.json",
         "bun-checkout.sh",
-        "envoy-strace/source.json",
         "go-module-pinned.sh",
         "pins.yaml",
         "race_memory.py",
+        "strace-build/source.json",
         "tools.MODULE.bazel",
         "test-docker.sh",
         "with-tools.sh",
@@ -83,6 +83,7 @@ filegroup(
     srcs = [":go_cgo_stdlib_cache"],
     output_group = "zig_cache",
     visibility = [
+        "//bazel:__pkg__",
         "//bazel/go:__pkg__",
         "//packages/envoy/scripts:__pkg__",
         "//tools/models:__subpackages__",
@@ -186,6 +187,13 @@ linux_tool(
 )
 
 linux_tool(
+    name = "curl",
+    repository = "alpine_tools",
+    row = False,
+    target = "curl",
+)
+
+linux_tool(
     name = "zig",
     repository = "zig",
     row = False,
@@ -199,14 +207,14 @@ linux_tool(
     target = "lib",
 )
 
-envoy_strace(
-    name = "envoy_strace",
+strace(
+    name = "strace",
     patches = [
-        "envoy-strace/hex-table.patch",
-        "envoy-strace/ioctl-const.patch",
-        "envoy-strace/next-event.patch",
-        "envoy-strace/sched-attr.patch",
-        "envoy-strace/sigreturn-unused.patch",
+        "strace-build/hex-table.patch",
+        "strace-build/ioctl-const.patch",
+        "strace-build/next-event.patch",
+        "strace-build/sched-attr.patch",
+        "strace-build/sigreturn-unused.patch",
     ],
     target = select({
         "@rules_go//go/platform:linux_arm64": "aarch64-linux-gnu",
@@ -231,6 +239,12 @@ alias(
     name = "nats_server_2_15_4",
     actual = "@com_github_nats_io_nats_server_v2//:v2",
     visibility = ["//visibility:public"],
+)
+
+linux_tool(
+    name = "nats_server_2_15_4_published",
+    repository = "nats_server_2_15_4_published",
+    target = "nats-server",
 )
 
 linux_tool(
@@ -476,8 +490,6 @@ linux_tool(
     target = "yq",
 )
 
-# codegraph on a test's PATH (the codegraph tool of defs.bzl): codegraph-cli.sh with this launcher's
-# own runfiles path and the runfiles path of the CodeGraph CLI's declared install written in.
 genrule(
     name = "codegraph",
     srcs = [

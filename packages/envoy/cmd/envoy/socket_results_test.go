@@ -21,6 +21,8 @@ var socketLeaves = map[string][]string{
 	"session view --self":  {"session", "view", "--self"},
 }
 
+var socketLocalWrites = map[string]bool{"topic follow": true, "topic unfollow": true, "topic unfollow --all": true, "role claim": true}
+
 func hasMember(value any, name string) bool {
 	switch v := value.(type) {
 	case map[string]any:
@@ -75,8 +77,12 @@ func TestSocketResultsHaveNoUpdatedAtAndReadNoListener(t *testing.T) {
 					}
 				}
 				expectNothingSent(t, r)
-				if reads := len(r.SocketRequests("/session")); reads != 2 {
-					t.Errorf("%d socket session reads for two calls; want one each", reads)
+				want := 2
+				if socketLocalWrites[name] {
+					want = 4
+				}
+				if reads := len(r.SocketRequests("/session")); reads != want {
+					t.Errorf("%d socket session reads for two calls; want %d: one for each read, and for each local write the pin and the write's own read (B02)", reads, want)
 				}
 			})
 		}

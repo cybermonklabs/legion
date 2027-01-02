@@ -1,0 +1,11 @@
+{
+  "ENVELOPE_URGENCIES": [
+    "[\"low\",\"med\",\"high\",\"blocking\"]"
+  ],
+  "EXPECTS_REPLY_VALUES": [
+    "[false,\"optional\",\"required\"]"
+  ],
+  "SLACK_POST_TEXT_MAX": [
+    "4000"
+  ]
+}

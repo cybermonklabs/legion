@@ -6,6 +6,7 @@ go_library(
         "broker.go",
         "cases.go",
         "server.go",
+        "transport.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerclient/listenerclienttest",
     visibility = ["//visibility:public"],

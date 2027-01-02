@@ -118,7 +118,7 @@ func isDirectNameOf(sessionID, topic string) bool {
 func agentName(topic string) string {
 	rest := strings.TrimPrefix(topic, agentTopicPrefix)
 	project, name, found := strings.Cut(rest, ".")
-	if found && (project == noProject || project == "*" || projectKeyPattern.MatchString(project)) {
+	if found && (project == noProject || project == "*" || projectKeyPattern().MatchString(project)) {
 		return name
 	}
 	return rest

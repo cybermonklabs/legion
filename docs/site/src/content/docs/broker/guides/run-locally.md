@@ -367,11 +367,11 @@ standard output stays one row per login or grant for a script.
 `machine list` shows your own machines' logins and your pods' logins alone; Dispatch's
 machine-login page also lists every service's. `agent-secrets grant revoke <grant id>` ends a
 grant there, and `agent-secrets machine revoke <credential id>` one of your logins.
-When a launcher key or the helper identifies a session, or `agent-secrets` names one of its own
-([which session it names](/legion/broker/guides/revoke-a-session/#revoke-a-grant-from-your-shell)),
-`grant revoke` uses the same route as `agent-secrets revoke`. That route ends a grant only for
-the same enrollment and, when known, the same session. Inside the helper's registered process
-tree, `machine list`, `machine revoke` and `grant list` are refused `IN_SESSION`:
+When a launcher key or the helper identifies a session, or `OMP_SESSION_ID`, `ENVOY_SESSION_ID`,
+`CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID` is nonempty, `grant revoke` uses the same route as
+`agent-secrets revoke`. That route ends a grant only for the same enrollment and, when known, the
+same session. Inside the helper's registered process tree, `machine list`, `machine revoke`
+and `grant list` are refused `IN_SESSION`:
 
 ```console
 $ agent-secrets machine list
@@ -532,7 +532,7 @@ naming up to 50,000 tokens, each answered at its position as the scalar route an
 illustrative example, not a captured one. An active answer carries `valid_for`: the whole seconds
 a reader may act on it, counted from its own send of the introspection, at most 6, and fewer when
 the token's `exp` or the person's `not_held_until` comes sooner.
-`authority` states what the token may do; `docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md` describes it.
+`authority` states what the token may do; `packages/envoy/internal/cipher/oauthwire/authority.go` describes it.
 Its last member is `"member":"full"` or `"member":"limited"` where the token request carried `envoy_member=true`; this one did not:
 
 ```console

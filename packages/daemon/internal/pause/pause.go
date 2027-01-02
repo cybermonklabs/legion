@@ -1,6 +1,7 @@
 package pause
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -212,6 +213,10 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 			return err
 		}
 		held, err = s.records.MarkPauseHeldRows(ctx, tx, s.project, pause.ID, s.now())
+		if err != nil {
+			return err
+		}
+		held, err = AppendHeldTaskStarts(ctx, tx, held, pause.ID, s.now())
 		return err
 	}, OwedStart: OwedStartRow}
 	var resumed store.Resumed
@@ -247,6 +252,27 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 		s.effects.Resumed(ctx, ended, resumed.Launches)
 	}
 	return ended, held, nil
+}
+
+// AppendHeldTaskStarts adds the native starts to the held outbox rows for the pause.
+func AppendHeldTaskStarts(ctx context.Context, tx pgx.Tx, held []record.PauseHeldRow, id int64, now time.Time) ([]record.PauseHeldRow, error) {
+	starts, err := store.PauseTaskStartsTx(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	for _, start := range starts {
+		held = append(held, record.PauseHeldRow{
+			OutboxRow:     record.OutboxRow{ID: start.ID, Kind: record.OutboxKindSupervise, Issue: start.Issue, NextAt: start.Since},
+			Claim:         start.Claim,
+			WaitedSeconds: max(0, int64(now.Sub(start.Since).Seconds())),
+		})
+	}
+	if len(starts) > 0 {
+		slices.SortFunc(held, func(a, b record.PauseHeldRow) int {
+			return cmp.Or(a.NextAt.Compare(b.NextAt), cmp.Compare(a.ID, b.ID))
+		})
+	}
+	return held, nil
 }
 
 func (s *Service) logResumed(ended store.Pause, held []record.PauseHeldRow) {

@@ -55,9 +55,13 @@ Slack, for slack message send, slack-poster serve and mcp serve's slack_post:
   PATH                              Directories where slack message send finds agent-secrets.
   DISPATCH_URL                      Dispatch's API address; with another DISPATCH_PUBLIC_URL, a link to its host is refused.
   DISPATCH_PUBLIC_URL               Dispatch's public address; see DISPATCH_URL.
-  HTTPS_PROXY, https_proxy          Proxy of slack-poster serve's https calls; the lower-case name first.
-  HTTP_PROXY, http_proxy            Proxy of slack-poster serve's http calls; the lower-case name first.
-  NO_PROXY, no_proxy                Hosts slack-poster serve calls without a proxy; the lower-case name first.
+
+Network and temporary files, read by Go's standard library:
+  HTTP_PROXY, http_proxy            Proxy of listener and broker calls over http.
+  HTTPS_PROXY, https_proxy          Proxy of listener and broker calls over https.
+  NO_PROXY, no_proxy                Hosts that skip the proxy. A loopback listener never uses one.
+  TMPDIR                            Directory of the file that holds a !command bearer's output; unset, /tmp.
+slack-poster serve reads the three proxy pairs too, for its calls to Slack, the lower-case name first.
 
 ENVOY_CREDENTIAL_COMMAND and ENVOY_MAX_TIME, settings of the shell script, are not read.`
 

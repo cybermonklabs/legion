@@ -36,7 +36,6 @@ export const FANOUT_INCOMPLETE_REASONS = [
   "list_unresolved",
   "private_list_unreadable",
   "private_list_unsynced",
-  "private_list_stale",
 ] as const;
 export type FanoutIncompleteReason = (typeof FANOUT_INCOMPLETE_REASONS)[number];
 export const FANOUT_REFUSAL_CODES = ["bad_request", "answer_too_large"] as const;
@@ -607,7 +606,7 @@ export const FANOUT_WIRE_FORMS = {
       name: "before",
       go: "Before",
       kind: "prior_id",
-      doc: "The loss value before it, empty at the first draw and where a rebuild of the key finds no copy that carries an older stream's value.",
+      doc: "The loss value before it, empty at the first draw and where a rebuild of the key finds no copy that carries an older stream's value, or proves the present value where the log lost messages between the two.",
     },
     {
       name: "through",

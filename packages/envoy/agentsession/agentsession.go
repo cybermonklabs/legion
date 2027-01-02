@@ -72,6 +72,15 @@ var harnessNames = map[string]Harness{
 
 var commLengths = []int{15, 16}
 
+// SessionVariables are the variables that name the session of an agent session under harness, in
+// the order Detect reads them; for an empty harness, every such variable.
+func SessionVariables(harness Harness) []string {
+	if harness == "" {
+		return slices.Clone(unreadOrder)
+	}
+	return append(append([]string{EnvoySessionVar}, ownVariables[harness]...), DispatchVar)
+}
+
 var ownVariables = map[Harness][]string{
 	OhMyPi:     {OhMyPiSessionVar},
 	ClaudeCode: {ClaudeSessionVar},
@@ -161,7 +170,7 @@ func Detect(lookup Lookup, ancestry Ancestry) Detection {
 	case harness != "":
 		d.Harness, d.HarnessPID, d.Agent = harness, pid, true
 		d.Reason = fmt.Sprintf("%s (pid %d) is the nearest harness ancestor", harness, pid)
-		name, id, passed := firstSession(lookup, append(append([]string{EnvoySessionVar}, ownVariables[harness]...), DispatchVar))
+		name, id, passed := firstSession(lookup, SessionVariables(harness))
 		if id != "" {
 			d.Session, d.ReplyAddress = id, id
 			d.Reason += "; the session is " + name + " " + id

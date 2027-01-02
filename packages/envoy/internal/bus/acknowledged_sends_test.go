@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -21,10 +22,10 @@ func TestEachAcknowledgedSendIsObservedOnceWithItsRoundTrip(t *testing.T) {
 	client := batchClient(t, proxy.URL())
 	var mu sync.Mutex
 	var observed []time.Duration
-	client.ObserveAcknowledgedSends(func(elapsed time.Duration) {
+	client.ObserveSends(func(send bus.AcknowledgedSend) {
 		mu.Lock()
 		defer mu.Unlock()
-		observed = append(observed, elapsed)
+		observed = append(observed, send.RoundTrip)
 	})
 	items := batchItems(10)
 	w := client.WindowUntil(nil)
@@ -53,7 +54,7 @@ func TestEachAcknowledgedSendIsObservedOnceWithItsRoundTrip(t *testing.T) {
 	}
 }
 
-func TestTheDetailedObserverNamesEachSendAndTheOldOneLeavesRequestsOut(t *testing.T) {
+func TestTheObserverNamesEachSendAndANewOneTakesItsPlace(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	client := batchClient(t, url)
@@ -99,11 +100,15 @@ func TestTheDetailedObserverNamesEachSendAndTheOldOneLeavesRequestsOut(t *testin
 		t.Fatalf("observed %+v, want %+v: a publish, a batch's first message and its commit, and a request, each once", got, want)
 	}
 
-	var durations int
-	client.ObserveAcknowledgedSends(func(time.Duration) {
+	var requests, publishes int
+	client.ObserveSends(func(send bus.AcknowledgedSend) {
 		mu.Lock()
 		defer mu.Unlock()
-		durations++
+		if send.Request {
+			requests++
+		} else {
+			publishes++
+		}
 	})
 	request("second")
 	if err := testwait.Receive(t, "the publish beside it", client.WindowUntil(nil).PublishAsync(numberedEnvelope(items[0].Topic, 300))); err != nil {
@@ -111,7 +116,86 @@ func TestTheDetailedObserverNamesEachSendAndTheOldOneLeavesRequestsOut(t *testin
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if durations != 1 || len(sends) != len(want) {
-		t.Fatalf("the duration observer took %d sends and the one it replaced holds %d, want 1, the publish alone, and %d", durations, len(sends), len(want))
+	if requests != 1 || publishes != 1 || len(sends) != len(want) {
+		t.Fatalf("the new observer took %d requests and %d publishes and the one it replaced holds %d sends, want 1, 1 and %d", requests, publishes, len(sends), len(want))
+	}
+}
+
+func TestAnAcknowledgementIsTimedWhenTheBusReadsIt(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	proxy := testnats.StartProxy(t, url)
+	window := clocktest.New(time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC))
+	client := batchClient(t, proxy.URL(), bus.WithWindowClock(window))
+	client.ObserveSends(func(bus.AcknowledgedSend) { window.Advance(7 * time.Second) })
+	w := client.WindowUntil(nil)
+	items := batchItems(7)
+	holder := contracts.LegacyAgentSubject("ses_acknowledged_at")
+	for i, row := range []struct {
+		name string
+		send func() <-chan error
+	}{
+		{"a publish", func() <-chan error { return w.PublishAsync(items[0]) }},
+		{"a stored publish", func() <-chan error {
+			return w.PublishStoredAsync(items[1].Topic, items[1], bus.StoredMsgID(items[1]), nil)
+		}},
+		{"a request", func() <-chan error {
+			return w.Request(holder, items[2], bus.RequestOptions{MsgID: bus.ForwardMsgID("acknowledged-at", holder), Timeout: time.Hour})
+		}},
+	} {
+		held := proxy.WithholdPublishAck(bus.Stream, uint64(i+1))
+		t.Cleanup(held.Release)
+		answer := row.send()
+		testwait.Receive(t, "the acknowledgement of "+row.name+" to be held", held.Held())
+		if got := w.AcknowledgedAt(answer); !got.IsZero() {
+			t.Fatalf("%s with no answer yet has the time %v, want none", row.name, got)
+		}
+		window.Advance(3 * time.Second)
+		read := window.Now()
+		held.Release()
+		testwait.Until(t, "the answer of "+row.name, func() (int, bool) { return len(answer), len(answer) == 1 })
+		window.Advance(20 * time.Second)
+		if err := <-answer; err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		if got := w.AcknowledgedAt(answer); !got.Equal(read) {
+			t.Errorf("%s has the time %v, want %v, when the bus read its acknowledgement", row.name, got, read)
+		}
+	}
+
+	batch := items[3:]
+	last := len(batch) - 1
+	held := proxy.WithholdPublishAck(bus.Stream, uint64(len(items)))
+	t.Cleanup(held.Release)
+	sends := w.PublishBatchAsync(t.Context(), bus.AsPublished(batch))
+	testwait.Receive(t, "the answer to the batch's commit to be held", held.Held())
+	if got := w.AcknowledgedAt(sends.Answers[last]); !got.IsZero() {
+		t.Fatalf("the batch's last item has the time %v before the commit's answer, want none", got)
+	}
+	window.Advance(3 * time.Second)
+	commit := window.Now()
+	held.Release()
+	requireBatchCovered(t, testwait.Receive(t, "the batch's outcome", sends.Outcome), len(batch))
+	window.Advance(20 * time.Second)
+	for i, answer := range sends.Answers {
+		if err := <-answer; err != nil {
+			t.Fatalf("item %d of the batch: %v", i, err)
+		}
+	}
+	for i, answer := range sends.Answers[:last] {
+		if got := w.AcknowledgedAt(answer); got.IsZero() || got.After(commit) {
+			t.Errorf("item %d of the batch has the time %v, want one no later than %v, when the bus read the commit's answer", i, got, commit)
+		}
+	}
+	if got := w.AcknowledgedAt(sends.Answers[last]); !got.Equal(commit) {
+		t.Errorf("the batch's last item has the time %v, want %v, when the bus read the commit's answer", got, commit)
+	}
+
+	refused := w.PublishAsync(numberedEnvelope(uncapturedTopic, 100))
+	if err := <-refused; err == nil {
+		t.Fatal("the bus took a publish that the stream does not capture")
+	}
+	if got := w.AcknowledgedAt(refused); !got.IsZero() {
+		t.Errorf("a refused publish has the time %v, want none", got)
 	}
 }

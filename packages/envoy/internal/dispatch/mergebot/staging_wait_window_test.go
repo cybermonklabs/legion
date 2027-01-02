@@ -41,6 +41,11 @@ func TestAPullRequestThatWaitsForItsNextStagingHoldsNoOther(t *testing.T) {
 		}
 		return botMembers(g)
 	}
+	stalled := func(number int, head, ago string) {
+		w.h.Exec(`insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, verdict, ended_at)
+			values ($1, gen_random_uuid(), gen_random_uuid(), 'b', jsonb_build_array(jsonb_build_object('number', $2::int, 'head', $3::text)), '[]', 'stalled', now() - $4::text::interval)`,
+			mergewindowtest.Repo, number, head, ago)
+	}
 	check := func(step string, second mergewindow.VerdictKind, members ...int) {
 		t.Helper()
 		w.h.Pass()
@@ -51,14 +56,18 @@ func TestAPullRequestThatWaitsForItsNextStagingHoldsNoOther(t *testing.T) {
 
 	check("both are ready", mergewindow.Held, 1)
 
-	w.h.Exec(`insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, verdict, ended_at)
-		values ($1, gen_random_uuid(), gen_random_uuid(), 'b', jsonb_build_array(jsonb_build_object('number', 1, 'head', $2::text)), '[]', 'stalled', now() - interval '29 minutes')`,
-		mergewindowtest.Repo, w.head)
+	stalled(1, w.head, "29 minutes")
 	check("#1 waits", mergewindow.Free, 2)
 
 	w.h.Exec(`update merge_bot_stagings set ended_at = ended_at - interval '2 minutes'`)
 	if got := group(); !slices.Equal(got, []int{2}) {
 		t.Fatalf("the wait of #1 ended and the window has not judged again: the group holds %v; want #2 alone, since #1 conflicts with it", got)
 	}
-	check("the wait ended", mergewindow.Held, 1)
+	stalled(2, head, "1 minute")
+	if got := group(); len(got) != 0 {
+		t.Fatalf("#2 waits too and the window has not judged again: the group holds %v; want none, since the window judged without #1", got)
+	}
+
+	w.h.Exec(`update merge_bot_stagings set ended_at = now() - interval '31 minutes'`)
+	check("both waits ended", mergewindow.Held, 1)
 }

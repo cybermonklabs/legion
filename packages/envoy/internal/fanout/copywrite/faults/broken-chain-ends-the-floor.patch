@@ -1,11 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -475,7 +475,7 @@
- 			return nil, nil, err
+@@ -519,7 +519,7 @@
+ 			return nil, err
  		}
  		if !strings.HasPrefix(raw.Subject, session) {
--			return nil, nil, errors.New("copywrite: mailbox chain reached another session; recovery is required")
-+			return floor, gaps, nil
+-			return nil, errors.New("copywrite: mailbox chain reached another session; recovery is required")
++			return floor, nil
  		}
  		if entry, err = storedResult(raw); err != nil {
- 			return nil, nil, err
+ 			return nil, err

@@ -129,7 +129,6 @@ static_binaries(
         "//packages/envoy/cmd/cipher-helper": "agent-secrets-helper",
         "//packages/envoy/cmd/cipherd": "envoy-broker",
         "//packages/envoy/cmd/dispatch": "envoy-dispatch",
-        "//packages/envoy/cmd/envoy:envoy_refgen": "envoy-refgen",
     },
 )
 
@@ -186,6 +185,15 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/accesslog:__pkg__",
+    ],
+)
+
+exports_files(
+    [
+        "src/content/docs/dispatch/server/ask-comparison.md",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/asks/compare:__pkg__",
     ],
 )
 

@@ -286,7 +286,7 @@ func waitForTheCensusOutbox(t *testing.T, server *dispatchProcess, databaseURL s
 		var delivered, published bool
 		if err := conn.QueryRow(ctx, `
 			select exists (select 1 from comment_deliveries where session_id = $1 and state = 'sent'),
-			       exists (select 1 from events where type = 'issue.updated'
+			       exists (select 1 from event_delivery where type = 'issue.updated'
 			               and payload->>'route' = $2 and published_at is not null)
 		`, censusReached, "role:"+censusRole).Scan(&delivered, &published); err != nil {
 			t.Fatalf("read the delivery to %s and the route to %s: %v", censusReached, censusRole, err)
@@ -507,7 +507,7 @@ func waitForTheRouteToPublish(t *testing.T, server *dispatchProcess, databaseURL
 		reads++
 		var published bool
 		if err := conn.QueryRow(reading, `
-			select exists (select 1 from events where type = 'issue.updated' and issue_key = $1
+			select exists (select 1 from event_delivery where type = 'issue.updated' and issue_key = $1
 			               and payload->>'route' = $2 and published_at is not null)
 		`, issue, route).Scan(&published); err != nil {
 			t.Fatalf("read the publication of the route of %s to %s: %v", issue, route, err)
@@ -597,7 +597,7 @@ func storeAgainstInventory(t *testing.T, ctx context.Context, databaseURL string
 		       ), '') as authored_by,
 		       coalesce((
 		           select a.id::text from artifacts a where a.ref_key = (
-		               select held.to_id from graph_tuples held
+		               select held.to_id from (`+storetest.StatedRowsSQL+`) held
 		               where held.from_kind = n.kind and held.from_id = n.id
 		                 and held.kind in ('in_document', 'owned_by') and held.to_kind = 'artifact'
 		               order by held.seq desc limit 1
@@ -769,7 +769,7 @@ func projectionRowsAgainstTheirTuples(t *testing.T, ctx context.Context, databas
 		}
 		compared[want.kind]++
 		if slices.ContainsFunc(current, func(tuple graphstore.Tuple) bool {
-			return tuple.Kind == want.tupleKind && tuple.ToKind == want.toKind && tuple.ToID == want.toID
+			return tuple.Name() == want.tupleKind && tuple.ToKind == want.toKind && tuple.ToID == want.toID
 		}) {
 			continue
 		}
@@ -834,7 +834,10 @@ func censusBlockTuples(t *testing.T, ctx context.Context, conn *pgx.Conn) []proj
 	t.Helper()
 	rows, err := conn.Query(ctx, `
 		select d.node_kind, d.node_address, a.ref_key,
-		       case when d.parent_block_id is null then '' else a.ref_key || '#' || d.parent_block_id end
+		       case when d.parent_block_id is null then '' else a.ref_key || '#' || d.parent_block_id end,
+		       exists (
+		           select 1 from (`+storetest.PlacementRowsSQL+`) given
+		           where given.from_id = d.node_address and given.kind = '`+graphstore.TupleInDocument+`')
 		from document_blocks d join artifacts a on a.id = d.artifact_id
 		where d.node_kind is not null and d.node_address is not null
 		order by d.node_address
@@ -846,7 +849,8 @@ func censusBlockTuples(t *testing.T, ctx context.Context, conn *pgx.Conn) []proj
 	var wanted []projectedTuple
 	for rows.Next() {
 		var nodeKind, address, document, parent string
-		if err := rows.Scan(&nodeKind, &address, &document, &parent); err != nil {
+		var joinedByPlacement bool
+		if err := rows.Scan(&nodeKind, &address, &document, &parent, &joinedByPlacement); err != nil {
 			t.Fatalf("scan a block row: %v", err)
 		}
 		states := func(kind, toKind, toID string) {
@@ -855,7 +859,9 @@ func censusBlockTuples(t *testing.T, ctx context.Context, conn *pgx.Conn) []proj
 				tupleKind: kind, toKind: toKind, toID: toID,
 			})
 		}
-		states(refs.TupleInDocument, "artifact", document)
+		if !joinedByPlacement {
+			states(graphstore.TupleInDocument, "artifact", document)
+		}
 		if parent == "" {
 			states(graphstore.TuplePartOf, "artifact", document)
 			continue

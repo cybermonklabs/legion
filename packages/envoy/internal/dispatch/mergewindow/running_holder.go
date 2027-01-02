@@ -10,8 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/dispatchsettings"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 type RunningHolderLimits map[string]time.Duration
@@ -41,7 +41,7 @@ func parseRunningHolderLimits(raw string, repos []string, listed bool) (RunningH
 		switch {
 		case err != nil || limit < time.Minute:
 			return nil, fmt.Errorf("entry %q: the limit must be a Go duration of at least 1m, such as 90m", entry)
-		case !listed && conflicts.CheckRepo(repo) != nil:
+		case !listed && dispatchsettings.CheckRepo(repo) != nil:
 			return nil, fmt.Errorf("entry %q: %s is not a GitHub owner/name", entry, repo)
 		case listed && !slices.Contains(repos, repo):
 			return nil, fmt.Errorf("entry %q: %s is not one of the merge window's repositories", entry, repo)
@@ -95,10 +95,7 @@ func RunningHolder(pr PullRequest, base string, producer AdmissionProducer, poli
 			if name == checknames.DispatchVerificationCheck && producer.DispatchApp > 0 && !slices.Contains(pins, producer.DispatchApp) {
 				pins = append(slices.Clone(pins), producer.DispatchApp)
 			}
-			own := int64(0)
-			if producer.ownsName(name) {
-				own = producer.App
-			}
+			own := producer.ownApp(name)
 			sets := []*GitHubReadinessChecks{head}
 			if slices.ContainsFunc(merge.Contexts, func(c GitHubCheckEvidence) bool { return c.Name == name }) {
 				sets = []*GitHubReadinessChecks{merge}

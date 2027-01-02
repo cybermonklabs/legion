@@ -1,8 +1,16 @@
 import { randomUUID } from "node:crypto";
+import {
+  type HandledIdentity,
+  HandledIdentitySchema,
+  isSameAttempt,
+} from "@legion/envoy-client/host/identity";
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
 import { type EnvoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
+import { type StoredFacts, storedFacts, storedTag, stringField } from "@legion/pi-shared/read-once";
 import { shorterInterval } from "@legion/pi-shared/shorter-interval";
+import { savedPosts } from "./host-records";
+import { ENVOY_MESSAGE } from "./missed-messages";
 
 export const STARTUP_CARD_CAP_MS = 30_000;
 
@@ -53,6 +61,7 @@ export interface CardWakeDeps {
   readonly isOwnSession: (session: string) => boolean;
   readonly startupTurnCapMs?: number | undefined;
   readonly record?: ((step: CardWakeStep) => void) | undefined;
+  readonly cardTypes?: readonly string[] | undefined;
 }
 
 export type CardWakeStep =
@@ -124,24 +133,110 @@ export function unreadCards(
   return unread + unplaced.size;
 }
 
+const PROGRAM_STOPPED = "Previous OMP process exited before completing the turn.";
+const PERSON_INTERRUPTED = "Interrupted by user";
+
+const isPromptRun = (context: Pick<CardWakeContext, "mode"> | undefined): boolean =>
+  context?.mode === "print" || context?.mode === "json";
+
+const field = (holder: unknown, key: string): unknown =>
+  typeof holder === "object" && holder !== null ? Reflect.get(holder, key) : undefined;
+
+const PROGRAM_ENTRIES = ["session_exit", "session_activation"];
+
+function isProgramStopping(before: readonly unknown[]): boolean {
+  const last = before.findLast((entry) =>
+    PROGRAM_ENTRIES.includes(stringField(entry, "customType") ?? "")
+  );
+  return stringField(last, "customType") === "session_exit";
+}
+
+function sinceModelOutput(branch: readonly unknown[]): readonly unknown[] {
+  const last = branch.findLastIndex((entry, index) => {
+    if (stringField(entry, "type") === "reset_boundary") return true;
+    const message = field(entry, "message");
+    if (stringField(message, "role") !== "assistant") return false;
+    const end = stringField(message, "stopReason");
+    if (end !== "aborted") return end !== "error";
+    const error = stringField(message, "errorMessage");
+    return (
+      error === PERSON_INTERRUPTED ||
+      (error !== PROGRAM_STOPPED && !isProgramStopping(branch.slice(0, index)))
+    );
+  });
+  return branch.slice(last + 1);
+}
+
+const isSamePost = (one: HandledIdentity, other: HandledIdentity): boolean =>
+  one.person === undefined
+    ? one.eventId !== undefined && one.eventId === other.eventId
+    : isSameAttempt(one, other);
+
+function leftUnread(branch: readonly unknown[], sessionId: string): ReadonlySet<unknown> {
+  const lines = sinceModelOutput(branch).filter(
+    (entry) =>
+      field(entry, "type") === "custom_message" ||
+      stringField(field(entry, "message"), "role") === "user"
+  );
+  if (lines.length === 0) return new Set();
+  const { typed, stopped } = savedPosts(branch, sessionId);
+  const isOpen = (identity: HandledIdentity): boolean =>
+    !stopped.some((post) => isSamePost(post, identity));
+  const openIds = new Set(typed.filter(isOpen).map(({ person }) => person?.id));
+  const isOwnCard = (details: StoredFacts["details"]): boolean => {
+    const card = HandledIdentitySchema.safeParse(details?.envoyIdentity);
+    return (
+      envoyCardMarker(details) !== undefined &&
+      card.success &&
+      card.data.sessionId === sessionId &&
+      isOpen(card.data)
+    );
+  };
+  const isUnread = (line: object): boolean =>
+    stringField(line, "customType") === ENVOY_MESSAGE
+      ? isOwnCard(storedFacts(line).details)
+      : openIds.size > 0 && openIds.has(storedTag(field(line, "message") ?? line));
+  return new Set(
+    lines.flatMap((line) =>
+      typeof line === "object" && line !== null && isUnread(line) ? [field(line, "id")] : []
+    )
+  );
+}
+
+function readableBranch({ sessionManager }: CardWakeContext): readonly unknown[] | undefined {
+  try {
+    return sessionManager.getBranch?.() ?? [];
+  } catch {
+    return undefined;
+  }
+}
+
 export class CardWake {
   readonly #deps: CardWakeDeps;
+  readonly #cardTypes: ReadonlySet<string>;
   #run = 0;
   #runActive = false;
   #startupPhase = true;
   readonly #unseenStartup = new Map<string, number>();
   #seen: SeenCard[] = [];
   readonly #owed = new Set<string>();
+  #left: ReadonlySet<unknown> = new Set();
+  #unreadable: string | undefined;
   #checkDue: number | undefined;
   #checkGeneration = 0;
 
   constructor(deps: CardWakeDeps) {
     this.#deps = deps;
+    this.#cardTypes = new Set(deps.cardTypes ?? ["envoy-message"]);
   }
 
   deliveryFor(targetedAside: boolean, context: CardWakeContext | undefined): CardDelivery {
     const idle = context?.isIdle?.();
     if (idle === true) this.#runActive = false;
+    if (idle === true && this.#run === 0 && isPromptRun(context)) {
+      const details: EnvoyCardMarker = { envoyCard: randomUUID(), handOver: "startup" };
+      return { deliverAs: "followUp", triggerTurn: false, details };
+    }
     const held =
       this.#startupPhase &&
       idle === true &&
@@ -173,7 +268,8 @@ export class CardWake {
     if (
       message.role !== "custom" ||
       !("customType" in message) ||
-      message.customType !== "envoy-message" ||
+      typeof message.customType !== "string" ||
+      !this.#cardTypes.has(message.customType) ||
       !("details" in message)
     ) {
       return;
@@ -195,9 +291,22 @@ export class CardWake {
 
   agentEnd(context: CardWakeContext): void {
     this.#runActive = false;
-    if (this.#unseenStartup.size > 0 || this.#seen.some((card) => card.startup)) {
+    if (
+      this.#unseenStartup.size > 0 ||
+      this.#left.size > 0 ||
+      this.#seen.some((card) => card.startup)
+    ) {
       this.#arm(context);
     }
+  }
+
+  resumed(context: CardWakeContext, sessionId: string): void {
+    if (isPromptRun(context)) return;
+    const branch = readableBranch(context);
+    this.#unreadable = branch === undefined ? sessionId : undefined;
+    if (branch !== undefined) this.#left = leftUnread(branch, sessionId);
+    const waiting = this.#left.size + this.#seen.length + this.#unseenStartup.size;
+    if (branch === undefined || waiting > 0) this.#arm(context, STARTUP_TURN_POLL_MS);
   }
 
   noteIfIdle(context: Pick<CardWakeContext, "isIdle">): void {
@@ -208,6 +317,8 @@ export class CardWake {
     this.#checkGeneration += 1;
     this.#checkDue = undefined;
     this.#seen = [];
+    this.#left = new Set();
+    this.#unreadable = undefined;
     this.#unseenStartup.clear();
     this.#owed.clear();
   }
@@ -240,6 +351,10 @@ export class CardWake {
   }
 
   #check(context: CardWakeContext): void {
+    if (this.#unreadable !== undefined) {
+      this.resumed(context, this.#unreadable);
+      return;
+    }
     let wait: { readonly ms: number; readonly sentAt: number } | undefined;
     const now = this.#deps.now();
     for (const [id, sentAt] of this.#unseenStartup) {
@@ -254,7 +369,7 @@ export class CardWake {
     }
     const idle = context.isIdle?.();
     if (idle !== true) {
-      if (idle === false && !this.#runActive && this.#seen.length > 0) {
+      if (idle === false && !this.#runActive && this.#seen.length + this.#left.size > 0) {
         this.#arm(context, BUSY_CHECK_POLL_MS);
         return;
       }
@@ -267,7 +382,7 @@ export class CardWake {
       for (const card of this.#seen) {
         if (card.startup) this.#owed.add(card.id);
       }
-      if (this.#seen.length > 0) {
+      if (this.#seen.length + this.#left.size > 0) {
         this.#deps.record?.({ heldFor: held, at: now });
         this.#arm(context, held);
       }
@@ -276,11 +391,20 @@ export class CardWake {
     const pending = new Set(
       this.#seen.filter((card) => card.startup || card.run === this.#run).map((card) => card.id)
     );
+    const left = this.#left;
+    const branch = pending.size + left.size === 0 ? [] : readableBranch(context);
+    if (branch === undefined) {
+      this.#arm(context, BUSY_CHECK_POLL_MS);
+      return;
+    }
+    const isLeft = (line: unknown): boolean =>
+      left.has(field(line, "id")) &&
+      !pending.has(envoyCardMarker(field(line, "details"))?.envoyCard ?? "");
     const unread =
-      pending.size === 0
-        ? 0
-        : unreadCards(context.sessionManager.getBranch?.() ?? [], pending, this.#owed);
+      (pending.size === 0 ? 0 : unreadCards(branch, pending, this.#owed)) +
+      sinceModelOutput(branch).filter(isLeft).length;
     this.#seen = [];
+    this.#left = new Set();
     this.#owed.clear();
     this.#startupPhase = false;
     if (unread === 0) return;

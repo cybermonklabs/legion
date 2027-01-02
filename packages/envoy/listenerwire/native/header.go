@@ -173,7 +173,7 @@ func ParseNatsTimeStamp(value string) (time.Time, bool) {
 }
 
 func ValidStreamID(value string) bool {
-	return streamIDPattern.MatchString(value)
+	return streamIDPattern().MatchString(value)
 }
 
 func ValidGapContextHeader(value string) bool {
@@ -185,19 +185,15 @@ func ValidGapLossHeader(value string) bool {
 }
 
 func validOriginSubject(value string) bool {
-	if value == "" || len(value) > SubjectMaxBytes {
+	if len(value) > SubjectMaxBytes {
 		return false
 	}
-	for token := range strings.SplitSeq(value, ".") {
-		if !ValidSubjectToken(token) {
-			return false
-		}
-	}
-	return true
+	_, refused := RefusedSubjectPart(value)
+	return !refused
 }
 
 func validOriginProject(value string) bool {
-	return value == "" || projectKeyPattern.MatchString(value)
+	return value == "" || projectKeyPattern().MatchString(value)
 }
 
 func isRoleMailboxSubject(subject string) bool {

@@ -10,11 +10,12 @@ import (
 	"strings"
 )
 
-//go:embed v2/ended
-var endedV2Files embed.FS
+//go:embed v2/ended v2/going
+var v2RouteFiles embed.FS
 
 const (
 	endedV2Dir    = "v2/ended"
+	goingV2Dir    = "v2/going"
 	endedV2Readme = "README.md"
 )
 
@@ -28,25 +29,29 @@ const (
 )
 
 // EndedV2Routes maps each route of v2/ended, as "METHOD /api/v2/...", to the line of its file.
-var EndedV2Routes = func() map[string]string {
-	ended, err := loadEndedV2(endedV2Files)
+var EndedV2Routes = mustLoadSuccessors(endedV2Dir)
+
+var goingV2Routes = mustLoadSuccessors(goingV2Dir)
+
+func mustLoadSuccessors(dir string) map[string]string {
+	successors, err := loadSuccessors(v2RouteFiles, dir)
 	if err != nil {
 		panic(err)
 	}
-	return ended
-}()
+	return successors
+}
 
-func loadEndedV2(files fs.FS) (map[string]string, error) {
-	listed, err := fs.ReadDir(files, endedV2Dir)
+func loadSuccessors(files fs.FS, dir string) (map[string]string, error) {
+	listed, err := fs.ReadDir(files, dir)
 	if err != nil {
 		return nil, err
 	}
-	ended := map[string]string{}
+	successors := map[string]string{}
 	for _, file := range listed {
 		if file.Name() == endedV2Readme {
 			continue
 		}
-		name := path.Join(endedV2Dir, file.Name())
+		name := path.Join(dir, file.Name())
 		route, err := url.PathUnescape(file.Name())
 		if err != nil || url.PathEscape(route) != file.Name() {
 			return nil, fmt.Errorf("%s is not the escaped name of a route, such as %s", name, url.PathEscape("GET /api/v2/widgets/{id}"))
@@ -55,9 +60,9 @@ func loadEndedV2(files fs.FS) (map[string]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		ended[route] = strings.TrimSpace(string(line))
+		successors[route] = strings.TrimSpace(string(line))
 	}
-	return ended, nil
+	return successors, nil
 }
 
 type endedRoutes struct {
