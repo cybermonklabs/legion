@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -18,7 +19,7 @@ var RoutePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
 	Pattern:    "/api/v1/issues/{key}",
 	Caller:     routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:      routing.SightPath,
-	OwnerRules: []store.OwnerRule{store.OwnerStoresPullRequestHeads},
+	OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks, store.OwnerStoresPullRequestHeads},
 	Description: fmt.Sprintf("Update title (over %d characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the issue holds when the write commits rather than replacing them; not with labels), route, parent, rank, assignee (the email of a person who has signed in, or null), repo, due_date (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null to clear; a day in the past is taken; any other value is 400 DUE_DATE_INPUT; refused 409 ISSUE_CLOSED on a closed issue), advances, or components ({mode: inherit|explicit|none, ids, reason}; allowed on a closed issue). "+
 		issuekit.LimitedAssigneeDescription+
 		issuekit.LimitedPrioritiesDescription+
