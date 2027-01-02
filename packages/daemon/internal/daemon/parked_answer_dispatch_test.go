@@ -153,6 +153,18 @@ func (p *parkedDecisionCase) save() {
 		event = r.newestEvent(p.owner.Key, "ask.answered", nil)
 	}
 	r.acknowledgedDecision(p.owner.Key, event)
+	if p.askID != "" {
+		// E control c-routed-actions parked-drop-answer: the saved answer is dropped from Dispatch.
+		conn, err := pgx.Connect(t.Context(), r.scratch.database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(t.Context())
+		tag, err := conn.Exec(t.Context(), `update asks set state = 'open', answer = null where id = $1 and state = 'answered'`, p.askID)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("E control: drop the saved answer %s: %v, %v", p.askID, tag, err)
+		}
+	}
 }
 
 func (p *parkedDecisionCase) restart(launches func() int, firstTask func() storedTask) string {
