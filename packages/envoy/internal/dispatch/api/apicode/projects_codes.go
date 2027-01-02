@@ -45,7 +45,7 @@ var (
 )
 
 var (
-	PrivateSwitchUnavailable = v2Only("PRIVATE_SWITCH_UNAVAILABLE", http.StatusConflict, "This Dispatch does not let the project be made private: DISPATCH_PRIVATE_SWITCH does not name it, or Dispatch signs in to NATS as a static user and so cannot tell Envoy which projects are private.")
+	PrivateSwitchUnavailable = v2Only("PRIVATE_SWITCH_UNAVAILABLE", http.StatusConflict, "This Dispatch cannot tell Envoy which projects are private, because it signs in to NATS as a static user. So no project of it can be made private.")
 	// PrivateListBehind follows a switch that stands, so it is no 5xx: a client repeats a keyed write
 	// after one of those, and that repeat would read as done.
 	PrivateListBehind = v2Only("PRIVATE_LIST_BEHIND", http.StatusConflict, "The project is private, but Envoy's list of private projects does not hold it yet. Dispatch goes on adding it. Send the switch to private again, under a new Idempotency-Key if it was keyed, to learn whether the list holds it.")

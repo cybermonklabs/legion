@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch: any project's owner, or an administrator, can make the project private, and no setting
+  names projects any more. Unset `DISPATCH_PRIVATE_SWITCH` before the upgrade: a start with it is
+  refused. A Dispatch that connects to NATS as a static user refuses each switch to private with
+  `409 PRIVATE_SWITCH_UNAVAILABLE`. Under the switch, the Access page links to what others can still
+  see of a private project.
+time: 2027-01-02T03:40:00Z
+custom:
+  Issue: INFRA-9504

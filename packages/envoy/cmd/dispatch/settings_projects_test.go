@@ -31,6 +31,11 @@ func accessAccountsHeld(t *testing.T, boot bootConfig, subject string) *httptest
 	return response
 }
 
+func TestNoSettingNamesTheProjectsThatCanBeMadePrivate(t *testing.T) {
+	t.Parallel()
+	refusedWith(t, map[string]string{"DISPATCH_PRIVATE_SWITCH": "ACME"}, "DISPATCH_PRIVATE_SWITCH is no longer read and must be unset: any project's owner can make it private")
+}
+
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_ADMINS": func(t *testing.T) {
 		t.Parallel()
@@ -121,18 +126,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, settings, "no issuer")
 		settings["DISPATCH_PRIVACY_STORES"] = "archive/" + subject + "=first,other/" + subject + "=first"
 		refusedWith(t, settings, "more than one store")
-	},
-	"DISPATCH_PRIVATE_SWITCH": func(t *testing.T) {
-		for value, projects := range map[string][]string{"": nil, " ": nil, "ACME": {"ACME"}, " ACME , BETA,ACME ": {"ACME", "BETA"}} {
-			boot := resolveWith(t, map[string]string{"DISPATCH_PRIVATE_SWITCH": value})
-			if options := appContextOptions(boot, routes.AppContextOptions{}); !slices.Equal(options.PrivateSwitch, projects) {
-				t.Errorf("DISPATCH_PRIVATE_SWITCH=%q: PrivateSwitch = %q, want %q", value, options.PrivateSwitch, projects)
-			}
-		}
-		for _, value := range []string{"on", "ACME,,BETA", "ACME BETA"} {
-			refusedWith(t, map[string]string{"DISPATCH_PRIVATE_SWITCH": value}, "invalid DISPATCH_PRIVATE_SWITCH")
-		}
-		resolveWith(t, map[string]string{"DISPATCH_NATS_DISABLED": "", "NATS_NKEY_SEED": "seed", "DISPATCH_PRIVATE_SWITCH": "ACME"})
 	},
 	"DISPATCH_PRIVATE_SWITCH_CONFIRMED_BY": func(t *testing.T) {
 		const account = "/system:serviceaccount:stores:one"

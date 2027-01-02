@@ -14,7 +14,6 @@ type ProjectsTestOptions struct {
 	Admins                   []string
 	AccessAccounts           []core.ServiceSubject
 	PrivacyStores            core.PrivacyStores
-	PrivateSwitch            []string
 	PrivateSwitchUnavailable bool
 	AwaitPrivateListed       func(ctx context.Context, project string, until time.Time) (visibility string, revision int64, err error)
 	AwaitPrivateHeld         func(ctx context.Context, project string, until time.Time) (visibility string, revision int64, err error)
@@ -29,7 +28,6 @@ func projectsTestInput(options ProjectsTestOptions) access.ProjectsDepsInput {
 		Admins:                   options.Admins,
 		AccessAccounts:           options.AccessAccounts,
 		PrivacyStores:            options.PrivacyStores,
-		PrivateSwitch:            options.PrivateSwitch,
 		PrivateSwitchUnavailable: options.PrivateSwitchUnavailable,
 		AwaitPrivateListed:       options.AwaitPrivateListed,
 		AwaitPrivateHeld:         options.AwaitPrivateHeld,

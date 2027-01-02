@@ -256,7 +256,7 @@ func TestACreateMakesNoRestrictedMemberAProjectsOwner(t *testing.T) {
 // its issue as for a key no project holds, and a person the list names reads both.
 func TestTheSwitchMakesAProjectPrivateAndPublicAgain(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{PrivateSwitch: []string{"SECRET"}})
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
 	issue := f.Project(t, "SECRET")
 	const listed = "listed@example.com"
 	testserver.SeedMember(t, f.Database, f.Deps, listed, "full", "")
@@ -301,7 +301,7 @@ func TestTheSwitchToPrivateAnswersOnceEnvoysListHoldsTheProject(t *testing.T) {
 	var f testserver.AccessFixture
 	var asked []string
 	behind := errors.New("no key")
-	f = testserver.NewAccessFixture(t, testserver.TestServerOptions{PrivateSwitch: []string{"SECRET"},
+	f = testserver.NewAccessFixture(t, testserver.TestServerOptions{
 		AwaitPrivateListed: func(ctx context.Context, project string, _ time.Time) (string, int64, error) {
 			record, err := access.ReadProject(ctx, f.Database.Pool, project, access.VisibilityArgument(*model.ServerViewer))
 			asked = append(asked, project+" "+record.Visibility)
@@ -367,7 +367,7 @@ func TestTheSwitchToPrivateWaitsForTheSessionDatabaseBesideEnvoy(t *testing.T) {
 		}
 		return with.visibility, 0, with.err
 	}
-	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{PrivateSwitch: []string{"SECRET"},
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{
 		AwaitPrivateListed: func(_ context.Context, _ string, until time.Time) (string, int64, error) {
 			listedUntil = until
 			return beside(&listed)
@@ -433,7 +433,7 @@ func TestTheSwitchToPrivateIsAnsweredOnlyByTwoWaitsThatReadTheSameSwitch(t *test
 		*ends = (*ends)[1:]
 		return end.visibility, end.revision, end.err
 	}
-	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{PrivateSwitch: []string{"SECRET"},
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{
 		AwaitPrivateListed: func(_ context.Context, _ string, until time.Time) (string, int64, error) {
 			listedUntil = append(listedUntil, until)
 			return next(&listed)
@@ -488,7 +488,7 @@ func TestTheSwitchToPrivateAnswersWithTheRightsAndTheRecordAfterTheWait(t *testi
 	const private, public = model.ProjectPrivate, model.ProjectPublic
 	var f testserver.AccessFixture
 	var meanwhile func() (visibility string)
-	f = testserver.NewAccessFixture(t, testserver.TestServerOptions{PrivateSwitch: []string{"SECRET"},
+	f = testserver.NewAccessFixture(t, testserver.TestServerOptions{
 		AwaitPrivateListed: func(context.Context, string, time.Time) (string, int64, error) { return meanwhile(), 0, nil }})
 	f.Project(t, "SECRET")
 	administers := func(method, path string, body any) {
@@ -569,26 +569,12 @@ func projectLeftBy(t *testing.T, f testserver.AccessFixture, key string) (record
 	return record, events
 }
 
-// For a project that DISPATCH_PRIVATE_SWITCH does not name, and for every project where Dispatch cannot tell Envoy which
-// ones are private, the route refuses the switch to the owner's and an administrator's sign-in alike, and leaves the
-// project's visibility, access record and event log as they were. A switch to public of a project already private (seeded
-// at the store) stands.
-func TestTheSwitchToPrivateIsRefusedWhereDispatchDoesNotLetItThrough(t *testing.T) {
+// Where Dispatch cannot tell Envoy which projects are private, the route refuses the switch to the owner's and an
+// administrator's sign-in alike, and leaves the project's visibility, access record and event log as they were. A switch
+// to public of a project already private (seeded at the store) stands.
+func TestTheSwitchToPrivateIsRefusedWhereEnvoyCannotBeTold(t *testing.T) {
 	t.Parallel()
-	for name, options := range map[string]testserver.TestServerOptions{
-		"the setting does not name the project": {PrivateSwitch: []string{"NAMED"}},
-		"Envoy cannot be told":                  {PrivateSwitch: []string{"SECRET"}, PrivateSwitchUnavailable: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			refusesTheSwitchToPrivate(t, options)
-		})
-	}
-}
-
-func refusesTheSwitchToPrivate(t *testing.T, options testserver.TestServerOptions) {
-	t.Helper()
-	f := testserver.NewAccessFixture(t, options)
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{PrivateSwitchUnavailable: true})
 	f.Project(t, "SECRET")
 	before, eventsBefore := projectLeftBy(t, f, "SECRET")
 	for _, login := range []string{apitest.AccessOwner, apitest.AccessAdmin} {
@@ -618,7 +604,7 @@ func refusesTheSwitchToPrivate(t *testing.T, options testserver.TestServerOption
 // consent it adds them in the same write.
 func TestTheSwitchToPrivateAddsThePersonOfTheDaemonWithConsentAlone(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{PrivateSwitch: []string{"SECRET", "OWN", "GIVEN", "FREE"}})
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
 	const earlier, newest = "earlier@example.com", "newest@example.com"
 	signsInFor := func(project, login string) {
 		t.Helper()

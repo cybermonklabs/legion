@@ -53,8 +53,6 @@ var (
 	notComparedLine = logLine("dispatch: serving without having compared the list of private projects with the database").at("WARNING")
 )
 
-var switchOfOne = map[string]string{"DISPATCH_PRIVATE_SWITCH": "ONE"}
-
 type restoredStart struct {
 	database *store.Store
 	nats     string
@@ -72,7 +70,7 @@ func newStaticUserStart(t *testing.T) restoredStart {
 	t.Helper()
 	seed, public := testnats.User(t)
 	restored := restoredStartOn(t, testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: dispatchStartGrant()}))
-	restored.env = map[string]string{natscred.NkeySeedEnvVar: seed}
+	restored.env[natscred.NkeySeedEnvVar] = seed
 	return restored
 }
 
@@ -108,7 +106,7 @@ func restoredStartOn(t *testing.T, server *testnats.Granted, keys ...string) res
 			t.Fatalf("put the key of %s: %v", key, err)
 		}
 	}
-	return restoredStart{database: database, nats: server.URL(), admin: server.AdminURL, roles: roles.All.String()}
+	return restoredStart{database: database, nats: server.URL(), admin: server.AdminURL, roles: roles.All.String(), env: map[string]string{}}
 }
 
 type firstRequest struct {
@@ -194,7 +192,6 @@ func (p *dispatchProcess) waited(t *testing.T, want lineWant) time.Duration {
 func TestASwitchToPrivateAnswersOnceEnvoysListHoldsTheProject(t *testing.T) {
 	t.Parallel()
 	restored := newRestoredStart(t)
-	restored.env = switchOfOne
 	process, first := restored.start(t, restored.nats)
 	first.require(t, process, http.StatusOK)
 	answer := process.send(t, http.MethodPut, "/api/v2/projects/ONE/access", `{"visibility":"private"}`, asUser(privateStartAdmin))
@@ -227,13 +224,12 @@ func (s *restoredStart) listSessionDatabases(t *testing.T) (asStore http.Header)
 	return http.Header{"Authorization": {"Bearer " + token}}
 }
 
-func (s *restoredStart) addSwitchable(t *testing.T, daemonSignedIn bool, keys ...string) {
+func (s *restoredStart) addOwned(t *testing.T, daemonSignedIn bool, keys ...string) {
 	t.Helper()
 	for _, key := range keys {
 		if _, err := s.database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, owner) values ($1, $1, $2, $2)`, key, privateStartOwner); err != nil {
 			t.Fatalf("seed the project %s: %v", key, err)
 		}
-		s.env["DISPATCH_PRIVATE_SWITCH"] += "," + key
 		if !daemonSignedIn {
 			continue
 		}
@@ -310,8 +306,7 @@ func TestASwitchToPrivateWaitsForTheSessionDatabase(t *testing.T) {
 	t.Parallel()
 	const limit = 20 * time.Second
 	restored := newRestoredStart(t)
-	restored.env = maps.Clone(switchOfOne)
-	restored.addSwitchable(t, true, "PROMPT", "LATE", "UNDONE")
+	restored.addOwned(t, true, "PROMPT", "LATE", "UNDONE")
 	asStore := restored.listSessionDatabases(t)
 	process, first := restored.start(t, restored.nats)
 	first.require(t, process, http.StatusOK)
@@ -365,8 +360,7 @@ func TestASwitchToPrivateWaitsForASessionDatabaseThatNobodyMayConfirm(t *testing
 	t.Parallel()
 	const limit = 20 * time.Second
 	restored := newRestoredStart(t)
-	restored.env = maps.Clone(switchOfOne)
-	restored.addSwitchable(t, true, "SILENT")
+	restored.addOwned(t, true, "SILENT")
 	unlisted := restored.listSessionDatabases(t)
 	delete(restored.env, "DISPATCH_PRIVACY_STORES")
 	restored.env["DISPATCH_PRIVATE_SWITCH_CONFIRMED_BY"] = privateprojects.SessionDatabases
@@ -395,7 +389,6 @@ func TestASwitchToPrivateIsAnsweredWithoutTheList(t *testing.T) {
 	t.Run("Dispatch runs without NATS", func(t *testing.T) {
 		t.Parallel()
 		restored := newRestoredStart(t)
-		restored.env = switchOfOne
 		process, first := restored.start(t, "")
 		first.require(t, process, http.StatusOK)
 		if answer := switchTo(t, process); answer.status != http.StatusOK {
@@ -406,7 +399,6 @@ func TestASwitchToPrivateIsAnsweredWithoutTheList(t *testing.T) {
 	t.Run("Dispatch is a static NATS user, which cannot write the list", func(t *testing.T) {
 		t.Parallel()
 		restored := newStaticUserStart(t)
-		maps.Copy(restored.env, switchOfOne)
 		process, first := restored.start(t, restored.nats)
 		first.require(t, process, http.StatusOK)
 		for _, body := range []string{`{"visibility":"private"}`, `{"visibility":"private","add_daemon_person":"` + privateStartMember + `"}`} {
@@ -422,8 +414,7 @@ func TestASwitchToPrivateIsAnsweredWithoutTheList(t *testing.T) {
 	t.Run("NATS is silent", func(t *testing.T) {
 		t.Parallel()
 		restored := newRestoredStart(t, "HIDDEN")
-		restored.env = maps.Clone(switchOfOne)
-		restored.addSwitchable(t, true, "BOTH")
+		restored.addOwned(t, true, "BOTH")
 		restored.listSessionDatabases(t)
 		proxy := testnats.StartProxy(t, restored.nats)
 		process, first := restored.start(t, proxy.URL())

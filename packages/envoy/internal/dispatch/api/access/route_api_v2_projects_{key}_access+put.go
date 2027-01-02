@@ -24,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Where DISPATCH_PRIVATE_SWITCH_CONFIRMED_BY or DISPATCH_PRIVACY_STORES names the store session-databases and the project's Legion daemon has signed in, the answer also waits until that store " +
 			"has acknowledged the project's newest switch to private. Without it 20 seconds after the request, the project is private and the answer is 409 " +
 			"PRIVATE_STORE_BEHIND, or PRIVATE_LIST_AND_STORE_BEHIND where Envoy's list does not hold the project either. " +
-			"Two refusals of visibility private change nothing. 409 PRIVATE_SWITCH_UNAVAILABLE: DISPATCH_PRIVATE_SWITCH does not name the project, or this Dispatch " +
+			"Two refusals of visibility private change nothing. 409 PRIVATE_SWITCH_UNAVAILABLE: this Dispatch " +
 			"signs in to NATS as a static user, which cannot tell Envoy which projects are private. 409 DAEMON_PERSON_NOT_LISTED, for a public project: its Legion daemon signs in for a person who is neither its owner " +
 			"nor on its list, so the daemon would stop. The body has their email as person. The same request with add_daemon_person naming them adds them to " +
 			"the list and makes the project private, or does neither. " +

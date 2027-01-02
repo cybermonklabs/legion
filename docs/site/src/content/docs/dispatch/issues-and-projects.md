@@ -28,6 +28,8 @@ The project page has these tabs.
 - **Architecture** shows the project's components and how much tracked work each has. The tab
   appears when you add an architecture source in **Settings → Architecture sources**.
 - **Access** shows who can see the project.
+  [Private projects](/legion/dispatch/private-projects/) says what others can still see of a private
+  one.
 
 Opening a project from the sidebar takes you to Architecture when the project has a source, and to
 Issues otherwise. When an ask in the project is waiting on you — its next move a person's, and
