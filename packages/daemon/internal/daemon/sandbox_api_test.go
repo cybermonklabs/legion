@@ -46,6 +46,8 @@ type issueSandboxAPI struct {
 	projectSecretsOnWrite bool
 	starting              map[string]startingPod
 	unread                map[string]bool
+	unreadPods            map[string]bool
+	keptOrphanPod         string
 }
 
 type kubeEvent struct {
@@ -233,7 +235,7 @@ func (a *issueSandboxAPI) reconcile() {
 		}
 	}
 	for name := range a.objects["pods"] {
-		if _, live := a.objects["sandboxes"][name]; !live {
+		if _, live := a.objects["sandboxes"][name]; !live && name != a.keptOrphanPod {
 			a.deleteLocked("pods", name)
 			todo = append(todo, work{pod: name, gone: true})
 		}
@@ -844,7 +846,7 @@ func (a *issueSandboxAPI) list(w http.ResponseWriter, r *http.Request, kind kube
 func (a *issueSandboxAPI) get(w http.ResponseWriter, kind kubeResource, name string) {
 	a.mu.Lock()
 	object, ok := a.objects[kind.resource][name]
-	unread := a.unread[name]
+	unread := a.unread[name] || kind.resource == "pods" && a.unreadPods[name]
 	a.mu.Unlock()
 	if unread {
 		kubeStatus(w, http.StatusForbidden, metav1.StatusReasonForbidden)
