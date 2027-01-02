@@ -104,7 +104,7 @@ func TestAnOlderEditedCommentsFirstItemBlockIndexHasNoMakingTime(t *testing.T) {
 // and refs.ReindexOwed reads at coalesce(edited_at, created_at), as it reads every comment's and
 // ask's text (refs/rebuild.go, sourceText). What the queue holds a row for is a build whose
 // grammar reads the stored body otherwise, so the post is left as such a build left it: one
-// block's stored sum is not the sum this build reads, and one block this build reads is stored by
+// block ends before the one that this build reads, and one block that this build reads is stored by
 // nothing.
 func TestReindexingAnEditedMessageStampsItsBlocksAtTheEdit(t *testing.T) {
 	t.Parallel()
@@ -116,14 +116,10 @@ func TestReindexingAnEditedMessageStampsItsBlocksAtTheEdit(t *testing.T) {
 	if edited.EditedAt == nil || !edited.EditedAt.After(message.CreatedAt) {
 		t.Fatalf("the message's edit at %v is not after it was sent at %s", edited.EditedAt, message.CreatedAt)
 	}
-	for _, statement := range []string{
-		`update comment_blocks set text_sha256 = 'the older grammar''s sum' where comment_id = $1 and block_id = 'b2'`,
-		`delete from comment_blocks where comment_id = $1 and block_id = 'b3'`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement, message.ID); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
+	apitest.SeedExec(t, database, "leave the message as an older grammar read it", `
+		update text_editions set part_ids = part_ids[1:2], part_types = part_types[1:2], part_made = part_made[1:2], part_changed = part_changed[1:2],
+			part_from = part_from[1:2], part_to = array[part_to[1], part_to[2] - 1]
+		where comment_id = $1 and words_in = 'item'`, message.ID)
 
 	owed := apitest.OweBlockGrammar(t, database, "comment", message.ID)
 	if indexed, err := refs.ReindexOwed(ctx, database.Pool.Begin, owed, apitest.TestOrigins); err != nil || !indexed {

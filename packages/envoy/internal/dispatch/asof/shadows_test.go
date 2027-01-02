@@ -634,9 +634,7 @@ func TestABodyAtACutBetweenTwoOverlappingEditsIsTheFirstEditsBody(t *testing.T) 
 		w.replaceBody("comments", commentID, edit.replaced, edit.kept, `body = $2, edited_at = $3`, edit.body, edit.at)
 		message.Body, message.EditedAt = edit.body, &edit.at
 		w.event(issueOwned(key), "message.edited", alice, messagePayload(message), edit.at)
-		w.exec(`insert into post_body_history (message_id, body, edited_by, edited_at) values ($1, $2, $3, $4)`,
-			messageID, edit.replaced, w.encode(alice), edit.kept)
-		w.exec(`update messages set body = $2, edited_at = $3 where id = $1`, messageID, edit.body, edit.at)
+		w.replaceBody("messages", messageID, edit.replaced, edit.kept, `body = $2, edited_at = $3`, edit.body, edit.at)
 	}
 
 	for _, row := range []struct {

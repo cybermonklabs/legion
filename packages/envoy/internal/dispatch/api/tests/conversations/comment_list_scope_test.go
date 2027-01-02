@@ -105,7 +105,8 @@ func (list *longCommentList) grow(t *testing.T, n int) {
 		from generate_series(1, $2) g`, list.world.Issue, third, list.held, list.notes); err != nil {
 		t.Fatalf("write %d comments more: %v", 3*third, err)
 	}
-	if _, err := list.database.Pool.Exec(ctx, `delete from refs_forms_owed where kind = 'comment'`); err != nil {
+	// A deleted mark costs each read a page until no open transaction can see it, so the marks go without a trace.
+	if _, err := list.database.Pool.Exec(ctx, `truncate refs_forms_owed`); err != nil {
 		t.Fatalf("settle the index each comment owes: %v", err)
 	}
 	if _, err := list.database.Pool.Exec(ctx, `analyze comments; analyze refs_forms_owed; analyze comment_list_marks`); err != nil {

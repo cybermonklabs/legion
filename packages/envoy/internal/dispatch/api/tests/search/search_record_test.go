@@ -244,10 +244,10 @@ func embeddingSignals(entered chan<- struct{}) func(context.Context) ([][]float3
 	}
 }
 
-func renameCommentBlockTexts(t *testing.T, database *store.Store) {
+func renameTextEditions(t *testing.T, database *store.Store) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `alter table comment_block_texts rename to comment_block_texts_taken_away`); err != nil {
-		t.Fatalf("take comment_block_texts away: %v", err)
+	if _, err := database.Pool.Exec(context.Background(), `alter table text_editions rename to text_editions_taken_away`); err != nil {
+		t.Fatalf("take text_editions away: %v", err)
 	}
 }
 
@@ -1038,7 +1038,7 @@ func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 	requireSearchRecordFields(t, "the answerer's search its run's deadline ended", overdueRecord,
 		answerer.WantRecord("alice", overdueAgent, "", "lighthouse overdue"), before, after)
 
-	renameCommentBlockTexts(t, database)
+	renameTextEditions(t, database)
 	const brokenAgent = "dispatch/1.4.0 (fallback-statement-failed)"
 	before = time.Now()
 	broken := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=lighthouse+broken", "alice", brokenAgent))
@@ -1832,7 +1832,7 @@ func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
 		ask(t, "is the lighthouse late?", "lighthouse late", "pi-envoy/1.4.0 (answerer-statement-bound)", core.SearchOutcomeTimedOut)
 	})
 	t.Run("a statement that failed", func(t *testing.T) {
-		renameCommentBlockTexts(t, database)
+		renameTextEditions(t, database)
 		ask(t, "is the lighthouse broken?", "lighthouse broken", "claude-envoy/1.4.0 (answerer-statement-failed)", core.SearchOutcomeFailed)
 	})
 }
