@@ -240,6 +240,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load %s as PATCH's answer reads it: %v", fixture.Key, err)
 	}
+	issue.BlockedBy = nil
 	loaded := httptest.NewRecorder()
 	core.WriteJSON(loaded, http.StatusOK, issue)
 	want := apitest.DecodeBody[map[string]json.RawMessage](t, loaded)

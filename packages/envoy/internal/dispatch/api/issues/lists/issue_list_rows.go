@@ -169,8 +169,10 @@ func writeIssueSummaryJSON(w *entryJSON, issue *displaymodel.IssueSummary) {
 	w.out = appendJSONStringSlice(w.out, issue.Labels)
 	w.out = append(w.out, `,"parent":`...)
 	w.out = appendJSONStringPtr(w.out, issue.Parent)
-	w.out = append(w.out, `,"blocked_by":`...)
-	w.out = appendJSONStringSlice(w.out, issue.BlockedBy)
+	if issue.BlockedBy != nil {
+		w.out = append(w.out, `,"blocked_by":`...)
+		w.out = appendJSONStringSlice(w.out, issue.BlockedBy)
+	}
 	w.out = append(w.out, `,"needs":`...)
 	w.out = appendJSONStringSlice(w.out, issue.Needs)
 	w.out = append(w.out, `,"advances":`...)

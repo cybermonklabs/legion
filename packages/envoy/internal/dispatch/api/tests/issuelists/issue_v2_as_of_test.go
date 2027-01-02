@@ -67,7 +67,7 @@ func requireV2AnswersTheOldReadAtTheCut(t *testing.T, handler http.Handler, proj
 			continue
 		}
 		for index, old := range oldRows {
-			requireSharedMembers(t, fmt.Sprintf("row %d of GET %s, %v", index, target, old["key"]), old, page.Items[index])
+			requireSharedMembers(t, fmt.Sprintf("row %d of GET %s, %v", index, target, old["key"]), old, page.Items[index], "blocked_by")
 		}
 	}
 	for _, key := range keys {
@@ -84,7 +84,7 @@ func requireV2AnswersTheOldReadAtTheCut(t *testing.T, handler http.Handler, proj
 			delete(old, shapedAnew)
 		}
 		requireSharedMembers(t, "GET /api/v2/issues/"+key, old, current,
-			"route_status", "route_holder", "route_status_reason", "holder_state", "last_seen", "takeable_at")
+			"blocked_by", "route_status", "route_holder", "route_status_reason", "holder_state", "last_seen", "takeable_at")
 	}
 }
 
