@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type CommentListBasis struct {
@@ -218,6 +219,24 @@ func ScanReplyChain(rows pgx.Rows, replies []model.Comment) ([]model.Comment, er
 		replies = append(replies, reply)
 	}
 	return replies, rows.Err()
+}
+
+// LoadReplies reads the replies to each of roots, oldest first.
+func LoadReplies(ctx context.Context, q core.Queryer, roots []model.Comment) ([]model.Comment, error) {
+	ids := make([]string, len(roots))
+	for index, root := range roots {
+		ids[index] = root.ID
+	}
+	rows, err := q.Query(ctx, `select `+inboxsql.CommentColumns+` from comments where reply_to = any($1::uuid[]) order by created_at, id`, ids)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return ScanComment(row) })
+}
+
+func CommentDeleted(ctx context.Context, q store.Queryer, id string) (deleted bool, err error) {
+	err = q.QueryRow(ctx, `select exists (select from comments where id = $1 and deleted_at is not null)`, id).Scan(&deleted)
+	return deleted, err
 }
 
 func withReply(replies []model.Comment, reply model.Comment) []model.Comment {

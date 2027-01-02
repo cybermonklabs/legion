@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 
-	"errors"
 	"fmt"
 
 	"net/http"
@@ -494,30 +493,16 @@ func itemBlockNoun(kind string) string {
 }
 
 func itemBlockNotFound(ctx context.Context, q store.Queryer, kind refs.ItemKind, itemID, missing string) error {
-	deleted, err := postIsDeleted(ctx, q, kind, itemID)
-	if err != nil {
-		return err
-	}
-	if deleted {
-		return core.Errorf(apicode.NotFound, "%s: this %s is deleted", missing, kind)
+	if kind == refs.ItemComment || kind == refs.ItemMessage {
+		deleted, err := conversationkit.CommentDeleted(ctx, q, itemID)
+		if err != nil {
+			return fmt.Errorf("read the delete mark of %s %s: %w", kind, itemID, err)
+		}
+		if deleted {
+			return core.Errorf(apicode.NotFound, "%s: this %s is deleted", missing, kind)
+		}
 	}
 	return core.Errorf(apicode.NotFound, "%s", missing)
-}
-
-func postIsDeleted(ctx context.Context, q store.Queryer, kind refs.ItemKind, itemID string) (bool, error) {
-	if kind != refs.ItemComment && kind != refs.ItemMessage {
-		return false, nil
-	}
-	var deleted bool
-	if err := q.QueryRow(ctx, `
-		select deleted_at is not null from comments where id = $1
-	`, itemID).Scan(&deleted); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
-		}
-		return false, fmt.Errorf("read the delete mark of %s %s: %w", kind, itemID, err)
-	}
-	return deleted, nil
 }
 
 func parseReferencesQuery(values url.Values, origins text.Origins) (refs.Query, text.Ref, []string, error) {

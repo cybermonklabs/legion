@@ -142,9 +142,6 @@ func replacedErrorRefusal(code apicode.Code, reported *string) error {
 	return core.Errorf(code, "error holds the words Dispatch writes for an attempt that a Retry in another mode replaced; say in other words why this attempt failed")
 }
 
-const AnsweredAttemptSelect = `select ` + inboxsql.CommentDeliveryColumns + `
-	from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3`
-
 // ErrAttemptMissing answers an attempt that the comment does not have, and one that the caller may not learn of (ShowsAttempt).
 var ErrAttemptMissing = core.Errorf(apicode.CommentNotFound, "comment delivery not found")
 
@@ -157,11 +154,11 @@ func ShowsAttempt(ctx context.Context, q core.Queryer, attempt model.CommentDeli
 	return err == nil, err
 }
 
-func AnsweredAttempt(ctx context.Context, q core.Queryer, statement, commentID, target string, number int) (model.CommentDelivery, error) {
+func lockAnsweredAttempt(ctx context.Context, tx pgx.Tx, commentID, target string, number int) (model.CommentDelivery, error) {
 	if !core.FitsIntegerColumn(number) {
 		return model.CommentDelivery{}, ErrAttemptMissing
 	}
-	attempt, err := conversationkit.ScanCommentDelivery(q.QueryRow(ctx, statement, commentID, target, number))
+	attempt, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, conversationkit.CommentDeliverySelect+" for update", commentID, target, number))
 	if core.Unaddressed(err) {
 		return model.CommentDelivery{}, ErrAttemptMissing
 	}
@@ -266,7 +263,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	attempt, err := AnsweredAttempt(r.Context(), tx, AnsweredAttemptSelect+" for update", comment.ID, target, input.Attempt)
+	attempt, err := lockAnsweredAttempt(r.Context(), tx, comment.ID, target, input.Attempt)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

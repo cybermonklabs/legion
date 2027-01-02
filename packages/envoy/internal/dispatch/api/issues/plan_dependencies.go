@@ -95,13 +95,8 @@ func (s *Server) queuePlanTaskNotice(ctx context.Context, tx pgx.Tx, ledger *doc
 	if err != nil {
 		return nil, err
 	}
-	if err := core.QueueExec(ledger, `
-		insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-		values ($1, $2, $3, null)`, comment.ID, mention.Target, mention.Delivery); err != nil {
-		return nil, err
-	}
 	var attempt model.CommentDelivery
-	if err := conversationkit.QueueMentionAttempt(ledger, comment.ID, mention, core.AttemptDelivery{}, &attempt); err != nil {
+	if err := conversationkit.QueueMention(ledger, comment.ID, mention, core.AttemptDelivery{}, &attempt); err != nil {
 		return nil, err
 	}
 	references, err := conversationkit.Of(s.Server).QueueCommentReferences(ctx, tx, ledger, comment, reads)

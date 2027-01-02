@@ -334,8 +334,8 @@ func (s *Server) checkInThread(ctx context.Context, q core.Queryer, issueKey, co
 	case root == "":
 		return "", checkInInputError("comment %s's thread reaches no first comment", commentID)
 	}
-	var deleted bool
-	if err := q.QueryRow(ctx, `select deleted_at is not null from comments where id = $1`, root).Scan(&deleted); err != nil {
+	deleted, err := conversationkit.CommentDeleted(ctx, q, root)
+	if err != nil {
 		return "", fmt.Errorf("read the first comment %s of comment %s's thread: %w", root, commentID, err)
 	}
 	if deleted {

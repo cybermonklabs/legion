@@ -372,14 +372,7 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	comment.Mentions = allMentions
 	addedAttempts := make([]model.CommentDelivery, len(addedMentions))
 	for index, mention := range addedMentions {
-		if err := core.QueueExec(ledger, `
-			insert into comment_mentions (comment_id, target, delivery, resolved_session_id, added_at)
-			values ($1, $2, $3, $4, $5)
-		`, comment.ID, mention.Target, mention.Delivery, mention.SessionID, editedAt); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		if err := conversationkit.QueueMentionAttempt(ledger, comment.ID, mention, core.AttemptDelivery{}, &addedAttempts[index]); err != nil {
+		if err := conversationkit.QueueMention(ledger, comment.ID, mention, core.AttemptDelivery{}, &addedAttempts[index]); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
