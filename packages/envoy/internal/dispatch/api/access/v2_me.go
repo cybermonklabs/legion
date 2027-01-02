@@ -1,6 +1,7 @@
 package access
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/sjawhar/envoy/ciphertoken"
@@ -143,73 +144,33 @@ type tokenRevoke struct {
 	reach  agentTokenReach
 }
 
-func (s *Server) tokenRevokeV2(w http.ResponseWriter, r *http.Request) (tokenRevoke, bool) {
-	actor, ok := s.ActingPerson(w, r)
-	if !ok {
-		return tokenRevoke{}, false
-	}
-	rule, reach, err := s.tokenRevokeRule(r)
-	id, named := access.CanonicalID(r.PathValue("id"))
-	if err == nil && !named {
-		err = noRevocableAgentTokenV2(r.PathValue("id"))
-	}
+func (s *Server) tokenRevokeOf(ctx context.Context, named, person string) (tokenRevoke, error) {
+	rule, reach, err := s.tokenRevokeRule(ctx)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return tokenRevoke{}, false
+		return tokenRevoke{}, err
 	}
-	return tokenRevoke{id: id, by: actor.ID, rule: rule, reach: reach}, true
+	id, ok := access.CanonicalID(named)
+	if !ok {
+		return tokenRevoke{}, noRevocableAgentTokenV2(named)
+	}
+	return tokenRevoke{id: id, by: person, rule: rule, reach: reach}, nil
 }
 
-func (s *Server) tokenRevokeRule(r *http.Request) (ownerrule.Rule, agentTokenReach, error) {
-	viewer, err := s.CallerViewer(r)
-	if err != nil {
-		return "", agentTokenReach{}, err
-	}
-	caller, _, ok := core.AdmittedCallerOf(r)
+func (s *Server) tokenRevokeRule(ctx context.Context) (ownerrule.Rule, agentTokenReach, error) {
+	caller, _, ok := core.AdmittedCallerIn(ctx)
 	if !ok {
 		return "", agentTokenReach{}, core.ErrNoAdmittedCaller
 	}
+	viewer, err := s.ViewerAt(ctx, caller)
+	if err != nil {
+		return "", agentTokenReach{}, err
+	}
 	approveOnly := caller.Credential != nil && caller.Credential.ApproveOnly
-	if core.Administers(viewer, s.Deps.Admins) && !credentialListsProjects(r.Context()) && !approveOnly {
+	if core.Administers(viewer, s.Deps.Admins) && !credentialListsProjects(ctx) && !approveOnly {
 		return store.OwnerRevokesAnyPersonalToken, agentTokenReach{every: true}, nil
 	}
-	reach, err := s.agentTokenReachOf(r.Context())
+	reach, err := s.agentTokenReachOf(ctx)
 	return store.OwnerManagesPersonalTokens, reach, err
-}
-
-func (s *Server) authorizeStoredTokenRevokeV2(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
-	return stored, s.authorizeTokenRevokeKeyV2(w, r)
-}
-
-func (s *Server) authorizeTokenRevokeKeyV2(w http.ResponseWriter, r *http.Request) bool {
-	revoke, ok := s.tokenRevokeV2(w, r)
-	if !ok || revoke.rule == store.OwnerRevokesAnyPersonalToken {
-		return ok
-	}
-	held, err := s.holdsAgentToken(r.Context(), revoke.id, revoke.by, revoke.reach)
-	if err == nil && !held {
-		err = noRevocableAgentTokenV2(r.PathValue("id"))
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-	}
-	return err == nil
-}
-
-func (s *Server) revokeTokenV2(w http.ResponseWriter, r *http.Request) {
-	revoke, ok := s.tokenRevokeV2(w, r)
-	if !ok {
-		return
-	}
-	revoked, err := s.revokeAgentTokenOf(r.Context(), revoke.rule, revoke.id, revoke.by, revoke.reach)
-	if err == nil && !revoked {
-		err = noRevocableAgentTokenV2(r.PathValue("id"))
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) updateAgentTokenV2(w http.ResponseWriter, r *http.Request) {

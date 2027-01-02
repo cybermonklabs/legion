@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // TokenOperations binds the operations of the personal tokens to handlers that run on the server that
@@ -24,6 +25,12 @@ func TokenOperations(server func() *core.Server) []routing.Binding {
 		routing.Bind(tokens.Change, handle.change, routing.Hooks{
 			AuthorizeRequestKey:    handle.authorizeChange,
 			AuthorizeStoredSuccess: handle.authorizeStoredChange,
+		}),
+		routing.Bind(tokens.Revoke, handle.revoke, routing.Hooks{
+			AuthorizeRequestKey: handle.authorizeRevoke,
+			AuthorizeStoredSuccess: func(ctx context.Context, request *routing.Request, stored []byte) ([]byte, error) {
+				return stored, handle.authorizeRevoke(ctx, request)
+			},
 		}),
 	}
 }
@@ -108,6 +115,43 @@ func memberRefusal(err error) error {
 		return err
 	}
 	return apicode.RefuseInput(refused.Input, apicode.InvalidInput, "body.%s: %s", refused.Input, refused.Message)
+}
+
+func (h tokenHandlers) revoke(ctx context.Context, in *tokens.RevokeInput) (*tokens.RevokeAnswer, error) {
+	person, err := tokenOwner(in.Callers())
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{Server: h.server()}
+	revoke, err := s.tokenRevokeOf(ctx, in.ID, person.ID)
+	if err != nil {
+		return nil, err
+	}
+	revoked, err := s.revokeAgentTokenOf(ctx, revoke.rule, revoke.id, revoke.by, revoke.reach)
+	if err == nil && !revoked {
+		err = noRevocableAgentTokenV2(in.ID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &tokens.RevokeAnswer{}, nil
+}
+
+func (h tokenHandlers) authorizeRevoke(ctx context.Context, request *routing.Request) error {
+	person, err := tokenOwner(request.Callers)
+	if err != nil {
+		return err
+	}
+	s, named := &Server{Server: h.server()}, request.PathValue("id")
+	revoke, err := s.tokenRevokeOf(ctx, named, person.ID)
+	if err != nil || revoke.rule == store.OwnerRevokesAnyPersonalToken {
+		return err
+	}
+	held, err := s.holdsAgentToken(ctx, revoke.id, revoke.by, revoke.reach)
+	if err == nil && !held {
+		err = noRevocableAgentTokenV2(named)
+	}
+	return err
 }
 
 func tokenOwner(callers routing.Callers) (model.Actor, error) {
