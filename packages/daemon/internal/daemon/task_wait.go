@@ -274,7 +274,7 @@ func (r *outbox) deliverTaskWait(ctx context.Context, snapshot dispatch.Workflow
 		return fmt.Errorf("cannot deliver task wait %s without a session sender", taskWait.ID)
 	}
 	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", taskWait.ID, taskWait.WaitingOn)
-	if err := r.reportSender(ctx, notify.Message{Target: taskWait.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
+	if err := r.reportSender(ctx, notify.Message{Target: string(claim.ControllerToken(r.project)), SourceSession: dispatch.DaemonSession(r.dispatchProject),
 		Text: text, IdempotencyKey: "legion-task-wait/" + taskWait.ID, LiveOnly: true}); err != nil {
 		return err
 	}
