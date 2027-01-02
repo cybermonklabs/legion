@@ -201,10 +201,12 @@ var twoBuildLaunches sync.Map
 
 func (binary twoBuildExecutable) start(t *testing.T, databaseURL string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
+	phase := earlierStartClock(t, "select executable", binary.earlier)
 	file, err := twoBuildDigests.open(binary.path)
 	if err != nil {
 		t.Fatalf("measure launch executable: %v", err)
 	}
+	phase("measure existing executable identity")
 	options.Binary, options.EarlierBuild = binary.path, binary.earlier
 	if _, set := options.Env["GOMAXPROCS"]; !set {
 		env := make(map[string]string, len(options.Env)+1)
@@ -220,8 +222,11 @@ func (binary twoBuildExecutable) start(t *testing.T, databaseURL string, options
 
 func waitTwoBuildHealthy(t *testing.T, process *dispatchProcess) {
 	t.Helper()
+	phase := earlierStartClock(t, "health and executable evidence", process.earlierBuild)
 	process.waitHealthy(t)
+	phase("await existing health check")
 	recordTwoBuildServer(t, process)
+	phase("record consumed executable")
 }
 
 type twoBuildConsumption struct {

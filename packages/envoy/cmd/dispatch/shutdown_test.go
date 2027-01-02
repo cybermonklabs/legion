@@ -1982,14 +1982,31 @@ func (p *dispatchProcess) requireListedOutsideTurn(t *testing.T) {
 	}
 }
 
+func earlierStartClock(t *testing.T, scope string, enabled bool) func(string) {
+	t.Helper()
+	if !enabled {
+		return func(string) {}
+	}
+	last := time.Now()
+	id := last.UnixNano()
+	return func(phase string) {
+		t.Helper()
+		now := time.Now()
+		t.Logf("two-build earlier start: scope=%q id=%d phase=%q start=%d elapsed=%d", scope, id, phase, last.UnixNano(), now.Sub(last).Nanoseconds())
+		last = now
+	}
+}
+
 func pauseKeyFillBeforeFirstStart(t *testing.T, binary, databaseURL string, environment map[string]string) {
 	t.Helper()
+	phase := earlierStartClock(t, "prepare key fill", true)
 	ctx := testwait.Context(t)
 	database, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("open the database of an earlier build: %v", err)
 	}
 	defer func() { _ = database.Close(context.WithoutCancel(ctx)) }()
+	phase("open earlier database")
 	stands := func(table string) bool {
 		t.Helper()
 		var found bool
@@ -1998,31 +2015,43 @@ func pauseKeyFillBeforeFirstStart(t *testing.T, binary, databaseURL string, envi
 		}
 		return found
 	}
-	if !stands("schema_migrations") {
+	hasSchema := stands("schema_migrations")
+	phase("read schema presence")
+	if !hasSchema {
 		program, err := os.ReadFile(binary)
 		if err != nil {
 			t.Fatalf("read the earlier build: %v", err)
 		}
+		phase("read earlier executable")
 		if !bytes.Contains(program, []byte("20261229080302_key_fill_control")) {
+			phase("earlier executable does not have key fill")
 			return
 		}
+		phase("earlier executable has key fill")
 		if output, err := dispatchCommand(t, binary, environment, "migrate").CombinedOutput(); err != nil {
 			t.Fatalf("migrate with the earlier build: %v\n%s", err, output)
 		}
+		phase("run earlier migration command before start")
 	}
-	if !stands("key_fill_control") {
+	hasControl := stands("key_fill_control")
+	phase("read key fill control presence")
+	if !hasControl {
 		return
 	}
 	if _, err := database.Exec(ctx, `update key_fill_control set paused = true
 		where not exists (select from key_fills where started_at is not null and done_at is distinct from started_at)`); err != nil {
 		t.Fatalf("pause the key fill of an earlier build: %v", err)
 	}
+	phase("pause the earlier key fill")
 }
 
 func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
+	phase := earlierStartClock(t, "launch process", options.EarlierBuild)
 	releaseSlot := dispatchSlots.take(t)
+	phase("take existing process slot")
 	releaseConnections, budget := requireConnectionCeiling(t, databaseURL, options.Binary)
+	phase("check existing database connection ceiling")
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
 		t.Fatalf("parse the database URL the process is given: %v", err)
@@ -2107,9 +2136,11 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 			environment[jobOff] = "1"
 		}
 	}
+	phase("prepare launch environment")
 	if options.EarlierBuild {
 		pauseKeyFillBeforeFirstStart(t, binary, databaseURL, environment)
 	}
+	phase("prepare earlier key fill")
 	cmd.Env = environmentList(environment)
 	if options.HeldStderr != nil {
 		cmd.ExtraFiles = append(cmd.ExtraFiles, options.HeldStderr)
@@ -2138,6 +2169,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	})
 	process.host = environment["DISPATCH_LISTEN_HOST"]
 	process.port, process.database, process.databaseURL, process.budget = port, config.Database, databaseURL, budget
+	phase("start real earlier process")
 	return process
 }
 
