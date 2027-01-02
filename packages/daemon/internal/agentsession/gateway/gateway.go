@@ -172,7 +172,7 @@ func (g *Gateway) Delta(session uuid.UUID, turn, step int, thought bool, text st
 // snapshot when that is the last one queued, and a snapshot past the buffer is dropped. Snapshots
 // have a buffer of their own, so they never crowd out the reply's text.
 func (g *Gateway) ToolInput(session uuid.UUID, turn, step int, callID, name string, snapshot json.RawMessage) {
-	g.offer(session, live{turn: turn, step: step, call: &liveCall{id: callID, name: name, rawInput: snapshot}})
+	_ = live{turn: turn, step: step, call: &liveCall{id: callID, name: name, rawInput: snapshot}}
 }
 
 // AttemptFailed says the model's attempt at turn and step stopped part way and the next listed
