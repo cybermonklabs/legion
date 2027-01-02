@@ -57,34 +57,6 @@ module publish_order_delivery_role_replay {
   action step = all { path, at' = at + 1 }
 }
 
-module publish_order_delivery_kept_replay {
-  import publish_order_delivery as M from "./publish_order_delivery"
-  var at: int
-  action init = all { M::init, at' = 0 }
-  action path =
-    if (at == 0) M::commit("a", Set(M::TOPIC, M::KEPT))
-    else if (at == 1) M::read
-    else if (at == 2) M::send(1, M::TOPIC)
-    else if (at == 3) M::send(1, M::KEPT)
-    else if (at == 4) M::store(1, M::TOPIC)
-    else if (at == 5) M::answer(1, M::TOPIC)
-    else if (at == 6) M::store(1, M::KEPT)
-    else if (at == 7) M::answer(1, M::KEPT)
-    else if (at == 8) M::handoverFailed(1)
-    else if (at == 9) M::commit("a", Set(M::TOPIC, M::ROLE))
-    else if (at == 10) M::read
-    else if (at == 11) M::send(2, M::TOPIC)
-    else if (at == 12) M::send(2, M::ROLE)
-    else if (at == 13) M::store(2, M::TOPIC)
-    else if (at == 14) M::answer(2, M::TOPIC)
-    else if (at == 15) M::store(2, M::ROLE)
-    else if (at == 16) M::answer(2, M::ROLE)
-    else if (at == 17) M::drain(1)
-    else M::read
-  action step = all { path, at' = at + 1 }
-  val inOrder = M::inOrder
-}
-
 module publish_order_delivery_refusal_replay {
   import publish_order_delivery as M from "./publish_order_delivery"
   var at: int

@@ -74,7 +74,7 @@ With the setting off and the access unchanged the two builds act alike, so `publ
 | `refusedIsFinal` | A copy that was refused for good is never delivered. |
 | `laneOrder`, `settledStored` | Each role gets an owner's events in order, and the service has each copy that settled. |
 
-Two of them are declared as violations, because the outbox breaks them today:
+Two of them are declared as violations:
 
 - `inOrder` of `publish-order-lookup`.
   A process sends the second event's session copy and is killed before its record.
@@ -84,7 +84,7 @@ Two of them are declared as violations, because the outbox breaks them today:
 - `inOrder` of `publish-order-delivery`.
   `handOverKept` lets an event settle when the handover of its kept copy failed and the connection answers a probe.
   A later event's forward then passes the kept copy (`aFailedKeptHandoverLeavesAnOpenOrderFailureTest`).
-  The outbox's `doc.go` states this limit, and when it can occur.
+  Only the model still has this: the outbox sends each copy for a role to the role service and hands nothing over.
 
 A repair of the outbox changes the model and the declaration with it.
 
@@ -170,9 +170,9 @@ After each record the test moves that wait an hour ahead, so that only the trace
 It finds the wait by the database's time from before the record, so a slow machine does not change what it finds.
 
 **The delivery paths.**
-`../publish_order_delivery_model_test.go` replays fixed paths of `publish_order_delivery_replay.qnt` on the outbox's hold, scan, recipient resolution, role claims, kept lanes and intents.
-The stream and the listener's HTTP front are stand-ins.
-The paths are another owner's progress, a forward to a role retried after a lost answer, a kept copy and its failed handover, a refusal with its stand-in and a final refusal, a mention retried over HTTP, the wakes, a controller feed, and a session, a role and a mention that share one mailbox.
+`../publish_order_delivery_model_test.go` replays fixed paths of `publish_order_delivery_replay.qnt` on the outbox's hold, scan, recipient resolution, role sends and intents.
+The stream, the role service and the listener's HTTP front are stand-ins.
+The paths are another owner's progress, a send to a role retried after a lost answer, a refusal with its stand-in and a final refusal, a mention retried over HTTP, the wakes, a controller feed, and a session, a role and a mention that share one mailbox.
 
 The outbox records an owner's events in one statement, once the last send of that owner has its answer.
 So each path marks an owner's events once that answer is in, in one `mark` step for each event, and the model and the outbox have the same steps.
@@ -190,8 +190,7 @@ The mention retried over HTTP runs the outbox's own loop: it has the comparison 
 
 **The listener's drain.**
 `packages/envoy/cmd/listener/publish_order_delivery_model_test.go` replays a kept copy, the role's next holder and the drain of the role's lane on the listener and a real NATS server.
-The listener's tests import no package of Dispatch, so the test takes two copies that the outbox's own test recorded (`testdata/dispatch-kept-copies/TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote.json`) and stores them as the outbox does.
-The outbox's own sends to a role are in the replay of the delivery paths.
+The test takes two recorded copies (`testdata/dispatch-kept-copies/TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote.json`) that the outbox of an earlier release kept, since a listener can still find such copies on a role's lane.
 
 **Two builds.**
 No test here runs the earlier build, whose code is not in this package.
@@ -262,10 +261,9 @@ The assumptions on NATS come from the source of the pinned nats-server.
 
 - It does not have what wakes a pass: a pass can start at any time.
 
-- The role service has no replay.
-  Dispatch uses it where `DISPATCH_ROLE_DELIVERY` is `service`, and otherwise sends to roles as the delivery paths do.
-  A copy that a role's lane keeps again under a new id after an hour (`KeptAttemptMsgID`) is outside the module.
-  So is a try that lands after the outbox gave up its answer.
+- The replays have a stand-in for the role service.
+  What the role service does with a copy is in the module of the role service alone, which has no replay here.
+  A try that lands after the outbox gave up its answer is outside the module.
 
 - The whole searches have two or three events.
   Longer runs are only sampled.

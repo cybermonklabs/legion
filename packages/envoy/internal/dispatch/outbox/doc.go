@@ -56,14 +56,12 @@
 // its first send, and a process that stops before its record leaves an open try, which every later end
 // tells as a doubt.
 //
-// An event counts as sent once its copy is on the kept lane. So a later event of the same issue,
-// forwarded straight to the role's holder, can pass a copy that the batch left there: where the
-// role's own reads failed or used up their time, until the listener's sweep hands the copy over;
-// where a session claimed the role only after the batch had looked for a holder, until the drain
-// that the claim starts has reached the copy. A publisher that takes over between the two events
-// holds the later one back no more than the one before it.
+// An event counts as sent once the role service has its copy. Where a listener serves the role and keeps
+// the copy, a later event of the same issue that finds a holder can pass it until the listener hands it
+// over. A publisher that takes over between the two events holds the later one back no more than the one
+// before it.
 //
-// A copy that leaves its kept lane at the end of its hour is told by an expiry notice
-// (bus.KeptExpiredSubjectPrefix). The expiry pass ends the copy on it and queues the comment that tells
-// its author, and it never keeps a copy again.
+// A copy that Envoy kept and then gave up is told by an expiry notice (bus.KeptExpiredSubjectPrefix). The
+// expiry pass ends the copy on it and queues the comment that tells its author, and nobody sends the copy
+// again.
 package outbox
