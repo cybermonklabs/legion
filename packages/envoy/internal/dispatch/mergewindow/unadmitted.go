@@ -9,6 +9,7 @@ const noRuleNamed = "no rule of the window's pass names why the admission list l
 type omission struct {
 	reason              string
 	refused, contingent bool
+	holder              int
 }
 
 func (w *window) omitting() bool {
@@ -35,7 +36,7 @@ func (w *window) omitShared(h headJudgement, m int) {
 	}
 	shared := omission{
 		reason:     fmt.Sprintf("it shares its head with #%d, which its head's check does not free", w.prs[h.members[m]].Number),
-		refused:    h.at(m).kind == Held,
+		holder:     w.prs[h.members[m]].Number,
 		contingent: true,
 	}
 	for k, i := range h.members {
@@ -70,6 +71,12 @@ func (w *window) unadmitted(verdicts []HeadVerdict, admissions []Admission) []Un
 	for _, a := range admissions {
 		listed[HeadRef{Number: a.Number, Head: a.Head}] = true
 	}
+	final := make(map[HeadRef]VerdictKind)
+	for _, h := range verdicts {
+		for _, v := range h.PullRequests {
+			final[HeadRef{Number: v.Number, Head: h.Head}] = v.Kind
+		}
+	}
 	var rows []Unadmitted
 	for _, h := range verdicts {
 		for _, v := range h.PullRequests {
@@ -81,6 +88,9 @@ func (w *window) unadmitted(verdicts []HeadVerdict, admissions []Admission) []Un
 			o, found := w.omitted[ref]
 			switch {
 			case found && !(o.contingent && v.Kind != Free):
+				if o.holder != 0 {
+					o.refused = final[HeadRef{Number: o.holder, Head: h.Head}] == Held
+				}
 			case v.Kind != Free && v.Line != "":
 				o = omission{reason: v.Line, refused: v.Kind != NotJudged}
 			default:
