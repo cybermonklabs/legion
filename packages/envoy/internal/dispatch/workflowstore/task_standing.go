@@ -593,6 +593,15 @@ func (w *TaskWorkflow) pushStaleBoundPullCheck(a *TaskAttempt) bool {
 		w.stalePullCheckReason(a) == PullCheckStaleOrdinaryHead && w.boundPullCheckPlacement(a) != nil
 }
 
+func (w *TaskWorkflow) returnedPushStalePullCheck(a *TaskAttempt) bool {
+	if !w.pushStaleBoundPullCheck(a) {
+		return false
+	}
+	p := w.boundPullCheckPlacement(a)
+	pull := w.Pull(p.Repository, p.PullRequest)
+	return pull != nil && w.ResumablePushStalePullCheck(a.TaskKey, pull) == a
+}
+
 func (w *TaskWorkflow) resumableClosedPullCheck(a *TaskAttempt) *TaskPull {
 	reason := w.stalePullCheckReason(a)
 	if !a.Current || reason != PullCheckStaleClosed && reason != "" || !w.testingInputsMatchPlan(a) {

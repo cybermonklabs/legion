@@ -159,7 +159,7 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 		return selected != nil && selected.withRoleTypeFrom(a).Testing() && !selected.ProducesWork()
 	}
 	if a.Decision == report.TaskStale && sameAttemptInputs(inputs, a.Inputs) &&
-		(w.testReadsClosedPulls(a) || w.resumableClosedPullCheck(a) != nil) {
+		(w.testReadsClosedPulls(a) || w.resumableClosedPullCheck(a) != nil || w.returnedPushStalePullCheck(a)) {
 		return false
 	}
 	// A waiting decision settles only while its inputs stand (SettleReviewChecks), or as an
