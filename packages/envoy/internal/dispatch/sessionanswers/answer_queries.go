@@ -124,8 +124,6 @@ const presentAnswerEvents = `events e
 
 // cutAnswerEvents is the from item and the where clause of answer_events at the cut $3 (cutQueries):
 // the events of the asks answer_ids lists from asof.AskEventsAtCut, the type tested outside it.
-// queries keep presentAnswerEvents, since only a read at a cut may take events_ask_state (migration
-// 20261120004316).
 var cutAnswerEvents = asof.AskEventsAtCut(`array(select id from answer_ids)`, `$3::timestamptz`) + `
 		where e.type = 'ask.answered'`
 

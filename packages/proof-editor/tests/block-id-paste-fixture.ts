@@ -206,6 +206,11 @@ export function selectTopLevel(view: EditorView, index: number): void {
   );
 }
 
+export function selectItem(view: EditorView, text: string): void {
+  const item = view.state.doc.resolve(endOfText(view.state.doc, text)).before(-1);
+  view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, item)));
+}
+
 export function giveInlineId(ydoc: Y.Doc, path: readonly number[], id: string): void {
   peerUpdate(ydoc, (fragment) => {
     const html = new Y.XmlElement("html");

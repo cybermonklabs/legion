@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The minute pass of `envoy-role-service` reads a stored role message again only once it is 72 hours old or while
+  the process does not know it. Before, one message of that age made it read each message of its role. The
+  hourly clean-up of leases and links runs once an hour for each process. Before, it also ran after each new
+  connection to NATS.
+time: 2026-12-31T04:10:00Z
+custom:
+  Issue: INFRA-8535
