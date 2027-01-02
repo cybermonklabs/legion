@@ -102,6 +102,7 @@ func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer(t *testing.T) {
 		"GET /v1/nats/sessions":                                 "403 not_operator",
 		"GET /v1/nats/sessions/{session}/path":                  "403 not_operator",
 		"GET /v1/pending":                                       "401 ACCOUNT_TOKEN_INVALID",
+		"GET /v1/pending/count":                                 "401 ACCOUNT_TOKEN_INVALID",
 		"GET /v1/person-signins":                                "401 ACCOUNT_TOKEN_INVALID",
 		"GET /v1/project-repositories":                          "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/credential-requests/{record}/approve":         "401 ACCOUNT_TOKEN_INVALID",

@@ -91,8 +91,7 @@ class ApiDocumentTest(RequiredFixture):
         super().setUp()
         self.write('.git/info/exclude', '/base\n/present\n/query\n/results\n/rules.json\n')
         self.write('biome_tests', self.biome + '\n')
-        self.tests = [*self.readers, self.checkout, self.schemas, '//packages/pi-legion:other_test',
-                      '//packages/pi-legion:typecheck']
+        self.tests = [*self.readers, self.checkout, self.schemas, '//packages/pi-legion:other_test']
         self.packages = sorted({label[2:].partition(':')[0] for label in self.tests})
         for package in (self.contracts, *self.packages):
             self.write(package + '/BUILD.bazel')

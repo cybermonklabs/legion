@@ -42,6 +42,7 @@ go_library(
         "mailwatch.go",
         "messages.go",
         "nats.go",
+        "newer.go",
         "otherboxes.go",
         "reactions.go",
         "replaced.go",
@@ -54,6 +55,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/nativeclient",
     visibility = [
         "//packages/envoy/cmd/envoy-probe/probe:__pkg__",
+        "//packages/envoy/internal/fanout/fanouttest/driver:__pkg__",
         "//packages/envoy/nativeclient:__pkg__",
     ],  # keep
     deps = [
@@ -194,6 +196,7 @@ go_test(
         "mailhost_test.go",
         "mailjudge_test.go",
         "nats_live_test.go",
+        "newer_test.go",
         "orders_test.go",
         "otherboxes_rows_test.go",
         "otherboxes_test.go",
