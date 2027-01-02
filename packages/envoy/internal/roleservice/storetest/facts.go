@@ -78,7 +78,7 @@ func (w *World) Stores() roleservice.Stores {
 	return roleservice.Stores{
 		Leases: &w.Leases, Links: &w.Links, Outcomes: &w.Outcomes, Held: &w.Leases, Mail: w.Mail, MaxAnswer: maxAnswer,
 		Groups: groups{w}, Presence: presences{w}, Projects: projects{w}, Notices: notices{w}, LeasesTime: w.leasesTime,
-		LeasesCutoff: w.leasesCutoff, GiveUpStop: w.giveUpStop,
+		LeasesCutoff: w.leasesCutoff, GiveUpStop: w.giveUpStop, EndDeadMove: w.endDeadMove,
 	}
 }
 
@@ -129,15 +129,30 @@ func (w *World) leasesCutoff(ctx context.Context, group contracts.CutoffGroup) (
 	return rolelease.Cutoff{Known: err == nil, Number: contracts.ReadCutoff(record.Value).Number}, err
 }
 
+var ruleSides = map[roleservice.Side]rolelease.Side{roleservice.SideListener: rolelease.SideListener, roleservice.SideService: rolelease.SideService}
+
+func (w *World) group(name contracts.CutoffGroup) *roleservice.Group {
+	if name == contracts.CutoffSmall {
+		return &w.groups.Small
+	}
+	return &w.groups.Rest
+}
+
+func (w *World) endDeadMove(_ context.Context, name contracts.CutoffGroup) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	group := w.group(name)
+	if rolelease.MoveDied(ruleSides[group.Side], ruleSides[group.Goal], group.StartedAt, w.time().Add(-w.behind)) {
+		group.StartedAt, group.Goal, group.Number = time.Time{}, roleservice.SideMissing, group.Number+1
+	}
+	return nil
+}
+
 func (w *World) giveUpStop(_ context.Context, name contracts.CutoffGroup, number uint64, known time.Duration) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	group := &w.groups.Rest
-	if name == contracts.CutoffSmall {
-		group = &w.groups.Small
-	}
-	from := map[roleservice.Side]rolelease.Side{roleservice.SideListener: rolelease.SideListener, roleservice.SideService: rolelease.SideService}[group.From]
-	note := rolelease.GroupNote{Side: from, Stopped: group.Side == roleservice.SideMoving, Number: group.Number}
+	group := w.group(name)
+	note := rolelease.GroupNote{Side: ruleSides[group.From], Stopped: group.Side == roleservice.SideMoving, Number: group.Number}
 	if next, may := rolelease.GiveUpStop(note, true, known); may && group.Number == number {
 		group.Side, group.From, group.StartedAt, group.Number = group.From, roleservice.SideMissing, time.Time{}, next.Number
 	}

@@ -147,7 +147,7 @@ func (r *rig) serve(t *testing.T, groups roleservice.Groups) {
 	}
 	record := func(group roleservice.Group) roles.Group {
 		return roles.Group{
-			Side: sides[group.Side], From: sides[group.From],
+			Side: sides[group.Side], From: sides[group.From], Goal: sides[group.Goal],
 			StartedAt: group.StartedAt, LeasesLostAt: group.LeasesLostAt, RestoredAt: group.RestoredAt,
 		}
 	}
