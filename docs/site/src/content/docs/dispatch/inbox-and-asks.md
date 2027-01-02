@@ -93,8 +93,8 @@ stands rather than disappearing under you.
 
 ## Below 1024 px
 
-In a window narrower than 1024 px, or when the page is narrower than 832 px (for example beside
-the open sidebar), the Inbox page lists the same short rows, and opens nothing by
+In a window narrower than 1024 px, or when the page is narrower than 832 px, the Inbox page
+lists the same short rows, and opens nothing by
 itself. Click a row, or focus it and press `Enter`, to open its question, document or thread in
 place of the list. The card's head band holds the item's controls, with the rest under **More** (⋯).
 
