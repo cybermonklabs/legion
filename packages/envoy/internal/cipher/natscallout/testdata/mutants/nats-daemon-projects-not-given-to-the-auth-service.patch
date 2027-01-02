@@ -3,10 +3,10 @@
 # must fail: TestADaemonIsHeldToItsProjectsAtTheHub
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -621,7 +621,6 @@
+@@ -629,7 +629,6 @@
  			"listener_machine_ids", cfg.NATS.Protected.ListenerMachineIDs())
  		deps := natscallout.Deps{
- 			Introspect: natsIntrospect(provider, natsMetrics), ServiceToken: natsTokens.Verify,
+ 			Introspect: introspect, ServiceToken: natsTokens.Verify,
 -			DaemonProjects: identities.Registry.ProjectsForAccount,
  			Paths:          paths.atTheHub, NativeGrant: natsgrant.NativeSession, Lists: paths.holdList, Label: login.connectionLabel,
  			Log: slog.Default(), Metrics: natsMetrics,

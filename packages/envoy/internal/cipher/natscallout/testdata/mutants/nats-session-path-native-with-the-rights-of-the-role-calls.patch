@@ -3,9 +3,9 @@
 # must fail: TestAReleaseBuildGivesANamedSessionOnNativeItsRights
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -622,7 +622,7 @@
+@@ -630,7 +630,7 @@
  		deps := natscallout.Deps{
- 			Introspect: natsIntrospect(provider, natsMetrics), ServiceToken: natsTokens.Verify,
+ 			Introspect: introspect, ServiceToken: natsTokens.Verify,
  			DaemonProjects: identities.Registry.ProjectsForAccount,
 -			Paths:          paths.atTheHub, NativeGrant: natsgrant.NativeSession, Lists: paths.holdList, Label: login.connectionLabel,
 +			Paths:          paths.atTheHub, NativeGrant: natsgrant.RoleSession, Lists: paths.holdList, Label: login.connectionLabel,
