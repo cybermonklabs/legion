@@ -194,6 +194,10 @@ func fitTree(t *testing.T, root string, m manifest.Model) []fitFamily {
 			}
 		case in.Use == "go-test-data" && manifest.InputAt(in.Depth, "deep"):
 			file(t, root, filepath.Join(in.Path, "fit.input"), "catalog fit input\n")
+		case in.Use == "lean-source" && manifest.InputAt(in.Depth, "deep"):
+			if !manifest.RegularFile(filepath.Join(root, in.Path)) {
+				file(t, root, in.Path, "-- catalog fit input\n")
+			}
 		}
 	}
 	return families
