@@ -22,8 +22,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"409 PRECONDITION_FAILED for a document that stands at another version or was deleted since the read, " +
 			"404 TARGET_NOT_FOUND for a block the document does not hold, 400 INVALID_INPUT for an edit that leaves " +
 			"the document with no text, changes no block, names a block twice or inside another block, would also " +
-			"change the blocks beside it, or writes an ask block or markdown a document does not take, " +
-			"409 ISSUE_CLOSED, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND.",
+			"change the blocks beside it, or writes an ask block or markdown a document does not take, or names a " +
+			"delete_count above the document's, 409 EARLIER_PAGE_REFUSED for an earlier page's edit made at another " +
+			"count of deletes, 409 ISSUE_CLOSED, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).editBlocks,
 		Resource: "block-edits", Kind: core.KindCollectionForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: blockEditsInput{}},
@@ -40,6 +41,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: slices.DeleteFunc(core.DocumentRefusals(
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,
 			core.TargetMissingRefusal, core.DocumentPastSizeBoundRefusal, core.ValueInvalidRefusal, documentkit.DocumentPreconditionRefusal,
+			core.EarlierPageRefusedRefusal,
 		), func(refusal apicode.Refusal) bool { return refusal == core.DocumentPointerBrokenRefusal }),
 	}
 })

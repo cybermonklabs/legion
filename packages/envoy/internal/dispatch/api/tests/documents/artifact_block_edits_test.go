@@ -273,10 +273,11 @@ func TestBlockEditsRefuseWhatTheyCannotWrite(t *testing.T) {
 }
 
 // TestABlockEditRefusesAFileAndAnEditMadeBeforeADeleteAndARestore sends a block edit to an artifact
-// that stores a file, refused 400 NOT_DOCUMENT, and one made at the document's count of deletes from
-// before a delete and a restore (the safe delete's hook) raised it, refused 409 PRECONDITION_FAILED
-// with the words that say the document was deleted since the read, storing nothing. The same edit
-// made at the count the restore left is stored.
+// that stores a file, refused 400 NOT_DOCUMENT, and edits of a document that a delete and a restore
+// (the safe delete's hook) raised to one delete, each storing nothing: one made at 0 is refused 409
+// PRECONDITION_FAILED with the words that say the document was deleted since the read, and 409
+// EARLIER_PAGE_REFUSED from an earlier page; one naming a count above the document's, which no read
+// printed, is refused 400 INVALID_INPUT naming both counts. The same edit made at 1 is stored.
 func TestABlockEditRefusesAFileAndAnEditMadeBeforeADeleteAndARestore(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := newBrokenTestHookServer(t)
@@ -287,23 +288,32 @@ func TestABlockEditRefusesAFileAndAnEditMadeBeforeADeleteAndARestore(t *testing.
 		t.Fatalf("upload a file: status=%d body=%s", uploaded.Code, uploaded.Body.String())
 	}
 	file := apitest.DecodeBody[apiMoveDocuments.ArtifactUploadResponseForTest](t, uploaded).Artifact.ID
-	edit := func(artifact, block string, deletes int64) *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact+"/block-edits", map[string]any{
+	edit := func(artifact, block string, deletes int64, build string) *httptest.ResponseRecorder {
+		return pageRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact+"/block-edits", map[string]any{
 			"version": 1, "delete_count": deletes, "edits": []map[string]string{{"block": block, "markdown": "Context, edited."}},
-		}, "alice")
+		}, build, false)
 	}
-	requireRefusalCode(t, "a block edit of a file", edit(file, "b1", 0), http.StatusBadRequest, "NOT_DOCUMENT", "artifact is not a document")
+	requireRefusalCode(t, "a block edit of a file", edit(file, "b1", 0, ""), http.StatusBadRequest, "NOT_DOCUMENT", "artifact is not a document")
 
 	spec := issue.PrimaryArtifactID
 	block := apitest.ReadDocumentPreconditionBlocks(t, handler, spec)[0].ID
 	markDeletedAndRestored(t, handler, database, spec, 1)
 	before := apitest.ReadPageWriteState(t, database, spec)
-	requireRefusalCode(t, "a block edit made before the delete and the restore", edit(spec, block, 0),
-		http.StatusConflict, "PRECONDITION_FAILED", docs.DocumentDeletedSinceReadMessage)
-	if after := apitest.ReadPageWriteState(t, database, spec); after != before {
-		t.Fatalf("the refused block edit left the document's history at %+v, want %+v as it stood", after, before)
+	for _, refused := range []struct {
+		name, build, code, words string
+		deletes                  int64
+		status                   int
+	}{
+		{"a block edit made before the delete and the restore", "", "PRECONDITION_FAILED", docs.DocumentDeletedSinceReadMessage, 0, http.StatusConflict},
+		{"an earlier page's block edit made before the delete and the restore", apitest.EarlierPageBuild, "EARLIER_PAGE_REFUSED", docs.EarlierPageRefusedMessage, 0, http.StatusConflict},
+		{"a block edit naming a count of deletes no read printed", "", "INVALID_INPUT", "names delete_count 5, but the document's count of deletes is 1", 5, http.StatusBadRequest},
+	} {
+		requireRefusalCode(t, refused.name, edit(spec, block, refused.deletes, refused.build), refused.status, refused.code, refused.words)
+		if after := apitest.ReadPageWriteState(t, database, spec); after != before {
+			t.Fatalf("%s left the document's history at %+v, want %+v as it stood", refused.name, after, before)
+		}
 	}
-	apitest.RequireCommandStatus(t, "a block edit made at the count the restore left", edit(spec, block, 1), http.StatusOK)
+	apitest.RequireCommandStatus(t, "a block edit made at the count the restore left", edit(spec, block, 1, ""), http.StatusOK)
 }
 
 func startBlockEditsCall(t *testing.T) (blockEditsDocument, testserver.CommandCallRun) {

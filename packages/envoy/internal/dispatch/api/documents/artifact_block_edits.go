@@ -221,14 +221,14 @@ func versionMovedWords(name string, read int, stands *int, unsettled bool) strin
 }
 
 // blockEditRefusal answers a refusal of the document's writes with the one code of its case, where
-// the other writes of a document answer codes of their own: a value the document does not take is
-// INVALID_INPUT, and a document deleted since the caller read it is PRECONDITION_FAILED, as one
-// that moved on to another version is.
+// the other writes of a document answer codes of their own: a value the document does not take,
+// a delete_count above the document's among them, is INVALID_INPUT, and a document deleted since
+// the caller read it is PRECONDITION_FAILED, as one that moved on to another version is.
 func blockEditRefusal(err error) error {
 	if refused := (*apicode.Refused)(nil); errors.As(err, &refused) {
 		answered := *refused
 		switch refused.Code {
-		case apicode.InvalidMarkdown, apicode.InvalidAskBlock, apicode.InvalidCICheck, apicode.InvalidCheckBranches, apicode.InvalidOp:
+		case apicode.InvalidMarkdown, apicode.InvalidAskBlock, apicode.InvalidCICheck, apicode.InvalidCheckBranches, apicode.InvalidOp, apicode.DeleteCountNotRead:
 			answered.Code = apicode.InvalidInput
 		case apicode.DocumentDeletedSinceRead:
 			answered.Code = apicode.PreconditionFailed
@@ -241,9 +241,12 @@ func blockEditRefusal(err error) error {
 	var ciCheck *docs.ErrInvalidCICheck
 	var branches *docs.ErrInvalidCheckBranches
 	var op *docs.ErrInvalidOp
+	var notRead *docs.DeleteCountNotReadError
 	switch {
 	case errors.Is(err, docs.ErrDocumentDeletedSinceRead):
 		return core.Errorf(apicode.PreconditionFailed, "%s", docs.DocumentDeletedSinceReadMessage)
+	case errors.As(err, &notRead):
+		return core.Errorf(apicode.InvalidInput, "%s", notRead.Message())
 	case errors.As(err, &askBlock):
 		return core.Errorf(apicode.InvalidInput, "%s", askBlock.Error())
 	case errors.As(err, &ciCheck):
