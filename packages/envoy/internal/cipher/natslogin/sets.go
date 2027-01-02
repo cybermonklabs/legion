@@ -107,8 +107,8 @@ func (s *Sets) Start(ctx context.Context, login *Login, deps natscallout.Deps, a
 func (s *Sets) answerNewServers(ctx context.Context, nats config.NATSCallout, deps natscallout.Deps, answering func()) {
 	settings := calloutSettings(nats)
 	settings.URLs, settings.URLsSetting = nats.NativeURLs, config.NativeNATSURLsVariable
-	if _, err := s.today.Load().Answering(ctx); err != nil {
-		return
+	if level, err := s.today.Load().Answering(ctx); err == nil {
+		settings.OnlyLevel = &level
 	}
 	service, err := natscallout.Start(ctx, settings, deps)
 	if err == nil {
