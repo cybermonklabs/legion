@@ -85,7 +85,8 @@ async function makeDatabases(postgres: string): Promise<Services["databases"]> {
   const names = ["dispatch", "legion", "sessions", "broker"] as const;
   for (const name of names) {
     await run(["psql", postgres, "-qAtc", `create database ${name}`]);
-    const extensions = "create extension if not exists vector; create extension if not exists pg_textsearch";
+    const extensions =
+      "create extension if not exists vector; create extension if not exists pg_textsearch";
     if (name === "dispatch") await run(["psql", at(name), "-qAtc", extensions]);
   }
   return Object.fromEntries(names.map((name) => [name, at(name)])) as Services["databases"];
@@ -123,7 +124,8 @@ export async function startStores(settings: ServicesSettings) {
   const store = join(directory, "nats");
   const nats = `nats://${near(listen)}:${ports.nats}`;
   const natsAt = `${await natsPort(listen, ports.nats)}`;
-  const ready = () => run([join(built, "bin/fixturebuckets"), "-url", nats, "-ci-evidence", "-private-projects"]);
+  const ready = () =>
+    run([join(built, "bin/fixturebuckets"), "-url", nats, "-ci-evidence", "-private-projects"]);
   const [databases] = await Promise.all([
     makeDatabases(postgres),
     processes.start("nats", {
@@ -206,7 +208,9 @@ export async function startServices(
     if (!answer.ok) throw new Error(`${method} ${path} answered ${answer.status}: ${text}`);
     return text;
   };
-  await until("the project", 30, () => call("POST", "/api/v1/projects", { key: project, name: project }));
+  await until("the project", 30, () =>
+    call("POST", "/api/v1/projects", { key: project, name: project })
+  );
   await call("PATCH", `/api/v2/projects/${project}`, { default_repository: repository });
   tell(`Dispatch serves ${dispatch} with the project ${project} of ${repository}`);
   return { ...stores, listener, listenerToken, dispatch, dispatchToken };

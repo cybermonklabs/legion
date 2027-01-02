@@ -1,6 +1,6 @@
 import { join } from "node:path";
-import { apply, type Cluster } from "./cluster";
 import type { Kube } from "./api";
+import { apply, type Cluster } from "./cluster";
 import { freePort, until } from "./processes";
 
 const doorsName = "agent-staging";
@@ -101,5 +101,9 @@ export async function startDoors(
   ];
   await apply(kubeconfig, kubectl, objects, "agent-system");
   const at = `/apis/apps/v1/namespaces/${namespace}/deployments/${doorsName}`;
-  await until("the pass-through", 120, async () => ((await api.get(at)).status?.availableReplicas ?? 0) > 0);
+  await until(
+    "the pass-through",
+    120,
+    async () => ((await api.get(at)).status?.availableReplicas ?? 0) > 0
+  );
 }
