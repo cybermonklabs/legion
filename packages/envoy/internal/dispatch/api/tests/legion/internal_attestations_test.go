@@ -64,3 +64,20 @@ func TestAVerdictCountsOnceAtBothItsAddresses(t *testing.T) {
 		})
 	}
 }
+
+func TestAnAttestationRefusesABodyWithoutOneOfItsMembersAtBothItsAddresses(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	issue := tour.Issue(t)
+	daemon := daemonOfAStranger(t, tour, issue)
+	callers := newIssueCallers(tour, daemon)
+	var refused []addressedRequest
+	for _, member := range []string{"step", "entry", "attempt", "source_head", "read_head", "verdict"} {
+		body := apitest.AttestationBody(apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue.Key)), uuid.NewString(), "pass")
+		delete(body, member)
+		refused = append(refused, addressedRequest{"a verdict without " + member, http.StatusBadRequest, apicode.StepInput.Name(),
+			callers.send(t, http.MethodPut, http.MethodPut, daemon, body, "")})
+	}
+	const task, pullRequest = "/attestations/1/build/tester/1", "/pull-request-attestations/1/build/tester/1/acme/widgets/7"
+	callers.requireSame(t, issueTarget{issue.Key, task, task, refused}, issueTarget{issue.Key, pullRequest, pullRequest, refused})
+}

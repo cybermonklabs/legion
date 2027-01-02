@@ -276,10 +276,17 @@ func TestAnAgentFailureIsRecordedTheSameAtBothItsAddresses(t *testing.T) {
 		failure["role"] = role
 		return callers.send(t, http.MethodPost, http.MethodPost, caller, testserver.RoleFailureRecord(issue, failure).Body, key)
 	}
+	refused := []addressedRequest{
+		{"a role that is no role's name", http.StatusBadRequest, apicode.InvalidBody.Name(), record(callers.daemon, "Tester", "")},
+	}
+	for _, member := range []string{"kind", "role", "cause", "launch", "at"} {
+		failure := testserver.TourRoleFailure()
+		delete(failure, member)
+		refused = append(refused, addressedRequest{"a failure without " + member, http.StatusBadRequest, apicode.InvalidBody.Name(),
+			callers.send(t, http.MethodPost, http.MethodPost, callers.daemon, testserver.RoleFailureRecord(issue, failure).Body, "")})
+	}
 	callers.requireSame(t,
-		issueTarget{issue.Key, address, address, []addressedRequest{
-			{"a role that is no role's name", http.StatusBadRequest, apicode.InvalidBody.Name(), record(callers.daemon, "Tester", "")},
-		}},
+		issueTarget{issue.Key, address, address, refused},
 		issueTarget{missingIssueBeside(issue.Key), address, address, []addressedRequest{
 			{"the daemon, of an issue that does not exist", http.StatusForbidden, apicode.ProjectScope.Name(), record(callers.daemon, "tester", "")},
 		}},
