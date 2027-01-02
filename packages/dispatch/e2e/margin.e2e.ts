@@ -31,6 +31,7 @@ import {
   marginCard,
   markSpan,
   needsYouCards,
+  openedThreadCard,
   selectEditorText,
   setSheet,
 } from "./editor";
@@ -38,6 +39,7 @@ import { nextFrames } from "./frames";
 import { openView } from "./issue-views";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { commentWithBody } from "./margin-helpers";
+import { collapsedMarginThread } from "./reference-surfaces";
 import { setCommentAuthorService } from "./seed";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -1506,3 +1508,65 @@ for (const { decided, name, place } of [
     }
   });
 }
+
+// SLOW(>=2s): a suggestion and twelve replies seeded, its document opened, and its card opened.
+test("an Accept refused on an opened card longer than the window is said in the window, under its Accept @phone", async ({
+  browser,
+}, testInfo) => {
+  const project = testInfo.project.name;
+  await createProject({ key: "SUGG", name: "Suggestion cards" });
+  const issue = await createIssue({
+    project: "SUGG",
+    spec: initialMarkdown,
+    title: "A long thread",
+  });
+  const suggestion = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "brown" },
+    body: "Red is the colour that the rest of the plan uses.",
+    suggestion: { replace_with: "red" },
+  });
+  for (let reply = 1; reply <= 12; reply += 1) {
+    await createComment(
+      issue.key,
+      {
+        body: `Reply ${reply}: the colour of the fox matters to the chapter after this one, so read the whole sentence again before you decide.`,
+        reply_to: suggestion.id,
+      },
+      { login: "bob" }
+    );
+  }
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    if (project !== "iphone") await page.setViewportSize({ height: 720, width: 1440 });
+    await page.routeWebSocket(isLiveSocketUrl, (route) =>
+      route.close({ code: 1011, reason: "this row reads no live event" })
+    );
+    await page.route(`**/api/v*/comments/${suggestion.id}/accept`, (route) =>
+      route.fulfill({ json: { code: "FORBIDDEN", error: "not allowed" }, status: 403 })
+    );
+    await page.goto(`/issues/${issue.key}/spec`);
+    await (await collapsedMarginThread(page, project, suggestion.id)).locator("del").click();
+    const card = openedThreadCard(page, project, suggestion.id);
+    const replies = card.getByRole("list", { name: "Replies" }).getByRole("listitem");
+    await expect(replies).toHaveCount(12);
+    const accept = card.getByRole("button", { name: "Accept suggestion" });
+    await accept.scrollIntoViewIfNeeded();
+    await expect(accept).toBeInViewport({ ratio: 1 });
+    await expect(replies.last(), "the end of the card is below the window").not.toBeInViewport();
+
+    await accept.click();
+
+    const refusal = card.getByRole("alert");
+    await expect(refusal).toContainText("not allowed");
+    await expect(refusal, "the refusal is in the window").toBeInViewport({ ratio: 1 });
+    const top = async (part: Locator) => (await part.boundingBox())?.y ?? Number.NaN;
+    const refusalTop = await top(refusal);
+    expect(refusalTop, "the refusal stands under the Accept").toBeGreaterThan(await top(accept));
+    expect(refusalTop, "the refusal stands above the words it changes").toBeLessThan(
+      await top(card.locator("del"))
+    );
+  } finally {
+    await alice.close();
+  }
+});
