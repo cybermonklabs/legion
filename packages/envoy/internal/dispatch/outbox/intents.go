@@ -247,21 +247,21 @@ type intentLane struct {
 }
 
 // relayDueIntents is the holder's intent pass (plan v9 W4), run beside the scan under the hold
-// (intentPasses) and as the only pass of the relay-only loop when Deps.Publisher == nil. It relays each pending, due intent that is not its event's to send - or every pending, due
-// intent when relayOnly (Deps.Publisher == nil) - read in the order of attempts.PlaceSQL, under
-// D2's newest rule, behind every earlier pending intent of its owner and target
-// that the pass cannot read (earlierUnreadIntentSQL) and, where an outbox publishes events,
-// under the copy rule (copyrule.Holder); and every pending intent read past its bound
-// (intentPastBoundOf), whose relay confirms expiry from its claim before settling without a send.
+// (intentPasses) and as the only pass of the relay-only loop when Deps.Publisher == nil. It relays
+// each pending, due intent that is not its event's to send - or every pending, due intent when
+// relayOnly (Deps.Publisher == nil) - read in the order of attempts.PlaceSQL, under D2's newest
+// rule, behind every earlier pending intent of its owner and target that the pass cannot read
+// (earlierUnreadIntentSQL) and, where an outbox publishes events, under the copy rule
+// (copyrule.Holder); and every pending intent read past its bound (intentPastBoundOf), whose relay
+// confirms expiry from its claim before settling without a send.
 //
-// The intents it read are split
-// into their lanes, one per (event owner, destination key), and the lanes are relayed side by
-// side, intentPassWorkers at a time, each lane's sends one after another, in its order, with up
-// to chainRelayWindow of its intents relaying at once (relayIntentLane): a send a listener holds
-// for its window holds back the key it is for and nothing else, and two sends to one session
-// never cross. Every worker reads the hold's deadline before each relay it starts, and the first
-// fence that refuses cancels the others, so the pass reports fenced and the holder gives the hold
-// up.
+// The intents it read are split into their lanes, one per (event owner, destination key), and the
+// lanes are relayed side by side, intentPassWorkers at a time, each lane's sends one after another,
+// in its order, with up to chainRelayWindow of its intents relaying at once (relayIntentLane): a
+// send a listener holds for its window holds back the key it is for and nothing else, and two sends
+// to one session never cross. Every worker reads the hold's deadline before each relay it starts,
+// and the first fence that refuses cancels the others, so the pass reports fenced and the holder
+// gives the hold up.
 //
 // The claims of pending intents are renewed by keepIntentClaimsRenewed on its own ticker and not
 // here: a pass waiting on a send would let them lapse.
