@@ -73,6 +73,7 @@ func ErrorOf(ctx huma.Context, status int, message string, errs ...error) huma.S
 			err = readFault(err, errs)
 		}
 	}
+	err = coded(err)
 	problem := ProblemFor(ctx.Context(), ctx.Operation().OperationID, err)
 	var given http.Header
 	if around, ok := errors.AsType[huma.HeadersError](err); ok {
@@ -87,6 +88,15 @@ func ErrorOf(ctx huma.Context, status int, message string, errs ...error) huma.S
 		}
 	}
 	return problem
+}
+
+// coded is err, and a fault of the server in the place of a refusal that Huma's own constructor made,
+// such as huma.Error400BadRequest, which has no code of the API and no body.
+func coded(err error) error {
+	if refusal, made := errors.AsType[*Problem](err); made && refusal.code == "" {
+		return fmt.Errorf("the operation answered an error that Huma made, %d %q, which has no code of the API", refusal.status, refusal.message)
+	}
+	return err
 }
 
 // readFault is the refusal of a request that Huma could not read into an operation's input: of its first

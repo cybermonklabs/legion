@@ -186,15 +186,13 @@ func TestTheDocumentReadsTheServersPolicyOfAnOperation(t *testing.T) {
 	if len(composition.Faults) > 0 {
 		t.Fatalf("the composition refused the moved route: %s", strings.Join(composition.Faults, "; "))
 	}
-	deps := core.Deps{}
 	var read routing.Policy
 	for _, route := range composition.Routes {
-		deps.Routes = append(deps.Routes, route.Route)
 		if route.Key() == revokeAtV2 {
 			read = route.Policy()
 		}
 	}
-	if served := testserver.ServedOperationPolicy(t, deps, revokeAtV2); !served.ApproveOnly || !reflect.DeepEqual(read, served) {
+	if served := testserver.ServedOperationPolicy(t, composition, revokeAtV2); !served.ApproveOnly || !reflect.DeepEqual(read, served) {
 		t.Errorf("the server holds %s to %+v and the document reads %+v, want one policy, with the approve-only admission", revokeAtV2, served, read)
 	}
 }

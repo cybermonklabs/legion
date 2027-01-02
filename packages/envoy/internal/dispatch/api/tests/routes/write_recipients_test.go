@@ -772,6 +772,7 @@ func TestWriteRecipientsLeaveOutASessionThatGetsNoCopyOfALimitedMembersWrite(t *
 		[]string{"recipient", withLogin, withoutLogin})
 	apitest.SeedExec(t, f.db, "make two sessions bob's own and record what their logins named", `insert into agent_sessions (id, person, target_project_keys) values ($1, 'bob', '{RECIP}'), ($2, 'bob', '{OTHER}')`,
 		withLogin, withoutLogin)
+	apitest.SeedExec(t, f.db, "sign both in for bob", `insert into session_owners (session_id, login) values ($1, 'bob'), ($2, 'bob')`, withLogin, withoutLogin)
 	f.mu.Lock()
 	f.interests = map[string][]string{
 		withLogin:    {"notifications.dispatch.issue." + f.issue + ".>"},

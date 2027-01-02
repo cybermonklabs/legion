@@ -361,12 +361,24 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 		}
 	}
 	hides, err := s.HiddenAgents(ctx, viewer, agents)
+	untoldSubscriber := func(gatheredRecipient) bool { return false }
+	if !viewer.Open {
+		var subscribers []string
+		for _, item := range gathered {
+			if item.Kind == "session" && item.State == "subscribed" {
+				subscribers = append(subscribers, item.ID)
+			}
+		}
+		told, _, unread := s.ListenerVisibleSessions(ctx, s.Database(), subscribers, viewer)
+		untoldSubscriber = func(item gatheredRecipient) bool { return item.State == "subscribed" && !told[item.ID] }
+		err = errors.Join(err, unread)
+	}
 	shown := make([]gatheredRecipient, 0, len(gathered))
 	for _, item := range gathered {
 		untold := func(session *string) bool {
 			return !access.ReadsDelivery(viewer, item.Kind+":"+item.ID, Deref(session))
 		}
-		hidden := item.Kind == "session" && hides(agent(item.ID))
+		hidden := item.Kind == "session" && (hides(agent(item.ID)) || untoldSubscriber(item))
 		if (hidden || untold(nil)) && !item.Addressed {
 			continue
 		}

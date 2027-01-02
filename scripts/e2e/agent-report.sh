@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # One case of "a report arrives once" on staging, with a real agent.
 #
-#   agent-report.sh --program claude-code --case CASE --spec-file FILE --run-dir DIR
+#   agent-report.sh --program claude-code|omp --case CASE [--control CONTROL] --spec-file FILE --run-dir DIR
 #   agent-report.sh --self-test
 #
-# The name after --program must be the program that the implementer runs: only the conversations of Claude Code can
-# be read. CASE is through or other, the two controls, or lost-answer, killed, refused, replaced, lost-disk-counted,
-# lost-disk, lost-disk-unread, no-answer or no-answer-pull; the guide scripts/e2e/docs/agent-report.md says what each
-# does. AGENT_REPORT_HOLD is the seconds of the fault, of the watch after a lost pod, or of the watch after a save that
-# gets no final answer.
+# The name after --program must be the program that the implementer runs: only the conversations of Claude Code and Oh My
+# Pi can be read. CASE is through or other, the two controls, or lost-answer, killed, killed-daemon-down,
+# killed-launcher, refused, replaced, lost-disk-counted, lost-disk, lost-disk-unread, no-answer or no-answer-pull; the
+# guide scripts/e2e/docs/agent-report.md says what each does. With CONTROL the run plants the fault of that name in the
+# case, and passes when the judge sees it. AGENT_REPORT_HOLD is the seconds of the fault, of the watch after a lost pod, or
+# of the watch after a save that gets no final answer.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
 #
@@ -32,8 +33,10 @@ matched_in() {
 }
 told_in() {
   jq '{worker: [.[] | select((.kind == "message" and (.text | test("A report that you saved was refused[.] The answer has the status [0-9]+: ")))
-    or (.kind == "result" and (.text | test("dispatch report: refused [(][0-9]+[)]: ")))) | .text]}'
+    or (.kind == "result" and (.text // "" | test("dispatch report: refused [(][0-9]+[)]: ")))) | .text]}'
 }
+printed_in() { jq '[.[] | select(.kind == "result" and (.text // "" | contains("\"saved\":true"))) | .text]'; }
+disk_of() { jq --arg running "$1" --arg program "$2" '{pod, agent: ($running == $program), reports}'; }
 held_in() {
   jq --arg pod "$1" '[.[] | select((.msg | tostring | contains("the pod of this update round is held")) and .pod == $pod)] | last
     | if . then {pod: $pod, reason: "reportOwed: \((.reportOwed // []) | if . == [] then "nobody" else map(tojson) | join(",") end)"} else null end'
@@ -41,7 +44,8 @@ held_in() {
 
 judge() {
   local file files=()
-  for file in before during after later disk-before disk-during disk-after disk-end seen matched held told; do
+  for file in before during after later disk-before disk-during disk-after disk-end seen matched held told pod-before pod-after \
+    daemon-gone; do
     files+=(--slurpfile "${file//-/_}" "$2/$file.json")
   done
   jq -rn --arg case "$1" "${files[@]}" '
@@ -50,13 +54,15 @@ judge() {
     # The plan has one task for the implementer, so each further attempt is an agent that started again.
     def more: map(.id) != ($before[0] | map(.id));
     def reason:
-      if type == "object" and (.code | id) and (.error | id) then [.code, .error] else null end;
+      if type == "object" and (.code | id) and (.error | id) then [.code, (.error | gsub("[\n\r\t]"; "") | sub(" +$"; ""))] else null end;
     def told_reason:
       [split("\n")[]
         | select(startswith("dispatch report: refused ") or startswith("A report that you saved was refused."))
-        | (capture("^(?:dispatch report: refused [(][45][0-9]{2}[)]|A report that you saved was refused[.] The answer has the status [45][0-9]{2}): (?<body>.*)$")
-        | .body) // null] |
-      if length == 1 then try (.[0] | fromjson | reason) catch null else null end;
+        | (capture("^dispatch report: refused [(][45][0-9]{2}[)]: (?<code>[A-Z][A-Z0-9_]*): (?<error>.+)$") | [.code, .error])
+          // (capture("^A report that you saved was refused[.] The answer has the status [45][0-9]{2}: (?<body>.*)$") | .body
+            | try (fromjson | reason) catch null)
+          // null] |
+      if length == 1 then .[0] else null end;
     ($during[0]) as $d | ($after[0]) as $a | ($later[0]) as $l | ($told[0]) as $t |
     ($disk_before[0]) as $old | ($disk_during[0]) as $disk | ($disk_after[0]) as $answered | ($disk_end[0]) as $end |
     ($old.pod) as $pod |
@@ -69,6 +75,7 @@ judge() {
         then "a report did not count, or an agent started again" else empty end
     else
     ($case == "lost-answer") as $counted |
+    ($case | startswith("killed")) as $killed |
     [($d + $a + $l)[] | select(.receipt != null)] as $observed |
     [$old.reports[]? | select(.answer == null and (.key // "") != "" and (.attempt | IN($d[].id)))] as $waits |
     ([$waits[] | select(IN($disk.reports[]?))] | first) as $saved |
@@ -83,7 +90,9 @@ judge() {
           then "the pod was replaced while its report had no answer" else empty end),
         (if ($disk.pod == $pod or ($case == "replaced" and ($kept | not)))
             and (($d | more) or any($d[]; . as $w | any($waits[]; .attempt == $w.id and .launch < $w.launches)))
-          then "an agent started again while its report had no answer" else empty end)
+          then "an agent started again while its report had no answer" else empty end),
+        (if ($counted | not) and $disk.pod == $pod and any($waits[].key; IN($disk.reports[]?.key) | not)
+          then "a saved report left the disk before it had an answer, so nobody can send it" else empty end)
       else empty end
     ] as $early |
     [
@@ -100,7 +109,12 @@ judge() {
         then "UNKNOWN the attempt or receipt ID is missing" else empty end),
       (if any(($saved, $observed[], $answers[]); (.facts | type) != "array" or .facts == [])
         then "UNKNOWN the facts of a saved report or receipt are missing" else empty end),
-      (if $case == "killed" and $disk.agent != false then "UNKNOWN the agent program did not end during the fault" else empty end),
+      (if $killed and $disk.agent != false then "UNKNOWN the agent program did not end during the fault" else empty end),
+      (if $case == "killed-daemon-down" and $daemon_gone[0] != true
+        then "UNKNOWN nobody saw that the daemon was down when Dispatch had the report" else empty end),
+      (if $case == "killed-launcher" and ($pod_after[0].ready != true or ([$pod_before[0], $pod_after[0]]
+          | any(.restarts | type != "number") or .[1].restarts <= .[0].restarts))
+        then "UNKNOWN the launcher did not start again during the fault" else empty end),
       (if $case == "replaced" then
         (if $held[0].pod != $pod
             or ($held[0].reason // "" | test("^reportOwed: .*\"implementer ") | not)
@@ -267,6 +281,18 @@ judge_late() {
     end'
 }
 
+judge_planted() {
+  local want
+  case $1 in
+    unsaved) want='so nobody can send it' ;;
+  esac
+  case $2 in
+    UNKNOWN*) printf '%s\n' "$2" ;;
+    *"$want"*) ;;
+    *) printf 'the judge did not see the planted fault, and said: %s\n' "${2:-nothing}" ;;
+  esac
+}
+
 self_test() {
   local faults=0 each
   work=$(mktemp -d)
@@ -289,18 +315,23 @@ self_test() {
     put disk-after disk-end '{"pod":"p","agent":true,"reports":[]}'
     put after later "$counts"
     put told '{"worker":[]}'
-    put seen held null
+    put seen held daemon-gone pod-before pod-after null
     put matched '{"pod":2,"report":1}'
     case $1 in
       lost-answer)
         put during "$counts"
         put matched '{"report":2}'
         ;;
-      killed) put disk-during '{"pod":"p","agent":false,"reports":['"$waits"']}' ;;
+      killed*) put disk-during '{"pod":"p","agent":false,"reports":['"$waits"']}' ;;&
+      killed-daemon-down) put daemon-gone true ;;
+      killed-launcher)
+        put pod-before '{"uid":"p","restarts":0,"ready":true}'
+        put pod-after '{"uid":"p","restarts":1,"ready":true}'
+        ;;
       refused)
         put after later "$unsent"
         put seen "[$(report k "$no")]"
-        put told "$(jq -cn --arg no "$no" '{worker: ["dispatch report: refused (400): \($no)"]}')"
+        put told '{"worker":["dispatch report: refused (400): REPORT_INVALID: no head"]}'
         ;;
       replaced)
         put held '{"pod":"p","reason":"reportOwed: \"implementer a\""}'
@@ -325,13 +356,14 @@ self_test() {
   }
   local no2='{"code":"REPORT_DENIED","error":"wrong repository"}'
   local longer='{"code":"REPORT_INVALID","error":"no head on branch"}'
-  local punct='{"code":"REPORT_INVALID","error":"bad } branch\n\"one\""}'
+  local punct='{"code":"REPORT_INVALID","error":"bad } branch\n\"one\" "}'
   local why="does not give Dispatch's reason" first='dispatch report: refused (400): '
   local prompt='A report that you saved was refused. The answer has the status 400: '
+  shown() { jq -r --arg first "$first" '"\($first)\(.code): \(.error | gsub("\n"; "") | sub(" $"; ""))"' <<<"$1"; }
   told() { jq -cn --args '{worker: $ARGS.positional}' "$@"; }
   local both
   both="[$(report k "$no"),$(report l "$no2")]"
-  expect refused "$why" told.json "$(told "$first$no"$'\n'"dispatch report: refused (unknown): $no2")"
+  expect refused "$why" told.json "$(told "$(shown "$no")"$'\n'"dispatch report: refused (unknown): $no2")"
   local changed during
   for changed in '.facts = ["other"]' '.launch = 2' '.attempt = "b"'; do
     during=$(jq -c "$changed" <<<"$waits")
@@ -343,19 +375,21 @@ self_test() {
   expect refused "changed on disk" seen.json "[$(report k "$no"),$(report k "$no2")]"
   expect refused "" seen.json "[$waits,$(report k "$no"),$(report k "$no")]"
   expect lost-answer "" seen.json "[$waits,$(report k "$taken")]"
-  expect refused "" seen.json "$both" told.json "$(told "$prompt$no2" "$first$no")"
-  expect refused "$why" seen.json "$both" told.json "$(told "$first$no" "$prompt$no")"
-  expect refused "$why" seen.json "$both" told.json "$(told "$prompt$no2" "$first$no2")"
-  expect refused "$why" seen.json "[$(report k "$no"),$(report l "$longer")]" told.json "$(told "$first$longer" "$prompt$longer")"
+  expect refused "" seen.json "$both" told.json "$(told "$prompt$no2" "$(shown "$no")")"
+  expect refused "$why" seen.json "$both" told.json "$(told "$(shown "$no")" "$prompt$no")"
+  expect refused "$why" seen.json "$both" told.json "$(told "$prompt$no2" "$(shown "$no2")")"
+  expect refused "$why" seen.json "[$(report k "$no"),$(report l "$longer")]" told.json "$(told "$(shown "$longer")" "$prompt$longer")"
   expect refused "" seen.json "[$(report k "$punct")]" told.json "$(told "$prompt$punct"$'\n\nThe report is still in the file `x`. Do not do the work again.')"
-  expect refused "" told.json "$(told $'{"saved":true}\n'"$first$no"$'\n')"
-  expect refused "$why" told.json "$(told "$first$no2"$'\n'"$no")"
-  expect refused "$why" told.json "$(told "$first"'not JSON'"$no")"
-  expect refused "$why" told.json "$(told "$first$no$no2")"
-  expect refused "$why" told.json "$(told "$first$no2"$'\n'"$first$no")"
+  expect refused "" told.json "$(told $'{"saved":true}\n'"$(shown "$no")"$'\n')"
+  expect refused "$why" told.json "$(told "$(shown "$no2")"$'\n'"$no")"
+  expect refused "$why" told.json "$(told "$prompt"'not JSON'"$no")"
+  expect refused "$why" told.json "$(told "$(shown "$no")$no2")"
+  expect refused "$why" told.json "$(told "$(shown "$no2")"$'\n'"$(shown "$no")")"
   expect refused "$why" told.json "$(told "dispatch report: refused (unknown): $no")"
-  expect refused "$why" told.json "$(told "$first"'{"code":"no head","error":"REPORT_INVALID"}')"
-  expect refused "$why" told.json "$(told "$first"'{"code":"REPORT_INVALID","error":"unexpected","context":"no head"}')"
+  expect refused "$why" told.json "$(told "${first}no head: REPORT_INVALID")"
+  expect refused "$why" told.json "$(told "$first$no")"
+  expect refused "" seen.json "[$(report k "$punct")]" told.json "$(told "$(shown "$punct")")"
+  expect refused "$why" told.json "$(told "$prompt"'{"code":"REPORT_INVALID","error":"unexpected","context":"no head"}')"
   expect killed "Dispatch has other facts" after.json "${counts/'"facts":["k"]'/'"facts":["wrong"]'}" later.json "${counts/'"facts":["k"]'/'"facts":["wrong"]'}"
   expect killed "Dispatch has other facts" later.json "${counts/'"facts":["k"]'/'"facts":["changed"]'}"
   expect lost-answer "Dispatch has other facts" during.json "${counts/'"facts":["k"]'/'"facts":["earlier"]'}"
@@ -365,7 +399,7 @@ self_test() {
   expect lost-answer "UNKNOWN the status" during.json "$(jq -c 'del(.[0].status)' <<<"$counts")"
   expect lost-answer "UNKNOWN the facts" during.json "$(jq -c 'del(.[0].facts)' <<<"$counts")"
   expect killed "UNKNOWN the facts" later.json "$(jq -c 'del(.[0].facts)' <<<"$counts")"
-  for each in through other lost-answer killed refused replaced; do
+  for each in through other lost-answer killed killed-daemon-down killed-launcher refused replaced; do
     expect "$each" ""
     expect "$each" "UNKNOWN the fault met no request" matched.json '{"pod":2,"report":0}'
   done
@@ -373,7 +407,7 @@ self_test() {
   expect other "a report did not count" later.json "${counts/applied/historical}"
   expect through "a report did not count" later.json "${counts/'"launches":1'/'"launches":2'}"
   for each in through other; do expect "$each" "an agent started again" later.json "${counts%]},$another]"; done
-  for each in lost-answer killed replaced; do
+  for each in lost-answer killed killed-daemon-down killed-launcher replaced; do
     expect "$each" "an agent started again for work" later.json "${counts%]},$another]"
     expect "$each" "an agent started again while" during.json "${unsent%]},$another]" after.json "${counts%]},$another]" later.json "${counts%]},$another]"
   done
@@ -382,7 +416,18 @@ self_test() {
   expect killed "an agent started again while" during.json '[{"id":"a","launches":2,"receipt":null}]'
   expect replaced "UNKNOWN the ID of the pod" disk-during.json '{"reports":['"$waits"']}'
   expect killed "UNKNOWN the ID of the pod" disk-after.json '{"pod":null,"reports":[]}'
-  expect killed "UNKNOWN the saved report" disk-during.json '{"pod":"p","agent":false,"reports":[]}'
+  for each in killed killed-daemon-down killed-launcher refused; do
+    expect "$each" "a saved report left the disk before it had an answer" disk-during.json '{"pod":"p","agent":false,"reports":[]}'
+  done
+  expect lost-answer "UNKNOWN the saved report" disk-during.json '{"pod":"p","reports":[]}'
+  expect killed-daemon-down "Dispatch has 0 reports" after.json "$unsent"
+  expect killed-daemon-down "UNKNOWN nobody saw that the daemon was down" daemon-gone.json null
+  expect killed-daemon-down "UNKNOWN nobody saw that the daemon was down" daemon-gone.json false
+  expect killed-launcher "Dispatch has 0 reports" after.json "$unsent" later.json "$unsent"
+  expect killed-launcher "UNKNOWN the launcher did not start again" pod-after.json '{"uid":"p","restarts":0,"ready":true}'
+  expect killed-launcher "UNKNOWN the launcher did not start again" pod-after.json '{"uid":"p","restarts":1,"ready":false}'
+  expect killed-launcher "UNKNOWN the launcher did not start again" pod-before.json null
+  expect killed-launcher "UNKNOWN the pod changed during" disk-during.json '{"pod":"q","reports":[]}' pod-after.json '{"uid":"q","restarts":1,"ready":true}'
   expect killed "UNKNOWN the saved report" disk-during.json '{"pod":"p","agent":false,"reports":['"${waits/'"launch":1'/'"launch":2'}"']}'
   expect refused "UNKNOWN the pod changed during" disk-during.json '{"pod":"q","reports":['"$waits"']}'
   expect killed "UNKNOWN the fault did not keep" during.json "$counts"
@@ -403,7 +448,7 @@ self_test() {
   expect replaced "was not replaced after" disk-end.json '{"pod":"p","reports":[]}'
   expect replaced "no answer on the new pod" disk-end.json '{"pod":"q","reports":['"$waits"']}'
   expect refused "worker was told 0 times of 1" told.json '{"worker":[]}'
-  expect refused "" seen.json "[$(report k "$no"),$(report l "$no")]" told.json "$(told "$first$no" "$prompt$no")"
+  expect refused "" seen.json "[$(report k "$no"),$(report l "$no")]" told.json "$(told "$(shown "$no")" "$prompt$no")"
   expect refused "does not give Dispatch's reason" told.json '{"worker":["REPORT_INVALID"]}'
   expect refused "does not give Dispatch's reason" told.json '{"worker":["no head"]}'
   expect killed "the disk has a refusal" seen.json "[$(report k "$no")]"
@@ -447,6 +492,30 @@ self_test() {
   same "what the worker was told" \
     "$(told_in <<<"[$(said message 1 "$refusal"),$(said answer 2 "$refusal"),$(said result 3 "$first$no"),$(said result 4 'dispatch report: saved')]" | jq -c .)" \
     "$(told "$refusal" "$first$no" | jq -c .)"
+  late() { said message "$1" "$2" | jq -c --arg name "${3:-async-result}" '.name = $name'; }
+  talked() { with_late_results <<<"[$1]" | "${@:2}"; }
+  local kept='{"key":"k","saved":true}' job='[backgrounded as dispatch-report (incoming message), no deadline; result arrives as follow-up; never poll]' ended='Background job dispatch-report (dispatch report) has completed.'
+  same "what a command printed in the background" \
+    "$(talked "$(said result 1 "$job"),$(said result 2 "first lines"$'\n'"${job/dispatch-report/dispatch-report-2}"),$(late 3 "$ended"$'\n'"1 $kept"),$(late 4 "$ended"$'\n'"again $kept"),$(late 5 "── Job dispatch-report-2 (x) ──"$'\n'"2 $kept")" printed_in | jq -r 'map(split("\n")[1]) | join(" and ")')" \
+    "1 $kept and 2 $kept"
+  local both_ended=$'2 background jobs have completed.\n\n── Job dispatch-report-2 (x) ──\n'"${first}no head"$'\n\n── Job dispatch-report (y) ──\nsaved'
+  same "two commands in one message" \
+    "$(talked "$(said result 1 "$job"),$(said result 2 "${job/dispatch-report/dispatch-report-2}"),$(late 3 "$both_ended")" told_in | jq -c '.worker | map(contains("no head"))')" '[true]'
+  same "a name of a job that came again" "$(talked "$(said result 1 "$job"),$(said result 2 "$job"),$(late 3 "$ended"$'\n'"$first$no")" told_in | jq '.worker | length')" 1
+  same "a refusal before the background" "$(talked "$(said result 1 "$first$no"$'\n'"$job")" told_in | jq -c .worker)" "$(told "$first$no" | jq -c .worker)"
+  same "what came from elsewhere" "$(talked "$(late 1 "$ended $kept"),$(said result 2 "$job"),$(late 3 "$ended $kept" envoy-message),$(late 4 "Background job dispatch-report-2 (x) $kept"),$(said call 5 "$kept"),$(said answer 6 "$kept")" printed_in | jq -c .)" '[]'
+  same "a refusal in the background" "$(talked "$(said result 1 "$job"),$(late 2 "$ended"$'\n'"$first$no")" told_in | jq '.worker | length')" 1
+  talked_start() {
+    local conversation="[$1]" issue=T-1
+    staging() { [ "$*" = "read T-1 conversation" ] && printf '%s' "$conversation"; }
+    if began; then echo yes; else echo no; fi
+  }
+  waited() { said result "$1" $'## Completed (1)\n\n### dispatch-report [bash] — completed\nIntent: x\n```\n'"$2"$'\n```\n'; }
+  same "a refusal that the agent waited for" "$(talked "$(said result 1 "$job"),$(waited 2 "$first$no")" told_in | jq '.worker | length')" 1
+  same "a start that the agent waited for" "$(talked_start "$ask,$(said result 1 "$job"),$(waited 2 "Do it.")")" yes
+  same "a start in the background" "$(talked_start "$ask,$(said result 1 "$job")")" no
+  same "a start in the background with its result" "$(talked_start "$ask,$(said result 1 "$job"),$(late 2 "$ended"$'\n'"Do it.")")" yes
+  same "the agent runs" "$(for each in "omp omp" " omp" "omp claude-code" "claude-code claude-code"; do disk_of "${each% *}" "${each#* }" <<<'{"pod":"p","reports":[]}'; done | jq -s -c 'map(.agent)')" '[true,false,false,true]'
   local holds='{"msg":"supervise: the pod of this update round is held; the replacement waits","pod":"p","reportOwed":["implementer a","tester b"]}'
   same "why the pod stays" "$(held_in p <<<"[$holds,{\"msg\":\"x\",\"pod\":\"p\"}]" | jq -r .reason)" 'reportOwed: "implementer a","tester b"'
   same "nobody owes a report" "$(held_in p <<<"[$holds,$(jq -c 'del(.reportOwed)' <<<"$holds")]" | jq -r .reason)" 'reportOwed: nobody'
@@ -596,17 +665,22 @@ self_test() {
   late no-answer "UNKNOWN the status, the launch" later.json "$(jq -c 'del(.[0].from)' <<<"$counts")"
   late no-answer-pull "Dispatch took the report with a pull request that does not exist" later.json "$counts"
   late no-answer-pull "" later.json "${counts/'"facts":["k"]'/'"facts":["own"]'}"
+  same "a planted fault that the judge saw" "$(judge_planted unsaved $'an agent started again\na saved report left the disk, so nobody can send it')" ''
+  same "a planted fault that the judge did not see" "$(judge_planted unsaved '')" 'the judge did not see the planted fault, and said: nothing'
+  same "another fault than the planted one" "$(judge_planted unsaved 'Dispatch has 2 reports')" 'the judge did not see the planted fault, and said: Dispatch has 2 reports'
+  same "a control that showed nothing" "$(judge_planted unsaved 'UNKNOWN the pod changed')" 'UNKNOWN the pod changed'
   rm -rf "$work"
   [ "$faults" = 0 ] || return 1
   echo "ok self-test"
 }
 
-program='' case='' spec='' dir=''
+program='' case='' planted='' spec='' dir=''
 while [ $# -gt 0 ]; do
   case $1 in
     --self-test) self_test; exit ;;
     --program) program=$2; shift 2 ;;
     --case) case=$2; shift 2 ;;
+    --control) planted=$2; shift 2 ;;
     --spec-file) spec=$2; shift 2 ;;
     --run-dir) dir=$2; shift 2 ;;
     *) unknown "argument $1" ;;
@@ -617,12 +691,21 @@ case $case in
   through | other) control=yes ;;
   lost-answer) hold=120 ;;
   killed | refused | replaced) ;;
+  killed-daemon-down | killed-launcher) hold=300 ;;
   lost-disk-counted | lost-disk | lost-disk-unread) lost=yes hold=600 ;;
   no-answer | no-answer-pull) late=yes hold=2100 ;;
   *) unknown "case '$case'" ;;
 esac
+case "$case $planted" in
+  *' ') ;;
+  'killed unsaved') hold=120 ;;
+  *) unknown "control '$planted' of the case '$case'" ;;
+esac
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
-[ "$program" = claude-code ] || unknown "only the conversations of claude-code can be read, not those of $program"
+case $program in
+  claude-code | omp) ;;
+  *) unknown "only the conversations of claude-code and omp can be read, not those of $program" ;;
+esac
 [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
 hold=${AGENT_REPORT_HOLD:-$hold}
 
@@ -658,13 +741,13 @@ works() { work_now "$dir/before.json" && [ -n "$agents" ]; }
 look() {
   local saved running
   saved=$(staging read "$issue" saved) && running=$(program_now) || return 1
-  jq --arg running "$running" '{pod, agent: ($running == "claude-code"), reports}' <<<"$saved" >"$dir/disk-$1.json" && jq -s '[.[0][]?, .[1].reports[]] | unique' \
+  disk_of "$running" "$program" <<<"$saved" >"$dir/disk-$1.json" && jq -s '[.[0][]?, .[1].reports[]] | unique' \
     "$dir/seen.json" "$dir/disk-$1.json" >"$dir/seen-now.json" && mv "$dir/seen-now.json" "$dir/seen.json"
 }
 saved() { look before && jq -e 'any(.reports[]; .answer == null)' "$dir/disk-before.json" >/dev/null; }
 counted() { work_now "$dir/after.json" && jq -e 'any(.[]; .receipt != null)' "$dir/after.json" >/dev/null; }
 answered() { look after && jq -e 'all(.reports[]; .answer != null)' "$dir/disk-after.json" >/dev/null; }
-looked() { look last && { [ "$case" != refused ] || staging read "$issue" conversation | told_in >"$dir/told.json"; }; }
+looked() { look last && { [ "$case" != refused ] || talk | told_in >"$dir/told.json"; }; }
 heard() { looked && work_now "$dir/later.json" && [[ $(judge "$case" "$dir") != *"the worker was told"* ]]; }
 moved() { look end && jq -e --slurpfile before "$dir/disk-before.json" '.pod != $before[0].pod and (.reports | type) == "array"' "$dir/disk-end.json" >/dev/null; }
 # gone: the pod of the issue was deleted, or another one stands in its place.
@@ -672,11 +755,19 @@ gone() {
   staging read "$issue" pod >"$dir/pod-after.json" &&
     jq -e --slurpfile old "$dir/pod-before.json" '. == null or .uid != $old[0].uid' "$dir/pod-after.json" >/dev/null
 }
+daemon_gone() {
+  if staging read "$issue" daemon >/dev/null 2>"$dir/daemon.txt"; then
+    echo false
+  elif grep -qF 'the project has no single daemon now' "$dir/daemon.txt"; then
+    echo true
+  else
+    echo null
+  fi
+}
 github() { gh api --hostname github.com "$@"; }
 # published NAME: what the daemon sent about the issue, and the time of the reading.
 published() { staging read "$issue" published | jq --argjson at "$(date +%s)" '{$at, published: .}' >"$dir/published-$1.json"; }
-# printed: each answer of a command in the conversation that tells of a saved report.
-printed() { staging read "$issue" conversation | jq '[.[] | select(.kind == "result" and (.text | contains("\"saved\":true"))) | .text]' >"$dir/printed.json"; }
+printed() { talk | printed_in >"$dir/printed.json"; }
 # watch SECONDS: reads Dispatch and the number of agents in the pod every 10 seconds, into between.json. A reading of
 # the agents that failed is null.
 watch() {
@@ -693,7 +784,7 @@ watch() {
 }
 
 read_program='' agents='' rules='' repo='' pushed=''
-begin_run "agent-report-$program-$case"
+begin_run "agent-report-$program-$case${planted:+-$planted}"
 if [ -n "$lost" ]; then repo=$(jq -er .target.repo "$dir/manifest.json") || unknown "the run names no repository"; fi
 within 3600 "Dispatch has the start of an implementer" works || unknown "no implementer started"
 # A control has no fault for this issue, so it counts from here. A fault comes after the agent has read its task, which it
@@ -702,7 +793,7 @@ within 3600 "Dispatch has the start of an implementer" works || unknown "no impl
 within 900 "the implementer runs $program" runs || unknown "the implementer runs ${read_program:-no program that anybody saw}, not $program"
 within 900 "the implementer has its task" began || unknown "the implementer did not get its task"
 [ -n "$faulty" ] || on
-for file in during after disk-before disk-during disk-after disk-end seen held told pod-before pod-after between branch \
+for file in during after disk-before disk-during disk-after disk-end seen held told daemon-gone pod-before pod-after between branch \
   published-before published-after printed; do
   printf null >"$dir/$file.json"
 done
@@ -743,10 +834,20 @@ elif [ -n "$late" ]; then
   printed || unknown "nobody can read what the command printed"
 else
   within 3600 "a report is saved and has no answer" saved || unknown "the agent saved no report during the fault"
-  if [ "$case" = killed ]; then staging "do" "$issue" kill agent >/dev/null || unknown "the agent program was not ended"; fi
+  if [ "$case" = killed-daemon-down ]; then
+    stopped=yes
+    staging "do" "$issue" daemon stop >/dev/null || unknown "the daemon did not stop"
+  fi
+  if [[ $case = killed* ]]; then staging "do" "$issue" kill agent >/dev/null || unknown "the agent program was not ended"; fi
+  if [ "$planted" = unsaved ]; then staging "do" "$issue" lose-saved >/dev/null || unknown "the saved report was not lost"; fi
+  if [ "$case" = killed-launcher ]; then
+    staging read "$issue" pod >"$dir/pod-before.json" || unknown "the pod cannot be read"
+    staging "do" "$issue" kill launcher >/dev/null || unknown "the launcher was not ended"
+  fi
   sleep "$hold"
   work_now "$dir/during.json" || unknown "Dispatch cannot be read from here"
   look during || unknown "the pod's disk cannot be read"
+  if [ "$case" = killed-launcher ]; then staging read "$issue" pod >"$dir/pod-after.json" || unknown "the pod cannot be read"; fi
   if [ "$case" = replaced ]; then staging read "$issue" log | held_in "$(jq -r .pod "$dir/disk-during.json")" >"$dir/held.json" || unknown "nobody can read why the pod stays"; fi
 fi
 staging met "$issue" | matched_in "$rules" >"$dir/matched.json" || unknown "nobody can read which requests the fault met"
@@ -764,6 +865,11 @@ elif [ -n "$late" ]; then
 elif [ -z "$control" ]; then
   within 900 "every saved report has its answer" answered || true
   work_now "$dir/after.json" || unknown "Dispatch cannot be read after the fault"
+  if [ "$case" = killed-daemon-down ]; then
+    daemon_gone >"$dir/daemon-gone.json"
+    staging "do" "$issue" daemon start >/dev/null || unknown "the daemon did not start"
+    stopped=''
+  fi
   if [ "$case" = replaced ]; then within 1800 "the pod is replaced" moved || true; fi
   end=$((SECONDS + 120))
   while [ "$SECONDS" -lt "$end" ]; do
@@ -799,5 +905,14 @@ elif [ -n "$late" ]; then
   label+=", watched for $hold seconds after the save and over a restart of the daemon"
 else
   label+=", with the fault for $hold seconds"
+fi
+case $case in
+  killed-daemon-down) label+=" and without a daemon until the report had its answer" ;;
+  killed-launcher) label+=" and a launcher that started again" ;;
+esac
+if [ -n "$planted" ]; then
+  printf '   the judge said of the planted fault: %s\n' "${wrong:-nothing}"
+  label+=", the judge sees the control $planted"
+  wrong=$(judge_planted "$planted" "$wrong")
 fi
 conclude "$label" "$wrong"
