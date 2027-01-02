@@ -39,7 +39,7 @@ func TestADocumentWriteOnOneProcessReachesTheOpenEditorOnTheOther(t *testing.T) 
 
 	editor := pair.a.openEditor(t, artifactID, "before\n")
 	wrote := time.Now()
-	pair.b.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",
+	pair.b.call(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits",
 		`{"ops":[{"op":"replace","find":"before","with":"after"}]}`, http.StatusOK)
 	if err := editor.WaitForText(markdown, "after\n", 10*time.Second); err != nil {
 		t.Fatalf("the editor on A never saw B's write: %v; %s\nA:\n%s", err, pair.roomCloses(t, artifactID), pair.a.Output.String())
@@ -79,7 +79,7 @@ func asAgent() http.Header {
 }
 
 func editPath(artifactID string) string {
-	return "/api/v1/artifacts/" + artifactID + "/edits"
+	return "/api/v2/artifacts/" + artifactID + "/edits"
 }
 
 func editBody(t *testing.T, find, with, token string, agent bool) string {
@@ -104,7 +104,7 @@ func editBody(t *testing.T, find, with, token string, agent bool) string {
 
 func (p *dispatchProcess) textAndToken(t *testing.T, artifactID string) (string, string) {
 	t.Helper()
-	answer := p.call(t, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", "", http.StatusOK)
+	answer := p.call(t, http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", "", http.StatusOK)
 	var document struct {
 		Markdown string `json:"markdown"`
 		Token    string `json:"token"`

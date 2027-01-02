@@ -8,6 +8,8 @@ A request's hourly re-confirmation is measured on the database's clock (`people.
 The code exchange must use the callback URL the sign-in started with.
 Register the callback of the canonical origin and of each served origin with the sign-in client.
 An issuer's authorization code is single-use.
+A refused sign-in answers a browser, whose `Accept` header names `text/html`, with a page that links to a new start, and a program with the refusal as JSON.
+Both have the same status and code.
 
 The issuer's `token_endpoint_auth_methods_supported` describes its endpoint, not the method registered for an individual client.
 A client registered for `client_secret_post` alone cannot use Dispatch with an issuer that advertises `client_secret_basic` and holds a client to its registered method, because Dispatch selects Basic from that list: its sign-ins fail with `invalid_client`, and its refreshes answer `503 SIGNIN_UNAVAILABLE`.

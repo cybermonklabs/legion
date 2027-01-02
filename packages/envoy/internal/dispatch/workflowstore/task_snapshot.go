@@ -87,6 +87,7 @@ type TaskWorkflow struct {
 	nextChangeHeld        bool
 	nextChangeEarly       map[string]bool
 	mergeInclusions       map[MergeInclusion]bool
+	branchPullChoices     map[string][]report.ResultPullRequest
 
 	forwardMergeManualResults bool
 }
@@ -568,14 +569,14 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 	if err := readTaskRows(ctx, q, issue, `
 		select run_id::text, launch, session, retired, agent_key, placement,
 		       coalesce(end_result, ''), coalesce(readiness_revision, 0), execution_model, ended_at, (scope_end->>'at')::timestamptz,
-		       coalesce(review_base, ''), coalesce(binding_id::text, ''), review_comparison, durable_reports, worker_key_thumbprint is not null
+		       coalesce(review_base, ''), coalesce(binding_id::text, ''), review_comparison, durable_reports, worker_key_thumbprint is not null, confirmed_at
 		from workflow_run_launches where issue_key = $1 order by run_id, launch`, func(row pgx.Rows) error {
 		var id, binding string
 		var launch AttemptLaunch
 		var durableReports bool
 		if err := row.Scan(&id, &launch.Number, &launch.Session, &launch.Retired, &launch.Agent, &launch.Placement,
 			&launch.EndResult, &launch.ReadinessRevision, &launch.ExecutionModel, &launch.EndedAt, &launch.ScopeEndedAt,
-			&launch.ReviewBase, &binding, &launch.ReviewComparison, &durableReports, &launch.WorkerKeyBound); err != nil {
+			&launch.ReviewBase, &binding, &launch.ReviewComparison, &durableReports, &launch.WorkerKeyBound, &launch.ConfirmedAt); err != nil {
 			return err
 		}
 		if durableReports {

@@ -267,8 +267,17 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 	if !ok {
 		return
 	}
+	show := include.showing()
+	if _, past := asof.CutFrom(r.Context()); !past {
+		viewer, err := h.Kit.Viewer(r.Context(), caller.Actor)
+		if err != nil {
+			h.Kit.Refuse(w, r, err)
+			return
+		}
+		show.MovedTo = &viewer
+	}
 	id := r.PathValue("id")
-	found, err := h.one(r.Context(), include.reader(caller.Actor), id, asks.One(id).Resolved(), include.showing())
+	found, err := h.one(r.Context(), include.reader(caller.Actor), id, asks.One(id).Resolved(), show)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -284,7 +293,8 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	h.Kit.Answer(w, http.StatusOK, rows[0])
+	asof.LeaveOut(r.Context(), "/moved_to")
+	h.Kit.Answer(w, http.StatusOK, displaymodel.AskReadV2{AskV2: rows[0], MovedTo: found.MovedTo[found.Asks[0].ID]})
 }
 
 func (h *Routes) one(ctx context.Context, reader asks.Reader, id string, ask asks.Case, showing asking.Showing) (asking.Shown, error) {

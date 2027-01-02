@@ -51,11 +51,18 @@ func ReadApp(path string) (*AppConfig, error) {
 }
 
 func LoadAppFromEnv(getenv func(string) string, appID int64) (*AppConfig, error) {
-	pem := ""
-	if value := getenv("DISPATCH_APP_PEM_B64"); value != "" {
-		var err error
-		if pem, err = AppKey("DISPATCH_APP_PEM_B64", value); err != nil {
-			return nil, err
+	pem := getenv("DISPATCH_APP_PEM_B64")
+	if pem != "" {
+		form := "plain PEM"
+		if !strings.Contains(pem, "-----BEGIN") {
+			decoded, err := base64.StdEncoding.DecodeString(pem)
+			if err != nil {
+				return nil, fmt.Errorf("DISPATCH_APP_PEM_B64: %w", err)
+			}
+			form, pem = "base64 of a PEM", string(decoded)
+		}
+		if _, err := githubappjwt.ParseKey(pem); err != nil {
+			return nil, fmt.Errorf("DISPATCH_APP_PEM_B64: %s: %w", form, err)
 		}
 	}
 	return &AppConfig{
@@ -65,19 +72,4 @@ func LoadAppFromEnv(getenv func(string) string, appID int64) (*AppConfig, error)
 		ClientID: getenv("DISPATCH_APP_CLIENT_ID"),
 		PEM:      pem,
 	}, nil
-}
-
-func AppKey(variable, value string) (string, error) {
-	form, pem := "plain PEM", value
-	if !strings.Contains(value, "-----BEGIN") {
-		decoded, err := base64.StdEncoding.DecodeString(value)
-		if err != nil {
-			return "", fmt.Errorf("%s: %w", variable, err)
-		}
-		form, pem = "base64 of a PEM", string(decoded)
-	}
-	if _, err := githubappjwt.ParseKey(pem); err != nil {
-		return "", fmt.Errorf("%s: %s: %w", variable, form, err)
-	}
-	return pem, nil
 }

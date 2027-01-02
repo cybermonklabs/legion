@@ -125,7 +125,9 @@ func (r *Reader) IssueSegments(ctx context.Context, scope Scope, issues []string
 }
 
 // IssueStages reads events.issue_stage_figures for issues, each an issue key of the scope's
-// project, by the stored rows' key (project, issue_key). No issue is no read.
+// project, by the stored rows' key (project, issue_key). No issue is no read. A row's Minutes counts
+// an instant that several ended visits share once, and its RepeatMinutes is what the repeat visits
+// add to the first.
 func (r *Reader) IssueStages(ctx context.Context, scope Scope, issues []string) ([]IssueStage, error) {
 	if len(issues) == 0 {
 		return nil, nil
@@ -276,6 +278,7 @@ func (s *storedTime) UnmarshalJSON(data []byte) error {
 
 // query runs statement as the reader's login in JSONEachRow and decodes each row as T.
 func query[T any](ctx context.Context, r *Reader, view, statement string) ([]T, error) {
+	// arch: sends id=dispatch-ch-board in="Dispatch server" to="ClickHouse" via="ClickHouse SQL over HTTP or HTTPS" crosses="Dashboard metrics and event summaries" direction="two-way" when="DISPATCH_CLICKHOUSE_URL"
 	answer, err := r.client.Query(ctx, statement+"\nFORMAT JSONEachRow")
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", view, err)

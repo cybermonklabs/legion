@@ -326,10 +326,11 @@ func TestClaudeModelKeyCommandReachesARealTmuxPaneOnLaunchAndResume(t *testing.T
 	spec.Env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
 	spec.Env["CLAUDE_CODE_API_KEY_HELPER_TTL_MS"] = "0"
 	spec.Env["NO_PROXY"] = "127.0.0.1"
-	counter := shellprefix.Literal(filepath.Join(t.TempDir(), "calls"))
+	counter := filepath.Join(t.TempDir(), "calls")
+	counterWord := shellprefix.Literal(counter)
 	const marker = "synthetic-tmux-model-credential-"
-	keyCommand := "n=0\nif [ -f " + counter + " ]; then n=$(cat " + counter + "); fi\n" +
-		"n=$((n+1))\nprintf '%s\\n' \"$n\" > " + counter + "\nprintf '" + marker + "%s\\n' \"$n\"\n"
+	keyCommand := "n=0\nif [ -f " + counterWord + " ]; then n=$(cat " + counterWord + "); fi\n" +
+		"n=$((n+1))\nprintf '" + marker + "%s\\n' \"$n\"\nprintf '%s\\n' \"$n\" > " + counterWord + "\n"
 	spec.Secrets[runtime.ClaudeModelKeyCommandSecret] = keyCommand
 	ctx := testwait.Context(t)
 	start, err := r.rt.Spawn(ctx, spec)
@@ -387,6 +388,15 @@ func TestClaudeModelKeyCommandReachesARealTmuxPaneOnLaunchAndResume(t *testing.T
 			}
 			before = len(requests)
 			mu.Unlock()
+			if turn == 2 && len(seen) == 1 {
+				// Claude can use the cached key while its helper refreshes in the background.
+				deadline, _ := promptCtx.Deadline()
+				testwait.WithinPolling(t, time.Until(deadline), testwait.Poll, "the next helper credential to be emitted", func() bool {
+					raw, err := os.ReadFile(counter)
+					count := strings.TrimSpace(string(raw))
+					return err == nil && count != "" && !seen[marker+count]
+				})
+			}
 		}
 		if len(seen) < 2 {
 			t.Errorf("tmux sent %d distinct helper credentials, want at least two", len(seen))

@@ -435,7 +435,11 @@ func Waiting(credential []byte, project string, of *string, nobody bool) Case {
 		s.resolved = true
 		in := s.arg(project)
 		waiting := `a.open and a.issue_open and (` + in + ` = '' or a.project_key = ` + in + `)`
-		s.terms = append(s.terms, subjectsOf(rows.Seen(s.viewer, rows.IssueKey, rows.ProjectKey, rows.Open, rows.IssueOpen), waiting),
+		if s.cut != nil {
+			s.terms = append(s.terms, asof.OpenThen(s.arg(*s.cut)+`::timestamptz`))
+			waiting += ` and a.id = ` + asof.AnyOpenThen
+		}
+		s.terms = append(s.terms, subjectsOf(rows.Seen(s.viewer, rows.ID, rows.IssueKey, rows.ProjectKey, rows.Open, rows.IssueOpen), waiting),
 			refs.IssuePriorityTerms)
 		s.join(refs.IssuePriorityJoinOn(`a.issue_key`))
 		s.where(waiting)

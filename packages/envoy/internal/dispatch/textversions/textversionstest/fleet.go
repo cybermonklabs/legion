@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -18,16 +17,15 @@ func HoldSpecVectors(t testing.TB, database *store.Store) (release func()) {
 	if err := database.Pool.QueryRow(t.Context(), `
 		with registered as (
 			insert into server_processes (instance, commit, dashboard_build, signing_keys, schema_version,
-				schema_creatable, embedder_identity, file_store, owner_lock_protocol, legion_state_intake)
-			values (gen_random_uuid(), '', '', $1, $2, $3, '', false, $4, $5)
+				schema_creatable, embedder_identity, file_store, owner_lock_protocol)
+			values (gen_random_uuid(), '', '', $1, $2, $3, '', false, $4)
 			returning instance
 		), registration as (
 			insert into server_process_excerpts_owed_by_document (instance)
 			select instance from registered
 		)
 		select instance::text from registered`,
-		[]string{holdSigningKey}, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol,
-		processes.LegionStateIntake).Scan(&instance); err != nil {
+		[]string{holdSigningKey}, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol).Scan(&instance); err != nil {
 		t.Fatalf("write a server process that holds the keyword spec vector pass: %v", err)
 	}
 	var once sync.Once
