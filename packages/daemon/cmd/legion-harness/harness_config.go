@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
@@ -20,6 +21,8 @@ type harnessConfigFile struct {
 type harnessConfig struct {
 	PostgresDSNFile string               `yaml:"postgres_dsn_file"`
 	Models          *agentdef.ModelTable `yaml:"models"`
+	ModelQuotas     modelcall.Quotas     `yaml:"model_quotas"`
+	Budgets         agentdef.Budgets     `yaml:"budgets"`
 	AgentsDir       string               `yaml:"agents_dir"`
 	SkillsDirs      []string             `yaml:"skills_dirs"`
 	Lease           time.Duration        `yaml:"lease"`
@@ -65,7 +68,9 @@ type harnessCaller struct {
 	TokenFile string `yaml:"token_file"`
 }
 
-func registerHarnessConfig(cmd *cobra.Command, models **agentdef.ModelTable, gateway *harnessFlags) {
+// registerHarnessConfig reads --config's file before cmd runs. routes, when set, takes the file's
+// model table, token quotas and daily budgets.
+func registerHarnessConfig(cmd *cobra.Command, routes *routeFlags, gateway *harnessFlags) {
 	var path string
 	cmd.Flags().StringVar(&path, "config", "", "the harness's configuration file (keys under harness:); a flag given here wins over the file")
 	cmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
@@ -76,8 +81,11 @@ func registerHarnessConfig(cmd *cobra.Command, models **agentdef.ModelTable, gat
 		if err != nil {
 			return err
 		}
-		if models != nil && cfg.Models != nil {
-			*models = cfg.Models
+		if routes != nil {
+			if cfg.Models != nil {
+				routes.models = cfg.Models
+			}
+			routes.quotas, routes.budgets = cfg.ModelQuotas, cfg.Budgets
 		}
 		return applyHarnessConfig(cmd, cfg, gateway)
 	}
@@ -111,6 +119,12 @@ func loadHarnessConfig(path string) (harnessConfig, error) {
 			return harnessConfig{}, fmt.Errorf("--config %s: --%s must be positive (harness.%s)", path, bound.flag, bound.key)
 		}
 		*bound.value = &limit
+	}
+	if err := file.Harness.ModelQuotas.Validate(); err != nil {
+		return harnessConfig{}, fmt.Errorf("--config %s: %w", path, err)
+	}
+	if err := file.Harness.Budgets.Validate(); err != nil {
+		return harnessConfig{}, fmt.Errorf("--config %s: %w", path, err)
 	}
 	return file.Harness, nil
 }

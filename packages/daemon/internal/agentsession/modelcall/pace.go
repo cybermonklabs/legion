@@ -61,8 +61,12 @@ type Pacer struct {
 	clock clock.Clock
 }
 
-// NewPacer paces the quotas in store. A route with no quota is not paced.
+// NewPacer paces the quotas in store. A route with no quota is not paced. A nil clk is the real
+// clock.
 func NewPacer(store PaceStore, quotas Quotas, clk clock.Clock) *Pacer {
+	if clk == nil {
+		clk = clock.Real()
+	}
 	rates := make(map[PaceKey]float64, len(quotas))
 	for _, q := range quotas {
 		rates[PaceKey{Host: q.Host, Model: q.Model}] = float64(q.TokensPerMinute) / 60

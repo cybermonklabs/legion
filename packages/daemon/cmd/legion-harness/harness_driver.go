@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/driver"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/gateway"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
@@ -48,6 +49,8 @@ type routeFlags struct {
 	agentsDir  string
 	skillDirs  []string
 	models     *agentdef.ModelTable
+	quotas     modelcall.Quotas
+	budgets    agentdef.Budgets
 }
 
 type driverFlags struct {
@@ -90,7 +93,7 @@ func (f *driverFlags) register(cmd *cobra.Command) {
 }
 
 func (f *driverFlags) registerConfig(cmd *cobra.Command, gateway *harnessFlags) {
-	registerHarnessConfig(cmd, &f.models, gateway)
+	registerHarnessConfig(cmd, &f.routeFlags, gateway)
 	loadConfig := cmd.PreRunE
 	cmd.PreRunE = func(cmd *cobra.Command, args []string) error {
 		if err := loadConfig(cmd, args); err != nil {
@@ -151,10 +154,19 @@ func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, 
 		host, _ := os.Hostname()
 		owner = fmt.Sprintf("%s-%d", host, os.Getpid())
 	}
+	var pacer *modelcall.Pacer
+	if len(f.quotas) > 0 {
+		store, ok := log.(modelcall.PaceStore)
+		if !ok {
+			return driver.Config{}, errors.New("harness.model_quotas needs a log that keeps token quotas")
+		}
+		pacer = modelcall.NewPacer(store, f.quotas, nil)
+	}
 	return driver.Config{
 		Log: log, Executor: cached, CurrentExecutor: current, Owner: owner, Agents: definitionsIn(agentsDir),
 		Deployment: deployment, SkillDirs: f.skillDirs, ToolEnv: env, ToolSecrets: secrets,
 		Renew: f.renew, Stop: f.stop, CompactAt: f.compactAt, OutputTokens: f.outputTokens, CostLimit: f.costLimit, Logger: logger,
+		Budgets: f.budgets, Pacer: pacer,
 		ShakeProtectTokens: driver.DefaultShakeProtectTokens, ShakeMinSavings: driver.DefaultShakeMinSavings,
 		KeepRecentTokens: driver.DefaultKeepRecentTokens,
 		MaxModelSteps:    f.maxModelSteps,
@@ -492,7 +504,7 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	cfg.MemoryBeside = driver.TogetherMemory
 	g, err := gateway.New(ctx, log, gateway.Options{
 		Agent: hf.agent, Executor: hf.executorID, Version: dispatchRelease(), StdioActor: endpoint.stdioActor, Logger: logger,
-		Agents: cfg.Agents, Deployment: cfg.Deployment, Rules: cfg.Rules, SkillDirs: cfg.SkillDirs,
+		Agents: cfg.Agents, Deployment: cfg.Deployment, Budgets: cfg.Budgets, Rules: cfg.Rules, SkillDirs: cfg.SkillDirs,
 	})
 	if err != nil {
 		return err
