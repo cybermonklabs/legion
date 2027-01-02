@@ -1544,7 +1544,8 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       (path === `${issue}/asks?state=all&thread=1` ||
         path === `${issue}/comments?limit=100&order=activity` ||
         [`${issue}/handoffs`, picture].includes(path) ||
-        (sent.pathname === `${issue}/events` && sent.searchParams.get("limit") === "1"))
+        (sent.pathname === `/api/v2/issues/${data.key}/events` &&
+          sent.searchParams.get("limit") === "1"))
     );
   };
   expect(

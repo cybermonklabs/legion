@@ -86,15 +86,15 @@ export function expectShowMoreCounts(
 }
 
 export function isOlderPageRead(url: URL, key: string): boolean {
-  return url.pathname === `/api/v1/issues/${key}/events` && url.searchParams.has("before");
+  return url.pathname === `/api/v2/issues/${key}/events` && url.searchParams.has("before");
 }
 
 export function isReadMarkRead(url: URL, key: string): boolean {
   return (
-    url.pathname === `/api/v1/issues/${key}/events` &&
-    [...url.searchParams.keys()].sort().join(",") === "limit,order" &&
+    url.pathname === `/api/v2/issues/${key}/events` &&
+    [...url.searchParams.keys()].sort().join(",") === "limit,sort" &&
     url.searchParams.get("limit") === "1" &&
-    url.searchParams.get("order") === "desc"
+    url.searchParams.get("sort") === "-seq"
   );
 }
 

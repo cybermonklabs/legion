@@ -40,7 +40,7 @@ async function readingAnchor(page: Page, root: string, item: string): Promise<st
 }
 
 function olderEventsOf(issueKey: string): RegExp {
-  return new RegExp(`/api/v1/issues/${issueKey}/events\\?(?:[^#]*&)?before=\\d+(?:&|$)`, "u");
+  return new RegExp(`/api/v2/issues/${issueKey}/events\\?(?:[^#]*&)?before=\\d+(?:&|$)`, "u");
 }
 
 async function showControlAtEnd(page: Page, control: Locator): Promise<void> {

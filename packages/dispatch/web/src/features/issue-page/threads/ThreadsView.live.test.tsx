@@ -250,9 +250,9 @@ function answerServer(start: Partial<Server>): Server {
       return Response.json(releaseOneFirstPage(server.comments, server.messages));
     }),
     http.get("/api/v1/issues/:key/asks", () => Response.json(server.asks)),
-    http.get("/api/v1/issues/:key/events", async () => {
+    http.get("/api/v2/issues/:key/events", async () => {
       await server.eventsHeld;
-      return Response.json(server.events);
+      return Response.json({ items: server.events });
     }),
     http.get("/api/v1/me/replies", ({ request }) =>
       new URL(request.url).searchParams.has("limit") ? undefined : Response.json(server.replies)

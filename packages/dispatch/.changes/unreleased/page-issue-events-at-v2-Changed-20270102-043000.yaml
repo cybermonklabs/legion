@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The page reads the events of an issue at `GET /api/v2/issues/{key}/events`. What a
+  person sees stays the same.
+time: 2027-01-02T04:30:00Z
+custom:
+  Issue: INFRA-10462

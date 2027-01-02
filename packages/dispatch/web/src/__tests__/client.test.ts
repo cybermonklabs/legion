@@ -2207,15 +2207,15 @@ test("API client encodes list filters and artifact version query parameters", as
     label: ["frontend", "docs"],
   });
   await api.getIssueEvents("CORE-1", { after: 3, limit: 20 });
-  await api.getIssueEvents("CORE-1", { before: 40, order: "desc" });
+  await api.getIssueEvents("CORE-1", { before: 40, sort: "-seq" });
   await api.getIssueEvents("CORE-1", { ids: "42,10" });
   await api.listComments("CORE-1", "spec");
 
   expect(stub.requests.map(({ path }) => path)).toEqual([
     "/api/v1/issues?pinned=true&open=true&project=CORE&status=in+progress&parent=CORE-1&updated_since=2026-09-10T12%3A00%3A00Z&label=frontend&label=docs",
-    "/api/v1/issues/CORE-1/events?after=3&limit=20",
-    "/api/v1/issues/CORE-1/events?before=40&order=desc",
-    "/api/v1/issues/CORE-1/events?ids=42%2C10",
+    "/api/v2/issues/CORE-1/events?after=3&limit=20",
+    "/api/v2/issues/CORE-1/events?before=40&sort=-seq",
+    "/api/v2/issues/CORE-1/events?ids=42%2C10",
     "/api/v1/issues/CORE-1/comments?artifact=spec",
   ]);
 });

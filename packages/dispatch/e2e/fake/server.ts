@@ -161,6 +161,15 @@ function refusalFor(
   };
 }
 
+function asRefused(method: string, path: string, answer: Sending): Sending {
+  const { body, headers, status } = answer;
+  if (status < 400 || headers !== undefined || !isJsonObject(body)) return answer;
+  const { code, error, ...rest } = body;
+  return typeof code === "string" && typeof error === "string" && Object.keys(rest).length === 0
+    ? refusalFor(method, path, code, error, status)
+    : answer;
+}
+
 function parsesAsJson(body: Buffer): boolean {
   try {
     JSON.parse(body.toString("utf8"));
@@ -763,7 +772,7 @@ export function startFake(options: FakeOptions): Fake {
           return responseOf(request, written(own));
         }
         landed = !Object.hasOwn(SAFE_METHODS, request.method) && answer.status < 300;
-        return keep(answer);
+        return keep(asRefused(request.method, path, answer));
       } finally {
         write?.settle(kept, landed);
       }

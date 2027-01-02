@@ -431,11 +431,11 @@ test("Activity mounts one window of 650 events and reads the next page only at t
     await page.setViewportSize(WINDOW_VIEWPORT);
     const order: string[] = [];
     const eventPage = (url: URL) =>
-      url.pathname === `/api/v1/issues/${issue.key}/events` &&
+      url.pathname === `/api/v2/issues/${issue.key}/events` &&
       url.searchParams.get("limit") === "200";
     page.on("response", async (response) => {
       if (response.request().method() !== "GET" || !eventPage(new URL(response.url()))) return;
-      const events = (await response.json()) as { seq: number }[];
+      const { items: events } = (await response.json()) as { items: { seq: number }[] };
       order.push(...events.map((event) => String(event.seq)));
     });
     const reads = readsOf(
@@ -516,7 +516,7 @@ test("a refused page of older events keeps the drawn events and offers Retry bes
     const page = await alice.newPage();
     await page.setViewportSize(WINDOW_VIEWPORT);
     const olderPage = (url: URL) =>
-      url.pathname === `/api/v1/issues/${issue.key}/events` && url.searchParams.has("before");
+      url.pathname === `/api/v2/issues/${issue.key}/events` && url.searchParams.has("before");
     const olderReads = readsOf(page, (request) => olderPage(new URL(request.url())));
     await page.route(olderPage, (route) =>
       route.fulfill({ body: JSON.stringify({ error: "the log is down" }), status: 500 })
@@ -540,8 +540,8 @@ test("a refused page of older events keeps the drawn events and offers Retry bes
     const newestRead = page.waitForResponse(async (response) => {
       const url = new URL(response.url());
       return (
-        url.pathname === `/api/v1/issues/${issue.key}/events` &&
-        url.searchParams.get("order") === "desc" &&
+        url.pathname === `/api/v2/issues/${issue.key}/events` &&
+        url.searchParams.get("sort") === "-seq" &&
         (await response.text().catch(() => "")).includes(note)
       );
     });
@@ -587,12 +587,12 @@ test("a live batch of 55 events above the reader leaves the reader's event where
       const url = new URL(response.url());
       if (
         response.request().method() !== "GET" ||
-        url.pathname !== `/api/v1/issues/${issue.key}/events` ||
-        url.searchParams.get("order") !== "desc"
+        url.pathname !== `/api/v2/issues/${issue.key}/events` ||
+        url.searchParams.get("sort") !== "-seq"
       ) {
         return;
       }
-      const events = (await response.json()) as { seq: number }[];
+      const { items: events } = (await response.json()) as { items: { seq: number }[] };
       headSeq = Math.max(headSeq, events[0]?.seq ?? 0);
     });
     await page.goto(`/issues/${issue.key}/activity`);

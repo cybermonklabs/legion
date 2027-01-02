@@ -178,7 +178,13 @@ function issueRecord(given: LayoutInput, issueKey: string, world: World): IssueD
   };
 }
 
-type IssueEvent = Result<"/api/v1/issues/{key}/events", "get">[number];
+type IssueEventPage = Result<"/api/v2/issues/{key}/events", "get">;
+
+type IssueEvent = NonNullable<IssueEventPage["items"]>[number];
+
+function eventPage(items: IssueEvent[], total: number): IssueEventPage {
+  return { items, limit: 1, offset: 0, total };
+}
 
 function issueCreated(given: LayoutInput, issueKey: string, world: World): IssueEvent {
   const issue = openedIssue(given, issueKey, world);
@@ -310,19 +316,19 @@ function layoutEndpoints(given: LayoutInput, issueKey: string): Endpoint[] {
     {
       answer: (world, ask) => {
         if (matchesQuery(ask, { after: "0", limit: "1" })) {
-          return answers([issueCreated(given, issueKey, world)]);
+          return answers(eventPage([issueCreated(given, issueKey, world)], commentCreatedSeq));
         }
         if (matchesQuery(ask, { after: String(commentCreatedSeq), limit: "1" })) {
-          return answers([] satisfies IssueEvent[]);
+          return answers(eventPage([], 0));
         }
-        if (matchesQuery(ask, { limit: "1", order: "desc" })) {
-          return answers([commentCreated(given, issueKey, world)]);
+        if (matchesQuery(ask, { limit: "1", sort: "-seq" })) {
+          return answers(eventPage([commentCreated(given, issueKey, world)], commentCreatedSeq));
         }
         throw new UnmodelledQuery("expected the unread boundary or the newest issue event");
       },
       method: "GET",
-      path: `${issuePath}/events`,
-      queries: ["after", "limit", "order"],
+      path: `/api/v2/issues/${encodeURIComponent(issueKey)}/events`,
+      queries: ["after", "limit", "sort"],
     },
     fixedRead(`${issuePath}/handoffs`, [] satisfies Result<"/api/v1/issues/{key}/handoffs", "get">),
     fixedRead(`${issuePath}/messages`, [] satisfies Result<"/api/v1/issues/{key}/messages", "get">),

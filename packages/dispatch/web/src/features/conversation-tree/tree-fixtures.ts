@@ -8,7 +8,9 @@ export const AGENT: Actor = { id: "7d3f9a52-1c4e-4b8a-9f61-2e5d8c0a4b17", kind: 
 
 export const READ_MARK_ANSWERS: readonly RequestHandler[] = [
   http.get("/api/v1/me/state", () => Response.json({})),
-  http.get("/api/v1/issues/:key/events", () => Response.json([])),
+  http.get("/api/v2/issues/:key/events", () =>
+    Response.json({ items: [], limit: 1, offset: 0, total: 0 })
+  ),
 ];
 
 export const IDS = {

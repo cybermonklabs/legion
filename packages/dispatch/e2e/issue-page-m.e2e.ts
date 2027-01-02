@@ -1568,7 +1568,7 @@ test("the history leaves the comments of people out of its read of the log, so i
     page.on("request", (request) => {
       const url = new URL(request.url());
       if (
-        url.pathname === `/api/v1/issues/${issue.key}/events` &&
+        url.pathname === `/api/v2/issues/${issue.key}/events` &&
         !url.searchParams.has("after") &&
         !isReadMarkRead(url, issue.key)
       ) {
@@ -3499,7 +3499,7 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
       await focusRow(page, seeded.first);
       await expectNothingLater(page, settling, () => expect(marginShell(page)).toBeHidden());
       for (const path of [
-        `/api/v1/issues/${seeded.key}/events`,
+        `/api/v2/issues/${seeded.key}/events`,
         `/api/v1/issues/${seeded.key}/collaborators`,
         "/api/v1/references",
         "/api/v2/reference-rows",
@@ -3539,7 +3539,7 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
       ).toHaveAttribute("aria-expanded", "false");
       await expect
         .poll(
-          () => read.includes(`/api/v1/issues/${seeded.key}/events`),
+          () => read.includes(`/api/v2/issues/${seeded.key}/events`),
           "Details drew the history and read no log"
         )
         .toBe(true);
@@ -4023,7 +4023,7 @@ async function afterTo(
   const context = await reader(browser, "alice");
   const page = await context.newPage();
   await page.setViewportSize(size);
-  await page.route(new RegExp(`/api/v1/issues/${key}/events`), async (route) => {
+  await page.route(new RegExp(`/api/v2/issues/${key}/events`), async (route) => {
     await held.log;
     await route.continue();
   });
@@ -4517,7 +4517,7 @@ async function holdInitialHistoryLog(page: Page, key: string) {
   let requested = false;
   await page.route(
     (url) =>
-      url.pathname === `/api/v1/issues/${key}/events` &&
+      url.pathname === `/api/v2/issues/${key}/events` &&
       url.searchParams.has("exclude_types") &&
       !url.searchParams.has("before"),
     async (route) => {

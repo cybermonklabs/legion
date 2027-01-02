@@ -8,9 +8,8 @@ import { MemoryRouter } from "react-router-dom";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld, pressWithoutConnection } from "../../__tests__/held-press";
 import { statesOf } from "../../__tests__/registry-states";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, type IssueEventsQuery } from "../../api/client";
 import { prependEventToLog } from "../../api/event-feed";
-import type { Query } from "../../api/paths";
 import { DispatchQueryClient } from "../../api/query-client";
 import {
   backgroundRead,
@@ -150,7 +149,7 @@ test.each([
 test("ActivityTab mounts one window of its events, and Load older fetches the page before the oldest it holds", async () => {
   const user = userEvent.setup();
   const firstPage = Array.from({ length: 200 }, (_, index) => message(200 - index));
-  const calls: Query<"/api/v1/issues/{key}/events", "get">[] = [];
+  const calls: IssueEventsQuery[] = [];
   const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
     calls.push(options ?? {});
     return options?.before === undefined ? firstPage : [message(0)];
@@ -165,7 +164,9 @@ test("ActivityTab mounts one window of its events, and Load older fetches the pa
     );
     const drawn = within(list).getAllByText("sent a message").length;
     expect(drawn, "the list mounts every event it holds").toBeLessThan(100);
-    expect(calls, "the window read the next page before the reader reached it").toHaveLength(1);
+    expect(calls, "the window read the next page before the reader reached it").toEqual([
+      { limit: 200, sort: "-seq" },
+    ]);
 
     await user.click(await screen.findByRole("button", { name: "Load older" }));
 
@@ -187,7 +188,7 @@ test("ActivityTab mounts one window of its events, and Load older fetches the pa
 
 test("ActivityTab reads the page before its oldest event once, when the reader reaches its oldest event", async () => {
   const firstPage = Array.from({ length: 200 }, (_, index) => message(200 - index));
-  const calls: Query<"/api/v1/issues/{key}/events", "get">[] = [];
+  const calls: IssueEventsQuery[] = [];
   const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
     calls.push(options ?? {});
     return options?.before === undefined ? firstPage : [message(0)];

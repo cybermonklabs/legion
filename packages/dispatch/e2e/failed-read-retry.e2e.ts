@@ -65,7 +65,7 @@ test("Retry is the same text button on a page of the app and on an issue's page,
         const page = await context.newPage();
         for (const read of [
           `**/api/v1/projects/CORE/artifacts/${artifact.slug}`,
-          `**/api/v1/issues/${issue.key}/events?*`,
+          `**/api/v2/issues/${issue.key}/events?*`,
         ]) {
           await page.route(read, (route) => route.fulfill({ json: { error: "no" }, status: 503 }));
         }

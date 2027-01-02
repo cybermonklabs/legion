@@ -12,10 +12,6 @@ import { heldIssue, issueEventsOf } from "../issue-state";
 
 const MAX_EVENT_PAGE = 200;
 
-function goTrimmed(value: string): string {
-  return value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
-}
-
 function goInteger(value: string): number | undefined {
   return /^[+-]?[0-9]+$/u.test(value) ? Number(value) : undefined;
 }
@@ -33,52 +29,61 @@ function goUuid(value: string): string | undefined {
     : undefined;
 }
 
-function eventPosition(ask: Ask, name: string): number | Answer {
-  const raw = ask.query.get(name) ?? "";
-  if (goTrimmed(raw) === "") return 0;
+function eventPosition(ask: Ask, name: string, last = MAX_INTEGER_COLUMN): number | Answer | null {
+  const raw = ask.query.get(name);
+  if (raw === null) return null;
+  const invalid = (error: string) => refusal("POSITION_INVALID", error, 400);
   const value = goInteger(raw);
-  return value !== undefined && value >= 0 && value <= MAX_INTEGER_COLUMN
-    ? value
-    : refusal("INVALID_QUERY", `${name} must be an integer from 0 to ${MAX_INTEGER_COLUMN}`, 400);
+  if (value === undefined || value < 0) {
+    return invalid(
+      `${name} reads this log's seq, an integer of 0 or more; ${JSON.stringify(raw)} is none`
+    );
+  }
+  if (value > MAX_INTEGER_COLUMN && last === MAX_INTEGER_COLUMN) {
+    return invalid(
+      `${name} reads this log's seq, an integer from 0 to ${MAX_INTEGER_COLUMN}; ${value} is none`
+    );
+  }
+  return value > last
+    ? invalid(
+        `${name} is ${value}, above this log's last seq, ${last}: no seq above it has been written`
+      )
+    : value;
 }
 
 const issueEvents: Endpoint = {
   answer: (world, ask) => {
     const { key } = named(issueEvents, ask);
     heldIssue(world, key);
-    const hasBefore = ask.query.has("before");
-    if (hasBefore && goTrimmed(ask.query.get("before") ?? "") === "") {
-      return refusal(
-        "INVALID_QUERY",
-        `before must be an integer from 0 to ${MAX_INTEGER_COLUMN}`,
-        400
-      );
-    }
-    const after = eventPosition(ask, "after");
-    if (typeof after !== "number") return after;
+    const log = issueEventsOf(world, key ?? "");
+    const after = eventPosition(ask, "after", log.at(-1)?.seq ?? 0);
+    if (after !== null && typeof after !== "number") return after;
     const before = eventPosition(ask, "before");
-    if (typeof before !== "number") return before;
-    const order = goTrimmed(ask.query.get("order") ?? "");
-    if (!["", "asc", "desc"].includes(order)) {
-      return refusal("INVALID_QUERY", "order must be asc or desc", 400);
+    if (before !== null && typeof before !== "number") return before;
+    const sort = ask.query.get("sort") ?? (after === null && before !== null ? "-seq" : "seq");
+    if (sort !== "seq" && sort !== "-seq") {
+      const takes = "one of seq, each ascending, or descending after a -";
+      return refusal("INVALID_QUERY", `sort takes ${takes}`, 400);
     }
-    const rawLimit = ask.query.get("limit") ?? "";
-    const limit = goTrimmed(rawLimit) === "" ? MAX_EVENT_PAGE : goInteger(rawLimit);
+    const limit = goInteger(ask.query.get("limit") ?? String(MAX_EVENT_PAGE));
     if (limit === undefined || limit < 1 || limit > MAX_EVENT_PAGE) {
-      return refusal("INVALID_QUERY", `limit must be between 1 and ${MAX_EVENT_PAGE}`, 400);
+      const range = `one integer from 1 to ${MAX_EVENT_PAGE}`;
+      return refusal("INVALID_LIMIT", `limit must be ${range}`, 400);
     }
-    if (ask.query.has("after") && (hasBefore || order === "desc")) {
-      return refusal("INVALID_QUERY", "after cannot be combined with before or order=desc", 400);
-    }
-    const kept = issueEventsOf(world, key ?? "").filter(
-      ({ seq }) => seq > after && (!hasBefore || seq < before)
+    const kept = log.filter(
+      ({ seq }) => seq > (after ?? -1) && seq < (before ?? Number.POSITIVE_INFINITY)
     );
-    const ordered = order === "desc" || hasBefore ? kept.reverse() : kept;
-    return answers(ordered.slice(0, limit) satisfies Result<"/api/v1/issues/{key}/events", "get">);
+    const ordered = sort === "-seq" ? kept.toReversed() : kept;
+    return answers({
+      items: ordered.slice(0, limit),
+      limit,
+      offset: 0,
+      total: kept.length,
+    } satisfies Result<"/api/v2/issues/{key}/events", "get">);
   },
   method: "GET",
-  path: "/api/v1/issues/{key}/events",
-  queries: ["after", "before", "limit", "order"],
+  path: "/api/v2/issues/{key}/events",
+  queries: ["after", "before", "limit", "sort"],
 };
 
 const handoff: Endpoint = {

@@ -86,7 +86,7 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
       sent.asks += 1;
       return Response.json(pages.asks?.() ?? asksThreadBody);
     }),
-    http.get("/api/v1/issues/:key/events", () => Response.json(eventsBody)),
+    http.get("/api/v2/issues/:key/events", () => Response.json({ items: eventsBody })),
     http.get("/api/v1/me/replies", ({ request }) => {
       if (new URL(request.url).searchParams.has("limit")) {
         sent.limited += 1;

@@ -204,7 +204,7 @@ async function createIssues(
 }
 
 function readPastMark(key: string, seq: number): string {
-  return `/api/v1/issues/${key}/events?after=${seq}&limit=1`;
+  return `/api/v2/issues/${key}/events?after=${seq}&limit=1`;
 }
 
 async function ownReadMarked(traffic: Traffic, key: string): Promise<void> {

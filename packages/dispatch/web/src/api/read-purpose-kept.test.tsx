@@ -615,9 +615,15 @@ test.each(keptEditsSocket)(
 function endlessPage(url: URL): Response {
   if (url.pathname.endsWith("/events")) {
     const before = Number(url.searchParams.get("before") ?? 1_001);
-    return Response.json(
-      Array.from({ length: 200 }, (_, at) => ({ id: before - 1 - at, seq: before - 1 - at }))
-    );
+    return Response.json({
+      items: Array.from({ length: 200 }, (_, at) => ({
+        id: before - 1 - at,
+        seq: before - 1 - at,
+      })),
+      limit: 200,
+      offset: 0,
+      total: 1_000,
+    });
   }
   const offset = Number(url.searchParams.get("offset"));
   const rows = [{ id: `row ${offset}` }];
@@ -728,7 +734,7 @@ test("the page that fills an issue's thread list after a refresh is read in the 
     });
   let firstPage = THREADS_PAGE;
   answerWith((url) => {
-    if (url.pathname.endsWith("/events")) return Response.json([]);
+    if (url.pathname.endsWith("/events")) return Response.json({ items: [] });
     if (url.pathname.endsWith("/me/state")) return Response.json({});
     if (url.pathname.endsWith("/me/replies")) return Response.json({ rows: [] });
     if (!url.pathname.endsWith("/comments")) {

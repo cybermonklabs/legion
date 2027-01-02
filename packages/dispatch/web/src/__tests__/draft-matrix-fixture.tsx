@@ -232,7 +232,7 @@ export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => v
       return { comment, replies: [] } as never;
     }),
     spyOn(api, "getIssueEvents").mockImplementation(async (_key, options = {}) =>
-      options.order === "desc" ? (lists.head ?? []) : (lists.unread ?? [])
+      options.sort === "-seq" ? (lists.head ?? []) : (lists.unread ?? [])
     ),
   ];
   return {
