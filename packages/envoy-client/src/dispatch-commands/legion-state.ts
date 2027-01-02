@@ -24,9 +24,7 @@ export function legionLines(
     : lines;
 }
 
-function retainedWaitLines(
-  waits: NonNullable<IssueReadV2["legion"]>["retained_waits"]
-): string[] {
+function retainedWaitLines(waits: NonNullable<IssueReadV2["legion"]>["retained_waits"]): string[] {
   if (waits === undefined) return ["Retained waits: unavailable"];
   if (waits.length === 0) return [];
   return [
