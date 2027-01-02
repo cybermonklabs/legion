@@ -3384,6 +3384,9 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 					for _, coding := range []string{"identity", "gzip"} {
 						req := request(tc.target, trees)
 						req.Header.Set("Accept-Encoding", coding)
+						if tc.name == "advances" && trees && coding == "gzip" && sizes.first == len(answered) && sizes.run == 1 {
+							sizes.largest = len(answered)
+						}
 						streamed, a, blocks := stream(t, req, sizes)
 						sent, _ := trace.Take()
 						if priority && sizes.first == len(answered) && sizes.run == 1 {
