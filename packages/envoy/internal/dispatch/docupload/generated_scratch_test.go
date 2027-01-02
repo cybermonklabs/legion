@@ -267,13 +267,13 @@ func compared(t *testing.T, codec doctext.Codec, stored *pmdoc.RenderedDocument,
 		t.Fatal(err)
 	}
 	whole := docupload.Reading{Whole: &readings[0]}
-	wantTree, want, refused := (*pmdoc.Node)(nil), "", refusalOf(whole)
+	wantDocument, refused := (*pmdoc.RenderedDocument)(nil), refusalOf(whole)
 	if refused == "" {
-		if wantTree, want, err = made(t, codec, stored, whole); err != nil {
+		if wantDocument, err = made(t, codec, stored, whole); err != nil {
 			refused = err.Error()
 		}
 	}
-	tree, parts, err := made(t, codec, stored, got)
+	gotDocument, err := made(t, codec, stored, got)
 	if refused != "" {
 		if err != nil {
 			return "refused by both", ""
@@ -285,6 +285,10 @@ func compared(t *testing.T, codec doctext.Codec, stored *pmdoc.RenderedDocument,
 	}
 	if err != nil {
 		return kind, fmt.Sprintf("the parts are refused: %v", err)
+	}
+	wantTree, want, tree, parts := wantDocument.Tree, wantDocument.Markdown, gotDocument.Tree, gotDocument.Markdown
+	if want == parts && wantDocument.Layout.Reading() != gotDocument.Layout.Reading() {
+		return kind, fmt.Sprintf("the text is measured as %+v, and its parts as %+v", wantDocument.Layout.Reading(), gotDocument.Layout.Reading())
 	}
 	want, parts = withoutEmpty(strings.TrimRight(withNames(want, text, wantTree), "\n")+"\n"), withoutEmpty(withNames(parts, text, tree))
 	if oneMarker(want) == oneMarker(parts) {

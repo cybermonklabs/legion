@@ -56,11 +56,11 @@ func idsOf(blocks []*pmdoc.Node) (ids []string) {
 	return ids
 }
 
-func made(t testing.TB, codec doctext.Codec, stored *pmdoc.RenderedDocument, reading docupload.Reading) (*pmdoc.Node, string, error) {
+func made(t testing.TB, codec doctext.Codec, stored *pmdoc.RenderedDocument, reading docupload.Reading) (*pmdoc.RenderedDocument, error) {
 	t.Helper()
 	document, err := reading.Document(stored, stored.Tree)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	got, err := document.Rendered(t.Context(), codec, stored)
 	if err != nil {
@@ -79,13 +79,13 @@ func made(t testing.TB, codec doctext.Codec, stored *pmdoc.RenderedDocument, rea
 			}
 		}
 		if !reflect.DeepEqual(got.Offsets, want.Offsets) {
-			t.Errorf("the blocks of %q stand at\n%v\nwant\n%v", got.Markdown, got.Offsets, want.Offsets)
+			t.Errorf("the blocks stand at\n%v\nwant\n%v\nin %q", got.Offsets, want.Offsets, got.Markdown)
 		}
 		if codec.Writer() == doctext.Go().Writer() && got.Layout.Reading() != want.Layout.Reading() {
-			t.Errorf("%q is measured as %+v, want %+v", got.Markdown, got.Layout.Reading(), want.Layout.Reading())
+			t.Errorf("the text is measured as %+v, want %+v: %q", got.Layout.Reading(), want.Layout.Reading(), got.Markdown)
 		}
 	}
-	return document.Tree, got.Markdown, nil
+	return got, nil
 }
 
 type counted struct {
@@ -138,20 +138,19 @@ func TestAnUploadStoresTheDocumentOfItsWholeText(t *testing.T) {
 				t.Fatal(err)
 			}
 			refusal := refusalOf(reading)
-			var tree *pmdoc.Node
-			var text string
+			got := &pmdoc.RenderedDocument{}
 			if refusal == "" {
-				if tree, text, err = made(t, doctext.Go(), stored, reading); err != nil {
-					refusal = err.Error()
+				if got, err = made(t, doctext.Go(), stored, reading); err != nil {
+					got, refusal = &pmdoc.RenderedDocument{}, err.Error()
 				}
 			}
-			if refusal != upload.Refusal || text != document {
-				t.Fatalf("stores %q and refuses with %q, want %q and %q", text, refusal, document, upload.Refusal)
+			if refusal != upload.Refusal || got.Markdown != document {
+				t.Fatalf("stores %q and refuses with %q, want %q and %q", got.Markdown, refusal, document, upload.Refusal)
 			}
 			if refusal != "" {
 				return
 			}
-			if !want.Equal(tree) {
+			if !want.Equal(got.Tree) {
 				t.Error("the blocks are not those of the whole text")
 			}
 		})
@@ -188,8 +187,8 @@ func TestAnUploadReadsItsWholeTextWhereTheStoredOneIsUnsure(t *testing.T) {
 			if whole := reading.Whole != nil; whole != test.whole {
 				t.Errorf("read the whole text: %t (%s), want %t", whole, reading.Why, test.whole)
 			}
-			if tree, got, err := made(t, doctext.Go(), stored, reading); err != nil || got != after || len(tree.Children) != 3 {
-				t.Errorf("stores %q (%v), want %q", got, err, after)
+			if got, err := made(t, doctext.Go(), stored, reading); err != nil || got.Markdown != after || len(got.Tree.Children) != 3 {
+				t.Errorf("stores %+v (%v), want %q", got, err, after)
 			}
 		})
 	}
@@ -216,7 +215,7 @@ func TestAChangeInsideATypedBlockReadsTheBlocksBesideItAlone(t *testing.T) {
 	if got := codec.bytes(); len(codec.pieces) != 4 || got > 1200 {
 		t.Errorf("read %d pieces with %d bytes for two changed places, each before and after (the whole text: %q)", len(codec.pieces), got, reading.Why)
 	}
-	if _, got, err := made(t, codec, stored, reading); err != nil || got != text {
+	if got, err := made(t, codec, stored, reading); err != nil || got.Markdown != text {
 		t.Errorf("the text put together is not the uploaded text (%v)", err)
 	}
 }
@@ -317,11 +316,11 @@ func TestChangedWordsInALargeBlockAreReadWithTheWordsAroundThem(t *testing.T) {
 			if len(codec.pieces) != test.pieces || len(reading.Changes) != test.changes {
 				t.Errorf("read %d pieces for %d changes, want %d for %d (the whole text: %q)", len(codec.pieces), len(reading.Changes), test.pieces, test.changes, reading.Why)
 			}
-			tree, got, err := made(t, codec, stored, reading)
-			if err != nil || got != text {
-				t.Fatalf("stores %q (%v), want %q", got, err, text)
+			got, err := made(t, codec, stored, reading)
+			if err != nil || got.Markdown != text {
+				t.Fatalf("stores %+v (%v), want %q", got, err, text)
 			}
-			if want, err := pmdoc.Parse(text); err != nil || !want.Equal(tree) {
+			if want, err := pmdoc.Parse(text); err != nil || !want.Equal(got.Tree) {
 				t.Errorf("the blocks are not those of the whole text (%v)", err)
 			}
 		})
