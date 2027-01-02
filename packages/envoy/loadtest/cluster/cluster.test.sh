@@ -3650,7 +3650,7 @@ case $* in
 esac
 EOF
 chmod +x "$tmp/envoy-dispatch"
-mapfile -t argv < <(jq -r '.spec.template.spec.containers[0].command[]' "$fake/migrate-job.json")
+mapfile -d '' -t argv < <(jq -j '.spec.template.spec.containers[0].command[] + "\u0000"' "$fake/migrate-job.json")
 [ "${argv[-1]}" = /usr/local/bin/envoy-dispatch ] || fail "the Job migrate does not run the Deployment's own command: ${argv[*]}"
 argv[-1]=$tmp/envoy-dispatch
 while read -r help step want calls; do
@@ -3662,8 +3662,9 @@ done <<'EOF'
 0 0 0 migrate --help,migrate
 0 3 3 migrate --help,migrate
 2 0 0 migrate --help
+127 0 127 migrate --help
 EOF
-pass "the Job's command runs the step and ends with its status, and ends at once with 0 for a build that has no step"
+pass "the Job's command runs the step and ends with its status, ends at once with 0 for a build that has no step, and fails for one that does not start"
 
 mark=$(wc -l <"$fake/kubectl.log")
 run_cluster redeploy --namespace "$ns" --dispatch-commit "$commit_ok"
