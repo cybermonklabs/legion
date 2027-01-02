@@ -106,7 +106,7 @@ func TestEachReadOfThreadsAsksForAPart(t *testing.T) {
 const agentMarksEvent = "user_agent_state.updated"
 
 var (
-	oldMarks    = regexp.MustCompile(`\buser_(?:agent_(?:read|state|pin)|ask_snooze)\b`)
+	oldMarks   = regexp.MustCompile(`\buser_(?:agent_(?:read|state|pin)|ask_snooze)\b`)
 	stillNamed = map[string]string{
 		"internal/dispatch/store/row_security_classes.go":  "says whose rows the tables hold while they stand",
 		"internal/dispatch/store/row_security_content.go":  "says whose rows the tables hold while they stand",
