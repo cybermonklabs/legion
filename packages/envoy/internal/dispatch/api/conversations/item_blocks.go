@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -136,18 +137,15 @@ func indexedBlocks(kind refs.ItemKind, id string, stored storedItemBlocks) ([]pl
 	if stored.owed || stored.bodySHA256 == nil || *stored.bodySHA256 != itemblocks.BodySHA256(indexedBody) {
 		return nil, false, nil
 	}
-	indexed := itemblocks.Split(indexedBody)
-	split := indexed
-	if stored.originalBody != "" {
-		split = itemblocks.Split(stored.body)
+	hashes := make([]string, len(stored.rows))
+	for index, row := range stored.rows {
+		hashes[index] = row.textSHA256
 	}
-	if len(indexed) != len(stored.rows) {
+	spans, ok := itemblocks.Place(indexedBody, hashes)
+	if !ok {
 		return nil, false, nil
 	}
-	if len(split) != len(stored.rows) {
-		return nil, false, nil
-	}
-	blocks := make([]placedBlock, len(split))
+	blocks := make([]placedBlock, len(spans))
 	byteAt, unitAt := 0, 0
 	units := func(byteOffset int) (int, error) {
 		counted, err := text.WriteOffset16(stored.body[byteAt:], byteOffset-byteAt)
@@ -157,20 +155,26 @@ func indexedBlocks(kind refs.ItemKind, id string, stored storedItemBlocks) ([]pl
 		byteAt, unitAt = byteOffset, unitAt+counted
 		return unitAt, nil
 	}
-	for index, block := range split {
-		row := stored.rows[index]
-		if row.position != index || row.textSHA256 != indexed[index].Hash {
-			return nil, false, nil
+	for index, span := range spans {
+		shown := indexedBody[span.From:span.To]
+		if stored.redact != nil {
+			shown = stored.redact(shown)
+			at := strings.Index(stored.body[byteAt:], shown)
+			if at < 0 {
+				return nil, false, nil
+			}
+			span.From = byteAt + at
+			span.To = span.From + len(shown)
 		}
-		from, err := units(block.From)
+		from, err := units(span.From)
 		if err != nil {
 			return nil, false, err
 		}
-		to, err := units(block.To)
+		to, err := units(span.To)
 		if err != nil {
 			return nil, false, err
 		}
-		blocks[index] = placedBlock{row: row, text: block.Text, from: from, to: to}
+		blocks[index] = placedBlock{row: stored.rows[index], text: shown, from: from, to: to}
 	}
 	return blocks, true, nil
 }
@@ -178,6 +182,7 @@ func indexedBlocks(kind refs.ItemKind, id string, stored storedItemBlocks) ([]pl
 type storedItemBlocks struct {
 	body         string
 	originalBody string
+	redact       func(string) string
 	revision     *int
 	owed         bool
 	bodySHA256   *string
@@ -193,7 +198,6 @@ func (stored storedItemBlocks) commentRevision() int {
 
 type itemBlockRow struct {
 	blockID, nodeType, textSHA256 string
-	position                      int
 	changedRevision               *int
 	changedAt                     *time.Time
 }
@@ -252,8 +256,13 @@ func scanItemBlockRows(ctx context.Context, row pgx.Row, kind refs.ItemKind, id 
 			return storedItemBlocks{}, fmt.Errorf("read the author of comment %s: %w", id, err)
 		}
 		if contracts.IsDispatchStatusCommentActor(author.Kind, author.ID) {
-			if body, changed := contracts.RedactDispatchStatusComment(stored.body, core.ProjectSeen(ctx)); changed {
+			seen := core.ProjectSeen(ctx)
+			if body, changed := contracts.RedactDispatchStatusComment(stored.body, seen); changed {
 				stored.originalBody, stored.body = stored.body, body
+				stored.redact = func(text string) string {
+					text, _ = contracts.RedactDispatchStatusComment(text, seen)
+					return text
+				}
 			}
 		}
 	}
