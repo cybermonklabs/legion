@@ -611,6 +611,7 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "damaged_rig_live_test.go",
         "lists_rig_live_test.go",
         "loss_rig_live_test.go",
         "mailboxes_lost_live_test.go",
@@ -687,6 +688,7 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "loss_rig_live_test.go",
         "recovery_live_test.go",
         "rig_live_test.go",
     ],
