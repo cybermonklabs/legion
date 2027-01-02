@@ -1,13 +1,28 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "activitytimeline",
     srcs = [
         "issue_types.go",
+        "session.go",
+        "session_cut.go",
+        "session_time.go",
         "session_types.go",
+        "session_views.go",
         "views.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/activitytimeline",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/dispatch/activity"],
+)
+
+go_test(
+    name = "activitytimeline_test",
+    timeout = "short",
+    srcs = [
+        "session_fakes_test.go",
+        "session_test.go",
+    ],
+    embed = [":activitytimeline"],
     deps = ["//packages/envoy/internal/dispatch/activity"],
 )

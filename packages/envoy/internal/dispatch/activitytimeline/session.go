@@ -68,7 +68,7 @@ const (
 // reader: no tie can prove that the viewer reaches the session, so the reader answers
 // ErrSessionNotFound.
 type SessionRead struct {
-	Host      string
+	HostRef   string
 	SessionID string
 	Window    activity.Window
 	Include   []string
@@ -80,7 +80,7 @@ type SessionRead struct {
 	Now       time.Time
 }
 
-// SessionReader answers GET /api/v2/sessions/{host}/{id}/activity. It answers ErrSessionNotFound
+// SessionReader answers GET /api/v2/sessions/{host_ref}/{id}/activity. It answers ErrSessionNotFound
 // when the viewer reaches the session neither way, activity.ErrOutOfReach when the viewer lost
 // the project during the read, and another error when the reach could not be read; a later store
 // read that fails leaves its part empty beside an Unknown.
@@ -89,15 +89,17 @@ type SessionReader func(ctx context.Context, read SessionRead) (SessionDetail, e
 // Session is the reader of one session's activity over the store's views.
 //
 // Reach: the reader reads the ties of the scope's issues for the session's one ID on its host
-// (activity.Store.SessionTies) and keeps those of the scope's issues; a session one of them ties
-// has Reach ReachLink. Otherwise it reads the stage visits of the scope's issues inside the window
-// (Views.StageVisits), and a session that a visit other than a check names, in Session or
-// Sessions, has Reach ReachVisit, the stage of its newest visit as its role, and a committed batch
-// on the path's host as the proof of its host. A session reached neither way is
-// ErrSessionNotFound, before any view is read for it. Where a view does not admit a visit's
-// session, every store part is empty or null beside activity.ReasonNotGranted. The reader calls
-// Recheck before each further store read and before it answers; a scope that no longer holds an
-// issue that reaches the session is ErrSessionNotFound.
+// reference (activity.Store.SessionTies) and keeps those of the scope's issues; a session one of
+// them ties has Reach ReachLink. Otherwise it reads the stage visits of the scope's issues inside
+// the window (Views.StageVisits), and a session that a visit other than a check names, in Session
+// or Sessions, has Reach ReachVisit, the stage of its newest visit as its role, and a committed
+// batch on the path's host reference as the proof of its host reference. A session reached
+// neither way is ErrSessionNotFound, before any view is read for it. The views give the sessions
+// this reader may show, so a visit's session the views do not give is ErrSessionNotFound too, in
+// the same words as a session that does not exist. Where a view does not admit a part of a
+// session the ties give, that part is empty or null beside activity.ReasonNotGranted. The reader
+// calls Recheck before each further store read and before it answers; a scope that no longer
+// holds an issue that reaches the session is ErrSessionNotFound.
 //
 // The cut: every row of a view counts only when the load of its batch ended before Now, above its
 // file's reset floor (sessionCut). The session's row is the newest the cut holds; a session with
@@ -106,7 +108,8 @@ type SessionReader func(ctx context.Context, read SessionRead) (SessionDetail, e
 // tool calls, skills, time and transcript empty or null beside ReasonRowsChanged.
 //
 // The sessions below it, which Views.Sessions answers one level deep, are tied the same way: a
-// child that no issue of the scope ties is named by its host and ID alone, and the reader reads
+// child that no issue of the scope ties is named by its host reference and ID alone, and the
+// reader reads
 // none of its compactions, tool calls or transcript. The header and Subagents are always
 // answered, and so are ActiveMs and TimeByPart: the classifier set that the cut holds
 // (sessionCut.Set), whose counted intervals of the clock CountedClock are clipped to the set's
@@ -129,7 +132,7 @@ func Session(views SessionViews) SessionReader {
 		if read.Limit <= 0 {
 			read.Limit = TranscriptLimit
 		}
-		run := &sessionRun{read: read, scope: read.Scope, key: SessionKey{Host: read.Host, SessionID: read.SessionID}}
+		run := &sessionRun{read: read, scope: read.Scope, key: SessionKey{HostRef: read.HostRef, SessionID: read.SessionID}}
 		if views != nil {
 			run.views = recheckedViews{views: views, run: run}
 		}
@@ -176,7 +179,7 @@ func (r *sessionRun) detail(ctx context.Context) (SessionDetail, error) {
 		if stopsRead(ctx, err) {
 			return SessionDetail{}, err
 		}
-		return SessionDetail{}, fmt.Errorf("read the ties of session %s on %s: %w", r.key.SessionID, r.key.Host, err)
+		return SessionDetail{}, fmt.Errorf("read the ties of session %s: %w", r.key.SessionID, err)
 	}
 	r.ties = ties[r.key.SessionID]
 	if len(r.ties) > 0 {
@@ -197,8 +200,11 @@ func (r *sessionRun) detail(ctx context.Context) (SessionDetail, error) {
 		if stopsRead(ctx, err) {
 			return SessionDetail{}, err
 		}
-		if r.reach == ReachVisit && !errors.Is(err, ErrViewNotGranted) {
-			return SessionDetail{}, fmt.Errorf("read the batches of session %s on %s: %w", r.key.SessionID, r.key.Host, err)
+		if r.reach == ReachVisit {
+			if errors.Is(err, ErrViewNotGranted) {
+				return SessionDetail{}, ErrSessionNotFound
+			}
+			return SessionDetail{}, fmt.Errorf("read the batches of session %s: %w", r.key.SessionID, err)
 		}
 		r.unknownParts(&d, r.refused("the batches", err))
 		return r.answer(ctx, d, nil)
@@ -255,7 +261,7 @@ func (r *sessionRun) readVisits(ctx context.Context) error {
 
 func (r *sessionRun) header() SessionDetail {
 	d := SessionDetail{
-		Host:       r.key.Host,
+		HostRef:    r.key.HostRef,
 		SessionID:  r.key.SessionID,
 		Reach:      r.reach,
 		ObservedAt: r.read.Now,
@@ -317,8 +323,8 @@ func (r *sessionRun) tree(ctx context.Context, d *SessionDetail) ([]subagent, er
 	r.ownCutCoverage(d)
 	byKey := map[SessionKey][]SessionRow{}
 	for _, row := range rows {
-		key := SessionKey{Host: row.Host, SessionID: row.SessionID}
-		if row.Host == r.key.Host && key != r.key {
+		key := SessionKey{HostRef: row.HostRef, SessionID: row.SessionID}
+		if row.HostRef == r.key.HostRef && key != r.key {
 			byKey[key] = append(byKey[key], row)
 		}
 	}
@@ -351,7 +357,7 @@ func (r *sessionRun) tree(ctx context.Context, d *SessionDetail) ([]subagent, er
 			replaced++
 			continue
 		case !at.kept || !r.isChild(at.row):
-			if slices.ContainsFunc(byKey[key], func(row SessionRow) bool { return r.isChild(row) && !r.cut.Committed(row.Host, row.Batch) }) {
+			if slices.ContainsFunc(byKey[key], func(row SessionRow) bool { return r.isChild(row) && !r.cut.Committed(row.HostRef, row.Batch) }) {
 				loading++
 			}
 			continue
@@ -369,11 +375,11 @@ func (r *sessionRun) tree(ctx context.Context, d *SessionDetail) ([]subagent, er
 	through := r.read.Now
 	if loading > 0 {
 		r.coverage = append(r.coverage, activity.Coverage{Source: CoverageSessionsLoading, Through: &through, State: activity.Partial,
-			Detail: new(fmt.Sprintf("On %s, %s below this session %s no row the cut holds yet, so the list leaves %s out.", r.key.Host, sessionCount(loading), pluralWord(loading, "has", "have"), pluralWord(loading, "it", "them")))})
+			Detail: new(fmt.Sprintf("%s below this session %s no row the cut holds yet, so the list leaves %s out.", sessionCount(loading), pluralWord(loading, "has", "have"), pluralWord(loading, "it", "them")))})
 	}
 	if replaced > 0 {
 		r.coverage = append(r.coverage, activity.Coverage{Source: CoverageSessionsReplaced, Through: &through, State: activity.Partial,
-			Detail: new(fmt.Sprintf("On %s, the store holds only later rows of %s below this session, so the list leaves %s out.", r.key.Host, sessionCount(replaced), pluralWord(replaced, "it", "them")))})
+			Detail: new(fmt.Sprintf("The store holds only later rows of %s below this session, so the list leaves %s out.", sessionCount(replaced), pluralWord(replaced, "it", "them")))})
 	}
 	if len(children) == 0 {
 		return nil, nil
@@ -412,7 +418,7 @@ func (r *sessionRun) ownCutCoverage(d *SessionDetail) {
 	default:
 		source, why = CoverageSessionsLoading, "the store has no committed session row yet"
 	}
-	detail := fmt.Sprintf("On %s, the session is reached through an issue, but %s. Its activity at the cut is unknown.", r.key.Host, why)
+	detail := fmt.Sprintf("The session is reached through an issue, but %s. Its activity at the cut is unknown.", why)
 	d.CutCoverage = &CutCoverage{State: "unknown", Detail: detail}
 	r.coverage = append(r.coverage, activity.Coverage{Source: source, State: activity.NoCoverage, Detail: &detail})
 }
@@ -445,8 +451,8 @@ func (r *sessionRun) compactions(ctx context.Context, d *SessionDetail, children
 	counts := map[SessionKey]int{}
 	own := []SessionEvent{}
 	for _, row := range rows {
-		key := SessionKey{Host: row.Host, SessionID: row.SessionID}
-		if !wanted[key] || !r.read.Window.Holds(row.At) || !r.cut.Committed(row.Host, row.Batch) || row.Batch < r.cut.Floor(key, row.RawFileHash) {
+		key := SessionKey{HostRef: row.HostRef, SessionID: row.SessionID}
+		if !wanted[key] || !r.read.Window.Holds(row.At) || !r.cut.Committed(row.HostRef, row.Batch) || row.Batch < r.cut.Floor(key, row.RawFileHash) {
 			continue
 		}
 		counts[key]++
@@ -462,7 +468,7 @@ func (r *sessionRun) compactions(ctx context.Context, d *SessionDetail, children
 		}
 	}
 	for i := range children {
-		children[i].compactions = counts[SessionKey{Host: children[i].row.Host, SessionID: children[i].row.SessionID}]
+		children[i].compactions = counts[SessionKey{HostRef: children[i].row.HostRef, SessionID: children[i].row.SessionID}]
 	}
 	return nil
 }
@@ -497,10 +503,10 @@ func (r *sessionRun) toolCalls(ctx context.Context, d *SessionDetail, children [
 	calls := []SessionToolCall{}
 	var reads []skillRead
 	for _, row := range kept {
-		callLoads := loads[callKey{SessionKey{Host: row.Host, SessionID: row.SessionID}, row.CallID}]
+		callLoads := loads[callKey{SessionKey{HostRef: row.HostRef, SessionID: row.SessionID}, row.CallID}]
 		if row.SessionID == r.key.SessionID && r.read.Window.Touches(*row.StartedAt, row.EndedAt) {
 			calls = append(calls, SessionToolCall{
-				CallID: row.CallID, Host: row.Host, SessionID: row.SessionID, Tool: row.Tool, Class: row.Class,
+				CallID: row.CallID, HostRef: row.HostRef, SessionID: row.SessionID, Tool: row.Tool, Class: row.Class,
 				StartedAt: row.StartedAt, EndedAt: row.EndedAt, IsError: row.IsError, ExitCode: row.ExitCode,
 				IsAsync: row.IsAsync, SkillLoads: callLoads,
 			})
@@ -511,7 +517,7 @@ func (r *sessionRun) toolCalls(ctx context.Context, d *SessionDetail, children [
 		for i, load := range callLoads {
 			reads = append(reads, skillRead{read: SessionSkillRead{
 				Name: load.Name, Method: load.Method, Partial: load.Partial, At: *row.StartedAt,
-				Host: row.Host, SessionID: row.SessionID,
+				HostRef: row.HostRef, SessionID: row.SessionID,
 			}, call: row.CallID, index: i})
 		}
 	}
@@ -519,7 +525,7 @@ func (r *sessionRun) toolCalls(ctx context.Context, d *SessionDetail, children [
 		return cmp.Or(a.StartedAt.Compare(*b.StartedAt), cmp.Compare(a.CallID, b.CallID))
 	})
 	slices.SortFunc(reads, func(a, b skillRead) int {
-		return cmp.Or(a.read.At.Compare(b.read.At), cmp.Compare(a.read.Host, b.read.Host),
+		return cmp.Or(a.read.At.Compare(b.read.At), cmp.Compare(a.read.HostRef, b.read.HostRef),
 			cmp.Compare(a.read.SessionID, b.read.SessionID), cmp.Compare(a.call, b.call), cmp.Compare(a.index, b.index))
 	})
 	skills := make([]SessionSkillRead, 0, len(reads))
@@ -558,7 +564,7 @@ func (r *sessionRun) committedCalls(rows []ToolCallRow, wanted map[SessionKey]bo
 	}
 	byCall := map[callKey]*versions{}
 	for _, row := range rows {
-		key := callKey{SessionKey{Host: row.Host, SessionID: row.SessionID}, row.CallID}
+		key := callKey{SessionKey{HostRef: row.HostRef, SessionID: row.SessionID}, row.CallID}
 		if !wanted[key.session] || row.Batch < r.cut.Floor(key.session, row.RawFileHash) {
 			continue
 		}
@@ -567,7 +573,7 @@ func (r *sessionRun) committedCalls(rows []ToolCallRow, wanted map[SessionKey]bo
 			v = &versions{}
 			byCall[key] = v
 		}
-		if !r.cut.Committed(row.Host, row.Batch) {
+		if !r.cut.Committed(row.HostRef, row.Batch) {
 			v.newer++
 			v.pendingUndated = v.pendingUndated || row.StartedAt == nil
 			v.pending = v.pending || (row.StartedAt != nil && r.read.Window.Touches(*row.StartedAt, row.EndedAt))
@@ -623,7 +629,7 @@ func (r *sessionRun) splitLoads(ctx context.Context, calls []ToolCallRow) (map[c
 	split := map[SessionKey]bool{}
 	var since time.Time
 	for _, row := range calls {
-		key := callKey{SessionKey{Host: row.Host, SessionID: row.SessionID}, row.CallID}
+		key := callKey{SessionKey{HostRef: row.HostRef, SessionID: row.SessionID}, row.CallID}
 		loads[key] = row.SkillLoads
 		if loads[key] == nil {
 			loads[key] = []SkillLoad{}
@@ -643,7 +649,7 @@ func (r *sessionRun) splitLoads(ctx context.Context, calls []ToolCallRow) (map[c
 		keys = append(keys, key)
 	}
 	slices.SortFunc(keys, func(a, b SessionKey) int {
-		return cmp.Or(cmp.Compare(a.Host, b.Host), cmp.Compare(a.SessionID, b.SessionID))
+		return cmp.Or(cmp.Compare(a.HostRef, b.HostRef), cmp.Compare(a.SessionID, b.SessionID))
 	})
 	var facts []MessageFactRow
 	err := eachChunk(keys, func(chunk []SessionKey) error {
@@ -665,8 +671,8 @@ func (r *sessionRun) splitLoads(ctx context.Context, calls []ToolCallRow) (map[c
 	}
 	newest := map[resultLine]MessageFactRow{}
 	for _, fact := range facts {
-		key := SessionKey{Host: fact.Host, SessionID: fact.SessionID}
-		if fact.Kind != "tool_result" || fact.ToolCallID == nil || !r.cut.Committed(fact.Host, fact.Batch) || fact.Batch < r.cut.Floor(key, fact.RawFileHash) {
+		key := SessionKey{HostRef: fact.HostRef, SessionID: fact.SessionID}
+		if fact.Kind != "tool_result" || fact.ToolCallID == nil || !r.cut.Committed(fact.HostRef, fact.Batch) || fact.Batch < r.cut.Floor(key, fact.RawFileHash) {
 			continue
 		}
 		line := resultLine{callKey{key, *fact.ToolCallID}, fact.RawFileHash, fact.RawLine}
@@ -679,7 +685,7 @@ func (r *sessionRun) splitLoads(ctx context.Context, calls []ToolCallRow) (map[c
 		byCall[line.call] = append(byCall[line.call], fact)
 	}
 	for _, row := range calls {
-		key := callKey{SessionKey{Host: row.Host, SessionID: row.SessionID}, row.CallID}
+		key := callKey{SessionKey{HostRef: row.HostRef, SessionID: row.SessionID}, row.CallID}
 		if len(row.SkillSplits) == 0 {
 			continue
 		}
@@ -798,11 +804,11 @@ func (r *sessionRun) transcript(ctx context.Context, d *SessionDetail) error {
 			if compareCursor(at, after) > 0 {
 				after = at
 			}
-			if row.Host != r.key.Host || row.SessionID != r.key.SessionID || !r.read.Window.Holds(row.At) || !startsAfter(at, start) ||
+			if row.HostRef != r.key.HostRef || row.SessionID != r.key.SessionID || !r.read.Window.Holds(row.At) || !startsAfter(at, start) ||
 				row.Batch < r.cut.Floor(r.key, row.RawFileHash) {
 				continue
 			}
-			if !r.cut.Committed(row.Host, row.Batch) {
+			if !r.cut.Committed(row.HostRef, row.Batch) {
 				loading = true
 				continue
 			}
@@ -848,7 +854,7 @@ func (r *sessionRun) answer(ctx context.Context, d SessionDetail, children []sub
 	if d.SubagentsUnknown == nil {
 		issues := r.scopeIssues()
 		for _, c := range children {
-			agent := SessionAgent{Host: c.row.Host, SessionID: c.row.SessionID}
+			agent := SessionAgent{HostRef: c.row.HostRef, SessionID: c.row.SessionID}
 			if tiedTo(c.ties, issues) {
 				agent.Role, agent.Title = c.row.Role, c.row.Title
 				agent.StartedAt, agent.EndedAt = c.row.StartedAt, c.row.EndedAt
@@ -932,7 +938,7 @@ func (r *sessionRun) withTied(children []subagent) []SessionKey {
 	issues := r.scopeIssues()
 	for _, c := range children {
 		if tiedTo(c.ties, issues) {
-			keys = append(keys, SessionKey{Host: c.row.Host, SessionID: c.row.SessionID})
+			keys = append(keys, SessionKey{HostRef: c.row.HostRef, SessionID: c.row.SessionID})
 		}
 	}
 	return keys
@@ -968,12 +974,12 @@ func (r *sessionRun) tiesOf(ctx context.Context, ids []string) (map[string][]act
 
 func (r *sessionRun) readTies(ctx context.Context, page activity.SessionPage, wanted map[string]bool, into map[string][]activity.SessionTie) error {
 	store := r.read.Store
-	ties, err := store.SessionTies(ctx, r.scope, r.read.Window, page, r.key.Host)
+	ties, err := store.SessionTies(ctx, r.scope, r.read.Window, page, r.key.HostRef)
 	if err != nil {
 		if !store.IsReadLimit(err) {
 			return err
 		}
-		mid, splitErr := store.SessionMidpoint(ctx, r.scope, r.read.Window, page, r.key.Host)
+		mid, splitErr := store.SessionMidpoint(ctx, r.scope, r.read.Window, page, r.key.HostRef)
 		if splitErr != nil {
 			return splitErr
 		}
@@ -992,7 +998,7 @@ func (r *sessionRun) readTies(ctx context.Context, page activity.SessionPage, wa
 	}
 	issues := r.scopeIssues()
 	for _, tie := range ties {
-		if tie.Host == r.key.Host && wanted[tie.SessionID] && issues[tie.IssueKey] {
+		if tie.Host == r.key.HostRef && wanted[tie.SessionID] && issues[tie.IssueKey] {
 			into[tie.SessionID] = append(into[tie.SessionID], tie)
 		}
 	}

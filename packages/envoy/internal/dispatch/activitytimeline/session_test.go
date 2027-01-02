@@ -29,7 +29,7 @@ func tie(issue, id, role string, start time.Time, end *time.Time) activity.Sessi
 
 func sessionRead(store activity.Store, include ...string) SessionRead {
 	return SessionRead{
-		Host: "good", SessionID: "same", Window: window, Include: include, Scope: scope,
+		HostRef: "good", SessionID: "same", Window: window, Include: include, Scope: scope,
 		Recheck: func(context.Context) (activity.Scope, error) { return scope, nil },
 		Store:   store, Now: t0.Add(10 * time.Minute),
 	}
@@ -64,48 +64,48 @@ func fullFixture() (*fakeStore, *fakeViews) {
 	)}
 	views := &fakeViews{
 		sessions: []SessionRow{
-			{Host: "good", SessionID: "same", Batch: 1, Title: new("Old title"), Role: new("lead"), StartedAt: new(t0), EndedAt: new(t0.Add(4 * time.Minute))},
-			{Host: "good", SessionID: "same", Batch: 2, Title: new("Legion lead · DEMO-2"), Role: new("lead"), ParentSession: new(""), StartedAt: new(t0), EndedAt: new(t0.Add(4 * time.Minute))},
-			{Host: "good", SessionID: "child-a", Batch: 1, Title: new("Child A"), Role: new("tester"), ParentSession: new("same"), StartedAt: new(t0.Add(70 * time.Second))},
-			{Host: "good", SessionID: "child-b", Batch: 1, Title: new("Secret B"), Role: new("worker"), ParentSession: new("same"), StartedAt: new(t0.Add(70 * time.Second))},
-			{Host: "good", SessionID: "child-c", Batch: 1, Title: new("Secret C"), Role: new("worker"), ParentSession: new("same"), StartedAt: nil},
-			{Host: "good", SessionID: "child-late", Batch: 1, Title: new("Late"), ParentSession: new("same"), StartedAt: new(t0.Add(5 * time.Minute))},
-			{Host: "other", SessionID: "child-elsewhere", Batch: 1, Title: new("Elsewhere"), ParentSession: new("same"), StartedAt: new(t0.Add(70 * time.Second))},
+			{HostRef: "good", SessionID: "same", Batch: 1, Title: new("Old title"), Role: new("lead"), StartedAt: new(t0), EndedAt: new(t0.Add(4 * time.Minute))},
+			{HostRef: "good", SessionID: "same", Batch: 2, Title: new("Legion lead · DEMO-2"), Role: new("lead"), ParentSession: new(""), StartedAt: new(t0), EndedAt: new(t0.Add(4 * time.Minute))},
+			{HostRef: "good", SessionID: "child-a", Batch: 1, Title: new("Child A"), Role: new("tester"), ParentSession: new("same"), StartedAt: new(t0.Add(70 * time.Second))},
+			{HostRef: "good", SessionID: "child-b", Batch: 1, Title: new("Secret B"), Role: new("worker"), ParentSession: new("same"), StartedAt: new(t0.Add(70 * time.Second))},
+			{HostRef: "good", SessionID: "child-c", Batch: 1, Title: new("Secret C"), Role: new("worker"), ParentSession: new("same"), StartedAt: nil},
+			{HostRef: "good", SessionID: "child-late", Batch: 1, Title: new("Late"), ParentSession: new("same"), StartedAt: new(t0.Add(5 * time.Minute))},
+			{HostRef: "other", SessionID: "child-elsewhere", Batch: 1, Title: new("Elsewhere"), ParentSession: new("same"), StartedAt: new(t0.Add(70 * time.Second))},
 		},
 		compactions: []SessionCompaction{
-			{Host: "good", SessionID: "same", ID: "compaction-2", Seq: 9, At: t0.Add(150 * time.Second)},
-			{Host: "good", SessionID: "same", ID: "compaction-1", Seq: 4, At: t0.Add(90 * time.Second)},
-			{Host: "good", SessionID: "same", ID: "compaction-late", Seq: 12, At: t0.Add(4 * time.Minute)},
-			{Host: "good", SessionID: "child-a", ID: "compaction-a1", At: t0.Add(80 * time.Second)},
-			{Host: "good", SessionID: "child-a", ID: "compaction-a2", At: t0.Add(100 * time.Second)},
-			{Host: "good", SessionID: "child-b", ID: "compaction-b1", At: t0.Add(80 * time.Second)},
+			{HostRef: "good", SessionID: "same", ID: "compaction-2", Seq: 9, At: t0.Add(150 * time.Second)},
+			{HostRef: "good", SessionID: "same", ID: "compaction-1", Seq: 4, At: t0.Add(90 * time.Second)},
+			{HostRef: "good", SessionID: "same", ID: "compaction-late", Seq: 12, At: t0.Add(4 * time.Minute)},
+			{HostRef: "good", SessionID: "child-a", ID: "compaction-a1", At: t0.Add(80 * time.Second)},
+			{HostRef: "good", SessionID: "child-a", ID: "compaction-a2", At: t0.Add(100 * time.Second)},
+			{HostRef: "good", SessionID: "child-b", ID: "compaction-b1", At: t0.Add(80 * time.Second)},
 		},
 		calls: []ToolCallRow{
-			{Host: "good", SessionID: "same", CallID: "c1", Tool: new("read"), Class: "read", StartedAt: new(t0.Add(70 * time.Second)), Rev: 1, Batch: 1},
-			{Host: "good", SessionID: "same", CallID: "c1", Tool: new("read"), Class: "read", StartedAt: new(t0.Add(70 * time.Second)), EndedAt: new(t0.Add(71 * time.Second)), IsError: new(false), Rev: 2, Batch: 1,
+			{HostRef: "good", SessionID: "same", CallID: "c1", Tool: new("read"), Class: "read", StartedAt: new(t0.Add(70 * time.Second)), Rev: 1, Batch: 1},
+			{HostRef: "good", SessionID: "same", CallID: "c1", Tool: new("read"), Class: "read", StartedAt: new(t0.Add(70 * time.Second)), EndedAt: new(t0.Add(71 * time.Second)), IsError: new(false), Rev: 2, Batch: 1,
 				SkillCandidate: true, SkillLoads: []SkillLoad{{Name: "example", Method: "file-path"}}},
-			{Host: "good", SessionID: "same", CallID: "c2", Tool: new("bash"), Class: "shell", StartedAt: new(t0.Add(30 * time.Second)), EndedAt: new(t0.Add(80 * time.Second)), ExitCode: new(int32(0)), Rev: 1, Batch: 1,
+			{HostRef: "good", SessionID: "same", CallID: "c2", Tool: new("bash"), Class: "shell", StartedAt: new(t0.Add(30 * time.Second)), EndedAt: new(t0.Add(80 * time.Second)), ExitCode: new(int32(0)), Rev: 1, Batch: 1,
 				SkillCandidate: true, SkillLoads: []SkillLoad{{Name: "earlier", Method: "file-path"}}},
-			{Host: "good", SessionID: "same", CallID: "c3", Tool: new("bash"), Class: "shell", StartedAt: new(t0.Add(4 * time.Minute)), Rev: 1, Batch: 1},
-			{Host: "good", SessionID: "child-a", CallID: "a1", Tool: new("read"), Class: "read", StartedAt: new(t0.Add(100 * time.Second)), Rev: 1, Batch: 1,
+			{HostRef: "good", SessionID: "same", CallID: "c3", Tool: new("bash"), Class: "shell", StartedAt: new(t0.Add(4 * time.Minute)), Rev: 1, Batch: 1},
+			{HostRef: "good", SessionID: "child-a", CallID: "a1", Tool: new("read"), Class: "read", StartedAt: new(t0.Add(100 * time.Second)), Rev: 1, Batch: 1,
 				SkillCandidate: true, SkillLoads: []SkillLoad{{Name: "child-skill", Method: "skill-uri", Partial: true}}},
-			{Host: "good", SessionID: "child-b", CallID: "b1", Tool: new("read"), Class: "read", StartedAt: new(t0.Add(100 * time.Second)), Rev: 1, Batch: 1,
+			{HostRef: "good", SessionID: "child-b", CallID: "b1", Tool: new("read"), Class: "read", StartedAt: new(t0.Add(100 * time.Second)), Rev: 1, Batch: 1,
 				SkillCandidate: true, SkillLoads: []SkillLoad{{Name: "secret-skill", Method: "skill-uri"}}},
 		},
 		sets: []StateSetRow{
-			{Host: "good", SessionID: "same", Outcome: CountedOutcome, Version: 1, Classifier: "r5", Intervals: []StateInterval{counted("model", t0, t0.Add(4*time.Minute))}},
-			{Host: "good", SessionID: "same", Outcome: CountedOutcome, Version: 2, Classifier: WorkTimeClassifier, Intervals: []StateInterval{
+			{HostRef: "good", SessionID: "same", Outcome: CountedOutcome, Version: 1, Classifier: "r5", Intervals: []StateInterval{counted("model", t0, t0.Add(4*time.Minute))}},
+			{HostRef: "good", SessionID: "same", Outcome: CountedOutcome, Version: 2, Classifier: WorkTimeClassifier, Intervals: []StateInterval{
 				counted("model", t0.Add(ms(1)), t0.Add(2*time.Minute+ms(17))),
 				counted("stalled", t0.Add(2*time.Minute+ms(17)), t0.Add(4*time.Minute)),
 				{State: "model", StartedAt: t0.Add(time.Minute), EndedAt: t0.Add(2 * time.Minute), Clock: CountedClock, Counted: false},
 				{State: "model", StartedAt: t0.Add(time.Minute), EndedAt: t0.Add(2 * time.Minute), Clock: "tool", Counted: true},
 			}},
-			{Host: "good", SessionID: "same", Outcome: "error", Version: 3, Classifier: WorkTimeClassifier, Intervals: []StateInterval{counted("model", t0, t0.Add(4*time.Minute))}},
+			{HostRef: "good", SessionID: "same", Outcome: "error", Version: 3, Classifier: WorkTimeClassifier, Intervals: []StateInterval{counted("model", t0, t0.Add(4*time.Minute))}},
 		},
 		entries: []TranscriptEntry{
-			{Host: "good", SessionID: "same", EntryID: "message-2", Source: "message", At: t0.Add(90 * time.Second), Kind: "assistant", Text: "Second"},
-			{Host: "good", SessionID: "same", EntryID: "message-1", Source: "message", At: t0.Add(90 * time.Second), Kind: "user", Text: "First"},
-			{Host: "good", SessionID: "same", EntryID: "tool-1", Source: "tool_call", At: t0.Add(70 * time.Second), Kind: "read", Text: "Read the guide"},
+			{HostRef: "good", SessionID: "same", EntryID: "message-2", Source: "message", At: t0.Add(90 * time.Second), Kind: "assistant", Text: "Second"},
+			{HostRef: "good", SessionID: "same", EntryID: "message-1", Source: "message", At: t0.Add(90 * time.Second), Kind: "user", Text: "First"},
+			{HostRef: "good", SessionID: "same", EntryID: "tool-1", Source: "tool_call", At: t0.Add(70 * time.Second), Kind: "read", Text: "Read the guide"},
 		},
 	}
 	return store, views
@@ -129,21 +129,21 @@ func TestTheDetailAnswersEachPartItWasAskedFor(t *testing.T) {
 	}
 	notInScope := activity.NewUnknown(ReasonSessionNotInScope, "No issue of the viewer's scope ties this session, so the answer names it and says nothing more of it.")
 	want := SessionDetail{
-		Host: "good", SessionID: "same", Reach: ReachLink, ObservedAt: t0.Add(10 * time.Minute),
+		HostRef: "good", SessionID: "same", Reach: ReachLink, ObservedAt: t0.Add(10 * time.Minute),
 		Role: new("lead"), WorkerRole: "lead", Title: new("Legion lead · DEMO-2"),
 		StartedAt: new(t0), EndedAt: new(t0.Add(4 * time.Minute)), Issues: []string{"DEMO-1", "DEMO-2"}, Window: window,
 		ActiveMs:   new(int64(60_017)),
 		TimeByPart: &SessionParts{Work: 60_017, Stalled: 59_983},
 		Subagents: []SessionAgent{
-			{Host: "good", SessionID: "child-a", Role: new("tester"), Title: new("Child A"), StartedAt: new(t0.Add(70 * time.Second)), Compactions: new(2)},
-			{Host: "good", SessionID: "child-b", CompactionsUnknown: notInScope},
-			{Host: "good", SessionID: "child-c", CompactionsUnknown: notInScope},
+			{HostRef: "good", SessionID: "child-a", Role: new("tester"), Title: new("Child A"), StartedAt: new(t0.Add(70 * time.Second)), Compactions: new(2)},
+			{HostRef: "good", SessionID: "child-b", CompactionsUnknown: notInScope},
+			{HostRef: "good", SessionID: "child-c", CompactionsUnknown: notInScope},
 		},
 		Compactions: []SessionEvent{{ID: "compaction-1", At: t0.Add(90 * time.Second)}, {ID: "compaction-2", At: t0.Add(150 * time.Second)}},
 		ToolCalls: []SessionToolCall{
-			{CallID: "c2", Host: "good", SessionID: "same", Tool: new("bash"), Class: "shell", StartedAt: new(t0.Add(30 * time.Second)), EndedAt: new(t0.Add(80 * time.Second)), ExitCode: new(int32(0)),
+			{CallID: "c2", HostRef: "good", SessionID: "same", Tool: new("bash"), Class: "shell", StartedAt: new(t0.Add(30 * time.Second)), EndedAt: new(t0.Add(80 * time.Second)), ExitCode: new(int32(0)),
 				SkillLoads: []SkillLoad{{Name: "earlier", Method: "file-path"}}},
-			{CallID: "c1", Host: "good", SessionID: "same", Tool: new("read"), Class: "read", StartedAt: new(t0.Add(70 * time.Second)), EndedAt: new(t0.Add(71 * time.Second)), IsError: new(false),
+			{CallID: "c1", HostRef: "good", SessionID: "same", Tool: new("read"), Class: "read", StartedAt: new(t0.Add(70 * time.Second)), EndedAt: new(t0.Add(71 * time.Second)), IsError: new(false),
 				SkillLoads: []SkillLoad{{Name: "example", Method: "file-path"}}},
 		},
 		Intervals: []SessionInterval{
@@ -156,8 +156,8 @@ func TestTheDetailAnswersEachPartItWasAskedFor(t *testing.T) {
 			{EntryID: "message-2", Source: "message", At: t0.Add(90 * time.Second), Kind: "assistant", Text: "Second"},
 		},
 		Skills: []SessionSkillRead{
-			{Name: "example", Method: "file-path", At: t0.Add(70 * time.Second), Host: "good", SessionID: "same"},
-			{Name: "child-skill", Method: "skill-uri", Partial: true, At: t0.Add(100 * time.Second), Host: "good", SessionID: "child-a"},
+			{Name: "example", Method: "file-path", At: t0.Add(70 * time.Second), HostRef: "good", SessionID: "same"},
+			{Name: "child-skill", Method: "skill-uri", Partial: true, At: t0.Add(100 * time.Second), HostRef: "good", SessionID: "child-a"},
 		},
 		Telemetry: activity.Telemetry{State: activity.TelemetryConfigured},
 		Coverage:  []activity.Coverage{},
@@ -170,7 +170,7 @@ func TestTheDetailAnswersEachPartItWasAskedFor(t *testing.T) {
 		}
 		for _, key := range call.keys {
 			if key.SessionID != "same" && key.SessionID != "child-a" {
-				t.Errorf("%s read %s/%s, which no issue of the scope ties", call.view, key.Host, key.SessionID)
+				t.Errorf("%s read %s/%s, which no issue of the scope ties", call.view, key.HostRef, key.SessionID)
 			}
 		}
 		if !reflect.DeepEqual(call.scope, scope) {
@@ -223,12 +223,12 @@ func TestTheTimeSumsMixedClassifiersAsThePrototypeDoes(t *testing.T) {
 	t.Parallel()
 	store := &fakeStore{ties: sameTies()}
 	views := &fakeViews{
-		sessions: []SessionRow{{Host: "good", SessionID: "same", Batch: 1, StartedAt: new(t0), EndedAt: new(t0.Add(3*time.Minute + ms(20)))}},
+		sessions: []SessionRow{{HostRef: "good", SessionID: "same", Batch: 1, StartedAt: new(t0), EndedAt: new(t0.Add(3*time.Minute + ms(20)))}},
 		sets: []StateSetRow{
-			{Host: "good", SessionID: "same", Outcome: CountedOutcome, Version: 1, Classifier: WorkTimeClassifier, Intervals: []StateInterval{
+			{HostRef: "good", SessionID: "same", Outcome: CountedOutcome, Version: 1, Classifier: WorkTimeClassifier, Intervals: []StateInterval{
 				counted("model", t0.Add(time.Minute-ms(9)), t0.Add(time.Minute+20*time.Second)),
 			}},
-			{Host: "good", SessionID: "same", Outcome: CountedOutcome, Version: 2, Classifier: "r7", Intervals: []StateInterval{
+			{HostRef: "good", SessionID: "same", Outcome: CountedOutcome, Version: 2, Classifier: "r7", Intervals: []StateInterval{
 				counted("model", t0.Add(time.Minute-ms(9)), t0.Add(time.Minute+20*time.Second)),
 				counted("model", t0.Add(time.Minute+20*time.Second), t0.Add(time.Minute+30*time.Second)),
 				counted("stalled", t0.Add(2*time.Minute), t0.Add(2*time.Minute+10*time.Second)),
@@ -237,7 +237,7 @@ func TestTheTimeSumsMixedClassifiersAsThePrototypeDoes(t *testing.T) {
 	}
 	views.sets[1].Classifier = WorkTimeClassifier
 	views.sets = append(views.sets[1:], StateSetRow{})
-	views.sets[0] = StateSetRow{Host: "good", SessionID: "same", Outcome: CountedOutcome, Version: 2, Classifier: "mixed"}
+	views.sets[0] = StateSetRow{HostRef: "good", SessionID: "same", Outcome: CountedOutcome, Version: 2, Classifier: "mixed"}
 	mixed := []struct {
 		classifier string
 		interval   StateInterval
@@ -266,7 +266,7 @@ func TestTheTimeSumsMixedClassifiersAsThePrototypeDoes(t *testing.T) {
 	}
 	equalJSON(t, "the parts of the prototype's case", parts, SessionParts{Work: 20_000, Unknown: 20_000, ResidualGap: 30_000, OutsideClassifier: 50_000})
 
-	views.sets = []StateSetRow{{Host: "good", SessionID: "same", Outcome: CountedOutcome, Version: 2, Classifier: "r7", Intervals: intervals}}
+	views.sets = []StateSetRow{{HostRef: "good", SessionID: "same", Outcome: CountedOutcome, Version: 2, Classifier: "r7", Intervals: intervals}}
 	got, err := Session(views)(t.Context(), sessionRead(store, IncludeIntervals))
 	if err != nil {
 		t.Fatalf("read: %v", err)
@@ -289,8 +289,8 @@ func TestAnOpenSessionIsOutsideTheClassifierUntilTheClock(t *testing.T) {
 	t.Parallel()
 	store := &fakeStore{ties: []activity.SessionTie{tie("DEMO-2", "same", "lead", t0, nil)}}
 	views := &fakeViews{
-		sessions: []SessionRow{{Host: "good", SessionID: "same", Batch: 1, StartedAt: new(t0)}},
-		sets: []StateSetRow{{Host: "good", SessionID: "same", Outcome: CountedOutcome, Version: 1, Classifier: WorkTimeClassifier,
+		sessions: []SessionRow{{HostRef: "good", SessionID: "same", Batch: 1, StartedAt: new(t0)}},
+		sets: []StateSetRow{{HostRef: "good", SessionID: "same", Outcome: CountedOutcome, Version: 1, Classifier: WorkTimeClassifier,
 			Intervals: []StateInterval{counted("tool_work", t0, t0.Add(90*time.Second))}}},
 	}
 	views.frontier = t0.Add(140 * time.Second)
@@ -313,7 +313,7 @@ func TestATranscriptPageContinuesAfterItsCursor(t *testing.T) {
 	store := &fakeStore{ties: sameTies()}
 	views := &fakeViews{}
 	for i := range 51 {
-		views.entries = append(views.entries, TranscriptEntry{Host: "good", SessionID: "same", EntryID: fmt.Sprintf("line-%02d", i), Source: "message", At: t0.Add(time.Minute), Kind: "text", Text: "Recorded text"})
+		views.entries = append(views.entries, TranscriptEntry{HostRef: "good", SessionID: "same", EntryID: fmt.Sprintf("line-%02d", i), Source: "message", At: t0.Add(time.Minute), Kind: "text", Text: "Recorded text"})
 	}
 	first, err := Session(views)(t.Context(), sessionRead(store, IncludeTranscript))
 	if err != nil {
@@ -381,7 +381,7 @@ func TestADeploymentWithNoViewsNamesTheSessionFromItsTies(t *testing.T) {
 	unknown := activity.NewUnknown(activity.ReasonNotConfigured, "The deployment sets no reader of the transcript store's session views.")
 	note := "The deployment sets no reader of the transcript store's session views."
 	want := SessionDetail{
-		Host: "good", SessionID: "same", Reach: ReachLink, ObservedAt: t0.Add(10 * time.Minute),
+		HostRef: "good", SessionID: "same", Reach: ReachLink, ObservedAt: t0.Add(10 * time.Minute),
 		WorkerRole: "lead", StartedAt: new(t0), EndedAt: new(t0.Add(4 * time.Minute)),
 		Issues: []string{"DEMO-1", "DEMO-2"}, Window: window,
 		ActiveMsUnknown: unknown, TimeByPartUnknown: unknown, Subagents: []SessionAgent{}, SubagentsUnknown: unknown,
@@ -490,7 +490,7 @@ func TestTheTiesOfTheSessionsBelowSplitAtTheReadLimit(t *testing.T) {
 	for i := range 6 {
 		id := fmt.Sprintf("child-x%d", i)
 		store.ties = append(store.ties, tie("DEMO-1", id, "worker", t0.Add(70*time.Second), nil))
-		views.sessions = append(views.sessions, SessionRow{Host: "good", SessionID: id, Batch: 1, Title: new("X"), ParentSession: new("same"), StartedAt: new(t0.Add(70 * time.Second))})
+		views.sessions = append(views.sessions, SessionRow{HostRef: "good", SessionID: id, Batch: 1, Title: new("X"), ParentSession: new("same"), StartedAt: new(t0.Add(70 * time.Second))})
 	}
 	store.limit = 3
 	got, err := Session(views)(t.Context(), sessionRead(store))
@@ -523,7 +523,7 @@ func TestTheTiesOfTheSessionsBelowSplitAtTheReadLimit(t *testing.T) {
 func TestNoReadOfTheSessionsBelowNamesMoreThanTheViewTakes(t *testing.T) {
 	t.Parallel()
 	store := &fakeStore{ties: sameTies()}
-	views := &fakeViews{sessions: []SessionRow{{Host: "good", SessionID: "same", Batch: 1, StartedAt: new(t0)}}}
+	views := &fakeViews{sessions: []SessionRow{{HostRef: "good", SessionID: "same", Batch: 1, StartedAt: new(t0)}}}
 	for i := range 35_000 {
 		id := fmt.Sprintf("open-%06d", i)
 		if i < 15_000 {
@@ -531,8 +531,8 @@ func TestNoReadOfTheSessionsBelowNamesMoreThanTheViewTakes(t *testing.T) {
 			store.ties = append(store.ties, tie("DEMO-2", id, "runner", t0.Add(35*time.Minute/60), nil))
 		}
 		views.sessions = append(views.sessions,
-			SessionRow{Host: "good", SessionID: id, Batch: 1, ParentSession: new("same"), Role: new("runner"), StartedAt: new(t0.Add(35 * time.Second))},
-			SessionRow{Host: "good", SessionID: id, Batch: 2, ParentSession: new("same"), Role: new("runner"), StartedAt: new(t0.Add(35 * time.Second))})
+			SessionRow{HostRef: "good", SessionID: id, Batch: 1, ParentSession: new("same"), Role: new("runner"), StartedAt: new(t0.Add(35 * time.Second))},
+			SessionRow{HostRef: "good", SessionID: id, Batch: 2, ParentSession: new("same"), Role: new("runner"), StartedAt: new(t0.Add(35 * time.Second))})
 	}
 	got, err := Session(views)(t.Context(), sessionRead(store, IncludeCompactions, IncludeToolCalls))
 	if err != nil {
@@ -628,13 +628,13 @@ func TestTheNewestVersionOfACallAndItsSkillsAreAnswered(t *testing.T) {
 	t.Parallel()
 	store := &fakeStore{ties: []activity.SessionTie{tie("DEMO-2", "same", "tester", t0, nil)}}
 	views := &fakeViews{calls: []ToolCallRow{
-		{Host: "good", SessionID: "same", CallID: "v", Tool: new("read"), Class: "old", StartedAt: new(t0.Add(70 * time.Second)), Rev: 1, Batch: 9},
-		{Host: "good", SessionID: "same", CallID: "v", Tool: new("read"), Class: "new", StartedAt: new(t0.Add(70 * time.Second)), Rev: 2, Batch: 1},
-		{Host: "good", SessionID: "same", CallID: "mixed", Tool: new("read"), Class: "read", StartedAt: new(t0.Add(80 * time.Second)), Rev: 1, Batch: 1,
+		{HostRef: "good", SessionID: "same", CallID: "v", Tool: new("read"), Class: "old", StartedAt: new(t0.Add(70 * time.Second)), Rev: 1, Batch: 9},
+		{HostRef: "good", SessionID: "same", CallID: "v", Tool: new("read"), Class: "new", StartedAt: new(t0.Add(70 * time.Second)), Rev: 2, Batch: 1},
+		{HostRef: "good", SessionID: "same", CallID: "mixed", Tool: new("read"), Class: "read", StartedAt: new(t0.Add(80 * time.Second)), Rev: 1, Batch: 1,
 			SkillLoads: []SkillLoad{{Name: "garden-tools/seeds", Method: "skill-uri"}, {Name: "a", Method: "file-path"}, {Name: "b", Method: "file-path"}}},
-		{Host: "good", SessionID: "same", CallID: "repeated", Tool: new("read"), Class: "read", StartedAt: new(t0.Add(90 * time.Second)), Rev: 1, Batch: 1,
+		{HostRef: "good", SessionID: "same", CallID: "repeated", Tool: new("read"), Class: "read", StartedAt: new(t0.Add(90 * time.Second)), Rev: 1, Batch: 1,
 			SkillLoads: []SkillLoad{{Name: "garden-tools/seeds", Method: "skill-uri"}, {Name: "tool-shed/roses", Method: "skill-uri"}, {Name: "a", Method: "file-path"}, {Name: "garden-tools/seeds", Method: "skill-uri", Partial: true}}},
-		{Host: "good", SessionID: "same", CallID: "before", Tool: new("read"), Class: "read", StartedAt: new(t0.Add(50 * time.Second)), EndedAt: new(t0.Add(55 * time.Second)), Rev: 1, Batch: 1,
+		{HostRef: "good", SessionID: "same", CallID: "before", Tool: new("read"), Class: "read", StartedAt: new(t0.Add(50 * time.Second)), EndedAt: new(t0.Add(55 * time.Second)), Rev: 1, Batch: 1,
 			SkillLoads: []SkillLoad{{Name: "earlier", Method: "file-path"}}},
 	}}
 	got, err := Session(views)(t.Context(), sessionRead(store, IncludeToolCalls))
@@ -657,7 +657,7 @@ func TestTheNewestVersionOfACallAndItsSkillsAreAnswered(t *testing.T) {
 	if got.ToolCallsUnknown != nil || got.SkillsUnknown != nil {
 		t.Errorf("unknowns with every call dated: %+v %+v", got.ToolCallsUnknown, got.SkillsUnknown)
 	}
-	views.calls = append(views.calls, ToolCallRow{Host: "good", SessionID: "same", CallID: "undated", Tool: new("Skill"), Class: "read", Rev: 1, Batch: 1, SkillCandidate: true})
+	views.calls = append(views.calls, ToolCallRow{HostRef: "good", SessionID: "same", CallID: "undated", Tool: new("Skill"), Class: "read", Rev: 1, Batch: 1, SkillCandidate: true})
 	got, err = Session(views)(t.Context(), sessionRead(store, IncludeToolCalls))
 	if err != nil {
 		t.Fatalf("read: %v", err)
@@ -716,7 +716,7 @@ func TestAVisitReachesASessionNoLinkTies(t *testing.T) {
 	store := &fakeStore{}
 	base := func() *fakeViews {
 		return &fakeViews{
-			sessions: []SessionRow{{Host: "good", SessionID: "same", Batch: 1, Title: new("Visited"), StartedAt: new(t0.Add(70 * time.Second))}},
+			sessions: []SessionRow{{HostRef: "good", SessionID: "same", Batch: 1, Title: new("Visited"), StartedAt: new(t0.Add(70 * time.Second))}},
 			visits: []StageVisit{
 				visit("DEMO-2", "review/1", "review", "same", t0.Add(80*time.Second)),
 				visit("DEMO-1", "plan/1", "plan", "", t0.Add(70*time.Second), "other", "same"),
@@ -741,31 +741,61 @@ func TestAVisitReachesASessionNoLinkTies(t *testing.T) {
 	}
 }
 
-// TestAVisitSessionTheViewsDoNotAdmitIsNotGranted holds the case the views leave ungranted: a
-// visit reaches the session, but the view does not admit it, so every store part is empty or null
-// beside not_granted, the telemetry is failed with a note, and the detail still names the session
-// and its visited issues.
-func TestAVisitSessionTheViewsDoNotAdmitIsNotGranted(t *testing.T) {
+// TestAVisitSessionTheViewsDoNotGiveIsNotFound holds the session a visit names that the views do
+// not give: the views give the sessions this reader may show, so the read answers
+// ErrSessionNotFound, in the same words as a session that does not exist.
+func TestAVisitSessionTheViewsDoNotGiveIsNotFound(t *testing.T) {
 	t.Parallel()
 	store := &fakeStore{}
 	views := &fakeViews{
 		visits: []StageVisit{visit("DEMO-2", "review/1", "review", "same", t0.Add(80*time.Second))},
-		fail:   map[string]error{"batches": fmt.Errorf("the view does not admit this session: %w", ErrViewNotGranted)},
+		fail:   map[string]error{"batches": fmt.Errorf("the view does not give this session: %w", ErrViewNotGranted)},
 	}
+	if _, err := Session(views)(t.Context(), sessionRead(store, every...)); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("read: %v, want ErrSessionNotFound", err)
+	}
+}
+
+// TestAPartOfATiedSessionTheViewsDoNotGrantIsNotGranted holds the part the views refuse of a
+// session the ties give: the part is empty or null beside not_granted, and every other part of
+// the detail stands.
+func TestAPartOfATiedSessionTheViewsDoNotGrantIsNotGranted(t *testing.T) {
+	t.Parallel()
+	store, views := fullFixture()
+	views.fail = map[string]error{"transcript": fmt.Errorf("the view does not give this part: %w", ErrViewNotGranted)}
 	got, err := Session(views)(t.Context(), sessionRead(store, every...))
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
-	if got.Reach != ReachVisit || len(got.Issues) != 1 || got.Issues[0] != "DEMO-2" {
-		t.Errorf("the detail still names the session: reach %q issues %v", got.Reach, got.Issues)
+	if got.TranscriptUnknown == nil || got.TranscriptUnknown.Reason != activity.ReasonNotGranted {
+		t.Errorf("transcript beside %+v, want not_granted", got.TranscriptUnknown)
 	}
-	for part, unknown := range map[string]*activity.Unknown{"active_ms": got.ActiveMsUnknown, "subagents": got.SubagentsUnknown, "compactions": got.CompactionsUnknown, "tool_calls": got.ToolCallsUnknown, "transcript": got.TranscriptUnknown} {
-		if unknown == nil || unknown.Reason != activity.ReasonNotGranted {
-			t.Errorf("%s beside %+v, want not_granted", part, unknown)
+	if len(got.Transcript) != 0 || got.CompactionsUnknown != nil || len(got.Compactions) == 0 {
+		t.Errorf("the other parts stand: %d transcript entries, compactions %v beside %+v", len(got.Transcript), len(got.Compactions), got.CompactionsUnknown)
+	}
+}
+
+// TestAViewWithNoRowsOfATiedSessionCarriesNoReason holds the part a view answers with no row of
+// this session: the part is an empty list with no unknown and no reason, and nothing of the
+// answer says that the views leave the session out.
+func TestAViewWithNoRowsOfATiedSessionCarriesNoReason(t *testing.T) {
+	t.Parallel()
+	store, views := fullFixture()
+	views.entries = nil
+	got, err := Session(views)(t.Context(), sessionRead(store, every...))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if got.Transcript == nil || len(got.Transcript) != 0 {
+		t.Errorf("transcript %+v, want an empty list", got.Transcript)
+	}
+	if got.TranscriptUnknown != nil || got.TranscriptNext != nil {
+		t.Errorf("transcript beside %+v and next %+v, want neither", got.TranscriptUnknown, got.TranscriptNext)
+	}
+	for _, claim := range got.Coverage {
+		if claim.Source == CoverageNoSessionRow {
+			t.Errorf("coverage %+v, want no claim about the views leaving the session out", claim)
 		}
-	}
-	if got.Telemetry.Note == nil || !strings.Contains(*got.Telemetry.Note, "not read") {
-		t.Errorf("telemetry %+v, want a note that the view is not granted", got.Telemetry)
 	}
 }
 
@@ -778,12 +808,12 @@ func TestACommittedVisitNamedSessionIsNotFoundWithoutABatchOnItsHost(t *testing.
 	store := &fakeStore{}
 	views := &fakeViews{visits: []StageVisit{visit("DEMO-2", "review/1", "review", "same", t0.Add(80*time.Second))}}
 	if _, err := Session(views)(t.Context(), sessionRead(store)); !errors.Is(err, ErrSessionNotFound) {
-		t.Errorf("no committed batch on the host: got %v, want ErrSessionNotFound", err)
+		t.Errorf("no committed batch on the hostRef: got %v, want ErrSessionNotFound", err)
 	}
-	views.batches = []SessionBatchRow{{Host: "good", SessionID: "same", Batch: 1}}
-	views.loads = []LoadRow{{Host: "good", Batch: 1, LoadedAt: t0.Add(9 * time.Minute)}}
+	views.batches = []SessionBatchRow{{HostRef: "good", SessionID: "same", Batch: 1}}
+	views.loads = []LoadRow{{HostRef: "good", Batch: 1, LoadedAt: t0.Add(9 * time.Minute)}}
 	if got, err := Session(views)(t.Context(), sessionRead(store)); err != nil || got.Reach != ReachVisit {
-		t.Errorf("a committed batch on the host: got %v, reach %q", err, got.Reach)
+		t.Errorf("a committed batch on the hostRef: got %v, reach %q", err, got.Reach)
 	}
 }
 
@@ -797,24 +827,24 @@ func TestTheCutLeavesOutRowsAboveItAndNamesWhy(t *testing.T) {
 	store := &fakeStore{ties: sameTies()}
 	newFixture := func() *fakeViews {
 		return &fakeViews{
-			sessions: []SessionRow{{Host: "good", SessionID: "same", Batch: 1, Title: new("Same"), StartedAt: new(t0)}},
+			sessions: []SessionRow{{HostRef: "good", SessionID: "same", Batch: 1, Title: new("Same"), StartedAt: new(t0)}},
 			compactions: []SessionCompaction{
-				{Host: "good", SessionID: "same", ID: "c-in", At: t0.Add(90 * time.Second), Batch: 1},
-				{Host: "good", SessionID: "same", ID: "c-late", At: t0.Add(100 * time.Second), Batch: 5},
+				{HostRef: "good", SessionID: "same", ID: "c-in", At: t0.Add(90 * time.Second), Batch: 1},
+				{HostRef: "good", SessionID: "same", ID: "c-late", At: t0.Add(100 * time.Second), Batch: 5},
 			},
 			calls: []ToolCallRow{
-				{Host: "good", SessionID: "same", CallID: "k-in", Tool: new("read"), Class: "read", StartedAt: new(t0.Add(80 * time.Second)), Rev: 1, Batch: 1},
-				{Host: "good", SessionID: "same", CallID: "k-late", Tool: new("read"), Class: "read", StartedAt: new(t0.Add(80 * time.Second)), Rev: 1, Batch: 5},
+				{HostRef: "good", SessionID: "same", CallID: "k-in", Tool: new("read"), Class: "read", StartedAt: new(t0.Add(80 * time.Second)), Rev: 1, Batch: 1},
+				{HostRef: "good", SessionID: "same", CallID: "k-late", Tool: new("read"), Class: "read", StartedAt: new(t0.Add(80 * time.Second)), Rev: 1, Batch: 5},
 			},
 			entries: []TranscriptEntry{
-				{Host: "good", SessionID: "same", EntryID: "e-in", Source: "message", At: t0.Add(90 * time.Second), Kind: "text", Text: "In", Batch: 1},
-				{Host: "good", SessionID: "same", EntryID: "e-late", Source: "message", At: t0.Add(91 * time.Second), Kind: "text", Text: "Late", Batch: 5},
+				{HostRef: "good", SessionID: "same", EntryID: "e-in", Source: "message", At: t0.Add(90 * time.Second), Kind: "text", Text: "In", Batch: 1},
+				{HostRef: "good", SessionID: "same", EntryID: "e-late", Source: "message", At: t0.Add(91 * time.Second), Kind: "text", Text: "Late", Batch: 5},
 			},
 			loads: []LoadRow{
-				{Host: "good", Batch: 1, LoadedAt: t0.Add(4 * time.Minute)},
-				{Host: "good", Batch: 5, LoadedAt: t0.Add(20 * time.Minute)},
+				{HostRef: "good", Batch: 1, LoadedAt: t0.Add(4 * time.Minute)},
+				{HostRef: "good", Batch: 5, LoadedAt: t0.Add(20 * time.Minute)},
 			},
-			batches: []SessionBatchRow{{Host: "good", SessionID: "same", Batch: 1}},
+			batches: []SessionBatchRow{{HostRef: "good", SessionID: "same", Batch: 1}},
 		}
 	}
 	views := newFixture()
@@ -833,8 +863,8 @@ func TestTheCutLeavesOutRowsAboveItAndNamesWhy(t *testing.T) {
 	}
 
 	replaced := newFixture()
-	replaced.loads = []LoadRow{{Host: "good", Batch: 5, LoadedAt: t0.Add(4 * time.Minute)}}
-	replaced.batches = []SessionBatchRow{{Host: "good", SessionID: "same", Batch: 5}}
+	replaced.loads = []LoadRow{{HostRef: "good", Batch: 5, LoadedAt: t0.Add(4 * time.Minute)}}
+	replaced.batches = []SessionBatchRow{{HostRef: "good", SessionID: "same", Batch: 5}}
 	got, err = Session(replaced)(t.Context(), sessionRead(store))
 	if err != nil {
 		t.Fatalf("replaced: %v", err)
@@ -850,7 +880,7 @@ func TestTheCutLeavesOutRowsAboveItAndNamesWhy(t *testing.T) {
 	}
 
 	changed := newFixture()
-	changed.invals = []SessionInvalidationRow{{Host: "good", SessionID: "same", At: t0.Add(11 * time.Minute)}}
+	changed.invals = []SessionInvalidationRow{{HostRef: "good", SessionID: "same", At: t0.Add(11 * time.Minute)}}
 	got, err = Session(changed)(t.Context(), sessionRead(store, every...))
 	if err != nil {
 		t.Fatalf("changed: %v", err)

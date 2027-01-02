@@ -9,8 +9,8 @@ import (
 )
 
 type hostBatch struct {
-	host  string
-	batch int32
+	hostRef string
+	batch   int32
 }
 
 type sessionFile struct {
@@ -47,20 +47,20 @@ type sessionCut struct {
 }
 
 // readSessionCut reads the store's commits of the sessions the keys name at the cut: the loads of
-// their hosts, the batches that name them, their resets and invalidations, and the cuts and
+// their hostRefs, the batches that name them, their resets and invalidations, and the cuts and
 // epochs of the classifier. Every row of another view counts at the cut only as the sessionCut
 // says.
 func readSessionCut(ctx context.Context, views Views, scope activity.Scope, keys []SessionKey, at time.Time) (sessionCut, error) {
 	var rows cutRows
-	var hosts []string
+	var hostRefs []string
 	for _, key := range keys {
-		if !slices.Contains(hosts, key.Host) {
-			hosts = append(hosts, key.Host)
+		if !slices.Contains(hostRefs, key.HostRef) {
+			hostRefs = append(hostRefs, key.HostRef)
 		}
 	}
-	slices.Sort(hosts)
+	slices.Sort(hostRefs)
 	var err error
-	if rows.loads, err = views.Loads(ctx, scope, hosts); err != nil {
+	if rows.loads, err = views.Loads(ctx, scope, hostRefs); err != nil {
 		return sessionCut{}, err
 	}
 	for start := 0; start < len(keys); start += MaxViewPairs {
@@ -113,10 +113,10 @@ func (c sessionCut) Row(key SessionKey, rows []SessionRow) rowAtCut {
 	var at rowAtCut
 	newer := 0
 	for _, row := range rows {
-		if row.Host != key.Host || row.SessionID != key.SessionID {
+		if row.HostRef != key.HostRef || row.SessionID != key.SessionID {
 			continue
 		}
-		if !c.Committed(row.Host, row.Batch) {
+		if !c.Committed(row.HostRef, row.Batch) {
 			newer++
 			continue
 		}
@@ -149,32 +149,32 @@ func newSessionCut(at time.Time, rows cutRows) sessionCut {
 		invalidations: map[SessionKey][]SessionInvalidationRow{},
 	}
 	for _, load := range rows.loads {
-		key := hostBatch{load.Host, load.Batch}
+		key := hostBatch{load.HostRef, load.Batch}
 		if current, seen := c.loads[key]; !seen || load.LoadedAt.Before(current.loadedAt) {
 			c.loads[key] = loadCommit{block: load.LoadBlock, loadedAt: load.LoadedAt}
 		}
 	}
 	for key, load := range c.loads {
 		if load.loadedAt.Before(at) {
-			c.hostCommits[key.host] = append(c.hostCommits[key.host], load)
+			c.hostCommits[key.hostRef] = append(c.hostCommits[key.hostRef], load)
 		}
 	}
 	for _, row := range rows.batches {
-		key := SessionKey{Host: row.Host, SessionID: row.SessionID}
+		key := SessionKey{HostRef: row.HostRef, SessionID: row.SessionID}
 		if !slices.Contains(c.batches[key], row.Batch) {
 			c.batches[key] = append(c.batches[key], row.Batch)
 		}
 	}
 	for _, row := range rows.resets {
-		key := SessionKey{Host: row.Host, SessionID: row.SessionID}
+		key := SessionKey{HostRef: row.HostRef, SessionID: row.SessionID}
 		c.resets[key] = append(c.resets[key], row)
-		if row.Scope == nil && c.Committed(row.Host, row.Batch) {
+		if row.Scope == nil && c.Committed(row.HostRef, row.Batch) {
 			file := sessionFile{key, row.RawFileHash}
 			c.floors[file] = max(c.floors[file], row.Batch)
 		}
 	}
 	for _, row := range rows.invalidations {
-		key := SessionKey{Host: row.Host, SessionID: row.SessionID}
+		key := SessionKey{HostRef: row.HostRef, SessionID: row.SessionID}
 		c.invalidations[key] = append(c.invalidations[key], row)
 	}
 	for _, row := range rows.epochs {
@@ -207,7 +207,7 @@ func (c sessionCut) Named(key SessionKey) (int32, bool) {
 	var named int32
 	found := false
 	for _, batch := range c.batches[key] {
-		if c.Committed(key.Host, batch) && (!found || batch > named) {
+		if c.Committed(key.HostRef, batch) && (!found || batch > named) {
 			named, found = batch, true
 		}
 	}
@@ -225,7 +225,7 @@ func (c sessionCut) Changed(key SessionKey) bool {
 func (c sessionCut) lateResets(key SessionKey) int {
 	n := 0
 	for _, row := range c.resets[key] {
-		if (row.Scope == nil || *row.Scope != "usage") && !c.Committed(row.Host, row.Batch) {
+		if (row.Scope == nil || *row.Scope != "usage") && !c.Committed(row.HostRef, row.Batch) {
 			n++
 		}
 	}
@@ -237,12 +237,12 @@ func (c sessionCut) lateResets(key SessionKey) int {
 // cut of the classifier before this cut, after every committed batch of the session it covers and
 // every reset and invalidation of it, with no load it covers ending at or after the cut.
 func (c sessionCut) Set(key SessionKey, sets []StateSetRow) (StateSetRow, time.Time, bool) {
-	if c.epoch == nil || c.cutLoads == nil || len(c.hostCommits[key.Host]) == 0 {
+	if c.epoch == nil || c.cutLoads == nil || len(c.hostCommits[key.HostRef]) == 0 {
 		return StateSetRow{}, time.Time{}, false
 	}
 	var commits []loadCommit
 	for _, batch := range c.batches[key] {
-		if load, loaded := c.loads[hostBatch{key.Host, batch}]; loaded {
+		if load, loaded := c.loads[hostBatch{key.HostRef, batch}]; loaded {
 			commits = append(commits, load)
 		}
 	}
@@ -251,7 +251,7 @@ func (c sessionCut) Set(key SessionKey, sets []StateSetRow) (StateSetRow, time.T
 		if row.Scope != nil && *row.Scope == "usage" {
 			continue
 		}
-		load, loaded := c.loads[hostBatch{row.Host, row.Batch}]
+		load, loaded := c.loads[hostBatch{row.HostRef, row.Batch}]
 		if !loaded || !load.loadedAt.Before(c.at) {
 			return StateSetRow{}, time.Time{}, false
 		}
@@ -271,7 +271,7 @@ func (c sessionCut) Set(key SessionKey, sets []StateSetRow) (StateSetRow, time.T
 	var chosen StateSetRow
 	found := false
 	for _, set := range sets {
-		if set.Host != key.Host || set.SessionID != key.SessionID || set.Outcome != CountedOutcome || set.Epoch != *c.epoch ||
+		if set.HostRef != key.HostRef || set.SessionID != key.SessionID || set.Outcome != CountedOutcome || set.Epoch != *c.epoch ||
 			set.CutLoads > *c.cutLoads || set.CutInval > *c.cutInval ||
 			(resetBlock != nil && set.CutLoads < *resetBlock) || (invalBlock != nil && set.CutInval < *invalBlock) {
 			continue
@@ -291,7 +291,7 @@ func (c sessionCut) Set(key SessionKey, sets []StateSetRow) (StateSetRow, time.T
 		return StateSetRow{}, time.Time{}, false
 	}
 	var frontier time.Time
-	for _, load := range c.hostCommits[key.Host] {
+	for _, load := range c.hostCommits[key.HostRef] {
 		if load.block <= chosen.CutLoads && load.loadedAt.After(frontier) {
 			frontier = load.loadedAt
 		}

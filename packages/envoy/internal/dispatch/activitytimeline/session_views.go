@@ -19,28 +19,28 @@ func (v recheckedViews) scope(ctx context.Context) (activity.Scope, error) {
 	return v.run.scope, nil
 }
 
-func (v recheckedViews) Loads(ctx context.Context, _ activity.Scope, hosts []string) ([]LoadRow, error) {
+func (v recheckedViews) Loads(ctx context.Context, _ activity.Scope, hostRefs []string) ([]LoadRow, error) {
 	scope, err := v.scope(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return v.views.Loads(ctx, scope, hosts)
+	return v.views.Loads(ctx, scope, hostRefs)
 }
 
-func (v recheckedViews) LoadStarts(ctx context.Context, _ activity.Scope, hosts []string) ([]LoadStartRow, error) {
+func (v recheckedViews) LoadStarts(ctx context.Context, _ activity.Scope, hostRefs []string) ([]LoadStartRow, error) {
 	scope, err := v.scope(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return v.views.LoadStarts(ctx, scope, hosts)
+	return v.views.LoadStarts(ctx, scope, hostRefs)
 }
 
-func (v recheckedViews) HostInvalidations(ctx context.Context, _ activity.Scope, hosts []string) ([]HostInvalidationRow, error) {
+func (v recheckedViews) HostInvalidations(ctx context.Context, _ activity.Scope, hostRefs []string) ([]HostInvalidationRow, error) {
 	scope, err := v.scope(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return v.views.HostInvalidations(ctx, scope, hosts)
+	return v.views.HostInvalidations(ctx, scope, hostRefs)
 }
 
 func (v recheckedViews) Sessions(ctx context.Context, _ activity.Scope, sessions []SessionKey, children bool) ([]SessionRow, error) {
@@ -153,12 +153,12 @@ func (v recheckedViews) TranscriptEntries(ctx context.Context, _ activity.Scope,
 	return v.views.TranscriptEntries(ctx, scope, sessions, window, after, limit)
 }
 
-func (v recheckedViews) SessionHours(ctx context.Context, _ activity.Scope, window activity.Window, page activity.SessionPage, host string) ([]SessionHour, error) {
+func (v recheckedViews) SessionHours(ctx context.Context, _ activity.Scope, window activity.Window, page activity.SessionPage, hostRef string) ([]SessionHour, error) {
 	scope, err := v.scope(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return v.views.SessionHours(ctx, scope, window, page, host)
+	return v.views.SessionHours(ctx, scope, window, page, hostRef)
 }
 
 func (v recheckedViews) StageVisits(ctx context.Context, _ activity.Scope, window activity.Window) ([]StageVisit, error) {

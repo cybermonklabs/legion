@@ -24,10 +24,10 @@ func (s *fakeStore) SessionPages(context.Context, activity.Scope, activity.Windo
 	return nil, errors.New("fake store: the session reader pages no sessions")
 }
 
-func (s *fakeStore) idsOf(window activity.Window, page activity.SessionPage, host string) []string {
+func (s *fakeStore) idsOf(window activity.Window, page activity.SessionPage, hostRef string) []string {
 	var ids []string
 	for _, tie := range s.ties {
-		if tie.Host == host && tie.SessionID >= page.FirstID && (page.EndID == "" || tie.SessionID < page.EndID) &&
+		if tie.Host == hostRef && tie.SessionID >= page.FirstID && (page.EndID == "" || tie.SessionID < page.EndID) &&
 			window.Touches(tie.StartedAt, tie.EndedAt) {
 			ids = append(ids, tie.SessionID)
 		}
@@ -36,26 +36,26 @@ func (s *fakeStore) idsOf(window activity.Window, page activity.SessionPage, hos
 	return slices.Compact(ids)
 }
 
-func (s *fakeStore) SessionMidpoint(_ context.Context, _ activity.Scope, window activity.Window, page activity.SessionPage, host string) (string, error) {
+func (s *fakeStore) SessionMidpoint(_ context.Context, _ activity.Scope, window activity.Window, page activity.SessionPage, hostRef string) (string, error) {
 	s.midpoints++
-	ids := s.idsOf(window, page, host)
+	ids := s.idsOf(window, page, hostRef)
 	if len(ids) < 2 {
 		return page.FirstID, nil
 	}
 	return ids[len(ids)/2], nil
 }
 
-func (s *fakeStore) SessionTies(_ context.Context, _ activity.Scope, window activity.Window, page activity.SessionPage, host string) ([]activity.SessionTie, error) {
+func (s *fakeStore) SessionTies(_ context.Context, _ activity.Scope, window activity.Window, page activity.SessionPage, hostRef string) ([]activity.SessionTie, error) {
 	s.tieReads = append(s.tieReads, page)
 	if s.refuse != nil {
 		return nil, s.refuse
 	}
-	if s.limit > 0 && len(s.idsOf(window, page, host)) > s.limit {
+	if s.limit > 0 && len(s.idsOf(window, page, hostRef)) > s.limit {
 		return nil, errFakeReadLimit
 	}
 	var ties []activity.SessionTie
 	for _, tie := range s.ties {
-		if tie.Host == host && tie.SessionID >= page.FirstID && (page.EndID == "" || tie.SessionID < page.EndID) &&
+		if tie.Host == hostRef && tie.SessionID >= page.FirstID && (page.EndID == "" || tie.SessionID < page.EndID) &&
 			window.Touches(tie.StartedAt, tie.EndedAt) {
 			ties = append(ties, tie)
 		}
@@ -101,7 +101,7 @@ func (v *fakeViews) enter(view string, scope activity.Scope, keys []SessionKey) 
 }
 
 func asked(keys []SessionKey, host, id string) bool {
-	return slices.Contains(keys, SessionKey{Host: host, SessionID: id})
+	return slices.Contains(keys, SessionKey{HostRef: host, SessionID: id})
 }
 
 func (v *fakeViews) Sessions(_ context.Context, scope activity.Scope, keys []SessionKey, children bool) ([]SessionRow, error) {
@@ -110,8 +110,8 @@ func (v *fakeViews) Sessions(_ context.Context, scope activity.Scope, keys []Ses
 	}
 	var rows []SessionRow
 	for _, row := range v.sessions {
-		parent := row.ParentSession != nil && asked(keys, row.Host, *row.ParentSession)
-		if asked(keys, row.Host, row.SessionID) || (children && parent) {
+		parent := row.ParentSession != nil && asked(keys, row.HostRef, *row.ParentSession)
+		if asked(keys, row.HostRef, row.SessionID) || (children && parent) {
 			rows = append(rows, row)
 		}
 	}
@@ -124,7 +124,7 @@ func (v *fakeViews) Compactions(_ context.Context, scope activity.Scope, keys []
 	}
 	var rows []SessionCompaction
 	for _, row := range v.compactions {
-		if asked(keys, row.Host, row.SessionID) && window.Holds(row.At) {
+		if asked(keys, row.HostRef, row.SessionID) && window.Holds(row.At) {
 			rows = append(rows, row)
 		}
 	}
@@ -137,7 +137,7 @@ func (v *fakeViews) ToolCalls(_ context.Context, scope activity.Scope, keys []Se
 	}
 	var rows []ToolCallRow
 	for _, row := range v.calls {
-		if asked(keys, row.Host, row.SessionID) {
+		if asked(keys, row.HostRef, row.SessionID) {
 			rows = append(rows, row)
 		}
 	}
@@ -150,7 +150,7 @@ func (v *fakeViews) StateSets(_ context.Context, scope activity.Scope, keys []Se
 	}
 	var rows []StateSetRow
 	for _, row := range v.sets {
-		if asked(keys, row.Host, row.SessionID) {
+		if asked(keys, row.HostRef, row.SessionID) {
 			rows = append(rows, row)
 		}
 	}
@@ -163,7 +163,7 @@ func (v *fakeViews) TranscriptEntries(_ context.Context, scope activity.Scope, k
 	}
 	var rows []TranscriptEntry
 	for _, row := range v.entries {
-		if !asked(keys, row.Host, row.SessionID) || !window.Holds(row.At) {
+		if !asked(keys, row.HostRef, row.SessionID) || !window.Holds(row.At) {
 			continue
 		}
 		if cmp.Or(row.At.Compare(after.At), cmp.Compare(row.EntryID, after.EntryID)) <= 0 {
@@ -200,24 +200,24 @@ func (v *fakeViews) frontierAt() time.Time {
 func (v *fakeViews) batchKeys() map[hostBatch]bool {
 	seen := map[hostBatch]bool{}
 	for _, row := range v.sessions {
-		seen[hostBatch{row.Host, row.Batch}] = true
+		seen[hostBatch{row.HostRef, row.Batch}] = true
 	}
 	for _, row := range v.compactions {
-		seen[hostBatch{row.Host, row.Batch}] = true
+		seen[hostBatch{row.HostRef, row.Batch}] = true
 	}
 	for _, row := range v.calls {
-		seen[hostBatch{row.Host, row.Batch}] = true
+		seen[hostBatch{row.HostRef, row.Batch}] = true
 	}
 	for _, row := range v.entries {
-		seen[hostBatch{row.Host, row.Batch}] = true
+		seen[hostBatch{row.HostRef, row.Batch}] = true
 	}
 	for _, row := range v.facts {
-		seen[hostBatch{row.Host, row.Batch}] = true
+		seen[hostBatch{row.HostRef, row.Batch}] = true
 	}
 	return seen
 }
 
-func (v *fakeViews) Loads(_ context.Context, scope activity.Scope, hosts []string) ([]LoadRow, error) {
+func (v *fakeViews) Loads(_ context.Context, scope activity.Scope, hostRefs []string) ([]LoadRow, error) {
 	if err := v.enter("loads", scope, nil); err != nil {
 		return nil, err
 	}
@@ -226,8 +226,8 @@ func (v *fakeViews) Loads(_ context.Context, scope activity.Scope, hosts []strin
 	}
 	var rows []LoadRow
 	for key := range v.batchKeys() {
-		if slices.Contains(hosts, key.host) {
-			rows = append(rows, LoadRow{Host: key.host, Batch: key.batch, LoadedAt: v.frontierAt(), LoadBlock: 0})
+		if slices.Contains(hostRefs, key.hostRef) {
+			rows = append(rows, LoadRow{HostRef: key.hostRef, Batch: key.batch, LoadedAt: v.frontierAt(), LoadBlock: 0})
 		}
 	}
 	return rows, nil
@@ -242,8 +242,8 @@ func (v *fakeViews) SessionBatches(_ context.Context, scope activity.Scope, keys
 	}
 	var rows []SessionBatchRow
 	for _, row := range v.sessions {
-		if asked(keys, row.Host, row.SessionID) {
-			rows = append(rows, SessionBatchRow{Host: row.Host, SessionID: row.SessionID, Batch: row.Batch})
+		if asked(keys, row.HostRef, row.SessionID) {
+			rows = append(rows, SessionBatchRow{HostRef: row.HostRef, SessionID: row.SessionID, Batch: row.Batch})
 		}
 	}
 	return rows, nil
@@ -255,7 +255,7 @@ func (v *fakeViews) SessionResets(_ context.Context, scope activity.Scope, keys 
 	}
 	var rows []SessionResetRow
 	for _, row := range v.resets {
-		if asked(keys, row.Host, row.SessionID) {
+		if asked(keys, row.HostRef, row.SessionID) {
 			rows = append(rows, row)
 		}
 	}
@@ -268,7 +268,7 @@ func (v *fakeViews) SessionInvalidations(_ context.Context, scope activity.Scope
 	}
 	var rows []SessionInvalidationRow
 	for _, row := range v.invals {
-		if asked(keys, row.Host, row.SessionID) {
+		if asked(keys, row.HostRef, row.SessionID) {
 			rows = append(rows, row)
 		}
 	}
@@ -301,7 +301,7 @@ func (v *fakeViews) MessageFacts(_ context.Context, scope activity.Scope, keys [
 	}
 	var rows []MessageFactRow
 	for _, row := range v.facts {
-		if asked(keys, row.Host, row.SessionID) {
+		if asked(keys, row.HostRef, row.SessionID) {
 			rows = append(rows, row)
 		}
 	}
