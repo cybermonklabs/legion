@@ -36,6 +36,17 @@ type acceptedMigration struct {
 }
 
 var acceptedMigrations = []acceptedMigration{{
+	version:    20270102064009,
+	path:       daemon + "/internal/store/migrations/20270102064009_plugin_contract_floor_dropped.up.sql",
+	fileSHA256: "e772ea50094611b7023b97374ec24d1188ae6d57e88ffdd6cda98945869f3650",
+	previous:   []string{"8cb167e785c52954d9a8638c13e8686293668d9c"},
+	findings: []string{
+		"DELETE sha256:614eb97c16dccad33069305bb881cab7e14cc089320d08949ac0a9a316bbb2de",
+		"UPDATE sha256:069827cef4b464af68dfe27999343ee32000331fe694e07b0997259426a488dc",
+	},
+	reason: "the delete takes the queued notices of kind refresh-held, which only told an architect that an agent kept an older plugin until its turn ended, and the update takes the key minPluginContract out of queued starts, " +
+		"which the release before writes with omitempty and reads as no least contract when it is absent. Neither statement changes a table, a setting or a role, and the two triggers on outbox run after an insert alone, so neither runs",
+}, {
 	version:    20270101200110,
 	path:       daemon + "/internal/store/migrations/20270101200110_pause_task_starts.up.sql",
 	fileSHA256: "8221409906d23625e0ffadf5ece511db4c44ba2cc31ff10ce05cf4e811556fa9",
