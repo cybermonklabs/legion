@@ -1,0 +1,135 @@
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -2573,6 +2573,13 @@
+ 	if queued.Kind == "" {
+ 		return fmt.Errorf("controller notice row %d has no kind", row.ID)
+ 	}
++	if queued.Kind == record.ProjectPausedNotice {
++		decoded, err := record.DecodeOutboxPayload(row)
++		if err != nil {
++			return err
++		}
++		return r.publishRestoredProjectNotice(ctx, row, decoded.(record.ControllerNotice), record.ClassWake)
++	}
+ 	class, _ := record.ControllerNoticeClass(queued.Kind)
+ 	if class != record.ClassAlert {
+ 		return nil
+@@ -2608,6 +2615,68 @@
+ 		return notice.Reason
+ 	}
+ 	return notice.Reason + "\nnotice: " + string(encoded)
++}
++
++func (r *outbox) publishRestoredProjectNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice, class record.NoticeClass) error {
++	role := claim.ControllerToken(r.project)
++	if err := r.controllerHolds(ctx, row, role); err != nil {
++		return err
++	}
++	topic := notify.RoleTopicPrefix + string(role)
++	key, err := r.sendKey(ctx, row)
++	if err != nil {
++		return err
++	}
++	marked := markedNotice{Notice: record.Notice(payload), Origin: noticeOrigin, Class: class, Key: key}
++	var taken notify.Published
++	if err = r.heldBack(ctx, topic, key); err == nil {
++		var first record.FirstPublish
++		var sent any
++		first, sent, err = r.firstPublish(ctx, row, record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: key}, marked, nil)
++		if err == nil {
++			if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, []byte(first.Payload), r.now()); err != nil {
++				return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
++			}
++			taken, err = r.sendPublication(ctx, row, topic, first, sent, false, []claim.Role{claim.RoleController})
++		}
++	}
++	if outcome, over := unreadEnd(taken, err); over {
++		r.log.Info("outbox controller notice finished with no session told",
++			"row", row.ID, "issue", row.Issue, "role", role, "outcome", outcome)
++		return nil
++	}
++	switch {
++	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
++		return wait.Errorf("the controller notice for %s waits for a live holder of %s: %w", row.Issue, role, err)
++	case err != nil:
++		return fmt.Errorf("publish the controller notice for %s to %s: %w", row.Issue, topic, err)
++	}
++	return nil
++}
++func (r *outbox) controllerHolds(ctx context.Context, row record.OutboxRow, role claim.Token) error {
++	if r.pool == nil || r.records == nil {
++		return errors.New("controller notice executor has no store to read the registered controller from")
++	}
++	var session string
++	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
++		var err error
++		session, err = r.records.ControllerSession(ctx, tx, r.dispatchProject)
++		return err
++	}); err != nil {
++		return fmt.Errorf("read the controller session the controller notice for %s is for: %w", row.Issue, err)
++	}
++	if session == "" {
++		return wait.Routine(wait.Errorf("the controller notice for %s waits for a controller to register", row.Issue))
++	}
++	holder, err := r.notices.RoleHolder(ctx, string(role))
++	if err != nil {
++		return fmt.Errorf("read the holder of %s before the controller notice for %s: %w", role, row.Issue, err)
++	}
++	if holder.Session != session || holder.State != notify.StateLive {
++		return wait.Errorf("the controller notice for %s waits for controller session %s to hold %s live (%s): sent before then, it reaches no live controller",
++			row.Issue, session, role, holderNamed(holder))
++	}
++	return nil
+ }
+ 
+ func holderNamed(holder notify.Holder) string {
+--- a/packages/daemon/internal/pause/pause.go
++++ b/packages/daemon/internal/pause/pause.go
+@@ -160,11 +160,18 @@
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+ 	req := store.PauseRequest{Project: s.project, By: by, Reason: reason, At: s.now(), StopRow: StopRow}
++	tell, err := s.tellsController(ctx, by)
++	if err != nil {
++		return store.Pause{}, err
++	}
++	if tell {
++		req.Notice = pausedNotice
++	}
+ 	var (
+ 		pause store.Pause
+ 		asked []store.PauseStopClaim
+ 	)
+-	err := store.TransactScoped(ctx, s.store.Pool(), "pause the project", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
++	err = store.TransactScoped(ctx, s.store.Pool(), "pause the project", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+ 		var err error
+ 		if pause, asked, err = s.store.Pause(ctx, req); err != nil {
+ 			return err
+@@ -347,3 +354,27 @@
+ 	}
+ 	return store.PauseRow{Issue: row.Issue, Kind: string(row.Kind), Payload: row.Payload}, nil
+ }
++
++func (s *Service) tellsController(ctx context.Context, by store.PauseActor) (bool, error) {
++	if by.Kind != store.PauseByOperator {
++		return false, nil
++	}
++	var registered bool
++	if err := store.TransactWith(ctx, s.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
++		session, err := s.records.ControllerSession(ctx, tx, s.project)
++		registered = session != ""
++		return err
++	}); err != nil {
++		return false, fmt.Errorf("pause %s: %w", s.project, err)
++	}
++	return registered, nil
++}
++
++func pausedNotice(pause store.Pause) (store.PauseRow, error) {
++	return pauseRow(pause.Project, record.ControllerNotice{Kind: record.ProjectPausedNotice,
++		Pause: &record.ProjectPause{ID: pause.ID, By: actor(pause.By), At: pause.Since, Reason: pause.Reason}}, pause.Since)
++}
++
++func actor(a store.PauseActor) record.PauseActor {
++	return record.PauseActor{Kind: string(a.Kind), Session: a.Session}
++}
