@@ -1,21 +1,8 @@
 name: Setup proofs
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - .github/workflows/setup-proofs.yaml
-      - packages/envoy/deploy/compose/buckets.Dockerfile*
-      - packages/envoy/deploy/compose/single-node.compose.yml
-      - packages/envoy/deploy/compose/single-node.nats.conf
-      - packages/envoy/docker/Dockerfile*
-      - packages/envoy/infra/singlenode/*.go
-      - packages/envoy/infra/singlenodetest/setup_test.go
-      - packages/envoy/infra/singlenodetest/testdata/**
-      - scripts/e2e/lib/run-verdict.sh
-      - scripts/e2e/lib/transcript.sh
-      - scripts/e2e/one-machine-setup.sh
-  workflow_dispatch:
+  push:
+    branches: [INFRA-10180/own-stores-trial]
 
 concurrency:
   group: setup-proofs-${{ github.event.pull_request.number || github.run_id }}
