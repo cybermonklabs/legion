@@ -473,6 +473,13 @@ const SCOPED_BODY = [
     ),
   },
   {
+    match: routes([["PUT", "/api/v2/issues/{key}/claim-steps/{task}/state"]]),
+    fields: exclusions(
+      ["action", "state transition (start, done or drop)"],
+      ["step", "an existing claim step's name or number"]
+    ),
+  },
+  {
     match: routes([
       ["POST", "/api/v1/issues/{key}/risks"],
       ["POST", "/api/v2/issues/{key}/risks"],
