@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -978,11 +979,27 @@ func (t *turnTx) tryAndRead(ctx context.Context, q pgx.Tx, locks []turnLock, mod
 	if read != nil {
 		batch.Queue(read.sql, read.args...)
 	}
+	graph, _ := ctx.Value(itemGraphOpeningSubject{}).(string)
+	var started time.Time
+	var backend uint32
+	var database string
+	if graph != "" {
+		if conn := pgxConnOf(q); conn != nil {
+			backend, database = conn.PgConn().PID(), conn.Config().Database
+		}
+		started = time.Now()
+	}
 	results := q.SendBatch(ctx, batch)
 	rows, err := results.Query()
 	var held []string
 	if err == nil {
 		held, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	}
+	if graph != "" {
+		deadline, _ := ctx.Deadline()
+		slog.Info("ITEM_GRAPH_LOCK_PROBE", "graph", graph, "database", database, "pid", backend,
+			"at", started.UTC().Format(time.RFC3339Nano), "took", time.Since(started), "remaining-at-send", deadline.Sub(started),
+			"lock", locks[0].name(), "held", held, "error", err)
 	}
 	if err != nil {
 		_ = results.Close()
