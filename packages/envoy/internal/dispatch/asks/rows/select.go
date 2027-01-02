@@ -75,8 +75,6 @@ const (
 	// ask that opens again and takes another answer starts it again.
 	AnsweredAtText      Column = "answered_at_text"
 	FirstAnsweredAtText Column = "first_answered_at_text"
-	// Named is set for an ask whose row names its node.
-	Named Column = "named"
 	// Restorable is set for an ask that a reopen of its issue opens again.
 	Restorable Column = "restorable"
 	// IssueOpen is true for an ask on no issue.
@@ -290,7 +288,6 @@ var definitions = map[Column]definition{
 	Resolution:          {sql: NodeResolutionOf(`a`)},
 	RowState:            {sql: `a.state`},
 	NodeAnswer:          {sql: NodeAnswerColumn(`a`)},
-	Named:               {sql: `a.node_kind is not null and a.node_address is not null`},
 	FoundText:           {sql: foundText},
 	FoundPieces:         {sql: foundPieces},
 	PresentText:         {sql: presentText},

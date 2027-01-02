@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The backfill of the project of every node: the nodes of the issues, documents, asks and messages
+// The backfill of the project of every node: the nodes of the issues, documents and messages
 // written before their kind's writer wrote one (backfillObjectNodes), and the project of the
 // comment and block nodes written before a node named one (backfillScopes). projects.go holds what
 // a node must carry and the census that reads it.
@@ -34,7 +34,7 @@ type objectKind struct {
 	// read is one batch of its rows its marker does not mark (unmarked), after the id $1, up to the
 	// id $3 and at most $2 of them, in the order of the index that keys them, as (id, created_at, author,
 	// project, session, root author, root target, own event, row identity). session is a conversation's, for a
-	// document or an ask on one; the root columns are a message's on no issue alone: the author and
+	// document on one; the root columns are a message's on no issue alone: the author and
 	// the target of its thread's root, its parties (graphstore.ThreadParties). own event is a
 	// document's own create event (ownCreateEvent), null for the other kinds and for a row that has
 	// none; the row's node is stated under it.
@@ -116,13 +116,6 @@ var objectKinds = []objectKind{
 		order by a.ref_key limit $2`,
 		rows:   `select ref_key, id::text from artifacts where ref_key = any($1::text[])`,
 		owners: `select coalesce(issue_key, ''), id::text from artifacts where ref_key = any($1::text[])`},
-	{kind: graphstore.KindAsk, walkRows: objectWalkRows, start: zeroUUID, keys: `select id as key from asks where id > $1::uuid order by id`, read: `
-		select k.id::text, k.created_at, k.author, coalesce(i.project_key, a.project_key),
-		       case when coalesce(i.project_key, a.project_key) is null then a.session_id end, null::jsonb, null::text, null::bigint, k.id::text
-		from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id
-		where k.id > $1::uuid and k.id <= $3::uuid and ` + unmarked(graphstore.KindAsk, "k.id::text") + `
-		order by k.id limit $2`,
-		rows: `select id::text, id::text from asks where id = any($1::text[]::uuid[])`},
 	{kind: graphstore.KindMessage, walkRows: objectWalkRows, start: zeroUUID, keys: `select id as key from messages where id > $1::uuid order by id`, read: `
 		with recursive batch as (
 			select m.id, m.issue_key, m.in_reply_to, m.created_at, m.author
@@ -188,7 +181,7 @@ func readStanding(ctx context.Context, q store.Queryer, kind objectKind, ids []s
 // zeroUUID is where a walk over a uuid key starts: every id sorts after it.
 const zeroUUID = "00000000-0000-0000-0000-000000000000"
 
-// backfillObjectNodes writes a live node for every issue, document, ask and message written before
+// backfillObjectNodes writes a live node for every issue, document and message written before
 // its kind's writer wrote one, and for every one a build before this one created at an address
 // whose node is gone or holds another row's live statement, under the backfill's contract: it
 // walks only the rows its marker does not mark - the marker is a node not gone naming a project or
@@ -201,7 +194,7 @@ const zeroUUID = "00000000-0000-0000-0000-000000000000"
 // stood live for an earlier row; each is dated at the row's created_at or one microsecond past the
 // newest statement about the node where that is later, so a read as of a time reads the order the
 // store appended in. A document's statements are caused by its own create event where the read
-// finds one, which is what names the row (ownLiveStatement); an issue's, an ask's and a message's,
+// finds one, which is what names the row (ownLiveStatement); an issue's and a message's,
 // and a document's with no such event, are at the sentinel. It appends no event.
 //
 // A row the store refuses because it holds the row's node in another project
@@ -279,11 +272,11 @@ type ObjectPass struct {
 // of another build serves and the first tick after one did, on a tick whose events leave the store
 // a row with no node or a node with no row (EventsOweObjectPass), and once no process of this build
 // has finished a pass for docs' objectPassInterval. That build
-// creates an issue, a document, an ask and a message with no node, and a conversation's file with
+// creates an issue, a document and a message with no node, and a conversation's file with
 // no event either, so the pass reads rows, not events: it writes, through writeObjectBatch alone,
 // the node of every row its marker does not mark, as the backfill does.
 //
-// It writes at most batches batches across the four kinds, zero being no bound, so one tick never
+// It writes at most batches batches across the three kinds, zero being no bound, so one tick never
 // holds the object pass's lease for the whole backlog a first deploy leaves: it answers More where it
 // stopped with rows left, and the next run reads on, from the start of each kind's key, past the
 // rows the last one marked. A kind that fails holds back none of the others: the run goes on to
@@ -514,16 +507,14 @@ func readObjectStep(ctx context.Context, database *store.Store, kind, read, afte
 			if err := json.Unmarshal(authorJSON, &author); err != nil {
 				return fmt.Errorf("read the author of %s %s: %w", kind, id, err)
 			}
-			_, parties := graphstore.SessionScope(derefText(project), derefText(session))
 			var node graphstore.Node
 			switch kind {
 			case graphstore.KindIssue:
 				node = graphstore.IssueNode(id, derefText(project), author, createdAt)
 			case graphstore.KindArtifact:
 				node = graphstore.ArtifactNode(id, derefText(project), derefText(session), author, createdAt)
-			case graphstore.KindAsk:
-				node = graphstore.AskNode(id, derefText(project), parties, author, createdAt)
 			case graphstore.KindMessage:
+				var parties []string
 				if project == nil {
 					var err error
 					if parties, err = threadParties(id, rootAuthorJSON, rootTarget); err != nil {

@@ -43,13 +43,26 @@ func TestEachIncompleteLineNamesItsCureAndTheBackfillCuresAnUnscopedNode(t *test
 	}); err != nil {
 		t.Fatalf("write the two issues' nodes: %v", err)
 	}
+	const ask = "33333333-3333-4333-8333-333333333333"
+	facts.LetRowsDiffer(t, database.Pool)
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if err := graphstore.Write(ctx, tx, []graphstore.Node{graphstore.AskNode(ask, "", nil, alice, at)}, nil); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into asks (id, issue_key, author, question, created_at, node_kind, node_address)
+			values ($1::uuid, 'CURE-1', '{"kind":"user","id":"alice"}', 'Which project?', $2, 'ask', $1)`, ask, at)
+		return err
+	}); err != nil {
+		t.Fatalf("store a question whose node names no project: %v", err)
+	}
 	unscoped := "issue CURE-1: unscoped" + backfillCure
+	question := "ask " + ask + ": unscoped" + differsCure
 	differs := "issue CURE-2: differs" + differsCure
 	incomplete, err := ProjectComplete(ctx, database.Pool)
 	if err != nil {
 		t.Fatalf("read the incomplete rows: %v", err)
 	}
-	if want := []string{unscoped, differs}; !slices.Equal(incomplete, want) {
+	if want := []string{question, unscoped, differs}; !slices.Equal(incomplete, want) {
 		t.Fatalf("ProjectComplete answers %q, want %q", incomplete, want)
 	}
 	if _, err := Backfill(ctx, database, &bytes.Buffer{}); err != nil {
@@ -58,8 +71,8 @@ func TestEachIncompleteLineNamesItsCureAndTheBackfillCuresAnUnscopedNode(t *test
 	if incomplete, err = ProjectComplete(ctx, database.Pool); err != nil {
 		t.Fatalf("read the incomplete rows after the backfill: %v", err)
 	}
-	if want := []string{differs}; !slices.Equal(incomplete, want) {
-		t.Errorf("after the backfill ProjectComplete answers %q, want %q: the unscoped node given its project, the differing one left", incomplete, want)
+	if want := []string{question, differs}; !slices.Equal(incomplete, want) {
+		t.Errorf("after the backfill ProjectComplete answers %q, want %q: the unscoped issue given its project, the question and the differing issue left", incomplete, want)
 	}
 	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindIssue, "CURE-1")
 	if err != nil || !held || node.Project != "CURE" {
@@ -135,19 +148,13 @@ func TestTheBackfillSkipsARowBetweenARefusedPartyAndWritesTheRest(t *testing.T) 
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	seedIdentityIssue(t, database, created, alice)
 	insertIdentityDocument(t, database, "alice", created)
-	facts.LetRowsDiffer(t, database.Pool)
-	var bad, badRef string
+	var badRef string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into artifacts (session_id, slug, name, kind, created_by, created_at)
 		values ('ses bad', 'notes-md', 'Notes', 'file', '{"kind":"session","id":"ses bad"}', $1)
-		returning id::text, ref_key
-	`, created).Scan(&bad, &badRef); err != nil {
+		returning ref_key
+	`, created).Scan(&badRef); err != nil {
 		t.Fatalf("write the conversation file whose session holds white space: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into comments (artifact_id, author, body) values ($1::uuid, '{"kind":"session","id":"ses bad"}', 'A remark.')
-	`, bad); err != nil {
-		t.Fatalf("write the comment on it: %v", err)
 	}
 
 	report, err := Backfill(ctx, database, &bytes.Buffer{})
@@ -156,9 +163,6 @@ func TestTheBackfillSkipsARowBetweenARefusedPartyAndWritesTheRest(t *testing.T) 
 	}
 	if done := reportedKind(t, report, graphstore.KindArtifact); done.Skipped != 1 || done.Nodes != 1 {
 		t.Errorf("the backfill reports %+v for documents, want one node written and one row skipped", done)
-	}
-	if done := reportedKind(t, report, graphstore.KindComment); done.Skipped != 1 || done.Nodes != 0 || done.Remaining != 1 {
-		t.Errorf("the backfill reports %+v for comments, want the one on the skipped file skipped with it", done)
 	}
 	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "IDEN-1/notes-md"); err != nil || !held || node.State != graphstore.StateLive {
 		t.Errorf("the issue's document's node is %+v (held %t, %v), want live: one bad row stops nothing else", node, held, err)

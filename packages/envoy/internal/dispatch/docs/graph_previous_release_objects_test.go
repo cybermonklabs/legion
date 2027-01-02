@@ -37,10 +37,10 @@ func TestARowThePreviousReleaseWritesDuringARollGetsItsNodeFromTheTick(t *testin
 		t.Fatalf("the second tick with this build serving alone wrote %d object node(s), want none", alone.ObjectNodes)
 	}
 
-	file, ask, message := writeRowsAsThePreviousRelease(t, database)
-	missing := []string{"artifact " + refKeyOf(t, database, file) + ": missing", "ask " + ask + ": missing", "message " + message + ": missing"}
+	file, message := writeRowsAsThePreviousRelease(t, database)
+	missing := []string{"artifact " + refKeyOf(t, database, file) + ": missing", "message " + message + ": missing"}
 	if alone := awaitedBlockIndexTick(t, service); alone.AnotherBuild || alone.ObjectNodes != 0 {
-		t.Fatalf("a tick with this build serving alone wrote %d object node(s) and found another build %t, want none: the pass reads the four tables whole only on a roll's tick",
+		t.Fatalf("a tick with this build serving alone wrote %d object node(s) and found another build %t, want none: the pass reads the three tables whole only on a roll's tick",
 			alone.ObjectNodes, alone.AnotherBuild)
 	}
 	requireProjectComplete(t, database, missing, "after a tick with this build serving alone")
@@ -48,8 +48,8 @@ func TestARowThePreviousReleaseWritesDuringARollGetsItsNodeFromTheTick(t *testin
 	registerProcess(t, database, "")
 	registerProcess(t, database, previousReleaseCommit)
 	roll := awaitedBlockIndexTick(t, service)
-	if !roll.AnotherBuild || roll.ObjectNodes != 3 {
-		t.Errorf("the tick with the release before serving wrote %d object node(s) and found another build %t, want the three nodes it left and another build",
+	if !roll.AnotherBuild || roll.ObjectNodes != 2 {
+		t.Errorf("the tick with the release before serving wrote %d object node(s) and found another build %t, want the two nodes it left and another build",
 			roll.ObjectNodes, roll.AnotherBuild)
 	}
 	requireProjectComplete(t, database, nil, "after the tick with the release before serving, with no second backfill")
@@ -58,7 +58,6 @@ func TestARowThePreviousReleaseWritesDuringARollGetsItsNodeFromTheTick(t *testin
 		parties           []string
 	}{
 		{graphstore.KindArtifact, file, "", []string{"session:" + rollSession}},
-		{graphstore.KindAsk, ask, "CORE", nil},
 		{graphstore.KindMessage, message, "", []string{"person:alice", "session:" + rollSession}},
 	} {
 		id := want.id
@@ -125,8 +124,8 @@ func TestARowNoEventNamesGetsItsNodeOnceTheObjectPassIntervalPasses(t *testing.T
 	if joined := awaitedBlockIndexTick(t, service); joined.ObjectNodes != 2 {
 		t.Fatalf("the process's first tick wrote %d object node(s), want the nodes of CORE-1 and CORE-2", joined.ObjectNodes)
 	}
-	file, ask, message := writeRowsAsThePreviousRelease(t, database)
-	missing := []string{"artifact " + refKeyOf(t, database, file) + ": missing", "ask " + ask + ": missing", "message " + message + ": missing"}
+	file, message := writeRowsAsThePreviousRelease(t, database)
+	missing := []string{"artifact " + refKeyOf(t, database, file) + ": missing", "message " + message + ": missing"}
 	if alone := awaitedBlockIndexTick(t, service); alone.ObjectNodes != 0 {
 		t.Fatalf("a tick within the interval wrote %d object node(s), want none", alone.ObjectNodes)
 	}
@@ -138,8 +137,8 @@ func TestARowNoEventNamesGetsItsNodeOnceTheObjectPassIntervalPasses(t *testing.T
 	requireProjectComplete(t, database, missing, "within the interval of the build's last pass")
 
 	fake.Advance(objectPassInterval)
-	if due := awaitedBlockIndexTick(t, service); due.AnotherBuild || due.ObjectNodes != 3 {
-		t.Errorf("the tick once the interval passed wrote %d object node(s) and found another build %t, want the three rows' nodes and no other build",
+	if due := awaitedBlockIndexTick(t, service); due.AnotherBuild || due.ObjectNodes != 2 {
+		t.Errorf("the tick once the interval passed wrote %d object node(s) and found another build %t, want the two rows' nodes and no other build",
 			due.ObjectNodes, due.AnotherBuild)
 	}
 	requireProjectComplete(t, database, nil, "once the interval passed, with no second backfill")
@@ -165,7 +164,7 @@ type createdRow struct {
 func createRowsAsThePreviousRelease(t *testing.T, database *store.Store) []createdRow {
 	t.Helper()
 	ctx := context.Background()
-	var spec, document, ask, message string
+	var spec, document, message string
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
 			insert into issues (key, project_key, number, title, created_by, rank)
@@ -211,23 +210,6 @@ func createRowsAsThePreviousRelease(t *testing.T, database *store.Store) []creat
 	}
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `
-			insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Created during the roll?')
-			returning id::text
-		`).Scan(&ask); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `
-			insert into events (issue_key, seq, type, actor, payload, notify)
-			select 'CORE-1', coalesce(max(seq), 0) + 1, 'ask.opened', '{"kind":"user","id":"alice"}',
-			       jsonb_build_object('id', $1::text, 'issue_key', 'CORE-1', 'question', 'Created during the roll?'), false
-			from events where issue_key = 'CORE-1'
-		`, ask)
-		return err
-	}); err != nil {
-		t.Fatalf("open an ask on CORE-1 as the release before: %v", err)
-	}
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `
 			insert into messages (issue_key, author, body, target) values (null, '{"kind":"user","id":"alice"}', 'During the roll.', 'session:' || $1)
 			returning id::text
 		`, rollSession).Scan(&message); err != nil {
@@ -246,12 +228,11 @@ func createRowsAsThePreviousRelease(t *testing.T, database *store.Store) []creat
 		{kind: graphstore.KindIssue, id: "CORE-3", project: "CORE"},
 		{kind: graphstore.KindArtifact, id: spec, project: "CORE"},
 		{kind: graphstore.KindArtifact, id: document, project: "CORE"},
-		{kind: graphstore.KindAsk, id: ask, project: "CORE"},
 		{kind: graphstore.KindMessage, id: message, parties: []string{"person:alice", "session:" + rollSession}},
 	}
 }
 
-func writeRowsAsThePreviousRelease(t *testing.T, database *store.Store) (file, ask, message string) {
+func writeRowsAsThePreviousRelease(t *testing.T, database *store.Store) (file, message string) {
 	t.Helper()
 	ctx := context.Background()
 	if err := database.Pool.QueryRow(ctx, `
@@ -262,18 +243,12 @@ func writeRowsAsThePreviousRelease(t *testing.T, database *store.Store) (file, a
 		t.Fatalf("upload the conversation's file as the release before: %v", err)
 	}
 	if err := database.Pool.QueryRow(ctx, `
-		insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Does the roll keep it?')
-		returning id::text
-	`).Scan(&ask); err != nil {
-		t.Fatalf("open the ask as the release before: %v", err)
-	}
-	if err := database.Pool.QueryRow(ctx, `
 		insert into messages (issue_key, author, body, target) values (null, '{"kind":"user","id":"alice"}', 'Directly.', 'session:' || $1)
 		returning id::text
 	`, rollSession).Scan(&message); err != nil {
 		t.Fatalf("send the direct message as the release before: %v", err)
 	}
-	return file, ask, message
+	return file, message
 }
 
 func refKeyOf(t *testing.T, database *store.Store, id string) string {

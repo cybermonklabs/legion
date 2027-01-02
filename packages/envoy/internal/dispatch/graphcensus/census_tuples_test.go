@@ -91,36 +91,6 @@ func TestTheStoreCensusHoldsEachRowToTheTuplesThatAnswerIt(t *testing.T) {
 			deleteTuples(t, database, refs.BlockNodeKind, seeded.outer, graphstore.TuplePartOf)
 		},
 	}, {
-		name: "a comment whose owned_by is retracted",
-		kind: "comment",
-		at:   func(seeded agreeingStore) string { return "comment " + seeded.comment },
-		lose: func(t *testing.T, database *store.Store, seeded agreeingStore) {
-			appendTuple(t, database, graphstore.Tuple{
-				FromKind: graphstore.KindComment, FromID: seeded.comment, Kind: graphstore.LinkOwnedBy,
-				ToKind: "artifact", ToID: seeded.document.refKey, Asserted: false,
-			})
-		},
-	}, {
-		name: "a comment whose anchored_to is retracted",
-		kind: "comment",
-		at:   func(seeded agreeingStore) string { return "comment " + seeded.comment },
-		lose: func(t *testing.T, database *store.Store, seeded agreeingStore) {
-			appendTuple(t, database, graphstore.Tuple{
-				FromKind: graphstore.KindComment, FromID: seeded.comment, Kind: graphstore.LinkAnchoredTo,
-				ToKind: "artifact", ToID: seeded.document.refKey, Asserted: false,
-			})
-		},
-	}, {
-		name: "a comment whose authored_by is retracted",
-		kind: "comment",
-		at:   func(seeded agreeingStore) string { return "comment " + seeded.comment },
-		lose: func(t *testing.T, database *store.Store, seeded agreeingStore) {
-			appendTuple(t, database, graphstore.Tuple{
-				FromKind: graphstore.KindComment, FromID: seeded.comment, Kind: graphstore.LinkAuthoredBy,
-				ToKind: graphstore.KindPerson, ToID: "alice", Asserted: false,
-			})
-		},
-	}, {
 		name: "a block reference whose link tuple is missing",
 		kind: "block_ref",
 		at:   func(seeded agreeingStore) string { return seeded.mention },

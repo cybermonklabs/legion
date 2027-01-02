@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -116,6 +117,16 @@ func TestAnAnswerAtAPastTime(t *testing.T) {
 			}
 			if got != want {
 				t.Errorf("%s a question reads %q, want %q: %.800s", past.name, got, want, body)
+			}
+		}
+		for _, state := range []string{"open", "answered"} {
+			target := testserver.WithAsOfValue(t, "/api/v1/issues/"+project.Issue+"/asks?state="+state, past.at)
+			listed := send("list the questions "+past.name, http.MethodGet, target, nil)
+			for ask, reads := range map[string]string{answered: past.answered, declined: past.declined} {
+				stood, _, _ := strings.Cut(reads, ":")
+				if lists := strings.Contains(listed, ask); lists != (stood == state) {
+					t.Errorf("GET %s lists a question that was %s: %t: %.800s", target, stood, lists, listed)
+				}
 			}
 		}
 	}

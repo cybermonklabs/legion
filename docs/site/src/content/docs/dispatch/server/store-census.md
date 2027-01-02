@@ -8,6 +8,8 @@ An address past the store's bound is no part of the store on purpose: the census
 
 A document creation that can reuse a physically removed document's address must append `artifact.created` with the new row's id, because the census tells the two rows apart by that id and not by their times.
 Keep `graphcensus.removableDocument` aligned with physical removal, because that predicate decides when an address can belong to a replacement row.
+No kind compares the row of a comment, a question, a follower or a short answer with the graph, because the graph is the source of those facts and the database refuses a row that differs.
+The project census still holds the node of a comment or a question to the project and the parties of its row, and a row without a node is no finding there.
 The role census must include historical routes: rerouting an issue does not erase the first role's node or page.
 For `copied_from`, `moved_to` and `removed_by`, the relation census reads source addresses from the tuple log rather than `graph_nodes`, because a writer can state the last two without creating their source node.
 Projected node kinds are compared by their current facts (a person, session, role or page by its presence alone), not raw tuple totals: sentinel writes can repeat one fact without changing a read, and a missing relation can hide a link even while its node still exists.
