@@ -1,0 +1,232 @@
+// The store on the data root (one PersistentVolume at /data):
+//   mirrors/<repo ID>.git          commits only (--filter=tree:0), for ancestry
+//   objects/<repo ID>.git          shallow object store: every fetched commit's tree at depth 1
+//   trees/<repo ID>/<commit>/<name>/  a detached checkout of the commit with .codegraph/codegraph.db (sealed, 0444)
+//   trees/<repo ID>/<commit>/ready.json  written last, by rename: the tree is ready only once it exists
+//   trees/<repo ID>/heads.json      commits seen as the default branch's head, for eviction
+//   staging/, bases/, tmp/, trash/  work in progress, bucket downloads, private homes, trees being removed
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
+const COMMIT = /^[0-9a-f]{40}$/;
+export const LOCAL_ONLY_GITIGNORE = "*\n"; // what `codegraph init --local-only` writes into .codegraph/.gitignore
+
+export function sha256File(file) {
+  const fd = fs.openSync(file, "r");
+  const hash = crypto.createHash("sha256");
+  const buffer = Buffer.allocUnsafe(8 << 20);
+  let size = 0;
+  try {
+    for (;;) {
+      const n = fs.readSync(fd, buffer, 0, buffer.length, null);
+      if (n === 0) break;
+      hash.update(buffer.subarray(0, n));
+      size += n;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return { sha256: hash.digest("hex"), size };
+}
+
+function writeJsonAtomic(file, value) {
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  const fd = fs.openSync(tmp, "w", 0o644);
+  try {
+    fs.writeSync(fd, `${JSON.stringify(value)}\n`);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmp, file);
+}
+
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function statfsRatio(dir) {
+  const s = fs.statfsSync(dir);
+  return s.blocks > 0 ? s.bavail / s.blocks : 1;
+}
+
+export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio = 0.2 }) {
+  const dirs = {
+    mirrors: path.join(dataRoot, "mirrors"),
+    objects: path.join(dataRoot, "objects"),
+    trees: path.join(dataRoot, "trees"),
+    staging: path.join(dataRoot, "staging"),
+    bases: path.join(dataRoot, "bases"),
+    tmp: path.join(dataRoot, "tmp"),
+    trash: path.join(dataRoot, "trash"),
+    builds: path.join(dataRoot, "builds"),
+  };
+  for (const dir of Object.values(dirs)) fs.mkdirSync(dir, { recursive: true, mode: 0o755 });
+  const lastUsed = new Map();
+  const ratio = freeRatio ?? (() => statfsRatio(dataRoot));
+
+  const treeBase = (id, commit) => path.join(dirs.trees, String(id), commit);
+  const readyFile = (id, commit) => path.join(treeBase(id, commit), "ready.json");
+  const headsFile = (id) => path.join(dirs.trees, String(id), "heads.json");
+
+  function readReady(id, commit) {
+    if (!COMMIT.test(commit)) return null;
+    const ready = readJson(readyFile(id, commit));
+    return ready && ready.commit === commit ? ready : null;
+  }
+
+  function listReady(id) {
+    let names = [];
+    try {
+      names = fs.readdirSync(path.join(dirs.trees, String(id)));
+    } catch {
+      return [];
+    }
+    return names.filter((n) => COMMIT.test(n)).map((commit) => ({ commit, ready: readReady(id, commit) })).filter((r) => r.ready);
+  }
+
+  function removeTree(dir) {
+    if (!fs.existsSync(dir)) return;
+    const target = path.join(dirs.trash, `${path.basename(dir)}.${crypto.randomBytes(4).toString("hex")}`);
+    fs.renameSync(dir, target);
+    fs.rmSync(target, { recursive: true, force: true });
+  }
+
+  function newStaging(id, commit) {
+    return fs.mkdtempSync(path.join(dirs.staging, `${id}-${commit}.`));
+  }
+
+  // Moves the sealed database into the staged checkout, the staged tree into place, then writes ready.json.
+  function install({ repositoryId: id, commit, name, staging, dbFile, source, database, info = {} }) {
+    if (!COMMIT.test(commit)) throw new Error("install needs a 40-hex commit");
+    const existing = readReady(id, commit);
+    if (existing) {
+      fs.rmSync(staging, { recursive: true, force: true });
+      return existing;
+    }
+    const index = path.join(staging, name, ".codegraph");
+    fs.mkdirSync(index, { recursive: true });
+    fs.writeFileSync(path.join(index, ".gitignore"), LOCAL_ONLY_GITIGNORE);
+    const db = path.join(index, "codegraph.db");
+    fs.renameSync(dbFile, db);
+    fs.chmodSync(db, 0o444);
+    const digest = database ?? sha256File(db);
+    const base = treeBase(id, commit);
+    fs.mkdirSync(path.dirname(base), { recursive: true });
+    removeTree(base); // a tree moved into place before a crash, never made ready
+    fs.renameSync(staging, base);
+    const ready = {
+      repositoryId: id,
+      commit,
+      name,
+      source,
+      database: { sha256: digest.sha256, size: digest.size },
+      readyAt: new Date(now()).toISOString(),
+      ...info,
+    };
+    writeJsonAtomic(readyFile(id, commit), ready);
+    lastUsed.set(`${id}/${commit}`, now());
+    return ready;
+  }
+
+  function markUsed(id, commit) {
+    const t = now();
+    lastUsed.set(`${id}/${commit}`, t);
+    const file = path.join(treeBase(id, commit), "used");
+    try {
+      fs.closeSync(fs.openSync(file, "a"));
+      fs.utimesSync(file, t / 1000, t / 1000);
+    } catch {}
+  }
+
+  function usedAt(id, commit, ready) {
+    const known = lastUsed.get(`${id}/${commit}`);
+    if (known !== undefined) return known;
+    try {
+      return fs.statSync(path.join(treeBase(id, commit), "used")).mtimeMs;
+    } catch {
+      return Date.parse(ready.readyAt) || 0;
+    }
+  }
+
+  function heads(id) {
+    return readJson(headsFile(id)) ?? [];
+  }
+
+  function noteDefaultHead(id, commit) {
+    const list = heads(id).filter((h) => h.commit !== commit);
+    list.push({ commit, seenAt: now() });
+    list.sort((a, b) => a.seenAt - b.seenAt);
+    fs.mkdirSync(path.dirname(headsFile(id)), { recursive: true });
+    writeJsonAtomic(headsFile(id), list.slice(-100));
+  }
+
+  // The newest ready commit that was seen as the default branch's head, or null.
+  function protectedCommit(id, readyCommits) {
+    const ready = new Set(readyCommits);
+    const seen = heads(id).filter((h) => ready.has(h.commit));
+    return seen.length ? seen.at(-1).commit : null;
+  }
+
+  function repositoryIds() {
+    try {
+      return fs.readdirSync(dirs.trees).filter((n) => /^[0-9]+$/.test(n)).map(Number);
+    } catch {
+      return [];
+    }
+  }
+
+  // Removes least recently used trees while less than minFreeRatio of the volume is free. inUse: Set of "<id>/<commit>".
+  function evict({ inUse = new Set(), onEvict = () => {} } = {}) {
+    const evicted = [];
+    if (ratio() >= minFreeRatio) return evicted;
+    const candidates = [];
+    for (const id of repositoryIds()) {
+      const ready = listReady(id);
+      const keep = protectedCommit(id, ready.map((r) => r.commit));
+      for (const r of ready) {
+        if (r.commit === keep || inUse.has(`${id}/${r.commit}`)) continue;
+        candidates.push({ repositoryId: id, commit: r.commit, usedAt: usedAt(id, r.commit, r.ready) });
+      }
+    }
+    candidates.sort((a, b) => a.usedAt - b.usedAt);
+    for (const c of candidates) {
+      if (ratio() >= minFreeRatio) break;
+      removeTree(treeBase(c.repositoryId, c.commit));
+      lastUsed.delete(`${c.repositoryId}/${c.commit}`);
+      evicted.push({ repositoryId: c.repositoryId, commit: c.commit });
+      onEvict(c);
+    }
+    return evicted;
+  }
+
+  // Leftovers of a process that ended: staging trees and trash are this service's own, removed whole.
+  function cleanWork() {
+    for (const dir of [dirs.staging, dirs.trash, dirs.tmp]) {
+      for (const name of fs.readdirSync(dir)) fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+    }
+  }
+
+  return {
+    dirs,
+    dataRoot,
+    treeBase,
+    checkoutPath: (id, commit, name) => path.join(treeBase(id, commit), name),
+    mirrorPath: (id) => path.join(dirs.mirrors, `${id}.git`),
+    objectsPath: (id) => path.join(dirs.objects, `${id}.git`),
+    readReady,
+    listReady,
+    newStaging,
+    install,
+    markUsed,
+    noteDefaultHead,
+    protectedCommit,
+    evict,
+    cleanWork,
+  };
+}
