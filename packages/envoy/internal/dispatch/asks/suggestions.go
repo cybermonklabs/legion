@@ -3,6 +3,8 @@ package asks
 import (
 	"context"
 	"fmt"
+	"math"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -98,30 +100,20 @@ func orNull(value string) any {
 	return value
 }
 
-const everySuggestion = `select * from write_suggestions`
+const judgedSuggestions = `
+with pending as (
+  select * from write_suggestions where outcome = 'ignored' and id = any($1::text[]::uuid[])
+  union
+  select * from write_suggestions where outcome = 'ignored' and swept and source_issue_key = any($2::text[])
+  union
+  select * from write_suggestions
+   where outcome = 'ignored' and swept and suggested_issue_key is not null and suggested_issue_key = any($2::text[])
+  union
+  select * from write_suggestions
+   where outcome = 'ignored' and swept and source_artifact_id is not null and source_artifact_id = any($3::text[]::uuid[])
+)`
 
-const touchedSuggestions = `
-select * from write_suggestions where id = any($1::text[]::uuid[])
-union
-select * from write_suggestions
- where outcome = 'ignored' and source_issue_key = any($2::text[])
-   and created_at <= now() - $4::float8 * interval '1 second'
-union
-select * from write_suggestions
- where outcome = 'ignored' and suggested_issue_key is not null and suggested_issue_key = any($2::text[])
-   and created_at <= now() - $4::float8 * interval '1 second'
-union
-select * from write_suggestions
- where outcome = 'ignored' and source_artifact_id is not null and source_artifact_id = any($3::text[]::uuid[])
-   and created_at <= now() - $4::float8 * interval '1 second'`
-
-const suggestionActedOnByCitation = `
-with candidates as (%s),
-pending as (
-  select id, source_issue_key, source_artifact_id, suggested_kind, suggested_id, created_at
-    from candidates
-   where outcome = 'ignored'
-)
+const suggestionActedOnByCitation = judgedSuggestions + `
 update write_suggestions ws
    set outcome = 'acted_on', outcome_at = now(),
        outcome_detail = 'cited from a ' || c.from_kind || ' on the source'
@@ -143,78 +135,38 @@ update write_suggestions ws
  where ws.id = p.id
 `
 
-const suggestionActedOnByDirectUpdate = `
-with candidates as (%s),
-pending as (
-  select id, suggested_issue_key, actor_kind, actor_id, created_at
-    from candidates
-   where outcome = 'ignored' and suggested_issue_key is not null
-)
+const eventsJudged = judgedSuggestions + `,
+judged as materialized (
+  select issue_key, artifact_id, actor ->> 'kind' as actor_kind, actor ->> 'id' as actor_id, max(created_at) as newest
+    from events
+   where (id > $4::bigint and id <= $5::bigint) or created_at > $6::timestamptz
+   group by 1, 2, 3, 4
+)`
+
+const suggestionActedOnByDirectUpdate = eventsJudged + `
 update write_suggestions ws
    set outcome = 'acted_on', outcome_at = now(),
        outcome_detail = 'the suggested issue was updated directly'
   from pending p
-  -- A lateral with LIMIT, not a bare EXISTS: the planner flattens an EXISTS here into a semi
-  -- join and hashes the whole events table (measured on a seeded copy: a sequential scan of
-  -- 1,000,000 rows, 784 ms, where this shape is single-digit ms), since its estimate follows
-  -- events' size rather than the handful of pending rows the join actually probes with.
-  join lateral (
-    select 1 from events e
-     where e.issue_key = p.suggested_issue_key
-       and e.created_at > p.created_at
-       and e.actor ->> 'kind' = p.actor_kind
-       and e.actor ->> 'id' = p.actor_id
-     limit 1
-  ) touched on true
+  join judged e on e.issue_key = p.suggested_issue_key
+   and e.actor_kind = p.actor_kind and e.actor_id = p.actor_id and e.newest > p.created_at
  where ws.id = p.id
 `
 
-const suggestionOverridden = `
-with candidates as (%s),
-pending as (
-  select id, source_issue_key, source_artifact_id, actor_kind, actor_id, created_at
-    from candidates
-   where outcome = 'ignored'
-)
+const suggestionOverridden = eventsJudged + `
 update write_suggestions ws
    set outcome = 'overridden', outcome_at = now(),
        outcome_detail = 'further activity on the source did not address the suggestion'
   from pending p
-  join lateral (
-    (select 1 from events e
-      where e.issue_key = p.source_issue_key
-        and e.created_at > p.created_at
-        and e.actor ->> 'kind' = p.actor_kind
-        and e.actor ->> 'id' = p.actor_id
-      limit 1)
-    union all
-    (select 1 from events e
-      where e.artifact_id = p.source_artifact_id
-        and e.created_at > p.created_at
-        and e.actor ->> 'kind' = p.actor_kind
-        and e.actor ->> 'id' = p.actor_id
-      limit 1)
-    limit 1
-  ) touched on true
+  join judged e on (e.issue_key = p.source_issue_key or e.artifact_id = p.source_artifact_id)
+   and e.actor_kind = p.actor_kind and e.actor_id = p.actor_id and e.newest > p.created_at
  where ws.id = p.id
 `
 
-func suggestionRules(candidates string) [3]string {
-	return [3]string{
-		fmt.Sprintf(suggestionActedOnByCitation, candidates),
-		fmt.Sprintf(suggestionActedOnByDirectUpdate, candidates),
-		fmt.Sprintf(suggestionOverridden, candidates),
-	}
-}
-
-var (
-	everySuggestionRules   = suggestionRules(everySuggestion)
-	touchedSuggestionRules = suggestionRules(touchedSuggestions)
-)
-
 const startSuggestionCursor = `
 select coalesce((select max(id) from events where id <= $2::bigint), 0),
-       array(select id::text from write_suggestions where not swept order by created_at limit $1)`
+       array(select id::text from write_suggestions where not swept order by created_at limit $1),
+       (select min(created_at) from write_suggestions where not swept)`
 
 const readSuggestionPage = `
 with page as (
@@ -233,10 +185,15 @@ fresh as (
   select id, created_at from write_suggestions where not swept order by created_at limit $2
 )
 select (select max(id) from settled),
+       (select id - 1 from events
+         where created_at > (select max(created_at) from settled) + $3::float8 * interval '1 second'
+           and id > (select max(id) from settled)
+         order by created_at, id limit 1),
        (select count(*) from settled),
        array(select distinct issue_key from settled where issue_key is not null),
        array(select distinct artifact_id::text from settled where artifact_id is not null),
        array(select id::text from fresh where created_at <= now() - $3::float8 * interval '1 second'),
+       (select min(created_at) from fresh where created_at <= now() - $3::float8 * interval '1 second'),
        extract(epoch from least(
          (select created_at from young),
          (select min(created_at) from fresh where created_at > now() - $3::float8 * interval '1 second')
@@ -252,6 +209,12 @@ update suggestion_outcome_cursor set event_id = coalesce($2::bigint, event_id)`
 // decides, and moves the cursor past the page. safe is the last event that no open transaction can
 // still precede. An event or a suggestion younger than settle waits, and settlesIn says how long.
 // full says that another page can follow.
+//
+// It reads the log once for all its suggestions, never an issue's history for each of them. An event up to the cursor
+// decided nothing about a swept suggestion, or that one would have an outcome, so only the events after the cursor count
+// for it. A suggestion no pass judged yet needs those since it was made. A full page also judges the writes made within
+// settle after its last event, which stand on the next page: a comment on the source and the update that answers the
+// suggestion moments later belong together.
 func JudgeSuggestions(ctx context.Context, tx pgx.Tx, safe int64, page int, settle time.Duration) (full bool, settlesIn time.Duration, err error) {
 	var cursor *int64
 	if err := tx.QueryRow(ctx, `select event_id from suggestion_outcome_cursor for update`).Scan(&cursor); err != nil {
@@ -260,10 +223,11 @@ func JudgeSuggestions(ctx context.Context, tx pgx.Tx, safe int64, page int, sett
 	if cursor == nil {
 		var high int64
 		var fresh []string
-		if err := tx.QueryRow(ctx, startSuggestionCursor, page, safe).Scan(&high, &fresh); err != nil {
+		var oldest *time.Time
+		if err := tx.QueryRow(ctx, startSuggestionCursor, page, safe).Scan(&high, &fresh, &oldest); err != nil {
 			return false, 0, fmt.Errorf("read where the first suggestion outcome pass starts: %w", err)
 		}
-		if err := runSuggestionRules(ctx, tx, everySuggestionRules); err != nil {
+		if err := runSuggestionRules(ctx, tx, suggestionPage{fresh: fresh, after: high, through: high, since: oldest}); err != nil {
 			return false, 0, err
 		}
 		if _, err := tx.Exec(ctx, advanceSuggestionCursor, fresh, high); err != nil {
@@ -272,34 +236,52 @@ func JudgeSuggestions(ctx context.Context, tx pgx.Tx, safe int64, page int, sett
 		return len(fresh) == page, 0, nil
 	}
 	var (
-		last                     *int64
-		events                   int
-		issues, documents, fresh []string
-		settlesInSeconds         *float64
+		last, ahead      *int64
+		events           int
+		judged           = suggestionPage{after: *cursor, through: math.MaxInt64}
+		settlesInSeconds *float64
 	)
 	if err := tx.QueryRow(ctx, readSuggestionPage, *cursor, page, settle.Seconds(), safe).Scan(
-		&last, &events, &issues, &documents, &fresh, &settlesInSeconds,
+		&last, &ahead, &events, &judged.issues, &judged.documents, &judged.fresh, &judged.since, &settlesInSeconds,
 	); err != nil {
 		return false, 0, fmt.Errorf("read the events and suggestions after the outcome cursor: %w", err)
 	}
 	if settlesInSeconds != nil {
 		settlesIn = max(time.Duration(*settlesInSeconds*float64(time.Second)), time.Millisecond)
 	}
-	if events == 0 && len(fresh) == 0 {
+	if events == 0 && len(judged.fresh) == 0 {
 		return false, settlesIn, nil
 	}
-	if err := runSuggestionRules(ctx, tx, touchedSuggestionRules, fresh, issues, documents, settle.Seconds()); err != nil {
+	if events == page && ahead != nil {
+		judged.through = *ahead
+	}
+	if err := runSuggestionRules(ctx, tx, judged); err != nil {
 		return false, 0, err
 	}
-	if _, err := tx.Exec(ctx, advanceSuggestionCursor, fresh, last); err != nil {
+	if _, err := tx.Exec(ctx, advanceSuggestionCursor, judged.fresh, last); err != nil {
 		return false, 0, fmt.Errorf("advance the suggestion outcome cursor: %w", err)
 	}
-	return events == page || len(fresh) == page, settlesIn, nil
+	return events == page || len(judged.fresh) == page, settlesIn, nil
 }
 
-func runSuggestionRules(ctx context.Context, tx pgx.Tx, rules [3]string, args ...any) error {
-	for _, rule := range rules {
-		if _, err := tx.Exec(ctx, rule, args...); err != nil {
+type suggestionPage struct {
+	fresh, issues, documents []string
+	after, through           int64
+	since                    *time.Time
+}
+
+func runSuggestionRules(ctx context.Context, tx pgx.Tx, judged suggestionPage) error {
+	pending := []any{judged.fresh, judged.issues, judged.documents}
+	byEvents := append(slices.Clone(pending), judged.after, judged.through, judged.since)
+	for _, rule := range []struct {
+		sql  string
+		args []any
+	}{
+		{suggestionActedOnByCitation, pending},
+		{suggestionActedOnByDirectUpdate, byEvents},
+		{suggestionOverridden, byEvents},
+	} {
+		if _, err := tx.Exec(ctx, rule.sql, rule.args...); err != nil {
 			return fmt.Errorf("judge suggestion outcomes: %w", err)
 		}
 	}

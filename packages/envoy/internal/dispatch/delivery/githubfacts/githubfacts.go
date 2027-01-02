@@ -22,7 +22,7 @@ import (
 
 // Store reads the facts from DB, on every call: no answer outlives the write of the event after it.
 type Store struct {
-	DB store.Queryer
+	DB store.BatchQueryer
 }
 
 var _ githubapi.Facts = Store{}

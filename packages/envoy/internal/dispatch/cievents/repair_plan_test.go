@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The read of one head's give-ups (headGaveUp, which Read runs) reads only that head's rows of the
-// record and of the pull request tables: no scan of ci_check_runs, ci_check_suites,
+// The plan that a connection keeps of the read of one head's give-ups (readGaveUp, which Read runs)
+// reads only that head's rows of the record and of the pull request tables: no scan of ci_check_runs, ci_check_suites,
 // ci_workflow_runs, pull_request_heads or pull_request_former_heads returns or filters out more
 // rows a loop than the head holds in that table, and none has an index condition that names no
 // value of its index's first key, with sequential and bitmap scans off. Such a condition walks
@@ -65,12 +67,12 @@ func TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows(t *testing.T) {
 			t.Fatalf("turn %s off: %v", setting, err)
 		}
 	}
-	var plan []map[string]any
-	var raw []byte
-	if err := tx.QueryRow(t.Context(), `explain (analyze, format json) `+headGaveUp, []string{testRepo}, []string{a}).Scan(&raw); err != nil {
-		t.Fatalf("explain the read of one head's give-ups: %v", err)
+	reads := &explaintest.RecordedTx{Tx: tx}
+	if err := readGaveUp(t.Context(), reads, askHeads([]HeadRef{{testRepo, a}}), make([]headRecord, 1)); err != nil {
+		t.Fatalf("read one head's give-ups: %v", err)
 	}
-	if err := json.Unmarshal(raw, &plan); err != nil || len(plan) != 1 {
+	var plan map[string]any
+	if err := json.Unmarshal(explaintest.ExplainKept(t, t.Context(), tx, reads.Holding(t, "ci_repair_needs")), &plan); err != nil {
 		t.Fatalf("decode the plan: %v", err)
 	}
 	firstKey := map[string]string{}
@@ -120,7 +122,7 @@ func TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows(t *testing.T) {
 			walk(child.(map[string]any))
 		}
 	}
-	walk(plan[0]["Plan"].(map[string]any))
+	walk(plan)
 	if scans == 0 || conditions == 0 {
 		t.Fatalf("the plan holds %d scans of the watched tables and %d index conditions on them; the check saw nothing", scans, conditions)
 	}

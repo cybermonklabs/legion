@@ -11,6 +11,12 @@ type Queryer interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+// BatchQueryer is a Queryer that also sends statements together, as a Pool and a transaction do.
+type BatchQueryer interface {
+	Queryer
+	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
+}
+
 // Tx is a transaction, for a package that calls the functions of others in one and runs no
 // statement of its own.
 type Tx = pgx.Tx

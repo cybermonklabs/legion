@@ -2859,6 +2859,9 @@ The six share one module, which pins their dependency versions, and one image; t
   The first two groups are commits that no pass looked at, so that these wait neither for all changed commits nor for each other.
   A look by older rules counts as none there if nothing else asks for a new one: a change of the rules makes every look old, and by their times the commits that changed last would come last.
 
+- The read of a commit's record also asks that view, for the repairs that gave up (`internal/dispatch/cievents/record.go`), and each database connection keeps one plan for it.
+  The view takes far longer to plan than to run for one commit, and PostgreSQL by itself plans it again for each read, because it prices a plan made for that commit lower.
+
 - The loss recovery takes each sequence from the stream that it belongs to (`internal/dispatch/cievents/repair_loss.go`).
   The two consumers of the webhook copies have one durable name on two streams, so each has its own row in `ci_event_positions`: one row would mix the sequences of both streams.
   The stream of the copies gives a read its boundary, and the answers go to the notification stream.

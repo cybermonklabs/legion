@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Each read of a commit's CI record asks the view `ci_repair_needs` which repairs gave up. A database
+  connection now plans that read once and keeps the plan. In production, planning took 26 to 51 ms
+  for each read and running took 2 to 16 ms. Now each read takes 1 to 4 ms in all. The first question,
+  which left the view out for most commits, is gone again, since it saved almost nothing any more.
+time: 2027-01-02T14:05:00Z
+custom:
+    Issue: INFRA-7170

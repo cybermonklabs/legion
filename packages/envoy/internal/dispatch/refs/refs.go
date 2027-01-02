@@ -18,10 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-type BatchQueryer interface {
-	store.Queryer
-	SendBatch(context.Context, *pgx.Batch) pgx.BatchResults
-}
+type BatchQueryer = store.BatchQueryer
 
 type Target struct {
 	Kind string

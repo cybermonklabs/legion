@@ -27,7 +27,7 @@ type HeadsReader interface {
 
 // StoreReader is the HeadsReader of the record in a database.
 type StoreReader struct {
-	Queryer store.Queryer
+	Queryer store.BatchQueryer
 }
 
 // Read is the record of repo at sha in r's database (Read).
