@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { FOLLOW_NOT_SAVED } from "@legion/envoy-client/delivery-ledger"
+import { LEFT_ELSEWHERE } from "@legion/envoy-client/host/follow-answers"
 import {
   mockScheduledFileSystem,
   mockScheduledFileWatch,
@@ -1226,6 +1227,30 @@ describe("a topic that one process leaves and the other one is asked for", () =>
       row: isOnRow(ISSUE),
       followed: [one, two].map((session) => session.topics().includes(ISSUE)),
     }).toEqual({ row: true, followed: [true, true] })
+  })
+
+  test("is refused where the other process left the topic after it and before its answer", async () => {
+    const { scheduler, first, one, second, two, begin, fail, end } = await bothFollow()
+    const beforeItsRegistration = Promise.withResolvers<undefined>()
+    let reads = 0
+    fail(async (_session, process) => {
+      if (process !== "p2") return undefined
+      reads += 1
+      return reads === 1 ? undefined : await beforeItsRegistration.promise
+    })
+    const followed = await begin(second, "follow", () => two.follow([TEAM]))
+    await scheduler.advance(2_000)
+    await acted(scheduler, first, "unfollow", () => one.unfollow([TEAM]))
+    beforeItsRegistration.resolve(undefined)
+    expect({ answer: await followed(), end: await end() }).toEqual({
+      answer: {
+        added: [],
+        already: [],
+        refused: [{ topic: TEAM, reason: LEFT_ELSEWHERE }],
+        warnings: [],
+      },
+      end: { row: false, followed: [false, false] },
+    })
   })
 
   test("ends in both where the line of the unsubscribe has the time of its writing, as an earlier plugin gives it", async () => {
