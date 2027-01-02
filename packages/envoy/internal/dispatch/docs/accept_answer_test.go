@@ -112,7 +112,7 @@ func TestAnAcceptOfSpacesAlonePutsThemBetweenTheWords(t *testing.T) {
 			if accepted.Sentence != test.sentence {
 				t.Errorf("the accept answered the sentence %q, want %q", accepted.Sentence, test.sentence)
 			}
-			if got := liveMarkdown(t, d.service, d.artifactID); got != test.want {
+			if got := liveMarkdownOf(t, d.service, d.artifactID); got != test.want {
 				t.Errorf("the document reads %q after the accept, want %q", got, test.want)
 			}
 		})
