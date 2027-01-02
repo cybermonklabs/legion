@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -81,6 +82,13 @@ func runWorkerShim(ctx context.Context, cmd *cobra.Command, given workerShimFlag
 	if err == nil && podSafety {
 		cfg.Env, err = podSafeEnvironment(cfg.Env)
 	}
+	if err == nil {
+		cfg.PreparedHarness, err = preparedHarnessFile()
+		if cfg.PreparedHarness != nil {
+			defer cfg.PreparedHarness.Close()
+			cfg.HarnessReadyPath = filepath.Join(filepath.Dir(given.bootTokenFile), shimwire.HarnessReadyDir)
+		}
+	}
 	if err != nil {
 		redact.PrintRefusal(stderr, "legion worker-shim", err)
 		return 1
@@ -92,6 +100,23 @@ func runWorkerShim(ctx context.Context, cmd *cobra.Command, given workerShimFlag
 		return 1
 	}
 	return code
+}
+
+func preparedHarnessFile() (*os.File, error) {
+	fd, set := os.LookupEnv(shimwire.PreparedHarnessFDVariable)
+	if !set {
+		return nil, nil
+	}
+	if fd != strconv.Itoa(shimwire.PreparedHarnessFD) {
+		return nil, errors.New("unexpected prepared harness descriptor")
+	}
+	file := os.NewFile(shimwire.PreparedHarnessFD, "prepared harness")
+	if _, err := file.Stat(); err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("read the prepared harness descriptor: %w", err)
+	}
+	syscall.CloseOnExec(shimwire.PreparedHarnessFD)
+	return file, nil
 }
 
 func podSafeEnvironment(environ []string) ([]string, error) {

@@ -162,7 +162,12 @@ func (a *agentLive) turnEnd(t *testing.T) shimwire.LauncherTurnEnded {
 
 func (a *agentLive) prompt(t *testing.T, generation uint64, conversation, text string) launcherwire.TurnAnswer {
 	t.Helper()
-	conn := a.ask(t, generation, conversation, text)
+	return a.promptMessage(t, generation, conversation, randomID(), text)
+}
+
+func (a *agentLive) promptMessage(t *testing.T, generation uint64, conversation, message, text string) launcherwire.TurnAnswer {
+	t.Helper()
+	conn := a.askMessage(t, generation, conversation, message, text)
 	if err := conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
 		t.Fatal(err)
 	}
@@ -179,6 +184,11 @@ func (a *agentLive) prompt(t *testing.T, generation uint64, conversation, text s
 
 func (a *agentLive) ask(t *testing.T, generation uint64, conversation, text string) net.Conn {
 	t.Helper()
+	return a.askMessage(t, generation, conversation, randomID(), text)
+}
+
+func (a *agentLive) askMessage(t *testing.T, generation uint64, conversation, message, text string) net.Conn {
+	t.Helper()
 	socket := a.socket(generation)
 	var conn net.Conn
 	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
@@ -193,7 +203,7 @@ func (a *agentLive) ask(t *testing.T, generation uint64, conversation, text stri
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	line, err := launcherwire.TurnRequest{
-		ID: randomID(), Conversation: conversation, Message: randomID(),
+		ID: randomID(), Conversation: conversation, Message: message,
 		Blocks: []acp.ContentBlock{acp.TextBlock(text)},
 	}.MarshalJSON()
 	if err != nil {
@@ -208,7 +218,11 @@ func (a *agentLive) ask(t *testing.T, generation uint64, conversation, text stri
 func (a *agentLive) turnOf(t *testing.T, role string, generation uint64, text string) shimwire.LauncherTurnEnded {
 	t.Helper()
 	a.start(t, role, generation)
-	conversation := a.conversation(t)
+	return a.checkTurn(t, generation, a.conversation(t), text)
+}
+
+func (a *agentLive) checkTurn(t *testing.T, generation uint64, conversation, text string) shimwire.LauncherTurnEnded {
+	t.Helper()
 	if answer, ok := a.prompt(t, generation, conversation, text).(launcherwire.TurnStarted); !ok {
 		t.Fatalf("the agent's socket answered %#v, want a started turn", answer)
 	}

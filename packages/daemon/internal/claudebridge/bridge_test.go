@@ -634,6 +634,104 @@ type rig struct {
 	stopped context.CancelFunc
 }
 
+func TestPreparedResumeNeedsSuccessfulClaudeInitialization(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, answer string
+	}{
+		{"accepted", `{"type":"control_response","response":{"subtype":"success","request_id":"legion-initialize"}}`},
+		{"refused", `{"type":"control_response","response":{"subtype":"error","request_id":"legion-initialize"}}`},
+		{"missing session", `{"type":"result","subtype":"error_during_execution","is_error":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stop := make(chan struct{})
+			defer close(stop)
+			in, out := io.Pipe()
+			defer in.Close()
+			defer out.Close()
+			b := &bridge{cfg: Config{SessionID: sessionID, PreparedHarness: &os.File{}}, log: log.New(io.Discard, "", 0)}
+			b.toShim = newOutput("shim", out, stop, b.log)
+			b.frames = shimwire.NewWriter(&b.encoded)
+			b.initializeBound = make(chan time.Time)
+			b.fromClaude([]byte(`{"type":"control_response","response":{"subtype":"success","request_id":"other"}}`))
+			if b.toShim.waiting() != 0 || !b.holdingStartup() {
+				t.Fatal("unrelated control response released the replacement")
+			}
+			b.fromClaude([]byte(tc.answer))
+			if tc.name != "accepted" {
+				if b.startupErr == nil || b.toShim.waiting() != 0 {
+					t.Fatal("a refused resume signaled readiness or left the bridge running")
+				}
+				return
+			}
+			var frame struct{ Type, SessionID string }
+			if b.toShim.waiting() != 1 || json.NewDecoder(in).Decode(&frame) != nil || frame.Type != "legion_claude_initialized" || frame.SessionID != "" {
+				t.Fatalf("the bridge must report initialization without asserting the session's identity: %+v", frame)
+			}
+		})
+	}
+}
+
+func TestOnlyPreparedResumeRequiresInitializationBeforeTimeout(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"fresh", "resume", "installed"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			b := &bridge{log: log.New(io.Discard, "", 0)}
+			if mode != "installed" {
+				b.cfg.PreparedHarness = &os.File{}
+			}
+			b.cfg.Seed = mode == "fresh"
+			b.seeding = b.cfg.Seed
+			b.initializeBound = make(chan time.Time)
+			b.initializeExpired()
+			if (b.startupErr != nil) != (mode == "resume") || b.holdingStartup() != (mode != "installed") {
+				t.Fatalf("startup=%v hold=%t", b.startupErr, b.holdingStartup())
+			}
+		})
+	}
+}
+
+func TestPreparedFreshWaitsForSeedNotResume(t *testing.T) {
+	t.Parallel()
+	for _, success := range []bool{true, false} {
+		t.Run(fmt.Sprintf("seed-success=%t", success), func(t *testing.T) {
+			t.Parallel()
+			cfg, err := Configure([]string{"claude", "--session-id", sessionID}, []string{"LEGION_ROLE=tester", "LEGION_ISSUE=EXAMPLE-2"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.PreparedHarness = &os.File{}
+			stop := make(chan struct{})
+			defer close(stop)
+			in, out := io.Pipe()
+			defer in.Close()
+			defer out.Close()
+			b := &bridge{cfg: cfg, log: log.New(io.Discard, "", 0), seeding: cfg.Seed}
+			b.toShim = newOutput("shim", out, stop, b.log)
+			b.frames = shimwire.NewWriter(&b.encoded)
+			for _, answer := range []string{"success", "error"} {
+				b.controlResponse(initializeID, answer)
+				if !b.holdingStartup() || b.startupErr != nil || b.toShim.waiting() != 0 {
+					t.Fatal("resume control completed a fresh start")
+				}
+			}
+			b.fromClaude(fmt.Appendf(nil, `{"type":"result","is_error":%t}`, !success))
+			if !success {
+				if b.startupErr == nil || strings.Contains(b.startupErr.Error(), "resum") || b.toShim.waiting() != 0 {
+					t.Fatalf("unexpected seed failure: %v", b.startupErr)
+				}
+				return
+			}
+			var frame struct{ Type string }
+			if b.holdingStartup() || b.toShim.waiting() != 1 || json.NewDecoder(in).Decode(&frame) != nil || frame.Type != "legion_claude_initialized" {
+				t.Fatal("fresh seed never signaled its shim")
+			}
+		})
+	}
+}
+
 func newRig(t *testing.T, args ...string) *rig {
 	t.Helper()
 	return newRigWithEnv(t, nil, args...)

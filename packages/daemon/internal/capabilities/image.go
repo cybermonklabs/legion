@@ -23,10 +23,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 type Image struct {
 	Launch        string
+	OmpFile       *os.File
+	ClaudeFile    *os.File
 	Shown         string
 	Prefix        []string
 	Env           []string
@@ -205,7 +208,7 @@ func lsp(_ context.Context, img Image) (string, bool) {
 	return detail, ok
 }
 
-func claudeCode(_ context.Context, img Image) (string, bool) {
+func claudeCode(ctx context.Context, img Image) (string, bool) {
 	var evidence, why []string
 	if img.ClaudeRoot == "" {
 		why = append(why, "no claude-envoy root was given to check")
@@ -214,7 +217,22 @@ func claudeCode(_ context.Context, img Image) (string, bool) {
 	} else {
 		evidence = append(evidence, img.ClaudeRoot+" holds "+claudePluginEvidence)
 	}
-	if img.ClaudeCodePin == "" {
+	selected, err := shimwire.HarnessSelections(img.Env)
+	var claude shimwire.HarnessIdentity
+	for _, h := range selected {
+		if h.Tool == "claude" {
+			claude = h
+		}
+	}
+	if err != nil {
+		why = append(why, err.Error())
+	} else if claude.Tool != "" || img.ClaudeFile != nil {
+		if detail, err := img.checkSelectedClaude(ctx, claude); err != nil {
+			why = append(why, err.Error())
+		} else {
+			evidence = append(evidence, detail)
+		}
+	} else if img.ClaudeCodePin == "" {
 		why = append(why, "no Claude Code pin was given to check")
 	} else if version, err := ReadClaudeCodePin(img.ClaudeCodePin); err != nil {
 		why = append(why, err.Error())
@@ -230,6 +248,28 @@ func claudeCode(_ context.Context, img Image) (string, bool) {
 		return strings.Join(why, "; "), false
 	}
 	return strings.Join(evidence, "; "), true
+}
+
+func (img Image) checkSelectedClaude(ctx context.Context, h shimwire.HarnessIdentity) (string, error) {
+	if img.ClaudeFile == nil || h.Tool != "claude" {
+		return "", errors.New("a selected client requires the verified Claude Code executable and its identity")
+	}
+	home, err := os.MkdirTemp("", "legion-probe-claude-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(home)
+	img.WorkDir = home
+	img.Env = append(h.Environment(), "HOME="+home, "PATH=/usr/bin:/bin",
+		fmt.Sprintf("%s=%d", shimwire.PreparedHarnessFDVariable, shimwire.PreparedHarnessFD))
+	r := img.runCommand(ctx, commandTimeout, img.ClaudeFile, shimwire.ClaudeRuntimeExecutable, shimwire.ProbeClientVersion)
+	if r.err != nil || r.exit != 0 {
+		return "", errors.New(r.failure())
+	}
+	if got := strings.Fields(r.stdout); len(got) == 0 || got[0] != h.VersionToken() {
+		return "", fmt.Errorf("the selected claude does not report %s", h.VersionToken())
+	}
+	return r.output(), nil
 }
 
 const claudePluginEvidence = "dist/envoy-channel.js and legion/roles/<role>/<plugin>/.claude-plugin/plugin.json for every rebuilt role plugin"
@@ -446,7 +486,7 @@ func (r ran) failure() string {
 }
 
 func (img Image) launch(ctx context.Context, args string) ran {
-	return img.run(ctx, "sh", "-c", "exec "+img.Launch+" "+args)
+	return img.runCommand(ctx, commandTimeout, img.OmpFile, "sh", "-c", "exec "+img.Launch+" "+args)
 }
 
 func (img Image) shown() string {
@@ -473,13 +513,23 @@ func (img Image) run(ctx context.Context, name string, args ...string) ran {
 }
 
 func (img Image) runWithin(ctx context.Context, budget time.Duration, name string, args ...string) ran {
+	return img.runCommand(ctx, budget, nil, name, args...)
+}
+
+func (img Image) runCommand(ctx context.Context, budget time.Duration, client *os.File, name string, args ...string) ran {
 	attempt, cancel := context.WithTimeoutCause(ctx, budget, errCommandTimeout)
 	defer cancel()
 	if img.PaneUser != nil {
+		if client != nil {
+			return ran{err: errors.New("cannot pass a verified executable to the pane user")}
+		}
 		return img.counted(img.runAsThePaneUser(attempt, budget, name, args))
 	}
 	cmd := exec.CommandContext(attempt, name, args...)
 	cmd.Env = img.Env
+	if client != nil {
+		cmd.ExtraFiles = []*os.File{client}
+	}
 	cmd.Dir = img.WorkDir
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

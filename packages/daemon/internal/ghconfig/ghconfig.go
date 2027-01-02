@@ -150,6 +150,14 @@ var ErrTooLarge = fmt.Errorf("is larger than %d bytes, which no file the daemon 
 
 func ReadRegular(path string) ([]byte, error) { return readRegular(path, syscall.O_NOFOLLOW) }
 
+func ReadRegularAt(root *os.Root, path string) ([]byte, error) {
+	file, err := root.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	return readRegularContents(file)
+}
+
 func readRegularFollowing(path string) ([]byte, error) { return readRegular(path, 0) }
 
 func readRegular(path string, follow int) ([]byte, error) {
@@ -161,6 +169,11 @@ func readRegular(path string, follow int) ([]byte, error) {
 		}
 		return nil, err
 	}
+	return readRegularContents(file)
+}
+
+func readRegularContents(file *os.File) ([]byte, error) {
+	path := file.Name()
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil {

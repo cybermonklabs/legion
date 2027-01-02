@@ -26,6 +26,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 )
 
+func newHarnessRuntimeCommand(stdout, stderr io.Writer) *cobra.Command {
+	cmd := &cobra.Command{Use: "harness-runtime [--microvm] {omp|claude} {--fetch|-- [args...]}", Hidden: true, DisableFlagParsing: true}
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, args []string) int {
+		if err := launcher.RunClient(ctx, args, stdout, stderr); err != nil {
+			redact.PrintRefusal(stderr, "legion harness-runtime", err)
+			return 1
+		}
+		return 0
+	})
+	return cmd
+}
+
 var actorTerms = catchActorTerms(os.Args[1:])
 
 func catchActorTerms(args []string) chan os.Signal {
@@ -252,6 +264,7 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 	microVM := flags.Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
 	ownHome := flags.Bool(launcher.OwnHomeFlag, false, launcher.OwnHomeFlagUsage)
 	preloads := flags.Bool(launcher.PreloadsFlag, false, launcher.PreloadsFlagUsage)
+	probe := flags.Bool("harness-probe", false, "check the sealed executable with all role credentials hidden")
 	role := flags.String("role", "", "the role whose namespaces this process is the init of")
 	generation := flags.Uint64("generation", 0, "the generation this role-init runs, which names its own overlay work directory")
 	statusFD := flags.Int("status-fd", 0, "the descriptor to report the shim's own wait status on")
@@ -270,7 +283,8 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 		}
 		if err := roleInit(ctx, launcher.RoleInitConfig{
 			RoleCover: cover(), Role: *role, Generation: *generation, StatusFD: *statusFD,
-			Argv: argv, MicroVM: *microVM, OwnHome: *ownHome, Preloads: *preloads, Stdout: stdout, Stderr: stderr,
+			HarnessProbe: *probe,
+			Argv:         argv, MicroVM: *microVM, OwnHome: *ownHome, Preloads: *preloads, Stdout: stdout, Stderr: stderr,
 		}); errors.Is(err, launcher.ErrRoleLeft) {
 			fmt.Fprintln(own, err)
 			return launcher.RoleLeftExit

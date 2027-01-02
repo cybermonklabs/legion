@@ -114,6 +114,7 @@ type PodEnrollment struct {
 }
 
 type Enrollment struct {
+	Created      bool
 	ID           string
 	LeaseExpires time.Time
 }
@@ -417,7 +418,7 @@ func (c *Client) Enroll(ctx context.Context, e PodEnrollment) (Enrollment, error
 	if answer.EnrollmentID == "" {
 		return Enrollment{}, fmt.Errorf("broker answered %d with no enrollment_id", status)
 	}
-	return Enrollment{ID: answer.EnrollmentID, LeaseExpires: answer.LeaseExpiresAt}, nil
+	return Enrollment{Created: status == http.StatusCreated, ID: answer.EnrollmentID, LeaseExpires: answer.LeaseExpiresAt}, nil
 }
 
 func (c *Client) Revoke(ctx context.Context, id string) error {
@@ -532,6 +533,9 @@ func (c *Client) registerPodSession(ctx context.Context, podUID, podToken, sessi
 	if exact && answer.Session != session {
 		return time.Time{}, true, &AnswerMismatchError{Field: "session", Pod: podUID, Session: session, Sent: session, Answered: answer.Session}
 	}
+	if _, supervised := ctx.Value(registrationKey{}).(*registrationBody); supervised && answer.Generation != generation {
+		return time.Time{}, true, errors.New("unexpected registration generation")
+	}
 	if answer.Thumbprint != thumbprint {
 		return time.Time{}, true, &AnswerMismatchError{Field: "thumbprint", Pod: podUID, Session: session, Sent: thumbprint, Answered: answer.Thumbprint}
 	}
@@ -641,20 +645,42 @@ func (e *ReleaseTooLargeError) Error() string {
 
 func (*ReleaseTooLargeError) Permanent() bool { return true }
 
+// proofNotSent marks failures before the authenticated request can reach transport.
+type proofNotSent struct{ error }
+
+func (e *proofNotSent) Unwrap() error { return e.error }
+
+// EnrollmentRefused reports only definite no-effect outcomes. A transport
+// error or an unreadable successful response cannot authorize another create.
+func EnrollmentRefused(err error) bool {
+	var unsent *proofNotSent
+	if errors.As(err, &unsent) {
+		return true
+	}
+	var refusal *APIError
+	if !errors.As(err, &refusal) {
+		return false
+	}
+	// A rejected proof also wakes login and returns the local no-credential error.
+	return refusal.Status == 0 && refusal.Code == "NO_MACHINE_CREDENTIAL" ||
+		refusal.Status >= 400 && refusal.Status < 500 &&
+			(refusal.Permanent() || refusal.TokenExpired() || refusal.MachineTokenExpired())
+}
+
 func (c *Client) doProof(ctx context.Context, method, path string, body any, limit int) (int, []byte, bool, error) {
 	if gatedRoute(path) {
 		if err := c.awaitRoute(ctx, method, path); err != nil {
-			return 0, nil, false, err
+			return 0, nil, false, &proofNotSent{err}
 		}
 	}
 	cred := c.snapshot().cred
 	if !cred.live(c.clockOrReal().Now()) {
 		c.wake()
-		return 0, nil, false, c.noCredentialError()
+		return 0, nil, false, &proofNotSent{c.noCredentialError()}
 	}
 	proof, err := signLauncherProof(cred.key, cred.id, method, c.URL+path, time.Now())
 	if err != nil {
-		return 0, nil, false, err
+		return 0, nil, false, &proofNotSent{err}
 	}
 	status, _, raw, cut, err := c.do(ctx, method, path, body, limit, func(req *http.Request) {
 		req.Header.Set("Proof", proof)
@@ -770,6 +796,66 @@ func (c *Client) noCredentialError() error {
 
 const answerBytes = 1 << 16
 
+type registrationKey struct{}
+
+// Only this attempt's transport can read the selected credential. Copy
+// directly into its buffer while authorized. The transport does all I/O
+// after Read returns. Close can race a blocked Read.
+type registrationBody struct {
+	ctx       context.Context
+	cancel    context.CancelFunc
+	payload   podSessionBody
+	tokenSize int
+	release   func(context.Context, func(string) error) error
+	offset    int
+	complete  atomic.Bool
+	closed    atomic.Bool
+}
+
+func (b *registrationBody) Close() error {
+	b.closed.Store(true)
+	b.cancel()
+	return nil
+}
+
+func (b *registrationBody) Read(dst []byte) (int, error) {
+	if b.complete.Load() {
+		return 0, io.EOF
+	}
+	if b.closed.Load() || b.ctx.Err() != nil {
+		return 0, io.ErrClosedPipe
+	}
+	if len(dst) == 0 {
+		return 0, nil
+	}
+	var n, total int
+	err := b.release(b.ctx, func(value string) error {
+		body := b.payload
+		body.PodToken = value
+		data, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		if b.closed.Load() || b.ctx.Err() != nil || b.offset >= len(data) {
+			return io.ErrClosedPipe
+		}
+		total = len(data)
+		n = copy(dst, data[b.offset:])
+		return nil
+	})
+	if err != nil || b.closed.Load() || b.ctx.Err() != nil || n == 0 {
+		clear(dst[:n])
+		b.closed.Store(true)
+		if err == nil {
+			err = io.ErrClosedPipe
+		}
+		return 0, err
+	}
+	b.offset += n
+	b.complete.Store(b.offset == total)
+	return n, nil
+}
+
 func (c *Client) do(ctx context.Context, method, path string, body any, limit int, mutate func(*http.Request)) (int, http.Header, []byte, bool, error) {
 	var encoded []byte
 	if body != nil {
@@ -805,6 +891,12 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte, lim
 	client := c.HTTP
 	if client == nil {
 		client = http.DefaultClient
+	}
+	if attempt, ok := ctx.Value(registrationKey{}).(*registrationBody); ok && path == podSessionsPath && method == http.MethodPost {
+		req.Body = attempt
+		req.GetBody = nil
+		// The placeholder encoded an empty JSON string including its quotes.
+		req.ContentLength += int64(attempt.tokenSize - 2)
 	}
 	resp, err := client.Do(req)
 	if err != nil {

@@ -176,6 +176,18 @@ const (
 
 // OKLine: the worker escapes control characters in the Oh My Pi path so the path stays on that one
 // line.
+const clientsMark = "checked-clients="
+
+// CheckedClient identifies one verified release, including the full executable digest.
+func CheckedClient(tool, version, digest string) string {
+	return tool + "@" + version + ":" + digest
+}
+
+// ClientMark records the selected clients in the same order as the launch configuration.
+func ClientMark(checked []string) string {
+	return clientsMark + strings.Join(checked, ",")
+}
+
 func OKLine(omp string, contract int, sessionStorage, agentModels, capabilities, modelFallback, ompVersion, sessionIDFlag, resumeInCWDFlag string, marks ...string) string {
 	if ompVersion = strings.Join(strings.Fields(ompVersion), "_"); ompVersion == "" {
 		ompVersion = OmpVersionUnread
@@ -210,6 +222,7 @@ type Result struct {
 	SessionID            OmpFlagState
 	ResumeInCWD          OmpFlagState
 	VwsdRunnable         bool
+	CheckedClients       string
 	NATSUser             string
 }
 
@@ -224,7 +237,7 @@ const flagState = `(taken|absent|unread)`
 var resultFields = regexp.MustCompile(`^(probed|skipped)` +
 	`(?: extensions=(discovered))?(?: agent-models=(resolved|skipped))?(?: capabilities=(checked|browser-skipped))?` +
 	`(?: model-fallback=(on|off|unread))?(?: omp-version=([^[:space:][:cntrl:]]+) omp-session-id=` + flagState +
-	`(?: omp-resume-in-cwd=` + flagState + `)?)?( vwsd=runnable)? daemon-api-version=([0-9]+)$`)
+	`(?: omp-resume-in-cwd=` + flagState + `)?)?( vwsd=runnable)?(?: ` + clientsMark + `([^[:space:][:cntrl:]]+))? daemon-api-version=([0-9]+)$`)
 
 var finalContract = regexp.MustCompile(` daemon-api-version=[0-9]+$`)
 
@@ -299,7 +312,7 @@ func parseResultLine(record string) (Result, error) {
 	if fields == nil {
 		return Result{}, malformed
 	}
-	contract, err := strconv.Atoi(fields[10])
+	contract, err := strconv.Atoi(fields[11])
 	if err != nil || contract < 1 {
 		return Result{}, ErrUnconfirmedContract
 	}
@@ -307,8 +320,9 @@ func parseResultLine(record string) (Result, error) {
 		OmpPath: body[:end], Contract: contract, SessionStorage: fields[1],
 		ExtensionsDiscovered: fields[2] != "", AgentModels: fields[3], Capabilities: fields[4],
 		ModelFallback: fields[5], OmpVersion: fields[6], SessionID: fields[7], ResumeInCWD: fields[8], VwsdRunnable: fields[9] != "",
+		CheckedClients: fields[10],
 	}
-	if result.VwsdRunnable && (fields[2] == "" || fields[3] == "" || fields[4] == "" || fields[5] == "" || fields[8] == "") {
+	if (result.VwsdRunnable || result.CheckedClients != "") && (fields[2] == "" || fields[3] == "" || fields[4] == "" || fields[5] == "" || fields[8] == "") {
 		return Result{}, errors.New("incomplete marked probe-image: OK record")
 	}
 	if strings.HasPrefix(result.OmpPath, `"`) {

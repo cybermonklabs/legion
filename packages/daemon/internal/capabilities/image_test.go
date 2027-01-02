@@ -328,6 +328,16 @@ func TestCheckImageNeedsTheCodeGraphCLIAndItsPluginEnabled(t *testing.T) {
 }
 
 func TestCheckImageNeedsTheClaudePluginThePinAndWhatInstallsFromIt(t *testing.T) {
+	t.Run("selected Claude needs its sealed file", func(t *testing.T) {
+		t.Parallel()
+		s := newStubs(t)
+		img := s.image("LEGION_HARNESS_CLAUDE_VERSION=2.1.311", "LEGION_HARNESS_CLAUDE_SHA256="+strings.Repeat("a", 64), "LEGION_HARNESS_PREPARED_FD=3")
+		states, err := CheckImage(t.Context(), img)
+		got := byName(states)[ClaudeCode]
+		if err == nil || got.Status != StatusMissing || !strings.Contains(got.Detail, "requires the verified Claude Code executable") {
+			t.Fatalf("selected client with only an inherited descriptor marker: %+v, %v", got, err)
+		}
+	})
 	for name, testCase := range map[string]struct {
 		setup func(s *stubs)
 		want  string

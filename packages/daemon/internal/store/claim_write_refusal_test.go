@@ -66,7 +66,7 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 		rule  string
 	}{
 		{"a generation no bigint holds", func() error {
-			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.Generation = math.MaxUint64 })))
+			return claimWritten(st.PutClaim(supervise.WithClaimTransition(ctx, held), claimWith(func(c *supervise.Claim) { c.Generation = math.MaxUint64 })))
 		}, supervise.RuleBigintFit},
 		{"a serving generation no bigint holds", func() error {
 			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.ServingGeneration = math.MaxUint64 })))
@@ -167,14 +167,16 @@ func TestAClaimWriteOfALowerGenerationIsRefused(t *testing.T) {
 	older := tmuxClaim("legion-LEGION-209-implementer")
 	newer := older
 	newer.Generation++
-	for _, c := range []supervise.Claim{older, newer} {
-		if _, err := st.PutClaim(ctx, c); err != nil {
-			t.Fatalf("write generation %d: %v", c.Generation, err)
-		}
+	if _, err := st.PutClaim(ctx, older); err != nil {
+		t.Fatalf("write generation %d: %v", older.Generation, err)
+	}
+	if _, err := putOwnerChange(ctx, st, older, &newer); err != nil {
+		t.Fatalf("write generation %d: %v", newer.Generation, err)
 	}
 	wantStaleWriter(t, st, older.Token, func() error { return claimWritten(st.PutClaim(ctx, older)) })
+	prior := newer
 	newer.Session = "ses_next"
-	if _, err := st.PutClaim(ctx, newer); err != nil {
+	if _, err := putOwnerChange(ctx, st, prior, &newer); err != nil {
 		t.Fatalf("write generation %d again: %v", newer.Generation, err)
 	}
 	if stored := onlyClaimOf(t, st, newer.Token); stored.Session != newer.Session || stored.Generation != newer.Generation {

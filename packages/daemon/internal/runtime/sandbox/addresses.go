@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -35,6 +36,8 @@ func addressesAnnotation(role claim.Role) string {
 
 type addressRecord struct {
 	Generation    uint64            `json:"generation"`
+	PodUID        string            `json:"podUID,omitempty"`
+	Prepared      bool              `json:"prepared,omitempty"`
 	Addresses     []recordedAddress `json:"addresses"`
 	DispatchToken *bool             `json:"dispatchToken,omitempty"`
 	Confirmed     *confirmedLaunch  `json:"confirmed,omitempty"`
@@ -78,8 +81,7 @@ func addressDigest(value string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (r *Runtime) launchRecord(role claim.Role, generation uint64, enrolled, dispatchToken bool, profile string) (string, error) {
-	record := addressRecord{Generation: generation, DispatchToken: &dispatchToken}
+func (r *Runtime) launchRecord(role claim.Role, record addressRecord, enrolled bool, profile string) (string, error) {
 	for _, a := range r.environmentAddresses(role, enrolled) {
 		if a.name == runtime.RoleProfileVariable {
 			a.value = profile
@@ -88,19 +90,28 @@ func (r *Runtime) launchRecord(role claim.Role, generation uint64, enrolled, dis
 	}
 	encoded, err := json.Marshal(record)
 	if err != nil {
-		return "", fmt.Errorf("encode the address record of generation %d: %w", generation, err)
+		return "", fmt.Errorf("encode the address record of generation %d: %w", record.Generation, err)
 	}
 	return string(encoded), nil
 }
 
-func (r *Runtime) recordAddresses(ctx context.Context, s *sandbox, role claim.Role, generation uint64, enrolled, dispatchToken bool, profile string) error {
-	record, err := r.launchRecord(role, generation, enrolled, dispatchToken, profile)
+func (r *Runtime) recordAddresses(ctx context.Context, s *sandbox, role claim.Role, generation uint64, enrolled, dispatchToken bool, profile string, session *launcherconn.Session, prepared bool) error {
+	start := addressRecord{Generation: generation, DispatchToken: &dispatchToken, PodUID: session.PodUID, Prepared: prepared}
+	record, err := r.launchRecord(role, start, enrolled, profile)
 	if err != nil {
+		return err
+	}
+	if s.Labels[labelPool] == poolGuest && s.Annotations[launcherImageAnnotation] == boundGuest+session.PodUID {
+		_, err := r.patch(ctx, s,
+			jsonPatchOp{Op: "test", Path: "/metadata/resourceVersion", Value: s.ResourceVersion},
+			jsonPatchOp{Op: "test", Path: guestProgressPath(), Value: boundGuest + session.PodUID},
+			jsonPatchOp{Op: "add", Path: "/metadata/annotations/" + labelPatchEscape.Replace(addressesAnnotation(role)), Value: record},
+			jsonPatchOp{Op: "replace", Path: guestProgressPath(), Value: imageMode(session)})
 		return err
 	}
 	body, err := json.Marshal(map[string]any{"metadata": map[string]any{
 		"uid":         string(s.UID),
-		"annotations": map[string]string{addressesAnnotation(role): record},
+		"annotations": map[string]string{addressesAnnotation(role): record, launcherImageAnnotation: imageMode(session)},
 	}})
 	if err != nil {
 		return err
@@ -504,6 +515,7 @@ func (r *Runtime) slotGhOwnerDrift(ctx context.Context, pod *corev1.Pod, uid typ
 
 type ghProjection struct {
 	dirs                  []string
+	items                 []corev1.KeyToPath
 	pairs, secret, shared bool
 }
 
@@ -536,6 +548,13 @@ func ghProjectionOf(pod *corev1.Pod, role claim.Role) (ghProjection, bool) {
 		items, projected.secret = source.Items, true
 	}
 	for _, item := range items {
+		if item.Key == LauncherTokenFile {
+			continue
+		}
+		if projected.shared {
+			item.Path = strings.TrimPrefix(item.Path, string(role)+"/"+launcher.RoleGHDir+"/")
+		}
+		projected.items = append(projected.items, item)
 		if item.Key == GitHubPairsKey {
 			projected.pairs = true
 		}

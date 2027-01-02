@@ -11,6 +11,11 @@ It carries:
   When you bump `.omp-pin`, update both digest values, and in `bazel/images/worker_notice_sources.bzl` the digests of Oh My Pi's two `THIRD-PARTY-NOTICES.txt` files.
   A bump to a new upstream base needs more than that: see [Moving the pin to a new upstream base](#moving-the-pin-to-a-new-upstream-base).
   A figure measured on that binary names its build: read the source at the fork tag `.omp-pin` names (`git ls-remote --tags https://github.com/cybermonklabs/oh-my-pi.git 'v<version>'`), and compare `sha256sum "$LEGION_OMP_PATH"` with the `bin/omp` of that release's linux-x64 archive, since a pod's binary can be another build and on the 18.18.6 line `--version` prints only the upstream version, the same for every fork release of it; a release on 19.9 prints its whole tag.
+  Runtime-capable images also carry a launcher for an operator-selected build.
+  The two minimum-version OCI labels declare which clients the image supports.
+  `dev.legion.harness-mode=baked` identifies an image with an installed executable.
+  [Selecting a harness release](configuration.md#selecting-a-harness-release)
+  describes the exact version and executable digest settings.
 
 - `legion` (`packages/daemon`), compiled from the same commit at `go.work`'s Go version, static, at `/opt/legion/bin/legion` — the `legion` on `PATH` and the image's `ENTRYPOINT` — with the `agent-secrets` client beside it at `/opt/legion/bin/agent-secrets`.
   It links the commit it was built from: `docker run --rm ghcr.io/cybermonklabs/legion-worker@sha256:… version` prints `legion (devel) commit <sha>`.
@@ -55,10 +60,12 @@ It carries:
   `/opt/legion/bin/dispatch`, on every agent's `PATH`, runs its command, so an agent has `dispatch` with no plugin loaded.
   The image check runs `dispatch --help` from `PATH` and from `/opt/legion/pi-envoy/bin`;
 
-- the pin of Claude Code (`@anthropic-ai/claude-code`) and nothing else of it:
+- the pin and recovery digest for Claude Code (`@anthropic-ai/claude-code`):
   the committed `package.json` and `package-lock.json` of `packages/daemon/docker/claude-code`, which pin one exact version and carry the npm `sha512` integrity of every tarball, at `/opt/legion/claude-code`.
-  The image carries no Claude Code: its licence reserves every right and grants no redistribution, and `ghcr.io/cybermonklabs/legion-worker` is public.
-  A pod whose role runs on the `claude` backend installs the pinned release at every launch instead, in its generation's start script (`claudeCodeBlock`, `packages/daemon/internal/runtime/rolestart/argv.go`):
+  The build fetches the locked vendor package into a temporary memory-backed mount and writes the version and executable SHA-256 to `/opt/legion/harness-defaults/claude`.
+  The public image contains neither the downloaded package nor the executable.
+  The launcher uses the digest to verify the running client before retaining it for recovery on the first switch to an operator-selected release.
+  An unconfigured pod whose role runs on the `claude` backend installs the pinned release at every launch instead, in its generation's start script (`claudeCodeBlock`, `packages/daemon/internal/runtime/rolestart/argv.go`):
   it removes every earlier generation's install under `<agent state home>/legion-claude-code` on the issue pod's disk, reads the machine with `uname -m`, copies the pin into that root's `g<generation>`, runs `npm ci --ignore-scripts --omit=dev` from it under a bounded `flock` on the issue's npm cache
   — `npm ci` holds each tarball to the lockfile's integrity, and installs only the per-platform package whose CPU and C library match the machine — and then holds that package's binary's `--version` to the pin.
   The binary is `node_modules/@anthropic-ai/claude-code-linux-x64/claude` on an x86_64 node and `node_modules/@anthropic-ai/claude-code-linux-arm64/claude` on an aarch64 one, a self-contained ELF (with scripts off, the npm package's own `bin` stub stays a stub).
@@ -75,7 +82,9 @@ It carries:
   The image is where a Kubernetes deployment gets it.
   The image build's probe checks the Claude Code pin and plugin in `legion probe-image`'s Claude lane and its `claude-code` row.
   The daemon's boot probe checks them in the `claude-code` row alone, which reads the pin and the root's files, `dist/envoy-channel.js` and each role's generated plugins, `legion/roles/<role>/<plugin>/.claude-plugin/plugin.json` for `legion`, `superpowers` and `compound-engineering`, but not the daemon API contract the root's manifest declares.
-  No build and no probe fetches Claude Code;
+  A configured exact Claude Code selection uses Anthropic's native package and the
+  runtime executable cache instead of the generation-local npm install.
+  The launcher verifies its digest and runs `--version` before accepting it.
 
 - Codex CLI at `/opt/legion/codex/bin/codex`, installed from the npm archive named by `.codex-pin` and verified against its integrity.
   The image carries the Codex Envoy and Dispatch plugin under `/opt/legion/codex-envoy` and the separate Legion role server under `/opt/legion/claude-envoy/legion/codex-role-server.js`.

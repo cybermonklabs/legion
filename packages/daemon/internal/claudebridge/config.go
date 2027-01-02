@@ -4,25 +4,27 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"time"
 )
 
 type Config struct {
-	Argv          []string
-	Env           []string
-	SessionID     string
-	Seed          bool
-	Title         string
-	DaemonURL     string
-	BootTokenFile string
-	Generation    uint64
-	Stdin         io.Reader
-	Stdout        io.Writer
-	Log           io.Writer
-	Clock         Clock
-	TempDir       string
+	Argv            []string
+	Env             []string
+	PreparedHarness *os.File
+	SessionID       string
+	Seed            bool
+	Title           string
+	DaemonURL       string
+	BootTokenFile   string
+	Generation      uint64
+	Stdin           io.Reader
+	Stdout          io.Writer
+	Log             io.Writer
+	Clock           Clock
+	TempDir         string
 }
 
 type Clock interface {

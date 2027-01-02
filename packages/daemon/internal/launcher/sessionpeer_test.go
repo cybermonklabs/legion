@@ -3,6 +3,7 @@ package launcher
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
+	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -279,6 +281,24 @@ func TestTheSessionPeerCheckAdmitsTheAgentBehindAnInstalledOMPWrapper(t *testing
 	}
 	if err := r.check(t).admit(sessionproxy.Peer{PID: peerAgent}); err != nil {
 		t.Fatalf("the agent behind the installed wrapper was refused: %v", err)
+	}
+}
+
+func TestTheSessionPeerRefusesAnUnverifiedExecutableWithTheSelectedName(t *testing.T) {
+	t.Parallel()
+	r := newPeerRig(t)
+	digest := strings.Repeat("a", 64)
+	executable := "/memfd:legion-harness-" + digest + " (deleted)"
+	r.pod.add(guardProcess{
+		pid: peerAgent, ppid: peerShim, exe: executable,
+		args: []string{"omp", "--mode", "rpc"}, ns: testerNamespace,
+	})
+	check, err := newSessionPeer(r.manager, r.start, []string{"LEGION_HARNESS_OMP_SHA256=" + digest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := check.admit(sessionproxy.Peer{PID: peerAgent}); err == nil {
+		t.Fatal("the peer's executable name was accepted without checking its bytes")
 	}
 }
 
@@ -649,9 +669,14 @@ const (
 )
 
 type peerPlan struct {
-	DSNFile  string
-	RolesDir string
-	End      time.Time
+	Sleep       bool
+	DSNFile     string
+	RolesDir    string
+	End         time.Time
+	WaitUntil   time.Time
+	HelloSocket string
+	HelloBoot   string
+	Executable  string
 }
 
 const (
@@ -675,8 +700,31 @@ func sessionPeerShim() int {
 		return 1
 	}
 	args := reentryUntil(plan.End, "TestSessionPeerStandInHelper")
+	if plan.Sleep {
+		self = "sleep"
+		args = []string{"600"}
+	}
+	if plan.HelloSocket != "" {
+		// The real shim starts this retained binary only after receiving HelloAck.
+		file := os.NewFile(shimwire.PreparedHarnessFD, "held")
+		status, err := shim.Run(context.Background(), shim.Config{
+			Network: "unix", Address: plan.HelloSocket, BootToken: plan.HelloBoot,
+			PreparedHarness: file, Env: shimwire.WithoutEnv(os.Environ(), peerPlanEnv), Argv: append([]string{"/proc/self/fd/3"}, args...),
+		})
+		if err != nil {
+			return 1
+		}
+		return status
+	}
 	agent := exec.Command(self, args...)
+	if os.Getenv(shimwire.PreparedHarnessFDVariable) != "" {
+		harness := os.NewFile(shimwire.PreparedHarnessFD, "prepared harness")
+		defer harness.Close()
+		agent = exec.Command("/proc/self/fd/3", args...)
+		agent.ExtraFiles = []*os.File{harness}
+	}
 	agent.Env = append(shimwire.PreloadedAgentEnv(os.Environ(), nil, os.Getpid()), peerStandInEnv+"=agent")
+	agent.Env = shimwire.WithoutEnv(agent.Env, shimwire.PreparedHarnessFDVariable)
 	agent.Stdout, agent.Stderr = os.Stdout, os.Stderr
 	if err := agent.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "shim stand-in:", err)
@@ -706,13 +754,15 @@ func TestSessionPeerStandInHelper(t *testing.T) {
 	if err != nil {
 		fail(err)
 	}
-	guard := waitBound(t)
+	if time.Until(plan.WaitUntil) <= 0 {
+		fail(errors.New("the session peer wait expired before the connection check"))
+	}
 	if which == "child" {
 		release, err := heldFIFO(filepath.Join("/tmp", peerRelease))
 		if err != nil {
 			fail(err)
 		}
-		if err := sayInTmp(peerChildSaw, "connect="+peerConnect(socket, guard)); err != nil {
+		if err := sayInTmp(peerChildSaw, "connect="+peerConnect(socket, plan.WaitUntil)); err != nil {
 			fail(err)
 		}
 		if err := awaitFIFO(release); err != nil {
@@ -720,17 +770,13 @@ func TestSessionPeerStandInHelper(t *testing.T) {
 		}
 		exitHelper(t)
 	}
-	self, err := os.Executable()
-	if err != nil {
-		fail(err)
-	}
-	child := exec.Command(self, reentry(t, "TestSessionPeerStandInHelper")...)
+	child := exec.Command(plan.Executable, reentry(t, "TestSessionPeerStandInHelper")...)
 	child.Env = append(os.Environ(), peerStandInEnv+"=child")
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr
 	if err := child.Start(); err != nil {
 		fail(err)
 	}
-	if !testwait.Holds(guard, 20*time.Millisecond, func() bool {
+	if left := time.Until(plan.WaitUntil); left <= 0 || !testwait.Holds(left, 20*time.Millisecond, func() bool {
 		_, err := os.Stat(filepath.Join("/tmp", peerChildSaw))
 		return err == nil
 	}) {
@@ -743,7 +789,7 @@ func TestSessionPeerStandInHelper(t *testing.T) {
 	if err := sayInTmp(peerAgentEnviron, strings.Join(os.Environ(), "\x00")); err != nil {
 		fail(err)
 	}
-	if err := sayInTmp(peerAgentSaw, "token="+token+" connect="+peerConnect(socket, guard)); err != nil {
+	if err := sayInTmp(peerAgentSaw, "token="+token+" connect="+peerConnect(socket, plan.WaitUntil)); err != nil {
 		fail(err)
 	}
 	_ = child.Wait()
@@ -766,20 +812,27 @@ func peerSocket(path string) (string, error) {
 	return socket, nil
 }
 
-func peerConnect(socket string, guard time.Duration) string {
-	conn, err := net.DialTimeout("unix", socket, guard)
+func peerConnect(socket string, until time.Time) string {
+	dialer := net.Dialer{Deadline: until}
+	conn, err := dialer.Dial("unix", socket)
 	if err != nil {
 		return "unreachable: " + err.Error()
 	}
 	defer func() { _ = conn.Close() }()
-	if err := conn.SetDeadline(time.Now().Add(guard)); err != nil {
+	if err := conn.SetDeadline(until); err != nil {
 		return "unreachable: " + err.Error()
 	}
 	if _, err := conn.Write([]byte("ping")); err != nil {
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return "timed out"
+		}
 		return "refused"
 	}
 	echoed := make([]byte, len("ping"))
 	if _, err := io.ReadFull(conn, echoed); err != nil || string(echoed) != "ping" {
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return "timed out"
+		}
 		return "refused"
 	}
 	return "admitted"
@@ -827,10 +880,20 @@ type peerGeneration struct {
 
 func startPeerGeneration(t *testing.T, microVM bool, env ...string) *peerGeneration {
 	t.Helper()
-	return startPeerGenerationBy(t, microVM, false, env...)
+	return startPeerGenerationUsing(t, microVM, false, env...)
 }
 
 func startPeerGenerationBy(t *testing.T, microVM, overACP bool, env ...string) *peerGeneration {
+	t.Helper()
+	return startPeerGenerationWith(t, microVM, false, overACP, env...)
+}
+
+func startPeerGenerationUsing(t *testing.T, microVM, sealed bool, env ...string) *peerGeneration {
+	t.Helper()
+	return startPeerGenerationWith(t, microVM, sealed, false, env...)
+}
+
+func startPeerGenerationWith(t *testing.T, microVM, sealed, overACP bool, env ...string) *peerGeneration {
 	t.Helper()
 	if err := helperCopyRefusal(); err != nil {
 		t.Fatal(err)
@@ -860,20 +923,39 @@ func startPeerGenerationBy(t *testing.T, microVM, overACP bool, env ...string) *
 	g.m.cfg.MicroVM = microVM
 	t.Cleanup(g.m.stopActive)
 	plan, err := json.Marshal(peerPlan{
-		DSNFile:  filepath.Join(generationDir(filepath.Join(fixed, RolePrivateDir), g.generation), ompsessions.DSNFileName),
-		RolesDir: g.rolesDir,
-		End:      reentryEnd(t),
+		DSNFile:    filepath.Join(generationDir(filepath.Join(fixed, RolePrivateDir), g.generation), ompsessions.DSNFileName),
+		RolesDir:   g.rolesDir,
+		End:        reentryEnd(t),
+		WaitUntil:  time.Now().Add(waitBound(t)),
+		Executable: exe,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := shimwire.LauncherStart{
-		ID: "start-1", Generation: g.generation, Argv: []string{exe, shimArgument}, Env: append([]string{peerPlanEnv + "=" + string(plan)}, env...), AgentExecutable: exe,
+	command := shimwire.LauncherStart{
+		ID: "start-1", Generation: g.generation, Argv: []string{exe, shimArgument}, Env: append([]string{peerPlanEnv + "=" + string(plan)}, env...),
+		AgentExecutable: exe,
 	}
 	if overACP {
-		g.orderOverACP(&start)
+		g.orderOverACP(&command)
 	}
-	if got := g.m.start(context.Background(), start, startMark{}); !got.OK {
+	var prepared *preparedHarness
+	if sealed {
+		content, err := os.ReadFile(exe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		harness := shimwire.HarnessIdentity{Tool: "omp", Version: "1.2.3", SHA256: fmt.Sprintf("%x", sha256.Sum256(content))}
+		file, info, err := sealHarness(exe, harness.SHA256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = file.Close() })
+		command.Env = append(command.Env, harness.Environment()...)
+		command.PreparedHarness = "prepared-peer"
+		prepared = &preparedHarness{request: shimwire.LauncherPrepareHarness{ID: command.PreparedHarness, Generation: command.Generation, Harness: harness}, file: file, info: info}
+	}
+	if got := g.m.startPrepared(context.Background(), command, startMark{}, prepared); !got.OK {
 		t.Fatalf("start = %#v; the launcher's log: %s", got, g.log.String())
 	}
 	g.said(peerAgentSaw)

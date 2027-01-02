@@ -46,6 +46,7 @@ const (
 	TypeLauncherState                = "launcher_state"
 	TypeLauncherStart                = "launcher_start"
 	TypeLauncherStartResult          = "launcher_start_result"
+	TypeLauncherCredentialReady      = "launcher_credential_ready"
 	TypeLauncherStop                 = "launcher_stop"
 	TypeLauncherStopResult           = "launcher_stop_result"
 	TypeLauncherRestored             = "launcher_restored"
@@ -137,22 +138,27 @@ type AgentSecretsTokenResult struct {
 // then says hello on a connection of its own with an actor token in place of a launcher token of
 // its own.
 type LauncherHello struct {
-	Token              string   `json:"token"`
-	Sandbox            string   `json:"sandbox"`
-	Role               string   `json:"role"`
-	PodUID             string   `json:"podUid"`
-	LauncherID         string   `json:"launcherId"`
-	LeakCheckTag       string   `json:"leakCheckTag,omitempty"`
-	LeakCheckInstalled bool     `json:"leakCheckInstalled,omitempty"`
-	ResumesBySession   bool     `json:"resumesBySession,omitempty"`
-	ReadsWorkspace     bool     `json:"readsWorkspace,omitempty"`
-	TaskWorktrees      bool     `json:"taskWorktrees,omitempty"`
-	CredentialWait     bool     `json:"credentialWait,omitempty"`
-	ActsAfterGiveUp    bool     `json:"actsAfterGiveUp,omitempty"`
-	Pool               bool     `json:"pool,omitempty"`
-	NestedFiles        bool     `json:"nestedFiles,omitempty"`
-	Actor              bool     `json:"actor,omitempty"`
-	AgentPrograms      []string `json:"agentPrograms,omitempty"`
+	Token               string           `json:"token"`
+	Sandbox             string           `json:"sandbox"`
+	Role                string           `json:"role"`
+	PodUID              string           `json:"podUid"`
+	LauncherID          string           `json:"launcherId"`
+	LeakCheckTag        string           `json:"leakCheckTag,omitempty"`
+	LeakCheckInstalled  bool             `json:"leakCheckInstalled,omitempty"`
+	ResumesBySession    bool             `json:"resumesBySession,omitempty"`
+	ReadsWorkspace      bool             `json:"readsWorkspace,omitempty"`
+	TaskWorktrees       bool             `json:"taskWorktrees,omitempty"`
+	CredentialWait      bool             `json:"credentialWait,omitempty"`
+	ActsAfterGiveUp     bool             `json:"actsAfterGiveUp,omitempty"`
+	GitHubHandoff       bool             `json:"gitHubHandoff,omitempty"`
+	GitHubFileHandoff   bool             `json:"gitHubFileHandoff,omitempty"`
+	PreparesHarnesses   bool             `json:"preparesHarnesses,omitempty"`
+	PreparedAgentClaude bool             `json:"preparedAgentClaude,omitempty"`
+	DefaultOMP          *HarnessIdentity `json:"defaultOmp,omitempty"`
+	Pool                bool             `json:"pool,omitempty"`
+	NestedFiles         bool             `json:"nestedFiles,omitempty"`
+	Actor               bool             `json:"actor,omitempty"`
+	AgentPrograms       []string         `json:"agentPrograms,omitempty"`
 	// Orders names the orders of the controller that this launcher takes, such as
 	// LauncherOrderCompact. The daemon sends no other one, because an unknown frame ends the connection.
 	Orders []string `json:"orders,omitempty"`
@@ -456,6 +462,7 @@ const (
 type LauncherChild struct {
 	Generation   uint64             `json:"generation"`
 	PID          int                `json:"pid"`
+	Starting     string             `json:"starting,omitempty"`
 	Agent        *LauncherAgent     `json:"agent,omitempty"`
 	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
 	ProcessKey   string             `json:"processKey,omitempty"`
@@ -475,11 +482,12 @@ const LauncherExitMissingCheckout = -3
 // saved and that have no final answer, and UnsentReportsUnknown is true when the launcher could not list them.
 // UnansweredReports counts those of them about which Dispatch has not said anything yet.
 type LauncherState struct {
-	Child                *LauncherChild `json:"child,omitempty"`
-	LastExit             *LauncherExit  `json:"lastExit,omitempty"`
-	UnsentReports        int            `json:"unsentReports,omitempty"`
-	UnansweredReports    int            `json:"unansweredReports,omitempty"`
-	UnsentReportsUnknown bool           `json:"unsentReportsUnknown,omitempty"`
+	Child                *LauncherChild       `json:"child,omitempty"`
+	LastExit             *LauncherExit        `json:"lastExit,omitempty"`
+	LastStart            *LauncherStartResult `json:"lastStart,omitempty"`
+	UnsentReports        int                  `json:"unsentReports,omitempty"`
+	UnansweredReports    int                  `json:"unansweredReports,omitempty"`
+	UnsentReportsUnknown bool                 `json:"unsentReportsUnknown,omitempty"`
 
 	LateReports []LauncherLateReport `json:"lateReports,omitempty"`
 }
@@ -509,12 +517,18 @@ type LauncherStart struct {
 	AgentExecutable  string                    `json:"agentExecutable,omitempty"`
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
 	Agent            *LauncherAgentOrder       `json:"agent,omitempty"`
+	PreparedHarness  string                    `json:"preparedHarness,omitempty"`
+	Replace          *LauncherStop             `json:"replace,omitempty"`
+	AwaitCredential  bool                      `json:"awaitCredential,omitempty"`
 }
 
 type LauncherGitHubCredential struct {
-	HostsFile   string `json:"hostsFile"`
-	TokenDigest string `json:"tokenDigest"`
-	WaitMs      int    `json:"waitMs"`
+	HostsFile      string            `json:"hostsFile"`
+	TokenDigest    string            `json:"tokenDigest"`
+	WaitMs         int               `json:"waitMs"`
+	AfterStop      bool              `json:"afterStop,omitempty"`
+	FileDigests    map[string]string `json:"fileDigests,omitempty"`
+	DirectDelivery bool              `json:"directDelivery,omitempty"`
 }
 
 func GenerationDir(generation uint64) string { return "g" + strconv.FormatUint(generation, 10) }
@@ -560,7 +574,29 @@ type LauncherStartResult struct {
 
 	// WaitsFor says which report of the run before has no answer of Dispatch yet. The order was not wrong, and
 	// the daemon gives it again.
-	WaitsFor string `json:"waitsFor,omitempty"`
+	WaitsFor            string                   `json:"waitsFor,omitempty"`
+	PreservedGeneration uint64                   `json:"preservedGeneration,omitempty"`
+	Recovery            *LauncherHarnessRecovery `json:"recovery,omitempty"`
+	RetiredGeneration   uint64                   `json:"retiredGeneration,omitempty"`
+	StoppedGeneration   uint64                   `json:"stoppedGeneration,omitempty"`
+	Challenge           string                   `json:"challenge,omitempty"`
+}
+
+type LauncherCredentialReady struct {
+	ID        string               `json:"id"`
+	Challenge string               `json:"challenge"`
+	Ready     bool                 `json:"ready"`
+	GitHub    *LauncherGitHubFiles `json:"gitHub,omitempty"`
+}
+
+type LauncherGitHubFiles struct {
+	Files map[string]string `json:"files"`
+}
+
+type LauncherHarnessRecovery struct {
+	ID                string          `json:"id"`
+	StoppedGeneration uint64          `json:"stoppedGeneration"`
+	Harness           HarnessIdentity `json:"harness"`
 }
 
 type LauncherStop struct {
@@ -799,6 +835,7 @@ func (LauncherHelloAck) FrameType() string             { return TypeLauncherHell
 func (LauncherState) FrameType() string                { return TypeLauncherState }
 func (LauncherStart) FrameType() string                { return TypeLauncherStart }
 func (LauncherStartResult) FrameType() string          { return TypeLauncherStartResult }
+func (LauncherCredentialReady) FrameType() string      { return TypeLauncherCredentialReady }
 func (LauncherStop) FrameType() string                 { return TypeLauncherStop }
 func (LauncherStopResult) FrameType() string           { return TypeLauncherStopResult }
 func (WorkspaceWork) FrameType() string                { return TypeWorkspaceWork }
@@ -945,6 +982,11 @@ func (f LauncherStart) MarshalJSON() ([]byte, error) {
 func (f LauncherStartResult) MarshalJSON() ([]byte, error) {
 	type plain LauncherStartResult
 	return marshalFrame(TypeLauncherStartResult, plain(f))
+}
+
+func (f LauncherCredentialReady) MarshalJSON() ([]byte, error) {
+	type plain LauncherCredentialReady
+	return marshalFrame(TypeLauncherCredentialReady, plain(f))
 }
 
 func (f LauncherStop) MarshalJSON() ([]byte, error) {
@@ -1282,6 +1324,15 @@ func GitHubTokenDigest(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// GitHubFileDigests names the expected bytes of every file in a slot's bundle.
+func GitHubFileDigests(files map[string]string) map[string]string {
+	digests := make(map[string]string, len(files))
+	for name, content := range files {
+		digests[name] = SequenceDigest([]byte(content))
+	}
+	return digests
+}
+
 var thumbprintShape = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 
 func (f Hello2) Validate() error {
@@ -1338,6 +1389,13 @@ func (f LauncherHello) Validate() error {
 		return fmt.Errorf("%w: launcher_hello carries no launcherId", ErrMalformedFrame)
 	case f.LeakCheckInstalled && f.LeakCheckTag == "":
 		return fmt.Errorf("%w: launcher_hello says a leak check is installed and names no leakCheckTag", ErrMalformedFrame)
+	case f.PreparedAgentClaude && !f.PreparesHarnesses:
+		return fmt.Errorf("%w: prepared agent requires client preparation", ErrMalformedFrame)
+	case (f.GitHubHandoff || f.GitHubFileHandoff) && (!f.CredentialWait || !f.PreparesHarnesses):
+		return fmt.Errorf("%w: launcher_hello advertises a GitHub handoff without preparation and credential waiting", ErrMalformedFrame)
+	}
+	if f.DefaultOMP != nil && (!f.PreparesHarnesses || f.DefaultOMP.Tool != "omp" || f.DefaultOMP.Validate() != nil) {
+		return fmt.Errorf("%w: launcher_hello carries an invalid default Oh My Pi selection", ErrMalformedFrame)
 	}
 	return nil
 }
@@ -1348,10 +1406,20 @@ func (f LauncherStart) Validate() error {
 		return fmt.Errorf("%w: launcher_start carries no id", ErrMalformedFrame)
 	case f.Generation == 0:
 		return fmt.Errorf("%w: launcher_start carries no generation", ErrMalformedFrame)
+	case f.AwaitCredential && f.Replace == nil:
+		return fmt.Errorf("%w: a credential handoff needs a previous generation", ErrMalformedFrame)
 	case len(f.Argv) == 0:
 		return fmt.Errorf("%w: launcher_start carries no argv", ErrMalformedFrame)
 	case strings.ContainsAny(f.Claim, "/\x00"):
 		return fmt.Errorf("%w: launcher_start claim %q is not a single path element", ErrMalformedFrame, f.Claim)
+	}
+	if f.Replace != nil {
+		if err := f.Replace.Validate(); err != nil {
+			return err
+		}
+		if f.PreparedHarness == "" || f.Replace.Generation >= f.Generation {
+			return fmt.Errorf("%w: launcher_start replacement needs a prepared harness and an earlier generation", ErrMalformedFrame)
+		}
 	}
 	for name := range f.Files {
 		if name == "." || strings.ContainsRune(name, 0) || !filepath.IsLocal(filepath.FromSlash(name)) || path.Clean(name) != name {
@@ -1359,12 +1427,28 @@ func (f LauncherStart) Validate() error {
 		}
 	}
 	if credential := f.GitHubCredential; credential != nil {
+		if credential.AfterStop && !f.AwaitCredential {
+			return fmt.Errorf("%w: a delayed GitHub credential requires a retirement handoff", ErrMalformedFrame)
+		}
 		if credential.WaitMs <= 0 {
 			return fmt.Errorf("%w: launcher_start gitHubCredential waitMs is %d", ErrMalformedFrame, credential.WaitMs)
 		}
 		hostsFile := credential.HostsFile
 		if !filepath.IsLocal(filepath.FromSlash(hostsFile)) || path.Clean(hostsFile) != hostsFile || path.Base(hostsFile) != "hosts.yml" {
 			return fmt.Errorf("%w: launcher_start gitHubCredential hostsFile %q is no hosts.yml under the role's gh directory", ErrMalformedFrame, hostsFile)
+		}
+		if (credential.AfterStop || len(credential.FileDigests) != 0) && credential.FileDigests[hostsFile] == "" {
+			return fmt.Errorf("%w: a GitHub file inventory needs its default hosts file", ErrMalformedFrame)
+		}
+		if !credential.AfterStop && (credential.DirectDelivery || f.Replace != nil && len(credential.FileDigests) != 0) {
+			return fmt.Errorf("%w: a GitHub file inventory for replacing a running generation requires a retirement handoff", ErrMalformedFrame)
+		}
+		for name, digest := range credential.FileDigests {
+			decoded, err := hex.DecodeString(digest)
+			if !filepath.IsLocal(filepath.FromSlash(name)) || path.Clean(name) != name || name == "." || strings.ContainsRune(name, 0) ||
+				err != nil || len(decoded) != sha256.Size || strings.ToLower(digest) != digest {
+				return fmt.Errorf("%w: invalid GitHub file inventory entry", ErrMalformedFrame)
+			}
 		}
 	}
 	if f.ResumeSession != "" {
@@ -1610,6 +1694,14 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherStart](trimmed)
 	case TypeLauncherStartResult:
 		return decodeInto[LauncherStartResult](trimmed)
+	case TypeLauncherCredentialReady:
+		return decodeInto[LauncherCredentialReady](trimmed)
+	case TypeLauncherPrepareHarness:
+		return decodeInto[LauncherPrepareHarness](trimmed)
+	case TypeLauncherPrepareHarnessResult:
+		return decodeInto[LauncherPrepareHarnessResult](trimmed)
+	case TypeLauncherDiscardHarness:
+		return decodeInto[LauncherDiscardHarness](trimmed)
 	case TypeLauncherStop:
 		return decodeInto[LauncherStop](trimmed)
 	case TypeLauncherStopResult:

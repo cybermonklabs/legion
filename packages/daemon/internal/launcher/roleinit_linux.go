@@ -45,7 +45,10 @@ func applyRoleNamespace(attr *syscall.SysProcAttr, microVM bool) error {
 }
 
 func roleNamespaceAttr(microVM bool) (*syscall.SysProcAttr, error) {
-	attr := &syscall.SysProcAttr{Setpgid: true}
+	// On a shared PID namespace keep the role in its own session. Setsid
+	// also makes the init its process-group leader. A descendant can detach
+	// again, but it cannot join the launcher's session.
+	attr := &syscall.SysProcAttr{Setsid: microVM, Setpgid: !microVM}
 	if err := applyRoleNamespace(attr, microVM); err != nil {
 		return nil, err
 	}
@@ -65,6 +68,21 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 	signal.Notify(exits, syscall.SIGCHLD)
 	defer signal.Stop(exits)
 	syscall.CloseOnExec(cfg.StatusFD)
+	if fd := os.Getenv(shimwire.PreparedHarnessFDVariable); fd != "" && !strings.HasPrefix(fd, agentClientPrefix) {
+		if fd != strconv.Itoa(shimwire.RoleInitHarnessFD) {
+			return errors.New("role-init: unexpected prepared harness descriptor")
+		}
+		syscall.CloseOnExec(shimwire.RoleInitHarnessFD)
+	}
+	if cfg.HarnessProbe {
+		if err := containEveryRoleCover(cfg.RoleCover, "", cfg.MicroVM); err != nil {
+			return fmt.Errorf("role-init: isolate the harness probe: %w", err)
+		}
+		if err := prepareProbeRoot(); err != nil {
+			return fmt.Errorf("role-init: build private probe filesystem: %w", err)
+		}
+		return runRoleShim(stop, cfg, exits)
+	}
 	if err := prepareRoleNamespace(cfg); err != nil {
 		return fmt.Errorf("role-init: %w", err)
 	}
@@ -632,6 +650,34 @@ func enterRoleUserNamespace(host int) func(*syscall.SysProcAttr) {
 	}
 }
 
+func prepareProbeRoot() error {
+	const root = "/tmp"
+	for _, dir := range []string{"bin", "tmp", "proc", "usr/lib", "lib", "lib64"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			return err
+		}
+	}
+	for _, dir := range []string{"/lib", "/lib64", "/usr/lib"} {
+		target := filepath.Join(root, dir)
+		if err := unix.Mount(dir, target, "", unix.MS_BIND, ""); err != nil {
+			return fmt.Errorf("bind %s: %w", dir, err)
+		}
+		if err := remountReadOnly(target); err != nil {
+			return err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "bin/sh"), nil, 0700); err != nil {
+		return err
+	}
+	if err := bindReadOnly("/bin/sh", filepath.Join(root, "bin/sh")); err != nil {
+		return err
+	}
+	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
+		return err
+	}
+	return bindMount("/proc", filepath.Join(root, "proc"))
+}
+
 func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signal) error {
 	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
 	cmd.Env = os.Environ()
@@ -639,13 +685,31 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 		cmd.Env = shimwire.PreloadedAgentEnv(cmd.Env, nil, os.Getpid())
 	}
 	cmd.Stdin = os.Stdin
+	var harness *os.File
+	if fd := os.Getenv(shimwire.PreparedHarnessFDVariable); fd != "" && !strings.HasPrefix(fd, agentClientPrefix) {
+		harness = os.NewFile(shimwire.RoleInitHarnessFD, "prepared harness")
+		cmd.ExtraFiles = []*os.File{harness}
+		cmd.Env = append(shimwire.WithoutEnv(cmd.Env, shimwire.PreparedHarnessFDVariable),
+			shimwire.PreparedHarnessFDVariable+"="+strconv.Itoa(shimwire.PreparedHarnessFD))
+	}
 	cmd.Stdout, cmd.Stderr = cfg.Stdout, cfg.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{}
 	enterRoleUserNamespace(0)(cmd.SysProcAttr)
+	if cfg.HarnessProbe {
+		cmd.SysProcAttr.Cloneflags |= syscall.CLONE_NEWNET
+		cmd.Stderr = nil
+		cmd.SysProcAttr.Chroot = "/tmp"
+		cmd.Dir = "/"
+		cmd.Env = []string{"HOME=/tmp", "DISABLE_AUTOUPDATER=1", "PATH=/usr/bin:/bin"}
+	}
 	dropped := make(chan os.Signal, len(roleInitDropped))
 	signal.Notify(dropped, roleInitDropped...)
 	defer signal.Stop(dropped)
-	if err := cmd.Start(); err != nil {
+	err := cmd.Start()
+	if harness != nil {
+		_ = harness.Close()
+	}
+	if err != nil {
 		return fmt.Errorf("role-init: start the role's shim: %w", err)
 	}
 	ended := make(chan struct{})
@@ -1052,7 +1116,16 @@ func containCovered(cover RoleCover, proc procCover, absentMayStay bool) error {
 			return fmt.Errorf("make %s before covering it: %w", made.what, err)
 		}
 	}
-	if err := eachReplacedOf(leavingAbsent(cover.replaced(), absent), func(replaced roleReplacement, path string) error {
+	list := leavingAbsent(cover.replaced(), absent)
+	if tmp := cover.systemPath("tmp"); strings.HasPrefix(cover.homeLayersRoot(), tmp+"/") {
+		for i, entry := range list {
+			if entry.temporary && entry.path == tmp {
+				list = append(slices.Delete(list, i, i+1), entry)
+				break
+			}
+		}
+	}
+	if err := eachReplacedOf(list, func(replaced roleReplacement, path string) error {
 		switch {
 		case replaced.kind == roleAdmin:
 			return hideAdminSocket(path)
@@ -1154,6 +1227,10 @@ func bindReadOnly(source, target string) error {
 	if err := bindMount(source, target); err != nil {
 		return err
 	}
+	return remountReadOnly(target)
+}
+
+func remountReadOnly(target string) error {
 	var stat unix.Statfs_t
 	if err := unix.Statfs(target, &stat); err != nil {
 		return fmt.Errorf("read the mount's flags: %w", err)

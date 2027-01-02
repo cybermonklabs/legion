@@ -173,6 +173,10 @@ func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 	var requested []string
 	server := agentSandboxCluster(t, &requested, &mu)
 	cfg, dispatched := probeBootConfig(t, server.URL)
+	const selection = "LEGION_HARNESS_CONFIG_FILE"
+	const cache = "LEGION_HARNESS_CACHE_URL"
+	projection := filepath.Join(t.TempDir(), "clients.json")
+	cfg.Runtime.Kubernetes.Pod.Env = map[string]string{selection: projection, cache: "http://cache.example"}
 	cfg.Revision = strings.Repeat("1", 40)
 	cfg.SourceDigest = [32]byte{2}
 	verdictPath := filepath.Join(t.TempDir(), "verdict.json")
@@ -223,6 +227,9 @@ func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 		t.Errorf("probe-boot ImageProbe.Budget = %s, want ProbeBudget(cfg) %s", got, budget)
 	}
 	opts := built[0]
+	if opts.Pod.Env[selection] != projection || opts.Pod.Env[cache] != "http://cache.example" {
+		t.Fatal("the preflight prober lost the operator client selection or cache endpoint")
+	}
 	k := cfg.Runtime.Kubernetes
 	if opts.Namespace != k.Namespace || opts.Image != k.Image || opts.DispatchURL != cfg.DispatchURL || opts.Dispatch != (sandbox.DispatchCredential{Broker: true}) {
 		t.Errorf("built from %+v, want the Options boot reads from the configuration", opts)
@@ -319,5 +326,48 @@ func TestProbeBootWritesNoVerdictWhenTheWorkerProbeFails(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("a failed worker probe left a verdict: %v", err)
+	}
+}
+
+func TestASelectedClientCannotReuseTheDefaultImageVerdict(t *testing.T) {
+	t.Parallel()
+	server := newIssueSandboxAPI().serve(t)
+	opts := issueSandboxOptions(t, nil, quietLogger())
+	file := filepath.Join(t.TempDir(), "selection.json")
+	opts.Pod.Env = map[string]string{"LEGION_HARNESS_CONFIG_FILE": file}
+	key := func(selection string) bootProbeIdentity {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(selection), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		prober, err := sandbox.NewProber(ctx, sandboxRESTConfig(server), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest, err := prober.ProbeInputDigest(sandbox.ImageProbe{Contract: 3, Budget: 3 * time.Minute})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bootProbeIdentity{
+			Project: opts.Project, Image: opts.Image, Revision: strings.Repeat("1", 40), ConfigSHA256: strings.Repeat("2", 64),
+			ProbeSHA256: digest, Cluster: server, Namespace: opts.Namespace, Contract: 3,
+		}
+	}
+	path := filepath.Join(t.TempDir(), "verdict.json")
+	now := time.Now()
+	passed := bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallbackOff}
+	if err := writeProbeVerdict(path, key("{}"), passed, now); err != nil {
+		t.Fatal(err)
+	}
+	liveFailure := errors.New("selected client failed the live probe")
+	live := func() (bootprobe.ImageReport, error) { return bootprobe.ImageReport{}, liveFailure }
+	if got, err := probeOrUseVerdict(path, key("{}"), now, quietLogger(), live); err != nil || got != passed {
+		t.Fatalf("the unchanged default lost its valid verdict, got %+v and %v", got, err)
+	}
+	selected := key(`{"LEGION_HARNESS_OMP_VERSION":"18.1.0","LEGION_HARNESS_OMP_SHA256":"` + strings.Repeat("a", 64) + `"}`)
+	if _, err := probeOrUseVerdict(path, selected, now, quietLogger(), live); !errors.Is(err, liveFailure) {
+		t.Fatalf("the selected client reused the default verdict or missed the live failure, got %v", err)
 	}
 }

@@ -543,6 +543,15 @@ func TestTheInformersWatchOnTheirClientsAndALaunchsRequestsGoThroughTheRequests(
 	}); err != nil {
 		t.Fatal(err)
 	}
+	boot := requestDyn.Actions()
+	if len(boot) != 1 || !boot[0].Matches("list", "sandboxes") || boot[0].GetNamespace() != testNamespace {
+		t.Fatalf("startup requests = %v, want one list of the namespace's Sandboxes", boot)
+	}
+	selector := boot[0].(k8stesting.ListAction).GetListRestrictions().Labels.String()
+	if selector != "legion.dev/pool=guest,legion.dev/project=legion" {
+		t.Fatalf("startup selected %q, want only the project's pool guests", selector)
+	}
+	requestDyn.ClearActions()
 	l, err := r.prepare(workerSpec(t))
 	if err != nil {
 		t.Fatal(err)

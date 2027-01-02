@@ -7,6 +7,12 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_te
 load(":harness_boundary.bzl", "harness_boundary_tests")
 
 # keep
+HARNESS_PROBE_TESTS = [
+    "TestClearingRoleMarkersCannotGiveTheImageProbeLauncherAccess",
+    "TestProbeImageRunsTheSealedSelectionWithARecordedDefault",
+]
+
+# keep
 TLS_TESTS = [
     "TestOperatorUsesTheConfiguredHTTPSIdentity",
     "TestTheLauncherCommandRefusesAWSSStreamItCannotVerifyBeforeItDials",
@@ -184,7 +190,7 @@ go_test(
     args = [
         "-test.parallel=4",
         "-test.skip",
-        anchored(TLS_TESTS + CI_FILE_TESTS + HOST_END_TESTS + LEAK_CHECK_STANDIN_TESTS),
+        anchored(TLS_TESTS + CI_FILE_TESTS + HOST_END_TESTS + LEAK_CHECK_STANDIN_TESTS + HARNESS_PROBE_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test.tsv",
     data = glob(["testdata/**"]) + glob(
@@ -198,6 +204,7 @@ go_test(
         "//:deploy/kubernetes/daemon/legion.yaml.example",  # keep
         "//packages/claude-envoy:codex/.codex-plugin/plugin.json",  # keep
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
+        "//packages/daemon:docker/claude-runtime.sh",  # keep
         "//packages/daemon:docker/gh",  # keep
         "//packages/daemon:docker/jj",  # keep
         "//packages/daemon/cmd/legiond",  # keep
@@ -457,6 +464,31 @@ go_test_by_hand(
     name = "legion_leak_check",
     of = "legion_test",
     tests = LEAK_CHECK_TESTS,
+)
+
+# keep
+go_test_part(
+    name = "legion_harness_probe_test",
+    of = "legion_test",
+    args = [
+        "-test.run",
+        anchored(HARNESS_PROBE_TESTS),
+    ],
+    deadline = 300,
+    services = [],
+    shared = True,
+    tags = [
+        "requires-userns",
+        "x86_64",
+    ],
+    tools = [
+        "codex",
+        "gh",
+        "git",
+        "go",
+        "jj",
+        "tmux",
+    ],
 )
 
 go_tagged_test(

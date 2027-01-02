@@ -429,6 +429,14 @@ func configureProber(opts Options) (*Runtime, error) {
 		pool:     newWarmPool(),
 		keptTurn: make(chan struct{}, 1),
 	}
+	for name := range r.pod.Env {
+		if shimwire.HarnessSelectionVariable(name) {
+			if _, err := r.harnessEnvironment(); err != nil {
+				return refuse("%v", err)
+			}
+			break
+		}
+	}
 	if len(r.agent) == 0 {
 		r.agent = []string{defaultAgent}
 	}
@@ -478,7 +486,7 @@ func checkRequirements(what string, requirements corev1.ResourceRequirements) er
 
 func (r *Runtime) start(ctx context.Context, c runtimeClients) error {
 	r.keptSettledAfter = r.clock.Now().Add(keptCreateSettles)
-	if err := r.startInformers(ctx, c); err != nil {
+	if err := r.syncInformers(ctx, c, true); err != nil {
 		return err
 	}
 	r.logUnprobedPods()
@@ -488,8 +496,20 @@ func (r *Runtime) start(ctx context.Context, c runtimeClients) error {
 }
 
 func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
+	return r.syncInformers(ctx, c, false)
+}
+
+func (r *Runtime) syncInformers(ctx context.Context, c runtimeClients, ownPool bool) error {
 	r.dyn, r.kube, r.lifetime = patientDynamic{c.requests.dyn, r}, patientKube{c.requests.kube, r}, ctx
 	r.launchers.memoryKills.ctx, r.launchers.memoryKills.clock = ctx, r.clock
+	var assigned []*sandbox
+	if ownPool {
+		var err error
+		assigned, err = r.fenceWarmPool(ctx)
+		if err != nil {
+			return fmt.Errorf("sandbox runtime: check prior warm assignments: %w", err)
+		}
+	}
 	sandboxes := c.informers.dyn.Resource(sandboxGVR).Namespace(r.namespace)
 	pods := c.informers.kube.CoreV1().Pods(r.namespace)
 	services := c.informers.kube.CoreV1().Services(r.namespace)
@@ -498,6 +518,9 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 	failed := make(chan struct{}, 1)
 	r.sandboxes = r.informer(&r.sandboxFeed, failed, c.informers.dyn, &unstructured.Unstructured{}, project, poolIssueIndexers(),
 		func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) {
+			if ownPool && o.ResourceVersion == "0" {
+				o.ResourceVersion = ""
+			}
 			return sandboxes.List(ctx, o)
 		},
 		func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
@@ -551,6 +574,12 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 						r.namespace, err)
 				}
 			}
+		}
+	}
+	for _, guest := range assigned {
+		if err := r.checkWarmOwner(guest); err != nil && !errors.Is(err, runtime.ErrSiblingInUse) {
+			stop()
+			return err
 		}
 	}
 	context.AfterFunc(ctx, stop)
@@ -1539,6 +1568,18 @@ func (r *Runtime) sweep(ctx context.Context, u *unstructured.Unstructured, contr
 			return fmt.Errorf("reconcile orphans: %w", err)
 		}
 		return nil
+	}
+	canonical, err := issueSandboxName(r.project, issue)
+	if err != nil {
+		return err
+	}
+	if name == canonical || s.Labels[labelPool] != "" || strings.HasPrefix(name, poolNamePrefix) || poolGuestSpec(s.Spec.PodTemplate.Spec) {
+		if err := r.checkIssueOwner(ctx, s, issue); err != nil {
+			if errors.Is(err, runtime.ErrSiblingInUse) {
+				return nil
+			}
+			return err
+		}
 	}
 	if err := r.deleteFenced(ctx, s, "sandbox runtime: deleted an orphaned sandbox", "tree", tree); err != nil {
 		return fmt.Errorf("reconcile orphans: %w", err)

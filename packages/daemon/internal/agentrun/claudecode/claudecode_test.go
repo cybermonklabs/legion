@@ -82,6 +82,25 @@ func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	}
 }
 
+func TestCommandOnlyGivesTheAdapterItsConfiguredClaude(t *testing.T) {
+	t.Parallel()
+	claude, settings := prepare(t)
+	claude.UseModelRoute(claudelaunch.ModelRouteSettings{}, append(settings.Environment, "CLAUDE_CODE_EXECUTABLE=old-client"))
+	command := claude.Command()
+	count := 0
+	for _, entry := range command.Environment {
+		if strings.HasPrefix(entry, "CLAUDE_CODE_EXECUTABLE=") {
+			count++
+			if entry != "CLAUDE_CODE_EXECUTABLE="+settings.Claude {
+				t.Fatal("an inherited executable displaced the configured client")
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("got %d client executable assignments", count)
+	}
+}
+
 func TestTheTextOfTheRoleIsReadThroughNoSymlink(t *testing.T) {
 	t.Parallel()
 	_, settings := prepare(t)

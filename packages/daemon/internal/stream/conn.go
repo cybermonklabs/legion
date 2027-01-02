@@ -127,6 +127,8 @@ type Conn struct {
 	firstReplyAt   time.Time
 	lastAnswerAt   time.Time
 
+	releaseHello       func()
+	permit             *runtime.HelloPermit
 	recordTaskScopeEnd func(context.Context, claim.Token, uint64, int) error
 
 	mu                sync.Mutex
@@ -163,10 +165,9 @@ type ackedPrompt struct {
 }
 
 func newConn(nc net.Conn, token claim.Token, rpcTimeout time.Duration, log *slog.Logger, events *eventQueue) *Conn {
-	return &Conn{
+	c := &Conn{
 		claim:           token,
 		nc:              nc,
-		writer:          shimwire.NewWriter(connWriter{nc: nc, timeout: rpcTimeout}),
 		rpcTimeout:      rpcTimeout,
 		log:             log,
 		events:          events,
@@ -177,6 +178,15 @@ func newConn(nc net.Conn, token claim.Token, rpcTimeout time.Duration, log *slog
 		workspaceAsking: make(chan struct{}, 1),
 		negotiation:     make(chan struct{}, 1),
 	}
+	c.writer = shimwire.NewWriter(connWriter{nc: nc, timeout: rpcTimeout, disconnect: c.closeSocket})
+	return c
+}
+
+func (c *Conn) closeSocket() {
+	if c.releaseHello != nil {
+		c.releaseHello()
+	}
+	_ = c.nc.Close()
 }
 
 func (c *Conn) Negotiate(ctx context.Context) error {
@@ -233,7 +243,7 @@ func (c *Conn) TaskScopeEnded(ctx context.Context) bool {
 func (c *Conn) recordScopeEnd() {
 	peer, ok := any(c).(runtime.TaskScopeConn)
 	if !ok || c.recordTaskScopeEnd == nil {
-		_ = c.nc.Close()
+		c.closeSocket()
 		return
 	}
 	pid, generation, err := peer.TaskScopePeer()
@@ -244,14 +254,14 @@ func (c *Conn) recordScopeEnd() {
 	}
 	if err != nil {
 		c.log.Warn("worker-stream: could not record the task process scope ending", "claim", c.claim, "error", err)
-		_ = c.nc.Close()
+		c.closeSocket()
 		return
 	}
 	c.mu.Lock()
 	c.taskScopeEnded = true
 	c.mu.Unlock()
 	if err := c.writer.WriteLine([]byte(shimwire.TaskScopeRecordedJSON)); err != nil {
-		_ = c.nc.Close()
+		c.closeSocket()
 	}
 }
 
@@ -398,7 +408,16 @@ func (c *Conn) takeWorkspaceRead(ctx context.Context) (release func(), err error
 	return func() { <-c.workspaceAsking }, nil
 }
 
+type secretSocketKey struct{}
+
 func (c *Conn) AgentSecretsEnrollment(ctx context.Context, enrollmentID string) error {
+	if p := runtime.HelloPermitFrom(ctx); p != c.permit || p != nil && !p.UseContext(ctx, p.Claim, p.Generation, func() {}) {
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		return runtime.ErrTokenRefused
+	}
+	ctx = context.WithValue(ctx, secretSocketKey{}, c)
 	id := rand.Text()
 	frame := shimwire.AgentSecretsEnrollment{ID: id, EnrollmentID: enrollmentID}
 	if err := frame.Validate(); err != nil {
@@ -423,6 +442,13 @@ func (c *Conn) AgentSecretsEnrollment(ctx context.Context, enrollmentID string) 
 }
 
 func (c *Conn) AgentSecretsToken(ctx context.Context) (string, error) {
+	if p := runtime.HelloPermitFrom(ctx); p != c.permit || p != nil && !p.UseContext(ctx, p.Claim, p.Generation, func() {}) {
+		if ctx.Err() != nil {
+			return "", context.Cause(ctx)
+		}
+		return "", runtime.ErrTokenRefused
+	}
+	ctx = context.WithValue(ctx, secretSocketKey{}, c)
 	id := rand.Text()
 	answer, err := c.request(ctx, shimwire.AgentSecretsToken{ID: id}, id, "", c.rpcTimeout)
 	if err != nil {
@@ -639,12 +665,16 @@ func (c *Conn) logNotAFrame(line []byte, err error) {
 func (c *Conn) dispatch(frame shimwire.Frame) {
 	switch frame := frame.(type) {
 	case shimwire.AgentStart:
-		c.events.push(TurnStart{Claim: c.claim, DeliveryID: paneuser.CutText(frame.DeliveryID)})
+		c.permit.Use(c.claim, c.generation, func() {
+			c.events.push(TurnStart{Permit: c.permit, Claim: c.claim, DeliveryID: paneuser.CutText(frame.DeliveryID)})
+		})
 	case shimwire.AgentEnd:
-		c.mu.Lock()
-		c.acked = nil
-		c.mu.Unlock()
-		c.events.push(TurnEnd{Claim: c.claim, Number: frame.TurnEnd, Generation: c.generation})
+		c.permit.Use(c.claim, c.generation, func() {
+			c.mu.Lock()
+			c.acked = nil
+			c.mu.Unlock()
+			c.events.push(TurnEnd{Permit: c.permit, Claim: c.claim, Number: frame.TurnEnd, Generation: c.generation})
+		})
 	case shimwire.ToolExecutionStart:
 		c.events.push(ToolStep{Claim: c.claim, Tool: paneuser.CutText(frame.ToolName), CallID: paneuser.CutText(frame.ToolCallID),
 			ArgsBytes: len(frame.Args), ArgsHash: stepArgsHash(frame.Args), ConnSequence: c.seq})
@@ -848,8 +878,17 @@ func (c *Conn) finish() {
 }
 
 type connWriter struct {
-	nc      net.Conn
-	timeout time.Duration
+	nc         net.Conn
+	timeout    time.Duration
+	disconnect func()
+}
+
+func (w connWriter) closeSocket() {
+	if w.disconnect != nil {
+		w.disconnect()
+	} else {
+		_ = w.nc.Close()
+	}
 }
 
 var _ shimwire.ContextWriter = connWriter{}
@@ -860,11 +899,43 @@ func (w connWriter) WriteContext(ctx context.Context, p []byte) (int, error) {
 	if ctx.Err() != nil {
 		return 0, context.Cause(ctx)
 	}
+	var n int
+	var failed bool
+	write := func() error {
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		var err error
+		n, err = w.writeActive(ctx, p)
+		failed = err != nil
+		return err
+	}
+	var err error
+	if c, ok := ctx.Value(secretSocketKey{}).(*Conn); ok && c.permit != nil {
+		// The frame writer already owns its slot. Release the row and
+		// admission before disconnecting or waiting for a response.
+		err = runtime.WriteSecret(ctx, c.permit, write)
+	} else {
+		err = write()
+	}
+	if failed {
+		w.closeSocket()
+		err = errors.Join(ErrClosed, err)
+	}
+	if err != nil && n == len(p) && len(p) != 0 {
+		if _, secret := ctx.Value(secretSocketKey{}).(*Conn); secret {
+			err = errors.Join(runtime.ErrSecretFrameWritten, err)
+		}
+	}
+	return n, err
+}
+
+func (w connWriter) writeActive(ctx context.Context, p []byte) (int, error) {
 	if err := w.nc.SetWriteDeadline(time.Now().Add(w.timeout)); err != nil {
 		return 0, fmt.Errorf("%w: %w", ErrClosed, err)
 	}
 	if ctx.Done() == nil {
-		return w.closeOnError(w.nc.Write(p))
+		return w.nc.Write(p)
 	}
 	cutDone := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
@@ -875,21 +946,12 @@ func (w connWriter) WriteContext(ctx context.Context, p []byte) (int, error) {
 	if !stop() {
 		<-cutDone
 		if err != nil {
-			w.nc.Close()
 			return n, fmt.Errorf("%w: the write was cut: %w", ErrClosed, context.Cause(ctx))
 		}
 	}
-	return w.closeOnError(n, err)
+	return n, err
 }
 
 func (w connWriter) Write(p []byte) (int, error) {
 	return w.WriteContext(context.Background(), p)
-}
-
-func (w connWriter) closeOnError(n int, err error) (int, error) {
-	if err != nil {
-		w.nc.Close()
-		return n, fmt.Errorf("%w: %w", ErrClosed, err)
-	}
-	return n, nil
 }

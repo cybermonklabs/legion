@@ -31,6 +31,7 @@ import (
 
 const (
 	launcherPodUIDAnnotation = "legion.dev/launcher-pod-uid"
+	launcherImageAnnotation  = "legion.dev/launcher-image"
 	annotationIssue          = "legion.dev/issue"
 )
 
@@ -39,6 +40,38 @@ type LeakCheckReader interface {
 }
 
 func (r *Runtime) LeakCheck() LeakCheckReader { return r.launchers.leakCheck }
+
+func (r *Runtime) HarnessOwner(h runtime.HarnessHandoff) func() bool {
+	if r.checkLocator(h.Target) != nil {
+		return nil
+	}
+	return r.launchers.HarnessOwner(h)
+}
+
+func (r *Runtime) WatchHarness(h runtime.HarnessHandoff) runtime.HarnessObservation {
+	if r.checkLocator(h.Target) != nil || h.Previous != nil && r.checkLocator(*h.Previous) != nil {
+		return runtime.HarnessObservation{}
+	}
+	return r.launchers.WatchHarness(h)
+}
+
+func (r *Runtime) WatchStartingHarness(h runtime.HarnessHandoff) runtime.HarnessObservation {
+	if r.checkLocator(h.Target) != nil || h.Previous != nil && r.checkLocator(*h.Previous) != nil {
+		return runtime.HarnessObservation{}
+	}
+	return r.launchers.WatchStartingHarness(h)
+}
+
+func (r *Runtime) WatchGeneration(loc runtime.Locator) runtime.HarnessObservation {
+	if r.checkLocator(loc) != nil {
+		return runtime.HarnessObservation{}
+	}
+	return r.launchers.WatchGeneration(loc)
+}
+
+func (r *Runtime) ServingGeneration(loc runtime.Locator) bool {
+	return r.checkLocator(loc) == nil && r.launchers.ServingGeneration(loc)
+}
 
 type launchers struct {
 	*launcherconn.Launchers
@@ -59,6 +92,31 @@ func newLaunchers(setting leakguard.Setting, leakCheck LeakCheckReader, keptStar
 		keptStart: keptStart, memoryKills: newMemoryKillQueues(guardKilled, controllerKilled, log), volume: volume, log: log}
 	d.Launchers = launcherconn.New(agentRuns, d.podReport, log)
 	return d
+}
+
+func imageMode(s *launcherconn.Session) string {
+	if s.DefaultOMP != nil {
+		return "runtime/" + s.PodUID
+	}
+	return "installed/" + s.PodUID
+}
+
+func (d *launchers) installedImage(s *sandbox, podUID string) bool {
+	mode := s.Annotations[launcherImageAnnotation]
+	if mode == "runtime/"+podUID {
+		return false
+	}
+	installed := mode == "installed/"+podUID
+	for _, session := range d.Sessions() {
+		if session.PodUID != podUID {
+			continue
+		}
+		if session.DefaultOMP != nil {
+			return false
+		}
+		installed = true
+	}
+	return installed
 }
 
 func (d *launchers) podReport(session *launcherconn.Session, report shimwire.Frame) {
@@ -339,6 +397,10 @@ func (d *launchers) volumeReported(s *launcherconn.Session, report shimwire.Laun
 }
 
 func (r *Runtime) bindLauncherSecrets(ctx context.Context, s *sandbox, roles []claim.Role, uid string) error {
+	return r.bindProvenLauncherSecrets(ctx, s, roles, uid, nil)
+}
+
+func (r *Runtime) bindProvenLauncherSecrets(ctx context.Context, s *sandbox, roles []claim.Role, uid string, proven *guestSecrets) error {
 	secrets := r.kube.CoreV1().Secrets(r.namespace)
 	for _, role := range roles {
 		name := roleSecretName(s.Name, role)
@@ -346,6 +408,9 @@ func (r *Runtime) bindLauncherSecrets(ctx context.Context, s *sandbox, roles []c
 			secret, err := secrets.Get(ctx, name, metav1.GetOptions{})
 			if err != nil {
 				return nil, fmt.Errorf("bind launcher secret %s: %w", name, err)
+			}
+			if proven != nil && !proven.matches(secret) {
+				return nil, runtime.ErrSiblingInUse
 			}
 			if !ownedBySandbox(secret.OwnerReferences, s.UID) {
 				return nil, fmt.Errorf("bind launcher secret %s: it is not owned by Sandbox %s", name, s.Name)
@@ -360,9 +425,29 @@ func (r *Runtime) bindLauncherSecrets(ctx context.Context, s *sandbox, roles []c
 			if secret.Annotations == nil {
 				secret.Annotations = map[string]string{}
 			}
+			if proven != nil {
+				if bound := secret.Annotations[launcherPodUIDAnnotation]; bound != "" {
+					if bound != uid {
+						return runtime.ErrSiblingInUse
+					}
+					break
+				}
+				secret.Annotations[guestRebuild] = uid + "/" + secret.ResourceVersion
+			}
+			if err := r.checkGuestPod(ctx, s, uid); err != nil {
+				return err
+			}
 			secret.Annotations[launcherPodUIDAnnotation] = uid
-			_, err = secrets.Update(ctx, secret, metav1.UpdateOptions{})
+			written, updateErr := secrets.Update(ctx, secret, metav1.UpdateOptions{})
+			err = updateErr
 			if err == nil {
+				if proven != nil {
+					if written.UID != secret.UID || written.Annotations[launcherPodUIDAnnotation] != uid || written.Annotations[guestRebuild] != secret.Annotations[guestRebuild] {
+						return runtime.ErrSiblingInUse
+					}
+					proven.proven[name] = written
+				}
+				secret = written
 				break
 			}
 			if !fault.Kubernetes(fault.KubeSecretUpdate, err).RecognizedTransient() || retried {
@@ -395,7 +480,14 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 			return unboundLaunchers, nil
 		case err != nil:
 			return "", fmt.Errorf("read launcher secret %s: %w", name, err)
-		case !ownedBySandbox(secret.OwnerReferences, s.UID) || secret.Annotations[launcherPodUIDAnnotation] != string(pod.UID):
+		}
+		if !l.spec.Claim.IsController() && role == launcherOf(l.slot()) && ownedBySandbox(secret.OwnerReferences, s.UID) {
+			session := r.launchers.SessionFor(l.spec.Claim)
+			if session != nil && session.PodUID == string(pod.UID) && r.launchers.Current(session) && !matchesRoleSecret(session, secret) {
+				return "", runtime.ErrSiblingInUse
+			}
+		}
+		if !ownedBySandbox(secret.OwnerReferences, s.UID) || secret.Annotations[launcherPodUIDAnnotation] != string(pod.UID) {
 			return unboundLaunchers, nil
 		}
 		recorded, ok := secret.Data[GitHubDefaultKey]
@@ -418,7 +510,6 @@ var agentAdapters = map[string][]string{
 const skillInstaller = "/opt/legion/bin/activate-role"
 
 func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
-	slot := l.slot()
 	order := shimwire.LauncherAgentOrder{
 		Program: l.spec.AgentProgram, Issue: l.spec.Issue, Role: string(l.spec.Role), RoleType: string(cmp.Or(l.spec.ServesAs, l.spec.Role)),
 		Directory: l.workspace, RoleTextFile: systemPromptPath(l.spec.Generation),
@@ -430,7 +521,7 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 	case l.runsCodex():
 		orderCodex(l, &order)
 	default:
-		order.Executable, order.Model = rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), l.spec.Generation), l.spec.Model
+		order.Executable, order.Model = l.claudeExecutable(), l.spec.Model
 		order.PluginDirs = []string{claudePluginDir}
 		if l.claude.resume {
 			order.Conversation = l.claude.session
@@ -541,8 +632,17 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	if adapter := agentAdapters[l.spec.AgentProgram]; adapter != nil {
 		agent = slices.Clone(adapter)
 	}
-	agentArgv := rolestart.StartArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
-		agent, rolestart.InstallLockWait(r.bootTimeout, r.registrationIntervals))
+	lockWait := rolestart.InstallLockWait(r.bootTimeout, r.registrationIntervals)
+	var agentArgv []string
+	key := "OMP"
+	if l.runsClaude() {
+		key = "CLAUDE"
+	}
+	if l.selectedHarness(key) || l.prepareDefaultOMP {
+		agentArgv = rolestart.SelectedHarnessArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup, agent, lockWait)
+	} else {
+		agentArgv = rolestart.StartArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup, agent, lockWait)
+	}
 	command := shimwire.LauncherStart{
 		ID: "start-" + fmt.Sprint(l.spec.Generation), Generation: l.spec.Generation, Claim: string(l.spec.Claim),
 		TaskScope: l.spec.TaskScope,

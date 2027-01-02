@@ -107,6 +107,12 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 }
 
 func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.Token, m *supervise.Machine) releaseOutcome {
+	if m.Published().Handoff != nil {
+		if err := m.RecoverStoppedHarness(ctx); err != nil || m.Published().Handoff != nil {
+			return releaseRefused
+		}
+		return releaseSettled
+	}
 	if !m.Published().BootRelaunchOwed && m.ResumeArchitectExit() {
 		return releaseSettled
 	}

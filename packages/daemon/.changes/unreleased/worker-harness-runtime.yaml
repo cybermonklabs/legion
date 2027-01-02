@@ -1,0 +1,2 @@
+kind: Added
+body: A worker can resolve an exact Oh My Pi or Claude Code release from its executable SHA-256. Each launch verifies the executable before it runs and reuses verified bytes in its local cache. Deployments can provide an internal cache for their configured releases.

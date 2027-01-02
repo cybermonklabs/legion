@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shim"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -199,6 +200,21 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 		fmt.Fprintln(stderr, "legion probe-image: set LEGION_OMP_PATH (or pass --omp) to the OMP executable to probe")
 		return 1
 	}
+	selected, err := shimwire.HarnessSelections(os.Environ())
+	if err != nil {
+		fmt.Fprintf(stderr, "legion probe-image: %v\n", err)
+		return 1
+	}
+	for _, h := range selected {
+		if h.Tool != "omp" {
+			continue
+		}
+		if f.omp != "" {
+			fmt.Fprintln(stderr, "legion probe-image: --omp cannot override the selected Oh My Pi release")
+			return 1
+		}
+		omp = "/proc/self/fd/3"
+	}
 	invocation := shellprefix.Word(omp)
 	expected, err := strconv.Atoi(f.contract)
 	if !digits.MatchString(f.contract) || err != nil || expected < 1 {
@@ -220,7 +236,7 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 			return 1
 		}
 	}
-	environ := os.Environ()
+	environ := shimwire.WithoutEnv(os.Environ(), shimwire.PreparedHarnessFDVariable)
 	if f.podSafety {
 		environ = podsafety.Apply(environ)
 	}
@@ -230,7 +246,12 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 			fmt.Fprintf(stderr, "legion probe-image: %v\n", err)
 			return 1
 		}
-		environ = append(environ, providerEnv...)
+		for _, pair := range providerEnv {
+			name, _, _ := strings.Cut(pair, "=")
+			if !shimwire.HarnessLaunchVariable(name) {
+				environ = append(environ, pair)
+			}
+		}
 	}
 	env := map[string]string{}
 	for _, pair := range environ {
@@ -238,9 +259,30 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 			env[name] = value
 		}
 	}
+	var ompFile, claudeFile *os.File
+	var checkedClients []string
+	for _, h := range selected {
+		file, err := launcher.OpenProbeClient(ctx, h, environ, stderr)
+		if err != nil {
+			if ctx.Err() != nil {
+				fmt.Fprintln(stderr, bootprobe.NoVerdictLine([]string{"selected client " + h.Tool + ": " + ctx.Err().Error()}))
+				return bootprobe.NoVerdictExit
+			}
+			fmt.Fprintf(stderr, "legion probe-image: check selected client %s: %v\n", h.Tool, err)
+			return 1
+		}
+		defer file.Close()
+		switch h.Tool {
+		case "omp":
+			ompFile = file
+		case "claude":
+			claudeFile = file
+		}
+		checkedClients = append(checkedClients, bootprobe.CheckedClient(h.Tool, h.Version, h.SHA256))
+	}
 	var noVerdict []string
 	err = daemon.ProbeImage(ctx, daemon.ImageProbe{
-		Omp: invocation, Contract: expected, Env: env, WorkDir: workDir, PluginRoot: f.pluginRoot, EnvoyPluginRoot: f.envoyPluginRoot,
+		Omp: invocation, OmpFile: ompFile, Contract: expected, Env: env, WorkDir: workDir, PluginRoot: f.pluginRoot, EnvoyPluginRoot: f.envoyPluginRoot,
 		ClaudeRoot: f.claudeRoot, ClaudeCodePin: f.claudeCodePin,
 		RoleReferences: references, SkipAgentModels: f.skipAgentModels, BootRun: bootRun,
 		Log: slog.New(slog.NewTextHandler(stderr, redact.HandlerOptions(&slog.HandlerOptions{Level: slog.LevelWarn}))),
@@ -275,6 +317,8 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 	}
 	img := capabilities.Image{
 		Launch:        invocation,
+		OmpFile:       ompFile,
+		ClaudeFile:    claudeFile,
 		Env:           environ,
 		WorkDir:       workDir,
 		ClaudeRoot:    f.claudeRoot,
@@ -289,10 +333,18 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 		fmt.Fprintf(stderr, "legion probe-image: %v\n", err)
 		return 1
 	}
+	claudeChecked := claudeFile == nil
 	for _, line := range lines {
+		if line.Name == capabilities.ClaudeCode && line.Status == capabilities.StatusPresent {
+			claudeChecked = true
+		}
 		if line.Status == capabilities.StatusUnanswered {
 			noVerdict = append(noVerdict, "capability "+string(line.Name)+": not checked")
 		}
+	}
+	if !claudeChecked && len(noVerdict) == 0 {
+		fmt.Fprintln(stderr, "the selected Claude wrapper did not complete its isolated check")
+		return 1
 	}
 	modelFallback, err := capabilities.ReadModelFallback(ctx, img)
 	if err != nil {
@@ -306,6 +358,14 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 	case err != nil:
 		fmt.Fprintf(stderr, "legion probe-image: Oh My Pi's version not read; the OK line says omp-version=%s: %v\n", bootprobe.OmpVersionUnread, err)
 		ompVersion = bootprobe.OmpVersionUnread
+	}
+	for _, h := range selected {
+		if h.Tool == "omp" && ctx.Err() == nil {
+			if fields := strings.Fields(ompVersion); len(fields) == 0 || fields[0] != h.VersionToken() {
+				fmt.Fprintln(stderr, "legion probe-image: the running Oh My Pi version differs from the selected client")
+				return 1
+			}
+		}
 	}
 	sessionFlags, err := capabilities.ReadOmpSessionFlags(ctx, img)
 	switch {
@@ -324,7 +384,7 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 			return 1
 		}
 	}
-	roleImage := capabilities.Image{Launch: invocation, Env: environ, WorkDir: workDir}
+	roleImage := capabilities.Image{Launch: invocation, OmpFile: ompFile, Env: environ, WorkDir: workDir}
 	code, overlaysNoVerdict := checkRoleOverlays(ctx, f.roleOverlays, func(value, alone []string) (string, error) {
 		overlays := append(capabilities.OverlayEntries(envValue(environ, "PI_CONFIG_FILES")), value...)
 		return capabilities.CheckOverlays(ctx, roleImage, overlays, alone)
@@ -355,6 +415,9 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 	var marks []string
 	if f.virtualWorkspace {
 		marks = append(marks, bootprobe.VwsdRunnableMark)
+	}
+	if len(checkedClients) > 0 {
+		marks = append(marks, bootprobe.ClientMark(checkedClients))
 	}
 	_, _ = fmt.Fprintln(stdout, bootprobe.OKLine(omp, expected, sessionStorage, agentModels, checked, modelFallback, ompVersion, sessionFlags.SessionID, sessionFlags.ResumeInCWD, marks...))
 	return 0

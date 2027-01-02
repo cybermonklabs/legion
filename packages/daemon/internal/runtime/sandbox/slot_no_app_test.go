@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -498,10 +500,19 @@ func TestALaunchOfADroppedRoleBuildsThePodWithoutItsOwnSlot(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
 	dropped := claim.Token("legion-legion-legion-208-auditor")
-	loc := g.spawn(testSpec(t, dropped, "auditor", testTree))
-	pod := g.pod(loc.Sandbox.Name)
+	g.launcher(dropped)
+	loc, err := g.r.Spawn(g.ctx, testSpec(t, dropped, "auditor", testTree))
+	name := SandboxName(dropped)
+	secret := roleSecretName(name, "auditor")
+	if !errors.Is(err, runtime.ErrNoProcessStarted) || !apierrors.IsNotFound(err) || !strings.Contains(err.Error(), secret) || loc.Sandbox != nil {
+		t.Fatalf("dropped slot returned %v, %v, want missing launcher credential and no process", loc.Sandbox, err)
+	}
+	if g.secret(secret) != nil || commandsOf(g.sent(dropped)) != "" {
+		t.Fatal("dropped slot received credentials or a launcher command")
+	}
+	pod := g.pod(name)
 	if pod == nil {
-		t.Fatalf("the launch of a dropped role built no pod %s", loc.Sandbox.Name)
+		t.Fatalf("missing built pod %s", name)
 	}
 	if got := builtRoles(pod.Spec); slices.Contains(got, "auditor") {
 		t.Errorf("the pod's slots = %v, want no auditor slot: its role names no App", got)

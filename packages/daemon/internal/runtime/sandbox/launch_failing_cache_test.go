@@ -132,8 +132,8 @@ func TestAClaimWhoseRepositoryCacheFailsFailsItsLaunchAndTakesTheEndOfItsRound(t
 		t.Fatalf("PodUpdateEnded = %v, want the round's end taken", err)
 	}
 	got := machine.Claim()
-	if got.State != supervise.StateExhausted || got.UpdateRound != "" {
-		t.Fatalf("claim = state %s, round %q; want exhausted, its launch failures run out, and in no round", got.State, got.UpdateRound)
+	if got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Locator != nil || got.UpdateRound != "" {
+		t.Fatalf("cache failure left state %s, %d launch failures, locator present %t, round %q", got.State, got.Budgets.LaunchFailures, got.Locator != nil, got.UpdateRound)
 	}
 }
 

@@ -57,20 +57,24 @@ func (d *Launchers) orderSession(token claim.Token, podUID string, generation ui
 	if !slices.Contains(session.orders, order) {
 		return nil, "", fmt.Errorf("%w: %s", runtime.ErrOrderNotTaken, order)
 	}
-	conversation := session.agent().Session
-	if conversation == "" {
+	agent, ok := session.agent(generation)
+	conversation := agent.Session
+	if !ok || conversation == "" {
 		return nil, "", runtime.ErrAgentNotOpen
 	}
 	return session, conversation, nil
 }
 
-func (s *Session) agent() shimwire.LauncherAgent {
+func (s *Session) agent(generation uint64) (shimwire.LauncherAgent, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state.Child == nil || s.state.Child.Agent == nil {
-		return shimwire.LauncherAgent{}
+	if !s.currentStateLocked() || s.state.Child == nil || s.state.Child.Generation != generation {
+		return shimwire.LauncherAgent{}, false
 	}
-	return *s.state.Child.Agent
+	if s.state.Child.Agent == nil {
+		return shimwire.LauncherAgent{}, true
+	}
+	return *s.state.Child.Agent, true
 }
 
 func giveOrder[A interface{ Validate() error }](ctx context.Context, d *Launchers, session *Session,

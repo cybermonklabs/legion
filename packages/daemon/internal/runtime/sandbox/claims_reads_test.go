@@ -125,14 +125,15 @@ func TestThePodStoreHoldsTheProjectsPodsEachWithItsWholeIssue(t *testing.T) {
 	})
 	for _, tc := range []struct {
 		name       string
+		uid        string
 		stored     bool
 		issue      string
 		controller bool
 	}{
-		{name: "legion-legion-legion-208", stored: true, issue: testTree},
-		{name: "legion-legion-long", stored: true, issue: longIssue},
-		{name: "legion-legion-controller", stored: true, controller: true},
-		{name: "legion-cache-acme-widgets", stored: true},
+		{name: "legion-legion-legion-208", uid: "uid-208", stored: true, issue: testTree},
+		{name: "legion-legion-long", uid: "uid-long", stored: true, issue: longIssue},
+		{name: "legion-legion-controller", uid: "uid-controller", stored: true, controller: true},
+		{name: "legion-cache-acme-widgets", uid: "uid-cache", stored: true},
 		{name: "legion-other-other-1"},
 	} {
 		pod := g.r.storedPod(tc.name)
@@ -142,6 +143,9 @@ func TestThePodStoreHoldsTheProjectsPodsEachWithItsWholeIssue(t *testing.T) {
 		}
 		if pod == nil {
 			continue
+		}
+		if string(pod.UID) != tc.uid {
+			t.Errorf("the pod store returned %s for %s, want %s", pod.UID, tc.name, tc.uid)
 		}
 		issue, provisioned := podIssue(pod)
 		kind, _ := podKindOf(pod.Labels)

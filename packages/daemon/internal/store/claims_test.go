@@ -702,6 +702,21 @@ func TestAClaimWithNothingOptionalRoundTripsAsNothing(t *testing.T) {
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
+// These fixtures model a caller that kept the pre-change owner. Only a
+// successful commit supplies the revision for its next write.
+func putOwnerChange(ctx context.Context, st *Store, prior supervise.Claim, next *supervise.Claim) (bool, error) {
+	over, err := st.PutClaim(supervise.WithClaimTransition(ctx, prior), *next)
+	if err != nil {
+		return false, err
+	}
+	row, found, err := st.ReadClaim(ctx, next.Token)
+	if err != nil || !found || row.Generation != next.Generation || row.Session != next.Session || row.SessionFile != next.SessionFile {
+		return false, runtime.ErrHarnessUnconfirmed
+	}
+	next.OwnerRevision = row.OwnerRevision
+	return over, nil
+}
+
 func TestPutClaimOverwritesTheClaimItNames(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -717,7 +732,7 @@ func TestPutClaimOverwritesTheClaimItNames(t *testing.T) {
 	second.Locator = nil
 	second.Budgets = supervise.Budgets{}
 	second.UncertainStreak = 0
-	if _, err := store.PutClaim(ctx, second); err != nil {
+	if _, err := putOwnerChange(ctx, store, first, &second); err != nil {
 		t.Fatalf("put claim again: %v", err)
 	}
 
@@ -736,8 +751,9 @@ func TestAClaimsWakePlaceSurvivesItsWritesAndAnOldReleasesWriteDropsIt(t *testin
 		t.Fatal(err)
 	}
 	sameClaim(t, onlyClaim(t, st), want)
+	ownerBefore := want
 	want.State, want.Generation = supervise.StateLaunching, want.Generation+1
-	if _, err := st.PutClaim(ctx, want); err != nil {
+	if _, err := putOwnerChange(ctx, st, ownerBefore, &want); err != nil {
 		t.Fatal(err)
 	}
 	sameClaim(t, onlyClaim(t, st), want)
@@ -888,8 +904,9 @@ func TestAClaimsAgentResumeGenerationRoundTrips(t *testing.T) {
 	}
 	sameClaim(t, onlyClaim(t, store), want)
 
+	ownerBefore := want
 	want.SessionFile, want.AgentResumeGeneration = "/state/sessions/implementer.jsonl", 0
-	if _, err := store.PutClaim(ctx, want); err != nil {
+	if _, err := putOwnerChange(ctx, store, ownerBefore, &want); err != nil {
 		t.Fatalf("put claim again: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
@@ -1301,8 +1318,9 @@ func TestTheRepositoryAClaimsProcessWorksRoundTrips(t *testing.T) {
 		sameClaim(t, onlyClaim(t, store), want)
 	}
 
+	ownerBefore := want
 	want.Locator, want.WorkingRepository = nil, nil
-	if _, err := store.PutClaim(ctx, want); err != nil {
+	if _, err := putOwnerChange(ctx, store, ownerBefore, &want); err != nil {
 		t.Fatalf("put claim with no process: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
@@ -1618,7 +1636,7 @@ func TestAClaimsEnrollmentRoundTrips(t *testing.T) {
 	if len(claims) != 1 || claims[0].Enrollment == nil || *claims[0].Enrollment != *c.Enrollment {
 		t.Fatalf("read back %+v", claims)
 	}
-	c.Enrollment = nil
+	supervise.ClearEnrollment(&c)
 	if _, err := s.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
@@ -1633,10 +1651,11 @@ func TestAClaimsPodSessionRegistrationRoundTripsIndependentlyOfEnrollment(t *tes
 	ctx := context.Background()
 	s := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-implementer")
+	ownerBefore := c
 	for _, marker := range []string{"", c.Locator.Incarnation, "an-older-incarnation", ""} {
 		c.PodSessionRegistered = marker
 		c.Enrollment = &supervise.Enrollment{ID: "enr-1", Incarnation: c.Locator.Incarnation}
-		if _, err := s.PutClaim(ctx, c); err != nil {
+		if _, err := putOwnerChange(ctx, s, ownerBefore, &c); err != nil {
 			t.Fatal(err)
 		}
 		sameClaim(t, onlyClaim(t, s), c)
@@ -1644,6 +1663,7 @@ func TestAClaimsPodSessionRegistrationRoundTripsIndependentlyOfEnrollment(t *tes
 		if _, err := s.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)
 		}
+		c.RetiringEnrollment = nil
 		sameClaim(t, onlyClaim(t, s), c)
 		var stored *string
 		if err := s.pool.QueryRow(ctx, `select agent_secrets_registered_incarnation from claims where token = $1`, string(c.Token)).Scan(&stored); err != nil {
@@ -1652,6 +1672,10 @@ func TestAClaimsPodSessionRegistrationRoundTripsIndependentlyOfEnrollment(t *tes
 		if marker == "" && stored != nil || marker != "" && (stored == nil || *stored != marker) {
 			t.Fatalf("marker %q stored as %v, want empty as NULL and nonempty unchanged", marker, stored)
 		}
+		// Each seed may have an arbitrary previous marker. A snapshot in
+		// the same generation cannot install a different registration.
+		ownerBefore = c
+		c.Generation++
 	}
 }
 
@@ -1716,13 +1740,14 @@ func TestIssueRunsElsewhereNamesOnlyAClaimOfAnotherTreeThatHoldsAProcess(t *test
 	locator := implementer.Locator
 	put := func(state supervise.ClaimState, withLocator bool) {
 		t.Helper()
+		ownerBefore := implementer
 		implementer.State, implementer.Locator = state, nil
 		if withLocator {
 			implementer.Locator = locator
 		} else {
 			implementer.ProcessEnded = supervise.EndedProcess{}
 		}
-		if _, err := store.PutClaim(ctx, implementer); err != nil {
+		if _, err := putOwnerChange(ctx, store, ownerBefore, &implementer); err != nil {
 			t.Fatalf("put %s %s: %v", implementer.Token, state, err)
 		}
 	}
@@ -2024,9 +2049,10 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 	}
 	whole(t, dead, "after a write that kept the generation")
 
+	ownerBefore := worker
 	worker.Generation++
 	worker.State = supervise.StateLaunching
-	if _, err := st.PutClaim(ctx, worker); err != nil {
+	if _, err := putOwnerChange(ctx, st, ownerBefore, &worker); err != nil {
 		t.Fatalf("record the launch that replaced the worker's process: %v", err)
 	}
 	none(t, "after the launch that replaced the process that made it")
@@ -2051,9 +2077,10 @@ func TestAnActivityReportOfALaunchThatIsGoneIsRefused(t *testing.T) {
 		t.Fatalf("put claim: %v", err)
 	}
 	old := c.Generation
+	ownerBefore := c
 	c.Generation++
 	c.State = supervise.StateLaunching
-	if _, err := store.PutClaim(ctx, c); err != nil {
+	if _, err := putOwnerChange(ctx, store, ownerBefore, &c); err != nil {
 		t.Fatalf("record the launch that replaced the process: %v", err)
 	}
 
@@ -2349,11 +2376,12 @@ func TestAClaimWriteWithAProcessRecordsItsLaunchOnce(t *testing.T) {
 	}
 	put := func(what string, generation uint64, state supervise.ClaimState, withLocator bool, want ...string) {
 		t.Helper()
+		ownerBefore := c
 		c.Generation, c.State, c.Locator = generation, state, nil
 		if withLocator {
 			c.Locator = locator
 		}
-		if _, err := store.PutClaim(ctx, c); err != nil {
+		if _, err := putOwnerChange(ctx, store, ownerBefore, &c); err != nil {
 			t.Fatalf("%s: put the claim: %v", what, err)
 		}
 		if got := launches(); !slices.Equal(got, want) {
@@ -2414,8 +2442,9 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 	mark(at.Add(-time.Minute), next)
 	read(next, true)
 
+	ownerBefore := c
 	c.State, c.Locator = supervise.StateQueued, nil
-	if _, err := st.PutClaim(ctx, c); err != nil {
+	if _, err := putOwnerChange(ctx, st, ownerBefore, &c); err != nil {
 		t.Fatal(err)
 	}
 	read(time.Time{}, false)

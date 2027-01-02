@@ -184,11 +184,12 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 		if !ok {
 			return bootprobe.ImageReport{}, fmt.Errorf("the image probe needs the Agent Sandbox runtime, not %T", rt)
 		}
-		live := func() (bootprobe.ImageReport, error) { return sandboxed.ProbeImage(ctx, boot.probe) }
+		prober := sandboxed.BootProber()
+		live := func() (bootprobe.ImageReport, error) { return prober.ProbeImage(ctx, boot.probe) }
 		if verdictFile == "" {
 			return live()
 		}
-		digest, err := sandboxed.ProbeInputDigest(boot.probe)
+		digest, err := prober.ProbeInputDigest(boot.probe)
 		if err != nil {
 			reads.opts.Log.Warn("daemon: running the worker image probe; could not fingerprint the rendered probe", "error", err)
 			return live()
@@ -199,6 +200,11 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 		p.probe = o.probe
 	}
 	return nil
+}
+
+func (s specs) HarnessBackend(ctx context.Context, c supervise.Claim) (runtime.Backend, error) {
+	role, err := s.resolveRole(ctx, c)
+	return runtime.Backend(role.def.Backend), err
 }
 
 type sandboxBoot struct {
@@ -468,14 +474,14 @@ func secretsBrokerClient() *http.Client {
 
 type brokerEnroller struct{ client *cipher.Client }
 
-func (b brokerEnroller) Enroll(ctx context.Context, e supervise.PodEnrollment) (string, error) {
+func (b brokerEnroller) Enroll(ctx context.Context, e supervise.PodEnrollment) (supervise.EnrollmentResult, error) {
 	enrolled, err := b.client.Enroll(ctx, cipher.PodEnrollment{
 		PodUID: e.PodUID, Slot: e.Slot, Thumbprint: e.Thumbprint, PodToken: e.PodToken, Session: e.Session, Claim: e.Claim,
 	})
 	if err != nil {
-		return "", err
+		return supervise.EnrollmentResult{Refused: cipher.EnrollmentRefused(err)}, err
 	}
-	return enrolled.ID, nil
+	return supervise.EnrollmentResult{ID: enrolled.ID, Created: enrolled.Created}, nil
 }
 
 func (b brokerEnroller) Revoke(ctx context.Context, id string) error { return b.client.Revoke(ctx, id) }

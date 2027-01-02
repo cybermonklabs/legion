@@ -181,6 +181,15 @@ func markOps(s *sandbox, m templateMark, decision markWrite) []jsonPatchOp {
 	default:
 		ops = append(ops, jsonPatchOp{Op: "add", Path: markCounterPath, Value: counter})
 	}
+	if s.mode() == modeSuspended && s.rebuildingGuest() {
+		original := s.Annotations[guestRebuild]
+		receipt := s.suspensionReceipt(original, s.Generation)
+		if original != "" && s.Annotations[launcherImageAnnotation] == receipt {
+			ops = append(ops,
+				jsonPatchOp{Op: "test", Path: guestProgressPath(), Value: receipt},
+				jsonPatchOp{Op: "replace", Path: guestProgressPath(), Value: s.suspensionReceipt(original, s.Generation+1)})
+		}
+	}
 	return ops
 }
 
@@ -189,7 +198,7 @@ func markFence(s *sandbox, m templateMark, removal bool) []jsonPatchOp {
 	if m.counted {
 		ops = append(ops, jsonPatchOp{Op: "test", Path: markCounterPath, Value: m.seqText})
 	}
-	if !m.counted || removal {
+	if !m.counted || removal || s.Labels[labelPool] == poolGuest {
 		ops = append(ops, jsonPatchOp{Op: "test", Path: "/metadata/resourceVersion", Value: s.ResourceVersion})
 	}
 	return ops

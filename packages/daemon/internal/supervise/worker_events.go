@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
@@ -229,6 +230,9 @@ func (m *Machine) withOwedEvents(write func(context.Context) error) func(context
 	}
 	return func(ctx context.Context) error {
 		err := m.deps.WorkerEventsWith(ctx, events, write)
+		if errors.Is(err, runtime.ErrHarnessRetirementChanged) || runtime.HarnessRetirementFrom(ctx) != nil && errors.Is(err, pg.ErrCommitOutcomeUnknown) {
+			return err
+		}
 		if err != nil && writeFailureOf(err) == WriteOwed {
 			return err
 		}

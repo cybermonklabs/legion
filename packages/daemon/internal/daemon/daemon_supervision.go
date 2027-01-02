@@ -170,12 +170,21 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	draining, endDrain := context.WithCancel(background)
 	tokens := api.NewBootTokens(st)
 	sup := newSupervisor(supervising, st, p.project, cfg.Project, cfg.StateDir, log)
+	tokens.Watch = sup.watchHarness
+	tokens.Serving = sup.servingBoot
+	tokens.WatchIncumbent = sup.watchIncumbent
+	tokens.WithSocketClaim = st.WithSocketClaim
+	tokens.Published = sup.publishedBoot
 	sup.beforeDecision = p.beforeDecision
 	sup.claimCall = p.claimCall
 	hello := sup.helloResolver(tokens, cfg.WorkerRPCTimeout)
 	listener, err := stream.Listen(draining, p.stream,
 		hello, stream.Options{
 			RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes,
+			AwaitHarness: sup.awaitingHarness,
+			BindHello: func(ctx context.Context, boot string, owner claim.Token, generation uint64, disconnect func()) (func() bool, func(), *runtime.HelloPermit) {
+				return tokens.BindHello(pg.Worker(ctx, pg.ClassSupervise), boot, owner, generation, disconnect)
+			},
 			RecordTaskScopeEnd:            sup.recordTaskScopeEnd,
 			NegotiateModelTotalsOnConnect: true,
 		})
@@ -222,7 +231,10 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	gated.codexIssues, gated.podTries = p.codexIssues, p.podTriesStopped
 	sup.deps = supervise.Deps{
 		Runtime:           rt,
+		AllowHarnessBoot:  tokens.AllowHarnessBoot,
 		Conns:             conns,
+		SocketPermit:      listener.SocketPermit,
+		WithSocketClaim:   st.WithSocketClaim,
 		Store:             pruning(gated, runtime.SecretsDir(cfg.StateDir), log),
 		CheckProcessStart: p.checkProcessStart,
 		OrderProcessStart: p.orderProcessStart,
@@ -242,6 +254,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		RoleCommits:             roleCommits(cfg.Deployment(), planRole),
 		CommentReviews:          cfg.Projects[cfg.Project].CommentReviews,
 		Secrets:                 p.secretsEnroller,
+		EnrollmentReceipt:       st.EnrollmentReceipt,
 		Registrar:               p.secretsRegistrar,
 		StepStands:              p.stepStands,
 		RecordStartFailure:      p.recordStartFailure,
@@ -481,6 +494,9 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	for _, token := range unfinished {
 		m, ok := s.supervisor.Machine(token)
 		if !ok {
+			continue
+		}
+		if m.Published().Handoff != nil {
 			continue
 		}
 		if _, err := s.recoverUnfinishedTaskProcess(starting, m, false); err != nil {

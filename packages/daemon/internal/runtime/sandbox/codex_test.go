@@ -40,6 +40,10 @@ func TestCodexSandboxRendersPrivateKeptHomeAndNoOhMyPiResume(t *testing.T) {
 	opts.ListenerBroker = true
 	opts.Pod.Env["CODEX_HOME"] = "/standalone"
 	opts.Pod.Env["AGENT_SESSION_OMP_ID"] = "standalone"
+	opts.Pod.Env["LEGION_HARNESS_OMP_VERSION"] = "1.2.3"
+	opts.Pod.Env["LEGION_HARNESS_OMP_SHA256"] = strings.Repeat("a", 64)
+	opts.Pod.Env["LEGION_HARNESS_CLAUDE_VERSION"] = "2.1.311"
+	opts.Pod.Env["LEGION_HARNESS_CLAUDE_SHA256"] = strings.Repeat("b", 64)
 	r, err := configure(opts)
 	if err != nil {
 		t.Fatal(err)
@@ -55,6 +59,10 @@ func TestCodexSandboxRendersPrivateKeptHomeAndNoOhMyPiResume(t *testing.T) {
 	home := "/legion/scratch/state/implementer/codex/" + string(token) + "/1"
 	l := launchOf(t, r, spec)
 	start := launcherCommand(l, r)
+	if l.selectedHarness("OMP") || l.selectedHarness("CLAUDE") ||
+		slices.ContainsFunc(start.Env, func(e string) bool { return strings.HasPrefix(e, "LEGION_HARNESS_") }) {
+		t.Fatal("a different role's executable selection was applied to native Codex")
+	}
 	wantNoDispatchToken(t, "a Codex launch", start)
 	work := filepath.Join(filepath.Dir(home), "work")
 	if got := startEnv(start)[runtime.CodexWorkDirectoryVariable]; got != work {

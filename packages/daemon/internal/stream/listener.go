@@ -38,6 +38,8 @@ type LauncherHandler interface {
 
 const defaultLauncherWait = 30 * time.Second
 
+type HelloBinding func(context.Context, string, claim.Token, uint64, func()) (valid func() bool, release func(), permit *runtime.HelloPermit)
+
 type Options struct {
 	RPCTimeout   time.Duration
 	LauncherWait time.Duration
@@ -45,6 +47,8 @@ type Options struct {
 	Listen       func(network, address string) (net.Listener, error)
 	Modes        paneuser.Modes
 
+	AwaitHarness                  func(string) *runtime.HelloPermit
+	BindHello                     HelloBinding
 	RecordTaskScopeEnd            func(context.Context, claim.Token, uint64, int) error
 	NegotiateModelTotalsOnConnect bool
 }
@@ -59,6 +63,8 @@ type Listener struct {
 	events            *eventQueue
 	mu                sync.Mutex
 	conns             map[claim.Token]*Conn
+	opening           map[claim.Token]*runtime.HelloPermit
+	publication       sync.RWMutex
 	accepted          map[net.Conn]struct{}
 	registered        chan struct{}
 	closed            bool
@@ -70,6 +76,8 @@ type Listener struct {
 	narrowed          bool
 	registrations     uint64
 
+	awaitHarness                  func(string) *runtime.HelloPermit
+	bindHello                     HelloBinding
 	recordTaskScopeEnd            func(context.Context, claim.Token, uint64, int) error
 	negotiateModelTotalsOnConnect bool
 
@@ -126,6 +134,8 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 		launcherWait:      launcherWait,
 		started:           time.Now(),
 
+		awaitHarness:                  opts.AwaitHarness,
+		bindHello:                     opts.BindHello,
 		recordTaskScopeEnd:            opts.RecordTaskScopeEnd,
 		negotiateModelTotalsOnConnect: opts.NegotiateModelTotalsOnConnect,
 	}
@@ -182,6 +192,17 @@ func (l *Listener) SetLauncherResolver(resolver LauncherResolver) {
 			"without", time.Since(l.started).Round(time.Millisecond), "hellos", l.launcherWaits)
 		l.launcherWaits = 0
 	}
+}
+
+// SocketPermit identifies the installed or opening connection. An ordinary
+// launch can publish its first locator while the acknowledgment is in flight.
+func (l *Listener) SocketPermit(token claim.Token) *runtime.HelloPermit {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if c := l.conns[token]; c != nil {
+		return c.permit
+	}
+	return l.opening[token]
 }
 
 func (l *Listener) Conn(c claim.Token) (runtime.Conn, bool) {
@@ -329,10 +350,15 @@ func (l *Listener) serve(nc net.Conn) {
 		})
 	}
 	conn.read(src)
+	if conn.releaseHello != nil {
+		conn.releaseHello()
+	}
 	conn.finish()
 	l.mu.Lock()
-	l.events.push(Closed{Claim: conn.claim})
-	delete(l.conns, conn.claim)
+	if l.conns[conn.claim] == conn {
+		l.events.push(Closed{Claim: conn.claim})
+		delete(l.conns, conn.claim)
+	}
 	l.mu.Unlock()
 }
 
@@ -397,6 +423,11 @@ func (l *Listener) hello(nc net.Conn, src *bufio.Reader) (*Conn, LauncherHandler
 		return nil, nil, ""
 	}
 	token, generation, stale, known, err := l.resolve(hello.BootToken)
+	if !known && !stale && errors.Is(err, runtime.ErrHarnessUnconfirmed) && l.awaitHarness != nil {
+		if p := l.awaitHarness(hello.BootToken); p != nil {
+			return nil, nil, l.acknowledgeReadiness(nc, p, deadline)
+		}
+	}
 	switch {
 	case l.isNarrowed():
 		l.log.Info("worker-stream: the daemon's stop began while a hello's boot token was resolved; the shim redials the next daemon")
@@ -409,7 +440,21 @@ func (l *Listener) hello(nc net.Conn, src *bufio.Reader) (*Conn, LauncherHandler
 	case stale:
 		return nil, nil, "stale worker generation"
 	}
-	conn, reason := l.register(nc, token, generation, hello)
+	var permit *runtime.HelloPermit
+	var valid func() bool
+	var release func()
+	if l.bindHello != nil {
+		ctx, cancel := context.WithDeadline(context.Background(), deadline)
+		defer cancel()
+		valid, release, permit = l.bindHello(ctx, hello.BootToken, token, generation, func() { _ = nc.Close() })
+		if valid == nil || release == nil {
+			return nil, nil, "missing stream authorization"
+		}
+	}
+	conn, reason := l.register(nc, token, generation, hello, valid, release, permit, deadline)
+	if conn == nil && release != nil {
+		release()
+	}
 	return conn, nil, reason
 }
 
@@ -452,33 +497,145 @@ func (l *Listener) awaitLauncherResolver(deadline time.Time) (LauncherResolver, 
 	}
 }
 
-func (l *Listener) register(nc net.Conn, token claim.Token, generation uint64, hello shimwire.Hello2) (*Conn, string) {
+// Let the authenticated client start its retained executable. Nothing on this
+// manager's final state revokes the observation and forces normal resolution
+// on the next connection. Only this session is held during the bounded write.
+func (l *Listener) acknowledgeReadiness(nc net.Conn, p *runtime.HelloPermit, deadline time.Time) string {
+	if p.Revoked == nil || nc.SetWriteDeadline(deadline) != nil {
+		return "unavailable during readiness"
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	acknowledged := false
+	if !p.UseContext(ctx, p.Claim, p.Generation, func() {
+		l.publication.RLock()
+		defer l.publication.RUnlock()
+		l.mu.Lock()
+		available := !l.closed && !l.narrowed && l.conns[p.Claim] == nil
+		l.mu.Unlock()
+		if available {
+			acknowledged = shimwire.NewWriter(nc).WriteFrame(shimwire.HelloAck{TurnEndAcks: true}) == nil
+		}
+	}) || !acknowledged {
+		return "readiness acknowledgement failed"
+	}
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	select {
+	case <-p.Revoked.Done():
+	case <-timer.C:
+	}
+	return ""
+}
+
+func (l *Listener) register(nc net.Conn, token claim.Token, generation uint64, hello shimwire.Hello2, valid func() bool, release func(), permit *runtime.HelloPermit, deadline time.Time) (*Conn, string) {
 	var identity *AgentSecretsIdentity
 	if hello.AgentSecrets != nil {
 		identity = &AgentSecretsIdentity{Thumbprint: hello.AgentSecrets.Thumbprint, PodToken: hello.AgentSecrets.PodToken}
 	}
+	// Reserve just this claim. Neither the listener lock nor a call back
+	// into the owner through valid may span admitted socket I/O.
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	if l.closed || l.narrowed {
+		l.mu.Unlock()
 		return nil, ""
 	}
-	if _, bound := l.conns[token]; bound {
+	_, opening := l.opening[token]
+	if old := l.conns[token]; !opening && old != nil && old.permit.Displaced() {
+		// The revocation callback closes only the old socket. Its reader
+		// checks pointer identity before removing an installed connection.
+		delete(l.conns, token)
+		l.events.push(Closed{Claim: token})
+	}
+	if _, bound := l.conns[token]; bound || opening {
+		l.mu.Unlock()
 		return nil, "already bound to a live stream"
 	}
+	if l.opening == nil {
+		l.opening = make(map[claim.Token]*runtime.HelloPermit)
+	}
+	l.opening[token] = permit
+	l.mu.Unlock()
+	defer func() {
+		l.mu.Lock()
+		if l.opening[token] == permit {
+			delete(l.opening, token)
+		}
+		l.mu.Unlock()
+	}()
 	if err := nc.SetReadDeadline(time.Time{}); err != nil {
 		return nil, "connection closed before hello_ack"
 	}
 	conn := newConn(nc, token, l.timeout, l.log, l.events)
 	conn.recordTaskScopeEnd = l.recordTaskScopeEnd
-	l.registrations++
-	conn.seq, conn.generation, conn.modelTotals = l.registrations, generation, hello.ModelTotals
-	if err := conn.writer.WriteFrame(shimwire.HelloAck{RecordTaskScopeEnd: l.recordTaskScopeEnd != nil, TurnEndAcks: true}); err != nil {
+	guarded := permit != nil && permit.Open != nil
+	if !guarded && valid != nil && !valid() {
+		return nil, "stream authorization expired before acknowledgment"
+	}
+	var writeErr error
+	installed := false
+	install := func() {
+		// Narrow either sees this connection installed or prevents the first
+		// acknowledgment byte. Concurrent claims share the read side only.
+		l.publication.RLock()
+		defer l.publication.RUnlock()
+		if l.isNarrowed() || l.isClosed() {
+			return
+		}
+		if writeErr = nc.SetWriteDeadline(deadline); writeErr != nil {
+			return
+		}
+		if writeErr = shimwire.NewWriter(nc).WriteFrame(shimwire.HelloAck{RecordTaskScopeEnd: l.recordTaskScopeEnd != nil, TurnEndAcks: true}); writeErr != nil {
+			return
+		}
+		// Incumbents have no launcher lock. Check serving ownership again
+		// after the acknowledgment and before publishing the connection.
+		if permit != nil && permit.Publish != nil {
+			if !permit.Publish() {
+				return
+			}
+		} else if (permit == nil || permit.Incumbent) && valid != nil && !valid() {
+			return
+		}
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if l.closed || l.narrowed {
+			return
+		}
+		l.registrations++
+		conn.seq, conn.generation, conn.modelTotals = l.registrations, generation, hello.ModelTotals
+		if release != nil {
+			conn.releaseHello = sync.OnceFunc(release)
+		}
+		conn.permit = permit
+		l.conns[token] = conn
+		delete(l.opening, token)
+		l.events.push(Hello{Claim: token, Generation: generation, AgentSecrets: identity, TurnEnds: hello.TurnEnds, Permit: permit})
+		close(l.registered)
+		l.registered = make(chan struct{})
+		installed = true
+	}
+	var admitted bool
+	if guarded {
+		admitted = permit.Open(install)
+	} else {
+		admitted = permit.Use(token, generation, install)
+	}
+	if !admitted {
+		if installed {
+			// The acknowledgment and installation already happened. Retire
+			// the exact socket and let serve perform its normal removal.
+			conn.closeSocket()
+			return conn, ""
+		}
+		return nil, "launcher revoked before registration"
+	}
+	if writeErr != nil {
 		return nil, "connection closed before hello_ack"
 	}
-	l.conns[token] = conn
-	l.events.push(Hello{Claim: token, Generation: generation, AgentSecrets: identity, TurnEnds: hello.TurnEnds})
-	close(l.registered)
-	l.registered = make(chan struct{})
+	if !installed {
+		return nil, "stream authorization expired before acknowledgment"
+	}
 	return conn, ""
 }
 
@@ -495,12 +652,20 @@ func (l *Listener) isNarrowed() bool {
 }
 
 func (l *Listener) Narrow(keep func(claim.Token) bool) {
+	l.publication.Lock()
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	l.narrowed = true
-	for token, conn := range l.conns {
-		if !keep(token) {
-			_ = conn.nc.Close()
+	installed := make([]*Conn, 0, len(l.conns))
+	for _, conn := range l.conns {
+		installed = append(installed, conn)
+	}
+	l.mu.Unlock()
+	l.publication.Unlock()
+	// No ordinary registration can follow this snapshot. Run external
+	// callbacks without holding either listener lock or an owner gate.
+	for _, conn := range installed {
+		if !keep(conn.claim) {
+			conn.closeSocket()
 		}
 	}
 }
@@ -513,11 +678,26 @@ func (l *Listener) shutdown() {
 	if l.ln != nil {
 		l.ln.Close()
 	}
+	// Release installed sockets outside the listener lock. Admission may
+	// itself be checking the listener, and the reader can finish concurrently.
+	releases := make([]func(), 0, len(l.conns))
+	for _, c := range l.conns {
+		if c.releaseHello != nil {
+			releases = append(releases, c.releaseHello)
+		}
+	}
+	pending := make([]net.Conn, 0, len(l.accepted))
 	for nc := range l.accepted {
-		nc.Close()
+		pending = append(pending, nc)
 	}
 	close(l.shut)
 	l.mu.Unlock()
+	for _, release := range releases {
+		release()
+	}
+	for _, nc := range pending {
+		_ = nc.Close()
+	}
 	l.wg.Wait()
 	l.events.close()
 }

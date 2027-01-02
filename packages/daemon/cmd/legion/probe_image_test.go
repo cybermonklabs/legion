@@ -1038,3 +1038,42 @@ func TestProbeImageRefusesThePodsOwnTestDatabaseItCannotStartInTheBootRun(t *tes
 		t.Errorf("probe-image --test-postgres in the boot run over an image whose PATH holds no legion-testpg = %d, stdout %q, stderr %q; want exit 1 naming the pod's own test database and no OK line", code, stdout, stderr)
 	}
 }
+
+//nolint:paralleltest // inImage sets the environment and working directory for the whole process.
+func TestProbeImageRefusesAnOverrideOfTheSelectedClient(t *testing.T) {
+	omp := imageOmp(t)
+	image := inImage(t, thisBinarysContract, omp)
+	t.Setenv("LEGION_HARNESS_OMP_VERSION", "18.1.0")
+	t.Setenv("LEGION_HARNESS_OMP_SHA256", strings.Repeat("a", 64))
+	if code, _, stderr := probeImage(image.flags("--omp", omp)...); code != 1 || !strings.Contains(stderr, "--omp cannot override the selected Oh My Pi release") {
+		t.Fatalf("an explicit path bypassed the selected client or failed for another reason, exit %d, %s", code, stderr)
+	}
+}
+
+//nolint:paralleltest // inImage sets the process environment and working directory.
+func TestProbeImageCannotClaimARecordedDefaultForASelectedBuild(t *testing.T) {
+	omp := imageOmp(t)
+	image := inImage(t, thisBinarysContract, omp)
+	t.Setenv("LEGION_HARNESS_OMP_VERSION", "18.18.6")
+	t.Setenv("LEGION_HARNESS_OMP_SHA256", strings.Repeat("a", 64))
+	t.Setenv("LEGION_HARNESS_RECORDED_OMP", "1")
+	t.Setenv("LEGION_ROLE", "tester")
+	code, stdout, stderr := probeImage(image.flags()...)
+	if code != 1 || strings.Contains(stdout, bootprobe.OKPrefix) || !strings.Contains(stderr, "requires a prepared executable") {
+		t.Fatalf("the installed client cannot prove an explicit selection, exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+//nolint:paralleltest // inImage sets the process environment and working directory.
+func TestProbeImageCannotPrepareClientsOnBehalfOfAManagedRole(t *testing.T) {
+	image := inImage(t, thisBinarysContract, imageOmp(t))
+	t.Setenv("LEGION_GENERATION", "1")
+	t.Setenv("LEGION_ROLE", "tester")
+	t.Setenv("LEGION_HARNESS_CLAUDE_VERSION", "2.1.311")
+	t.Setenv("LEGION_HARNESS_CLAUDE_SHA256", strings.Repeat("b", 64))
+	t.Setenv("LEGION_HARNESS_CACHE_DIR", "relative")
+	code, stdout, stderr := probeImage(image.flags()...)
+	if code != 1 || strings.Contains(stdout, bootprobe.OKPrefix) || !strings.Contains(stderr, "requires a prepared executable") {
+		t.Fatalf("managed probe entered standalone preparation, exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}

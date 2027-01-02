@@ -543,8 +543,9 @@ func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T)
 	if err != nil {
 		t.Fatalf("first claim = %+v, err %v", first, err)
 	}
+	ownerBefore := first
 	first.State, first.Generation = supervise.StateLaunching, 1
-	if _, err := store.PutClaim(ctx, first); err != nil {
+	if _, err := putOwnerChange(ctx, store, ownerBefore, &first); err != nil {
 		t.Fatal(err)
 	}
 	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
@@ -572,7 +573,7 @@ func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T)
 	if err := store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, releaser); !errors.Is(err, treelifecycle.ErrLifecycleClosed) || releaser.calls != 1 {
 		t.Fatalf("cleanup of epoch %d's reservation once epoch 2 opened = %v after %d releases; want the confirmed cleanup's answer and no second release", lifecycle.Epoch, err, releaser.calls)
 	}
-	second, err := store.AdmitClaim(ctx, c)
+	second, err := store.AdmitClaim(ctx, first)
 	if err != nil || second.OperatorTree {
 		t.Fatalf("reactivated claim = %+v, err %v; want it in the workflow's tree opened again", second, err)
 	}
@@ -609,7 +610,7 @@ func TestAdmissionMovesOnlyARetryToItsIssuesCurrentTree(t *testing.T) {
 	}
 	retry := revived
 	retry.Generation = 1
-	moved, err := store.AdmitClaim(ctx, retry)
+	moved, err := store.AdmitClaim(supervise.WithClaimTransition(ctx, revived), retry)
 	if err != nil || moved.Tree != childIssue || stored(c.Token) != childIssue {
 		t.Fatalf("a launched queued claim re-admitted after its issue moved = %+v, err %v; want it in %s", moved, err, childIssue)
 	}

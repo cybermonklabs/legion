@@ -17,6 +17,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 const childIssue = "LEGION-209"
@@ -348,6 +350,14 @@ func TestOldTreeCleanupKeepsACarriedChildsScopedDiskInItsOwnTree(t *testing.T) {
 					spec.Tree = childIssue
 					spec.KeepIssueVolume = true
 					relabel := launchOf(t, c.r, spec)
+					c.clearActions()
+					if moved, err := c.r.ensureSandbox(c.ctx, relabel); !errors.Is(err, runtime.ErrSiblingInUse) || moved != nil || len(c.writes()) != 0 {
+						t.Fatalf("unknown live launcher allowed relabel, sandbox %v, error %v, writes %d", moved, err, len(c.writes()))
+					}
+					c.update(c.pod(c.child), func(p *corev1.Pod) {
+						p.Spec.Containers = []corev1.Container{legacyIssueLauncher()}
+					})
+					c.connect(childToken)
 					s, err := c.r.ensureSandbox(c.ctx, relabel)
 					if err != nil || s == nil || s.UID != before.UID || s.Labels[labelTree] != childIssue {
 						t.Fatalf("the carried child's launch did not relabel the kept Sandbox: %+v, %v", s, err)

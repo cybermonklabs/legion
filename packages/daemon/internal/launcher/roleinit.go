@@ -352,16 +352,17 @@ func (c RoleCover) requiredUnder(root string) []string {
 // environment names, as the shim does (shimwire.PreloadedAgentEnv).
 type RoleInitConfig struct {
 	RoleCover
-	Role       string    `json:"role"`
-	Generation uint64    `json:"generation"`
-	StatusFD   int       `json:"statusFd"`
-	Argv       []string  `json:"argv"`
-	MicroVM    bool      `json:"microVM"`
-	OwnHome    bool      `json:"ownHome,omitempty"`
-	Preloads   bool      `json:"preloads,omitempty"`
-	Stdout     io.Writer `json:"-"`
-	Stderr     io.Writer `json:"-"`
-	launch     roleInitLauncher
+	Role         string    `json:"role"`
+	Generation   uint64    `json:"generation"`
+	StatusFD     int       `json:"statusFd"`
+	Argv         []string  `json:"argv"`
+	MicroVM      bool      `json:"microVM"`
+	OwnHome      bool      `json:"ownHome,omitempty"`
+	HarnessProbe bool      `json:"harnessProbe,omitempty"`
+	Preloads     bool      `json:"preloads,omitempty"`
+	Stdout       io.Writer `json:"-"`
+	Stderr       io.Writer `json:"-"`
+	launch       roleInitLauncher
 }
 
 type roleInitLauncher func(cfg RoleInitConfig) (argv, env []string, err error)
@@ -503,7 +504,8 @@ func checkRoleNamespaces(dir string, launch roleInitLauncher, shim ...string) er
 	}
 	cfg := RoleInitConfig{RoleCover: cover, Role: role, Generation: 1, Argv: shim, launch: launch}
 	var output bytes.Buffer
-	process, err := newRoleProcess(cfg, os.Environ(), &output, &output)
+	env := shimwire.WithoutEnv(os.Environ(), shimwire.PreparedHarnessFDVariable)
+	process, err := newRoleProcess(cfg, env, &output, &output)
 	if err != nil {
 		return fmt.Errorf("role namespaces: %w", err)
 	}
@@ -532,6 +534,9 @@ func roleInitLaunch(cfg RoleInitConfig) (argv, env []string, err error) {
 	argv = append([]string{self, "launcher", RoleInitSubcommand}, cfg.flags()...)
 	if cfg.MicroVM {
 		argv = append(argv, "--"+MicroVMFlag)
+	}
+	if cfg.HarnessProbe {
+		argv = append(argv, "--harness-probe")
 	}
 	if cfg.OwnHome {
 		argv = append(argv, "--"+OwnHomeFlag)

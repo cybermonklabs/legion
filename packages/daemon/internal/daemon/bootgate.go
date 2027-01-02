@@ -67,6 +67,7 @@ type pluginGate struct {
 	workDir         string
 	probeTempDir    string
 	invocation      string
+	ompFile         *os.File
 	prefix          []string
 	timeout         time.Duration
 	expire          func(ctx context.Context) (context.Context, context.CancelFunc)
@@ -701,6 +702,9 @@ func (g pluginGate) run(ctx context.Context, script string, args ...string) (ran
 	job := foreground.Of(g.stdin, g.echo)
 	cmd := exec.CommandContext(attempt, "sh", append([]string{"-c", job.Script(script), "sh"}, args...)...)
 	cmd.Env = environPairs(g.env)
+	if g.ompFile != nil {
+		cmd.ExtraFiles = []*os.File{g.ompFile}
+	}
 	cmd.Dir = g.workDir
 	cmd.Stdin = g.stdin
 	var stdout, stderr bytes.Buffer
@@ -743,6 +747,7 @@ func (g pluginGate) budget(ctx context.Context) (context.Context, context.Cancel
 
 type ImageProbe struct {
 	Omp             string
+	OmpFile         *os.File
 	Contract        int
 	Env             map[string]string
 	WorkDir         string
@@ -773,7 +778,7 @@ func ProbeImage(ctx context.Context, p ImageProbe) error {
 		return errors.New("image probe: ImageProbe.ClaudeRoot and ImageProbe.ClaudeCodePin go together: the Claude lane checks the claude-envoy plugin and the Claude Code pin a worker on the `claude` backend needs both of")
 	}
 	g := pluginGate{
-		env: p.Env, workDir: p.WorkDir, probeTempDir: p.probeTempDir, invocation: p.Omp, timeout: defaultProbeTimeout,
+		env: p.Env, workDir: p.WorkDir, probeTempDir: p.probeTempDir, invocation: p.Omp, ompFile: p.OmpFile, timeout: defaultProbeTimeout,
 		retry: bootprobe.Image, contract: p.Contract,
 		pluginRoot: p.PluginRoot, envoyPluginRoot: p.EnvoyPluginRoot, claudeRoot: p.ClaudeRoot, claudeCodePin: p.ClaudeCodePin,
 		roleReferences: p.RoleReferences, skipAgentModels: p.SkipAgentModels,

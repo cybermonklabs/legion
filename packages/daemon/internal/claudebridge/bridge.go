@@ -114,6 +114,7 @@ type bridge struct {
 	native                     nativeStep
 	foreignTurn                bool
 	initializeBound            <-chan time.Time
+	startupErr                 error
 	claudeExited               bool
 	pendingStop                *turnStop
 	interrupts                 uint64
@@ -162,6 +163,9 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 
 	cmd := exec.Command(cfg.Argv[0], cfg.Argv[1:]...)
 	cmd.Env = append(slices.Clone(cfg.Env), InboxVariable+"="+inbox.path, InboxStopVariable+"="+inbox.path, SessionVariable+"="+cfg.SessionID)
+	if cfg.PreparedHarness != nil {
+		cmd.ExtraFiles = []*os.File{cfg.PreparedHarness}
+	}
 	cmd.Stderr = logOut
 	setParentDeathSignal(cmd)
 	stdin, err := cmd.StdinPipe()
@@ -179,7 +183,11 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		return 1, fmt.Errorf("read %s output: %w", cfg.Argv[0], err)
 	}
 	cmd.Stdout = childStdout
-	if err := cmd.Start(); err != nil {
+	err = cmd.Start()
+	if cfg.PreparedHarness != nil {
+		_ = cfg.PreparedHarness.Close()
+	}
+	if err != nil {
 		_ = stdout.Close()
 		_ = childStdout.Close()
 		return 1, fmt.Errorf("start %s: %w", cfg.Argv[0], err)
@@ -224,6 +232,11 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		flushWait                      time.Duration
 	)
 	for {
+		if b.startupErr != nil {
+			_ = cmd.Process.Kill()
+			<-claudeExited
+			return 1, b.startupErr
+		}
 		if !claudeDone && b.claudeExited && drained == nil {
 			b.log.Printf("Claude Code exited with status %d", status)
 			claudeDone = true
@@ -288,9 +301,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		case <-b.stopBound():
 			b.answerStop("not_taken", nil, nil)
 		case <-initialize:
-			b.initializeBound = nil
-			b.log.Printf("no response to initialize within %v; releasing held input", initializeTimeout)
-			b.releaseStartup()
+			b.initializeExpired()
 		case <-claudeSettled:
 		case <-b.toShim.wrote:
 			b.toShim.written()
@@ -641,6 +652,10 @@ func (b *bridge) fromClaude(line []byte) {
 	case "control_response":
 		b.controlResponse(head.Response.RequestID, head.Response.Subtype)
 	case "result":
+		if b.preparedResume() && b.initializeBound != nil && head.IsError {
+			b.startupErr = errors.New("Claude Code could not resume the recorded session")
+			return
+		}
 		b.result(resultLine{
 			subtype:        head.Subtype,
 			isError:        head.IsError,
@@ -936,9 +951,16 @@ func (b *bridge) endTaking(dropped, completed bool) {
 func (b *bridge) result(res resultLine) {
 	if b.seeding {
 		b.seeding = false
+		if b.cfg.PreparedHarness != nil && res.isError {
+			b.startupErr = errors.New("Claude Code could not seed the fresh session")
+			return
+		}
 		if res.isError {
 			b.log.Printf("the session's seed failed (%s: %s); the claim registers no transcript until one is written", res.subtype, strings.Join(res.errors, "; "))
 		} else {
+			if b.cfg.PreparedHarness != nil {
+				b.initialized()
+			}
 			b.log.Printf("seeded session %s as %q", b.cfg.SessionID, b.cfg.Title)
 		}
 		b.releaseStartup()

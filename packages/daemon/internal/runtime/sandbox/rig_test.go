@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
@@ -648,7 +649,11 @@ func claudeWorkerSpec(t *testing.T) runtime.SpawnSpec {
 const claudeTranscriptID = "9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
 
 func claudeTranscript(role claim.Role) string {
-	return rolestart.ClaudeConfigDir(claim.Agent(role)) + "/projects/--legion-workspaces-sjawhar-legion-smoke-legion-208--/" + claudeTranscriptID + ".jsonl"
+	return claudeTranscriptFor(role, claudeTranscriptID)
+}
+
+func claudeTranscriptFor(role claim.Role, conversation string) string {
+	return rolestart.ClaudeConfigDir(claim.Agent(role)) + "/projects/--legion-workspaces-sjawhar-legion-smoke-legion-208--/" + conversation + ".jsonl"
 }
 
 func claudeResumeSpec(t *testing.T) runtime.SpawnSpec {
@@ -715,12 +720,14 @@ type rig struct {
 	opts            Options
 
 	commandsMu            sync.Mutex
+	roleWriters           sync.Map
 	commands              map[claim.Token][]shimwire.Frame
 	wanted                map[claim.Token]bool
 	holdStart             <-chan struct{}
 	adoptions             map[string][]shimwire.LauncherAdopt
 	poolRefuses           atomic.Bool
 	legacyCredentialHello bool
+	legacyGitHubHandoff   bool
 	leakCheckTag          string
 	leakCheckInstalled    bool
 	refuseLeakCheck       string
@@ -732,12 +739,17 @@ type rig struct {
 	readsWorkspace        bool
 	taskWorktrees         bool
 	agentPrograms         []string
+	preparedAgentClaude   bool
 	envoyProgram          bool
 	givesReports          bool
 	lacksTaskStart        bool
 	refuseTaskCheckout    bool
 	checkoutDisposition   shimwire.StartDisposition
 	nestedFiles           bool
+	defaultOMP            *shimwire.HarnessIdentity
+	prepareHarness        func(string, shimwire.LauncherPrepareHarness) shimwire.LauncherPrepareHarnessResult
+	refuseReplacement     *shimwire.LauncherHarnessRecovery
+	preserveReplacement   bool
 	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	heldStops             <-chan struct{}
 	launcherStops         func(claim.Token, shimwire.LauncherStop)
@@ -827,11 +839,8 @@ func withLauncherStops(stopped func(claim.Token, shimwire.LauncherStop)) rigOpti
 func testLaunchers() *launchers { return volumeLaunchers(nil) }
 
 func launcherIssue(token claim.Token) string {
-	prefix, _, ok := token.Cut()
-	if !ok {
-		return ""
-	}
-	return strings.ToUpper(strings.TrimPrefix(prefix, "legion-"+testProject+"-"))
+	issue, _ := token.Issue()
+	return issue
 }
 
 type sandboxHooks struct {
@@ -1256,17 +1265,13 @@ func (g *rig) record(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 			if created := object.GetCreationTimestamp(); created.IsZero() {
 				object.SetCreationTimestamp(metav1.NewTime(*g.now.Load()))
 			}
-			if entry.resource == sandboxGVR.Resource && object.GetResourceVersion() == "" {
+			if entry.resource == sandboxGVR.Resource && object.GetResourceVersion() == "" || entry.resource == "secrets" && strings.HasPrefix(entry.name, poolNamePrefix) && (entry.verb == "update" || object.GetResourceVersion() == "") {
 				object.SetResourceVersion(nextRigVersion())
 			}
 			entry.object = typed.GetObject().DeepCopyObject()
 		}
 	case k8stesting.PatchAction:
 		entry.name, entry.patch = typed.GetName(), string(typed.GetPatch())
-	case k8stesting.UpdateAction:
-		if object, err := metaOf(typed.GetObject()); err == nil {
-			entry.name = object.GetName()
-		}
 	case k8stesting.DeleteAction:
 		entry.name = typed.GetName()
 	case k8stesting.GetAction:
@@ -1561,8 +1566,20 @@ func (g *rig) wantedRolesOf(name string) []claim.Token {
 }
 
 func (g *rig) connectPool(name string, uid types.UID) {
+	var token string
+	if v := g.secret(poolSecretName(name)); v != nil {
+		token = string(v.Data[LauncherTokenFile])
+	}
+	g.connectPoolWithToken(name, uid, token)
+}
+
+func (g *rig) connectPoolWithToken(name string, uid types.UID, token string) {
+	session := g.r.pool.accept(name, shimwire.LauncherHello{LauncherID: "pool-test-" + name, PodUID: string(uid), Pool: true, Token: token})
+	g.servePool(name, session)
+}
+
+func (g *rig) servePool(name string, session *poolSession) {
 	server, client := net.Pipe()
-	session := g.r.pool.accept(name, shimwire.LauncherHello{LauncherID: "pool-test-" + name, PodUID: string(uid), Pool: true})
 	g.t.Cleanup(func() { _ = client.Close() })
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
 	go func() {
@@ -1803,8 +1820,16 @@ func (g *rig) launcher(token claim.Token) {
 	}
 	g.wanted[token] = true
 	g.commandsMu.Unlock()
-	if launcherSessionOf(g, token) != nil || g.pod(g.r.sandboxOf(token)) == nil {
+	pod := g.pod(g.r.sandboxOf(token))
+	if launcherSessionOf(g, token) != nil || pod == nil {
 		return
+	}
+	if slot, ok := token.Slot(); ok {
+		if secret := g.secret(roleSecretName(pod.Name, launcherOf(slot))); secret != nil {
+			if bound := secret.Annotations[launcherPodUIDAnnotation]; bound != "" && bound != string(pod.UID) {
+				return
+			}
+		}
 	}
 	g.connect(token)
 }
@@ -1832,10 +1857,20 @@ func answerGeneration(command shimwire.Frame, running *uint64) (answers []shimwi
 			return []shimwire.Frame{shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d is still running", *running)}}, false
 		}
 		*running = command.Generation
-		return []shimwire.Frame{
-			shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: command.Generation},
-			shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: command.Generation, PID: 42}},
-		}, true
+		state := shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: command.Generation, PID: 42}}
+		result := shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: command.Generation}
+		if command.PreparedHarness != "" {
+			if command.Agent != nil && command.Agent.Program == shimwire.AgentProgramClaudeCode {
+				conversation := command.Agent.Conversation
+				if conversation == "" {
+					conversation = claudelaunch.NewSessionID()
+				}
+				state.Child.Agent = &shimwire.LauncherAgent{Session: conversation, Conversation: conversation}
+			}
+			state.LastStart = &result
+			return []shimwire.Frame{state, result}, true
+		}
+		return []shimwire.Frame{result, state}, true
 	case shimwire.LauncherStop:
 		if *running != 0 && *running != command.Generation {
 			return []shimwire.Frame{shimwire.LauncherStopResult{ID: command.ID, Error: fmt.Sprintf("generation %d is running, not %d", *running, command.Generation)}}, false
@@ -1856,20 +1891,50 @@ func answerGeneration(command shimwire.Frame, running *uint64) (answers []shimwi
 func (g *rig) connect(token claim.Token) { g.connectRunning(token, 0) }
 
 func (g *rig) connectRunning(token claim.Token, running uint64) {
+	g.connectWithState(token, launcherFirstState(running))
+}
+
+func (g *rig) connectWithState(token claim.Token, initial shimwire.LauncherState) {
+	g.connectWithIdentity(token, initial, "test-"+string(token))
+}
+
+func (g *rig) connectWithIdentity(token claim.Token, initial shimwire.LauncherState, identity string) {
+	pod := g.pod(g.r.sandboxOf(token))
+	prepareHarness := g.prepareHarness
+	var credential string
+	if slot, ok := token.Slot(); ok {
+		if v := g.secret(roleSecretName(pod.Name, launcherOf(slot))); v != nil {
+			credential = string(v.Data[LauncherTokenFile])
+		}
+	}
+	session := g.r.launchers.Accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
+		LauncherID: identity, PodUID: string(pod.UID), Token: credential,
+		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
+		ReadsWorkspace: g.readsWorkspace, NestedFiles: g.nestedFiles,
+		TaskWorktrees: g.taskWorktrees, AgentPrograms: g.agentPrograms, SendsReports: !g.givesReports,
+		DispatchTaskStart:   !g.lacksTaskStart,
+		CredentialWait:      !g.legacyCredentialHello,
+		PreparesHarnesses:   prepareHarness != nil,
+		PreparedAgentClaude: g.preparedAgentClaude && prepareHarness != nil,
+		EnvoyProgram:        g.envoyProgram,
+		GitHubHandoff:       prepareHarness != nil && g.legacyGitHubHandoff && !g.legacyCredentialHello,
+		GitHubFileHandoff:   prepareHarness != nil && !g.legacyGitHubHandoff && !g.legacyCredentialHello,
+		DefaultOMP:          g.defaultOMP,
+	})
+	g.serveRole(session, initial)
+}
+
+func (g *rig) serveRole(session *launcherconn.Session, initial shimwire.LauncherState) {
+	token := session.Token
+	var running uint64
+	if initial.Child != nil {
+		running = initial.Child.Generation
+	}
 	server, client := net.Pipe()
 	if g.wrapLauncherConn != nil {
 		server = g.wrapLauncherConn(token, server)
 	}
-	pod := g.pod(g.r.sandboxOf(token))
-	session := g.r.launchers.Accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
-		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
-		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
-		ReadsWorkspace: g.readsWorkspace, NestedFiles: g.nestedFiles,
-		TaskWorktrees: g.taskWorktrees, AgentPrograms: g.agentPrograms, SendsReports: !g.givesReports,
-		EnvoyProgram:      g.envoyProgram,
-		DispatchTaskStart: !g.lacksTaskStart,
-		CredentialWait:    !g.legacyCredentialHello,
-	})
+	prepareHarness, refuseReplacement, preserveReplacement := g.prepareHarness, g.refuseReplacement, g.preserveReplacement
 	g.t.Cleanup(func() { _ = client.Close() })
 	served := make(chan struct{})
 	go func() {
@@ -1878,7 +1943,9 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 	}()
 	go func() {
 		writer := shimwire.NewWriter(client)
-		_ = writer.WriteFrame(launcherFirstState(running))
+		g.roleWriters.Store(session, writer)
+		defer g.roleWriters.Delete(session)
+		_ = writer.WriteFrame(initial)
 		if g.deafLauncher {
 			<-g.ctx.Done()
 			return
@@ -1903,6 +1970,13 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 			holdStart := g.holdStart
 			g.commandsMu.Unlock()
 			switch command := frame.(type) {
+			case shimwire.LauncherPrepareHarness:
+				if prepareHarness == nil {
+					return
+				}
+				_ = writer.WriteFrame(prepareHarness(session.PodUID, command))
+			case shimwire.LauncherDiscardHarness:
+				_ = writer.WriteFrame(shimwire.LauncherPrepareHarnessResult{ID: command.ID, OK: true})
 			case shimwire.LauncherStart, shimwire.LauncherStop, shimwire.LauncherRefreshGitHub:
 				if _, start := frame.(shimwire.LauncherStart); start && holdStart != nil {
 					select {
@@ -1921,6 +1995,47 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 					shimwire.EnvValue(start.Env, workspace.TaskWorktreeNameVariable) != "" {
 					_ = writer.WriteFrame(shimwire.LauncherStartResult{ID: start.ID, Error: "assigned checkout unavailable",
 						CheckoutUnavailable: true, Disposition: g.checkoutDisposition})
+					continue
+				}
+				start, starting := frame.(shimwire.LauncherStart)
+				replacing := starting && start.Replace != nil
+				if replacing && preserveReplacement {
+					_ = writer.WriteFrame(shimwire.LauncherStartResult{ID: start.ID, Error: "cannot open the selected session", PreservedGeneration: running})
+					continue
+				}
+				if replacing && start.AwaitCredential {
+					running = 0
+					if err := writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: start.Replace.Generation}}); err != nil {
+						return
+					}
+					challenge := shimwire.LauncherStartResult{ID: start.ID, Challenge: "retirement", StoppedGeneration: start.Replace.Generation}
+					if err := writer.WriteFrame(challenge); err != nil {
+						return
+					}
+					raw, err := reader.ReadBytes('\n')
+					if err != nil {
+						return
+					}
+					frame, err := shimwire.Decode(raw)
+					ready, ok := frame.(shimwire.LauncherCredentialReady)
+					if err != nil || !ok || ready.ID != start.ID || ready.Challenge != challenge.Challenge {
+						return
+					}
+					g.commandsMu.Lock()
+					g.commands[token] = append(g.commands[token], ready)
+					g.commandsMu.Unlock()
+					if !ready.Ready && refuseReplacement == nil {
+						result := shimwire.LauncherStartResult{ID: start.ID, Error: "the replacement credential was refused"}
+						_ = writer.WriteFrame(shimwire.LauncherState{LastStart: &result, LastExit: &shimwire.LauncherExit{Generation: start.Replace.Generation}})
+						_ = writer.WriteFrame(result)
+						continue
+					}
+				}
+				if replacing && refuseReplacement != nil {
+					running = 0
+					result := shimwire.LauncherStartResult{ID: start.ID, Error: "relocate session socket", Recovery: refuseReplacement}
+					_ = writer.WriteFrame(shimwire.LauncherState{LastStart: &result, LastExit: &shimwire.LauncherExit{Generation: start.Replace.Generation}})
+					_ = writer.WriteFrame(result)
 					continue
 				}
 				answers, _ := answerGeneration(frame, &running)
@@ -2134,9 +2249,10 @@ func addressRecordPatch(body string) bool {
 			Annotations map[string]string `json:"annotations"`
 		} `json:"metadata"`
 	}
-	if err := json.Unmarshal([]byte(body), &patch); err != nil || len(patch.Metadata.Annotations) != 1 {
+	if err := json.Unmarshal([]byte(body), &patch); err != nil || len(patch.Metadata.Annotations) != 2 || patch.Metadata.Annotations[launcherImageAnnotation] == "" {
 		return false
 	}
+	delete(patch.Metadata.Annotations, launcherImageAnnotation)
 	for key := range patch.Metadata.Annotations {
 		return strings.HasPrefix(key, "legion.dev/addresses-")
 	}
@@ -2466,4 +2582,19 @@ func (a patchAnswer) statusError(t testing.TB) error {
 		t.Fatalf("the captured answer %s is no Kubernetes Status: %v", a.Body, err)
 	}
 	return apierrors.FromObject(&status)
+}
+
+func (g *rig) reportGeneration(session *launcherconn.Session, generation uint64) {
+	g.t.Helper()
+	value, ok := g.roleWriters.Load(session)
+	if !ok {
+		g.t.Fatal("missing role connection")
+	}
+	if err := value.(*shimwire.Writer).WriteFrame(launcherFirstState(generation)); err != nil {
+		g.t.Fatal(err)
+	}
+	g.eventually("launcher reports generation", func() bool {
+		state, current := session.CurrentState()
+		return current && state.Child != nil && state.Child.Generation == generation
+	})
 }

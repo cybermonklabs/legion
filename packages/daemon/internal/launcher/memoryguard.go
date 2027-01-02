@@ -154,6 +154,7 @@ type runningRole struct {
 	role    string
 	agent   string
 	program bool
+	harness *preparedHarness
 }
 
 func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class {
@@ -164,7 +165,7 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 	for _, m := range c.managers {
 		m.mu.Lock()
 		if m.child != nil {
-			inits = append(inits, runningRole{pid: m.child.pid, role: m.role, agent: m.child.agent, program: m.child.runEnded != nil})
+			inits = append(inits, runningRole{pid: m.child.pid, role: m.role, agent: m.child.agent, harness: m.child.harness, program: m.child.runEnded != nil})
 		}
 		m.mu.Unlock()
 	}
@@ -227,6 +228,9 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 			continue
 		}
 		shim := roleShim(t, init, c.exe)
+		if isShim(c.exe, init) {
+			shim = init
+		}
 		if shim == nil {
 			continue
 		}
@@ -240,7 +244,15 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 			}
 			protectAgent(t, agent, protected)
 		}
-		if agent := roleAgent(t, shim, ri.agent); agent != nil && !codegraphWarmUp(agent) {
+		agent := roleAgent(t, shim, ri.agent)
+		if ri.harness != nil {
+			agent = preparedRoleAgent(t, shim, c.exe, peerProc, ri.harness)
+		}
+		if agent != nil && !codegraphWarmUp(agent) {
+			if agent.PPID != shim.PID {
+				session[agent.PID] = true
+				protectAgent(t, agent, protected)
+			}
 			agents[agent.PID] = true
 		}
 	}
@@ -476,6 +488,26 @@ func roleAgent(t *memoryguard.Table, parent *memoryguard.Process, exe string) *m
 	for _, p := range t.Children(parent.PID) {
 		if p.Exe == exe {
 			return p
+		}
+	}
+	return nil
+}
+
+func preparedRoleAgent(t *memoryguard.Table, shim *memoryguard.Process, legion, proc string, harness *preparedHarness) *memoryguard.Process {
+	want := harnessMemfdPrefix + harness.request.Harness.SHA256 + harnessMemfdSuffix
+	for _, p := range t.Children(shim.PID) {
+		if harness.request.Harness.Tool == "omp" {
+			if p.Exe == want && harness.matches(proc, p.PID) {
+				return p
+			}
+			continue
+		}
+		if p.Exe == legion && argument(p, 1) == "claude-bridge" {
+			for _, claude := range t.Children(p.PID) {
+				if claude.Exe == want && harness.matches(proc, claude.PID) {
+					return claude
+				}
+			}
 		}
 	}
 	return nil

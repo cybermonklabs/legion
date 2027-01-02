@@ -389,6 +389,30 @@ func zombie(pid int) bool {
 	return ok && strings.HasPrefix(after, "Z")
 }
 
+func TestDiscardCannotCloseRetainedExecutable(t *testing.T) {
+	t.Parallel()
+	makeFile := func() *preparedHarness {
+		f, err := os.CreateTemp(t.TempDir(), "program")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = f.Close() })
+		return &preparedHarness{request: shimwire.LauncherPrepareHarness{ID: "held", Generation: 3}, file: f}
+	}
+	retained, unused := makeFile(), makeFile()
+	m := manager{recovery: retained, prepared: unused}
+	m.discardPreparation(shimwire.LauncherDiscardHarness{ID: "held", Generation: 3})
+	if m.prepared != nil || m.recovery != retained {
+		t.Fatal("discard did not distinguish receipt custody")
+	}
+	if _, err := unused.file.Stat(); err == nil {
+		t.Fatal("unused preparation remained open")
+	}
+	if _, err := retained.file.Stat(); err != nil {
+		t.Fatal("retained executable was closed before its attempt")
+	}
+}
+
 func TestAGenerationsCredentialsLiveExactlyAsLongAsItsChild(t *testing.T) {
 	t.Parallel()
 	withLauncher(t, func(cfg *Config) { cfg.redialClock = nil })

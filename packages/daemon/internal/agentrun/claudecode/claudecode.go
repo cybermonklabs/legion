@@ -166,7 +166,7 @@ func (c *Claude) Busy() bool {
 // Command starts the adapter, which starts Claude Code when the conversation opens.
 func (c *Claude) Command() agentrun.Command {
 	env := slices.DeleteFunc(slices.Clone(c.settings.Environment), func(entry string) bool {
-		return strings.HasPrefix(entry, claudebridge.InboxVariable+"=")
+		return strings.HasPrefix(entry, claudebridge.InboxVariable+"=") || strings.HasPrefix(entry, "CLAUDE_CODE_EXECUTABLE=")
 	})
 	env = append(env, claudelaunch.Environment(c.settings.ConfigDir)...)
 	return agentrun.Command{

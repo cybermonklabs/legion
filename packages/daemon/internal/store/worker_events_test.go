@@ -38,8 +38,9 @@ func TestEndingAProcessQueuesItsEventWithTheClaimWrite(t *testing.T) {
 		}
 		return record.NewStore().Enqueue(ctx, tx, row)
 	})
+	ownerBefore := c
 	c.State, c.Locator = supervise.StateQueued, nil
-	if _, err := s.PutClaim(ctx, c); err == nil {
+	if _, err := putOwnerChange(ctx, s, ownerBefore, &c); err == nil {
 		t.Fatal("claim write succeeded although its end event could not be queued")
 	}
 	got, found, err := s.ReadClaim(ctx, c.Token)
@@ -47,7 +48,7 @@ func TestEndingAProcessQueuesItsEventWithTheClaimWrite(t *testing.T) {
 		t.Fatalf("after failed queue, claim = %+v, found %v, error %v", got, found, err)
 	}
 	fail = false
-	if _, err := s.PutClaim(ctx, c); err != nil {
+	if _, err := putOwnerChange(ctx, s, ownerBefore, &c); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.PutClaim(ctx, c); err != nil {
@@ -78,8 +79,9 @@ func TestRegisteringAProcessQueuesOneLaunchEvent(t *testing.T) {
 		events = append(events, item)
 		return nil
 	})
+	ownerBefore := c
 	c.State, c.Session = supervise.StateRegistered, "session-2"
-	if _, err := s.PutClaim(ctx, c); err != nil {
+	if _, err := putOwnerChange(ctx, s, ownerBefore, &c); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.PutClaim(ctx, c); err != nil {
@@ -89,10 +91,11 @@ func TestRegisteringAProcessQueuesOneLaunchEvent(t *testing.T) {
 		events[0].Start != "fresh" || events[0].Model != "@default" || events[0].Release != "v1" {
 		t.Fatalf("launch events = %+v, want one fresh launch with its metadata for %s", events, c.Session)
 	}
+	ownerBefore = c
 	c.State = supervise.StateShimConnected
 	c.Generation++
 	c.SessionRun.WorkerRelease, c.SessionRun.WorkerImage = "v2", "worker:v2"
-	if _, err := s.PutClaim(ctx, c); err != nil {
+	if _, err := putOwnerChange(ctx, s, ownerBefore, &c); err != nil {
 		t.Fatal(err)
 	}
 	c.State = supervise.StateRegistered
@@ -119,8 +122,9 @@ func TestAProcessStartedBeforeTheUpgradeCanRegisterWithoutInventingALaunch(t *te
 		events++
 		return errors.New("a prior release has no launch metadata")
 	})
+	ownerBefore := c
 	c.State, c.Session = supervise.StateRegistered, "session-3"
-	if _, err := s.PutClaim(ctx, c); err != nil {
+	if _, err := putOwnerChange(ctx, s, ownerBefore, &c); err != nil {
 		t.Fatalf("register the earlier process: %v", err)
 	}
 	if events != 0 {
@@ -143,8 +147,9 @@ func TestRegistrationBeforeHelloStillQueuesItsLaunch(t *testing.T) {
 		events = append(events, item)
 		return nil
 	})
+	ownerBefore := c
 	c.State, c.Session = supervise.StateRegistered, "session-4"
-	if _, err := s.PutClaim(ctx, c); err != nil {
+	if _, err := putOwnerChange(ctx, s, ownerBefore, &c); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.PutClaim(ctx, c); err != nil {
@@ -173,12 +178,14 @@ func TestAClaimOfAnotherProjectsIssueQueuesItsLaunchAndEnd(t *testing.T) {
 				events = append(events, event.Kind+":"+event.Issue)
 				return nil
 			})
+			ownerBefore := c
 			c.State, c.Session = supervise.StateRegistered, "session-901"
-			if _, err := s.PutClaim(ctx, c); err != nil {
+			if _, err := putOwnerChange(ctx, s, ownerBefore, &c); err != nil {
 				t.Fatal(err)
 			}
+			ownerBefore = c
 			c.State, c.Locator = supervise.StateQueued, nil
-			if _, err := s.PutClaim(ctx, c); err != nil {
+			if _, err := putOwnerChange(ctx, s, ownerBefore, &c); err != nil {
 				t.Fatal(err)
 			}
 			if want := []string{"launch:" + issue, "end:" + issue}; !slices.Equal(events, want) {
@@ -214,8 +221,9 @@ func TestAResumeThatDiesBeforeItRegistersQueuesNoSecondEnd(t *testing.T) {
 		func() { c.State = supervise.StateRegistered },
 	}
 	for _, write := range writes {
+		ownerBefore := c
 		write()
-		if _, err := s.PutClaim(ctx, c); err != nil {
+		if _, err := putOwnerChange(ctx, s, ownerBefore, &c); err != nil {
 			t.Fatal(err)
 		}
 	}

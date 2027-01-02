@@ -4,19 +4,581 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+type ackWindow struct {
+	net.Conn
+	admitted bool
+	inside   bool
+}
+
+func (w *ackWindow) Write(b []byte) (int, error) {
+	w.inside = w.admitted
+	return w.Conn.Write(b)
+}
+
+func TestReadinessAckInsideAdmission(t *testing.T) {
+	for _, revoked := range []bool{true, false} {
+		server, client := net.Pipe()
+		window := &ackWindow{Conn: server}
+		ctx, cancel := context.WithCancel(t.Context())
+		p := &runtime.HelloPermit{Claim: testClaim, Generation: testGeneration, Revoked: ctx,
+			Admit: func(apply func() bool) bool {
+				window.admitted = true
+				defer func() { window.admitted = false }()
+				return apply()
+			}}
+		if revoked {
+			cancel()
+		}
+		l := &Listener{}
+		finished := make(chan string, 1)
+		go func() {
+			result := l.acknowledgeReadiness(window, p, time.Now().Add(5*time.Second))
+			_ = server.Close()
+			finished <- result
+		}()
+		_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
+		line, err := shimwire.NewReader(client).ReadLine()
+		cancel()
+		_ = client.Close()
+		result := testwait.Receive(t, "readiness handshake returned", finished)
+		if revoked {
+			if err == nil || result == "" || window.inside {
+				t.Fatal("revoked permit reached the socket")
+			}
+			continue
+		}
+		frame, decodeErr := shimwire.Decode(line)
+		if _, ok := frame.(shimwire.HelloAck); err != nil || decodeErr != nil || !ok || result != "" || !window.inside || len(l.conns) != 0 {
+			t.Fatal("readiness write escaped admission or created a serving connection")
+		}
+	}
+}
+
+type blockedHelloAck struct {
+	net.Conn
+	entered chan struct{}
+}
+
+func (w *blockedHelloAck) Write(b []byte) (int, error) {
+	close(w.entered)
+	return w.Conn.Write(b)
+}
+
+func TestReadinessAckOrderedWithNarrow(t *testing.T) {
+	for _, first := range []bool{true, false} {
+		t.Run(map[bool]string{true: "narrow-first", false: "wire-first"}[first], func(t *testing.T) {
+			server, client := net.Pipe()
+			defer client.Close()
+			l := &Listener{}
+			wire := &blockedHelloAck{Conn: server, entered: make(chan struct{})}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			admitting, proceed := make(chan struct{}), make(chan struct{})
+			resume := sync.OnceFunc(func() { close(proceed) })
+			defer resume()
+			p := &runtime.HelloPermit{Claim: testClaim, Generation: testGeneration, Revoked: ctx,
+				Admit: func(apply func() bool) bool {
+					close(admitting)
+					<-proceed
+					return apply()
+				}}
+			deadline := time.Now().Add(5 * time.Second)
+			if err := client.SetReadDeadline(deadline); err != nil {
+				t.Fatal(err)
+			}
+			finished := make(chan struct{})
+			go func() {
+				l.acknowledgeReadiness(wire, p, deadline)
+				_ = server.Close()
+				close(finished)
+			}()
+			testwait.Receive(t, "before readiness admission", admitting)
+			narrowed := make(chan struct{})
+			narrow := func() {
+				l.Narrow(func(claim.Token) bool { return false })
+				close(narrowed)
+			}
+			if first {
+				go narrow()
+				testwait.Receive(t, "narrow before readiness", narrowed)
+				resume()
+			} else {
+				resume()
+				testwait.Receive(t, "admitted readiness write", wire.entered)
+				if l.publication.TryLock() {
+					l.publication.Unlock()
+					t.Fatal("narrow could pass an admitted readiness write")
+				}
+				if !l.mu.TryLock() {
+					t.Fatal("readiness held the listener map while writing")
+				}
+				l.mu.Unlock()
+				go narrow()
+				line, err := shimwire.NewReader(client).ReadLine()
+				if err != nil {
+					t.Fatal(err)
+				}
+				frame, err := shimwire.Decode(line)
+				if _, ok := frame.(shimwire.HelloAck); err != nil || !ok {
+					t.Fatal("admitted readiness acknowledgment was lost")
+				}
+				testwait.Receive(t, "narrow before readiness revocation", narrowed)
+				cancel()
+			}
+			var b [1]byte
+			if n, err := client.Read(b[:]); n != 0 || !errors.Is(err, io.EOF) {
+				t.Fatal("unexpected readiness bytes or missing EOF")
+			}
+			testwait.Receive(t, "readiness handler returned", finished)
+		})
+	}
+}
+
+func TestHelloOwnerTransferWaitsForPublication(t *testing.T) {
+	for _, incumbent := range []bool{true, false} {
+		server, client := net.Pipe()
+		deadline := time.Now().Add(wait)
+		if err := client.SetDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+		l := &Listener{timeout: wait, conns: make(map[claim.Token]*Conn), registered: make(chan struct{}), events: newEventQueue()}
+		var published atomic.Bool
+		p := &runtime.HelloPermit{Claim: testClaim, Generation: testGeneration, Revoked: t.Context(), Incumbent: incumbent,
+			Admit: func(apply func() bool) bool { return apply() }}
+		p.PinOwner("before")
+		p.Publish = func() bool { return published.Load() && p.Owns("after") }
+		moved, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(done)
+			p.MoveOwnerAndPublish("before", "after", func() {
+				close(moved)
+				<-resume
+				published.Store(true)
+			})
+		}()
+		testwait.Receive(t, "permit moved before publication", moved)
+		checked := make(chan struct{})
+		result := make(chan *Conn, 1)
+		go func() {
+			conn, _ := l.register(server, testClaim, testGeneration, shimwire.Hello2{}, func() bool {
+				close(checked)
+				return true
+			}, nil, p, deadline)
+			result <- conn
+		}()
+		testwait.Receive(t, "opening slot", checked)
+		if err := client.SetReadDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+			close(resume)
+			t.Fatal(err)
+		}
+		var first [1]byte
+		n, readErr := client.Read(first[:])
+		close(resume)
+		var timeout net.Error
+		if n != 0 || !errors.As(readErr, &timeout) || !timeout.Timeout() {
+			t.Fatal("hello acknowledged a partially moved owner", n, readErr)
+		}
+		if err := client.SetReadDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Receive(t, "published owner", done)
+		if _, err := shimwire.NewReader(client).ReadLine(); err != nil {
+			t.Fatal(err)
+		}
+		if conn := testwait.Receive(t, "registered socket", result); conn == nil || l.SocketPermit(testClaim) != p || !p.Current() {
+			t.Fatal("owner movement lost the launching connection")
+		}
+		_ = server.Close()
+		_ = client.Close()
+		l.events.close()
+		for range l.Events() {
+		}
+	}
+}
+
+func TestSecretWriteRechecksAfterAdmissionDelay(t *testing.T) {
+	for _, enrollment := range []bool{true, false} {
+		for _, incumbent := range []bool{true, false} {
+			server, client := net.Pipe()
+			life, revoke := context.WithCancel(t.Context())
+			p := &runtime.HelloPermit{Claim: testClaim, Generation: testGeneration, Revoked: life, Incumbent: incumbent,
+				Admit: func(apply func() bool) bool { return apply() }}
+			c := newConn(server, testClaim, wait, nil, nil)
+			c.permit = p
+			called := false
+			ctx := runtime.WithSecretWrite(runtime.WithHelloPermit(t.Context(), p), func(_ context.Context, emit func() error) error {
+				called = true
+				revoke()
+				return emit()
+			})
+			var err error
+			if enrollment {
+				err = c.AgentSecretsEnrollment(ctx, "test-id")
+			} else {
+				_, err = c.AgentSecretsToken(ctx)
+			}
+			_ = server.Close()
+			var b [1]byte
+			if n, readErr := client.Read(b[:]); !called || !errors.Is(err, runtime.ErrTokenRefused) || n != 0 || !errors.Is(readErr, io.EOF) {
+				t.Fatal("revoked socket reached frame emission", err, readErr, n)
+			}
+			_ = client.Close()
+		}
+	}
+}
+
+func TestSecretFrameCompleteBeforeUncertainRelease(t *testing.T) {
+	for _, enrollment := range []bool{false, true} {
+		server, client := net.Pipe()
+		defer server.Close()
+		defer client.Close()
+		if err := client.SetDeadline(time.Now().Add(wait)); err != nil {
+			t.Fatal(err)
+		}
+		p := &runtime.HelloPermit{Claim: testClaim, Generation: testGeneration, Revoked: t.Context(),
+			Admit: func(apply func() bool) bool { return apply() }}
+		c := newConn(server, testClaim, wait, nil, nil)
+		c.permit = p
+		lost := errors.New("release outcome unknown")
+		calls := 0
+		ctx := runtime.WithSecretWrite(runtime.WithHelloPermit(t.Context(), p), func(_ context.Context, emit func() error) error {
+			calls++
+			if err := emit(); err != nil {
+				return err
+			}
+			return lost
+		})
+		result := make(chan error, 1)
+		go func() {
+			if enrollment {
+				result <- c.AgentSecretsEnrollment(ctx, t.Name())
+				return
+			}
+			_, err := c.AgentSecretsToken(ctx)
+			result <- err
+		}()
+		reader := shimwire.NewReader(client)
+		line, err := reader.ReadLine()
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame, err := shimwire.Decode(line)
+		if err != nil || enrollment && frame.FrameType() != shimwire.TypeAgentSecretsEnrollment || !enrollment && frame.FrameType() != shimwire.TypeAgentSecretsToken {
+			t.Fatal("missing complete frame", err)
+		}
+		err = testwait.Receive(t, "uncertain release", result)
+		if calls != 1 || !errors.Is(err, lost) || !errors.Is(err, runtime.ErrSecretFrameWritten) {
+			t.Fatal("complete write lost its disposition", calls, err)
+		}
+		_ = server.Close()
+		if _, err := reader.ReadLine(); !errors.Is(err, io.EOF) {
+			t.Fatal("unexpected second attempt", err)
+		}
+	}
+}
+
+func TestCancelQueuedSecretFrame(t *testing.T) {
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	wire := &blockedHelloAck{Conn: server, entered: make(chan struct{})}
+	c := newConn(wire, testClaim, wait, nil, nil)
+	p := &runtime.HelloPermit{Claim: testClaim, Generation: testGeneration, Revoked: t.Context(),
+		Admit: func(apply func() bool) bool { return apply() }}
+	c.permit = p
+	done := make(chan error, 1)
+	go func() { done <- c.writer.WriteFrame(shimwire.HelloAck{}) }()
+	testwait.Receive(t, "occupied slot", wire.entered)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	entered := false
+	ctx = runtime.WithSecretWrite(runtime.WithHelloPermit(ctx, p), func(context.Context, func() error) error {
+		entered = true
+		return nil
+	})
+	if _, err := c.AgentSecretsToken(ctx); entered || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("queued write acquired authority", err)
+	}
+	_ = client.Close()
+	if err := testwait.Receive(t, "failed blocker", done); !errors.Is(err, ErrClosed) {
+		t.Fatal("closed peer", err)
+	}
+}
+
+func TestSecretAdmissionAndPartialWriteDeadline(t *testing.T) {
+	for _, blocked := range []bool{false, true} {
+		server, client := net.Pipe()
+		defer client.Close()
+		defer server.Close()
+		p := &runtime.HelloPermit{Claim: testClaim, Generation: testGeneration, Revoked: t.Context(),
+			Admit: func(apply func() bool) bool { return apply() }}
+		p.PinOwner(t.Name())
+		c := newConn(server, testClaim, wait, nil, nil)
+		c.permit = p
+		entered, unlock := make(chan struct{}), make(chan struct{})
+		resume := sync.OnceFunc(func() { close(unlock) })
+		defer resume()
+		if blocked {
+			go p.MoveOwnerAndPublish(t.Name(), t.Name(), func() {
+				close(entered)
+				<-unlock
+			})
+			testwait.Receive(t, "held transition", entered)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+		defer cancel()
+		ctx = runtime.WithSecretWrite(runtime.WithHelloPermit(ctx, p), func(_ context.Context, emit func() error) error { return emit() })
+		result := make(chan error, 1)
+		go func() { result <- c.AgentSecretsEnrollment(ctx, t.Name()) }()
+		if !blocked {
+			if err := client.SetReadDeadline(time.Now().Add(wait)); err != nil {
+				t.Fatal(err)
+			}
+			var first [1]byte
+			if _, err := io.ReadFull(client, first[:]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err := testwait.Receive(t, "deadline before transition release", result)
+		resume()
+		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, runtime.ErrSecretFrameWritten) || errors.Is(err, ErrClosed) == blocked {
+			t.Fatal("deadline classification", blocked, err)
+		}
+	}
+}
+
+func TestSecretWriteReleasesAuthorityBeforeReply(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		server, client := net.Pipe()
+		wire := &blockedHelloAck{Conn: server, entered: make(chan struct{})}
+		var admission, row sync.Mutex
+		p := &runtime.HelloPermit{Claim: testClaim, Generation: testGeneration, Revoked: t.Context(),
+			Admit: func(apply func() bool) bool {
+				admission.Lock()
+				defer admission.Unlock()
+				return apply()
+			}}
+		c := newConn(wire, testClaim, wait, nil, nil)
+		c.permit = p
+		closed := make(chan struct{})
+		c.releaseHello = sync.OnceFunc(func() {
+			admission.Lock()
+			defer admission.Unlock()
+			row.Lock()
+			defer row.Unlock()
+			close(closed)
+		})
+		released := make(chan struct{})
+		ctx, cancel := context.WithCancel(t.Context())
+		ctx = runtime.WithSecretWrite(runtime.WithHelloPermit(ctx, p), func(_ context.Context, emit func() error) error {
+			row.Lock()
+			defer close(released)
+			defer row.Unlock()
+			return emit()
+		})
+		result := make(chan error, 1)
+		go func() { result <- c.AgentSecretsEnrollment(ctx, "test-id") }()
+		testwait.Receive(t, "bounded secret write", wire.entered)
+		if admission.TryLock() || row.TryLock() {
+			t.Fatal("write ran outside admission or row protection")
+		}
+		if fail {
+			_ = client.Close()
+			testwait.Receive(t, "disconnect outside both locks", closed)
+		} else {
+			if _, err := shimwire.NewReader(client).ReadLine(); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Receive(t, "release before reply", released)
+			if !admission.TryLock() || !row.TryLock() {
+				t.Fatal("reply wait retained the write locks")
+			}
+			row.Unlock()
+			admission.Unlock()
+		}
+		if !fail {
+			cancel()
+		}
+		err := testwait.Receive(t, "wire result", result)
+		cancel()
+		if err == nil || fail && !errors.Is(err, ErrClosed) {
+			t.Fatal("wrong wire result", fail, err)
+		}
+		_ = server.Close()
+		_ = client.Close()
+	}
+}
+
+func TestSecretRequestsRejectADifferentSocket(t *testing.T) {
+	current := func() *runtime.HelloPermit {
+		return &runtime.HelloPermit{Claim: testClaim, Generation: 1, Revoked: t.Context(),
+			Admit: func(apply func() bool) bool { return apply() }}
+	}
+	// Both permits authorize this claim and generation. Only the pointer
+	// belonging to this connection can authorize a secret request.
+	conn := &Conn{claim: testClaim, permit: current()}
+	for _, ctx := range []context.Context{t.Context(), runtime.WithHelloPermit(t.Context(), current())} {
+		if err := conn.AgentSecretsEnrollment(ctx, t.Name()); !errors.Is(err, runtime.ErrTokenRefused) {
+			t.Fatal("enrollment crossed sockets", err)
+		}
+		if _, err := conn.AgentSecretsToken(ctx); !errors.Is(err, runtime.ErrTokenRefused) {
+			t.Fatal("token crossed sockets", err)
+		}
+	}
+}
+
+func TestOrdinaryHelloAckOrderedWithDisplacement(t *testing.T) {
+	for _, narrow := range []bool{false, true} {
+		kind := map[bool]string{true: "narrow", false: "replace"}[narrow]
+		for _, first := range []bool{true, false} {
+			t.Run(kind+"/"+map[bool]string{true: "displace-after-check", false: "write-before-displace"}[first], func(t *testing.T) {
+				server, client := net.Pipe()
+				defer server.Close()
+				defer client.Close()
+				wire := &blockedHelloAck{Conn: server, entered: make(chan struct{})}
+				l := &Listener{timeout: wait, resolve: defaultResolver().resolve, conns: make(map[claim.Token]*Conn),
+					registered: make(chan struct{}), events: newEventQueue()}
+				defer func() {
+					l.events.close()
+					for range l.Events() {
+					}
+				}()
+				var owner sync.Mutex
+				life, revoke := context.WithCancel(t.Context())
+				defer revoke()
+				checked, proceed := make(chan struct{}), make(chan struct{})
+				resume := sync.OnceFunc(func() { close(proceed) })
+				defer resume()
+				disconnecting, closeSocket := make(chan struct{}), make(chan struct{})
+				defer close(closeSocket)
+				l.bindHello = func(_ context.Context, _ string, c claim.Token, gen uint64, disconnect func()) (func() bool, func(), *runtime.HelloPermit) {
+					stop := context.AfterFunc(life, func() {
+						close(disconnecting)
+						<-closeSocket
+						disconnect()
+					})
+					p := &runtime.HelloPermit{Claim: c, Generation: gen, Revoked: life, Admit: func(f func() bool) bool {
+						owner.Lock()
+						defer owner.Unlock()
+						return f()
+					}}
+					var once sync.Once
+					valid := func() bool {
+						ok := p.Current()
+						once.Do(func() { close(checked); <-proceed })
+						return ok
+					}
+					return valid, func() { stop() }, p
+				}
+				result := make(chan *Conn, 1)
+				go func() {
+					conn, _, _ := l.hello(wire, bufio.NewReaderSize(wire, shimwire.MaxHelloBytes+1))
+					if conn == nil {
+						_ = server.Close()
+					}
+					result <- conn
+				}()
+				if err := client.SetDeadline(time.Now().Add(wait)); err != nil {
+					t.Fatal(err)
+				}
+				if err := shimwire.NewWriter(client).WriteFrame(shimwire.Hello2{BootToken: testToken}); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Receive(t, "valid snapshot", checked)
+				if first {
+					if narrow {
+						l.Narrow(func(claim.Token) bool { return false })
+					} else {
+						owner.Lock()
+						revoke()
+						owner.Unlock()
+						testwait.Receive(t, "disconnect still pending", disconnecting)
+					}
+					resume()
+					var b [1]byte
+					if n, err := client.Read(b[:]); n != 0 || !errors.Is(err, io.EOF) {
+						t.Fatal("a displaced peer received an acknowledgement byte or did not reach EOF")
+					}
+					if testwait.Receive(t, "displaced socket", result) != nil {
+						t.Fatal("a displaced peer was registered")
+					}
+					if _, ok := l.Conn(testClaim); ok {
+						t.Fatal("a displaced peer published a connection")
+					}
+					return
+				}
+				resume()
+				testwait.Receive(t, "blocked wire acknowledgement", wire.entered)
+				if owner.TryLock() {
+					owner.Unlock()
+					t.Fatal("ownership was unlocked during delivery")
+				}
+				if !l.mu.TryLock() {
+					t.Fatal("a blocked acknowledgement held the listener lock")
+				}
+				l.mu.Unlock()
+				if l.publication.TryLock() {
+					l.publication.Unlock()
+					t.Fatal("narrowing could pass a writing handshake")
+				}
+				finished := make(chan struct{})
+				go func() {
+					defer close(finished)
+					if narrow {
+						l.Narrow(func(claim.Token) bool { return false })
+						return
+					}
+					owner.Lock()
+					defer owner.Unlock()
+					revoke()
+				}()
+				line, err := shimwire.NewReader(client).ReadLine()
+				if err != nil {
+					t.Fatal(err)
+				}
+				frame, err := shimwire.Decode(line)
+				if _, ok := frame.(shimwire.HelloAck); err != nil || !ok {
+					t.Fatal("the admitted acknowledgement was lost")
+				}
+				conn := testwait.Receive(t, "installed connection", result)
+				if conn == nil {
+					t.Fatal("acknowledged connection was not installed")
+				}
+				testwait.Receive(t, "ordered displacement or narrowing", finished)
+				if narrow {
+					var b [1]byte
+					if n, err := client.Read(b[:]); n != 0 || !errors.Is(err, io.EOF) {
+						t.Fatal("narrowing missed the installed socket")
+					}
+				} else {
+					testwait.Receive(t, "later displacement", disconnecting)
+				}
+				hello, ok := testwait.Receive(t, "admitted hello", l.Events()).(Hello)
+				if !ok || hello.Permit == nil || conn.permit != hello.Permit || hello.Permit.Current() != narrow {
+					t.Fatal("published the wrong ownership lifetime")
+				}
+				conn.releaseHello()
+			})
+		}
+	}
+}
 
 func TestListenAcceptsAHelloOverUnixAndTCP(t *testing.T) {
 	for _, addr := range []string{"unix://" + shortSocketPath(t), "tcp://127.0.0.1:0"} {
@@ -150,6 +712,60 @@ func TestAHelloTheDaemonCouldNotResolveClosesUnrefused(t *testing.T) {
 	}
 	if lines := h.logs.Lines(); len(lines) != 1 {
 		t.Fatalf("logs = %q, want only the failed read", lines)
+	}
+}
+
+func TestBufferedTurnsRequireTheInstalledOwner(t *testing.T) {
+	for _, cut := range []string{"legacy", "live", "displaced"} {
+		t.Run(cut, func(t *testing.T) {
+			l := &Listener{events: newEventQueue()}
+			defer func() {
+				l.events.close()
+				for range l.Events() {
+				}
+			}()
+			life, revoke := context.WithCancel(t.Context())
+			defer revoke()
+			server, peer := net.Pipe()
+			defer server.Close()
+			defer peer.Close()
+			c := newConn(server, testClaim, wait, nil, l.events)
+			c.generation = testGeneration
+			if cut != "legacy" {
+				c.permit = &runtime.HelloPermit{Claim: testClaim, Generation: testGeneration, Revoked: life,
+					Admit: func(f func() bool) bool { return f() }}
+			}
+			var buffered strings.Builder
+			w := shimwire.NewWriter(&buffered)
+			if err := w.WriteFrame(shimwire.AgentStart{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.WriteFrame(shimwire.AgentEnd{TurnEnd: 7}); err != nil {
+				t.Fatal(err)
+			}
+			if cut == "displaced" {
+				revoke()
+			}
+			// Both complete frames are already buffered. Neither socket has closed.
+			c.read(strings.NewReader(buffered.String()))
+			l.Pass()
+			next := func() Event { return testwait.Receive(t, "buffered turn or barrier", l.Events()) }
+			if cut != "displaced" {
+				start, ok := next().(TurnStart)
+				if !ok || start.Claim != testClaim || start.Permit != c.permit {
+					t.Fatal("valid start did not preserve its owner")
+				}
+				end, ok := next().(TurnEnd)
+				if !ok || end.Claim != testClaim || end.Generation != testGeneration || end.Number != 7 || end.Permit != c.permit {
+					t.Fatal("valid end did not preserve its owner")
+				}
+			}
+			mark, ok := next().(Passed)
+			if !ok {
+				t.Fatal("buffered turn from displaced owner escaped before disconnect")
+			}
+			close(mark.Done)
+		})
 	}
 }
 

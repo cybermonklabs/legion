@@ -33,7 +33,7 @@ func TestPinnedProductionTesterLeavesIncompatibleReviewerPodUnread(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			var taken tookLaunches
 			g := supersededIssue(t, withWorkspaceRead(oneCommitRead), withOptions(func(o *Options) { o.LaunchTook = taken.record }))
-			g.connectRunning(otherToken, 1)
+			recordSupersededReviewer(t, g, 1)
 			g.eventually("the old reviewer's launcher to report its child", func() bool {
 				state, connected := g.r.launchers.State(otherToken, oldPod)
 				return connected && state.Child != nil && state.Child.Generation == 1
@@ -210,8 +210,11 @@ func TestPinnedProductionTesterDoesNotBindToATerminatingPod(t *testing.T) {
 		return true, terminating.DeepCopy(), nil
 	})
 	loc, err := g.r.Spawn(g.ctx, spec)
-	if !errors.Is(err, runtime.ErrTaskPodHeld) || prepared || loc.Sandbox != nil || freshReads.Load() < 2 {
+	if !errors.Is(err, runtime.ErrTaskPodHeld) || prepared || startsTo(g, spec.Claim) != 0 || loc.Sandbox != nil || freshReads.Load() < 2 {
 		t.Fatalf("production must hold on the actual same-UID terminating Pod before preparing: locator=%+v error=%v prepared=%t reads=%d",
 			loc, err, prepared, freshReads.Load())
+	}
+	if g.sandbox(name).Annotations[addressesAnnotation(spec.Role)] != "" {
+		t.Fatal("recorded a tester launch on a terminating pod")
 	}
 }

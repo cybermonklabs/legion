@@ -33,7 +33,8 @@ func (a Agents) AgentTurn(token claim.Token, podUID string, generation uint64) (
 	if session == nil {
 		return "", false
 	}
-	return session.agent().Turn, true
+	agent, ok := session.agent(generation)
+	return agent.Turn, ok
 }
 
 func (a Agents) AgentEnrollment(ctx context.Context, token claim.Token, podUID string, generation uint64, enrollmentID string) error {
@@ -91,15 +92,7 @@ func (d *Launchers) agentSession(token claim.Token, podUID string, generation ui
 	}
 	session.mu.Lock()
 	defer session.mu.Unlock()
-	if session.closed {
-		return nil
-	}
-	select {
-	case <-session.ready:
-	default:
-		return nil
-	}
-	if session.state.Child == nil || session.state.Child.Generation != generation {
+	if !session.currentStateLocked() || session.state.Child == nil || session.state.Child.Starting != "" || session.state.Child.Generation != generation {
 		return nil
 	}
 	return session

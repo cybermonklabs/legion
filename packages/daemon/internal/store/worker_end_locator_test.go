@@ -103,7 +103,7 @@ func TestAMachineBehindItsRowTakesOverNoRecoveredProcessAndReadsTheRow(t *testin
 			if err := s.BindTaskProcess(ctx, bound, held.Generation); err != nil {
 				t.Fatalf("bind the task launch to generation %d: %v", held.Generation, err)
 			}
-			if _, err := s.PutClaim(ctx, row); err != nil {
+			if _, err := putOwnerChange(ctx, s, held, &row); err != nil {
 				t.Fatalf("write the row in tree %s at generation %d: %v", row.Tree, row.Generation, err)
 			}
 			m := machineOn(t, s, held, fake.NewRuntime())
@@ -286,7 +286,7 @@ func TestATaskProcessStoppedWithItsLocatorKeptEndsItsSessionOnce(t *testing.T) {
 				freshEnd.Locator = &locator
 				freshEnd.ProcessEnded.Generation = freshEnd.Generation
 				freshEnd.ProcessEnded.Incarnation = locator.Incarnation
-				if _, err := s.PutClaim(ctx, freshEnd); err != nil {
+				if _, err := putOwnerChange(ctx, s, replacementStopped, &freshEnd); err != nil {
 					t.Fatalf("save a fresh generation's process end: %v", err)
 				}
 				if got := readClaim(); got.Generation != freshEnd.Generation || !reflect.DeepEqual(got.Locator, freshEnd.Locator) ||
