@@ -793,24 +793,31 @@ tool_harness_test(
 )
 
 # keep
-tool_harness_test(
-    name = "release_plan_test",
-    size = "small",
-    src = ".github/scripts/release-plan.test.sh",
-    data = [
-        ".github/scripts/release-bump.sh",
-        ".github/scripts/release-current-source.sh",
-        ".github/scripts/release-pack-decision.sh",
-        ".github/scripts/release-plan.sh",
-        ".github/scripts/release-rollback-target.sh",
-    ],
-    tools = [
-        "changie",
-        "git",
-        "jq",
-        "tar",
-    ],
-)
+[
+    tool_harness_test(
+        name = name,
+        size = "small",
+        src = ".github/scripts/release-plan.test.sh",
+        args = [group],
+        data = [
+            ".github/scripts/release-bump.sh",
+            ".github/scripts/release-current-source.sh",
+            ".github/scripts/release-pack-decision.sh",
+            ".github/scripts/release-plan.sh",
+            ".github/scripts/release-rollback-target.sh",
+        ],
+        tools = [
+            "changie",
+            "git",
+            "jq",
+            "tar",
+        ],
+    )
+    for name, group in [
+        ("release_plan_test", "--versions"),
+        ("release_plan_archive_test", "recent_release_archive_retries"),
+    ]
+]
 
 # keep
 tool_harness_test(

@@ -128,6 +128,15 @@ read_release_archive() {
   done
 }
 
+npm_listing_may_be_pending() {
+  local latest=$1 published age
+  [[ $(printf '%s\n' "$latest" "$previous" | sort -V | tail -n 1) == "$previous" ]] || return 1
+  published=$(jq -nr --arg at "$published_at" '$at | fromdateiso8601?')
+  [[ -n $published ]] || return 1
+  age=$(( $(date -u +%s) - published ))
+  (( age >= 0 && age < 1800 ))
+}
+
 skip_release() {
   local superseded=$1
   printf 'skip=true\nsuperseded=%s\nversion=\nprevious=%s\nnotes=false\n' "$superseded" "$previous"
@@ -369,6 +378,7 @@ if [ "$content_decision" = unchanged ] && (( plugin_count )); then
       continue
     fi
     if [[ ${_npm_stable[$name]} != "$previous" || ${_npm_versions[$name]} != "$previous" ]]; then
+      if npm_listing_may_be_pending "${_npm_versions[$name]}"; then continue; fi
       content_decision=changed
       break
     fi

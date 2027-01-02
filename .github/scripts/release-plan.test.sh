@@ -1130,10 +1130,19 @@ SH
   export ARCHIVE=present GH_TOKEN=fixture GITHUB_TOKEN=fixture
   check_download 3600 ETARGET 1 0 0 skip
   [[ $(cat "$fake/fetches") == fetched ]] || fail 'did not use the matching release archive'
+  LISTED_VERSION=0.9.9 check_download 30 ETARGET 1 0 0 skip
+  LISTED_VERSION=0.9.9 check_download 1799 ETARGET 1 0 0 skip
+  LISTED_VERSION=0.9.9 check_download 1800 ETARGET 1 0 0 1.0.1
+  LISTED_VERSION=1.0.0-rc.1 check_download 30 ETARGET 1 0 0 skip
+  LISTED_VERSION=1.0.4 check_download 30 ETARGET 1 0 0 1.0.5
+  LISTED_VERSION=0.9.9 check_download -1 ETARGET 1 0 0 1.0.1
+  LISTED_VERSION=0.9.9 check_download invalid ETARGET 1 0 0 1.0.1
+  LISTED_VERSION=0.9.9 check_download missing ETARGET 1 0 0 1.0.1
   LISTED_VERSION=0.9.9 check_download 3600 ETARGET 1 0 0 1.0.1
   LISTED_VERSION=1.0.0-rc.1 check_download 3600 ETARGET 1 0 0 1.0.1
   LISTED_VERSION=1.0.4 check_download 3600 ETARGET 1 0 0 1.0.5
   echo changed > "$fake/package/new-file"
+  LISTED_VERSION=0.9.9 check_download 30 ETARGET 1 0 0 1.0.1
   check_download 30 E404 1 0 0 1.0.1 draft-over-public
   for ARCHIVE in corrupt unavailable lookup-error; do
     check_download 3600 ETARGET 1 0 0 fail
@@ -1147,9 +1156,8 @@ SH
 )
 
 scenarios=("$@")
-if [ "$#" -eq 0 ]; then
+if [[ $# == 0 || $1 == --versions ]]; then
   scenarios=(
-    recent_release_archive_retries
     only_public_releases_bound_the_notes
     previous_only_reads_the_published_ancestor
     a_test_image_names_its_rollback_target
@@ -1187,6 +1195,7 @@ if [ "$#" -eq 0 ]; then
     npm_skip_decision_checks_all_packages
     highest_merged_forces_release_on_unchanged
   )
+  if [[ $# == 0 ]]; then scenarios=(recent_release_archive_retries "${scenarios[@]}"); fi
 fi
 for scenario in "${scenarios[@]}"; do
   "$scenario"
