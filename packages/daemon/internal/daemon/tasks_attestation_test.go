@@ -373,7 +373,7 @@ Test the joined A and C at D's head.
 
 	resultB := b.submit(t, client, report.Facts{Summary: "Implemented B.", Commit: headB, Body: "{}"})
 	b.worker.endTurn()
-	c := takeAttestationTask(r, client, "c", claim.RoleImplementer, base, 0)
+	c := takeAttestationTask(r, client, "c", claim.RoleImplementer, resultB.Commit, 0)
 	view = readTypedPlan(t, client, r.key)
 	requireAttestationInputs(t, view, c.start.Run, []dispatch.WorkflowInput{{Attempt: resultB.Run}})
 	requireTaskNotStarted(r, view, "d")

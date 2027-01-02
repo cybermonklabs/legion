@@ -1443,16 +1443,19 @@ func attestedTaskRevision(snapshot dispatch.WorkflowSnapshot, check dispatch.Wor
 }
 
 func neededInputRevision(inputs []report.AttemptInput, repository string, lookup func(string) (report.InputRevision, bool)) string {
-	var reported []report.AttemptInput
+	var needed []report.AttemptInput
 	for _, input := range inputs {
-		if source, found := lookup(input.Attempt); found && !input.Attests && !source.Delivered && source.Head != "" {
-			reported = append(reported, report.AttemptInput{Attempt: input.Attempt, Attests: true})
+		if !input.Attests {
+			needed = append(needed, report.AttemptInput{Attempt: input.Attempt, Attests: true})
 		}
 	}
-	if len(reported) == 0 {
+	if len(needed) != 1 {
 		return ""
 	}
-	revision, _ := report.CoveringInputRevision(reported, repository, lookup)
+	if source, found := lookup(needed[0].Attempt); !found || source.Delivered || source.Head == "" {
+		return ""
+	}
+	revision, _ := report.CoveringInputRevision(needed, repository, lookup)
 	return revision
 }
 
