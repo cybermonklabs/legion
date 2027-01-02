@@ -12,6 +12,7 @@ const (
 	KindPriority               = "priority"
 	KindStep                   = "step"
 	KindPlan                   = "plan"
+	KindClaimPlan              = "claim_plan"
 	KindMilestone              = "milestone"
 	KindAttestation            = "attestation"
 	KindAttestationRun         = "attestation_run"
@@ -20,6 +21,7 @@ const (
 
 var workRecordTypes = [...]NodeType{
 	TypePriority, TypeStep, TypePlan, TypeMilestone, TypeAttestation, TypeAttestationRun, TypePullRequestAttestation,
+	TypeClaimPlan,
 }
 
 // PriorityAttributes is what a priority's row carries.
@@ -94,6 +96,14 @@ type PlanAttributes struct {
 }
 
 func (PlanAttributes) HasSupertag(name string) bool { return name == KindPlan }
+
+// ClaimPlanAttributes holds the issue and the outline written by its ordinary claim holder.
+type ClaimPlanAttributes struct {
+	Issue     string         `json:"issue"`
+	ClaimPlan jsontext.Value `json:"claim_plan"`
+}
+
+func (ClaimPlanAttributes) HasSupertag(name string) bool { return name == KindClaimPlan }
 
 // MilestoneAttributes is what a milestone's row carries. A removed milestone keeps its row and its
 // other fields, and one that is made again under its id takes the same row.

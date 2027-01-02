@@ -1236,7 +1236,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A read that meets a stored answer close to its expiry answers from it at once and starts the next fetch: it does so once the rest of the answer's 5 seconds is no longer than twice the time the last refresh took, and never in their first half.
   A fetch ahead of expiry calls unless a newer stored answer has superseded the one it refreshes, and keeps the database clock of the read that started it.
 
-- `graph_nodes` and `graph_tuples` also hold each priority, step, plan, milestone and attestation, equal to its row in `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
+- `graph_nodes` and `graph_tuples` also hold each priority, step, Legion plan, claim plan, milestone and attestation, equal to its row in `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
   Triggers of these four tables copy each write in its own transaction, because two builds write at once and only a trigger sees the writes of both.
   Every reader and writer uses the four tables until the release that moves them, which asks for the proof of `graphstore.CopyStores` that both sides are equal.
   So no code writes a row of these kinds into the graph itself before that release.

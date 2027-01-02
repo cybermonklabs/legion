@@ -119,6 +119,7 @@ var storeAttributeShapes = [...]attributeShape{
 	attributeShapeOf[ConstraintAttributes]{}, attributeShapeOf[LensKindAttributes]{}, attributeShapeOf[InteractionAttributes]{},
 	attributeShapeOf[PriorityAttributes]{}, attributeShapeOf[StepAttributes]{}, attributeShapeOf[PlanAttributes]{},
 	attributeShapeOf[MilestoneAttributes]{}, attributeShapeOf[AttestationAttributes]{},
+	attributeShapeOf[ClaimPlanAttributes]{},
 }
 
 // shapePick answers the shape a read decodes the attributes of a node of supertag through, or
