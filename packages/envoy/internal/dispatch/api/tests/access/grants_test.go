@@ -128,13 +128,13 @@ func TestOneKindOfGrantIsListedAlone(t *testing.T) {
 		{"sign_in", "/api/v2/me/signins", "signin_id"},
 	} {
 		t.Run(kind.name, func(t *testing.T) {
+			delete(rig.StatusByRoute, relays[kind.name])
 			old := apitest.DecodeBody[dispatchwire.List[map[string]any]](t, apitest.DispatchRequest(t, handler, http.MethodGet, kind.before, nil, "alice"))
 			var want []string
 			for _, row := range old.Items {
 				want = append(want, fmt.Sprintf("%s.%v", kind.name, row[kind.id]))
 			}
 			for other, relay := range relays {
-				delete(rig.StatusByRoute, relay)
 				if other != kind.name {
 					rig.StatusByRoute[relay] = http.StatusInternalServerError
 				}
