@@ -293,7 +293,7 @@ func (e *Engine) PlanBoundReopen(ctx context.Context, tx pgx.Tx, child *record.I
 		return nil, err
 	}
 	if !live {
-		if child == nil && !reopening && root.Phase == phase.Done {
+		if !reopening && root.Phase == phase.Done {
 			return nil, nil
 		}
 		return &BoundReopen{Waiting: "the bound parent's tree is not live"}, nil
