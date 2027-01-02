@@ -672,7 +672,7 @@ func taskCheckedWorkLaunch(input dispatch.WorkflowAttempt) (*dispatch.WorkflowLa
 }
 
 func taskSlotName(agent string) string {
-	if !claim.IsRoleName(agent) || slices.Contains(claim.PodNames, claim.Role(agent)) {
+	if !claim.IsRoleName(agent) || slices.Contains(claim.PodNames, claim.Role(agent)) || claim.IsPodPlace(claim.Agent(agent)) {
 		sum := sha256.Sum256([]byte(agent))
 		return fmt.Sprintf("task-%x", sum[:12])
 	}
@@ -682,17 +682,26 @@ func taskSlotName(agent string) string {
 // expectPlanAgents records the slots that the issue's own team runs the open tasks of its plan in, taken or not,
 // as runSelectedTask names them (store.ExpectPlanAgents). The first pod replacement of the issue then gives every
 // planned task its slot, rather than one replacement for each new task agent.
-func (w *workflowRuntime) expectPlanAgents(snapshot dispatch.WorkflowSnapshot) {
+func (w *workflowRuntime) expectPlanAgents(snapshot dispatch.WorkflowSnapshot, taken takenPodPlaces) {
 	if w.bootStore == nil {
 		return
 	}
+	agents := map[claim.Agent]claim.Role{}
+	for agent, role := range plannedTaskAgents(snapshot) {
+		agents[taken.slotOf(agent)] = role
+	}
+	w.bootStore.ExpectPlanAgents(snapshot.Issue, agents)
+	w.bootStore.ExpectPlanRoles(snapshot.Issue, definedRoles(snapshot))
+}
+
+func plannedTaskAgents(snapshot dispatch.WorkflowSnapshot) map[string]claim.Role {
 	planned := map[string]dispatch.WorkflowTask{}
 	if snapshot.Plan != nil {
 		for _, task := range snapshot.Plan.Tasks {
 			planned[task.ID] = task
 		}
 	}
-	agents := map[claim.Agent]claim.Role{}
+	agents := map[string]claim.Role{}
 	for _, slot := range snapshot.Tasks {
 		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
 		if definition, ok := planned[slot.ID]; !found && ok {
@@ -708,10 +717,9 @@ func (w *workflowRuntime) expectPlanAgents(snapshot dispatch.WorkflowSnapshot) {
 		if agent == string(claim.RoleArchitect) {
 			continue
 		}
-		agents[claim.Agent(taskSlotName(agent))] = taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
+		agents[agent] = taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
 	}
-	w.bootStore.ExpectPlanAgents(snapshot.Issue, agents)
-	w.bootStore.ExpectPlanRoles(snapshot.Issue, definedRoles(snapshot))
+	return agents
 }
 
 func definedRoles(snapshot dispatch.WorkflowSnapshot) []store.PlannedRole {
@@ -865,6 +873,23 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		worker = launch.Claim
 	} else if queued.ID != "" {
 		worker = claim.Token(queued.Claim)
+	} else if !outsideTask {
+		name, err := w.slotForTaskAgent(ctx, snapshot, agent)
+		if errors.Is(err, errIssuePodStarts) && w.taskIssues != nil {
+			w.log.Info("task launch: the start of an agent waits for the slots of its issue's new pod", "issue", snapshot.Issue, "task", slot.Key, "agent", agent)
+			w.taskIssues.readSoon(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+			return nil
+		}
+		if errors.Is(err, errPodPlacesBusy) {
+			w.deferTaskRead(snapshot.Issue, snapshot.Revision, "its agent has no place in the pod yet", err, "task", slot.Key, "agent", agent)
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if worker, err = claim.AgentToken(w.projectID, issue, name); err != nil {
+			return err
+		}
 	}
 	s := &taskStart{
 		w: w, client: client, snapshot: snapshot, slot: slot, attempt: attempt, worker: worker, launch: launch, found: found, queued: queued,

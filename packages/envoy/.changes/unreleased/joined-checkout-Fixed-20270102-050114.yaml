@@ -1,0 +1,5 @@
+kind: Fixed
+body: A checker keeps its waiting receipt if Dispatch cannot verify its joined checkout. A review waits for checks on its selected joining pull request.
+time: 2027-01-02T05:01:14Z
+custom:
+  Issue: INFRA-3570

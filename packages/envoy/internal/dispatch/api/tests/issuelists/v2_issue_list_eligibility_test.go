@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -34,7 +35,7 @@ import (
 func TestEveryIssueReadAnswersTheUnmetBlockersItsReaderSees(t *testing.T) {
 	t.Parallel()
 	var waiting, openBlocker, closedBlocker string
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true}), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true}), func(f *routedrives.SightFixture) {
 		file := func(title string, body map[string]any) string {
 			body["project"], body["title"] = apitest.SightSeen, title
 			response := f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues", body)
