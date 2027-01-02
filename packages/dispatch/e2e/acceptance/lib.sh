@@ -316,7 +316,7 @@ checked_issue() {
 
 another_project() {
   other_project="X$(printf '%09d' "$((($(date +%s) % 100000) * 10000 + $$ % 10000))" | tr 0-9 A-J)"
-  send POST /api/v1/projects "$(jq -cn --arg k "$other_project" --arg d "$2" --arg n "${driver%.sh} $stamp" \
+  send POST /api/v2/projects "$(jq -cn --arg k "$other_project" --arg d "$2" --arg n "${driver%.sh} $stamp" \
     --argjson a "$(actor)" '{key: $k, name: "Another project of \($n)", default_assignee: $d, actor: $a}')"
   want_status 201 "$1" "create the project $other_project, whose default assignee is $2"
   pass "$1" "created the project $other_project, whose default assignee is $2"

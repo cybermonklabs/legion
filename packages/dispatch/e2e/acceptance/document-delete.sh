@@ -212,7 +212,7 @@ wait_until() {
 
 
 make_project() {
-  send POST "/api/v1/projects" "$(jq -cn --arg k "$1" --arg a "$person" --argjson w "$(writer)" \
+  send POST "/api/v2/projects" "$(jq -cn --arg k "$1" --arg a "$person" --argjson w "$(writer)" \
     '{key: $k, name: ("Document delete " + $k), default_assignee: $a, actor: $w}')"
   want_status 201 "$row" "create the project $1"
   pass "$row" "created the project $1"

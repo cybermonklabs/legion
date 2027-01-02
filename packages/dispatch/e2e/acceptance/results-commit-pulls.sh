@@ -298,7 +298,7 @@ base="${base_of[a]}"
 sign_in setup "$login" ", the projects' default assignee"
 for pair in "RCP $repo" "RCF $fork_repo"; do
   read -r project project_repo <<<"$pair"
-  on a POST /api/v1/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjson a "$(actor)" \
+  on a POST /api/v2/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjson a "$(actor)" \
     '{key: $k, name: "The held commits driver, \($k)", default_assignee: $l, actor: $a}')"
   want_status 201 setup "create the project $project"
   person_send PATCH "/api/v2/projects/$project" "$(jq -cn --arg r "$project_repo" '{default_repository: $r}')"

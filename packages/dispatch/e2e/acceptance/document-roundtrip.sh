@@ -30,7 +30,7 @@ project_status="$(
   curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
     --request POST "${headers[@]}" \
     --data "$(jq --null-input --arg key "$project" --arg name "$project documents" '{key: $key, name: $name}')" \
-    "$DISPATCH_URL/api/v1/projects"
+    "$DISPATCH_URL/api/v2/projects"
 )"
 case "$project_status" in
   201 | 409) ;;

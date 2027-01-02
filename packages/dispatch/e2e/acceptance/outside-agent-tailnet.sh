@@ -830,7 +830,12 @@ if [ -z "$control_helper_problem" ]; then
       printf '{"state":"approved","code":"%s"}\n' "$login_code" >"$work/approve-body.json"
       approved=$(browser PUT "/api/v2/credential-requests/$record/state" "$work/approve.json" "$work/approve-body.json")
       control_credential=$(json_field credential_id "$(tr -d ' \n' <"$work/approve.json" 2>/dev/null)")
-      [ -n "$control_credential" ] || approved="$approved, with no credential_id: $(text_of "$work/approve.json")"
+      if [ -z "${control_credential#null}" ]; then
+        approved="$approved, with no credential_id: $(text_of "$work/approve.json")"
+        browser POST /api/v2/machine-login-lookups "$work/approved.json" "$work/code-body.json" >/dev/null
+        control_credential=$(json_field credential_id "$(tr -d ' \n' <"$work/approved.json" 2>/dev/null)")
+        control_credential=${control_credential#null}
+      fi
     fi
   fi
   child_exit=''

@@ -100,7 +100,7 @@ expect boot "the server installed none of the five as a block type" '[]' \
 
 
 sign_in setup "$login" ", the project's default assignee"
-send POST /api/v1/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjson a "$(actor)" \
+send POST /api/v2/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjson a "$(actor)" \
   '{key: $k, name: "Lens schema check", default_assignee: $l, actor: $a}')"
 want_status 201 setup "create the project $project"
 send POST /api/v2/issues "$(jq -cn --arg p "$project" --argjson a "$(actor)" \

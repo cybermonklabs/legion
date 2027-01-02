@@ -39,6 +39,20 @@ test("respond names a query the endpoint does not model", () => {
   expect(answer).toEqual({ unanswered: "unmodelled query: archived" });
 });
 
+test("the projects list answers the page that the request asks for", () => {
+  const projects = ["A", "B", "C"].map((key) => ({ key, name: key }));
+  const answer = respond(
+    shellEndpoints,
+    world({ projects }),
+    ask("GET", "/api/v2/projects?limit=2&offset=1")
+  );
+
+  expect(answer).toMatchObject({
+    body: { items: [{ key: "B" }, { key: "C" }], limit: 2, offset: 1, total: 3 },
+    status: 200,
+  });
+});
+
 test("respond names a refusal the endpoint raises for a value it does not model", () => {
   const answer = respond(shellEndpoints, world(), ask("GET", "/api/v2/priorities?limit=5"));
 

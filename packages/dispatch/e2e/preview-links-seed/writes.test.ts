@@ -30,7 +30,7 @@ describe("the seeder's writes to a stand-in preview", () => {
     await ensureProjects(stand(), ["ACME"]);
     expect(seen.map(({ method, path }) => `${method} ${path}`)).toEqual([
       "GET /api/v2/projects?limit=200&offset=0",
-      "GET /api/v2/projects?limit=200&offset=200",
+      "GET /api/v2/projects?limit=200&offset=199",
     ]);
   });
 

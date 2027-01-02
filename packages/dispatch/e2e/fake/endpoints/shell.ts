@@ -27,19 +27,23 @@ export const shellEndpoints: readonly Endpoint[] = [
   getEndpoint("/api/v1/me/agents/state", () => ({})),
   getEndpoint(
     "/api/v2/projects",
-    (world) => ({
-      items: world.projects.map(({ key, name }) => ({
-        created_at: world.at,
-        gated_steps: [],
-        key,
-        name,
-        open_asks: 0,
-        proven_sessions: false,
-      })),
-      limit: 200,
-      offset: 0,
-      total: world.projects.length,
-    }),
+    (world, ask) => {
+      const limit = Number(singleQuery(ask, "limit") ?? 50);
+      const offset = Number(singleQuery(ask, "offset") ?? 0);
+      return {
+        items: world.projects.slice(offset, offset + limit).map(({ key, name }) => ({
+          created_at: world.at,
+          gated_steps: [],
+          key,
+          name,
+          open_asks: 0,
+          proven_sessions: false,
+        })),
+        limit,
+        offset,
+        total: world.projects.length,
+      };
+    },
     ["limit", "offset"]
   ),
   getEndpoint(

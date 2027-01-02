@@ -95,13 +95,7 @@ interface DecisionPress {
   readonly code: string;
 }
 
-interface ApprovalPress extends DecisionPress {
-  readonly scopes: readonly string[] | null;
-}
-
-function typedApproval({ code, scopes }: ApprovalPress): CredentialApproval {
-  return scopes === null ? { code } : { code, scopes };
-}
+type ApprovalPress = DecisionPress & CredentialApproval;
 
 export function MachineLoginPage(): ReactNode {
   const [code, setCode] = useState("");
@@ -128,10 +122,10 @@ export function MachineLoginPage(): ReactNode {
   const lookedUpCode = lookup.variables ?? "";
 
   const approve = useKeyedWrite<RecordResponse, ApprovalPress>({
-    request: (press) => credentialApprovalRequest(press.recordId, typedApproval(press)),
+    request: ({ recordId, ...typed }) => credentialApprovalRequest(recordId, typed),
     target: () => undefined,
-    write: (press, bounds) =>
-      api.approveCredentialRecord(press.recordId, typedApproval(press), bounds),
+    write: ({ recordId, ...typed }, bounds) =>
+      api.approveCredentialRecord(recordId, typed, bounds),
     inline: true,
     stored: false,
     label: () => "Approval of a machine login",
@@ -158,7 +152,7 @@ export function MachineLoginPage(): ReactNode {
         scopes: boxApprove
           ? ticked.filter((scope) => scope === BOX_SIGN_IN_APPROVE.id)
           : askedScopes === null
-            ? null
+            ? undefined
             : ticked.filter((scope) => askedScopes.includes(scope)),
       }),
   };
@@ -200,20 +194,17 @@ export function MachineLoginPage(): ReactNode {
     });
   };
   const approved = approve.data ?? undefined;
-  const denied = deny.data ?? undefined;
-  const madeHere =
-    approved !== undefined
-      ? { credential_id: approved.decided?.credential_id ?? null, state: approved.state }
-      : denied === undefined
-        ? undefined
-        : { credential_id: null, state: denied.state };
+  const madeHere = approved ?? deny.data ?? undefined;
   const view =
     record === undefined
       ? undefined
       : madeHere === undefined
         ? { decided: record.decided, record }
         : {
-            decided: { credential_id: madeHere.credential_id, event: madeHere.state },
+            decided: {
+              credential_id: madeHere.decided?.credential_id ?? null,
+              event: madeHere.state,
+            },
             record: { ...record, state: madeHere.state },
           };
 

@@ -99,7 +99,7 @@ if [[ -n "$harness" ]]; then
   pass setup "built envoy-dispatch from this checkout"
   curl -sS -o /dev/null -c "$work/jar" "$base/auth/_dev/signin?login=$(q "$person")" 2>"$work/curl" ||
     fail setup "sign $person in" "$(<"$work/curl")"
-  send POST /api/v1/projects "$(jq -cn --arg k "$project" --arg p "$person" --argjson a "$(actor)" \
+  send POST /api/v2/projects "$(jq -cn --arg k "$project" --arg p "$person" --argjson a "$(actor)" \
     '{key: $k, name: "Node projects", default_assignee: $p, actor: $a}')"
   want_status 201 setup "create project $project"
   curl -sS -o "$work/sessions.json" "http://127.0.0.1:$FAKE_ENVOY_PORT/v1/sessions" 2>"$work/curl" ||

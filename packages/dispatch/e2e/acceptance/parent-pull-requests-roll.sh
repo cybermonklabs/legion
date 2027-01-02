@@ -129,7 +129,7 @@ DISPATCH_E2E_NATS_URLS="$nats_url" DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=3s 
   DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY=10s boot_server setup "the new server" "$NEW_SERVER_BIN"
 new_base="$base" new_pid="$server_pid"
 sign_in setup "$login" ", the project's default assignee"
-send POST /api/v1/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjson a "$(actor)" \
+send POST /api/v2/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjson a "$(actor)" \
   '{key: $k, name: "Parent pull requests through a roll", default_assignee: $l, actor: $a}')"
 want_status 201 setup "create the project $project"
 printf 'The move of a parent pull request through a roll.\n' >"$work/spec.md"

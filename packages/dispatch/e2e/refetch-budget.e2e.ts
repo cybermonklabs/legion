@@ -37,24 +37,25 @@ const TIMED_POLLS: readonly string[] = ["/api/v1/credential-requests", "/api/v2/
 
 const POLL_INTERVALS_MS: readonly number[] = [CREDENTIAL_POLL_INTERVAL_MS, AGENT_REGISTRY_POLL_MS];
 
-const TIMED_POLL_COUNT = "dispatchE2eTimedPollIntervals";
+const TIMED_POLLS_RELEASED = "dispatchE2eTimedPollsReleased";
 
 const isCountRead = (url: URL): boolean =>
   url.pathname === "/api/v2/me/inbox" && url.searchParams.get("shape") === "counts";
 
 async function stopTimedPolls(page: Page): Promise<void> {
   await page.addInitScript(
-    ({ count, delays }) => {
-      const stopped = { started: 0 };
-      Object.assign(window, { [count]: stopped });
+    ({ delays, released }) => {
       const setIntervalOf = window.setInterval;
       window.setInterval = ((handler: TimerHandler, timeout?: number, ...rest: unknown[]) => {
-        if (!delays.includes(Number(timeout))) return setIntervalOf(handler, timeout, ...rest);
-        stopped.started += 1;
-        return setIntervalOf(() => {}, timeout);
+        if (typeof handler !== "function" || !delays.includes(Number(timeout))) {
+          return setIntervalOf(handler, timeout, ...rest);
+        }
+        return setIntervalOf(() => {
+          if (released in window) handler(...rest);
+        }, timeout);
       }) as typeof window.setInterval;
     },
-    { count: TIMED_POLL_COUNT, delays: POLL_INTERVALS_MS }
+    { delays: POLL_INTERVALS_MS, released: TIMED_POLLS_RELEASED }
   );
 }
 
@@ -99,6 +100,21 @@ function watchTraffic(page: Page): Traffic {
 
 async function settled(traffic: Traffic): Promise<void> {
   await expect.poll(() => traffic.quietFor(500), { intervals: [100], timeout: 30_000 }).toBe(true);
+}
+
+function timedPollsRead(traffic: Traffic): string[] {
+  return TIMED_POLLS.filter((poll) => traffic.gets.some((get) => get.split("?")[0] === poll));
+}
+
+async function expectTimedPollsWereStopped(page: Page, traffic: Traffic): Promise<void> {
+  traffic.reset();
+  await page.evaluate((released) => {
+    Object.assign(window, { [released]: true });
+  }, TIMED_POLLS_RELEASED);
+  await page.clock.runFor(Math.max(...POLL_INTERVALS_MS));
+  await expect
+    .poll(() => timedPollsRead(traffic), "the timed polls, once the page may run them again")
+    .toEqual(TIMED_POLLS);
 }
 
 const WRITE_PACING_MS = 150;
@@ -363,14 +379,6 @@ test("first load: a page citing 50 issues reads one summary per citation and one
       turns.getByRole("link", { name: /^CORE-\d+(, Triage,)? Cited issue \d\d$/ })
     ).toHaveCount(50, { timeout: 60_000 });
     await settled(traffic);
-    expect(
-      await page.evaluate(
-        (count) =>
-          (window as unknown as Record<string, { started: number } | undefined>)[count]?.started,
-        TIMED_POLL_COUNT
-      ),
-      "timed polls stopped on the page"
-    ).toBeGreaterThan(0);
     const ownMark = readPastMark(source.key, (await getIssue(source.key)).last_seq);
     const firstLoad = traffic.gets.filter((get) => get !== ownMark);
     await writeFile(testInfo.outputPath("first-load-gets.txt"), `${firstLoad.join("\n")}\n`);
@@ -393,10 +401,8 @@ test("first load: a page citing 50 issues reads one summary per citation and one
     traffic.reset();
     await page.clock.runFor(Math.max(...POLL_INTERVALS_MS));
     await settled(traffic);
-    expect(
-      traffic.gets.filter((get) => TIMED_POLLS.includes(get.split("?")[0] ?? get)),
-      "timed polls that one interval adds to the count"
-    ).toEqual([]);
+    expect(timedPollsRead(traffic), "timed polls that one interval adds to the count").toEqual([]);
+    await expectTimedPollsWereStopped(page, traffic);
   } finally {
     await alice.close();
   }
@@ -421,14 +427,6 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
     await eventBarrier(page, traffic, source.key, source.title);
     await ownReadMarked(traffic, source.key);
     await drainRefreshWindow(page, traffic);
-    expect(
-      await page.evaluate(
-        (count) =>
-          (window as unknown as Record<string, { started: number } | undefined>)[count]?.started,
-        TIMED_POLL_COUNT
-      ),
-      "timed polls stopped on the page"
-    ).toBeGreaterThan(0);
     const named = (words: string, title: string) =>
       turns.getByRole("link", { exact: true, name: `${cited.key}, ${words}, ${title}` });
     const windowOf = async (write: () => Promise<void>): Promise<string[]> => {
@@ -496,6 +494,7 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
     expect(summaryReads(traffic.gets, [fresh]), "summary reads of the newly cited issue").toEqual([
       `/api/v1/issues/${fresh.key}/summary`,
     ]);
+    await expectTimedPollsWereStopped(page, traffic);
   } finally {
     await alice.close();
   }

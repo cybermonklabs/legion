@@ -545,13 +545,8 @@ function useDefaultRepositoryWrite(project: string): ProjectSettingWrite<string 
     setting: "default-repository",
     store: (rows, saved) =>
       rows?.map((row) =>
-        row.key === saved.key ? withDefaultRepo(row, saved.default_repository) : row
+        row.key === saved.key ? { ...row, default_repository: saved.default_repository } : row
       ),
     what: "the default repository",
   });
-}
-
-function withDefaultRepo(project: ProjectV2, repo: string | undefined): ProjectV2 {
-  const { default_repository: _previous, ...rest } = project;
-  return repo === undefined ? rest : { ...rest, default_repository: repo };
 }

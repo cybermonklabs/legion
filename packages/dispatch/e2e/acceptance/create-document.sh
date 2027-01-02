@@ -132,7 +132,7 @@ document_listed() {
   return 1
 }
 
-send POST "/api/v1/projects" "$(jq -cn --arg k "$project" --arg s "$session" \
+send POST "/api/v2/projects" "$(jq -cn --arg k "$project" --arg s "$session" \
   --arg a "$DISPATCH_DEFAULT_ASSIGNEE" \
   '{key: $k, name: "Documents made from a name", default_assignee: $a, actor: {kind: "session", id: $s}}')"
 case "$status" in

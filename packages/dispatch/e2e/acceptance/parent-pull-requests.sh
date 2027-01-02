@@ -181,7 +181,7 @@ DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=3s DISPATCH_TEST_PARENT_PULL_REQUEST_R
 
 
 sign_in setup "$login" ", the project's default assignee"
-send POST /api/v1/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjson a "$(actor)" \
+send POST /api/v2/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjson a "$(actor)" \
   '{key: $k, name: "Parent pull requests", default_assignee: $l, actor: $a}')"
 want_status 201 setup "create the project $project"
 pass setup "created the project $project"
