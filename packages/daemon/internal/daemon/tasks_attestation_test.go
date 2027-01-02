@@ -1074,6 +1074,17 @@ func requireAttestationResult(t *testing.T, view dispatch.WorkflowSnapshot, task
 	}
 }
 
+func awaitAttestationResult(r *tasksRig, client *dispatch.HTTPClient, task string, receipt report.Receipt) dispatch.WorkflowSnapshot {
+	r.t.Helper()
+	var view dispatch.WorkflowSnapshot
+	testwait.WithinPolling(r.t, stepRecordsWait, testwait.Poll, "Dispatch to publish the checks that decide "+task+" again", func() bool {
+		view = readTypedPlan(r.t, client, r.key)
+		return attestationAttempt(r.t, view, receipt.Run).Decision != string(report.TaskWaiting)
+	})
+	requireAttestationResult(r.t, view, task, receipt)
+	return view
+}
+
 func requireAttestationGateHeld(t *testing.T, view dispatch.WorkflowSnapshot) {
 	t.Helper()
 	if review := typedPlanSlot(t, view, "review"); review.Ready || review.LaunchReady || review.Attempt != "" {
