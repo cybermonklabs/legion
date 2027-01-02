@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/redirects"
 )
 
@@ -78,6 +79,14 @@ func (c *Client) do(ctx context.Context, method, path string, body json.RawMessa
 
 func (c *Client) send(ctx context.Context, method, path string, body json.RawMessage, browser bool) (json.RawMessage, error) {
 	_, answer, err := c.exchange(ctx, method, path, body, browser)
+	return answer, err
+}
+
+func (c *Client) write(ctx context.Context, path string, body json.RawMessage, browser bool) (json.RawMessage, error) {
+	answer, err := c.send(ctx, http.MethodPost, path, body, browser)
+	if err == nil {
+		connwait.Unbound(ctx)
+	}
 	return answer, err
 }
 
@@ -152,7 +161,7 @@ func (c *Client) Approve(ctx context.Context, recordID string, d Decision, brows
 	if err != nil {
 		return nil, err
 	}
-	return c.send(ctx, http.MethodPost, "/v1/credential-requests/"+url.PathEscape(recordID)+"/approve", body, browser)
+	return c.write(ctx, "/v1/credential-requests/"+url.PathEscape(recordID)+"/approve", body, browser)
 }
 
 func (c *Client) Deny(ctx context.Context, recordID string, d Decision, browser bool) (json.RawMessage, error) {
@@ -160,7 +169,7 @@ func (c *Client) Deny(ctx context.Context, recordID string, d Decision, browser 
 	if err != nil {
 		return nil, err
 	}
-	return c.send(ctx, http.MethodPost, "/v1/credential-requests/"+url.PathEscape(recordID)+"/deny", body, browser)
+	return c.write(ctx, "/v1/credential-requests/"+url.PathEscape(recordID)+"/deny", body, browser)
 }
 
 func (c *Client) MachineLookup(ctx context.Context, body json.RawMessage, browser bool) (json.RawMessage, error) {
@@ -177,7 +186,7 @@ func (c *Client) RevokeByApprover(ctx context.Context, grantID, approver string)
 	if err != nil {
 		return nil, err
 	}
-	return c.do(ctx, http.MethodPost, "/v1/grants/"+url.PathEscape(grantID)+"/revoke-by-approver", body)
+	return c.write(ctx, "/v1/grants/"+url.PathEscape(grantID)+"/revoke-by-approver", body, false)
 }
 
 func (c *Client) Dismiss(ctx context.Context, recordID, approver string) (json.RawMessage, error) {
@@ -185,7 +194,7 @@ func (c *Client) Dismiss(ctx context.Context, recordID, approver string) (json.R
 	if err != nil {
 		return nil, err
 	}
-	return c.do(ctx, http.MethodPost, "/v1/credential-requests/"+url.PathEscape(recordID)+"/dismiss", body)
+	return c.write(ctx, "/v1/credential-requests/"+url.PathEscape(recordID)+"/dismiss", body, false)
 }
 
 func (c *Client) MachineLogins(ctx context.Context, approver string) (json.RawMessage, error) {
@@ -198,7 +207,7 @@ func (c *Client) RevokeMachineLogin(ctx context.Context, credentialID, approver 
 	if err != nil {
 		return nil, err
 	}
-	return c.do(ctx, http.MethodPost, "/v1/launcher-credentials/"+url.PathEscape(credentialID)+"/revoke-by-approver", body)
+	return c.write(ctx, "/v1/launcher-credentials/"+url.PathEscape(credentialID)+"/revoke-by-approver", body, false)
 }
 
 func (c *Client) SignIns(ctx context.Context, person string) (json.RawMessage, error) {
@@ -211,7 +220,7 @@ func (c *Client) RevokeSignIn(ctx context.Context, signInID, person string) (jso
 	if err != nil {
 		return nil, err
 	}
-	return c.do(ctx, http.MethodPost, "/v1/person-signins/"+url.PathEscape(signInID)+"/revoke", body)
+	return c.write(ctx, "/v1/person-signins/"+url.PathEscape(signInID)+"/revoke", body, false)
 }
 
 type signInRevoke struct {

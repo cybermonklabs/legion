@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 )
 
@@ -25,6 +26,13 @@ func (c *Client) limitWait(ctx context.Context, scope string, read limitRead) (t
 	bounded, cancel := clock.Real().WithTimeout(ctx, LimitRecordTimeout)
 	defer cancel()
 	return read(c.limits, bounded, scope)
+}
+
+func refusedWait(ctx context.Context, err error) error {
+	if refused, held := connwait.Refused(err); held {
+		return fmt.Errorf("read the shared GitHub rate limit: %w", refused)
+	}
+	return connwait.EndedOnRefusal(ctx)
 }
 
 type limitRead func(Limits, context.Context, string) (time.Duration, time.Time, error)

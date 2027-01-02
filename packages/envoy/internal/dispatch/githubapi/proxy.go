@@ -398,6 +398,9 @@ func (p proxyRead) write(w http.ResponseWriter) {
 }
 
 func answeredFailure(w http.ResponseWriter, r *http.Request, target string, answer proxyRead, err error) bool {
+	if apirefusal.WriteWaitRefusal(w, r, refusalform.V1, err) {
+		return true
+	}
 	if answer.kept() {
 		seconds := int64(answer.keptAge / time.Second)
 		const kept = "dispatch: GitHub proxy served a kept answer"

@@ -69,10 +69,12 @@ func TestAKeptBrokerDeleteReplaysNoContent(t *testing.T) {
 	}
 }
 
-var brokerWrites = []struct {
+type brokerWrite struct {
 	name, method, path, call string
 	body                     any
-}{
+}
+
+var brokerWrites = []brokerWrite{
 	{"grant", http.MethodDelete, "/api/v2/credential-grants/%s", "/v1/grants/%s/revoke-by-approver", nil},
 	{"machine login", http.MethodDelete, "/api/v2/machine-logins/%s", "/v1/launcher-credentials/%s/revoke-by-approver", nil},
 	{"sign-in", http.MethodDelete, "/api/v2/me/signins/%s", "/v1/person-signins/%s/revoke", nil},
@@ -246,7 +248,12 @@ func TestAWriteThatTheBrokerHasDoneIsNotRefusedForAConnection(t *testing.T) {
 	}))
 	testcleanup.Add(t, front.Close)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, AgentSecretsURL: front.URL})
-	for _, write := range brokerWrites {
+	for _, write := range append(slices.Clone(brokerWrites),
+		brokerWrite{"grant by the v1 route", http.MethodPost, "/api/v1/credential-grants/%s/revoke", "/v1/grants/%s/revoke-by-approver", nil},
+		brokerWrite{"approval by the v1 route", http.MethodPost, "/api/v1/credential-requests/%s/approve", "/v1/credential-requests/%s/approve", nil},
+		brokerWrite{"denial by the v1 route", http.MethodPost, "/api/v1/credential-requests/%s/deny", "/v1/credential-requests/%s/deny", nil},
+		brokerWrite{"dismissal by the v1 route", http.MethodPost, "/api/v1/credential-requests/%s/dismiss", "/v1/credential-requests/%s/dismiss", nil},
+	) {
 		id, key := uuid.NewString(), "broker-write-"+uuid.NewString()
 		send := func() *httptest.ResponseRecorder {
 			return apitest.KeyedRequest(t, handler, write.method, fmt.Sprintf(write.path, id), write.body, "alice", key)

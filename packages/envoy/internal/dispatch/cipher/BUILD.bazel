@@ -12,6 +12,7 @@ go_library(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/apirefusal",
+        "//packages/envoy/internal/dispatch/connwait",
         "//packages/envoy/internal/redirects",
         "@org_golang_x_sync//singleflight",
     ],
