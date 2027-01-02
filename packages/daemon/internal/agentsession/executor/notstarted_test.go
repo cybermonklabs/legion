@@ -747,13 +747,31 @@ func TestALostRecordDirectoryKeepsTheSuccessorsAttempt(t *testing.T) {
 		t.Fatalf("generation %d's reaper holds attempt %s as %+v (%v); want it aborted and never cloned", gen.number, right.AttemptID, at, err)
 	}
 
-	// A reaper that never held the attempt cannot answer for it, and asking it writes nothing. The
-	// close asks through noForkProof, which reads the reaper's record first and finds no claim, so
-	// it never sends the abort that would leave a tombstone. Control: an abort sent to that reaper
-	// directly does leave one, and its record lists it, so the first check could see one.
-	other := unrelatedReaper(t, lost, right.Generation)
+	// A reaper that never held the attempt cannot answer for it, and asking it writes nothing. It
+	// is a real reaper bound to a real instance that is not the generation's: the root cgroup. It
+	// answers for a claim of its own through the same noForkProof, so the call can succeed on it.
+	// For the lost Run's attempt, noForkProof reads the reaper's record first and finds no claim,
+	// so it never sends the abort that would leave a tombstone. Control: an abort sent to that
+	// reaper directly does leave one, and its record lists it, so the check could see one.
+	if held, err := gen.launcher.Instance(); err != nil || held != gen.cgroupID || held == rootCgroupID {
+		t.Fatalf("generation %d's reaper is bound to instance %d (%v); want its own instance %d, not the root cgroup", gen.number, held, err, gen.cgroupID)
+	}
+	other := unrelatedReaper(t, lost, right.Generation, rootCgroupID)
+	if held, err := other.Instance(); err != nil || held != rootCgroupID {
+		t.Fatalf("the unrelated reaper is bound to instance %d (%v); want the root cgroup %d", held, err, rootCgroupID)
+	}
+	own := uuid.New()
+	if err := other.Claim(own); err != nil {
+		t.Fatalf("the unrelated reaper's own claim: %v", err)
+	}
+	if at, err := attemptIn(other, own); err != nil || at.State != reaper.StateClaimed {
+		t.Fatalf("the unrelated reaper holds its own claim %s as %+v (%v); want it claimed", own, at, err)
+	}
+	if proof, err := noForkProof(other, own, "its own claim"); err != nil || !strings.Contains(proof, own.String()) {
+		t.Fatalf("the unrelated reaper's proof for its own claim answered %q, %v; want the proof for %s", proof, err, own)
+	}
 	if _, err := noForkProof(other, right.AttemptID, "asked of a reaper that never held the attempt"); !errors.Is(err, reaper.ErrNoClaim) {
-		t.Fatalf("the unrelated reaper's proof answered %v; want ErrNoClaim", err)
+		t.Fatalf("the unrelated reaper's proof for the lost Run's attempt answered %v; want ErrNoClaim", err)
 	}
 	if heldByReaper(t, other, right.AttemptID) {
 		t.Fatalf("asking the unrelated reaper left a record of attempt %s", right.AttemptID)
@@ -766,9 +784,15 @@ func TestALostRecordDirectoryKeepsTheSuccessorsAttempt(t *testing.T) {
 	}
 }
 
+// rootCgroupID is the kernel's identity for the root cgroup v2. It is a real instance, and never
+// the one a session's generation runs in.
+const rootCgroupID = 1
+
 // unrelatedReaper starts a reaper of generation under a root, session and incarnation of its
-// own, so it shares no socket or record with e's reapers and has held none of their attempts.
-func unrelatedReaper(t *testing.T, e *Executor, generation int64) *reaper.Client {
+// own, bound to instance, so it shares no socket or record with e's reapers and has held none of
+// their attempts. It binds the instance by its identity alone, as a shared-scope generation does,
+// and pins nothing.
+func unrelatedReaper(t *testing.T, e *Executor, generation int64, instance uint64) *reaper.Client {
 	t.Helper()
 	path, err := e.reaperPath()
 	if err != nil {
@@ -795,7 +819,7 @@ func unrelatedReaper(t *testing.T, e *Executor, generation int64) *reaper.Client
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.Close() })
-	if err := client.Bind(0, ""); err != nil {
+	if err := client.Bind(instance, ""); err != nil {
 		t.Fatal(err)
 	}
 	return client
