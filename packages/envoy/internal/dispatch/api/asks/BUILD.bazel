@@ -4,7 +4,9 @@ go_library(
     name = "asks",
     srcs = [
         "approve_policy.go",
+        "ask_create.go",
         "ask_kit.go",
+        "ask_operations.go",
         "ask_rewrite.go",
         "ask_rewrite_stream.go",
         "ask_threads.go",
@@ -64,6 +66,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/dispatchops/asks",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",

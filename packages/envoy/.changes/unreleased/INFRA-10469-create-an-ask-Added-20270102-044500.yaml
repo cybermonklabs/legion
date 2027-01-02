@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `POST /api/v2/asks` opens a question on an issue or on a document of a project. The body names one
+  of the two, in `issue` or in `artifact`, and answers 201 the question as `GET /api/v2/asks/{id}`
+  reads it, with what is related in `advice`. With `dry_run=true` in the query it opens nothing:
+  it compares the question with those that a person already answered, and answers 200 what came of
+  it. An approval is still asked for at `POST /api/v2/artifacts/{id}/approval-requests`. The
+  addresses under an issue and under a document answer as before.
+time: 2027-01-02T04:45:00Z
+custom:
+    Issue: INFRA-10469

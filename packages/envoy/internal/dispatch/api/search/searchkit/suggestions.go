@@ -93,10 +93,10 @@ func NotMadeSuggestions(text string) *displaymodel.Suggestions {
 	return &displaymodel.Suggestions{Outcome: RelatedNotMade, Related: []displaymodel.WriteSuggestion{}, Missing: text}
 }
 
-// ReplayedSuggestions are the suggestions of a repeat that a recovery point answers: the related-item
-// check of the first answer ran after its write, and nothing keeps its result.
+// ReplayedSuggestions are the suggestions of a repeat that a recovery point answers, also where the first answer
+// is kept: the related-item check ran after the write, and the point does not hold its result.
 func ReplayedSuggestions() *displaymodel.Suggestions {
-	return NotMadeSuggestions("this repeats a write whose answer was lost, and Dispatch does not keep the related-item check of that answer")
+	return NotMadeSuggestions("this repeats a write, and Dispatch does not keep the related-item check of its first answer")
 }
 
 type SuggestionSource struct {
@@ -131,6 +131,12 @@ func (s *Server) RelatedCheckOf(r *http.Request, input RelatedInput) (*displaymo
 		return s.CallerViewer(r.WithContext(ctx))
 	}
 	return s.relatedCheckTimed(r.Context(), input)
+}
+
+// RelatedCheckFor is RelatedCheckOf for caller, whom the server admitted.
+func (s *Server) RelatedCheckFor(ctx context.Context, caller model.Actor, input RelatedInput) (*displaymodel.Suggestions, *int) {
+	input.Viewer = func(ctx context.Context) (model.Viewer, error) { return s.ViewerAt(ctx, caller) }
+	return s.relatedCheckTimed(ctx, input)
 }
 
 type RelatedRecord struct {

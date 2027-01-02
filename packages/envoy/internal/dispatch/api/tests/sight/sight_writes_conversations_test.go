@@ -172,6 +172,10 @@ func (w *sightWalk) answers(writer sightCaller) {
 		if asked := sightMadeID(ask("a question that cites a hidden issue", post, v+"/issues/{key}/asks", on+"/asks", map[string]any{"question": "Which way for " + writer.who + ", given dispatch://" + cited + "?"})); asked != "" {
 			ask("the own question reworded", patch, v+"/asks/{id}", v+"/asks/"+asked, map[string]any{"question": "Which way now, given dispatch://" + cited + "?"})
 		}
+		if !first {
+			ask("a question that cites a hidden issue, at the one address", post, v+"/asks", v+"/asks",
+				map[string]any{"issue": visible, "question": "Which way at the one address for " + writer.who + ", given dispatch://" + cited + "?"})
+		}
 
 		if message := sightMadeID(pair("a message to the hidden agent", post, v+"/issues/{key}/messages", on+"/messages",
 			map[string]any{"body": "A word to you.", "target": "session:" + hidden, "delivery": "btw"})); message != "" {

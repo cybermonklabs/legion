@@ -33,6 +33,12 @@ func withoutSuggestions(t *testing.T, response *httptest.ResponseRecorder) (answ
 	return answer, suggestions
 }
 
+func withoutRecipients(answer map[string]any) map[string]any {
+	rest := maps.Clone(answer)
+	delete(rest, "write_recipients")
+	return rest
+}
+
 func TestAnAskWhoseAnswerWasLostReplaysTheAskItOpened(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -41,14 +47,16 @@ func TestAnAskWhoseAnswerWasLostReplaysTheAskItOpened(t *testing.T) {
 	document := testserver.CreateProjectDocument(t, handler, "CORE", "Design notes", "# Design notes\n").ID
 	holder := apitest.CreateIssue(t, handler, map[string]string{"project": "CORE", "title": "Where the rollout order was argued"}, "alice").Key
 	for _, create := range []struct {
-		name, route string
-		body        map[string]any
-		exact       bool
+		name, route   string
+		body          map[string]any
+		exact, reread bool
 	}{
-		{"an ask under an issue's node, /api/v2", "/api/v2/issues/" + issue + "/asks", map[string]any{"question": "Which region goes first?", "under": "dispatch://" + issue}, true},
-		{"an ask on a project document, /api/v2", "/api/v2/artifacts/" + document + "/asks", map[string]any{"question": "Which design goes first?"}, true},
-		{"an ask on an issue, /api/v1", "/api/v1/issues/" + issue + "/asks", map[string]any{"question": "Which zone goes first?"}, false},
-		{"an ask on a project document, /api/v1", "/api/v1/artifacts/" + document + "/asks", map[string]any{"question": "Which page goes first?"}, false},
+		{"an ask under an issue's node, /api/v2", "/api/v2/issues/" + issue + "/asks", map[string]any{"question": "Which region goes first?", "under": "dispatch://" + issue}, true, false},
+		{"an ask on a project document, /api/v2", "/api/v2/artifacts/" + document + "/asks", map[string]any{"question": "Which design goes first?"}, true, false},
+		{"an ask under an issue's node, the one address", "/api/v2/asks", map[string]any{"issue": issue, "question": "Which cluster goes first?", "under": "dispatch://" + issue}, true, true},
+		{"an ask on a project document, the one address", "/api/v2/asks", map[string]any{"artifact": document, "question": "Which draft goes first?"}, true, true},
+		{"an ask on an issue, /api/v1", "/api/v1/issues/" + issue + "/asks", map[string]any{"question": "Which zone goes first?"}, false, false},
+		{"an ask on a project document, /api/v1", "/api/v1/artifacts/" + document + "/asks", map[string]any{"question": "Which page goes first?"}, false, false},
 	} {
 		t.Run(create.name, func(t *testing.T) {
 			apitest.CreateThreadComment(t, handler, holder, map[string]any{"body": create.body["question"].(string) + " The one with the most load."}, "alice")
@@ -73,8 +81,13 @@ func TestAnAskWhoseAnswerWasLostReplaysTheAskItOpened(t *testing.T) {
 			}
 
 			kept := send()
-			if kept.Code != http.StatusCreated || !apitest.Replayed(kept) || kept.Body.String() != first.Body.String() {
-				t.Fatalf("a repeat of the kept answer: status=%d replayed=%v body=%s, want the first bytes %s",
+			same := kept.Body.String() == first.Body.String()
+			if create.reread {
+				read, _ := withoutSuggestions(t, kept)
+				same = reflect.DeepEqual(withoutRecipients(read), withoutRecipients(want))
+			}
+			if kept.Code != http.StatusCreated || !apitest.Replayed(kept) || !same {
+				t.Fatalf("a repeat of the kept answer: status=%d replayed=%v body=%s, want the first answer %s",
 					kept.Code, apitest.Replayed(kept), kept.Body.String(), first.Body.String())
 			}
 
@@ -155,14 +168,20 @@ func TestAnAskRepeatedByATokenThatMayNotWriteAsItsActorLearnsNothing(t *testing.
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	issue := rig.Issue(t, apitest.BrokerTestProject, "A question two credentials read", nil)
 	document := testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Design notes", "# Design notes\n").ID
-	for _, create := range []struct{ name, route, question string }{
-		{"an ask on an issue, /api/v2", "/api/v2/issues/" + issue + "/asks", "Which region goes first?"},
-		{"an ask on a project document, /api/v2", "/api/v2/artifacts/" + document + "/asks", "Which design goes first?"},
-		{"an ask on an issue, /api/v1", "/api/v1/issues/" + issue + "/asks", "Which zone goes first?"},
-		{"an ask on a project document, /api/v1", "/api/v1/artifacts/" + document + "/asks", "Which page goes first?"},
+	for _, create := range []struct {
+		name, route, question string
+		place                 map[string]any
+	}{
+		{"an ask on an issue, /api/v2", "/api/v2/issues/" + issue + "/asks", "Which region goes first?", nil},
+		{"an ask on a project document, /api/v2", "/api/v2/artifacts/" + document + "/asks", "Which design goes first?", nil},
+		{"an ask on an issue, the one address", "/api/v2/asks", "Which cluster goes first?", map[string]any{"issue": issue}},
+		{"an ask on a project document, the one address", "/api/v2/asks", "Which draft goes first?", map[string]any{"artifact": document}},
+		{"an ask on an issue, /api/v1", "/api/v1/issues/" + issue + "/asks", "Which zone goes first?", nil},
+		{"an ask on a project document, /api/v1", "/api/v1/artifacts/" + document + "/asks", "Which page goes first?", nil},
 	} {
 		t.Run(create.name, func(t *testing.T) {
 			body := map[string]any{"question": create.question, "actor": anotherSession}
+			maps.Copy(body, create.place)
 			key := uuid.NewString()
 			browser := func() *httptest.ResponseRecorder {
 				return apitest.KeyedRequest(t, rig.Handler, http.MethodPost, create.route, body, apitest.BrokerTestPerson, key)
@@ -194,6 +213,140 @@ func TestAnAskRepeatedByATokenThatMayNotWriteAsItsActorLearnsNothing(t *testing.
 				t.Fatalf("the browser's repeat: status=%d replayed=%v body=%s, want 201 replayed with ask %s", own.Code, apitest.Replayed(own), own.Body.String(), id)
 			}
 		})
+	}
+}
+
+// TestAnAskRepeatedByEachAgentOfItsPerson sends one create at the address of its place and at the one address, and
+// repeats it while its answer is kept and after that was lost. Each agent that may send the create now gets the ask at
+// both addresses. The others get what a new create of theirs gets: an agent that may not write as the create's actor,
+// and every agent once its person does not read the project.
+func TestAnAskRepeatedByEachAgentOfItsPerson(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	issue := rig.Issue(t, apitest.BrokerTestProject, "A question that two agents send", nil)
+	document := testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Design notes", "# Design notes\n").ID
+	rig.MakePrivate(t)
+	type send func(key string) *httptest.ResponseRecorder
+	refusedAsNew := func(t *testing.T, who string, by send, key, id string) {
+		t.Helper()
+		again, fresh := by(key), by(uuid.NewString())
+		if fresh.Code < http.StatusBadRequest || again.Code != fresh.Code || again.Body.String() != fresh.Body.String() || apitest.Replayed(again) || strings.Contains(again.Body.String(), id) {
+			t.Errorf("the repeat of %s: status=%d replayed=%v body=%s, want what a new create of theirs gets: %d %s",
+				who, again.Code, apitest.Replayed(again), again.Body.String(), fresh.Code, fresh.Body.String())
+		}
+	}
+	agents := map[string]string{}
+	for _, name := range []string{"the writer", "another agent"} {
+		agents[name] = apitest.MintListingToken(t, rig.Handler, apitest.BrokerTestPerson, name, []string{apitest.BrokerTestProject})
+	}
+	type repeated struct {
+		name, key, id string
+		by            map[string]send
+	}
+	var opened []repeated
+	for _, at := range []struct {
+		name, route string
+		place       map[string]any
+	}{
+		{"an issue, at the address of its place", "/api/v2/issues/" + issue + "/asks", nil},
+		{"an issue, at the one address", "/api/v2/asks", map[string]any{"issue": issue}},
+		{"a document, at the address of its place", "/api/v2/artifacts/" + document + "/asks", nil},
+		{"a document, at the one address", "/api/v2/asks", map[string]any{"artifact": document}},
+	} {
+		body := map[string]any{"question": "Which region goes first?", "actor": anotherSession}
+		maps.Copy(body, at.place)
+		by := map[string]send{}
+		for name, token := range agents {
+			by[name] = func(key string) *httptest.ResponseRecorder {
+				request := apitest.BrokerRequest(t, http.MethodPost, at.route, body, "Bearer "+token, "")
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				return rig.Serve(request)
+			}
+		}
+		states := []string{"kept", "lost"}
+		if at.place != nil {
+			states = append(states, "kept without its point")
+		}
+		for _, state := range states {
+			name := at.name + ", " + state
+			t.Run(name, func(t *testing.T) {
+				key := uuid.NewString()
+				first := by["the writer"](key)
+				apitest.RequireTaken(t, "the create", first, http.StatusCreated)
+				id := apitest.DecodeBody[struct {
+					ID string `json:"id"`
+				}](t, first).ID
+				switch state {
+				case "lost":
+					apitest.LoseAnswer(t, rig.Database, key)
+				case "kept without its point":
+					apitest.SeedChange(t, rig.Database, "a key without its point", `update request_keys set recovery = null where idempotency_key = $1`, key)
+				}
+				for who, sends := range by {
+					again := sends(key)
+					got := apitest.DecodeBody[struct {
+						ID string `json:"id"`
+					}](t, again).ID
+					if again.Code != http.StatusCreated || !apitest.Replayed(again) || got != id {
+						t.Errorf("the repeat of %s: status=%d replayed=%v body=%s, want 201 replayed with ask %s", who, again.Code, apitest.Replayed(again), again.Body.String(), id)
+					}
+				}
+				if at.place != nil || state == "lost" {
+					refusedAsNew(t, "an agent of another session", func(key string) *httptest.ResponseRecorder {
+						request := rig.Caller.Presenting(t, http.MethodPost, at.route, apitest.ScopedToken, body)
+						request.Header.Set(contracts.IdempotencyKeyHeader, key)
+						return rig.Serve(request)
+					}, key, id)
+				}
+				opened = append(opened, repeated{name, key, id, by})
+			})
+		}
+	}
+	const owner = "robin@example.com"
+	testserver.SeedMember(t, rig.Database, rig.Deps, owner, "full", "")
+	testserver.MakeProjectPrivateFor(t, rig.Database, rig.Deps, apitest.BrokerTestProject, owner)
+	for _, ask := range opened {
+		t.Run(ask.name+", its project hidden", func(t *testing.T) {
+			for who, sends := range ask.by {
+				refusedAsNew(t, who, sends, ask.key, ask.id)
+			}
+		})
+	}
+	if rows := apitest.CountRows(t, rig.Database, `select count(*) from asks`); rows != int64(len(opened)) {
+		t.Errorf("the store holds %d asks, want the %d of the creates", rows, len(opened))
+	}
+}
+
+// TestARepeatedAskRecordsNoUseOfItsSession: a repeat only checks who may send it. Its token lists no projects, and the
+// create's token does, so a use by the repeat would change the session's row, as a new create with that token does.
+func TestARepeatedAskRecordsNoUseOfItsSession(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	body := map[string]any{"issue": rig.Issue(t, apitest.BrokerTestProject, "A question that is sent again", nil), "question": "Which region goes first?", "actor": anotherSession}
+	listing := apitest.MintListingToken(t, rig.Handler, apitest.BrokerTestPerson, "the writer", []string{apitest.BrokerTestProject})
+	unlisted := apitest.MintPersonalToken(t, rig.Handler, apitest.BrokerTestPerson, "an agent without a list", nil).Token
+	send := func(token, key string) *httptest.ResponseRecorder {
+		request := apitest.BrokerRequest(t, http.MethodPost, "/api/v2/asks", body, "Bearer "+token, "")
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return rig.Serve(request)
+	}
+	key := uuid.NewString()
+	apitest.RequireTaken(t, "the create", send(listing, key), http.StatusCreated)
+	uses := apitest.AgentSessionRows(t, rig.Database)
+	for _, state := range []string{"kept", "lost"} {
+		if state == "lost" {
+			apitest.LoseAnswer(t, rig.Database, key)
+		}
+		if again := send(unlisted, key); again.Code != http.StatusCreated || !apitest.Replayed(again) {
+			t.Errorf("the repeat, its answer %s: status=%d replayed=%v body=%s, want 201 replayed", state, again.Code, apitest.Replayed(again), again.Body.String())
+		}
+		if now := apitest.AgentSessionRows(t, rig.Database); !maps.Equal(now, uses) {
+			t.Errorf("the repeat, its answer %s, left the sessions' rows %v, want the %v before it", state, now, uses)
+		}
+	}
+	apitest.RequireTaken(t, "a new create", send(unlisted, uuid.NewString()), http.StatusCreated)
+	if now := apitest.AgentSessionRows(t, rig.Database); maps.Equal(now, uses) {
+		t.Errorf("a new create left the sessions' rows as they were, %v, so this test cannot see a use", now)
 	}
 }
 

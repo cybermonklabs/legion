@@ -54,9 +54,8 @@ func NewRequest(server *core.Server, r *http.Request, own ...OwnWriter) *routing
 }
 
 func callersOf(server *core.Server, r *http.Request) routing.Callers {
-	callers := routing.NewCallers(
-		func() (any, bool, error) { return server.OptionalActor(r) },
-		func(supplied any) (any, error) {
+	writer := func(resolve func(*http.Request, model.Actor, bool, *model.Actor) (model.Actor, error)) func(any) (any, error) {
+		return func(supplied any) (any, error) {
 			caller, human, ok := core.AdmittedCallerOf(r)
 			if !ok {
 				return nil, core.ErrNoAdmittedCaller
@@ -65,10 +64,18 @@ func callersOf(server *core.Server, r *http.Request) routing.Callers {
 			if supplied != nil {
 				named = supplied.(*model.Actor)
 			}
-			return server.RecordedActor(r, caller, human, named)
-		},
+			return resolve(r, caller, human, named)
+		}
+	}
+	callers := routing.NewCallers(
+		func() (any, bool, error) { return server.OptionalActor(r) },
+		writer(server.RecordedActor),
 		func() (any, error) { return actingPerson(server, r) },
 	)
+	callers.Resolved = writer(func(r *http.Request, caller model.Actor, human bool, named *model.Actor) (model.Actor, error) {
+		actor, _, err := server.ResolveRecordedActor(r, caller, human, named)
+		return actor, err
+	})
 	callers.Admitted = func() (any, bool, error) {
 		caller, human, ok := core.AdmittedCallerOf(r)
 		if !ok {
@@ -84,6 +91,7 @@ func callersOf(server *core.Server, r *http.Request) routing.Callers {
 		}
 		return server.ViewerAt(ctx, caller)
 	}
+	callers.StillResolves = func(ctx context.Context) error { return server.CallerResolvesAgain(r.WithContext(ctx)) }
 	return callers
 }
 

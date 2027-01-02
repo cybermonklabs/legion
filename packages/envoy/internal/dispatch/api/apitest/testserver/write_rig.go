@@ -281,7 +281,7 @@ var callRefusals struct {
 	routes   map[string]core.ApiRouteForTest
 }
 
-func holdCallRefusal(t *testing.T, name string, response *httptest.ResponseRecorder) {
+func (rig WriteRig) holdCallRefusal(t *testing.T, name string, response *httptest.ResponseRecorder) {
 	t.Helper()
 	callRefusals.mu.Lock()
 	defer callRefusals.mu.Unlock()
@@ -292,6 +292,9 @@ func holdCallRefusal(t *testing.T, name string, response *httptest.ResponseRecor
 		}
 	}
 	route, served := callRefusals.routes[name]
+	if !served {
+		route, served = api.ServerOperationsForTest(rig.Served)[name]
+	}
 	if !served {
 		t.Fatalf("the table holds no %s", name)
 	}
@@ -325,7 +328,7 @@ func (rig WriteRig) SendRequest(t *testing.T, pattern string, request *http.Requ
 	result := apitest.CallResult{Status: response.Code, Body: response.Body.String(), Method: request.Method, Path: request.URL.EscapedPath()}
 	if response.Code >= http.StatusBadRequest {
 		result.Code = apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code
-		holdCallRefusal(t, request.Method+" "+pattern, response)
+		rig.holdCallRefusal(t, request.Method+" "+pattern, response)
 	}
 	return result
 }

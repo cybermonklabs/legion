@@ -108,18 +108,23 @@ func LeaveOut(ctx context.Context, members ...string) {
 // this package names no type of theirs.
 //
 // Optional is the caller, where the request names one, and whether it is a person at a browser. From is
-// the caller checked against an actor the body supplies. Person is the acting person, after its scope
-// check. Admitted is the caller the route's gate admitted, and whether it is a person at a browser.
-// Principal is the verified principal that a browser's sign-in names for person: served is false where
-// the deployment's sign-in names none. Viewer is what the admitted caller sees on ctx, the request's
-// context or one made from it: the viewer the sight gate read, where it read one.
+// the caller checked against an actor the body supplies, and it records the use of the session named there.
+// Resolved checks the same and records nothing, for a hook that a repeat asks more than once. Person is
+// the acting person, after its scope check. Admitted is the caller the route's gate admitted, and whether
+// it is a person at a browser. Principal is the verified principal that a browser's sign-in names for
+// person: served is false where the deployment's sign-in names none. Viewer is what the admitted caller
+// sees on ctx, the request's context or one made from it: the viewer the sight gate read, where it read
+// one. StillResolves asks again, for a handler that waited, whether the request's credential stands.
 type Callers struct {
 	Optional  func() (actor any, human bool, err error)
 	From      func(supplied any) (any, error)
+	Resolved  func(supplied any) (any, error)
 	Person    func() (any, error)
 	Admitted  func() (actor any, human bool, err error)
 	Principal func(person string) (principal any, verified, served bool, err error)
 	Viewer    func(ctx context.Context) (any, error)
+
+	StillResolves func(ctx context.Context) error
 }
 
 // NewCallers resolves the optional caller and the acting person each at most once, when a
