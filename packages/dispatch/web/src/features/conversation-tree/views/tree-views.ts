@@ -5,6 +5,7 @@ import {
   namedCommit,
   newestFirst,
   type StatementState,
+  standsAsEvidence,
   stateAtCommit,
   statementState,
 } from "../../../lib/check-state";
@@ -83,13 +84,20 @@ export interface VerificationEntry {
 export interface CheckReading {
   readonly state: CheckState;
   readonly results: readonly CheckResult[];
+  readonly shown?: CheckResult;
   readonly count: number;
   readonly block?: CheckBlock;
+}
+
+export interface ElsewhereEntry {
+  readonly address: string;
+  readonly checks: readonly string[];
 }
 
 export interface VerificationReading {
   readonly commit: string | undefined;
   readonly statements: readonly VerificationEntry[];
+  readonly elsewhere: readonly ElsewhereEntry[];
   readonly loose: readonly string[];
   readonly checks: ReadonlyMap<string, CheckReading>;
 }
@@ -123,11 +131,14 @@ const NO_RESULT: CheckReading = { count: 0, results: [], state: "no-result" };
 function readingOf(block: CheckBlock | undefined, commit: string | undefined): CheckReading {
   if (block === undefined) return NO_RESULT;
   const results = newestFirst(block.results ?? []);
+  const standing = checkStanding(block);
+  const shown = standing.stands ?? results.find(standsAsEvidence) ?? results[0];
   return {
     block,
     count: Math.max(block.result_count ?? 0, results.length),
     results,
-    state: stateAtCommit(checkStanding(block), commit),
+    ...(shown === undefined ? {} : { shown }),
+    state: stateAtCommit(standing, commit),
   };
 }
 
@@ -147,8 +158,23 @@ function readVerification(tree: AssembledTree, blocks: readonly CheckBlock[]): V
     const states = ids.map((id) => ({ atCommit: (checks.get(id) ?? NO_RESULT).state }));
     return { checks: ids, requirement: row.id, state: statementState(states) };
   });
-  const loose = [...checks.keys()].filter((id) => !served.has(id));
-  return { checks, commit, loose, statements };
+  const elsewhere = new Map<string, string[]>();
+  const loose: string[] = [];
+  for (const id of checks.keys()) {
+    const outside = (tree.rows.get(id)?.node.serves ?? []).filter(
+      (address) => !tree.byAddress.has(address)
+    );
+    for (const address of new Set(outside))
+      elsewhere.set(address, [...(elsewhere.get(address) ?? []), id]);
+    if (!served.has(id) && outside.length === 0) loose.push(id);
+  }
+  return {
+    checks,
+    commit,
+    elsewhere: [...elsewhere].map(([address, ids]) => ({ address, checks: ids })),
+    loose,
+    statements,
+  };
 }
 
 export function verificationEntries(

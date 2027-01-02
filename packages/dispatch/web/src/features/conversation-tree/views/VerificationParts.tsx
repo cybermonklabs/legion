@@ -170,10 +170,11 @@ export function CheckResults({
     ...checkHistoryQuery(issueKey, block?.block_id ?? ""),
     enabled: open && block !== undefined && reading.count > reading.results.length,
   });
-  const latest = reading.results[0];
+  const latest = reading.shown;
   if (latest === undefined) return null;
   const read = history.data?.checks?.find((check) => check.block_id === block?.block_id);
   const results = open && read !== undefined ? newestFirst(read.results ?? []) : reading.results;
+  const before = results.filter((result) => result.id !== latest.id);
   const earlier = reading.count - 1;
   const waiting = open && reading.count > reading.results.length && read === undefined;
   return (
@@ -193,7 +194,7 @@ export function CheckResults({
           {history.isError ? VIEW_WORDS.earlierFailed : VIEW_WORDS.earlierLoading}
         </div>
       ) : (
-        results.slice(1).map((result) => <ResultLine earlier key={result.id} result={result} />)
+        before.map((result) => <ResultLine earlier key={result.id} result={result} />)
       )}
     </div>
   );
@@ -227,7 +228,7 @@ export function FilterPress({
 
 export function CheckCount({ row }: { readonly row: TreeRow }): ReactNode {
   const { tree } = useView();
-  const { checks, verifyHrefOf, onVerify } = useVerificationHands();
+  const { checks, loading, verifyHrefOf, onVerify } = useVerificationHands();
   const count = (servingChecks(tree).get(row.id) ?? []).length;
   const reading = checks === undefined ? undefined : statementReadingOf(tree, checks, row.id);
   const words = VIEW_WORDS.checkCount(count);
@@ -251,7 +252,7 @@ export function CheckCount({ row }: { readonly row: TreeRow }): ReactNode {
           <StatementMark checked={count > 0} state={reading.state} />
         </>
       )}
-      {row.state === "proposed" ? (
+      {row.state === "proposed" && loading !== true ? (
         <>
           {" · "}
           <WaitMark row={row} />

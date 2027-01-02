@@ -8,6 +8,7 @@ export interface ViewTarget {
 
 export interface VerificationHands {
   readonly checks?: readonly CheckBlock[];
+  readonly loading?: boolean;
   readonly unread?: boolean;
   readonly target?: ViewTarget;
   readonly verifyHrefOf?: (statementId: string) => string;

@@ -1,5 +1,6 @@
-/** @stack real with ?conversation=tree, at 1440, 800 and 390 px: Spec gives each statement the
- *  count of its checks with its state, and the count opens Verification at that statement, focused
+/** @stack real with ?conversation=tree, at 1440, 800 and 390 px: Spec draws its statements before
+ *  the results are read, then gives each statement the count of its checks with its state, with no
+ *  statement moving, and the count opens Verification at that statement, focused
  *  and at the top, Back returns to Spec where it was; Verification draws each statement's state,
  *  each check's state and newest result, the earlier results behind one press, and a filter by
  *  state; nothing in it moves from its first paint to the settled page. A check that serves no
@@ -193,8 +194,9 @@ test("Spec's check count opens Verification at its statement, Verification draws
     issue: key,
     verification_artifact_id: "",
   };
+  let held: Promise<void> | undefined;
   await page.route("**/api/v1/issues/*/results**", async (route) => {
-    await sleep(700);
+    await (held ?? sleep(700));
     await route.fulfill({ json: standing });
   });
 
@@ -204,7 +206,9 @@ test("Spec's check count opens Verification at its statement, Verification draws
   for (const width of WIDTHS) {
     await page.setViewportSize({ height: 900, width });
     await page.goto(`/issues/${key}/spec?conversation=tree`);
-    await expect(spec.locator("[data-view-requirement]")).toHaveCount(4);
+    await expect(spec.locator(`[data-view-requirement="${draft}"] [data-view-state]`)).toHaveText(
+      "Met"
+    );
     await spec.screenshot({ path: join(place, `spec-${width}.png`) });
     await page.goto(`/issues/${key}/verification?conversation=tree`);
     await expect(verification.locator("[data-view-requirement]")).toHaveCount(4);
@@ -214,7 +218,9 @@ test("Spec's check count opens Verification at its statement, Verification draws
   await page.setViewportSize({ height: 900, width: 390 });
   await page.emulateMedia({ colorScheme: "dark" });
   await page.goto(`/issues/${key}/spec?conversation=tree`);
-  await expect(spec.locator("[data-view-requirement]")).toHaveCount(4);
+  await expect(spec.locator(`[data-view-requirement="${draft}"] [data-view-state]`)).toHaveText(
+    "Met"
+  );
   await spec.screenshot({ path: join(place, "spec-390-dark.png") });
   await page.goto(`/issues/${key}/verification?conversation=tree`);
   await expect(verification.locator("[data-view-requirement]")).toHaveCount(4);
@@ -225,12 +231,32 @@ test("Spec's check count opens Verification at its statement, Verification draws
   const soft = expect.configure({ soft: true });
   for (const width of WIDTHS) {
     await page.setViewportSize({ height: 900, width });
+    let release = (): void => {};
+    held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     await page.goto(`/issues/${key}/spec?conversation=tree`);
     const count = (row: string) =>
       spec.locator(`[data-view-requirement="${row}"] [data-view-check-count]`);
+    const tops = () =>
+      spec
+        .locator("[data-view-requirement]")
+        .evaluateAll((rows) => rows.map((row) => Math.round(row.getBoundingClientRect().top)));
+    await soft(
+      spec.locator("[data-view-requirement]"),
+      `${width}: Spec waits for the results to draw its statements`
+    ).toHaveCount(4);
+    await soft(
+      count(draft),
+      `${width}: the count line waits whole for the results, the count alone`
+    ).toHaveText("1 check");
+    const waiting = await tops();
+    release();
+    held = undefined;
     await soft(count(draft), `${width}: the count, state and wait of a met statement`).toHaveText(
       "1 check · Met · waits for you"
     );
+    soft(await tops(), `${width}: a statement moved as the results came`).toEqual(waiting);
     await soft(
       count(tabs),
       `${width}: the count, state and wait of a statement not met`

@@ -7,17 +7,7 @@ import { checkFields } from "../check-fields";
 import { type CheckReading, verificationEntries } from "./tree-views";
 import { CheckMark, CheckResults, FilterPress, StatementMark } from "./VerificationParts";
 import { useVerificationHands } from "./verification-hands";
-import {
-  Empty,
-  INLINE_LINK,
-  Item,
-  NothingYet,
-  PAIR,
-  PAIR_SECOND,
-  useView,
-  WaitMark,
-  Words,
-} from "./view-parts";
+import { Empty, Item, NothingYet, PAIR, PAIR_SECOND, useView, WaitMark, Words } from "./view-parts";
 import { VIEW_WORDS } from "./view-words";
 
 const USUAL_WHEN = "before_merge";
@@ -30,21 +20,21 @@ const NO_BLOCKS = [] as const;
 
 type Only = StatementState | "all";
 
-function ServesAbove({ row }: { readonly row: TreeRow }): ReactNode {
+function ServesAbove({
+  row,
+  beside,
+}: {
+  readonly row: TreeRow;
+  readonly beside: string | undefined;
+}): ReactNode {
   const { tree } = useView();
-  const above = (row.node.serves ?? []).filter((address) => !tree.byAddress.has(address));
+  const above = (row.node.serves ?? []).filter(
+    (address) => address !== beside && !tree.byAddress.has(address)
+  );
   if (above.length === 0) return null;
   return (
     <div className="mt-1 text-xs text-page-muted" data-view-serves-above="">
-      {VIEW_WORDS.serves}{" "}
-      {above.map((address, at) => (
-        <span key={address}>
-          {at === 0 ? null : ", "}
-          <a className={INLINE_LINK} href={address}>
-            {address}
-          </a>
-        </span>
-      ))}
+      {VIEW_WORDS.serves} <span className="[overflow-wrap:anywhere]">{above.join(", ")}</span>
     </div>
   );
 }
@@ -53,10 +43,12 @@ function Check({
   id,
   named,
   reading,
+  beside,
 }: {
   readonly id: string;
   readonly named: string | undefined;
   readonly reading: CheckReading | undefined;
+  readonly beside?: string;
 }): ReactNode {
   const { tree } = useView();
   const row = tree.rows.get(id);
@@ -109,7 +101,7 @@ function Check({
       {parts.length === 0 ? null : (
         <div className="mt-1 flex flex-wrap items-center gap-x-1 text-xs">{parts}</div>
       )}
-      <ServesAbove row={row} />
+      <ServesAbove beside={beside} row={row} />
       {reading === undefined ? null : <CheckResults named={named} reading={reading} />}
     </Item>
   );
@@ -147,7 +139,11 @@ export function VerificationView(): ReactNode {
   const [only, setOnly] = useState<Only>("all");
   const landing = useLanding(only, setOnly);
   const told = unread !== true;
-  if (reading.statements.length === 0 && reading.loose.length === 0) {
+  if (
+    reading.statements.length === 0 &&
+    reading.elsewhere.length === 0 &&
+    reading.loose.length === 0
+  ) {
     return <Empty words={VIEW_WORDS.noRequirements} />;
   }
   const counts = new Map<Only, number>([["all", reading.statements.length]]);
@@ -227,6 +223,29 @@ export function VerificationView(): ReactNode {
           </div>
         );
       })}
+      {only !== "all"
+        ? null
+        : reading.elsewhere.map((entry) => (
+            <div className={PAIR} data-view-elsewhere={entry.address} key={entry.address}>
+              <div
+                className="min-w-0 pl-6 text-sm leading-prose [overflow-wrap:anywhere] text-page-muted"
+                data-view-elsewhere-statement=""
+              >
+                {entry.address}
+              </div>
+              <div className={PAIR_SECOND}>
+                {entry.checks.map((check) => (
+                  <Check
+                    beside={entry.address}
+                    id={check}
+                    key={check}
+                    named={reading.commit}
+                    reading={told ? reading.checks.get(check) : undefined}
+                  />
+                ))}
+              </div>
+            </div>
+          ))}
       {only !== "all" || reading.loose.length === 0 ? null : (
         <div className={PAIR} data-view-loose="">
           <p className="pl-6 text-sm leading-prose text-page-quiet">{VIEW_WORDS.loose}</p>

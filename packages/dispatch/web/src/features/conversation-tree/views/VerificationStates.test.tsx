@@ -276,10 +276,7 @@ test("the filter shows only the statements in the chosen state, says when none i
       [...loose.querySelectorAll("[data-view-check]")].map((each) =>
         each.getAttribute("data-view-check")
       )
-    ).toEqual([rowOf("check", 12), rowOf("check", 13)]);
-    expect(view.part(`${inRow("check", 13)} [data-view-serves-above]`).textContent).toContain(
-      "dispatch://requirement/00000000-0000-4000-8000-999999999999"
-    );
+    ).toEqual([rowOf("check", 12)]);
     expect(
       view.page.container.querySelector(`${inRow("check", 12)} [data-view-serves-above]`)
     ).toBeNull();
@@ -358,6 +355,98 @@ test("a check says its newest verdict once, in its state word; the newest result
     expect(wordsOf(lines()[1] as HTMLElement)).toContain(VIEW_WORDS.verdicts.fail ?? "");
     expect(wordsOf(lines()[1] as HTMLElement)).toContain(shortCommit(OTHER));
     expect(lines()[0]?.querySelector("[data-view-result-told]")).toBeNull();
+  } finally {
+    view.page.unmount();
+  }
+});
+
+test("a check that names a statement of another issue stands beside that statement, not among the checks that serve no statement, and counts in none of this issue's statements", async () => {
+  const outside = address("requirement", uuid(99));
+  const nodes = [
+    statement(1, "A statement of this issue."),
+    checkNode(11, [outside], "Checks the other issue's statement."),
+    checkNode(12, [], "Serves no statement."),
+    checkNode(13, [address("requirement", uuid(1)), outside], "Checks both."),
+  ];
+  const view = draw("verification", nodes, { checks: [] });
+  const checksIn = (part: HTMLElement) =>
+    [...part.querySelectorAll("[data-view-check]")].map((each) =>
+      each.getAttribute("data-view-check")
+    );
+  try {
+    const beside = view.part(`[data-view-elsewhere="${outside}"]`);
+    expect(checksIn(beside)).toEqual([rowOf("check", 11), rowOf("check", 13)]);
+    expect(
+      beside.querySelector("[data-view-elsewhere-statement]")?.textContent,
+      "the pair does not name the statement it stands beside"
+    ).toContain(uuid(99));
+    expect(
+      beside.querySelector("[data-view-serves-above]"),
+      "a check beside the statement names it a second time"
+    ).toBeNull();
+    expect(checksIn(view.part("[data-view-loose]"))).toEqual([rowOf("check", 12)]);
+    expect(checksIn(view.part(inRow("requirement", 1)))).toEqual([rowOf("check", 13)]);
+    expect(
+      view.part(`${inRow("requirement", 1)} [data-view-serves-above]`).textContent,
+      "a check under this issue's statement does not say the other statement it serves"
+    ).toContain(uuid(99));
+    expect(
+      [...view.page.container.querySelectorAll("a[href^='dispatch:']")].length,
+      "a link that no page opens"
+    ).toBe(0);
+    expect(view.part("[data-view-covered]").textContent).toBe(VIEW_WORDS.covered(1, 1));
+    expect(view.part('[data-view-filter="all"]').textContent).toBe(`${VIEW_WORDS.all} 1`);
+    await userEvent.setup().click(view.part('[data-view-filter="unknown"]'));
+    expect(view.page.container.querySelector("[data-view-elsewhere]")).toBeNull();
+  } finally {
+    view.page.unmount();
+  }
+});
+
+test("a check whose newer failure was retracted shows the valid pass its Passed rests on, and keeps the retracted failure among the earlier results", async () => {
+  const nodes = [
+    statement(1, "Keep the job enabled."),
+    checkNode(11, [address("requirement", uuid(1))], "Check the job."),
+  ];
+  const checks = [
+    block(
+      11,
+      [
+        result("valid-pass", "pass", COMMIT, "2026-12-21T10:00:00Z", {
+          observed: "The job ran.",
+        }),
+        result("retracted-failure", "fail", COMMIT, "2026-12-22T10:00:00Z", {
+          observed: "The job did not run.",
+          retracted: {
+            actor: { id: "tester-1", kind: "agent" },
+            created_at: "2026-12-22T11:00:00Z",
+            reason: "Wrong job",
+          },
+        } as Partial<CheckResult>),
+      ],
+      { answer: "yes" }
+    ),
+  ];
+  const view = draw("verification", nodes, { checks });
+  try {
+    const check = view.part(inRow("check", 11));
+    const lines = () =>
+      [...check.querySelectorAll("[data-view-result]")].map((line) =>
+        line.getAttribute("data-view-result")
+      );
+    expect(check.querySelector("[data-view-check-state]")?.textContent).toBe(
+      VIEW_WORDS.checkStates.passed
+    );
+    expect(lines(), "the result shown is not the one the verdict rests on").toEqual(["valid-pass"]);
+    expect(wordsOf(check)).toContain("The job ran.");
+    expect(wordsOf(check)).not.toContain("The job did not run.");
+    const press = view.part(`${inRow("check", 11)} [data-view-earlier]`);
+    expect(press.textContent).toBe(VIEW_WORDS.earlier(1));
+    await userEvent.setup().click(press);
+    expect(lines()).toEqual(["valid-pass", "retracted-failure"]);
+    expect(wordsOf(view.part('[data-view-result="retracted-failure"]'))).toContain(
+      VIEW_WORDS.retracted
+    );
   } finally {
     view.page.unmount();
   }

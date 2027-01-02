@@ -32,6 +32,7 @@ interface DrawnProps extends Omit<TreeViewProps, "children"> {
   readonly retrying: boolean;
   readonly onRetry: () => void;
   readonly checks: readonly CheckBlock[] | undefined;
+  readonly loading: boolean;
   readonly resultsError: Error | undefined;
   readonly onResultsRetry: () => void;
   readonly target: ViewTarget | undefined;
@@ -49,6 +50,7 @@ const DrawnView = memo(function DrawnView({
   checks,
   hrefOf,
   issueKey,
+  loading,
   maySettle,
   onOpen,
   onResultsRetry,
@@ -66,8 +68,8 @@ const DrawnView = memo(function DrawnView({
 }: DrawnProps): ReactNode {
   const unread = resultsError !== undefined;
   const hands = useMemo(
-    () => ({ checks, onVerify, target, unread, verifyHrefOf }),
-    [checks, onVerify, unread, target, verifyHrefOf]
+    () => ({ checks, loading, onVerify, target, unread, verifyHrefOf }),
+    [checks, loading, onVerify, unread, target, verifyHrefOf]
   );
   return (
     <TreeTitlesProvider titles={titles}>
@@ -82,7 +84,7 @@ const DrawnView = memo(function DrawnView({
           view={view}
         >
           <TreeRefreshLine error={refreshError} onRetry={onRetry} retrying={retrying} />
-          {resultsError !== undefined && view === "verification" ? (
+          {resultsError !== undefined ? (
             <div data-view-results-failed="">
               <QueryError
                 error={resultsError}
@@ -128,7 +130,9 @@ export default function TreeViewTab({
     ...standingResultsQuery(issueKey, true),
     enabled: visible && readsResults,
   });
-  const resultsAnswered = !readsResults || results.data !== undefined || results.isError;
+  const resultsError = readsResults && results.isError ? (results.error ?? undefined) : undefined;
+  const loading = readsResults && results.data === undefined && resultsError === undefined;
+  const resultsAnswered = view !== "verification" || !loading;
   const [held, setHeld] = useState(read.nodes);
   if (visible && held !== read.nodes) setHeld(read.nodes);
   const nodes = visible ? read.nodes : held;
@@ -151,9 +155,10 @@ export default function TreeViewTab({
   if (read.first === undefined || !resultsAnswered) return null;
   return (
     <DrawnView
-      checks={results.data?.checks ?? undefined}
+      checks={resultsError === undefined ? (results.data?.checks ?? undefined) : undefined}
       hrefOf={hrefOf}
       issueKey={issueKey}
+      loading={loading}
       maySettle={!isClosed && read.first.may_settle === true}
       onOpen={onOpen}
       onResultsRetry={() => void results.refetch()}
@@ -161,9 +166,7 @@ export default function TreeViewTab({
       onVerify={onVerify}
       plan={plan}
       refreshError={read.refreshError}
-      resultsError={
-        readsResults && results.data === undefined ? (results.error ?? undefined) : undefined
-      }
+      resultsError={resultsError}
       retrying={read.refreshError !== undefined && read.retrying}
       target={target}
       titles={titles}
