@@ -85,6 +85,7 @@ func TestRouteDeclarationsMarksWhatEachRowDeclares(t *testing.T) {
 		"GET /api/v2/me/inbox":                          {answersAsOf: true},
 		"GET /api/v2/artifacts/{id}":                    {answersAsOf: true},
 		"GET /api/v2/agents/{session_id}/answers":       {answersAsOf: true},
+		"GET /api/v2/artifacts/{id}/asks":               {answersAsOf: true},
 		"GET /api/v2/artifacts/{id}/versions":           {answersAsOf: true},
 		"GET /api/v2/asks":                              {answersAsOf: true},
 		"GET /api/v2/asks/{id}":                         {answersAsOf: true},
@@ -96,6 +97,7 @@ func TestRouteDeclarationsMarksWhatEachRowDeclares(t *testing.T) {
 		"PUT /api/v2/issues/{key}/nodes/{id}/state":     {releasesRefusals: true},
 		"GET /api/v2/issues":                            {answersAsOf: true},
 		"GET /api/v2/issues/{key}":                      {answersAsOf: true},
+		"GET /api/v2/issues/{key}/asks":                 {answersAsOf: true},
 		"GET /api/v2/projects/{key}/issues":             {answersAsOf: true},
 	} {
 		have, listed := got[name]
