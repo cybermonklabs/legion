@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -214,13 +215,13 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 	if input.Labels != nil {
 		own := ""
 		if slices.ContainsFunc(*input.Labels, func(value string) bool {
-			return strings.HasPrefix(strings.ToLower(strings.TrimSpace(value)), RepoLabelPrefix)
+			return strings.HasPrefix(strings.ToLower(strings.TrimSpace(value)), core.RepoLabelPrefix)
 		}) {
 			if own, err = heldOwnRepoLabel(ctx, q, call.Key); err != nil {
 				return core.IssueWriteRead{}, err
 			}
 		}
-		if read.Labels, err = NormalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
+		if read.Labels, err = core.NormalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
 			return core.IssueWriteRead{}, err
 		}
 	}
@@ -592,8 +593,8 @@ func (w *issueWrite) planLocks(ctx context.Context) error {
 	}
 
 	// A write that may stop its issue is planned here, before any lock, because a stop locks more
-	// than its own write needs. The plan must hold whenever stopCauseOf can stop the issue below; a
-	// stop it misses is refused 409 PARENT_CONTENDED there. A reasoned close is read by its reason,
+	// than its own write needs. The plan must hold whenever stopCauseOf can stop the issue in queueStop;
+	// a stop it misses is refused 409 PARENT_CONTENDED there. A reasoned close is read by its reason,
 	// not by `call.close.cancelled`: judgeVerifiedClose sets that flag only after the locks, and only
 	// a close with a reason can be cancelled (issue_close.go). A label list without legion is a stop
 	// only when the issue carries legion now; read unlocked, a label a concurrent write adds is the
@@ -626,7 +627,7 @@ func (w *issueWrite) planLocks(ctx context.Context) error {
 	w.locks.mayStop = mayCancel || mayPark || mayRemoveLegion
 	// A planned stop takes the tree lock that every parent write and every status write that opens
 	// or closes an issue of the tree takes, so no issue joins or leaves the stopped issue's open descendants
-	// while the stop runs: the recipients it reads below are the ones it commits with. A park or a
+	// while the stop runs: the recipients that lockOwners reads are the ones it commits with. A park or a
 	// label removal need not open or close its issue, so it takes it as a planned stop; without
 	// it a reparent under a closed descendant, whose owner the stop does not lock, could land
 	// between the stop's last read of its recipients and its commit.
@@ -731,7 +732,7 @@ func (w *issueWrite) lockOwners(ctx context.Context) error {
 			// CheckIssueAdmission reads the blockers at READ COMMITTED. Their owner locks, taken here in
 			// the one lock order with the issue's own (store.LockOwners), make a write of a blocker -
 			// every status write takes its issue's owner lock - either commit before that read, which
-			// then sees it, or wait for this write's commit. The issue's tree, taken above, holds the
+			// then sees it, or wait for this write's commit. The issue's tree, taken in planLocks, holds the
 			// blocker set itself, so a write of a blocker needs no lock of that tree.
 			blockers, err := legionkit.ReadAdmissionBlockerKeys(ctx, tx, key)
 			if err != nil {
@@ -1180,12 +1181,12 @@ func (w *issueWrite) writeRows(ctx context.Context) (*IssueWriteResult, error) {
 		}
 	}
 	if read.Waits.Provided {
-		if err := writeBlockedBy(ctx, tx, w.locks.trees, key, before.Project, call.Writer.CallerProject, read.Targets, w.decided.blockersMoved.Removed); err != nil {
+		if err := writeBlockedBy(ctx, tx, w.locks.trees, key, before.Project, call.Writer.CallerProject, read.Targets, read.Targets.Targets, w.decided.blockersMoved.Removed); err != nil {
 			return nil, err
 		}
 	}
 	if w.decided.needsChange != nil {
-		if err := writeNeedsChange(ctx, tx, w.locks.trees, key, before.Project, call.Writer.CallerProject, read.Targets, *w.decided.needsChange); err != nil {
+		if err := writeBlockedBy(ctx, tx, w.locks.trees, key, before.Project, call.Writer.CallerProject, read.Targets, w.decided.needsChange.Added, w.decided.needsChange.Removed); err != nil {
 			return nil, err
 		}
 	}
@@ -1225,8 +1226,8 @@ func (w *issueWrite) writeRows(ctx context.Context) (*IssueWriteResult, error) {
 	}
 	if call.Gates != nil {
 		publication := DesignGatePublication{By: actor}
-		if call.GatesOpen != nil && call.Writer.ProvesProjectDaemon(before.Project) {
-			publication.Daemon, publication.Open, publication.OpenPresent = true, call.GatesOpen.Open, true
+		if call.GatesOpen != nil {
+			publication.TellsOpen, publication.Open, publication.OpenPresent = true, call.GatesOpen.Open, true
 		}
 		_, _, moved, err := WriteDesignGates(ctx, tx, key, call.Gates, publication)
 		if err != nil {
@@ -1366,6 +1367,9 @@ func (w *issueWrite) queueChange(ctx context.Context) (*IssueWriteResult, error)
 		markParkUnchanged(&w.change.payload)
 	}
 	w.change.payload.StatusRole = w.changing.statusAuthority.parkRole
+	if w.change.payload.StatusRole == "" && w.changing.statusAuthority.managingAdmission && w.decided.statusChanged {
+		w.change.payload.StatusRole = managingArchitectStatusRole
+	}
 	if w.changing.statusAuthority.controller && w.decided.statusChanged || w.decided.labelController {
 		w.change.payload.StatusRole = controllerStatusRole
 	}
@@ -1473,7 +1477,7 @@ func (w *issueWrite) queueStop(ctx context.Context) (*IssueWriteResult, error) {
 	// R36's fan-out. The transaction this runs in opens at `pool.BeginTx` and commits at
 	// `ledger.CommitReading`; every statement between them, this one included, commits or rolls
 	// back together, so no daemon is told of a stop that did not happen. It sits **after** the
-	// stopping event is queued (appended above) because the notification's `by_seq` is that
+	// stopping event is queued (queueChange) because the notification's `by_seq` is that
 	// event's own sequence, read from the stopped issue's row when the notification inserts.
 	//
 	// It re-derives no authority. `stopCauseOf` reads the issue's state before and after this
@@ -1754,12 +1758,10 @@ func (s *Server) settleReopenedTaskCI(ctx context.Context, tx pgx.Tx, issue stri
 
 var githubIssueLink = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/issues/[0-9]+$`)
 
-const RepoLabelPrefix = "repo:"
-
 func ownRepoLabel(labels []string, links []model.ExternalLink) string {
 	for _, label := range labels {
 		key := strings.ToLower(label)
-		repo, isRepoLabel := strings.CutPrefix(key, RepoLabelPrefix)
+		repo, isRepoLabel := strings.CutPrefix(key, core.RepoLabelPrefix)
 		if !isRepoLabel {
 			continue
 		}
@@ -1793,7 +1795,7 @@ func heldOwnRepoLabel(ctx context.Context, q core.Queryer, key string) (string, 
 	return ownRepoLabel(labels, links), nil
 }
 
-func replacementLabelLimit(own string) labelLimit {
+func replacementLabelLimit(own string) core.LabelLimit {
 	return func(key string) (int, bool) {
 		if own != "" && key == own {
 			return 0, false
@@ -1810,7 +1812,7 @@ func PatchLabelsOf(call core.IssueWriteCall, read core.IssueWriteRead, before mo
 		labels, merged = mergeIssueLabels(before.Labels, read.LabelsAdd, own)
 	}
 	if input.Labels != nil {
-		if labels, err = NormalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
+		if labels, err = core.NormalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
 			return nil, nil, nil, err
 		}
 	}
@@ -1831,10 +1833,10 @@ func mergeIssueLabels(existing, added []string, own string) ([]string, error) {
 	labels := append(make([]string, 0, len(existing)+len(added)), existing...)
 	seen := make(map[string]struct{}, len(existing)+len(added))
 	for _, label := range existing {
-		seen[LabelKey(label)] = struct{}{}
+		seen[labelfold.Key(label)] = struct{}{}
 	}
 	for _, label := range added {
-		key := LabelKey(label)
+		key := labelfold.Key(label)
 		if _, held := seen[key]; held {
 			continue
 		}

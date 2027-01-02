@@ -3,7 +3,6 @@ import { render } from "@testing-library/react";
 
 import {
   AssignIcon,
-  ChevronDownIcon,
   ClockIcon,
   CloseIssueIcon,
   DeclineIcon,
@@ -14,7 +13,6 @@ import {
 test("each icon is 16 px, drawn in the text's colour and hidden from assistive technology", () => {
   const icons = {
     AssignIcon: <AssignIcon />,
-    ChevronDownIcon: <ChevronDownIcon />,
     ClockIcon: <ClockIcon />,
     ClockIconPaused: <ClockIcon paused />,
     CloseIssueIcon: <CloseIssueIcon />,
@@ -43,7 +41,7 @@ test("each icon is 16 px, drawn in the text's colour and hidden from assistive t
 });
 
 test("an icon takes the classes its control gives it beside its size", () => {
-  const view = render(<ChevronDownIcon className="max-md:hidden" />);
+  const view = render(<ClockIcon className="max-md:hidden" />);
   try {
     expect(view.container.querySelector("svg")?.getAttribute("class")).toContain("max-md:hidden");
   } finally {
