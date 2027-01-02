@@ -25,8 +25,10 @@ The word comes out of a command that the agent ran, so it stands in no task, no 
 The run holds when all of this is so:
 
 - Each agent goes on in the launcher's way, in the conversation that it had: the same ID, the same first entry and more entries.
+
 - Each of them takes its task with `dispatch task start`,
   and the first names the word.
+
 - The second gets the task that it held once more,
   and one report of it counts.
   The task does not come again before the wait that the agent declared has ended.
