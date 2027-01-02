@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import assert from "node:assert/strict";
 import { renameSync } from "node:fs";
 import { deadlineFor } from "@legion/test-fixtures/deadline";
@@ -26,6 +26,7 @@ import {
   host,
   issue,
   markerlessHost,
+  type NativeServer,
   nativeFixture,
   openHost,
   openVisitIssue,
@@ -38,6 +39,7 @@ import {
   routeFixture,
   type Selector,
   singleVisitIssue,
+  startNativeServer,
   to,
   witnessHost,
   witnessVisitIssue,
@@ -204,12 +206,21 @@ function sameConflict(displaced: HttpResult, absent: HttpResult, child: string, 
     expect(displaced.text).not.toContain(privateValue);
 }
 
-// Where an error was thrown: the first frame of its stack. A send-all failure line carries it, so
-// the test report still shows the code location of an unexpected exception (the report prints the
-// cause's inner errors without their frames).
+// Where an error was thrown: the first frame of its stack that gives a file position (line and
+// column), or else its first frame. A send-all failure line carries it, so the test report still
+// shows the code location of an unexpected exception (the report prints the cause's inner errors
+// without their frames). In Bun 1.4.4 most built-ins print no position: JSON.parse prints
+// "at <parse> (:0)" and "at parse (unknown)", and fetch, URL, URLSearchParams, Response.text,
+// decodeURIComponent and Date.toISOString print "(unknown)" or no frame. So the line takes the
+// frame of the code that called the built-in. Built-ins written in JavaScript do print a position,
+// which the find below takes: [1].map(null) prints "at map (native:1:11)", as Array.from and
+// filter do, and createHash("nope") prints "at new Hash (node:crypto:168:25)". No client's get call
+// can make one of these throw itself: each gets a callback or the fixed hash name "sha256", and a
+// callback that throws has its own frame first.
 function whereThrown(error: unknown): string {
   const stack = error instanceof Error ? error.stack : undefined;
-  const frame = stack?.split("\n").find((line) => /^\s+at /.test(line));
+  const frames = stack?.split("\n").filter((line) => /^\s+at /.test(line)) ?? [];
+  const frame = frames.find((line) => /:\d+:\d+\)?$/.test(line)) ?? frames[0];
   return frame === undefined ? "" : ` (${frame.trim()})`;
 }
 
@@ -1064,14 +1075,10 @@ function assertPhysical(retained: Census, compacted: Census, merge: PhysicalEvid
   ).toBe(true);
 }
 
-async function exercise(client: Client, group: Group, phase: Phase, failures: Error[]) {
-  for (const { name, run } of scenarios.filter((entry) => entry.group === group)) {
-    try {
-      await run(client, phase);
-    } catch (error) {
-      failures.push(new Error(`${phase}: ${name}`, { cause: error }));
-    }
-  }
+// The native rows run each scenario with this call. It stops the scenario at its first failed
+// request, so a failed row reports the first fault of its scenario and sends nothing after it.
+function runNative(entry: Scenario, client: Client, phase: Phase) {
+  return entry.run(client, phase);
 }
 
 function diagnostic(failures: Error[]) {
@@ -1092,77 +1099,167 @@ if (binary) {
   const recorded = new Map<Group, Snapshots>();
   let physical: PhysicalEvidence | undefined;
   let overlapPassed = false;
-  for (const group of groups) {
-    test(`Skills replacement native: ${group}`, async () => {
-      const native = nativeFixture(binary);
-      const failures: Error[] = [];
-      try {
-        native.prepare();
-        const before = native.census();
-        const beforeMerge = recordSql(native.read);
-        const client = await routeFixture(beforeMerge.read);
+  // The native rows share one ClickHouse server. Each row takes its databases over in `prepare`.
+  let server: NativeServer | undefined;
+  beforeAll(async () => {
+    server = startNativeServer(binary);
+    await server.ready;
+  });
+  afterAll(async () => {
+    await server?.stop();
+  });
+  const openNative = () => {
+    assert(server, "The ClickHouse server starts before the native rows");
+    return nativeFixture(server);
+  };
+  // Each native scenario row runs one scenario in one phase on databases of its own: built from
+  // the setup, and compacted first for the compacted phase. The row then runs the scenario on the
+  // saved answers of its group and phase and checks that the native run asks exactly the requests
+  // the saved answers lead it to ask. The last row of each group checks that the group's scenarios,
+  // run on the saved answers, ask for every saved answer, so together the rows ask every recorded
+  // request. A recording run has no saved answers to compare: its last row collects the native
+  // answers instead.
+  type NativeRun = { recordings: Recording[]; failure?: { error: unknown } };
+  const nativeRuns = new Map<Scenario, Map<Phase, Promise<NativeRun>>>();
+  function nativeRun(entry: Scenario, phase: Phase) {
+    const byPhase = nativeRuns.get(entry) ?? new Map<Phase, Promise<NativeRun>>();
+    nativeRuns.set(entry, byPhase);
+    let run = byPhase.get(phase);
+    if (run === undefined) {
+      run = (async () => {
+        const native = openNative();
         try {
-          await exercise(client, group, "retained", failures);
-          const merge = native.compact(before);
-          const after = native.census();
-          assertPhysical(before, after, merge);
-          const compacted = recordSql(native.read);
-          client.use(compacted.read);
-          await exercise(client, group, "compacted", failures);
-          diagnostic(failures);
-          const snapshots = {
-            retained: beforeMerge.recordings(),
-            compacted: compacted.recordings(),
-          };
-          const key = (row: Recording) => JSON.stringify([row.fingerprint, row.params]);
-          const afterByKey = new Map(snapshots.compacted.map((row) => [key(row), row.ndjson]));
-          const matching = snapshots.retained.filter((row) => afterByKey.has(key(row)));
-          expect(matching.length).toBeGreaterThan(0);
-          if (group === "calls") {
-            const retimed = matching.filter(({ params }) =>
-              params.some(([name, value]) => name === "session" && value === "retimed")
-            );
-            expect(retimed.some((row) => afterByKey.get(key(row)) !== row.ndjson)).toBe(true);
-            physical = { merge, retained: before, compacted: after };
+          await native.prepare();
+          if (phase === "compacted") await native.compact(await native.census());
+          const reads = recordSql(native.read);
+          const client = await routeFixture(reads.read);
+          try {
+            await runNative(entry, client, phase);
+            return { recordings: reads.recordings() };
+          } catch (error) {
+            return { recordings: reads.recordings(), failure: { error } };
+          } finally {
+            await client.close();
           }
-          if (record) recorded.set(group, snapshots);
         } finally {
-          await client.close();
+          native.close();
         }
-      } finally {
-        native.close();
+      })();
+      byPhase.set(phase, run);
+    }
+    return run;
+  }
+  let evidence: Promise<Evidence> | undefined;
+  const saved = () => {
+    evidence ??= savedEvidence();
+    return evidence;
+  };
+  const key = (row: Recording) => JSON.stringify([row.fingerprint, row.params]);
+  async function savedRun(entries: Scenario[], group: Group, phase: Phase) {
+    const reads = recordSql(replaySql((await saved()).groups[group][phase]).read);
+    const client = await routeFixture(reads.read);
+    try {
+      for (const entry of entries) await runNative(entry, client, phase);
+    } finally {
+      await client.close();
+    }
+    return reads.recordings();
+  }
+
+  test("Skills replacement native records the physical transition", async () => {
+    const native = openNative();
+    try {
+      await native.prepare();
+      const retained = await native.census();
+      const merge = await native.compact(retained);
+      const compacted = await native.census();
+      assertPhysical(retained, compacted, merge);
+      physical = { merge, retained, compacted };
+    } finally {
+      native.close();
+    }
+  });
+
+  for (const group of groups) {
+    const members = scenarios.filter((entry) => entry.group === group);
+    for (const phase of phases)
+      for (const entry of members)
+        test(`Skills replacement native, ${group} ${phase}: ${entry.name}`, async () => {
+          const { recordings, failure } = await nativeRun(entry, phase);
+          if (failure) throw failure.error;
+          if (record) return;
+          const expected = await savedRun([entry], group, phase);
+          expect(recordings.map(key)).toEqual(expected.map(key));
+        });
+
+    test(`Skills replacement native, ${group}: the rows ask every recorded request`, async () => {
+      const snapshots: Snapshots = { retained: [], compacted: [] };
+      if (record) {
+        const failures: Error[] = [];
+        for (const phase of phases) {
+          const answers = new Map<string, Recording>();
+          for (const entry of members) {
+            try {
+              const { recordings, failure } = await nativeRun(entry, phase);
+              if (failure) throw failure.error;
+              for (const row of recordings) if (!answers.has(key(row))) answers.set(key(row), row);
+            } catch (error) {
+              failures.push(new Error(`${phase}: ${entry.name}`, { cause: error }));
+            }
+          }
+          snapshots[phase] = Array.from(answers.entries())
+            .sort(([a], [b]) => (a < b ? -1 : 1))
+            .map(([, row]) => row);
+        }
+        diagnostic(failures);
+      } else {
+        const recording = (await saved()).groups[group];
+        for (const phase of phases) {
+          snapshots[phase] = await savedRun(members, group, phase);
+          expect(snapshots[phase].map(key)).toEqual(recording[phase].map(key));
+        }
       }
+      const afterByKey = new Map(snapshots.compacted.map((row) => [key(row), row.ndjson]));
+      const matching = snapshots.retained.filter((row) => afterByKey.has(key(row)));
+      expect(matching.length).toBeGreaterThan(0);
+      if (group === "calls") {
+        const retimed = matching.filter(({ params }) =>
+          params.some(([name, value]) => name === "session" && value === "retimed")
+        );
+        expect(retimed.some((row) => afterByKey.get(key(row)) !== row.ndjson)).toBe(true);
+      }
+      if (record) recorded.set(group, snapshots);
     });
   }
 
   test("Skills replacement native: host overlap closes before the second check", async () => {
-    const native = nativeFixture(binary);
+    const native = openNative();
     try {
-      native.prepare();
-      native.startLoad(host, 10);
-      native.finishLoad(host, 10);
+      await native.prepare();
+      await native.startLoad(host, 10);
+      await native.finishLoad(host, 10);
       const client = await routeFixture(native.read);
       try {
         const quiet = skills("quiet", window);
-        const before = native.census();
+        const before = await native.census();
         expect(
           count(await client.get(quiet.route, quiet.selector), client.generation, 0).session.offered
         ).toEqual([]);
         let during: Census | undefined;
         const guards: { sql: string; params: BoundParameters; rows: string }[] = [];
-        client.use((sql, params) => {
+        client.use(async (sql, params) => {
           if (
             !during &&
             sql.includes("transcripts.tool_calls") &&
             params.some(([name, value]) => name === "session" && value === "quiet")
           ) {
-            native.startLoad(host, 5);
-            during = native.census();
-            const rows = native.read(sql, params);
-            native.finishLoad(host, 5);
+            await native.startLoad(host, 5);
+            during = await native.census();
+            const rows = await native.read(sql, params);
+            await native.finishLoad(host, 5);
             return rows;
           }
-          const rows = native.read(sql, params);
+          const rows = await native.read(sql, params);
           if (sql.includes("transcripts.load_starts")) guards.push({ sql, params, rows });
           return rows;
         });
@@ -1170,7 +1267,7 @@ if (binary) {
         assert(during, "The selected call SQL must read between start and load markers");
         expect(during.starts.some(([h, batch]) => h === host && batch === 5)).toBe(true);
         expect(during.loads.some(([h, batch]) => h === host && batch === 5)).toBe(false);
-        const final = native.census();
+        const final = await native.census();
         expect(final.loads.some(([h, batch]) => h === host && batch === 5)).toBe(true);
         const hostStarts = (snapshot: Census) =>
           snapshot.starts.filter(([h]) => h === host).map(([, b]) => b);
@@ -1196,13 +1293,13 @@ if (binary) {
           count(await client.get(quiet.route, quiet.selector), client.generation, 0).session.offered
         ).toEqual([]);
         let readCalls = false;
-        client.use((sql, params) => {
+        client.use(async (sql, params) => {
           assert(
             !sql.includes("transcripts.system_prompts"),
             "Earlier evidence must not query offer captures"
           );
           readCalls ||= sql.includes("transcripts.tool_calls");
-          return native.read(sql, params);
+          return await native.read(sql, params);
         });
         const earlier = skills("quiet", prior);
         expect(
@@ -1215,7 +1312,7 @@ if (binary) {
           [openHost, "open-quiet"],
           [markerlessHost, "markerless-quiet"],
         ] as const) {
-          native.finishLoad(onHost, 5);
+          await native.finishLoad(onHost, 5);
           const probe = skills(id, { host: onHost, issue: openVisitIssue });
           count(
             await client.get(probe.route, probe.selector),
@@ -1235,10 +1332,10 @@ if (binary) {
   });
 
   test("Skills pinned coverage: a closed live load does not erase a pinned hold", async () => {
-    const native = nativeFixture(binary);
+    const native = openNative();
     try {
-      native.prepare();
-      native.finishLoad(openHost, 5);
+      await native.prepare();
+      await native.finishLoad(openHost, 5);
       const probe = skills("open-quiet", { host: openHost, issue: openVisitIssue });
       const through = to - 60_000;
       const holdDetail = "The fixture import is held.";
@@ -1250,8 +1347,8 @@ if (binary) {
       ] as const) {
         const guards: string[] = [];
         const client = await routeFixture(
-          (sql, params) => {
-            const rows = native.read(sql, params);
+          async (sql, params) => {
+            const rows = await native.read(sql, params);
             if (sql.includes("transcripts.load_starts")) guards.push(rows);
             return rows;
           },
@@ -1292,9 +1389,9 @@ if (binary) {
   });
 
   test("Skills reports an unknown count for a quiet transcript without selected-host coverage", async () => {
-    const native = nativeFixture(binary);
+    const native = openNative();
     try {
-      native.prepare();
+      await native.prepare();
       const probe = skills("quiet", window);
       const coveredHost = {
         source: "transcripts",
@@ -1303,7 +1400,7 @@ if (binary) {
         state: "complete" as const,
         detail: null,
       };
-      const snapshot = native.census();
+      const snapshot = await native.census();
       expect(snapshot.sessions).toContainEqual(expect.arrayContaining([host, "quiet", 2]));
       expect(snapshot.loads).toContainEqual([host, 2, to + 30 * 60_000 - 1]);
       expect(snapshot.calls.some(([onHost, id]) => onHost === host && id === "quiet")).toBe(false);
@@ -1338,9 +1435,9 @@ if (binary) {
   });
 
   test("Workflow Skills cutoff: unproved visits report incomplete transcript coverage", async () => {
-    const native = nativeFixture(binary);
+    const native = openNative();
     try {
-      native.prepare();
+      await native.prepare();
       const client = await routeFixture(native.read);
       try {
         const request = workflow(emptyVisitIssue);
@@ -1357,16 +1454,16 @@ if (binary) {
         expect(reasons(empty.receipt)).toEqual([]);
 
         const mappedId = "workflow-mapped";
-        native.addIssueLink(emptyVisitIssue, mappedId);
-        native.addVisit(emptyVisitIssue, mappedId);
+        await native.addIssueLink(emptyVisitIssue, mappedId);
+        await native.addVisit(emptyVisitIssue, mappedId);
         const mapped = await list();
         expect(mapped.sessions).toEqual([]);
         expect(reasons(mapped.receipt)).toEqual([]);
 
         const sessionId = "visit-at-observation";
-        native.addTranscript(sessionId, 3);
-        native.addVisit(emptyVisitIssue, sessionId);
-        const snapshot = native.census();
+        await native.addTranscript(sessionId, 3);
+        await native.addVisit(emptyVisitIssue, sessionId);
+        const snapshot = await native.census();
         expect(
           snapshot.sessions
             .filter(([h, id]) => h === host && id === sessionId)
@@ -1391,15 +1488,15 @@ if (binary) {
           refusal(await client.get(direct.route, direct.selector), 404, "session_not_in_scope");
         }
 
-        native.addTranscript(sessionId, 2);
+        await native.addTranscript(sessionId, 2);
         const proved = await list();
         expect(snapshot.loads).toContainEqual([host, 2, to + 30 * 60_000 - 1]);
         expect(proved.sessions).toEqual([{ host, sessionId, role: "reviewer" }]);
         expect(reasons(proved.receipt)).toEqual([]);
 
         const missingId = "visit-without-import";
-        native.addVisit(emptyVisitIssue, missingId);
-        const physical = native.census();
+        await native.addVisit(emptyVisitIssue, missingId);
+        const physical = await native.census();
         expect(physical.sessions.some(([, id]) => id === missingId)).toBe(false);
         expect(
           physical.visits.some(
@@ -1430,9 +1527,9 @@ if (binary) {
   });
 
   test("Workflow Skills reports a committed visit whose transcript start is unknown", async () => {
-    const native = nativeFixture(binary);
+    const native = openNative();
     try {
-      native.prepare();
+      await native.prepare();
       const client = await routeFixture(native.read);
       try {
         const request = workflow(emptyVisitIssue);
@@ -1443,8 +1540,8 @@ if (binary) {
             workflowSkillSessionsSchema.parse
           );
         const outside = "visit-ended-before-window";
-        native.addTranscript(outside, 2, { start: null, end: from - 1 });
-        native.addVisit(emptyVisitIssue, outside);
+        await native.addTranscript(outside, 2, { start: null, end: from - 1 });
+        await native.addVisit(emptyVisitIssue, outside);
         const outsideList = await list();
         expect(outsideList.sessions).toEqual([]);
         expect(
@@ -1452,9 +1549,9 @@ if (binary) {
         ).toBe(false);
 
         const unplaced = "visit-start-unknown";
-        native.addTranscript(unplaced, 2, { start: null, end: from + 1 });
-        native.addVisit(emptyVisitIssue, unplaced);
-        const snapshot = native.census();
+        await native.addTranscript(unplaced, 2, { start: null, end: from + 1 });
+        await native.addVisit(emptyVisitIssue, unplaced);
+        const snapshot = await native.census();
         expect(snapshot.loads).toContainEqual([host, 2, to + 30 * 60_000 - 1]);
         expect(
           snapshot.sessions
@@ -1489,29 +1586,29 @@ if (binary) {
   test.each(["open", "closed before recheck", "empty preflight"] as const)(
     "Workflow Skills host discovery: a late visit is covered when its load is %s",
     async (mode) => {
-      const native = nativeFixture(binary);
+      const native = openNative();
       try {
-        native.prepare();
+        await native.prepare();
         const hasPreflight = mode !== "empty preflight";
-        if (hasPreflight) native.addVisit(emptyVisitIssue, "workflow-kept");
+        if (hasPreflight) await native.addVisit(emptyVisitIssue, "workflow-kept");
         const guards: { hosts: string; rows: { host: string; open: number }[] }[] = [];
         let discovered: string | undefined;
         let during: Census | undefined;
         const newBatch = 8;
-        const admitVisit = () => {
-          native.addVisit(emptyVisitIssue, "clean-root");
-          native.startLoad(cleanHost, newBatch);
+        const admitVisit = async () => {
+          await native.addVisit(emptyVisitIssue, "clean-root");
+          await native.startLoad(cleanHost, newBatch);
         };
-        const client = await routeFixture((sql, params) => {
+        const client = await routeFixture(async (sql, params) => {
           const bindings = Object.fromEntries(params);
           if (sql.includes("events.stage_visits_public") && bindings.limit === undefined) {
-            discovered = native.read(sql, params);
-            if (!hasPreflight) admitVisit();
+            discovered = await native.read(sql, params);
+            if (!hasPreflight) await admitVisit();
             return discovered;
           }
           if (sql.includes("transcripts.load_starts")) {
             assert(bindings.hosts, "The guard needs explicit host bindings");
-            const rows = native.read(sql, params);
+            const rows = await native.read(sql, params);
             guards.push({
               hosts: bindings.hosts,
               rows: rows
@@ -1520,14 +1617,14 @@ if (binary) {
                 .filter(Boolean)
                 .map((row) => JSON.parse(row)),
             });
-            if (hasPreflight && guards.length === 1) admitVisit();
+            if (hasPreflight && guards.length === 1) await admitVisit();
             return rows;
           }
           assert(sql.includes("events.stage_visits_public"), "Expected the workflow evidence read");
           assert(discovered !== undefined, "The evidence read must follow discovery");
-          during = native.census();
-          const rows = native.read(sql, params);
-          if (mode === "closed before recheck") native.finishLoad(cleanHost, newBatch);
+          during = await native.census();
+          const rows = await native.read(sql, params);
+          if (mode === "closed before recheck") await native.finishLoad(cleanHost, newBatch);
           return rows;
         });
         try {
@@ -1559,7 +1656,7 @@ if (binary) {
           if (hasPreflight) sessions.push({ host, sessionId: "workflow-kept", role: "reviewer" });
           expect(result.sessions).toEqual(sessions);
 
-          if (mode !== "closed before recheck") native.finishLoad(cleanHost, newBatch);
+          if (mode !== "closed before recheck") await native.finishLoad(cleanHost, newBatch);
           client.use(native.read);
           const closed = success(
             await client.get(request.route, request.selector),
@@ -1793,12 +1890,12 @@ function refusing(refused: Error[]): Client {
 
 test("Skills replacement native path stops each scenario at its first failed request", async () => {
   const refused: Error[] = [];
-  const failures: Error[] = [];
-  await exercise(refusing(refused), "calls", "retained", failures);
-  const names = scenarios.filter(({ group }) => group === "calls").map(({ name }) => name);
-  expect(failures.map(({ message }) => message)).toEqual(names.map((name) => `retained: ${name}`));
-  expect(refused).toHaveLength(names.length);
-  for (const [index, { cause }] of failures.entries()) expect(cause).toBe(refused[index]);
+  const entries = scenarios.filter(({ group }) => group === "calls");
+  const errors: unknown[] = [];
+  for (const entry of entries)
+    errors.push(await runNative(entry, refusing(refused), "retained").catch((error) => error));
+  expect(refused).toHaveLength(entries.length);
+  for (const [index, error] of errors.entries()) expect(error).toBe(refused[index]);
 });
 
 test("Skills replacement scenario with send-all sends every request and names each failure", async () => {
@@ -1848,5 +1945,44 @@ test("Skills replacement scenario with send-all shows where each unexpected exce
     expect(frame).toContain("skills-replacement.test.ts:");
     expect(lines[index]).toContain("TypeError: ");
     expect(lines[index]).toContain(frame);
+  }
+});
+
+// A client whose every answer body is not JSON: JSON.parse throws a SyntaxError whose first stack
+// frame is the built-in's, with no file position.
+function notJson(thrown: unknown[]): Client {
+  return {
+    generation: "not-json",
+    async get() {
+      try {
+        return JSON.parse("<html>busy</html>");
+      } catch (error) {
+        thrown.push(error);
+        throw error;
+      }
+    },
+  };
+}
+
+test("Skills replacement scenario with send-all shows where its code called a built-in that threw", async () => {
+  const thrown: unknown[] = [];
+  const entry = requireValue(scenarios[0], "first scenario");
+  const error = await entry.run(notJson(thrown), "retained", { sendAll: true }).catch((e) => e);
+  expect(thrown.length).toBeGreaterThan(1);
+  const lines = error.message.split("\n").slice(1);
+  expect(lines).toHaveLength(thrown.length);
+  for (const [index, inner] of thrown.entries()) {
+    expect(inner).toBeInstanceOf(SyntaxError);
+    const frames = ((inner as Error).stack ?? "")
+      .split("\n")
+      .filter((line) => /^\s+at /.test(line));
+    expect(frames[0]).not.toMatch(/:\d+:\d+\)?$/);
+    const frame = requireValue(
+      frames.find((line) => /:\d+:\d+\)?$/.test(line)),
+      "file frame"
+    ).trim();
+    expect(frame).toContain("skills-replacement.test.ts:");
+    expect(lines[index]).toContain("SyntaxError: ");
+    expect(lines[index]).toContain(`(${frame})`);
   }
 });

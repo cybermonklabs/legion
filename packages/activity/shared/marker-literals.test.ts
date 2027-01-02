@@ -655,14 +655,17 @@ function stringsOf(path: string, source: string): FileStrings {
   return scriptStrings(path, source);
 }
 
-// An empty file of each kind, parsed once: the language variant and JavaScript flag that a parse
-// of that kind gives.
+// An empty file of each kind, parsed once: the language variant and the JavaScript and JSON flags
+// that a parse of that kind gives. Together they tell apart each kind whose parse differs: a `.js`
+// and a `.jsx` file parse alike, and a JSON parse of either sets the JSON flag.
 const emptyOfKind = new Map<ts.ScriptKind, ts.SourceFile>();
+const kindFlags = ts.NodeFlags.JavaScriptFile | ts.NodeFlags.JsonFile;
 
 /**
  * The string literals of a file's syntax tree, counted by a walk of its own. It counts on the
- * collector's tree only if that tree is of this text, parsed as the kind the file's extension
- * names; else it parses the file again, so a collector that parses a file wrong still fails here.
+ * collector's tree only if that tree is of this text, with the language variant and kind flags of
+ * a parse of the kind the file's extension names; else it parses the file again, so the count never
+ * shares with the collector a parse that differs from that kind's.
  */
 function stringsIn(path: string, source: string, file?: ts.SourceFile): number {
   const extension = path.slice(path.lastIndexOf(".") + 1);
@@ -673,11 +676,10 @@ function stringsIn(path: string, source: string, file?: ts.SourceFile): number {
     empty = ts.createSourceFile(`empty.${extension}`, "", ts.ScriptTarget.Latest, false, kind);
     emptyOfKind.set(kind, empty);
   }
-  const javaScript = (tree: ts.SourceFile) => tree.flags & ts.NodeFlags.JavaScriptFile;
   const shared =
     file?.text === source &&
     file.languageVariant === empty.languageVariant &&
-    javaScript(file) === javaScript(empty);
+    (file.flags & kindFlags) === (empty.flags & kindFlags);
   let count = 0;
   const visit = (node: ts.Node): void => {
     if (
@@ -1286,6 +1288,19 @@ test("a file yields at least as many strings as its parse holds, and a file with
     stringsIn("plain.json", "42"),
   ]).toEqual([0, 0, 1, 0]);
   expect(stringsOf("value.ts", "export const value = 42;").literals).toEqual([]);
+});
+
+// Fails if the count takes the collector's tree when the collector parsed a `.js` file as JSON,
+// which has the same language variant and JavaScript flag and holds one of its three strings.
+test("the string count parses a script again when the collector's tree is a JSON parse of it", () => {
+  const source = 'export const word = "plain";\nf("one", "two");';
+  const parse = (kind: ts.ScriptKind) =>
+    ts.createSourceFile("planted.js", source, ts.ScriptTarget.Latest, true, kind);
+  expect({
+    own: stringsIn("planted.js", source),
+    sameKind: stringsIn("planted.js", source, parse(ts.ScriptKind.JS)),
+    json: stringsIn("planted.js", source, parse(ts.ScriptKind.JSON)),
+  }).toEqual({ own: 3, sameKind: 3, json: 3 });
 });
 
 test("prose, longer names, comments, module names and common words elsewhere are quiet", () => {
