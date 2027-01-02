@@ -50,22 +50,36 @@ func replayQuoted(texts []string) []string {
 	return quoted
 }
 
-func replayStoreRecord(line string) bool {
+type replayStoreEntry struct {
+	line, message string
+	fields        []replayEntryField
+}
+
+type replayEntryField struct {
+	key, value string
+}
+
+func replayStoreRecord(line string) (replayStoreEntry, bool) {
 	record := replayStoreLog.FindStringSubmatch(line)
 	if record == nil {
-		return false
+		return replayStoreEntry{}, false
 	}
 	if _, err := time.Parse("2006/01/02 15:04:05", record[1]); err != nil {
-		return false
+		return replayStoreEntry{}, false
 	}
+	entry := replayStoreEntry{line: line, message: line[len(record[1])+1 : len(line)-len(record[2])]}
 	for _, field := range replayStoreField.FindAllStringSubmatch(record[2], -1) {
-		if value := field[1]; strings.HasPrefix(value, `"`) {
-			if text, err := strconv.Unquote(value); err != nil || strconv.Quote(text) != value {
-				return false
+		value := field[1]
+		if strings.HasPrefix(value, `"`) {
+			text, err := strconv.Unquote(value)
+			if err != nil || strconv.Quote(text) != value {
+				return replayStoreEntry{}, false
 			}
+			value = text
 		}
+		entry.fields = append(entry.fields, replayEntryField{key: field[0][1 : len(field[0])-len(field[1])-1], value: value})
 	}
-	return true
+	return entry, true
 }
 
 const replayFieldValue = `(?:"(?:[^"\\]|\\.)*"|[^\s"=]+)`
@@ -146,9 +160,10 @@ func (suite replaySuite) storeRecords(pkg string) replayRecords {
 		if test.pkg != pkg {
 			continue
 		}
-		for _, line := range test.records {
+		for _, entry := range test.records {
+			line := entry.line
 			text := line[len(replayStamp):]
-			key := suite.recordKey(line)
+			key := suite.recordKey(entry)
 			outcome, isOutcome := replayOutcomeOf(text)
 			switch {
 			case replayRetry.MatchString(text):
@@ -172,17 +187,12 @@ func (suite replaySuite) storeRecords(pkg string) replayRecords {
 	return records
 }
 
-func (suite replaySuite) recordKey(line string) string {
-	fields := replayStoreLog.FindStringSubmatch(line)[2]
+func (suite replaySuite) recordKey(entry replayStoreEntry) string {
 	var key strings.Builder
-	key.WriteString(strconv.Quote(line[len(replayStamp) : len(line)-len(fields)]))
-	for _, field := range replayStoreField.FindAllStringSubmatch(fields, -1) {
-		value := field[1]
-		if strings.HasPrefix(value, `"`) {
-			value, _ = strconv.Unquote(value)
-		}
-		fmt.Fprintf(&key, " %s=", field[0][1:len(field[0])-len(field[1])-1])
-		_, pieces := suite.render([]string{value})
+	key.WriteString(strconv.Quote(entry.message))
+	for _, field := range entry.fields {
+		fmt.Fprintf(&key, " %s=", field.key)
+		_, pieces := suite.render([]string{field.value})
 		for _, piece := range pieces {
 			fmt.Fprintf(&key, "%t%q", piece.database, piece.text)
 		}

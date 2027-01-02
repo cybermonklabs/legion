@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The web app hears Dispatch as soon as the line of a slow upload over HTTP/2 is free. The page had a question under way only half of the time, so an upload whose last part arrived between two questions could be given up and sent again. Now the next question starts when one is dropped without an answer, every 3.75 seconds. A second progress event for the whole file no longer makes the wait longer.
+time: 2027-01-01T22:25:00.000000000Z
+custom:
+  Issue: INFRA-10462
