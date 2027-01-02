@@ -15,9 +15,9 @@ func ProblemType(code string) string {
 
 // Problem is a refusal as an RFC 9457 problem (application/problem+json). Type, Title,
 // Status and Detail are the problem's members; Code and Error are Dispatch's code and message,
-// Detail equal to Error. Hint, Applied, Problems and Steps are extension members a refusal carries
-// where it has them: Applied says whether the refused write landed (yes, no, unknown, answer_lost
-// or conflict), Problems lists each problem of a refused request, and Steps each step of a write
+// Detail equal to Error. Input, Hint, Applied, Problems and Steps are extension members a refusal
+// carries where it has them: Input names the one parameter or member that the refusal is about,
+// Applied says whether the refused write landed (yes, no, unknown, answer_lost or conflict), Problems lists each problem of a refused request, and Steps each step of a write
 // of several. A refusal of a route can carry members of its own beside them, which its route's
 // type declares.
 type Problem struct {
@@ -27,6 +27,7 @@ type Problem struct {
 	Detail   string        `json:"detail"`
 	Code     string        `json:"code"`
 	Error    string        `json:"error"`
+	Input    string        `json:"input,omitempty"`
 	Hint     string        `json:"hint,omitempty"`
 	Applied  string        `json:"applied,omitempty"`
 	Problems []string      `json:"problems,omitempty"`

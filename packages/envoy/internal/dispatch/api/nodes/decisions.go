@@ -21,15 +21,16 @@ func (read reading) decisions(ctx context.Context) (ops.NodeList, error) {
 	if err != nil {
 		return ops.NodeList{}, err
 	}
-	targets := decisions.Targets()
-	names, err := refs.TargetNames(ctx, read.StoreOf(ctx).Pool, read.who, targets, read.Deps.Origins)
-	if err != nil {
-		return ops.NodeList{}, err
+	rows := make([]row, len(decisions.Nodes))
+	for index, decision := range decisions.Nodes {
+		rows[index] = row{target: decision.Target, name: refs.TargetName{Node: decision.Node}, holder: decision.Document}
 	}
-	decisions.NameUnindexed(names, read.Deps.Origins)
-	rows := rowsOf(targets, names)
 	total := len(rows)
 	rows, next := keyset.Sort(read.page.Page, rows, row.place)
+	for index := range rows {
+		name := &rows[index].name
+		name.Line, name.LinePiece = decisions.Title(rows[index].target, read.Deps.Origins)
+	}
 	items, err := read.items(ctx, rows)
 	if err != nil {
 		return ops.NodeList{}, err

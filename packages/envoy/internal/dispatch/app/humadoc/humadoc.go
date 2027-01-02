@@ -110,7 +110,7 @@ func Build(version int, inputs Inputs) (Part, error) {
 	}
 	schemas := make(map[string]json.RawMessage, len(b.components))
 	for name, component := range b.components {
-		if routing.IsUnnamed(name) {
+		if routing.NoComponent(registry, name) {
 			continue
 		}
 		encoded, err := json.Marshal(component)

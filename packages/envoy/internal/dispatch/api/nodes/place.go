@@ -45,9 +45,10 @@ func (r row) document() (key documentKey, block string, held bool) {
 
 func (read reading) documents(ctx context.Context, rows []row, items []ops.Node) error {
 	refKeys, ids, projects, slugs := []string{}, []string{}, []string{}, []string{}
-	for _, r := range rows {
+	for index, r := range rows {
+		items[index].Document = r.holder
 		switch key, _, held := r.document(); {
-		case !held:
+		case !held || r.holder != nil:
 		case key.refKey != "":
 			refKeys = append(refKeys, key.refKey)
 		case key.id != "":
@@ -84,7 +85,7 @@ func (read reading) documents(ctx context.Context, rows []row, items []ops.Node)
 	}
 	for index, r := range rows {
 		key, block, held := r.document()
-		if document, known := documents[key]; held && known {
+		if document, known := documents[key]; held && known && r.holder == nil {
 			document.BlockID = block
 			items[index].Document = &document
 		}

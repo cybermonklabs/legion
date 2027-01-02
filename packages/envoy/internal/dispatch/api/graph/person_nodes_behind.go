@@ -3,6 +3,7 @@ package graph
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	ops "github.com/sjawhar/envoy/dispatchops/nodes"
@@ -14,7 +15,8 @@ import (
 )
 
 // PersonNodeList is one page of a person's nodes, with their names and how the person is tied to each.
-// Total counts the whole list, and Next is the place behind the page where another one follows.
+// Total counts the whole list, and Next is the place behind the page where another one follows. A comment
+// that stands on no issue and in no project has no page to open at, and is left out of Targets.
 type PersonNodeList struct {
 	Targets   []refs.Target
 	Names     map[refs.Target]refs.TargetName
@@ -141,8 +143,14 @@ func (s *Server) ListPersonNodes(ctx context.Context, credential, who model.Acto
 		list.Targets = append(list.Targets, node.target())
 		list.Relations[node.target()] = node.relations
 	}
-	list.Names, err = refs.TargetNamesInScope(ctx, read.tx, who, list.Targets, s.Deps.Origins)
-	return list, err
+	if list.Names, err = refs.TargetNamesInScope(ctx, read.tx, who, list.Targets, s.Deps.Origins); err != nil {
+		return PersonNodeList{}, err
+	}
+	list.Targets = slices.DeleteFunc(list.Targets, func(target refs.Target) bool {
+		node := list.Names[target].Node
+		return target.Kind == graphstore.KindComment && node.IssueKey == nil && node.Project == ""
+	})
+	return list, nil
 }
 
 func (s *Server) personNodesBehind(ctx context.Context, read personRead, projects []string, page resource.PlacePage) (nodes []listedPersonNode, total int, err error) {

@@ -42,7 +42,8 @@ export function PersonPage(): ReactNode {
     queryFn: ({ pageParam, signal }) =>
       api.listPersonNodes(login, { limit: PAGE_SIZE, offset: pageParam }, signal),
     initialPageParam: 0,
-    getNextPageParam: ({ items, offset, total }) => nextOffsetPage({ offset: offset ?? 0, rows: items, total }),
+    getNextPageParam: ({ items, offset, total }) =>
+      nextOffsetPage({ offset: offset ?? 0, rows: items, total }),
   });
 
   if (nodes.isError) {

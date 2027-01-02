@@ -294,7 +294,7 @@ func TestFirstLineTreesRespectTheTextStart(t *testing.T) {
 								t.Errorf("%s has %s %q, want %q", what, route.text, line, row.line)
 							}
 							piece, hasPiece := got[route.text+"_piece"]
-							if want := trees && row.piece; hasPiece != want || hasPiece && string(piece) != "true" {
+							if want := trees && row.piece && !strings.HasPrefix(route.target, "/api/v2/nodes"); hasPiece != want || hasPiece && string(piece) != "true" {
 								t.Errorf("%s (trees=%v) has %s_piece %s (present %v), want true present %v",
 									what, trees, route.text, piece, hasPiece, want)
 							}

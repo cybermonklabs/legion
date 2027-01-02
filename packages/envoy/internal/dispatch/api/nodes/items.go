@@ -24,6 +24,7 @@ type row struct {
 	name   refs.TargetName
 	at     int64
 	asked  *graphkit.NamedTarget
+	holder *ops.Document
 	answer displaymodel.ReferenceTarget
 }
 

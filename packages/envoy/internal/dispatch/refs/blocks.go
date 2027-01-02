@@ -2377,14 +2377,14 @@ func ReadableIssues(ctx context.Context, q store.Queryer, actor model.Actor, iss
 	return readable, nil
 }
 
-// blockFirstVersion is a left join lateral, aliased alias, over the first version that held block
+// BlockFirstVersion is a left join lateral, aliased alias, over the first version that held block
 // block of document artifact (SQL expressions of the outer row): F, the lowest version
 // document_block_history records a text of the block in, as alias.version, and F's authors and
 // time as alias.authors and alias.created_at. alias.known is whether Dispatch knows the block was
 // made in F (madeThereSQL). A block first seen when its document was first indexed, or after a
 // version no block-aware build indexed, may be older than F. A block with no recorded text leaves
 // every column null.
-func blockFirstVersion(alias, artifact, block string) string {
+func BlockFirstVersion(alias, artifact, block string) string {
 	return `left join lateral (
 		select t.version, ` + madeThereSQL("t.artifact_id", "t.version") + ` as known,
 		       v.authors, v.created_at
@@ -2398,7 +2398,7 @@ func blockFirstVersion(alias, artifact, block string) string {
 // madeThereSQL is whether Dispatch knows that a block version first holds was made there, over
 // the SQL artifact and version of the document that holds it: version is 1, or a block-aware build
 // indexed the version before it, which did not hold the block. It is the one rule of the first
-// version of a block that blockFirstVersion records and of a block the owed version of a document
+// version of a block that BlockFirstVersion records and of a block the owed version of a document
 // whose block index is owed first holds (OwedBlockNode).
 func madeThereSQL(artifact, version string) string {
 	return `(` + version + ` = 1 or exists (
@@ -2406,28 +2406,29 @@ func madeThereSQL(artifact, version string) string {
 	))`
 }
 
-// blockFirstColumns selects blockFirstVersion's columns, aliased alias, in blockFirst.targets'
+// BlockFirstColumns selects BlockFirstVersion's columns, aliased alias, in BlockFirst.Targets'
 // order.
-func blockFirstColumns(alias string) string {
+func BlockFirstColumns(alias string) string {
 	return alias + `.version, ` + alias + `.known, ` + alias + `.authors, ` + alias + `.created_at`
 }
 
-// blockFirst is the first version that held a block, as blockFirstColumns selects it.
-type blockFirst struct {
+// BlockFirst is the first version that held a block, as BlockFirstColumns selects it.
+type BlockFirst struct {
 	version   *int
 	known     *bool
 	authors   []byte
 	createdAt *time.Time
 }
 
-func (f *blockFirst) targets() []any {
+// Targets are the places that a scan of BlockFirstColumns fills.
+func (f *BlockFirst) Targets() []any {
 	return []any{&f.version, &f.known, &f.authors, &f.createdAt}
 }
 
-// maker is who made the block and when: the authors and time of the version that first held it
+// Maker is who made the block and when: the authors and time of the version that first held it
 // when Dispatch knows the block was made there, else nobody recorded at no time. Authors that do
 // not decode (storedActors) fail.
-func (f blockFirst) maker() ([]model.Actor, *time.Time, error) {
+func (f BlockFirst) Maker() ([]model.Actor, *time.Time, error) {
 	if f.known == nil || !*f.known {
 		return []model.Actor{}, nil, nil
 	}
@@ -2441,13 +2442,13 @@ func (f blockFirst) maker() ([]model.Actor, *time.Time, error) {
 // RemovedBlockNode is the node nodeID of block blockID of document (its resolved artifact node),
 // which no current version holds since version removedVersion deleted it, built as loadBlockNodes
 // builds a current block's but with no text or changed version: made as a current block is
-// (blockFirstVersion), last changed by that deletion, with its version's authors and time, part of
+// (BlockFirstVersion), last changed by that deletion, with its version's authors and time, part of
 // the document at the latest version a block-aware build indexed below removedVersion, the last
 // one known to hold it (null when none is), and at the state and visibility the store holds for
 // it (storedNode), which the index pass that deleted it stated gone. The caller adds its pin.
 // Authors that do not decode (storedActors) fail the read.
 func RemovedBlockNode(ctx context.Context, q store.Queryer, document model.GraphNode, nodeID, blockID string, removedVersion int) (model.GraphNode, error) {
-	var first blockFirst
+	var first BlockFirst
 	var removedBy []byte
 	var removedAt *time.Time
 	var held *int
@@ -2455,17 +2456,17 @@ func RemovedBlockNode(ctx context.Context, q store.Queryer, document model.Graph
 	documentID := document.ID
 	storedJoin, storedColumns := storedNode(BlockNodeKind, "$4")
 	if err := q.QueryRow(ctx, `
-		select `+blockFirstColumns("first")+`, removed.authors, removed.created_at,
+		select `+BlockFirstColumns("first")+`, removed.authors, removed.created_at,
 		       `+indexedBelowSQL("b.artifact_id", "$3")+`,
 		       `+storedColumns+`
 		from (select $1::uuid as artifact_id, $2::text as block_id) b
-		`+blockFirstVersion("first", "b.artifact_id", "b.block_id")+`
+		`+BlockFirstVersion("first", "b.artifact_id", "b.block_id")+`
 		left join artifact_versions removed on removed.artifact_id = b.artifact_id and removed.number = $3
 		`+storedJoin+`
-	`, documentID, blockID, removedVersion, nodeID).Scan(append(first.targets(), &removedBy, &removedAt, &held, &stored.State, &stored.Visibility)...); err != nil {
+	`, documentID, blockID, removedVersion, nodeID).Scan(append(first.Targets(), &removedBy, &removedAt, &held, &stored.State, &stored.Visibility)...); err != nil {
 		return model.GraphNode{}, fmt.Errorf("read the facts of removed block %q of %s: %w", blockID, documentID, err)
 	}
-	madeBy, madeAt, err := first.maker()
+	madeBy, madeAt, err := first.Maker()
 	if err != nil {
 		return model.GraphNode{}, fmt.Errorf("decode the maker of removed block %q of %s: %w", blockID, documentID, err)
 	}
@@ -2526,8 +2527,8 @@ type OwedBlock struct {
 //
 // Where the store holds the block's node that writeStatedBlock admits, and who may see it, the
 // node is built as loadBlockNodes builds a block's, at the owed version: made as the index records
-// it when it indexes that version (blockFirst.maker): by the authors and at the time of the
-// first version whose text of the block the index recorded (blockFirstVersion), or, where it
+// it when it indexes that version (BlockFirst.Maker): by the authors and at the time of the
+// first version whose text of the block the index recorded (BlockFirstVersion), or, where it
 // recorded none, of the owed version, which then first holds the block; last changed by the owed
 // version, with that version's time and authors; belonging to the document at that version; and at
 // the state and the visibility the store holds for the node. A block whose text the owed version
@@ -2555,22 +2556,22 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 	var version int
 	var versionAt time.Time
 	var authors []byte
-	var first blockFirst
+	var first BlockFirst
 	var stored StoredNode
 	targets := append(document.targets(), &seen, &retired, &version, &versionAt, &authors, &known)
-	targets = append(append(targets, first.targets()...), &stated, &stored.State, &stored.Visibility)
-	// The block's first recorded text is read by blockFirstVersion's own join, as loadBlockNodes
+	targets = append(append(targets, first.Targets()...), &stated, &stored.State, &stored.Visibility)
+	// The block's first recorded text is read by BlockFirstVersion's own join, as loadBlockNodes
 	// reads it, and the node through writeStatedBlock's rule and the block's predicate; the query is
 	// built here, at the read, since VisibleKind reads the registry this package's init builds.
 	err = q.QueryRow(ctx, `
 		select `+documentColumns("a")+`,
 		       `+VisibleKind(graphstore.KindArtifact, "a.ref_key", "$3")+readable+`, `+DocumentRetired("a.id")+`,
 		       owed.number, owed.created_at, owed.authors, `+madeThereSQL("a.id", "owed.number")+`,
-		       `+blockFirstColumns("first")+`,
+		       `+BlockFirstColumns("first")+`,
 		       coalesce(stated.held, false), `+StoredColumnsOf("stated")+`
 		from artifacts a
 		`+owedVersionJoin("owed", "a")+`
-		`+blockFirstVersion("first", "a.id", "$4")+`
+		`+BlockFirstVersion("first", "a.id", "$4")+`
 		left join lateral (
 			select true as held, `+StoredRowOf("n")+`
 			from graph_nodes n
@@ -2596,10 +2597,10 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 		return block, true, nil
 	}
 	if first.version == nil {
-		first = blockFirst{version: &version, known: &known, authors: authors, createdAt: &versionAt}
+		first = BlockFirst{version: &version, known: &known, authors: authors, createdAt: &versionAt}
 	}
 	node := &block.Node
-	if node.MadeBy, node.MadeAt, err = first.maker(); err != nil {
+	if node.MadeBy, node.MadeAt, err = first.Maker(); err != nil {
 		return OwedBlock{}, true, fmt.Errorf("decode the maker of block %s: %w", nodeID, err)
 	}
 	if node.ChangedBy, err = storedActors(authors); err != nil {
@@ -2650,7 +2651,7 @@ func owedVersionJoin(alias, document string) string {
 // here although its row holds no version, as rebuild-refs leaves every document (RebuildAll) and
 // docs' oweDocumentIndex one it owes a re-index: document_blocks holds that version's rows, which
 // answer its blocks as they did before the mark. The Decisions reads keep the test of the row
-// alone (decisionread's read of the decisions and api's decisionEntriesRead), which reads such a
+// alone (decisionread's read of the decisions and api's decisionEntriesSQL), which reads such a
 // document as owed as well.
 //
 // Each part compares a scalar subquery with null, because PostgreSQL can answer a not exists

@@ -133,7 +133,7 @@ var personPageShownHidingQuery = personNodeTies("$4") + `
 		    when '` + graphstore.KindMessage + `'
 		    then exists (select 1 from messages m where m.id = ` + store.CastableUUID("tie.from_id") + ` and ` + access.MessageClause("m", "$3") + `)
 		    else exists (select 1 from graph_nodes n where n.kind = tie.from_kind and n.id = tie.from_id
-		      and ` + access.StoreNodeClause("n", "$3") + `
+		      and ` + access.StoreNodeClause("n", "$3") + ` and ` + refs.PlacedClause("n", "$3") + `
 		      and (` + graphstore.AddressKindSQL("n.kind", "n.id") + ` not in (` + store.QuoteLiterals(refs.StandingKinds()) + `)
 		        or ` + access.IssueProjectClause(refs.StandingIssueSQL("n.kind", "n.id", "$3"), "$3") + `)) end)
 	)`
@@ -197,7 +197,7 @@ var personNodesHidingSources = personNodeTies("$7") + `, unlike as (
 			join graph_nodes n on n.kind = h.from_kind and n.id = h.from_id
 			where n.state <> '` + graphstore.StateGone + `'
 			  and ` + refs.VisibleRow("n", "$2") + `
-			  and ` + access.StoreNodeClause("n", "$6") + `
+			  and ` + access.StoreNodeClause("n", "$6") + ` and ` + refs.PlacedClause("n", "$6") + `
 			offset 0
 		) stored
 		where (stored.kind = '` + graphstore.KindInteraction + `' or (stored.issue_key is not null and ` + access.IssueProjectClause("stored.issue_key", "$6") + `))

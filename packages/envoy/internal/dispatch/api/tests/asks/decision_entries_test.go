@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"sort"
@@ -95,7 +96,44 @@ func requireTheNodeListHoldsEachDecision(t *testing.T, handler http.Handler, key
 			t.Errorf("GET %s lists %v with the decision %s, want %s", target, listed.(map[string]any)["ref"], apitest.AsJSON(t, item["decision"]), apitest.AsJSON(t, entry))
 		}
 	}
+	requireEachDecisionReadsTheSameByItsAddress(t, handler, target, slices.Sorted(maps.Keys(items)))
 	return items
+}
+
+// requireEachDecisionReadsTheSameByItsAddress holds what the list target says of each decision beside the
+// decision itself to a read of its address. A block of a document that waits for its index has no more to
+// compare: its address says so, and the list names it from its document's text.
+func requireEachDecisionReadsTheSameByItsAddress(t *testing.T, handler http.Handler, target string, addresses []string) {
+	t.Helper()
+	read := func(target string) map[string]map[string]any {
+		t.Helper()
+		items := map[string]map[string]any{}
+		for _, item := range apitest.DecodeBody[struct{ Items []map[string]any }](t, apitest.TreesRequest(t, handler, target, true)).Items {
+			items[item["address"].(string)] = item
+		}
+		return items
+	}
+	listed := read(target)
+	for chunk := range slices.Chunk(addresses, 200) {
+		for address, want := range read("/api/v2/nodes?limit=200&" + url.Values{"ref": chunk}.Encode()) {
+			if block, held := want["block"].(map[string]any); held && block["index_owed"] == true {
+				continue
+			}
+			item := listed[address]
+			for _, name := range []string{"kind", "id", "title", "title_tree", "state", "visibility", "author", "created_at", "edited_at", "issue_key", "href"} {
+				if !reflect.DeepEqual(item[name], want[name]) {
+					t.Errorf("GET %s lists %s with the %s %s, and its address reads %s", target, address, name, apitest.AsJSON(t, item[name]), apitest.AsJSON(t, want[name]))
+				}
+			}
+			held, _ := item["document"].(map[string]any)
+			named, _ := want["document"].(map[string]any)
+			for _, name := range []string{"artifact_id", "address", "name"} {
+				if held[name] != named[name] {
+					t.Errorf("GET %s lists %s in a document with the %s %v, and its address reads %v", target, address, name, held[name], named[name])
+				}
+			}
+		}
+	}
 }
 
 func requireV2ReadsTheSameDecisions(t *testing.T, handler http.Handler, key string) {

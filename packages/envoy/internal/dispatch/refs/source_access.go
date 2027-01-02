@@ -165,8 +165,15 @@ func storeSourceReadable(kind string) sourceAccessRule {
 		return `exists (select 1 from graph_nodes source_node
 			where source_node.kind = '` + StoredKindOf(kind) + `' and source_node.id = ` + id + `
 			and ` + access.StoreNodeClause("source_node", viewer()) + `
-			and (source_node.project_key is not null or coalesce(cardinality(source_node.parties), 0) > 0
-				or not exists (` + CurrentFarEndSQL(`source_node.kind`, `source_node.id`, graphstore.TuplePartOf) + `)
-				or ` + access.EveryProjectClause(viewer()) + `) offset 0)`
+			and ` + PlacedClause("source_node", viewer()) + ` offset 0)`
 	}
+}
+
+// PlacedClause passes for a row of graph_nodes, aliased alias, that names the project or the parties it
+// belongs to, or stands on nothing. Any other row says of itself that nobody knows whose it is, so only
+// a reader who sees every project reads it.
+func PlacedClause(alias, viewerParam string) string {
+	return `(` + alias + `.project_key is not null or coalesce(cardinality(` + alias + `.parties), 0) > 0
+				or not exists (` + CurrentFarEndSQL(alias+`.kind`, alias+`.id`, graphstore.TuplePartOf) + `)
+				or ` + access.EveryProjectClause(viewerParam) + `)`
 }

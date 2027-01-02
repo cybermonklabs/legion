@@ -519,21 +519,22 @@ func scanRisks(rows pgx.Rows, err error, each func(lens, id string, risk riskRea
 	return nil
 }
 
-// LensesOn is the id of each lens that stands on the node at address, of those that who sees.
-func LensesOn(ctx context.Context, q store.Queryer, who model.Actor, address string) ([]string, error) {
-	_, on, err := nodeLensesStandOn(ctx, q, who, address)
+// LensesOn is the id of each lens that stands on the node at address, of those that who sees, and the
+// address that the node names itself by.
+func LensesOn(ctx context.Context, q store.Queryer, who model.Actor, address string) (ids []string, named string, err error) {
+	node, on, err := nodeLensesStandOn(ctx, q, who, address)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	placed, err := scanLensRows(q.Query(ctx, lensesOnNodeQuery, on.Kind, on.Id, graphstore.StateGone, refs.VisibilityArg(who)))
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	ids := make([]string, len(placed))
+	ids = make([]string, len(placed))
 	for index, lens := range placed {
 		ids[index] = lens.id
 	}
-	return ids, nil
+	return ids, node.Ref, nil
 }
 
 func nodeLensesStandOn(ctx context.Context, q store.Queryer, who model.Actor, address string) (model.GraphNode, graphkit.StoredEnd, error) {

@@ -89,11 +89,20 @@ func (read reading) ofIssue(ctx context.Context) (ops.NodeList, error) {
 }
 
 func (read reading) onNode(ctx context.Context) (ops.NodeList, error) {
-	ids, err := graph.LensesOn(ctx, read.StoreOf(ctx).Pool, read.who, read.in.On)
+	ids, named, err := graph.LensesOn(ctx, read.StoreOf(ctx).Pool, read.who, read.in.On)
 	if err != nil {
 		return ops.NodeList{}, err
 	}
-	return read.listed(ctx, targetsOf(graphstore.KindLens, ids))
+	list, err := read.listed(ctx, targetsOf(graphstore.KindLens, ids))
+	if err != nil || named == "" {
+		return list, err
+	}
+	for _, item := range list.Items {
+		if item.Lens != nil && item.Lens.On == nil {
+			item.Lens.On = &named
+		}
+	}
+	return list, nil
 }
 
 func (read reading) members(ctx context.Context, kind, statement string, arguments ...any) ([]refs.Target, error) {

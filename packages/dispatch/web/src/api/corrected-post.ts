@@ -14,10 +14,7 @@ import type {
   MyAnswersResponse,
   MyRepliesResponse,
 } from "@legion/contracts";
-import type {
-  ReferencedByRowsV2,
-  SearchResultsV2,
-} from "@legion/contracts/dispatch-api-v2";
+import type { ReferencedByRowsV2, SearchResultsV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   type Mutation,
   partialMatchKey,
