@@ -660,7 +660,8 @@ func TestTheRolesAtWorkNameAMovingIssue(t *testing.T) {
 // keeps only the present set: the architect replaced after the cut still names the moving row at
 // the cut, and a read after the change is the control. A role names the one session that Dispatch
 // publishes for it, whose every change is an event, so a second session of the role that leaves
-// after the cut, with no event, changes no read of the cut.
+// after the cut, with no event, changes no read of the cut. Two sessions that tie are ordered byte
+// by byte, as the writer orders them.
 func TestTheRoleHoldersAtTheCutAreThoseBeforeTheFirstChangeAfterIt(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
@@ -677,11 +678,16 @@ func TestTheRoleHoldersAtTheCutAreThoseBeforeTheFirstChangeAfterIt(t *testing.T)
 	w.holdsRole(shared, "architect", "arch-lead", old.Add(anHour))
 	w.holdsRole(shared, "architect", "arch-helper", old)
 	w.event(shared, "comment.created", "session", "arch-helper", `{"id":"c-2"}`, w.now.Add(-time.Hour))
-	page := w.board([]string{key, shared})
+	tied := w.open("STK-3", "in_progress", old, nil)
+	w.holdsRole(tied, "architect", "session-Z", old)
+	w.holdsRole(tied, "architect", "session-z", old)
+	w.event(key, "comment.created", "session", "session-z", `{"id":"c-3"}`, w.now.Add(-2*time.Hour))
+	page := w.board([]string{key, shared, tied})
 	requireRow(t, page, key, activity.GroupMoving, "architect")
 	requireRow(t, page, shared, activity.GroupMoving, "comment 1 h ago · no agent")
-	if page.Open.Counts.AgentsAtWork != 1 {
-		t.Errorf("the page counts %d agents at work at the cut, want arch-old", page.Open.Counts.AgentsAtWork)
+	requireRow(t, page, tied, activity.GroupMoving, "architect")
+	if page.Open.Counts.AgentsAtWork != 2 {
+		t.Errorf("the page counts %d agents at work at the cut, want arch-old and session-z", page.Open.Counts.AgentsAtWork)
 	}
 	w.exec("arch-helper leaves after the cut", `delete from issue_role_session_holders where session = 'arch-helper'`)
 	page = w.board([]string{key, shared})

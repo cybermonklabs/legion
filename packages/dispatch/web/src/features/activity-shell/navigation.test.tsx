@@ -8,6 +8,7 @@ import { answerRequests } from "../../__tests__/network";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { ActivityHeader, ActivityShell } from "./ActivityShell";
 import { useActivityScope } from "./activity-address";
+import { scopeIssuesQuery } from "./scope-issues";
 
 const ADDRESS =
   "/activity?project=ACT&root=ACT-10&from=2027-01-01T05%3A00%3A00.000Z&to=2027-01-02T05%3A00%3A00.000Z";
@@ -136,4 +137,11 @@ test("the issue tree picker reads the recent window the page reads when the wind
   await waitFor(() => expect(asked.some((query) => query.has("closed_since"))).toBe(true));
   const since = asked.find((query) => query.has("closed_since"))?.get("closed_since") ?? "";
   expect(Math.abs(Date.parse(since) - weekAgo)).toBeLessThan(60_000);
+});
+
+test("the picker's read before the page answers and its read from the page's start keep apart in the cache", () => {
+  const window = { from: "2027-01-01T05:00:00.000Z", to: "2027-01-02T05:00:00.000Z" };
+  expect(scopeIssuesQuery("ACT", window).queryKey).not.toEqual(
+    scopeIssuesQuery("ACT", window, window.from).queryKey
+  );
 });

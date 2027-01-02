@@ -21,6 +21,12 @@ export function scopeIssuesQuery(
       const keys = new Set(open.map((issue) => issue.key));
       return [...open, ...closed.filter((issue) => !keys.has(issue.key))];
     },
-    queryKey: ["activity", "scope-issues", project, readFrom ?? window?.from ?? "recent"] as const,
+    queryKey: [
+      "activity",
+      "scope-issues",
+      project,
+      readFrom === undefined ? "address" : "page",
+      readFrom ?? window?.from ?? "recent",
+    ] as const,
   });
 }
