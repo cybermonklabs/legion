@@ -64,7 +64,6 @@
 ["TestARouteAwaitingItsV2RouteLinksV2"]	300
 ["TestARunPastItsLimitStopsRenewingItsLease"]	300
 ["TestARunningHandlerRenewsItsKeyPastTheLease"]	300
-["TestASavepointRolledBackOverTheMarkingBatchLeavesTheKeyMarkedAtCommit"]	300
 ["TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot"]	300
 ["TestASignInIssuerOutageAnswersTheAPIAndTheDocumentSocket503AndKeepsTheSession"]	300
 ["TestASlugRowLinksTheValueItsHandlerResolved"]	300

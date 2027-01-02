@@ -13,8 +13,6 @@
 ["TestAFilteredProjectScopedSearchAnswersForUnlabelledVectors"]	300
 ["TestAFullSearchReadsItsKeywordCandidatesWhileItsQueryIsEmbedded"]	300
 ["TestAFullSearchWhoseEmbeddingFailsAfterItsReadAnswersByKeywordsFromThatRead"]	300
-["TestAKeyedWriteBatchRefusesATakeoverBeforeCommit"]	300
-["TestAKeyedWriteBatchRunsTheCommitMark"]	300
 ["TestAKeywordDocumentHitNamesItsNearestWindowsBlock"]	300
 ["TestALongEditedIssueMessageKeepsItsWholeEarlierBody"]	300
 ["TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee"]	300

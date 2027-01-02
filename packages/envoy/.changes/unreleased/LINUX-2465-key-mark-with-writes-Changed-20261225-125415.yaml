@@ -1,5 +1,5 @@
 kind: Changed
-body: Dispatch marks a keyed write's idempotency key in the write's own batch, so an ask answer, a comment and a message send each make one database round trip fewer while they hold the issue's lock.
+body: Dispatch marks a keyed write's idempotency key in the write's own batch, so an ask answer, a comment, a message send, a block answer and an ask reply each make one database round trip fewer while they hold the issue's lock. A write whose key another attempt took over fails at that batch, before its commit, and still answers 409 KEY_IN_FLIGHT.
 time: 2026-12-25T12:54:15Z
 custom:
     Issue: LINUX-2465
