@@ -66,7 +66,7 @@ func (p *deliveryRankProof) noSettingReader() {
 	if decision == nil {
 		p.t.Fatalf("Dispatch answered no decision ordering %s and %s through the daemon's proxy", roots.n2.Key, roots.n1.Key)
 	}
-	if decision.setting() != string(record.BoardRankAlone) || len(decision.Bands) != 1 || decision.Bands[0].Band != string(record.BandAll) {
+	if decision.setting() != string(record.BoardRankAlone) || len(decision.Bands) != 1 || decision.Bands[0].Band != "all" {
 		p.t.Fatalf("Dispatch's decision for %s names rank_order %s and bands %+v, want board_rank_alone and the one band all", a.cfg.Project, decision.setting(), decision.Bands)
 	}
 	p.note("Dispatch's decision for %s read at %s names rank_order %s and one band %q starting %v", a.cfg.Project, decision.ReadAt.Format(time.RFC3339Nano), decision.setting(), decision.Bands[0].Band, decision.Bands[0].Starting)
