@@ -168,6 +168,8 @@ func TestTheHoldersAreThoseOfTheGroupsThatTheServiceServes(t *testing.T) {
 		{"the record of the small one is missing", side(missing, service), "", nil, false, true},
 		{"the records cannot be read", side(service, service), "Groups.Read", nil, false, true},
 		{"the copy of the leases is not whole", side(service, service), "Held.All", nil, false, true},
+		{"none, while the copy of the leases is not whole", side(listener, listener), "Held.All", nil, true, false},
+		{"one moves to the service while the copy of the leases is not whole", leaves(listener), "Held.All", nil, false, true},
 		{"the presences cannot be listed", side(service, service), "Presence.Known", nil, false, true},
 	} {
 		t.Run(row.what, func(t *testing.T) {

@@ -32,10 +32,20 @@ const (
 // GroupWrite is a record that counts from now on, since the first store took it. The next minute pass of a role
 // service brings a second store that does not hold it up to the first. CopyError says why CopyBehind did not take
 // the write.
+//
+// LeftOut are the void copies for which the place of the record has no room (roles.GroupVoidMax). On the side of the
+// listeners each of these messages counts as unread again, so its holder can get it a second time.
+//
+// ListUncompared says that no record of the small group counted, so ChangeGroup could not compare the list with the
+// one from before. A role that changes groups by it can lose mail that nobody read. OtherListFrom is the time from
+// which another list does no harm by the places that are left, and zero where none of them is that young.
 type GroupWrite struct {
-	Record    roles.Group
-	Copy      GroupCopy
-	CopyError error
+	Record         roles.Group
+	Copy           GroupCopy
+	CopyError      error
+	LeftOut        []string
+	ListUncompared bool
+	OtherListFrom  time.Time
 }
 
 // GroupChange is what ChangeGroup changes. Each field without a value stays as it is, so a list of roles that is
@@ -61,8 +71,9 @@ type GroupChange struct {
 // has, if that is higher. They write nothing if the clock of the caller and that of the store differ by more than ten seconds, if the
 // first store gives no answer, if a store could lose a record by its settings, if a server lists a record that it
 // does not return, or if a later release wrote one. They need the rights to ask STREAM.INFO and STREAM.MSG.GET of
-// both streams and to publish the key in both. After any other error the record may be written, and the same call
-// can be made again. That the first store still waits for its first records
+// both streams and to publish the key in both. They also answer an error where the first store took the record and
+// another writer was first in the second one with a record that is not the same: theirs does not count then. After
+// that error and any other one the record may be written, and the same call can be made again. That the first store still waits for its first records
 // (topology.RoleGroupKeysMetadataKey) stops none of them.
 func CreateGroup(ctx context.Context, conn *nats.Conn, key string, record roles.Group) (GroupWrite, error) {
 	return groupWriter{conn, time.Now}.create(ctx, key, record)
@@ -70,13 +81,17 @@ func CreateGroup(ctx context.Context, conn *nats.Conn, key string, record roles.
 
 // ChangeGroup changes the record of a group on a stack that runs. It moves no role, since it carries no unread mail
 // and holds back no late write: it refuses another side than the record has, and another list of roles unless the
-// records of both groups name one side and no move is unfinished.
+// records of both groups name one side and no move is unfinished. It also refuses another list while the places of
+// the two groups differ and the later one is younger than rolelease.CopyAge, since a role that changes groups gets the
+// place of its new group, which could cover a message that nobody read.
 //
 // It refuses a GroupChange.Number below the one that the record gets without it.
 //
-// Where no record counts (roles.JoinGroup), it writes a whole one if change names the side, and for the small group
-// the roles too. It refuses that where the second store gives no answer, and where one of two records comes from a
-// move: the next start of the program that moves the group repairs that one.
+// Where no record counts (roles.JoinGroup), it writes a whole one if change names the side, and for the small group the
+// roles too. That one keeps the place (rolelease.Place) of the highest record that it read, and of two such records
+// what rolelease.Place.Lower gives, as far as a record has room (GroupWrite.LeftOut): without it a holder would get
+// each message again that a move has carried over. It refuses to write one where the second store gives no answer, and
+// where one of two records comes from a move: the next start of the program that moves the group repairs that one.
 func ChangeGroup(ctx context.Context, conn *nats.Conn, key string, change GroupChange) (GroupWrite, error) {
 	return groupWriter{conn, time.Now}.change(ctx, key, change)
 }
@@ -131,7 +146,7 @@ func (w groupWriter) change(ctx context.Context, key string, change GroupChange)
 	if err != nil {
 		return GroupWrite{}, err
 	}
-	record, err := state.changed(change)
+	record, err := state.changed(change, w.now())
 	if err != nil {
 		return GroupWrite{}, err
 	}
@@ -142,10 +157,22 @@ func (w groupWriter) change(ctx context.Context, key string, change GroupChange)
 			record.RestoredAt = rolelease.Latest(record.RestoredAt, had.RestoredAt)
 		}
 	}
-	return w.write(ctx, state, record, change.Number)
+	var leftOut []string
+	if void := record.Place.Void; len(void) > roles.GroupVoidMax {
+		record.Place.Void, leftOut = void[:roles.GroupVoidMax], void[roles.GroupVoidMax:]
+	}
+	written, err := w.write(ctx, state, record, change.Number)
+	if err == nil {
+		written.LeftOut = leftOut
+		written.ListUncompared = key == bus.RoleGroupSmall && state.counts.Group.Side == ""
+		if from := state.otherListFrom(record.Place); written.ListUncompared && w.now().Before(from) {
+			written.OtherListFrom = from
+		}
+	}
+	return written, err
 }
 
-func (s groupState) changed(change GroupChange) (roles.Group, error) {
+func (s groupState) changed(change GroupChange, now time.Time) (roles.Group, error) {
 	record := s.counts.Group
 	if record.Side == "" {
 		return s.anew(change)
@@ -157,9 +184,18 @@ func (s groupState) changed(change GroupChange) (roles.Group, error) {
 		if s.other.Side != record.Side || !record.StartedAt.IsZero() || !s.other.StartedAt.IsZero() {
 			return roles.Group{}, fmt.Errorf("another list for %s would move a role: that needs both groups on one side, and no move that is not finished", s.key)
 		}
+		taken := s.otherListFrom(record.Place)
+		if !record.Place.Equal(s.other.Place) && now.Before(taken) {
+			return roles.Group{}, fmt.Errorf("another list for %s would give a role the place that the other group has in the listeners' log, and a message that nobody read could be passed over: it is taken from %s on",
+				s.key, taken.Add(time.Second-time.Nanosecond).UTC().Truncate(time.Second).Format(time.RFC3339))
+		}
 		record.Roles = change.Roles
 	}
 	return record, nil
+}
+
+func (s groupState) otherListFrom(place rolelease.Place) time.Time {
+	return rolelease.Latest(place.At, s.other.Place.At).Add(rolelease.CopyAge)
 }
 
 func (s groupState) anew(change GroupChange) (roles.Group, error) {
@@ -178,10 +214,26 @@ func (s groupState) anew(change GroupChange) (roles.Group, error) {
 	case s.key == bus.RoleGroupSmall && change.Roles == nil:
 		missing = "its roles, also if it has none"
 	default:
-		return roles.Group{Side: change.Side, Roles: change.Roles}, nil
+		return roles.Group{Side: change.Side, Roles: change.Roles, Place: s.place()}, nil
 	}
 	return roles.Group{}, fmt.Errorf("no record of %s counts: in bucket %s, %s; in bucket %s, %s. To write it again, name %s",
 		s.key, groupBuckets[0], s.read[0].differs(s.counts), groupBuckets[1], s.read[1].differs(s.counts), missing)
+}
+
+func (s groupState) place() rolelease.Place {
+	var newest roles.Group
+	for _, stored := range s.read {
+		for _, had := range [...]roles.Group{stored.Group, stored.Read} {
+			switch {
+			case had.Side == "" || had.Number < newest.Number:
+			case newest.Side == "" || had.Number > newest.Number:
+				newest = had
+			default:
+				newest.Place = newest.Place.Lower(had.Place)
+			}
+		}
+	}
+	return newest.Place
 }
 
 func (s groupState) secondIsSilent() error {
@@ -259,9 +311,31 @@ func (w groupWriter) write(ctx context.Context, state groupState, record roles.G
 	case second.silent:
 		written.Copy, written.CopyError = CopyBehind, second.why
 	default:
-		if written.CopyError = state.put(ctx, 1, text); written.CopyError != nil {
-			written.Copy = CopyBehind
+		err := state.put(ctx, 1, text)
+		if errors.Is(err, errOtherWriter) {
+			return w.overtaken(ctx, state.key, written, err)
 		}
+		if err != nil {
+			written.Copy, written.CopyError = CopyBehind, err
+		}
+	}
+	return written, nil
+}
+
+func (w groupWriter) overtaken(ctx context.Context, key string, written GroupWrite, cause error) (GroupWrite, error) {
+	state, err := w.look(ctx, key)
+	if err != nil {
+		return GroupWrite{}, fmt.Errorf("bucket %s took number %d, %v, and nobody can say which of the two records counts: %w", groupBuckets[0], written.Record.Number, cause, err)
+	}
+	if counts := state.counts.Group; !counts.Equal(written.Record) {
+		now := "no record counts now"
+		if counts.Side != "" {
+			now = fmt.Sprintf("number %d counts now", counts.Number)
+		}
+		return GroupWrite{}, fmt.Errorf("bucket %s took number %d, but %v, and %s", groupBuckets[0], written.Record.Number, cause, now)
+	}
+	if !state.counts.Whole {
+		written.Copy, written.CopyError = CopyBehind, cause
 	}
 	return written, nil
 }

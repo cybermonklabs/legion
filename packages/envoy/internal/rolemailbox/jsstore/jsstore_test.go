@@ -137,6 +137,11 @@ func TestStoreContract(t *testing.T) {
 			slices.Sort(stored)
 			return stored
 		}
+		rig.CutOff = func(t *testing.T, group contracts.CutoffGroup, number uint64) {
+			for n := range topology.RoleMailStreams {
+				writeCutoff(t, cluster.JetStream(t), n, group, number, contracts.CutoffValue(number))
+			}
+		}
 		rig.StopLeader = func(t *testing.T) func() {
 			info := testnats.AwaitStreamCopies(t, cluster.JetStream(t), stream, 3)
 			stopped := []int{cluster.Member(info.Cluster.Replicas[0].Name), cluster.Member(info.Cluster.Leader)}
@@ -269,11 +274,11 @@ func TestALostAnswerIsNeverARefusal(t *testing.T) {
 	const second, limit, busyMachine = time.Second, 5 * time.Second, 500 * time.Millisecond
 	withheld := proxy.WithholdPublishAck(stream, 1)
 	began := time.Now()
-	if err := through.Put(t.Context(), subject, nil, []byte("x")); !errors.Is(err, rolemailbox.ErrTryAgain) || time.Since(began) > limit+busyMachine {
+	if err := through.Put(t.Context(), subject, nil, []byte("x"), rolemailbox.Cutoff{}); !errors.Is(err, rolemailbox.ErrTryAgain) || time.Since(began) > limit+busyMachine {
 		t.Fatalf("a put whose answer was lost: %v after %s", err, time.Since(began))
 	}
 	withheld.Release()
-	if err := through.Put(t.Context(), subject, nil, []byte("x")); !errors.Is(err, rolemailbox.ErrThere) {
+	if err := through.Put(t.Context(), subject, nil, []byte("x"), rolemailbox.Cutoff{}); !errors.Is(err, rolemailbox.ErrThere) {
 		t.Fatalf("the same put again: %v", err)
 	}
 	if last := streamState(t, jetStream(t, direct), stream).LastSeq; last != 1 {
@@ -334,7 +339,7 @@ func TestTheAnswerAboutAnotherStreamOrCopyIsNoAnswer(t *testing.T) {
 		testnats.CreateStreamOn(t, direct, streamConfig(n, 1))
 	}
 	for _, of := range []string{subject, another} {
-		if err := jsstore.New(direct).Put(testwait.Context(t), of, nil, []byte(of)); err != nil {
+		if err := jsstore.New(direct).Put(testwait.Context(t), of, nil, []byte(of), rolemailbox.Cutoff{}); err != nil {
 			t.Fatalf("put %s: %v", of, err)
 		}
 	}
@@ -379,7 +384,7 @@ func TestAMemberThatIsStillStartingDoesNotEmptyAMailbox(t *testing.T) {
 	testnats.CreateStreamOn(t, connect(t, url), streamConfig(ofAB, 1))
 	member := testnats.StartStartingMember(t, url, ofAB.Name())
 	store := jsstore.New(connect(t, member.URL()))
-	if err := store.Put(testwait.Context(t), mailboxAB+".1", nil, []byte("mail")); err != nil {
+	if err := store.Put(testwait.Context(t), mailboxAB+".1", nil, []byte("mail"), rolemailbox.Cutoff{}); err != nil {
 		t.Fatal(err)
 	}
 	member.Answers(func(bool) bool { return true })
@@ -411,7 +416,7 @@ func TestTheMailWorksBesideAMemberThatKnowsNoLeader(t *testing.T) {
 	_, url := testnats.Start(t)
 	testnats.CreateStreamOn(t, connect(t, url), streamConfig(ofAB, 1))
 	store := jsstore.New(connect(t, testnats.StartLeaderlessMember(t, url, ofAB.Name()).URL()))
-	if err := store.Put(testwait.Context(t), subject, nil, []byte("mail")); err != nil {
+	if err := store.Put(testwait.Context(t), subject, nil, []byte("mail"), rolemailbox.Cutoff{}); err != nil {
 		t.Fatalf("store the mail: %v", err)
 	}
 	stored, err := store.Read(testwait.Context(t), subject)
@@ -433,7 +438,7 @@ func TestTheMailWorksBesideAMemberThatKnowsNoLeader(t *testing.T) {
 			_, url := testnats.Start(t)
 			testnats.CreateStreamOn(t, connect(t, url), streamConfig(ofAB, 1))
 			direct := jsstore.New(connect(t, url))
-			if err := direct.Put(testwait.Context(t), subject, nil, []byte("mail")); err != nil {
+			if err := direct.Put(testwait.Context(t), subject, nil, []byte("mail"), rolemailbox.Cutoff{}); err != nil {
 				t.Fatalf("store the mail: %v", err)
 			}
 			member := testnats.StartLeaderlessMember(t, url, ofAB.Name())
@@ -444,8 +449,12 @@ func TestTheMailWorksBesideAMemberThatKnowsNoLeader(t *testing.T) {
 				"list the mailbox":           func(ctx context.Context) (any, error) { return store.Subjects(ctx, mailboxAB) },
 				"list the stream":            func(ctx context.Context) (any, error) { part := store.Parts(ctx)[ofAB]; return part, part.Err },
 				"read the identity":          func(ctx context.Context) (any, error) { return store.Identity(ctx, mailboxAB) },
-				"write a copy":               func(ctx context.Context) (any, error) { return nil, store.Put(ctx, absent, nil, []byte("more")) },
-				"write the mail again":       func(ctx context.Context) (any, error) { return nil, store.Put(ctx, subject, nil, []byte("more")) },
+				"write a copy": func(ctx context.Context) (any, error) {
+					return nil, store.Put(ctx, absent, nil, []byte("more"), rolemailbox.Cutoff{})
+				},
+				"write the mail again": func(ctx context.Context) (any, error) {
+					return nil, store.Put(ctx, subject, nil, []byte("more"), rolemailbox.Cutoff{})
+				},
 			} {
 				member.Answers(how, how)
 				began := time.Now()
@@ -508,7 +517,7 @@ func TestEachRefusedRequestOfTheMailboxWritesItsLine(t *testing.T) {
 		{"a read of a copy that is gone", func(ctx context.Context) error { _, err := store.Read(ctx, mailboxAB+".1"); return err },
 			[]eventlinetest.APIError{{Family: "STREAM.MSG.GET", Caller: "stream.send", Code: noMessage}}},
 		{"control: a write, whose answer is no answer of the API", func(ctx context.Context) error {
-			return store.Put(ctx, mailboxAB+".1", nil, make([]byte, 200))
+			return store.Put(ctx, mailboxAB+".1", nil, make([]byte, 200), rolemailbox.Cutoff{})
 		}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -532,7 +541,7 @@ func TestACrossedAnswerIsNoAnswer(t *testing.T) {
 	testnats.CreateStreamOn(t, direct, streamConfig(ofAB, 1))
 	testnats.CreateStreamOn(t, direct, streamConfig(empty, 1))
 	for _, box := range []string{beside, mailboxAB} {
-		if err := jsstore.New(direct).Put(testwait.Context(t), box+".1", nil, []byte(box)); err != nil {
+		if err := jsstore.New(direct).Put(testwait.Context(t), box+".1", nil, []byte(box), rolemailbox.Cutoff{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -587,7 +596,7 @@ func TestACopyThatTheStoreFailsToReadIsUnreadableAndNoOutage(t *testing.T) {
 	_, url := testnats.Start(t)
 	direct := connect(t, url)
 	testnats.CreateStreamOn(t, direct, streamConfig(ofAB, 1))
-	if err := jsstore.New(direct).Put(testwait.Context(t), mailboxAB+".1", nil, []byte("mail")); err != nil {
+	if err := jsstore.New(direct).Put(testwait.Context(t), mailboxAB+".1", nil, []byte("mail"), rolemailbox.Cutoff{}); err != nil {
 		t.Fatal(err)
 	}
 	failing := testnats.AnswerStoreFailure(t, direct)
@@ -628,7 +637,7 @@ func TestAListThatCountsLessThanItsStreamIsNoAnswer(t *testing.T) {
 	}
 	beside := native.RoleMailboxPrefix + roleIn(t, ofAB) + ".1"
 	for _, subject := range []string{mailboxAB + ".1", beside} {
-		if err := jsstore.New(direct).Put(testwait.Context(t), subject, nil, []byte("x")); err != nil {
+		if err := jsstore.New(direct).Put(testwait.Context(t), subject, nil, []byte("x"), rolemailbox.Cutoff{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -656,7 +665,7 @@ func TestAPutWritesNothingBehindOneEmptyList(t *testing.T) {
 		testnats.CreateStreamOn(t, direct, streamConfig(n, 1))
 	}
 	const subject = mailboxAB + ".1"
-	if err := jsstore.New(direct).Put(testwait.Context(t), subject, nil, []byte("the copy")); err != nil {
+	if err := jsstore.New(direct).Put(testwait.Context(t), subject, nil, []byte("the copy"), rolemailbox.Cutoff{}); err != nil {
 		t.Fatal(err)
 	}
 	writes, err := direct.SubscribeSync(placed(subject))
@@ -674,7 +683,7 @@ func TestAPutWritesNothingBehindOneEmptyList(t *testing.T) {
 		}
 		return bytes.Replace(request, []byte(placed(subject)), []byte(placed(mailboxAB+".2")), 1), nil
 	})
-	if err := jsstore.New(connect(t, relay.URL())).Put(testwait.Context(t), subject, nil, []byte("another copy")); !errors.Is(err, rolemailbox.ErrThere) {
+	if err := jsstore.New(connect(t, relay.URL())).Put(testwait.Context(t), subject, nil, []byte("another copy"), rolemailbox.Cutoff{}); !errors.Is(err, rolemailbox.ErrThere) {
 		t.Errorf("a put on a subject with a copy ends with %v, want %v", err, rolemailbox.ErrThere)
 	}
 	if err := direct.Flush(); err != nil {
@@ -693,19 +702,25 @@ func TestACrossedAnswerOfAPutIsNoAnswer(t *testing.T) {
 	testnats.CreateStreamOn(t, direct, streamConfig(ofAB, 1))
 	relay := testnats.StartUnansweredRelayOn(t, url, placed(subject))
 	store := jsstore.New(connect(t, relay.URL()))
-	for name, answer := range map[string]string{
-		"acknowledgement": `{"stream":"OTHER","seq":1}`,
-		"empty-answer":    `{"stream":"` + ofAB.Name() + `"}`,
-		"refusal":         `{"error":{"code":400,"err_code":10071,"description":"wrong last sequence: 1"},"stream":"OTHER","seq":0}`,
+	stands := rolemailbox.Cutoff{Group: contracts.CutoffRest, Number: 7, Sequence: 5}
+	for name, row := range map[string]struct {
+		answer string
+		read   rolemailbox.Cutoff
+	}{
+		"acknowledgement":      {`{"stream":"OTHER","seq":1}`, rolemailbox.Cutoff{}},
+		"empty-answer":         {`{"stream":"` + ofAB.Name() + `"}`, rolemailbox.Cutoff{}},
+		"refusal":              {`{"error":{"code":400,"err_code":10071,"description":"wrong last sequence: 1"},"stream":"OTHER","seq":0}`, rolemailbox.Cutoff{}},
+		"number-of-the-cutoff": {`{"stream":"` + ofAB.Name() + `","seq":5}`, stands},
+		"number-below-it":      {`{"stream":"` + ofAB.Name() + `","seq":4}`, stands},
 	} {
-		testnats.RespondOn(t, direct, "crossed."+name, answer)
+		testnats.RespondOn(t, direct, "crossed."+name, row.answer)
 		relay.Misdirect(0, 1, "crossed."+name)
-		err := store.Put(testwait.Context(t), subject, nil, []byte("x"))
+		err := store.Put(testwait.Context(t), subject, nil, []byte("x"), row.read)
 		if !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, bus.ErrOtherAnswer) || errors.Is(err, rolemailbox.ErrThere) || relay.Sent() != 1 {
 			t.Errorf("a put that hears the %s of another request: %v after %d sends, want %v and %v after 1", name, err, relay.Sent(), rolemailbox.ErrTryAgain, bus.ErrOtherAnswer)
 		}
 	}
-	if err := store.Put(testwait.Context(t), subject, nil, []byte("x")); err != nil {
+	if err := store.Put(testwait.Context(t), subject, nil, []byte("x"), rolemailbox.Cutoff{}); err != nil {
 		t.Errorf("the same put with its own answer: %v", err)
 	}
 	if got, err := store.Read(testwait.Context(t), subject); err != nil || string(got.Body) != "x" {
@@ -721,7 +736,7 @@ func TestACrossedAnswerOfAPurgeEndsNoCopy(t *testing.T) {
 	testnats.CreateStreamOn(t, direct, streamConfig(ofAB, 1))
 	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.PURGE."+ofAB.Name())
 	store := jsstore.New(connect(t, relay.URL()))
-	if err := store.Put(testwait.Context(t), subject, nil, []byte("x")); err != nil {
+	if err := store.Put(testwait.Context(t), subject, nil, []byte("x"), rolemailbox.Cutoff{}); err != nil {
 		t.Fatal(err)
 	}
 	testnats.RespondOn(t, direct, "crossed.purge", `{"success":true,"purged":1}`)
@@ -758,18 +773,18 @@ func TestWhatTheServerRefuses(t *testing.T) {
 	config.Metadata = streamConfig(ofAB, 1).Metadata
 	testnats.UpdateStream(t, jetStream(t, conn), config)
 	for name, body := range map[string]int{"the stream's limit": 2_000, "the server's limit": int(conn.MaxPayload()) + 1} {
-		if err := store.Put(t.Context(), subject, nil, make([]byte, body)); !errors.Is(err, rolemailbox.ErrTooLarge) {
+		if err := store.Put(t.Context(), subject, nil, make([]byte, body), rolemailbox.Cutoff{}); !errors.Is(err, rolemailbox.ErrTooLarge) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	long := map[string]string{"Envoy-Role-Record": strings.Repeat("x", 70_000)}
 	config.MaxMsgSize = -1
 	testnats.UpdateStream(t, jetStream(t, conn), config)
-	if err := store.Put(t.Context(), subject, long, nil); !errors.Is(err, rolemailbox.ErrTooLarge) {
+	if err := store.Put(t.Context(), subject, long, nil, rolemailbox.Cutoff{}); !errors.Is(err, rolemailbox.ErrTooLarge) {
 		t.Errorf("a header above the server's limit: %v", err)
 	}
 	conn.Close()
-	if err := store.Put(t.Context(), subject, nil, nil); !errors.Is(err, rolemailbox.ErrTryAgain) {
+	if err := store.Put(t.Context(), subject, nil, nil, rolemailbox.Cutoff{}); !errors.Is(err, rolemailbox.ErrTryAgain) {
 		t.Errorf("a closed connection: %v", err)
 	}
 }
@@ -794,7 +809,7 @@ func TestAStreamWithoutAnAnswerStopsItsOwnRoles(t *testing.T) {
 		}
 	})
 	group.Go(func() {
-		if err := store.Put(t.Context(), mailboxAB+".1", nil, nil); !errors.Is(err, rolemailbox.ErrTryAgain) {
+		if err := store.Put(t.Context(), mailboxAB+".1", nil, nil, rolemailbox.Cutoff{}); !errors.Is(err, rolemailbox.ErrTryAgain) {
 			t.Errorf("a put into the silent stream: %v", err)
 		}
 	})
@@ -802,7 +817,7 @@ func TestAStreamWithoutAnAnswerStopsItsOwnRoles(t *testing.T) {
 		if n == ofAB {
 			continue
 		}
-		if err := store.Put(t.Context(), native.RoleMailboxPrefix+roleIn(t, n)+".1", nil, nil); err != nil {
+		if err := store.Put(t.Context(), native.RoleMailboxPrefix+roleIn(t, n)+".1", nil, nil, rolemailbox.Cutoff{}); err != nil {
 			t.Errorf("a put into %s: %v", n.Name(), err)
 		}
 	}
@@ -855,7 +870,7 @@ func TestARestoredSnapshotHasEachCopy(t *testing.T) {
 	}
 	put := func(id string) rolemailbox.Copy {
 		t.Helper()
-		if err := store.Put(t.Context(), mailboxAB+"."+id, map[string]string{header: "record of " + id}, []byte("text of "+id)); err != nil {
+		if err := store.Put(t.Context(), mailboxAB+"."+id, map[string]string{header: "record of " + id}, []byte("text of "+id), rolemailbox.Cutoff{}); err != nil {
 			t.Fatal(err)
 		}
 		return stored(id)

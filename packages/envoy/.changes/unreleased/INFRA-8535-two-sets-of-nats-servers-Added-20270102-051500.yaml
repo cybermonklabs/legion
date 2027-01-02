@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The role service reads `NATIVE_NATS_URLS`, the addresses of a second set of NATS servers, which holds
+  the stores of the roles. Left empty, one set holds every store, as before. While the second set is
+  away, the service still answers who asks about a role that a listener serves, and tells every other
+  caller to try again. The metric `envoy_role_service_servers_connected` says which set is connected.
+  The auth service now also refuses two lists of NATS addresses that name one server in two spellings:
+  by `localhost`, by the dot at the end of a name or by the longer form of an IPv4 address.
+time: 2027-01-02T05:15:00Z
+custom:
+    Issue: INFRA-8535

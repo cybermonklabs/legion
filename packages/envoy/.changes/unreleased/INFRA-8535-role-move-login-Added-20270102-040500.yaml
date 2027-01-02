@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  `BROKER_NATS_SERVICES` takes the kind `role-move`, for the tool that moves a role group between the
+  listener and the role service. Its account signs in as two users. `role-move` may read and write what a
+  move carries: the records of the groups, who holds a role on either side, role mail, and the kept role
+  messages of the notification stream with the marks of their lanes. It also writes the end of a send into
+  its outcome. It makes no consumer, and it deletes nothing but single copies of role mail.
+  `role-move-census` sits in the hub's system account and may send the `CONNZ` request to all servers alone,
+  so that no move starts while an older listener is connected. It cannot end a connection.
+  Servers with the tag `envoy-layout-native` admit `role-move` into the new account `ROLE_MOVE`, and refuse
+  `role-move-census`.
+  The file of each hub with an account layout step gets new exports, that of the new servers also the new
+  account, and a hub takes its file by a restart of its servers and not by a reload. Until then a question of
+  the tool that needs a new export is answered at once with "no responders". Deploy the hubs and the brokers,
+  in either order, before you add an entry of the kind: an older broker refuses to start.
+time: 2027-01-02T04:05:00Z
+custom:
+    Issue: INFRA-8535

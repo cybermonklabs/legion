@@ -557,8 +557,8 @@ func (r *sidesRig) serviceOnAClock(t *testing.T) (later func(time.Duration)) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dial := func(inbox string) func() (*natsgo.Conn, error) {
-		return func() (*natsgo.Conn, error) {
+	dial := func(inbox string) func(context.Context) (*natsgo.Conn, error) {
+		return func(context.Context) (*natsgo.Conn, error) {
 			return natsgo.Connect(r.url, natsgo.CustomInboxPrefix(inbox), natsgo.NoReconnect())
 		}
 	}
