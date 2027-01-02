@@ -357,7 +357,7 @@ pull_request_link_reads duty | the pull requests that have to be read at GitHub 
 pull_request_moves_owed duty | the pull requests that may be stored under the wrong repository
 pull_request_reviews observation | the newest review of each reviewer on a pull request at GitHub
 pull_request_texts observation | the title, body and commit messages of a pull request, and the issue keys found in them and in its branch name | until its values are compared with pull_request_heads, then INFRA-10022 deletes it | into pull_request_heads
-pull_request_window_check_first_reads observation | when Dispatch first saw each check of a pull request's commit, and when the first required one started | until pull_request_event_window_checks holds its rows, then INFRA-10510 deletes it | into pull_request_event_window_checks
+pull_request_window_check_first_reads observation | when Dispatch first saw each check of a pull request's commit, and when the first required one started; nothing reads or writes it | until no running release names the table, then INFRA-10510 deletes it
 pull_request_window_checks observation | how the checks of a pull request's commit stand, as Envoy's listener reported it | until every reader uses pull_request_event_window_checks, then INFRA-10510 deletes it | into pull_request_event_window_checks
 pull_request_window_facts observation | what GitHub says of a pull request that decides whether it may merge
 pull_request_window_files observation | the files that a pull request changes
