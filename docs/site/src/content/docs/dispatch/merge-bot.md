@@ -359,14 +359,25 @@ before a push to the default branch counts until a newer one replaces it. To
 land a member, and for a stacked layer, the observation must also name the
 target branch's current commit.
 
-The bot waits for a complete readiness sweep before it accepts a snapshot.
+The bot waits for a complete readiness read of a repository before it accepts
+that repository's snapshot.
 There is no per-process startup cutoff. After an `UNKNOWN` the readiness repair
 asks GitHub again 5 seconds later. An observation on another head or target
 branch cannot authorize work. A complete
-sweep can be of any age. Events keep each pull request’s facts current.
-A sweep of one repository may run for 6m30s and 0.5 s more for each open pull
-request Dispatch holds of it; where Dispatch cannot count them, the sweep takes
-6m30s and logs `dispatch: merge window readiness read could not count its open
+read can be of any age. Events keep each pull request’s facts current.
+The readiness sweep reads each repository of the merge window on its own, at
+the same time as the others: at a process's start, and then once five minutes
+have passed since the repository's last read began. While the first read of
+another repository of the same sweep has not ended, a repository whose read
+has ended reads again on the same rule, so a slow repository holds neither the
+read nor the next read of another. Repositories of one owner share one GitHub
+App installation, which sends one request at a time for the sweeps of all
+Dispatch processes, so their reads take turns request by request, and each read
+keeps its own share of 18 seconds of each minute of GitHub time.
+A read of one repository may run for 6m30s and 0.5 s more for each open pull
+request Dispatch holds of it. The count of those pull requests has its own
+limit of 10 seconds; where Dispatch cannot count them in that time, the read
+takes 6m30s and logs `dispatch: merge window readiness read could not count its open
 pull requests and takes the fixed bound`. Where pull requests open or close while the sweep
 lists them again to confirm its full read, it lists them again, up to three
 times, and keeps the full read; a list that fails is tried again in the same

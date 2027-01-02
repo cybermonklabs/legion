@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -70,8 +72,10 @@ func (r *WindowReconcile) readGitHubReadinessAtStart(ctx context.Context, leases
 }
 
 func (r *WindowReconcile) readinessCovered(ctx context.Context) bool {
+	count, cancel := r.clock.WithTimeout(ctx, windowReadinessCountTimeout)
+	defer cancel()
 	var covered bool
-	err := r.pool.QueryRow(ctx, `select not exists (select from unnest($1::text[]) c(repo)
+	err := r.pool.QueryRow(count, `select not exists (select from unnest($1::text[]) c(repo)
 		left join merge_window_repositories w on w.repo = c.repo where w.github_readiness_complete_at is null)`, r.readiness).Scan(&covered)
 	return err == nil && covered
 }
@@ -83,46 +87,127 @@ func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases du
 				return first
 			}
 			next := r.clock.Now().Add(windowReadinessSweepInterval)
-			duty.Exclusive(ctx, r.logger, leases, windowReadinessSweepLease, r.clock.Now(), windowReadinessSweepInterval, func(ctx context.Context) {
-				if err := r.sweepGitHubReadiness(ctx); err != nil && ctx.Err() == nil {
+			if duty.Exclusive(ctx, r.logger, leases, windowReadinessSweepLease, r.clock.Now(), windowReadinessSweepInterval, func(ctx context.Context) {
+				if err := r.readGitHubReadinessRepositories(ctx, true); err != nil && ctx.Err() == nil {
 					r.logger.Warn("dispatch: merge window readiness sweep", "error", err)
 				}
-			})
+			}) {
+				next = r.nextReadinessRead()
+			}
 			return next
 		},
 	})
 }
 
 func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
-	var errs []error
-	for _, full := range r.readiness {
-		repo, err := settingRepo(full)
-		if err != nil {
-			errs = append(errs, err)
-			continue
+	return r.readGitHubReadinessRepositories(ctx, false)
+}
+
+func (r *WindowReconcile) readGitHubReadinessRepositories(ctx context.Context, onDue bool) error {
+	errs := make([]error, len(r.readiness))
+	var firstReads atomic.Int64
+	firstReads.Store(int64(len(r.readiness)))
+	firstEnded := make(chan struct{})
+	var repos sync.WaitGroup
+	for i, full := range r.readiness {
+		var due time.Time
+		if onDue {
+			due = r.readinessDue(full)
 		}
-		cost := windowPassCost{lane: githubapp.GraphQLBulk, queryShare: windowReadinessSweepShare}
-		start := r.clock.Now()
-		bound := r.readinessSweepTimeout(ctx, full)
-		readCtx := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
-		readCtx, cancel := r.clock.WithTimeout(cost.requests.Observe(readCtx, full), bound)
-		err = errors.Join(r.readMergedReviewChecks(readCtx, repo, &cost), r.sweepGitHubReadinessRepository(readCtx, repo, &cost))
-		cancel()
-		r.logger.Info("dispatch: merge window readiness census", "repo", full, "complete", err == nil, "renewed", cost.readinessRenewed,
-			"made_unread", cost.readinessInvalidated, "subjects", cost.readinessSubjects, "candidates", cost.readinessCandidates,
-			"rules_reads", cost.readinessRuleReads, "github_time", cost.github+cost.readinessRuleTime, "wall", r.clock.Now().Sub(start),
-			"bound", bound, "error", err)
-		r.logUnread(&cost)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", full, err))
-		}
+		repos.Go(func() {
+			read := r.awaitReadinessRead(ctx, due, nil)
+			if read {
+				errs[i] = r.readGitHubReadinessRepository(ctx, full)
+			}
+			if firstReads.Add(-1) == 0 {
+				close(firstEnded)
+			}
+			for read && r.awaitReadinessRead(ctx, r.readinessDue(full), firstEnded) {
+				errs[i] = errors.Join(errs[i], r.readGitHubReadinessRepository(ctx, full))
+			}
+		})
 	}
+	repos.Wait()
 	return errors.Join(errs...)
 }
 
+func (r *WindowReconcile) awaitReadinessRead(ctx context.Context, due time.Time, firstEnded <-chan struct{}) bool {
+	select {
+	case <-firstEnded:
+		return false
+	default:
+	}
+	if due.After(r.clock.Now()) {
+		timer := r.clock.NewTimerAt(due)
+		defer timer.Stop()
+		select {
+		case <-timer.C():
+		case <-firstEnded:
+			return false
+		case <-ctx.Done():
+			return false
+		}
+	}
+	select {
+	case <-firstEnded:
+		return false
+	default:
+		return ctx.Err() == nil
+	}
+}
+
+func (r *WindowReconcile) readinessDue(full string) time.Time {
+	r.readinessDueMu.Lock()
+	defer r.readinessDueMu.Unlock()
+	return r.readinessDueAt[full]
+}
+
+func (r *WindowReconcile) nextReadinessRead() time.Time {
+	r.readinessDueMu.Lock()
+	defer r.readinessDueMu.Unlock()
+	var next time.Time
+	for i, full := range r.readiness {
+		if due := r.readinessDueAt[full]; i == 0 || due.Before(next) {
+			next = due
+		}
+	}
+	return next
+}
+
+func (r *WindowReconcile) readGitHubReadinessRepository(ctx context.Context, full string) error {
+	start := r.clock.Now()
+	r.readinessDueMu.Lock()
+	if r.readinessDueAt == nil {
+		r.readinessDueAt = map[string]time.Time{}
+	}
+	r.readinessDueAt[full] = start.Add(windowReadinessSweepInterval)
+	r.readinessDueMu.Unlock()
+	repo, err := settingRepo(full)
+	if err != nil {
+		return err
+	}
+	cost := windowPassCost{lane: githubapp.GraphQLBulk, queryShare: windowReadinessSweepShare}
+	bound := r.readinessSweepTimeout(ctx, full)
+	readCtx := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
+	readCtx, cancel := r.clock.WithTimeout(cost.requests.Observe(readCtx, full), bound)
+	err = errors.Join(r.readMergedReviewChecks(readCtx, repo, &cost), r.sweepGitHubReadinessRepository(readCtx, repo, &cost))
+	cancel()
+	r.logger.Info("dispatch: merge window readiness census", "repo", full, "complete", err == nil, "renewed", cost.readinessRenewed,
+		"made_unread", cost.readinessInvalidated, "subjects", cost.readinessSubjects, "candidates", cost.readinessCandidates,
+		"rules_reads", cost.readinessRuleReads, "github_time", cost.github+cost.readinessRuleTime, "wall", r.clock.Now().Sub(start),
+		"bound", bound, "error", err)
+	r.logUnread(&cost)
+	if err != nil {
+		return fmt.Errorf("%s: %w", full, err)
+	}
+	return nil
+}
+
 func (r *WindowReconcile) readinessSweepTimeout(ctx context.Context, repo string) time.Duration {
+	count, cancel := r.clock.WithTimeout(ctx, windowReadinessCountTimeout)
+	defer cancel()
 	var open int64
-	if err := r.pool.QueryRow(ctx, `select count(*) from pull_request_heads where lower(repo) = lower($1) and state = 'open'`,
+	if err := r.pool.QueryRow(count, `select count(*) from pull_request_heads where lower(repo) = lower($1) and state = 'open'`,
 		repo).Scan(&open); err != nil {
 		r.logger.Warn("dispatch: merge window readiness read could not count its open pull requests and takes the fixed bound",
 			"repo", repo, "error", err, "bound", windowReadinessSweepTimeout)

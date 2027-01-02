@@ -58,6 +58,8 @@ type WindowReconcile struct {
 	rulesMu             sync.Mutex
 	readinessWaitMu     sync.Mutex
 	readinessWaitWarned map[string]time.Time
+	readinessDueMu      sync.Mutex
+	readinessDueAt      map[string]time.Time
 	rules               *BranchRulesReader
 	events              WindowEventFeed
 	verdictAppID        string
@@ -277,10 +279,16 @@ const (
 //   - With readiness enabled, readGitHubReadinessAtStart makes one complete read at start, tried
 //     again after a failed read with waits that double from one second up to five minutes, until
 //     every readiness repository holds coverage. Then runGitHubReadinessSweep uses sweepLeases on
-//     its own schedule. Each read that comes to the end of its full read renews repository
-//     coverage, also where each confirming list saw the open pull requests move, though some of
-//     them stay unread: each open pull request it did not answer is made unread, and the repair
-//     reads it again.
+//     its own schedule. A sweep reads each readiness repository on its own, at the same time as
+//     the others: at start and on each try again at once, and on the schedule once five minutes
+//     have passed since its last read began. While the first read of another repository of the
+//     sweep has not ended, a repository whose read has ended reads again on that same rule, so a
+//     slow repository holds neither the read nor the next read of another. The schedule's next
+//     sweep is at the earliest of those times. Repositories of one owner share one installation's
+//     GitHub slot, one request at a time. Each read that comes to the end of its full read renews
+//     repository coverage, also where each confirming list saw the open pull requests move,
+//     though some of them stay unread: each open pull request it did not answer is made unread,
+//     and the repair reads it again.
 func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLeases duty.Leases, wake <-chan struct{}, interval time.Duration) {
 	if r == nil || (len(r.repos) == 0 && !r.refreshBranches) {
 		return
@@ -298,7 +306,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 		}
 		go func() {
 			r.readGitHubReadinessAtStart(ctx, sweepLeases)
-			r.runGitHubReadinessSweep(ctx, sweepLeases, r.clock.Now().Add(windowReadinessSweepInterval))
+			r.runGitHubReadinessSweep(ctx, sweepLeases, r.nextReadinessRead())
 		}()
 	}
 	var refreshAfterPass bool
