@@ -5576,7 +5576,7 @@ The role service keeps its own `too_large` under the message's id for a role tha
 So a post or an event's copy goes once more with its payload left out, under the same id, and only the answer to that copy counts.
 An event of the controller feed goes to a running session alone (`connected_only`): while none holds the role it waits, with no attempt counted.
 
-At `DISPATCH_SESSION_DELIVERY=envoy`, `dispatchenvoy.Direct` stands where the listener's `Client` stands at `listener`, and no other code of Dispatch asks for the setting but the outbox's question about a private copy and its read of a role's holder.
+At `DISPATCH_SESSION_DELIVERY=envoy`, `dispatchenvoy.Direct` stands where the listener's `Client` stands at `listener`, and no other code of Dispatch asks for the setting but the outbox's question about a private copy.
 `Direct` sends a message to a session in two steps: it asks the endpoint `sends_resolve`, which wakes the session or hands the message to its Legion daemon, and then stores the message itself.
 So a message that the endpoint handed off is not stored, and one whose ask may have acted is tried again under the same key.
 It stores the envelope that the listener's route would build, under the same publication id, so a message that is tried at each value has one copy for its session (`envoybus.SessionSendMsgID`).
@@ -5584,7 +5584,9 @@ The endpoint's hand-off to a Legion daemon takes that id too, and the endpoint a
 Where the answer says `stored`, `Direct` stores nothing and reports the message as sent and as a repeat, also for a session that has stopped since, and where the send's own limit passes while the endpoint answers.
 A message that the endpoint refuses as a request goes once more with its payload left out, and the refusal of that copy ends it: the endpoint gives a message that is too large no code of its own.
 A send for a role stays the listener's route's, since that route alone keeps it, or hands it on where the holder has changed.
-At `DISPATCH_ROLE_DELIVERY=service` beside it, `Direct` asks the role service who holds a role (`RoleReader.Holder`), and the outbox's own read of a holder asks it too (`RoleReader.RoleClaim`), so that the two name one holder under one claim epoch.
+At `DISPATCH_ROLE_DELIVERY=service`, `Direct` asks the role service who holds a role (`RoleReader.Holder`), and so does `HolderClient`, which stands in the place of `Client` at `DISPATCH_SESSION_DELIVERY=listener`.
+The outbox's own read of a holder asks it too (`RoleReader.RoleClaim`), so that the two name one holder under one claim epoch.
+If the outbox read the listener's role bucket instead, it would find no holder of a role that the role service serves: the copy of a comment for the issue's claimant would not wait for the mention of a role that the same session holds, and the session would get the comment twice.
 Dispatch refuses no mode by that read.
 The role service refuses a mode that the holder lacks before it stores the message, and never for a message that it has stored, while a refusal of Dispatch's own could end a post as failed whose first try was stored and whose answer was lost.
 The read gives that refusal the name and the title of the holder, as the presence of the process that holds the lease has them, or the newest presence of the session where that process has none.

@@ -685,7 +685,10 @@ the session still gets the comment on its own inbox topic, as the route, a follo
 the claimant. While the mention is still being sent, Dispatch holds that copy back until the mention
 has arrived or failed. One copy is not guaranteed: when the mention's receipt times out, Dispatch
 records it as failed though it may have landed, so the session can get the comment twice, once as
-the mention and once on its inbox topic. A Retry of a mention also sends the comment again,
+the mention and once on its inbox topic. At `DISPATCH_ROLE_DELIVERY=listener`, an agent that holds a
+Legion role and has claimed the issue gets a comment for that role twice if it had stopped when the
+comment was written and then comes back: once as the claimant, and once as the mention that Envoy
+kept for the role. A Retry of a mention also sends the comment again,
 with a higher attempt number, as a new request. A session treats every other further copy as the
 same comment. A comment's edit reaches every one
 of these sessions, mentioned or not; a resolution or reopening reaches the route, the claimant, the
