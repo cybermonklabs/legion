@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/acpview"
+	"github.com/sjawhar/envoy/internal/dispatch/activityhours"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	apiaccess2 "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -311,6 +312,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		Clock:                    input.Clock,
 		CheckInClockHook:         core.CheckInClockOf(input.Clock),
 		Telemetry:                input.Telemetry,
+		ActivityDeps:             core.ActivityDeps{ActivityHours: activityhours.TelemetryStore(input.Telemetry)},
 		Logger:                   input.Logger,
 	}
 	deps.SetMergeBot(input.Store)

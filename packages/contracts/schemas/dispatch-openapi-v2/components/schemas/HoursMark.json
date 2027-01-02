@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "merged",
+        "closed",
+        "ask"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "at"
+  ],
+  "type": "object"
+}
