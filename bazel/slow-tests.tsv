@@ -34,6 +34,7 @@
 //packages/envoy/cmd/dispatch:dispatch_waiting_write_stop_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_migrate_bounds_test
 //packages/envoy/cmd/listener:listener_event_lines_test	-	-	moved from //packages/envoy/cmd/listener:listener_test_shard_21
 //packages/envoy/cmd/listener:listener_expiry_runs_test	-	-	moved from //packages/envoy/cmd/listener:listener_test_shard_22
+//packages/envoy/internal/dispatch/api/tests/closes:closes_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test_shard_3
 //packages/envoy/internal/dispatch/api/tests/sight:access_cases_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/access:access_cases_test
 //packages/envoy/internal/dispatch/api/tests/access:access_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test
 //packages/envoy/internal/dispatch/api/tests/sight:sight_test	TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne	300	moved from //packages/envoy/internal/dispatch/api/tests/access:access_test TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne
@@ -67,8 +68,6 @@
 //packages/envoy/internal/dispatch/api/tests/issuestate:dispatch_cli_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:dispatch_cli_test
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_5
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	TestAnAgentsReopenOfAClosedChildIsRefused	300	moved from //packages/envoy/internal/dispatch/api/tests/issues:issues_test TestAnAgentsReopenOfAClosedChildIsRefused
-//packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test_shard_3	-	-	moved from //packages/envoy/loadtest:loadtest_copy_metadata_test
-//packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test_shard_4	-	-	moved from //packages/envoy/loadtest:loadtest_pg_wire_test
 //packages/envoy/internal/dispatch/api/tests/legion:board_telemetry_containers_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_board_telemetry_containers_test
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_21
 //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_3

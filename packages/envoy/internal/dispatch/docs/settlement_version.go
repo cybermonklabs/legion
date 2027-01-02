@@ -45,13 +45,16 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 		return st.endOnRefusedUpdate()
 	}
 	state.mu.Lock()
-	if s.stopping.Load() || state.failed != nil || (state.roomGeneration != st.generation && len(st.slots) == 0) {
+	if s.stopping.Load() || state.failed != nil || (st.overtakenLocked() && len(st.slots) == 0) {
 		s.unlockState(room, state)
 		s.discardSuppressedPersistence(room, st.slots...)
 		return settleOutcome{}
 	}
 	s.unlockState(room, state)
 
+	if err := st.limit.writes(); err != nil {
+		return st.abandon(err)
+	}
 	versioning, err := st.queueVersion(ctx)
 	if err != nil {
 		if len(st.slots) == 0 && errors.Is(err, ErrDocNewerContent) && skipUnreadableSettlement(s.logger, room, err) {
@@ -67,15 +70,18 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 	if versioning {
 		committed = st.credit.capture
 	}
-	if advanced, err := s.commitSettlement(ctx, tx, ledger, room, committed, func(err error) {
+	advanced, err := s.commitSettlement(ctx, tx, ledger, room, committed, func(err error) {
 		if err != nil {
 			return
 		}
 		st.credit.consumeAskAuthorsLocked(st.reconciliation.indexedAskBlocks)
-		if state.roomGeneration == st.generation {
+		state.settleNext = time.Time{}
+		if !st.overtakenLocked() {
 			state.settleFailures = 0
 		}
-	}); err != nil {
+	})
+	st.noteHold()
+	if err != nil {
 		return st.commitFailed(advanced, fmt.Errorf("commit document settlement: %w", err))
 	}
 	st.finishSlots()

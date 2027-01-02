@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
@@ -14,8 +17,8 @@ import (
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
-const mayHaveRunText = "This call may have run: its process started, but after the harness restarted no record of it was left, " +
-	"so whether it ran to its end, and what it did, is unknown. Check its effects before you run it again."
+const mayHaveRunText = "This call may have run: the executor could not account for it, so whether it ran to its end, " +
+	"and what it did, is unknown. Check its effects before you run it again."
 
 func (s *session) do(eff core.Effect) error {
 	switch e := eff.(type) {
@@ -53,11 +56,40 @@ func (s *session) do(eff core.Effect) error {
 		if err := s.write(event.KindSessionEnded, s.sessionEnded(e.Code)); err != nil {
 			return err
 		}
+		if err := s.stopToolScopes(); err != nil {
+			return err
+		}
 		return s.closeChildren()
 	case core.PublishChildEnd:
 		return s.publishChildEnd(e)
 	}
 	return fmt.Errorf("an effect the driver does not know: %T", eff)
+}
+
+func (s *session) stopToolScopes() error {
+	return s.d.stopToolScopes(s.ctx(), s.id, s.lease.epoch)
+}
+
+func (d *Driver) stopToolScopes(ctx context.Context, sid uuid.UUID, epoch int64) error {
+	ids, err := d.cfg.Log.ToolExecutors(ctx, sid)
+	if err != nil {
+		return fmt.Errorf("find workspace executors with tool calls: %w", err)
+	}
+	for _, id := range ids {
+		callCtx, cancel := d.cfg.Clock.WithTimeout(ctx, DefaultExecutorCallTimeout)
+		ex, err := d.cfg.CurrentExecutor(callCtx, id)
+		if err == nil {
+			err = ex.Kill(callCtx, executor.Kill{Session: sid, Epoch: epoch, All: true})
+		}
+		cancel()
+		if err != nil {
+			d.cfg.Logger.Warn("driver: could not confirm tool namespace cleanup", "session", sid, "executor", id, "error", err)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *session) write(kind event.Kind, body any) error {
@@ -75,11 +107,13 @@ func (s *session) writeEvent(ev event.Event) error {
 	return s.catchUp()
 }
 
-func (s *session) commit(ev event.Event) (int64, error) {
-	seqs, err := s.log().Write(s.ctx(), s.id, s.lease.epoch, ev)
+func (s *session) commit(evs ...event.Event) (int64, error) {
+	ev := evs[0]
+	seqs, err := s.log().Write(s.ctx(), s.id, s.lease.epoch, evs...)
 	if err != nil {
 		return 0, fmt.Errorf("write %s: %w", ev.Kind, err)
 	}
+	s.wrote.Store(true)
 	if ev.Kind == event.KindModelReply {
 		ev.Session, ev.Seq, ev.Epoch = s.id, seqs[0], s.lease.epoch
 		s.d.live.Committed(ev)
@@ -96,11 +130,15 @@ func (s *session) planTool(e core.PlanTool) error {
 		if !ok {
 			return fmt.Errorf("plan call %s: no reply in the window holds it", e.Call)
 		}
-		planned, _ := s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.allowed)
-		planned.Turn = int(c.Turn)
-		return s.write(event.KindToolPlanned, planned)
+		return s.write(event.KindToolPlanned, s.planItem(item, int(c.Turn)))
 	}
 	return nil
+}
+
+func (s *session) planItem(item event.Item, turn int) event.ToolPlanned {
+	plan, _ := s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.base)
+	plan.Turn = turn
+	return plan
 }
 
 func (s *session) runTool(call core.CallID) error {
@@ -115,8 +153,10 @@ func (s *session) runTool(call core.CallID) error {
 		return s.runDriverTool(plan)
 	}
 	if s.workspace == nil {
-		return s.write(event.KindToolResult, event.ToolResult{CallID: string(call), Status: event.StatusError,
-			Result: event.TextResult("This session has no workspace now, so this call did not run.", true)})
+		return s.writeDriverResult(plan, tools.DriverResult{
+			CallToolResult: event.TextResult("No workspace is attached, so this call did not run.", true),
+			Refused:        true,
+		})
 	}
 	ex, err := s.d.cfg.Executor(s.ctx(), s.workspace.ExecutorID)
 	if errors.Is(err, sessionlog.ErrNoExecutor) {
@@ -126,7 +166,17 @@ func (s *session) runTool(call core.CallID) error {
 	if err != nil {
 		return fmt.Errorf("resolve executor %q: %w", s.workspace.ExecutorID, err)
 	}
-	run := tools.ExecutorRun(s.id, s.lease.epoch, plan, s.toolEnv())
+	run := tools.ExecutorRun(s.id, s.lease.epoch, plan, s.workspace.Dir, s.toolEnv())
+	for _, planned := range s.state.Calls {
+		if planned.ID == call {
+			run.Reply = planned.Opened
+			break
+		}
+	}
+	if len(s.d.cfg.ToolSecrets) != 0 {
+		maps.Copy(run.Env, s.d.cfg.ToolSecrets)
+		run.SecretEnv = slices.Sorted(maps.Keys(s.d.cfg.ToolSecrets))
+	}
 	runErr := ex.Run(s.ctx(), run)
 	switch {
 	case runErr == nil, errors.Is(runErr, sessionlog.ErrCancelled), errors.Is(runErr, sessionlog.ErrStarted),
@@ -134,6 +184,9 @@ func (s *session) runTool(call core.CallID) error {
 		return s.catchUp()
 	case s.isLost(runErr), s.ctx().Err() != nil:
 		return runErr
+	case errors.Is(runErr, executor.ErrNotStarted):
+		return s.write(event.KindToolResult, event.ToolResult{CallID: string(call), Status: event.StatusError,
+			Result: event.TextResult(runErr.Error(), true)})
 	}
 	return s.afterFailedRun(call, runErr)
 }
@@ -195,27 +248,35 @@ func (s *session) toolEnv() map[string]string {
 	return env
 }
 
+var errDriverToolCancelled = errors.New("the turn cancelled the driver tool before it started")
+
 func (s *session) runDriverTool(plan event.ToolPlanned) error {
 	var outcome tools.DriverResult
-	if _, problem := s.d.tools.Plan(plan.CallID, plan.Name, plan.Args, s.allowed); problem != nil {
+	if _, problem := s.d.tools.Plan(plan.CallID, plan.Name, plan.Args, s.base); problem != nil {
 		outcome = tools.DriverResult{CallToolResult: event.TextResult(problem.Error(), true), Refused: true}
 	} else {
-		started, err := event.New(event.KindToolStarted, event.AuthorDriver, event.ToolStarted{CallID: plan.CallID})
-		if err != nil {
-			return err
-		}
-		if _, err := s.commit(started); err != nil && !errors.Is(err, sessionlog.ErrCancelled) {
-			return err
-		}
-		if err := s.catchUp(); err != nil {
-			return err
-		}
-		if s.callStatus(core.CallID(plan.CallID)) != core.Started {
+		start := func() error {
+			started, err := event.New(event.KindToolStarted, event.AuthorDriver, event.ToolStarted{CallID: plan.CallID})
+			if err != nil {
+				return err
+			}
+			if _, err := s.commit(started); err != nil && !errors.Is(err, sessionlog.ErrCancelled) {
+				return err
+			}
+			if err := s.catchUp(); err != nil {
+				return err
+			}
+			if s.callStatus(core.CallID(plan.CallID)) != core.Started {
+				return errDriverToolCancelled
+			}
 			return nil
 		}
-		r, err := s.d.tools.RunDriver(s.ctx(), s, tools.Env{Tools: s.allowed, Depth: s.depth}, plan.CallID, plan.Name, plan.Args)
+		env := tools.Env{Tools: s.base, Depth: s.depth, Logger: s.d.cfg.Logger.With("session", s.id, "call", plan.CallID)}
+		r, err := s.d.tools.RunDriver(s.ctx(), s, env, start, plan.CallID, plan.Name, plan.Args)
 		var refused *refusal
 		switch {
+		case errors.Is(err, errDriverToolCancelled):
+			return nil
 		case errors.As(err, &refused):
 			outcome = tools.DriverResult{CallToolResult: event.TextResult(fmt.Sprintf("%s: %v", plan.Name, refused.err), true), Refused: true}
 		case err != nil:
@@ -224,9 +285,16 @@ func (s *session) runDriverTool(plan event.ToolPlanned) error {
 			outcome = r
 		}
 	}
-	status := event.StatusOK
-	if outcome.IsError {
-		status = event.StatusError
+	return s.writeDriverResult(plan, outcome)
+}
+
+func (s *session) writeDriverResult(plan event.ToolPlanned, outcome tools.DriverResult) error {
+	status := outcome.Status
+	if status == "" {
+		status = event.StatusOK
+		if outcome.IsError {
+			status = event.StatusError
+		}
 	}
 	body := event.ToolResult{CallID: plan.CallID, Status: status, Result: outcome.CallToolResult, Refused: outcome.Refused}
 	if refusalAfter(s.facts.turn.Refusal, plan, body.Refused).Count < refusalLimit {
@@ -254,6 +322,7 @@ func (s *session) stopRefusedLoop(result event.ToolResult) error {
 	if _, err := s.log().Write(s.ctx(), s.id, s.lease.epoch, stop, refused); err != nil {
 		return err
 	}
+	s.wrote.Store(true)
 	if err := s.catchUp(); err != nil {
 		return err
 	}
@@ -266,6 +335,9 @@ func (s *session) stopRefusedLoop(result event.ToolResult) error {
 }
 
 func (s *session) killTool(call core.CallID) error {
+	if s.callStatus(call) == core.Done {
+		return nil
+	}
 	plan, ok := s.planned[call]
 	if !ok || plan.Placement == event.PlacementDriver {
 		return nil
@@ -277,22 +349,51 @@ func (s *session) killTool(call core.CallID) error {
 	if !ok {
 		return nil
 	}
-	ex, err := s.d.cfg.Executor(s.ctx(), id)
+	kill := executor.Kill{Session: s.id, Call: string(call), Epoch: s.lease.epoch}
+	attempt := func(lookup func(context.Context, string) (executor.Commander, error)) error {
+		ctx, cancel := s.d.cfg.Clock.WithTimeout(s.ctx(), DefaultExecutorCallTimeout)
+		defer cancel()
+		ex, err := lookup(ctx, id)
+		if err != nil {
+			return err
+		}
+		return ex.Kill(ctx, kill)
+	}
+	err := attempt(s.d.cfg.Executor)
+	if err != nil && !s.isLost(err) && s.ctx().Err() == nil {
+		s.d.cfg.Logger.Warn("driver: kill failed; retrying with current registration",
+			"session", s.id, "call", call, "executor", id, "error", err)
+		err = attempt(s.d.cfg.CurrentExecutor)
+	}
+	if s.isLost(err) || s.ctx().Err() != nil {
+		return err
+	}
 	if err == nil {
-		kill := executor.Kill{Session: s.id, Call: string(call), Epoch: s.lease.epoch}
-		err = ex.Kill(s.ctx(), kill)
-		if s.ctx().Err() == nil && (errors.Is(err, executor.ErrUnauthorized) || errors.Is(err, executor.ErrUnreachable)) {
-			ex, err = s.d.cfg.CurrentExecutor(s.ctx(), id)
-			if err == nil {
-				err = ex.Kill(s.ctx(), kill)
-			}
+		if catchErr := s.catchUp(); catchErr != nil {
+			return catchErr
+		}
+		if s.callStatus(call) != core.Started {
+			return nil
+		}
+		var rec executor.Reconciliation
+		rec, err = s.reconcileOnce(id, []string{string(call)})
+		if err == nil {
+			return s.settle(rec)
+		}
+		if s.isLost(err) || s.ctx().Err() != nil {
+			return err
 		}
 	}
-	if err != nil && !s.isLost(err) && s.ctx().Err() == nil {
-		s.d.cfg.Logger.Warn("driver: kill failed", "session", s.id, "call", call, "executor", id, "error", err)
+	s.d.cfg.Logger.Warn("driver: could not confirm the tool stopped",
+		"session", s.id, "call", call, "executor", id, "error", err)
+	if catchErr := s.catchUp(); catchErr != nil {
+		return catchErr
+	}
+	if s.callStatus(call) != core.Started {
 		return nil
 	}
-	return err
+	return s.write(event.KindToolResult, event.ToolResult{CallID: string(call), Status: event.StatusMayHaveRun,
+		Result: event.TextResult("The harness could not confirm that the executor stopped this tool. "+mayHaveRunText, true)})
 }
 
 func (s *session) turnFacts(turn int) (string, event.Usage) {
@@ -306,7 +407,8 @@ func addUsage(a, b event.Usage) event.Usage {
 	return event.Usage{
 		Input: a.Input + b.Input, Output: a.Output + b.Output, CacheWrite: a.CacheWrite + b.CacheWrite,
 		CacheRead: a.CacheRead + b.CacheRead, Reasoning: a.Reasoning + b.Reasoning, CostUSD: a.CostUSD + b.CostUSD,
-		Metered: a.Metered || b.Metered,
+		Metered:   a.Metered || b.Metered,
+		Estimated: a.Estimated || b.Estimated,
 	}
 }
 
