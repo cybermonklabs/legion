@@ -125,7 +125,7 @@ func (p *planner) noteUnplanned(asked intent) error {
 			continue
 		}
 		if operation.id == "status" && len(p.created) != 0 {
-			if err := p.source.Note(p.ctx, "Left out: a new issue cannot get its status in the plan that makes it"); err != nil {
+			if err := p.source.Note(p.ctx, leftPrefix+"a new issue cannot get its status in the plan that makes it"); err != nil {
 				return err
 			}
 			continue
@@ -137,5 +137,5 @@ func (p *planner) noteUnplanned(asked intent) error {
 	if len(missing) == 0 {
 		return nil
 	}
-	return p.source.Note(p.ctx, "Left out: I found nothing to change for "+listed(missing))
+	return p.source.Note(p.ctx, leftPrefix+"I found nothing to change for "+listed(missing))
 }

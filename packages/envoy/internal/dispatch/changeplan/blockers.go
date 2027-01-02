@@ -77,13 +77,13 @@ func (p *planner) blocks(asked intent) error {
 			p.waits[best.key] = []string{best.other}
 			doubted = slices.DeleteFunc(doubted, func(two pair) bool { return two == best })
 		} else if !asked.fields["unblock"] {
-			if err := p.source.Note(p.ctx, "Left out: I could not tell which issue blocks which"); err != nil {
+			if err := p.source.Note(p.ctx, leftPrefix+"I could not tell which issue blocks which"); err != nil {
 				return err
 			}
 		}
 	}
 	for _, two := range doubted {
-		if err := p.source.Note(p.ctx, "Left out: I was not sure that "+p.called(two.other)+" blocks "+p.called(two.key)); err != nil {
+		if err := p.source.Note(p.ctx, leftPrefix+"I was not sure that "+p.called(two.other)+" blocks "+p.called(two.key)); err != nil {
 			return err
 		}
 	}

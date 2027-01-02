@@ -21,8 +21,8 @@ const (
 
 	fileTitleQuestion = "What should the title of the new issue be?"
 	fileAsks          = "asks:file"
-	fileSpecUnsaid    = "Left out: the spec, which says what neither your words nor the records I read say"
-	fileTitleUnsaid   = "Left out: the title I wrote, which says what neither your words nor the records I read say"
+	fileSpecUnsaid    = leftPrefix + "the spec, which says what neither your words nor the records I read say"
+	fileTitleUnsaid   = leftPrefix + "the title I wrote, which says what neither your words nor the records I read say"
 	fileFact          = "Does %s state a fact that none of `request`, `selected_text`, `this_issue` and `selected_issues` gives, such as a cause, an event, a state, a plan, an owner, a date, a number or the name of a person, a team or an organisation? Answer no when it only restates what they say in other words, or names the result they ask for."
 )
 
@@ -136,7 +136,7 @@ func (p *planner) askTitle(note string) error {
 func (p *planner) keptSpec(spec, said string) (string, error) {
 	switch {
 	case text.Units16(spec) > fileSpecMax:
-		return "", p.source.Note(p.ctx, "Left out: the spec, which came out longer than "+counted(fileSpecMax, "character"))
+		return "", p.source.Note(p.ctx, leftPrefix+"the spec, which came out longer than "+counted(fileSpecMax, "character"))
 	case len(unsaid(spec, said)) != 0 || len(unsupported(spec, said)) != 0:
 		return "", p.source.Note(p.ctx, fileSpecUnsaid)
 	}

@@ -105,7 +105,7 @@ func (p *planner) createValues() error {
 		for _, other := range slices.Sorted(slices.Values(p.waits[id])) {
 			made := needed(other)
 			if len(made) != 0 && made[0] > index {
-				if err := p.source.Note(p.ctx, fmt.Sprintf("Left out: “%s” cannot wait for “%s”, which this plan makes after it", issue.Title, p.created[made[0]].Title)); err != nil {
+				if err := p.source.Note(p.ctx, fmt.Sprintf(leftPrefix+"“%s” cannot wait for “%s”, which this plan makes after it", issue.Title, p.created[made[0]].Title)); err != nil {
 					return err
 				}
 				continue
@@ -134,7 +134,7 @@ func (p *planner) createValues() error {
 			return unlistedAsk()
 		case nobody, "":
 		case unassigned:
-			if err := p.source.Note(p.ctx, "Left out: “"+issue.Title+"” goes to you, since a new issue always goes to somebody"); err != nil {
+			if err := p.source.Note(p.ctx, leftPrefix+"“"+issue.Title+"” goes to you, since a new issue always goes to somebody"); err != nil {
 				return err
 			}
 		default:
@@ -216,7 +216,7 @@ func (p *planner) noteKnown(known, parent, title string) error {
 		return nil
 	case len(p.created) > 1:
 		p.known[len(p.changes)] = known
-		return p.source.Note(p.ctx, fmt.Sprintf("Left out: “%s”, since %s under %s already has that title", title, known, parent))
+		return p.source.Note(p.ctx, fmt.Sprintf(leftPrefix+"“%s”, since %s under %s already has that title", title, known, parent))
 	}
 	return p.source.Note(p.ctx, fmt.Sprintf("Found %s under %s with the same title", known, parent))
 }
