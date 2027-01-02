@@ -1,11 +1,19 @@
+import type { IssueAskRow } from "@legion/contracts";
 import { buildDispatchReference } from "../refs/routes";
-import type { ConversationNode } from "./conversation-wire";
+import type { TreeRow } from "./assemble";
 
-/** The Dispatch reference a reader copies from a row of the tree, or none for a node that has no reference of its own. */
 export function rowReference(
-  node: Pick<ConversationNode, "id" | "kind">,
-  issueKey: string
+  row: Pick<TreeRow, "kind" | "node">,
+  issueKey: string,
+  asks: readonly IssueAskRow[] | undefined
 ): string | undefined {
+  const { node } = row;
+  if (row.kind === "answer") {
+    const block = asks?.find((ask) => ask.id === node.id)?.answer?.id;
+    return block === undefined || block === ""
+      ? undefined
+      : buildDispatchReference({ block: { id: block }, id: node.id, key: issueKey, kind: "ask" });
+  }
   switch (node.kind) {
     case "ask":
     case "comment":

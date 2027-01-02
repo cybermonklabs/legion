@@ -1270,7 +1270,7 @@ test("a reader who may not settle sees the proposals and their state, and no act
     const menu = await screen.findByRole("menu");
     expect(
       [...menu.querySelectorAll("[data-tree-menu-act]")].map((each) => each.textContent)
-    ).toEqual([`${TREE_WORDS.menu.fold}←`, TREE_WORDS.menu.copy, `${TREE_WORDS.menu.zoom}.`]);
+    ).toEqual([`${TREE_WORDS.menu.fold}←`, `${TREE_WORDS.menu.zoom}.`, TREE_WORDS.menu.copy]);
   });
 });
 
@@ -1709,7 +1709,7 @@ test("a press on a row's bullet opens its menu: write under it, edit a proposal,
   await withTree(given, async ({ row, user }) => {
     await user.click(button(row(R1), TREE_WORDS.menu.label));
     await waitFor(() =>
-      expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "copy", "zoom"])
+      expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "zoom", "copy"])
     );
     expect(document.activeElement?.getAttribute("data-tree-menu-act")).toBe("write");
     await user.keyboard("{Escape}");
@@ -1718,7 +1718,7 @@ test("a press on a row's bullet opens its menu: write under it, edit a proposal,
 
     await user.click(button(row(R1), TREE_WORDS.menu.label));
     await waitFor(() =>
-      expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "copy", "zoom"])
+      expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "zoom", "copy"])
     );
     await user.click(screen.getByRole("menuitem", { name: /^Fold/ }));
     await waitFor(() => expect(drawnRows()).not.toContain(C1));
@@ -1770,11 +1770,14 @@ test("Copy reference in a row's menu copies the row's reference, gives the row t
       await user.click(button(row(R1), TREE_WORDS.menu.label));
       await user.click(await screen.findByRole("menuitem", { name: TREE_WORDS.menu.copy }));
       await waitFor(() =>
-        expect(row(R1).querySelector("[data-tree-refusal]")?.textContent).toBe(
+        expect(row(R1).querySelector("[data-tree-copy-note]")?.textContent).toBe(
           TREE_WORDS.notes.copyFailed
         )
       );
-      expect(document.querySelector("[data-tree-copied]")?.textContent).toBe("");
+      expect(row(R1).querySelector("[data-tree-refusal]")).toBeNull();
+      expect(document.querySelector("[data-tree-copied]")?.textContent).toBe(
+        TREE_WORDS.notes.copyFailed
+      );
     } finally {
       writeText.mockRestore();
       execCommand.mockRestore();

@@ -1105,10 +1105,11 @@ test("tree-menu-whole: a row's open menu is drawn whole over the rows below it, 
     })
   );
   expect(hidden, "no item of the open menu is covered or cut").toEqual([]);
-  await items.last().hover();
-  await items.last().click();
+  const zoom = menu.locator('[data-tree-menu-act="zoom"]');
+  await zoom.hover();
+  await zoom.click();
   await expect(menu).toHaveCount(0);
-  await expect(page.locator("[data-tree-crumbs]"), "Zoom in, the last item, ran").toBeVisible();
+  await expect(page.locator("[data-tree-crumbs]"), "Zoom in ran").toBeVisible();
 });
 
 // SLOW(>=2s): one page load; a row's menu opened seven times and worked with the keys.

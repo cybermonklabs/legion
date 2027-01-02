@@ -7,7 +7,7 @@ import { answerRequests } from "../../__tests__/network";
 import { ApiError, api, type WriteRequest } from "../../api/client";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import ConversationTreeTab from "./ConversationTreeTab";
-import type { ConversationNode } from "./conversation-wire";
+import type { ConversationNode, ConversationPage } from "./conversation-wire";
 import { keptLinesEntry } from "./kept-lines";
 import {
   askReadOf,
@@ -53,6 +53,7 @@ export interface Server {
   readonly sent: Sent[];
   reply: (server: Server, request: WriteRequest) => Promise<unknown>;
   reads?: Promise<void>;
+  page?: Partial<ConversationPage>;
 }
 
 export interface Tree {
@@ -163,7 +164,7 @@ export async function withServer(body: (server: Server) => Promise<void>): Promi
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
     await server.reads;
-    return conversationPage(server.nodes);
+    return conversationPage(server.nodes, server.page);
   }) as never);
   const send = spyOn(api, "send").mockImplementation(((
     request: WriteRequest,
