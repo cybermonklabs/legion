@@ -50,6 +50,12 @@ func observe(h *metrics.Histogram, row *Row, elapsed time.Duration) {
 
 type attemptKey struct{}
 
+// HasTakes reports whether ctx is that of a take's own statement or of a part of a batch that holds takes (Batch.Send). The
+// tracer knows a take by its statement and its place in what is sent, so a sender adds nothing to a message under ctx.
+func HasTakes(ctx context.Context) bool {
+	return ctx.Value(attemptKey{}) != nil || ctx.Value(batchKey{}) != nil
+}
+
 type attempt struct {
 	take                     Take
 	metrics                  *lockMetrics

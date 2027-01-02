@@ -714,16 +714,20 @@ func TestAnOwnerStepLeavesNoSavepointOpen(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
+		var role string
 		if err := AsOwner(p.outsider, tx, probeRule, func(tx pgx.Tx) error {
-			_, err := pgxConnOf(tx).Exec(p.outsider, `savepoint left_open`)
-			return err
-		}); err != nil {
-			t.Fatal(err)
+			err := tx.QueryRow(p.outsider, current).Scan(&role)
+			_, unknown := pgxConnOf(tx).Exec(p.outsider, `savepoint left_open`)
+			return errors.Join(err, unknown)
+		}); err != nil || IsRequestRole(role) {
+			t.Fatalf("the step ends with %v and worked as %q, want the tables' owner", err, role)
+		}
+		if err := tx.QueryRow(p.outsider, current).Scan(&role); err != nil || role != OpenRole {
+			t.Fatalf("after the step the transaction works as %q (%v), want %s", role, err, OpenRole)
 		}
 		if _, err := pgxConnOf(tx).Exec(p.outsider, `rollback to savepoint left_open`); err != nil {
 			t.Fatal(err)
 		}
-		var role string
 		if err := tx.QueryRow(p.outsider, current).Scan(&role); err != nil || IsRequestRole(role) {
 			t.Errorf("the transaction works as %q (%v), want the tables' owner: a savepoint that stays open would then be harmless", role, err)
 		}

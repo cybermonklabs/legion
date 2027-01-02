@@ -81,13 +81,14 @@ func (p *Pool) BeginLocked(ctx context.Context, options pgx.TxOptions, settings 
 	return p.conn.BeginTx(ctx, BeginOptions{TxOptions: options, Settings: settings + lockAsOwnerSQL + "; " + lock})
 }
 
-// AsOwner runs a declared operation on the same transaction and gives back the role that the transaction got at its start.
-// It does not ask the database for the role again, since a second answer could differ from the first.
-// Failed restoration rolls back tx, and the whole transaction where that fails, as it does once fn ended the savepoint that
-// tx is. Nested owner operations and system transactions do not switch roles.
-// It refuses an fn that leaves a savepoint of tx.Begin open: a later rollback to it would bring the owner's role back.
-// Where the role is lost after every statement of fn held, AsOwner answers that and gives what fn answered as text alone,
-// since a caller that matched a refusal of fn would take it for the outcome of work that is rolled back.
+// AsOwner runs a declared operation on the same transaction as the tables' owner, and each statement after it in the role that
+// the transaction got at its start. It does not ask the database for that role again, since a second answer could differ from
+// the first. It sends nothing of its own: the switches travel with the next statements of the transaction, or with its COMMIT
+// (txRole). One that fails fails that statement, which does not run. Nested owner operations and system transactions do not
+// switch roles.
+// An fn that leaves tx failed, or a savepoint or a result open, rolls tx back, and the whole transaction where that fails, as
+// it does once fn ended the savepoint that tx is. Where every statement of fn held, AsOwner gives what fn answered as text
+// alone, since a caller that matched a refusal of fn would take it for the outcome of work that is rolled back.
 func AsOwner(ctx context.Context, tx pgx.Tx, rule ownerrule.Rule, fn func(pgx.Tx) error) error {
 	if err := checkOwnerRule(ctx, rule); err != nil {
 		return err
@@ -95,10 +96,6 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule ownerrule.Rule, fn func(pgx.Tx
 	role := requestRoleOf(tx)
 	if role == nil {
 		return fn(tx)
-	}
-	if _, err := tx.Exec(ctx, switchToOwnerSQL); err != nil {
-		RollbackDetached(ctx, tx)
-		return fmt.Errorf("run as the owner for the rule %q: %w", rule, err)
 	}
 	state := stateOf(tx)
 	level := state.active
@@ -117,23 +114,26 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule ownerrule.Rule, fn func(pgx.Tx
 	failed := fn(tx)
 	role.asOwner = false
 	held := TxStatus(tx) == 'T' && !ConnClosed(tx)
-	lost := func(err error) error {
-		giveUp()
-		if held && failed != nil {
-			return fmt.Errorf("%w, after the operation answered: %v", err, failed)
-		}
-		return errors.Join(failed, err)
+	left := ""
+	switch {
+	case !held:
+		left = "left the transaction failed or ended"
+	case !level.isWithin(state.active):
+		left = "left a savepoint open"
+	case state.active != level:
+		left = "ended the savepoint that it began in"
+	case pgxConnOf(tx).PgConn().IsBusy():
+		left = "left a result open"
+	default:
+		return failed
 	}
-	if !level.isWithin(state.active) {
-		return lost(fmt.Errorf("the operation of the rule %q left a savepoint open", rule))
+	giveUp()
+	lost := fmt.Errorf("give the transaction its role back after the rule %q: the operation %s", rule, left)
+	if held && failed != nil {
+		return fmt.Errorf("%w, after the operation answered: %v", lost, failed)
 	}
-	if _, err := tx.Exec(ctx, switchBackSQL); err != nil {
-		return lost(fmt.Errorf("give the transaction its role back after the rule %q: %w", rule, err))
-	}
-	return failed
+	return errors.Join(failed, lost)
 }
-
-type txRole struct{ asOwner bool }
 
 // WrappedTx is a transaction that a Decorator wrapped. The store looks through it for the reader and the
 // role of a request's transaction. A caller sends its statements through the wrapper, never past it.

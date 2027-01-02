@@ -166,6 +166,7 @@ type classedTx struct {
 	state     *transactionState
 	parent    *classedTx
 	savepoint string
+	began     connRole
 	wrote     bool
 	closed    bool
 	observer  txObserver
@@ -257,7 +258,7 @@ func (s *transactionState) end() {
 
 func (s *transactionState) commit(ctx context.Context, wrote bool) error {
 	var stored bool
-	err := s.root.inner.Commit(context.WithValue(ctx, commitStoredKey{}, &stored))
+	err := s.sendCommit(context.WithValue(ctx, commitStoredKey{}, &stored))
 	if stored {
 		err = nil
 	}
@@ -306,6 +307,9 @@ func (t *classedTx) Begin(ctx context.Context) (pgx.Tx, error) {
 		return nil, err
 	}
 	savepoint := &classedTx{inner: t.inner, state: t.state, parent: t.state.active, savepoint: name, observer: t.observer}
+	if role := t.state.role; role != nil {
+		savepoint.began = role.current
+	}
 	t.state.active = savepoint
 	return savepoint, nil
 }
@@ -387,6 +391,7 @@ func (t *classedTx) Rollback(ctx context.Context) error {
 	}
 	if t.parent != nil {
 		err := t.control(ctx, "rollback to savepoint "+t.savepoint)
+		t.rolledBack(err)
 		t.endSavepoint(err != nil)
 		return err
 	}
@@ -438,6 +443,7 @@ func (t *classedTx) RollbackAndRelease(ctx context.Context) error {
 		return err
 	}
 	err := t.control(ctx, "rollback to savepoint "+t.savepoint+"; release savepoint "+t.savepoint)
+	t.rolledBack(err)
 	if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 		t.endSavepoint(err != nil)
 	}
@@ -536,7 +542,7 @@ func (t *classedTx) commitReadBatch(ctx context.Context, batch *pgx.Batch) error
 	}
 	defer sent()
 	closing.Queue("commit")
-	err = t.inner.SendBatch(ctx, closing).Close()
+	err = t.sendBatch(ctx, closing).Close()
 	t.state.commitAnswered(err, false)
 	if err == nil || t.inner.Conn().PgConn().TxStatus() == 'I' {
 		t.state.end()
@@ -603,7 +609,7 @@ func (t *classedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.C
 		return pgconn.CommandTag{}, err
 	}
 	defer sent()
-	tag, err := t.inner.Exec(ctx, sql, args...)
+	tag, err := t.exec(ctx, sql, args)
 	t.state.attempt.refused(err, AtStatement)
 	return tag, err
 }
@@ -620,7 +626,7 @@ func (t *classedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 		return failedRows(err), err
 	}
 	defer sent()
-	rows, err := t.inner.Query(ctx, sql, args...)
+	rows, err := t.query(ctx, sql, args)
 	t.state.attempt.refused(err, AtStatement)
 	return t.state.attempt.rows(rows), err
 }
@@ -631,7 +637,7 @@ func (t *classedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.R
 		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
 	defer sent()
-	return t.state.attempt.row(t.inner.QueryRow(ctx, sql, args...))
+	return t.state.attempt.row(t.queryRow(ctx, sql, args))
 }
 
 func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
@@ -640,7 +646,7 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 		return pgx.FailedBatchResults(&pgx.Batch{}, err)
 	}
 	defer sent()
-	return t.state.attempt.results(t.inner.SendBatch(ctx, recorded))
+	return t.state.attempt.results(t.sendBatch(ctx, recorded))
 }
 
 func (t *classedTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns []string, source pgx.CopyFromSource) (int64, error) {
@@ -652,6 +658,10 @@ func (t *classedTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns 
 	}
 	t.state.record("copy", Copy)
 	defer t.state.send()()
+	if err := t.switchRole(ctx); err != nil {
+		t.state.attempt.refused(err, AtStatement)
+		return 0, err
+	}
 	count, err := t.state.conflict.faultedCopy(t.state, t.inner).CopyFrom(ctx, table, columns, source)
 	t.state.attempt.refused(err, AtStatement)
 	return count, err
