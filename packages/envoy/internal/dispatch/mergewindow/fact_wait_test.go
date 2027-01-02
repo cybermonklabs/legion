@@ -294,8 +294,8 @@ func TestRepositoryReadGapPublishesActionRequiredUntilRecovery(t *testing.T) {
 // check-write budget holds it back until a slot frees. On 2027-01-02 theorem-labs/agent-infra kept
 // "Could not judge: GitHub not read since 2026-12-07T23:36:13Z" on 220 waiting heads for up to 13
 // minutes after a complete read.
-// The budget here holds half a minute's attempts, as many as a patch may use and fewer than a new
-// run may.
+// The rules require the window's check, where a give-way concludes action_required. The budget
+// here holds half a minute's attempts, as many as a patch may use and fewer than a new run may.
 //
 // Fails where a head that waits for facts keeps whatever run is posted: the give-way stays after
 // the budget frees; and where the patch takes the whole minute's allowance: it is written while
@@ -303,6 +303,7 @@ func TestRepositoryReadGapPublishesActionRequiredUntilRecovery(t *testing.T) {
 func TestAWaitingHeadReplacesItsGiveWayRunWithinTheCheckWriteBudget(t *testing.T) {
 	t.Parallel()
 	r := factWaitRig(t)
+	r.h.RequireChecks("ci-ok", checknames.MergeWindowCheck)
 	w := &writes{h: r.h}
 	r.issue("ACME-1", "ACME", 1, "0010")
 	head := r.open(1, "ACME-1", true, "s.txt")
