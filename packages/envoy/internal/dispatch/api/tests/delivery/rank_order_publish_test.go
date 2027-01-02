@@ -111,6 +111,14 @@ func (rig orderRig) published(t *testing.T, project string) []model.ProjectRankO
 	return orders
 }
 
+func (rig orderRig) arrives(t *testing.T, project string) {
+	t.Helper()
+	testwait.Until(t, "the order of "+project, func() (int, bool) {
+		orders := len(rig.published(t, project))
+		return orders, orders == 1
+	})
+}
+
 func TestASaveDoesNotWaitForTheReadOfTheOrder(t *testing.T) {
 	t.Parallel()
 	rig := newOrderRig(t)
@@ -289,24 +297,42 @@ func TestTheOrderOfOneProjectDoesNotWaitForAnother(t *testing.T) {
 	slow, quick := rig.todo(t, "SLOW", "m")[0], rig.todo(t, "QUICK", "m")[0]
 	publisher, held := rig.heldPublisher(t)
 	wake := runPublisher(t, publisher)
-	arrives := func(project string) {
-		t.Helper()
-		testwait.Until(t, "the order of "+project, func() (int, bool) {
-			orders := len(rig.published(t, project))
-			return orders, orders == 1
-		})
-	}
 	rig.save(t, slow, "in_progress")
 	wake <- struct{}{}
 	testwait.Receive(t, "the publisher to hold its read of SLOW open", held.Reached)
 	rig.save(t, quick, "in_progress")
 	wake <- struct{}{}
-	arrives("QUICK")
+	rig.arrives(t, "QUICK")
 	if orders := rig.published(t, "SLOW"); len(orders) != 0 {
 		t.Fatalf("SLOW published %v while its read was held open", orders)
 	}
 	held.Let()
-	arrives("SLOW")
+	rig.arrives(t, "SLOW")
+}
+
+func TestHeldProjectsDoNotHoldUpTheOrderOfAnother(t *testing.T) {
+	t.Parallel()
+	rig := newOrderRig(t)
+	held := []string{"HELDA", "HELDB", "HELDC", "HELDD", "HELDE", "HELDF", "HELDG", "HELDH"}
+	var owners []store.Owner
+	for _, project := range held {
+		rig.save(t, rig.todo(t, project, "m")[0], "in_progress")
+		owners = append(owners, store.ProjectOwner(project))
+	}
+	release := storetest.HoldInTurn(t, rig.database, owners...)
+	rig.save(t, rig.todo(t, "FREE", "m")[0], "in_progress")
+	wake := runPublisher(t, rig.publisher)
+	wake <- struct{}{}
+	rig.arrives(t, "FREE")
+	for _, project := range held {
+		if orders := rig.published(t, project); len(orders) != 0 {
+			t.Errorf("%s published %v while another write held it", project, orders)
+		}
+	}
+	release()
+	for _, project := range held {
+		rig.arrives(t, project)
+	}
 }
 
 func runPublisher(t *testing.T, publisher *api.ServerForTest) chan<- struct{} {

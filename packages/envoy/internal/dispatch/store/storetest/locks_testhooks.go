@@ -15,19 +15,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// HoldInTurn begins a write of database's own process that has the turn of owner, so each other write
-// of owner in that process waits in memory. release ends the write, and the end of the test does so
-// where the test has not.
-func HoldInTurn(t testing.TB, database *store.Store, owner store.Owner) (release func()) {
+// HoldInTurn begins a write of database's own process that has the turn of each of owners, so each
+// other write of one of them in that process waits in memory. release ends the write, and the end of
+// the test does so where the test has not.
+func HoldInTurn(t testing.TB, database *store.Store, owners ...store.Owner) (release func()) {
 	t.Helper()
 	ctx := context.Background()
-	holder, err := database.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error { return store.LockOwner(ctx, tx, owner) })
+	holder, err := database.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error { return store.LockOwners(ctx, tx, owners...) })
 	if err != nil {
-		t.Fatalf("hold the turn of %s: %v", owner.LockKey(), err)
+		t.Fatalf("hold the turn of %v: %v", owners, err)
 	}
 	release = sync.OnceFunc(func() {
 		if err := holder.Rollback(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
-			t.Errorf("end the write that holds the turn of %s: %v", owner.LockKey(), err)
+			t.Errorf("end the write that holds the turn of %v: %v", owners, err)
 		}
 	})
 	testcleanup.Add(t, release)
