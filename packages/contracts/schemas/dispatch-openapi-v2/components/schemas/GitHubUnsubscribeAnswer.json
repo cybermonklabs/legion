@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "topics": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "topics"
+  ],
+  "type": "object"
+}

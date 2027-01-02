@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -58,10 +60,40 @@ func (c *Client) Interest(ctx context.Context, sessionID, subject string) (liste
 	return interest, nil
 }
 
+// KnownSessionLastSeen answers when the listener last registered a session it knows, including a
+// stopped one: the later of the answer's last_seen and updated_at, or the zero time where the
+// listener names neither.
+func (c *Client) KnownSessionLastSeen(ctx context.Context, sessionID string) (time.Time, error) {
+	info, err := c.readSessionInfo(ctx, sessionID, includeUnresponsiveAndStopped, listFailure)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return lastSeenTime(max(info.LastSeen, info.UpdatedAt)), nil
+}
+
+func lastSeenTime(unixMilli int64) time.Time {
+	if unixMilli <= 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(unixMilli)
+}
+
 // Unsubscribe removes topics from a session's persisted interests and
 // returns the topics the listener actually removed. The asker goes nowhere: the listener's route
 // has no field for it.
 func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []string, _ Asker) ([]string, error) {
+	removed := []string{}
+	for group := range slices.Chunk(topics, listenerwire.UnfollowTopicsMax) {
+		ended, err := c.unsubscribe(ctx, sessionID, group)
+		if err != nil {
+			return nil, err
+		}
+		removed = append(removed, ended...)
+	}
+	return removed, nil
+}
+
+func (c *Client) unsubscribe(ctx context.Context, sessionID string, topics []string) ([]string, error) {
 	call := c.newCall(http.MethodPost, "/v1/interests/unsubscribe")
 	removed, err := call.listener().Unsubscribe(ctx, listenerwire.UnsubscribeRequest{SessionID: sessionID, Topics: topics})
 	refusal, err := call.outcome(err)
@@ -71,8 +103,6 @@ func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []str
 	case refusal != nil:
 		return nil, unavailableStatus(refusal.Status,
 			fmt.Errorf("%w: %s returned %d", ErrUnavailable, refusal.Route, refusal.Status))
-	case removed == nil:
-		return []string{}, nil
 	}
 	return removed, nil
 }

@@ -98,6 +98,7 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			core.WriteJSON(w, http.StatusOK, rows)
 			return
 		}
+		state.InterestSubjects = append(state.InterestSubjects, subject)
 		if state.RefuseInterest != nil {
 			state.RefuseInterest(w)
 			return
@@ -156,6 +157,10 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 		defer state.Mu.Unlock()
 		if state.RefuseRegistry {
 			http.Error(w, "listener restarting", http.StatusServiceUnavailable)
+			return
+		}
+		if state.RegistryRefilling != "" {
+			AnswerListRefilling(w, state.RegistryRefilling)
 			return
 		}
 		for _, session := range state.Sessions {

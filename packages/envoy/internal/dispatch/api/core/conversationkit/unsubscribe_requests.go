@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
-func (s *Server) withUnsubscribeRequests(ctx context.Context, own core.Owner, subscribers []Subscriber) ([]Subscriber, error) {
+func (s *Server) withUnsubscribeRequests(ctx context.Context, own core.Owner, subscribers []Subscriber, subjects ...EventSubject) ([]Subscriber, error) {
 	column, value, err := core.SubscriptionOwnerColumn(own)
 	if err != nil {
 		return nil, err
@@ -26,11 +26,13 @@ func (s *Server) withUnsubscribeRequests(ctx context.Context, own core.Owner, su
 	}
 	requested := make(map[string]Subscriber)
 	for _, request := range requests {
-		if request.Open {
-			requested[request.SessionID] = Subscriber{
-				SessionID: request.SessionID, Topics: mergedTopics(requested[request.SessionID].Topics, request.Topics),
-				Removable: true, UnsubscribeRequested: true,
-			}
+		topics := openExactTopics(request, subjects)
+		if len(topics) == 0 {
+			continue
+		}
+		requested[request.SessionID] = Subscriber{
+			SessionID: request.SessionID, Topics: mergedTopics(requested[request.SessionID].Topics, topics),
+			Removable: true, UnsubscribeRequested: true,
 		}
 	}
 	for index := range subscribers {

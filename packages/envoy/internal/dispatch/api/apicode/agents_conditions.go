@@ -29,7 +29,7 @@ var (
 
 var (
 	// SessionNotSubscribed is the unsubscription of a session that holds no topic of the owner.
-	SessionNotSubscribed = Condition{"session not subscribed"}
+	SessionNotSubscribed = shared("session not subscribed", SubscriberNotFound)
 	// TopicNotRemovable is the unsubscription of a session that only a broader topic matches.
 	TopicNotRemovable = Condition{"topic not removable"}
 	// UnsubscribeUnproven is the unsubscription of a session by a credential that neither proves

@@ -12,9 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // worldParts are what a drive's Setup sets outside a request and the database: its world's server's
@@ -36,6 +38,12 @@ func (w WorldParts) Set(t *testing.T, state sidebyside.State) {
 		w.Listener.Mu.Lock()
 		defer w.Listener.Mu.Unlock()
 		w.Listener.Interests[state.Interests.Session] = state.Interests.Topics
+		if w.Listener.StoppedSessions == nil {
+			w.Listener.StoppedSessions = make(map[string]listenerwire.StoppedSessionInfo)
+		}
+		w.Listener.StoppedSessions[state.Interests.Session] = listenerwire.StoppedSessionInfo{
+			SessionID: state.Interests.Session, State: envoy.StateStopped,
+		}
 	case state.Secret != nil:
 		w.Secrets.Put(*state.Secret)
 	case state.History != nil:

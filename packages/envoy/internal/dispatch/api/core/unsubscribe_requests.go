@@ -19,6 +19,23 @@ type RecordedUnsubscribeRequest struct {
 }
 
 func UnsubscribeRequests(ctx context.Context, q Queryer, column string, value any) ([]RecordedUnsubscribeRequest, error) {
+	return unsubscribeRequests(ctx, q, column, value, nil)
+}
+
+// SessionUnsubscribeRequests reads an owner's requests and reports for one session.
+func SessionUnsubscribeRequests(ctx context.Context, q Queryer, own Owner, sessionID string) ([]RecordedUnsubscribeRequest, error) {
+	column, value, err := SubscriptionOwnerColumn(own)
+	if err != nil {
+		return nil, err
+	}
+	return unsubscribeRequests(ctx, q, column, value, &sessionID)
+}
+
+func unsubscribeRequests(ctx context.Context, q Queryer, column string, value any, sessionID *string) ([]RecordedUnsubscribeRequest, error) {
+	scope, args := "", []any{value}
+	if sessionID != nil {
+		scope, args = ` and payload ->> 'session_id' = $2`, append(args, *sessionID)
+	}
 	rows, err := q.Query(ctx, `
 		with subscription as (
 			select id, type, payload, created_at,
@@ -27,7 +44,7 @@ func UnsubscribeRequests(ctx context.Context, q Queryer, column string, value an
 				type = 'subscription.remove_requested'
 					and payload -> 'pending' is not distinct from 'true'::jsonb as half_done
 			from events
-			where `+column+` = $1
+			where `+column+` = $1`+scope+`
 			  and type in ('subscription.removed', 'subscription.remove_requested')
 		)
 		select request.id, request.payload ->> 'session_id', request.payload -> 'topics', request.created_at,
@@ -40,7 +57,7 @@ func UnsubscribeRequests(ctx context.Context, q Queryer, column string, value an
 		from subscription request
 		where not request.is_report
 		order by request.created_at, request.id
-	`, value)
+	`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the unsubscribe requests: %w", err)
 	}

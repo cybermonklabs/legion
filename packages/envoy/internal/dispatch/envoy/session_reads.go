@@ -301,19 +301,19 @@ func (c *Client) SessionIncludingStopped(ctx context.Context, sessionID string) 
 
 // SessionPlugin reads plugin telemetry without adding fields to the session roster.
 func (c *Client) SessionPlugin(ctx context.Context, sessionID string) (plugin, version string, err error) {
-	info, err := c.readSessionInfo(ctx, sessionID, includeUnresponsive)
+	info, err := c.readSessionInfo(ctx, sessionID, includeUnresponsive, unavailableGetStatus)
 	return info.Plugin, info.PluginVersion, err
 }
 
 func (c *Client) readSession(ctx context.Context, sessionID, include string) (Session, error) {
-	info, err := c.readSessionInfo(ctx, sessionID, include)
+	info, err := c.readSessionInfo(ctx, sessionID, include, unavailableGetStatus)
 	if err != nil {
 		return Session{}, err
 	}
 	return sessionOf(info, sessionID), nil
 }
 
-func (c *Client) readSessionInfo(ctx context.Context, sessionID, include string) (listenerwire.SessionInfo, error) {
+func (c *Client) readSessionInfo(ctx context.Context, sessionID, include string, failure func(*listenerclient.Refusal) error) (listenerwire.SessionInfo, error) {
 	var info listenerwire.SessionInfo
 	refusal, err := c.get(ctx, "/v1/registry/"+url.PathEscape(sessionID), include, &info)
 	if err != nil {
@@ -330,7 +330,7 @@ func (c *Client) readSessionInfo(ctx context.Context, sessionID, include string)
 		case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
 			return listenerwire.SessionInfo{}, ErrNotFound
 		}
-		return listenerwire.SessionInfo{}, unavailableGetStatus(refusal)
+		return listenerwire.SessionInfo{}, failure(refusal)
 	}
 	return info, nil
 }

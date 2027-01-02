@@ -782,6 +782,13 @@ const SCOPED_BODY = [
     match: routes([["PUT", "/api/v2/projects/{key}/privacy-state/acks/{store}"]]),
     fields: exclusions(["held", "state or routing tags (held or none)"]),
   },
+  {
+    match: routes([["POST", "/api/v2/issues/{key}/subscribers/{session_id}/github-unsubscribe"]]),
+    fields: exclusions([
+      "topics.[]",
+      "the GitHub pull request topics of the session to end, not person-written prose",
+    ]),
+  },
 ];
 
 const SESSION_QUERY = exclusions(["session", "caller session routing"]);

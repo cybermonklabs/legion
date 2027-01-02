@@ -1,0 +1,16 @@
+{
+  "properties": {
+    "topics": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 500,
+      "minItems": 1,
+      "type": "array"
+    }
+  },
+  "required": [
+    "topics"
+  ],
+  "type": "object"
+}

@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -20,22 +21,24 @@ import (
 )
 
 type FakeListener struct {
-	Mu              sync.Mutex
-	Interests       map[string][]string
-	LastSeen        map[string]int64
-	Stopped         map[string]bool
-	Sessions        []map[string]any
-	StoppedSessions map[string]listenerwire.StoppedSessionInfo
-	HandedOver      map[string]bool
-	Successors      map[string][]string
-	Calls           []UnsubscribeCall
-	Attempts        int
-	FailUnsubscribe bool
-	Filters         bool
-	Requests        []string
-	RefuseList      func(w http.ResponseWriter, path string) bool
-	RefuseInterest  func(w http.ResponseWriter)
-	RefuseRegistry  bool
+	Mu                sync.Mutex
+	Interests         map[string][]string
+	LastSeen          map[string]int64
+	Stopped           map[string]bool
+	Sessions          []map[string]any
+	StoppedSessions   map[string]listenerwire.StoppedSessionInfo
+	HandedOver        map[string]bool
+	Successors        map[string][]string
+	Calls             []UnsubscribeCall
+	Attempts          int
+	FailUnsubscribe   bool
+	Filters           bool
+	Requests          []string
+	InterestSubjects  []string
+	RefuseList        func(w http.ResponseWriter, path string) bool
+	RefuseInterest    func(w http.ResponseWriter)
+	RefuseRegistry    bool
+	RegistryRefilling string
 
 	pendingSuccessors map[string]bool
 }
@@ -98,7 +101,7 @@ func (f *FakeListener) UnsubscribeCalls() []UnsubscribeCall {
 	return append([]UnsubscribeCall(nil), f.Calls...)
 }
 
-func RequestNamedBy(t *testing.T, what string, response *httptest.ResponseRecorder) int64 {
+func RequestNamedBy(t *testing.T, what string, response *httptest.ResponseRecorder, extraMembers ...string) int64 {
 	t.Helper()
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("%s: status=%d body=%s, want 202", what, response.Code, response.Body.String())
@@ -108,8 +111,10 @@ func RequestNamedBy(t *testing.T, what string, response *httptest.ResponseRecord
 		conversationkit.UnsubscribeAnswer
 		Recipients model.WriteRecipients `json:"write_recipients"`
 	}](t, response).Recipients.EventIDs
-	if len(members) != 1 || len(named) != 1 {
-		t.Fatalf("%s: body=%s, want write_recipients alone, with the id of one event", what, response.Body.String())
+	want := append([]string{"write_recipients"}, extraMembers...)
+	slices.Sort(want)
+	if got := slices.Sorted(maps.Keys(members)); !slices.Equal(got, want) || len(named) != 1 {
+		t.Fatalf("%s: body=%s, want members %v with the id of one event", what, response.Body.String(), want)
 	}
 	return named[0]
 }
