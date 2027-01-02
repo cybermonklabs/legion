@@ -43,8 +43,12 @@ type verificationRecordV2 struct {
 	Carried *verificationCarryV2 `json:"carried"`
 }
 
+// verificationCarryV2 names the earlier commit a counted record was made at and the answer that
+// carries it to the head: forward_merge_only or base_merges_only from the conflict worker,
+// joined_input from the joined reads, or agent for a result recorded with its carried_from.
 type verificationCarryV2 struct {
-	From string `json:"from"`
+	From   string `json:"from"`
+	Answer string `json:"answer"`
 }
 
 type verificationMissingV2 struct {
@@ -134,7 +138,7 @@ func verificationV2Of(pr verification.PR, issue string, decision verification.De
 		if visible {
 			item.ID, item.Source, item.Detail = record.ID, record.Source, record.Detail
 			if record.Carried != nil {
-				item.Carried = &verificationCarryV2{From: record.Carried.From}
+				item.Carried = &verificationCarryV2{From: record.Carried.From, Answer: record.Carried.Answer}
 			}
 		}
 		answer.Counted = append(answer.Counted, item)
