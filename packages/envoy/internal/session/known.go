@@ -631,25 +631,30 @@ func (l KnownLook) BucketMissing() bool { return l.missing }
 // served. A copy that fills again keeps its records until the new read has completed. A look at a missing
 // bucket finds no record, also once the bucket has opened, since that copy can be half filled.
 func (l KnownLook) Lookup(sessionID string) (KnownSession, bool, error) {
-	record, held, _, err := l.LookupUnread(sessionID)
-	return record, held, err
+	read, err := l.LookupUnread(sessionID)
+	return read.Record, read.Held, err
 }
 
-// LookupUnread is Lookup that says too whether the stream's leader lists the session's record and cannot read
-// it, so that a row that the copy holds may be older than that record. It says so as of this call and not as
-// of the look, since the copy can find the damage between the two.
-func (l KnownLook) LookupUnread(sessionID string) (record KnownSession, held, unread bool, err error) {
+// KnownRead is what a look finds of one session's record. Unread says that the stream's leader lists the
+// record and cannot read it, so that a Record that the copy holds may be older than that one.
+type KnownRead struct {
+	Record       KnownSession
+	Held, Unread bool
+}
+
+// LookupUnread is Lookup that says too whether the record is unread. It says so as of this call and not as of
+// the look, since the copy can find the damage between the two. It reads both under the copy's lock: the
+// watcher forgets an unread record only after the copy, under that lock, has replaced or dropped the row, so a
+// row that is older than such a record never passes for a whole one.
+func (l KnownLook) LookupUnread(sessionID string) (KnownRead, error) {
 	if l.err != nil || l.missing {
-		return KnownSession{}, false, false, l.err
+		return KnownRead{}, l.err
 	}
 	cutoff := l.store.cutoff()
-	// The watcher forgets an unread record only after the copy, under this lock, has replaced or dropped the
-	// row, so a row that is older than such a record never passes for a whole one.
 	l.store.mu.RLock()
+	defer l.store.mu.RUnlock()
 	row, held := l.store.rowSinceLocked(sessionID, cutoff)
-	unread = slices.Contains(l.watcher.Unread(), sessionID)
-	l.store.mu.RUnlock()
-	return row.session(), held, unread, nil
+	return KnownRead{Record: row.session(), Held: held, Unread: slices.Contains(l.watcher.Unread(), sessionID)}, nil
 }
 
 func (s *KnownSessions) cached(sessionID string) (knownRow, bool) {

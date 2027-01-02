@@ -160,7 +160,7 @@ func (t *sendTarget) connection(ctx context.Context, d *listenerDeps, logger *lo
 	if t.hasEntry {
 		t.judgeEntry(ctx, logger, d.probeOf(t.sessionID))
 	}
-	if connectedOnly && !t.judged.connected() {
+	if connectedOnly && t.repeat == nil && !t.judged.connected() {
 		return sessionStateStopped
 	}
 	return cmp.Or(t.judged.state(), sessionStateConnected)
@@ -329,7 +329,7 @@ func legionHandOff(d *listenerDeps, target *sendTarget, subject, msgID string, i
 		if err != nil || handed == nil {
 			return false, err
 		}
-		target.repeat, err = answerHandedOff(ctx, d.client, requestSender{}, handed, &item, true)
+		target.repeat, err = handedOffBefore(ctx, d.client, handed, true)
 		return target.repeat == nil || target.repeat.handoff != nil, err
 	}
 }

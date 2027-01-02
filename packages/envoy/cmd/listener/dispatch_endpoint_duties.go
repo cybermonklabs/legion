@@ -181,7 +181,8 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 				return err
 			}
 			if target.repeat, err = readKeyedCopy(ctx, d.client, request.Envelope, ack.Sequence); err != nil {
-				return err
+				target.repeat = &keyedRepeat{unread: err}
+				return nil
 			}
 			return sendAnswered(target.repeat.handoff != nil)
 		},
@@ -200,6 +201,9 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 		woken, agent := target.away.woken(request.SessionID, read)
 		reportAgentWake(d, logger, woken, bus.MsgIDKey(request.Envelope), agent)
 	}
+	if target.repeat != nil && target.repeat.unread != nil {
+		return "", nil, target.repeat.unread
+	}
 	switch decision.outcome {
 	case "":
 	case listenerwire.DispatchOutcomeUnknown:
@@ -210,23 +214,22 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 		return answered(decision.outcome, listenerwire.SendsResolveAnswer{Error: decision.refusal, Stored: target.repeat != nil})
 	}
 	connection := target.connection(ctx, d, logger, request.ConnectedOnly)
-	answer := listenerwire.SendsResolveAnswer{Stored: target.repeat != nil}
+	if target.repeat != nil {
+		return answered(connection, listenerwire.SendsResolveAnswer{Stored: true})
+	}
+	var answer listenerwire.SendsResolveAnswer
 	if epoch, streamID := directSendReceiver(ctx, d, logger, target, request.Envelope, request.DirectSend, request.ConnectedOnly, d.clk().Now().Add(directSendProofWriteBudget)); epoch != "" {
 		answer.DirectSend = &listenerwire.DirectSendReceiver{Epoch: epoch, StreamID: streamID}
 	}
 	return answered(connection, answer)
 }
 
-// refusedSend makes err the request's own fault where the send route answers it with a 400, a 403 or a 413.
-// A refusal after an earlier try of the same publish went unanswered is no such fault: that try may be stored.
-// Nor is a refusal by NATS of the look for a stored message.
 func (d *listenerDeps) refusedSend(err error) error {
 	var refused *errSendRefused
 	if errors.As(err, &refused) {
 		return errBadEndpointRequest(refused.text)
 	}
-	if leavesStoreUnsettled(err) || errors.Is(err, errKeyedLookupFailed) || errors.Is(err, errStoredCopyUnread) ||
-		!errors.Is(err, bus.ErrRefused) && !errors.Is(err, bus.ErrTooLarge) {
+	if leavesStoreUnsettled(err) || !errors.Is(err, bus.ErrRefused) && !errors.Is(err, bus.ErrTooLarge) {
 		return err
 	}
 	var finished *finishedBodyLimitError
@@ -332,7 +335,7 @@ func sessionRoles(ctx context.Context, d *listenerDeps, request listenerwire.Ses
 	if records.BucketMissing() {
 		return "", nil, fmt.Errorf("%s: %w", bus.KnownSessionBucket, bus.ErrBucketMissing)
 	}
-	if err := records.Err(); err != nil && !errors.Is(err, kvwatch.ErrRefilling) {
+	if err := records.Err(); knownNeverOpened(err) {
 		return "", nil, err
 	}
 	query := listenerwire.SessionsQuery{IncludeUnresponsive: true}

@@ -146,8 +146,6 @@ func TestAListHidesASessionThatEndsWhileTheListLearnsOfItsDamagedRecord(t *testi
 	}
 }
 
-// damageMoveIntoPriv cuts known off from its bucket on server, moves moved's record into PRIV there, and
-// damages that record. The function that it returns has known read the bucket again until it finds the damage.
 func damageMoveIntoPriv(t *testing.T, server *testnats.Server, lost *natsgo.Conn, known *session.KnownSessions, person, moved string) (findDamage func()) {
 	t.Helper()
 	lost.Close()
@@ -174,8 +172,8 @@ func damageMoveIntoPriv(t *testing.T, server *testnats.Server, lost *natsgo.Conn
 }
 
 func recordUnread(known *session.KnownSessions, sessionID string) bool {
-	_, _, unread, _ := known.Look().LookupUnread(sessionID)
-	return unread
+	read, _ := known.Look().LookupUnread(sessionID)
+	return read.Unread
 }
 
 // TestASessionThatMovedIntoPrivPastAClosedBlockIsNotShownForLong: the newest record of the known-session

@@ -134,10 +134,10 @@ func (s *edgeScope) hidesNamed(sessions *session.SessionRegistry, known *session
 		return false, nil
 	}
 	records := known.Look()
-	record, recorded, unread, _ := records.LookupUnread(sessionID)
-	scopes, held, err := stoppedScopes(records, entry, record, recorded)
+	read, _ := records.LookupUnread(sessionID)
+	scopes, held, err := stoppedScopes(records, entry, read.Record, read.Held)
 	hidden := err == nil && (!held || slices.ContainsFunc(scopes, func(scope sessionScope) bool { return !s.serves(scope.projects) }))
-	if err == nil && !hidden && unread {
+	if err == nil && !hidden && read.Unread {
 		return false, errRecordUnread
 	}
 	return hidden, err

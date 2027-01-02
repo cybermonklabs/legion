@@ -304,6 +304,12 @@ func (h *legionHandedOff) agent() (legionagents.Entry, bool) {
 func answerHandedOff(ctx context.Context, reader copyReader, sender requestSender, handed *legionHandedOff, item *contracts.Envelope, keyed bool) (*keyedRepeat, error) {
 	if !handed.ack.Duplicate {
 		*item = sender.authorization.envelope(handed.Envelope)
+	}
+	return handedOffBefore(ctx, reader, handed, keyed)
+}
+
+func handedOffBefore(ctx context.Context, reader copyReader, handed *legionHandedOff, keyed bool) (*keyedRepeat, error) {
+	if !handed.ack.Duplicate {
 		return nil, nil
 	}
 	var repeat *keyedRepeat
