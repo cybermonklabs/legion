@@ -90,8 +90,9 @@ type TaskImportPersonWait struct {
 }
 
 type TaskWorkflowImportReceipt struct {
-	ID   string `json:"import_id"`
-	Plan string `json:"plan_id"`
+	ID              string            `json:"import_id"`
+	Plan            string            `json:"plan_id"`
+	StoppedReleases map[string]string `json:"stopped_releases,omitempty"`
 }
 
 // HasTaskImport says whether issue's workflow was imported. An issue is imported once, so Import then
@@ -110,8 +111,8 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 		return answer, false, err
 	}
 	var exact bool
-	err = tx.QueryRow(ctx, `select import_id = $2::uuid and contents #- '{plan,production_check_role}' = $3::jsonb
-		from workflow_task_imports where issue_key = $1`, w.Issue, input.ID, body).Scan(&exact)
+	err = tx.QueryRow(ctx, `select import_id = $2::uuid and contents #- '{plan,production_check_role}' = $3::jsonb, stopped_releases
+		from workflow_task_imports where issue_key = $1`, w.Issue, input.ID, body).Scan(&exact, &answer.StoppedReleases)
 	switch {
 	case err == nil && exact:
 		return answer, false, nil
@@ -154,10 +155,19 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 		if !found {
 			return answer, false, ErrTaskStale
 		}
-		if _, err := tx.Exec(ctx, `update workflow_task_slots set closed_at = $3, release_id = gen_random_uuid()
-			where issue_key = $1 and task_key = $2 and closed_at is null`, w.Issue, task.TaskKey(), at); err != nil {
+		var release string
+		err := tx.QueryRow(ctx, `update workflow_task_slots set closed_at = $3, release_id = gen_random_uuid()
+			where issue_key = $1 and task_key = $2 and closed_at is null returning release_id::text`, w.Issue, task.TaskKey(), at).Scan(&release)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
 			return answer, false, err
 		}
+		if answer.StoppedReleases == nil {
+			answer.StoppedReleases = make(map[string]string, len(input.Stopped))
+		}
+		answer.StoppedReleases[task.TaskKey()] = release
 	}
 	completed := make(map[string]bool, len(input.CompletedWithoutCommit))
 	for _, id := range input.CompletedWithoutCommit {
@@ -284,8 +294,8 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 			return answer, false, ErrTaskStale
 		}
 	}
-	if _, err := tx.Exec(ctx, `insert into workflow_task_imports (issue_key, import_id, plan_id, contents)
-		values ($1, $2::uuid, nullif($3, '')::uuid, $4::jsonb)`, w.Issue, answer.ID, answer.Plan, body); err != nil {
+	if _, err := tx.Exec(ctx, `insert into workflow_task_imports (issue_key, import_id, plan_id, contents, stopped_releases)
+		values ($1, $2::uuid, nullif($3, '')::uuid, $4::jsonb, $5::jsonb)`, w.Issue, answer.ID, answer.Plan, body, answer.StoppedReleases); err != nil {
 		return answer, false, err
 	}
 	return answer, true, nil

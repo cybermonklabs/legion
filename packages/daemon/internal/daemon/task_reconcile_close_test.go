@@ -284,6 +284,184 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 	}
 }
 
+func TestImportedHistoricalGapRequestsCloseWithoutGivingTheGapAResult(t *testing.T) {
+	t.Parallel()
+	const project, issue, plan = "LEGION", "LEGION-208", "c19ac075-6452-4a80-8ec3-d9d514ac9474"
+	const repo, head, merge = "example/work", "d522e40000000000000000000000000000000000", "e322e40000000000000000000000000000000000"
+	const release = "cd7e6d35-1dcb-445d-be79-92ab71953de7"
+	for _, tc := range []struct {
+		name string
+		want bool
+	}{
+		{"stopped historical acceptance", true},
+		{"generation two historical acceptance", true},
+		{"reportless finalized work", true},
+		{"reportless work with different finalization", false},
+		{"reportless work without finalization", false},
+		{"different generation", false},
+		{"generation two gap below open generation four work", false},
+		{"different plan version", false},
+		{"original person stop", false},
+		{"later person stop", false},
+		{"missing import release", false},
+		{"live custody", false},
+		{"open pull", false},
+		{"intermediate merge", false},
+		{"different repository", false},
+		{"different merged commit", false},
+		{"ambiguous delivery", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			version := 2
+			legacyGeneration := int64(7)
+			reportless := strings.HasPrefix(tc.name, "reportless ")
+			switch {
+			case reportless:
+				legacyGeneration = 1
+			case strings.HasPrefix(tc.name, "generation two "):
+				legacyGeneration = 2
+			}
+			generation := legacyGeneration
+			snapshot := settledTaskSnapshot(project, issue)
+			snapshot.People = nil
+			snapshot.Plan.ID, snapshot.Plan.Generation, snapshot.Plan.Version = plan, generation, &version
+			snapshot.Plan.Tasks = snapshot.Plan.Tasks[:2]
+			snapshot.Tasks, snapshot.Attempts = snapshot.Tasks[:2], snapshot.Attempts[:1]
+			snapshot.Attempts[0].Delivered = true
+			snapshot.Attempts[0].Report.Facts = report.Facts{
+				Commit: head, Verdict: "pass", PullRequest: &report.ResultPullRequest{Repository: repo, Number: 41},
+			}
+			producer := &snapshot.Plan.Tasks[0]
+			producer.BlockID, producer.Merges = "code", new(true)
+			gap, gapPlace := &snapshot.Plan.Tasks[1], 4
+			gap.Role = "acceptance"
+			slot := &snapshot.Tasks[1]
+			slot.Key, slot.Role, slot.Attempt, slot.ReleaseID = "default/test", gap.Role, "", release
+			slot.ClosedAt = new(time.Unix(100, 0).UTC())
+			snapshot.PullRequests = []dispatch.WorkflowPull{{Repository: repo, Number: 41, Head: head, Merge: merge,
+				RepositoryID: 81, PullID: 91, State: "merged", Base: "main", Protected: true}}
+			old := store.LegacyTaskState{Task: "implement", BlockID: "code", Generation: legacyGeneration, State: "done", RunningKind: "merge",
+				Branch: "old-branch", PlanVersion: new(version)}
+			pull := legacyPullRequest{Repo: repo, Generation: legacyGeneration, Number: 41, Branch: old.Branch, HeadSHA: head,
+				State: "merged", MergeSHA: merge, MergedAsOwn: true}
+			source := legacyTaskWorkflow{LegacyTaskSource: store.LegacyTaskSource{Tasks: []store.LegacyTaskState{old}},
+				PullRequests: []legacyPullRequest{pull}}
+			source.Issue.Repo = repo
+			stoppedReleases := map[string]string{slot.Key: release}
+			switch tc.name {
+			case "reportless finalized work", "reportless work with different finalization", "reportless work without finalization":
+				snapshot.Attempts = nil
+				snapshot.PullRequests[0].Repository = "example/other"
+				source.PullRequests[0].Repo = snapshot.PullRequests[0].Repository
+				snapshot.Tasks[0].Attempt, snapshot.Tasks[0].ReleaseID = "", uuid.NewString()
+				snapshot.Tasks[0].ClosedAt = slot.ClosedAt
+				stoppedReleases["code"] = snapshot.Tasks[0].ReleaseID
+			case "different generation":
+				snapshot.Plan.Generation = 8
+			case "generation two gap below open generation four work":
+				generation, snapshot.Plan.Generation = 4, 4
+				snapshot.Attempts[0].PassStands, snapshot.Attempts[0].Delivered = false, false
+			case "different plan version":
+				snapshot.Plan.Version = new(3)
+			case "original person stop":
+				source.Tasks[0].State, source.Tasks[0].Position = "stopped", gapPlace
+			case "later person stop":
+				slot.ReleaseID = uuid.NewString()
+			case "missing import release":
+				stoppedReleases = nil
+			case "live custody":
+				slot.Attempt = "a-later-attempt"
+			case "open pull":
+				snapshot.PullRequests[0].State = "open"
+			case "intermediate merge":
+				snapshot.PullRequests[0].Protected = false
+			case "different repository":
+				snapshot.PullRequests[0].Repository = "example/other"
+			case "different merged commit":
+				snapshot.PullRequests[0].Merge = head
+			case "ambiguous delivery":
+				other := pull
+				other.Number++
+				source.PullRequests = append(source.PullRequests, other)
+			}
+			st := openOutboxStore(t, isolatedOutboxPool(t))
+			if reportless && tc.name != "reportless work without finalization" {
+				finalMerge := merge
+				if tc.name == "reportless work with different finalization" {
+					finalMerge = head
+				}
+				if _, err := st.Pool().Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+					values ($1, $2, $1, 'Historical finalization', 'verifying', $3, 'in_progress', 'A', 1)`,
+					issue, project, generation); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := st.Pool().Exec(ctx, `insert into production_checks
+					(issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at, generation, task)
+					values ($1, $2, $1, $3, $4, $5, clock_timestamp(), clock_timestamp(), $6, $7)`,
+					issue, project, source.PullRequests[0].Repo, pull.Number, finalMerge, legacyGeneration, old.Task); err != nil {
+					t.Fatal(err)
+				}
+			}
+			definitions := []legacyTaskDefinition{
+				{WorkflowTask: *producer, LegacyTask: "implement", Generation: legacyGeneration, Place: 1},
+				{WorkflowTask: *gap, LegacyTask: "implement", Generation: legacyGeneration, Place: gapPlace},
+			}
+			tasks, err := json.Marshal(definitions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			legacy, err := json.Marshal(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			receipt, err := json.Marshal(map[string]any{"import_id": bootStoreImportID, "plan_id": plan,
+				"stopped_releases": stoppedReleases})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.Pool().Exec(ctx, `insert into task_workflow_imports
+				(issue, project, import_id, generation, tasks, legacy, payload, receipt, imported_at)
+				values ($1, $2, $3, $4, $5, $6, '{"plan":{"version":2}}', $7, clock_timestamp())`,
+				issue, project, bootStoreImportID, generation, tasks, legacy, receipt); err != nil {
+				t.Fatal(err)
+			}
+			var mu sync.Mutex
+			var got []dispatch.CloseRequest
+			server := httptest.NewServer(http.HandlerFunc(func(res http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodPost || req.URL.Path != "/api/v2/issues/"+issue+"/close" {
+					t.Errorf("unexpected Dispatch request: %s %s", req.Method, req.URL.Path)
+					res.WriteHeader(http.StatusNotFound)
+					return
+				}
+				var closeReq dispatch.CloseRequest
+				if err := json.NewDecoder(req.Body).Decode(&closeReq); err != nil {
+					t.Errorf("read the Close request: %v", err)
+				}
+				mu.Lock()
+				got = append(got, closeReq)
+				mu.Unlock()
+				res.Header().Set("Content-Type", "application/json")
+				res.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(res).Encode(map[string]string{"code": "CLOSE_CHECK_PENDING", "error": "Production check is pending."})
+			}))
+			defer server.Close()
+			client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+			w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
+				dispatchProject: project, log: quietLogger(), requestClose: client.RequestClose}
+			if err := w.applyTaskSnapshot(ctx, snapshot, client, nil); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if tc.want && (len(got) != 1 || got[0].ExpectedRevision != snapshot.Revision) || !tc.want && len(got) != 0 {
+				t.Fatalf("verified Close requests = %+v, want a request at revision %d: %t", got, snapshot.Revision, tc.want)
+			}
+		})
+	}
+}
+
 type endedMergerDispatch struct {
 	*deadWaitDispatch
 }

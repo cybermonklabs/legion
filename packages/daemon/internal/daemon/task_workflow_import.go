@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -115,8 +116,16 @@ func (w *workflowRuntime) convertStagedTasks(ctx context.Context, issue, team st
 		return dispatch.TaskWorkflowImport{}, nil, err
 	}
 	var readSteps func() ([]report.StepRecord, error)
-	if reader, ok := w.dispatch.(dispatch.TaskImportStepReader); askDispatch && ok {
+	if askDispatch {
+		reader, ok := w.dispatch.(dispatch.TaskImportStepReader)
+		source.importResultGap = func(task string, place int, role, run, reason string) {
+			w.log.Warn("task import has no standing result for an ended step",
+				"issue", issue, "task", task, "step", place, "run", run, "role", role, "reason", reason)
+		}
 		readSteps = func() ([]report.StepRecord, error) {
+			if !ok {
+				return nil, fmt.Errorf("original completed Steps of %s are unavailable from the Dispatch client", issue)
+			}
 			steps, err := reader.ReadTaskImportSteps(ctx, issue)
 			if err != nil {
 				return nil, fmt.Errorf("read original completed Steps of %s: %w", issue, err)
@@ -321,18 +330,34 @@ type legacyTaskWorkflow struct {
 		Position   int    `json:"position"`
 		Entry      int64  `json:"entry"`
 		SourceHead string `json:"source_head"`
+		Step       string `json:"step_id"`
+		Verdict    string `json:"verdict"`
+		TaskBlock  string `json:"task_block_id"`
+		CheckBlock string `json:"attester_block_id"`
 	} `json:"attestations"`
-	PullRequests []legacyPullRequest `json:"pull_requests"`
+	PullRequests    []legacyPullRequest      `json:"pull_requests"`
+	Finalizations   []legacyTaskFinalization `json:"finalizations"`
+	importResultGap func(task string, place int, role, run, reason string)
 }
 
 // legacyPullRequest is a pull_requests row the release before kept for the issue.
 type legacyPullRequest struct {
 	Repo          string     `json:"repo"`
+	Generation    int64      `json:"generation"`
+	MergeSHA      string     `json:"merge_sha"`
 	Number        int        `json:"number"`
 	Branch        string     `json:"branch"`
 	HeadSHA       string     `json:"head_sha"`
 	HeadUpdatedAt *time.Time `json:"head_updated_at"`
 	State         string     `json:"state"`
+	MergedAsOwn   bool       `json:"merged_as_own"`
+}
+
+type legacyTaskFinalization struct {
+	Task     string `json:"task"`
+	Repo     string `json:"repo"`
+	Number   int    `json:"number"`
+	MergeSHA string `json:"merge_sha"`
 }
 
 type legacyTaskDefinition struct {
@@ -381,6 +406,12 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 	if input.PersonWait != nil {
 		input.PersonWait.ID = importUUID(stage.ID, "person wait/"+input.PersonWait.AskID)
 	}
+	stopped := make(map[string]bool)
+	for _, task := range source.Tasks {
+		if task.Generation == generation && task.State == "stopped" {
+			stopped[task.Task] = true
+		}
+	}
 	for _, task := range all {
 		if task.Generation != generation {
 			continue
@@ -392,7 +423,7 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 			selectedByBlock[task.BlockID] = task.ID
 		}
 		plan.Tasks = append(plan.Tasks, dispatch.TaskImportPlanTask{WorkflowTask: task.WorkflowTask, Text: task.Body})
-		if task.Stopped {
+		if task.Stopped || stopped[task.LegacyTask] {
 			input.Stopped = append(input.Stopped, task.ID)
 		}
 	}
@@ -429,7 +460,12 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 		id := run.ID(issue)
 		binding, serves := live[id]
 		_, waits := queued[id]
-		historical := run.Generation < stage.Generation && !serves && !waits && hasEarlierWorkReport(run)
+		fromEarlier := run.Generation < stage.Generation && !serves && !waits
+		originalWork := selectedWork(run.Task, run.BlockID)
+		sameWork := fromEarlier && originalWork != "" && source.HasOriginalWorkBlock(run)
+		historicalRetro := sameWork && hasEarlierRetroReport(run)
+		historicalStep := sameWork && run.Kind == "step" && !run.CountedWorkStep() && run.PublishedCompletion
+		historical := historicalRetro || historicalStep || fromEarlier && hasEarlierWorkReport(run)
 		if !run.Counted() || run.Generation != stage.Generation && !serves && !waits && !historical {
 			continue
 		}
@@ -445,13 +481,25 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 			}
 			task, found = selected[selectedID]
 		}
-		if historical {
-			task, found = selected[selectedWork(run.Task, run.BlockID)]
+		if historical && !historicalRetro {
+			task, found = selected[originalWork]
+			if found && historicalStep {
+				task, found = definitions[legacyTaskPlace{task.LegacyTask, "step", run.Place}]
+				if found && !task.matchesStepRole(run) {
+					found = false
+				}
+			}
 			if !found {
 				continue
 			}
 		}
-		if task.Stopped && run.State == "open" {
+		if (run.Kind == "merge" || run.Kind == "retro") && run.State != "open" && run.Record.Result == "" {
+			if source.importResultGap != nil && run.CompletionRefusal != "" {
+				source.importResultGap(run.Task, run.Place, run.Role, id, run.CompletionRefusal)
+			}
+			continue
+		}
+		if (task.Stopped || stopped[cmp.Or(task.LegacyTask, run.Task)]) && run.State == "open" {
 			continue
 		}
 		if !found {
@@ -466,6 +514,9 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 				}, LegacyTask: run.Task, Kind: run.Kind, Place: run.Place}
 				definitions[key] = task
 				input.Plan.Tasks = append(input.Plan.Tasks, dispatch.TaskImportPlanTask{WorkflowTask: task.WorkflowTask})
+				if stopped[run.Task] {
+					input.Stopped = append(input.Stopped, task.ID)
+				}
 			default:
 				continue
 			}
@@ -497,8 +548,19 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 			attempt.Current = true
 			current[task.ID] = len(input.Attempts)
 		}
+		if !historical && (run.PublishedCompletion || run.QueuedCompletion) && run.Kind == "step" &&
+			(!task.matchesStepRole(run) || run.BlockID != "" && selectedWork(run.Task, run.BlockID) == "") {
+			run.Record.Result = ""
+			run.CompletionRefusal = "selected-step-identity"
+		}
 		attempt.Launches = source.launches(attempt.ID, issue, task, run, bindings, binding)
 		attempt.Report, attempt.Decision = legacyResult(issue, attempt, run)
+		if attempt.Report == nil && attempt.Current && run.Generation == stage.Generation {
+			source.keepEndedWorkHandoff(issue, run, task, &attempt, bindings)
+		}
+		if run.ReturnedCompletion && attempt.Decision == "pass" {
+			attempt.Decision = string(report.TaskStale)
+		}
 		if historical && (attempt.Report == nil || attempt.Report.Session != run.Record.Session) {
 			continue
 		}
@@ -532,11 +594,21 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 	}
 	for i, row := range converted {
 		attempt := &input.Attempts[i]
-		if attempt.Current && attempt.Report == nil && row.run.Generation == stage.Generation {
+		if attempt.Current && attempt.Report == nil && row.run.Generation == stage.Generation && row.run.CompletionRefusal == "" {
 			source.keepCompletedPlanner(issue, plan.Version, row, attempt, bindings)
 		}
-		if !row.historical {
-			attempt.Inputs = source.inputs(i, row, converted, input.Attempts)
+		stoppedTask := row.task.Stopped || stopped[row.task.LegacyTask]
+		if attempt.Decision == "pass" && (stoppedTask && !source.acceptedBeforeStop(generation, row, *attempt) ||
+			slices.ContainsFunc(source.Tasks, func(task store.LegacyTaskState) bool {
+				return task.Generation == generation && task.Task == row.task.LegacyTask &&
+					task.State == "passed" && task.StepWait == "verifying"
+			})) {
+			attempt.Decision = string(report.TaskStale)
+		}
+		if _, current := current[row.task.ID]; row.historical && row.run.Kind == "retro" && !current &&
+			!stopped[row.run.Task] &&
+			!slices.Contains(input.CompletedWithoutCommit, row.task.ID) {
+			input.CompletedWithoutCommit = append(input.CompletedWithoutCommit, row.task.ID)
 		}
 		if row.run.Kind == "merge" && row.run.State == "open" && input.Attempts[i].Current {
 			for p := range input.Plan.Tasks {
@@ -547,12 +619,84 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 				}
 			}
 		}
+		if row.run.Kind == "merge" && attempt.Report != nil && attempt.Report.PullRequest != nil {
+			if merge := source.originalMerge(row.run); merge != nil {
+				attempt.Report.PullRequest.MergeCommit = merge.MergeSHA
+			}
+		}
 	}
 	source.selectEarlierImportResults(converted, input.Attempts, source.latestTaskWork(stage.Generation, selectedWork))
+	for i, row := range converted {
+		if !row.historical {
+			input.Attempts[i].Inputs = source.inputs(i, row, converted, input.Attempts)
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for i, row := range converted {
+			attempt := &input.Attempts[i]
+			if !row.historical && (row.run.PublishedCompletion || row.run.QueuedCompletion) && attempt.Decision == "pass" &&
+				!hasAllImportedInputs(row.task, attempt.Inputs, input.Attempts, input.CompletedWithoutCommit) {
+				attempt.Decision = string(report.TaskStale)
+				changed = true
+			}
+		}
+	}
+	if readSteps != nil {
+		if err := source.stopDeliveredResultGaps(issue, generation, all, &input, converted); err != nil {
+			return dispatch.TaskWorkflowImport{}, err
+		}
+	}
+	for i, row := range converted {
+		attempt := &input.Attempts[i]
+		if source.importResultGap != nil && attempt.Current && row.run.State == "ended" {
+			switch {
+			case attempt.Report == nil:
+				source.importResultGap(row.run.Task, row.run.Place, row.run.Role, attempt.ID, cmp.Or(row.run.CompletionRefusal, "no-exact-terminal-report"))
+			case attempt.Decision == string(report.TaskStale):
+				source.importResultGap(row.run.Task, row.run.Place, row.run.Role, attempt.ID, "pass-not-standing")
+			case attempt.Decision == string(report.TaskWaiting) && row.run.CountedWorkStep() && attempt.Report.Verdict == "":
+				source.importResultGap(row.run.Task, row.run.Place, row.run.Role, attempt.ID, "handoff-without-terminal-result")
+			}
+		}
+	}
 	if len(input.Plan.Tasks) == 0 {
 		input.Plan = nil
 	}
 	return input, nil
+}
+
+// acceptedBeforeStop keeps the selected result that an exact release can retain when the task reopens.
+// A submitted report, a report on a replaced head, or a stop of the producing step supplies no result.
+func (s legacyTaskWorkflow) acceptedBeforeStop(generation int64, row importedTaskRun, attempt dispatch.TaskImportAttempt) bool {
+	run, receipt := row.run, attempt.Report
+	if row.historical || !attempt.Current || run.Generation != generation || !run.CountedWorkStep() ||
+		(!run.PublishedCompletion && !run.QueuedCompletion) || run.ReturnedCompletion || receipt == nil ||
+		receipt.HandoffID == "" || receipt.ReturnTo != nil || receipt.PullRequest == nil ||
+		!commitid.Valid(receipt.Commit) || commitid.Zero(receipt.Commit) ||
+		slices.ContainsFunc(attempt.Launches, func(l dispatch.TaskImportLaunch) bool { return !l.Retired }) {
+		return false
+	}
+	task := slices.IndexFunc(s.Tasks, func(task store.LegacyTaskState) bool {
+		return task.Generation == generation && task.MatchesWorkBlock(run.Task, run.BlockID) &&
+			task.State == "stopped" && task.PastStep(run.Place) && task.PassedHead == receipt.Commit
+	})
+	if task < 0 {
+		return false
+	}
+	pull := receipt.PullRequest
+	matches := 0
+	for _, p := range s.PullRequests {
+		if p.Generation != generation || p.Number != pull.Number || !strings.EqualFold(p.Repo, pull.Repository) {
+			continue
+		}
+		if p.Branch != cmp.Or(s.Tasks[task].Branch, claim.IssueBranch(receipt.Issue)) || p.HeadSHA != receipt.Commit ||
+			(p.State != "open" && p.State != "merged") {
+			return false
+		}
+		matches++
+	}
+	return matches == 1
 }
 
 func (s legacyTaskWorkflow) latestTaskWork(generation int64, selected func(task, block string) string) map[string]int64 {
@@ -584,7 +728,7 @@ func (s legacyTaskWorkflow) selectEarlierImportResults(runs []importedTaskRun, a
 			results[attempt.Task] = -1
 			continue
 		}
-		if !runs[i].historical || runs[i].run.Generation != generations[attempt.Task] || attempt.Current || attempt.Decision != "pass" ||
+		if !runs[i].historical || !runs[i].run.CountedWorkStep() || runs[i].run.Generation != generations[attempt.Task] || attempt.Current || attempt.Decision != "pass" ||
 			attempt.Report == nil || attempt.Report.HandoffID == "" || attempt.Report.PullRequest == nil {
 			continue
 		}
@@ -626,6 +770,41 @@ func hasEarlierWorkReport(run store.LegacyTaskRun) bool {
 	return err == nil && handoff != uuid.Nil
 }
 
+func hasEarlierRetroReport(run store.LegacyTaskRun) bool {
+	head := cmp.Or(run.EndCommit, run.Record.EndCommit)
+	return run.Kind == "retro" && run.Counted() && (run.State == "ended" || run.State == "closed") &&
+		run.Record.Result == "passed" && run.Record.Session != "" && run.Record.ReturnTo == nil &&
+		commitid.Valid(head) && !commitid.Zero(head)
+}
+
+func (step legacyTaskDefinition) matchesStepRole(run store.LegacyTaskRun) bool {
+	role := step.Role
+	if step.Agent == "owner" && run.Role == string(claim.RoleArchitect) {
+		if run.CompletionRole != "" && run.CompletionRole != role {
+			return false
+		}
+		role = run.Role
+	}
+	return run.Role == role && (step.Type == "" || run.Record.Type == "" || run.Record.Type == step.Type)
+}
+
+func hasAllImportedInputs(task legacyTaskDefinition, inputs []dispatch.WorkflowInput, attempts []dispatch.TaskImportAttempt,
+	completed []string,
+) bool {
+	for _, required := range slices.Concat(task.Needs, task.Attests) {
+		if !slices.Contains(task.Attests, required) && slices.Contains(completed, required) {
+			continue
+		}
+		if !slices.ContainsFunc(inputs, func(input dispatch.WorkflowInput) bool {
+			a := findImportAttempt(attempts, input.Attempt)
+			return a != nil && a.Task == required && a.Decision == "pass" && (a.Current || a.Result)
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
 type legacyTaskPlace struct {
 	Task  string
 	Kind  string
@@ -646,20 +825,40 @@ func (s legacyTaskWorkflow) inputs(index int, row importedTaskRun, converted []i
 			continue
 		}
 		attests := slices.Contains(row.task.Attests, id)
-		var best *int
+		best := -1
+		positional := row.run.PublishedCompletion || row.run.QueuedCompletion
+		if positional && slices.ContainsFunc(converted, func(other importedTaskRun) bool {
+			at := cmp.Or(other.run.StartedAt, other.run.EnteredAt)
+			return other.task.ID == id && !other.historical && at != nil && at.After(*row.run.StartedAt)
+		}) {
+			continue
+		}
 		for j, candidate := range converted {
-			if j == index || candidate.historical || candidate.task.ID != id || candidate.run.Record.Result != "passed" || !runPreceded(candidate.run, row.run) {
+			if j == index || candidate.historical && !attempts[j].Result || candidate.task.ID != id ||
+				candidate.run.Record.Result != "passed" || !runPreceded(candidate.run, row.run) {
 				continue
 			}
-			if attests && !s.hasAttestationInput(row.run, candidate.run) {
+			if positional && (attempts[j].Report == nil ||
+				candidate.run.Record.EndedAt != nil && candidate.run.Record.EndedAt.After(*row.run.StartedAt)) {
 				continue
 			}
-			if best == nil || runPreceded(converted[*best].run, candidate.run) {
-				best = new(j)
+			if attests {
+				var matches bool
+				if positional {
+					matches = s.hasAcceptedAttestationInput(attempts[index].ID, row, candidate.run)
+				} else {
+					matches = s.hasAttestationInput(row.run, candidate.run)
+				}
+				if !matches {
+					continue
+				}
+			}
+			if best < 0 || runPreceded(converted[best].run, candidate.run) {
+				best = j
 			}
 		}
-		if best != nil {
-			inputs = append(inputs, dispatch.WorkflowInput{Attempt: attempts[*best].ID, Attests: attests})
+		if best >= 0 {
+			inputs = append(inputs, dispatch.WorkflowInput{Attempt: attempts[best].ID, Attests: attests})
 		}
 	}
 	return inputs
@@ -681,6 +880,42 @@ func (s legacyTaskWorkflow) hasAttestationInput(check, input store.LegacyTaskRun
 		}
 	}
 	return check.StartCommit != "" && check.StartCommit == cmp.Or(input.EndCommit, input.Record.EndCommit)
+}
+
+func (s legacyTaskWorkflow) hasAcceptedAttestationInput(checkID string, row importedTaskRun, input store.LegacyTaskRun) bool {
+	check := row.run
+	evidence := -1
+	for i, a := range s.Attestations {
+		if a.Generation == check.Generation && a.Task == input.Task && a.Attester == check.Task &&
+			a.Position == check.Place && a.Entry == check.Entry && (a.Step == "" || a.Step == checkID) &&
+			(a.TaskBlock == "" || a.TaskBlock == input.BlockID) && (a.CheckBlock == "" || a.CheckBlock == check.BlockID) {
+			if evidence >= 0 || a.Verdict != "pass" {
+				return false
+			}
+			evidence = i
+		}
+	}
+	// A positional check may have read a newer head than its own implementation left.
+	// Only the exact accepted check of an earlier place in that same task gets this edge.
+	if input.Task == check.Task && input.BlockID == check.BlockID && input.Generation == check.Generation && input.Place < check.Place {
+		return slices.ContainsFunc(s.Tasks, func(task store.LegacyTaskState) bool {
+			return task.Generation == check.Generation && task.Task == check.Task && task.BlockID == check.BlockID &&
+				task.CompletedStepPosition(check.Place)
+		}) || s.hasAttestationInput(check, input)
+	}
+	if evidence < 0 {
+		if row.task.Role != "acceptance" && row.task.Agent != "owner" {
+			return false
+		}
+		return slices.ContainsFunc(s.Tasks, func(task store.LegacyTaskState) bool {
+			return task.Generation == input.Generation && task.Task == input.Task && task.BlockID == input.BlockID &&
+				(task.State == "done" || task.State == "passed" && task.StepWait != "verifying")
+		})
+	}
+	source := s.Attestations[evidence].SourceHead
+	return source != "" && slices.ContainsFunc(s.Tasks, func(task store.LegacyTaskState) bool {
+		return task.Generation == input.Generation && task.Task == input.Task && task.BlockID == input.BlockID && task.PassedHead == source
+	})
 }
 
 // reviewEntryHead returns the head an uncounted review entered on, when one open pull request
@@ -758,14 +993,12 @@ func (s legacyTaskWorkflow) launches(id, issue string, task legacyTaskDefinition
 func (s legacyTaskWorkflow) walkedStepResults(generation int64, steps []legacyTaskDefinition) []store.LegacyTaskRun {
 	runs := slices.Clone(s.Runs)
 	for _, task := range s.Tasks {
-		if task.Generation != generation || task.State != "running" || task.RunningKind != "step" {
+		if task.Generation != generation {
 			continue
 		}
-		for place := 1; place < task.Position; place++ {
-			i := slices.IndexFunc(steps, func(step legacyTaskDefinition) bool {
-				return step.Generation == generation && step.LegacyTask == task.Task && step.Place == place
-			})
-			if i < 0 || steps[i].Stopped {
+		for _, step := range steps {
+			place := step.Place
+			if step.Generation != generation || step.LegacyTask != task.Task || step.Stopped || !task.PastStep(place) {
 				continue
 			}
 			latest := -1
@@ -779,18 +1012,25 @@ func (s legacyTaskWorkflow) walkedStepResults(generation int64, steps []legacyTa
 				continue
 			}
 			run := &runs[latest]
-			if run.State != "ended" || run.Record.Result != "" || run.StartedAt == nil {
+			if run.State != "ended" || run.Record.Result != "" || run.StartedAt == nil || run.CompletionRefusal != "" || run.FailedWork {
 				continue
 			}
-			role := steps[i].Role
-			if steps[i].Agent == "owner" {
+			role := step.Role
+			if step.Agent == "owner" {
 				role = string(claim.RoleArchitect)
 			}
 			if run.Role != role {
 				continue
 			}
 			row, found := s.FinishedPhase(task.Task, place, role)
-			if found && row.Claim == run.Claim && row.Commit != "" && !row.CompletedAt.Before(*run.StartedAt) {
+			if run.CountedWorkStep() && run.Record.Report != "" && row.Verdict == "" {
+				continue
+			}
+			if found && row.Claim == run.Claim && commitid.Valid(row.Commit) && !commitid.Zero(row.Commit) &&
+				!row.CompletedAt.Before(*run.StartedAt) && (run.EndCommit == "" || row.Commit == run.EndCommit) &&
+				(row.Entry == 0 || run.Entry == 0 || row.Entry == run.Entry) &&
+				(run.Record.Session == "" || row.Session == run.Record.Session) &&
+				(run.Record.Report == "" || row.Handoff == run.Record.Report) {
 				passWalkedStep(run, row)
 			}
 		}
@@ -801,11 +1041,260 @@ func (s legacyTaskWorkflow) walkedStepResults(generation int64, steps []legacyTa
 // passWalkedStep gives run the pass its step's completed phase row kept: the handoff commit it ended
 // at, and the session and the handoff record the row names where the run names none.
 func passWalkedStep(run *store.LegacyTaskRun, row store.LegacyTaskPhaseReport) {
-	run.Record.Result, run.Record.EndCommit = "passed", row.Commit
+	run.Record.Result, run.Record.EndCommit, run.Record.EndedAt = "passed", row.Commit, row.CompletedAt
 	run.Record.Session = cmp.Or(run.Record.Session, row.Session)
 	if handoff, err := uuid.Parse(row.Handoff); err == nil && handoff != uuid.Nil && run.Record.Report == "" {
 		run.Record.Report = handoff.String()
 	}
+}
+
+func (s legacyTaskWorkflow) originalMerge(run store.LegacyTaskRun) *legacyPullRequest {
+	for i := range s.PullRequests {
+		pull := &s.PullRequests[i]
+		if pull.Generation == run.Generation && pull.Number == run.PRNumber && strings.EqualFold(pull.Repo, run.PRRepo) &&
+			pull.State == "merged" && strings.EqualFold(pull.HeadSHA, run.EndCommit) &&
+			commitid.Valid(pull.MergeSHA) && !commitid.Zero(pull.MergeSHA) {
+			return pull
+		}
+	}
+	return nil
+}
+
+func (s legacyTaskWorkflow) stopDeliveredResultGaps(issue string, generation int64, steps []legacyTaskDefinition, input *dispatch.TaskWorkflowImport, rows []importedTaskRun) error {
+	type resultGap struct {
+		task, role, run, reason string
+		place                   int
+	}
+	var gaps map[string]resultGap
+	var deliveredSteps map[string]bool
+	var stale []int
+	stop := func(step legacyTaskDefinition, index int, reason string) {
+		run := ""
+		if index >= 0 {
+			attempt := &input.Attempts[index]
+			attempt.Current, attempt.Result = false, false
+			run = attempt.ID
+		}
+		if !slices.Contains(input.Stopped, step.ID) {
+			input.Stopped = append(input.Stopped, step.ID)
+		}
+		if gaps == nil {
+			gaps = make(map[string]resultGap)
+		}
+		gaps[step.ID] = resultGap{task: step.LegacyTask, place: step.Place, role: step.Role, run: run, reason: reason}
+	}
+	refuse := func(step legacyTaskDefinition) error {
+		return fmt.Errorf("%w: delivered task %s of %s has conflicting evidence for step %d (%s)",
+			store.ErrRetainedTaskInput, step.LegacyTask, issue, step.Place, step.Role)
+	}
+	for _, task := range s.Tasks {
+		if task.Generation != generation || task.State == "stopped" {
+			continue
+		}
+		branch := cmp.Or(task.Branch, claim.IssueBranch(issue))
+		repo := cmp.Or(s.Issue.GitHubRepo, s.Issue.Repo)
+		merged := s.retainedFinalPull(issue, task) != nil || slices.ContainsFunc(s.PullRequests, func(p legacyPullRequest) bool {
+			return p.Generation == generation && p.State == "merged" && p.Branch == branch &&
+				strings.EqualFold(p.Repo, repo) && (p.MergedAsOwn || task.PassedHead != "" && strings.EqualFold(p.HeadSHA, task.PassedHead)) &&
+				commitid.Valid(p.HeadSHA) && !commitid.Zero(p.HeadSHA) && commitid.Valid(p.MergeSHA) && !commitid.Zero(p.MergeSHA)
+		})
+		if !merged {
+			merged = slices.ContainsFunc(s.Runs, func(run store.LegacyTaskRun) bool {
+				if run.Generation != generation || run.Task != task.Task || run.BlockID != task.BlockID ||
+					run.Kind != "merge" || run.Record.Result != "passed" {
+					return false
+				}
+				merge := s.originalMerge(run)
+				return merge != nil && merge.Branch == branch && strings.EqualFold(merge.Repo, repo)
+			})
+		}
+		if !merged {
+			continue
+		}
+		for _, step := range steps {
+			if step.Generation != generation || step.LegacyTask != task.Task || step.Stopped || !task.PastStep(step.Place) {
+				continue
+			}
+			if deliveredSteps == nil {
+				deliveredSteps = make(map[string]bool)
+			}
+			deliveredSteps[step.ID] = true
+			i := slices.IndexFunc(input.Attempts, func(a dispatch.TaskImportAttempt) bool {
+				return a.Task == step.ID && (a.Current || a.Result)
+			})
+			if i < 0 {
+				stop(step, i, "no-exact-terminal-report")
+				continue
+			}
+			a, run := &input.Attempts[i], rows[i].run
+			if a.Report != nil && a.Decision == "pass" {
+				continue
+			}
+			if run.State == "open" || run.ReturnedCompletion {
+				return refuse(step)
+			}
+			if a.Report != nil && a.Decision == string(report.TaskStale) {
+				stale = append(stale, i)
+				continue
+			}
+			switch run.CompletionRefusal {
+			case "", store.LegacyImportStoppedStep:
+				if a.Decision == "" || a.Decision == string(report.TaskWaiting) && run.CountedWorkStep() {
+					stop(step, i, cmp.Or(run.CompletionRefusal, "no-exact-terminal-report"))
+					continue
+				}
+			}
+			return refuse(step)
+		}
+	}
+	missing := func(id string) bool { _, found := gaps[id]; return found }
+	for len(stale) > 0 {
+		before := len(stale)
+		stale = slices.DeleteFunc(stale, func(i int) bool {
+			step := rows[i].task
+			if !slices.ContainsFunc(step.Needs, missing) && !slices.ContainsFunc(step.Attests, missing) {
+				return false
+			}
+			stop(step, i, "pass-not-standing")
+			return true
+		})
+		if len(stale) == before {
+			return refuse(rows[stale[0]].task)
+		}
+	}
+	if len(gaps) == 0 {
+		return nil
+	}
+	for _, step := range steps {
+		if step.Generation != generation || deliveredSteps[step.ID] || slices.Contains(input.Stopped, step.ID) ||
+			slices.Contains(input.CompletedWithoutCommit, step.ID) {
+			continue
+		}
+		for _, required := range [2][]string{step.Needs, step.Attests} {
+			if i := slices.IndexFunc(required, missing); i >= 0 {
+				return fmt.Errorf("%w: undelivered task %s needs historical step %s with no standing result in %s",
+					store.ErrRetainedTaskInput, step.ID, required[i], issue)
+			}
+		}
+	}
+	if s.importResultGap != nil {
+		for _, id := range input.Stopped {
+			if gap, found := gaps[id]; found {
+				s.importResultGap(gap.task, gap.place, gap.role, gap.run, gap.reason)
+			}
+		}
+	}
+	return nil
+}
+
+func (s legacyTaskWorkflow) retainedFinalPull(issue string, task store.LegacyTaskState) *legacyPullRequest {
+	if task.State != "done" || task.EndedUnmerged {
+		return nil
+	}
+	branch := cmp.Or(task.Branch, claim.IssueBranch(issue))
+	if slices.ContainsFunc(s.Tasks, func(other store.LegacyTaskState) bool {
+		return other.Generation == task.Generation && other.Task != task.Task &&
+			cmp.Or(other.Branch, claim.IssueBranch(issue)) == branch
+	}) {
+		return nil
+	}
+	var pull *legacyPullRequest
+	for i := range s.PullRequests {
+		p := &s.PullRequests[i]
+		if p.Generation != task.Generation || p.Branch != branch || p.State != "merged" || !p.MergedAsOwn {
+			continue
+		}
+		if pull != nil || p.Repo == "" || p.Number <= 0 ||
+			!commitid.Valid(p.HeadSHA) || commitid.Zero(p.HeadSHA) ||
+			!commitid.Valid(p.MergeSHA) || commitid.Zero(p.MergeSHA) {
+			return nil
+		}
+		pull = p
+	}
+	return pull
+}
+
+func stoppedImportGap(slot dispatch.WorkflowTaskSlot) bool {
+	return slot.Key != "" && slot.ReleaseID != "" && slot.ClosedAt != nil && slot.Attempt == "" &&
+		slot.TeamRun == "" && !slot.ReleaseRequired && !slot.Ready && !slot.LaunchReady && !slot.Cancelled && slot.Child == nil
+}
+
+func (w *workflowRuntime) settleImportedGapsForClose(ctx context.Context, snapshot dispatch.WorkflowSnapshot, facts *taskgraph.Issue) error {
+	if !facts.Runnable || !facts.Selected || snapshot.Plan == nil ||
+		!slices.ContainsFunc(snapshot.Tasks, stoppedImportGap) ||
+		!slices.ContainsFunc(snapshot.PullRequests, func(p dispatch.WorkflowPull) bool { return p.Protected }) {
+		return nil
+	}
+	plan := snapshot.Plan
+	basis, err := store.ReadImportedTaskCloseBasis(ctx, w.pool, snapshot.Issue, plan.ID, plan.Generation, plan.Version)
+	if err != nil || len(basis.StoppedReleases) == 0 {
+		return err
+	}
+	var steps []legacyTaskDefinition
+	if err := json.Unmarshal(basis.Tasks, &steps); err != nil {
+		return err
+	}
+	var source legacyTaskWorkflow
+	if err := json.Unmarshal(basis.Legacy, &source); err != nil {
+		return err
+	}
+	i := -1
+	for _, task := range plan.Tasks {
+		if task.Role == "retro" {
+			continue
+		}
+		i++
+		if facts.SelectedWork[i].Finished || facts.SelectedWork[i].Cancelled || task.ChildIssue != "" {
+			continue
+		}
+		key := importedTaskKey(task)
+		if !slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
+			return slot.ID == task.ID && slot.Key == key && slot.Role == task.Role &&
+				stoppedImportGap(slot) && basis.StoppedReleases[key] == slot.ReleaseID
+		}) {
+			continue
+		}
+		n := slices.IndexFunc(steps, func(step legacyTaskDefinition) bool {
+			return step.Generation == plan.Generation && step.ID == task.ID &&
+				step.BlockID == task.BlockID && step.Role == task.Role && !step.Stopped
+		})
+		if n < 0 {
+			continue
+		}
+		step := steps[n]
+		original := slices.IndexFunc(steps, func(base legacyTaskDefinition) bool {
+			return base.Generation == plan.Generation && base.ID == step.LegacyTask && base.LegacyTask == step.LegacyTask
+		})
+		if original < 0 {
+			continue
+		}
+		previous := slices.IndexFunc(source.Tasks, func(old store.LegacyTaskState) bool {
+			return old.Generation == plan.Generation && old.Task == step.LegacyTask && old.BlockID == steps[original].BlockID &&
+				old.PastStep(step.Place)
+		})
+		if previous < 0 || slices.ContainsFunc(snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool {
+			return a.TaskKey == key && a.Current
+		}) {
+			continue
+		}
+		old := source.retainedFinalPull(snapshot.Issue, source.Tasks[previous])
+		if old == nil {
+			continue
+		}
+		if n == original && !slices.ContainsFunc(source.Finalizations, func(final legacyTaskFinalization) bool {
+			return (final.Task == step.LegacyTask || final.Task == "" && step.LegacyTask == stepplan.DefaultTask) &&
+				strings.EqualFold(final.Repo, old.Repo) && final.Number == old.Number && final.MergeSHA == old.MergeSHA
+		}) {
+			continue
+		}
+		if slices.ContainsFunc(snapshot.PullRequests, func(p dispatch.WorkflowPull) bool {
+			return p.Protected && p.State == "merged" && p.RepositoryID > 0 && p.PullID > 0 && p.Number == old.Number &&
+				strings.EqualFold(p.Repository, old.Repo) && p.Head == old.HeadSHA && p.Merge == old.MergeSHA
+		}) {
+			facts.SelectedWork[i].Finished = true
+		}
+	}
+	return nil
 }
 
 func (s legacyTaskWorkflow) partialGroupReport(issue string, run store.LegacyTaskRun, attempt dispatch.TaskImportAttempt) (*report.Receipt, string) {
@@ -955,6 +1444,89 @@ func (s legacyTaskWorkflow) plannerSelectedOwnerPlan(run store.LegacyTaskRun, se
 	return defaultAtStart && ownerAtHandoff
 }
 
+func (s legacyTaskWorkflow) keepEndedWorkHandoff(issue string, run store.LegacyTaskRun, task legacyTaskDefinition, attempt *dispatch.TaskImportAttempt, bindings []store.LegacyTaskBinding) {
+	if !run.CountedWorkStep() || run.State != "ended" && run.State != "closed" || !task.matchesStepRole(run) ||
+		run.Record.Result != "" || run.Record.ReturnTo != nil || run.StartedAt == nil ||
+		run.FailedWork || run.AmbiguousCompletion || run.CompletionRefusal != "" {
+		return
+	}
+	handoff, err := uuid.Parse(run.Record.Report)
+	head := cmp.Or(run.EndCommit, run.Record.EndCommit)
+	if err != nil || handoff == uuid.Nil || !commitid.Valid(head) || commitid.Zero(head) ||
+		run.Record.EndCommit != "" && run.Record.EndCommit != head {
+		return
+	}
+	var phase *store.LegacyTaskPhaseReport
+	for i := range s.Phases {
+		p := &s.Phases[i]
+		if p.Handoff != run.Record.Report {
+			continue
+		}
+		if phase != nil || p.Task != run.Task || p.Place != run.Place || p.Claim != run.Claim || p.Role != run.Role ||
+			p.Entry != 0 && p.Entry != run.Entry || p.CompletedAt == nil || p.CompletedAt.Before(*run.StartedAt) ||
+			p.EntryRaisedAt != nil && p.CompletedAt.Before(*p.EntryRaisedAt) ||
+			p.Session == "" || run.Record.Session != "" && p.Session != run.Record.Session ||
+			p.Commit != head || p.Verdict != "" || p.Version <= 0 {
+			return
+		}
+		phase = p
+	}
+	session := run.Record.Session
+	version := 0
+	facts := report.Facts{Commit: head}
+	if phase != nil {
+		session, version = phase.Session, phase.Version
+		facts = phase.ReportFacts(run)
+	}
+	if session == "" {
+		return
+	}
+	var number uint64
+	for _, launch := range attempt.Launches {
+		if launch.Session == session && launch.Retired {
+			if number != 0 {
+				return
+			}
+			number = launch.Number
+		}
+	}
+	if number == 0 {
+		if slices.ContainsFunc(bindings, func(b store.LegacyTaskBinding) bool { return b.Run == attempt.ID && b.Given }) {
+			return
+		}
+		for _, c := range s.Claims {
+			entry := c.ServedEntry
+			if c.Role != "" && c.Role != run.Role {
+				entry = c.RoleEntries[run.Role].Served
+			}
+			if c.Token == run.Claim && c.Session == session && c.Generation > 0 &&
+				c.ServingGeneration == run.Generation && run.Entry > 0 && entry == run.Entry {
+				if number != 0 {
+					return
+				}
+				number = c.Generation
+			}
+		}
+		if number == 0 {
+			return
+		}
+		attempt.Launches = append(attempt.Launches, dispatch.TaskImportLaunch{
+			BindingID: importUUID(attempt.ID, fmt.Sprintf("launch/%d", number)),
+			WorkflowLaunch: dispatch.WorkflowLaunch{
+				Number: number, Session: session, Agent: run.Claim, Retired: true, Placement: s.placement(issue, task, run),
+			},
+		})
+	}
+	if run.PRRepo != "" && run.PRNumber > 0 {
+		facts.PullRequest = &report.ResultPullRequest{Repository: run.PRRepo, Number: run.PRNumber}
+	}
+	attempt.Report = &report.Receipt{
+		ID: importUUID(attempt.ID, "settled report"), Issue: issue, Run: attempt.ID, Launch: number,
+		Session: session, HandoffID: handoff.String(), HandoffVersion: version, Status: report.Applied, Facts: facts,
+	}
+	attempt.Decision = string(report.TaskWaiting)
+}
+
 func (s legacyTaskWorkflow) keepApprovedReview(issue string, task legacyTaskDefinition, run store.LegacyTaskRun, attempt *dispatch.TaskImportAttempt) {
 	if run.Kind != "step" || run.Role != "reviewer" || run.StartedAt == nil || run.Entry <= 0 ||
 		run.PRRepo == "" || run.PRNumber <= 0 || !commitid.Valid(run.StartCommit) ||
@@ -1024,11 +1596,15 @@ func legacyResult(issue string, attempt dispatch.TaskImportAttempt, run store.Le
 				break
 			}
 		}
+		if launch.Session != run.Record.Session {
+			return nil, ""
+		}
 	}
 	receipt := &report.Receipt{
 		ID: importUUID(attempt.ID, "settled report"), Issue: issue, Run: attempt.ID,
 		Launch: launch.Number, Session: launch.Session, Status: report.Applied,
-		Facts: report.Facts{Verdict: verdict, Commit: cmp.Or(run.EndCommit, run.Record.EndCommit), ReturnTo: run.Record.ReturnTo},
+		Facts: report.Facts{Verdict: verdict, Commit: cmp.Or(run.EndCommit, run.Record.EndCommit), ReturnTo: run.Record.ReturnTo,
+			Rating: run.Record.Rating, RatingReason: run.Record.RatingReason},
 	}
 	if handoff, err := uuid.Parse(run.Record.Report); err == nil {
 		receipt.HandoffID = handoff.String()

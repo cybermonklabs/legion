@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -432,6 +433,40 @@ func TestImportSelectsTheUniqueResultOfTheNewestEarlierGeneration(t *testing.T) 
 					}
 					assertResult(t, true)
 				})
+			}
+		})
+	}
+}
+
+func TestImportKeepsTheResultOfAnEarlierPassedJoiner(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	older := reason802WriterRun{generation: 2, role: "implementer", result: "passed", head: twoGenerationPullHead,
+		session: "older-implementer", handoff: uuid.NewString(), pull: 21878, passedHead: true}
+	joined := reason802WriterRun{generation: 3, role: "joiner", result: "passed", head: twoGenerationPassedHead,
+		session: "original-joiner", handoff: uuid.NewString(), pull: twoGenerationPull, passedHead: true}
+	stage, captured, bindings := captureReason802WriterRuns(t, issue, []reason802WriterRun{older, joined})
+	old, result := captured.Runs[0], captured.Runs[1]
+	old.Record.Report, old.Record.Session = older.handoff, older.session
+	result.Record.Report, result.Record.Session = joined.handoff, joined.session
+	for _, order := range []string{"forward", "reverse"} {
+		t.Run(order, func(t *testing.T) {
+			source := captured
+			source.Runs = slices.Clone(captured.Runs)
+			source.Tasks = slices.Clone(captured.Tasks)
+			if order == "reverse" {
+				slices.Reverse(source.Runs)
+				slices.Reverse(source.Tasks)
+			}
+			imported, err := convertTaskWorkflow(issue, stage, uuid.NewString(), source, bindings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireReason802HistoricalAttempt(t, imported.Attempts, old, false)
+			requireReason802HistoricalAttempt(t, imported.Attempts, result, true)
+			got := findImportAttempt(imported.Attempts, result.Record.ID)
+			if got.Role != "joiner" || got.Report.Launch != bindings[1].Number {
+				t.Fatalf("the selected earlier result lost the joiner or their launch: %+v", got)
 			}
 		})
 	}
@@ -894,7 +929,7 @@ func TestImportChecksCarriedCompletionAuthority(t *testing.T) {
 			t.Fatalf("the original import with carried completion and an earlier pass: receipt %+v, error %v", receipt, err)
 		}
 		replay, err := client.ImportTaskWorkflow(t.Context(), issue, body)
-		if err != nil || replay != receipt {
+		if err != nil || replay.ID != receipt.ID || replay.Plan != receipt.Plan || !maps.Equal(replay.StoppedReleases, receipt.StoppedReleases) {
 			t.Fatalf("the original saved import replay: receipt %+v, error %v, want %+v", replay, err, receipt)
 		}
 		snapshot, err := client.WorkflowSnapshot(t.Context(), issue)

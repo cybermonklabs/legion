@@ -115,6 +115,24 @@ _RETURNED_IMPLEMENTER = [
     "TestFailedTesterReportStartsTheReturnedImplementerOnItsConfirmedPull",
 ]
 
+_TASK_IMPORT_RESULTS = [
+    "TestImportDoesNotRestartDeliveredStepsWithoutResults",
+    "TestImportKeepsAcceptedInputsAcrossIntermediateCommits",
+    "TestImportKeepsDeliveredDependentsOfMissingResultsInEitherTaskOrder",
+    "TestImportKeepsExactUnmergedHandoffWithoutGivingItAPass",
+    "TestImportKeepsOnlyAnAcceptedUnchangedResultBeforeAStop",
+    "TestImportKeepsTheQueuedCompletionOfTheDefaultPlanner",
+    "TestImportKeepsTheRecordedBindingOfAnUnmergedLegacyResult",
+    "TestImportRefusesARequiredGapBeforeAnUnfinishedStepOfAMergedTask",
+    "TestImportRejectsDeliveredResultsWithStaleTransitiveInputsInEitherTaskOrder",
+]
+
+_TASK_IMPORT_FAILED_HISTORY = [
+    "TestImportKeepsCountedFailedEarlierWorkAsHistory",
+    "TestImportKeepsTheResultOfAnEarlierPassedJoiner",
+    "TestImportedHistoricalGapRequestsCloseWithoutGivingTheGapAResult",
+]
+
 _RETRO_WAIT = [
     "TestAParallelRetrosWaitStandsBesideTheMergeAndItsDeadlineReachesItsOpenRun",
 ]
@@ -193,6 +211,8 @@ PART_TESTS = (
     + _REAL_TASK_PROCESS
     + _ACCEPTANCE_BRIEF
     + _RETURNED_IMPLEMENTER
+    + _TASK_IMPORT_RESULTS
+    + _TASK_IMPORT_FAILED_HISTORY
     + _RETRO_WAIT
     + _TASK_AGENTS
     + _ADMISSION_GRANT
@@ -577,6 +597,41 @@ def daemon_test_parts(daemon_test_env):
         shared = True,
         tags = ["x86_64"],
         tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "task_import_results_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_TASK_IMPORT_RESULTS),
+            "-test.v",
+        ],
+        deadline = 60,
+        images = [],
+        services = [],
+        shared = True,
+        tags = ["x86_64"],
+        tools = [],
+    )
+
+    go_test_part(
+        name = "task_import_failed_history_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_TASK_IMPORT_FAILED_HISTORY),
+            "-test.v",
+        ],
+        deadline = 60,
+        images = [],
+        services = ["postgres"],
+        shared = True,
+        tags = ["x86_64"],
     )
 
     go_test_part(

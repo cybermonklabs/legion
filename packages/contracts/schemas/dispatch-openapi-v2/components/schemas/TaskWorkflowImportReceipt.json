@@ -7,6 +7,12 @@
     "plan_id": {
       "type": "string"
     },
+    "stopped_releases": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": "object"
+    },
     "write_recipients": {
       "$ref": "#/components/schemas/WriteRecipients"
     }

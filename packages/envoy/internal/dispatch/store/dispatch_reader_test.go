@@ -77,6 +77,7 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"workflow_run_report_refusals.request_key",
 	"workflow_task_import_continuations.contents",
 	"workflow_task_imports.contents",
+	"workflow_task_imports.stopped_releases",
 	"workflow_task_slots.release_id",
 	"workflow_task_waits.worker_reply",
 	"workflow_task_waits.worker_request_digest",
