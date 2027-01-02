@@ -168,10 +168,12 @@ func (d *apiDocument) resolve(schema *apiSchema, at string) resolvedSchema {
 	for _, branch := range branches {
 		joined.Type = append(joined.Type, branch.Type...)
 		for name, property := range branch.Properties {
-			if other := joined.Properties[name]; other != nil && !reflect.DeepEqual(other, property) {
+			switch other := joined.Properties[name]; {
+			case other == nil, reflect.DeepEqual(other, property), reflect.DeepEqual(property, orNull(other)):
+				joined.Properties[name] = property
+			case !reflect.DeepEqual(other, orNull(property)):
 				panic(fmt.Sprintf("the branches of %s have different members %s: compare each branch", resolved.name, name))
 			}
-			joined.Properties[name] = property
 		}
 		joined.Required = slices.DeleteFunc(joined.Required, func(name string) bool { return !slices.Contains(branch.Required, name) })
 		joined.null = joined.null || branch.null
@@ -181,6 +183,12 @@ func (d *apiDocument) resolve(schema *apiSchema, at string) resolvedSchema {
 	joined.Type = slices.Compact(joined.Type)
 	joined.name = strings.Join(slices.Compact(names), "|")
 	return joined
+}
+
+// orNull is the schema that takes what schema takes and null: branches whose members differ only so
+// join as the member that may be null.
+func orNull(schema *apiSchema) *apiSchema {
+	return &apiSchema{AnyOf: []*apiSchema{schema, {Type: apiTypes{"null"}}}}
 }
 
 func (s *apiSchema) takesAnything() bool {

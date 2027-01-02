@@ -396,6 +396,20 @@ var documentedCalls = map[string]documentedCall{
 		refusals:    slices.Concat(keyedRefusals, []string{"NOTICE_ARTIFACT_REFUSAL_INVALID"}),
 		routes:      []string{"POST /api/v2/issues/{key}/notice-comments"},
 	},
+	"PostIssueQuestion": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.PostIssueQuestion(ctx, callIssue, "Which upgrade does the issue take?", "key")
+		},
+		routes: []string{"POST /api/v2/issues/{key}/asks"},
+	},
+	"PostProjectUpgradeQuestion": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.PostProjectUpgradeQuestion(ctx, callProject, "Which upgrade does the project take?", "key")
+		},
+		answer:   map[string]any{"asks.block_id": "legion-merge-read-upgrade", "asks.copied_from": "", "asks.state": "open"},
+		refusals: []string{"PRECONDITION_FAILED"},
+		routes:   []string{"GET /api/v2/artifacts/{id}", "POST /api/v2/projects/{key}/artifacts"},
+	},
 	"OutageJoin": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.OutageJoin(ctx, dispatch.OutageJoin{Project: callProject, Item: 1, Effect: 1, Kind: "launch", Subject: "s", Episode: 1, LastError: "e"}))
@@ -777,6 +791,7 @@ var fieldExceptions = map[exception]map[string][]string{
 	},
 	brought: {
 		"blocks": {"ArtifactVersionText blocks"},
+		"text":   {"ArtifactV2 asks"},
 		"thread": {"AskV2 thread"},
 	},
 	leftOut: {
@@ -787,6 +802,7 @@ var fieldExceptions = map[exception]map[string][]string{
 			"ArtifactV2 approval role",
 			"AskV2 resolution",
 			"AskAnswerWithTrees id",
+			"AskCreatedV2WithWriteAdviceOrSuggestionsOnlyAdvice waiting_on_person",
 			"AttemptLaunch agent_key binding_id placement report_write_route result role_type scope_ended_at session",
 			"AttemptPlanTaskWithTrees agent attests block_id child_issue dependency_inputs fixes_defect merges model needs pull_request qualified_needs repository role text type workspace",
 			"ExternalLink kind",
@@ -806,9 +822,10 @@ var fieldExceptions = map[exception]map[string][]string{
 			"TaskCheck ci_case",
 			"TaskDependencyResult attempt evidence repository revision task_key",
 			"TaskNeed task_key",
-			"TaskPull base_commit github_readiness merge pull_id repository_id",
+			"TaskPull base_commit github_readiness merge merged_at pull_id repository_id",
 			"TaskRelease closed_at retired_without_end scope_end_census",
 			"TaskSlot attempt closed_at completed_without_commit delivery_ready dependency_inputs release_id release_required take_repository team_run",
+			"TextAsk copied_from state",
 			"WorkflowAskRead waiting_on",
 			"WorkflowAttemptRead check_serial checks_not_passed custody_previous decision fix_check held_work legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at team_issue team_project team_run tested_commit",
 			"WorkflowIssueAskRead waiting_on",
@@ -899,20 +916,24 @@ var ownStructs = map[string][]string{
 		"dispatch.issueResponse",
 		"dispatch.issueSummaryResponse",
 		"dispatch.noticePost",
+		"dispatch.projectDocumentUpload",
 		"dispatch.reviewResponse",
 		"dispatch.roleFailureWrite",
 		"dispatch.roleHoldersWrite",
 		"dispatch.versionBlocksResponse",
 		"unnamed ActorInput",
+		"unnamed ArtifactUploadV2WithDocumentWriteAdvice",
 		"unnamed ArtifactUploadV2WithWriteAdviceOrDocumentWriteAdvice",
 		"unnamed ArtifactV2",
 		"unnamed ArtifactVersionText",
+		"unnamed AskCreatedV2WithWriteAdviceOrSuggestionsOnlyAdvice",
 		"unnamed AskResolutionWithTrees",
 		"unnamed AskThread",
 		"unnamed AskV2",
 		"unnamed AttestationInput",
 		"unnamed CommentReadV2",
 		"unnamed CommentReplyInput",
+		"unnamed CreateAskInput",
 		"unnamed CreateCommentInput",
 		"unnamed IssuePatchAnswerWithWriteAdvice",
 		"unnamed JsonArtifactUpload",
@@ -942,9 +963,11 @@ var ownStructs = map[string][]string{
 		"dispatch.WorkflowApprovalInput",
 		"dispatch.WorkflowAskAnswer",
 		"dispatch.WorkflowAttempt",
+		"dispatch.askState",
 		"dispatch.versionBlockAnswer",
 		"unnamed AskAnswerWithTrees",
 		"unnamed BlockAttributeValue",
+		"unnamed EditPrecondition",
 	},
 	exportedUnused: {
 		"dispatch.PlanAttemptSummary",
