@@ -22,6 +22,7 @@ func TestTheRoleServicesGrantIsItsSendsItsHandOverAndItsReplies(t *testing.T) {
 			"_INBOX_envoy.daemon.*.roles.>",
 			"_INBOX_envoy.operator.*.roles.>",
 			"envoy.live.session.*.*",
+			"envoy.roles.v1.pass.mail",
 			"$SYS.REQ.USER.INFO",
 		},
 		Subscribe: []string{
@@ -250,24 +251,22 @@ func TestOnlyAListenersOwnGrantReadsTheRoleGroupsAndNoneWritesAStoreOfTheRoleSer
 func TestOnlyRolePassListenerTakesTheHandOverAndOnlyInItsQueue(t *testing.T) {
 	require.Equal(t, natsgrant.Permissions{
 		Publish:   []string{"_INBOX_envoy.role-service.>"},
-		Subscribe: []string{"envoy.roles.v1.pass.send envoy-role-pass", "envoy.roles.v1.pass.read envoy-role-pass"},
+		Subscribe: []string{"envoy.roles.v1.pass.send envoy-role-pass", "envoy.roles.v1.pass.read envoy-role-pass", "envoy.roles.v1.pass.mail"},
 	}, natsgrant.RolePassListener())
-	handOvers := []string{"envoy.roles.v1.pass.send", "envoy.roles.v1.pass.read"}
+	publishers := map[string]string{"envoy.roles.v1.pass.send": "RoleService()", "envoy.roles.v1.pass.read": "RoleService()", "envoy.roles.v1.pass.mail": "RoleService()"}
 	for name, grant := range grantTable(t) {
 		if name == "RolePassListener()" {
 			continue
 		}
 		for _, entry := range grant.Subscribe {
 			subject, _, _ := strings.Cut(entry, " ")
-			for _, handOver := range handOvers {
+			for handOver := range publishers {
 				require.False(t, natsgrant.SubjectsOverlap(subject, handOver), "%s subscribes %s by %q", name, handOver, entry)
 			}
 		}
 		require.False(t, publishes(grant, "_INBOX_envoy.role-service.reply"), "%s answers a hand-over", name)
-		if name != "RoleService()" {
-			for _, handOver := range handOvers {
-				require.False(t, publishes(grant, handOver), "%s publishes %s", name, handOver)
-			}
+		for handOver, publisher := range publishers {
+			require.Equal(t, name == publisher, publishes(grant, handOver), "%s publishes %s", name, handOver)
 		}
 	}
 }

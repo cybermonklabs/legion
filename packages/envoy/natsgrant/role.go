@@ -33,8 +33,8 @@ var roleHolderVerbs = []string{
 // hand-over of a send to a listener and the question to one who holds a role, for each caller kind the
 // prefix of its role replies (native.RoleServiceReplyPrefix) and no other reply, since a program can
 // take a message on its inbox for a stream's confirmation, the live subject of each session, where the
-// push says that role mail waits, and LoginSubject. It holds no JetStream call and no notification
-// topic.
+// push says that role mail waits, the word to the listeners that it waits for a holder behind one of them,
+// and LoginSubject. It holds no JetStream call and no notification topic.
 func RoleService() Permissions {
 	subscribe := []string{RoleServiceInbox + ".>"}
 	for _, verb := range append([]string{native.RoleSendVerb, native.RoleHoldersVerb, native.RoleChainVerb}, roleHolderVerbs...) {
@@ -54,6 +54,7 @@ func RoleService() Permissions {
 			ReplyRoot + "." + native.RoleCallerDaemon + ".*." + native.RoleReplyToken + ".>",
 			ReplyRoot + "." + native.RoleCallerOperator + ".*." + native.RoleReplyToken + ".>",
 			native.SessionLivePrefix + "*.*",
+			native.RolePassMailSubject,
 			LoginSubject,
 		},
 		Subscribe: subscribe,
@@ -177,13 +178,16 @@ func roleCaller(kind, identity, contextID string, verbs ...string) (Permissions,
 // RolePassListener is what the verified identity of an all-project listener, one that receives
 // webhooks or not, adds to Listener or WebhookListener: the role service's hand-overs and its
 // questions who holds a role, in the listeners' queue alone, so that one listener takes each and none
-// takes a second copy, and the answers to them. An edge listener and a static user hold none of it.
+// takes a second copy, and the answers to them. It also hears that mail waits for a role whose holder
+// claimed it through a listener, in no queue, since the service does not know which listener delivers to
+// that session. An edge listener and a static user hold none of it.
 func RolePassListener() Permissions {
 	return built(Permissions{
 		Publish: []string{RoleServiceInbox + ".>"},
 		Subscribe: []string{
 			native.RolePassSubject + " " + native.RolePassQueue,
 			native.RolePassReadSubject + " " + native.RolePassQueue,
+			native.RolePassMailSubject,
 		},
 	})
 }

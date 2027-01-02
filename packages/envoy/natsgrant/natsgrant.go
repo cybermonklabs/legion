@@ -115,8 +115,9 @@ func Presence() []string {
 // host's sessions share may write none, and a listener under either set registers no session. The direct
 // Send
 // receipts' two subjects follow, then the two leader reads of the records of moves (TransferReads),
-// and last the listener's one call to the role service, the read of the successors of a role's holder
-// (native.RoleChainSubject) under its own machine id in the listener's spelling. The reads of the
+// then the listener's one call to the role service, the read of the successors of a role's holder
+// (native.RoleChainSubject) under its own machine id in the listener's spelling, and last the read of
+// several roles' holders in one request (RolesTogether). The reads of the
 // records and the subscription to their own reply addresses (bus.TransferReplyPrefix) are here and
 // not in listenerGrant, since Host is built on that and a host's sessions share Host's user, and who
 // sees an address can answer on it. Edge reads the records on its own machine's inbox.
@@ -151,12 +152,17 @@ func Listener(machineID string, storeWords []string) Permissions {
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 	grant.Publish = append(grant.Publish, TransferReads()...)
 	grant.Publish = append(grant.Publish, roleCall(native.RoleChainSubject(native.RoleChainCallerListener, bus.ListenerSpelling(machineID)))...)
+	grant.Publish = append(grant.Publish, RolesTogether)
 	grant.Subscribe = append(grant.Subscribe, bus.TransferReplyPrefix+">")
 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
 	return built(grant)
 }
 
 const migrationNames = bus.StreamConsumerNamesSubject
+
+// RolesTogether reads the newest records of several keys of the holders' bucket in one request. It names no key, so
+// its caller can read the holder of every role: no edge listener holds it, and reads each key by itself.
+const RolesTogether = jsAPI + "DIRECT.GET." + kvStream + bus.RoleClaimBucket
 
 func ListenerHost(machineID string, storeWords []string) Permissions {
 	grant := Listener(machineID, storeWords)
@@ -381,7 +387,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	removed = append(removed, Refusals(machineID)...)
 	removed = append(removed, LastSeen()...)
 	removed = append(removed, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
-	removed = append(removed, migrationNames)
+	removed = append(removed, migrationNames, RolesTogether)
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
