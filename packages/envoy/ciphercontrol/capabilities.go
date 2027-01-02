@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"time"
@@ -40,13 +42,20 @@ type brokerMetadata struct {
 
 // Capabilities answers what the broker last said, read again after five seconds. A failed read
 // answers the last good one; before there is one, it answers a default beside the read's error.
-// An ended ctx counts as a failed read, and the read goes on for the next caller.
+// An ended ctx counts as a failed read, and the read goes on for the next caller. A panic in the
+// read is a failed read too, and it is logged, since a caller who gets the last good answer gets no error.
 func (a *Approver) Capabilities(ctx context.Context) (Capabilities, error) {
 	m := &a.metadata
 	if served, fresh := m.fresh(); fresh {
 		return served, nil
 	}
-	flight := m.flight.DoChan(metadataPath, func() (any, error) {
+	flight := m.flight.DoChan(metadataPath, func() (_ any, err error) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				slog.Error("ciphercontrol: the read of the broker's metadata panicked", "panic", recovered, "stack", string(debug.Stack()))
+				err = fmt.Errorf("read %s: the read panicked: %v", metadataPath, recovered)
+			}
+		}()
 		if served, fresh := m.fresh(); fresh {
 			return served, nil
 		}

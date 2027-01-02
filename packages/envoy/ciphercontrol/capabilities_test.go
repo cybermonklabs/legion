@@ -1,8 +1,10 @@
 package ciphercontrol_test
 
 import (
+	"bytes"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -51,6 +53,38 @@ func TestCapabilitiesAreReadOnceEveryFiveSecondsAndOutliveAnOutage(t *testing.T)
 		expect("while the broker is out", signIn, 3)
 		status, body = http.StatusOK, deviceOnly
 		expect("once it is back", device, 4)
+	})
+}
+
+func TestAPanicInTheSharedReadFailsThatReadAloneAndIsLogged(t *testing.T) {
+	var logged bytes.Buffer
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	synctest.Test(t, func(t *testing.T) {
+		broken := true
+		noToken := func() (string, error) { return "", errors.New("the token file is empty") }
+		approver := ciphercontrol.NewApprover("http://broker.example", noToken, &http.Client{Transport: roundtrip.Func(func(*http.Request) (*http.Response, error) {
+			if broken {
+				panic("the transport broke")
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"scopes_supported":["dispatch"]}`)), Header: http.Header{}}, nil
+		})})
+		expect := func(what string, want ciphercontrol.Capabilities, fails bool, panics int) {
+			t.Helper()
+			got, err := approver.Capabilities(t.Context())
+			if got != want || (err != nil) != fails || fails && !strings.Contains(err.Error(), "the transport broke") {
+				t.Errorf("%s: %+v, %v; want %+v, and the panic as its error: %t", what, got, err, want, fails)
+			}
+			if lines := strings.Count(logged.String(), "level=ERROR"); lines != panics {
+				t.Errorf("%s: %d panics are logged, want %d: %s", what, lines, panics, logged.String())
+			}
+		}
+		expect("a panic before any answer", ciphercontrol.Capabilities{DeviceGrant: true}, true, 1)
+		broken = false
+		expect("the read after it", ciphercontrol.Capabilities{DispatchSignIn: true}, false, 1)
+		time.Sleep(5 * time.Second)
+		broken = true
+		expect("a panic after a good answer", ciphercontrol.Capabilities{DispatchSignIn: true}, false, 2)
 	})
 }
 
