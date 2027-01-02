@@ -120,19 +120,19 @@ var writtenAgain = map[string]string{
 
 // writtenAgainBy names a file that writes many of them again, with the one reason for all.
 var writtenAgainBy = map[string]string{
-	"20261229191607_event_delivery_insert_schedule.up.sql":  "both keep the same rows of an event's delivery, and the later one only skips the reads that an insert does not need",
-	"20270101084000_search_records_policies.up.sql":         "the first form hides from an agent a search that it made for its person, and no row keeps what a policy answered",
-	"20261231231143_primary_key_stamp_read.up.sql":          "each stamp gives the keys that its first form gave, and only reads a parent by its id",
-	"20270101032000_search_term_queue_off.up.sql":           "the first forms queue the words of a saved item for a count that nothing reads any more, and the later ones queue nothing",
-	"20270101160000_going_rows_closed.up.sql":               "the first forms leave a row of the command bar that nobody can place without second projects, and the key fill walks those tables again",
-	"20270101105524_search_text_versions_both_kinds.up.sql": "the first forms give wrong ends to an id with versions of both kinds alone, and 20270101113000 writes those ends again",
-	windowStatesMigration + ".up.sql":                       "the first forms also pass keys on to embedding_window_states, which a later file drops",
+	"20261229191607_event_delivery_insert_schedule.up.sql":   "both keep the same rows of an event's delivery, and the later one only skips the reads that an insert does not need",
+	"20270101084000_search_records_policies.up.sql":          "the first form hides from an agent a search that it made for its person, and no row keeps what a policy answered",
+	"20261231231143_primary_key_stamp_read.up.sql":           "each stamp gives the keys that its first form gave, and only reads a parent by its id",
+	"20270101032000_search_term_queue_off.up.sql":            "the first forms queue the words of a saved item for a count that nothing reads any more, and the later ones queue nothing",
+	"20270101160000_going_rows_closed.up.sql":                "the first forms leave a row of the command bar that nobody can place without second projects, and the key fill walks those tables again",
+	"20270101105524_search_text_versions_both_kinds.up.sql":  "the first forms give wrong ends to an id with versions of both kinds alone, and 20270101113000 writes those ends again",
+	windowStatesMigration + ".up.sql":                        "the first forms also pass keys on to embedding_window_states, which a later file drops",
 	"20270102060016_post_deletes_leave_window_states.up.sql": "the first forms also delete from embedding_window_states, which the next file drops",
-	"20270101125500_insert_pass.up.sql":                     "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
-	"20270101180434_search_records_policies.up.sql":         "the first forms give an agent the searches of its person without a project filter while a project is private, which the server's rule lists only at the person's own sign-in then, and no row keeps what a policy answered",
-	"20270101235057_search_records_policies.up.sql":         "the first forms hide from a restricted reader its own search without a project filter, whose opened hit the server's rule records, and no row keeps what a policy answered",
-	"20270102024831_visibility_switch_linked_wakes.up.sql":  "the first forms give a row no keys of a row policy, and the later ones only add a wake at each switch of a project's visibility",
-	"20270101185000_event_delivery_state_only.up.sql":       "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
+	"20270101125500_insert_pass.up.sql":                      "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
+	"20270101180434_search_records_policies.up.sql":          "the first forms give an agent the searches of its person without a project filter while a project is private, which the server's rule lists only at the person's own sign-in then, and no row keeps what a policy answered",
+	"20270101235057_search_records_policies.up.sql":          "the first forms hide from a restricted reader its own search without a project filter, whose opened hit the server's rule records, and no row keeps what a policy answered",
+	"20270102024831_visibility_switch_linked_wakes.up.sql":   "the first forms give a row no keys of a row policy, and the later ones only add a wake at each switch of a project's visibility",
+	"20270101185000_event_delivery_state_only.up.sql":        "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
 }
 
 // writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.
