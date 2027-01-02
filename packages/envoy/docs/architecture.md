@@ -5587,6 +5587,8 @@ Dispatch refuses no mode by that read.
 The role service refuses a mode that the holder lacks before it stores the message, and never for a message that it has stored, while a refusal of Dispatch's own could end a post as failed whose first try was stored and whose answer was lost.
 The read gives that refusal the name and the title of the holder, as the presence of the process that holds the lease has them, or the newest presence of the session where that process has none.
 Only the attempt keeps them, since its line hides them from a reader who may not see the session: the comment about the post names no session.
+At either value of `DISPATCH_ROLE_DELIVERY`, the outbox's read of a holder asks about the holder's session as `Direct` does (`HolderSessions`): by its presence, and where that is not live, by the endpoint.
+So a controller that has a presence and no registration at a listener gets its feed.
 
 The stream gives a session whatever lies on its subject, so an item of a private project is judged before it is stored.
 A direct message names its project to `sends_resolve`, which answers `outside_projects` for a session without it.
