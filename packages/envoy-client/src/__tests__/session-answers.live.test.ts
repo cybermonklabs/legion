@@ -69,7 +69,7 @@ describe.skipIf(!dispatchStackEnabled)(
       const past = await answers(SESSION, ["--as-of", written[COMMENTS_AT_CUT - 1] as string]);
       expect(past.head).toStartWith(`${COMMENTS_AT_CUT} items people wrote to this session`);
       expect(past.words).toEqual(newestFirst(COMMENTS_AT_CUT));
-    }, 120_000);
+    }, 60_000);
 
     test("says that no person wrote to a session that got nothing", async () => {
       const none = await answers("session-answers-live-none");

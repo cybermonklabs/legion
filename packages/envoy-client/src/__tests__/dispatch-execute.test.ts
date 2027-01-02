@@ -3872,6 +3872,54 @@ describe("executeDispatchTool", () => {
     expect(result.details).toEqual({ session: "session-1", since, total: 10 });
   });
 
+  for (const count of [60, 205]) {
+    test(`dispatch_answers prints each of ${count} items once, newest first`, async () => {
+      const items = Array.from({ length: count }, (_, index) => ({
+        kind: "message" as const,
+        relation: "sent_you_a_message" as const,
+        id: `m-${index}`,
+        at: new Date(Date.now() - (index + 1) * 60_000).toISOString(),
+        author: { kind: "user" as const, id: "ana@example.com" },
+        text: `Words of item ${index}.`,
+        owner: null,
+        ref: null,
+        href: "/agents/session-1/live",
+      }));
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const { searchParams } = new URL(String(url));
+        const limit = Number(searchParams.get("limit") ?? 50);
+        const offset = Number(searchParams.get("offset") ?? 0);
+        return response(
+          routeAnswer("GET /api/v2/agents/{session_id}/answers", {
+            session_id: "session-1",
+            to: null,
+            items: items.slice(offset, offset + limit),
+            total: count,
+            limit,
+            offset,
+          })
+        );
+      };
+
+      const result = await executeDispatchTool({
+        tool: "dispatch_answers",
+        args: {},
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "session-1",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+
+      expect(
+        [...result.text.matchAll(/Words of item (\d+)\./g)].map(([, index]) => Number(index))
+      ).toEqual(items.map((_, index) => index));
+      expect(result.text).toStartWith(`${count} items people wrote to this session`);
+    });
+  }
+
   test("dispatch_answers against a Dispatch without the route says its build is older than the answers route", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> =>
       response(

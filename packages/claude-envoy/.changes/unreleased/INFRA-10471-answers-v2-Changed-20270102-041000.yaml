@@ -1,10 +1,10 @@
 kind: Changed
 body: |-
   `dispatch answers` reads `GET /api/v2/agents/{session_id}/answers`, which takes the place of
-  `GET /api/v1/agents/{session_id}/answers` here. It reads all pages of the list, so a list of 200
-  items or more needs more than one request. What it prints stays the same. If the list changes
-  during each of three readings, the command says so and exits 1.
-  The hooks that show a session what people answered read the same new address, and show what they
+  `GET /api/v1/agents/{session_id}/answers` here. It prints what it printed before.
+  The new route gives the list in pages. For 200 items or more, the command sends more than one
+  request. If such a list changes during each of three readings, the command says so and exits 1.
+  The hook that shows a session what people answered reads the same new route, and shows what it
   showed before.
 time: 2027-01-02T04:10:00Z
 custom:

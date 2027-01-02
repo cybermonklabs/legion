@@ -819,6 +819,35 @@ describe("readSessionAnswers", () => {
     });
   });
 
+  for (const count of [60, 205]) {
+    test(`prints from one request what fits of a list of ${count} items, each once and in order, with the count of them all`, async () => {
+      const items = Array.from({ length: count }, (_, index) =>
+        message(`m${index}`, new Date(NOW - (index + 1) * 60_000).toISOString(), "ok")
+      );
+      const { paths, fetchImpl } = fakeDispatchFetch({
+        handler: ({ url }) => {
+          const limit = Number(url.searchParams.get("limit") ?? 50);
+          const offset = Number(url.searchParams.get("offset") ?? 0);
+          return listed(items.slice(offset, offset + limit), count);
+        },
+      });
+      const read = await readSessionAnswers({
+        session: newSession(),
+        dispatch: dispatchAt(),
+        env: envAt(stateDir()),
+        fetchImpl,
+        now: () => NOW,
+      });
+      const whole = renderSessionAnswers(items, { now: NOW, total: count });
+      expect(read.text).toBe(whole.text);
+      expect(whole.shown.length).toBeGreaterThan(50);
+      expect(whole.shown.map(({ id }) => id)).toEqual(
+        items.slice(0, whole.shown.length).map(({ id }) => id)
+      );
+      expect(paths).toHaveLength(1);
+    });
+  }
+
   test("opt-in snapshots retain structured fresh and cached items without changing ordinary reads or stored history", async () => {
     const root = stateDir();
     const session = newSession();
