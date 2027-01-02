@@ -45,15 +45,15 @@ const (
 
 func fateOf(f partFailure, spent bool) fate {
 	switch _, limited := githubapp.AsRateLimit(f.err); {
-	case f.part == partAuthority && errors.Is(f.err, errGrantNotMarked):
-		if spent {
-			return giveUp
-		}
-		return handBack
 	case errors.Is(f.err, errMalformedPayload), store.ReadSQLState(f.err).DataException(),
 		errors.Is(f.err, githubapp.ErrNoInstallation) && !errors.Is(f.err, errDeployNotInstalled):
 		return giveUp
-	case f.part == partAuthority, errors.Is(f.err, errWindowLegacyUnread):
+	case f.part == partAuthority:
+		if spent {
+			return giveUp
+		}
+		return keep
+	case errors.Is(f.err, errWindowLegacyUnread):
 		return handBack
 	case limited, errors.Is(f.err, githubapp.ErrRepositoryUnreadable), errors.Is(f.err, ErrRunRefused),
 		errors.Is(f.err, ErrPullRequestNotFound), errors.Is(f.err, ErrRunNotFound),
@@ -108,6 +108,9 @@ const (
 )
 
 func (in *Intake) settle(handling context.Context, msg *natsgo.Msg, envelope *contracts.Envelope, failures []partFailure) (end deliverEnd, arrived bool) {
+	if len(failures) == 1 && failures[0].part == partAuthority {
+		return in.settleAuthority(handling, msg, envelope, failures[0]), false
+	}
 	log := in.tuning.log.With("delivery_guid", envelope.SourceEventID, "subject", msg.Subject)
 	delivered, spent := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
 	goesBack := func(failed ...partFailure) deliverEnd {
@@ -186,9 +189,6 @@ func (in *Intake) settle(handling context.Context, msg *natsgo.Msg, envelope *co
 	for _, f := range givenUp {
 		log.Error(eventGivenUpLine, "part", f.part, "delivery", delivered, "error", githubapp.ShownErr(f.err))
 		in.outcomes.count(f.part, outcomeGaveUp)
-		if f.part != partAuthority || !errors.Is(f.err, errGrantNotMarked) {
-			end = deliverGiveUp
-		}
 	}
 	return end, arrived
 }

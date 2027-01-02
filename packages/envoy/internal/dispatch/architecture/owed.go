@@ -166,11 +166,14 @@ func newClaimToken() string {
 	return hex.EncodeToString(id[:])
 }
 
+// CanMarkGrant reports whether the importer can mark a source without making a GitHub read.
+func (i *Importer) CanMarkGrant() bool { return i != nil }
+
 // MarkGranted records a grant on the enabled sources it reaches. The next independently claimed
 // read can clear the mark. The grant does not set read_owed_at or extend an active read's work; a
 // source whose last answer refused the App's access is due on the mark alone (grantDue).
 func (i *Importer) MarkGranted(ctx context.Context, tx pgx.Tx, installationID int64, account string, repositories []string) error {
-	if !i.HasApp() {
+	if !i.CanMarkGrant() {
 		return nil
 	}
 	_, err := tx.Exec(ctx, `

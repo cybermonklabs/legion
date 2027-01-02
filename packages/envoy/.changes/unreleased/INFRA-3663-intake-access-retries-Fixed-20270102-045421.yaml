@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Dispatch retries failed GitHub access events outside the live intake slots.
+  After the retry limit, Dispatch keeps the failed event and its error for an operator to retry.
+time: 2027-01-02T04:54:21Z
+custom:
+  Issue: INFRA-3663
