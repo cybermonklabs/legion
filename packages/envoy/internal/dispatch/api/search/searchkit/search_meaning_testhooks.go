@@ -61,6 +61,13 @@ func (s *Server) aroundMeaningFilteredBudget(graph string, budget core.MeaningFi
 	return s.Hooks.MeaningFilteredTuning(graph, budget)
 }
 
+func (s *Server) aroundSearchSeen(seen searchSeen) searchSeen {
+	if s.Hooks.SearchSeenUnlimited {
+		return searchSeen{}
+	}
+	return seen
+}
+
 func (s *Server) aroundMeaningHelpers(count int) int {
 	switch {
 	case s.Hooks.MeaningArmsInline:

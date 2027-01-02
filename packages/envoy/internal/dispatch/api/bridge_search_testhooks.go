@@ -47,15 +47,20 @@ func ServerBeginKeywordReadFuncForTest(v *server) func(ctx context.Context, para
 }
 
 var ServerBeginMeaningReadForTest = func(s *server, ctx context.Context, parameters searchkit.SearchParameters, bound time.Duration) (pgx.Tx, error) {
-	return searchkit.Of(s.Server).BeginMeaningRead(ctx, parameters, bound)
+	tx, _, err := searchkit.Of(s.Server).BeginMeaningRead(ctx, parameters, bound)
+	return tx, err
 }
 
 func ServerBeginMeaningReadFuncForTest(v *server) func(ctx context.Context, parameters searchkit.SearchParameters, bound time.Duration) (pgx.Tx, error) {
-	return searchkit.Of(v.Server).BeginMeaningRead
+	return func(ctx context.Context, parameters searchkit.SearchParameters, bound time.Duration) (pgx.Tx, error) {
+		tx, _, err := searchkit.Of(v.Server).BeginMeaningRead(ctx, parameters, bound)
+		return tx, err
+	}
 }
 
 var ServerBeginMeaningScanForTest = func(s *server, ctx context.Context) (pgx.Tx, error) {
-	return searchkit.Of(s.Server).BeginMeaningScan(ctx)
+	tx, _, err := searchkit.Of(s.Server).BeginMeaningScan(ctx)
+	return tx, err
 }
 
 var ServerBeginSearchScanForTest = func(s *server, ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {

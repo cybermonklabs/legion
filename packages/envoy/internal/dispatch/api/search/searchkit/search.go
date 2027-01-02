@@ -449,10 +449,11 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	}
 	ranksFirst := parameters.Versions != nil && parameters.ranksFirstAtACut()
 	remaining := func() time.Duration { return deadline.Sub(boundClock.Now()) }
-	tx, snapshot, err := s.beginMeaningSearch(ctx, parameters, remaining, len(marks) > 0 || ranksFirst)
+	tx, snapshot, seen, err := s.beginMeaningSearch(ctx, parameters, remaining, len(marks) > 0 || ranksFirst)
 	if err != nil {
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
+	parameters.seen = s.aroundSearchSeen(seen)
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	if ctx, parameters, err = s.searchReaderIn(ctx, tx, parameters); err != nil {
 		return searchPage{}, SearchEndedAt(err, bound)

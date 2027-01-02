@@ -33,10 +33,11 @@ func (s *Server) RelatedOtherProjects(
 	}
 	var fill core.FillState
 	var tx pgx.Tx
+	var seen searchSeen
 	err := s.Hooks.BeforeCrossProjectReadForAPI(ctx)
 	if err == nil {
 		fill = s.meaningVectorArmsFill(ctx, s.Deps.Store.Pool, false)
-		tx, err = s.BeginMeaningScan(ctx)
+		tx, seen, err = s.BeginMeaningScan(ctx)
 	}
 	if err != nil {
 		return nil, err
@@ -46,13 +47,13 @@ func (s *Server) RelatedOtherProjects(
 		return nil, err
 	}
 	if fill != core.FillNotDone {
-		return s.relatedOtherProjectsQueued(ctx, tx, fill, vector, project, identity, viewer)
+		return s.relatedOtherProjectsQueued(ctx, tx, fill, vector, project, identity, viewer, seen)
 	}
 	return relatedOtherProjectsRead(ctx, tx, relatedOtherProjectsSQL, relatedOtherProjectsArguments(vector, project, identity, viewer))
 }
 
 var relatedOtherProjectsBoundSQL = `with ` + relatedOtherProjectsArm.name + ` as (
-  select * from jsonb_to_recordset($1::jsonb) as a(` + meaningArmColumns + `)
+  select * from jsonb_to_recordset($1::jsonb) as a(` + meaningArmColumns + `)` + searchSeenReadSQL + `
 )
 ` + relatedOtherProjectsAnswer("$2")
 
@@ -115,7 +116,7 @@ func relatedOtherProjectsOf(ctx context.Context, q store.Queryer, project string
 }
 
 func (s *Server) relatedOtherProjectsQueued(
-	ctx context.Context, tx pgx.Tx, fill core.FillState, vector []float32, project, identity string, viewer model.Viewer,
+	ctx context.Context, tx pgx.Tx, fill core.FillState, vector []float32, project, identity string, viewer model.Viewer, seen searchSeen,
 ) ([]displaymodel.SearchResult, error) {
 	others, err := relatedOtherProjectsOf(ctx, tx, project, viewer)
 	if err != nil {
@@ -125,7 +126,7 @@ func (s *Server) relatedOtherProjectsQueued(
 		return []displaymodel.SearchResult{}, nil
 	}
 	parameters := relatedOtherProjectsScope(viewer)
-	parameters.Projects, parameters.Clock = others, s.Clock()
+	parameters.Projects, parameters.Clock, parameters.seen = others, s.Clock(), seen
 	arms := []*meaningVectorArmKind{relatedOtherProjectsArm}
 	queue, err := s.runRelatedMeaningQueue(ctx, tx, fill, parameters, arms, others, vector, identity)
 	if err != nil {
