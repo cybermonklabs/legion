@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The read service notes in an agent's record when the first list after its move stands in the log.
+  The note that this list is still to come stayed until the next list. An agent that came back after
+  its list had ended, before it changed its topics once, was then taken for one that had just moved.
+time: 2027-01-02T11:50:00Z
+custom:
+  Issue: INFRA-8633
