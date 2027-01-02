@@ -1,5 +1,6 @@
 import {
   type IconName,
+  ListboxFoot,
   ListboxHead,
   ListboxNote,
   ListboxSearch,
@@ -690,18 +691,19 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             </ListboxNote>
           )}
           {props.mode === "single" || !drawsFoot ? null : (
-            <FieldClear
-              disabled={disabled}
-              footRef={footRef}
-              label={label}
-              onClickCapture={selected.length === 0 ? undefined : focusSearchFirst}
-              onPress={() => {
-                if (activeRow !== undefined) setActiveValue(activeRow);
-                awaiting.current = { cleared: true };
-                props.onChange([]);
-              }}
-              picked={selected.length}
-            />
+            <ListboxFoot ref={footRef}>
+              <FieldClear
+                disabled={disabled}
+                label={label}
+                onClickCapture={selected.length === 0 ? undefined : focusSearchFirst}
+                onPress={() => {
+                  if (activeRow !== undefined) setActiveValue(activeRow);
+                  awaiting.current = { cleared: true };
+                  props.onChange([]);
+                }}
+                picked={selected.length}
+              />
+            </ListboxFoot>
           )}
         </PanelPopover>
       ) : null}
