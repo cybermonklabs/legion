@@ -391,9 +391,11 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		}
 		asWriter := catchUpStoreAs(t, database, writer, writerPassword)
 		asOlder := catchUpStoreAs(t, database, older, olderPassword)
+		looks := storetest.NewCommitBetweenReads("pg_stat_activity")
 		asReader := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 			config.ConnConfig.User, config.ConnConfig.Password = reader, readerPassword
 			config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+			config.ConnConfig.Tracer = looks
 		})
 
 		before := aPersonsComment(t, database)
@@ -476,6 +478,23 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		}
 		if resting := passOn(t, asReader); resting.Read != 0 {
 			t.Fatalf("the pass after the cursor was set read %d events; want none below it", resting.Read)
+		}
+
+		last := aPersonsComment(t, database)
+		lastAt := publishAsAnOlderOutbox(t, database, last.ID, contracts.LegacyAgentSubject("session-last"))
+		ending, _ := beginOpenTransaction(t, asWriter)
+		storetest.WaitPastTheCatchUpMargin(t, database, lastAt)
+		looks.Arm(func() {
+			if err := ending.Rollback(ctx); err != nil {
+				t.Errorf("end the hidden transaction after the pass's first look: %v", err)
+			}
+		})
+		if passing := passOn(t, asReader); !looks.Fired() || passing.Hidden || passing.Read != 1 {
+			t.Fatalf("the pass whose first look alone met a hidden start (looked: %t) read %d events, a hidden start: %t; want the 1 event published since, under a bound",
+				looks.Fired(), passing.Read, passing.Hidden)
+		}
+		if _, id := catchUpCursor(t, database); id == nil || *id != last.ID {
+			t.Fatalf("that pass left the cursor at event %v; want it at %d, which it read", id, last.ID)
 		}
 	})
 

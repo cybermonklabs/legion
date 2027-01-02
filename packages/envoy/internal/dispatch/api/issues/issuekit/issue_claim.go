@@ -137,8 +137,8 @@ func IssueClaimStatement(key string, holder *model.Actor, at time.Time) (string,
 		` where key = $1 returning updated_at`, args, nil
 }
 
-func writeIssueClaim(ctx context.Context, tx pgx.Tx, key string, holder *model.Actor) error {
-	sql, args, err := IssueClaimStatement(key, holder, time.Time{})
+func clearIssueClaim(ctx context.Context, tx pgx.Tx, key string) error {
+	sql, args, err := IssueClaimStatement(key, nil, time.Time{})
 	if err != nil {
 		return err
 	}

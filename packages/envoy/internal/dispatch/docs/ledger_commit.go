@@ -157,7 +157,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 		l.inFlight = nil
 	}()
 	l.takeRoomCursors()
-	err := l.service.commitConsuming(ctx, l.stampingCommit(commit), captures, func(err error) []roomFailure {
+	err := l.service.commitConsuming(ctx, l.stampingCommit(l.service.hooks.loseAnswer(l.order, commit)), captures, func(err error) []roomFailure {
 		if store.CommitStoredNothing(err) || errors.Is(err, pgx.ErrTxCommitRollback) || IsTransactionSchemaChanged(err) {
 			l.forgetOwnerTakes()
 		}
@@ -208,6 +208,27 @@ func (l *Ledger) stampingCommit(commit func(context.Context) error) func(context
 		}
 		l.committedAt = l.service.events.CommitReturned()
 		return nil
+	}
+}
+
+type uploadOrphans struct {
+	artifactID string
+	orphans    int
+}
+
+func (l *Ledger) uploaded(artifactID string, orphans int) {
+	if l == nil {
+		return
+	}
+	l.uploads = append(l.uploads, uploadOrphans{artifactID: artifactID, orphans: orphans})
+}
+
+func (l *Ledger) logUploads() {
+	uploads := l.uploads
+	l.uploads = nil
+	for _, upload := range uploads {
+		l.service.log().Info("dispatch: an upload orphaned the open anchors of blocks its comparisons' bounds left undecided",
+			"artifact", upload.artifactID, "orphans", upload.orphans)
 	}
 }
 

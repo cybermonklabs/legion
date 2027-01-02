@@ -162,6 +162,10 @@ type LauncherHello struct {
 	// longer takes. launcherconn.Session.TakesAgentRun reads it, so that a start gate can ask it before a start
 	// through ACP (LauncherStart.Agent).
 	SendsReports bool `json:"sendsReports,omitempty"`
+	// DispatchTaskStart says that the image of this launcher has the command `dispatch task start`, by which an
+	// agent of a start through ACP gets its task: the daemon tells it no other way. The images of v54.2.0 to
+	// v57.0.0 do not have it, although their launchers say SendsReports. launcherconn.Session.TakesAgentRun reads it.
+	DispatchTaskStart bool `json:"dispatchTaskStart,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -530,13 +534,21 @@ func (r SessionRefusal) Error() string {
 	return string(r)
 }
 
+type StartDisposition string
+
+const (
+	StartNotStarted StartDisposition = "not-started"
+	StartMayHaveRun StartDisposition = "may-have-run"
+)
+
 type LauncherStartResult struct {
-	ID                  string         `json:"id"`
-	OK                  bool           `json:"ok"`
-	RunningGeneration   uint64         `json:"runningGeneration,omitempty"`
-	Error               string         `json:"error,omitempty"`
-	Session             SessionRefusal `json:"session,omitempty"`
-	CheckoutUnavailable bool           `json:"checkoutUnavailable,omitempty"`
+	ID                  string           `json:"id"`
+	OK                  bool             `json:"ok"`
+	RunningGeneration   uint64           `json:"runningGeneration,omitempty"`
+	Error               string           `json:"error,omitempty"`
+	Session             SessionRefusal   `json:"session,omitempty"`
+	Disposition         StartDisposition `json:"disposition,omitempty"`
+	CheckoutUnavailable bool             `json:"checkoutUnavailable,omitempty"`
 
 	// WaitsFor says which report of the run before has no answer of Dispatch yet. The order was not wrong, and
 	// the daemon gives it again.

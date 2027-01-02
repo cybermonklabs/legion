@@ -36,9 +36,10 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 			('tied-used-private', 'alice@example.com');
 		insert into session_reached_projects (session_id, project_key) values
 			('written-reached-private', 'PRIV'), ('tied-reached-private', 'PRIV'), ('reached-public', 'PUB');
-		insert into agent_sessions (id, project_key, target_project_keys) values
-			('used-public', 'PUB', '{PUB}'), ('used-nowhere', null, '{}'), ('placed-private', 'PRIV', '{}'),
-			('used-private', 'PUB', '{PUB,PRIV}'), ('written-used-private', 'PUB', '{PRIV}'), ('tied-used-private', null, '{PRIV}');
+		insert into agent_sessions (id, project_key, target_project_keys, person) values
+			('used-public', 'PUB', '{PUB}', 'alice@example.com'), ('used-nowhere', null, '{}', null), ('placed-private', 'PRIV', '{}', null),
+			('used-private', 'PUB', '{PUB,PRIV}', 'alice@example.com'), ('written-used-private', 'PUB', '{PRIV}', 'carol@example.com'),
+			('tied-used-private', null, '{PRIV}', null);
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +72,7 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 		for _, open := range []bool{false, true} {
 			for _, private := range []bool{false, true} {
 				for _, sees := range [][]string{nil, {"PUB"}, {"PUB", "PRIV"}} {
-					viewer := model.Viewer{Open: open, AnyPrivate: private, Session: "self", Sees: sees}
+					viewer := model.Viewer{Person: alice, Open: open, AnyPrivate: private, Session: "self", Sees: sees}
 					t.Run(fmt.Sprintf("filled=%t/open=%t/private=%t/sees=%v", filled, open, private, sees), func(t *testing.T) {
 						want := rowsOf(t, scalar, viewer)
 						if !slices.Contains(want, "self") {
@@ -83,7 +84,7 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 						if got := rowsOf(t, RosterSessionsSQL, viewer); !slices.Equal(got, want) {
 							t.Errorf("batch returned %v, scalar returned %v", got, want)
 						}
-						asRequest := store.WithViewer(ctx, store.Viewer{Session: viewer.Session, Open: open, Sees: sees})
+						asRequest := store.WithViewer(ctx, store.Viewer{Person: viewer.Person, Session: viewer.Session, Open: open, Sees: sees})
 						seen, err := SeenSessions(asRequest, requests.Pool, ids, viewer)
 						if err != nil {
 							t.Fatal(err)
@@ -110,6 +111,16 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 		viewer := model.Viewer{Open: true, AnyPrivate: true, Session: "self", Sees: full.sees}
 		if got := rowsOf(t, scalar, viewer); !slices.Equal(got, full.want) {
 			t.Errorf("a full member who sees %v is passed %v, want %v", full.sees, got, full.want)
+		}
+	}
+	for _, limited := range []struct{ sees, want []string }{
+		{nil, []string{"self", "used-public"}},
+		{[]string{"PUB"}, []string{"self", "used-public"}},
+		{[]string{"PUB", "PRIV"}, []string{"self", "tied-reached-private", "tied-used-private", "used-private", "used-public"}},
+	} {
+		viewer := model.Viewer{Person: alice, AnyPrivate: true, Session: "self", Sees: limited.sees}
+		if got := rowsOf(t, scalar, viewer); !slices.Equal(got, limited.want) {
+			t.Errorf("alice, limited to %v, is passed %v, want her own agents %v", limited.sees, got, limited.want)
 		}
 	}
 	if got, want := rowsOf(t, RosterSessionsSQL, *model.ServerViewer), rowsOf(t, scalar, *model.ServerViewer); !slices.Equal(got, want) {
@@ -229,9 +240,10 @@ func TestARestrictedViewerReadsNoOtherSessionWhileTheFillIsUnfinished(t *testing
 	if _, err := database.Pool.Exec(ctx, `
 		delete from session_projects_filled;
 		insert into session_projects (session_id, project_key) values ('ses_refilled', 'PRIV');
+		insert into session_owners (session_id, login) values ('ses_refilled', 'bob@other.example');
 		insert into session_reached_projects (session_id, project_key) values ('ses_reached', 'PRIV');
 	`); err != nil {
-		t.Fatalf("seed ses_refilled's pair and the project that ses_reached reached: %v", err)
+		t.Fatalf("seed ses_refilled, an agent of bob, and the project that ses_reached reached: %v", err)
 	}
 	bobSession := model.Actor{Kind: "session", ID: "ses_bob", Owner: new(bob), Credential: &model.Credential{Scopes: model.Scopes, Session: "ses_bob"}}
 	resolve := func(name string, actor model.Actor) model.Viewer {
@@ -296,10 +308,10 @@ func TestARestrictedViewerReadsNoOtherSessionWhileTheFillIsUnfinished(t *testing
 			t.Fatalf("%s resolves as %+v with every project public, want no private project", name, viewer)
 		}
 		if !passes(viewer, "ses_refilled") {
-			t.Errorf("unfilled, with no private project: SessionClause ses_refilled for %s = false, want true by its PRIV pair (R9)", name)
+			t.Errorf("unfilled, with no private project: SessionClause ses_refilled for %s = false, want true: it is his own", name)
 		}
 		if passes(viewer, "ses_reached") {
-			t.Errorf("unfilled, with no private project: SessionClause ses_reached for %s = true, want false: with no private project a viewer that is not open reads a session by its pairs alone (R9)", name)
+			t.Errorf("unfilled, with no private project: SessionClause ses_reached for %s = true, want false: nothing says that it is his own", name)
 		}
 	}
 }
@@ -380,7 +392,7 @@ func TestTheSessionRuleAsksItsFunctionOncePerSessionAndNeverUnderR9(t *testing.T
 		}
 		for _, mode := range planModes {
 			calls := slices.DeleteFunc(functionCalls(t, database, mode, read, viewerArg(t, viewer)), func(call json.RawMessage) bool {
-				return slices.ContainsFunc(explaintest.Scans(t, call), func(scan explaintest.Scan) bool { return scan.Relation == "session_owners" })
+				return !slices.ContainsFunc(explaintest.Scans(t, call), func(scan explaintest.Scan) bool { return scan.Relation == "session_reached_projects" })
 			})
 			if len(calls) != 50 {
 				t.Errorf("under %s, %s's read over fifty sessions made %d calls of session_clause_visible, want one a session", mode, person, len(calls))

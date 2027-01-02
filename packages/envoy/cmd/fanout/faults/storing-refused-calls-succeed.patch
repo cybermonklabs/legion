@@ -1,0 +1,11 @@
+--- a/packages/envoy/natsgrant/fanout.go
++++ b/packages/envoy/natsgrant/fanout.go
+@@ -40,7 +40,7 @@
+ 		consumer := reader.Stream + "." + reader.Consumer.Config.Durable
+ 		publish = append(publish, jsAPI+"CONSUMER.RESET."+consumer, jsAPI+"CONSUMER.MSG.NEXT."+consumer)
+ 	}
+-	publish = append(publish, LoginSubject)
++	publish = append(publish, LoginSubject, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream)
+ 	return built(Permissions{Publish: publish, Subscribe: []string{FanoutInbox + ".>"}})
+ }
+ 

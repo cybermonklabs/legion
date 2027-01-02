@@ -999,13 +999,13 @@ func (r *mailRig) start() {
 	mail, _ := r.host.stored()
 	mail.Changes = slices.Clone(mail.Changes)
 	r.config.Mail = &mail
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	s, err := nativeclient.Start(r.config)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	r.mu.Lock()
 	r.Session = s
-	r.mu.Unlock()
 	r.t.Cleanup(s.Close)
 }
 

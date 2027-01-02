@@ -1,4 +1,0 @@
--- replaces: 20261206125702_merge_window_passes_mint_retry.up.sql sha256:782b8777b2aa213674f2d3b671aa2e74f58eea358366263cca51d11342c36342
--- replaces: 20261206125702_merge_window_passes_mint_retry.up.sql sha256:27c0fd8e3276e55c33c512e2a8b752199b3ac6d0e7df0959dee5939b8434d3c4
--- replaces: 20261206125702_merge_window_passes_mint_retry.up.sql sha256:f739a15e430440062d040746550766ef555566b8247e73d3742cbcd954122b8c
-alter table merge_window_passes add column mint_retry_at timestamptz, add column mint_give_way_since timestamptz;

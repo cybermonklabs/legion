@@ -2,7 +2,11 @@
 
 package delivery_test
 
-import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+)
 
 var _ = apitest.AppendRows(&deliveryRetryRoutes, "deliveryRetryRoutes", apitest.Itself, []string{
 	"POST /api/v2/comments/{id}/deliveries",
@@ -17,5 +21,10 @@ var _ = apitest.AddRows(deliveryExemptions, "deliveryExemptions", map[string]str
 })
 
 var _ = deliveryIntentRowsByModule.Add("deliveryIntentRowsByModule", map[string]func(rig *inventoryRig) []inventoryRow{
-	"posts": func(rig *inventoryRig) []inventoryRow { return rig.versionRows("v2") },
+	"posts": func(rig *inventoryRig) []inventoryRow {
+		return append(rig.versionRows("v2"), inventoryRow{
+			name: "a broadcast to two sessions", routes: []string{"POST /api/v2/broadcasts"},
+			prepare: rig.broadcast, status: http.StatusCreated, broadcast: true,
+		})
+	},
 })
