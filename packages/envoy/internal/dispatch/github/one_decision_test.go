@@ -163,7 +163,8 @@ func TestBothBuildsShareOneDecisionOnAccess(t *testing.T) {
 }
 
 // TestTheOlderFormsChangeOfARepositoryClearsItsFiles stores a file, lets an earlier build store an
-// answer with a repository id and perhaps one without, and then lets this build answer.
+// answer with a repository id and perhaps one without, and then lets this build answer. A change also
+// clears the branch names and tells every process.
 func TestTheOlderFormsChangeOfARepositoryClearsItsFiles(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -192,9 +193,27 @@ func TestTheOlderFormsChangeOfARepositoryClearsItsFiles(t *testing.T) {
 					visibility = null, visibility_generation = null, visibility_checked_at = null`)
 				exec(t, reads.database, `delete from github_repository_visibility`)
 			}
+			exec(t, reads.database, `insert into github_snippet_refs (cache_key, repository, blob, commit_sha, path, resolved_at)
+				values ('main', $1, 'main/old.go', $2, 'old.go', now())`, reads.repository, reads.commit)
+			listener, err := reads.database.Pool.Acquire(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Release()
+			if _, err := listener.Exec(t.Context(), `listen `+AuthorityChannel); err != nil {
+				t.Fatal(err)
+			}
 			earlierBuildPublishes(t, reads.database, olderFormDecides, reads.repository, storedDecision{row.learned, Private, 0, time.Second})
 			if row.refused != "" {
 				earlierBuildPublishes(t, reads.database, row.refused, reads.repository, storedDecision{0, "", row.now, 2 * time.Second})
+			}
+			exec(t, reads.database, `select pg_notify($1, 'no change')`, AuthorityChannel)
+			if heard, err := listener.Conn().WaitForNotification(testwait.Context(t)); err != nil || (heard.Payload == "") == row.held {
+				t.Errorf("the processes hear %+v, %v, want a notice of the change: %t", heard, err, !row.held)
+			}
+			var branches int
+			if err := reads.database.Pool.QueryRow(t.Context(), `select count(*) from github_snippet_refs where repository = $1`, reads.repository).Scan(&branches); err != nil || (branches == 1) != row.held {
+				t.Errorf("the name holds %d branch names, %v, want its one kept: %t", branches, err, row.held)
 			}
 			authority, err := Authority(t.Context(), reads.database.Pool, reads.repository, Reader{})
 			if err != nil || authority.Generation != row.now || authority.RepositoryID != row.learned {
