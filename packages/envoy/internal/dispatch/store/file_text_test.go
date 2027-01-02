@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -490,35 +489,68 @@ func TestTheNewestFileOwedItsItemIsQueuedFirst(t *testing.T) {
 		seedSearchItemsExec(t, store, "a file owed its item", `insert into file_text_search_owed (artifact_id) values ($1)`, id)
 	}
 
-	var queued []string
-	for range 4 {
-		result, err := store.queueOwedFileSearchItem(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
-		queued = append(queued, result.Wrote...)
-	}
-	if want := []string{newer, older, gone}; !slices.Equal(queued, want) {
-		t.Errorf("queueOwedFileSearchItem queued %v over four calls, want the newest first and the deleted file last, %v", queued, want)
-	}
-}
-
-// TestTheTurnOfAFileOwedItsItemCountsTheTextASearchReads: a turn that queues the search item of a
-// stored file of 1 MiB counts 64 KiB, so the lane's pause after it is that of the text the item holds.
-func TestTheTurnOfAFileOwedItsItemCountsTheTextASearchReads(t *testing.T) {
-	t.Parallel()
-	store := openTestStore(t)
-	seedFileTextIssue(t, store)
-	id := seedFileTextArtifact(t, store, "file", "service.log")
-	storeFileVersion(t, store, nil, id, 1, []byte(strings.Repeat("the wombat\n", 1<<20/11)), true)
-	extractFileTexts(t, store, nil)
-	seedSearchItemsExec(t, store, "a file owed its item", `insert into file_text_search_owed (artifact_id) values ($1)`, id)
-	result, err := store.RunFileTextBacklogTurn(context.Background(), nil, time.Now().Add(time.Hour))
+	seedSearchItemsExec(t, store, "the queue's rows", `delete from search_items_queue`)
+	result, err := store.queueOwedFileSearchItems(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(result.Wrote, []string{id}) || result.TextBytes != 65536 {
-		t.Errorf("the turn queued %v and counts %d bytes of text, want %s and 65536", result.Wrote, result.TextBytes, id)
+	var queued []string
+	if err := store.Pool.QueryRow(context.Background(), `select array_agg(item_id order by id) from search_items_queue`).Scan(&queued); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{newer, older, gone}
+	if !slices.Equal(queued, want) || !slices.Equal(result.Wrote, want) || !slices.Equal(result.Texts, want[:2]) {
+		t.Errorf("one batch queued %v and answers %v, with text %v; want the newest first and the deleted file last, %v", queued, result.Wrote, result.Texts, want)
+	}
+}
+
+// TestATurnQueuesFilesUpToItsBounds: a turn queues the items of owed files while the text that a
+// search reads of them stays within 1 MiB, and of at most 100 files. The next turns queue the rest,
+// each file once.
+//
+// Negative control: a batch with no bound on its bytes queues all 20 long files at once.
+func TestATurnQueuesFilesUpToItsBounds(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		files, size int
+		turns       []int
+	}{
+		"1 MiB of long files": {files: 20, size: 100_000, turns: []int{16, 4}},
+		"100 short files":     {files: 130, size: 10, turns: []int{100, 30}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			store := openTestStore(t)
+			seedFileTextIssue(t, store)
+			seedSearchItemsExec(t, store, "the files", `
+				with files as (
+				  insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+				  select 'FT-1', 'FT', 'log-' || n, 'log-' || n || '.log', 'file', '{"kind":"user","id":"alice@d.example"}' from generate_series(1, $1::int) n
+				  returning id)
+				insert into artifact_versions (artifact_id, number, mime, size, sha256, authors)
+				select id, 1, 'text/plain', $2::int, encode(sha256('x'::bytea), 'hex'), '[]' from files`, row.files, row.size)
+			seedSearchItemsExec(t, store, "their text", `update file_text set state = 'text', text = repeat('x', $1)`, row.size)
+			seedSearchItemsExec(t, store, "files owed their items", `insert into file_text_search_owed (artifact_id) select artifact_id from file_text`)
+			seen := map[string]bool{}
+			for turn, want := range row.turns {
+				seedSearchItemsExec(t, store, "the end of the pause", `update file_text_backlog_turn set next_at = now()`)
+				result, err := store.RunFileTextBacklogTurn(ctx, nil, time.Now().Add(time.Hour))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if bytes := int64(want * min(row.size, 65536)); len(result.Wrote) != want || result.TextBytes != bytes {
+					t.Errorf("turn %d queued %d files with %d bytes of searched text, want %d with %d", turn+1, len(result.Wrote), result.TextBytes, want, bytes)
+				}
+				for _, id := range result.Wrote {
+					seen[id] = true
+				}
+			}
+			var left int
+			if err := store.Pool.QueryRow(ctx, `select count(*) from file_text_search_owed`).Scan(&left); err != nil || left != 0 || len(seen) != row.files {
+				t.Errorf("the turns queued %d different files and left %d owed (%v), want %d and none", len(seen), left, err, row.files)
+			}
+		})
 	}
 }
 

@@ -52,14 +52,15 @@ type FileTextWakes struct {
 // and the backlog's turn. With nothing owed it holds no timer and sends no statement; a wake that
 // owes it nothing costs one read.
 //
-// The backlog lane writes one file's text at a time, waits until the search items queue holds none
-// of its own last file's items, for two minutes at most, since an item that cannot be written stays
-// queued, and ends the turn every process's backlog lane shares a pause
-// ahead, 30 s for each MiB of text it wrote (store.RunFileTextBacklogTurn). The worker writes a
-// file's item under the lock every search write waits for and holds it in proportion to the text:
-// one to three seconds for each MiB of prose or of a log (about 1.3 s for 1 MiB of a service log
-// on a quiet pod of two CPUs and 3 s on a busy one), and longer where no two words are alike. So
-// the pause keeps thousands of old files to under a tenth of that lock's time.
+// The backlog lane writes one file's text in a turn, or queues the items of several files whose text
+// is stored, and the turn that every process's backlog lane shares ends a pause ahead that keeps them
+// all together to 250,000 bytes of text a second (store.RunFileTextBacklogTurn). Before its next turn
+// it waits until the search items queue holds none of its own last files' items, for two minutes at
+// most, since an item that cannot be written stays queued, and then for pause, which returns once the
+// database is not busy. The worker writes the files' items under the lock every search write waits for
+// and holds it in proportion to the text, one to three seconds for each MiB of prose or of a log. It
+// writes other rows first and bounds a batch of files by its time (store.TryDrainSearchItemsQueue), so
+// a person's comment waits behind one such batch at most.
 //
 // The backlog lane runs only while every live process serves commit (processes.EveryLiveServes),
 // and at its start and after each change of the registry's members it first owes, with
@@ -74,9 +75,9 @@ type FileTextWakes struct {
 // (duty.Exclusive), and a pass waits on the file store. Each batch claims its rows in one statement
 // for a minute, holds no connection while it reads a file, and writes a result only while the row
 // still owes that version.
-func RunFileTextExtractor(ctx context.Context, database *store.Store, objects files.Store, commit string, wakes FileTextWakes) { // kept for one release: file-search-roll-repair
+func RunFileTextExtractor(ctx context.Context, database *store.Store, objects files.Store, commit string, pause func(context.Context) error, wakes FileTextWakes) { // kept for one release: file-search-roll-repair
 	// kept for one release: file-search-roll-repair
-	extractor := &fileTextExtractor{database: database, open: fileObjectOpener(objects), commit: commit, clock: clock.Real()}
+	extractor := &fileTextExtractor{database: database, open: fileObjectOpener(objects), commit: commit, pause: pause, clock: clock.Real()}
 	var lanes duty.Work
 	// kept for one release: file-search-roll-repair
 	for _, lane := range []duty.WokenLoop{extractor.fresh(wakes.Fresh), extractor.backlog(ctx, wakes.Backlog, wakes.Membership)} {
@@ -90,6 +91,7 @@ type fileTextExtractor struct {
 	open     store.FileObjectOpener
 	// kept for one release: file-search-roll-repair
 	commit string
+	pause  func(context.Context) error
 	clock  clock.Clock
 
 	mu    sync.Mutex
@@ -183,6 +185,11 @@ func (e *fileTextExtractor) backlog(ctx context.Context, wake, membership <-chan
 				queued, err := e.database.DocumentItemsQueued(ctx, wrote)
 				if err != nil || queued {
 					return next, err
+				}
+			}
+			if e.pause != nil {
+				if err := e.pause(ctx); err != nil {
+					return time.Time{}, err
 				}
 			}
 			result, err := e.database.RunFileTextBacklogTurn(ctx, e.open, since)

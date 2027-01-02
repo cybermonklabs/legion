@@ -72,7 +72,7 @@ Keep a Dispatch server with the `worker` role running while the queue worker reb
 Run the following with `psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1`.
 The recipe disables this session's statement timeout so the whole-source insert is not cut short by the server role's 30-second default.
 It queues every current source item, including an item whose `search_items` row is missing, and every existing search row so the worker also removes rows whose source is gone.
-It leaves the uploaded text files to the [file text extractor](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files), which queues them one at a time and pauses 30 s for each MiB of the text that a search reads, so about 2 s for a file of 64 KiB or more, so that they do not hold up other search writes.
+It leaves the uploaded text files to the [file text extractor](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files), which queues at most 250,000 bytes a second of the text that a search reads, so that they do not hold up other search writes.
 The worker reads current source rows when it drains each batch; do not truncate `search_items`.
 
 ```sql
@@ -119,7 +119,7 @@ select artifact_id from file_text where state = 'text' and octet_length(text) > 
 on conflict (artifact_id) do nothing;
 ```
 
-The file text extractor then takes them one at a time, as it does in a rebuild.
+The file text extractor then takes them at the same pace as in a rebuild.
 
 A `bm25` index's score is a float4, which before `pg_textsearch` 1.6.0 is computed, for a row still in the index's memtable, from the exact document length, where a text score and a spilled row use a fieldnorm-rounded length, which is exact for each length through 40 tokens:
 with an average length of 300 the two differ, for a word that the text holds once, by about 1.3% at 95 tokens and 6% at 2,500 tokens, so before 1.6.0 a spill can move a row's rank without an edit.
