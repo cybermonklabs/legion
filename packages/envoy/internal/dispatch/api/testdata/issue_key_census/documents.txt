@@ -191,8 +191,8 @@ graph.MarkdownRoundTripInput new_document none
 graph.markdownRoundTripV2Input file none base64 of Markdown text, rendered as the server would store it and returned; nothing is stored or resolved
 graph.markdownRoundTripV2Input markdown none
 graph.markdownRoundTripV2Input new_document none
-documents.rebuildArtifactInput delete_count none
-documents.rebuildArtifactInput markdown none
+documents.RebuildArtifactInput delete_count none
+documents.RebuildArtifactInput markdown none
 documents.RenameArtifactInput actor.act.agent none
 documents.RenameArtifactInput actor.act.run none
 documents.RenameArtifactInput actor.act.scopes[] none
