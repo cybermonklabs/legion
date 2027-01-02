@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -111,10 +110,9 @@ func TestASessionsCopyWhoseSendWasLostIsStoredOnceInOrder(t *testing.T) {
 				t.Parallel()
 				acknowledgements := clocktest.New(time.Now())
 				scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(acknowledgements))
-				rig := newRoleRigOn(t, scene.url, scene.client, scene.conn)
-				rig.claim(t, role, session, roleresolution.SessionEntry{SelfSubscribed: true})
-				roles := rig.deps()
-				scene.outbox.deps.RoleHolders, scene.outbox.deps.Sessions, scene.outbox.deps.RoleSender = roles.RoleHolders, roles.Sessions, roles.RoleSender
+				roster := newRoster()
+				roster.claim(role, session)
+				roster.serve(&scene.outbox.deps, scene.client)
 				scene.route(t, route.value)
 				written := scene.appendHuman(t, 3)
 				schedule := newFaultSchedule(t, scene, written)

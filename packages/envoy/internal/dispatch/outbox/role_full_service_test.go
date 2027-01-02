@@ -21,7 +21,6 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const heldFor = 72*time.Hour + time.Minute
@@ -263,7 +262,7 @@ func TestARoleMessageEndsOnceUnderTheFullService(t *testing.T) {
 		}
 
 		asked = nil
-		rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+		rig.roster.claim(feedRole, feedHolder)
 		feed := appendFeedCopy(t, rig.roleRig, model.Actor{Kind: "user", ID: "alice"})
 		rig.pass(t)
 		controllerRuns.Store(true)

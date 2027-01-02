@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func TestARetryThatAloneReachedTheRoleKeysItsCopyByTheStoredAttempt(t *testing.T) {
@@ -50,7 +49,7 @@ func TestARetryThatAloneReachedTheRoleKeysItsCopyByTheStoredAttempt(t *testing.T
 	send := &chainSend{event: copied, dest: destination{
 		subject: contracts.RoleTopicPrefix + role, role: role, postIntentComment: comment, postIntentTargets: []string{target},
 		forward: eventRoleForward(copied, role, roleResolution{
-			resolution: roleresolution.Resolution{State: roleresolution.Live, Holder: holder}, at: time.Now(),
+			held: liveHolder(holder), at: time.Now(),
 		}),
 	}}
 	if state, err := decideIntentCopy(t.Context(), deps, send); err != nil || state != unsent {

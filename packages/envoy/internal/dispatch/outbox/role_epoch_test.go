@@ -22,11 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 type leasedRoles struct {
-	claims  roleresolution.ClaimStore
+	holders RoleHolders
 	service dispatchenvoy.RoleReadClient
 }
 
@@ -41,16 +40,16 @@ func (h *leasedRoles) Read(ctx context.Context, authority string, body []byte) (
 	if err != nil {
 		return envoybus.RoleServiceAnswer{}, err
 	}
-	claim, err := h.claims.RoleClaim(ctx, contracts.RoleClaimKey(asked.Project, asked.Role))
-	if err != nil {
-		return envoybus.RoleServiceAnswer{}, err
-	}
+	held, err := h.holders.Holder(ctx, contracts.RoleClaimKey(asked.Project, asked.Role))
 	read := native.RoleLeaseRead{Result: native.LeaseResultNoLease}
-	if claim.HolderSessionID != "" {
+	switch {
+	case err == nil:
 		read = native.RoleLeaseRead{
-			Result: native.LeaseResultLease, HolderEpoch: max(claim.BoundEpoch, 1),
-			Holder: &native.RoleLeaseHolder{Session: claim.HolderSessionID, HolderState: native.HolderLive},
+			Result: native.LeaseResultLease, HolderEpoch: max(held.Epoch, 1),
+			Holder: &native.RoleLeaseHolder{Session: held.SessionID, HolderState: native.HolderLive},
 		}
+	case !errors.Is(err, dispatchenvoy.ErrNoRoleHolder):
+		return envoybus.RoleServiceAnswer{}, err
 	}
 	answer, err := native.EncodeRoleLeaseRead(read)
 	return envoybus.RoleServiceAnswer{Body: answer}, err

@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -133,9 +132,7 @@ func startExpiryPassRow(t *testing.T, name string, fake *clocktest.Fake, silent 
 	seedIssue(t, row.database, "T-1", nil)
 	row.held = startProcessWith(t, name, row.database, row.proxy.URL(), row.counter, func(client *envoybustest.Client, deps *Deps) {
 		row.client = client
-		holders := roleresolution.NewBuckets(client, roleresolution.Windows{})
-		deps.RoleHolders, deps.Sessions = holders, holders
-		*deps = withRoleService(*deps)
+		newRoster().serve(deps, client)
 		deps.KeptLanes = gatedLanes{KeptLaneReader: client, subject: keptExpiryNotices, gate: row.gate}
 		deps.Publisher = &probeHook{Publisher: deps.Publisher, probing: func() { row.probes.Add(1) }}
 	}, func(o *Outbox) {

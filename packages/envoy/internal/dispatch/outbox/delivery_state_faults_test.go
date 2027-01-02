@@ -406,7 +406,7 @@ func TestStateOnlyAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicat
 		return left
 	}
 	dyingRegistry, dyingCount := publishedCounter()
-	dying := wiredOutbox(t, database, client, client, broker)
+	dying := wiredOutbox(t, database, client, broker)
 	dying.deps.EventsPublished = dyingCount
 	stop := runOn(t, dying)
 	reader := testnats.Connect(t, url)
@@ -431,7 +431,7 @@ func TestStateOnlyAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicat
 		t.Fatal(err)
 	}
 	timers := clocktest.New(time.Time{})
-	standby := wiredOutbox(t, database, client, client, broker)
+	standby := wiredOutbox(t, database, client, broker)
 	standbyRegistry, standbyCount := publishedCounter()
 	standby.deps.EventsPublished = standbyCount
 	standby.clock = timers

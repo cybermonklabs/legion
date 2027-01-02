@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -22,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 // ampleBudget leaves a read all the time a loaded machine needs, in a test whose subject is not the
@@ -58,12 +58,6 @@ func requireUnsent(t *testing.T, deps Deps, state string, want map[string]int64)
 	}
 }
 
-type vacantRoleClaims struct{}
-
-func (vacantRoleClaims) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
-	return roleresolution.RoleClaim{}, nil
-}
-
 // Each event counts once under each kind of destination it owes before any batch has read it, while
 // its row records nothing owed, and the read writes nothing to the row. A batch whose every send
 // fails then records what the events owe, and the counts stay the same.
@@ -88,7 +82,7 @@ func TestTheBacklogIsTheSameBeforeAndAfterTheFirstRecord(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name   string
-		claims roleresolution.ClaimStore
+		claims RoleHolders
 		seed   func(*testing.T, *store.Store) []model.Event
 		want   map[string]int64
 	}{
@@ -101,12 +95,12 @@ func TestTheBacklogIsTheSameBeforeAndAfterTheFirstRecord(t *testing.T) {
 			want: map[string]int64{sendOwnerTopic: 50, sendSession: 50},
 		},
 		{name: "a live role's route", seed: routed(backlogAlice), want: map[string]int64{sendOwnerTopic: 50, sendRoleForward: 50}},
-		{name: "a vacant role's route", claims: vacantRoleClaims{}, seed: routed(backlogAlice), want: map[string]int64{sendOwnerTopic: 50, sendRoleForward: 50}},
-		{name: "the route of a role whose holder cannot be read", claims: unreadableRoleClaims{}, seed: routed(backlogAlice), want: map[string]int64{sendOwnerTopic: 50, sendRoleForward: 50}},
+		{name: "a vacant role's route", claims: unclaimedRoles, seed: routed(backlogAlice), want: map[string]int64{sendOwnerTopic: 50, sendRoleForward: 50}},
+		{name: "the route of a role whose holder cannot be read", claims: unreadableRoleHolders{}, seed: routed(backlogAlice), want: map[string]int64{sendOwnerTopic: 50, sendRoleForward: 50}},
 		{name: "the route of a role whose holder wrote the events", seed: routed(model.Actor{Kind: "session", ID: roleHolder}), want: map[string]int64{sendOwnerTopic: 50}},
 		{
 			name:   "the route of a role no claim can name",
-			claims: vacantRoleClaims{},
+			claims: unclaimedRoles,
 			seed: func(t *testing.T, database *store.Store) []model.Event {
 				return routedEvents(t, database, events.NewBroker(), "T-1", "-"+role, backlogAlice, 50)
 			},
@@ -128,7 +122,7 @@ func TestTheBacklogIsTheSameBeforeAndAfterTheFirstRecord(t *testing.T) {
 		},
 		{
 			name:   "a controller feed, which goes to no owner topic",
-			claims: vacantRoleClaims{},
+			claims: unclaimedRoles,
 			seed: func(t *testing.T, database *store.Store) []model.Event {
 				seedIssue(t, database, "TT-1", nil)
 				return []model.Event{appendFeedCopy(t, &roleRig{database: database, broker: events.NewBroker()}, backlogAlice)}
@@ -396,7 +390,7 @@ func TestAnIncompleteBacklogReadServesNoSample(t *testing.T) {
 	whole("the read after the lock", 3)
 
 	unreadable := deps
-	unreadable.RoleHolders = unreadableRoleClaims{}
+	unreadable.RoleHolders = unreadableRoleHolders{}
 	read.readAt(t.Context(), unreadable, fake.Now())
 	requireBacklogSample(t, registry, "a role read that decides an event", false, 4)
 	whole("the read after it answered", 4)
@@ -412,11 +406,11 @@ func servedBacklog(budget time.Duration) (*backlog, *metrics.Registry) {
 	return read, registry
 }
 
-type silentRoleClaims struct{}
+type silentRoleHolders struct{}
 
-func (silentRoleClaims) RoleClaim(ctx context.Context, _ string) (roleresolution.RoleClaim, error) {
+func (silentRoleHolders) Holder(ctx context.Context, _ string) (envoy.RoleHolder, error) {
 	<-ctx.Done()
-	return roleresolution.RoleClaim{}, ctx.Err()
+	return envoy.RoleHolder{}, ctx.Err()
 }
 
 // A person's event goes to its role whoever holds it, and a delivery to a role is owed whoever holds
@@ -440,7 +434,7 @@ func TestARoleReadThatDecidesNothingHidesNothing(t *testing.T) {
 			t.Fatalf("address the delivery to the role: %v", err)
 		}
 		deps := withHeldRoles(Deps{Store: database})
-		deps.RoleHolders = silentRoleClaims{}
+		deps.RoleHolders = silentRoleHolders{}
 		read, registry := servedBacklog(10 * time.Second)
 		read.readAt(t.Context(), deps, read.clock.Now())
 		requireBacklogSample(t, registry, "with the claim store silent", true, 0)
@@ -462,7 +456,7 @@ func TestARoleReadThatDecidesNothingHidesNothing(t *testing.T) {
 		database := storetest.Open(t)
 		routedEvents(t, database, events.NewBroker(), "T-1", "-reviewer", backlogAlice, 1)
 		deps := withHeldRoles(Deps{Store: database})
-		deps.RoleHolders = unreadableRoleClaims{}
+		deps.RoleHolders = unreadableRoleHolders{}
 		read, registry := servedBacklog(ampleBudget)
 		read.readAt(t.Context(), deps, read.clock.Now())
 		requireBacklogSample(t, registry, "with the claim unreadable", false, 1)
@@ -495,11 +489,11 @@ func TestTheBacklogCountsAMentionedRoleHolderOnce(t *testing.T) {
 	}
 }
 
-type slowRoleClaims struct{}
+type slowRoleHolders struct{}
 
-func (slowRoleClaims) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
+func (slowRoleHolders) Holder(context.Context, string) (envoy.RoleHolder, error) {
 	time.Sleep(time.Second)
-	return roleresolution.RoleClaim{}, nil
+	return envoy.RoleHolder{}, envoy.ErrNoRoleHolder
 }
 
 // One backlog read asks for each role's holder once, 16 side by side and no more: 40 claims of a
@@ -509,7 +503,7 @@ func TestABacklogReadAsksForSixteenHoldersAtOnce(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
 		deps := withHeldRoles(Deps{})
-		deps.RoleHolders = slowRoleClaims{}
+		deps.RoleHolders = slowRoleHolders{}
 		reader := newOwedReader(deps, nil)
 		names := make([]string, 40)
 		for index := range names {

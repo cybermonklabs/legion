@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func (r *roleRig) laterEvent(t *testing.T, key string, actor model.Actor) model.Event {
@@ -52,8 +51,8 @@ func TestAnOwnerOfTheStalledHoldersBatchIsReleasedBeforeTheBatchEnds(t *testing.
 	)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	rig := newRoleRigWithAckClock(t, clocktest.New(time.Time{}))
-	rig.claim(t, stalledRole, stalledHolder, roleresolution.SessionEntry{SelfSubscribed: true})
-	rig.claim(t, liveRole, liveHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	rig.roster.claim(stalledRole, stalledHolder)
+	rig.roster.claim(liveRole, liveHolder)
 	rig.narrowAgentCapture(t, liveHolder)
 	stalled := rig.receiver(t, stalledHolder)
 	live := rig.receiver(t, liveHolder)
@@ -86,7 +85,7 @@ func TestAnOwnersSecondEventDoesNotOvertakeItsFirstWhileItsForwardIsUnacknowledg
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	ack := clocktest.New(time.Time{})
 	rig := newRoleRigWithAckClock(t, ack)
-	rig.claim(t, stalledRole, stalledHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	rig.roster.claim(stalledRole, stalledHolder)
 	rig.narrowAgentCapture(t)
 	silent := rig.receiver(t, stalledHolder)
 	topic := subscribe(t, rig.conn, "notifications.dispatch.issue.*.*.message.created")
@@ -146,7 +145,7 @@ func TestAnEventCommittedWhileItsOwnerIsInFlightIsReadWhenThatOwnerIsBack(t *tes
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	ack, timers := clocktest.New(time.Time{}), clocktest.New(time.Time{})
 	rig := newRoleRigWithAckClock(t, ack)
-	rig.claim(t, stalledRole, stalledHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	rig.roster.claim(stalledRole, stalledHolder)
 	rig.narrowAgentCapture(t)
 	silent := rig.receiver(t, stalledHolder)
 	topic := subscribe(t, rig.conn, issueTopic)

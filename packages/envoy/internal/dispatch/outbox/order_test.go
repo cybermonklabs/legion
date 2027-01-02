@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
-	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -199,7 +198,7 @@ func holdsBackASessionRouteTheStreamRefuses(t *testing.T) {
 		})
 	}
 	first := write("first")
-	stop, retryNow := stageBlockedRetry(t, wiredOutbox(t, database, client, client, broker), first.ID, nil)
+	stop, retryNow := stageBlockedRetry(t, wiredOutbox(t, database, client, broker), first.ID, nil)
 	defer stop()
 	envoybustest.SetStreamSubjects(t, js, capturing.Subjects)
 	second, third := write("second"), write("third")
@@ -256,7 +255,7 @@ func holdsBackARoleHolderWhoseForwardIsNotAcknowledged(t *testing.T) {
 	ack := clocktest.New(time.Time{})
 	rig := newRoleRigWithAckClock(t, ack)
 	const role, holder = "reviewer", "S"
-	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+	rig.roster.claim(role, holder)
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	// The stream captures no agent subject until it is let capture them again, so nothing
 	// acknowledges a forward to S and the first event's send runs out of time. S is handed every
@@ -296,7 +295,7 @@ func holdsBackARoleHolderWhoseForwardIsNotAcknowledged(t *testing.T) {
 	topic := contracts.DispatchIssueSubject("TT", "T-1", first.Type)
 	topicAck := make(chan topicAnswer, 1)
 	publisher := reportTopicAck{Publisher: rig.client, result: topicAck}
-	outbox := wiredOutboxJudgedBy(t, rig.database, rig.client, publisher, rig.broker, roleresolution.Windows{Now: roleRigNow})
+	outbox := wiredOutboxHeldBy(t, rig.database, publisher, rig.broker, rig.roster)
 	stop, retryNow := stageBlockedRetry(t, outbox, first.ID, func() {
 		awaitTopicAck(t, topicAck, topic)
 		expireForwardAck(t, ack)
@@ -575,7 +574,7 @@ func keepsTheOrderOnTheSessionsOwnSubject(t *testing.T) {
 	rig.refuse(t, contracts.AgentTopicPrefix)
 	person := model.Actor{Kind: "user", ID: "alice"}
 	first := rig.write(t, person, "first, by a person")
-	stop, retryNow := stageBlockedRetry(t, wiredOutbox(t, rig.database, rig.client, rig.client, rig.broker), first.ID, nil)
+	stop, retryNow := stageBlockedRetry(t, wiredOutbox(t, rig.database, rig.client, rig.broker), first.ID, nil)
 	defer stop()
 	rig.captureAgain(t)
 	second := rig.write(t, person, "second, by a person")

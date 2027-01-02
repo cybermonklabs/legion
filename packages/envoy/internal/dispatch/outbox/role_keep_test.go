@@ -1,20 +1,18 @@
 package outbox
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -22,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 // keptCopies is every copy the stream holds on role's kept lane, in the order the drain walks
@@ -52,46 +48,31 @@ func keptCopies(t *testing.T, client *envoybustest.Client, role string) []contra
 	}
 }
 
-// roleClaimStub is a role-claim store and session reader with one claim and no session at all,
-// for a test that resolves a role without a NATS server: holder is the session the claim names,
-// empty for a role no session claims. Every session read answers "no record", which this build
-// judges session.Gone, so a claim this store names is always a lapsed one whose claim stands:
-// no resolution releases one (dispatch://INFRA-392).
-type roleClaimStub struct {
-	holder string
-	// seenAgo dates a record on the clock that judges it, when Holder reads it.
-	// Zero means there is no session record.
-	seenAgo time.Duration
-	windows roleresolution.Windows
+// soleHolder is a role service and a list of sessions with one holder, for a test that resolves a role
+// without a NATS server: holder holds every role, and is empty where nobody holds one. Its session is gone
+// unless it is running.
+type soleHolder struct {
+	holder  string
+	running bool
 }
 
-func liveClaim(holder string) roleClaimStub {
-	return roleClaimStub{holder: holder, seenAgo: time.Millisecond, windows: roleresolution.Windows{Now: roleRigNow}}
-}
+func liveClaim(holder string) soleHolder { return soleHolder{holder: holder, running: true} }
 
-// unclaimedRoles is the store in which no role is claimed.
-var unclaimedRoles = roleClaimStub{}
+var unclaimedRoles = soleHolder{}
 
-func (s roleClaimStub) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
-	return roleresolution.RoleClaim{HolderSessionID: s.holder}, nil
-}
-
-func (s roleClaimStub) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
-	if s.seenAgo == 0 {
-		return roleresolution.SessionEntry{}, natsgo.ErrKeyNotFound
+func (s soleHolder) Holder(context.Context, string) (envoy.RoleHolder, error) {
+	if s.holder == "" {
+		return envoy.RoleHolder{}, envoy.ErrNoRoleHolder
 	}
-	return roleresolution.SessionEntry{MachineID: "test-machine", UpdatedAt: s.windows.Now().Add(-s.seenAgo).UnixMilli()}, nil
+	return envoy.RoleHolder{SessionID: s.holder}, nil
 }
 
-func (s roleClaimStub) EntryState(entry roleresolution.SessionEntry) listenerwire.SessionState {
-	return s.windows.EntryState(entry)
+func (s soleHolder) Session(_ context.Context, sessionID string) (envoy.Session, error) {
+	if !s.running {
+		return envoy.Session{}, envoy.ErrNotFound
+	}
+	return envoy.Session{SessionID: sessionID, State: envoy.StateLive, LastSeen: roleRigNow().UnixMilli()}, nil
 }
-
-func (roleClaimStub) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
-	return roleresolution.SessionEntry{}
-}
-
-func (roleClaimStub) TTL() time.Duration { return 5 * time.Minute }
 
 // keptRoleEvent seeds an event of its own issue routed to role, for a test publisher with no NATS.
 func keptRoleEvent(t *testing.T, key, role string) (*store.Store, *events.Broker, model.Event) {
@@ -111,8 +92,8 @@ func keptRoleEvent(t *testing.T, key, role string) (*store.Store, *events.Broker
 // the kept lane: the route counts as reached, the batch sends nothing for it, and nothing is kept,
 // since a copy kept under such a token waits for a claim that cannot be made and expires unread. An
 // issue's route takes two such tokens (model.ParseRoute): one that begins with a hyphen, and one
-// longer than a new claim takes. Envoy's role service can hold a claim of the second that the role
-// bucket does not show, so there the service is asked.
+// longer than a new claim takes. Envoy's role service can have a holder of the second that
+// Dispatch's own read does not show, so there the service is asked.
 func TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept(t *testing.T) {
 	t.Parallel()
 	t.Run("a name that no claim takes", func(t *testing.T) {
@@ -137,7 +118,7 @@ func TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept(t *testing.T) {
 			t.Fatalf("the role service got %+v, want nothing for a role that no session can hold", asked)
 		}
 	})
-	t.Run("a name longer than the role bucket shows", func(t *testing.T) {
+	t.Run("a name longer than a new claim takes", func(t *testing.T) {
 		t.Parallel()
 		tooLong := strings.Repeat("r", 256)
 		database, broker, event := keptRoleEvent(t, "T-1", tooLong)
@@ -150,23 +131,6 @@ func TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept(t *testing.T) {
 			t.Fatalf("the role service got %d requests for event %d, want one for the role, whose holder it can know", len(asked), event.ID)
 		}
 	})
-}
-
-// claimUnder makes holder role's holder, registered with entry, as a session plugin's
-// registration does, and reports what failed rather than failing the test: it is called on the
-// goroutine the outbox publishes its keep on, where a t.Fatalf would end that goroutine alone.
-// roleRig.claim is this call made from a test's own goroutine. An entry naming no machine is
-// registered through test-machine, the listener the claim is made through, as every
-// registration names the listener it came through.
-func (r *roleRig) claimUnder(role, holder string, entry roleresolution.SessionEntry) error {
-	if _, _, err := r.registry.SetRole(holder, "test-machine", role, false); err != nil {
-		return fmt.Errorf("claim %s for %s: %w", role, holder, err)
-	}
-	entry.MachineID = cmp.Or(entry.MachineID, "test-machine")
-	if err := r.sessions.Put(holder, entry); err != nil {
-		return fmt.Errorf("register %s: %w", holder, err)
-	}
-	return nil
 }
 
 // handedNow is the forward a scan that has returned handed the holder, waited for until the test

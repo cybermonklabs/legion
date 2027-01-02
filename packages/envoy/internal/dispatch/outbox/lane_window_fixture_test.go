@@ -261,7 +261,7 @@ func laneSceneOn(t *testing.T, url string, conn *natsgo.Conn, proxy *testnats.Pr
 	database, broker := storetest.Open(t), events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	publisher := &laneRecordingPublisher{Publisher: client}
-	box := wiredOutbox(t, database, client, publisher, broker)
+	box := wiredOutbox(t, database, publisher, broker)
 	box.deps.LaneWindow = 200
 	registry := metrics.New()
 	box.deps.Windows = registry.NewCounter("envoy_dispatch_outbox_windows_total", "Lane runs by outcome")

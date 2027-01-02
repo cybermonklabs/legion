@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func copiesPerSubject(t *testing.T, rig *roleRig, session string) map[string]uint64 {
@@ -179,12 +178,12 @@ func TestACopyForASessionThatTheFormCannotNameStaysOnItsAgentSubjectWithOneWarni
 		}},
 		{"a role's forward", strings.Repeat("s", native.NativeSessionIDMaxBytes+1), func(t *testing.T, rig *roleRig, session string) model.Event {
 			t.Helper()
-			rig.claim(t, "reviewer", session, roleresolution.SessionEntry{SelfSubscribed: true})
+			rig.roster.claim("reviewer", session)
 			return rig.routedEvent(t, "T-1", "reviewer", alice)
 		}},
 		{"a role's forward that is too large whole", strings.Repeat("s", native.NativeSessionIDMaxBytes+1), func(t *testing.T, rig *roleRig, session string) model.Event {
 			t.Helper()
-			rig.claim(t, "reviewer", session, roleresolution.SessionEntry{SelfSubscribed: true})
+			rig.roster.claim("reviewer", session)
 			seedIssue(t, rig.database, "T-1", new("role:reviewer"))
 			return appendEvent(t, rig.database, rig.broker, model.Event{
 				IssueKey: new("T-1"), Type: "message.created", Actor: alice,

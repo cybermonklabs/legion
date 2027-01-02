@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 var errTopicTakesNothing = errors.New("the topic takes nothing")
@@ -58,17 +57,17 @@ func (w failingBusWindow) PublishAsync(item contracts.Envelope) <-chan error {
 type triedRig struct {
 	*servedRig
 	bus    *failingBus
-	claims *brokenClaims
+	claims *brokenHolders
 	ends   *[]rolesend.End
 	ahead  atomic.Int64
 }
 
 func newTriedRig(t *testing.T) *triedRig {
 	t.Helper()
-	rig := &triedRig{bus: &failingBus{}, claims: &brokenClaims{}}
+	rig := &triedRig{bus: &failingBus{}, claims: &brokenHolders{}}
 	rig.servedRig = newServedRig(t, func(deps *Deps) {
 		rig.bus.Publisher, deps.Publisher = deps.Publisher, rig.bus
-		rig.claims.ClaimStore, deps.RoleHolders = deps.RoleHolders, rig.claims
+		rig.claims.RoleHolders, deps.RoleHolders = deps.RoleHolders, rig.claims
 		rig.ends = capturedEnds(deps)
 		deps.clock = func() time.Time { return time.Now().Add(time.Duration(rig.ahead.Load())) }
 	})
@@ -219,7 +218,7 @@ func TestARoleMessageEndsAfterItsLimit(t *testing.T) {
 		const holder, past = "s-holder", 73 * time.Hour
 		rig := newTriedRig(t)
 		rig.exec(t, `update issues set route = $1 where key = $2`, "role:"+rig.route, servedIssue)
-		rig.claim(t, rig.route, "s-former", roleresolution.SessionEntry{SelfSubscribed: true})
+		rig.roster.claim(rig.route, "s-former")
 		rig.fail()
 		rig.listener.answer(holder, answersModeRefused)
 		comment := createdID(t, "the comment", dispatchAs(t, rig.handler, "POST", "/api/v1/issues/"+servedIssue+"/comments",
@@ -232,7 +231,7 @@ func TestARoleMessageEndsAfterItsLimit(t *testing.T) {
 			t.Fatal("the role's copy was not tried before the Retry")
 		}
 
-		rig.claim(t, rig.route, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+		rig.roster.claim(rig.route, holder)
 		rig.listener.answer(holder, answersOutage)
 		createdAttempt(t, "the Retry", dispatchAs(t, rig.handler, "POST", "/api/v1/comments/"+comment+"/deliveries",
 			map[string]any{"target": "session:" + holder, "delivery": "steer"}))
@@ -596,7 +595,7 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 		rig := newTriedRig(t)
 		const holder = "s-holder"
 		rig.exec(t, `update issues set route = $1 where key = $2`, "role:"+rig.route, servedIssue)
-		rig.claim(t, rig.route, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+		rig.roster.claim(rig.route, holder)
 		rig.listener.answer(holder, answersOutage)
 		comment := createdID(t, "the comment", dispatchAs(t, rig.handler, "POST", "/api/v1/issues/"+servedIssue+"/comments",
 			map[string]any{"body": "For the session.", "mentions": []map[string]any{{"target": "session:" + holder}}}))
@@ -611,7 +610,7 @@ func TestTheFirstTryIsWrittenOnce(t *testing.T) {
 	t.Run("no controller", func(t *testing.T) {
 		t.Parallel()
 		rig := newTriedRig(t)
-		rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+		rig.roster.claim(feedRole, feedHolder)
 		rig.told.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.SessionStopped})
 		feed := appendFeedCopy(t, rig.roleRig, model.Actor{Kind: "user", ID: "alice"})
 		rig.pass(t)

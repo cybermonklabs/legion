@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 var backlogAlice = model.Actor{Kind: "user", ID: "alice"}
@@ -152,14 +151,14 @@ func TestACopyBesideAMentionKeptForItsSessionsRoleIsNotOwed(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("record the owner's topics as reached: %v", err)
 	}
-	holders := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: newStandInListener(t, nil, map[string]string{role: reader})}
+	holders := standInRoles{listener: newStandInListener(t, nil, map[string]string{role: reader})}
 	recordHolderAtSend(t, database, comment, reader, new(int64(holders.listener.epochOf(role))))
 	counted := Deps{Store: database, RoleHolders: holders, Sessions: holders}
 	requireOldestOwed(t, counted, "before the batch", nil)
 	requireUnsent(t, counted, "before the batch", map[string]int64{})
 	unread := counted
-	unread.RoleHolders = unreadableRoleClaims{}
-	if got, err := OldestOwed(t.Context(), unread); got != nil || !errors.Is(err, errRoleBucketUnreachable) {
+	unread.RoleHolders = unreadableRoleHolders{}
+	if got, err := OldestOwed(t.Context(), unread); got != nil || !errors.Is(err, errRolesUnreachable) {
 		t.Errorf("with the role's holder unread the count answered %+v and %v, want the failed read alone", got, err)
 	}
 

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,36 +29,30 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/poolguard"
-	"github.com/sjawhar/envoy/roleresolution"
-	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
-	"github.com/sjawhar/envoy/sessiontiming"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // roleHolder is the session heldRoles names as every role's holder.
 const roleHolder = "role-holder"
 
-// heldRoles is a role-claim store and session reader for a test publisher with no NATS: every role
-// is claimed by roleHolder, a live self-subscribed session, so a role route is forwarded to it with
-// a Request that the test publisher answers. It judges that session on the package's own windows,
-// as roles.Buckets does (roles.Windows).
-type heldRoles struct{ roleresolution.Windows }
+// heldRoles is a role service and a list of sessions for a test publisher with no NATS: roleHolder holds
+// every role and is live, so a role route is forwarded to it with a Request that the test publisher answers.
+type heldRoles struct{}
 
-func (heldRoles) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
-	return roleresolution.RoleClaim{HolderSessionID: roleHolder}, nil
+func (heldRoles) Holder(context.Context, string) (envoy.RoleHolder, error) {
+	return envoy.RoleHolder{SessionID: roleHolder}, nil
 }
 
-func (r heldRoles) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
-	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: r.Now().UnixMilli()}, nil
+func (heldRoles) Session(_ context.Context, sessionID string) (envoy.Session, error) {
+	return envoy.Session{SessionID: sessionID, State: envoy.StateLive, LastSeen: roleRigNow().UnixMilli()}, nil
 }
 
-func (heldRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
-	return roleresolution.SessionEntry{}
+func liveHolder(sessionID string) heldRole {
+	return heldRole{RoleHolder: envoy.RoleHolder{SessionID: sessionID}, session: envoy.Session{SessionID: sessionID, State: envoy.StateLive}}
 }
 
 func withHeldRoles(deps Deps) Deps {
-	held := heldRoles{Windows: roleresolution.Windows{Now: roleRigNow}}
-	deps.RoleHolders, deps.Sessions = held, held
+	deps.RoleHolders, deps.Sessions = heldRoles{}, heldRoles{}
 	if deps.RoleSender == nil {
 		deps.RoleSender = heldRoleSends{deps.Publisher}
 	}
@@ -67,26 +62,23 @@ func withHeldRoles(deps Deps) Deps {
 	return deps
 }
 
-// errRoleBucketUnreachable is what unreadableRoleClaims answers every read of a claim with.
-var errRoleBucketUnreachable = errors.New("the role bucket is unreachable")
+var errRolesUnreachable = errors.New("the role service does not answer")
 
-// unreadableRoleClaims is a role-claim store whose every read of a claim fails, the shape of a
-// role bucket the outbox cannot reach: the resolution answers a read error, and the role
-// destination it resolves stays pending with nothing sent (roles.ResolveHolder, forwardOf).
-type unreadableRoleClaims struct{}
+// unreadableRoleHolders fails every read of a role's holder, so the role destination it decides stays
+// pending with nothing sent.
+type unreadableRoleHolders struct{}
 
-func (unreadableRoleClaims) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
-	return roleresolution.RoleClaim{}, errRoleBucketUnreachable
+func (unreadableRoleHolders) Holder(context.Context, string) (envoy.RoleHolder, error) {
+	return envoy.RoleHolder{}, errRolesUnreachable
 }
 
 // roleRig is a real NATS server whose stream captures agent subjects, the outbox's client on it,
-// the role and session registries a session plugin registers through, and a migrated database.
+// who holds each role, and a migrated database.
 type roleRig struct {
 	url      string
 	client   *envoybustest.Client
 	conn     *natsgo.Conn
-	registry *roleresolutiontest.Registry
-	sessions *roleresolutiontest.SessionRegistry
+	roster   *roleRoster
 	database *store.Store
 	broker   *events.Broker
 }
@@ -136,90 +128,20 @@ func crossDeadline(fake *clocktest.Fake, deadline time.Time, before func()) {
 func roleRigNow() time.Time { return fixtureTime }
 
 // newRoleRigOn is a roleRig on the server at url, with client as the outbox's client and conn as
-// the test's own connection, which the registries write through. conn is marked as a fixture's
-// (bustest.Fixture), so the registries create their buckets.
+// the test's own connection.
 func newRoleRigOn(t *testing.T, url string, client *envoybustest.Client, conn *natsgo.Conn) *roleRig {
 	t.Helper()
-	envoybustest.Fixture(conn)
-	registry := roleresolutiontest.OpenRoleRegistry(t, conn)
-	sessions := roleresolutiontest.OpenSessionRegistry(t, conn, roleresolutiontest.WithSessionClock(roleRigNow))
-	return &roleRig{url: url, client: client, conn: conn, registry: registry, sessions: sessions,
+	return &roleRig{url: url, client: client, conn: conn, roster: newRoster(),
 		database: storetest.Open(t), broker: events.NewBroker()}
 }
 
 func (r *roleRig) deps() Deps {
-	holders := roleresolution.NewBuckets(r.client, roleresolution.Windows{Now: roleRigNow})
-	return Deps{Store: r.database, Publisher: r.client, Broker: r.broker, RoleHolders: holders, Sessions: holders,
+	return Deps{Store: r.database, Publisher: r.client, Broker: r.broker, RoleHolders: r.roster, Sessions: r.roster,
 		KeptLanes: r.client, RoleSender: r.roleService(r.client), Undelivered: nobodyTold{}}
 }
 
 func (r *roleRig) roleService(publisher Publisher) *rigRoleSends {
-	return &rigRoleSends{publisher: publisher, holders: roleresolution.NewBuckets(r.client, roleresolution.Windows{Now: roleRigNow})}
-}
-
-// claim makes holder role's holder, registered with entry, as a session plugin's registration
-// does (claimUnder), and fails the test when that did not come off.
-func (r *roleRig) claim(t *testing.T, role, holder string, entry roleresolution.SessionEntry) {
-	t.Helper()
-	if err := r.claimUnder(role, holder, entry); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// claimRegisteredAt makes holder role's holder with a session record whose last registration is
-// age old: unresponsive past session.LiveWindow and gone past session.GoneHorizon, which is what
-// the resolution judges it by. The record goes to the session bucket directly, since the
-// registry stamps every entry it writes with now, and it is written now, so the bucket holds it
-// whatever its registration says.
-func (r *roleRig) claimRegisteredAt(t *testing.T, role, holder string, age time.Duration) {
-	t.Helper()
-	if _, _, err := r.registry.SetRole(holder, "test-machine", role, false); err != nil {
-		t.Fatalf("claim %s for %s: %v", role, holder, err)
-	}
-	r.registeredAt(t, holder, age)
-}
-
-func (r *roleRig) registeredAt(t *testing.T, holder string, age time.Duration) {
-	t.Helper()
-	record, err := json.Marshal(roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: roleRigNow().Add(-age).UnixMilli()})
-	if err != nil {
-		t.Fatalf("encode the record of %s: %v", holder, err)
-	}
-	kv, err := r.sessionBucket(t)
-	if err != nil {
-		t.Fatalf("open the session bucket: %v", err)
-	}
-	if _, err := kv.Put(holder, record); err != nil {
-		t.Fatalf("register %s as last seen %s ago: %v", holder, age, err)
-	}
-}
-
-// sessionBucket is the session bucket on the test's own connection, which these tests read and
-// write records through.
-func (r *roleRig) sessionBucket(t *testing.T) (natsgo.KeyValue, error) {
-	t.Helper()
-	js, err := r.conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	return js.KeyValue(envoybustest.SessionBucket)
-}
-
-// roleClaim is role's claim as the role bucket holds it now.
-func (r *roleRig) roleClaim(t *testing.T, role string) roleresolution.RoleClaim {
-	t.Helper()
-	claim, err := r.registry.RoleClaim(context.Background(), role)
-	if err != nil {
-		t.Fatalf("read %s's claim: %v", role, err)
-	}
-	return claim
-}
-
-func (r *roleRig) release(t *testing.T, role, holder string) {
-	t.Helper()
-	if _, err := r.registry.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, roleresolutiontest.RoleReleaseAuthority{Force: true}, nil); err != nil {
-		t.Fatalf("release %s's claim of %s: %v", holder, role, err)
-	}
+	return &rigRoleSends{publisher: publisher, roster: r.roster}
 }
 
 // countingDeps is the rig's dependencies with the outbox's two counters on a registry of its own,
@@ -541,7 +463,7 @@ func TestARoleRouteWhoseHolderIsTheActorIsPublishedWithoutAForward(t *testing.T)
 	t.Parallel()
 	rig := newRoleRig(t)
 	const role, holder = "reviewer", "ses_actor"
-	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+	rig.roster.claim(role, holder)
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "session", ID: holder})
 	if _, err := rig.database.Pool.Exec(context.Background(), `update events set notify = true where id = $1`, event.ID); err != nil {
 		t.Fatalf("mark the event to notify: %v", err)
@@ -637,7 +559,8 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 func TestAForwardHeldByItsHoldersResolutionIsAWaitNotAFailure(t *testing.T) {
 	rig := newRoleRig(t)
 	seedProject(t, rig.database)
-	rig.claimRegisteredAt(t, feedRole, feedHolder, sessiontiming.LiveWindow+time.Minute)
+	rig.roster.claim(feedRole, feedHolder)
+	rig.roster.silent(feedHolder)
 	rig.silent(t, contracts.LegacyAgentSubject(feedHolder))
 	event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
 	deps, registry := rig.countingDeps(t)
@@ -675,7 +598,7 @@ func TestARoleCopyToTheHolderWhoseOwnMentionFailedCarriesTheMentionsKey(t *testi
 	ctx := poolguard.WithTransactionTracking(context.Background())
 	rig := newRoleRig(t)
 	const role, holder, target = "reviewer", "s1", "session:s1"
-	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+	rig.roster.claim(role, holder)
 	deps, service := rig.deps(), rig.roleService(rig.client)
 	deps.RoleSender = service
 	route := "role:" + role
@@ -743,7 +666,7 @@ func TestAWaitingRoleForwardHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 	holderSubject := contracts.LegacyAgentSubject(holder)
 
 	rig := newRoleRig(t)
-	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+	rig.roster.claim(role, holder)
 	rig.silent(t, roleTopic)
 	recv := rig.receiver(t, holder)
 
@@ -931,7 +854,7 @@ func TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce(t *testing.
 	) {
 		t.Helper()
 		rig = newRoleRig(t)
-		rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+		rig.roster.claim(role, holder)
 		rig.silent(t, roleTopic)
 		pinned = rig.receiver(t, holder)
 		other = rig.receiver(t, bystander)

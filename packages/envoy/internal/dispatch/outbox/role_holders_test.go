@@ -9,14 +9,11 @@ import (
 	"reflect"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/roleservicetest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
-	"github.com/sjawhar/envoy/roleresolution"
-	"github.com/sjawhar/envoy/sessiontiming"
 )
 
 type toldLeases struct {
@@ -84,14 +81,13 @@ func TestEachReadAnswerIsReadAsItIsMeant(t *testing.T) {
 	for _, row := range []struct {
 		name, example string
 		err           error
-		registered    string
-		seen          time.Duration
+		stands        func(*roleRoster)
 		state, holder string
 		waits         bool
 	}{
-		{name: "a live holder", example: "a lease a live holder's client instance holds", registered: "ses_a", state: "routed", holder: "ses_a"},
-		{name: "a silent holder", example: "a lease an unresponsive holder holds whose connections sent no instance id", registered: "ses_b", seen: sessiontiming.LiveWindow + time.Minute, state: "will_keep", holder: "ses_b"},
-		{name: "a holder that is gone", example: "a lease a gone holder with no presence still holds", registered: "ses_a", seen: roleresolution.GoneHorizon + time.Minute, state: "will_keep"},
+		{name: "a live holder", example: "a lease a live holder's client instance holds", stands: func(roster *roleRoster) { roster.live("ses_a") }, state: "routed", holder: "ses_a"},
+		{name: "a silent holder", example: "a lease an unresponsive holder holds whose connections sent no instance id", stands: func(roster *roleRoster) { roster.silent("ses_b") }, state: "will_keep", holder: "ses_b"},
+		{name: "a holder that is gone", example: "a lease a gone holder with no presence still holds", stands: func(roster *roleRoster) { roster.gone("ses_a") }, state: "will_keep"},
 		{name: "a lease without a holder", example: "a released lease has no holder and the epoch of its last holder", state: "will_keep"},
 		{name: "no lease", example: "a role that nobody has claimed, ever or since its leases were lost, or whose holder's session the caller may not see in a project it sees", state: "will_keep"},
 		{name: "unavailable", example: "an unavailable read, to ask again after a second", state: "unknown", waits: true},
@@ -106,8 +102,8 @@ func TestEachReadAnswerIsReadAsItIsMeant(t *testing.T) {
 				body = leaseReadExample(t, row.example)
 			}
 			leases.tell(body, row.err)
-			if row.registered != "" {
-				rig.registeredAt(t, row.registered, row.seen)
+			if row.stands != nil {
+				row.stands(rig.roster)
 			}
 			event := rig.event(t)
 			written, err := SelectWriteDestinations(t.Context(), t.Context, deps, []int64{event.ID})

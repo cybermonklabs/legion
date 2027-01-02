@@ -4,14 +4,11 @@ package outbox
 //ci:reads packages/envoy/internal/dispatch/outbox/publishorder/publish_order_delivery.qnt TestTheOutboxKeepsTheModelsDeliveryPaths imports it through the replay modules
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -27,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -34,9 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/modelreplay"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const (
@@ -240,16 +237,19 @@ type deliveryModelRoles struct {
 	sessions atomic.Int32
 }
 
-func (r *deliveryModelRoles) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
+func (r *deliveryModelRoles) Holder(context.Context, string) (envoy.RoleHolder, error) {
 	r.reads.Add(1)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return roleresolution.RoleClaim{HolderSessionID: r.holder}, nil
+	if r.holder == "" {
+		return envoy.RoleHolder{}, envoy.ErrNoRoleHolder
+	}
+	return envoy.RoleHolder{SessionID: r.holder}, nil
 }
 
-func (r *deliveryModelRoles) Holder(ctx context.Context, holder string) (roleresolution.SessionEntry, error) {
+func (r *deliveryModelRoles) Session(ctx context.Context, sessionID string) (envoy.Session, error) {
 	r.sessions.Add(1)
-	return r.heldRoles.Holder(ctx, holder)
+	return r.heldRoles.Session(ctx, sessionID)
 }
 
 func (r *deliveryModelRoles) claim() {
@@ -291,7 +291,7 @@ func newDeliveryModelReplay(t *testing.T, mode string, seen map[string]int) *del
 	r := &deliveryModelReplay{
 		t: t, database: storetest.Open(t), broker: events.NewBroker(), mode: mode, seen: seen, role: "reviewer",
 		publisher: &deliveryModelPublisher{handed: make(chan *deliveryModelSend, 100), events: map[string]int{}},
-		roles:     &deliveryModelRoles{heldRoles: heldRoles{Windows: roleresolution.Windows{Now: roleRigNow}}},
+		roles:     &deliveryModelRoles{},
 		written:   map[int]model.Event{}, flights: map[orderModelCopy]*deliveryModelSend{},
 		identities: map[string]string{}, stored: map[string]bool{},
 		documents: map[string]string{}, topics: map[int]string{}, answered: map[int]time.Time{},
@@ -539,79 +539,55 @@ func (r *deliveryModelReplay) configureMailbox() {
 	listener := newStandInListener(r.t, map[string]string{deliveryHolder: answersStored}, nil)
 	r.mailbox, r.intents = listener.lanes, map[int]model.DeliveryIntent{}
 	r.publisher.httpEvents = map[string]int64{}
-	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		body, err := io.ReadAll(request.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
+	handed := map[string]*deliveryModelSend{}
+	listener.Before(func(ctx context.Context, call envoytest.Call) error {
+		if call.Ask != envoytest.AskStore {
+			return nil
 		}
-		var send *deliveryModelSend
-		if request.URL.Path == "/v1/messages/send" {
-			var input listenerwire.SendRequest
-			if err := json.Unmarshal(body, &input); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
+		r.publisher.mu.Lock()
+		eventID, ok := r.publisher.httpEvents[call.Send.Key]
+		r.publisher.mu.Unlock()
+		if !ok {
+			return errors.New("a send names no committed model intent")
+		}
+		key := contracts.AgentSendDedupeKey(call.Send.Session, call.Send.Key)
+		send := &deliveryModelSend{
+			item:    contracts.Envelope{SourceEventID: fmt.Sprint(eventID), DedupeKey: key, Payload: call.Send.Payload},
+			subject: call.Send.Subject, msgID: key, kind: "http",
+			answer: make(chan error, 1), accept: make(chan struct{}), stored: make(chan struct{}),
+		}
+		r.publisher.mu.Lock()
+		handed[call.Send.EventID] = send
+		r.publisher.mu.Unlock()
+		r.publisher.handSend(send)
+		select {
+		case <-send.accept:
+			return nil
+		case err := <-send.answer:
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	listener.Landed(func(ctx context.Context, landed envoytest.Send) error {
+		if err := listener.landed(ctx, landed); err != nil {
+			return err
+		}
+		r.publisher.mu.Lock()
+		send := handed[landed.EventID]
+		r.publisher.mu.Unlock()
+		close(send.stored)
+		select {
+		case err := <-send.answer:
+			if err != nil {
+				return fmt.Errorf("%w: %w", envoytest.Unacknowledged(), err)
 			}
-			r.publisher.mu.Lock()
-			eventID, ok := r.publisher.httpEvents[input.IdempotencyKey]
-			r.publisher.mu.Unlock()
-			if !ok {
-				http.Error(w, "an HTTP send names no committed model intent", http.StatusBadRequest)
-				return
-			}
-			key := contracts.AgentSendDedupeKey(input.TargetSession, input.IdempotencyKey)
-			send = &deliveryModelSend{
-				item:    contracts.Envelope{SourceEventID: fmt.Sprint(eventID), DedupeKey: key, Payload: string(body)},
-				subject: contracts.LegacyAgentSubject(input.TargetSession), msgID: key, kind: "http",
-				answer: make(chan error, 1), accept: make(chan struct{}), stored: make(chan struct{}),
-			}
-			r.publisher.handSend(send)
-			select {
-			case <-send.accept:
-			case err := <-send.answer:
-				http.Error(w, fmt.Sprint(err), http.StatusServiceUnavailable)
-				return
-			case <-request.Context().Done():
-				return
-			}
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
 		}
-		upstream, err := http.NewRequestWithContext(request.Context(), request.Method, listener.url+request.URL.RequestURI(), bytes.NewReader(body))
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		upstream.Header = request.Header.Clone()
-		response, err := http.DefaultClient.Do(upstream)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		defer response.Body.Close()
-		reply, err := io.ReadAll(response.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		if send != nil {
-			close(send.stored)
-			select {
-			case err := <-send.answer:
-				if err != nil {
-					http.Error(w, err.Error(), http.StatusServiceUnavailable)
-					return
-				}
-			case <-request.Context().Done():
-				return
-			}
-		}
-		for name, values := range response.Header {
-			w.Header()[name] = values
-		}
-		w.WriteHeader(response.StatusCode)
-		_, _ = w.Write(reply)
-	}))
-	r.t.Cleanup(front.Close)
-	handler, background := relayAPI(r.t, r.database, r.broker, front.URL)
+	})
+	handler, background := relayAPI(r.t, r.database, r.broker, listener.Envoy)
 	r.handler, r.box.deps.Intents = handler, background.RelayIntent
 }
 
@@ -701,13 +677,9 @@ func (r *deliveryModelReplay) copyOf(send *deliveryModelSend) (orderModelCopy, e
 	case "http":
 		copy.To = deliveryHTTP
 		intent, ok := r.intents[copy.Event]
-		var request listenerwire.SendRequest
-		if err := json.Unmarshal([]byte(send.item.Payload), &request); err != nil {
-			return copy, err
-		}
-		if !ok || request.TargetSession != deliveryHolder || request.IdempotencyKey != intent.DedupeID ||
+		if !ok || contracts.SubjectSession(send.subject) != deliveryHolder ||
 			send.item.DedupeKey != contracts.AgentSendDedupeKey(deliveryHolder, intent.DedupeID) {
-			return copy, errors.New("the mailbox HTTP send changed its committed intent or target")
+			return copy, errors.New("the mailbox send changed its committed intent or target")
 		}
 	case "role":
 		copy.To = deliveryRole
@@ -810,9 +782,9 @@ func (r *deliveryModelReplay) store(copy orderModelCopy, state deliveryModelStat
 	}
 	if copy.To == deliveryHTTP {
 		close(send.accept)
-		testwait.Receive(r.t, "the actual mailbox HTTP storage", send.stored)
+		testwait.Receive(r.t, "the actual mailbox storage of the send", send.stored)
 		if countOfCopies(r.mailbox.of(deliveryHolder), sendOf(r.intents[copy.Event].DedupeID)) != 1 {
-			return errors.New("the HTTP send did not store exactly one actual mailbox copy")
+			return errors.New("the send did not store exactly one actual mailbox copy")
 		}
 		r.log = append(r.log, deliveryModelMessage{Copy: copy})
 		return nil
@@ -1163,47 +1135,21 @@ func TestTheDeliveryReplayRejectsStoragePastARefusedSend(t *testing.T) {
 
 func replayDeliveryHTTP(t *testing.T, trace modelreplay.Trace) {
 	listener := newStandInListener(t, map[string]string{deliveryHolder: answersStored}, nil)
-	upstream := listener.url
 	var dropped atomic.Bool
 	accepted := make(chan struct{})
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	defer unblock()
-	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		request, err := http.NewRequestWithContext(r.Context(), r.Method, upstream+r.URL.RequestURI(), r.Body)
-		if err != nil {
-			t.Error(err)
-			w.WriteHeader(http.StatusBadGateway)
-			return
-		}
-		request.Header = r.Header.Clone()
-		response, err := http.DefaultClient.Do(request)
-		if err != nil {
-			t.Error(err)
-			w.WriteHeader(http.StatusBadGateway)
-			return
-		}
-		defer response.Body.Close()
-		body, err := io.ReadAll(response.Body)
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		if r.URL.Path == "/v1/messages/send" && dropped.CompareAndSwap(false, true) {
-			close(accepted)
-			<-release
-			panic(http.ErrAbortHandler)
-		}
-		for name, values := range response.Header {
-			w.Header()[name] = values
-		}
-		w.WriteHeader(response.StatusCode)
-		_, _ = w.Write(body)
-	}))
-	t.Cleanup(front.Close)
 	t.Cleanup(unblock)
-	listener.url = front.URL
+	listener.Landed(func(ctx context.Context, send envoytest.Send) error {
+		if err := listener.landed(ctx, send); err != nil || !dropped.CompareAndSwap(false, true) {
+			return err
+		}
+		close(accepted)
+		<-release
+		return envoytest.Unacknowledged()
+	})
 	rig := newRelayRig(t, listener)
 	timers := clocktest.New(time.Now())
 	var intent model.DeliveryIntent

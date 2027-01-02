@@ -11,9 +11,9 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const forwardAnswerBound = 5 * time.Second
@@ -26,7 +26,7 @@ func (s heldRoleSends) Send(ctx context.Context, request rolesend.Request) roles
 
 type rigRoleSends struct {
 	publisher Publisher
-	holders   *roleresolution.Buckets
+	roster    *roleRoster
 
 	mu    sync.Mutex
 	asked []rolesend.Request
@@ -36,16 +36,19 @@ func (s *rigRoleSends) Send(ctx context.Context, request rolesend.Request) roles
 	s.mu.Lock()
 	s.asked = append(s.asked, request)
 	s.mu.Unlock()
-	return answerAsService(ctx, Deps{Publisher: s.publisher, RoleHolders: s.holders, Sessions: s.holders}, request)
+	return answerAsService(ctx, Deps{Publisher: s.publisher, RoleHolders: s.roster, Sessions: s.roster}, request)
 }
 
 func answerAsService(ctx context.Context, deps Deps, request rolesend.Request) rolesend.Answer {
-	held, err := roleresolution.ResolveHolder(ctx, deps.RoleHolders, deps.Sessions, request.Role)
+	held, err := readClaim(ctx, deps, request.Role)
+	if err == nil {
+		held, err = readHolder(ctx, deps, held)
+	}
 	switch {
 	case err != nil:
 		return rolesend.Answer{Outcome: rolesend.Unavailable}
-	case held.State == roleresolution.Live:
-		return forwardAsService(ctx, deps.Publisher, held.Holder, request)
+	case held.session.State == envoy.StateLive:
+		return forwardAsService(ctx, deps.Publisher, held.SessionID, request)
 	case request.ConnectedOnly:
 		return rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.SessionStopped}
 	}

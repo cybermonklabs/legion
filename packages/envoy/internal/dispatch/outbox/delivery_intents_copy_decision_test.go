@@ -19,13 +19,13 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 // An issue routed to a role no session holds keeps the route's copy of a new comment for that
@@ -163,7 +163,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			if route == nil || route.postIntentComment == "" {
 				t.Fatalf("the event's destinations hold no route copy decided by the comment's intents: %+v", to.list)
 			}
-			route.forward = eventRoleForward(batched, role, roleResolution{resolution: roleresolution.Resolution{State: roleresolution.Unclaimed}, at: time.Now()})
+			route.forward = eventRoleForward(batched, role, roleResolution{at: time.Now()})
 			if route.forward.service == nil || route.forward.service.role != role {
 				t.Fatalf("the route's forward for an unclaimed role is %+v, want one through the role service", route.forward)
 			}
@@ -289,17 +289,17 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 					t.Fatalf("arrange that %s: %v", row.name, err)
 				}
 			}
-			holders := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: newStandInListener(t, nil, row.others)}
+			holders := standInRoles{listener: newStandInListener(t, nil, row.others)}
 			deps := Deps{Store: database, RoleSender: &toldRoles{}, RoleHolders: holders, Sessions: holders}
-			resolution := roleresolution.Resolution{State: roleresolution.Unclaimed}
+			var held heldRole
 			if row.holder != "" {
-				resolution = roleresolution.Resolution{State: roleresolution.Live, Holder: row.holder}
+				held = liveHolder(row.holder)
 			}
 			decide := func() (sendState, *chainSend) {
 				t.Helper()
 				send := &chainSend{event: &batchEvent{pendingEvent: pendingEvent{event: event}}, dest: destination{subject: subjectnamestest.RoleTopic(role), role: role,
 					postIntentComment: comment, postIntentTargets: targets,
-					forward: eventRoleForward(&batchEvent{pendingEvent: pendingEvent{event: event}}, role, roleResolution{resolution: resolution, at: time.Now()})}}
+					forward: eventRoleForward(&batchEvent{pendingEvent: pendingEvent{event: event}}, role, roleResolution{held: held, at: time.Now()})}}
 				state, err := decideIntentCopy(t.Context(), deps, send)
 				if err != nil {
 					t.Fatalf("decide the role's copy: %v", err)
@@ -479,7 +479,7 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 				}
 			}
 			run(row.arrange)
-			holders := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: newStandInListener(t, nil, map[string]string{"other": next})}
+			holders := standInRoles{listener: newStandInListener(t, nil, map[string]string{"other": next})}
 			if row.holds {
 				holders.listener.moveRole("other", reader)
 			}
@@ -565,7 +565,7 @@ func TestARolesCopyCarriesTheKeyOfALostMentionForTheSessionsThatMayHaveIt(t *tes
 				t.Fatalf("record the lost answer: %v", err)
 			}
 			recordHolderAtSend(t, database, comment, row.heldAtSend, new(int64(1)))
-			holders := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: newStandInListener(t, nil, map[string]string{"other": "s-next"})}
+			holders := standInRoles{listener: newStandInListener(t, nil, map[string]string{"other": "s-next"})}
 			skip, keys, err := decideRoleIntentCopy(t.Context(), Deps{Store: database, RoleSender: &toldRoles{}, RoleHolders: holders, Sessions: holders},
 				comment, event.ID, "legion-t-t-1-planner", row.holder, []string{other}, nil)
 			if err != nil || skip {
@@ -593,12 +593,12 @@ type recordedSessions struct {
 	err   error
 }
 
-func (s recordedSessions) Holder(ctx context.Context, session string) (roleresolution.SessionEntry, error) {
-	entry, err := s.standInRoles.Holder(ctx, session)
+func (s recordedSessions) Session(ctx context.Context, sessionID string) (envoy.Session, error) {
+	session, err := s.standInRoles.Session(ctx, sessionID)
 	if s.takes != nil {
-		entry.Capabilities = s.takes
+		session.Capabilities = s.takes
 	}
-	return entry, cmp.Or(s.err, err)
+	return session, cmp.Or(s.err, err)
 }
 
 // toldRoles stands in for the role service. It answers each send with what the test told it, in turn,
@@ -799,10 +799,10 @@ func TestTheRoleHoldersCopyDoesNotWaitForAnAbandonedUnpinnedMention(t *testing.T
 					state, session, abandoned, pastWindow, hasIntent)
 			}
 			listener := newStandInListener(t, map[string]string{holder: answersStored}, map[string]string{role: holder})
-			holders := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: listener}
+			holders := standInRoles{listener: listener}
 			deps := Deps{Store: database, RoleHolders: holders, Sessions: holders}
 			resolved, err := resolveRole(ctx, deps, role)
-			if err != nil || resolved.Holder != holder {
+			if err != nil || resolved.SessionID != holder {
 				t.Fatalf("the role resolves to %+v (%v), want holder %q", resolved, err, holder)
 			}
 			if skip, key, err := decidePostIntentCopy(ctx, deps, comment, eventID, holder, []string{target}, nil); err != nil || skip || key != wantKey {
@@ -921,10 +921,10 @@ func TestAnUndecidedCopyWaitsForTheRetryOfARoleItsSessionMayHold(t *testing.T) {
 			if row.holder != "" {
 				holders[role] = row.holder
 			}
-			claims := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: newStandInListener(t, nil, holders)}
+			claims := standInRoles{listener: newStandInListener(t, nil, holders)}
 			deps := Deps{Store: database, RoleSender: &toldRoles{}, RoleHolders: claims, Sessions: claims}
 			if row.unreadable {
-				deps.RoleHolders = unreadableRoleClaims{}
+				deps.RoleHolders = unreadableRoleHolders{}
 			}
 			if row.unrecorded {
 				deps.Sessions = recordedSessions{standInRoles: claims, err: errors.New("the session's record does not answer")}
@@ -1011,7 +1011,7 @@ func TestAnUndecidedCopyGoesUnderTheKeyOfItsOwnEventsFailedMention(t *testing.T)
 					t.Fatalf("arrange %s: %v", row.name, err)
 				}
 			}
-			claims := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: newStandInListener(t, nil, map[string]string{role: other})}
+			claims := standInRoles{listener: newStandInListener(t, nil, map[string]string{role: other})}
 			loaded, err := loadMentionAttempts(t.Context(), database.Pool, []string{comment}, nil)
 			if err != nil {
 				t.Fatalf("load the comment's attempts: %v", err)

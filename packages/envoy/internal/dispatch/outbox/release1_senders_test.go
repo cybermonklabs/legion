@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const (
@@ -842,16 +841,14 @@ func TestALaterReleasesAttemptEndsNoSessionsCopy(t *testing.T) {
 			deps := rig.deps(t)
 			deps.Publisher = publisher
 			if row.lapsed {
-				holder := roleClaimStub{
-					holder: bound, seenAgo: 2 * roleresolution.GoneHorizon, windows: roleresolution.Windows{Now: roleRigNow},
-				}
+				holder := soleHolder{holder: bound}
 				deps.RoleHolders, deps.Sessions = holder, holder
-				resolved, err := roleresolution.ResolveHolder(context.Background(), deps.RoleHolders, deps.Sessions, mentioned)
+				held, err := resolveRole(t.Context(), deps, mentioned)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if resolved.State != roleresolution.Lapsed || resolved.Holder != bound {
-					t.Fatalf("the role resolved to state %q and holder %q, want lapsed with holder %q", resolved.State, resolved.Holder, bound)
+				if !held.vacant() || held.SessionID != bound {
+					t.Fatalf("the role resolved to %+v, want its holder %q gone", held, bound)
 				}
 			}
 			stop, atRest := runResting(t, New(deps), clocktest.New(time.Time{}))

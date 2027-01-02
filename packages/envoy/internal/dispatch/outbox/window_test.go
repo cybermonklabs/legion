@@ -463,7 +463,7 @@ func TestABacklogPublishedAcrossANATSOutageKeepsItsOrder(t *testing.T) {
 	proxy.Cut()
 	waitFor(t, "the outbox's client reading disconnected", func() bool { return !client.Connected() })
 	timers := clocktest.New(time.Time{})
-	outbox := wiredOutbox(t, database, client, client, broker)
+	outbox := wiredOutbox(t, database, client, broker)
 	outbox.clock = timers
 	standby := make(chan struct{}, 1)
 	setBeforeStandbyWait(t, outbox, notify(standby))
@@ -675,7 +675,7 @@ func TestABatchCutOffInFlightKeepsItsOrder(t *testing.T) {
 					firsts = append(firsts, proxy.Withhold(contracts.DispatchIssueSubject("TT", fmt.Sprintf("TT-%d", number), "message.created"), ""))
 				}
 			}
-			box := wiredOutbox(t, database, client, publisher, broker)
+			box := wiredOutbox(t, database, publisher, broker)
 			atRest := restReading(t, box)
 			stop := runOn(t, box)
 			defer stop()
@@ -761,7 +761,7 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 	}
 
 	dyingRegistry, dyingCount := publishedCounter()
-	dying := wiredOutbox(t, database, client, client, broker)
+	dying := wiredOutbox(t, database, client, broker)
 	dying.deps.EventsPublished = dyingCount
 	stop := runOn(t, dying)
 	reader := testnats.Connect(t, url)
@@ -785,7 +785,7 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 		t.Fatalf("let the mark succeed: %v", err)
 	}
 	timers := clocktest.New(time.Time{})
-	standby := wiredOutbox(t, database, client, client, broker)
+	standby := wiredOutbox(t, database, client, broker)
 	standbyRegistry, standbyCount := publishedCounter()
 	standby.deps.EventsPublished = standbyCount
 	standby.clock = timers

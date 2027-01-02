@@ -6,16 +6,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
-	"github.com/sjawhar/envoy/roleresolution"
-	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
-	"github.com/sjawhar/envoy/sessiontiming"
 )
 
 const (
@@ -152,9 +148,9 @@ func TestAFeedCopyIsForwardedToTheControllerRoleHolder(t *testing.T) {
 	if _, err := rig.database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('OTHER', 'Other', 'alice')`); err != nil {
 		t.Fatalf("create the other project: %v", err)
 	}
-	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
+	rig.roster.claim(feedRole, feedHolder)
 	const otherRole, otherHolder = "legion-other-controller", "ses_other_controller"
-	rig.claim(t, otherRole, otherHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
+	rig.roster.claim(otherRole, otherHolder)
 	other := rig.receiver(t, otherHolder)
 	rig.silent(t, feedTopic)
 	recv := rig.receiver(t, feedHolder)
@@ -189,7 +185,7 @@ func TestAMarkedFeedGoesByItsRowAndAnUnmarkedOneByTheLookupEachToTheControllerOn
 			t.Parallel()
 			rig := newRoleRig(t)
 			seedProject(t, rig.database)
-			rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
+			rig.roster.claim(feedRole, feedHolder)
 			rig.silent(t, feedTopic)
 			recv := rig.receiver(t, feedHolder)
 			if written.marked {
@@ -221,9 +217,7 @@ func TestAFeedCopyWaitsInDispatchWhileNoSessionHoldsTheRole(t *testing.T) {
 	rig := newRoleRig(t)
 	seedProject(t, rig.database)
 	const previous = "ses_previous_feed_controller"
-	if err := rig.sessions.Put(previous, roleresolution.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
-		t.Fatalf("register the former controller: %v", err)
-	}
+	rig.roster.live(previous)
 	if _, err := rig.database.Pool.Exec(t.Context(), `
 		insert into project_controllers (project_key, session, written_at, publication_revision, published_session)
 		values ('TT', $1, now(), 1, $1)
@@ -241,7 +235,7 @@ func TestAFeedCopyWaitsInDispatchWhileNoSessionHoldsTheRole(t *testing.T) {
 	if publishedAt(t, rig.database, event.ID) != nil || len(keptCopies(t, rig.client, feedRole)) != 0 {
 		t.Fatal("the vacant role's feed should remain unpublished in Dispatch, not in the kept lane")
 	}
-	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
+	rig.roster.claim(feedRole, feedHolder)
 	dueNow(t, rig.database, event.ID)
 	outbox.scan(t.Context(), unfenced{})
 	item := requireOneFeedForward(t, rig, recv, event)
@@ -256,7 +250,8 @@ func TestAFeedWaitsInDispatchWhenTheRecordedHolderIsGone(t *testing.T) {
 	rig := newRoleRig(t)
 	seedProject(t, rig.database)
 	const previous = "ses_feed_controller_now_gone"
-	rig.claimRegisteredAt(t, feedRole, previous, roleresolution.GoneHorizon+time.Minute)
+	rig.roster.claim(feedRole, previous)
+	rig.roster.gone(previous)
 	rig.silent(t, contracts.LegacyAgentSubject(previous))
 	event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
 	outbox := holding(t, rig.deps())
@@ -265,7 +260,7 @@ func TestAFeedWaitsInDispatchWhenTheRecordedHolderIsGone(t *testing.T) {
 		t.Fatal("a gone holder's feed should remain unpublished in Dispatch, not in the kept lane")
 	}
 	recv := rig.receiver(t, feedHolder)
-	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
+	rig.roster.claim(feedRole, feedHolder)
 	dueNow(t, rig.database, event.ID)
 	outbox.scan(t.Context(), unfenced{})
 	requireFeedFrame(t, requireOneFeedForward(t, rig, recv, event), event,
@@ -276,8 +271,8 @@ func TestAFeedCopyWaitsForAnUnresponsiveHolder(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
 	seedProject(t, rig.database)
-	rig.claimRegisteredAt(t, feedRole, feedHolder, sessiontiming.LiveWindow+time.Minute)
-	claim := rig.roleClaim(t, feedRole)
+	rig.roster.claim(feedRole, feedHolder)
+	rig.roster.silent(feedHolder)
 	recv := rig.receiver(t, feedHolder)
 	event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
 	requireFeedRecipient(t, rig, event, "pending", feedHolder)
@@ -292,12 +287,7 @@ func TestAFeedCopyWaitsForAnUnresponsiveHolder(t *testing.T) {
 	if len(keptCopies(t, rig.client, feedRole)) != 0 || len(recv.receivedNow(t, rig.client)) != 0 {
 		t.Fatal("the feed was kept or sent before its holder answered")
 	}
-	if got := rig.roleClaim(t, feedRole); got.HolderSessionID != claim.HolderSessionID || got.ClaimedAt != claim.ClaimedAt {
-		t.Fatalf("claim after the attempt = %+v, want the existing claim %+v", got, claim)
-	}
-	if err := rig.sessions.Put(feedHolder, roleresolution.SessionEntry{MachineID: "test-machine", Delivery: roleresolutiontest.DeliveryConsumer}); err != nil {
-		t.Fatalf("refresh the existing holder: %v", err)
-	}
+	rig.roster.live(feedHolder)
 	dueNow(t, rig.database, event.ID)
 	outbox.scan(t.Context(), unfenced{})
 	outbox.scan(t.Context(), unfenced{})
@@ -317,7 +307,7 @@ func TestAFeedCopyReachesNoOwnerTopicRouteOrFollower(t *testing.T) {
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	askID := seedAsk(t, rig.database, "TT-1", actor, "Which issue is first?")
 	seedFollower(t, rig.database, askID, follower)
-	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
+	rig.roster.claim(feedRole, feedHolder)
 	recv := rig.receiver(t, feedHolder)
 	control := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new("TT-1"), Type: "ask.answered", Actor: actor,
@@ -362,7 +352,7 @@ func TestAFeedCopyCausedByTheControllerReachesIt(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
 	seedProject(t, rig.database)
-	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
+	rig.roster.claim(feedRole, feedHolder)
 	recv := rig.receiver(t, feedHolder)
 	actor := model.Actor{Kind: "session", ID: feedHolder}
 	event := appendFeedCopy(t, rig, actor)
@@ -397,7 +387,7 @@ func TestAFeedCopyReachesAControllerAfterFourPassesOfVacancy(t *testing.T) {
 		t.Errorf("four passes without a holder: destinations %v; want an unpublished feed", destinations)
 	}
 
-	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
+	rig.roster.claim(feedRole, feedHolder)
 	dueNow(t, rig.database, event.ID)
 	outbox.scan(ctx, unfenced{})
 	outbox.scan(ctx, unfenced{})

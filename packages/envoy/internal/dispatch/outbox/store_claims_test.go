@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func TestAClaimStatedAgainUnderItsEventLeavesTheRoleHeld(t *testing.T) {
@@ -191,15 +190,15 @@ func recordResolution(t *testing.T, deps Deps, role string, event int64, holder 
 
 func resolvedRoleWrite(t *testing.T, deps Deps, role string, event int64, holder string, resolvedAt time.Time) graphWrite {
 	t.Helper()
-	resolution := roleresolution.Resolution{State: roleresolution.Unclaimed}
+	var held heldRole
 	if holder != "" {
-		resolution = roleresolution.Resolution{State: roleresolution.Live, Holder: holder}
+		held = liveHolder(holder)
 	}
 	routed := &batchEvent{
 		pendingEvent: pendingEvent{event: model.Event{ID: event}},
 		destinationsOf: []destination{{
 			subject: subjectnamestest.RoleTopic(role), role: role,
-			forward: eventRoleForward(&batchEvent{}, role, roleResolution{resolution: resolution, at: resolvedAt}),
+			forward: eventRoleForward(&batchEvent{}, role, roleResolution{held: held, at: resolvedAt}),
 		}},
 	}
 	reads, err := readGraphFacts(context.Background(), deps, []*batchEvent{routed})

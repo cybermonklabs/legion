@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/roleresolution"
-	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -364,6 +362,7 @@ type throughputRig struct {
 	roleMu   sync.Mutex
 	role     []int64
 	marks    markers
+	roster   *roleRoster
 }
 
 type outstandingSends struct {
@@ -496,10 +495,9 @@ func newThroughputRig(t *testing.T, rtt time.Duration) *throughputRig {
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	direct, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
-		t.Fatalf("connect directly to seed role holders: %v", err)
+		t.Fatalf("connect directly to read what the server stores: %v", err)
 	}
 	t.Cleanup(direct.Close)
-	seedRoleHolders(t, direct, map[string]string{"reviewer": throughputHolder})
 
 	chunks := proxyChunkClock{Fake: clocktest.New(time.Time{}), armed: make(chan struct{}, 1)}
 	proxied := testnats.StartProxy(t, url, testnats.ProxyLatency(rtt), testnats.ProxyClock(chunks)).URL()
@@ -510,7 +508,7 @@ func newThroughputRig(t *testing.T, rtt time.Duration) *throughputRig {
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
 	reader := direct.Connection()
-	rig := &throughputRig{database: storetest.Open(t), client: client, reader: reader, broker: events.NewBroker(), clock: chunks.Fake}
+	rig := &throughputRig{database: storetest.Open(t), client: client, reader: reader, broker: events.NewBroker(), clock: chunks.Fake, roster: newRoster()}
 	if _, err := reader.Subscribe(contracts.LegacyAgentSubject(throughputHolder), func(message *natsgo.Msg) {
 		if rig.marks.took(message) {
 			return
@@ -522,33 +520,9 @@ func newThroughputRig(t *testing.T, rtt time.Duration) *throughputRig {
 	}); err != nil {
 		t.Fatalf("subscribe the role's holder: %v", err)
 	}
+	rig.roster.claim("reviewer", throughputHolder)
 	flushSubscriber(t, reader)
 	return rig
-}
-
-func seedRoleHolders(t testing.TB, client *envoybustest.Client, holders map[string]string) {
-	t.Helper()
-	stamp := fixtureTime.UnixMilli()
-	claims := envoybustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{Bucket: envoybustest.RoleClaimBucket, Storage: natsgo.FileStorage})
-	sessions := envoybustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{Bucket: envoybustest.SessionBucket, Storage: natsgo.FileStorage})
-	put := func(kv envoybustest.KeyValue, key string, entry any) {
-		t.Helper()
-		value, err := json.Marshal(entry)
-		if err != nil {
-			t.Fatalf("encode %q: %v", key, err)
-		}
-		if _, err := kv.Put(key, value); err != nil {
-			t.Fatalf("write %q: %v", key, err)
-		}
-	}
-	for role, holder := range holders {
-		put(claims, roleresolutiontest.RoleClaimKeyOf(role), roleresolution.RoleClaim{
-			HolderSessionID: holder, ClaimedAt: stamp, RenewedAt: stamp,
-		})
-		put(sessions, holder, roleresolution.SessionEntry{
-			SessionID: holder, MachineID: "test-machine", UpdatedAt: stamp, SelfSubscribed: true,
-		})
-	}
 }
 
 func (r *throughputRig) roleArrivals() []int64 {
@@ -620,7 +594,7 @@ func TestTheOutboxHoldsManySendsOutstandingUnderRemoteLatency(t *testing.T) {
 						sends.floor = 0
 						close(sends.ready)
 					}
-					outbox := wiredOutboxJudgedBy(t, outboxStore, rig.client, sends, rig.broker, roleresolution.Windows{Now: func() time.Time { return fixtureTime }})
+					outbox := wiredOutboxHeldBy(t, outboxStore, sends, rig.broker, rig.roster)
 					stop := runOn(t, outbox)
 					defer stop()
 					defer close(stopRelaying)
@@ -712,21 +686,20 @@ func logDestinations(t *testing.T, name string, seeded []model.Event, stream []i
 
 func runOutbox(t *testing.T, database *store.Store, client *envoybustest.Client, broker *events.Broker) func() {
 	t.Helper()
-	return runOn(t, wiredOutbox(t, database, client, client, broker))
+	return runOn(t, wiredOutbox(t, database, client, broker))
 }
 
-func wiredOutbox(t *testing.T, database *store.Store, client *envoybustest.Client, publisher Publisher, broker *events.Broker) *Outbox {
+func wiredOutbox(t *testing.T, database *store.Store, publisher Publisher, broker *events.Broker) *Outbox {
 	t.Helper()
-	return wiredOutboxJudgedBy(t, database, client, publisher, broker, roleresolution.Windows{})
+	return wiredOutboxHeldBy(t, database, publisher, broker, newRoster())
 }
 
-func wiredOutboxJudgedBy(t *testing.T, database *store.Store, client *envoybustest.Client, publisher Publisher, broker *events.Broker, windows roleresolution.Windows) *Outbox {
+func wiredOutboxHeldBy(t *testing.T, database *store.Store, publisher Publisher, broker *events.Broker, roster *roleRoster) *Outbox {
 	t.Helper()
 	pool, err := database.Pool.Outbox()
 	if err != nil {
 		t.Fatalf("open the outbox's pool: %v", err)
 	}
-	holders := roleresolution.NewBuckets(client, windows)
 	return New(withRoleService(Deps{Store: &store.Store{Pool: pool}, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
-		RoleHolders: holders, Sessions: holders}))
+		RoleHolders: roster, Sessions: roster}))
 }

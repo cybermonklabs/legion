@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const (
@@ -120,12 +119,12 @@ func newRigSending(t *testing.T, sender func(*servedRig) rolesend.Sender, change
 	}
 	rig.told.stores = rig.client
 	deps := rig.deps()
-	rig.held.claims = deps.RoleHolders
+	rig.held.holders = deps.RoleHolders
 	sends, holders := sender(rig), leaseReader(t, rig.held)
 	deps.RoleSender, deps.RoleHolders = sends, holders
 	t.Cleanup(func() { storetest.RequireEpochOfEachRoleSession(t, rig.database) })
 	seedIssue(t, rig.database, servedIssue, nil)
-	handler, background := relayAPI(t, rig.database, rig.broker, rig.listener.url, func(input *api.DepsInput) {
+	handler, background := relayAPI(t, rig.database, rig.broker, rig.listener.Envoy, func(input *api.DepsInput) {
 		input.RoleSender, input.RoleHolders = sends, holders
 	})
 	rig.handler = handler
@@ -545,14 +544,15 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 	t.Run("controller-feed", func(t *testing.T) {
 		t.Parallel()
 		rig := newServedRig(t)
-		rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+		rig.roster.claim(feedRole, feedHolder)
 		refused := appendFeedCopy(t, rig.roleRig, model.Actor{Kind: "user", ID: "alice"})
 		rig.told.tell(refuse(rolesend.SessionStopped))
 		rig.pass(t)
 		if attempts, _, _ := eventState(t, rig.database, refused.ID); attempts != 0 {
 			t.Errorf("the feed counts %d attempts for a controller that has left, want none", attempts)
 		}
-		rig.claimRegisteredAt(t, feedRole, feedHolder, 2*roleresolution.GoneHorizon)
+		rig.roster.claim(feedRole, feedHolder)
+		rig.roster.gone(feedHolder)
 		sends := len(rig.told.requests())
 		rig.age(t, 73*time.Hour)
 		rig.pass(t)
@@ -560,7 +560,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		if again := len(rig.told.requests()); again != sends || publishedAt(t, rig.database, refused.ID) != nil {
 			t.Fatalf("the feed made %d sends while nobody held the controller's role, want it to wait", again-sends)
 		}
-		rig.claim(t, feedRole, "ses_next_controller", roleresolution.SessionEntry{SelfSubscribed: true})
+		rig.roster.claim(feedRole, "ses_next_controller")
 		rig.told.tell(unavailable)
 		for range 3 {
 			rig.pass(t)
@@ -739,16 +739,16 @@ func (rig *servedRig) requireNewAttempt(t *testing.T, post sentPost) {
 	}
 }
 
-type brokenClaims struct {
-	roleresolution.ClaimStore
+type brokenHolders struct {
+	RoleHolders
 	read func()
 }
 
-func (c *brokenClaims) RoleClaim(ctx context.Context, role string) (roleresolution.RoleClaim, error) {
+func (c *brokenHolders) Holder(ctx context.Context, role string) (dispatchenvoy.RoleHolder, error) {
 	if c.read != nil {
 		c.read()
 	}
-	return c.ClaimStore.RoleClaim(ctx, role)
+	return c.RoleHolders.Holder(ctx, role)
 }
 
 func payloadLeftOut(t *testing.T, request rolesend.Request) bool {
@@ -816,7 +816,7 @@ func TestARefusalIsWrittenOnce(t *testing.T) {
 
 	t.Run("a feed's copy that no session took", func(t *testing.T) {
 		rig := newServedRig(t)
-		rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+		rig.roster.claim(feedRole, feedHolder)
 		feed := appendFeedCopy(t, rig.roleRig, model.Actor{Kind: "user", ID: "alice"})
 		rig.told.tell(rolesend.Answer{Outcome: rolesend.Stored})
 		rig.pass(t)
@@ -842,7 +842,7 @@ func TestTheRoleIsHeldByWhomTheRoleServiceNames(t *testing.T) {
 	t.Parallel()
 	rig := newServedRig(t)
 	const read, named = "s-read", "s-named"
-	rig.claim(t, rig.route, read, roleresolution.SessionEntry{SelfSubscribed: true})
+	rig.roster.claim(rig.route, read)
 	for _, row := range []struct {
 		name   string
 		answer rolesend.Answer

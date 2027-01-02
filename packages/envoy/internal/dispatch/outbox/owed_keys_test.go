@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
-	"github.com/sjawhar/envoy/roleresolution"
-	"github.com/sjawhar/envoy/sessiontiming"
 )
 
 // What an event still owes, as the record writes it to the event's owed_keys, for each kind of
@@ -214,7 +212,8 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 			ctx := context.Background()
 			rig := newRoleRig(t)
 			const role, stale, next = "reviewer", "ses_stale_holder", "ses_next_holder"
-			rig.claimRegisteredAt(t, role, stale, sessiontiming.LiveWindow+time.Minute)
+			rig.roster.claim(role, stale)
+			rig.roster.silent(stale)
 			recv := rig.receiver(t, next)
 			alice := model.Actor{Kind: "user", ID: "alice"}
 			earlier := rig.routedEvent(t, "T-1", role, alice)
@@ -233,7 +232,7 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 			}
 
 			if !tc.afterRecord {
-				rig.claim(t, role, next, roleresolution.SessionEntry{SelfSubscribed: true})
+				rig.roster.claim(role, next)
 			}
 			body := "@session:" + next + " look"
 			commentID := seedComment(t, rig.database, "T-1", alice, body, nil)
@@ -264,7 +263,7 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 			}
 			t.Logf("after the record as of the comment: the earlier event owes %v; T-1's last_seq %d", owed, lastSeq)
 			if tc.afterRecord {
-				rig.claim(t, role, next, roleresolution.SessionEntry{SelfSubscribed: true})
+				rig.roster.claim(role, next)
 				var after int
 				if err := rig.database.Pool.QueryRow(ctx, `select last_seq from issues where key = 'T-1'`).Scan(&after); err != nil || after != lastSeq {
 					t.Fatalf("the role's move wrote an event of T-1 (last_seq %d, was %d; %v), want none", after, lastSeq, err)
@@ -272,8 +271,8 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 			}
 			heldNowBy := func(session string) func(context.Context, string) bool {
 				return func(ctx context.Context, role string) bool {
-					resolution, err := resolveRole(ctx, rig.deps(), role)
-					return err != nil || resolution.Holder == session
+					held, err := resolveRole(ctx, rig.deps(), role)
+					return err != nil || held.SessionID == session
 				}
 			}
 			forNext, err := copyrule.Holder(ctx, rig.database.Pool, comment.ID, contracts.LegacyAgentSubject(next), heldNowBy(next))

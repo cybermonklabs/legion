@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func TestUndecodedPayloadPublishesOnlyToOwner(t *testing.T) {
@@ -394,7 +393,7 @@ func TestAChildEventThatDoesNotDecodeAsksForTheChildsProjectToo(t *testing.T) {
 	} {
 		event := model.Event{ID: 42, Type: "child.status", IssueKey: new("TEST-1"), Project: "TEST", Payload: model.UndecodedEventPayload(raw)}
 		send := eventRoleForward(&batchEvent{pendingEvent: pendingEvent{event: event}}, "legion-test-test-1-architect",
-			roleResolution{resolution: roleresolution.Resolution{State: roleresolution.Unclaimed}})
+			roleResolution{})
 		if !slices.Equal(send.service.projects, want) {
 			t.Errorf("%s: the role service is asked for a holder who sees %v, want %v", raw, send.service.projects, want)
 		}

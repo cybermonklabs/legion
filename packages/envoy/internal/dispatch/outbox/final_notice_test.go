@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 var leasedSequence atomic.Uint64
@@ -190,7 +189,7 @@ func TestAFinalNoticeEndsACopyOfTheService(t *testing.T) {
 	t.Run("a feed event", func(t *testing.T) {
 		t.Parallel()
 		rig := newRig(t)
-		rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+		rig.roster.claim(feedRole, feedHolder)
 		rig.told.tell(answers["stored for nobody"])
 		feed := appendFeedCopy(t, rig.roleRig, model.Actor{Kind: "user", ID: "alice"})
 		rig.pass(t)

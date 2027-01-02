@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 type toldEndpoint struct{ told *toldRoles }
@@ -135,7 +134,7 @@ func TestANewIdFollowsARefusalAlone(t *testing.T) {
 	newFeed := func(t *testing.T) (*servedRig, model.Event) {
 		t.Helper()
 		rig := newContractRig(t)
-		rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+		rig.roster.claim(feedRole, feedHolder)
 		return rig, appendFeedCopy(t, rig.roleRig, model.Actor{Kind: "user", ID: "alice"})
 	}
 

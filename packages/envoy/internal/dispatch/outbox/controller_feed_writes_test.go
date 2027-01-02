@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/roleresolution"
-	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
 )
 
 // writesRoute is Dispatch's API on the rig's database and broker, so a test writes issues as a
@@ -128,7 +126,7 @@ func TestTheFeedsOfAPersonsWritesReachTheNextControllerOnceEachWhateverItMayRead
 	if err := rig.database.Pool.QueryRow(ctx, `select count(*) from project_access where project_key = 'TT'`).Scan(&readers); err != nil || readers != 0 {
 		t.Fatalf("TT lists %d readers (error %v), want none: only its owner may read it", readers, err)
 	}
-	rig.claim(t, otherRole, otherHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
+	rig.roster.claim(otherRole, otherHolder)
 	other := rig.receiver(t, otherHolder)
 	rig.silent(t, feedTopic)
 	recv := rig.receiver(t, nextHolder)
@@ -172,7 +170,7 @@ func TestTheFeedsOfAPersonsWritesReachTheNextControllerOnceEachWhateverItMayRead
 		t.Fatalf("the vacant role's feeds took the kept lane: %d copies, want them waiting in Dispatch", len(kept))
 	}
 
-	rig.claim(t, feedRole, nextHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
+	rig.roster.claim(feedRole, nextHolder)
 	for _, id := range feeds {
 		dueNow(t, rig.database, id)
 	}

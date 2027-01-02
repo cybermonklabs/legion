@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -483,10 +482,9 @@ func TestASessionsRunHoldsNoForwardAndNoCopyAMentionDecides(t *testing.T) {
 			t.Parallel()
 			scene := newLaneScene(t)
 			scene.routeToReader(t)
-			rig := newRoleRigOn(t, scene.url, scene.client, scene.conn)
-			rig.claim(t, role, laneReader, roleresolution.SessionEntry{SelfSubscribed: true})
-			roleDeps := rig.deps()
-			scene.outbox.deps.RoleHolders, scene.outbox.deps.Sessions, scene.outbox.deps.RoleSender = roleDeps.RoleHolders, roleDeps.Sessions, roleDeps.RoleSender
+			roster := newRoster()
+			roster.claim(role, laneReader)
+			roster.serve(&scene.outbox.deps, scene.client)
 
 			lane := make([]model.Event, 10)
 			for index := range lane {

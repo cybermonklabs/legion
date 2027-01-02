@@ -10,10 +10,10 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 type laterPublisher struct{ *lanePublisher }
@@ -40,11 +40,11 @@ func (p *laterPublisher) copyKeys(topic string, event int64) []string {
 
 type laterRoleLookup struct{ standInRoles }
 
-func (r laterRoleLookup) RoleClaim(ctx context.Context, role string) (roleresolution.RoleClaim, error) {
+func (r laterRoleLookup) Holder(ctx context.Context, role string) (envoy.RoleHolder, error) {
 	if role == laterHeldRole {
-		return roleresolution.RoleClaim{}, errors.New("the role claim store is unavailable")
+		return envoy.RoleHolder{}, errors.New("the role service does not answer")
 	}
-	return r.standInRoles.RoleClaim(ctx, role)
+	return r.standInRoles.Holder(ctx, role)
 }
 
 // The later release carried a message to s-carried into comments, and its edit mentions a role. The
@@ -91,7 +91,7 @@ func TestALaterReleasesAttemptDecidesNoRoleCopy(t *testing.T) {
 		pinned        bool
 		unclaimed     bool
 		otherRoute    bool
-		seenAgo       time.Duration
+		holderGone    bool
 		lookupFailing bool
 		forwards      bool
 	}{
@@ -103,7 +103,7 @@ func TestALaterReleasesAttemptDecidesNoRoleCopy(t *testing.T) {
 		{name: "a mirror's session attempt, its session holding the route role", pinned: true, forwards: true},
 		{name: "a mirror's role attempt, its role held", forwards: true},
 		{name: "a mirror's role attempt, its role unclaimed", unclaimed: true},
-		{name: "a mirror's role attempt, its role's holder gone", unclaimed: true, seenAgo: 2 * roleresolution.GoneHorizon},
+		{name: "a mirror's role attempt, its role's holder gone", unclaimed: true, holderGone: true},
 		{name: "a mirror's role attempt whose role lookup fails, another route role unclaimed",
 			unclaimed: true, otherRoute: true, lookupFailing: true},
 	} {
@@ -142,8 +142,8 @@ func TestALaterReleasesAttemptDecidesNoRoleCopy(t *testing.T) {
 			publisher := &laterPublisher{rig.published}
 			deps := rig.deps(t)
 			deps.Publisher = publisher
-			if row.seenAgo != 0 {
-				holder := roleClaimStub{holder: laterPaired, seenAgo: row.seenAgo, windows: roleresolution.Windows{Now: roleRigNow}}
+			if row.holderGone {
+				holder := soleHolder{holder: laterPaired}
 				deps.RoleHolders, deps.Sessions = holder, holder
 			}
 			if row.lookupFailing {

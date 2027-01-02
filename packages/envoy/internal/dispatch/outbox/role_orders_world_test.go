@@ -21,12 +21,12 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
 // orderClock runs armed at the relay's next reading of its clock, which comes after it has prepared an
@@ -115,9 +115,9 @@ func newOrderWorld(t *testing.T) *orderWorld {
 	}
 	listener := newStandInListener(t, map[string]string{}, map[string]string{})
 	listener.faultOf, listener.lacksMode = w.faultOf, w.lacksMode
-	holders := orderHolders{roleresolution.Windows{Now: roleRigNow}, w}
+	holders := orderHolders{w}
 	w.relayRig = newRelayRig(t, listener, func(input *api.DepsInput) {
-		input.Clock, input.RoleSender, input.RoleHolders = w.clock, w, leaseReader(t, &leasedRoles{claims: orderReads{holders}})
+		input.Clock, input.RoleSender, input.RoleHolders = w.clock, w, leaseReader(t, &leasedRoles{holders: orderReads{holders}})
 	})
 	w.outbox = w.deps(t)
 	w.outbox.Publisher, w.outbox.RoleSender = orderStream{w.published, w}, w
@@ -127,38 +127,35 @@ func newOrderWorld(t *testing.T) *orderWorld {
 
 type orderReads struct{ orderHolders }
 
-func (r orderReads) RoleClaim(ctx context.Context, role string) (roleresolution.RoleClaim, error) {
+func (r orderReads) Holder(ctx context.Context, role string) (envoy.RoleHolder, error) {
 	switch r.world.faultOf() {
 	case standInNobody:
-		return roleresolution.RoleClaim{}, nil
+		return envoy.RoleHolder{}, envoy.ErrNoRoleHolder
 	case standInNoAnswer:
-		return roleresolution.RoleClaim{}, errors.New("the role service does not answer")
+		return envoy.RoleHolder{}, errors.New("the role service does not answer")
 	}
-	return r.orderHolders.RoleClaim(ctx, role)
+	return r.orderHolders.Holder(ctx, role)
 }
 
 // orderHolders is the outbox's own reading of who holds a role, which no fault of the relay's reading touches.
-type orderHolders struct {
-	roleresolution.Windows
-	world *orderWorld
-}
+type orderHolders struct{ world *orderWorld }
 
-func (h orderHolders) RoleClaim(_ context.Context, role string) (roleresolution.RoleClaim, error) {
+func (h orderHolders) Holder(_ context.Context, role string) (envoy.RoleHolder, error) {
 	h.world.mu.Lock()
 	defer h.world.mu.Unlock()
-	return roleresolution.RoleClaim{HolderSessionID: h.world.holders[role], BoundEpoch: h.world.listener.epochOf(role)}, nil
-}
-
-func (h orderHolders) Holder(_ context.Context, session string) (roleresolution.SessionEntry, error) {
-	entry := roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: h.Now().UnixMilli()}
-	if !h.world.lacksMode(session) {
-		entry.Capabilities = []string{"steer"}
+	holder := envoy.RoleHolder{SessionID: h.world.holders[role], Epoch: h.world.listener.epochOf(role)}
+	if holder.SessionID == "" {
+		return holder, envoy.ErrNoRoleHolder
 	}
-	return entry, nil
+	return holder, nil
 }
 
-func (orderHolders) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
-	return roleresolution.SessionEntry{}
+func (h orderHolders) Session(_ context.Context, sessionID string) (envoy.Session, error) {
+	session := envoy.Session{SessionID: sessionID, State: envoy.StateLive, LastSeen: roleRigNow().UnixMilli()}
+	if !h.world.lacksMode(sessionID) {
+		session.Capabilities = []string{"steer"}
+	}
+	return session, nil
 }
 
 func (w *orderWorld) faultOf() string {

@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -291,11 +290,10 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 	t.Run("role forward", func(t *testing.T) {
 		t.Parallel()
 		scene := newLaneScene(t)
-		rig := newRoleRigOn(t, scene.url, scene.client, scene.conn)
+		roster := newRoster()
 		const role, holder = "lane-reviewer", "lane-holder"
-		rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
-		roleDeps := rig.deps()
-		scene.outbox.deps.RoleHolders, scene.outbox.deps.Sessions, scene.outbox.deps.RoleSender = roleDeps.RoleHolders, roleDeps.Sessions, roleDeps.RoleSender
+		roster.claim(role, holder)
+		roster.serve(&scene.outbox.deps, scene.client)
 		if _, err := scene.database.Pool.Exec(t.Context(), `update issues set route = $1 where key = 'T-1'`, "role:"+role); err != nil {
 			t.Fatal(err)
 		}

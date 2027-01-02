@@ -3,9 +3,7 @@ package outbox
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,74 +12,19 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
-func TestTheBacklogCountsRoleClaimsTheBusRefuses(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	_, buckets := farHolders(t, 0, map[string]string{"reviewer": roleHolder})
-	deps := Deps{Store: database, RoleHolders: buckets, Sessions: buckets}
-	var first model.Event
-	for index, row := range []struct {
-		role  string
-		actor model.Actor
-	}{
-		{"-" + strings.Repeat("a", 4000), backlogAlice},
-		{strings.Repeat("b", 4001), model.Actor{Kind: "session", ID: "ses_writer"}},
-	} {
-		issue := fmt.Sprintf("T-%d", index+1)
-		if index == 0 {
-			seedIssue(t, database, issue, new("role:"+row.role))
-		} else {
-			seedSecondIssue(t, database, issue)
-			if _, err := database.Pool.Exec(t.Context(), "update issues set route = $2 where key = $1", issue, "role:"+row.role); err != nil {
-				t.Fatal(err)
-			}
-		}
-		event := appendEvent(t, database, events.NewBroker(), model.Event{
-			IssueKey: new(issue), Type: "child.status", Actor: row.actor,
-			Payload: model.ChildStatusEventPayload{ChildKey: "T-child", From: "todo", To: "done"},
-		})
-		if index == 0 {
-			first = event
-		}
-		if _, err := buckets.RoleClaim(t.Context(), row.role); !errors.Is(err, envoybustest.ErrRefused) {
-			t.Fatalf("control: claim %d returned %v, want the real bus refusal", index, err)
-		}
-	}
-	read, registry := servedBacklog(ampleBudget)
-	read.readAt(t.Context(), deps, read.clock.Now())
-	requireBacklogSample(t, registry, "with permanently refused claim keys", true, 0)
-	requireUnsent(t, deps, "with permanently refused claim keys", map[string]int64{sendOwnerTopic: 2, sendRoleForward: 2})
-	requireOldestOwed(t, deps, "with permanently refused claim keys", &Owed{
-		EventID: first.ID, Owner: "T-1", Since: first.CreatedAt,
-		Destinations: []OwedDestination{
-			{Kind: sendOwnerTopic, Key: model.OwedTopicFamily},
-			{Kind: sendRoleForward, Key: contracts.RoleTopicPrefix + "-" + strings.Repeat("a", 4000)},
-		},
-	})
-	unreadable := deps
-	unreadable.RoleHolders = unreadableRoleClaims{}
-	read.readAt(t.Context(), unreadable, read.clock.Now())
-	requireBacklogSample(t, registry, "with an ordinary failed claim read", false, 1)
-}
+type silentHolderSessions struct{}
 
-type silentHolderSessions struct{ roleresolution.Windows }
-
-func (silentHolderSessions) Holder(ctx context.Context, _ string) (roleresolution.SessionEntry, error) {
+func (silentHolderSessions) Session(ctx context.Context, _ string) (envoy.Session, error) {
 	<-ctx.Done()
-	return roleresolution.SessionEntry{}, ctx.Err()
-}
-
-func (silentHolderSessions) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
-	return roleresolution.SessionEntry{}
+	return envoy.Session{}, ctx.Err()
 }
 
 func TestTheBacklogReadsASessionOnlyWhenTheClaimNamesItsAuthor(t *testing.T) {
@@ -116,19 +59,19 @@ func TestTheBacklogReadsASessionOnlyWhenTheClaimNamesItsAuthor(t *testing.T) {
 	requireUnsent(t, deps, "with the author's own session live", map[string]int64{sendOwnerTopic: 2, sendRoleForward: 1})
 }
 
-type changingBacklogClaims struct {
+type changingRoleHolders struct {
 	mu    sync.Mutex
 	reads int
 }
 
-func (c *changingBacklogClaims) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
+func (c *changingRoleHolders) Holder(context.Context, string) (envoy.RoleHolder, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.reads++
 	if c.reads == 1 {
-		return roleresolution.RoleClaim{HolderSessionID: roleHolder}, nil
+		return envoy.RoleHolder{SessionID: roleHolder}, nil
 	}
-	return roleresolution.RoleClaim{HolderSessionID: "ses_writer"}, nil
+	return envoy.RoleHolder{SessionID: "ses_writer"}, nil
 }
 
 func TestTheBacklogKeepsOneClaimAcrossPagesAndFullResolution(t *testing.T) {
@@ -141,7 +84,7 @@ func TestTheBacklogKeepsOneClaimAcrossPagesAndFullResolution(t *testing.T) {
 			Payload: model.ChildStatusEventPayload{ChildKey: "T-child", From: "todo", To: "done"},
 		})
 	}
-	claims := &changingBacklogClaims{}
+	claims := &changingRoleHolders{}
 	deps := withHeldRoles(Deps{Store: database})
 	deps.RoleHolders = claims
 	var destinations [][]OwedDestination
@@ -170,7 +113,7 @@ func TestACountKeepsOneClaimAcrossFullPages(t *testing.T) {
 		case when seq <= $1::int then 'ses_writer' else $2::text end)`, owedReadPage, roleHolder); err != nil {
 		t.Fatal(err)
 	}
-	claims := &changingBacklogClaims{}
+	claims := &changingRoleHolders{}
 	deps := withHeldRoles(Deps{Store: database})
 	deps.RoleHolders = claims
 	requireUnsent(t, deps, "with the second page written by the role's holder", map[string]int64{
@@ -181,21 +124,21 @@ func TestACountKeepsOneClaimAcrossFullPages(t *testing.T) {
 	}
 }
 
-type stoppedRoleClaims struct {
-	roleresolution.ClaimStore
+type stoppedRoleHolders struct {
+	RoleHolders
 	held                  atomic.Bool
 	asked, ended, release chan struct{}
 }
 
-func (c *stoppedRoleClaims) RoleClaim(ctx context.Context, role string) (roleresolution.RoleClaim, error) {
+func (c *stoppedRoleHolders) Holder(ctx context.Context, role string) (envoy.RoleHolder, error) {
 	if !c.held.Load() {
-		return c.ClaimStore.RoleClaim(ctx, role)
+		return c.RoleHolders.Holder(ctx, role)
 	}
 	close(c.asked)
 	<-ctx.Done()
 	close(c.ended)
 	<-c.release
-	return roleresolution.RoleClaim{}, ctx.Err()
+	return envoy.RoleHolder{}, ctx.Err()
 }
 
 func TestABacklogLoopStoppedInARoleReadJoinsItAndLeavesNoSample(t *testing.T) {
@@ -207,7 +150,7 @@ func TestABacklogLoopStoppedInARoleReadJoinsItAndLeavesNoSample(t *testing.T) {
 		Payload: model.ChildStatusEventPayload{ChildKey: "T-child", From: "todo", To: "done"},
 	})
 	deps := withHeldRoles(Deps{Store: database})
-	claims := &stoppedRoleClaims{ClaimStore: deps.RoleHolders,
+	claims := &stoppedRoleHolders{RoleHolders: deps.RoleHolders,
 		asked: make(chan struct{}), ended: make(chan struct{}), release: make(chan struct{})}
 	deps.RoleHolders = claims
 	read, registry := servedBacklog(ampleBudget)
