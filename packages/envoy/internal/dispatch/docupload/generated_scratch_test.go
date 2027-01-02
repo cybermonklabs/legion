@@ -391,5 +391,5 @@ func TestGeneratedLargeBlocks(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("%v", counts)
+	t.Logf("%v %v", counts, tally)
 }

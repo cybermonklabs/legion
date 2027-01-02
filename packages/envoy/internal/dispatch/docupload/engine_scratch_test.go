@@ -61,8 +61,30 @@ func (c *bunCodec) Editor() (doctext.Editor, bool) { return c, true }
 func (c *bunCodec) Edit(_ context.Context, request []byte) ([]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.call(json.RawMessage(request))
+	answered, err := c.call(json.RawMessage(request))
+	var given struct{ Blocks []wordsGiven }
+	var answer struct{ Parts []struct{ Pieces []json.RawMessage } }
+	if err != nil || json.Unmarshal(request, &given) != nil || json.Unmarshal(answered, &answer) != nil {
+		return answered, err
+	}
+	for index, one := range given.Blocks {
+		kind := "whole block handed over"
+		if one.Inside != nil {
+			kind = "stretch handed over"
+		}
+		if index < len(answer.Parts) && len(answer.Parts[index].Pieces) > 0 {
+			kind += ", taken"
+		} else {
+			kind += ", refused"
+		}
+		tally[kind]++
+	}
+	return answered, nil
 }
+
+type wordsGiven struct{ Inside *struct{} }
+
+var tally = map[string]int{}
 
 func (c *bunCodec) Write(_ context.Context, runs []doctext.Run) ([]doctext.Writing, error) {
 	out := make([]doctext.Writing, len(runs))

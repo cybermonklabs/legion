@@ -3,9 +3,11 @@ package docupload
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockcut"
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	textunits "github.com/sjawhar/envoy/internal/dispatch/text"
@@ -23,6 +25,13 @@ type wordsBlock struct {
 	Changes   []wordsChange   `json:"changes"`
 	Footnotes []string        `json:"footnotes,omitempty"`
 	PieceOnly bool            `json:"pieceOnly"`
+	Inside    *insideBlock    `json:"inside,omitempty"`
+}
+
+type insideBlock struct {
+	Starts bool `json:"starts"`
+	Ends   bool `json:"ends"`
+	Nested bool `json:"nested"`
 }
 
 type wordsChange struct {
@@ -32,10 +41,12 @@ type wordsChange struct {
 }
 
 type wordsAnswer struct {
-	Parts []struct {
-		Same   bool         `json:"same"`
-		Pieces []wordsPiece `json:"pieces"`
-	} `json:"parts"`
+	Parts []wordsPart `json:"parts"`
+}
+
+type wordsPart struct {
+	Same   bool         `json:"same"`
+	Pieces []wordsPiece `json:"pieces"`
 }
 
 type wordsPiece struct {
@@ -55,7 +66,7 @@ func (r reader) readWords(ctx context.Context, stretches []*stretch) error {
 	if !answers {
 		return nil
 	}
-	var asked []*stretch
+	var asked []wordsAsked
 	request := wordsRequest{Op: "upload blocks"}
 	for _, top := range stretches {
 		top.leaves(func(s *stretch) {
@@ -63,14 +74,13 @@ func (r reader) readWords(ctx context.Context, stretches []*stretch) error {
 			if !ok {
 				return
 			}
-			block, err := pmdoc.ValidDocument{}.BlockJSON(bare(s.in.blocks[s.from]))
+			a := wordsAsked{s: s, stored: stored, block: bare(s.in.blocks[s.from]), first: len(request.Blocks)}
+			blocks, err := a.blocks(next, definedOutside(next, r.notes))
 			if err != nil {
 				return
 			}
-			asked = append(asked, s)
-			request.Blocks = append(request.Blocks, wordsBlock{
-				Block: block, Markdown: stored, Changes: inUnits(stored, next), Footnotes: definedOutside(next, r.notes), PieceOnly: true,
-			})
+			asked = append(asked, a)
+			request.Blocks = append(request.Blocks, blocks...)
 		})
 	}
 	if len(asked) == 0 {
@@ -88,12 +98,75 @@ func (r reader) readWords(ctx context.Context, stretches []*stretch) error {
 	if err := json.Unmarshal(answered, &answer); err != nil {
 		return err
 	}
-	for index, s := range asked {
-		if index < len(answer.Parts) && answer.Parts[index].Same {
-			s.takeWords(answer.Parts[index].Pieces)
+	for _, a := range asked {
+		if last := a.first + max(1, len(a.cuts)); last <= len(answer.Parts) {
+			a.take(answer.Parts[a.first:last])
 		}
 	}
 	return nil
+}
+
+type wordsAsked struct {
+	s      *stretch
+	stored string
+	block  *pmdoc.Node
+	cuts   []blockcut.Cut
+	first  int
+}
+
+func (a *wordsAsked) blocks(next string, notes []string) ([]wordsBlock, error) {
+	parts := textparts.Words(a.stored, next)
+	changed := make([]textparts.Range, len(parts))
+	for index, part := range parts {
+		changed[index] = part.Stored
+	}
+	cuts, ok := blockcut.OfUpload(a.block, a.stored, changed)
+	if !ok {
+		block, err := pmdoc.ValidDocument{}.BlockJSON(a.block)
+		return []wordsBlock{{Block: block, Markdown: a.stored, Changes: inUnits(a.stored, next, parts), Footnotes: notes, PieceOnly: true}}, err
+	}
+	a.cuts = cuts
+	out := make([]wordsBlock, len(cuts))
+	for index, cut := range cuts {
+		block, err := pmdoc.ValidDocument{}.BlockJSON(cut.Content)
+		if err != nil {
+			return nil, err
+		}
+		own := slices.Clone(parts[cut.First:cut.Last])
+		for at := range own {
+			own[at].Stored.Start -= cut.Text.Start
+			own[at].Stored.End -= cut.Text.Start
+		}
+		markdown := a.stored[cut.Text.Start:cut.Text.End]
+		out[index] = wordsBlock{
+			Block: block, Markdown: markdown, Changes: inUnits(markdown, next, own), Footnotes: notes, PieceOnly: true,
+			Inside: &insideBlock{Starts: cut.Starts, Ends: cut.Ends, Nested: cut.Nested},
+		}
+	}
+	return out, nil
+}
+
+func (a *wordsAsked) take(answers []wordsPart) {
+	var pieces []wordsPiece
+	places := bytesOf(a.stored)
+	for index, answer := range answers {
+		if !answer.Same || a.cuts != nil && len(answer.Pieces) != 1 {
+			return
+		}
+		for _, piece := range answer.Pieces {
+			if a.cuts == nil {
+				piece.Written = pmdoc.Range{From: places(piece.Written.From), To: places(piece.Written.To)}
+			} else {
+				cut := a.cuts[index]
+				within := bytesOf(a.stored[cut.Text.Start:cut.Text.End])
+				piece.Start = cut.Start
+				piece.Inner = pmdoc.Range{From: cut.Inner.From + piece.Inner.From, To: cut.Inner.From + piece.Inner.To}
+				piece.Written = pmdoc.Range{From: cut.Text.Start + within(piece.Written.From), To: cut.Text.Start + within(piece.Written.To)}
+			}
+			pieces = append(pieces, piece)
+		}
+	}
+	a.s.takeWords(a.block, pieces)
 }
 
 func (s *stretch) withinOneBlock() (stored, next string, ok bool) {
@@ -107,15 +180,11 @@ func (s *stretch) withinOneBlock() (stored, next string, ok bool) {
 	return stored, next, ok && place.Start == l.start(s.from) && strings.Trim(next, "\n") == next && next != ""
 }
 
-func (s *stretch) takeWords(pieces []wordsPiece) {
-	l := s.in
-	place := l.places[s.from]
-	stored := l.text[place.Start:place.End]
-	block := bare(l.blocks[s.from])
+func (s *stretch) takeWords(block *pmdoc.Node, pieces []wordsPiece) {
 	words := make([]doctext.Change, len(pieces))
-	places, base := bytesOf(stored), 0
+	base := 0
 	if s.outer != nil {
-		base = l.base + place.Start
+		base = s.in.base + s.in.places[s.from].Start
 	}
 	for index := len(pieces) - 1; index >= 0; index-- {
 		piece := pieces[index]
@@ -126,7 +195,7 @@ func (s *stretch) takeWords(pieces []wordsPiece) {
 		if block, err = pmdoc.WithInline(block, piece.Start, piece.Inner, content); err != nil {
 			return
 		}
-		within := doctext.Within{From: base + places(piece.Written.From), To: base + places(piece.Written.To)}
+		within := doctext.Within{From: base + piece.Written.From, To: base + piece.Written.To}
 		words[index] = doctext.Change{Inside: &within, Written: doctext.Writing{Markdown: piece.Markdown, Same: true}, Grew: grewBy(piece.Counts.Before, piece.Counts.After)}
 	}
 	if len(words) > 0 {
@@ -157,8 +226,7 @@ func inlineOf(content []json.RawMessage) ([]*pmdoc.Node, error) {
 	return doc.Children[0].Children, nil
 }
 
-func inUnits(stored, next string) []wordsChange {
-	parts := textparts.Words(stored, next)
+func inUnits(stored, next string, parts []textparts.Part) []wordsChange {
 	out := make([]wordsChange, len(parts))
 	at, unit := 0, 0
 	units := func(place int) int {

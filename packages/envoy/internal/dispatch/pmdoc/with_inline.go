@@ -26,3 +26,12 @@ func WithInline(block *Node, start int, r Range, with []*Node) (*Node, error) {
 	}
 	return nil, ErrTargetNotFound
 }
+
+// InlineIn is the inline nodes that stand in a range of a textblock's content, with a text node cut
+// where the range cuts it.
+func InlineIn(textblock *Node, r Range) ([]*Node, error) {
+	return inlineRange(textblock, 0, r.From+1, r.To+1)
+}
+
+// SizeOf is the size of a node, counted as ProseMirror counts.
+func SizeOf(node *Node) int { return nodeSize(node) }
