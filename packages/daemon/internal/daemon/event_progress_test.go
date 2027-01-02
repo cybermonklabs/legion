@@ -395,9 +395,10 @@ func requireProgressWithBlockedWriter(r *ownerStepsRig, waiter lockWaiter, event
 	}
 	what := fmt.Sprintf("%s to commit %s at revision %d with title %q, or writer %d to stop waiting on row holder %d",
 		event.Key, event.id, event.LastSeq, event.title, waiter.pid, waiter.lock.pid)
+	polling := testwait.Context(t)
 	reading := testwait.Until(t, what, func() (blockedWriterReading, bool) {
 		var reading blockedWriterReading
-		recorded, err := store.ReadOnly(t.Context(), pool, "read the event while the totals writer waits", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+		recorded, err := store.ReadOnly(polling, pool, "read the event while the totals writer waits", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 			if event.source != "" {
 				if err := tx.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1 and event_id = $2)`,
 					event.source, event.id).Scan(&reading.Receipt); err != nil {
@@ -412,14 +413,14 @@ func requireProgressWithBlockedWriter(r *ownerStepsRig, waiter lockWaiter, event
 		if recorded != nil {
 			reading.Title, reading.Revision, reading.Status, reading.StoppedBy = recorded.Title, recorded.LastDispatchSeq, recorded.DispatchStatus, recorded.StoppedBy
 		}
-		reading.WriterWaits, reading.WaitError = waiter.stillWaits(t.Context(), pool)
+		reading.WriterWaits, reading.WaitError = waiter.stillWaits(polling, pool)
 		return reading, committed(reading) || !reading.WriterWaits || reading.WaitError != nil
 	})
 	if !committed(reading) {
 		t.Fatalf("Dispatch event %s on %s did not commit revision %d while writer %d waited on row holder %d: last read %+v",
 			event.id, event.Key, event.LastSeq, waiter.pid, waiter.lock.pid, reading)
 	}
-	if blocked, err := waiter.stillWaits(t.Context(), pool); err != nil || !blocked {
+	if blocked, err := waiter.stillWaits(polling, pool); err != nil || !blocked {
 		t.Fatalf("event %s committed after writer %d stopped waiting on row holder %d: blocked %t, error %v", event.id, waiter.pid, waiter.lock.pid, blocked, err)
 	}
 	if applied != nil {

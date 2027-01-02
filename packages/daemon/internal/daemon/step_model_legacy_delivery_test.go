@@ -176,19 +176,12 @@ func proveLegacyFinalAfterDispatchReceivedTheStepEnd(t *testing.T, holdCount boo
 	} else {
 		event, applied := eventProgressTitle(r, r.key, "Title committed while legacy step read is held")
 		what := fmt.Sprintf("%s to apply event %s with title %q while the delivered step read is held", event.Key, event.id, event.title)
-		progress := testwait.Until(t, what, func() (heldStepReadProgress, bool) {
-			var progress heldStepReadProgress
-			select {
-			case progress.ApplyError = <-applied:
-				progress.Applied = true
-			default:
-			}
-			progress.ReceiptError = pool.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1 and event_id = $2)`,
-				event.source, event.id).Scan(&progress.Receipt)
-			return progress, progress.Applied
-		})
-		if progress.ApplyError != nil || progress.ReceiptError != nil || !progress.Receipt {
-			t.Fatalf("the issue event did not apply while the delivered step read was held: %+v", progress)
+		applyErr := testwait.Receive(t, what, applied)
+		var receipt bool
+		receiptErr := pool.QueryRow(testwait.Context(t), `select exists (select 1 from processed_events where source = $1 and event_id = $2)`,
+			event.source, event.id).Scan(&receipt)
+		if applyErr != nil || receiptErr != nil || !receipt {
+			t.Fatalf("the issue event did not apply while the delivered step read was held: apply error %v, receipt %t, receipt read error %v", applyErr, receipt, receiptErr)
 		}
 		release()
 	}
@@ -239,9 +232,4 @@ func proveLegacyFinalAfterDispatchReceivedTheStepEnd(t *testing.T, holdCount boo
 	if duplicate := readAmendments(); len(duplicate) != 0 {
 		t.Fatalf("replay queued %d more corrections for %s", len(duplicate), id)
 	}
-}
-
-type heldStepReadProgress struct {
-	Applied, Receipt         bool
-	ApplyError, ReceiptError error
 }
