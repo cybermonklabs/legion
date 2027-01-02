@@ -556,6 +556,10 @@ var readableStepConversationRoot = core.AgentConversationRootClause("c", "sessio
 
 // ReadIssueSteps reads an issue's historical and native steps from one snapshot.
 func (s *Server) ReadIssueSteps(ctx context.Context, key string) (model.IssueSteps, error) {
+	return s.readIssueSteps(ctx, key, true)
+}
+
+func (s *Server) readIssueSteps(ctx context.Context, key string, includeClaimPlan bool) (model.IssueSteps, error) {
 	var read model.IssueSteps
 	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		ctx, _, err := core.SnapshotViewerOf(ctx, tx)
@@ -569,7 +573,7 @@ func (s *Server) ReadIssueSteps(ctx context.Context, key string) (model.IssueSte
 		if project == "" || !core.ProjectSeen(ctx)(project) {
 			return pgx.ErrNoRows
 		}
-		read, err = issueStepsInSnapshot(ctx, tx, key)
+		read, err = issueStepsInSnapshot(ctx, tx, key, includeClaimPlan)
 		return err
 	})
 	return read, err
@@ -594,9 +598,28 @@ func ProjectKeptRun(ctx context.Context, q store.Queryer, stored []byte) ([]byte
 	return contracts.EncodeInStoredOrder(stored, members)
 }
 
-func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string) (model.IssueSteps, error) {
+func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string, includeClaimPlan bool) (model.IssueSteps, error) {
 	facts, err := issueStepFacts(ctx, q, key, false)
+	if err != nil || !includeClaimPlan || len(facts.versions) != 0 {
+		return facts.steps, err
+	}
+	facts.steps.ClaimTasks, err = readClaimPlanStepTasks(ctx, q, key)
 	return facts.steps, err
+}
+
+func readClaimPlanStepTasks(ctx context.Context, q store.Queryer, key string) ([]model.StepTask, error) {
+	claim, err := workflowstore.ReadClaimPlan(ctx, q, key)
+	if err != nil || claim == nil {
+		return nil, err
+	}
+	ref := &model.StepClaimPlan{ID: claim.ID, Version: claim.Version}
+	tasks := make([]model.StepTask, 0, len(claim.Tasks))
+	for _, task := range claim.Tasks {
+		planned := plannedStepTask(task, nil, nil)
+		planned.ClaimPlan = ref
+		tasks = append(tasks, planned)
+	}
+	return tasks, nil
 }
 
 type issueStepsFacts struct {
@@ -869,23 +892,12 @@ func IssueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workfl
 		document := stepPlanDocument(plan.Document)
 		for _, task := range plan.Tasks {
 			tasks[task.ID] = len(read.Tasks)
-			planned := model.StepTask{Task: task.ID, Document: document, Planned: make([]model.PlannedStep, 0, len(task.Steps)), Steps: []model.StepRecord{}}
-			for _, word := range task.Steps {
-				for _, name := range workflowstore.JoinedSteps(word) {
-					place := len(planned.Planned) + 1
-					role, _, _ := strings.Cut(name, ":")
-					state := contracts.PlannedStepNotStarted
-					if result, ran := newest[stepOf{task.ID, place, role}]; ran {
-						state = cmp.Or(result, contracts.PlannedStepRunning)
-					}
-					planned.Planned = append(planned.Planned, model.PlannedStep{Step: place, Name: name, State: state})
+			read.Tasks = append(read.Tasks, plannedStepTask(task, document, func(place int, role string) string {
+				if result, ran := newest[stepOf{task.ID, place, role}]; ran {
+					return cmp.Or(result, contracts.PlannedStepRunning)
 				}
-			}
-			if task.Needs != nil {
-				needs := append([]string{}, (*task.Needs)...)
-				planned.Needs = &needs
-			}
-			read.Tasks = append(read.Tasks, planned)
+				return contracts.PlannedStepNotStarted
+			}))
 		}
 	}
 	for _, step := range steps {
@@ -900,6 +912,26 @@ func IssueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workfl
 		read.Tasks[index].Steps = append(read.Tasks[index].Steps, record)
 	}
 	return read
+}
+
+func plannedStepTask(task workflowstore.PlanTask, document *model.StepPlanDocument, stateOf func(int, string) string) model.StepTask {
+	planned := model.StepTask{Task: task.ID, Document: document, Planned: make([]model.PlannedStep, 0, len(task.Steps)), Steps: []model.StepRecord{}}
+	for _, word := range task.Steps {
+		for _, name := range workflowstore.JoinedSteps(word) {
+			place := len(planned.Planned) + 1
+			state := contracts.PlannedStepNotStarted
+			if stateOf != nil {
+				role, _, _ := strings.Cut(name, ":")
+				state = stateOf(place, role)
+			}
+			planned.Planned = append(planned.Planned, model.PlannedStep{Step: place, Name: name, State: state})
+		}
+	}
+	if task.Needs != nil {
+		needs := append([]string{}, (*task.Needs)...)
+		planned.Needs = &needs
+	}
+	return planned
 }
 
 func planInForce(plans []workflowstore.MadePlan, step workflowstore.StepRead) *workflowstore.PlanDocument {

@@ -172,11 +172,18 @@ type IssueAttestations struct {
 // Document is the document and version of the newest workflow plan for a task it holds, and null
 // for a task only runs name or a plan with no document.
 type StepTask struct {
-	Document *StepPlanDocument `json:"document"`
-	Task     string            `json:"task"`
-	Needs    *[]string         `json:"needs"`
-	Planned  []PlannedStep     `json:"planned,omitempty"`
-	Steps    []StepRecord      `json:"steps"`
+	Document  *StepPlanDocument `json:"document"`
+	ClaimPlan *StepClaimPlan    `json:"claim_plan,omitempty"`
+	Task      string            `json:"task"`
+	Needs     *[]string         `json:"needs"`
+	Planned   []PlannedStep     `json:"planned,omitempty"`
+	Steps     []StepRecord      `json:"steps"`
+}
+
+// StepClaimPlan identifies the stored version of the ordinary claim holder's plan.
+type StepClaimPlan struct {
+	ID      string `json:"id"`
+	Version int    `json:"version"`
 }
 
 // PlannedStep is one step a plan gives a task, as the steps read answers it: its place in the task,
@@ -203,6 +210,7 @@ type PlannedStep struct {
 type IssueSteps struct {
 	Issue                string     `json:"issue"`
 	Tasks                []StepTask `json:"tasks"`
+	ClaimTasks           []StepTask `json:"claim_tasks,omitempty" nullable:"false" description:"The current ordinary claim plan, in outline order, on issues without a Legion plan."`
 	ConversationSessions []string   `json:"conversation_sessions,omitempty" description:"Recorded run and handoff session IDs whose agent conversation the reader can open."`
 }
 

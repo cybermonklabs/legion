@@ -10,7 +10,7 @@ var timelineWriteTypes = []string{
 	"artifact.renamed", "artifact.restored", "artifact.version", "ask.answered", "ask.asked_of", "ask.edited",
 	"ask.follower_added", "ask.follower_removed", "ask.handed_back", "ask.opened", "ask.resolved", "ask.rewriting",
 	"check_in.changed", "comment.answered", "comment.created", "comment.deleted", "comment.edited", "comment.reopened",
-	"comment.resolved", "decision.kept", "deploy.written", "document.retired", "handoff.recorded", "issue.claimed",
+	"comment.resolved", "decision.kept", "deploy.written", "document.retired", "handoff.recorded", "issue.claim_plan_changed", "issue.claimed",
 	"issue.closed", "issue.created", "issue.released", "issue.updated", "message.answered", "message.created", "message.deleted",
 	"message.edited", "node.changed", "priority.updated", "project.access_changed", "project.controller_changed",
 	"project.created", "project.updated", "result.recorded", "result.retracted", "result.superseded",

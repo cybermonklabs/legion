@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // stepKeyForm is the key of a plan's step after its role (`acceptance:owner`): a lowercase letter,
@@ -36,6 +37,129 @@ func JoinedSteps(word string) []string {
 }
 
 var planSources = []string{PlanSourceDefault, PlanSourceOwner}
+
+const claimPlanKind = graphstore.KindClaimPlan
+
+// ClaimPlan records proposed work without assigning a run generation or a document.
+type ClaimPlan struct {
+	ID      string     `json:"id"`
+	Version int        `json:"version"`
+	Tasks   []PlanTask `json:"tasks"`
+}
+
+// ReadClaimPlan reads the proposal, not the plan selected for execution.
+func ReadClaimPlan(ctx context.Context, q store.Queryer, issue string) (*ClaimPlan, error) {
+	var raw []byte
+	err := q.QueryRow(ctx, `select attributes->'`+claimPlanKind+`'
+		from workflow_nodes where kind = '`+claimPlanKind+`' and id = $1`, issue).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var plan ClaimPlan
+	if err := json.Unmarshal(raw, &plan); err != nil {
+		return nil, fmt.Errorf("decode the claim plan of %s: %w", issue, err)
+	}
+	return &plan, nil
+}
+
+// PutClaimPlan appends a proposal revision only if it replaces the version the caller read.
+// A distinct node kind keeps the proposal out of every run and dependency selector.
+func PutClaimPlan(ctx context.Context, tx pgx.Tx, issue string, previous int, plan ClaimPlan, actor model.Actor, at time.Time) (ClaimPlan, error) {
+	id, err := uuid.Parse(plan.ID)
+	if err != nil {
+		return ClaimPlan{}, refusal(ErrPlanInput, "id %q is not a plan uuid", plan.ID)
+	}
+	plan.ID = id.String()
+	if previous < 0 || plan.Version <= 0 || plan.Version-1 != previous {
+		return ClaimPlan{}, refusal(ErrPlanInput, "version must be one more than previous_version, starting at 1")
+	}
+	if len(plan.Tasks) == 0 {
+		return ClaimPlan{}, refusal(ErrPlanInput, "a claim plan has at least one task")
+	}
+	if err := validatePositionalPlanTasks(plan.Tasks); err != nil {
+		return ClaimPlan{}, err
+	}
+	if err := validateClaimPlanNeeds(plan.Tasks); err != nil {
+		return ClaimPlan{}, err
+	}
+	data, err := json.Marshal(plan)
+	if err != nil {
+		return ClaimPlan{}, err
+	}
+	_, _, err = putNode(ctx, tx, nodeWrite{
+		kind: claimPlanKind, id: issue, issue: issue, makes: true, actor: actor, at: at,
+		stated: []attribute{textAttribute(AttributeIssue, issue), encodedAttribute(claimPlanKind, data)},
+		replaces: func(held map[string]json.RawMessage) ([]string, error) {
+			version := 0
+			if raw := held[claimPlanKind]; len(raw) != 0 {
+				var identity struct {
+					ID      string `json:"id"`
+					Version int    `json:"version"`
+				}
+				if err := json.Unmarshal(raw, &identity); err != nil {
+					return nil, err
+				}
+				if identity.ID != plan.ID {
+					return nil, refusal(ErrTaskStale, "keep the claim plan's id %s and send previous_version %d", identity.ID, identity.Version)
+				}
+				version = identity.Version
+			}
+			if previous != version {
+				return nil, refusal(ErrTaskStale, "the claim plan's current version is %d", version)
+			}
+			return []string{claimPlanKind}, nil
+		},
+	})
+	return plan, err
+}
+
+func validateClaimPlanNeeds(tasks []PlanTask) error {
+	needs := make(map[string][]string, len(tasks))
+	for _, task := range tasks {
+		if task.Needs == nil {
+			continue
+		}
+		seen := make(map[string]bool, len(*task.Needs))
+		for _, need := range *task.Needs {
+			if seen[need] {
+				return refusal(ErrPlanInput, "task %s needs %s twice", task.ID, need)
+			}
+			seen[need] = true
+		}
+		needs[task.ID] = *task.Needs
+	}
+	const (
+		visiting = 1
+		visited  = 2
+	)
+	state := make(map[string]uint8, len(tasks))
+	var visit func(string) error
+	visit = func(task string) error {
+		switch state[task] {
+		case visiting:
+			return refusal(ErrPlanInput, "cycle of task dependencies through %s", task)
+		case visited:
+			return nil
+		}
+		state[task] = visiting
+		for _, need := range needs[task] {
+			if err := visit(need); err != nil {
+				return err
+			}
+		}
+		state[task] = visited
+		return nil
+	}
+	for _, task := range tasks {
+		if err := visit(task.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // planFact is the one fact of a plan that a later version replaces whole: its source, its
 // document, its version and its tasks.
@@ -234,35 +358,46 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 		}
 		return id, append(stated, tasks), nil
 	}
+	if err := validatePositionalPlanTasks(write.Tasks); err != nil {
+		return "", nil, err
+	}
+	tasks, err := planTasksAttribute(id, write.Tasks)
+	if err != nil {
+		return "", nil, err
+	}
+	return id, append(stated, tasks), nil
+}
+
+func validatePositionalPlanTasks(tasks []PlanTask) error {
 	named := map[string]bool{}
-	for _, task := range write.Tasks {
+	for _, task := range tasks {
 		if !taskForm.MatchString(task.ID) {
-			return "", nil, refusal(ErrPlanInput, "task %q is not a task id: %s", task.ID, taskRule)
+			return refusal(ErrPlanInput, "task %q is not a task id: %s", task.ID, taskRule)
 		}
 		if named[task.ID] {
-			return "", nil, refusal(ErrPlanInput, "task %s is named twice: a task's id is unique in its plan", task.ID)
+			return refusal(ErrPlanInput, "task %s is named twice: a task's id is unique in its plan", task.ID)
 		}
 		named[task.ID] = true
 		if len(task.Steps) == 0 {
-			return "", nil, refusal(ErrPlanInput, "steps of task %s are empty: a task has at least one step", task.ID)
+			return refusal(ErrPlanInput, "steps of task %s are empty: a task has at least one step", task.ID)
 		}
 		for _, word := range task.Steps {
 			for _, step := range JoinedSteps(word) {
 				role, key, keyed := strings.Cut(step, ":")
 				if !roleForm.MatchString(role) {
-					return "", nil, refusal(ErrPlanInput, "steps of task %s hold %q, whose role %q is not a role: %s, as a step record's role", task.ID, word, role, roleRule)
+					return refusal(ErrPlanInput, "steps of task %s hold %q, whose role %q is not a role: %s, as a step record's role", task.ID, word, role, roleRule)
 				}
 				if keyed && !stepKeyForm.MatchString(key) {
-					return "", nil, refusal(ErrPlanInput, "steps of task %s hold %q, whose key %q is not a key: a lowercase letter, then lowercase letters, digits and hyphens", task.ID, word, key)
+					return refusal(ErrPlanInput, "steps of task %s hold %q, whose key %q is not a key: a lowercase letter, then lowercase letters, digits and hyphens", task.ID, word, key)
 				}
 			}
 		}
 	}
-	for _, task := range write.Tasks {
+	for _, task := range tasks {
 		if task.Needs != nil {
 			for _, need := range *task.Needs {
 				if !named[need] {
-					return "", nil, refusal(ErrPlanInput, "needs of task %s hold %q, which names no task of this plan: each need is the id of a task the plan holds", task.ID, need)
+					return refusal(ErrPlanInput, "needs of task %s hold %q, which names no task of this plan: each need is the id of a task the plan holds", task.ID, need)
 				}
 			}
 		}
@@ -273,21 +408,16 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 		for _, attester := range *task.Attesters {
 			switch {
 			case !named[attester.Task]:
-				return "", nil, refusal(ErrPlanInput, "attesters of task %s hold task %q, which names no task of this plan: each attester is a step of a task the plan holds", task.ID, attester.Task)
+				return refusal(ErrPlanInput, "attesters of task %s hold task %q, which names no task of this plan: each attester is a step of a task the plan holds", task.ID, attester.Task)
 			case attester.Place < 1:
-				return "", nil, refusal(ErrPlanInput, "attesters of task %s hold place %d of task %s, which is no place: a plan's steps count from 1", task.ID, attester.Place, attester.Task)
+				return refusal(ErrPlanInput, "attesters of task %s hold place %d of task %s, which is no place: a plan's steps count from 1", task.ID, attester.Place, attester.Task)
 			case seen[attester]:
-				return "", nil, refusal(ErrPlanInput, "attesters of task %s hold place %d of task %s twice", task.ID, attester.Place, attester.Task)
+				return refusal(ErrPlanInput, "attesters of task %s hold place %d of task %s twice", task.ID, attester.Place, attester.Task)
 			}
 			seen[attester] = true
 		}
 	}
-	tasks, err := planTasksAttribute(id, write.Tasks)
-	if err != nil {
-		return "", nil, err
-	}
-	stated = append(stated, tasks)
-	return id, stated, nil
+	return nil
 }
 
 func planTasksAttribute(id string, tasks []PlanTask) (attribute, error) {

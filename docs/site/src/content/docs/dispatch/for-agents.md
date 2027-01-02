@@ -229,6 +229,38 @@ Only one flag of a call may read stdin. The command refuses `--body -`, and its 
 send that path as the text; the refusal names the twin, such as `--question-file -`.
 `artifact --path /dev/stdin` still uploads what stdin holds.
 
+## Record steps on an issue outside Legion
+
+Use a Dispatch server with the claim plan route.
+Your credential must prove the session that currently holds the issue's ordinary claim.
+No plan document or Legion grant is required.
+
+First run `dispatch api --path "/api/v2/issues/$ISSUE/runs"` with `ISSUE` set to the issue key.
+If `claim_tasks` already has a plan, send `claim_plan.id` as `id` even if an earlier holder wrote it.
+Send its `claim_plan.version` as `previous_version`, the next `version`, and the full task list.
+If no plan exists, choose a new UUID for `id` and save the following body as `claim-plan.json`.
+
+```json
+{
+  "id": "d1143036-08ea-4c92-9882-94cc688fda8f",
+  "previous_version": 0,
+  "version": 1,
+  "tasks": [
+    { "id": "prepare", "steps": ["planner"], "needs": [] },
+    { "id": "deliver", "steps": ["implementer", "reviewer"], "needs": ["prepare"] }
+  ]
+}
+```
+
+```sh
+dispatch api --method PUT --path "/api/v2/issues/$ISSUE/claim-plan" --body-file claim-plan.json
+dispatch api --path "/api/v2/issues/$ISSUE/runs"
+```
+
+Save any revision as `claim-plan.json` and use the same commands.
+In the browser, open the issue's Plan tab and find **Claim plan**.
+Saving this plan records the outline for readers. Legion uses its own plan if it later takes the issue.
+
 ## Reading delivery rank
 
 `dispatch delivery-rank --project <KEY>` reads the project's delivery rank without changing Dispatch.

@@ -181,6 +181,8 @@ function describe(
         : "updated the issue";
     case "issue.closed":
       return `closed the issue${closedAs(event.payload.close)}`;
+    case "issue.claim_plan_changed":
+      return "updated the claim plan";
     case "issue.claimed":
       return event.payload.previous_claim === undefined
         ? "claimed the issue"

@@ -408,15 +408,19 @@ func beforeCheckIns(classes RowSecurityList, other ...string) RowSecurityList {
 }
 
 func beforeEventTypes(classes RowSecurityList, kinds ...string) RowSecurityList {
-	without := func(types []string) []string {
-		return slices.DeleteFunc(slices.Clone(types), func(kind string) bool { return slices.Contains(kinds, kind) })
-	}
 	ownerless := ownerlessEventTypes
 	if classes.holdDirectPosts() {
 		ownerless = slices.Concat(ownerless, directPostEventTypes)
 	}
+	return beforeEventTypesFrom(classes, judgedBeforeCommentActs(), ownerless, append([]string{claimPlanEventType}, kinds...)...)
+}
+
+func beforeEventTypesFrom(classes RowSecurityList, judged, ownerless []string, kinds ...string) RowSecurityList {
+	without := func(types []string) []string {
+		return slices.DeleteFunc(slices.Clone(types), func(kind string) bool { return slices.Contains(kinds, kind) })
+	}
 	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(without(judgedBeforeCommentActs()), without(ownerless))
+	events.EveryProjectWhen = eventsOfEveryProject(without(judged), without(ownerless))
 	events.Parents = withRecordParent(events.Parents, without(recordEventTypes))
 	classes["events"] = events
 	return classes
@@ -480,6 +484,23 @@ func RowSecurityMilestoneEventsDownSQL() (string, error) {
 	const head = "-- Restores events_row_security_stamp as " + replyPreviewKeysMigration + ".up.sql made it.\n" +
 		"-- Run it only once no process serves a build that writes milestone.recorded.\n"
 	return eventsStampSQL(head, beforeEventTypes(contentBeforeCommentActs(), milestoneRecordType))
+}
+
+const claimPlanEventsMigration = "20270102055254_events_claim_plan_judged"
+
+func contentBeforeClaimPlanEvents() RowSecurityList {
+	ownerless := slices.Concat(ownerlessEventTypes, directPostEventTypes, commentActTypes)
+	return beforeEventTypesFrom(contentNewestRegistry(), judgedEventTypes, ownerless, claimPlanEventType)
+}
+
+func rowSecurityClaimPlanEventsSQL() (string, error) {
+	const head = "-- Use the issue's project for claim plan changes so its readers can refresh the plan.\n"
+	return eventsStampSQL(head, contentNewestRegistry())
+}
+
+func rowSecurityClaimPlanEventsDownSQL() (string, error) {
+	const head = "-- Restore the stamp after the last writer of claim plan changes has stopped.\n"
+	return eventsStampSQL(head, contentBeforeClaimPlanEvents())
 }
 
 func withRecordParent(parents from, types []string) from {

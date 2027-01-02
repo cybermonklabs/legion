@@ -469,6 +469,10 @@ export type DispatchEvent =
       };
     })
   | (DispatchEventBase & {
+      readonly type: "issue.claim_plan_changed";
+      readonly payload: Record<string, never>;
+    })
+  | (DispatchEventBase & {
       readonly type: "handoff.recorded";
       readonly payload: HandoffRecordedPayload;
     })
