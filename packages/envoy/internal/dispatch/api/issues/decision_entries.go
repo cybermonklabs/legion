@@ -187,8 +187,12 @@ func decisionMembersSQL(columns memberColumns) string {
 }
 
 var chosenMembersSQL = `members as (
-			select g.kind, g.id, g.state, g.visibility from unnest($1::text[], $5::text[]) chosen (kind, id)
-			join graph_nodes g on g.kind = chosen.kind and g.id = chosen.id
+			select node.* from unnest($1::text[], $5::text[]) chosen (kind, id)
+			cross join lateral (
+				select g.kind, g.id, g.state, g.visibility from graph_nodes g
+				where g.kind = chosen.kind and g.id = chosen.id
+				offset 0
+			) node
 		)`
 
 var decisionHolderJoin = `
