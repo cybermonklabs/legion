@@ -541,7 +541,7 @@ func TestNoProofIsAcceptedWhileAnotherPersonsOlderTieStands(t *testing.T) {
 	}
 	formerOwns := func() bool {
 		t.Helper()
-		another, err := access.SessionOfAnotherPerson(t.Context(), rig.Database.Pool, apitest.BrokerTestSession, apitest.BrokerTestPerson)
+		another, err := access.SessionClosedTo(t.Context(), rig.Database.Pool, apitest.BrokerTestSession, apitest.BrokerTestPerson)
 		if err != nil {
 			t.Fatal(err)
 		}

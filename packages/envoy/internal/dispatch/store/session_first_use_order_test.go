@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -142,6 +143,7 @@ func TestASecondPersonTiedBesideAFirstUseHoldsTheSessionsKeys(t *testing.T) {
 		name     string
 		use      func(string) SessionUse
 		tieFirst bool
+		refused  bool
 		want     sessionRecord
 		message  string
 	}{
@@ -162,7 +164,8 @@ func TestASecondPersonTiedBesideAFirstUseHoldsTheSessionsKeys(t *testing.T) {
 			name:     "a limited member's token, the tie first",
 			use:      personalUseOf,
 			tieFirst: true,
-			want:     sessionRecord{row: "- - - {ALPHA}", ties: "dave - session:a limited member's token, the tie first {}", suggestions: "none"},
+			refused:  true,
+			want:     sessionRecord{row: "no row", ties: "dave - session:a limited member's token, the tie first {}", suggestions: "none"},
 			message:  messageOfFrankAlone,
 		},
 		{
@@ -175,7 +178,8 @@ func TestASecondPersonTiedBesideAFirstUseHoldsTheSessionsKeys(t *testing.T) {
 			name:     "a token of no project, the tie first",
 			use:      unplacedUseOf,
 			tieFirst: true,
-			want:     sessionRecord{row: "- - - {}", ties: "dave - session:a token of no project, the tie first {}", suggestions: "none"},
+			refused:  true,
+			want:     sessionRecord{row: "no row", ties: "dave - session:a token of no project, the tie first {}", suggestions: "none"},
 			message:  messageOfFrankAlone,
 		},
 		{
@@ -187,7 +191,11 @@ func TestASecondPersonTiedBesideAFirstUseHoldsTheSessionsKeys(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			tie := beginSessionWriter(t, ctx, database, "the second person's tie", tieSessionTo(row.name, "dave"))
-			use := beginSessionWriter(t, ctx, database, "carol's first use", useSession(row.use(row.name)))
+			write := useSession(row.use(row.name))
+			if row.refused {
+				write = refusedUseOfSession(row.use(row.name))
+			}
+			use := beginSessionWriter(t, ctx, database, "carol's first use", write)
 			first, second := use, tie
 			if row.tieFirst {
 				first, second = tie, use
@@ -196,7 +204,11 @@ func TestASecondPersonTiedBesideAFirstUseHoldsTheSessionsKeys(t *testing.T) {
 			finish := second.writeBehind(t, ctx, database, first)
 			first.commit(t, ctx)
 			finish()
-			second.commit(t, ctx)
+			if row.refused {
+				second.rollBack(t, ctx)
+			} else {
+				second.commit(t, ctx)
+			}
 
 			requireSession(t, ctx, database, row.name, row.want)
 			requireMessageTo(t, ctx, database, row.name, row.message)
@@ -467,6 +479,15 @@ func useSession(use SessionUse) sessionWrite {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		_, err := RecordSessionUse(ctx, tx, use)
 		return err
+	}
+}
+
+func refusedUseOfSession(use SessionUse) sessionWrite {
+	return func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := RecordSessionUse(ctx, tx, use); !errors.Is(err, ErrSessionClosed) {
+			return fmt.Errorf("the use answers %v, want %v", err, ErrSessionClosed)
+		}
+		return nil
 	}
 }
 

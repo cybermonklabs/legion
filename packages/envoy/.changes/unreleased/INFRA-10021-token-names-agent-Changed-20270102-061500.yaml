@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A token that Dispatch made only names the agent that uses it. Where the token's person or the
+  agent's recorded person is a limited member, such a token may name only an agent that nobody else
+  has used, and otherwise answers `403 ACTOR_SESSION_MISMATCH` and records no use. An agent that
+  Dispatch has never seen belongs to whoever names it first, and a sign-in of the agent itself
+  decides before any use does. Between two full members nothing changes.
+time: 2027-01-02T06:15:00Z
+custom:
+    Issue: INFRA-10021
