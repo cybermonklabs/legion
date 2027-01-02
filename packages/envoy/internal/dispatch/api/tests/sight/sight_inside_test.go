@@ -149,7 +149,7 @@ func (in *sightInside) pastOthers(row map[string]any) map[string]any {
 	if people, listed := row["people"].([]any); listed && row["visibility"] != nil {
 		past["people"] = slices.DeleteFunc(slices.Clone(people), func(one any) bool { return one != in.person && one != row["owner"] })
 	}
-	if agent, _ := row["session_id"].(string); row["kind"] == "session" && !slices.Contains(in.agents, agent) {
+	if agent, _ := row["session_id"].(string); (row["kind"] == "session" || row["writes"] != nil) && !slices.Contains(in.agents, agent) {
 		delete(past, "title")
 		delete(past, "legion")
 	}
@@ -327,6 +327,9 @@ func TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses(t *testing.T) {
 	titled := func(agent, title string) string {
 		return `{"kind":"session","session_id":"` + agent + `","title":` + title + `}`
 	}
+	wrote := func(agent, title string) string {
+		return `{"key":"HIDDEN-2","timeline":{"outside_writes":[{"session_id":"` + agent + `","title":` + title + `,"writes":2}]}}`
+	}
 	access := func(people string) string { return `{"owner":"owner","visibility":"public","people":[` + people + `]}` }
 	lane := func(head, card string) string {
 		return `{"head":{"key":"` + head + `"},"cards":[{"key":"` + card + `"}]}`
@@ -398,6 +401,8 @@ func TestAReaderOfHiddenLacksOnlyWhatIsSomebodyElses(t *testing.T) {
 		{"the title of somebody else's agent", "/api/v2/issues/HIDDEN-1/collaborators", page(titled(others, `"planted"`)), guest, 200, page(titled(others, `null`)), nil},
 		{"somebody else's agent that works on an issue", "/api/v2/issues/HIDDEN-1/collaborators", page(titled(others, `"planted"`)), guest, 200, page(), []string{others, "session_id " + others}},
 		{"the title of the reader's agent", "/api/v2/issues/HIDDEN-1/collaborators", page(titled(own, `"planted"`)), guest, 200, page(titled(own, `null`)), []string{"planted"}},
+		{"the title of somebody else's agent that wrote to an issue", "/api/v2/issues/HIDDEN-2", wrote(others, `"planted"`), guest, 200, wrote(others, `null`), nil},
+		{"the title of the reader's agent that wrote to an issue", "/api/v2/issues/HIDDEN-2", wrote(own, `"planted"`), guest, 200, wrote(own, `null`), []string{"planted"}},
 		{"somebody else's agent that only holds a role", "/api/v2/issues/HIDDEN-1/collaborators", page(works(others, ``, role)), guest, 200, page(), nil},
 		{"somebody else's agent that holds a role and has posted", "/api/v2/issues/HIDDEN-1/collaborators", page(works(others, `"posted"`, role)), guest, 200, page(),
 			[]string{others, "session_id " + others}},

@@ -199,7 +199,6 @@ agent	GET /api/v2/issues	items[].claim.actor.id
 agent	GET /api/v2/issues/{key}	claim.actor.id
 agent	GET /api/v2/issues/{key}	open_asks[].last_reply.author.id
 agent	GET /api/v2/issues/{key}	timeline.outside_writes[].session_id
-agent	GET /api/v2/issues/{key}	timeline.outside_writes[].title
 agent	GET /api/v2/issues/{key}/ask-threads	items[].answer.act.session
 agent	GET /api/v2/issues/{key}/ask-threads	items[].author.id
 agent	GET /api/v2/issues/{key}/ask-threads	items[].last_reply.author.id
