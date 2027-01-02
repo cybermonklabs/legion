@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The database role that serves requests has no right any more on the tables of an issue's tasks, of the lists of issues, of closing an issue, of the repositories' default branches and of the people of the graph. The routes that use them run with the rights of the tables' owner, as before. Four triggers of other tables that write or ask these run as that owner too.
+time: 2027-01-02T04:55:00Z
+custom:
+  Issue: INFRA-10020

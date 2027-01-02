@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The switch refuses while a table of the tasks is open to requests (tablesLeftOpen in store).
-const ownerWithTheTaskTables = "the change that decides whose rows the tables of the tasks hold makes it run as its owner, and no project can be private before that"
-
 // callersTriggers holds the reason of each trigger function that touches a table with row security
 // and yet runs with the rights of the request whose write fires it.
 var callersTriggers = map[string]string{
@@ -21,7 +18,6 @@ var callersTriggers = map[string]string{
 	"issue_role_holders_revise":       "it writes one row alone, the count of the saved row's issue, whose policy asks for the same project",
 	"legion_fence_activation": "only a server's registration writes server_processes, as the tables' owner. As its owner it could tell " +
 		"a request of a hidden project's fence in the text of its error",
-	"record_launch_team_lifecycle": ownerWithTheTaskTables,
 	"asks_normalize_approved_carries_version": "it copies a value of a review into the saved question, which names the document itself: " +
 		"as its owner it could show the writer a value of a hidden document. This build writes the value with the question, " +
 		"so the trigger reads a review only for a row of an earlier build, which writes as the tables' owner",
