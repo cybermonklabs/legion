@@ -14,6 +14,7 @@ A bad value ends the start with exit code 2 and names the setting.
 | Setting | Default | Rule |
 | --- | --- | --- |
 | `NATS_URLS` | Required | The NATS servers, comma-separated. A server URL that holds a user name or a password is refused. |
+| `NATIVE_NATS_URLS` | Empty | The second of two sets of NATS servers, by the rules of `NATS_URLS`. An address that stands in both settings is refused. Empty means that one set holds every store. |
 | `NATS_SERVICE_TOKEN_FILE` | Unset | The file of the service's own identity token. It is read again at each connect, so its writer may replace it, and it may appear after the start. |
 | `NATS_SERVICE_GOOGLE_AUDIENCE` | Unset | The audience of the service's Google identity token. Set this or the file, not both. |
 | `ENVOY_ALLOW_REMOTE_NATS` | Unset | `1` allows a NATS server on another machine. |
