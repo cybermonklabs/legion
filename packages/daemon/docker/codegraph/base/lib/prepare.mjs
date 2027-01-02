@@ -41,7 +41,7 @@ import {
   withLock,
 } from "./podstore.mjs";
 import { pointedContainer, reapContainers } from "./pointer.mjs";
-import { keepBase, markReader } from "./reader.mjs";
+import { keepBase, markPending, markReader } from "./reader.mjs";
 import { errorReason } from "./reason.mjs";
 import { openBackend, readJson } from "./store.mjs";
 import { pausePoint } from "./testhooks.mjs";
@@ -669,21 +669,30 @@ async function publishIndex(staging, indexDir, receipt, env) {
   // path first, under its repository's store lock (reader.mjs keepBase; PagesLead's rule A): in a checkout that moved
   // with no read since, the record still names the old path and keeps the base only for the grace period, and gc may
   // run before the commit (PRCReview at 5ac387ad and 015d7508). The lock to take first is that of the receipt in place,
-  // else the new one's; the pointer is read only under it, also where there is none. Any error there stops the publish
-  // with the index, its records and its base-reader file as they were (rule B). keepBase returns the base from the
-  // container's header, since reapContainers may remove the container after the commit.
-  const replaced = await keepBase(target, env, {
-    lock: {
-      root: storeRoot(env),
-      repo: (prior ?? receipt).repo,
-      repositoryId: (prior ?? receipt).repositoryId,
-    },
-  });
+  // else the new one's; the pointer is read only under it, also where there is none. keepBase returns the base from
+  // the container's header, since reapContainers may remove the container after the commit. When it fails (an I/O
+  // error, a lock timeout, a container whose base is gone and that the layer therefore refuses), the record stays as it
+  // was and the publish goes on, since it replaces that index: the base-reader file then names no path (markPending),
+  // so a kill before the commit leaves the launcher a refresh to run on its next read (rule B).
+  let replaced = null;
+  let pending = false;
+  try {
+    replaced = await keepBase(target, env, {
+      lock: {
+        root: storeRoot(env),
+        repo: (prior ?? receipt).repo,
+        repositoryId: (prior ?? receipt).repositoryId,
+      },
+    });
+  } catch {
+    pending = true;
+  }
   // A path-mode index gets its base-reader file before its pointer moves in, and after the replaced record was written,
   // so every kill after the pointer's rename leaves the launcher the file that starts the refresh after a move
   // (PRCReview at 7225c75f). A kill before it, or a rollback, leaves the file beside the index in place, whose record
   // names this path.
-  if (pathMode(receipt)) markReader(indexDir, true);
+  if (pending) markPending(indexDir);
+  else if (pathMode(receipt)) markReader(indexDir, true);
   // A container moved in before a failed rename stays unnamed; the next publish removes it (reapContainers).
   for (const name of fs.readdirSync(staging))
     if (name.startsWith("codegraph.db.cgcow-"))

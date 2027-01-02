@@ -212,7 +212,11 @@ export function refreshSweep(mode, part, parts) {
       assert.ok(reached >= at, `CONTROL: the refresh reached call ${at} (${sites[at - 1]})`);
       if (mode === "eio") assert.equal(result.code, 0, result.stderr);
       const lost = await survives(env, moved);
-      if (lost) failures.push({ at, site: sites[at - 1], ...lost });
+      // The rounds share one world, so a lost base ends the sweep.
+      if (lost) {
+        failures.push({ at, site: sites[at - 1], ...lost });
+        break;
+      }
     }
     t.diagnostic(`${rounds} stops`);
     assert.deepEqual(failures, [], `of ${rounds} stops`);

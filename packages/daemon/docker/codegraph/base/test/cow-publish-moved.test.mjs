@@ -3,17 +3,23 @@
 // commit. When the grace period runs out between the publish's read of the replaced container and the commit, a gc
 // pass there keeps the base that the pointer in place still reads, and a kill there leaves a readable index. (Past the
 // grace period before the prepare starts, the base may go as README.md says, and the next read reinstalls the index.)
+// When that rewrite fails, the publish goes on with a base-reader file that names no path, so a kill before the commit
+// leaves the launcher a refresh to run (PagesLead's rule B).
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { collectRepository } from "../lib/podstore.mjs";
 import { expireReaders, pathEnv, query } from "./cow.mjs";
-import { HISTORY, publish } from "./flow-helpers.mjs";
+import { HISTORY, ID, publish, REPO } from "./flow-helpers.mjs";
 import { checkoutAt, git, repo, run, tmpdir } from "./helpers.mjs";
+import { launcherQuery } from "./kill-points.mjs";
 import { pauseAt, reached } from "./pause.mjs";
 import { start } from "./store-helpers.mjs";
 
-test("gc before the commit of a publish in a moved checkout keeps the base the replaced pointer reads", async () => {
+// A checkout with a path-mode index of the base at commits[0], the newer base at commits[1] published, HEAD at
+// commits[3], moved with no read since: { env, moved, next }.
+function movedWorld() {
   const env = pathEnv();
   const { dir, commits } = repo(HISTORY);
   assert.equal(publish(env, dir, commits[0]).code, 0);
@@ -26,6 +32,11 @@ test("gc before the commit of a publish in a moved checkout keeps the base the r
   git(checkout, "checkout", "--quiet", "--detach", commits[3]);
   const moved = path.join(tmpdir(), "moved");
   fs.renameSync(checkout, moved);
+  return { env, moved, next };
+}
+
+test("gc before the commit of a publish in a moved checkout keeps the base the replaced pointer reads", async () => {
+  const { env, moved, next } = movedWorld();
   const pause = pauseAt("between-renames");
   const replacing = start(["prepare", moved], { ...env, ...pause.env });
   const pid = await reached(pause.dir, "between-renames");
@@ -45,4 +56,56 @@ test("gc before the commit of a publish in a moved checkout keeps the base the r
   );
   const after = query(moved);
   assert.equal(after.code, 0, `gc: ${gc.stdout.trim()}; query: ${after.out.trim()}`);
+});
+
+test("a publish whose rewrite of the replaced record fails leaves a refresh pending, also when killed before the commit", async () => {
+  const { env, moved } = movedWorld();
+  const index = path.join(moved, ".codegraph");
+  const target = path.join(index, "codegraph.db");
+  // From the publish's stop on, the first open of the pointer fails with EIO: keepBase's first read under the lock.
+  const pause = pauseAt("publish", "between-renames");
+  const armed = path.join(pause.dir, "publish.reached");
+  const witness = path.join(pause.dir, "failed");
+  const preload = path.join(tmpdir(), "pointer-eio.cjs");
+  fs.writeFileSync(
+    preload,
+    `const fs = require("node:fs");
+if (process.argv.slice(2).includes("prepare")) {
+  const open = fs.openSync;
+  let done = false;
+  fs.openSync = function (file, ...args) {
+    if (!done && file === ${JSON.stringify(target)} && fs.existsSync(${JSON.stringify(armed)})) {
+      done = true;
+      fs.writeFileSync(${JSON.stringify(witness)}, "");
+      throw Object.assign(new Error("injected EIO"), { code: "EIO" });
+    }
+    return open.call(this, file, ...args);
+  };
+}
+`
+  );
+  const replacing = start(["prepare", moved], {
+    ...env,
+    ...pause.env,
+    NODE_OPTIONS: `--require="${preload}"`,
+  });
+  await reached(pause.dir, "publish");
+  fs.writeFileSync(path.join(pause.dir, "publish.go"), "");
+  const pid = await reached(pause.dir, "between-renames");
+  assert.ok(fs.existsSync(witness), "control: the pointer's read failed");
+  process.kill(pid, "SIGKILL");
+  assert.equal((await replacing.done).signal, "SIGKILL");
+  assert.equal(
+    fs.readFileSync(path.join(index, "base-reader"), "utf8"),
+    "\n",
+    "a refresh is pending"
+  );
+  assert.equal(query(moved).code, 0, "control: the old pointer reads");
+  const read = launcherQuery(env, moved);
+  assert.equal(read.code, 0, read.out);
+  assert.equal(fs.readFileSync(path.join(index, "base-reader"), "utf8"), `${index}\n`);
+  expireReaders(env);
+  const gc = await collectRepository(env.CODEGRAPH_BASES_STORE, REPO, ID);
+  const after = query(moved);
+  assert.equal(after.code, 0, `deleted: ${gc.deleted.length}; query: ${after.out.trim()}`);
 });

@@ -25,17 +25,25 @@ export const READER_FILE = "base-reader";
 
 const RECEIPT = "base-receipt.json";
 
+function writeMarker(indexDir, text) {
+  const file = path.join(indexDir, READER_FILE);
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, text);
+  fs.renameSync(tmp, file);
+}
+
 // Writes the base-reader file of an index directory whose container a reader record keeps (kept): its path; else no
 // file, so the launcher runs no refresh there.
 export function markReader(indexDir, kept) {
-  const file = path.join(indexDir, READER_FILE);
-  if (!kept) {
-    fs.rmSync(file, { force: true });
-    return;
-  }
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${indexDir}\n`);
-  fs.renameSync(tmp, file);
+  if (kept) writeMarker(indexDir, `${indexDir}\n`);
+  else fs.rmSync(path.join(indexDir, READER_FILE), { force: true });
+}
+
+// Writes a base-reader file that names no path, so the launcher runs the refresh on its next read, moved or not:
+// publishIndex writes it when it could not rewrite the replaced container's record (rule B), so that move stays
+// pending until a refresh writes the record and the directory's path.
+export function markPending(indexDir) {
+  writeMarker(indexDir, "\n");
 }
 
 // The stored base that the shared-page index at dbPath (a pointer) names by the store's path, from its container's
