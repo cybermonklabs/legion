@@ -119,7 +119,7 @@ var judgedEdges = []judgedEdge{
 		why:      "nothing writes a node of a result, a component or a handoff",
 	},
 	{
-		children: []string{"ask_block_refs", "block_refs", "comment_block_refs", "graph_nodes", "graph_tuples", "message_block_refs", "refs", "text_links",
+		children: []string{"graph_nodes", "graph_tuples", "message_block_refs", "text_links",
 			"workflow_tuples"},
 		parents: []string{"projects"},
 		on:      "kind = 'project'",
@@ -132,20 +132,20 @@ var judgedEdges = []judgedEdge{
 		why:      "the server writes a document's node from the stored document, and a foreign key holds the project of a document",
 	},
 	{
-		children: []string{"graph_tuples", "refs", "text_links"},
-		parents:  []string{"artifacts", "asks", "check_results", "comments", "components", "graph_nodes", "handoffs", "issues", "messages"},
+		children: []string{"graph_tuples", "text_links"},
+		parents:  []string{"artifacts", "asks", "comments", "graph_nodes", "issues"},
 		on:       "t.from_id",
 		why: "the server reads or writes the source of a link before the link: only the tuples of a delivery do not look for a comment's node, which the " +
 			"transaction of the comment wrote. A session without a node gives a tuple the keys that the node takes",
 	},
 	{
-		children: []string{"ask_block_refs", "block_refs", "comment_block_refs", "graph_tuples", "message_block_refs", "refs", "text_links", "workflow_tuples"},
+		children: []string{"graph_tuples", "message_block_refs", "text_links", "workflow_tuples"},
 		parents:  []string{"asks", "check_results", "comments", "handoffs", "messages"},
 		on:       "t.to_id",
 		why:      "the server draws the id of such an item in the transaction that writes it, so nothing earlier can name it",
 	},
 	{
-		children: []string{"ask_block_refs", "block_refs", "comment_block_refs", "graph_tuples", "message_block_refs", "refs", "text_links"},
+		children: []string{"graph_tuples", "message_block_refs", "text_links"},
 		parents:  []string{"graph_nodes"},
 		on:       "case t.to_kind",
 		why: "a link to an item takes its target from the item; of the nodes without an item, an interaction, a lens, a risk and a constraint " +

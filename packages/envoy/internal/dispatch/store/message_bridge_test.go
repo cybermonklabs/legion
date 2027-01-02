@@ -139,7 +139,7 @@ func TestACarriedAnswerWithNoDeliveryKeepsItsTarget(t *testing.T) {
 	person := uuid.NewString()
 	b.exec(`insert into messages (id, issue_key, author, body, target, in_reply_to)
 		values ($1, $2, '{"kind":"user","id":"alice"}', 'A targeted reply.', 'session:s1', $3)`, person, bridgeIssue, root)
-	if err := b.database.Migrate(ctx); err != nil {
+	if err := storetest.MigrateToMovedPostsCopy(ctx, b.database); err != nil {
 		t.Fatal(err)
 	}
 	storetest.CopyMovedPosts(t, b.database)
@@ -596,7 +596,7 @@ func TestTheBridgeRefusesAMessageWithNeitherAnIssueNorASession(t *testing.T) {
 	}
 	refused := func(want string) {
 		t.Helper()
-		err := b.database.Migrate(ctx)
+		err := storetest.MigrateToMovedPostsCopy(ctx, b.database)
 		if err == nil || !store.ReadSQLState(err).Is("23514") || !strings.Contains(err.Error(), want) {
 			t.Fatalf("the migrations ended with %v, want a refusal that says %q", err, want)
 		}
@@ -626,7 +626,7 @@ func TestTheBridgeRefusesAMessageWithNeitherAnIssueNorASession(t *testing.T) {
 	refused("20261230200104 refuses: 2 message(s)")
 
 	b.exec(`update messages set issue_key = 'BRIDGE-1' where issue_key is null and target not like 'session:_%'`)
-	if err := b.database.Migrate(ctx); err != nil {
+	if err := storetest.MigrateToMovedPostsCopy(ctx, b.database); err != nil {
 		t.Fatalf("the migrations once each message names an issue or a session: %v", err)
 	}
 }
@@ -658,7 +658,7 @@ func TestTheBridgeLetsGoOfAMessageWhileAnotherOfItsTablesIsHeld(t *testing.T) {
 		holders[index] = holder
 	}
 	migrated := make(chan error, 1)
-	go func() { migrated <- b.database.Migrate(ctx) }()
+	go func() { migrated <- storetest.MigrateToMovedPostsCopy(ctx, b.database) }()
 	storetest.WaitForLockWaiters(t, holders[0], 1)
 	writer := make(chan error, 1)
 	go func() {
