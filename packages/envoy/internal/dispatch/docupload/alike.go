@@ -178,7 +178,11 @@ func (r *reader) remember(text string, from, to int, parent, stored string, note
 	case strings.ContainsRune(" \t", rune(sent[0])) || from > 0 && text[from-1] != '\n':
 	case strings.Trim(text[to:], " \t\n") == "" && strings.Contains("\n"+sent, "\n<"):
 	case textparts.SameReach(sent, stored):
-		r.sums = append(r.sums, sumOf(parent, definedOutside(sent, notes), sent, stored))
+		sum := sumOf(parent, definedOutside(sent, notes), sent, stored)
+		if _, has := r.summed[string(sum)]; !has {
+			r.summed[string(sum)] = struct{}{}
+			r.sums = append(r.sums, sum)
+		}
 	}
 }
 

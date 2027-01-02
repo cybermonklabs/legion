@@ -98,6 +98,12 @@ func withOtherItem(w words, text string) string {
 	return strings.Join(items, "\n") + text[len(list):]
 }
 
+// withOtherNumber adds an item between two others of a numbered list, so that the whole list is read.
+func withOtherNumber(w words, text string) string {
+	items := strings.Split(text, "\n")
+	return strings.Join(slices.Insert(items, 1+w.IntN(len(items)-2), "1. "+w.paragraph(60+w.IntN(160))), "\n")
+}
+
 func (w words) withSigns(size int) string {
 	var out strings.Builder
 	out.WriteString("Signs")
@@ -133,6 +139,10 @@ func (w words) documents() []sized {
 		}
 		list := strings.Join(items, "\n")
 		out = append(out, sized{name: fmt.Sprintf("68 KB, an item more or less of %d", count), markdown: w.around(list, 68<<10), least: 60 * count, change: withOtherItem})
+		for index := range items {
+			items[index] = fmt.Sprintf("%d. %s", index+1, strings.TrimPrefix(items[index], "- "))
+		}
+		out = append(out, sized{name: fmt.Sprintf("68 KB, a number more of %d", count), markdown: w.around(strings.Join(items, "\n"), 68<<10), least: 60 * count, change: withOtherNumber})
 	}
 	for _, size := range []int{4, 16, 32} {
 		out = append(out, sized{name: fmt.Sprintf("68 KB, %d KB in the agent's spelling", size), markdown: w.around(w.withSigns(size<<10), 68<<10), least: 100, asSent: true})

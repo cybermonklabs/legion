@@ -54,6 +54,8 @@ func (l *list) itemsOf(reading doctext.Reading, first int) (items []*pmdoc.Node,
 	written, ok := textparts.Items(strings.TrimRight(reading.Written.Markdown, "\n"))
 	if l.kind == "ordered_list" {
 		first += l.First
+	} else {
+		first = 0
 	}
 	if !ok || written.Sign != l.Sign || written.First != first || written.Gap != l.Gap && written.Gap != "" || len(written.Starts) != len(reading.Blocks[0].Children) {
 		return nil, nil, false

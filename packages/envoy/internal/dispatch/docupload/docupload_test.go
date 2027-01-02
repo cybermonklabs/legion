@@ -279,7 +279,7 @@ func TestAnItemMoreOrLessOfAListIsReadWithTheItemsBesideItAlone(t *testing.T) {
 		{name: "one with two paragraphs in a list without empty lines", sign: "- ", gap: "\n", old: "- Item 20 ", new: "- New.\n\n  More.\n- Item 20 ", whole: true},
 		{name: "an item that says something else", sign: "- ", gap: "\n", old: "Item 20 ", new: "The item ", whole: true},
 	} {
-		for _, in := range []string{"First.\n\n%s\n\nLast.\n", "First.\n\n:::callout{#c2 kind=\"note\" title=\"\"}\n%s\n:::\n\nLast.\n", "%s\n"} {
+		for _, in := range []string{"First.\n\n%s\n\nLast.\n", "First.\n\n:::callout{#c2 kind=\"note\" title=\"\"}\n%s\n:::\n\nLast.\n", "First.\n\n%s\n"} {
 			t.Run(test.name, func(t *testing.T) {
 				t.Parallel()
 				text := fmt.Sprintf(in, list(test.sign, test.gap, 40))
@@ -648,7 +648,7 @@ func TestAChangeInADocumentWithFrontMatterReadsNothingElse(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("The *quokka* sleeps. ", 300) + "End."
 	front := "---\ntitle: x\n---\n\n"
-	text := front + "First.\n\n" + long + "\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nIn it.\n\n" + long + "\n:::\n\nLast.\n"
+	text := front + "First.\n\nSecond.\n\n" + long + "\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nIn it.\n\n" + long + "\n:::\n\nLast.\n"
 	for _, test := range []struct {
 		name, old, new string
 		whole          bool

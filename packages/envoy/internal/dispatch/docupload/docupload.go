@@ -77,7 +77,7 @@ func Read(ctx context.Context, codec doctext.Codec, stored *pmdoc.RenderedDocume
 
 func readerOf(codec doctext.Codec, stored *pmdoc.RenderedDocument, text string) (*reader, string) {
 	text = strings.TrimPrefix(pmdoc.LineFeeds(text), "\ufeff")
-	return &reader{codec: codec, stored: stored, notes: pmdoc.FootnoteDefinitionLabels(stored.Tree)}, text
+	return &reader{codec: codec, stored: stored, notes: pmdoc.FootnoteDefinitionLabels(stored.Tree), summed: map[string]struct{}{}}, text
 }
 
 func (r *reader) upload(ctx context.Context, text string, recalled func() ([][]byte, error)) (Reading, error) {
@@ -266,6 +266,7 @@ type reader struct {
 	lists     bool
 	remembers bool
 	sums      [][]byte
+	summed    map[string]struct{}
 }
 
 func (r *reader) pieces(stretches []*stretch) []doctext.Piece {
