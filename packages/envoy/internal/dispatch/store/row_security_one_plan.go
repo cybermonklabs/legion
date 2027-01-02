@@ -178,7 +178,8 @@ var onePlanFunctions = slices.Concat(slices.DeleteFunc(slices.Clone(firstOnePlan
 	table, _ := tableOfStamp(function)
 	return slices.Contains(tablesOfGoneStamps, table)
 }), []string{"agreements_row_security_stamp()", "check_ins_row_security_stamp()", "check_result_supersessions_row_security_stamp()",
-	"comments_direct_row_security_stamp()"})
+	"comment_acceptances_row_security_stamp()", "comment_send_request_keys_row_security_stamp()", "comments_direct_row_security_stamp()",
+	"user_agent_comment_thread_dismissed_row_security_stamp()"})
 
 var tablesOfGoneStamps = append(slices.Collect(maps.Keys(droppedTables)), "answer_agreements")
 
