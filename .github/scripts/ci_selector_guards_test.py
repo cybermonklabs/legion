@@ -14,13 +14,46 @@ from unittest import mock
 
 
 SCRIPT = Path(__file__).absolute().with_name('ci-required.py')
+# Bazel's answer to the query of the whole graph that a larger selection makes (dependent_packages), for the checkout in
+# the working directory: the BUILD file of each package of HEAD, and rules that read only their own package's files, so
+# that no package depends on another. rules holds [kind, name, tags] or [kind, name, tags, size] rows of some packages;
+# each other package has one filegroup.
+WHOLE_GRAPH = r'''
+def whole_graph(rules):
+    import json
+    import subprocess
+    import sys
+    tree = subprocess.check_output(['git', 'ls-tree', '-rz', '--full-tree', '--name-only', 'HEAD'], text=True)
+    paths = tree.split('\0')[:-1]
+    builds = {path.rpartition('/')[0]: path.rpartition('/')[2] for path in paths
+              if path.rpartition('/')[2] in ('BUILD', 'BUILD.bazel')}
+    files = {}
+    for path in paths:
+        parents, directory = [], path
+        while directory:
+            directory = directory.rpartition('/')[0]
+            parents.append(directory)
+        package = next((parent for parent in parents if parent in builds), None)
+        if package is not None and path != (f'{package}/' if package else '') + builds[package]:
+            files.setdefault(package, []).append(f'//{package}:{path.removeprefix(package + "/") if package else path}')
+    inputs = '--noproto:rule_inputs_and_outputs' not in sys.argv
+    for package, build in sorted(builds.items()):
+        print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:{build}'}}))
+        for kind, name, *_ in rules.get(package, [['filegroup', 'srcs', []]]):
+            rule = {'name': f'//{package}:{name}', 'ruleClass': kind}
+            if inputs and files.get(package):
+                rule['ruleInput'] = files[package]
+            print(json.dumps({'type': 'RULE', 'rule': rule}))
+'''
 QUERY_BAZEL = '#!' + sys.executable + r'''
 import json
 import re
 import sys
 from pathlib import Path
-
+''' + WHOLE_GRAPH + r'''
 rules = json.loads(Path(__file__).with_name('bazel-rules.fixture').read_text())
+if sys.argv[-1].startswith('//... '):
+    sys.exit(whole_graph(rules))
 Path('query').write_text('\n'.join(sys.argv[1:]) + '\n')
 with Path('queries').open('a') as log:
     log.write(json.dumps(sys.argv[1:]) + '\n')
@@ -106,8 +139,13 @@ class RequiredFixture(unittest.TestCase):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         self.root = Path(work.name)
+        tools = tempfile.TemporaryDirectory()
+        self.addCleanup(tools.cleanup)
+        graph = Path(tools.name, 'whole-graph')
+        graph.write_text('#!' + sys.executable + '\n' + WHOLE_GRAPH + '\nwhole_graph({})\n')
+        graph.chmod(0o755)
         self.env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
-                        BAZEL=str(self.root / 'bazel'))
+                        BAZEL=str(self.root / 'bazel'), WHOLE_GRAPH_BAZEL=str(graph))
         for name in ('GITHUB_WORKSPACE', 'GITHUB_ACTIONS', 'LEGION_TARGET_BAZEL', 'LEGION_VET_STATUS_FD',
                      'LEGION_BUILD_SERVICE', 'ACTIONS_ID_TOKEN_REQUEST_URL'):
             self.env.pop(name, None)
@@ -122,6 +160,7 @@ emit() {
     if [ -n "$rows" ]; then printf '%s\n' "$rows"; fi
 }
 case "$*" in
+    *'//... union '*) exec "$WHOLE_GRAPH_BAZEL" "$@" ;;
     *'let held = '*) ./rule-bazel "$@" ;;
     *'attr(size,'*)
         emit results
@@ -397,7 +436,7 @@ class RequiredTest(RequiredFixture):
                 with self.subTest(path=path):
                     self.write(path, 'changed')
                     head = self.commit()
-                    self.assertEqual(selects, 'proof_selection_test' in inputs(base, head)[-1])
+                    self.assertEqual(selects, 'proof_selection_test' in inputs(base, head)[-2])
                     base = head
 
     def test_broker_check_follows_the_dispatch_client_and_its_live_fixture(self):
@@ -861,12 +900,12 @@ class RequiredTest(RequiredFixture):
                 with self.subTest(path=path):
                     self.write(path, '{"packages/one": []}' if path.endswith('readers.json') else 'changed')
                     head = self.commit()
-                    self.assertEqual(selects, 'typecheck_readers_test' in inputs(base, head)[-1])
+                    self.assertEqual(selects, 'typecheck_readers_test' in inputs(base, head)[-2])
                     base = head
             (self.root / '.github/typecheck-readers.json').unlink()
             base = self.commit()
             self.write('packages/one/src/a.ts', 'changed again')
-            self.assertNotIn('typecheck_readers_test', inputs(base, self.commit())[-1])
+            self.assertNotIn('typecheck_readers_test', inputs(base, self.commit())[-2])
 
     def test_a_macro_change_keeps_a_check_that_another_rule_selects_and_the_tested_list_names(self):
         kinds = 'packages/envoy/checks/graph-kinds'
@@ -1487,7 +1526,7 @@ class ReachedGraphTestsTest(unittest.TestCase):
         old_tree = {package: '100644' for package in (self.packages if base_packages is None else base_packages)}
         new_tree = {package: '100644' for package in head_packages}
         inputs = (changed, changed & new_tree.keys(), set(), set(), {}, old_tree, new_tree, [], False, False, set(),
-                  (), {('x',)}, set())
+                  (), {('x',)}, set(), [])
         queries = []
 
         def rows(query, cwd=None, **_):

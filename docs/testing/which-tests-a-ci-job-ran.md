@@ -45,15 +45,26 @@ The `plan` job must pass, along with `static check`, `replay from the published 
 `ci` reads those job names and the run's title from the merge's copy of the workflow, the copy that the run uses.
 On any other pull request `ci` waits for nothing.
 The script `.github/scripts/ci-daemon-rollback.py` decides which jobs a merge needs.
-The separate `Full CI` workflow is not required for merging.
+The separate `Full CI` workflow is not required for merging: a red or missing `Full CI` result blocks no pull request.
 `Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
 For a changed package of Dispatch's API, `packages/envoy/internal/dispatch/api/<subject>` or one below it, it also runs those tests of `api/tests/<subject>`, and for a change in `api/core` or in the root of `api` those of `api/tests/requests` and `api/tests/routes`; `API_SUBJECT_TESTS` in `.github/scripts/ci-required.py` names the subjects with more than one test package.
+It also runs those tests of each package that depends on the change by one step of Bazel's rule inputs, as `dependent_packages` in `.github/scripts/ci-required.py` reads them from Bazel's graph of the tested merge.
+A rule has changed when it reads a changed or added file, when its package's `BUILD` file changed or its package is new, when its package holds a deleted file both before and after the change, or when it read a file at the comparison base that the tested merge still holds in a new package below it.
+A package depends on the change when one of its rules has changed or reads a changed rule.
+For example, a change to `packages/daemon/internal/procgroup` also runs the medium tests of each package with a rule that reads procgroup's library, such as `packages/daemon/internal/launcher` and `packages/daemon/internal/leakguard`.
+A test of such a package that is tagged `exclusive-if-local` stays out, since it runs alone where Bazel cannot run it remotely, and the selection step names it after `Runs alone, so left out:`; a changed package's test with that tag still runs.
+The walk follows rule inputs only: a `.bzl` file that a rule names as an input counts, and a `load()` of one does not, and a rule that names only an output file of a changed rule, and not the rule, is not found.
+A rule that read only files that the change deletes while a new package appears around them is not found either.
+The selection fails when Bazel's graph has no rule, no rule inputs, or no `BUILD` file of a package of the tested tree that `//...` covers; that check shows that each package was read, not that each rule's inputs are complete.
+The selection step runs the comparison base's `.github/scripts/ci-required.py`, so a change to this selection takes effect for the pull requests whose base holds it.
 Where it signs in to the build service, it also runs there the shards of the daemon test that `RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py` names, and its log says `Judged here`.
 Elsewhere, as on a fork's pull request, it leaves them out, because one GitHub runner cannot finish them before its time limit: its log warns that they are not judged and need the build service, and `not-judged.txt` in `bazel-bep-larger` lists them.
 It runs when a pull request is opened or marked ready for review, or when the `full-ci` label is added to a pull request that is not a draft; a later push alone starts no run, so to test a later head, add the `full-ci` label.
 On a draft, and when a label other than `full-ci` is added, no job of `Full CI` runs, even if the pull request has the label.
 On the events above, when the pull request carries that label, the first job, `Find an earlier Full CI run`, removes it (if it cannot, its log warns; remove the label and add it again) and skips `Larger package tests` when an earlier run of the same merge commit of the head and base is still running or has a result, and names that run; if it cannot read the earlier runs, the tests run.
 Without the label, that job skips and `Larger package tests` starts at once.
+GitHub's runners are Linux virtual machines, not gVisor, so a test that runs there cannot show a failure that only gVisor causes.
+To run a package's Go tests under gVisor, use a cluster Job: `"$LEGION_REMOTE_TEST" --ref <commit> --go <module> <package>` runs on the `build` class, which runs gVisor, and `--bazel` runs on `build-nosandbox-spot`, which does not.
 After merging, `Main cache` checks the test inventory and selects the affected targets, including small tests omitted from the required check.
 It also runs the affected shards of the daemon test, at most 14 to a job, in the jobs `runner-bound-1` to `runner-bound-K`.
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.

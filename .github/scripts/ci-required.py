@@ -588,6 +588,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
     build_changed = False
     notes_changed = False
     path_patterns = set()
+    touched = []
     for status, path in changed_file_statuses(base, head):
         changed_paths.add(path)
         entry = CHANGELOG_ENTRY.fullmatch(path)
@@ -621,12 +622,14 @@ def changed_inputs(base, head, *, exclude_docs=False):
         if (path in ('bun.lock', 'scripts/package.json', 'scripts/check-biome-design.sh', 'MODULE.bazel') or
                 (path.startswith('scripts/biome-design/') and path.endswith('.grit'))):
             script_tests.add('check_biome_design_test')
+        path_owners = []
         for tree in ([after] if status == 'A' and not boundary else [before, after]):
             package = next((parent for parent in parents if parent in tree), None)
             if package is None or tree[package] not in ('100644', '100755'):
                 sys.exit(f'No regular BUILD file owns {path!r}')
             if not re.fullmatch(r'[a-zA-Z0-9_./+-]*', package) or '...' in package:
                 sys.exit(f'Cannot query package {package!r} safely')
+            path_owners.append(package)
             guide = is_guide(path, package)
             if exclude_docs and (guide or PurePosixPath(path).name == 'README.md' or
                                  (path.startswith('docs/') and path.endswith(('.md', '.mdx')))):
@@ -636,6 +639,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
                 script_tests.add('broker_role_inputs_test')
             if guide:
                 script_tests.add('bun_test_semantic_line_breaks_guides')
+        touched.append((status, path, path_owners))
         if path in RELEASE_LISTS:
             packages.add(SUBJECT_ORDER)
         if module := next((parent for parent in parents if parent in VETS), None):
@@ -654,7 +658,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
                 break
     modules -= {DISPATCH_MODULE} - after.keys()
     return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
-            entries, build_changed, notes_changed, changed_paths, path_patterns, dispatch_inputs, script_tests)
+            entries, build_changed, notes_changed, changed_paths, path_patterns, dispatch_inputs, script_tests, touched)
 
 
 def documents_rule(commit):
@@ -694,7 +698,7 @@ def reads_dispatch_graph(changed, old_tree, dispatch_inputs):
 def owners(base, head):
     """The changed packages, the changed vetted modules, the head's paths, and whether a required selection reads the
     graph of the small tests of packages/dispatch."""
-    before, packages, modules, _, paths, old_tree, *_, dispatch_inputs, _ = changed_inputs(base, head)
+    before, packages, modules, _, paths, old_tree, *_, dispatch_inputs, _, _ = changed_inputs(base, head)
     return packages, modules, paths, reads_dispatch_graph(before | packages, old_tree, dispatch_inputs)
 
 
@@ -1058,9 +1062,14 @@ def rule_tags(rule):
             for tag in attr.get('stringListValue', [])}
 
 
-def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
+def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), dependents=frozenset()):
+    """The tests of mode's sizes that the selection takes from packages, related and extra_tests, or each rule, test rule
+    or nonmanual test of them in mode 'rules', 'test rules' or 'nonmanual tests'. Dependents are packages that depend on
+    the change (dependent_packages): of their tests it takes each non-manual one that it does not take already, except
+    one tagged exclusive-if-local, which runs alone without remote execution, and whose label it prints after
+    'Runs alone, so left out:'."""
     changed = packages
-    packages = packages | {label[2:].partition(':')[0] for label in related}
+    packages = packages | dependents | {label[2:].partition(':')[0] for label in related}
     patterns = [f'//{package}:*' for package in sorted(packages)]
     patterns.extend(sorted(extra_tests))
     if not patterns:
@@ -1074,7 +1083,7 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
         rules = f'attr(size, "{sizes}", kind(".*_test rule$", $pool))'
     query = f'let pool = {pool} in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
     query_flags = ['--lockfile_mode=error'] if mode == 'medium' else []
-    loaded, labels, skipped = set(), set(), {}
+    loaded, labels, skipped, alone = set(), set(), {}, set()
     for row, entry in query_rows(query, cwd=cwd, attrs='tags', flags=query_flags):
         rule = entry.get('rule')
         label = (rule or entry['sourceFile'])['name']
@@ -1094,7 +1103,11 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
             if label in BIOME_TREE_LABELS and not extra:
                 continue
             tags = rule_tags(rule)
-            if (package in changed or named_by(related, label) or extra) and 'manual' not in tags:
+            wanted = package in changed or named_by(related, label) or extra
+            dependent = not wanted and package in dependents and 'manual' not in tags
+            if dependent and 'exclusive-if-local' in tags:
+                alone.add(label)
+            elif (wanted or dependent) and 'manual' not in tags:
                 blocked = tags & {'requires-userns', 'requires-docker'} if mode == 'medium' else set()
                 if blocked:
                     skipped[label] = ', '.join(sorted(blocked))
@@ -1106,6 +1119,8 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
         sys.exit(f'Bazel did not enumerate packages: {sorted(packages - loaded)}')
     for label, tags in sorted(skipped.items()):
         print(f'Not run in train pod: {label} ({tags})', file=sys.stderr)
+    for label in sorted(alone):
+        print(f'Runs alone, so left out: {label}', file=sys.stderr)
     return labels
 
 
@@ -1139,6 +1154,149 @@ def query_rows(query, *, cwd=None, attrs='', rule_inputs=False, flags=()):
         *([] if rule_inputs else ['--noproto:rule_inputs_and_outputs']), *flags, query,
     ], cwd=cwd, text=True)
     return [(row, json.loads(row)) for row in rows.splitlines()]
+
+
+BUILD_FILES = ('BUILD', 'BUILD.bazel')
+FILE_MODES = ('100644', '100755', '120000')
+# Bazel's graph of the tested checkout for dependent_packages: each rule with its inputs, and the BUILD file of each
+# package, so that a package without a rule still shows that Bazel read it.
+DEPENDENTS_QUERY = r'//... union filter(":BUILD(\.bazel)?$", //...:*)'
+RULE_LABEL = re.compile(r'//((?:[^/\s:]+/)*[^/\s:]+|):([^\s:]+)')
+
+
+def path_parents(path):
+    return [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
+
+
+def nearest_package(path, packages):
+    """The package of packages that holds path, the nearest directory above it with a BUILD file, or None."""
+    return next((parent for parent in path_parents(path) if parent in packages), None)
+
+
+def file_label(package, path):
+    return f'//{package}:{path.removeprefix(package + "/") if package else path}'
+
+
+def glob_matches(pattern, path):
+    """Whether a directory matches a pattern of ignore_directories, which Bazel reads as glob() does: ** stands for any
+    number of directories, and * and ? for part of one name."""
+    def match(parts, names):
+        if not parts:
+            return not names
+        if parts[0] == '**':
+            return any(match(parts[1:], names[skip:]) for skip in range(len(names) + 1))
+        return bool(names) and fnmatch.fnmatchcase(names[0], parts[0]) and match(parts[1:], names[1:])
+    return match(pattern.split('/'), path.split('/'))
+
+
+def bazel_ignores(head, paths):
+    """Whether //... leaves out a directory of the tested tree: it or a directory above it matches a pattern of
+    ignore_directories in REPO.bazel, or is one that a .bazelignore at the root names."""
+    patterns, names = [], set()
+    for file in ('REPO.bazel', '.bazelignore'):
+        if file in paths and paths[file] not in ('100644', '100755'):
+            sys.exit(f'Expected a regular {file}, which says which packages //... leaves out')
+    if 'REPO.bazel' in paths:
+        try:
+            calls = [call for call in ast.walk(ast.parse(git('show', f'{head}:REPO.bazel'))) if
+                     isinstance(call, ast.Call) and getattr(call.func, 'id', None) == 'ignore_directories']
+            found = [ast.literal_eval(call.args[0]) if len(call.args) == 1 and not call.keywords else None
+                     for call in calls]
+        except (SyntaxError, ValueError, TypeError):
+            found = [None]
+        if not all(isinstance(value, list) and all(isinstance(item, str) for item in value) for value in found):
+            sys.exit('ignore_directories in REPO.bazel must take one list of strings, so that the selector knows which '
+                     'packages //... leaves out')
+        patterns = [pattern for value in found for pattern in value]
+    if '.bazelignore' in paths:
+        lines = (line.strip() for line in git('show', f'{head}:.bazelignore').splitlines())
+        names = {line.removeprefix('./').strip('/') for line in lines if line and not line.startswith('#')}
+
+    def ignored(directory):
+        above = [name for name in (directory, *path_parents(directory)) if name]
+        return any(name in names or any(glob_matches(pattern, name) for pattern in patterns) for name in above)
+    return ignored
+
+
+def graph_rules(rows, query):
+    """The package and the inputs of each rule among Bazel's rows for query, and the packages whose BUILD file the rows
+    hold. A rule that is not a //package:target label, or inputs that are not a list of labels, fail the selection."""
+    rules, built = {}, set()
+    for row, entry in rows:
+        if entry['type'] == 'RULE':
+            name, inputs = entry['rule'].get('name'), entry['rule'].get('ruleInput', [])
+            label = RULE_LABEL.fullmatch(name) if isinstance(name, str) else None
+            if not label:
+                sys.exit(f'Bazel gave a rule that is not a //package:target label for {query}: {row!r}')
+            if not isinstance(inputs, list) or not all(isinstance(item, str) for item in inputs):
+                sys.exit(f'Bazel gave rule inputs that are not a list of labels for {query}: {row!r}')
+            rules[name] = (label[1], frozenset(inputs))
+        elif entry['type'] == 'SOURCE_FILE':
+            name = entry['sourceFile']['name']
+            package, _, target = name.removeprefix('//').partition(':')
+            if name.startswith('//') and target in BUILD_FILES:
+                built.add(package)
+    return rules, built
+
+
+def dependent_packages(packages, touched, base, head):
+    """The packages other than packages that depend on the change by one step of Bazel's rule inputs, for Full CI's
+    larger selection. touched holds each changed path with its status and its packages, the base's then the head's.
+
+    A rule has changed when its package is seeded or one of its inputs is a seeded file. The change seeds the package of
+    each BUILD file that it edits, adds or deletes where the head holds that package; for a deleted file, the package
+    that holds it in both trees, since no input can name it at the head, and nothing where another package holds it at
+    the head; and for another changed file, its label at the head. Where a package appears or goes (a rename of BUILD to
+    BUILD.bazel moves no boundary), it seeds the new package and each tracked file that another package holds at the
+    head, by its label there; a deeper package with its own BUILD file keeps its files. A package of both trees that lost
+    files that the head still holds, as a parent does when a package appears below it, no longer names them in the
+    head's graph, so Bazel's query of it in the comparison base shows which of its rules read them, and each of those
+    has changed.
+
+    A package depends on the change when one of its rules has changed or reads a changed rule. The walk follows rule
+    inputs alone: a load() of a .bzl file adds no package, and a rule that names only an output of a changed rule is not
+    found. The selection fails where the graph has no rule, no rule inputs, or no BUILD file of a package of the tested
+    tree that //... covers."""
+    before, old_paths = tree_files(base)
+    after, paths = tree_files(head)
+    seeded, files, lost = set(), set(), set()
+    for status, path, path_owners in touched:
+        directory, _, name = path.rpartition('/')
+        if name in BUILD_FILES:
+            seeded.update({directory} & after.keys())
+        elif status == 'D':
+            if path_owners[0] == path_owners[-1]:
+                seeded.add(path_owners[0])
+        else:
+            files.add(file_label(path_owners[-1], path))
+    moved = after.keys() ^ before.keys()
+    seeded |= after.keys() - before.keys()
+    for path in paths.keys() & old_paths.keys() if moved else ():
+        if paths[path] in FILE_MODES and old_paths[path] in FILE_MODES and moved.intersection(path_parents(path)):
+            old, new = nearest_package(path, before), nearest_package(path, after)
+            if old != new and new is not None:
+                files.add(file_label(new, path))
+            if old != new and old in after:
+                lost.add(file_label(old, path))
+    if not (seeded or files or lost):
+        return set()
+    rules, built = graph_rules(query_rows(DEPENDENTS_QUERY, rule_inputs=True), DEPENDENTS_QUERY)
+    if not rules:
+        sys.exit(f'Bazel gave no rule for {DEPENDENTS_QUERY}, so no package could depend on the change')
+    if not any(inputs for _, inputs in rules.values()):
+        sys.exit(f'Bazel gave no rule inputs for {DEPENDENTS_QUERY}, so no package could depend on the change')
+    ignored = bazel_ignores(head, paths)
+    if missing := sorted(package for package, mode in after.items()
+                         if mode in ('100644', '100755') and package not in built and not ignored(package)):
+        sys.exit(f'Bazel did not enumerate packages of the tested tree for {DEPENDENTS_QUERY}: {missing}')
+    readers = set()
+    if lost:
+        query = f'set({" ".join(sorted({f"//{label_package(label)}:all" for label in lost}))})'
+        old_rules, _ = graph_rules(query_rows(query, cwd=comparison_workspace(base), rule_inputs=True), query)
+        readers = {name for name, (_, inputs) in old_rules.items() if inputs & lost}
+    changed = {name for name, (package, inputs) in rules.items()
+               if package in seeded or name in readers or inputs & files}
+    return {package for name, (package, inputs) in rules.items() if name in changed or inputs & changed} - packages
 
 
 def blob_contents(objects):
@@ -1815,7 +1973,7 @@ def mutants_changed(base, head, paths):
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe() if mode != 'medium' else None
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
-     notes_changed, changed_paths, path_patterns, dispatch_inputs, script_tests) = changed_inputs(
+     notes_changed, changed_paths, path_patterns, dispatch_inputs, script_tests, touched) = changed_inputs(
          base, head, exclude_docs=mode == 'medium')
     related, previous, guarded, kept, whole, reached = set(), set(), set(), set(), set(), set()
     watched, added = set(), set()
@@ -1823,9 +1981,10 @@ def select(base, head, mode='required'):
     listed, lists, tested = typecheck_lists(base, head)
     readers = typecheck_readers(lists, before | packages, new_tree)
     order = ENVOY_CHECKS if mode == 'required' and changes_envoy_module(changed) else set()
-    extra_tests = set()
+    extra_tests, dependents = set(), set()
     if mode == 'larger':
         whole = api_subject_tests(changed, new_tree)
+        dependents = dependent_packages(packages | whole, touched, base, head) - whole
     if mode == 'required':
         triggered = {GAZELLE_TEST: build_changed or gazelle_changed(base, head), NOTE_CHECK: notes_changed}
         extra_tests = {label_at(label, new_tree) for label, selected in triggered.items() if selected}
@@ -1886,7 +2045,8 @@ def select(base, head, mode='required'):
     chosen = related | reached | readers
     others = chosen | extra_tests.union(workspace_tests)
     guarded = {label for label in kept if not named_by(others, label) and label[2:].partition(':')[0] not in pool}
-    labels = query_labels(pool, mode, related=chosen | guarded, extra_tests=extra_tests.union(workspace_tests))
+    labels = query_labels(pool, mode, related=chosen | guarded, extra_tests=extra_tests.union(workspace_tests),
+                          dependents=dependents)
     # The small query above leaves out a medium test of GRAPH_TESTS, which the required job also runs (ci.yaml's
     # test_sizes): take each that the graph reached, and its shards, as that query takes a related test.
     if mode == 'required' and (larger := {label for label in reached if label_places(label) & GRAPH_TESTS} - labels):
@@ -1895,6 +2055,8 @@ def select(base, head, mode='required'):
         check_graph_tests(unselected, new_tree, added, base, old_tree)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
+    for package in sorted(dependents):
+        print(f'Depends on the change: //{package}', file=sys.stderr)
     if mode == 'required':
         refuse_missing_extra_tests(extra_tests - labels)
         missing = (previous - labels) | {name for name in related - labels if not fnmatch.filter(labels, name)}
