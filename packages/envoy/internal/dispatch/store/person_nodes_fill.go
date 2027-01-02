@@ -22,29 +22,33 @@ const (
 	personNodesFillReadTimeout = 10 * time.Minute
 )
 
-// attemptReached holds for an attempt with no mark yet that is sent or queued, or whose own session wrote its error. The key
-// fill copies that author from a receipt in events, and can end after the fill.
-var (
-	attemptReached = `d.session_id is not null and d.reached_at is null and (d.state in ('sent', 'queued')
-			or coalesce(d.error_author, (
-				select event.actor from public.events event
-				where ` + errorReceipts["comment_deliveries"].of("d", "event") + `
-				order by event.id desc limit 1
-			)) @> jsonb_build_object('kind', 'session', 'id', d.session_id))`
-	markReachedAttempts = `
-		with batch as materialized (
-			select d.comment_id, d.target, d.attempt from public.comment_deliveries d
-			where (d.comment_id, d.target, d.attempt) > ($1::uuid, $2::text, $3::integer) and ` + attemptReached + `
-			order by d.comment_id, d.target, d.attempt limit $4
-			for no key update of d skip locked
-		), marked as (
-			update public.comment_deliveries d set reached_at = d.created_at
-			from batch where d.comment_id = batch.comment_id and d.target = batch.target and d.attempt = batch.attempt
-			returning d.comment_id, d.target, d.attempt
-		)
-		select comment_id, target, attempt, count(*) over () from marked order by comment_id desc, target desc, attempt desc limit 1`
-	reachedAttemptsLeft = `select exists (select from public.comment_deliveries d where ` + attemptReached + `)`
-)
+// markReachedAttempts examines the next attempts with no mark and marks those that are sent or queued, or whose own session
+// wrote the error. The key fill copies that author from a receipt in events and can end after the fill, so this reads the
+// receipt too. The limit is on the attempts examined, each at most one such read, because a send waits for the rows locked.
+var markReachedAttempts = `
+	with examined as materialized (
+		select d.comment_id, d.target, d.attempt, d.state, d.session_id, d.error, d.error_author from public.comment_deliveries d
+		where (d.comment_id, d.target, d.attempt) > ($1::uuid, $2::text, $3::integer) and d.session_id is not null and d.reached_at is null
+		order by d.comment_id, d.target, d.attempt limit $4
+	), reached as materialized (
+		select d.comment_id, d.target, d.attempt from examined d
+		where d.state in ('sent', 'queued') or coalesce(d.error_author, (
+			select event.actor from public.events event
+			where ` + errorReceipts["comment_deliveries"].of("d", "event") + `
+			order by event.id desc limit 1
+		)) @> jsonb_build_object('kind', 'session', 'id', d.session_id)
+	), batch as materialized (
+		select d.comment_id, d.target, d.attempt from reached
+		join public.comment_deliveries d on d.comment_id = reached.comment_id and d.target = reached.target and d.attempt = reached.attempt
+		where d.reached_at is null
+		for no key update of d skip locked
+	), marked as (
+		update public.comment_deliveries d set reached_at = d.created_at
+		from batch where d.comment_id = batch.comment_id and d.target = batch.target and d.attempt = batch.attempt
+		returning 1
+	)
+	select comment_id, target, attempt, (select count(*) from marked), (select count(*) from reached)
+	from examined order by comment_id desc, target desc, attempt desc limit 1`
 
 const (
 	personNodesPeople = `
@@ -147,9 +151,10 @@ func fillReachedAttempts(ctx context.Context, pool *Pool) (int64, error) {
 	var marked int64
 	for {
 		comment, target, attempt := uuid.Nil.String(), "", 0
+		var passedOver int64
 		for {
-			var batch int64
-			err := pool.QueryRow(ctx, markReachedAttempts, comment, target, attempt, reachedAttemptsBatch).Scan(&comment, &target, &attempt, &batch)
+			var batch, reached int64
+			err := pool.QueryRow(ctx, markReachedAttempts, comment, target, attempt, reachedAttemptsBatch).Scan(&comment, &target, &attempt, &batch, &reached)
 			if errors.Is(err, pgx.ErrNoRows) {
 				break
 			}
@@ -157,12 +162,9 @@ func fillReachedAttempts(ctx context.Context, pool *Pool) (int64, error) {
 				return marked, fmt.Errorf("mark a batch of attempts that reached their session: %w", err)
 			}
 			marked += batch
+			passedOver += reached - batch
 		}
-		var left bool
-		if err := pool.QueryRow(ctx, reachedAttemptsLeft).Scan(&left); err != nil {
-			return marked, fmt.Errorf("read whether an attempt has no mark yet: %w", err)
-		}
-		if !left {
+		if passedOver == 0 {
 			return marked, nil
 		}
 		select {
