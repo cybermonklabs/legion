@@ -34,7 +34,7 @@ const searchWordCountsWalkProgressEvery = 30 * time.Second
 
 const (
 	searchWordCountsWalkBeganLine    = "dispatch: the search word counts walk began"
-	searchWordCountsWalkRelistedLine = "dispatch: the search word counts walk recounts a project that a statement listed again for a count it found wrong"
+	searchWordCountsWalkRelistedLine = "dispatch: the search word counts walk recounts a project that a pass over the word changes listed again for a count it found wrong"
 	searchWordCountsWalkCountingLine = "dispatch: the search word counts walk is counting"
 	searchWordCountsWalkFinishedLine = "dispatch: the search word counts walk finished"
 )
@@ -46,9 +46,9 @@ const searchWordCountsListedProjectsQuery = `
 	select project_key, relists, coalesce(relisted_word, '') from search_word_projects where listed order by project_key`
 
 // SearchWordCountsOwed answers, from one statement, whether a project is on the list the walk has
-// not filled yet, so a walk is owed, and how many times in all a statement listed a project again
+// not filled yet, so a walk is owed, and how many times in all a pass listed a project again
 // for a count it found wrong (search_word_projects.relists, which a recount by hand leaves as it
-// is): 0 where no statement has found a count wrong since the migration. It takes no lock.
+// is): 0 where none has found a count wrong since the migration. It takes no lock.
 func (s *Store) SearchWordCountsOwed(ctx context.Context) (listed bool, relists int64, err error) {
 	if err := s.Pool.QueryRow(ctx, searchWordCountsOwedQuery).Scan(&listed, &relists); err != nil {
 		return false, 0, fmt.Errorf("read whether a project's search word counts are owed: %w", err)
@@ -69,12 +69,12 @@ func (s *Store) SearchWordCountsOwed(ctx context.Context) (listed bool, relists 
 // the table. A walk with no project listed runs one read and writes nothing.
 //
 // What it logs: one line that it began, with the projects listed; one for each project that a
-// statement listed again for a count it found wrong, with how many times (relists) and the count it
+// pass listed again for a count it found wrong, with how many times (relists) and the count it
 // found wrong the last time (relisted_word, "" for the item count), as the walk begins or, for a
 // relist while it runs, after the next batch; one every searchWordCountsWalkProgressEvery while it
 // runs with the rows and batches so far and the size of the next batch; and one that it finished,
 // with the rows, the batches, how long it took and, as relisted, each project it took off the list
-// that a statement ever listed again, with the same two, since a warning in the server's log is no
+// that a pass ever listed again, with the same two, since a warning in the server's log is no
 // count a reader of the deployment can rely on.
 //
 // warned holds, by project, the relists the caller's walks have warned of, and the walk adds its
@@ -191,6 +191,11 @@ func (s *Store) fillSearchWordCountsBatch(ctx context.Context, limit int) (searc
 		return searchWordCountsBatchResult{}, fmt.Errorf("begin a search word counts batch: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	// A pass keeps the listed projects' rows for as long as it runs. The batch waits for it here, and not
+	// at those rows with the search items lock in its hands, where every writer would wait too.
+	if err := lockSearchWordChanges(ctx, tx); err != nil {
+		return searchWordCountsBatchResult{}, err
+	}
 	if err := lockSearchItems(ctx, tx); err != nil {
 		return searchWordCountsBatchResult{}, err
 	}
@@ -204,14 +209,10 @@ func (s *Store) fillSearchWordCountsBatch(ctx context.Context, limit int) (searc
 		return searchWordCountsBatchResult{}, fmt.Errorf("read the search word counts' smallest cursor: %w", err)
 	}
 	if kind == "" {
-		relisted, err := readSearchWordProjects(ctx, tx, unlistSearchWordProjectsQuery)
-		if err != nil {
-			return searchWordCountsBatchResult{}, fmt.Errorf("take the counted projects off the search word counts' list: %w", err)
+		if err := tx.Rollback(ctx); err != nil {
+			return searchWordCountsBatchResult{}, fmt.Errorf("end a search word counts batch that found no row: %w", err)
 		}
-		if err := tx.Commit(ctx); err != nil {
-			return searchWordCountsBatchResult{}, fmt.Errorf("commit the search word counts walk's last batch: %w", err)
-		}
-		return searchWordCountsBatchResult{finished: true, held: s.clk().Now().Sub(locked), relisted: relisted}, nil
+		return s.finishSearchWordCounts(ctx, limit)
 	}
 	afterID := fromID
 	if kind != fromKind {
@@ -232,6 +233,44 @@ func (s *Store) fillSearchWordCountsBatch(ctx context.Context, limit int) (searc
 		return searchWordCountsBatchResult{}, fmt.Errorf("commit a search word counts batch: %w", err)
 	}
 	return searchWordCountsBatchResult{counted: counted, fromStart: fromKind == "", size: limit, held: s.clk().Now().Sub(locked)}, nil
+}
+
+// finishSearchWordCounts takes the listed projects off the list, where no row stands past their cursors,
+// once the totals hold what the walk counted. A project off the list so has totals that are behind its
+// rows by the last changes alone. Where a row came meanwhile, it leaves the list as it is, and the walk
+// goes on with batches of limit rows.
+func (s *Store) finishSearchWordCounts(ctx context.Context, limit int) (searchWordCountsBatchResult, error) {
+	if err := s.ApplySearchWordChanges(ctx); err != nil {
+		return searchWordCountsBatchResult{}, err
+	}
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return searchWordCountsBatchResult{}, fmt.Errorf("begin the search word counts walk's last batch: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockSearchWordChanges(ctx, tx); err != nil {
+		return searchWordCountsBatchResult{}, err
+	}
+	if err := lockSearchItems(ctx, tx); err != nil {
+		return searchWordCountsBatchResult{}, err
+	}
+	locked := s.clk().Now()
+	var fromKind, fromID, kind string
+	err = tx.QueryRow(ctx, searchWordCountsStartQuery).Scan(&fromKind, &fromID, &kind)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return searchWordCountsBatchResult{}, fmt.Errorf("read the search word counts' smallest cursor: %w", err)
+	}
+	if kind != "" {
+		return searchWordCountsBatchResult{fromStart: fromKind == "", size: limit, held: s.clk().Now().Sub(locked)}, nil
+	}
+	relisted, err := readSearchWordProjects(ctx, tx, unlistSearchWordProjectsQuery)
+	if err != nil {
+		return searchWordCountsBatchResult{}, fmt.Errorf("take the counted projects off the search word counts' list: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return searchWordCountsBatchResult{}, fmt.Errorf("commit the search word counts walk's last batch: %w", err)
+	}
+	return searchWordCountsBatchResult{finished: true, held: s.clk().Now().Sub(locked), relisted: relisted}, nil
 }
 
 func describeRelists(projects []searchWordProject) []string {
@@ -275,11 +314,12 @@ const (
 
 // RecountSearchWordCounts lists project again with no counts and its cursor at the start, so the
 // next walk counts every row of it: the route for counts that a write made without the triggers
-// left wrong, such as a move by hand or a restore of data alone, which the triggers also take
-// themselves for a project whose counts a statement would take below zero (the migration's
-// search_word_counts_add). Under the search items lock, so no writer's trigger counts a row of the
-// project between the zeroing and the listing; from the commit no trigger counts one until the
-// walk's cursor has passed it.
+// left wrong, such as a move by hand or a restore of data alone, which the pass also takes itself for
+// a project whose counts the open rows would take below zero (the migration's
+// search_word_changes_apply). It deletes the project's open rows too. Under the lock of the pass, so no
+// pass adds open rows that it read before the zeroing; and under the search items lock, so no writer's
+// trigger counts a row of the project between the zeroing and the listing. From the commit no trigger
+// counts one until the walk's cursor has passed it.
 func (s *Store) RecountSearchWordCounts(ctx context.Context, project string) error {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
@@ -287,8 +327,14 @@ func (s *Store) RecountSearchWordCounts(ctx context.Context, project string) err
 		return fmt.Errorf("begin a recount of %s's search word counts: %w", project, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockSearchWordChanges(ctx, tx); err != nil {
+		return err
+	}
 	if err := lockSearchItems(ctx, tx); err != nil {
 		return err
+	}
+	if _, err := tx.Exec(ctx, deleteSearchWordChangesQuery, project); err != nil {
+		return fmt.Errorf("delete %s's search word changes: %w", project, err)
 	}
 	if _, err := tx.Exec(ctx, zeroSearchWordCountsQuery, project); err != nil {
 		return fmt.Errorf("zero %s's search word counts: %w", project, err)

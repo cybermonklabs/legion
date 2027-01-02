@@ -807,14 +807,22 @@ The fill (`Store.FillBM25CountsWhen`) holds a batch's items `FOR SHARE` in a sta
 
 **Search word counts.**
 The three facts that these counts rest on are in [`packages/envoy/ARCHITECTURE.md`](../../../ARCHITECTURE.md).
-`search_word_counts_add` changes them with `merge`, because an `insert … on conflict` cannot carry a negative change: PostgreSQL checks the proposed row's `check (items >= 0)` before it finds the conflict.
-A statement that finds no count wrong fetches the count of each word it changes by the primary key, at most twice, and no other count (migration `20261227223138_search_word_counts_by_key`), also in a session that planned its statements while the table was almost empty, as during a recount of a large project.
-A worker's statement that would take a count below zero lists its project for a recount and does not fail, so that a wrong count never stops the worker.
-The log line `dispatch: no project is on the search word counts' list, so the triggers keep every project's counts` says that every project is filled, and its `relists` how often a statement has listed one again.
+The triggers on `search_items` and the walk call `search_word_counts_add`, which adds one row of `search_word_changes` for each project that a statement changes, and touches no total.
+`search_word_changes_apply` adds such rows to the totals in `search_word_counts` and `search_word_projects` and deletes them (migration `20270102060000_search_word_changes`).
+The worker calls it in a loop of its own beside the search items worker, so no text waits for it, and `Store.DrainSearchItemsQueue` calls it after it took rows.
+The pass takes the rows by their ids, so one that commits meanwhile stays for the next pass.
+It changes the totals with `merge`, because an `insert … on conflict` cannot carry a negative change: PostgreSQL checks the proposed row's `check (items >= 0)` before it finds the conflict.
+Do not add changes to the totals in a writer's own transaction again: a frequent word's total then gets a new version with each batch, PostgreSQL can remove none of them while any transaction holds an old snapshot, such as a dump or a build of an index, and each later batch reads through all of them.
+Whatever passes, recounts or takes a project off the list takes the lock `dispatch-search-word-changes` first and the search items lock second.
+While no worker of this release runs, the open rows gather and the totals stand still, and so they do after a rollback to a release from before the pass.
+On the way back run the down file first, before anybody runs `recount-search-words`: it adds every open row, puts the old function back and drops the table. The release before knows no open rows, so its recount leaves them, and the next pass adds them to the recounted totals a second time.
+The age of its oldest row (`added_at`) says whether the pass keeps up: it passes ten seconds by little.
+A pass that would take a count below zero lists its project for a recount and does not fail, so that a wrong count never stops the worker.
+The log line `dispatch: no project is on the search word counts' list, so the triggers keep every project's counts` says that every project is filled, and its `relists` how often a pass has listed one again.
 Read the list itself from `search_word_projects`, because a later relist makes the newest such line stale.
-A `relists` above 0 says that a statement once found a count below zero, which a write made without the triggers causes; nothing resets it, so only its growth is news.
+A `relists` above 0 says that a pass once found a count below zero, which a write made without the triggers causes; nothing resets it, so only its growth is news.
 `envoy-dispatch recount-search-words <KEY>` lists one project for a recount by hand.
-No line says that a count is too high: before a release that reads the counts for the first time, and after a restore or a repair by hand, run this query, which answers one row for each count that differs from its rows in a project off the list, and recount each project it names:
+No line says that a count is too high: before a release that reads the counts for the first time, and after a restore or a repair by hand, run this query, which answers one row for each count that, together with the changes still open, differs from its rows in a project off the list, and recount each project it names:
 
 ```sql
 begin transaction isolation level repeatable read, read only;
@@ -828,10 +836,19 @@ with rows as (
   union all
   select r.project_key, w.word, count(*) from rows r cross join lateral unnest(tsvector_to_array(r.search)) w (word)
    group by r.project_key, w.word
-), kept as (
-  select project_key, '' as word, items from search_word_projects where not listed and items <> 0
+), held as (
+  select project_key, '' as word, items from search_word_projects
   union all
-  select c.project_key, c.word, c.items from search_word_counts c left join search_word_projects p using (project_key) where p.listed is not true
+  select project_key, word, items from search_word_counts
+  union all
+  select project_key, '' as word, items from search_word_changes
+  union all
+  select c.project_key, u.word, u.change from search_word_changes c cross join lateral unnest(c.words, c.changes) as u (word, change)
+), kept as (
+  select h.project_key, h.word, sum(h.items) as items from held h
+   where not exists (select from search_word_projects p where p.project_key = h.project_key and p.listed)
+   group by h.project_key, h.word
+  having sum(h.items) <> 0
 )
 select project_key, word, o.items as rows_hold, k.items as kept
   from owed o full join kept k using (project_key, word)

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const (
@@ -121,7 +122,8 @@ func countedItem(t *testing.T, database *store.Store, kind, project, word string
 //
 // The total and the list are those of every readable row, scored one by one, in each step: beside
 // hidden rows of every word, after a document is deleted, which the word counts never learn, while an
-// edited or a deleted comment waits for the worker, and while a project's words are counted anew. A
+// edited or a deleted comment waits for the worker, while the worker's deletion waits for the totals,
+// and while a project's words are counted anew. A
 // readable row that may not count can make a scan read on to the total, and changes no answer.
 func TestTheKeywordListReadsNoFurtherThanItsEndWhereAWordFillsTheTotal(t *testing.T) {
 	t.Parallel()
@@ -194,9 +196,15 @@ func TestTheKeywordListReadsNoFurtherThanItsEndWhereAWordFillsTheTotal(t *testin
 	apitest.SeedExec(t, database, "a comment's deletion", `delete from comments where id = $1`, comment)
 	gone = []string{"comment " + comment}
 	check("while a deleted comment waits for the worker", home, []string{"HOME"}, oneFewer)
-	apitest.DrainSearchItems(t, t.Context(), database)
+	if taken, _, _, err := database.TryDrainSearchItemsQueue(t.Context(), versions.HeadForm); err != nil || taken != 1 {
+		t.Fatalf("the worker took %d rows (%v), want the deleted comment", taken, err)
+	}
 	gone = nil
-	check("after the worker took the deletion", home, []string{"HOME"}, oneFewer)
+	check("after the worker took the deletion, before the totals have it", home, []string{"HOME"}, oneFewer)
+	if err := database.ApplySearchWordChanges(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	check("after the totals have the deletion", home, []string{"HOME"}, oneFewer)
 	apitest.SeedExec(t, database, "a count from the start", `
 		with counted as (delete from search_word_counts where project_key = 'HOME')
 		update search_word_projects set listed = true, items = 0, cursor_kind = '', cursor_id = '' where project_key = 'HOME'`)
@@ -207,8 +215,8 @@ func TestTheKeywordListReadsNoFurtherThanItsEndWhereAWordFillsTheTotal(t *testin
 // counts, so that five rows that may not count make its scan read on and four do not. Four and then
 // five rows of a project wait for the worker, are deleted documents, or are status comments. A reader
 // who may not read the project sends the very same statements each time, and gets the same answer. Two
-// controls read the project too, and the fifth row changes how far their scans go. One is a reader from
-// whom nothing is hidden, so a status comment has one text for that reader and counts as any row does.
+// controls read the project too, and the fifth row changes how far their scans go. No number of status
+// comments without the word does, because such a comment takes nothing from the word's count.
 func TestHiddenRowsDoNotChooseHowFarTheKeywordListIsScanned(t *testing.T) {
 	t.Parallel()
 	const more = 5
@@ -265,11 +273,11 @@ func TestHiddenRowsDoNotChooseHowFarTheKeywordListIsScanned(t *testing.T) {
 			if answer.matched != first.matched {
 				t.Errorf("%d hidden %s: the search told %d rows, want %d", count, sort.name, answer.matched, first.matched)
 			}
-			if control, _ := search(ofBoth); !slices.Equal(control.scans, []string{wanted}) {
-				t.Errorf("%d %s, for a reader of their project too: the search made the scans %q, want %q", count, sort.name, control.scans, wanted)
-			}
 			if sort.name == "status comments" {
 				wanted = scanToTheList
+			}
+			if control, _ := search(ofBoth); !slices.Equal(control.scans, []string{wanted}) {
+				t.Errorf("%d %s, for a reader of their project too: the search made the scans %q, want %q", count, sort.name, control.scans, wanted)
 			}
 			if control, _ := search(apitest.EveryProjectViewer); !slices.Equal(control.scans, []string{wanted}) {
 				t.Errorf("%d %s, for a reader from whom nothing is hidden: the search made the scans %q, want %q", count, sort.name, control.scans, wanted)

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  New text stays quick to find while a dump, a build of an index or a long report runs. Before, every batch of the search items worker updated the word counts of its projects, and PostgreSQL kept each old version of a count for as long as any transaction held an old snapshot, so each later batch took longer than the one before. Now a batch only adds its changes of the counts as new rows (`search_word_changes`, migration `20270102060000`), and the worker adds them to the totals in a loop of its own. The counts weigh the words of the near-copy check, the related-item check and the related terms, and choose how a search reads its one keyword list. They now follow a write about ten seconds later, and while no worker of this release runs they stand still. The migration changes no row and no index. After a rollback to an older release that is to last, run its down file, which adds every open change and puts the old function back.
+time: 2027-01-02T04:20:00Z
+custom:
+  Issue: INFRA-7302

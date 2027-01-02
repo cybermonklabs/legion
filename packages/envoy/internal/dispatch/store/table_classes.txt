@@ -395,6 +395,7 @@ search_upkeep_marks server content
 search_upkeep_state server content
 search_upkeep_window_ages server content
 search_upkeep_window_slots none content
+search_word_changes server content
 search_word_counts server content
 search_word_projects server content
 server_build_announcements none issues

@@ -363,7 +363,7 @@ changed (lexeme, delta) as (
 )
 select null::text, case when k.answers then k.items end from kept k
 union all
-select c.lexeme, sum(c.delta)::int
+select c.lexeme, greatest(sum(c.delta), 0)::int
   from changed c
  where (select k.answers from kept k)
  group by c.lexeme`
