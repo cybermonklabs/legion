@@ -96,7 +96,7 @@ test("issue tabs are URL-driven and keyboard-navigable, and titles follow direct
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/children$`));
 
-  const missing = reads(page, "/api/v1/issues/CORE-999");
+  const missing = reads(page, "/api/v2/issues/CORE-999");
   await page.goto("/issues/CORE-999");
   await expect(page.getByRole("heading", { name: "Issue not found" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Back to inbox" })).toBeVisible();

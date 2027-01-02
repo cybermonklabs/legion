@@ -45,6 +45,7 @@ import { seedTallSpec } from "./issue-page-j";
 import { withIssuePage } from "./issue-page-option";
 import { NEW_THREAD, NEW_THREAD_BOX, newThreadPanel, threadsPath } from "./issue-page-threads";
 import { pressChord } from "./keyboard";
+import { detailRead } from "./pick-writes";
 import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
 import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
@@ -1250,7 +1251,7 @@ test("the loading frame stands where the issue page comes, through both of its w
         await read.promise;
         await route.fallback();
       };
-      const issueAddress = (url: URL) => url.pathname === `/api/v1/issues/${key}`;
+      const issueAddress = detailRead(key);
       await page.route("**/assets/IssuePage-*.js", holdScript);
       await page.route(issueAddress, holdRead);
       const arrival = page.goto(`/issues/${key}/conversation`).catch(() => undefined);
@@ -1311,13 +1312,10 @@ test("an old address of the steps keeps the loading frame through its move to Pl
       await script.promise;
       await route.continue();
     });
-    await page.route(
-      (url) => url.pathname === `/api/v1/issues/${key}`,
-      async (route) => {
-        await read.promise;
-        await route.fallback();
-      }
-    );
+    await page.route(detailRead(key), async (route) => {
+      await read.promise;
+      await route.fallback();
+    });
     const arrival = page.goto(`/issues/${key}/steps`).catch(() => undefined);
     const main = page.getByTestId("main-content");
     const bars = main.locator('[aria-busy="true"] > div');

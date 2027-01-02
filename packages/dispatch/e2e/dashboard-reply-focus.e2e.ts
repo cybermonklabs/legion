@@ -27,6 +27,7 @@ import { gotoIssue } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { headerLabels, issueHeader, priorityTrigger } from "./issue-page-p";
 import { connect, isLiveSocketUrl } from "./live-socket-watch";
+import { detailRead, issueReadPath } from "./pick-writes";
 import { sql } from "./psql";
 import { type APIResponse, expect, type Request, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
@@ -124,20 +125,16 @@ for (const { after, before, crossTab, outcome, state } of cases) {
       const reconnect = Promise.withResolvers<void>();
       const reconnectPaused = Promise.withResolvers<void>();
       let pauseReconnect = false;
-      const readPath = `/api/v1/issues/${issue.key}`;
+      const isIssueRead = detailRead(issue.key);
       const upstreamResponses = new WeakMap<Request, APIResponse>();
       let captureIssueResponse = false;
       if (outcome === "revoke") {
-        await dashboard.route(
-          (url) => url.pathname === readPath,
-          async (route) => {
-            const request = route.request();
-            if (!captureIssueResponse || request.method() !== "GET") return route.fallback();
-            const response = await route.fetch({ maxRedirects: 0 });
-            upstreamResponses.set(request, response);
-            await route.fulfill({ response });
-          }
-        );
+        await dashboard.route(isIssueRead, async (route) => {
+          if (!captureIssueResponse) return route.fallback();
+          const response = await route.fetch({ maxRedirects: 0 });
+          upstreamResponses.set(route.request(), response);
+          await route.fulfill({ response });
+        });
         await dashboard.routeWebSocket(isLiveSocketUrl, async (route) => {
           if (pauseReconnect) {
             reconnectPaused.resolve();
@@ -175,7 +172,7 @@ for (const { after, before, crossTab, outcome, state } of cases) {
       await expect(headerLabels(dashboard)).toHaveText(initial.labels);
       expect(await getIssue(issue.key, { login })).toMatchObject(initial);
       expect(issueReads, "the request recorder saw the signed-in issue read").toContain(
-        `/api/v1/issues/${issue.key}`
+        `/api/v2/issues/${issue.key}`
       );
       await expect(row.getByText(answer, { exact: true })).toBeVisible();
       if (other !== undefined) {
@@ -291,10 +288,7 @@ for (const { after, before, crossTab, outcome, state } of cases) {
 
       if (outcome === "revoke") {
         const refused = dashboard.waitForResponse(
-          (response) =>
-            new URL(response.url()).pathname === readPath &&
-            response.request().method() === "GET" &&
-            response.status() === 404
+          (response) => isIssueRead(new URL(response.url())) && response.status() === 404
         );
         try {
           pauseReconnect = true;
@@ -306,7 +300,7 @@ for (const { after, before, crossTab, outcome, state } of cases) {
             { headers: await userHeaders("bob"), method: "DELETE" }
           );
           expect(removed.status).toBe(200);
-          expect((await alice.request.get(new URL(readPath, baseUrl).href)).status()).toBe(404);
+          expect((await alice.request.get(new URL(issueReadPath(issue.key), baseUrl).href)).status()).toBe(404);
           captureIssueResponse = true;
         } finally {
           reconnect.resolve();

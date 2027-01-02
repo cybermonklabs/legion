@@ -53,7 +53,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { TYPEFACE } from "./issue-page-typeface";
-import { inboxRead, openInboxDrawer } from "./pick-writes";
+import { detailRead, inboxRead, openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, type Route, test } from "./test";
@@ -984,13 +984,10 @@ for (const width of [1440, 390]) {
     const { id, key } = await seedQuestion();
     await answerAsk(id, { expected_edited_at: null, selected: [OPTIONS[0].label], text: null });
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
-    await page.route(
-      (url) => url.pathname === `/api/v1/issues/${key}`,
-      async (route) => {
-        await held;
-        await route.continue();
-      }
-    );
+    await page.route(detailRead(key), async (route) => {
+      await held;
+      await route.continue();
+    });
     await watchParts(page, RECORD_PARTS);
     await page.setViewportSize({ height: 900, width });
     const askRead = page.waitForResponse(

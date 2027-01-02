@@ -1,5 +1,5 @@
 import type { Version } from "@legion/contracts";
-import { ListboxAction } from "@legion/design/ui";
+import { ListboxAction, ListboxNote } from "@legion/design/ui";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { api } from "../../api/client";
@@ -32,17 +32,22 @@ export function useVersionPages(
   }, [pages, seed]);
   const more = () => {
     if (query.isFetching) return;
-    if (query.hasNextPage) void query.fetchNextPage();
-    else if (query.isError && pages === undefined) void query.refetch();
+    if (query.isError && !query.isFetchNextPageError) void query.refetch();
+    else if (query.hasNextPage) void query.fetchNextPage();
   };
-  const afterOptions = !paged ? null : query.isFetching ? (
+  const waits =
+    query.isFetching && (pages === undefined || query.isFetchingNextPage || query.isError);
+  const afterOptions = !paged ? null : waits ? (
     <p className="px-2 py-1 text-sm" role="status">
       Loading versions…
     </p>
-  ) : query.isError || query.hasNextPage ? (
-    <ListboxAction onClick={more}>
-      {query.isError ? "Retry loading versions" : "Load older versions"}
-    </ListboxAction>
+  ) : query.isError ? (
+    <>
+      <ListboxNote failed>Could not load the versions.</ListboxNote>
+      <ListboxAction onClick={more}>Retry loading versions</ListboxAction>
+    </>
+  ) : query.hasNextPage ? (
+    <ListboxAction onClick={more}>Load older versions</ListboxAction>
   ) : null;
   return {
     afterOptions,

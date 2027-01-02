@@ -12,6 +12,7 @@ import {
 } from "./api";
 import { listTrigger } from "./filters";
 import { functionInPage } from "./function-in-page";
+import { detailRead } from "./pick-writes";
 
 export { TYPEFACE, typefaceAddress, typefaceStatuses } from "./issue-page-typeface";
 
@@ -284,21 +285,22 @@ export async function holdReviewReads(
   artifactId: string
 ): Promise<HeldReviewReads> {
   const issue = `/api/v1/issues/${key}`;
+  const isIssueRead = detailRead(key);
   const artifact = `/api/v1/artifacts/${artifactId}`;
   const released = Promise.withResolvers<void>();
   let holding = false;
   let issueReads = 0;
   await page.route(
-    ({ pathname }) =>
-      pathname === issue ||
-      pathname === `${issue}/artifacts` ||
-      pathname === `${issue}/asks` ||
-      pathname === artifact ||
-      pathname === `/api/v2/artifacts/${artifactId}` ||
-      pathname.startsWith(`${artifact}/`),
+    (url) =>
+      isIssueRead(url) ||
+      url.pathname === `${issue}/artifacts` ||
+      url.pathname === `${issue}/asks` ||
+      url.pathname === artifact ||
+      url.pathname === `/api/v2/artifacts/${artifactId}` ||
+      url.pathname.startsWith(`${artifact}/`),
     async (route) => {
       if (route.request().method() !== "GET" || !holding) return route.fallback();
-      if (new URL(route.request().url()).pathname === issue) issueReads += 1;
+      if (isIssueRead(new URL(route.request().url()))) issueReads += 1;
       await released.promise;
       return route.fallback();
     }

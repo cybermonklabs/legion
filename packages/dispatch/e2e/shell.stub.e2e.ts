@@ -363,7 +363,7 @@ test("a route with no margin reserves no gutter for a margin rail, and fetches n
 
   await test.step("on a Markdown route the engine's chunk is requested before the issue read", async () => {
     const traffic = await watchLoad(page);
-    const issueRead = `/api/v1/issues/${scene.markdown}`;
+    const issueRead = `/api/v2/issues/${scene.markdown}`;
     const sent = await expectEngineBefore(page, issueRead, () =>
       page.goto(`/issues/${scene.markdown}/spec`)
     );

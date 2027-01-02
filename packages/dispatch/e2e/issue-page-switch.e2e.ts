@@ -6,6 +6,7 @@ import { createIssue, createProject } from "./api";
 import { withIssuePage } from "./issue-page-option";
 import { viewTab } from "./issue-views";
 import { pressChord } from "./keyboard";
+import { detailRead } from "./pick-writes";
 import { openRail } from "./rail";
 import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, type Page, test } from "./test";
@@ -299,7 +300,7 @@ test("with the setting on, an issue's loading, failure, absence and refused addr
 
   let failing = false;
   const held = Promise.withResolvers<void>();
-  const issueRead = (url: URL) => url.pathname === `/api/v1/issues/${issue.key}`;
+  const issueRead = detailRead(issue.key);
   await page.route(issueRead, async (route) => {
     if (failing) return route.fulfill({ json: { code: "INTERNAL", error: "boom" }, status: 500 });
     await held.promise;

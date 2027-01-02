@@ -5,6 +5,7 @@ import { createIssue, createProject } from "./api";
 import { nextFrames, scrollOffsets } from "./frames";
 import { issuePage, issueRead, marginShell } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
+import { detailRead } from "./pick-writes";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -23,18 +24,13 @@ test("tester probe a collaborators address answered after the reader's first act
     await withIssuePage(context, "alice");
     const page = await context.newPage();
     await page.setViewportSize({ width: 1440, height: 900 });
-    const readPath = `/api/v1/issues/${issue.key}`;
+    const isIssueRead = detailRead(issue.key);
     let held = 0;
-    await page.route(
-      (url) => url.pathname === readPath,
-      async (route) => {
-        if (route.request().method() === "GET") {
-          held += 1;
-          await release.promise;
-        }
-        await route.continue();
-      }
-    );
+    await page.route(isIssueRead, async (route) => {
+      held += 1;
+      await release.promise;
+      await route.continue();
+    });
     await page.goto(`/issues/${issue.key}/collaborators`);
     await expect(issuePage(page)).toHaveCount(1);
     await expect
@@ -79,10 +75,7 @@ test("tester probe a collaborators address answered after the reader's first act
     ).toEqual([]);
     const offsets = await scrollOffsets(page);
     const before = await offsets();
-    const answered = page.waitForResponse(
-      (response) =>
-        new URL(response.url()).pathname === readPath && response.request().method() === "GET"
-    );
+    const answered = page.waitForResponse((response) => isIssueRead(new URL(response.url())));
     release.resolve();
     expect((await answered).ok(), "the held issue read failed").toBe(true);
     await issueRead(page);

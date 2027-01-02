@@ -22,7 +22,6 @@ import {
   MAX_INTEGER_COLUMN,
   named,
   refusal,
-  singleQuery,
   UnmodelledQuery,
   UnmodelledRequest,
 } from "../endpoint";
@@ -200,6 +199,12 @@ export function pinnedIssues(world: World): IssueSummary[] {
     );
 }
 
+function approvalGateOf(spec: ReturnType<typeof specOf>) {
+  return spec === undefined
+    ? [{ approval: null, artifact_id: null }]
+    : [{ approval: spec.approval, artifact_id: spec.id }];
+}
+
 const issueReadOptions = [
   ["referenced_by_count", "none"],
   ["artifacts", "documents"],
@@ -230,10 +235,7 @@ const issueRead: Endpoint = {
       .reduce((count, thread) => count + repliesOf(world, thread).length, 0);
     return answers({
       ...patchAnswer(world, issue, state),
-      approval_gate:
-        spec === undefined
-          ? [{ approval: null, artifact_id: null }]
-          : [{ approval: spec.approval, artifact_id: spec.id }],
+      approval_gate: approvalGateOf(spec),
       ...(documentsOnly ? { artifact_count: artifacts.length } : {}),
       artifacts,
       blocks: [],
@@ -257,14 +259,52 @@ const issueRead: Endpoint = {
   queries: issueReadOptions.map(([name]) => name),
 };
 
-const issueCheckIn: Endpoint = getEndpoint(
+export const ISSUE_PAGE_PARTS = [
+  "approval_gate",
+  "children",
+  "conversation_nodes",
+  "open_asks",
+  "progress",
+  "pull_request",
+  "reach",
+].join();
+
+function specRow({ versions: [version], ...record }: NonNullable<ReturnType<typeof specOf>>) {
+  return {
+    ...record,
+    latest_version: version.number,
+    latest_version_at: version.created_at,
+    latest_version_size: version.size,
+    unsettled: null,
+  };
+}
+
+const issueParts: Endpoint = getEndpoint(
   "/api/v2/issues/{key}",
   (world, ask) => {
-    if (singleQuery(ask, "include") !== "check_in" || singleQuery(ask, "exclude") !== "artifacts") {
-      throw new UnmodelledQuery("expected include=check_in and exclude=artifacts");
+    const parts = ask.query.getAll("include").join();
+    const excluded = ask.query.getAll("exclude").join();
+    const isPage = parts === ISSUE_PAGE_PARTS && excluded === "";
+    if (!isPage && (excluded !== "artifacts" || (parts !== "" && parts !== "check_in"))) {
+      throw new UnmodelledQuery(
+        "expected the parts of the issue page, or exclude=artifacts alone or with include=check_in"
+      );
     }
-    const issue = heldIssue(world, named(issueCheckIn, ask).key);
-    return { ...patchAnswer(world, issue, stateOf(world, issue)), check_in: null };
+    const issue = heldIssue(world, named(issueParts, ask).key);
+    const state = stateOf(world, issue);
+    const record = patchAnswer(world, issue, state);
+    if (!isPage) return parts === "" ? record : { ...record, check_in: null };
+    const spec = specOf(world, issue);
+    return {
+      ...record,
+      approval_gate: approvalGateOf(spec),
+      artifacts: spec === undefined ? [] : [specRow(spec)],
+      children: [],
+      conversation_nodes: state.conversationNodes,
+      open_asks: openAsksOf(world, issue.key),
+      progress: progressOf(issue),
+      reach: { ...unrouted, holder_state: null, last_seen: null, takeable_at: null },
+    };
   },
   ["include", "exclude"]
 );
@@ -567,7 +607,7 @@ const issueSubscribers: Endpoint = getEndpoint(
 
 export const issueEndpoints: readonly Endpoint[] = [
   issueRead,
-  issueCheckIn,
+  issueParts,
   issueArtifacts,
   issueReferenceCounts,
   issueStatusWrite,

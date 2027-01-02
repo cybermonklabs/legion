@@ -7,6 +7,7 @@ import {
   roundSummary,
   type WaitingItem,
 } from "./dashboard-seed";
+import { detailRead, ISSUE_READ_QUERY } from "./pick-writes";
 import { expect, type Locator } from "./test";
 import { type ApiRequest, type ApiRequests, expectNothingLater } from "./traffic";
 
@@ -119,8 +120,8 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
     .join("&");
   const threads = seed.items.filter((item) => item.kind === "thread").map((item) => item.id);
   switch (sent.pathname) {
-    case issue:
-      return query === "referenced_by_count=none";
+    case `/api/v2/issues/${seed.key}`:
+      return query === ISSUE_READ_QUERY;
     case `${issue}/handoffs`:
     case `${issue}/decisions`:
     case `${issue}/coverage`:
@@ -195,10 +196,11 @@ export function olderOf(rounds: RoundIds, step: Step): readonly string[] {
 
 function expectIssueReadsOnce(reads: ApiRequests, key: string): void {
   const issue = `/api/v1/issues/${key}`;
+  const isIssueRead = detailRead(key);
   const sent = new Map<string, number>();
   for (const read of reads.requests) {
-    const { pathname } = new URL(read.path, "http://dashboard");
-    if (pathname !== issue && !pathname.startsWith(`${issue}/`)) continue;
+    const url = new URL(read.path, "http://dashboard");
+    if (!isIssueRead(url) && !url.pathname.startsWith(`${issue}/`)) continue;
     const group = `${read.method} ${read.path}`;
     sent.set(group, (sent.get(group) ?? 0) + 1);
   }

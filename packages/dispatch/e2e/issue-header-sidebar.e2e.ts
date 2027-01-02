@@ -605,9 +605,9 @@ test("the head does not move while its reads come in, at every width", async ({ 
       await page.goto("about:blank");
       await page.unrouteAll({ behavior: "wait" });
       await page.setViewportSize(viewportAt(width));
-      const issueRead = await holdReads(page, [`/api/v1/issues/${seeded.key}`]);
+      const issueRead = await holdReads(page, [`/api/v2/issues/${seeded.key}`]);
       const laterReads = await holdReads(page, [
-        `/api/v1/issues/${seeded.parentKey}`,
+        `/api/v2/issues/${seeded.parentKey}`,
         "/api/v1/me/replies",
         `/api/v1/issues/${seeded.key}/decisions`,
       ]);

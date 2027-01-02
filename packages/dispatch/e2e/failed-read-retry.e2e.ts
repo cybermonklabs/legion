@@ -1,6 +1,7 @@
 /** @stack real a failed read and a refused one draw the same line, and only the first has a Retry */
 import { createIssue, createProject, createProjectDocument, patchIssue } from "./api";
 import { withIssuePage } from "./issue-page-option";
+import { detailRead } from "./pick-writes";
 import { expect, test } from "./test";
 
 // SLOW(>=2s): the page sends a failed read three times, half a second apart, before it says so.
@@ -47,10 +48,7 @@ for (const drawn of ["the new", "today's"]) {
     if (drawn === "the new") await withIssuePage(page.context(), "alice");
     let status = 503;
     const fail = () =>
-      page.route(
-        ({ pathname }) => pathname === `/api/v1/issues/${key}`,
-        (route) => route.fulfill({ json: { error: "no" }, status })
-      );
+      page.route(detailRead(key), (route) => route.fulfill({ json: { error: "no" }, status }));
     await fail();
     await page.goto(`/issues/${key}`);
     const line = page.getByRole("alert").filter({ hasText: "Couldn't load this issue." });

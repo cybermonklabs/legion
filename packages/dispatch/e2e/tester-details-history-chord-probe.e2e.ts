@@ -6,6 +6,7 @@ import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { detailsClose, gotoIssue, marginShell, openDetails, phase } from "./issue-page";
 import { detailsRow } from "./issue-page-h";
 import { pressChord } from "./keyboard";
+import { detailRead } from "./pick-writes";
 import { expect, type Page, test } from "./test";
 
 interface HeldFrames {
@@ -81,17 +82,12 @@ test("tester probe a deferred History chord leaves focus on the body after a liv
       await nextFrames(page);
       const release = Promise.withResolvers<void>();
       let held = 0;
-      const readPath = `/api/v1/issues/${seeded.key}`;
-      await page.route(
-        (url) => url.pathname === readPath,
-        async (route) => {
-          if (route.request().method() === "GET") {
-            held += 1;
-            await release.promise;
-          }
-          await route.continue();
-        }
-      );
+      const isIssueRead = detailRead(seeded.key);
+      await page.route(isIssueRead, async (route) => {
+        held += 1;
+        await release.promise;
+        await route.continue();
+      });
       await page.evaluate(() => {
         const moves: string[] = [];
         Object.assign(window, { __testerHistoryMoves: moves });
@@ -129,10 +125,7 @@ test("tester probe a deferred History chord leaves focus on the body after a liv
           .toBeGreaterThan(0);
         await expect(parent).toHaveCount(1);
         await expect(parent).toBeFocused();
-        const answered = page.waitForResponse(
-          (response) =>
-            new URL(response.url()).pathname === readPath && response.request().method() === "GET"
-        );
+        const answered = page.waitForResponse((response) => isIssueRead(new URL(response.url())));
         release.resolve();
         expect((await answered).ok(), "the live issue read failed").toBe(true);
         await expect(parent).toHaveCount(0);

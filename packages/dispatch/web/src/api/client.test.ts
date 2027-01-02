@@ -9,7 +9,10 @@ import {
 } from "@legion/contracts";
 import type { IssueRuns } from "@legion/contracts/dispatch-api-v2";
 
+import { documentRow } from "../__tests__/document-rows";
 import { spyOnRum } from "../__tests__/first-screen-timing";
+import { details } from "../__tests__/issue-picks";
+import { issueRead } from "../__tests__/issue-read";
 import { runningPage } from "../__tests__/running-page";
 import { stepRecord } from "../features/steps/step-record-fixture";
 import {
@@ -27,6 +30,7 @@ import {
 } from "./client";
 import { dispatchNow } from "./dispatch-clock";
 import { webSocketParameters } from "./request-context";
+import type { Artifact } from "./types";
 
 function noRoute(method: string, path: string): Response {
   return Response.json(
@@ -112,6 +116,82 @@ const activeCheckIn = {
   thread_id: "comment-1",
 } as const;
 
+const ISSUE_PAGE_READ =
+  "/api/v2/issues/CORE-1?include=approval_gate&include=children&include=conversation_nodes&include=open_asks&include=progress&include=pull_request&include=reach";
+
+function issueArtifact(slug: string, kind: Artifact["kind"], newest: number): Artifact {
+  return {
+    created_at: "2026-09-09T00:00:00Z",
+    created_by: { id: "alice", kind: "user" },
+    id: `artifact-${slug}`,
+    issue_key: "CORE-1",
+    kind,
+    name: slug,
+    primary: slug === "spec",
+    project: "CORE",
+    ref_key: `CORE-1/${slug}`,
+    session_id: null,
+    slug,
+    versions: Array.from({ length: newest }, (_, index) => ({
+      authors: [{ id: "alice", kind: "user" }],
+      created_at: "2026-09-09T00:00:00Z",
+      named: false,
+      number: index + 1,
+      summary: null,
+    })),
+  };
+}
+
+test("an issue is read with the parts that its page shows, and each of its documents with its newest version alone", async () => {
+  const read = {
+    ...issueRead({ ...details, route_status: "live", takeable_at: "2026-09-09T01:00:00Z" }),
+    artifacts: [issueArtifact("spec", "doc", 4), issueArtifact("picture", "image", 1)].map(
+      documentRow
+    ),
+  };
+  const { fetch, requests } = scriptedFetch([() => Response.json(read), () => Response.json(read)]);
+  const client = createApiClient(fetch);
+
+  const issue = await client.getIssue("CORE-1");
+  const withDocuments = await client.getIssue("CORE-1", "documents");
+
+  expect(requests.map(({ path }) => path)).toEqual([ISSUE_PAGE_READ, ISSUE_PAGE_READ]);
+  expect(issue).toMatchObject({
+    artifacts: [
+      { id: "artifact-spec", latest_version: 4, version_count: 4, versions: null },
+      { id: "artifact-picture", latest_version: 1, version_count: 1, versions: null },
+    ],
+    holder_state: null,
+    key: "CORE-1",
+    route_status: "live",
+    takeable_at: "2026-09-09T01:00:00Z",
+  });
+  expect(issue).not.toHaveProperty("artifact_count");
+  expect(withDocuments.artifacts?.map(({ id }) => id)).toEqual(["artifact-spec"]);
+  expect(withDocuments.artifact_count).toBe(2);
+});
+
+test.each(["artifacts", "children", "open_asks", "progress", "reach"] as const)(
+  "an issue's read without its %s is refused",
+  async (part) => {
+    const { [part]: _left, ...read } = issueRead(details);
+    const { fetch } = scriptedFetch([() => Response.json(read)]);
+
+    await expect(createApiClient(fetch).getIssue("CORE-1")).rejects.toThrow(
+      "Dispatch sent CORE-1 without a part that its page reads"
+    );
+  }
+);
+
+test("an open ask that comes without its question is refused", async () => {
+  const read = { ...issueRead(details), open_asks: [{ id: "ask-1", state: "open" }] };
+  const { fetch } = scriptedFetch([() => Response.json(read)]);
+
+  await expect(createApiClient(fetch).getIssue("CORE-1")).rejects.toThrow(
+    "Dispatch sent the open ask ask-1 without its question"
+  );
+});
+
 test("issue check-in parts are read separately and exclude artifacts", async () => {
   const reminder = {
     due_at: "2027-01-01T12:00:00.123456Z",
@@ -124,7 +204,7 @@ test("issue check-in parts are read separately and exclude artifacts", async () 
   };
   const issue = { key: "CORE-1", title: "Calendar release" };
   const { fetch, requests } = scriptedFetch([
-    () => Response.json(issue),
+    () => Response.json(issueRead(details)),
     () => Response.json({ ...issue, check_in: activeCheckIn }),
     () => Response.json({ ...issue, check_in_reminders: [reminder] }),
   ]);
@@ -135,7 +215,7 @@ test("issue check-in parts are read separately and exclude artifacts", async () 
   const reminders = await client.getIssueCheckInReminders("CORE-1");
 
   expect(requests.map(({ path }) => path)).toEqual([
-    "/api/v1/issues/CORE-1",
+    ISSUE_PAGE_READ,
     "/api/v2/issues/CORE-1?include=check_in&exclude=artifacts",
     "/api/v2/issues/CORE-1?include=check_in_reminders&exclude=artifacts",
   ]);

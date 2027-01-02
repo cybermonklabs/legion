@@ -264,10 +264,7 @@ export const issueQuery = (key: string | undefined, full = false) =>
     queryKey: full ? ["issue", key, "full"] : ["issue", key],
     queryFn: (): Promise<IssueDetails> => {
       if (key === undefined) throw new Error("An issue read needs the issue's key.");
-      return api.getIssue(key, {
-        ...(full ? {} : { artifacts: "documents", versions: "latest" }),
-        referenced_by_count: "none",
-      });
+      return api.getIssue(key, full ? "all" : "documents");
     },
     structuralSharing: (cached: unknown, next: unknown) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),

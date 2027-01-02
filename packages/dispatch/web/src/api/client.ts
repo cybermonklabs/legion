@@ -16,6 +16,8 @@ import type {
   IDCandidate,
   IssueAskRow,
   IssueAskThreadRow,
+  IssueDetails,
+  IssueOpenAsk,
   IssueReferencesAnswer,
   IssueSteps,
   IssueSummaryPage,
@@ -79,6 +81,7 @@ import {
 import type {
   ArtifactV2,
   AskRewriteAnswer,
+  AskV2,
   CheckInInput,
   CommentBodyInput,
   CommentBodyV2,
@@ -126,6 +129,55 @@ export type IssueReferencePresentation =
   | Json200<Op<IssueReferenceRoute, "get">>;
 
 type IssueReadV2 = Json200<Op<"/api/v2/issues/{key}", "get">>;
+
+const ISSUE_PAGE_PARTS = [
+  "approval_gate",
+  "children",
+  "conversation_nodes",
+  "open_asks",
+  "progress",
+  "pull_request",
+  "reach",
+] as const;
+
+function openAskOf({ multiple, options, question, urgency, ...ask }: AskV2): IssueOpenAsk {
+  if (
+    multiple === undefined ||
+    options === undefined ||
+    question === undefined ||
+    urgency === undefined
+  ) {
+    throw new Error(`Dispatch sent the open ask ${ask.id} without its question`);
+  }
+  return { ...ask, multiple, options, question, urgency };
+}
+
+function issueDetailsOf(
+  { artifacts, children, open_asks, progress, reach, ...issue }: IssueReadV2,
+  take: "all" | "documents"
+): IssueDetails {
+  if (
+    artifacts === undefined ||
+    children === undefined ||
+    open_asks === undefined ||
+    progress === undefined ||
+    reach === undefined
+  ) {
+    throw new Error(`Dispatch sent ${issue.key} without a part that its page reads`);
+  }
+  const taken = take === "all" ? artifacts : artifacts.filter(({ kind }) => kind === "doc");
+  return {
+    ...issue,
+    ...reach,
+    ...(take === "all" ? {} : { artifact_count: artifacts.length }),
+    artifacts: taken.map((artifact) => ({ ...artifact, versions: null })),
+    children,
+    design_gates: null,
+    open_asks: open_asks.map(openAskOf),
+    progress,
+    referenced_by_count: null,
+  };
+}
 
 export type IssueCheckIn = NonNullable<IssueReadV2["check_in"]>;
 export type IssueCheckInPart = { readonly check_in: IssueCheckIn | null };
@@ -1886,8 +1938,16 @@ export class DispatchApiClient {
     return this.post("/api/v1/issues", {}, input, bounds);
   }
 
-  getIssue(key: string, query?: Query<"/api/v1/issues/{key}", "get">) {
-    return this.read("/api/v1/issues/{key}", { key }, query);
+  async getIssue(key: string, artifacts: "all" | "documents" = "all"): Promise<IssueDetails> {
+    const include = [...ISSUE_PAGE_PARTS];
+    return issueDetailsOf(
+      await this.read("/api/v2/issues/{key}", { key }, { include }),
+      artifacts
+    );
+  }
+
+  getIssueAlone(key: string) {
+    return this.read("/api/v2/issues/{key}", { key }, { exclude: ["artifacts"] });
   }
 
   getIssueMap(key: string) {

@@ -44,7 +44,7 @@ import {
   watchRoutedAnswers,
   watchWrites,
 } from "./keyed-writes";
-import { refuseIssuePatches, stopTrying } from "./pick-writes";
+import { detailRead, refuseIssuePatches, stopTrying } from "./pick-writes";
 import { httpsTarget, plainHttpSkipReason } from "./plain-http-origin";
 import { expectClearPresses } from "./press-areas";
 import { sql } from "./psql";
@@ -512,11 +512,8 @@ for (const way of ["its Retry", "a reload"] as const) {
         network.end();
       }
       const answer = await refused;
-      const reread = page.waitForResponse(
-        (response) =>
-          response.request().method() === "GET" &&
-          new URL(response.url()).pathname === `/api/v1/issues/${issue.key}`
-      );
+      const isIssueRead = detailRead(issue.key);
+      const reread = page.waitForResponse((response) => isIssueRead(new URL(response.url())));
       expect(answer.url()).toContain(`/artifacts/${spec}/versions/1/reviews`);
       expect(answer.status()).toBe(409);
       await expect(title.getByRole("alert")).toHaveText(

@@ -112,6 +112,47 @@ test.each([
   expect(await report(running)).toEqual({ checked: 1, offContract: [], unanswered: [] });
 });
 
+const PAGE_PARTS =
+  "?include=approval_gate&include=children&include=conversation_nodes&include=open_asks&include=progress&include=pull_request&include=reach";
+
+test.each([
+  ["CORE-12", 1],
+  ["CORE-41", 0],
+])("the page's read of %s holds each part, and names a document's newest version in its row", async (key, documents) => {
+  const running = documentPanelFake();
+  const before = await readIssue(running, key);
+  const read = await call(running, "GET", `/api/v2/issues/${key}${PAGE_PARTS}`);
+
+  expect(read.status).toBe(200);
+  const issue = read.body as Result<"/api/v2/issues/{key}", "get">;
+  expect(issue).toMatchObject({
+    approval_gate: before.approval_gate,
+    children: [],
+    conversation_nodes: before.conversation_nodes,
+    open_asks: before.open_asks,
+    progress: before.progress,
+    reach: { holder_state: null, route_holder: null, takeable_at: null },
+  });
+  expect(issue.artifacts).toHaveLength(documents);
+  for (const row of issue.artifacts ?? []) {
+    expect(row).toMatchObject({ latest_version: 1, version_count: 1 });
+    expect(row).not.toHaveProperty("versions");
+  }
+  expect(await report(running)).toEqual({ checked: 2, offContract: [], unanswered: [] });
+});
+
+test("an issue's read without artifacts holds the record alone", async () => {
+  const running = documentPanelFake();
+  const read = await call(running, "GET", "/api/v2/issues/CORE-12?exclude=artifacts");
+
+  expect(read.status).toBe(200);
+  expect(read.body).toMatchObject({ key: "CORE-12", title: "Lease handover" });
+  for (const part of ["artifacts", "check_in", "progress", "reach"]) {
+    expect(read.body).not.toHaveProperty(part);
+  }
+  expect(await report(running)).toEqual({ checked: 1, offContract: [], unanswered: [] });
+});
+
 test("the issue check-in read leaves unsupported forms in the fake report", async () => {
   const { running } = shell();
   const path = `/api/v2/issues/CORE-12${CHECK_IN_QUERY}&unsupported_check_in_probe=1`;
@@ -125,6 +166,8 @@ test("the issue check-in read leaves unsupported forms in the fake report", asyn
     "/api/v2/issues/CORE-12?include=check_in",
     "/api/v2/issues/CORE-12?include=check_in_reminders&exclude=artifacts",
     `/api/v2/issues/CORE-12${CHECK_IN_QUERY}&include=check_in`,
+    `/api/v2/issues/CORE-12${PAGE_PARTS}&exclude=artifacts`,
+    `/api/v2/issues/CORE-12${PAGE_PARTS}&include=blocks`,
     `/api/v2/issues/CORE-40${CHECK_IN_QUERY}`,
   ];
   for (const unsupportedPath of unsupportedPaths) {

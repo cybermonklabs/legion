@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The issue page reads its issue from `GET /api/v2/issues/{key}` and asks only for the parts that it shows.
+  The version menu of a document on that page reads its versions when it opens, 50 at a time. It says "Loading versions…" while it waits. If the read fails, the menu says so and can read again.
+time: 2027-01-02T06:10:00Z
+custom:
+  Issue: INFRA-10468

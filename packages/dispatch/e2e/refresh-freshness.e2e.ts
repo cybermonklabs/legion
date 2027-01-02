@@ -336,7 +336,7 @@ test("budget: a document in another project citing 25 documents reads no issue d
     console.log(`REFETCH-INDEX [${testInfo.project.name}] GETs: ${gets.join(", ")}`);
     const unrelated = gets.filter(
       (path) =>
-        path === `/api/v1/issues/${issue.key}` ||
+        path === `/api/v2/issues/${issue.key}` ||
         path === "/api/v2/me/inbox" ||
         /^\/api\/v1\/issues\/[^/]+\/(asks|comments|messages)$/.test(path)
     );

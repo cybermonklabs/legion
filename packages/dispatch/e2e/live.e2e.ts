@@ -19,6 +19,7 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
 import { expectView } from "./issue-views";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { detailRead } from "./pick-writes";
 import { expect, type Locator, test, type WebSocket } from "./test";
 import { asUser } from "./users";
 
@@ -146,6 +147,7 @@ test("live: a message on another issue reads neither the Inbox count nor the pin
   let countReads = 0;
   let pinnedReads = 0;
   let viewedReads = 0;
+  const isViewedRead = detailRead(viewedIssue.key);
   page.on("request", (request) => {
     if (request.method() !== "GET") return;
     const url = new URL(request.url());
@@ -155,7 +157,7 @@ test("live: a message on another issue reads neither the Inbox count nor the pin
     if (url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true") {
       pinnedReads += 1;
     }
-    if (url.pathname === `/api/v1/issues/${viewedIssue.key}`) viewedReads += 1;
+    if (isViewedRead(url)) viewedReads += 1;
   });
 
   try {

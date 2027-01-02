@@ -4,7 +4,6 @@ import type {
   CommentEventPayload,
   CommentThreadPage,
   CommentWithTrees,
-  IssueDetails,
   IssueEventPayload,
 } from "@legion/contracts";
 import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
@@ -19,6 +18,7 @@ import {
   UnmodelledQuery,
   UnmodelledRequest,
 } from "../../fake/endpoint";
+import { ISSUE_PAGE_PARTS } from "../../fake/endpoints/issues";
 import { shellEndpoints } from "../../fake/endpoints/shell";
 import type { Project, World } from "../../fake/world";
 import { fixtured } from "./fixtured";
@@ -151,29 +151,35 @@ function openedIssue(given: LayoutInput, issueKey: string, world: World) {
   } satisfies IssueEventPayload & Result<"/api/v2/issues/{key}", "get">;
 }
 
-function issueRecord(given: LayoutInput, issueKey: string, world: World): IssueDetails {
-  const spec = specRecord(given, issueKey, world);
+function issueRecord(given: LayoutInput, issueKey: string, world: World) {
+  const { versions, ...spec } = specRecord(given, issueKey, world);
+  const [version] = versions;
   return {
     ...openedIssue(given, issueKey, world),
     approval_gate: [{ approval: spec.approval, artifact_id: spec.id }],
-    artifact_count: 1,
-    artifacts: [spec],
-    blocks: [],
+    artifacts: [
+      {
+        ...spec,
+        latest_version: version.number,
+        latest_version_at: version.created_at,
+        latest_version_size: version.size,
+        unsettled: null,
+      },
+    ],
     children: [],
-    comment_count: 1,
-    design_gates: [],
-    holder_state: null,
-    last_seen: null,
     last_seq: commentCreatedSeq,
     open_asks: [],
     progress: { children: null, tasks: null },
-    referenced_by_count: null,
-    route_holder: null,
-    route_status: null,
-    route_status_reason: null,
-    takeable_at: null,
+    reach: {
+      holder_state: null,
+      last_seen: null,
+      route_holder: null,
+      route_status: null,
+      route_status_reason: null,
+      takeable_at: null,
+    },
     updated_at: commentPostedAt(world),
-  };
+  } satisfies Result<"/api/v2/issues/{key}", "get">;
 }
 
 type IssueEvent = Result<"/api/v1/issues/{key}/events", "get">[number];
@@ -248,20 +254,6 @@ function layoutEndpoints(given: LayoutInput, issueKey: string): Endpoint[] {
   } satisfies Result<"/api/v1/me/issues/{key}/state", "put">;
   return [
     {
-      answer: (world, ask) => {
-        const query = { artifacts: "documents", referenced_by_count: "none", versions: "latest" };
-        if (!matchesQuery(ask, query)) {
-          throw new UnmodelledQuery(
-            "expected artifacts=documents, versions=latest and referenced_by_count=none"
-          );
-        }
-        return answers(issueRecord(given, issueKey, world));
-      },
-      method: "GET",
-      path: issuePath,
-      queries: ["artifacts", "referenced_by_count", "versions"],
-    },
-    {
       answer: (world) =>
         answers({
           comment: readComment(given, issueKey, world),
@@ -326,8 +318,13 @@ function layoutEndpoints(given: LayoutInput, issueKey: string): Endpoint[] {
     fixedRead(`${issuePath}/messages`, [] satisfies Result<"/api/v1/issues/{key}/messages", "get">),
     {
       answer: (world, ask) => {
+        if (ask.query.getAll("include").join() === ISSUE_PAGE_PARTS && !ask.query.has("exclude")) {
+          return answers(issueRecord(given, issueKey, world));
+        }
         if (!matchesQuery(ask, { exclude: "artifacts", include: "check_in" })) {
-          throw new UnmodelledQuery("expected the issue's check-in part without artifacts");
+          throw new UnmodelledQuery(
+            "expected the parts of the issue page, or its check-in part without artifacts"
+          );
         }
         return answers({
           ...openedIssue(given, issueKey, world),

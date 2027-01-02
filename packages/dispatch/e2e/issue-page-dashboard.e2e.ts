@@ -128,6 +128,7 @@ import {
   threadsPath,
 } from "./issue-page-threads";
 import { pressChord } from "./keyboard";
+import { detailRead } from "./pick-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { type ApiRequests, expectNothingLater, watchLoad } from "./traffic";
 import { asUser } from "./users";
@@ -771,10 +772,10 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
   test.setTimeout(120_000);
   await phase(browser, seeded, async (page, seed) => {
     await awaitDashboardCheckEvents(page, seed.key);
-    const issuePath = `/api/v1/issues/${seed.key}`;
+    const isIssueRead = detailRead(seed.key);
     const issueReads = (traffic: ApiRequests) =>
       traffic.requests
-        .filter((sent) => sent.method === "GET" && sent.path.split("?")[0] === issuePath)
+        .filter((sent) => isIssueRead(new URL(sent.path, "http://dashboard")))
         .map((sent) => sent.path);
     const reads = await watchLoad(page);
     await expectNothingLater(page, reads, () => gotoIssue(page, presetPath(seed.key, "spec")));

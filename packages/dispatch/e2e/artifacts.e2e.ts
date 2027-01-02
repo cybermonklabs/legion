@@ -36,7 +36,7 @@ import { openView, viewPanel, viewTab } from "./issue-views";
 import { pressChord } from "./keyboard";
 import { answerTo } from "./keyed-writes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
-import { openInboxDrawer } from "./pick-writes";
+import { detailRead, openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { navigateInApp, pasteFile } from "./sends";
@@ -1175,7 +1175,7 @@ test("from an open document, the All artifacts link leads back to the list by a 
   expect(await page.evaluate(() => history.length)).toBe(steps);
 });
 
-test("cold issue read omits undisplayed artifacts and versions, and an image address still draws", async ({
+test("a cold issue read lists no version of its artifacts, and an image address still draws", async ({
   page,
 }) => {
   await createProject({ key: "OPS", name: "Ops" });
@@ -1200,7 +1200,7 @@ test("cold issue read omits undisplayed artifacts and versions, and an image add
     contentType: "image/png",
     name: "diagram.png",
   });
-  const detail = `/api/v1/issues/${issue.key}`;
+  const isIssueRead = detailRead(issue.key);
   const traffic = watchApiRequests(page);
   const reads: Promise<{ path: string; bytes: number; status: number }>[] = [];
   const readAnswer = (response: Response) => {
@@ -1216,9 +1216,7 @@ test("cold issue read omits undisplayed artifacts and versions, and an image add
     }
   };
   page.on("response", readAnswer);
-  const issueResponse = page.waitForResponse(
-    (response) => new URL(response.url()).pathname === detail
-  );
+  const issueResponse = page.waitForResponse((response) => isIssueRead(new URL(response.url())));
   await page.goto(`/issues/${issue.key}/spec`);
   await expectQueriesSettled(page, traffic, async () => {
     await expect(documentEditor(page)).toContainText("The visible issue body.");
@@ -1241,10 +1239,10 @@ test("cold issue read omits undisplayed artifacts and versions, and an image add
   expect(payload.artifacts.map((artifact: { name: string }) => artifact.name)).toEqual([
     "spec.md",
     "audit.md",
+    "diagram.png",
   ]);
-  expect(
-    payload.artifacts[1].versions.map((version: { number: number }) => version.number)
-  ).toEqual([4]);
+  for (const artifact of payload.artifacts) expect(artifact).not.toHaveProperty("versions");
+  expect(payload.artifacts[1]).toMatchObject({ latest_version: 4, version_count: 4 });
 });
 
 test("an image read leaves a mounted Conversation draft intact", async ({ page }) => {

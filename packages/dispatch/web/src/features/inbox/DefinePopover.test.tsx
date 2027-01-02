@@ -8,6 +8,7 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
+import { issueRead } from "../../__tests__/issue-read";
 import { ApiError, api } from "../../api/client";
 import * as loader from "../../components/panel-parts-loader";
 import { resetPanelParts } from "../../components/panel-parts-store";
@@ -166,14 +167,14 @@ test("a meaning that cites a part of an issue's spec names the part, and its iss
       markdown: "# Intro",
     } as unknown as ArtifactText)
   );
-  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
-  restores.push(getIssue);
+  const getIssueAlone = spyOn(api, "getIssueAlone").mockResolvedValue(issueRead(issue));
+  restores.push(getIssueAlone);
   renderPopover();
   expect(await screen.findByRole("link", { name: /Intro/ })).toHaveAttribute(
     "href",
     "/issues/CORE-2/spec#b-intro"
   );
-  expect(getIssue.mock.calls).toEqual([["CORE-2", { referenced_by_count: "none" }]]);
+  expect(getIssueAlone.mock.calls).toEqual([["CORE-2"]]);
 });
 
 test("a scroll of the page moves the popover with the words while they are in view, and closes it once they leave the window", async () => {

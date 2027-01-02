@@ -130,8 +130,24 @@ export function logReads(page: Page, matches: (url: URL) => boolean): LoggedRead
   return reads;
 }
 
+export const ISSUE_READ_QUERY = [
+  "approval_gate",
+  "children",
+  "conversation_nodes",
+  "open_asks",
+  "progress",
+  "pull_request",
+  "reach",
+]
+  .map((part) => `include=${part}`)
+  .join("&");
+
+export function issueReadPath(issueKey: string): string {
+  return `/api/v2/issues/${issueKey}?${ISSUE_READ_QUERY}`;
+}
+
 export function detailRead(issueKey: string): (url: URL) => boolean {
-  return (url) => url.pathname === `/api/v1/issues/${issueKey}`;
+  return (url) => `${url.pathname}${url.search}` === issueReadPath(issueKey);
 }
 
 export function listRead(param: string, value: string): (url: URL) => boolean {

@@ -52,6 +52,7 @@ import { specBlockRef } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";
 import { openedRecord, threadsPath } from "./issue-page-threads";
 import { viewPanel } from "./issue-views";
+import { issueReadPath } from "./pick-writes";
 import { isPhone, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { standingValue } from "./settled";
@@ -1425,7 +1426,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     "/api/v2/priorities",
   ]);
   const project = data.key.split("-")[0];
-  const issueRead = `${issue}?artifacts=documents&versions=latest&referenced_by_count=none`;
+  const issueRead = issueReadPath(data.key);
   const issuePage = new Set([
     issueRead,
     `/api/v2/issues/${data.key}?include=check_in&exclude=artifacts`,

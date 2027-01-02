@@ -1,6 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { Version } from "@legion/contracts";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: User-event yields between Save and Escape, but this row needs both in one act without a render.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -30,7 +30,7 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-function toolbarView(toolbar: DocumentToolbar, isClosed = false) {
+function toolbarView(toolbar: DocumentToolbar, isClosed = false, version?: number) {
   return (
     <SpecToolbar
       isClosed={isClosed}
@@ -39,7 +39,7 @@ function toolbarView(toolbar: DocumentToolbar, isClosed = false) {
       reference={{ key: "CORE-1", kind: "spec" }}
       showDiff={false}
       toolbar={toolbar}
-      version={undefined}
+      version={version}
     />
   );
 }
@@ -79,6 +79,112 @@ test("SpecToolbar reports whether copying a document link succeeded", async () =
     } finally {
       view.unmount();
     }
+  }
+});
+
+function unlistedToolbar(versionCount: number): DocumentToolbar {
+  return {
+    artifactId: "artifact-1",
+    connection: "connected",
+    copyBlockLink: async () => false,
+    isNamingVersion: false,
+    pending: undefined,
+    requestNamedVersion: () => {},
+    versionCount,
+    versions: [],
+  };
+}
+
+function versionPage(total: number, offset: number) {
+  const length = Math.min(50, total - offset);
+  return {
+    items: Array.from({ length }, (_, index): Version => ({
+      authors: [{ id: "alice", kind: "user" }],
+      created_at: "2026-09-10T00:00:00Z",
+      named: false,
+      number: total - offset - index,
+      summary: null,
+    })),
+    limit: 50,
+    offset,
+    total,
+  };
+}
+
+const versionTrigger = () => screen.getByRole("button", { name: /^Version/ });
+
+test.each([1, 2, 205])(
+  "the version menu reads its versions when it opens, 50 at a time, and lists all %i",
+  async (total) => {
+    const user = userEvent.setup();
+    const read = spyOn(api, "listArtifactVersions").mockImplementation(async (_id, offset) =>
+      versionPage(total, offset)
+    );
+    const view = render(toolbarView(unlistedToolbar(total)), { wrapper: withQueryClient() });
+    try {
+      expect(read).not.toHaveBeenCalled();
+      await user.click(versionTrigger());
+      const offsets = [0, 50, 100, 150, 200].filter((offset) => offset < total);
+      for (const offset of offsets.slice(1)) {
+        await user.click(await screen.findByRole("button", { name: "Load older versions" }));
+        await screen.findByText(`Version ${total - offset}`);
+      }
+      await screen.findByText("Version 1");
+      expect(screen.getAllByRole("option")).toHaveLength(total + 1);
+      expect(screen.queryByRole("button", { name: "Load older versions" })).toBeNull();
+      expect(read.mock.calls.map(([, offset]) => offset)).toEqual(offsets);
+    } finally {
+      view.unmount();
+      read.mockRestore();
+    }
+  }
+);
+
+test("the version menu says that its versions could not be read, and reads them again on Retry", async () => {
+  const user = userEvent.setup();
+  const read = spyOn(api, "listArtifactVersions")
+    .mockRejectedValueOnce(new ApiError(503, { code: "UNAVAILABLE", error: "down" }))
+    .mockResolvedValue(versionPage(2, 0));
+  const view = render(toolbarView(unlistedToolbar(2)), { wrapper: withQueryClient() });
+  try {
+    await user.click(versionTrigger());
+    expect(await screen.findByText("Could not load the versions.")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Retry loading versions" }));
+    expect(await screen.findByRole("option", { name: "Version 2" })).toBeVisible();
+    expect(screen.queryByText("Could not load the versions.")).toBeNull();
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    view.unmount();
+    read.mockRestore();
+  }
+});
+
+test("the version menu opened again shows the versions it has while it reads them again", async () => {
+  const user = userEvent.setup();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 0 } } });
+  const first = Promise.withResolvers<ReturnType<typeof versionPage>>();
+  const read = spyOn(api, "listArtifactVersions")
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValue(Promise.withResolvers<ReturnType<typeof versionPage>>().promise);
+  const view = render(
+    <QueryClientProvider client={client}>{toolbarView(unlistedToolbar(2))}</QueryClientProvider>
+  );
+  try {
+    await user.click(versionTrigger());
+    expect(screen.getByText("Loading versions…")).toBeVisible();
+    await act(async () => first.resolve(versionPage(2, 0)));
+    expect(await screen.findByRole("option", { name: "Version 2" })).toBeVisible();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("option")).toBeNull();
+    await user.click(versionTrigger());
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("option", { name: "Version 2" })).toBeVisible();
+    expect(screen.queryByText("Loading versions…")).toBeNull();
+  } finally {
+    view.unmount();
+    client.clear();
+    read.mockRestore();
   }
 });
 
@@ -266,6 +372,61 @@ function renderNamingSpec() {
     },
   };
 }
+
+test("a version that the address names is shown, and named in the menu's button, with no read of the list", async () => {
+  answerRequests(...documentSurfaceHandlers());
+  const read = spyOn(api, "listArtifactVersions");
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
+    ...namedVersion,
+    markdown: "The third version",
+    number: 3,
+  });
+  const { runtime } = fakeDocumentRuntime({ text: "The live document" });
+
+  function NamedVersion() {
+    const [toolbar, setToolbar] = useState<DocumentToolbar>();
+    return (
+      <>
+        {toolbar === undefined ? null : toolbarView(toolbar, false, 3)}
+        <ProofDocument
+          artifact={{ ...artifact, version_count: 250, versions: null }}
+          highlight={undefined}
+          isClosed={false}
+          onToolbarChange={setToolbar}
+          onVersionChange={() => {}}
+          owner={{ key: "CORE-1", kind: "issue" }}
+          showDiff={false}
+          user={{ kind: "user", login: "alice" }}
+          version={3}
+        />
+      </>
+    );
+  }
+
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={createQueryClient()}>
+        <KeymapProvider>
+          <DocumentRuntime.Provider value={runtime}>
+            <MarginProvider>
+              <NamedVersion />
+            </MarginProvider>
+          </DocumentRuntime.Provider>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    expect(await screen.findByText("The third version")).toBeVisible();
+    await waitFor(() => expect(versionTrigger()).toHaveTextContent(`Version 3 — ${summary}`));
+    expect(getArtifactVersion).toHaveBeenCalledWith("artifact-1", 3);
+    expect(read).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    getArtifactVersion.mockRestore();
+    read.mockRestore();
+  }
+});
 
 test("Name says it is busy once its dialog closes while the version is named", async () => {
   const naming = renderNamingSpec();

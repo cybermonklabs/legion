@@ -52,6 +52,7 @@ import {
   watchLiveSocketHandshakes,
   watchLiveSockets,
 } from "./live-socket-watch";
+import { detailRead } from "./pick-writes";
 import { refuseLabelSave } from "./refused-label-write";
 import { restoreRetiredBuilds, retireTheServedBuild } from "./seed";
 import { navigateInApp } from "./sends";
@@ -190,10 +191,12 @@ const FIRST_ISSUE_READS = [`${ISSUE_PATH}/comments`, `${ISSUE_PATH}/asks`, `${IS
 function trackIssueReads(page: Page, key: string): string[] {
   const reads: string[] = [];
   const prefix = `/api/v1/issues/${key}`;
+  const isIssueRead = detailRead(key);
   page.on("request", (request) => {
-    const { pathname } = new URL(request.url());
-    if (pathname === prefix || pathname.startsWith(`${prefix}/`)) {
-      reads.push(`${ISSUE_PATH}${pathname.slice(prefix.length)}`);
+    const url = new URL(request.url());
+    if (isIssueRead(url)) reads.push(ISSUE_PATH);
+    else if (url.pathname.startsWith(`${prefix}/`)) {
+      reads.push(`${ISSUE_PATH}${url.pathname.slice(prefix.length)}`);
     }
   });
   return reads;

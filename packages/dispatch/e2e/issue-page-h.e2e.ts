@@ -96,6 +96,7 @@ import { assigneeTrigger, expectHeaderDrawn, priorityTrigger } from "./issue-pag
 import { modKey } from "./keyboard-palette";
 import { pendingWrites } from "./keyed-writes";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
+import { detailRead } from "./pick-writes";
 import { routeSocketRoundTrips, spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
 import { settledValue } from "./settled";
@@ -1509,6 +1510,7 @@ interface HeldIssue {
 
 async function holdIssue(page: Page, key: string, holdWrite: boolean): Promise<HeldIssue> {
   const path = `/api/v1/issues/${key}`;
+  const isIssueRead = detailRead(key);
   const writeKeys = new Set<string>();
   let readsHeld = 0;
   let holdingReads = false;
@@ -1518,7 +1520,7 @@ async function holdIssue(page: Page, key: string, holdWrite: boolean): Promise<H
   const readsGo = Promise.withResolvers<void>();
   if (!holdWrite) writeGoes.resolve();
   await page.route(
-    (url) => url.pathname === path,
+    (url) => url.pathname === path || isIssueRead(url),
     async (route) => {
       const request = route.request();
       if (request.method() === "PATCH") {
@@ -1540,10 +1542,7 @@ async function holdIssue(page: Page, key: string, holdWrite: boolean): Promise<H
     landed: landed.promise,
     readsHeld: () => readsHeld,
     releaseReads: async () => {
-      const answered = page.waitForResponse(
-        (response) =>
-          response.request().method() === "GET" && new URL(response.url()).pathname === path
-      );
+      const answered = page.waitForResponse((response) => isIssueRead(new URL(response.url())));
       readsGo.resolve();
       await answered;
     },

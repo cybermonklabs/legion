@@ -38,6 +38,8 @@ import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import type { BroadcastRead, BroadcastSummary } from "../api/types";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { onFakeClock, settle } from "./fake-clock";
+import { details } from "./issue-picks";
+import { issueRead } from "./issue-read";
 
 type Api = ReturnType<typeof createApiClient>;
 
@@ -173,14 +175,14 @@ test("a GET past the deadline fails with RequestTimeoutError", async () => {
     const stub = heldFetch();
     const api = createApiClient(stub.fetch);
 
-    const read = outcome(api.getIssue("CORE-1"));
+    const read = outcome(api.getIssueMap("CORE-1"));
     jest.advanceTimersByTime(REQUEST_DEADLINE_MS - 1);
     expect(stub.requests[0]?.init?.signal?.aborted).toBe(false);
     jest.advanceTimersByTime(1);
     const error = await read;
 
     expect(error).toBeInstanceOf(RequestTimeoutError);
-    expect(error).toMatchObject({ path: "/api/v1/issues/CORE-1" });
+    expect(error).toMatchObject({ path: "/api/v1/issues/CORE-1/map" });
     expect(apiErrorMessage(error, "fallback")).toBe("Dispatch did not answer within 30 seconds");
     expect(isRetryableQueryError(error)).toBe(true);
   });
@@ -193,7 +195,7 @@ test("a GET whose headers arrive at 29 s reads a body that streams for another 2
     const encoder = new TextEncoder();
     let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
 
-    const read = outcome(api.getIssue("CORE-1"));
+    const read = outcome(api.getIssueMap("CORE-1"));
     const signal = stub.requests[0]?.init?.signal;
     jest.advanceTimersByTime(29_000);
     stub.answer(
@@ -227,7 +229,7 @@ test("a GET whose body streams a chunk every 10 s for a minute is read in full",
     const encoder = new TextEncoder();
     let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
 
-    const read = outcome(api.getIssue("CORE-1"));
+    const read = outcome(api.getIssueMap("CORE-1"));
     const signal = stub.requests[0]?.init?.signal;
     stub.answer(
       new Response(
@@ -260,7 +262,7 @@ test("a GET whose body stalls past the deadline fails with RequestTimeoutError",
     const stub = heldFetch();
     const api = createApiClient(stub.fetch);
 
-    const read = outcome(api.getIssue("CORE-1"));
+    const read = outcome(api.getIssueMap("CORE-1"));
     const signal = stub.requests[0]?.init?.signal;
     stub.answer(
       new Response(
@@ -290,7 +292,7 @@ test("a refusal whose body stalls is given up at the deadline and settles as the
     const stub = heldFetch();
     const api = createApiClient(stub.fetch);
 
-    const read = outcome(api.getIssue("CORE-1"));
+    const read = outcome(api.getIssueMap("CORE-1"));
     const signal = stub.requests[0]?.init?.signal;
     stub.answer(
       new Response(
@@ -2585,6 +2587,9 @@ test(
 );
 test("API client reaches every remaining documented endpoint", async () => {
   const stub = stubFetch((request) => {
+    if (request.path.startsWith("/api/v2/issues/CORE-1?include=")) {
+      return Response.json(issueRead(details));
+    }
     if (
       request.path.startsWith("/api/v1/inbox") ||
       request.path.startsWith("/api/v1/issues/CORE-1/asks?")
@@ -2698,7 +2703,10 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/issues"],
     ["GET", "/api/v2/search-results?q=astrolabe"],
     ["POST", "/api/v1/issues"],
-    ["GET", "/api/v1/issues/CORE-1"],
+    [
+      "GET",
+      "/api/v2/issues/CORE-1?include=approval_gate&include=children&include=conversation_nodes&include=open_asks&include=progress&include=pull_request&include=reach",
+    ],
     ["GET", "/api/v1/inbox"],
     ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
     ["GET", "/api/v1/me/asks/by-session"],

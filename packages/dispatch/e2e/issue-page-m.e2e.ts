@@ -8066,10 +8066,10 @@ for (const address of ["collaborators", "activity"] as const) {
       },
       async (page, issue) => {
         await page.setViewportSize(PHONE);
-        const readPath = `/api/v1/issues/${issue.key}`;
+        const readPath = `/api/v2/issues/${issue.key}`;
         const { held: outlineIssueRead } = await holdFirstRequest(
           page,
-          new RegExp(`${readPath}(?:\\?.*)?$`),
+          new RegExp(`${readPath}\\?.*include=reach`),
           { method: "GET" }
         );
         await page.goto(`/issues/${issue.key}/${address}`);

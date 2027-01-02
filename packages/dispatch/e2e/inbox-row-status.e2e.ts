@@ -150,7 +150,7 @@ for (const width of [1440, 390]) {
     const issueReads: string[] = [];
     page.on("request", (request) => {
       const { pathname } = new URL(request.url());
-      if (/^\/api\/v1\/issues\/CORE-\d+$/.test(pathname)) issueReads.push(pathname);
+      if (/^\/api\/v[12]\/issues\/CORE-\d+$/.test(pathname)) issueReads.push(pathname);
     });
     await holdReadMarks(page);
     await page.setViewportSize({ height: 900, width });
@@ -169,8 +169,8 @@ for (const width of [1440, 390]) {
     await expectStatus(page, seeded.thread, seeded.threadIssue, "in_progress", "In progress");
 
     expect(issueReads).toEqual([]);
-    await page.evaluate((key) => fetch(`/api/v1/issues/${key}`), seeded.askIssue);
-    await expect.poll(() => issueReads).toEqual([`/api/v1/issues/${seeded.askIssue}`]);
+    await page.evaluate((key) => fetch(`/api/v2/issues/${key}`), seeded.askIssue);
+    await expect.poll(() => issueReads).toEqual([`/api/v2/issues/${seeded.askIssue}`]);
   });
 }
 

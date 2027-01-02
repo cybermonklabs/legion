@@ -5,6 +5,7 @@
  *  as they were */
 
 import { baseUrl, createIssue, createProject, patchIssue, userHeaders } from "./api";
+import { detailRead } from "./pick-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { arrivalsAboveMoveNothing, comment, requirement } from "./tree-arrivals";
 
@@ -305,16 +306,11 @@ test("reads of the issue that fail while a person writes keep the page, the fiel
             : `comment/${post}`;
         let failed = 0;
         let isDown = false;
-        await page.route(
-          (url) => url.pathname === `/api/v1/issues/${key}`,
-          (route) => {
-            if (!isDown || failed >= failures || route.request().method() !== "GET") {
-              return route.fallback();
-            }
-            failed += 1;
-            return route.fulfill({ body: "{}", status: 502 });
-          }
-        );
+        await page.route(detailRead(key), (route) => {
+          if (!isDown || failed >= failures) return route.fallback();
+          failed += 1;
+          return route.fulfill({ body: "{}", status: 502 });
+        });
         await page.goto(`/issues/${key}/conversation?conversation=tree`);
         const drawn = page.locator(`[data-tree-row="${row}"]`);
         await drawn.focus();
