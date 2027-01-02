@@ -63,9 +63,12 @@ What ran on the build cluster, for the repair of the review of 2 January:
   | A read at the revision in force is ignored | `TestARunningDaemonFollowsTheRanksWhileDispatchCanReadNoOrder`, `TestTheRanksAndTheNextOrderAreTakenAtOneRevision` |
   | An event at an older revision is taken | `TestAnOlderOrderNeverTakesThePlaceOfANewerOne`, `TestOneFreeSlotFollowsOnlyTheRankDispatchCommitted` |
   | A missing route counts as a read that failed | `TestWhatADaemonWithoutAnOrderStartsByEachAnswer` |
-  | An issue whose rank is unread loses its place | @@UNREAD@@ |
+  | An issue whose rank is unread loses its place | `TestStartOrder`, `TestAFreedSlotIsGivenWhateverDispatchAnswersOfTheOrder`, `TestTheOrderOfABootWhileDispatchCanReadNone` |
 
 - `go vet` with the tag `e2e`, `//:gazelle_test`, `//:changelog_fragments_test` and the `delivery_rank` and broker tests of `//scripts` pass.
+- **Two tests that failed for a reason of their own:**
+  - `TestBlockedIssuesAreNotStartedAgainstScratchDispatch` ran without a listener. A tree closes only after the end of its tasks went out to its architect, so the test hung when that message stood before the close in the daemon's queue. It failed in 1 of 5 runs, then passed in 25 of 25 without a change. It has a listener now: @@SLOW@@.
+  - The step `c-no-setting-reader` of `delivery-rank.sh --rollback` starts an earlier release of the daemon, which still calls `/api/v1/…/delivery-rank`. The step's proxy recorded `/api/v2` in its place, so the step failed. It records the address of that release now.
 - **The server** is the one of `1312523ae3`, where its tests ran: this repair changes no file under `packages/envoy`.
 
 The server's tests of the three reads gain what the second review of #22664 asked for: a whole admission block in the comparison with the old list, more callers in the comparison with the old addresses, and a change of the block after each read of the caller (`packages/envoy/internal/dispatch/api/tests/legion/project_admission_block_test.go`, `…/delivery/project_work_test.go`).
