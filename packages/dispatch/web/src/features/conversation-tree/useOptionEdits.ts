@@ -65,6 +65,7 @@ const NODE_CHANGED = "NODE_CHANGED";
 function wordsOfAsk(option: NonNullable<IssueAskRow["options"]>[number]): OptionWords {
   const { description, id, label } = option;
   return {
+    key: id === undefined || id === "" ? crypto.randomUUID() : id,
     label,
     ...(description === undefined || description === "" ? {} : { description }),
     ...(id === undefined || id === "" ? {} : { id }),
@@ -418,7 +419,8 @@ function optionHands(
     if (row !== undefined && page()?.mayDelete(row) !== true) return false;
     const { list } = was;
     const drops = draftOf(list)?.drops ?? [];
-    write(list, was.at, withAt(optionsOf(list), was.at, { label: label.trim() }), {
+    const back = { key: crypto.randomUUID(), label: label.trim() };
+    write(list, was.at, withAt(optionsOf(list), was.at, back), {
       drops: stored === undefined ? drops : [...drops, stored.id],
       waitsFor: undefined,
     });
@@ -458,7 +460,7 @@ function optionHands(
     const drops = line.stored === undefined ? [] : [line.stored.id];
     const lifted = drops[0];
     flushSync(() => {
-      write(list, options.length, [...options, { label }], {
+      write(list, options.length, [...options, { key: crypto.randomUUID(), label }], {
         ...(drops.length === 0 ? {} : { drops: [...(draftOf(list)?.drops ?? []), ...drops] }),
       });
       now.current.lines.remove(key);
@@ -540,7 +542,7 @@ function optionHands(
           const next = [
             ...options.slice(0, at),
             { ...option, label: value.slice(0, start) },
-            { label: value.slice(end) },
+            { key: crypto.randomUUID(), label: value.slice(end) },
             ...options.slice(at + 1),
           ];
           flushSync(() => {
