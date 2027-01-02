@@ -15,9 +15,11 @@ import (
 // withdrawalEpoch is the copy stream incarnation the receipts below name.
 const withdrawalEpoch int64 = 700
 
-// checkRunReceiptRaw is a receipt of check run 7 (build) at readerSHA, of delivery, in the copy stream of
+// checkRunReceiptRaw is a receipt of check run 7 at readerSHA, of delivery, in the copy stream of
 // withdrawalEpoch, naming rawSeq, as the receipt stream holds it at receiptSeq. mark is "" for a first
-// receipt, or the mark it carries besides receipt_first: copy_accepted or withdrawn.
+// receipt, or the mark it carries besides receipt_first: copy_accepted or withdrawn. A check run's
+// receipt names no context (contracts.GitHubCIReceipt), so its gap names none and touches every name,
+// build too.
 func checkRunReceiptRaw(t *testing.T, delivery string, rawSeq, receiptSeq uint64, mark string) Raw {
 	t.Helper()
 	marks := ""
@@ -25,7 +27,7 @@ func checkRunReceiptRaw(t *testing.T, delivery string, rawSeq, receiptSeq uint64
 		marks = fmt.Sprintf(`,%q:true`, mark)
 	}
 	payload := fmt.Sprintf(`{"repository":{"full_name":"octo-org/octo-repo","id":1},"head_sha":%q,"kind":"check_run","object_id":7,`+
-		`"context":"build","raw_stream":%q,"raw_sequence":%d,"raw_epoch":%d,"receipt_first":true%s}`,
+		`"raw_stream":%q,"raw_sequence":%d,"raw_epoch":%d,"receipt_first":true%s}`,
 		readerSHA, cievidence.CopiesStream, rawSeq, withdrawalEpoch, marks)
 	raw := envelopeRaw(t, contracts.Envelope{Source: "envoy", SourceEventID: delivery,
 		Topic: cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.check_run.completed", Payload: payload,
@@ -34,6 +36,19 @@ func checkRunReceiptRaw(t *testing.T, delivery string, rawSeq, receiptSeq uint64
 	// A first receipt holds its context for 72 hours after it was published.
 	raw.PublishedAt = time.Now().UTC()
 	return raw
+}
+
+// applyReceipts commits raws as one batch of the receipt intake, as applyCommitted does, and fails the
+// test on a receipt that the intake refuses or parks.
+func applyReceipts(t *testing.T, pool *store.Pool, registry *Registry, raws ...Raw) []Result {
+	t.Helper()
+	results := applyCommitted(t, pool, registry, raws...)
+	for i, result := range results {
+		if result.Refused != "" || result.Parked != "" {
+			t.Fatalf("receipt %d of the batch: refused %q, parked %q", i, result.Refused, result.Parked)
+		}
+	}
+	return results
 }
 
 // buildHeld is whether the check selection reads build at readerSHA as unread for an uncovered receipt.
@@ -74,7 +89,7 @@ func TestAWithdrawalEndsTheHoldOfTheFirstReceiptItNames(t *testing.T) {
 	if buildHeld(t, pool) {
 		t.Fatal("control: build is held before any receipt")
 	}
-	if got := changedHeads(applyCommitted(t, pool, registry, checkRunReceiptRaw(t, "failed-copy", 5, 1, ""))); !slices.Equal(got, head) {
+	if got := changedHeads(applyReceipts(t, pool, registry, checkRunReceiptRaw(t, "failed-copy", 5, 1, ""))); !slices.Equal(got, head) {
 		t.Errorf("the first receipt changed %v, want %v", got, head)
 	}
 	if !buildHeld(t, pool) {
@@ -87,20 +102,20 @@ func TestAWithdrawalEndsTheHoldOfTheFirstReceiptItNames(t *testing.T) {
 		{"a withdrawal of another delivery", checkRunReceiptRaw(t, "another-delivery", 5, 2, "withdrawn")},
 		{"a withdrawal whose bound is below the receipt's", checkRunReceiptRaw(t, "failed-copy", 4, 3, "withdrawn")},
 	} {
-		if got := changedHeads(applyCommitted(t, pool, registry, control.raw)); len(got) != 0 {
+		if got := changedHeads(applyReceipts(t, pool, registry, control.raw)); len(got) != 0 {
 			t.Errorf("%s changed %v, want nothing", control.name, got)
 		}
 		if !buildHeld(t, pool) {
 			t.Errorf("%s ended the first receipt's hold", control.name)
 		}
 	}
-	if got := changedHeads(applyCommitted(t, pool, registry, checkRunReceiptRaw(t, "failed-copy", 5, 4, "withdrawn"))); !slices.Equal(got, head) {
+	if got := changedHeads(applyReceipts(t, pool, registry, checkRunReceiptRaw(t, "failed-copy", 5, 4, "withdrawn"))); !slices.Equal(got, head) {
 		t.Errorf("the withdrawal that ends the hold changed %v, want %v", got, head)
 	}
 	if buildHeld(t, pool) {
 		t.Errorf("once the first receipt is withdrawn, build still reads %s; want it read as main's record, which holds no receipt", GapCICopyNotApplied)
 	}
-	if got := changedHeads(applyCommitted(t, pool, registry, checkRunReceiptRaw(t, "failed-copy", 5, 5, "withdrawn"))); len(got) != 0 {
+	if got := changedHeads(applyReceipts(t, pool, registry, checkRunReceiptRaw(t, "failed-copy", 5, 5, "withdrawn"))); len(got) != 0 {
 		t.Errorf("a second copy of the withdrawal changed %v, want nothing", got)
 	}
 	var debts, withdrawals int
@@ -123,15 +138,15 @@ func TestAWithdrawalLeavesTheReceiptOfAnAcceptedCopy(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
 	registry := NewRegistry()
-	applyCommitted(t, pool, registry, checkRunReceiptRaw(t, "accepted", 5, 1, ""), checkRunReceiptRaw(t, "accepted", 9, 2, "copy_accepted"))
-	if got := changedHeads(applyCommitted(t, pool, registry, checkRunReceiptRaw(t, "accepted", 5, 3, "withdrawn"))); len(got) != 0 {
+	applyReceipts(t, pool, registry, checkRunReceiptRaw(t, "accepted", 5, 1, ""), checkRunReceiptRaw(t, "accepted", 9, 2, "copy_accepted"))
+	if got := changedHeads(applyReceipts(t, pool, registry, checkRunReceiptRaw(t, "accepted", 5, 3, "withdrawn"))); len(got) != 0 {
 		t.Errorf("a withdrawal after the receipt of the accepted copy changed %v, want nothing", got)
 	}
 	if !buildHeld(t, pool) {
 		t.Errorf("a withdrawal ended the hold of the receipt of an accepted copy; want it held until the copy applies, as main's receipt holds it")
 	}
 	control, _ := testPool(t)
-	applyCommitted(t, control, registry, checkRunReceiptRaw(t, "accepted", 5, 1, ""), checkRunReceiptRaw(t, "accepted", 5, 3, "withdrawn"))
+	applyReceipts(t, control, registry, checkRunReceiptRaw(t, "accepted", 5, 1, ""), checkRunReceiptRaw(t, "accepted", 5, 3, "withdrawn"))
 	if buildHeld(t, control) {
 		t.Errorf("control: the same withdrawal of a first receipt alone does not end its hold")
 	}
@@ -163,7 +178,7 @@ func TestAWithdrawalHoldsInAnyOrderTheIntakeAppliesIt(t *testing.T) {
 	} {
 		pool, _ := testPool(t)
 		for _, batch := range order.batches {
-			applyCommitted(t, pool, registry, batch...)
+			applyReceipts(t, pool, registry, batch...)
 		}
 		if got := buildHeld(t, pool); got != order.held {
 			t.Errorf("%s: build held %t, want %t", order.name, got, order.held)
@@ -171,13 +186,13 @@ func TestAWithdrawalHoldsInAnyOrderTheIntakeAppliesIt(t *testing.T) {
 	}
 
 	pool, _ := testPool(t)
-	applyCommitted(t, pool, registry, checkRunReceiptRaw(t, "redelivered", 5, 1, ""))
-	applyCommitted(t, pool, registry, checkRunReceiptRaw(t, "redelivered", 5, 2, "withdrawn"))
-	applyCommitted(t, pool, registry, checkRunReceiptRaw(t, "redelivered", 8, 3, ""))
+	applyReceipts(t, pool, registry, checkRunReceiptRaw(t, "redelivered", 5, 1, ""))
+	applyReceipts(t, pool, registry, checkRunReceiptRaw(t, "redelivered", 5, 2, "withdrawn"))
+	applyReceipts(t, pool, registry, checkRunReceiptRaw(t, "redelivered", 8, 3, ""))
 	if buildHeld(t, pool) {
 		t.Errorf("the redelivery's first receipt holds build after the first attempt's withdrawal; want it served, as main stores nothing before the copy is accepted")
 	}
-	applyCommitted(t, pool, registry, checkRunReceiptRaw(t, "redelivered", 11, 4, "copy_accepted"))
+	applyReceipts(t, pool, registry, checkRunReceiptRaw(t, "redelivered", 11, 4, "copy_accepted"))
 	if !buildHeld(t, pool) {
 		t.Errorf("the redelivery's receipt of its accepted copy does not hold build; want it held until the copy applies, as main's receipt holds it")
 	}
@@ -213,8 +228,8 @@ func TestReadPastFirstReceiptsIsWholeWhereOnlyAFirstReceiptHolds(t *testing.T) {
 		}
 	}
 	read("control: with no receipt", true, false)
-	applyCommitted(t, pool, registry, checkRunReceiptRaw(t, "first", 5, 1, ""))
+	applyReceipts(t, pool, registry, checkRunReceiptRaw(t, "first", 5, 1, ""))
 	read("while a first receipt holds", true, true)
-	applyCommitted(t, pool, registry, checkRunReceiptRaw(t, "first", 9, 2, "copy_accepted"))
+	applyReceipts(t, pool, registry, checkRunReceiptRaw(t, "first", 9, 2, "copy_accepted"))
 	read("while the receipt of the accepted copy holds", false, true)
 }
