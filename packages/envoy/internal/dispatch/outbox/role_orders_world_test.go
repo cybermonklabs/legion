@@ -478,7 +478,7 @@ func (w *orderWorld) pass(t *testing.T) {
 	w.owes = false
 	w.mu.Unlock()
 	if ctx.Err() == nil {
-		outbox.relayDueIntents(ctx, unfenced{}, false)
+		outbox.relayDueIntents(ctx, unfenced{})
 	}
 }
 

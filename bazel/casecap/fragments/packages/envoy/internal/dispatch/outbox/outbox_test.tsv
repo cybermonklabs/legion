@@ -56,7 +56,6 @@
 ["TestAPublishedEventIsWrittenOnce"]	300
 ["TestAQuietAskResolutionReachesOnlyItsIssuesTopic"]	300
 ["TestARecordFromAProcessThatLostTheHoldWritesNoBackOff"]	300
-["TestARecordOfAKeptDeliverysEndIsPrunedOnceItIsPastItsRetention"]	300
 ["TestARecordRowInFlightIsNotReadTwice"]	300
 ["TestARecordRowOfAnotherTypeHasNoEnvelope"]	300
 ["TestARecordShapedEventOfAnotherTypeIsNotARecord"]	300

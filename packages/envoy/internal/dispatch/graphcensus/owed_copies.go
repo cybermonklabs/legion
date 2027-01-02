@@ -24,12 +24,7 @@ const copiesOwedBeforeIntentsQuery = `
 	          and e.type = 'comment.created'
 	          and exists (
 	              select 1 from comment_deliveries d
-	              where d.comment_id = (e.payload ->> 'id')::uuid
-	                and not exists (
-	                    select 1 from delivery_intents i
-	                    where i.post_kind = 'comment' and i.post_id = d.comment_id
-	                      and i.target = d.target and i.attempt = d.attempt
-	                )
+	              where d.comment_id = (e.payload ->> 'id')::uuid and d.send_key is null
 	          ))
 `
 

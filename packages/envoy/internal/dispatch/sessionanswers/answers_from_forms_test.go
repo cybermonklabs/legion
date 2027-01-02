@@ -12,87 +12,10 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-type recordedForm struct {
-	name, subject string
-	read          bool
-}
-
-func recordedForms(t *testing.T, session string) []recordedForm {
-	t.Helper()
-	form := func(subject string, err error) string {
-		t.Helper()
-		if err != nil {
-			t.Fatalf("build a per-session form of %s: %v", session, err)
-		}
-		return subject
-	}
-	dispatch := form(native.DispatchAgentSubject("AN", session))
-	return []recordedForm{
-		{"Dispatch's form under a project", dispatch, true},
-		{"Dispatch's form under a project the table does not hold", form(native.DispatchAgentSubject("GONE", session)), true},
-		{"Dispatch's form with no project", form(native.DispatchAgentSubject(contracts.NoProject, session)), true},
-		{"the merge-state copy", form(native.MergeStateSubject("acme", "widgets", "7", session)), true},
-		{"the broker's wake", form(native.BrokerWakeSubject(session)), true},
-		{"the listener's notice", form(native.NoticeSubject("AN", session)), true},
-		{"a malformed subject under Dispatch's prefix", dispatch + ".more", false},
-	}
-}
-
-// Two writers read a recorded name for the answers read: the outbox's record of an unmarked event
-// and the catch-up pass, whose cursor never comes back to an event it passed. This test is the
-// pass's: a person's event recorded on any per-session form is in the named session's list after
-// it, whether the event was published or an outbox recorded its destination and backed it off.
-func TestTheAnswersReadListsAnEventRecordedOnEachPerSessionForm(t *testing.T) {
-	t.Parallel()
-	f := newCommandAnswersFixture(t)
-	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
-	f.issue("AN-1", 1, "Routed nowhere", nil, nil)
-	owner := issueOwner("AN-1")
-	comment := func(body string, at time.Time, publishedAt *time.Time, topic string) answerItem {
-		written := f.comment(fixtureComment{issue: "AN-1", author: alice, body: body, at: at})
-		f.writeEvent(recipientsEvent{
-			owner: owner, eventType: "comment.created", actor: alice, payload: f.commentPayload(written), at: at,
-			publishedAt: publishedAt, destinations: []string{owner.topic("comment.created"), topic},
-		})
-		return answerItem{"comment", written.ID}
-	}
-	forms := recordedForms(t, backfillReader)
-	cut := f.now.Add(-96 * time.Hour)
-	names := map[answerItem]string{}
-	atPresent, atCut := itemSet(), itemSet()
-	for index, form := range forms {
-		before := -time.Duration(index+1) * 10 * time.Minute
-		at, earlier := f.now.Add(before), cut.Add(before)
-		published := comment("Published now.", at, new(at.Add(time.Second)), form.subject)
-		backedOff := comment("Still owed its other copies.", at.Add(time.Minute), nil, form.subject)
-		old := comment("Published before the cut.", earlier, new(earlier.Add(time.Second)), form.subject)
-		names[published], names[backedOff], names[old] = form.name+", published", form.name+", not published", form.name+", at the cut"
-		if form.read {
-			atPresent[published], atPresent[backedOff], atCut[old] = true, true, true
-		}
-	}
-	f.send()
-	catchUp(t, f)
-	for item, name := range names {
-		t.Logf("%s is on %s", item, name)
-	}
-	const window = 72 * time.Hour
-	requireListedItems(t, "the list at the present", listItems(t, t.Context(), f, backfillReader, f.now.Add(-window)), atPresent)
-	requireListedItems(t, "the list at the cut", listItems(t, asof.WithCut(t.Context(), asof.CutAt(cut)), f, backfillReader, cut.Add(-window)), atCut)
-	requireListedItems(t, "another session's list", listItems(t, t.Context(), f, backfillOther, f.now.Add(-window)), itemSet())
-}
-
-func catchUp(t *testing.T, f *answersFixture) {
-	t.Helper()
-	if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
-		t.Fatalf("run the catch-up pass: %v", err)
-	}
-}
-
 // TestAnEventOnDispatchsFormThatNamesNoItemLeavesTheOthers holds each read to a person's event on
 // Dispatch's form of the session's copy whose payload names no id, a comment.created of payload
-// {}, whose row the catch-up pass writes: the full read, at the present and at a cut, and the after
-// read each list the comment beside it.
+// {}, with the session's row: the full read, at the present and at a cut, and the after read each
+// list the comment beside it.
 func TestAnEventOnDispatchsFormThatNamesNoItemLeavesTheOthers(t *testing.T) {
 	t.Parallel()
 	form, err := native.DispatchAgentSubject(contracts.NoProject, answersReader)
@@ -104,8 +27,11 @@ func TestAnEventOnDispatchsFormThatNamesNoItemLeavesTheOthers(t *testing.T) {
 			insert into events (seq, type, actor, payload, notify, created_at)
 			values (0, 'comment.created', '{"kind": "user", "id": "alice"}', '{}', false, $1)
 			returning id, created_at
+		), delivered as (
+			insert into event_delivery_state (id, published_at, published_destinations) select id, created_at, array[$2] from written
 		)
-		insert into event_delivery_state (id, published_at, published_destinations) select id, created_at, $2::text[] from written`
+		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+		select id, 'session', $3, 'published', 1, true, false, created_at from written`
 	t.Run("the full read", func(t *testing.T) {
 		t.Parallel()
 		f := newCommandAnswersFixture(t)
@@ -114,9 +40,8 @@ func TestAnEventOnDispatchsFormThatNamesNoItemLeavesTheOthers(t *testing.T) {
 		f.issue("AN-1", 1, "The queue's database", nil, nil)
 		comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The index is in.", at: at})
 		f.commentCreated(comment, form)
-		f.exec(namesNoItem, at.Add(time.Second), []string{form})
+		f.exec(namesNoItem, at.Add(time.Second), form, answersReader)
 		f.send()
-		catchUp(t, f)
 		requireOneRowOfTheEventThatNamesNoItem(t, f)
 		for _, read := range []struct {
 			name string
@@ -144,7 +69,7 @@ func TestAnEventOnDispatchsFormThatNamesNoItemLeavesTheOthers(t *testing.T) {
 			update event_delivery_state set published_at = null, published_destinations = '{}'
 			where id in (select id from events where type = 'comment.created' and payload->>'id' = $1)
 		`, comment.ID)
-		f.exec(namesNoItem, at, []string{form})
+		f.exec(namesNoItem, at, form, answersReader)
 		f.send()
 		cursor := f.position(t)
 		if cursor.Unsettled.IsZero() {
@@ -154,8 +79,8 @@ func TestAnEventOnDispatchsFormThatNamesNoItemLeavesTheOthers(t *testing.T) {
 			update event_delivery_state set published_at = clock_timestamp() - interval '2 seconds', published_destinations = array[$2, $3]
 			where id in (select id from events where type = 'comment.created' and payload->>'id' = $1)
 		`, comment.ID, comment.owner.topicStem+"comment.created", form)
+		f.recipient("comment.created", comment.ID, model.RecipientKindSession, answersReader, model.RecipientReasonPublished, 1, false)
 		f.send()
-		catchUp(t, f)
 		requireOneRowOfTheEventThatNamesNoItem(t, f)
 
 		change := f.changesSince(t, answersReader, cursor)

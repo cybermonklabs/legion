@@ -9,6 +9,46 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
+// No event dates this attempt, so only its own row says when it got its place in the queue, was tried and ended.
+func TestTheShadowDatesAnAttemptsSendingByItsOwnRow(t *testing.T) {
+	w := newWorld(t)
+	const post = "5f0c1b2a-3d4e-4f5a-8b6c-9d0e1f2a3b4c"
+	at := func(clock string) time.Time { return when(t, "2026-11-10T"+clock+":00Z") }
+	w.exec(`insert into comments (id, direct_session_id, author, body, created_at)
+		values ($1, 's1', $2, 'A post that waits.', $3)`, post, w.encode(alice), at("09:00"))
+	w.event(owner{}, "comment.created", alice, map[string]any{"id": post, "body": "A post that waits."}, at("09:00"))
+	w.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at,
+			send_event_id, send_event_owner, send_event_seq, send_key, send_queued_at, send_tries, send_first_tried_at, send_next_try_at,
+			send_last_error, send_holder, send_holder_epoch, send_ended_at, send_outcome, send_receipt_event_id, send_ended_envelopes)
+		values ($1, 'session:s1', 1, 'steer', 's1', 'failed', $2,
+			41, 'session:s1', 7, 'the key', $2, 3, $3, $4, 'not sent: no route', 's2', 5, $5, 'failed', 42, '{"env-1": {"forward_unconfirmed": true}}')`,
+		post, at("09:00"), at("09:10"), at("09:30"), at("09:20"))
+
+	queued := `"send_event_id": 41, "send_event_owner": "session:s1", "send_event_seq": 7, "send_key": "the key"`
+	for _, cut := range []struct {
+		name, at, want string
+	}{
+		{"before the first try", "09:05", `{` + queued + `, "send_queued_at": "09:00"}`},
+		{"after the first try", "09:15", `{` + queued + `, "send_queued_at": "09:00", "send_first_tried_at": "09:10"}`},
+		{"after the end", "09:25", `{` + queued + `, "send_queued_at": "09:00", "send_first_tried_at": "09:10", "send_ended_at": "09:20",
+			"send_outcome": "failed", "send_tries": 3, "send_last_error": "not sent: no route", "send_receipt_event_id": 42}`},
+	} {
+		var got string
+		var same bool
+		if err := w.database.Pool.QueryRow(asof.WithCut(context.Background(), asof.CutAt(at(cut.at))), `
+			select held::text, held = $2::jsonb from comment_deliveries d cross join lateral (
+				select jsonb_object_agg(field.key, case when field.key like '%\_at' then to_jsonb(to_char((field.value #>> '{}')::timestamptz at time zone 'UTC', 'HH24:MI'))
+					else field.value end) as held
+				from jsonb_each(jsonb_strip_nulls(to_jsonb(d))) field where field.key like 'send\_%') sending
+			where d.comment_id = $1`, post, cut.want).Scan(&got, &same); err != nil {
+			t.Fatal(err)
+		}
+		if !same {
+			t.Errorf("the sending %s is %s, want %s", cut.name, got, cut.want)
+		}
+	}
+}
+
 // A read at a cut gives a post of a direct conversation and its attempt as they stood then. The
 // post's session is the row's. An attempt's urgency and connected_only are the row's once its
 // receipt, an event of no owner as a direct message's is, dates it, its take and its withdrawal

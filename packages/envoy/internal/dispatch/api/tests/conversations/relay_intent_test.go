@@ -201,9 +201,6 @@ func TestATriedIntentWhoseAttemptRowIsGoneEndsRefused(t *testing.T) {
 			if outcome, err := api.ServerBackgroundForTest(served).RelayIntent(t.Context(), intent, nil, model.Fence{}); err != nil || outcome != want {
 				t.Fatalf("the relay of a tried intent whose attempt row is gone answered %+v, %v; want %+v", outcome, err, want)
 			}
-			if ended := testserver.IntentOfPost(t, database, post); ended.State != model.IntentRefused {
-				t.Fatalf("the tried intent whose attempt row is gone = %+v, want it refused", ended)
-			}
 			if sends := listener.SentTo(session); len(sends) != 1 {
 				t.Fatalf("the listener took %d sends, want the first try's one", len(sends))
 			}

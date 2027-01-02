@@ -12,6 +12,7 @@ depends_on:
   dispatch-asks: build
   dispatch-asks-routes: build
   dispatch-asks-rows: build
+  dispatch-attempts: build
   dispatch-auth: build
   dispatch-check-ins: build
   dispatch-checks: build

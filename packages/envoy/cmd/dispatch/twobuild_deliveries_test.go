@@ -29,9 +29,12 @@ const (
 
 const intentSweep = 2 * time.Second
 
+const owedSendsSQL = `select count(*) from comment_deliveries where send_key is not null and send_ended_at is null`
+
 type intentSend struct {
 	key       string
 	recipient string
+	by        string
 	duplicate bool
 }
 
@@ -125,7 +128,7 @@ func (l *intentListener) awaitNothingOwed(t *testing.T, builds *twoBuilds, curre
 	reading := testwait.ReadingContext(t)
 	testwait.Until(t, "no delivery intent to be owed", func() (int, bool) {
 		var owed int
-		if err := builds.database.Pool.QueryRow(reading, `select count(*) from delivery_intents where state = 'pending'`).Scan(&owed); err != nil {
+		if err := builds.database.Pool.QueryRow(reading, owedSendsSQL).Scan(&owed); err != nil {
 			t.Fatalf("count the delivery intents still owed: %v", err)
 		}
 		return owed, owed == 0

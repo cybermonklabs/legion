@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -212,7 +213,7 @@ func TestASendThatWillBeRetriedStopsTheSendsBehindIt(t *testing.T) {
 // turn names it on the post's attempt and leaves the attempt pending (takeCommentDeliveryOf), so it
 // can land while the post's relay has named that same session on the attempt (its prepare) and
 // waits for its turn behind a send the relay will try again. The turn then stops that relay, whose
-// undo puts back what its prepare wrote (undoStoppedMentionResolution); the attempt still names the
+// undo puts back what its prepare wrote (CommentRelay.undoStopped); the attempt still names the
 // session that took it and is still taken. Two posts to s-take, whose sends the stand-in answers 503
 // (a transport failure the relay retries), are written before the outbox runs, which rests on a
 // timer clock nothing moves but the test: two moved messages, written as the base writes one and
@@ -260,7 +261,7 @@ func TestATakeThatLandsWhileARelayWaitsForItsTurnOutlivesTheStop(t *testing.T) {
 			secondReturned := make(chan error, 1)
 			deps.Intents = func(ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence) (model.IntentOutcome, error) {
 				outcome, err := relay(ctx, intent, turn, fence)
-				if intent.ID == second.ID {
+				if attempts.KeyOf(intent) == attempts.KeyOf(second) {
 					select {
 					case secondReturned <- err:
 					default:
@@ -319,14 +320,14 @@ func TestATakeThatLandsWhileARelayWaitsForItsTurnOutlivesTheStop(t *testing.T) {
 }
 
 // TestAClaimRenewedWhileARelayWaitsForItsTurnLeavesItTheRelays: the outbox renews the claim of
-// every pending intent older than intentClaimRenewEvery, on its attempt and on the intent alike
-// (renewPendingIntentClaims), and a relay's wait for its turn and its send can together last
+// every pending attempt older than intentClaimRenewEvery (renewPendingIntentClaims), which its row of
+// delivery_intents follows, and a relay's wait for its turn and its send can together last
 // longer than that. An issue message to a session the listener has no record of, past the
 // listener's take-over window, is queued by the relay itself once it has taken its claim again
-// (renewCommentIntentClaim, QueueForUnknownSession): the issue message route stores it as a
-// comment whose one mention queues for an unknown session. That write takes the attempt while it
-// carries the intent's own claim, renewed or not, so the relay still queues the message rather
-// than reading its claim lost and settling it failed with nothing queued (dispatch://INFRA-7343,
+// (CommentRelay.stillWaits, QueueForUnknownSession): the issue message route stores it as a
+// comment whose one mention queues for an unknown session. That claim asks nothing of the one
+// before it, renewed or not, so the relay still queues the message rather than reading its claim
+// lost and settling it failed with nothing queued (dispatch://INFRA-7343,
 // Decision 1). Two issue messages are written before the outbox runs: the first to r-gone, a role
 // s-gone holds, whose send the stand-in holds, and the second to s-gone itself, of which the
 // stand-in's registry has no record. Each is its event's intent on the issue's chain to s-gone,
