@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The plugin reads the unsubscribe requests that are still open for its session at `GET /api/internal/agents/{session_id}/unsubscribe-requests`, page by page to the last one.
+  It needs a Dispatch with the pull request of the open unsubscribe requests: while an older one answers, the plugin asks again, and the requests stay open there.
+time: 2027-01-02T13:00:00Z
+custom:
+  Issue: INFRA-10463
