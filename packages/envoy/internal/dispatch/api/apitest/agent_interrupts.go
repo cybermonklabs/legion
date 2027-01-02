@@ -37,6 +37,6 @@ type InterruptSource struct {
 	Answer func(send, reply context.Context, session, turn string) (agentstream.Frame, error)
 }
 
-func (s InterruptSource) Interrupt(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
+func (s InterruptSource) Interrupt(send, reply context.Context, session, turn, _ string) (agentstream.Frame, error) {
 	return s.Answer(send, reply, session, turn)
 }
