@@ -10,7 +10,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -36,7 +35,8 @@ func (d *listenerDeps) readRecipient(ctx context.Context, r *http.Request, hold 
 	return sought, err == nil, false, nil
 }
 
-func writeRecipient(ctx context.Context, w http.ResponseWriter, r *http.Request, d *listenerDeps, logger *logging.Logger, sessionID string) {
+func writeRecipient(ctx context.Context, w http.ResponseWriter, r *http.Request, d *listenerDeps, sessionID string) {
+	warn := func(msg string, attrs ...slog.Attr) { d.registry.Logger().LogAttrs(ctx, slog.LevelWarn, msg, attrs...) }
 	recipient := listenerwire.Recipient{SessionID: sessionID, State: listenerwire.ResolvedUnknown}
 	hold := d.privateProjects.holdOf(r)
 	sought, hasEntry, hidden, err := d.readRecipient(ctx, r, hold, sessionID)
@@ -52,7 +52,7 @@ func writeRecipient(ctx context.Context, w http.ResponseWriter, r *http.Request,
 	target := sendTarget{soughtSession: sought, sessionID: sessionID, hasEntry: hasEntry}
 	read, needsList, err := d.handoff.placeAgent(ctx, &target, hold)
 	if err != nil {
-		logger.Warn("listener could not read a recipient's Legion agent registry entry for a broker token the private rule holds; its view is answered 503",
+		warn("listener could not read a recipient's Legion agent registry entry for a broker token the private rule holds; its view is answered 503",
 			slog.String("target_session", sessionID), slog.String("error", err.Error()))
 		w.Header().Set("Retry-After", "1")
 		writeJSON(w, http.StatusServiceUnavailable, entryUnreadAnswer(err))
@@ -65,7 +65,7 @@ func writeRecipient(ctx context.Context, w http.ResponseWriter, r *http.Request,
 	recipient.Handoff = !hasEntry && target.away.path == onOldPath && d.handoff.handsOffSession(ctx, sessionID, target.soughtSession, hold, &read)
 	switch {
 	case hasEntry:
-		target.judgeEntry(ctx, logger, d.probeOf(sessionID))
+		target.judgeEntry(ctx, warn, d.probeOf(sessionID))
 		recipient.State = cmp.Or(string(target.judged.recipient(target.state)), sessionStateNoReceiver)
 		recipient.LastSeen = lastSeenOf(ctx, d.sessions, hold, sessionID, target.entry)
 	case target.onNewPath():
