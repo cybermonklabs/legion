@@ -915,7 +915,7 @@ async function findDurableEventInTranscript(
     }
     return {
       definitive: true,
-      position: { dev, ino, scannedBytes: lastLineEnd > 0 ? lastLineEnd : size },
+      position: { dev, ino, scannedBytes: lastLineEnd },
     }
   } finally {
     await handle.close()

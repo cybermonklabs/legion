@@ -6,6 +6,7 @@ import { join } from "node:path"
 import type { ModContentBlock } from "../hooks/mod-protocol"
 import {
   claudeDeliveryReceipt,
+  claudeFindDurableEvent,
   type DeliveryReceipt,
   type DeliveryReceiptAnswer,
   type TakenWithReceipt,
@@ -405,12 +406,24 @@ test("GREEN: split UTF-8 — multi-byte chars across chunk boundary", async () =
       const controller = new AbortController()
       const confirm = claudeDeliveryReceipt(root, SESSION, controller.signal, 10_000)
       const pending = confirm({ as: "row", uuid: UUID }, text)
-      expect(await scanned.promise).toBe(splitPoint)
+      expect(await Promise.race([scanned.promise, pending])).toBe(splitPoint)
       await appendFile(transcript, buf.subarray(splitPoint))
       await pending
     } finally {
       opens.mockRestore()
     }
+  })
+})
+
+test("a receipt finds the first row of a transcript that the earlier search saw half written", async () => {
+  await withTranscript(async (root, transcript) => {
+    const line = `${attachmentRow(UUID, TEXT)}\n`
+    await writeFile(transcript, line.slice(0, 40))
+    const searched = await claudeFindDurableEvent(root, SESSION)(EVENT)
+    expect(searched.answer).toBeUndefined()
+    await appendFile(transcript, line.slice(40))
+    const confirm = claudeDeliveryReceipt(root, SESSION, new AbortController().signal, 10_000)
+    await confirm({ as: "row", uuid: UUID }, TEXT, searched.position)
   })
 })
 

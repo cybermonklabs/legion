@@ -5,7 +5,9 @@ body: |-
   message's row. Before, a character of more than one byte, such as an emoji, that was only half
   written at that moment stayed unreadable to the plugin. It then waited five minutes for a row
   that was already there and gave the message back to Envoy, which sent it again. The plugin did not
-  show that second copy to the agent where the conversation still held the first one.
+  show that second copy to the agent where the conversation still held the first one. The same wait
+  came where the half-written row was the first one of the transcript, with any character, and is
+  gone too.
 time: 2027-01-02T11:20:00Z
 custom:
   Issue: INFRA-9352
