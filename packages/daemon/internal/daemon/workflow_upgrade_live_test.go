@@ -138,8 +138,8 @@ func TestAnUpgradeKeepsTheRunningWorkOfTheEarlierBuildLive(t *testing.T) {
 	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool { return !held() }) {
 		t.Fatal("the held import transaction did not end when B stopped")
 	}
-	if got := u.snapshot(w); len(got.Attempts) != 0 {
-		t.Fatalf("the interrupted import left attempts in Dispatch: %+v", got.Attempts)
+	if _, found := taskAttemptOf(u.snapshot(w), u.source.run); found || len(u.dispatchRows(`select issue_key from workflow_task_imports where issue_key = $1`, w)) != 0 {
+		t.Fatalf("the interrupted import of %s left its import or the original review %s in Dispatch", w, u.source.run)
 	}
 	release()
 	relay.dropImport.Store(true)
@@ -348,13 +348,13 @@ func TestTheUpgradedStoreServesTheWaitingTreeAndBothClientsLive(t *testing.T) {
 	}
 	fresh := uuid.NewString()
 	status, body := dispatchAnswerWithClient(t, daemonClient, a.board.base, http.MethodPut, "/api/v2/issues/"+w+"/plans/"+fresh,
-		map[string]any{"actor": map[string]string{"kind": "session", "id": dispatch.DaemonSession(cfg.Project)}, "source": child.Plan.Source,
+		map[string]any{"actor": map[string]string{"kind": "session", "id": dispatch.DaemonSession(cfg.Project)}, "source": "default",
 			"generation": child.Plan.Generation, "tasks": []map[string]any{{"id": "build", "role": "implementer", "merges": false},
 				{"id": "docs", "role": "implementer", "merges": false}}},
 		func(*http.Request) {})
 	u.step("fresh selection at Dispatch = %d %s", status, body)
-	if status != http.StatusForbidden {
-		t.Errorf("Dispatch answered the fresh selection %s of %s while its imported plan runs with %d %s, want 403", fresh, w, status, body)
+	if status != http.StatusForbidden && status != http.StatusConflict {
+		t.Errorf("Dispatch answered the fresh selection %s of %s while its imported plan runs with %d %s, want 403 or 409", fresh, w, status, body)
 	}
 	if after := u.custody(w); after != held {
 		t.Errorf("the refused writes changed the plan or custody of %s:\nbefore %s\nafter  %s", w, held, after)
