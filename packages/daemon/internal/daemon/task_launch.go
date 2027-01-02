@@ -2028,14 +2028,22 @@ func (w *workflowRuntime) openTaskGrant(ctx context.Context, client dispatch.Tas
 	if closed.Launches == nil {
 		return fmt.Errorf("release %s returned no confirmed-launch census", closed.ReleaseID)
 	}
-	retired, err := w.endTaskGrant(ctx, issue, closed.Task, team)
+	closed, err := w.endClosedTaskGrant(ctx, issue, team, closed)
 	if err != nil {
 		return err
+	}
+	return w.openEndedTaskGrant(ctx, client, issue, team, closed, issueOpen)
+}
+
+func (w *workflowRuntime) endClosedTaskGrant(ctx context.Context, issue, team string, closed dispatch.TaskRelease) (dispatch.TaskRelease, error) {
+	retired, err := w.endTaskGrant(ctx, issue, closed.Task, team)
+	if err != nil {
+		return closed, err
 	}
 	closed.Launches = slices.DeleteFunc(slices.Clone(closed.Launches), func(ended dispatch.TaskLaunchEnd) bool {
 		return slices.Contains(retired, claim.TaskLaunch{Issue: issue, Task: closed.Task, Attempt: ended.Attempt, Launch: ended.Number})
 	})
-	return w.openEndedTaskGrant(ctx, client, issue, team, closed, issueOpen)
+	return closed, nil
 }
 
 func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, issue, team string, closed dispatch.TaskRelease, issueOpen bool) error {
