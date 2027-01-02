@@ -36,8 +36,9 @@ func TestAnUploadedParagraphIsUnchangedWhereItHoldsWhatTheLiveOneReadsAs(t *test
 		{name: "a longer word", live: paragraph(text("The word stays.")), next: "The words stay."},
 		{name: "a mark that the editor writes otherwise", live: paragraph(text("The "), text("words", underscored), text(".")), next: "The **words**.", unchanged: true, asked: 1},
 		{name: "a word made bold", live: paragraph(text("The words.")), next: "The **words**.", asked: 1},
-		{name: "a link of its own address", live: paragraph(text("See "), text(address, link), text(" today.")), next: "See " + address + " today.", unchanged: true, asked: 1},
-		{name: "a blank at the end", live: paragraph(text("The words. ")), next: "The words.", unchanged: true, asked: 1},
+		{name: "a link of its own address", live: paragraph(text("See "), text(address, link), text(" today.")), next: "See " + address + " today.", unchanged: true},
+		{name: "an address that the live block holds as text", live: paragraph(text("See " + address + " today.")), next: "See " + address + " today.", unchanged: true, asked: 1},
+		{name: "a blank at the end", live: paragraph(text("The words. ")), next: "The words.", asked: 1},
 		{name: "another place behind the words", live: paragraph(text("See "), text("this", link), text(".")), next: "See [this](https://example.com/b).", asked: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {

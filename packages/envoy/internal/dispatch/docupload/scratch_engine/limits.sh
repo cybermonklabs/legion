@@ -15,4 +15,4 @@ export CGO_ENABLED=1 CC=$work/llvm/bin/clang CXX=$work/llvm/bin/clang++ TMPDIR=$
 export CGO_CXXFLAGS='-O2 -g -nostdinc++' CGO_LDFLAGS='-O2 -g -fuse-ld=lld -nostdlib++'
 go get github.com/tommie/v8go@v0.45.0 2>&1 | tail -3
 grep -m1 'model name' /proc/cpuinfo; echo "processors $(nproc)"
-LIMITS_COUNT=${1:-60} go test -tags limits -count=1 -timeout 40m -run TestLimits ./internal/dispatch/docupload 2>&1 | cut -c1-700
+LIMITS_COUNT=${LIMITS_COUNT:-60} go test -tags limits -count=1 -timeout 40m -run TestLimits ./internal/dispatch/docupload 2>&1 | cut -c1-700

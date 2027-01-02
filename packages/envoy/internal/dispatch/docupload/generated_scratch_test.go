@@ -1,6 +1,7 @@
 package docupload_test
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"math/rand/v2"
@@ -33,7 +34,16 @@ func storedOf(markdown string) (*pmdoc.RenderedDocument, bool) {
 	if again, err := pmdoc.Parse(text); err != nil || !again.Equal(tree) {
 		return nil, false
 	}
-	return &pmdoc.RenderedDocument{Tree: tree, Markdown: text, Offsets: offsets, Layout: layout}, true
+	_, _ = offsets, layout
+	readings, err := doctext.Go().Read(context.Background(), []doctext.Piece{{Markdown: text, Source: doctext.Stored, Place: doctext.Whole}})
+	if err != nil {
+		return nil, false
+	}
+	var starts []int
+	for _, block := range layout.Blocks() {
+		starts = append(starts, block.From)
+	}
+	return pmdoc.LayoutOf(pmdoc.ServedSchema(), text, tree.Children, starts, offsets, pmdoc.TextCounts(readings[0].Counts))
 }
 
 var needless int
@@ -227,7 +237,7 @@ func respelled(t *testing.T, codec doctext.Codec, markdown string) (*pmdoc.Rende
 		if again, err := doctext.Go().Read(t.Context(), []doctext.Piece{{Markdown: markdown, Source: doctext.Sent, Place: doctext.Whole}}); err != nil || again[0].Refused != nil {
 			return nil, false
 		}
-		return &pmdoc.RenderedDocument{Tree: tree, Markdown: markdown, Offsets: written[0].Offsets}, true
+		return pmdoc.LayoutOf(pmdoc.ServedSchema(), markdown, tree.Children, written[0].Starts, written[0].Offsets, pmdoc.TextCounts(written[0].Counts))
 	}
 	return nil, false
 }

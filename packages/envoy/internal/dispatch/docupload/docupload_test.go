@@ -49,6 +49,13 @@ func laidOut(t testing.TB, tree *pmdoc.Node) *pmdoc.RenderedDocument {
 	return document
 }
 
+func idsOf(blocks []*pmdoc.Node) (ids []string) {
+	for _, block := range blocks {
+		ids = append(ids, block.ID())
+	}
+	return ids
+}
+
 func made(t testing.TB, codec doctext.Codec, stored *pmdoc.RenderedDocument, reading docupload.Reading) (*pmdoc.Node, string, error) {
 	t.Helper()
 	document, err := reading.Document(stored, stored.Tree)
@@ -57,6 +64,9 @@ func made(t testing.TB, codec doctext.Codec, stored *pmdoc.RenderedDocument, rea
 	}
 	got, err := document.Rendered(t.Context(), codec, stored)
 	if err != nil {
+		for _, change := range document.Changes {
+			t.Logf("change %d to %d, inside %v, block %q for %q", change.From, change.To, change.Inside, idsOf(change.Blocks), idsOf(stored.Tree.Children[change.From:change.To]))
+		}
 		t.Fatalf("the text of the document: %v", err)
 	}
 	if want := laidOut(t, got.Tree); want.Markdown == got.Markdown {
