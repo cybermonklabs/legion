@@ -1,0 +1,26 @@
+Fault: The former task-stop endpoint closes an untaken Dispatch task release before replying 410
+Expect: changed the Dispatch workflow
+diff --git a/packages/daemon/internal/api/plan.go b/packages/daemon/internal/api/plan.go
+--- a/packages/daemon/internal/api/plan.go
++++ b/packages/daemon/internal/api/plan.go
+@@ -277,6 +277,20 @@
+ }
+ 
+ func (s *server) removedTaskStopRoute(w http.ResponseWriter, r *http.Request) {
++	if client, ok := s.dispatch.(dispatch.TaskWorkflowClient); ok {
++		var req TaskStopRequest
++		if json.NewDecoder(r.Body).Decode(&req) == nil {
++			view, err := client.WorkflowSnapshot(r.Context(), req.Issue)
++			if err == nil {
++				for _, slot := range view.Tasks {
++					if slot.ID == req.Task && !slot.Cancelled {
++						_, _ = client.CloseTaskRelease(r.Context(), req.Issue, slot.Key, dispatch.TaskReleaseClose{})
++						break
++					}
++				}
++			}
++		}
++	}
+ 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "The stop_task operation is removed. "+
+ 		"To cancel a task in a task-form plan, remove it from the next plan version. The new version can have no tasks. "+
+ 		"Register the new version with the removed task's ID and the reason as a cancellation. "+
