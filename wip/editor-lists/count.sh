@@ -1,6 +1,6 @@
 set -euo pipefail
 P=$(mktemp -d); tar -C $P -xzf $RT_INPUTS/sets
-jobs=JOBS; out=/work/out/rows; w=$(mktemp -d -p /work); mkdir -p $out
+jobs=JOBS; out=/work/out/rows; w=$(mktemp -d); mkdir -p $out
 /work/bin/rt-npm-cache bun install --frozen-lockfile > $out/install.log 2>&1 || { tail -20 $out/install.log; exit 1; }
 pmdoc=$PWD/packages/envoy/internal/dispatch/pmdoc
 jq -n --arg at "$pmdoc/zz_probe_test.go" --arg from "$P/zz_probe_test.go.txt" '{Replace: {($at): $from}}' > $w/overlay.json

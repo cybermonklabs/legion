@@ -1,34 +1,38 @@
-"""three.py <base dir> <before dir> <after dir> <out.jsonl>: each part's rows at the base, at page-writer's head and with the lists.
-Each dir holds the parts 000... as run.sh writes them."""
-import json, sys, os, collections
-from multiprocessing import Pool
-sys.path.insert(0, os.environ["TMPDIR"] + "/bundle")
-from judge import judge, norm
-B, P, H, OUT = sys.argv[1:5]
-def part(name):
-    rows = [[json.loads(l) for l in open(f"{d}/{name}", encoding="utf-8")] for d in (B, P, H)]
-    c, out = collections.Counter(), []
-    assert len({len(r) for r in rows}) == 1, name
-    for b, p, h in zip(*rows):
-        assert b["id"] == p["id"] == h["id"] and b["md"] == h["md"]
-        jb, jp, jh = judge(b), judge(p), judge(h)
-        c["texts"] += 1
-        if (jb is None) != (jh is None): c["stored at one side only"] += 1
-        if jh is None: c["refused"] += 1; continue
-        alike = jb is not None and all(v == "same" for v in jb.values())
-        c["alike at the base"] += alike
-        if alike and (b["w"] != h["w"] or b["gw"] != h["gw"] or norm(b["g"]) != norm(h["g"]) or norm(b["pm"]) != norm(h["pm"])): c["ALIKE AND CHANGED"] += 1
-        for k in jh:
-            c["move", k, jb[k] if jb else None, jp[k], jh[k]] += 1
-        ek, gk = "editor text, read by the editor", "editor text, read by Go"
-        if p.get("w") != h.get("w") or any(jh[k] != "same" for k in (ek, gk)):
-            out.append({"part": name, "id": h["id"], "md": h["md"], "pw": p.get("w"), "w": h.get("w"), "gw": h.get("gw"), "before": [jp[ek], jp[gk]], "after": [jh[ek], jh[gk]], "read": jh["read"], "go": [jh["Go text, read by the editor"], jh["Go text, read by Go"]], "changed": p.get("w") != h.get("w")})
-    return c, out
-if __name__ == "__main__":
-    total = collections.Counter()
-    with Pool(3) as pool, open(OUT, "w") as f:
-        for c, out in pool.imap(part, sorted(os.listdir(H))):
-            total.update(c)
-            for o in out: f.write(json.dumps(o) + "\n")
-    for k, n in sorted(total.items(), key=str):
-        if not (isinstance(k, tuple) and k[2] == k[3] == k[4] == "same"): print(f"{n:7}", *(k if isinstance(k, tuple) else (k,)))
+"""three.py <before dir> <now dir>: the three numbers that must be 0, for each set; reads line by line"""
+import gzip,json,sys,os,collections
+sys.path.insert(0,'/legion/scratch/tmp/el')
+from two import page,one,sh
+def words(d):
+    o=[]
+    def walk(n):
+        if n.get('type')=='text': o.append(n['text'])
+        for c in n.get('content') or []: walk(c)
+    walk(d); return ''.join(o)
+def blocks(d):
+    def walk(n):
+        kids=[walk(c) for c in n.get('content') or [] if c.get('type')!='text']
+        return n['type']+'('+','.join(k for k in kids if k!='paragraph()' )+')'
+    return walk(d)
+def stored(r,f,err):
+    if not r.get(f) or r.get(err): return 'refused'
+    return 'words lost' if words(r[f])!=words(r['pm']) else 'other blocks' if blocks(r[f])!=blocks(r['pm']) else 'kept'
+B,N=sys.argv[1:3]; total=collections.Counter()
+for name in sorted(x for x in os.listdir(N) if x.endswith('.jsonl.gz') and '.err.' not in x):
+    c=collections.Counter(); ex=collections.defaultdict(list)
+    with gzip.open(f'{N}/{name}','rt') as H, gzip.open(f'{B}/{name}','rt') as G:
+        nows,befores={}, {}
+        for lh,lb in zip(H,G,strict=True):
+            h,b=json.loads(lh),json.loads(lb); assert h['id']==b['id'],(name,h['id'],b['id']); c['documents']+=1
+            if page(b)=='stored' and page(h)=='refused': k='1 page text newly refused'; c[k]+=1; ex[k].append((h['id'],b['w'],h['w'],h.get('gewwriteerr') or h.get('gewerr')))
+            if one(b)=='one' and one(h)!='one': k='2 read alike, now '+one(h); c[k]+=1; ex[k].append((h['id'],b['w'],h['w'],b.get('gw'),h.get('gw'),h.get('ggwerr') or ''))
+            if one(b)=='refused' and one(h)=='two': c['- refused, now two']+=1
+            if one(b)!='one' and one(h)=='one': c['+ now alike']+=1
+            for who,f,e in (('page text','gew','gewwriteerr'),('server text','gwback','gwwriteerr')):
+                x,y=stored(b,f,e),stored(h,f,e)
+                if x!=y: c[f'  {who}: {x} -> {y}']+=1
+                if y in('words lost','other blocks') and x in('refused','kept'): k=f'3 {who} newly damaged: {x} -> {y}'; c[k]+=1; ex[k].append((h['id'],b['w'],h['w'],b.get('gw'),h.get('gw'),sh(h['pm']),sh(h[f])))
+    print('==',name[:-9]); [print(f'{v:7}',k) for k,v in sorted(c.items())]
+    for k,v in ex.items():
+        total[k]+=len(v); print('   ',k)
+        for t in sorted(v,key=lambda t:len(t[1]))[:4]: print(*('        '+json.dumps(z)[:300] for z in t),sep='\n'); print()
+print('TOTAL',dict(total))
