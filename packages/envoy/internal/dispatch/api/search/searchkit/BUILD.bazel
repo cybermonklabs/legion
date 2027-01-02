@@ -127,10 +127,18 @@ go_library(
 go_test(
     name = "searchkit_test",
     size = "small",  # keep
-    srcs = ["search_meaning_stand_ins_test.go"],
+    srcs = [
+        "search_copy_record_test.go",
+        "search_meaning_stand_ins_test.go",
+    ],
     embed = [":searchkit"],
     shards = 1,  # keep
-    deps = ["//packages/envoy/internal/dispatch/api/core"],
+    deps = [
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/refs",
+    ],
 )
 
 # searchkit_test compiles with testhooks, so only this target runs what the package compiles without
