@@ -53,6 +53,7 @@ A list that renews an earlier one stands for that one here.
 
 `Walker` is the package's `History`, and the only rule for the question which list counted at a number.
 It takes a session's list from the mark where that one applies.
+That one has no stored time in the pass, so it does not end by its age while the session is owed older mail.
 Otherwise it starts from the row's two entries and those of the session record, and goes back from one entry to the one that it names before it, by number and write id.
 An entry under an earlier log identity applies only up to the bound that `look.Ancestry` gives.
 An entry that stands at the number itself is left to the pass, which reads it next and compares it with the one before.

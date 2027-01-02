@@ -1048,6 +1048,7 @@ go_test(
     timeout = "short",
     srcs = [
         "lists_rig_live_test.go",
+        "loss_rig_live_test.go",
         "new_session_search_live_test.go",
         "rig_live_test.go",
     ],

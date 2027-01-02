@@ -126,19 +126,6 @@ func (h endsHeld) EndBehind(ctx context.Context, slice int, session string, owne
 	return h.State.EndBehind(ctx, slice, session, owner)
 }
 
-func (s *served) untilSession(name, what string, holds func(*session) bool) {
-	s.r.t.Helper()
-	testwait.Until(s.r.t, what, func() (bool, bool) {
-		answer := make(chan bool, 1)
-		s.queue.put(func() {
-			of := s.core.sessions[name]
-			answer <- of != nil && holds(of)
-		})
-		got := testwait.Receive(s.r.t, "the slice's answer", answer)
-		return got, got
-	})
-}
-
 func TestAServedMarkStandsWhileTheMailThatWaitedIsCounted(t *testing.T) {
 	rig := newRig(t)
 	rig.servedOnce(0)

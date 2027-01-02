@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/oldlog/history.go b/packages/envoy/internal/fanout/oldlog/history.go
 --- a/packages/envoy/internal/fanout/oldlog/history.go
 +++ b/packages/envoy/internal/fanout/oldlog/history.go
-@@ -124,10 +124,11 @@
+@@ -119,10 +119,11 @@
  		}
  		v := &walk{stores: w.stores, ancestry: ancestry, name: name, at: mark.LogSeq, logID: mark.LogID}
  		if name == session && len(mark.List) > 0 && mark.ListLogSeq != mark.LogSeq && mark.ListCountFrom <= mark.LogSeq && v.applies(mark.ListLogID, mark.ListLogSeq) {
@@ -11,6 +11,6 @@ diff --git a/packages/envoy/internal/fanout/oldlog/history.go b/packages/envoy/i
  				return nil, err
  			}
 +			entry := recorded[0].Entry
- 			if err := v.readKnown(ctx); err != nil && !errors.Is(err, ErrListUnreadable) {
- 				return nil, err
- 			}
+ 			if entry.Kind != route.EntryList {
+ 				if err := v.readKnown(ctx); err != nil && !errors.Is(err, ErrListUnreadable) {
+ 					return nil, err
