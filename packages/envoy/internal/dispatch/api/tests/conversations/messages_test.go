@@ -2072,3 +2072,37 @@ func TestIssueMessageListWithoutMessagesIsAnEmptyArray(t *testing.T) {
 		t.Fatalf("list an issue with no messages: status=%d body=%s, want items [] of a total of 0", response.Code, response.Body.String())
 	}
 }
+
+// If this test fails because it is brittle, delete it.
+func TestCreateMessageRejectsMalformedMissingAndCrossIssueInReplyTo(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Message threading", "before")
+	other := apitest.CreateInteractionIssue(t, handler, "OTHER", "Other issue", "before")
+	otherMessage := apitest.CreateIssueMessage(t, handler, other.Key, map[string]any{"body": "on the other issue"}, "alice")
+
+	malformed := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+		"body": "reply", "in_reply_to": "not-a-uuid",
+	}, "alice")
+	if malformed.Code != http.StatusBadRequest || !strings.Contains(malformed.Body.String(), `"code":"MESSAGE_INPUT"`) {
+		t.Fatalf("malformed in_reply_to: status=%d body=%s", malformed.Code, malformed.Body.String())
+	}
+
+	crossIssue := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+		"body": "reply", "in_reply_to": otherMessage.ID,
+	}, "alice")
+	if crossIssue.Code != http.StatusBadRequest || !strings.Contains(crossIssue.Body.String(), `"code":"MESSAGE_INPUT"`) {
+		t.Fatalf("cross-issue in_reply_to: status=%d body=%s", crossIssue.Code, crossIssue.Body.String())
+	}
+
+	missing := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+		"body": "reply", "in_reply_to": "5a660655-04ad-4ce0-8a9b-93dd03c412b7",
+	}, "alice")
+	if missing.Code != http.StatusBadRequest || !strings.Contains(missing.Body.String(), `"code":"MESSAGE_INPUT"`) {
+		t.Fatalf("nonexistent in_reply_to: status=%d body=%s", missing.Code, missing.Body.String())
+	}
+
+	if rows := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice"); strings.Count(rows.Body.String(), `"type":"comment.created"`) != 0 {
+		t.Fatalf("rejected replies must not append events: %s", rows.Body.String())
+	}
+}
