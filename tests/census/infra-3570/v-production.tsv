@@ -54,3 +54,8 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 90ec0a7759e0962ea4924d2fc6dc0b4efbc15ec1b2efb11a80017c9a4b562972	bazel	//packages/daemon/internal/daemon:daemon_test	TestProductionCensusRuntimeControls	duplicated_assigned_start	control_case	44	-
 90ec0a7759e0962ea4924d2fc6dc0b4efbc15ec1b2efb11a80017c9a4b562972	bazel	//packages/daemon/internal/daemon:daemon_test	TestProductionCensusRuntimeControls	early_launch	control_case	45	-
 90ec0a7759e0962ea4924d2fc6dc0b4efbc15ec1b2efb11a80017c9a4b562972	bazel	//packages/daemon/internal/daemon:daemon_test	TestProductionCensusRuntimeControls	inserted_task	control_case	46	-
+90ec0a7759e0962ea4924d2fc6dc0b4efbc15ec1b2efb11a80017c9a4b562972	bazel	//packages/daemon/internal/daemon:daemon_test	TestProductionCensusMergeWithoutCheck	-	treatment	-	-
+90ec0a7759e0962ea4924d2fc6dc0b4efbc15ec1b2efb11a80017c9a4b562972	bazel	//packages/daemon/internal/daemon:daemon_test	TestProductionCensusOldRoleAddsNoCheck	-	treatment	-	-
+90ec0a7759e0962ea4924d2fc6dc0b4efbc15ec1b2efb11a80017c9a4b562972	bazel	//packages/daemon/internal/daemon:daemon_test	TestProductionCensusPlannedTesterAndIndependentStart	-	treatment	-	-
+90ec0a7759e0962ea4924d2fc6dc0b4efbc15ec1b2efb11a80017c9a4b562972	bazel	//packages/daemon/internal/daemon:daemon_test	TestProductionCensusOmittedRoleReviewer	-	treatment	-	-
+90ec0a7759e0962ea4924d2fc6dc0b4efbc15ec1b2efb11a80017c9a4b562972	bazel	//packages/daemon/internal/daemon:daemon_test	TestProductionCensusExplicitImplementer	-	treatment	-	-
