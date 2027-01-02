@@ -554,7 +554,10 @@ At any pull request head that is a merge of its base, each applicable `before_me
 The merger decides each such check after a merge that it made.
 Otherwise, the tester assigned to the submitted work decides, or its assigned reviewer if no tester covers that work.
 If neither role covers work in a retained plan, use its original independent checker or the independent architect if its instructions name no checker.
-That role reads what the merge changed and, to carry a pass, what changed since that pass, then runs the check again, or records why that pass still holds with `dispatch result --carried-from`.
+The deciding role reads what the merge changed and runs the check again if its inputs changed or there is uncertainty about whether the pass still applies.
+The role can carry a pass only after the conflict worker confirms that the range from that pass to the head holds only merges of the base.
+A pending, unreadable or refused answer requires a fresh result.
+To carry the pass, record why it still holds with `dispatch result --carried-from`.
 A carry copies the newest pass that still stands at that commit, so when that pass is the implementer's, or Dispatch refuses the carry, that role runs the check.
 No other role records a result for the check there.
 Since a base merge restarts no task, the role that sees the new head tells the deciding role, or the architect when no one holds that role.
