@@ -6,6 +6,7 @@ import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import http from "node:http";
 import { after, before, describe, test } from "node:test";
+import { createGcsBackend } from "../lib/gcs.mjs";
 import { SOURCES_NAME } from "../lib/model.mjs";
 import { openBackend, readJson } from "../lib/store.mjs";
 import {
@@ -28,6 +29,7 @@ import {
   readHead,
 } from "../trigger.mjs";
 import { TOOL, tmpdir, env as toolEnv } from "./helpers.mjs";
+import { stalledStorage } from "./stalled-storage.mjs";
 import {
   ENGINE_A,
   fakeGitHub,
@@ -81,8 +83,21 @@ function fakeKube({ jobs = [], conflict = false, listError = null } = {}) {
   };
 }
 
-// newest[bucket][repo][engine] is the commit of the newest usable entry, or an Error the read throws.
-function trigger({ tips, newest = {}, kube, log = () => {}, engines = [E1], sourceBrokers }) {
+// A storage read that never answers.
+const HANGS = new Promise(() => {});
+
+// newest[bucket][repo][engine] is the commit of the newest usable entry, an Error the read throws, or HANGS. signals,
+// when given, gets the signal each newest-usable read is given.
+function trigger({
+  tips,
+  newest = {},
+  kube,
+  log = () => {},
+  engines = [E1],
+  sourceBrokers,
+  readDeadlineMs,
+  signals,
+}) {
   return createTrigger({
     sources: [LEGION, INFRA],
     engines,
@@ -92,16 +107,30 @@ function trigger({ tips, newest = {}, kube, log = () => {}, engines = [E1], sour
       if (tip instanceof Error) throw tip;
       return typeof tip === "string" ? { branch: "main", commit: tip } : tip;
     },
-    newestUsable: async (bucket, source, engine) => {
+    newestUsable: async (bucket, source, engine, { signal } = {}) => {
+      signals?.push(signal);
       const commit = newest[bucket]?.[source.repo]?.[engine];
+      if (commit === HANGS) return HANGS;
       if (commit instanceof Error) throw commit;
       return commit ? { commit } : null;
     },
     kube,
     log,
     sourceBrokers,
+    readDeadlineMs,
   });
 }
+
+// tick() of the trigger, or "hung" when it has not answered within ms.
+const within = (ms, pass) => {
+  let timer;
+  return Promise.race([
+    pass.tick(),
+    new Promise((resolve) => {
+      timer = setTimeout(resolve, ms, "hung");
+    }),
+  ]).finally(() => clearTimeout(timer));
+};
 
 // Both buckets list legion at legion and agent-infra at infra, for each engine named.
 function published(legion, infra, engines = [E1]) {
@@ -334,6 +363,125 @@ describe("one pass", () => {
       assert.doesNotMatch(JSON.stringify(record), /PRIVATE/);
     }
     assert.ok(records.length >= 3);
+  });
+});
+
+describe("the index read's deadline", () => {
+  test("a newest-usable read past its deadline counts one error and reads as lacking the tip, and its signal ends", async () => {
+    const records = [];
+    const signals = [];
+    const kube = fakeKube();
+    const newest = published(A, B);
+    newest[PAIR.west][LEGION.repo][E1.hash] = HANGS;
+    const result = await within(
+      10_000,
+      trigger({
+        tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+        newest,
+        kube,
+        log: (r) => records.push(r),
+        readDeadlineMs: 200,
+        signals,
+      })
+    );
+    assert.notEqual(
+      result,
+      "hung",
+      "the pass still waited on the index read 10 s after its 200 ms deadline"
+    );
+    assert.deepEqual(result, { created: 1, errors: 1 });
+    assert.deepEqual(
+      kube.state.created.map((job) => job.metadata.name),
+      [jobName({ repositoryId: LEGION.repositoryId, engine: E1.hash, commit: A, attempt: 1 })]
+    );
+    assert.deepEqual(
+      records.filter((r) => r.event === "bucket-unreadable"),
+      [
+        {
+          event: "bucket-unreadable",
+          repo: LEGION.repo,
+          commit: A,
+          engine: E1.hash.slice(0, 32),
+          bucket: PAIR.west,
+        },
+      ],
+      "the log names the bucket, and nothing of the timeout's text"
+    );
+    assert.equal(signals.length, 4, "one read of each bucket for each repository");
+    assert.equal(signals[0]?.aborted, true, "the stalled index read's signal was not aborted");
+    assert.deepEqual(
+      signals.slice(1).map((signal) => signal?.aborted),
+      [false, false, false],
+      "the signal of an index read that answered in time was aborted"
+    );
+  });
+
+  test("each newest-usable read has a deadline of 60 seconds", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const newest = published(A, B);
+    newest[PAIR.west][LEGION.repo][E1.hash] = HANGS;
+    let answer = null;
+    const pass = trigger({ tips: { [LEGION.repo]: A, [INFRA.repo]: B }, newest, kube: fakeKube() })
+      .tick()
+      .then((result) => {
+        answer = result;
+      });
+    const settle = async () => {
+      for (let i = 0; i < 20; i++) await new Promise(setImmediate);
+    };
+    await settle();
+    t.mock.timers.tick(59_999);
+    await settle();
+    assert.equal(answer, null, "the index read still has time at 59.999 s");
+    t.mock.timers.tick(1);
+    await settle();
+    assert.deepEqual(answer, { created: 1, errors: 1 }, "at 60 s the index read is an error");
+    await pass;
+  });
+
+  test("the pass's index reader over Cloud Storage ends a stalled read at the deadline and closes its request", async () => {
+    const storage = await stalledStorage();
+    try {
+      const backend = createGcsBackend({ endpoint: storage.endpoint, token: async () => "t" });
+      const records = [];
+      const kube = fakeKube();
+      const result = await within(
+        10_000,
+        createTrigger({
+          sources: [LEGION],
+          engines: [E1],
+          productionBuckets: PAIR,
+          readTip: async () => ({ branch: "main", commit: A }),
+          newestUsable: createIndexReader({ backend, readJson }),
+          kube,
+          log: (r) => records.push(r),
+          readDeadlineMs: 200,
+        })
+      );
+      assert.notEqual(
+        result,
+        "hung",
+        "the pass still waited on the index reads 10 s after their 200 ms deadline"
+      );
+      assert.deepEqual(result, { created: 1, errors: 2 });
+      assert.deepEqual(
+        records.filter((r) => r.event === "bucket-unreadable").map((r) => r.bucket),
+        [PAIR.west, PAIR.central]
+      );
+      assert.deepEqual(
+        storage.requests.map((r) => r.split("/o/")[0]),
+        [`GET /storage/v1/b/${PAIR.west}`, `GET /storage/v1/b/${PAIR.central}`],
+        "one index read of each bucket"
+      );
+      for (const [i, bucket] of [PAIR.west, PAIR.central].entries())
+        assert.notEqual(
+          await storage.closed(i, 10_000),
+          "open",
+          `the index read of ${bucket} left its storage request open 10 s after its deadline`
+        );
+    } finally {
+      await storage.close();
+    }
   });
 });
 
@@ -594,6 +742,45 @@ describe("usable entries", () => {
       { ifGenerationMatch: 0 }
     );
     assert.equal((await read("west", LEGION, E1.hash)).commit, A);
+  });
+
+  test("gives its signal to each storage read it makes; a read whose signal has ended is an error", async () => {
+    const backend = openBackend(`file://${tmpdir("cgb-buckets.")}`, {});
+    await publishEntry(backend, "west", LEGION, E1.hash, A, 1);
+    const seen = [];
+    const spy = {
+      ...backend,
+      read: (bucket, name, options) => {
+        seen.push(["read", options?.signal]);
+        return backend.read(bucket, name, options);
+      },
+      stat: (bucket, name, options) => {
+        seen.push(["stat", options?.signal]);
+        return backend.stat(bucket, name, options);
+      },
+    };
+    const read = createIndexReader({ backend: spy, readJson });
+    const { signal } = new AbortController();
+    assert.equal(
+      (await read("west", LEGION, E1.hash, { signal }))?.commit,
+      A,
+      "CONTROL: an index read with a live signal finds the entry"
+    );
+    assert.deepEqual(
+      seen.map(([op]) => op),
+      ["read", "stat", "stat"],
+      "the index, the manifest and the database"
+    );
+    assert.deepEqual(
+      seen.filter(([, given]) => given !== signal).map(([op]) => op),
+      [],
+      "storage reads without the index read's signal"
+    );
+    await assert.rejects(
+      read("west", LEGION, E1.hash, { signal: AbortSignal.abort() }),
+      { name: "AbortError" },
+      "an index read whose signal had ended answered"
+    );
   });
 });
 
