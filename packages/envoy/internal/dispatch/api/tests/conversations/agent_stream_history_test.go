@@ -50,7 +50,15 @@ type historyTestSource struct {
 	*agentstream.Memory
 	history   func(context.Context, string, string) (agentstream.Frame, error)
 	interrupt func(turnID string) (agentstream.Frame, error)
+	set       func(value string) error
 	leaving   func()
+}
+
+func (s *historyTestSource) Set(ctx context.Context, sessionID, setting, value, writer string) error {
+	if s.set == nil {
+		return s.Memory.Set(ctx, sessionID, setting, value, writer)
+	}
+	return s.set(value)
 }
 
 func (s *historyTestSource) Subscribe(sessionID string, deliver func(agentstream.Frame)) (func(), error) {

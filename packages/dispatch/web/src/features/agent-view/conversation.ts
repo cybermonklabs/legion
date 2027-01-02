@@ -976,6 +976,13 @@ export type SessionSettingsView =
       readonly notice: string | undefined;
     };
 
+function hasChoice(
+  offered: readonly string[] | undefined,
+  current: string | null | undefined
+): boolean {
+  return offered?.some((value) => value !== current) === true;
+}
+
 export function sessionSettingsView(
   state: AgentConversation,
   responding: boolean | undefined,
@@ -999,6 +1006,15 @@ export function sessionSettingsView(
       model: lastTurn,
       notice: "This session's Oh My Pi does not tell Dispatch its model and thinking level.",
       reported: false,
+    };
+  }
+  if (settings.settable) {
+    return {
+      modelPicker: hasChoice(settings.models, settings.model),
+      notice: undefined,
+      reported: true,
+      settings,
+      thinkingPicker: hasChoice(settings.thinking?.levels, settings.thinking?.level),
     };
   }
   const runnable = new Set(

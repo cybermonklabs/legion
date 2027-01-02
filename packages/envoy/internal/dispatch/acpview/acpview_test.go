@@ -408,7 +408,7 @@ func TestTheStateBesideTheConversation(t *testing.T) {
 	page := newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames)
 	for kind, want := range map[string]string{
 		"commands": `{"commands":[{"description":"Shorten it","name":"compact","source":"prompt"}]}`,
-		"settings": `{"model":"gpt-x","models":["gpt-x","gpt-y"],"reported":true,"thinking":{"level":"low","levels":["low","high"]}}`,
+		"settings": `{"model":"gpt-x","models":["gpt-x","gpt-y"],"reported":true,"settable":true,"thinking":{"level":"low","levels":["low","high"]}}`,
 		"plan":     `{"entries":[{"content":"Read","status":"completed"},{"content":"Write","status":"in_progress"}]}`,
 		"context":  `{"contextWindow":1000,"tokens":500}`,
 	} {

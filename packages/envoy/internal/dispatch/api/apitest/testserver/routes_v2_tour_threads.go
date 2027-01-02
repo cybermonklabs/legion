@@ -15,6 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// AgentSettingStep names the tour's step of PATCH /api/v2/agents/{session_id} in which a person
+// changes a setting, apart from the step in which a session reports its held messages.
+const AgentSettingStep = "a person's change of the model"
+
 func init() { addTourSteps("threads", threadsTourSteps) }
 
 func threadsTourSteps() []TourStep {
@@ -352,6 +356,16 @@ func threadsTourSteps() []TourStep {
 					Body: map[string]any{"turn_id": "turn-the-tour-stops"}, As: alice,
 				}
 			},
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/agents/{session_id}", Name: AgentSettingStep, Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{
+					Path: map[string]string{"session_id": apitest.InterruptTestSession},
+					Body: map[string]any{"model": "opus"}, As: alice,
+				}
+			},
+			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidBody,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/broadcasts", Status: http.StatusOK,

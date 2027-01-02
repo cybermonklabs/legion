@@ -210,6 +210,9 @@ func (w *sightWalk) answers(writer sightCaller) {
 			pair("a broadcast to the hidden agent", post, v+"/broadcasts", v+"/broadcasts", map[string]any{"body": "To all.", "delivery": "btw", "session_ids": []string{hidden}})
 		}
 		pair("the hidden agent interrupted", post, v+"/agents/{session_id}/interrupts", v+"/agents/"+sightUUIDSession+"/interrupts", map[string]any{"turn_id": "turn-1"})
+		if !first {
+			pair("the model of the hidden agent changed", patch, v+"/agents/{session_id}/settings", v+"/agents/"+sightUUIDSession, map[string]any{"model": "opus"})
+		}
 		conversation := own
 		if writer.agent == nil {
 			conversation = sightOpenUUIDSession

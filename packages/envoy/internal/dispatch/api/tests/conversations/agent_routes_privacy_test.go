@@ -68,6 +68,7 @@ func newAgentRoutesFixture(t *testing.T) *agentRoutesFixture {
 	}))
 	testcleanup.Add(t, listener.Close)
 	fixture := &agentRoutesFixture{stream: agentstream.NewMemory(), files: map[string]string{}}
+	fixture.stream.SetAnswer(privateAgent, &agentstream.Refused{Reason: plantedWord + " reason"})
 	fixture.stream.SetInterrupt(privateAgent, agentstream.Frame(`{"v":1,"outcome":"cannot_stop","reason":"`+plantedWord+` reason"}`))
 	for agent, word := range map[string]string{privateAgent: plantedWord, publicAgent: openWord} {
 		fixture.stream.SetHistory(agent, "cursor", agentstream.Frame(fmt.Sprintf(`{"v":1,"kind":"history","session_id":%q,"frames":[`+
@@ -193,6 +194,11 @@ func (f *agentRoutesFixture) get(t *testing.T, path, login string) *httptest.Res
 func (f *agentRoutesFixture) post(t *testing.T, path, login, key string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	return apitest.KeyedRequest(t, f.Rig.Handler, http.MethodPost, path, body, login, key)
+}
+
+func (f *agentRoutesFixture) patch(t *testing.T, path, login, key string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	return apitest.KeyedRequest(t, f.Rig.Handler, http.MethodPatch, path, body, login, key)
 }
 
 func keyFor(parts ...string) string {
@@ -512,6 +518,22 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 		})
 	}
 
+	t.Run("PATCH /api/v2/agents/{session_id}", func(t *testing.T) {
+		set := func(agent, login string) *httptest.ResponseRecorder {
+			t.Helper()
+			return f.patch(t, "/api/v2/agents/"+agent, login, uuid.NewString(), map[string]any{"model": "opus"})
+		}
+		private := set(privateAgent, apitest.SightOutsider)
+		requireAnswersAsUnknown(t, "a setting", private, set(unknownAgent, apitest.SightOutsider))
+		if private.Code != http.StatusConflict || len(f.stream.Sets(privateAgent)) != 0 {
+			t.Errorf("the outsider's setting answers %d %s and the agent was asked %v, want 409 and nothing", private.Code, private.Body, f.stream.Sets(privateAgent))
+		}
+		member := apitest.WantStatus(t, "a member's setting", set(privateAgent, apitest.SightControl), http.StatusOK)
+		if !strings.Contains(member.Body.String(), plantedWord+" reason") {
+			t.Errorf("a member's setting answers %s, want the agent's reason", member.Body)
+		}
+	})
+
 	t.Run("a repeated send and a repeated stop of an agent that turned private since", func(t *testing.T) {
 		type sent struct {
 			Deliveries []model.MessageDelivery `json:"deliveries"`
@@ -570,6 +592,61 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 			}
 		}
 	})
+}
+
+func TestARepeatToAnAgentThatTurnedPrivateHoldsBackWhatTheAgentSaid(t *testing.T) {
+	t.Parallel()
+	f := newAgentRoutesFixture(t)
+	f.stream.SetAnswer(publicAgent, &agentstream.Refused{Reason: plantedWord + " reason"})
+	f.stream.SetInterrupt(publicAgent, agentstream.Frame(`{"v":1,"outcome":"cannot_stop","reason":"`+plantedWord+` reason"}`))
+	stop, setting := map[string]any{"turn_id": "t1"}, map[string]any{"model": "opus"}
+	asked := func() int { return len(f.stream.Interrupts(publicAgent)) + len(f.stream.Sets(publicAgent)) }
+	type request struct {
+		name, method, agent, path string
+		body                      map[string]any
+		status                    int
+	}
+	send := func(q request) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.KeyedRequest(t, f.Rig.Handler, q.method, fmt.Sprintf(q.path, q.agent), q.body, apitest.SightOutsider, keyFor(strings.ReplaceAll(q.name, " ", "."), q.agent))
+	}
+	requests := []request{
+		{"a stop on v1", http.MethodPost, publicAgent, "/api/v1/agents/%s/interrupts", stop, http.StatusOK},
+		{"a stop on v2", http.MethodPost, publicAgent, "/api/v2/agents/%s/interrupts", stop, http.StatusOK},
+		{"a setting", http.MethodPatch, publicAgent, "/api/v2/agents/%s", setting, http.StatusOK},
+		{"a stop without a turn", http.MethodPost, publicAgent, "/api/v2/agents/%s/interrupts", map[string]any{"turn_id": ""}, http.StatusBadRequest},
+	}
+	first := map[string]string{}
+	for _, q := range requests {
+		first[q.name] = apitest.WantStatus(t, q.name, send(q), q.status).Body.String()
+	}
+	before := asked()
+	if before != 3 {
+		t.Fatalf("the agent was asked %d times, want 3", before)
+	}
+	for _, q := range requests {
+		if again := send(q); !apitest.Replayed(again) || again.Code != q.status || again.Body.String() != first[q.name] {
+			t.Errorf("%s, repeated by somebody who sees the agent, answers %d %s, want the kept %s", q.name, again.Code, again.Body, first[q.name])
+		}
+	}
+	apitest.SeedExec(t, f.Rig.Database, "place the public agent in the private project",
+		`insert into session_projects (session_id, project_key) values ($1, $2)`, publicAgent, apitest.SightHidden)
+	for _, q := range requests {
+		again := send(q)
+		if q.status == http.StatusBadRequest {
+			if again.Code != q.status || again.Body.String() != first[q.name] {
+				t.Errorf("%s answers %d %s after the agent turned private, want the kept %s", q.name, again.Code, again.Body, first[q.name])
+			}
+			continue
+		}
+		if again.Code != q.status || !apitest.Replayed(again) || !strings.Contains(again.Body.String(), "ANSWER_NOT_KEPT") || strings.Contains(again.Body.String(), plantedWord) {
+			t.Errorf("%s, repeated after the agent turned private, answers %d %v %s, want ANSWER_NOT_KEPT at %d without the agent's words",
+				q.name, again.Code, again.Header(), again.Body, q.status)
+		}
+	}
+	if after := asked(); after != before {
+		t.Errorf("the repeats asked the agent %d times more", after-before)
+	}
 }
 
 func TestARefusedMentionOfAPrivateProjectsAgentDoesNotTellItsTitle(t *testing.T) {
