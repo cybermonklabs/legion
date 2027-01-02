@@ -89,6 +89,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
         "//packages/envoy/internal/dispatch/draftstream",
         "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/envoy/envoytest",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/files/filestest",

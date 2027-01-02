@@ -211,10 +211,10 @@ func TestInvocationExpiryLeavesItsOwedDeliveryRecoverable(t *testing.T) {
 	}
 	testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, Relay: true})
 	testwait.Until(t, "the old invocation's owed delivery (listener keys)", func() ([]string, bool) {
-		keys := apitest.KeysOf(sends)
+		keys := apitest.KeysOf(listener)
 		return keys, len(keys) == 1
 	})
-	if keys := apitest.KeysOf(sends); !slices.Equal(keys, []string{message + ":steer"}) {
+	if keys := apitest.KeysOf(listener); !slices.Equal(keys, []string{message + ":steer"}) {
 		t.Fatalf("owed delivery sent %v, want one send of %s", keys, message)
 	}
 	if apitest.CountRows(t, database, `select count(*) from request_keys where idempotency_key = $1 and recovery ->> 'message_id' = $2`, physical, message) != 1 {

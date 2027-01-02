@@ -64,6 +64,7 @@ go_library(
         "//packages/envoy/internal/dispatch/cievents/cieventstest",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",
+        "//packages/envoy/internal/dispatch/envoy/envoytest",
         "//packages/envoy/internal/dispatch/github/githubtest",
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/goingplan",

@@ -27,6 +27,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/going",
         "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/envoy/envoytest",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/refs",

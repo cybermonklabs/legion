@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "envoytest",
+    srcs = [
+        "envoy.go",
+        "listener.go",
+        "sends.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/envoybus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/presence",
+        "//packages/envoy/roleholder",
+        "//packages/envoy/topicmatch",
+    ],
+)
+
+go_test(
+    name = "envoytest_test",
+    srcs = ["envoytest_test.go"],
+    deps = [
+        ":envoytest",
+        "//packages/envoy/internal/dispatch/envoy",
+    ],
+)

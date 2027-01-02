@@ -431,14 +431,14 @@ func removalRow16(t *testing.T, rig *removalRig) {
 		database := storetest.Open(t)
 		moveEventIDs(t, database, 48*time.Hour)
 		apitest.SeedPeople(t, database, "alice")
-		held, called := apitest.HoldUnfollow(t)
-		server, process := rig.serveBuilt(t, database, held)
+		server, process := rig.serveBuilt(t, database)
 		apitest.NewUnsubscribeProject(t, server, "RMS")
 		issue := apitest.NewUnsubscribeIssue(t, server, "RMS", "A stop")
 		program := rig.program(t, issue, "ses_removal_16b")
 		program.NameItsSession(removalAgentToken)
 		program.Follow(t, issue.Topic())
 
+		called := rig.front.Hold(program.Session)
 		pressed := make(chan error, 1)
 		go func() { pressed <- issue.TryPress(t, program.Session) }()
 		testwait.Receive(t, "the press to reach its call of the listener", called)
@@ -455,7 +455,7 @@ func removalRow16(t *testing.T, rig *removalRig) {
 			t.Fatalf("the stopped server left the events %+v, want the one request", stored)
 		}
 
-		server, _ = rig.serveBuilt(t, database, held)
+		server, _ = rig.serveBuilt(t, database)
 		issue.Dispatch, program.Dispatch = server.Dispatch, server.Dispatch
 		issue.RequireRequested(t, "after the restart", program.Session, stored[0].EventID())
 		program.Start(t)
@@ -777,7 +777,7 @@ func reachSessions(t *testing.T, natsURL string) (*apitest.SessionsFront, *envoy
 		t.Fatalf("connect to the notification stream: %v", err)
 	}
 	testcleanup.Add(t, sends.Close)
-	return &apitest.SessionsFront{SessionsClient: sessions}, sends
+	return apitest.NewSessionsFront(t, sessions), sends
 }
 
 func listenerAs(t *testing.T, listener, bearer string) string {
@@ -824,7 +824,7 @@ func (rig *removalRig) Serve(t *testing.T, database *store.Store) (apitest.Unsub
 	return apitest.UnsubscribeIssue{Dispatch: web.URL, Database: database, NATS: rig.conn, Login: "alice"}, handler, stop
 }
 
-func (rig *removalRig) serveBuilt(t *testing.T, database *store.Store, sessionsAt string) (apitest.UnsubscribeIssue, *cmdtest.Process) {
+func (rig *removalRig) serveBuilt(t *testing.T, database *store.Store) (apitest.UnsubscribeIssue, *cmdtest.Process) {
 	t.Helper()
 	cmd := exec.Command(rig.dispatch)
 	held := cmdtest.HoldPort(t)
@@ -832,7 +832,7 @@ func (rig *removalRig) serveBuilt(t *testing.T, database *store.Store, sessionsA
 	cmd.Env = []string{
 		"HOME=" + cmd.Dir, "XDG_CONFIG_HOME=" + cmd.Dir, "XDG_DATA_HOME=" + cmd.Dir, "DISPATCH_WEB_DIST=" + cmd.Dir,
 		"DATABASE_URL=" + database.Pool.Config().ConnString(), "NATS_URLS=" + rig.natsURL,
-		"ENVOY_URL=" + sessionsAt, "DISPATCH_TEST_SESSIONS_AT_ENVOY_URL=1", "ENVOY_ACCOUNT_TOKEN_FILE=" + apitest.TestEnvoyAccountTokenFile(t, sessionsAt),
+		"ENVOY_URL=" + rig.front.URL, "DISPATCH_TEST_SESSIONS_AT_ENVOY_URL=1", "ENVOY_ACCOUNT_TOKEN_FILE=" + apitest.TestEnvoyAccountTokenFile(t, rig.front.URL),
 		"DISPATCH_AGENT_TOKEN=" + removalAgentToken, "DISPATCH_SIGNING_KEY=removal-signing-key",
 		"DISPATCH_IDENTITY=header:X-Dispatch-User", "DISPATCH_IDENTITY_HEADER_TRUSTED=1",
 		"DISPATCH_LISTEN_HOST=127.0.0.1", "DISPATCH_PORT=" + strconv.Itoa(held.Port),

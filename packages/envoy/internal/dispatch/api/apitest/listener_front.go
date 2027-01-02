@@ -2,6 +2,7 @@ package apitest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -26,39 +27,75 @@ func StartListener(t testing.TB, natsURL, token string) string {
 	return listener.URL
 }
 
-// SessionsFront passes each question on to the real listener, but for a change of the record of a session that
-// the test refuses.
+// SessionsFront passes each question of a server on to the real listener, but for a change of the record of a
+// session that the test refuses or holds. URL is its address for a built Dispatch with
+// DISPATCH_TEST_SESSIONS_AT_ENVOY_URL, and answers a change of a session's follows alone.
 type SessionsFront struct {
 	envoy.SessionsClient
-	refused sync.Map
+	URL string
+
+	mu      sync.Mutex
+	refused map[string]bool
+	held    map[string]chan struct{}
+}
+
+// NewSessionsFront is a front of sessions until t ends.
+func NewSessionsFront(t testing.TB, sessions envoy.SessionsClient) *SessionsFront {
+	t.Helper()
+	front := &SessionsFront{SessionsClient: sessions, refused: map[string]bool{}, held: map[string]chan struct{}{}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var change struct {
+			SessionID string   `json:"session_id"`
+			Topics    []string `json:"topics"`
+		}
+		err := errors.New("the front answers no such question")
+		if r.URL.Path == "/__envoy/unfollow" {
+			err = json.NewDecoder(r.Body).Decode(&change)
+		}
+		var removed []string
+		if err == nil {
+			removed, err = front.Unfollow(r.Context(), change.SessionID, change.Topics, listenerwire.UnfollowAsker{Kind: listenerwire.UnfollowAskerPerson})
+		}
+		if err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error(), "reason": listenerwire.DispatchUnavailableFailed})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(removed)
+	}))
+	testcleanup.Add(t, server.Close)
+	front.URL = server.URL
+	return front
 }
 
 // Refuse answers each change of session's record with an error, and the listener gets none.
-func (f *SessionsFront) Refuse(session string) { f.refused.Store(session, true) }
-
-func (f *SessionsFront) Unfollow(ctx context.Context, session string, topics []string, asker listenerwire.UnfollowAsker) ([]string, error) {
-	if _, refused := f.refused.Load(session); refused {
-		return nil, &envoybus.ErrUnavailable{Reason: listenerwire.DispatchUnavailableFailed, Err: errors.New("the test refuses the change")}
-	}
-	return f.SessionsClient.Unfollow(ctx, session, topics, asker)
+func (f *SessionsFront) Refuse(session string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refused[session] = true
 }
 
-// HoldUnfollow is an address for a Dispatch with DISPATCH_TEST_SESSIONS_AT_ENVOY_URL. It holds each change of a
-// session's follows until its caller is gone, and tells on the channel that the first one arrived.
-func HoldUnfollow(t testing.TB) (address string, arrived <-chan struct{}) {
-	t.Helper()
+// Hold keeps the next change of session's record from the listener until its caller is gone, and
+// returns a channel that tells when it arrived.
+func (f *SessionsFront) Hold(session string) <-chan struct{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	held := make(chan struct{}, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/__envoy/unfollow" {
-			http.Error(w, `{"error":"the test answers no such question","reason":"failed"}`, http.StatusServiceUnavailable)
-			return
-		}
-		select {
-		case held <- struct{}{}:
-		default:
-		}
-		<-r.Context().Done()
-	}))
-	testcleanup.Add(t, server.Close)
-	return server.URL, held
+	f.held[session] = held
+	return held
+}
+
+func (f *SessionsFront) Unfollow(ctx context.Context, session string, topics []string, asker listenerwire.UnfollowAsker) ([]string, error) {
+	f.mu.Lock()
+	refused, held := f.refused[session], f.held[session]
+	f.mu.Unlock()
+	switch {
+	case refused:
+		return nil, &envoybus.ErrUnavailable{Reason: listenerwire.DispatchUnavailableFailed, Err: errors.New("the test refuses the change")}
+	case held != nil:
+		held <- struct{}{}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return f.SessionsClient.Unfollow(ctx, session, topics, asker)
 }

@@ -72,6 +72,7 @@ go_test(
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/dispatch/envoy/envoytest",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/horizontest",
         "//packages/envoy/internal/dispatch/httpanswer",
