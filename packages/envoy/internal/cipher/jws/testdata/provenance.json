@@ -1,7 +1,7 @@
 {
   "fixture_kind": "synthetic own-signer proof objects, not issuer-provider captures",
   "go_jose_version": "github.com/go-jose/go-jose/v4 v4.1.6",
-  "capture_command": "go test ./internal/cipher/jws -run '^TestRecordProofSerializationFixtures$' -tags recordproofs -count=1 -args -out \"$TMPDIR/proof-fixtures\"",
+  "capture_command": "go test ./internal/cipher/jws -run '^TestRecordProofSerializationFixtures$' -tags recordproofs,testhooks -count=1 -args -out \"$TMPDIR/proof-fixtures\"",
   "working_directory": "packages/envoy",
   "sources": [
     {

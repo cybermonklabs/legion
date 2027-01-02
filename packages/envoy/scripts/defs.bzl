@@ -77,6 +77,7 @@ build the same app twice on every change to it.
 load("@rules_go//go:def.bzl", "go_test_binary")
 load("//bazel/go:defs.bzl", "anchored", "go_case_cap")
 load("//bazel/go:services.bzl", "go_program_inherit")
+load("//bazel/go:test_pipeline.bzl", "part_of")
 load("//bazel/sh:defs.bzl", "harness_test", "service_runner_test")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes")
 load(
@@ -122,7 +123,7 @@ def dispatch_build_inner(name, of, gotags, local_test_tags, data):
         gotags = gotags + local_test_tags,
         local_test_tags = local_test_tags,
         target_compatible_with = build.get("target_compatible_with", []),
-        tags = ["ci-inner"],
+        tags = ["ci-inner"] + part_of(of),
         testonly = True,
         visibility = None,
     )
@@ -319,7 +320,7 @@ def _scenario(
             kwargs["env_inherit"] = [variable for variable in kwargs["env_inherit"] or [] if variable not in declared.env]
         runner = "//bazel/tools:with-tools.sh"
     capped = go_case_cap(name, env, files, case_caps)
-    tags = list(tags) + ["go-case-cap"]
+    tags = list(tags) + ["go-case-cap"] + part_of(inner.removeprefix(":"))
 
     service_runner_test(
         name = name,

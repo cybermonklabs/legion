@@ -47,7 +47,7 @@ func TestSharedGitHubAddressTable(t *testing.T) {
 			t.Errorf("row %q has the kind %q, which is neither issue nor pull", row.Value, row.Address.Kind)
 			continue
 		}
-		if got := CitedIssues(repo, NewBody(row.Value, nil)); !slices.Equal(got, want) {
+		if got := CitedIssues(repo, NewBody(row.Value)); !slices.Equal(got, want) {
 			t.Errorf("CitedIssues(%q, %q) = %q, want %q", repo, row.Value, got, want)
 		}
 	}

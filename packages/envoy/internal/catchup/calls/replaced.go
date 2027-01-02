@@ -192,6 +192,7 @@ func (r replaced) finished(now int64) (finished, butForQuestions bool, err error
 		return false, false, err
 	}
 	facts := r.arrival()
+	facts.MoveOpen = numbers.MoveLost != 0
 	facts.Place, facts.Newest = numbers.PlaceFor(true).Seq, newestIn(r.At.State)
 	facts.StoreChanged = numbers.MailboxID != "" && numbers.MailboxID != r.At.Mailboxes.Name
 	facts.GapsOpen, facts.LateOpen, facts.ReplayOpen = len(numbers.Gaps) != 0, len(numbers.Late) != 0, numbers.GivenAgain != nil

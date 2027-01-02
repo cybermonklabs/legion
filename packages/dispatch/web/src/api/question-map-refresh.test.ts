@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test";
+import type { DispatchEvent, EventType, ReferenceQuestions } from "@legion/contracts";
 import { QueryClient, type QueryKey } from "@tanstack/react-query";
-
 import { eventRefreshTargets, QUESTION_MAP_RULES, questionMapTargets } from "./event-refresh";
 import { type RefreshTarget, refreshQueries } from "./query-refresh";
-import type { DispatchEvent, EventType, ReferenceQuestions } from "./types";
 
 function eventOf(
   type: EventType,

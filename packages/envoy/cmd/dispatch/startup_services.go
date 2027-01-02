@@ -187,10 +187,7 @@ func (startup *startupState) configureRuntime() {
 	built.GitHubConditional = gitHubConditional
 	built.AppHolds = appHolds
 	built.AwaitPrivateListed = startup.awaitPrivateListed
-	if err := testHookModels(&built, boot.Writing, pacer); err != nil {
-		slog.Error("dispatch: build the test models", "error", err)
-		startup.exitBoot()
-	}
+	testHookModels(&built, boot.Writing, pacer, startup.exitBoot)
 	built.MergeWindowRepos = mergeWindow
 	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
 	if boot.MergeWindowWorkerURL != "" {
@@ -323,7 +320,6 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SessionMoveConsumers = boot.SessionMoveConsumers
 	built.SessionMoveLegacy = boot.SessionMoveLegacy
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
-	built.SearchHedgeAfter = boot.SearchHedgeAfter
 	built.MeaningVectorArms = boot.MeaningVectorArms
 	built.MeaningSlots = boot.MeaningSlots
 	built.IssueStreamBound = boot.IssueStreamBound

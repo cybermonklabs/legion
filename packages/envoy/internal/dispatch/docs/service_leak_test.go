@@ -88,6 +88,10 @@ func reportLeakedServices() bool {
 	builtServicesMu.Lock()
 	built := slices.Clone(builtServices)
 	builtServicesMu.Unlock()
+	if len(built) == 0 {
+		fmt.Fprintln(os.Stderr, "docs: no service was counted, as in each build without -tags testhooks, so none was checked for a leak")
+		return false
+	}
 	return leakCheck{built: built, budget: leakWaitBudget, deadline: deadline, bounded: bounded, out: os.Stderr}.fails(start)
 }
 

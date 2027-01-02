@@ -85,10 +85,9 @@ func (state *startupState) startDelivery() {
 				Cancels:      boot.MergeGroupCancels,
 				Projections:  projections,
 				Outcomes:     outcomes,
-			}, append(testHookIntakeOptions(boot),
+			}, append(testHookIntakeOptions(boot, state.holds),
 				takeDeadline,
 				delivery.WithIntakeRepository(boot.ResultsGitHubRepository),
-				delivery.WithIntakeLimits(state.intakeLimits),
 				delivery.WithMetrics(state.met),
 			)...)
 			if err != nil {

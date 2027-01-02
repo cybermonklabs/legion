@@ -1,11 +1,72 @@
+"""Which tests a change of Dispatch's API documents selects, and what a route that leaves them adds."""
 import contextlib
 import json
 import os
 import runpy
 import subprocess
+import sys
 import unittest
+import unittest.mock
 
-from ci_selector_guards_test import RULE_BAZEL, RequiredFixture, SCRIPT
+from ci_selector_guards_test import RequiredFixture, SCRIPT
+
+
+RULE_BAZEL = '#!' + sys.executable + r'''
+import json
+import re
+import sys
+from pathlib import Path
+
+rules = json.loads(Path(__file__).with_name('rules.json').read_text())
+tokens = re.findall(r'"[^"]*"|[^\s(),"]+|[(),]', sys.argv[-1])
+sets = {}
+
+
+def expression():
+    found = term()
+    while tokens and tokens[0] in ('union', 'except'):
+        found = found | term() if tokens.pop(0) == 'union' else found - term()
+    return found
+
+
+def term():
+    word = tokens.pop(0)
+    if word in sets:
+        return sets[word]
+    following = tokens.pop(0)
+    if word == 'let':
+        tokens.pop(0)
+        sets['$' + following] = expression()
+        tokens.pop(0)
+        return expression()
+    if word == 'set':
+        patterns = tokens[:tokens.index(')')]
+        del tokens[:len(patterns) + 1]
+        return {label for label in rules if label.partition(':')[0] + ':*' in patterns}
+    words = []
+    while tokens[1] == ',':
+        words.append(tokens.pop(0).strip('"'))
+        tokens.pop(0)
+    found = expression()
+    tokens.pop(0)
+    if word == 'attr':
+        return {label for label in found if re.search(words[1], shown(rules[label].get(words[0], [])))}
+    if word == 'kind':
+        return {label for label in found if re.search(words[0], rules[label]['kind'] + ' rule')}
+    if word == 'same_pkg_direct_rdeps':
+        return {label for label, rule in rules.items() for held in found
+                if label.partition(':')[0] == held.partition(':')[0]
+                and any(held in value for value in rule.values() if isinstance(value, list))}
+    sys.exit(f'This Bazel does not know {word}')
+
+
+def shown(value):
+    return f'[{", ".join(value)}]' if isinstance(value, list) else value
+
+
+for label in expression():
+    print(json.dumps({'type': 'RULE', 'rule': {'name': label}}))
+'''
 
 
 class ApiDocumentTest(RequiredFixture):
@@ -28,7 +89,8 @@ class ApiDocumentTest(RequiredFixture):
     def setUp(self):
         super().setUp()
         self.write('.git/info/exclude', '/base\n/present\n/query\n/results\n/rules.json\n')
-        self.tests = [*self.readers, self.checkout, self.schemas, '//packages/pi-legion:other_test']
+        self.tests = [*self.readers, self.checkout, self.schemas, '//packages/pi-legion:other_test',
+                      '//packages/pi-legion:typecheck']
         self.packages = sorted({label[2:].partition(':')[0] for label in self.tests})
         for package in (self.contracts, *self.packages):
             self.write(package + '/BUILD.bazel')

@@ -440,7 +440,7 @@ func TestARecordedRefusalKeepsItsCodeAndCallStatus(t *testing.T) {
 // decodes into dispatchwire.Problem with no member left over and that encodes back to the same
 // bytes: its type the entry of the code's name (dispatchwire.ProblemType), its title the code's,
 // its status the status written, its detail the message, and code and error as /api/v2 writes
-// them. The code whose status is the call's is written at two statuses, under one title.
+// them. A code whose status is the call's is written at two statuses, under one title.
 func TestEachV2CodeRendersAProblem(t *testing.T) {
 	t.Parallel()
 	const message = "a <b> & \"c\""

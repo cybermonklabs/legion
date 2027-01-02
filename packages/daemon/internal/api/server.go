@@ -439,6 +439,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/operator/project/p0-bound", s.operator(s.operatorProjectP0Bound)},
 		{"POST /legion/v1/operator/project/p0-bound/clear", s.operator(s.operatorProjectP0BoundClear)},
 		{"POST " + OperatorCheckRescheduleRoute, s.operator(s.operatorCheckReschedule)},
+		{"POST " + OperatorActorDeleteRoute, s.operator(s.operatorActorDelete)},
 
 		{"/", s.noRoute},
 	}

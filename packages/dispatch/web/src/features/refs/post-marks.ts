@@ -1,4 +1,4 @@
-import type { Actor } from "../../api/types";
+import type { Actor } from "@legion/contracts";
 import type { AgentText } from "./AgentName";
 
 export interface DeletablePost {

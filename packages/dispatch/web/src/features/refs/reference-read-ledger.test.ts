@@ -1,4 +1,14 @@
 import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
+import type {
+  ArtifactText,
+  AskRead,
+  CommentRead,
+  DispatchEvent,
+  EventType,
+  GraphReferences,
+  IssueReferenceSummary,
+  MessageRead,
+} from "@legion/contracts";
 import {
   type QueryClient,
   QueryClientProvider,
@@ -9,23 +19,12 @@ import {
 } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
-import type {
-  ArtifactText,
-  AskRead,
-  CommentRead,
-  DispatchEvent,
-  EventType,
-  GraphReferences,
-  IssueReferenceSummary,
-  MessageRead,
-} from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { refocus, restoreWindowFocus } from "../issue-page/window-focus-fixture";
 import { anchoredAsk, comment as commentFixture } from "../margin/margin-fixture";
