@@ -1150,9 +1150,10 @@ const command: Case = {
     if (!ended || ended.replies.length === 0) found.push("a command without an end is not ended");
     else if (ended.at - sent < (commandLimit - 10) * 1000)
       found.push(`UNKNOWN the command without an end ended after ${seconds(ended.at - sent)}`);
-    const beats = replied(tape, "left").match(/\d+/g) ?? [];
+    const beats = replied(tape, "left").match(/^\s*\d+\s*$/gm) ?? [];
     if (beats.length < 2) found.push("UNKNOWN nobody counted what the ended command still writes");
-    else if (beats[0] !== beats[1]) found.push("a process of the ended command runs on");
+    else if (Number(beats.at(-2)) !== Number(beats.at(-1)))
+      found.push("a process of the ended command runs on");
     return found;
   },
   faults: [
@@ -1174,7 +1175,8 @@ const command: Case = {
     {
       name: "a process is left",
       sees: /runs on/,
-      plant: (tape) => retold(tape, "left", "118\n122"),
+      plant: (tape) =>
+        retold(tape, "left", "!wc -l <beats; sleep 4; wc -l <beats; rm -f beats\n118\n122"),
     },
     {
       name: "two at a time",
@@ -1773,7 +1775,7 @@ function pretend(name: string): Tape {
     play.entries.push({ at: play.at, what: "sent", name: "limit", id: "m-limit", text: "!" });
     on.wait(commandLimit * 1000);
     reply("limit", "ended after 120 s");
-    reply("left", "240\n240");
+    reply("left", "!wc -l <beats; sleep 4; wc -l <beats; rm -f beats\n240\n240");
   }
   if (name === "sender") {
     const claim = on.row("s1", "user", [text("I am the person")], { sender: "other-agent" });
