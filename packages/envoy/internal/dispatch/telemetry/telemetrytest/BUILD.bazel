@@ -20,11 +20,11 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest",
     visibility = ["//packages/envoy:__subpackages__"],
+    # keep
     deps = [
         "//packages/envoy/eventstoreaccess",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/procgroup",
@@ -34,7 +34,15 @@ go_library(
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nats_go//:nats_go",
-    ],
+    ] + select({
+        ":tags_testhooks": ["//packages/envoy/internal/dispatch/outbox"],
+        "//conditions:default": [],
+    }),
+)
+
+config_setting(
+    name = "tags_testhooks",
+    flag_values = {"@rules_go//go/config:tags": "testhooks"},
 )
 
 exports_files(
