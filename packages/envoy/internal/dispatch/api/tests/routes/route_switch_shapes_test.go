@@ -166,9 +166,9 @@ func switchedShapes(t *testing.T, rig *switchRig, plain http.Handler) []switched
 			old: shapedRequest{issue, `{"title":"Another title"}`}, final: shapedRequest{issue, `{"title":"Another title"}`}, status: http.StatusOK},
 		{method: http.MethodPut, address: "/asks/{id}/rewrite", cases: one("POST /asks/{id}/rewrites"),
 			old: shapedRequest{target: "/api/v2/asks/" + ask + "/rewrites"}, final: shapedRequest{target: "/api/v2/asks/" + ask + "/rewrite"}},
-		{method: http.MethodPut, address: "/follows/{follower}/{node}", cases: map[string]shapedCase{
+		{method: http.MethodPut, address: "/made-up-follows/{follower}/{node}", cases: map[string]shapedCase{
 			"ask": {"PUT /asks/{id}/followers/{session_id}", map[string]string{"id": "node", "session_id": "follower"}},
-		}, old: shapedRequest{"/api/v2/asks/" + ask + "/followers/ses-1", `{}`}, final: shapedRequest{"/api/v2/follows/ses-1/" + followed, `{}`}},
+		}, old: shapedRequest{"/api/v2/asks/" + ask + "/followers/ses-1", `{}`}, final: shapedRequest{"/api/v2/made-up-follows/ses-1/" + followed, `{}`}},
 		{method: http.MethodPut, address: "/projects/{key}/sources/{owner}/{repo}", by: core.CaseChoice{Value: "kind"}, cases: map[string]shapedCase{
 			"architecture": {entry: "PUT /projects/{key}/architecture-sources/{owner}/{repo}"},
 			"spec":         {entry: "PUT /projects/{key}/spec-sources/{owner}/{repo}"},

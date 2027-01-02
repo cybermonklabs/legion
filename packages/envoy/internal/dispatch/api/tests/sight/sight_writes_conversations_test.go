@@ -90,6 +90,9 @@ func (w *sightWalk) answers(writer sightCaller) {
 				ask("the hidden agent's comment resolved", put, v+"/comments/{id}/state", v+"/comments/"+theirs+"/state", map[string]any{"state": "resolved"})
 				ask("the hidden agent's comment opened again", put, v+"/comments/{id}/state", v+"/comments/"+theirs+"/state", map[string]any{"state": "open"})
 				ask("the thread read", patch, v+"/me/marks/{kind}/{id}", v+"/me/marks/thread/"+theirs, map[string]any{"read_through": now()})
+				for _, state := range []string{"following", "stopped"} {
+					ask("the hidden agent's comment "+state+" by kind and state", put, v+"/follows/{follower}/{node}", v+"/follows/"+own+"/"+theirs, map[string]any{"kind": "comment", "state": state})
+				}
 			}
 		}
 		if mine != "" {
@@ -132,6 +135,9 @@ func (w *sightWalk) answers(writer sightCaller) {
 			ask("a follow of the hidden agent's question", put, v+"/asks/{id}/followers/{session_id}", at+"/followers/"+own, nil)
 			ask("the end of that follow", remove, v+"/asks/{id}/followers/{session_id}", at+"/followers/"+own, nil)
 			if !first {
+				for _, state := range []string{"following", "stopped"} {
+					ask("the hidden agent's question "+state+" by kind and state", put, v+"/follows/{follower}/{node}", v+"/follows/"+own+"/"+asked, map[string]any{"kind": "ask", "state": state})
+				}
 				ask("a word of the question looked up", post, v+"/definitions", v+"/definitions", map[string]any{"ask_id": asked, "words": []string{"way"}})
 				ask("the question reworded by the model", post, v+"/asks/{id}/rewrites", at+"/rewrites", nil)
 				testserver.AwaitBackgroundWrites(w.t, w.tour.Served)

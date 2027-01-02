@@ -140,7 +140,7 @@ var (
 // ReadCommentThreadFollowers reads the sessions that a person's reply in the thread of root reaches, of those that the
 // caller of ctx sees.
 func (s *Server) ReadCommentThreadFollowers(ctx context.Context, q core.Queryer, root string) ([]CommentThreadFollower, error) {
-	followers, err := threadFollowersUnchecked(ctx, q, root)
+	followers, err := s.ThreadFollowersUnchecked(ctx, q, root)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +163,7 @@ func (s *Server) ReadCommentThreadFollowers(ctx context.Context, q core.Queryer,
 // ReadCommentThreadFollower reads how session follows the thread of root, also where the caller of ctx does not see the
 // session. Its title is empty then. It fails for a session that the thread does not reach.
 func (s *Server) ReadCommentThreadFollower(ctx context.Context, q core.Queryer, root, session string) (CommentThreadFollower, error) {
-	followers, err := threadFollowersUnchecked(ctx, q, root)
+	followers, err := s.ThreadFollowersUnchecked(ctx, q, root)
 	if err != nil {
 		return CommentThreadFollower{}, err
 	}
@@ -179,7 +179,9 @@ func (s *Server) ReadCommentThreadFollower(ctx context.Context, q core.Queryer, 
 	return followers[index], nil
 }
 
-func threadFollowersUnchecked(ctx context.Context, q core.Queryer, root string) ([]CommentThreadFollower, error) {
+// ThreadFollowersUnchecked reads the sessions that a person's reply in the thread of root reaches, also those that the
+// caller of ctx does not see.
+func (s *Server) ThreadFollowersUnchecked(ctx context.Context, q core.Queryer, root string) ([]CommentThreadFollower, error) {
 	followers := []CommentThreadFollower{}
 	left := map[string]bool{}
 	var issueKey, claimant string

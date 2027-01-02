@@ -3066,6 +3066,8 @@ The six share one module, which pins their dependency versions, and one image; t
   The events are the only record of a request: no table, setting or sweep holds a second copy, and `UnsubscribeRequests` (`internal/dispatch/api/core/unsubscribe_requests.go`) is the one definition of an open request, which the list, the removal, the program's question and its report all use.
   The lists hold only the sessions that their reader may see, by the rule of the agents list, and the removal answers for any other as for one that follows nothing (`internal/dispatch/api/core/conversationkit/subscribers.go`).
   The removal asks the listener first and its caller's sight after that, so that a failure of the listener looks the same for a hidden and an unknown id.
+  `GET /api/v2/follows` with `agent=` tells of an open request only where `node=` tells it too: where the listener knows the agent, and for a document that is not deleted.
+  For an id that names no kind it asks for every kind, also once it found one, so that a hidden id costs its reader what a missing one does.
   A person's own agent is no exception while it works in a project that the person may not see, as in the agents list; the agent's program can still end its subscriptions, since its own open requests and their report go by the agent's own credential.
 
 - A Dispatch process whose roles include `worker` runs the push sender, under one renewable hold, woken by event commits and a timer.
@@ -5471,6 +5473,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The composition refuses at start a route that two modules declare, a route with no handler and a route whose own declaration leaves its read class or its write scope undecided.
   No layer of an API route's chain that admits, hides or refuses a request chooses by the route's name: a choice made by a route's identity is a fact on its declaration, and a fact that follows from the shape of its path is derived from the path in one place.
   Two layers still choose by the path: the access log, for the query keys that its line records and the answers that name their line to a browser, and the slow-write test hook, for the write that a test armed.
+  The handlers of a module's operations call the running server through a small interface of their own package: the module takes the server from `api.Background.Server` in its `Background` and hands it on through `app.Running`, and `Build`, which also runs with no server, reads none.
 
 - A transaction that `store.Pool` begins (`Begin`, `BeginTx`) records whether it wrote, and it hands out no connection.
   A call of its `Conn` or `LargeObjects` compiles, passes `go vet` and panics when it runs, so search a change for one, and use `store.TxStatus` or `store.ConnClosed`.

@@ -42,6 +42,7 @@ type pagedList struct {
 }
 
 var pagedLists = map[string]func(t *testing.T) pagedList{
+	"/api/v2/follows": pagedFollows,
 	"/api/v2/issues": func(t *testing.T) pagedList {
 		list := pagedIssues(t)
 		list.target, list.hidden = "/api/v2/issues?label=paged", "VAULT-1"

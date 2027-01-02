@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `GET /api/v2/follows` lists who follows an issue, a document, a question or a comment's thread (`node`), or what one agent follows (`agent`), in one form of row, with the time since when and how the agent hears of it. `PUT /api/v2/follows/{follower}/{node}` follows or stops: `state` is `following` or `stopped` for a question and a thread, `stopped` for the subscription of an agent's own program to an issue or a document, which answers `202` with `end_requested`. To stop what an agent does not follow is a success. An agent that hears of a question only because it wrote the issue's spec can now leave it, until it writes in the question's thread again. A row for an issue or a document says whether a request to end the subscription is open. An agent that the reader may not see is in none of these lists. The older addresses for followers, subscribers and unsubscribe requests stay as they are.
+time: 2027-01-01T16:00:00Z
+custom:
+  Issue: INFRA-10465

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -69,7 +70,7 @@ func newDirectPostSight(t *testing.T) *directPostSight {
 		directSeenAgent:   {Title: directSeenWord + " title", Capabilities: []string{"aside", "btw", "steer"}},
 	}, nil)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		EnvoyURL: listener.Url, EnvoyTimeout: apitest.PastAnyRun, Relay: true,
+		EnvoyURL: listener.Url, EnvoyTimeout: apitest.PastAnyRun, Relay: true, Register: apptest.RegisterModules,
 	})
 	api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		destinations, err := outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: rig.Database}, ids)
@@ -331,6 +332,7 @@ func (f *directPostSight) itemRoutes() []directItemRoute {
 		{path: "/api/v1/comments/{id}/history"},
 		{path: "/api/v2/comments/{id}/corrections"},
 		{path: "/api/v2/comments/{id}/followers"},
+		{path: "/api/v2/follows?node={id}"},
 		{path: "/api/v1/messages/{id}", words: true},
 		{path: "/api/v2/messages/{id}", words: true},
 		{path: "/api/v1/messages/{id}/blocks", words: true, blocks: true},

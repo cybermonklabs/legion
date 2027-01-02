@@ -1,5 +1,3 @@
-ARTIFACT_AGENT_OWNED file of an agent's conversation
-ARTIFACT_LINKED document of an issue
 ASK_KIND_INPUT ask kind refused
 ASSIGNEE_NOT_ALLOWED assignee nobody signed in as
 INVALID_ANCHOR anchor invalid

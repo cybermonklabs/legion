@@ -12,10 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Follow says whether a session is to follow an ask.
+// Follow says whether a session is to follow an ask. With Leaves, the end of a follow is a leave (asks.Leave), which is
+// stored also for a session that did not follow the ask.
 type Follow struct {
 	AskID, Session string
 	Follows        bool
+	Leaves         bool
 }
 
 // Undo is what the undo of an earlier change of a follower adds to its transaction: a check before
@@ -57,7 +59,10 @@ func (a *Asks) Follow(ctx context.Context, follow Follow, who model.Actor, read 
 			}
 		}
 		change := asks.Follow
-		if !follow.Follows {
+		switch {
+		case follow.Leaves:
+			change = asks.Leave
+		case !follow.Follows:
 			change = asks.Unfollow
 		}
 		following, err := change(ctx, unsent, lock, follow.AskID, follow.Session, who, time.Now().UTC())
@@ -68,7 +73,7 @@ func (a *Asks) Follow(ctx context.Context, follow Follow, who model.Actor, read 
 			event, err := a.appendAskEvent(writes, following.Event())
 			appended = append(appended, event)
 			return err
-		case !follow.Follows:
+		case !follow.Follows && !follow.Leaves:
 			return RefuseUnfollowing(false)
 		case undoes:
 			return nil

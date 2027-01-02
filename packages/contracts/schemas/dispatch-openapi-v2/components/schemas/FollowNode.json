@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "description": "The issue's key, or the id of the document, the question or the thread's first comment.",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "issue",
+        "artifact",
+        "ask",
+        "comment"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "id"
+  ],
+  "type": "object"
+}

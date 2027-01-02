@@ -17,6 +17,7 @@ go_library(
         "module_delivery.go",
         "module_deploys.go",
         "module_documents.go",
+        "module_follows.go",
         "module_github.go",
         "module_going.go",
         "module_graph.go",
