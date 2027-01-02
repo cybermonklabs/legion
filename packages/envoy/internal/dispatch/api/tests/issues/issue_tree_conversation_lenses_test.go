@@ -65,6 +65,7 @@ func TestALensStandsOnEachNodeTheConversationTreeDraws(t *testing.T) {
 	rig := testserver.NewReasoningRig(t)
 	c := reasonedConversation(t, rig)
 	ask := c.ask("Which region holds the store?", cvAt(1), "One", "Two")
+	c.place(graphstore.KindAsk, ask.ID, graphstore.KindIssue, rig.Issue)
 	comment := c.comment(cvPerson, "One region holds the store.", cvAt(2), "")
 	constraint := c.constraint("RFC 3339", cvAt(3))
 	requirement := c.node(cvNode{kind: graphstore.KindRequirement, parentKind: graphstore.KindComment, parentID: comment, at: cvAt(4), text: cvLensRequirement, rank: "a0"})
