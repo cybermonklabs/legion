@@ -22,7 +22,7 @@ func TestStep3Ends(t *testing.T) {
 	if err != nil {
 		t.Fatal(step3Told(err))
 	}
-	defer database.Close()
+	defer database.Pool.Close()
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	started, serving, done := time.Now(), make(chan struct{}), make(chan error, 1)

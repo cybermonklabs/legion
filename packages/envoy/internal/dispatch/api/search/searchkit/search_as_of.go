@@ -31,7 +31,7 @@ func searchAsOfMeaningTexts(versions store.TextVersions, ranksFirst bool, kinds 
 	if !ranksFirst {
 		return searchAsOfVersions(versions, false, searchMeaningSeenParam, kinds)
 	}
-	return "text_versions as not materialized " + versions.SQL() + ",\n" + searchAsOfWordsHeld + searchAsOfKeptTexts + searchAsOfIssues(searchAsOfLiteral(versions), true, kinds.candidateKinds())
+	return "text_versions as not materialized " + step3TextVersions(versions) + ",\n" + searchAsOfWordsHeld + searchAsOfKeptTexts + searchAsOfIssues(searchAsOfLiteral(versions), true, kinds.candidateKinds())
 }
 
 func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
@@ -51,7 +51,7 @@ func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds 
     from status_comment_versions v, q where v.search @@ q.tsq`
 	}
 	matched := "select " + columns + searchKeywordRank("v.search") + " as r"
-	return "text_versions as not materialized " + versions.SQL() + ",\n" + projection +
+	return "text_versions as not materialized " + step3TextVersions(versions) + ",\n" + projection +
 		"text_matched as materialized (\n" +
 		"  " + matched + "\n" +
 		"    from (select " + columns + "v.search from text_versions v, q\n" +

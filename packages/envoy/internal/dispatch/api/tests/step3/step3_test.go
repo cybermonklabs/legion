@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
 type step3Form struct {
@@ -801,13 +802,13 @@ func step3Nearest(values []float64, percent int) float64 {
 	return values[(len(values)*percent+99)/100-1]
 }
 
-type step3Opened struct{ Opened, Folded, Hold, Match, Unchanged int }
+type step3Opened struct{ Opened, Folded, FoldedHold, Hold, Match, Unchanged int }
 
 // opened counts for each search what it reads from old versions, all projects included. Of the first checked ones it compares the
 // number of matching documents with the server's own.
-func (b *step3Bench) opened(searches []step3Search, checked int, strict bool) {
+func (b *step3Bench) opened(name string, searches []step3Search, checked int, strict bool) {
 	b.t.Helper()
-	out, err := os.Create(filepath.Join(filepath.Dir(b.out.Name()), "opened.csv"))
+	out, err := os.Create(filepath.Join(filepath.Dir(b.out.Name()), name+".csv"))
 	if err != nil {
 		b.t.Fatal(step3Told(err))
 	}
@@ -816,7 +817,7 @@ func (b *step3Bench) opened(searches []step3Search, checked int, strict bool) {
 	count := func(search step3Search, moment string, projects []string) (one step3Opened, err error) {
 		ctx, cancel := context.WithTimeout(b.t.Context(), 2*time.Minute)
 		defer cancel()
-		err = b.pool.QueryRow(ctx, searchkit.Step3OpenedSQL(), search.words, projects, moment, b.plan.fold, b.plan.over).Scan(&one.Opened, &one.Folded, &one.Hold, &one.Match, &one.Unchanged)
+		err = b.pool.QueryRow(ctx, searchkit.Step3OpenedSQL(), search.words, projects, moment, b.plan.fold, b.plan.over).Scan(&one.Opened, &one.Folded, &one.FoldedHold, &one.Hold, &one.Match, &one.Unchanged)
 		return one, err
 	}
 	for at, search := range searches {
@@ -838,9 +839,9 @@ func (b *step3Bench) opened(searches []step3Search, checked int, strict bool) {
 		}
 		every[search.n] = one
 		// the last column is how long production waited for this search's embedding, beside the word half and not before it
-		line := fmt.Sprintf("%d,%s,%t,%d,%d,%d,%d,%.0f", search.n, search.row, search.failed, one.Opened, one.Folded, one.Hold, one.Match, search.embed)
+		line := fmt.Sprintf("%d,%s,%t,%d,%d,%d,%d,%.0f,%d", search.n, search.row, search.failed, one.Opened, one.Folded, one.Hold, one.Match, search.embed, one.FoldedHold)
 		fmt.Fprintln(out, line)
-		b.t.Log("OPENED," + line)
+		b.t.Log(strings.ToUpper(name) + "," + line)
 		if at < checked {
 			values := url.Values{"q": {search.words}, "as_of": {asked.Get("as_of")}, "kind": {"document"}, "keywords_only": {"true"}, "limit": {"1"}}
 			if len(projects) > 0 {
@@ -876,7 +877,7 @@ func (b *step3Bench) opened(searches []step3Search, checked int, strict bool) {
 			}
 			return fmt.Sprintf("%s: together %.0f, middle %.0f, 95 of 100 up to %.0f, most %.0f", what, total, step3Nearest(values, 50), step3Nearest(values, 95), slices.Max(values))
 		}
-		b.t.Logf("old versions, %d %s searches. %s. %s. %s. %s", len(all), group.name, told("Opened", func(o step3Opened) int { return o.Opened }), told("Of them in sections", func(o step3Opened) int { return o.Folded }),
+		b.t.Logf("old versions, %d %s searches. %s. %s. %s. %s. %s", len(all), group.name, told("Opened", func(o step3Opened) int { return o.Opened }), told("Of them in sections", func(o step3Opened) int { return o.Folded }), told("In sections and hold the words", func(o step3Opened) int { return o.FoldedHold }),
 			told("Hold the words in any place", func(o step3Opened) int { return o.Hold }), told("Match", func(o step3Opened) int { return o.Match }))
 	}
 	b.t.Logf("of %d searches checked, the server finds another number of documents in %v", min(checked, len(searches)), differ)
@@ -888,6 +889,131 @@ func (b *step3Bench) opened(searches []step3Search, checked int, strict bool) {
 	} else {
 		b.t.Log("control 9: at a moment after every version, a search opens no old version")
 	}
+}
+
+type step3Issue struct {
+	ID      string
+	Seq     int
+	Project *string
+	Matches bool
+	Rank    string
+	Folded  bool
+}
+
+// issues compares, for each search, every issue row that the index finds: whether it matches and its rank, in today's form and in
+// the folded ones. It counts how many of these rows take their words from a folded version.
+func (b *step3Bench) issues(database *store.Store, searches []step3Search, strict bool) {
+	b.t.Helper()
+	out, err := os.Create(filepath.Join(filepath.Dir(b.out.Name()), "issues.csv"))
+	if err != nil {
+		b.t.Fatal(step3Told(err))
+	}
+	defer out.Close()
+	read := func(held store.TextVersions, words string, form *searchkit.Step3Form) ([]step3Issue, error) {
+		searchkit.UseStep3Form(form)
+		defer searchkit.UseStep3Form(nil)
+		rows, err := b.pool.Query(b.t.Context(), searchkit.Step3IssuesSQL(held, b.plan.folded[0]), words)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowToStructByPos[step3Issue])
+	}
+	compared, differ, broken, names, started := 0, 0, 0, []string{}, time.Now()
+	marked, folded := []float64{}, []float64{}
+	for _, search := range searches {
+		b.at = fmt.Sprintf("the issue rows of search %d", search.n)
+		target, err := url.Parse(search.target)
+		if err != nil {
+			b.t.Fatal(step3Told(err))
+		}
+		asked := target.Query()
+		if kinds := asked["kind"]; len(kinds) > 0 && !slices.Contains(kinds, "issue") {
+			continue
+		}
+		var moment time.Time
+		if err := b.pool.QueryRow(b.t.Context(), `select $1::text::timestamptz`, asked.Get("as_of")).Scan(&moment); err != nil {
+			b.t.Fatalf("%s: %v", b.at, step3Told(err))
+		}
+		held, err := database.TextVersionsAt(b.t.Context(), moment, time.Minute)
+		if err != nil {
+			b.t.Fatalf("%s: %v", b.at, step3Told(err))
+		}
+		today, err := read(held, search.words, nil)
+		if err != nil {
+			b.t.Fatalf("%s: %v", b.at, step3Told(err))
+		}
+		for _, form := range step3Forms[1:] {
+			other, err := read(held, search.words, form.form)
+			if err != nil {
+				b.t.Fatalf("%s, %s: %v", b.at, form.name, step3Told(err))
+			}
+			compared += len(today)
+			for at, row := range today {
+				if len(other) != len(today) || !reflect.DeepEqual(row, other[at]) {
+					if differ++; len(names) < 10 {
+						names = append(names, fmt.Sprintf("search %d, %s version %d, %s", search.n, row.ID, row.Seq, form.name))
+					}
+				}
+			}
+			if strict {
+				control := *form.form
+				control.Control = searchkit.Step3WithoutStarts
+				wrong, err := read(held, search.words, &control)
+				if err != nil {
+					b.t.Fatalf("%s, the control: %v", b.at, step3Told(err))
+				}
+				if !reflect.DeepEqual(today, wrong) {
+					broken++
+				}
+			}
+		}
+		project, found, of, match := asked.Get("project"), 0, 0, 0
+		for _, row := range today {
+			if project != "" && (row.Project == nil || !slices.Contains(strings.Split(project, ","), *row.Project)) {
+				continue
+			}
+			found++
+			if row.Folded {
+				of++
+				if row.Matches {
+					match++
+				}
+			}
+		}
+		marked, folded = append(marked, float64(found)), append(folded, float64(of))
+		fmt.Fprintf(out, "%d,%s,%t,%d,%d,%d\n", search.n, search.row, search.failed, found, of, match)
+	}
+	if len(folded) == 0 {
+		b.t.Error("no search asks for issues")
+		return
+	}
+	b.t.Logf("%d searches for issues compared in %.0f s, %d rows: %d answer otherwise %v", len(folded), time.Since(started).Seconds(), compared, differ, names)
+	b.t.Logf("issue rows that the index finds in the projects asked: middle %.0f, 90 of 100 up to %.0f, most %.0f; of them with the words of a folded version: middle %.0f, 90 of 100 up to %.0f, most %.0f, in %d searches any",
+		step3Nearest(marked, 50), step3Nearest(marked, 90), slices.Max(marked), step3Nearest(folded, 50), step3Nearest(folded, 90), slices.Max(folded), len(slices.DeleteFunc(slices.Clone(folded), func(n float64) bool { return n == 0 })))
+	if differ > 0 {
+		b.t.Errorf("%d issue rows match or rank otherwise in a folded form", differ)
+	}
+	if strict && (broken == 0 || slices.Max(folded) == 0) {
+		b.t.Errorf("control 10: pieces joined without their starts change the issue rows of %d searches, and one search reads at most %.0f folded versions; want both above none", broken, slices.Max(folded))
+	} else if strict {
+		b.t.Logf("control 10: pieces joined without their starts change the issue rows of %d searches", broken)
+	}
+}
+
+// across makes searches: phrases that begin with an issue's title and end in its spec, and words that stand in only one of the two.
+func (b *step3Bench) across(after int, moments []string) (searches []step3Search) {
+	b.t.Helper()
+	for _, words := range step3List[string](b, "phrases over title and spec", `with one as (select v.id, ts_filter(v.search, '{a}') as head, n.search as spec
+			from public.search_text_versions v join public.search_text_versions_spec s on s.id = v.id and s.event_seq = v.event_seq and s.spec_vector = 'version'
+			join public.artifact_versions n on n.artifact_id = v.spec_artifact_id and n.number = v.spec_version where v.kind = 'issue' and v.spec_version in (1, 32, 60)),
+		ends as (select id, (select lexeme from unnest(head) h order by h.positions[cardinality(h.positions)] desc limit 1) as last, (select lexeme from unnest(spec) w order by w.positions[1] limit 1) as first from one)
+		select distinct t.words from ends cross join lateral (values ('"' || last || ' ' || first || '"'), (last || ' ' || first), (last || ' -' || first), (first || ' or ' || last), (last), ('-' || last)) t(words) order by 1`) {
+		for _, moment := range moments {
+			after++
+			searches = append(searches, step3Search{n: after, row: "1 under 1 hour", words: words, target: "/api/v1/search/results?" + url.Values{"q": {words}, "as_of": {moment}}.Encode()})
+		}
+	}
+	return searches
 }
 
 // differing names the searches that answer otherwise in one of the forms than in today's.
@@ -1185,6 +1311,9 @@ const step3Text = `
 	  select '# Chart ' || d || E'\n\n' || string_agg(case when p % 6 = 0 then '## Leg ' || p || E'\n\n' else '' end || public.step3_part(d, p, n), E'\n\n' order by p) from generate_series(1, parts) p $$;
 	create table public.step3_plan (d int primary key, versions int not null, parts int not null, project text not null, id uuid not null default gen_random_uuid());`
 
+// step3SpecVersions is how many versions a made-up issue's spec has: with a limit of 41 the searches at both moments read folded ones.
+const step3SpecVersions = 81
+
 const step3Save = `
 	insert into artifact_versions (artifact_id, number, markdown, created_at)
 	select p.id, n, public.step3_text(p.d, n, p.parts), $3::timestamptz + n * interval '1 microsecond' from public.step3_plan p cross join lateral generate_series(1 + floor(p.versions * $1::float8)::int, floor(p.versions * $2::float8)::int) n order by p.d, n`
@@ -1249,6 +1378,11 @@ func step3MadeUp(t *testing.T) (http.Handler, *store.Store, []step3Search) {
 		select 2000 + i, 45, $2::int + i % 17, case when i % 13 < 3 then 'STPB' else 'STPC' end from generate_series(1, $1::int) i`, many, parts)
 	run("the documents", `insert into artifacts (id, project_key, slug, name, kind, created_by, created_at)
 		select id, project, 'chart-' || d, 'chart-' || d || '.md', 'doc', '{"kind":"user","id":"alice"}', now() - interval '10 minutes' from public.step3_plan`)
+	// Each issue's spec gets its versions through the server, so that the keyword table holds an issue version for each.
+	issues := []string{}
+	for i, project := range []string{"STPA", "STPB", "STPC", "STPA"} {
+		issues = append(issues, apitest.CreateIssue(t, handler, map[string]any{"project": project, "title": words[i] + " " + words[300+i]}, "alice").Key)
+	}
 	cuts := []asof.Cut{}
 	for i, share := range [][2]float64{{0, 0.4}, {0.4, 0.75}, {0.75, 1}} {
 		from := time.Now().Add(-9 * time.Minute)
@@ -1257,11 +1391,25 @@ func step3MadeUp(t *testing.T) (http.Handler, *store.Store, []step3Search) {
 			apitest.AwaitDatabasePast(t, database, from.Add(10*time.Millisecond))
 		}
 		run("the versions", step3Save, share[0], share[1], from)
+		for of, key := range issues {
+			for n := int(step3SpecVersions*share[0]) + 1; n <= int(step3SpecVersions*share[1]); n++ {
+				var text string
+				if err := database.Pool.QueryRow(ctx, `select public.step3_text($1, $2, 6)`, 3000+of, n).Scan(&text); err != nil {
+					t.Fatalf("the text of a spec: %v", step3Told(err))
+				}
+				apitest.UploadDocument(t, handler, "/api/v1/issues/"+key, "spec.md", fmt.Sprintf("%s\n\nEdit %d of this leg.\n", text, n))
+			}
+		}
 		if i < 2 {
 			cuts = append(cuts, apitest.DatabaseCut(t, database))
 		}
 	}
 	apitest.FillTextVersionsPast(t, database, cuts[1])
+	swept, err := textversions.SweepToEnd(ctx, database)
+	if err != nil || swept.Narrowed == 0 {
+		t.Fatalf("the keyword table takes the words of %d issue versions from their specs, error %v", swept.Narrowed, step3Told(err))
+	}
+	t.Logf("issue versions that take their words from their spec: %d", swept.Narrowed)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
 			return err
@@ -1879,7 +2027,7 @@ func (b *step3Bench) explain(database *store.Store, searches []step3Search) {
 		if names := asked.Get("project"); names != "" {
 			projects = strings.Split(names, ",")
 		}
-		if err := b.pool.QueryRow(b.t.Context(), searchkit.Step3OpenedSQL(), search.words, projects, asked.Get("as_of"), b.plan.fold, b.plan.over).Scan(&one.Opened, &one.Folded, &one.Hold, &one.Match, &one.Unchanged); err != nil {
+		if err := b.pool.QueryRow(b.t.Context(), searchkit.Step3OpenedSQL(), search.words, projects, asked.Get("as_of"), b.plan.fold, b.plan.over).Scan(&one.Opened, &one.Folded, &one.FoldedHold, &one.Hold, &one.Match, &one.Unchanged); err != nil {
 			b.t.Fatalf("count what %d opens: %v", search.n, err)
 		}
 		if search.n == searches[0].n {
@@ -1979,6 +2127,7 @@ func step3Measure(t *testing.T) (address string) {
 	workers := setting("STEP3_WORKERS", 2)
 	b.plan = step3Chosen(cmp.Or(os.Getenv("STEP3_FORMS"), "folded 2 kB"), setting("STEP3_FOLD", 20), setting("STEP3_FOLD_OVER", 100))
 	config.MaxConns = int32(2*workers + 2)
+	config.ConnConfig.RuntimeParams["statement_timeout"] = "0"
 	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		_, err := conn.Exec(ctx, `create temp table dropped (line text)`)
 		return err
@@ -2103,6 +2252,11 @@ func step3Measure(t *testing.T) (address string) {
 			}
 		})
 	}
+	if os.Getenv("STEP3_DSN") == "" && len(b.plan.folded) > 0 {
+		round("the issue rows of the made-up searches", func() {
+			b.issues(database, slices.Concat(searches, b.across(step3AddedFrom, slices.Compact(slices.Sorted(slices.Values(step3Moments(searches)))))), true)
+		})
+	}
 	if os.Getenv("STEP3_DSN") == "" {
 		different, answered := b.differing(searches, step3Forms[1:])
 		t.Logf("%d searches compared, %d of them find something today; other answers: %v", len(searches), answered, different)
@@ -2205,6 +2359,12 @@ func step3Measure(t *testing.T) (address string) {
 	}
 	b.others()
 	standing()
+	if all := slices.Concat(batches...); len(all) > 0 {
+		round("what the batches' searches open", func() { b.opened("batches", all, 0, false) })
+		if len(b.plan.folded) > 0 {
+			round("the issue rows of the batches' searches", func() { b.issues(database, all, false) })
+		}
+	}
 	if os.Getenv("STEP3_REST") == "no" {
 		return address
 	}
@@ -2240,7 +2400,7 @@ func step3Measure(t *testing.T) (address string) {
 		}
 		b.within()
 		round("the statements' own times", b.statements)
-		round("what the searches for older days open", func() { b.opened(older, setting("STEP3_OPENED_CHECKED", 10), os.Getenv("STEP3_DSN") == "") })
+		round("what the searches for older days open", func() { b.opened("opened", older, setting("STEP3_OPENED_CHECKED", 10), os.Getenv("STEP3_DSN") == "") })
 	}
 	if b.quick && setting("STEP3_LAST_COLD", 1) > 0 && len(batches) > 0 {
 		round("the last cold round, which an early end may lose", func() { b.aloneCold(slices.Concat(batches...), coldRounds) })

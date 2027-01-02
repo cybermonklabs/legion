@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -64,13 +65,8 @@ const step3SectionRead = `(select coalesce(string_agg('''' || replace(replace(x.
 
 const step3Stored = `artifact_version_search(o.stored)`
 
-func step3ChangedVersion() string {
-	form := step3Form.Load()
-	if form == nil || form.Cut == 0 {
-		return `(select n.number, n.created_at, ` + versions.SearchOf("n") + ` as search from artifact_versions n
-                         where n.artifact_id = a.id and ` + versions.IsDocument("n") + `
-                         order by n.number desc limit 1)`
-	}
+// filled puts the form's numbers and the query's words into one of the reads above.
+func (form *Step3Form) filled(sql string) string {
 	pieces, starts := `l.pieces`, `l.starts`
 	if form.Fold > 0 {
 		pieces, starts = fmt.Sprintf(`l.pieces_%d`, form.Cut), fmt.Sprintf(`l.starts_%d`, form.Cut)
@@ -79,9 +75,17 @@ func step3ChangedVersion() string {
 	if form.Control == Step3WithoutStarts {
 		listed = `(select e.piece, 0 as start from unnest(` + pieces + `) e(piece)) u`
 	}
-	filled := func(sql string) string {
-		return strings.NewReplacer("@LISTED@", listed, "@CUT@", fmt.Sprint(form.Cut), "@FOLD@", fmt.Sprint(form.Fold), "@LEX@", step3Lexemes, "@ANY@", step3AnyWord, "@LOOSE@", step3Loose).Replace(sql)
+	return strings.NewReplacer("@LISTED@", listed, "@CUT@", fmt.Sprint(form.Cut), "@FOLD@", fmt.Sprint(form.Fold), "@LEX@", step3Lexemes, "@ANY@", step3AnyWord, "@LOOSE@", step3Loose).Replace(sql)
+}
+
+func step3ChangedVersion() string {
+	form := step3Form.Load()
+	if form == nil || form.Cut == 0 {
+		return `(select n.number, n.created_at, ` + versions.SearchOf("n") + ` as search from artifact_versions n
+                         where n.artifact_id = a.id and ` + versions.IsDocument("n") + `
+                         order by n.number desc limit 1)`
 	}
+	filled := form.filled
 	search := fmt.Sprintf(`case when d.number > %d then case when %s then coalesce(%s, %[5]s) end
                   when d.number > %[4]d and not %[2]s then null
                   else %[5]s end`, form.PiecesFrom, filled(step3Held), filled(step3Read), form.RowsFrom, step3Stored)
@@ -96,8 +100,44 @@ func step3ChangedVersion() string {
       offset 0)`, search, versions.IsDocument("n"))
 }
 
+// step3SpecVersion is the version that an issue row takes its words from. A version is folded if its row has a list of pieces.
+const step3SpecVersion = `(select case when exists (select from public.artifact_version_forms l where l.version_id = o.id and l.pieces_@CUT@ is not null) then ` + step3SectionRead + ` else ` + step3Stored + ` end
+                                             from (select s.id, s.artifact_id, s.number, s.search as stored from public.artifact_versions s
+                                                    where s.artifact_id = v.spec_artifact_id and s.number = v.spec_version offset 0) o
+                                            cross join lateral (select o.artifact_id as id) a)`
+
+// step3TextVersions is the keyword table at a moment. In the folded form an issue row that takes its words from a folded version of
+// its spec reads the places of the query's words alone. The index has found these words on the row, so they aren't tested first.
+func step3TextVersions(held store.TextVersions) string {
+	sql, form := held.SQL(), step3Form.Load()
+	if form == nil || form.Fold == 0 {
+		return sql
+	}
+	whole := `(select ` + versions.SearchOf("a") + ` from public.artifact_versions a
+                                            where a.artifact_id = v.spec_artifact_id and a.number = v.spec_version)`
+	if strings.Count(sql, whole) != 1 {
+		panic("the release reads an issue's spec version in another way than this program knows")
+	}
+	return strings.Replace(sql, whole, form.filled(step3SpecVersion), 1)
+}
+
+// Step3IssuesSQL reads, for the words $1, each issue row that the index finds at a moment, in the form that is set: whether it
+// matches, its rank, and whether it takes its words from a version that stands in a section of cut bytes.
+func Step3IssuesSQL(held store.TextVersions, cut int) string {
+	return `with q as not materialized (select websearch_to_tsquery('english', ` + searchWebsearchText + `) as tsq),
+	text_versions as not materialized ` + step3TextVersions(held) + `
+	select v.id, v.event_seq, v.project_key, v.search @@ q.tsq as matches, ` + searchKeywordRank("v.search") + `::text as rank,
+		exists (select from public.search_text_versions_spec s join public.artifact_versions n on n.artifact_id = v.spec_artifact_id and n.number = v.spec_version
+			join public.artifact_version_forms l on l.version_id = n.id and l.pieces_` + fmt.Sprint(cut) + ` is not null
+			where s.id = v.id and s.event_seq = v.event_seq and s.spec_vector = 'version' and s.fill_token = (select f.token from public.search_text_versions_fill f where f.id = 1)
+			  and exists (select from public.search_text_versions later where later.kind = 'issue' and later.id = v.id and later.event_seq > v.event_seq)) as folded
+	from (select v.id, v.event_seq, v.project_key, v.spec_artifact_id, v.spec_version, v.search from text_versions v, q
+		where v.kind = 'issue' and case when ` + searchAsOfQueryTree + ` = 'T' then true else v.match_search @@ ` + searchAsOfQueryWords + ` end offset 0) v, q
+	order by v.id, v.event_seq`
+}
+
 // Step3OpenedSQL counts for the words $1, the projects $2 (none: all) and the moment $3: the documents that a search at that moment
-// reads from an old version, how many of these versions stand in sections of $4 in documents with $5 old versions or more, how many hold the query's words in any place, and
+// reads from an old version, how many of these versions stand in sections of $4 in documents with $5 old versions or more, how many of those hold the query's words in any place, how many of all do, and
 // how many match; and the matching documents that didn't change after the moment. It leaves out who may read what, and the
 // filters by status, author and time.
 func Step3OpenedSQL() string {
@@ -111,7 +151,7 @@ func Step3OpenedSQL() string {
 		from q cross join document d cross join lateral (select n.number, ` + words + ` as search from public.artifact_versions n
 			where n.artifact_id = d.artifact_id and ` + versions.IsDocument("n") + ` and n.created_at <= $3::timestamptz order by n.number desc limit 1) v
 		where d.created_at > $3::timestamptz)
-	select count(*)::int, (count(*) filter (where folded))::int, (count(*) filter (where holds))::int, (count(*) filter (where matches))::int,
+	select count(*)::int, (count(*) filter (where folded))::int, (count(*) filter (where folded and holds))::int, (count(*) filter (where holds))::int, (count(*) filter (where matches))::int,
 		(select count(*)::int from q cross join document d join public.document_search s on s.artifact_id = d.artifact_id where d.created_at <= $3::timestamptz and s.search @@ q.tsq)
 	from opened`
 }
