@@ -14,7 +14,7 @@ func TestAStoppedTaskCannotTakeAFirstMessage(t *testing.T) {
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-stopped.sh", "Stopped first-message proof", nil)
 	client, issues := firstMessageTaskIssues(t, r, "stopped task", "live task")
 	stopped, live := issues[0], issues[1]
-	firstMessageBootTasks(t, r, stopped, live)
+	firstMessageBootTasks(t, r, client, stopped, live)
 	firstMessageStopIssue(t, r, stopped)
 	token := r.token(stopped, claim.RoleTester)
 	if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(token), "STOPPED-FIRST-MESSAGE", nil, "stopped-before-"+stopped, rigLaunchSession); err != nil {

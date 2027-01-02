@@ -17,7 +17,7 @@ func TestAStoppedTaskCannotTakeAFirstMessageQueuedDuringPause(t *testing.T) {
 	firstMessagePauseRuntime(t, r)
 	client, issues := firstMessageTaskIssues(t, r, "stop after wake", "stay live after wake")
 	stopped, live := issues[0], issues[1]
-	firstMessageBootTasks(t, r, stopped, live)
+	firstMessageBootTasks(t, r, client, stopped, live)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/project/pause", api.OperatorPauseRequest{Reason: "first-message proof"}, true)
 	if status != http.StatusOK {
 		t.Fatalf("pause = %d %s", status, body)

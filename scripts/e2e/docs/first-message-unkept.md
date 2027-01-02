@@ -2,7 +2,7 @@
 
 This proof runs the whole daemon with a real listener, scratch Dispatch, PostgreSQL, NATS and local Oh My Pi workers.
 It publishes a message with `keep: false` to an assigned future role, waits for the listener's unkept wake to be acknowledged, and checks that no start or claim was created.
-The same role must then start when the listener keeps the next message.
+The listener then keeps the next message, and the role, started from its Dispatch task after the implementer's report, must receive that message once and never the unkept one.
 
 ```sh
 LEGION_OMP_PATH=/opt/omp/bin/omp \

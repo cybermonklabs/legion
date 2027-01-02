@@ -57,7 +57,7 @@ func TestFirstMessageRejectsUnassignedAndUnknownLive(t *testing.T) {
 	if foreignTasks != 1 {
 		t.Fatalf("other project's running tasks = %d, want 1", foreignTasks)
 	}
-	firstMessageBootTasks(t, r, issue)
+	firstMessageBootTasks(t, r, client, issue)
 
 	missing, err := claim.NewToken(r.project, r.cfg.Project+"-999999", claim.RoleTester)
 	if err != nil {

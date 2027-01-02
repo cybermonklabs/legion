@@ -2,7 +2,8 @@
 
 Run the whole daemon with this checkout's listener, a scratch Dispatch, PostgreSQL, a NATS server and real Oh My Pi workers.
 The driver checks that future tester and reviewer claims are absent before a message and after daemon boot.
-It sends an Envoy message and a Dispatch comment to those roles, holds each role registration, and checks the first recorded work input and process count after releasing it.
+It sends an Envoy message and a Dispatch comment to those roles and checks that neither starts a worker.
+After the implementer's report it waits until Dispatch confirms the tester's and the reviewer's launches, and checks that each message reaches the session of that launch exactly once, in one process.
 
 ```sh
 LEGION_OMP_PATH=/opt/omp/bin/omp \

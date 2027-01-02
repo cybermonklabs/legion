@@ -1,8 +1,8 @@
 # first-message-removed.sh
 
 This proof runs the whole daemon with Kubernetes pause configuration, local Oh My Pi workers, a real listener, scratch Dispatch, PostgreSQL and NATS.
-It removes the tester from a live plan either before the listener wake or after its start is queued during a project pause.
-The removed tester must not start; the remaining reviewer must receive its message through the same listener.
+It cancels the tester's Dispatch task through a new plan version, either before the listener wake or while a project pause holds the tester's task start.
+The removed tester must not start; the remaining reviewer starts from its Dispatch task and must receive its message through the same listener.
 
 ```sh
 LEGION_OMP_PATH=/opt/omp/bin/omp \

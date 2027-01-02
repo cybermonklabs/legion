@@ -1,8 +1,8 @@
 # first-message-lifecycle.sh
 
 This proof runs the whole daemon with Kubernetes pause configuration, local Oh My Pi workers, a real listener, scratch Dispatch, PostgreSQL and NATS.
-It marks one tree closed or gives an in-workflow tree a lingering deadline, publishes a kept message and checks that the acknowledged wake produced no start.
-A live tree must still receive its message after the pause ends.
+During a project pause it marks one tree closed or gives an in-workflow tree a lingering deadline, publishes a kept message and checks that the acknowledged wake produced no start.
+On a live tree the pause holds the tester's Dispatch task start after the implementer's report; after the pause ends the tester starts from that task and must receive its message.
 
 ```sh
 LEGION_OMP_PATH=/opt/omp/bin/omp \

@@ -19,7 +19,7 @@ func TestAnUnkeptFirstMessageDoesNotStartARole(t *testing.T) {
 	client, issues := firstMessageTaskIssues(t, r, "Unkept message proof")
 	issue := issues[0]
 	tester := r.token(issue, claim.RoleTester)
-	firstMessageBootTasks(t, r, issue)
+	firstMessageBootTasks(t, r, client, issue)
 
 	body, err := json.Marshal(map[string]any{"topic": "notifications.role." + string(tester), "message": "UNKEPT-FIRST-MESSAGE", "source": "agent",
 		"source_session": "rig-launch", "idempotency_key": "unkept-" + issue, "keep": false})

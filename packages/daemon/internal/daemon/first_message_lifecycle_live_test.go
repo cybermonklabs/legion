@@ -26,7 +26,7 @@ func TestAClosedOrLingeringTreeCannotTakeAFirstMessage(t *testing.T) {
 			firstMessagePauseRuntime(t, r)
 			client, issues := firstMessageTaskIssues(t, r, state+" tree", "live tree")
 			target, live := issues[0], issues[1]
-			firstMessageBootTasks(t, r, target, live)
+			firstMessageBootTasks(t, r, client, target, live)
 			status, body := r.d.request(http.MethodPost, "/legion/v1/operator/project/pause", api.OperatorPauseRequest{Reason: "first-message lifecycle proof"}, true)
 			if status != http.StatusOK {
 				t.Fatalf("pause = %d %s", status, body)

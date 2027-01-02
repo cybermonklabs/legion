@@ -31,7 +31,7 @@ func TestAFailedKeepDoesNotStartARole(t *testing.T) {
 			client, issues := firstMessageTaskIssues(t, r, "Failed keep proof")
 			issue := issues[0]
 			tester := r.token(issue, claim.RoleTester)
-			firstMessageBootTasks(t, r, issue)
+			firstMessageBootTasks(t, r, client, issue)
 			text := "FAILED-KEEP-" + issue
 			if !denied {
 				if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "keep-permitted-"+issue, rigLaunchSession); err != nil {

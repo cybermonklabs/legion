@@ -112,13 +112,14 @@ func firstMessageTaskIssues(t *testing.T, r *rig, titles ...string) (*dispatch.H
 	return client, issues
 }
 
-func firstMessageBootTasks(t *testing.T, r *rig, issues ...string) {
+func firstMessageBootTasks(t *testing.T, r *rig, client *dispatch.HTTPClient, issues ...string) {
 	t.Helper()
 	r.boot()
 	for _, issue := range issues {
 		implementer := r.token(issue, claim.RoleImplementer)
 		r.awaitReady(implementer)
 		assertFirstMessageClaimVisible(t, r, implementer)
+		firstMessageTaskAttempt(t, r, client, issue, claim.RoleImplementer)
 	}
 }
 

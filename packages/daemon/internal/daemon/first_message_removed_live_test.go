@@ -24,7 +24,7 @@ func TestARemovedRoleCannotTakeAFirstMessage(t *testing.T) {
 			client, issues := firstMessageTaskIssues(t, r, "Removed-role proof")
 			issue := issues[0]
 			tester, reviewer := r.token(issue, claim.RoleTester), r.token(issue, claim.RoleReviewer)
-			firstMessageBootTasks(t, r, issue)
+			firstMessageBootTasks(t, r, client, issue)
 			if afterQueue {
 				status, body := r.d.request(http.MethodPost, "/legion/v1/operator/project/pause", api.OperatorPauseRequest{Reason: "first-message role removal proof"}, true)
 				if status != http.StatusOK {
