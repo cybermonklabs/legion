@@ -864,7 +864,7 @@ describe("keepNatsCredential with a refused live token", () => {
       await readerAtRest(fake);
       jest.advanceTimersByTime(1);
       await turnsUntil("traded after the drop", () => broker.state.trades > 1);
-      expect(credential.authenticator("nonce-2")).toBeUndefined();
+      expect(() => credential.authenticator("nonce-2")).toThrow(LoggableError);
       expect(credential.expiresAt().getTime()).toBe(0);
     } finally {
       stop();

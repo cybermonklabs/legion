@@ -124,7 +124,7 @@ describe("keepNatsCredential's renewal failures", () => {
       expect(keeper.warnings).toHaveLength(1);
       expect(keeper.warnings[0]).toContain("start a new session to trade the new one");
       expect(keeper.warnings[0]).toEndWith(
-        "; no renewal cures it, so once the token in hand lapses the NATS server refuses each redial of the connection while the refusal lasts"
+        "; no renewal cures it, so after the token lapses the client waits for a live token before sending another CONNECT"
       );
       expect(keeper.warnings[0]).not.toContain("reconnects once a token is live");
       expect(keeper.renewals()).toBe(4);
@@ -149,7 +149,9 @@ describe("keepNatsCredential's renewal failures", () => {
       expect(failures[1]).toContain("start a new session to trade the new one");
       expect(failures[0]).toMatch(RETRIED_FIRST);
       expect(keeper.warnings).toHaveLength(1);
-      expect(keeper.warnings[0]).toEndWith("each redial of the connection while the refusal lasts");
+      expect(keeper.warnings[0]).toEndWith(
+        "the client waits for a live token before sending another CONNECT"
+      );
     } finally {
       keeper.stop();
     }
@@ -386,7 +388,7 @@ describe("keepNatsCredential's renewal failures", () => {
       expect(keeper.warnings).toHaveLength(1);
       expect(keeper.warnings[0]).toContain("start a new session to trade the new one");
       expect(keeper.warnings[0]).toEndWith(
-        "; no renewal cures it, so once the token in hand lapses the NATS server refuses each redial of the connection while the refusal lasts"
+        "; no renewal cures it, so after the token lapses the client waits for a live token before sending another CONNECT"
       );
       expect(keeper.logged.filter((line) => line.includes("could not be renewed"))).toHaveLength(1);
     } finally {
@@ -404,7 +406,7 @@ describe("keepNatsCredential's renewal failures", () => {
       expect(keeper.warnings).toHaveLength(1);
       expect(keeper.warnings[0]).toContain("it was revoked or ran out");
       expect(keeper.warnings[0]).toEndWith(
-        "; no renewal cures it, so once the token in hand lapses the NATS server refuses each redial of the connection while the refusal lasts"
+        "; no renewal cures it, so after the token lapses the client waits for a live token before sending another CONNECT"
       );
       expect(keeper.logged.filter((line) => line.includes("could not be renewed"))).toHaveLength(1);
     } finally {

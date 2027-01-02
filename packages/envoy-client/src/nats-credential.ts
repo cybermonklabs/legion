@@ -224,6 +224,7 @@ export function brokerNatsCredential(
   let waitingFor: string | undefined;
   let switched = new AbortController();
   let connecting: Promise<void> | undefined;
+  let redialFailure: { readonly session: string; readonly reason: string } | undefined;
   const live = (): boolean => held !== undefined && held.token.expiresAt.getTime() > Date.now();
   const take = (signal: AbortSignal | undefined, waitForReady: boolean): Promise<void> => {
     const name = sessionName(session);
@@ -258,8 +259,10 @@ export function brokerNatsCredential(
     held = inHand;
     return true;
   };
-  const withoutToken = (): undefined => {
-    if (tokens.tradeBeforeRedial !== true) return undefined;
+  const withoutToken = (reason?: string): never => {
+    if (reason !== undefined) throw new NatsTokenUnavailableError(reason);
+    const failure = redialFailure?.session === sessionName(session) ? redialFailure : undefined;
+    if (failure !== undefined) throw new NatsTradeFailedError(failure.reason);
     throw new NatsTokenUnavailableError(
       `${source} is broker, and the session has no token to present yet`
     );
@@ -324,9 +327,18 @@ export function brokerNatsCredential(
       }
       const snapshot = held;
       if (snapshot === undefined || !live()) {
+        const name = sessionName(session);
         if (connecting === undefined) {
           connecting = renew(AbortSignal.timeout(tradeDeadlineMs))
-            .catch(() => {})
+            .then(
+              () => {
+                redialFailure = undefined;
+              },
+              (error: unknown) => {
+                const reason = tokenNotReady(error, source, tradeDeadlineMs).message;
+                redialFailure = { session: name, reason };
+              }
+            )
             .finally(() => {
               connecting = undefined;
             });
@@ -338,9 +350,12 @@ export function brokerNatsCredential(
       try {
         const proof = snapshot.key.connectionProof({ accessToken, nonce });
         auth = natsConnectAuth(accessToken, proof);
-      } catch {
-        return withoutToken();
+      } catch (error) {
+        return withoutToken(
+          `${source} is broker, but could not sign the NATS server's nonce: ${natsFailureReason(error)}`
+        );
       }
+      redialFailure = undefined;
       presented.present(snapshot);
       return auth;
     },
@@ -410,6 +425,8 @@ const TOKEN_FILE_READY_RETRY_MS = 250;
 class NatsTokenUnavailableError extends LoggableError {
   readonly code = "NATS_TOKEN_FILE_UNAVAILABLE";
 }
+
+class NatsTradeFailedError extends NatsTokenUnavailableError {}
 
 function tokenFileNatsCredential(
   env: BrokerEnvironment,
@@ -633,6 +650,7 @@ export function keepNatsCredential(
   };
   let finalCause: string | undefined;
   const serverRefusal = refusalLog(log);
+  let tradeWarning: string | undefined;
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
   const stop = () => {
@@ -716,7 +734,7 @@ export function keepNatsCredential(
       if (isFinalRefusal(error) && finalCause !== why) {
         finalCause = why;
         warn(
-          `the NATS connection's broker token ${why}; no renewal cures it, so once the token in hand lapses the NATS server refuses each redial of the connection while the refusal lasts`
+          `the NATS connection's broker token ${why}; no renewal cures it, so after the token lapses the client waits for a live token before sending another CONNECT`
         );
       }
       retry();
@@ -758,9 +776,19 @@ export function keepNatsCredential(
       if (status.type === "reconnect") {
         credential.admitted();
         serverRefusal.reset();
+        tradeWarning = undefined;
         continue;
       }
       if (status.type !== "error") continue;
+      if (status.error instanceof NatsTokenUnavailableError) {
+        const text = status.error.message;
+        if (!(status.error instanceof NatsTradeFailedError)) log(text);
+        else if (text !== tradeWarning) {
+          tradeWarning = text;
+          warn(text);
+        }
+        continue;
+      }
       const counted = credential.refused(status.error);
       if (counted === undefined) continue;
       if (counted.asksAgain === true) {
