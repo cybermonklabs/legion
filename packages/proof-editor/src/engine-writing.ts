@@ -110,6 +110,15 @@ const withLineFeeds = (write: WriterHandle): Handle => {
   return Object.assign(literal, write) as unknown as Handle;
 };
 
+const writeCodeSpan = Object.assign(
+  (node: MdastNode, parent: MdastNode | undefined, state: State, info: Info): string => {
+    const write = defaultHandlers.inlineCode as unknown as WriterHandle;
+    const written = write(node, parent, state, info);
+    return state.stack.includes("tableCell") ? written.replaceAll("|", "\\|") : written;
+  },
+  { peek: defaultHandlers.inlineCode.peek }
+);
+
 const writeFrontmatter: WriterHandle = ({ value }) => (value ? `---\n${value}\n---` : "---\n---");
 
 const bareInWords = (text: string) =>
@@ -161,7 +170,7 @@ export async function createEngineWriting(
         delete: writeStruck as unknown as Handle,
         emphasis: besideStars(defaultHandlers.emphasis as unknown as Handle, "*"),
         html: withLineFeeds(defaultHandlers.html as unknown as WriterHandle),
-        inlineCode: withLineFeeds(defaultHandlers.inlineCode as unknown as WriterHandle),
+        inlineCode: withLineFeeds(writeCodeSpan),
         link: writeLink as unknown as Handle,
         strong: besideStars(defaultHandlers.strong as unknown as Handle, "**"),
         text: ((node: MdastNode, _: unknown, state: State, info: Info) =>
