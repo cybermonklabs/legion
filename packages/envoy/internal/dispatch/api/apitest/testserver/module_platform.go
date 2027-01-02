@@ -19,6 +19,14 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v1/writes/_test/attempts": {Target: "/api/v1/writes/_test/attempts?method=POST&path=/api/v1/issues", FromMemory: apitest.TestHookRead},
 })
 
+var _ = apitest.AppendRows(&AsOfEqualityRows, "AsOfEqualityRows", asOfRoute, []AsOfRow{
+	{Route: "GET /api/v2/events", Reads: func(*AsOfWorld) []apitest.AsOfRead {
+		return []apitest.AsOfRead{
+			{Target: "/api/v2/events"}, {Target: "/api/v2/events?after=3&limit=5&offset=2"}, {Target: "/api/v2/events?sort=-id&limit=5"},
+		}
+	}},
+})
+
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/dashboard-builds":      {From: "GET /api/v1/dashboard/builds", Target: "/api/v2/dashboard-builds"},
 	"GET /api/v2/events":                {From: "GET /api/v1/events/log", Target: "/api/v2/events?after=0"},

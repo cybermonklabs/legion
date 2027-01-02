@@ -265,9 +265,19 @@ func TestAPastTimeEventLogPageUnderTheFallbackHorizonPool(t *testing.T) {
 
 func TestAnIssueLogETagAtACutIsNotThePresentsETag(t *testing.T) {
 	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			requireAnETagOfItsOwnAtACut(t, version)
+		})
+	}
+}
+
+func requireAnETagOfItsOwnAtACut(t *testing.T, version string) {
+	t.Helper()
 	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASDT")
 	world.Comment(t, map[string]any{"body": "Written before the cut."})
-	target := "/api/v1/issues/" + world.Issue + "/events"
+	target := "/api/" + version + "/issues/" + world.Issue + "/events"
 	world.Settle(t)
 	thenRead := testserver.ListRead(t, world.Handler, target, apitest.ListReadOptions{})
 	present := apitest.ListETagOf(t, thenRead, "the issue's log at the cut")
