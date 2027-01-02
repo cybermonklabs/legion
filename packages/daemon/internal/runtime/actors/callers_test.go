@@ -89,17 +89,30 @@ func TestTheActorsWhoseRecordsHoldTheirUIDAreTheCallers(t *testing.T) {
 }
 
 // A spawn that binds an issue's actor, and a cleanup that means and then records its delete, each
-// wake the caller record after the owner record holds the change, so the pass that the wake starts
-// lists the actor, and then no longer lists it. After WatchCallers(nil), a new actor wakes nothing.
+// wake the caller record after the owner record holds the change: the spawn's wake sees the record
+// open and lists the actor, the first cleanup wake sees the record deleting and lists nothing, and the
+// second sees the record closed. After WatchCallers(nil), a new actor wakes nothing.
 func TestAnActorsBindAndItsDeleteWakeTheCallerRecordOnceTheRecordHoldsThem(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
 	var mu sync.Mutex
 	var seen []string
+	recordState := func() string {
+		owner, ok, err := g.owners.Live(g.ctx, OwnerIssue, testIssue)
+		switch {
+		case err != nil:
+			return "unread: " + err.Error()
+		case !ok:
+			return "closed"
+		case owner.Deleting():
+			return "deleting"
+		}
+		return "open"
+	}
 	g.r.WatchCallers(func() {
 		mu.Lock()
 		defer mu.Unlock()
-		seen = append(seen, strings.Join(callerLines(t, g.r), ";"))
+		seen = append(seen, strings.Join(callerLines(t, g.r), ";")+" | record "+recordState())
 	})
 	snapshots := func() []string {
 		mu.Lock()
@@ -114,17 +127,18 @@ func TestAnActorsBindAndItsDeleteWakeTheCallerRecordOnceTheRecordHoldsThem(t *te
 	owner := g.owner(testIssue)
 	g.rolesConnected(owner.UID)
 	bound := owner.UID + " issue=" + testIssue + " controller=no"
-	if got := snapshots(); !slices.Equal(got, []string{bound}) {
-		t.Fatalf("the wakes of a spawn saw the callers %q, want one wake that already lists the bound actor %q", got, bound)
+	if got, want := snapshots(), []string{bound + " | record open"}; !slices.Equal(got, want) {
+		t.Fatalf("the wakes of a spawn saw %q, want one wake that already lists the bound actor and sees its record open: %q", got, want)
 	}
 
 	g.stopRole(loc)
 	if err := g.r.CleanupTree(g.ctx, testTree); err != nil {
 		t.Fatalf("CleanupTree = %v, want the actor deleted", err)
 	}
-	if got := snapshots(); !slices.Equal(got, []string{bound, "", ""}) {
-		t.Fatalf("the wakes of the spawn and the cleanup saw the callers %q, want %q: the bind, then the delete meant and the delete recorded, each with no caller",
-			got, []string{bound, "", ""})
+	want := []string{bound + " | record open", " | record deleting", " | record closed"}
+	if got := snapshots(); !slices.Equal(got, want) {
+		t.Fatalf("the wakes of the spawn and the cleanup saw %q, want %q: the bind, then the delete meant and the delete recorded, each with no caller",
+			got, want)
 	}
 
 	g.r.WatchCallers(nil)
