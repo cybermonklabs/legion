@@ -13,7 +13,9 @@ go_library(
     deps = [
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/workflowstore",
     ],
 )
