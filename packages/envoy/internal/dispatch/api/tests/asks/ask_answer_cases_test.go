@@ -39,7 +39,7 @@ func TestTheRepliesReadShowsTheSharedAnswerCases(t *testing.T) {
 			t.Fatalf("%s: alice's ask: status=%d body=%s", c.Name, asked.Code, asked.Body.String())
 		}
 		ask := apitest.DecodeBody[model.Ask](t, asked)
-		want, _ := refs.FirstLine(c.Line, apitest.TestOrigins)
+		want := refs.FirstLineCut(c.Line, refs.FirstLineRunes).Head(apitest.TestOrigins)
 
 		answer := map[string]any{"state": "answered", "expected_edited_at": nil, "selected": selected, "text": written}
 		if c.Line == "" {

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 var displayTestLimits = doctext.DisplayLimits{Calls: 2, Wait: time.Hour, Text: 1 << 20, Bytes: 1 << 20}
@@ -95,6 +96,19 @@ func TestAnAnswerWithoutATurnIsCutByLengthAndAsksNoMore(t *testing.T) {
 	}
 	if heads := display.ForAnswer().Heads(t.Context(), []mentions.Cut{second}, text.Origins{}); !reflect.DeepEqual(heads, []string{secondWhole}) {
 		t.Errorf("the next answer gives %q, want %q", heads, secondWhole)
+	}
+}
+
+func TestOnlyAnAnswerInItsSnapshotAsksWithAConnectionInItsHands(t *testing.T) {
+	display := doctext.NewDisplay(doctexttest.Codec{WriterNumber: doctext.EditorWriter, PlacesFunc: doctext.Go().Places}, displayTestLimits)
+	cut, whole, byLength := linkAtTheCut(t.Name())
+	ctx, release := poolguard.HoldsConnection(t.Context())
+	defer release()
+	if heads := display.ForAnswer().Heads(ctx, []mentions.Cut{cut}, text.Origins{}); !reflect.DeepEqual(heads, []string{byLength}) {
+		t.Errorf("an answer that holds a connection shows %q, want %q", heads, byLength)
+	}
+	if heads := display.InSnapshot().Heads(ctx, []mentions.Cut{cut}, text.Origins{}); !reflect.DeepEqual(heads, []string{whole}) {
+		t.Errorf("an answer in its snapshot shows %q, want %q", heads, whole)
 	}
 }
 

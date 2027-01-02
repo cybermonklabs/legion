@@ -31,7 +31,7 @@ func (t displayTurns) give() { <-t }
 
 func inTurn[Answer any](ctx context.Context, reads *DisplayReads, call func(ctx context.Context) (Answer, error)) (Answer, error) {
 	var none Answer
-	if poolguard.HoldsPooledConnection(ctx) {
+	if !reads.inSnapshot && poolguard.HoldsPooledConnection(ctx) {
 		reads.ended = true
 		return none, fmt.Errorf("%w: the answer holds a database connection", ErrUnavailable)
 	}

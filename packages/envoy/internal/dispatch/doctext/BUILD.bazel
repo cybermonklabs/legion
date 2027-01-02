@@ -43,5 +43,6 @@ go_test(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/mentions",
         "//packages/envoy/internal/dispatch/text/smalltextcases",
+        "//packages/envoy/poolguard",
     ],
 )

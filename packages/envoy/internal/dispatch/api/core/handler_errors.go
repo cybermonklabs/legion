@@ -272,6 +272,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	var ambiguousID *refs.ErrPrefixAmbiguous
 	if errors.As(err, &ambiguousID) {
+		ambiguousID.CutFirstLines(r.Context(), s.Deps.Display.ForAnswer(), s.Deps.Origins)
 		writeAmbiguousID(w, r, ambiguousID)
 		return
 	}

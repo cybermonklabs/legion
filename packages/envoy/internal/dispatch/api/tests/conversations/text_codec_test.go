@@ -6,7 +6,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -180,13 +182,14 @@ func TestABareReferenceStandsInCodeWhereTheCodecSaysSo(t *testing.T) {
 	}
 }
 
-func TestTheInboxCutsItsLinesWithTheCodecInOneCall(t *testing.T) {
-	t.Parallel()
-	const marker = "only the codec sees no link here"
+const unlinkedByTheCodec = "only the codec sees no link here"
+
+func countedLines(t *testing.T) (handler http.Handler, answer func(failure error) int) {
+	t.Helper()
 	var guard sync.Mutex
 	var failure error
 	calls := 0
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+	handler, _, _ = testserver.NewTestServer(t, testserver.TestServerOptions{
 		DocumentsTestOptions: apitest.DocumentsTestOptions{Text: doctexttest.Codec{
 			WriterNumber: doctext.EditorWriter,
 			PlacesFunc: func(ctx context.Context, pieces []doctext.Piece) ([]doctext.Places, error) {
@@ -198,7 +201,7 @@ func TestTheInboxCutsItsLinesWithTheCodecInOneCall(t *testing.T) {
 				}
 				places, err := doctext.Go().Places(ctx, pieces)
 				for index, piece := range pieces {
-					if err == nil && strings.Contains(piece.Markdown, marker) {
+					if err == nil && strings.Contains(piece.Markdown, unlinkedByTheCodec) {
 						places[index].Links = nil
 					}
 				}
@@ -206,13 +209,19 @@ func TestTheInboxCutsItsLinesWithTheCodecInOneCall(t *testing.T) {
 			},
 		}},
 	})
-	answer := func(err error) int {
+	answer = func(err error) int {
 		guard.Lock()
 		defer guard.Unlock()
 		before := calls
 		failure, calls = err, 0
 		return before
 	}
+	return handler, answer
+}
+
+func TestTheInboxCutsItsLinesWithTheCodecInOneCall(t *testing.T) {
+	t.Parallel()
+	handler, answer := countedLines(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Long lines", "A spec")
 	lead := func(words string) string { return words + strings.Repeat("x", 151-len(words)) + " " }
 	link := "[the spec](dispatch://" + issue.Key + "/spec) agrees."
@@ -222,7 +231,7 @@ func TestTheInboxCutsItsLinesWithTheCodecInOneCall(t *testing.T) {
 		return root.ID
 	}
 	linked := thread(lead("first ")+link, lead("second ")+link)
-	unlinked := thread(lead(marker)+link, lead("third ")+link)
+	unlinked := thread(lead(unlinkedByTheCodec)+link, lead("third ")+link)
 	whole := func(words string) string { return strings.TrimSpace(lead(words)) + "…" }
 	byLength := func(words string) string { return lead(words) + "[the sp…" }
 	for _, read := range []struct {
@@ -231,9 +240,9 @@ func TestTheInboxCutsItsLinesWithTheCodecInOneCall(t *testing.T) {
 		calls   int
 		lines   [4]string
 	}{
-		{"without an answer", doctext.ErrUnavailable, 1, [4]string{byLength("first "), byLength("second "), byLength(marker), byLength("third ")}},
-		{"with an answer", nil, 1, [4]string{whole("first "), whole("second "), byLength(marker), whole("third ")}},
-		{"once the answer is kept", nil, 0, [4]string{whole("first "), whole("second "), byLength(marker), whole("third ")}},
+		{"without an answer", doctext.ErrUnavailable, 1, [4]string{byLength("first "), byLength("second "), byLength(unlinkedByTheCodec), byLength("third ")}},
+		{"with an answer", nil, 1, [4]string{whole("first "), whole("second "), byLength(unlinkedByTheCodec), whole("third ")}},
+		{"once the answer is kept", nil, 0, [4]string{whole("first "), whole("second "), byLength(unlinkedByTheCodec), whole("third ")}},
 	} {
 		answer(read.failure)
 		page := apitest.GetMyReplies(t, handler, "alice", "")
@@ -245,5 +254,58 @@ func TestTheInboxCutsItsLinesWithTheCodecInOneCall(t *testing.T) {
 		if asked != read.calls {
 			t.Errorf("%s the page made %d calls, want %d", read.name, asked, read.calls)
 		}
+	}
+}
+
+func TestEachReadThatNamesItemsCutsTheNamesWithTheCodecInOneCall(t *testing.T) {
+	t.Parallel()
+	handler, answer := countedLines(t)
+	source := apitest.CreateInteractionIssue(t, handler, "TEST", "The comments", "A spec")
+	const limit = 240
+	for _, read := range []struct {
+		project, name, ellipsis string
+		path                    func(target, spec string, comments []string) string
+	}{
+		{"EDGES", "the edges into an issue", "", func(target, _ string, _ []string) string {
+			return "/api/v1/references?" + url.Values{"to": {"dispatch://" + target}}.Encode()
+		}},
+		{"CLOSED", "the references of an issue", "", func(target, _ string, _ []string) string {
+			return "/api/v1/issues/" + target + "/references"
+		}},
+		{"SUMMED", "the summary of an issue's references", "", func(target, _ string, _ []string) string {
+			return "/api/v2/issues/" + target + "/references"
+		}},
+		{"CITED", "the references of a document", "", func(_, spec string, _ []string) string {
+			return "/api/v1/artifacts/" + spec + "/references"
+		}},
+		{"AIMED", "the targets of references", "", func(_, _ string, comments []string) string {
+			return "/api/v1/reference-targets?" + url.Values{"ref": comments}.Encode()
+		}},
+		{"PERSON", "the page of a person", "…", func(string, string, []string) string { return "/api/v1/people/alice/nodes" }},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			target := apitest.CreateInteractionIssue(t, handler, read.project, read.name, "A spec")
+			lead := func(words string) string {
+				words = target.Key + " " + words + " "
+				return words + strings.Repeat("x", limit-len([]rune(read.ellipsis))-len("[the spe")-1-len(words)) + " "
+			}
+			link := "[the spec](dispatch://" + target.Key + "/spec) agrees."
+			var comments []string
+			for _, words := range []string{"linked", unlinkedByTheCodec} {
+				comment := apitest.CreateThreadComment(t, handler, source.Key, map[string]any{"body": lead(words) + link}, "alice")
+				comments = append(comments, "dispatch://"+source.Key+"/comment/"+comment.ID)
+			}
+			answer(nil)
+			path := read.path(target.Key, target.PrimaryArtifactID, comments)
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+			if calls := answer(nil); response.Code != http.StatusOK || calls != 1 {
+				t.Fatalf("GET %s: status=%d after %d calls, want 200 after one: %s", path, response.Code, calls, response.Body.String())
+			}
+			for _, name := range []string{strings.TrimSpace(lead("linked")) + read.ellipsis, lead(unlinkedByTheCodec) + "[the spe" + read.ellipsis} {
+				if !strings.Contains(response.Body.String(), strconv.Quote(name)) {
+					t.Errorf("GET %s shows no %q: %s", path, name, response.Body.String())
+				}
+			}
+		})
 	}
 }

@@ -273,14 +273,14 @@ func TestAnItemBlocksLinkReachesItsItem(t *testing.T) {
 	comment := insertIndexedItem(t, tx, ItemComment, "CORE-1", "Intro.\n\nSee dispatch://CORE/artifact/handbook-md.")
 	insertIndexedItem(t, tx, ItemComment, "CORE-1", "Cites dispatch://CORE-1/comment/"+comment+"#b-b2.")
 
-	references, err := Closure(ctx, tx, model.ServerReader, "CORE-1", text.Origins{})
+	references, err := Closure(ctx, tx, model.ServerReader, "CORE-1", text.Origins{}, nil)
 	if err != nil {
 		t.Fatalf("read closure: %v", err)
 	}
 	if want := []Member{documentMember(t, tx, handbook, model.ReferenceVia{Kind: "comment", ID: comment})}; !reflect.DeepEqual(references.Members, want) {
 		t.Errorf("closure = %#v; want %#v", references.Members, want)
 	}
-	citers, err := ReferencedBy(ctx, tx, model.ServerReader, handbook, text.Origins{})
+	citers, err := ReferencedBy(ctx, tx, model.ServerReader, handbook, text.Origins{}, nil)
 	if err != nil {
 		t.Fatalf("read referenced-by: %v", err)
 	}
@@ -313,7 +313,7 @@ func TestAnAskOptionsLinkJoinsItsIssuesClosure(t *testing.T) {
 		t.Fatalf("the ask holds %d refs rows of its own; the link is meant to be its option's alone", own)
 	}
 
-	references, err := Closure(ctx, tx, model.ServerReader, "CORE-1", text.Origins{})
+	references, err := Closure(ctx, tx, model.ServerReader, "CORE-1", text.Origins{}, nil)
 	if err != nil {
 		t.Fatalf("read closure: %v", err)
 	}

@@ -22,15 +22,6 @@ func itemExcerptWindowSQL(body string) string {
 	return `left(` + body + `, ` + strconv.Itoa(itemExcerptWindow) + `)`
 }
 
-func FirstLine(body string, origins text.Origins) (line string, piece bool) {
-	return FirstLineWithin(body, origins, FirstLineRunes)
-}
-
-func FirstLineWithin(body string, origins text.Origins, runes int) (line string, piece bool) {
-	cut := FirstLineCut(body, runes)
-	return cut.Head(origins), cut.Piece
-}
-
 // FirstLineCut is the first line of body, to cut to runes.
 func FirstLineCut(body string, runes int) mentions.Cut {
 	rest, mark := text.WithoutLeadingMark(body)
@@ -41,18 +32,17 @@ func FirstLineCut(body string, runes int) mentions.Cut {
 	return mentions.Cut{Text: body[:mark+len(line)], Limit: runes, Ellipsis: "…"}
 }
 
-func firstLineOfPiece(piece string, origins text.Origins) string {
-	return mentions.HeadRefsOfPiece(contracts.FirstNonEmptyLine(piece), FirstLineRunes, "…", origins)
-}
+func ItemExcerpt(body string, origins text.Origins) string { return itemCut(body).Head(origins) }
 
-func ItemExcerpt(body string, origins text.Origins) string {
-	return mentions.HeadRefs(body, excerptRunes, "", origins)
-}
+func itemCut(body string) mentions.Cut { return mentions.Cut{Text: body, Limit: excerptRunes} }
 
 func BlockExcerpt(markdown string, origins text.Origins) string {
-	return mentions.HeadRefsOfPiece(markdown, BlockExcerptRunes, "", origins)
+	return BlockCut(markdown).Head(origins)
 }
 
-func findingExcerpt(body string, origins text.Origins) string {
-	return mentions.HeadRefs(body, BlockExcerptRunes, "", origins)
+// BlockCut is the Markdown of a block, to cut to the length of a block's excerpt.
+func BlockCut(markdown string) mentions.Cut {
+	return mentions.Cut{Text: markdown, Limit: BlockExcerptRunes, Piece: true}
 }
+
+func findingCut(body string) mentions.Cut { return mentions.Cut{Text: body, Limit: BlockExcerptRunes} }

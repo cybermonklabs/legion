@@ -38,12 +38,14 @@ func NewDisplay(codec Codec, limits DisplayLimits) *Display {
 	return &Display{codec: codec, limits: limits, turns: make(displayTurns, limits.Calls)}
 }
 
-// DisplayReads is the reads of one answer. One goroutine uses it.
+// DisplayReads is the reads of one answer. One goroutine uses it. A nil DisplayReads reads with the
+// server's Go code.
 type DisplayReads struct {
-	display *Display
-	wait    time.Duration
-	bytes   int
-	ended   bool
+	display    *Display
+	wait       time.Duration
+	bytes      int
+	inSnapshot bool
+	ended      bool
 }
 
 // ForAnswer is the reads of one answer to a reader.
@@ -54,10 +56,18 @@ func (d *Display) ForAnswer() *DisplayReads {
 	return &DisplayReads{display: d, wait: d.limits.Wait, bytes: d.limits.Bytes}
 }
 
+// InSnapshot is ForAnswer for an answer that cuts its texts while its snapshot is open. Only such an
+// answer waits for the editor's own code with a database connection in its hands.
+func (d *Display) InSnapshot() *DisplayReads {
+	reads := d.ForAnswer()
+	reads.inSnapshot = true
+	return reads
+}
+
 // Heads cuts each of cuts to the head that a reader is shown, at a place no reference crosses
 // (mentions.HeadRefs). A text that nothing reads in time is cut by length alone.
 func (r *DisplayReads) Heads(ctx context.Context, cuts []mentions.Cut, origins text.Origins) []string {
-	if r.display == nil || r.display.codec.Writer() != EditorWriter {
+	if r == nil || r.display == nil || r.display.codec.Writer() != EditorWriter {
 		heads := make([]string, len(cuts))
 		for index, cut := range cuts {
 			heads[index] = cut.Head(origins)
