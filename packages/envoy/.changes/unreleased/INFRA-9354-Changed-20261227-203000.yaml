@@ -14,8 +14,8 @@ body: |-
   longer holds is kept again and no longer ends undelivered with reason `copy_gone`. Before, Dispatch
   kept a role's events again in any order. It now keeps them again in the order of their expiry
   notices. An event over the size limit is kept again with its payload left out, in its own place among
-  the role's events. Where Envoy refuses an event, and would refuse it again, the comment gives the
-  refusal, where the `role.undelivered` event said `expired`.
+  the role's events. Where Envoy refuses an event, and would refuse it again, the comment says so,
+  where the `role.undelivered` event said `expired`.
 time: 2026-12-27T20:30:00Z
 custom:
   Issue: INFRA-9354

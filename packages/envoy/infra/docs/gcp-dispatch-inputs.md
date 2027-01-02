@@ -264,10 +264,14 @@ any other value.
 then answers what Dispatch asks at `envoy`. It needs `natsAudience`: only the login that `natsAudience`
 gives the listener may read the list of private projects, and the endpoints do not start without that
 list. `clusterOnly` refuses both inputs.
-Turn them on in this order, each in an update of its own:
+Turn them on in this order. While the endpoints do not serve, each message to a session waits, so a stack
+where that matters takes steps 2 and 3 in two updates.
 
-1. Images of this stack's listener and of Dispatch that know both settings, and `legion-envoy` 95.0.0 or
-   later on every other listener that serves the hub's sessions, so that each writes presence records.
+1. Images of this stack's listener and of Dispatch that know both settings. The listener must be
+   `legion-envoy` 95.0.0 or later: at 82.0.0 it does not name the sessions that run without a registration,
+   which the agents list needs, and it takes 64 requests at once, too few for a broadcast to more than 64
+   sessions. Every other listener that serves the hub's sessions must write presence records, as 70.0.0
+   already does.
 2. `ownReplyInbox`, as above, and `dispatchEndpoints`. Wait until `dispatch_endpoints` on the listener's
    `/healthz` says that it serves them.
 3. `sessionDelivery: envoy`. The component does not check that the first two are done. An image that

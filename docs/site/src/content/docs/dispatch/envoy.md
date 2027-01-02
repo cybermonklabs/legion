@@ -1158,7 +1158,8 @@ Dispatch also stops retrying a role's copy 72 hours after its first try, before 
 That end writes the same comment.
 An event of the controller feed has no retry limit.
 The comment names the event and the role and says when Dispatch first tried to send it, or that the time is not known.
-It says when Dispatch stopped, why, and what to do.
+It says when Dispatch stopped and why.
+Where the event was not delivered, it asks the reader to tell the session that should hold the role, if the role needs to know of it.
 Where Envoy did not confirm whether a copy arrived, the comment says that Dispatch does not know whether the event reached the role.
 It is on the event's issue, or on the issue of the document the event is about, or on the project document.
 An event whose project document is deleted gets no comment, only a line in the server's log.
@@ -1178,6 +1179,8 @@ Where one of the tries may have arrived, the comment says that Dispatch does not
 Dispatch writes none for a post that was deleted, for a mention that an edit took out, and for a post whose later attempt is on its way or arrived.
 It also writes none where somebody who wrote the post, or asked for one of its tries, may not see a project that the role's name gives: only the server's log then tells that the post ended undelivered.
 A role of another project is not named in this comment either.
+Both comments give a reason only in Dispatch's own words, since a text of Envoy can name a session that not every reader may see.
+Where the server's log has more, the comment's last sentence says so, and gives the id of an event there.
 
 ### What a restored session gets
 

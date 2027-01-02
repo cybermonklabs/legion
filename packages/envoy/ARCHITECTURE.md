@@ -2164,6 +2164,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - `envoybus.RoleService` is Dispatch's client of Envoy's role service, on a NATS connection of its own.
   A process with the `worker` role opens it at `DISPATCH_ROLE_DELIVERY=service`, which is off by default: that role runs the outbox, and every role send leaves from there.
+  At `DISPATCH_SESSION_DELIVERY=envoy` a process with the `api` role opens it too, and both read there who holds a role: a listener names no holder to Dispatch of a role that the role service serves.
   It takes the `send` and `read` endpoints alone, refuses any other subject before it connects, and reads neither body.
   The role service answers under Dispatch's own reply prefix alone, so the client refuses an empty prefix.
   NATS acknowledges no subscription, so under a refused reply right a request would arrive and its answer never would.
@@ -2191,9 +2192,10 @@ The six share one module, which pins their dependency versions, and one image; t
   It learns that limit from its first connection, so a publish waits for the connection before it measures the copy.
 
 - `envoy.Direct` (`internal/dispatch/envoy`) is the `envoy.Directory` that reads sessions, ends follows and sends to one session through `envoybus.DispatchSessions` and `envoybus.Publisher`, where `envoy.Client` uses the listener's routes.
-  `TestBothDirectoriesGiveTheSameAnswers` asks a real listener both ways, and its two tables hold each call whose answers differ.
+  `TestBothDirectoriesGiveTheSameAnswers` asks a real listener both ways, and its two tables hold each of its calls whose answers differ.
   Besides, `Session` and `SessionsByID` leave out the roles, and `SessionIncludingStopped` leaves out the roles, the directory and where the session runs.
   No caller acts on one of these differences.
+  `Role`, which that test does not ask, differs where `Direct` asks the role service: for a holder that is gone, `Client` says that nobody holds the role, and `Direct` gives that session in the state `gone`, since its claim stands and a post that waits for the role can still come to it.
   It asks the endpoint, which probes the session, about each single session that its presence does not call live: a listener writes the presence record of each session that registers with it, so with no listener there every session at work would read as unresponsive, and Dispatch takes the claims of a session that is unresponsive for long.
   Its two lists, `Sessions` and `SessionsByID`, take the presence records as they are and do not probe these sessions.
   The endpoint that `Sessions` asks for the roles names every registered session once, and probes each one that has no registration.
@@ -2954,6 +2956,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A refusal ends only with a new life: a server that withdraws the grant also drops nats.go's own reply subscriptions, which only a new life sends again.
   So once a probe shows that the grant admits the inbox again, the type ends the connection and connects again.
   It also does so about every 30 seconds while a refusal lasts, because a server that signs clients in through a callout fixes their rights at the sign-in: there a probe stays refused after the grant has the inbox, until the next sign-in.
+  Where `DISPATCH_ROLE_DELIVERY` is `service` and `DISPATCH_SESSION_DELIVERY` is `envoy`, the outbox and the API ask the role service who holds a role, on that service's own connection: while it is silent, what goes to a role waits, and the publisher hold does not change.
 
 - Every send on the outbox's reply path asks its fence, `Connected()`, immediately before its write, and the fence is open only while the subscription is `ReplyConfirmed` in a life still current, so a grant withdrawn during a scan stops that scan's later sends, and after a reconnect nothing goes until the new life is confirmed.
   Of the outbox's readings, the gating probes, `/healthz` and `/readyz`, use `Status()` alone to decide readiness.
@@ -2993,7 +2996,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A read that cannot name what every event owes publishes no count at all, since a partial count reads as a smaller backlog.
   It reads the role claim first for a simple forward written by a session, and the holder's session only when that claim names the author.
   A comment's copy that waits behind its own mentions and a role no claim can name need full resolution.
-  A role bucket that does not answer hides every count while an unsent event needs it, and none otherwise.
+  A role bucket that does not answer hides every count while an unsent event needs it, and none otherwise, and so does the role service where the outbox reads the claims there.
   A claim read that the bus refuses leaves the role forward and a copy waiting on a pending role mention owed, as it does for the publisher.
   A complete count omits string bodies only in its own event-row projection and builds validated routing metadata through the publisher's shared envelope helper; published payloads and the ordered oldest-item read retain every body.
   That projection loads each stored payload once, by an empty-path extraction inside the row's one-row lateral read, since each JSON operator on the stored column would load a large body again.
@@ -3821,7 +3824,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A session whose record the copy lacks for that cause is not taken for an ended one, so a role stays with it (`session.SessionRegistry.RefreshNewestFromLeader`).
   A role whose claim the copy lacks for that cause is not granted to another process of its holder's session by the claim's age (`store.Registry.RoleClaimUnread`).
   A registration is refused with 503 while the leader cannot read the session's interest row, and it still renews the session's entry, so the session stays live and keeps its roles (`edgeTopicHold.renewThroughOutage`).
-  A known-session row that the copy keeps for such a record can be older than the record, so it shows the session to no caller from whom a session may be hidden: a lookup of the session answers 503, and a list leaves it out (`session.KnownLook.Unread`).
+  A known-session row that the copy keeps for such a record can be older than the record, so it shows the session to no caller from whom a session may be hidden: a lookup of the session answers 503, and a list leaves it out.
+  The listener asks whether a record is such a one each time it reads the row, and not once for a whole list, since the copy can find the damage while the list runs (`session.KnownLook.Lookup`).
   A caller who may see every session gets the old row.
   Beside an interest row whose record the leader cannot read, every CI delivery counts as followed, so its receipt and its reference are published (`store.Registry.CaughtUpInterest`).
   No chunks are collected beside such a record, since another server can still hold it whole, and the copy of the role leases names its role with a value that nobody can decode.
@@ -3944,6 +3948,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A stopped session's followed-topic wake uses its last recorded projects without the refused ones, whatever the age of their check, so a member can be woken to register again.
   A stopped session whose last credential was no broker token, or of which nothing is recorded, is woken as a running one without a token is given its mail: by public projects alone.
   An unknown private list or unreadable stopped-session scope postpones an undecidable wake until redelivery; the original message remains in the session's consumer.
+  A known-session record that the stream's leader lists and cannot read counts as unreadable here too, since the row that the listener holds may be older.
   The listener beside Dispatch raises no followed-topic wake; shared listeners see the stopped rows and judge them with their private lists.
 
 - A listener that is neither an edge nor a host's (`ENVOY_LISTENER_ROLE=host`) writes a takeover record before it frees a role that it serves and that nobody then holds: in a release, in a registration that releases a role, and in a pass of the role claim reaper (`recordFreedRoles`, `cmd/listener/role_release_record.go`, and `store.Registry.BeforeRolesAreFreed`).
@@ -5105,10 +5110,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A removal that took nothing answers an empty list, and logs a failed write of that record as the route does.
   It does so too where it cannot read whether a Legion agent runs under the target's session, where the route goes on as if none did.
   Both paths make one decision (`decideSend`): a session with no entry whose plugin answers the relay probe is neither handed off nor woken, and a failed probe of it refuses the send.
-  The resolve has no word for a standing entry whose relay subject has no responder: it answers `connected`, as Dispatch reads the route's empty state, and `stopped` where the request asks for a connected session alone.
+  The resolve has no word for a standing entry whose relay subject has no responder: it answers `connected`, as Dispatch reads the route's empty state, and `stopped` where the request asks for a connected session alone and the message is not stored.
   Silence on that subject leaves the entry `connected` on both paths.
   Before it acts, the resolve looks for a message that is stored under the send's key, as the route does for a keyed send.
   A stored hand-off is answered `handed_off`, and beside a stored copy for the session the resolve hands nothing off.
+  Its answer says `stored` in both cases, and Dispatch then stores nothing again and counts the message as sent.
   It wakes the agent of a stopped session beside such a copy, as the route does: the listener may have handled the copy while the session still ran, and then nothing else tells the agent of it.
   The resolve stores its own hand-off under that key too, so a repeat on either path finds it.
   A resolve whose hand-off the stream may hold answers the reason `maybe_stored`, also after a panic, so that Dispatch never takes a lost answer for a message that went nowhere.

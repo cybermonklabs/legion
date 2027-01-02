@@ -68,7 +68,7 @@ func (d *Direct) send(ctx context.Context, input SendInput) (SendResult, error) 
 	if err != nil {
 		return SendResult{}, d.resolveFailure(asked, err)
 	}
-	result := SendResult{EnvelopeID: item.EventID, Recipient: input.TargetSession}
+	result := SendResult{EnvelopeID: item.EventID, Recipient: input.TargetSession, Duplicate: answer.Stored}
 	switch answer.Outcome {
 	case listenerwire.DispatchOutcomeHandedOff:
 		return result, nil
@@ -79,9 +79,13 @@ func (d *Direct) send(ctx context.Context, input SendInput) (SendResult, error) 
 	case listenerwire.DispatchOutcomeOutsideProjects:
 		return SendResult{}, ErrOutsideProjects
 	case listenerwire.DispatchOutcomeStopped:
-		if input.ConnectedOnly {
+		if input.ConnectedOnly && !answer.Stored {
 			return SendResult{}, errSessionStopped
 		}
+	}
+	result.State = answer.Outcome
+	if answer.Stored {
+		return result, nil
 	}
 	if input.limitPassed() {
 		return SendResult{}, ErrSendLimit
@@ -90,7 +94,7 @@ func (d *Direct) send(ctx context.Context, input SendInput) (SendResult, error) 
 	if err != nil {
 		return SendResult{}, storeFailure(asked, err)
 	}
-	result.State, result.Duplicate = answer.Outcome, ack.Duplicate
+	result.Duplicate = ack.Duplicate
 	return result, nil
 }
 

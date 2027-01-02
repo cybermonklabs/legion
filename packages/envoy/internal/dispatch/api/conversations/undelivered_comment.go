@@ -70,7 +70,7 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 	}
 	told := rolesend.UndeliveredSend{
 		What: sent.what, Role: end.Role, Arrival: end.Known.Arrival,
-		Began: sent.began, Stopped: sent.stopped,
+		Began: sent.began, Stopped: sent.stopped, EventID: end.EventID,
 	}
 	if end.Known.Own {
 		told.Reason = end.Known.Why

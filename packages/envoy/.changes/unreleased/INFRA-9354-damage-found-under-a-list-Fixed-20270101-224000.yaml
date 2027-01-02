@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A list no longer shows a private session by an old record where the listener finds the damaged new one while
+  the list runs. The listener judged a whole list of sessions or interests by the damaged records that it knew
+  of when the list began. Where a session's registration in a private project ended under the list, and the
+  listener found in the same moment that it cannot read the session's new record, the list could show the
+  session's id and topics to callers who may not see the project. The listener now asks at each session whether
+  it can read the newest record, and leaves the session out of the list where it cannot.
+time: 2027-01-01T22:40:00Z
+custom:
+  Issue: INFRA-9354

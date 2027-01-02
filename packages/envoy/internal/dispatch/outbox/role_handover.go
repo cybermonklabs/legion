@@ -372,10 +372,10 @@ type KeptLaneReader interface {
 // its caller's ctx. The wrapper reads the outbox's clock for each call and shows a deadline to
 // nats.go even when the clock's own context has none. With no bus window clock, the stored-message
 // flush still waits out its deadline rather than stopping on cancellation (bus confirmFlushed).
-// Without a bound on the call, that deadline would default to storedMessageWait (10 s). The
-// role and session buckets need no such bound, since each of their reads honours ctx and is
-// bounded at readTimeout in internal/roles, and nor does a keep, whose answer a pass reads within
-// its ctx (awaitAnswer).
+// Without a bound on the call, that deadline would default to storedMessageWait (10 s). The reads of
+// a role's claim and of its holder need no such bound, since each honours ctx and has one of its own
+// (readTimeout in internal/roles, and CallWindow in internal/dispatch/envoy where the role service is
+// asked), and nor does a keep, whose answer a pass reads within its ctx (awaitAnswer).
 type boundedKeptLanes struct {
 	reader KeptLaneReader
 	clock  *timerClock

@@ -187,9 +187,10 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, records session.Kn
 	entries := map[string]session.SessionEntry{}
 	probed := make([]string, 0, len(gone))
 	for _, row := range gone {
-		record, shown, err := knownRecordOf(records, row.SessionID)
+		read, err := knownRecordOf(records, row.SessionID)
+		record, shown := read.Record, read.Held
 		if shown {
-			record, shown, _, err = hold.shownRecord(records, row.SessionID, row.SessionEntry, record, true)
+			record, shown, _, err = hold.shownRecord(records, row.SessionID, row.SessionEntry, read)
 		}
 		if query.IDs == nil && errors.Is(err, errRecordUnread) {
 			continue
@@ -243,11 +244,11 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, records session.Kn
 			continue
 		}
 		hidden, err := hold.hidesSession(d.sessions, d.known, id)
+		if hidden || query.IDs == nil && errors.Is(err, errRecordUnread) {
+			continue
+		}
 		if err != nil {
 			return nil, err
-		}
-		if hidden {
-			continue
 		}
 		if verdict == sessionUnread {
 			return nil, &sessionUnreadError{sessionID: id, err: errs[i]}
@@ -406,12 +407,16 @@ func (d *listenerDeps) shownSessionEntry(ctx context.Context, r *http.Request, s
 	return read, readState, err
 }
 
-func knownRecordOf(records session.KnownLook, sessionID string) (session.KnownSession, bool, error) {
-	record, recorded, err := records.Lookup(sessionID)
-	if neverOpened := errors.Is(err, session.ErrKnownSessionsUnavailable) && !errors.Is(err, kvwatch.ErrRefilling); neverOpened {
+func knownNeverOpened(err error) bool {
+	return errors.Is(err, session.ErrKnownSessionsUnavailable) && !errors.Is(err, kvwatch.ErrRefilling)
+}
+
+func knownRecordOf(records session.KnownLook, sessionID string) (session.KnownRead, error) {
+	read, err := records.Lookup(sessionID)
+	if knownNeverOpened(err) {
 		err = nil
 	}
-	return record, recorded, err
+	return read, err
 }
 
 func (d *listenerDeps) soughtAway(ctx context.Context, hold *privateHold, sessionID string, entry session.SessionEntry, state session.State, err error, away nativeRecipient) (soughtSession, error) {
@@ -464,8 +469,8 @@ func (d *listenerDeps) sought(hold *privateHold, sessionID string, entry session
 	if !errors.Is(err, nats.ErrKeyNotFound) {
 		return soughtSession{}, err
 	}
-	known, recorded, recordErr := knownRecordOf(records, sessionID)
-	known, shown, hidden, hideErr := hold.shownRecord(records, sessionID, entry, known, recorded)
+	read, recordErr := knownRecordOf(records, sessionID)
+	known, shown, hidden, hideErr := hold.shownRecord(records, sessionID, entry, read)
 	switch {
 	case hidden:
 		return unseenSession(errHidden), err

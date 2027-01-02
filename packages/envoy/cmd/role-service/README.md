@@ -331,10 +331,10 @@ A record serves for 10 seconds from the moment its read was sent.
 
 - While both buckets are gone and a group is on the service, start no listener again and roll none out: a listener that starts then finds a hub without a role service, and serves every role itself.
 
-- A Dispatch has to ask this service itself before a group moves.
+- A Dispatch has to ask this service itself before a group moves, which takes two settings together.
   `DISPATCH_ROLE_DELIVERY=service` makes it send its comments, messages and events for a role here.
-  Its question who holds a role still goes to a listener.
-  At a listener it hears "try again" for a role that the listener does not serve, which counts under the cause `dispatch_through_listener`.
+  `DISPATCH_SESSION_DELIVERY=envoy` beside it makes it ask here too who holds a role.
+  Without the second it asks a listener, where it hears "try again" for a role that the listener does not serve, which counts under the cause `dispatch_through_listener`.
   The listener's list of all sessions answers Dispatch as before, with the roles that the listener serves.
 
 - `keep: false`, `keep_for` and a claim's `if_claim_revision` have no meaning here: for a role of this service the listener refuses them with `400` and names the field.
