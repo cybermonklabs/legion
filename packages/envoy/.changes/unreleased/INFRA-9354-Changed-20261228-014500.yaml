@@ -8,8 +8,9 @@ body: |-
   the message reached the role. Before, only the message's own delivery line said that it had failed.
 
   This comment, and the one about an event that no session of a role took, no longer names a role of
-  another project than the issue's or document's, nor an event about an issue of another project. It
-  says that the details are in the server's log, whose line has the role, the event's id and the reason.
+  another project than the issue's or document's, nor an event about an issue of another project. Of
+  such an event it says that the details are in the server's log, whose line has the role, the event's
+  id and the reason.
 
   Where an earlier try of a message to a role may have arrived, its delivery line now keeps saying so,
   whatever a later try hears.

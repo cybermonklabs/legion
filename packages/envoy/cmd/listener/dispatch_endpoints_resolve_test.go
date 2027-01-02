@@ -19,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
@@ -60,6 +61,11 @@ func (rig *endpointsRig) requireOutcome(t *testing.T, what string, fields map[st
 	if got := rig.resolve(t, fields); got["outcome"] != outcome {
 		t.Fatalf("%s is answered %v, want %s", what, got, outcome)
 	}
+}
+
+func (rig *endpointsRig) requireRepeat(t *testing.T, what string, fields map[string]any, outcome string) {
+	t.Helper()
+	requireSameJSON(t, what, rig.resolve(t, fields), map[string]any{"outcome": outcome, "stored": true})
 }
 
 func (rig *endpointsRig) standIn(t *testing.T, sessionID string) *sessionStandIn {
@@ -1161,7 +1167,7 @@ func TestTheResolveHandsOffNoMessageThatIsStoredAlready(t *testing.T) {
 					sent := send(t, row.target(t), row.project)
 					store(t, sent, sent.item)
 					for _, what := range []string{"its repeat", "its second repeat"} {
-						rig.requireOutcome(t, what, request(sent, connectedOnly), stopped)
+						rig.requireRepeat(t, what, request(sent, connectedOnly), stopped)
 					}
 					requireWokenAlone(t, sent.sessionID)
 				})
@@ -1181,7 +1187,7 @@ func TestTheResolveHandsOffNoMessageThatIsStoredAlready(t *testing.T) {
 	t.Run("a copy for a running session that takes no mode, connected_only", func(t *testing.T) {
 		sent := send(t, undeclared, "")
 		store(t, sent, sent.item)
-		rig.requireOutcome(t, "its repeat", request(sent, true), listenerwire.DispatchOutcomeConnected)
+		rig.requireRepeat(t, "its repeat", request(sent, true), listenerwire.DispatchOutcomeConnected)
 		if answer, duplicate := route(t, sent, map[string]any{"connected_only": true}); answer.status != http.StatusOK || answer.State != sessionStateConnected || !duplicate {
 			t.Errorf("control: the route answers the same repeat %d %s, want 200 connected for the stored copy", answer.status, answer.raw)
 		}
@@ -1190,7 +1196,7 @@ func TestTheResolveHandsOffNoMessageThatIsStoredAlready(t *testing.T) {
 	t.Run("a copy that is stored between the lookup and the hand-off", func(t *testing.T) {
 		sent := send(t, recordedAgent(t), "")
 		betweenReads.Store(&sent)
-		rig.requireOutcome(t, "the send", request(sent, false), stopped)
+		rig.requireRepeat(t, "the send", request(sent, false), stopped)
 		if betweenReads.Load() != nil {
 			t.Error("control: the resolve reached no hand-off, so no copy was stored between")
 		}
@@ -1218,10 +1224,10 @@ func TestTheResolveHandsOffNoMessageThatIsStoredAlready(t *testing.T) {
 				rig.requireOutcome(t, "the send", request(sent, false), handedOff)
 			}
 			rig.requireHandoffs(t, sent.sessionID, 1)
-			rig.requireOutcome(t, "its repeat while the session is stopped", request(sent, false), handedOff)
+			rig.requireRepeat(t, "its repeat while the session is stopped", request(sent, false), handedOff)
 			rig.requireHandoffs(t, sent.sessionID, 1)
 			rig.register(t, sent.sessionID, deliveryModes(nil))
-			rig.requireOutcome(t, "its repeat", request(sent, false), handedOff)
+			rig.requireRepeat(t, "its repeat", request(sent, false), handedOff)
 			if answer, duplicate := route(t, sent, nil); answer.status != http.StatusOK || answer.RecipientState != string(session.Gone) || !duplicate {
 				t.Errorf("the route answers the repeat %d %s, want 200 for the stored hand-off", answer.status, answer.raw)
 			}
@@ -1277,7 +1283,7 @@ func TestTheResolveWakesAtTheRepeatOfAMessageHandledWhileTheSessionRan(t *testin
 			if err := presence.End(testwait.Context(t), rig.harness.client.Conn, sessionID, process); err != nil {
 				t.Fatalf("end the presence of %s: %v", sessionID, err)
 			}
-			rig.requireOutcome(t, "its repeat once the session stopped", send, listenerwire.DispatchOutcomeStopped)
+			rig.requireRepeat(t, "its repeat once the session stopped", send, listenerwire.DispatchOutcomeStopped)
 			rig.requireOneWake(t, sessionID, words)
 			rig.requireHandoffs(t, sessionID, 0)
 		})
@@ -1324,6 +1330,33 @@ func TestAResolvedHandOffThatTheStreamMayHoldSaysSo(t *testing.T) {
 				t.Errorf("the route answers the same send %d %s, want it to say %s: %t", routed.status, routed.raw, listenerwire.CodeMaybeStored, doubt)
 			}
 		})
+	}
+}
+
+func TestTheResolveIsUnavailableWhereItsLookForAStoredMessageIsNotAnswered(t *testing.T) {
+	t.Parallel()
+	const running = "ses_unanswered_look"
+	rig := newEndpointsRig(t)
+	rig.register(t, running, deliveryModes(nil))
+	rig.standIn(t, running)
+	relay, held := startListenerRelay(t, rig.url), clocktest.New(time.Unix(0, 0))
+	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), answeredRequests(t), bus.WithPublishAcknowledgementClock(held))
+	if err != nil {
+		t.Fatalf("connect the listener through the relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	rig.deps.client = client
+	item := dispatchItem(running)
+	relay.arm(" "+bus.ExceptionTopicPrefix+item.Topic+" ", 1)
+	request := endpointRequest(t, "req-1", resolveRequest(item, running))
+	answered := make(chan endpointCall, 1)
+	go func() {
+		answered <- serveDispatchEndpoint(testwait.Context(t), rig.deps, rig.harness.config.logger, newEndpointCall(native.DispatchEndpointSendsResolve, request), request)
+	}()
+	testwait.Receive(t, "the relay to hold the look", relay.swallowed)
+	held.Advance(bus.PublishBound)
+	if call := testwait.Receive(t, "the resolve to end", answered); call.outcome != listenerwire.DispatchOutcomeUnavailable || call.reason != listenerwire.DispatchUnavailableFailed {
+		t.Fatalf("the send is answered %s %s (%s), want %s with the reason %s", call.outcome, call.reason, call.failure, listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableFailed)
 	}
 }
 
