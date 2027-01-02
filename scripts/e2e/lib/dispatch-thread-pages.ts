@@ -695,9 +695,11 @@ async function weigh(probe: Probe, issue: string): Promise<void> {
   const issueRead = await send(probe, `/api/v1/issues/${encodeURIComponent(issue)}`, {
     trees: true,
   });
-  const events = await send(probe, issuePath(issue, "events?order=desc&limit=200"), {
-    trees: true,
-  });
+  const events = await send(
+    probe,
+    `/api/v2/issues/${encodeURIComponent(issue)}/events?sort=-seq&limit=200`,
+    { trees: true }
+  );
   write({
     step: "weigh",
     issue,

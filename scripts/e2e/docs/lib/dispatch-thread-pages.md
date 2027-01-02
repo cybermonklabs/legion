@@ -31,7 +31,7 @@ A thread whose root the issue's daemon wrote, `legion-daemon:` and the issue's p
 
 The weigh reads, on each `--weigh` issue, All's first pages, `comments?order=activity&person=in` and `asks?order=activity&thread=1`, with `Dispatch-Trees: 1`.
 It requires each to hold `threads`, `before` and `remaining` and no other member, and each row to equal the row R2 builds for its thread from the lists read with the same header, but for `last_activity_at`.
-It prints each page's bytes, and their total against R7's 630,000 bytes as a measurement that fails nothing (`over_bound`), beside the bytes of `GET /api/v1/issues/{key}` and `GET /api/v1/issues/{key}/events?order=desc&limit=200` read with the same header.
+It prints each page's bytes, and their total against R7's 630,000 bytes as a measurement that fails nothing (`over_bound`), beside the bytes of `GET /api/v1/issues/{key}` and `GET /api/v2/issues/{key}/events?sort=-seq&limit=200` read with the same header.
 
 The walk and the weigh judge each read against the issue's lists read before the step's reads of that issue and again after them, and only where the two agree, since a busy issue gets writes while it is read.
 The two agree for a walk where they select the same threads, and for a page where they give its threads the same rows.
