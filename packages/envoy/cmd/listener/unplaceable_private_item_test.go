@@ -162,20 +162,23 @@ func TestARecordOnAPrivateSubjectGoesToNoDaemonWithOrWithoutAList(t *testing.T) 
 	public := bus.SessionMessage{Subject: publicSubject, Data: dispatchEventFrame(t, "PRIV", "plan.recorded", map[string]string{"body": "public"}, publicSubject, "")}
 	for _, row := range []struct {
 		name      string
-		private   *privateProjects
+		listed    bool
 		record    bus.SessionMessage
 		handedOff uint64
 	}{
-		{"a private record, no list", nil, private, 0},
-		{"a private record, a list without its project", listedCopy(), private, 0},
-		{"control: the same record on its public subject, no list", nil, public, 1},
+		{"a private record, no list", false, private, 0},
+		{"a private record, a list without its project", true, private, 0},
+		{"control: the same record on its public subject, no list", false, public, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			harness := unplaceableHarness(t)
 			acks := watchHarnessAcks(t)
 			cfg := harness.config
-			cfg.private = row.private
+			cfg.private = nil
+			if row.listed {
+				cfg.private = listedCopy()
+			}
 			withLegionAgent(t, &listenerDeps{client: harness.client, registry: harness.registry, sessions: harness.sessions, delivery: &cfg},
 				legionAgentEntry(target, "INFRA-204", "implementer"))
 			var item contracts.Envelope
