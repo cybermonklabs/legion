@@ -147,6 +147,7 @@ go_test(
         "item_facts_test.go",
         "jit_test.go",
         "keyless_rows_test.go",
+        "migrate_test.go",
         "owable_indexes_test.go",
         "owner_function_indexes_test.go",
         "parallel_functions_test.go",

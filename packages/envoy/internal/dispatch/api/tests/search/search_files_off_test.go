@@ -65,6 +65,8 @@ func TestASearchWithFileSearchOffLeavesOutTheFilesOfTheSearchTable(t *testing.T)
 		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
 		select id, 1, '\x', 'text/plain', 0, '', '[]' from made`, files)
 	apitest.SeedExec(t, database, "the files' text", `update file_text set state = 'text', text = 'garnet tidewater garnet tidewater 471147114711'`)
+	apitest.SeedExec(t, database, "a file that references an issue", `insert into refs (from_kind, from_id, to_kind, to_id)
+		select 'artifact', id::text, 'issue', 'HOME-1' from artifacts where slug = 'upload-1'`)
 	apitest.DrainSearchItems(t, t.Context(), database)
 	spillSearchIndexes(t, database)
 
@@ -93,6 +95,7 @@ func TestASearchWithFileSearchOffLeavesOutTheFilesOfTheSearchTable(t *testing.T)
 		"words that no item holds together":  "q=garnet+basilisk&keywords_only=true",
 		"by meaning and words":               "q=garnet+tidewater",
 		"by meaning and words, in a project": "q=garnet+tidewater&project=HOME",
+		"an issue's key alone":               "q=HOME-1",
 	}
 	type asked struct{ server, search string }
 	type answer struct {

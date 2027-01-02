@@ -443,6 +443,10 @@ export const SETTLED_DELIVERY_STATES = [
 
 export type SettledDeliveryState = (typeof SETTLED_DELIVERY_STATES)[number];
 
+export const WRITE_RECEIPTS = ["pending", "unconfirmed", "written", "not_written"] as const;
+
+export type WriteReceipt = (typeof WRITE_RECEIPTS)[number];
+
 /**
  * The most sessions one broadcast sends to (`POST /api/v2/broadcasts`'s `session_ids`, after the
  * duplicates are dropped). A runaway guard, not a product limit: selection is a human ticking
@@ -930,6 +934,19 @@ export const SEARCH_BROADENED_NOTICE =
 export function searchWordsLeftOutNotice(count: number): string {
   const left = count === 1 ? "1 word was" : `${count} words were`;
   return `This search has too many different words, so ${left} left out of the keyword search. Items that match only what was left out can be missing from the results and the count.`;
+}
+
+/** The line a client shows beside the results of a search that reads uploaded files
+ *  (`file_bytes_searched` of the answer), an empty result too. The dashboard and
+ *  `dispatch search` word it once, here. */
+export function searchedFilesNotice(bytes: number): string {
+  return `Only the first ${bytes / 1024} KiB of an uploaded file is searched, so words further back are not found.`;
+}
+
+/** The line a client shows at a hit in a file that is longer than what a search reads of it
+ *  (`file_bytes_searched` of the hit). */
+export function searchedFileHitNotice(bytes: number): string {
+  return `Only the first ${bytes / 1024} KiB of this file is searched.`;
 }
 
 /** The members `GET /api/v1/search` carried before `GET /api/v1/search/results` was added.

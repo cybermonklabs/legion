@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An agent whose pod and disk end in the middle of a turn is told that the turn was interrupted, and
+  goes on with it on the new disk. Before, the daemon left that to the launcher, whose record of the
+  turn was on the lost disk, so nobody told the agent, and an architect could stay idle.
+time: 2027-01-02T07:00:00Z
+custom:
+  Issue: INFRA-8609

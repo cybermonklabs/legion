@@ -130,6 +130,18 @@ func SearchConditionMetForTest(p SearchParameters, engine searchEngine, most int
 
 func SearchParametersLookedRowsForTest(v *SearchParameters) *int { return &v.lookedRows }
 
+func SearchConditionRowsForTest(ctx context.Context, tx pgx.Tx, p SearchParameters, engine searchEngine) (kinds, items []string, matched *int64, err error) {
+	found, err := p.conditionRows(ctx, tx, engine, searchBM25Narrow, nil, p.boundClock().Now().Add(SearchStatementBoundForAPI))
+	return found.kinds, found.items, found.matched, err
+}
+
+func SearchConditionOfKindForTest(p SearchParameters, engine searchEngine, kind int, most int64) (settings []string, statement string, arguments []any) {
+	arguments = append(searchBM25CountArguments(p, engine), most)
+	return searchConditionScan, searchConditionOfKindSQL(p.rowScope(), searchBM25ReadParams(p.conditionWindow()), kind), arguments
+}
+
+var SearchConditionKindsReadForTest = searchConditionKindsRead
+
 const SearchEngineReadingForTest = searchEngineReadingSQL
 
 var ServerSearchKeywordListsForTest = func(s *core.Server, ctx apicontext.Context, read apistore.SearchRead) SearchKeywordLists {
@@ -212,6 +224,11 @@ func (pair *searchStatements) textsForTest() (reads, keywordPages, meaningPages 
 		}
 	}
 	return reads, keywordPages, meaningPages
+}
+
+func SearchReferencesTextsForTest() []string {
+	statements := searchReferencesByScope[searchOneProject]()
+	return []string{statements.issue, statements.items, searchReferencesPage}
 }
 
 var SearchAsOfEditedAtForTest = searchAsOfEditedAt
@@ -529,6 +546,8 @@ const SearchStepMeaningSlotForTest = searchStepMeaningSlot
 const SearchStepNumnodeForTest = searchStepNumnode
 
 const SearchStepPostMarksForTest = searchStepPostMarks
+
+const SearchStepReferencesForTest = searchStepReferences
 
 const SearchStepStatementForTest = searchStepStatement
 
@@ -950,7 +969,7 @@ var ServerMeaningGraphKindOfForTest = func(s *core.Server, arm *meaningVectorArm
 	return Of(s).meaningGraphKindOf(arm)
 }
 
-var ServerMeaningVectorArmsFillForTest = func(s *core.Server, ctx apicontext.Context, q apistore.Queryer, asked bool) core.FillState {
+var ServerMeaningVectorArmsFillForTest = func(s *core.Server, ctx apicontext.Context, q apistore.Queryer, asked core.MeaningVectorArms) core.FillState {
 	return Of(s).meaningVectorArmsFill(ctx, q, asked)
 }
 
