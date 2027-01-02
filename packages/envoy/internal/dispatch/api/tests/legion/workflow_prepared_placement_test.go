@@ -646,7 +646,7 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 			confirm := func(step string, accepted bool) {
 				t.Helper()
 				if !accepted {
-					apitest.RequireRefusedNaming(t, step, ask(), http.StatusConflict, conflict)
+					apitest.RequireRefused(t, ask(), http.StatusConflict, conflict)
 					return
 				}
 				response := apitest.WantStatus(t, step, ask(), http.StatusOK)
@@ -713,7 +713,7 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 			expectPending := func(step string) {
 				t.Helper()
 				answer := submit(key)
-				apitest.RequireRefusedNaming(t, step, answer, http.StatusServiceUnavailable, pending)
+				apitest.RequireRefused(t, answer, http.StatusServiceUnavailable, pending)
 				if apitest.Replayed(answer) {
 					t.Fatalf("%s replayed an earlier refusal", step)
 				}
