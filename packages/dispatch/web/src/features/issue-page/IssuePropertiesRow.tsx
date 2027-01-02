@@ -216,6 +216,13 @@ export function HeaderLabels({
       frameFit = next;
       flushSync(() => setFit(next));
     };
+    // A render here would observe the root inside the observer's delivery, and the browser
+    // defers that with a loop error; the classes hide this frame until React draws the reset.
+    const readAgain = () => {
+      element.classList.add("invisible");
+      count.current?.classList.add("invisible");
+      setFit(null);
+    };
     const observer = new ResizeObserver((entries) => {
       const reading = owed.current;
       if (reading === null) {
@@ -223,7 +230,7 @@ export function HeaderLabels({
           const now = element.getBoundingClientRect().width;
           if (now === width) return;
           width = now;
-          flushSync(() => setFit(null));
+          readAgain();
           return;
         }
         const entry = entries.find((entry) => entry.target === element);
@@ -251,7 +258,7 @@ export function HeaderLabels({
         if (shown >= frameFit.shown && countStays) return;
         rereadingOwed = true;
         frameFit = null;
-        flushSync(() => setFit(null));
+        readAgain();
         return;
       }
       owed.current = null;
@@ -271,7 +278,6 @@ export function HeaderLabels({
     sizes.current = observer;
     observer.observe(element);
     const fonts = "fonts" in document ? document.fonts : undefined;
-    const readAgain = () => flushSync(() => setFit(null));
     fonts?.addEventListener("loadingdone", readAgain);
     return () => {
       sizes.current = null;

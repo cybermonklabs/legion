@@ -3760,7 +3760,6 @@ test("a narrower line hides the labels in the frame that tells the width, so no 
   const room = { width: 480 };
   const layout = layOutLabels(room);
   const host = labelLine();
-  const errors = spyOn(console, "error");
   try {
     const box = host.draw(TWENTY_LABELS);
     sizes.resize(box);
@@ -3775,10 +3774,7 @@ test("a narrower line hides the labels in the frame that tells the width, so no 
     let drawnInThatFrame = "";
     // act holds the work React schedules for a later task until its end, as a frame does until it is drawn.
     sizes.resize(box, () => {
-      const drawn = labelsDrawn(room.width);
-      drawnInThatFrame = box.classList.contains("invisible")
-        ? "hidden while the labels are read"
-        : `${drawn.shown.length - drawn.hidden.length} drawn whole, count ${drawn.count}`;
+      drawnInThatFrame = lookInTheFrame(box, labelsDrawn(room.width));
     });
     expect(drawnInThatFrame, "the frame that tells the narrower width").toBe(
       "hidden while the labels are read"
@@ -3789,9 +3785,8 @@ test("a narrower line hides the labels in the frame that tells the width, so no 
       hidden: [],
       shown: TWENTY_LABELS.slice(0, 1),
     });
-    expect(errors.mock.calls.flat().map(String).join("\n")).not.toContain("flushSync");
+    expect(sizes.deferred(), "observations the browser defers to a later frame").toEqual([]);
   } finally {
-    errors.mockRestore();
     host.unmount();
     layout.restore();
     sizes.restore();
@@ -3806,7 +3801,6 @@ test("a typeface that loads hides the labels in the frame of its loadingdone, so
   const room: { width: number; character: number } = { width: 480, character: LINE.character };
   const layout = layOutLabels(room);
   const host = labelLine();
-  const errors = spyOn(console, "error");
   try {
     const box = host.draw(TWENTY_LABELS);
     sizes.resize(box);
@@ -3821,10 +3815,7 @@ test("a typeface that loads hides the labels in the frame of its loadingdone, so
     let drawnInThatFrame = "";
     act(() => {
       fonts.dispatchEvent(new Event("loadingdone"));
-      const drawn = labelsDrawn(room.width, 0, room.character);
-      drawnInThatFrame = box.classList.contains("invisible")
-        ? "hidden while the labels are read"
-        : `${drawn.shown.length - drawn.hidden.length} drawn whole, count ${drawn.count}`;
+      drawnInThatFrame = lookInTheFrame(box, labelsDrawn(room.width, 0, room.character));
     });
     expect(drawnInThatFrame, "the frame of the typeface's loadingdone").toBe(
       "hidden while the labels are read"
@@ -3837,9 +3828,8 @@ test("a typeface that loads hides the labels in the frame of its loadingdone, so
       count: `+${left} ${left === 1 ? CONTROL_LABELS.labels_left_one : CONTROL_LABELS.labels_left_many}`,
       hidden: [],
     });
-    expect(errors.mock.calls.flat().map(String).join("\n")).not.toContain("flushSync");
+    expect(sizes.deferred(), "observations the browser defers to a later frame").toEqual([]);
   } finally {
-    errors.mockRestore();
     host.unmount();
     layout.restore();
     sizes.restore();
@@ -3848,9 +3838,19 @@ test("a typeface that loads hides the labels in the frame of its loadingdone, so
   }
 });
 
+function lookInTheFrame(box: HTMLElement, drawn: DrawnLabels): string {
+  const count = screen.queryByTestId("issue-labels-left");
+  if (box.classList.contains("invisible") && count?.classList.contains("invisible") !== false) {
+    return "hidden while the labels are read";
+  }
+  return `${drawn.shown.length - drawn.hidden.length} drawn whole, count ${drawn.count}`;
+}
+
 function installLabelResizeObserver(reportFreshInFrame = false) {
   const original = globalThis.ResizeObserver;
   const live = new Set<ObserverStub>();
+  const deferred: string[] = [];
+  let delivering: number | undefined;
 
   class ObserverStub implements ResizeObserver {
     readonly targets = new Map<Element, boolean>();
@@ -3860,7 +3860,13 @@ function installLabelResizeObserver(reportFreshInFrame = false) {
     }
 
     observe(target: Element): void {
-      if (!this.targets.has(target)) this.targets.set(target, true);
+      if (this.targets.has(target)) return;
+      // The browser defers a target no deeper than the delivery; the stub reads in the box's own
+      // delivery where the browser reads in the root's, so only a shallower target counts here.
+      if (delivering !== undefined && depth(target) < delivering) {
+        deferred.push(target.getAttribute("data-testid") ?? target.tagName.toLowerCase());
+      }
+      this.targets.set(target, true);
     }
 
     unobserve(target: Element): void {
@@ -3894,6 +3900,9 @@ function installLabelResizeObserver(reportFreshInFrame = false) {
 
   globalThis.ResizeObserver = ObserverStub;
   return {
+    deferred(): readonly string[] {
+      return [...deferred];
+    },
     newlyObserved(target: Element) {
       return [...live].some((observer) => observer.targets.get(target) === true);
     },
@@ -3907,6 +3916,8 @@ function installLabelResizeObserver(reportFreshInFrame = false) {
         let targets = first;
         while (targets.size > 0) {
           const entries = [...targets].map(entryFor);
+          const shallowest = Math.min(...entries.map((entry) => depth(entry.target)));
+          delivering = shallowest;
           for (const observer of [...live]) {
             const observed = entries.filter((entry) => observer.targets.has(entry.target));
             if (observed.length === 0) continue;
@@ -3914,7 +3925,6 @@ function installLabelResizeObserver(reportFreshInFrame = false) {
             observer.callback(observed, observer);
           }
           if (!reportFreshInFrame) break;
-          const shallowest = Math.min(...entries.map((entry) => depth(entry.target)));
           targets = new Set<Element>();
           for (const observer of live) {
             for (const [element, fresh] of observer.targets) {
@@ -3922,6 +3932,7 @@ function installLabelResizeObserver(reportFreshInFrame = false) {
             }
           }
         }
+        delivering = undefined;
         inTheSameFrame?.();
       });
     },
