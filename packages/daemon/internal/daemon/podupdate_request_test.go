@@ -134,7 +134,7 @@ func TestReplacePodAndStateNameTheSameReopenedRound(t *testing.T) {
 	operator := api.NewServer("127.0.0.1", 0, api.Options{
 		Supervisor: rig.sup, Project: podUpdateProject, DispatchProject: "LEGION", OperatorToken: testOperatorToken, Log: rig.log,
 	}).Handler
-	if err := rig.st.AdvancePodUpdateRoomEpoch(rig.ctx, podUpdateProject, podUpdateIssue, podUpdatePod, 0); err != nil {
+	if err := rig.st.AdvancePodUpdateRoomEpoch(rig.ctx, podUpdateProject, podUpdateIssue, podUpdatePod, 0, false); err != nil {
 		t.Fatal(err)
 	}
 	want := podUpdateRound + "/2"

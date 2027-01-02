@@ -96,7 +96,8 @@ func (s *supervision) endPodUpdateKeepingPod(ctx context.Context, issue, round s
 		unlock := s.supervisor.podUpdateNotices.Lock(issue)
 		defer unlock()
 		pod := supervise.PodOfRound(round)
-		if err := s.supervisor.store.AdvancePodUpdateRoomEpoch(ctx, s.plan.project, issue, pod, roundWithdrawalsOf(group, round)); err != nil {
+		clearRequest := roundReasons(group, round) == startupPodUpdateReasons
+		if err := s.supervisor.store.AdvancePodUpdateRoomEpoch(ctx, s.plan.project, issue, pod, roundWithdrawalsOf(group, round), clearRequest); err != nil {
 			s.log.Warn("supervise: the update round stays open because its packet epoch could not be retired",
 				"issue", issue, "pod", pod, "round", wire, "error", err)
 			return false
@@ -201,8 +202,12 @@ func (s *supervision) roundRoomLastWord(ctx context.Context, issue, wire string,
 	if !claim.KeyOfProject(s.plan.project, issue) {
 		noticeKey = strings.ToUpper(s.plan.project)
 	}
+	requestReason := s.roundTerms(group, round)
+	if !controllerAskedRound(requestReason) {
+		requestReason = ""
+	}
 	err = s.supervisor.store.WithdrawPodUpdateForRoom(ctx, s.plan.project, issue, pod, room.Withdrawals,
-		controllerAskedRound(s.roundTerms(group, round)), func(ctx context.Context, tx pgx.Tx) error {
+		requestReason, func(ctx context.Context, tx pgx.Tx) error {
 			for _, c := range noticeClaims(group, round) {
 				if !memberOf(c, round) {
 					continue

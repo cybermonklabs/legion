@@ -121,6 +121,9 @@ func TestNativeScopeEndAfterRolesContainerRestartNeedsLauncherProof(t *testing.T
 	})
 	check("a later node timestamp does not override a child still draining", &beforeRestart, false)
 
+	g.reportLauncher(workerToken, shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: generation}})
+	check("an exit without a scope receipt", &beforeRestart, false)
+
 	g.reportLauncher(workerToken, shimwire.LauncherState{})
 	g.update(g.pod(name), func(p *corev1.Pod) { p.Spec.ShareProcessNamespace = new(true) })
 	check("restart cannot prove drain when the Pod shares the process namespace", &beforeRestart, false)

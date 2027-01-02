@@ -1035,7 +1035,7 @@ func (r *Runtime) NativeIssuePod(ctx context.Context, issue string) (string, err
 	return string(pod.UID), nil
 }
 
-// NativeTaskScopeEnd reads the current Pod and the authenticated launcher for an exact task launch.
+// NativeTaskScopeEnd reads a task launch's recorded scope end or asks its pod and launcher.
 func (r *Runtime) NativeTaskScopeEnd(ctx context.Context, loc runtime.Locator, generation uint64, _ *time.Time) (bool, error) {
 	if err := r.checkOwnLocator(loc); err != nil {
 		return false, err
@@ -1043,11 +1043,34 @@ func (r *Runtime) NativeTaskScopeEnd(ctx context.Context, loc runtime.Locator, g
 	if loc.Sandbox.Generation != generation || loc.Sandbox.Container != runtime.IssuePodContainer {
 		return false, fmt.Errorf("native task %s: the locator does not name the requested issue process generation", loc.Claim)
 	}
+	if reader, ok := r.store.(interface {
+		ReadExecutionScope(context.Context, claim.Token, uint64) (runtime.ExecutionScope, bool, error)
+	}); ok {
+		scope, found, err := reader.ReadExecutionScope(ctx, loc.Claim, generation)
+		if err != nil {
+			return false, err
+		}
+		if found && !scope.EndedAt.IsZero() && scope.Project == r.project && scope.Locator != nil &&
+			scope.Locator.Claim == loc.Claim && scope.Locator.Runtime == loc.Runtime && scope.Locator.Incarnation == loc.Incarnation &&
+			scope.Locator.Sandbox != nil && *scope.Locator.Sandbox == *loc.Sandbox {
+			if scope.EndKind == runtime.ScopePodLost {
+				return false, runtime.ErrPodGone
+			}
+			return true, nil
+		}
+	}
 	kind, err := r.ExecutionScopeEnd(ctx, loc, generation)
 	if kind == runtime.ScopePodLost {
 		return false, runtime.ErrPodGone
 	}
-	return kind == runtime.ScopeEnded, err
+	if err != nil || kind == runtime.ScopeEnded {
+		return kind == runtime.ScopeEnded, err
+	}
+	var launcherID string
+	if loc.PreparedOn != nil {
+		launcherID = loc.PreparedOn.LauncherID
+	}
+	return r.launchers.NativeScopeEnded(loc.Claim, loc.Sandbox.PodUID, generation, launcherID), nil
 }
 
 func (r *Runtime) stopFrame(generation uint64) shimwire.LauncherStop {

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -92,8 +93,8 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 		}
 		told = s.noticeGroup(group)
 		if pod == "" {
-			pod, asked, err = s.startupPodRequest(ctx, issue, told)
-			if err != nil {
+			pod, asked, err = s.startupPodRequest(ctx, issue, told, "")
+			if err != nil && !errors.Is(err, runtime.ErrStartupPodRecovered) {
 				return api.PodUpdateResponse{}, nil, err
 			}
 			if pod == "" {

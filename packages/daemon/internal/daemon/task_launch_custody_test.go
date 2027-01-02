@@ -45,6 +45,98 @@ func taskCustodyTestStore(t *testing.T) *store.Store {
 	return st
 }
 
+func TestFormerTaskUsesItsStoredScopeEndAfterTheAgentRunsAnotherGeneration(t *testing.T) {
+	t.Parallel()
+	const role = claim.RoleImplementer
+	rig := newPodUpdateRig(t)
+	ctx := rig.ctx
+	const issue = podUpdateIssue
+	token := mustClaimToken(t, issue, role)
+	process := podUpdateLocator(token, issue, podUpdatePod)
+	process.Sandbox.Name = issueSandboxNamed(t, issue)
+	c := supervise.Claim{Token: token, Project: podUpdateProject, Issue: issue, Tree: issue, Role: role,
+		Generation: 1, State: supervise.StateReady, Session: "reuse-session", Locator: process}
+	if _, err := rig.st.AdmitClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	launch := recordsLaunchersTask(t, rig.st, c, c.Issue)
+	if launch.ProcessLocator == nil {
+		t.Fatal("the first task has no pod locator")
+	}
+	loc := launch.ProcessLocator
+	pod, name := loc.Sandbox.PodUID, loc.Sandbox.Name
+	const sandboxUID, launcherKey = "reuse-sandbox", "reuse-fixture"
+	object := startupSandbox(name, c.Issue, sandboxUID, 1)
+	template := object["spec"].(map[string]any)["podTemplate"].(map[string]any)["spec"].(map[string]any)
+	template["containers"].([]any)[0].(map[string]any)["command"] = []string{"legion", "launcher", "--role", string(role)}
+	cluster := scopedReviewPodAPI(t, object, pod, podUpdateRepo)
+	secret := name + "-" + string(role) + "-boot"
+	cluster.putLocked("secrets", secret, map[string]any{
+		"apiVersion": "v1", "kind": "Secret",
+		"metadata": map[string]any{"name": secret, "namespace": loc.Sandbox.Namespace,
+			"annotations":     map[string]any{"legion.dev/issue": c.Issue, "legion.dev/launcher-pod-uid": pod},
+			"ownerReferences": []any{map[string]any{"apiVersion": "agents.x-k8s.io/v1beta1", "kind": "Sandbox", "name": name, "uid": sandboxUID}}},
+		"data": map[string]any{"LAUNCHER_TOKEN": []byte(launcherKey)},
+	})
+	rt := issueSandboxRuntime(t, cluster, rig.st)
+	rig.sup.deps.Runtime = rt
+	handler, _, declined := rt.LauncherResolver()(shimwire.LauncherHello{
+		Role: string(role), Sandbox: name, PodUID: pod, LauncherID: "reuse-launcher", Token: launcherKey,
+	})
+	if declined != "" {
+		t.Fatal(declined)
+	}
+	server, peer := net.Pipe()
+	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+	go handler.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	writer := shimwire.NewWriter(peer)
+	if err := writer.WriteFrame(shimwire.LauncherState{
+		LastExit: &shimwire.LauncherExit{Generation: c.Generation, ScopeEnded: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the first generation's drain", func() bool {
+		ended, err := rt.TaskScopeEnd(ctx, *loc, c.Generation)
+		return err == nil && ended
+	})
+	if err := rig.st.RecordTaskScopeEnd(ctx, launch, runtime.Observation{Locator: *loc, Kind: runtime.Gone, At: rig.clock.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	nextLoc := podUpdateLocator(token, issue, pod)
+	nextLoc.Sandbox.Name = name
+	nextLoc.Sandbox.Generation = 2
+	nextLoc.Incarnation = runtime.SandboxIncarnation(pod, 2)
+	if _, err := rig.st.Pool().Exec(ctx, `update claims set generation = $2, locator = $3 where token = $1`,
+		c.Token, nextLoc.Sandbox.Generation, nextLoc); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.WriteFrame(shimwire.LauncherState{
+		Child:    &shimwire.LauncherChild{Generation: nextLoc.Sandbox.Generation, PID: 42},
+		LastExit: &shimwire.LauncherExit{Generation: c.Generation, ScopeEnded: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the next generation's launcher state", func() bool {
+		obs, err := rt.Probe(ctx, *nextLoc)
+		return err == nil && obs.Kind == runtime.Alive
+	})
+	if err := writer.WriteFrame(shimwire.LauncherState{
+		LastExit: &shimwire.LauncherExit{Generation: nextLoc.Sandbox.Generation, ScopeEnded: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the second generation's drain replaced the first exit", func() bool {
+		ended, err := rt.TaskScopeEnd(ctx, *nextLoc, nextLoc.Sandbox.Generation)
+		return err == nil && ended
+	})
+	work := &workflowRuntime{bootStore: rig.st, outbox: rig.lane}
+	snapshot := dispatch.WorkflowSnapshot{Issue: c.Issue}
+	successor := mustClaimToken(t, c.Issue, claim.RoleReviewer)
+	if free, err := work.endFormerTaskAgents(ctx, snapshot, launch.Task, successor); !free || err != nil {
+		t.Fatalf("the successor cannot take the first task after its stored end: free=%t, error=%v", free, err)
+	}
+}
+
 func TestFoldCleanupWaitsForALiveTaskAndAccountsForTheGoneLocator(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
