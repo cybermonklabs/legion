@@ -15,7 +15,9 @@ export const dsPageGhostControl = `${ghostControlBox} refused:cursor-not-allowed
 
 export const dsGhostControlStart = `${dsGhostControl} -ml-2`;
 
-export const dsControlBox = `ds-control inline-flex ${dsHeight} items-center rounded-md px-3 text-sm`;
+export const dsSendHeight = "h-9 md:h-7";
+
+export const dsControlBox = `ds-control inline-flex ${dsSendHeight} items-center rounded-md px-3 text-sm`;
 
 export const dsGhostTrigger = `${dsGhostControl} min-w-0`;
 export const dsPageGhostTrigger = `${dsPageGhostControl} min-w-0`;

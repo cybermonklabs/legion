@@ -37,7 +37,7 @@ import { api } from "../../api/client";
 import { agentMessagesQuery, issueQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import { afterComponents } from "../../components/after-components";
-import { dsHeight, dsMinHeight } from "../../components/design-controls";
+import { dsMinHeight, dsSendHeight } from "../../components/design-controls";
 import { ownStopOf } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
@@ -509,7 +509,7 @@ function ReplyBoxRoom(): ReactNode {
   return (
     <div aria-hidden="true" className="flex flex-col gap-2 pt-1" data-reply-box-room="">
       <div className="h-11" />
-      <div className={dsHeight} />
+      <div className={dsSendHeight} />
     </div>
   );
 }

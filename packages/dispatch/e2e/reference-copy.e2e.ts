@@ -381,6 +381,10 @@ test("by touch every copy of a reference takes a 44 px press of its own beside t
           await expect.soft(own.first(), `${reference}, ${path} at ${width} px`).toBeVisible();
         }
         if (path.endsWith("?threads=1") && width >= 1280) {
+          await page
+            .getByRole("group", { name: "Threads section" })
+            .getByRole("button", { exact: true, name: "Agents" })
+            .click();
           await page.getByRole("link", { name: /^implement handoff/i }).click();
           await expect(page.locator("[data-issue-threads-handoff] [data-copy-ref]")).toBeVisible();
         }
