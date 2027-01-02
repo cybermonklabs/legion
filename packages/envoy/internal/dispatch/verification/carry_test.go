@@ -127,6 +127,71 @@ func TestDecideCarriesAnAcceptanceAcrossAMergeOfMain(t *testing.T) {
 	}
 }
 
+// ownPullReader is legionReader at headB, a merge of main into headC that the worker answers
+// ForwardMergeOnly: k1, impl's attestation and the acceptance name #7 at headB, and base's
+// attestation names #8 at headC. impl, whose runs name #7, needs base.
+func ownPullReader() *fakeReader {
+	r := carriedReader(CarryAnswer{})
+	r.answers = map[conflicts.ForwardMergePair]CarryAnswer{rangeTo(headC, headB): {ForwardMergeOnly: true}}
+	r.attestations = []workflowstore.Attestation{pass("impl", 2, headB), pass("base", 2, headC)}
+	r.attestations[1].PullRequest = pullNumber(number + 1)
+	r.steps[3] = accepted(headB, daemon)
+	return r
+}
+
+func pullNumber(n int) *workflowstore.StepPullRequest {
+	return &workflowstore.StepPullRequest{Repo: repo, Number: n}
+}
+
+// TestDecideCountsANeededTasksAttestationOnItsOwnPullRequest: under a plan of steps, a task that the
+// pull request's own tasks need but that is none of them runs on its own pull request, and its
+// attestation there counts for the pull request whose task needs it (spec R25 (2)), carried across a
+// merge of main as any attestation is. It counts only where a daemon run of that task names that
+// pull request: where a run of a third task names it, or where the task is one of the pull
+// request's own tasks, the attestation decides nothing for #7 (spec R25). Refusing every other pull
+// request fails the first row; counting any pull request fails the second; counting it for an own
+// task fails the third.
+func TestDecideCountsANeededTasksAttestationOnItsOwnPullRequest(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		edit    func(r *fakeReader)
+		missing []string
+	}{
+		"the needed task's own pull request": {edit: func(r *fakeReader) {
+			r.steps[2].PullRequest = pullNumber(number + 1)
+			r.steps = append(r.steps, run("base", 1, "implementer"))
+			r.steps[len(r.steps)-1].PullRequest = pullNumber(number + 1)
+		}},
+		"a third task's pull request": {edit: func(r *fakeReader) {
+			r.steps[2].PullRequest = nil
+			r.steps = append(r.steps, run("third", 1, "implementer"))
+			r.steps[len(r.steps)-1].PullRequest = pullNumber(number + 1)
+		}, missing: []string{"attestation: task base: step 2 of task base has no attestation record at bbbbbbbbbb"}},
+		"an own task on another pull request": {edit: func(r *fakeReader) {
+			r.attestations[0], r.attestations[1] = pass("impl", 2, headC), pass("base", 2, headB)
+			r.attestations[0].PullRequest = pullNumber(number + 1)
+			r.steps = append(r.steps, run("impl", 3, "implementer"))
+			r.steps[len(r.steps)-1].PullRequest = pullNumber(number + 1)
+		}, missing: []string{"attestation: task impl: step 2 of task impl has no attestation record at bbbbbbbbbb"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := ownPullReader()
+			c.edit(r)
+			d := decide(t, r, headB)
+			wantMissing(t, d, c.missing...)
+			if c.missing != nil {
+				return
+			}
+			want := Record{Kind: KindAttestation, ID: "base/base.2", Commit: headC, Source: "session session-base.2 (step step-base.2, plan generation 1)",
+				Detail: "task base, step 2 of task base, pass", Carried: &Carry{From: headC, Answer: CarryForwardMergeOnly}}
+			if !slices.ContainsFunc(d.Counted, func(record Record) bool { return reflect.DeepEqual(record, want) }) {
+				t.Fatalf("Decide counted %+v; want %+v", d.Counted, want)
+			}
+		})
+	}
+}
+
 // TestDecideNamesTheEarlierCommitAndTheAnswerOfEachCarriedRecord names, for each record a merge of
 // main that resolved a conflict carries, the earlier commit and the worker's answer, and keeps its
 // own source: it is listed as the attestation or acceptance recorded at headA, never a new one.

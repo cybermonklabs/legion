@@ -838,3 +838,71 @@ func TestTheVerificationRouteRedactsAStoredDecisionOfAPrivateProject(t *testing.
 		}
 	}
 }
+
+// TestTheVerificationRouteAnswersAStoredRevisionAfterThePullRequestClosesUnmerged stores a decision
+// of #70 and one of #71, reads #70's by revision= while #70 is open, then closes #70 unmerged. A read
+// with no revision now answers 404 NOT_FOUND, so the route sees #70 closed, but the revision= read,
+// the link a posted check run gives, answers the same stored decision under any case spelling of the
+// repository. #71's revision, or one nothing stored, still answers 404 NOT_FOUND for #70. Once GATE
+// is private to alice, alice reads the closed pull request's revision as stored and bob, who cannot
+// see GATE, reads it with no issue and none of the stored words.
+func TestTheVerificationRouteAnswersAStoredRevisionAfterThePullRequestClosesUnmerged(t *testing.T) {
+	t.Parallel()
+	r := newVerificationRig(t, gateCheck)
+	pool := api.ServerDepsForTest(r.served).Store.Pool
+	counted := []verificationCounted{{Kind: "check", ID: "k1", Commit: apitest.HeadCommit, Source: "session ses-closed (implementer)", Detail: "pass"}}
+	missing := []verificationMissing{{Kind: "acceptance", Detail: "no acceptance names #70 in the closed plan"}}
+	revision := storeVerification(t, r, storedVerification{repo: r.repo, number: 70, head: apitest.HeadCommit, issue: r.issue,
+		counted: counted, missing: missing})
+	otherPull := storeVerification(t, r, storedVerification{repo: r.repo, number: 71, head: apitest.HeadCommit, issue: r.issue,
+		counted: []verificationCounted{}, missing: missing})
+	byRevision := url.Values{"revision": {strconv.FormatInt(revision, 10)}}
+	requireStored := func(when, login, repo string) {
+		t.Helper()
+		got := readVerificationWith(t, r.handler, login, repo, 70, byRevision)
+		if got.Revision != revision || got.Repo != r.repo || got.Number != 70 || got.Head != apitest.HeadCommit ||
+			got.Issue == nil || *got.Issue != r.issue || got.Pass || got.LegionPR ||
+			!sameItems(t, got.Counted, counted) || !sameItems(t, got.Missing, missing) {
+			t.Fatalf("%s read #70 as %s at revision=%d %s = %+v; want that stored decision as stored", login, repo, revision, when, got)
+		}
+	}
+	requireStored("while #70 is open", "alice", r.repo)
+
+	tag, err := pool.Exec(t.Context(), `update pull_request_heads set state = 'closed' where lower(repo) = $1 and number = 70`, r.repo)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("close #70 unmerged: %d rows, %v; want 1", tag.RowsAffected(), err)
+	}
+	if plain := verificationRequest(t, r.handler, "alice", r.repo, 70); plain.Code != http.StatusNotFound || apitest.ResponseCode(t, plain) != "NOT_FOUND" {
+		t.Fatalf("precondition: closed #70 read with no revision: HTTP %d %s; want 404 NOT_FOUND, the route sees #70 closed", plain.Code, plain.Body.String())
+	}
+	for _, repo := range []string{r.repo, "ACME/Widgets"} {
+		requireStored("after #70 closed unmerged", "alice", repo)
+	}
+	for _, other := range []int64{otherPull, otherPull + 1000} {
+		response := verificationRequestWith(t, r.handler, "alice", r.repo, 70, url.Values{"revision": {strconv.FormatInt(other, 10)}})
+		if response.Code != http.StatusNotFound || apitest.ResponseCode(t, response) != "NOT_FOUND" ||
+			!strings.Contains(response.Body.String(), "stores no decision") {
+			t.Errorf("closed #70 at revision=%d, no decision of #70: HTTP %d %s; want 404 NOT_FOUND naming no stored decision", other, response.Code, response.Body.String())
+		}
+	}
+
+	if _, err := pool.Exec(t.Context(), `update projects set owner = 'alice', visibility = 'private' where key = 'GATE'`); err != nil {
+		t.Fatal(err)
+	}
+	requireStored("after #70 closed and GATE turned private to alice", "alice", r.repo)
+	response := verificationRequestWith(t, r.handler, "bob", r.repo, 70, byRevision)
+	if response.Code != http.StatusOK {
+		t.Fatalf("bob read closed #70 at revision=%d: HTTP %d %s; want 200", revision, response.Code, response.Body.String())
+	}
+	for _, word := range []string{r.issue, "ses-closed", "closed plan"} {
+		if strings.Contains(response.Body.String(), word) {
+			t.Errorf("bob read closed #70 at revision=%d, whose body holds %q: %s", revision, word, response.Body.String())
+		}
+	}
+	hidden := readVerificationWith(t, r.handler, "bob", r.repo, 70, byRevision)
+	if hidden.Revision != revision || hidden.Head != apitest.HeadCommit || hidden.Issue != nil ||
+		!sameItems(t, hidden.Counted, []verificationCounted{{Kind: "check", Commit: apitest.HeadCommit}}) ||
+		!slices.Equal(hidden.Missing, []verificationMissing{{Kind: "acceptance"}}) {
+		t.Errorf("bob, who does not see GATE, read closed #70 at revision=%d as %+v; want each item's kind, a counted item's commit, and no issue", revision, hidden)
+	}
+}

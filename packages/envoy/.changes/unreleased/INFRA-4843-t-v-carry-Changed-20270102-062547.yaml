@@ -12,8 +12,11 @@ body: |-
   the worker carries it: the decision no longer reads the joined head or the merge candidate from
   GitHub, nor asks for the merge candidate's tree. A check's pass still needs a result at the head:
   a passing report of a checking task that attests nothing does not carry. An acceptance carries
-  only where its report or launch names the pull request. Where the delivery task's report does
-  not reach the head, the decision still names every other missing item. Each task report's
+  only where its report or launch names the pull request. A testing or review report on a joined
+  input's own pull request counts for the pull request that joins it. Under a plan of steps, an
+  attestation of a task that the pull request's own tasks need counts where it names that task's
+  own pull request, the one that a daemon run of the task names. Where the delivery task's report
+  does not reach the head, the decision still names every other missing item. Each task report's
   source names its plan and version and its launch; each step record's source names its plan
   generation.
 time: 2027-01-02T06:25:47Z

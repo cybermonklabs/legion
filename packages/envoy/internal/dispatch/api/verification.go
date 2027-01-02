@@ -148,6 +148,21 @@ func (s *server) getVerification(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pr := verification.PR{Repo: strings.ToLower(owner + "/" + name), Number: query.Number}
+	if query.Revision != nil {
+		// A stored decision stays readable by its revision whatever became of the pull request since,
+		// so the link a posted check run gives to it answers after the pull request closes.
+		stored, found, err := readStoredVerification(r.Context(), pool, pr, query.Revision)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if !found {
+			core.WriteError(w, r, apicode.NotFound, fmt.Sprintf("Dispatch stores no decision of %s#%d at revision %d", pr.Repo, pr.Number, *query.Revision))
+			return
+		}
+		s.writeStoredVerification(w, r, pool, pr, stored, viewer)
+		return
+	}
 	var state string
 	var issue *string
 	err = pool.QueryRow(r.Context(), verificationPullRequestRead, pr.Repo, pr.Number).Scan(&pr.Head, &pr.HeadRef, &state, &issue)
@@ -160,23 +175,13 @@ func (s *server) getVerification(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !query.Live {
-		stored, found, err := readStoredVerification(r.Context(), pool, pr, query.Revision)
+		stored, found, err := readStoredVerification(r.Context(), pool, pr, nil)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if !found && query.Revision != nil {
-			core.WriteError(w, r, apicode.NotFound, fmt.Sprintf("Dispatch stores no decision of %s#%d at revision %d", pr.Repo, pr.Number, *query.Revision))
-			return
-		}
 		if found {
-			visible, err := verificationIssueVisible(r.Context(), pool, stored.issue, viewer)
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			answered := verification.PR{Repo: pr.Repo, Number: pr.Number, Head: stored.head}
-			core.WriteJSON(w, http.StatusOK, verificationV2Of(answered, stored.issue, stored.revision, stored.decision, visible))
+			s.writeStoredVerification(w, r, pool, pr, stored, viewer)
 			return
 		}
 	}
@@ -196,6 +201,18 @@ func (s *server) getVerification(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, verificationV2Of(pr, *issue, 0, decision, visible))
+}
+
+// writeStoredVerification answers the stored decision at the head it was decided at, shown as the
+// viewer may see the stored decision's own issue.
+func (s *server) writeStoredVerification(w http.ResponseWriter, r *http.Request, pool *store.Pool, pr verification.PR, stored verificationStored, viewer model.Viewer) {
+	visible, err := verificationIssueVisible(r.Context(), pool, stored.issue, viewer)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	answered := verification.PR{Repo: pr.Repo, Number: pr.Number, Head: stored.head}
+	core.WriteJSON(w, http.StatusOK, verificationV2Of(answered, stored.issue, stored.revision, stored.decision, visible))
 }
 
 // verificationIssueVisible reports whether the viewer can see the issue's project.

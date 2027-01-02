@@ -400,62 +400,41 @@ func (r taskVerificationRig) stackedPull(t *testing.T, number int, headRepositor
 // cleanMerge answers each pair as a clean merge of main.
 var cleanMerge = answering(map[string]any{"forward_merge_only": true, "base_merges_only": true, "conflict_merges": []string{}})
 
-// TestTheVerificationDecisionJudgesEachReportByItsOwnCarry passes join and review of #70 at one
-// head, moves #70's head to a new commit, and has accept report its pass at the new head. Accept's
-// acceptance counts there with no carry, while the decision judges join's and review's reports by
-// the worker's answer for their range. Where it reads a clean merge of main, both count, carried
-// from the earlier commit, and the decision passes. Where it reads an ordinary commit, the decision
-// names each missing item (spec R25): join's report and review's, and still counts the acceptance.
-// The merge gate stops at join's report there: it answers that item alone and makes no read past it.
-func TestTheVerificationDecisionJudgesEachReportByItsOwnCarry(t *testing.T) {
+// TestTheVerificationDecisionNamesEachReportPastADeliveryReportThatDoesNotReachTheHead passes every
+// task of #70 at one head and moves #70's head by an ordinary commit. Join's report does not reach
+// the new head, and neither do review's and accept's, which share its range. The decision still
+// judges every report, so it names each missing item (spec R25): join's report, review's, and
+// accept's, with why none reaches the head. The merge gate stops at join's report: it answers that
+// item alone and makes no read past it, as before.
+func TestTheVerificationDecisionNamesEachReportPastADeliveryReportThatDoesNotReachTheHead(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name    string
-		answer  func(conflicts.ForwardMergePair) map[string]any
-		carried bool
-	}{
-		{name: "a clean merge of main", answer: cleanMerge, carried: true},
-		{name: "an ordinary commit",
-			answer: answering(map[string]any{"forward_merge_only": false, "base_merges_only": false, "conflict_merges": []string{}})},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			r := newTaskVerificationRig(t, ownerTaskPlan(t, apitest.JoinedTask(), reviewTask("review"), acceptTask()))
-			r.join(t)
-			r.review(t, "review")
-			r.holdTrunk(t, carryTrunk)
-			r.serveContentsToken(t)
-			worker := serveCarryWorker(t, api.ServerDepsForTest(r.Served), row.answer)
-			apitest.WriteHead(t, r.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.NewHeadCommit, "open", r.Issue.Key)
-			owner := r.architect(t, "session-task-architect")
-			attempt := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "accept"))
-			accepted := r.ReportFor(t, attempt, r.ConfirmAt(t, attempt, owner, apitest.NewHeadCommit), owner,
-				report.Facts{Summary: "Accepted the work", Verdict: "pass", Commit: apitest.NewHeadCommit})
-			decided := r.decided(t)
-			worker.requireOneRead(t, carryTrunk, movedPair)
-			attested, acceptances := countedKinds(decided, "attestation"), countedKinds(decided, "acceptance")
-			if len(acceptances) != 1 || acceptances[0].ID != accepted.ID || acceptances[0].Commit != apitest.NewHeadCommit || acceptances[0].Carried != nil {
-				t.Fatalf("at %s: the decision counts %+v; want accept's report %s counted there, not carried", apitest.NewHeadCommit, acceptances, accepted.ID)
-			}
-			if row.carried {
-				want := verificationCarried{From: taskVerificationHead, Answer: carryForwardMergeOnly}
-				if !decided.Pass || len(attested) != 1 || attested[0].Commit != taskVerificationHead || attested[0].Carried == nil || *attested[0].Carried != want {
-					t.Fatalf("at %s: the decision %+v; want a pass counting review's attestation carried as %+v", apitest.NewHeadCommit, decided, want)
+	r, worker := passEveryTaskAtTheHead(t, answering(map[string]any{"forward_merge_only": false, "base_merges_only": false, "conflict_merges": []string{}}))
+	apitest.WriteHead(t, r.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.NewHeadCommit, "open", r.Issue.Key)
+	decided := r.decided(t)
+	worker.requireOneRead(t, carryTrunk, movedPair)
+	noReach := "does not reach " + apitest.NewHeadCommit[:10] + " by merges of main alone"
+	named := func(kind string, phrases ...string) bool {
+		return slices.ContainsFunc(decided.Missing, func(m verificationMissing) bool {
+			for _, phrase := range phrases {
+				if !strings.Contains(m.Detail, phrase) {
+					return false
 				}
-				return
 			}
-			if decided.Pass || len(attested) != 0 || !missingHas(decided, "task_delivery_head: task join, needed at "+apitest.NewHeadCommit[:10]) ||
-				!missingHas(decided, "task review, needed at "+apitest.NewHeadCommit[:10]) {
-				t.Fatalf("at %s: the decision %+v; want join's and review's reports missing, each named", apitest.NewHeadCommit, decided)
-			}
-			gated, err := r.gate.ResultsAt(t.Context(), r.Issue.Key, apitest.NewHeadCommit, apitest.SettlementRepo, carryTrunk, apitest.SettlementPull)
-			if err != nil || !gated.Read || !slices.Equal(gated.Failing, []string{"task_delivery_head"}) {
-				t.Fatalf("the merge gate at %s answers %+v, %v; want it failing on join's report alone", apitest.NewHeadCommit, gated, err)
-			}
-			if taken := worker.taken(); len(taken) != 2 || !slices.Equal(taken[1].Pairs, []conflicts.ForwardMergePair{movedPair}) {
-				t.Fatalf("the conflict worker took %+v; want the decision's read, then the gate's one read of join's range alone", taken)
-			}
+			return m.Kind == kind
 		})
+	}
+	if decided.Pass || len(countedKinds(decided, "attestation")) != 0 || len(countedKinds(decided, "acceptance")) != 0 ||
+		!named("attestation", "task_delivery_head: task join, needed at "+apitest.NewHeadCommit[:10], noReach) ||
+		!named("attestation", "task review, needed at "+apitest.NewHeadCommit[:10], noReach) ||
+		!named("acceptance", "an acceptance task the merge gate needs has no standing pass", "task accept: ", noReach) {
+		t.Fatalf("at %s: the decision %+v; want join's, review's and accept's reports each named missing, with %q", apitest.NewHeadCommit, decided, noReach)
+	}
+	gated, err := r.gatedAt(t, apitest.NewHeadCommit, carryTrunk)
+	if err != nil || !gated.Read || !slices.Equal(gated.Failing, []string{"task_delivery_head"}) {
+		t.Fatalf("the merge gate at %s answers %+v, %v; want it failing on join's report alone", apitest.NewHeadCommit, gated, err)
+	}
+	if taken := worker.taken(); len(taken) != 2 || !slices.Equal(taken[1].Pairs, []conflicts.ForwardMergePair{movedPair}) {
+		t.Fatalf("the conflict worker took %+v; want the decision's read, then the gate's one read of join's range alone", taken)
 	}
 }
 

@@ -852,6 +852,36 @@ func TestClosingTheBasePullRequestAtAHeadRedecidesTheForksThere(t *testing.T) {
 	}
 }
 
+// TestAPullRequestMovingOffAHeadRedecidesTheForksLeftThere holds a pull request of the repository
+// and two forks at one head, so the run is #1's success, and then pushes #1 to another head. The
+// forks left at the first head now decide, and #3 fails there. Only the mark of the head #1 left
+// reaches #2 and #3: #1's own mark names the head it moved to.
+func TestAPullRequestMovingOffAHeadRedecidesTheForksLeftThere(t *testing.T) {
+	r := newWriterRig(t)
+	r.pull(1, head1, issue1)
+	r.pull(2, head1, issue2)
+	r.pull(3, head1, issue3)
+	r.claim(1, true)
+	r.claim(2, false)
+	r.claim(3, false)
+	r.reader.pass(issue1, 1, head1)
+	r.reader.pass(issue2, 2, head1)
+	r.reader.failCheck(issue3, 3, head1)
+	r.clearMarks()
+	r.owe(issue1)
+	r.round()
+	if got := r.conclusion(head1); got != "success" {
+		t.Fatalf("run while #1 of the repository is open at the head = %q, want success: the forks decide nothing", got)
+	}
+	r.clearMarks()
+	r.exec(`update pull_request_heads set head_sha = $2 where repo = $1 and number = 1`, wRepo, head2)
+	r.round()
+	run := r.runs()[head1]
+	if run.Conclusion != "failure" || !strings.Contains(run.Summary, "#3") {
+		t.Fatalf("run at the head #1 left = %q with summary %q, want failure naming the fork #3", run.Conclusion, run.Summary)
+	}
+}
+
 // TestAPullRequestOfNoIssueOpeningAtAPassingHeadTurnsItToFailure opens #2, which no issue owns, at
 // the head of a passing #1. No issue's own mark reaches the head; the row alone marks #1's issue.
 func TestAPullRequestOfNoIssueOpeningAtAPassingHeadTurnsItToFailure(t *testing.T) {
