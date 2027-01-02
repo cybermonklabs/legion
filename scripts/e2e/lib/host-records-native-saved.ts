@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { AFTER_A_KILL_MS, arrives, asks, HANDLED_ELSEWHERE, inTheMailbox, judged, MAY_BE_A_REPEAT, type NativeSession, rowsWith, shows, storesOf } from "./host-records-native-checks";
+import { AFTER_A_KILL_MS, arrives, asks, HANDLED_ELSEWHERE, inTheMailbox, judged, MAY_BE_A_REPEAT, type NativeSession, relayFrames, rowsWith, shows, storesOf } from "./host-records-native-checks";
 import { AFTER_A_MOVE_MS, attemptsOf, moves } from "./host-records-native-moves";
 import { LATE_COPY_MS, marker, servicesOf } from "./host-records-pi-real-native";
 import { type Json, Refusal, until } from "./host-records-runtime";
@@ -48,7 +48,7 @@ export async function savedOnTheRelay(session: NativeSession, then: "stop" | "go
       all.push({ words, id: String(id), isCommand });
     }
     await Bun.sleep(REACHES_MS);
-    for (const { words } of all) if ((await inTheOld(words)) > 0 || session.requests(words) > 0) throw new Refusal("The old conversation took a message before the clear, so the new one does not handle it");
+    for (const { words } of all) if ((await inTheOld(words)) > 0 || session.requests(words) > 0 || ran() > 0) throw new Refusal("The old conversation took a message before the clear, so the new one does not handle it");
     fresh = (await session.clear(goesOn)).session;
   } finally {
     goesOn();
@@ -76,9 +76,20 @@ export async function savedOnTheRelay(session: NativeSession, then: "stop" | "go
     const rows = (await session.records(old).catch(() => [])).map((row) => JSON.stringify(row)).filter((row) => /handledElsewhere|handled-elsewhere/.test(row));
     return all.map(({ words, id }) => rows.some((row) => row.includes(words) || row.includes(id)));
   };
+  // The line that says that the person took a message back quotes it, and is no showing of it.
+  const isShowing = (card: string, words: string): boolean => card.replace(/^[^\n]*The person withdrew [^\n]*$/gm, "").includes(words);
+  const quotesBefore = session.requests("The person withdrew ");
   const places = async (): Promise<Json[]> => {
     const held = await notes();
-    return Promise.all(all.map(async ({ words }, number) => ({ cards: await inTheOld(words), held: held.filter((line) => line.includes(words)).length, readSince: session.requests(words) - readInTheNew[number]! })));
+    const quoting = session.requests("The person withdrew ") - quotesBefore;
+    return Promise.all(
+      all.map(async ({ words }, number) => {
+        const cards = await cardsOf(words);
+        const quoted = cards.filter((card) => !isShowing(card, words)).length;
+        const read = session.requests(words) - readInTheNew[number]!;
+        return { cards: cards.length - quoted, quoted, held: held.filter((line) => line.includes(words)).length, readSince: quoted > 0 ? Math.max(0, read - quoting) : read, relayFrames: relayFrames(session, [old], [words]) };
+      })
+    );
   };
   const unwatch = relay.watchTurns(old);
   let found: Json;
@@ -102,7 +113,11 @@ export async function savedOnTheRelay(session: NativeSession, then: "stop" | "go
     });
     await Bun.sleep(REACHES_MS);
     const before = await places();
-    const waits = before.map(({ cards, readSince }, number) => savedOnNative[number] === true && cards === 0 && Number(readSince) <= 0);
+    const savedAtTheStop = await savedNow();
+    const waits = before.map(({ cards, readSince }) => cards === 0 && Number(readSince) <= 0);
+    /** The program has written it down and has not given it to the host: nobody but the program can show it. */
+    const isSaved = before.map(({ held, relayFrames: frames }, number) => waits[number] === true && savedAtTheStop[number] === true && held === 0 && frames === 0);
+    const toldAtTheStop = await Promise.all(all.map(({ id }) => attemptsOf(session, id)));
     const stopped = then === "stop" ? await relay.interrupt(old, turnId) : null;
     goesOn();
     await Bun.sleep(LATE_COPY_MS);
@@ -123,7 +138,7 @@ export async function savedOnTheRelay(session: NativeSession, then: "stop" | "go
     const says = await Promise.all(all.map(async ({ words }) => (await cardsOf(words)).map((card) => (card.includes(HANDLED_ELSEWHERE) ? "handled" : card.includes(MAY_BE_A_REPEAT) ? "maybe" : "nothing"))));
     const told = await Promise.all(all.map(({ id }) => attemptsOf(session, id)));
     const outcome = mark === undefined ? null : ((await relay.commandOutcome(old, all.at(-1)!.id).catch((error: unknown) => `unread: ${String(error).slice(0, 200)}`)) ?? null);
-    found = { then, old, fresh, all, inTheNew, readInTheNew, savedOnNative, moved: { code: end.code, tookMs: end.tookMs }, before, waits, stopped, after, atTheEnd, says, ranInTheNew, ranAtTheEnd: ran(), toldBefore, told, outcome, first: await inTheOld(first), probe: await inTheOld(probe), late: await inTheOld(late) };
+    found = { then, old, fresh, all, inTheNew, readInTheNew, savedOnNative, moved: { code: end.code, tookMs: end.tookMs }, before, savedAtTheStop, waits, isSaved, toldAtTheStop, stopped, after, atTheEnd, says, ranInTheNew, ranAtTheEnd: ran(), toldBefore, told, outcome, first: await inTheOld(first), probe: await inTheOld(probe), late: await inTheOld(late), lateFrames: relayFrames(session, [old], [late]) };
   } finally {
     goesOn();
     unwatch();
@@ -131,19 +146,27 @@ export async function savedOnTheRelay(session: NativeSession, then: "stop" | "go
   judged(session, "saved-on-the-relay.jsonl", "native-saved-on-the-relay", found);
   if (relay.failure) throw relay.failure;
   const waits = found.waits as boolean[];
+  const isSaved = found.isSaved as boolean[];
   const atTheEnd = found.atTheEnd as { cards: number; held: number; readSince: number }[];
-  if (!waits.some(Boolean)) throw new Refusal("No saved message still waited once the program was on the relay, so the run shows nothing about one");
-  assert.deepEqual([found.first, found.probe, found.late], [1, 1, 1], "Another message does not show once");
+  const told = found.told as Awaited<ReturnType<typeof attemptsOf>>[];
+  const comes = ({ cards, held, readSince }: { cards: number; held: number; readSince: number }): boolean => cards > 0 || held > 0 || readSince > 0;
+  const isTakenBack = ({ isWithdrawn, error }: Json): boolean => isWithdrawn === true || /withdrew this attempt/i.test(String(error ?? ""));
+  if (!isSaved.at(-1)) throw new Refusal(`The last message did not wait as a saved one once the program was on the relay, so the run shows nothing about one: ${JSON.stringify(found.before)}`);
+  assert.deepEqual([found.first, found.late], [1, 1], "Another message does not show once");
+  if (Number(found.lateFrames) === 0) throw new Refusal("The relay did not carry the last message, so the program was not on it");
   assert.equal(found.ranAtTheEnd, found.ranInTheNew, "The saved command ran in the old conversation");
   if (then === "stop") {
     assert.equal((found.stopped as Json).outcome, "stopped", JSON.stringify(found.stopped));
-    const came = atTheEnd.flatMap((each, number) => (waits[number] === true && (each.cards > 0 || each.readSince > 0) ? [{ number: number + 1, ...each }] : []));
-    assert.deepEqual(came, [], "A saved message shows, or the agent reads it, after the person's Stop");
+    const came = atTheEnd.flatMap((each, number) => (waits[number] === true && comes(each) ? [{ number: number + 1, isSaved: isSaved[number], isTakenBack: told[number]!.attempts.some(isTakenBack), ...each }] : []));
+    assert.deepEqual(came.filter((each) => each.isSaved || each.isTakenBack), [], "A saved message, or one that its person reads was taken back, shows after the person's Stop");
     return;
   }
-  assert(atTheEnd.every(({ cards }) => cards === 1), `A message does not show once: ${JSON.stringify(atTheEnd)}`);
-  assert((found.says as string[][]).flat().every((each) => each !== "nothing"), `A card does not say that another session has, or may have, handled it: ${JSON.stringify(found.says)}`);
+  assert.equal(found.probe, 1, "Another message does not show once");
+  assert(atTheEnd.every(({ cards, held }) => cards === 1 && held === 0), `A message does not show once: ${JSON.stringify(atTheEnd)}`);
+  assert((found.says as string[][]).every((each, number) => each.every((said) => said === "handled" || (said === "maybe" && !isSaved[number]))), `A card does not say that another session has, or may have, handled it: ${JSON.stringify(found.says)}`);
   if (mark === undefined) return;
-  const words = JSON.stringify([found.told, found.outcome]);
-  assert(/before it ran|did not run|not run/i.test(words), `The person is not told that the command did not run: ${words.slice(0, 2_000)}`);
+  const isNotRun = (words: string): boolean => /before it ran|did not run|not run/i.test(words);
+  if (isNotRun(JSON.stringify((found.toldAtTheStop as Json[]).at(-1)))) throw new Refusal("The person had read before the turn ended that the command did not run, so the run does not show who says it");
+  const words = JSON.stringify([told.at(-1), found.outcome]);
+  assert(isNotRun(words), `The person is not told that the command did not run: ${words.slice(0, 2_000)}`);
 }
