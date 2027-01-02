@@ -340,14 +340,19 @@ func (l RowSecurityList) betweenWalks(parent string, steps []propagationStep) st
 var declaredRowSecurityClasses = cloneRowSecurityClasses(RowSecurityClasses)
 
 var droppedTables = RowSecurityList{
-	"search_builtin_ranking": {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
-	"word_records_cursor":    {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
+	"search_builtin_ranking":          {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
+	"task_run_starts_fill_unreadable": {Class: RowSecurityServer, Holds: "a document version whose text or tasks an earlier release's fill of task run starts could not read, with the class of the error"},
+	"word_records_cursor":             {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
 }
 
 // contentInstalledRegistry is the registry that the installed content stages were rendered from.
 func contentInstalledRegistry() RowSecurityList {
 	classes := beforeAgreements(beforeLaterStages(beforeDirectPosts(RowSecurityClasses)))
-	maps.Copy(classes, droppedTables)
+	for name, table := range droppedTables {
+		if table.Leaving == "" {
+			classes[name] = table
+		}
+	}
 	return classes
 }
 
@@ -416,7 +421,7 @@ func beforeEventTypes(classes RowSecurityList, kinds ...string) RowSecurityList 
 		ownerless = slices.Concat(ownerless, directPostEventTypes)
 	}
 	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(without(judgedEventTypes), without(ownerless))
+	events.EveryProjectWhen = eventsOfEveryProject(without(judgedBeforeCommentActs()), without(ownerless))
 	events.Parents = withRecordParent(events.Parents, without(recordEventTypes))
 	classes["events"] = events
 	return classes
@@ -472,14 +477,14 @@ const milestoneEventsMigration = "20270102002730_events_milestone_judged"
 func RowSecurityMilestoneEventsSQL() (string, error) {
 	const head = "-- " + milestoneEventsMigration + ".up.sql: a milestone record takes the project of the issue in its payload.\n" +
 		"-- This replaces the stamp function and takes no locks on tables.\n"
-	return eventsStampSQL(head, contentNewestRegistry())
+	return eventsStampSQL(head, contentBeforeCommentActs())
 }
 
 // RowSecurityMilestoneEventsDownSQL restores the stamp installed by the reply preview migration.
 func RowSecurityMilestoneEventsDownSQL() (string, error) {
 	const head = "-- Restores events_row_security_stamp as " + replyPreviewKeysMigration + ".up.sql made it.\n" +
 		"-- Run it only once no process serves a build that writes milestone.recorded.\n"
-	return eventsStampSQL(head, beforeEventTypes(contentNewestRegistry(), milestoneRecordType))
+	return eventsStampSQL(head, beforeEventTypes(contentBeforeCommentActs(), milestoneRecordType))
 }
 
 func withRecordParent(parents from, types []string) from {

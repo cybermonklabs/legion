@@ -38,16 +38,19 @@ _TABLE_CLASSES = [
     "TestACommentBlockTakesTheProjectThatCommitsWhileItsStampWaits",
     "TestACommentBlockWithoutItsStampLockKeepsTheFormerProject",
     "TestAForeignKeyHoldsTheItemOfEachEntryThatSaysSo",
-    "TestARefusedTableIsShownTheTablesNamedLikeIt",
+    "TestAKindLeftInACopyOfTheTemplateFailsItsTest",
     "TestARestampTakesRowsInTheOrderOfTheServersStatements",
-    "TestATableStatementIsRefused",
     "TestCheckInRowSecurityHidesTheIssueFromAnOutsider",
     "TestCheckInRowSecurityStampsInsertsFromBothRequestRoles",
+    "TestEveryKindOfTheViewSaysWhatItIs",
+    "TestEveryNodeTypeSaysWhatItIs",
     "TestEveryTableIsClassedForRowSecurity",
     "TestEveryTableStatesWhatItHolds",
     "TestEveryTableStatesWhereItsProtectionComesFrom",
     "TestEveryTriggerThatSeesAKeyAloneIsJudged",
+    "TestOnlyATableWithRowsOfItsOwnHasAStatement",
     "TestTheKeyOfEveryTableCanBeReadFromItsParents",
+    "TestTheReadOfTheKindsTakesEveryTableThatHasOne",
     "TestTheRegistryKnowsEveryTableThatStoresSecondProjects",
     "TestTheReleasedSwitchNamesWhatTheReleaseLeavesOpen",
 ]
@@ -119,10 +122,14 @@ go_library(
     ),  # keep
     embedsrcs = glob(["migrations/**"]) + ["busy_tables.txt"],  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchsettings/roles",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/contracts/keyshape",
         "//packages/envoy/internal/dispatch/accesslog",
@@ -131,7 +138,6 @@ go_library(
         "//packages/envoy/internal/dispatch/filetext",
         "//packages/envoy/internal/dispatch/platform/ownerrule",
         "//packages/envoy/internal/dispatch/retry",
-        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/internal/sqlclass",
         "//packages/envoy/internal/dispatch/store/sqlstate",
@@ -197,6 +203,8 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchsettings/roles",
+        "//packages/envoy/dispatchsettings/roles/rolestest",
         "//packages/envoy/dispatchwire/events",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/contracts",
@@ -215,8 +223,8 @@ go_test(
         "//packages/envoy/internal/dispatch/platform/ownerrule",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
-        "//packages/envoy/internal/dispatch/roles",
-        "//packages/envoy/internal/dispatch/roles/rolestest",
+        "//packages/envoy/internal/dispatch/statements",
+        "//packages/envoy/internal/dispatch/statements/kindstest",
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/cmd/coldmigration/calibration",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
@@ -424,6 +432,7 @@ filegroup(
     name = "files_migrations_any",
     srcs = glob(["migrations/**"]),
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//docs/site:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
@@ -443,6 +452,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/textversions:__pkg__",
         "//packages/envoy/internal/dispatch/versions:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",
+        "//scripts/dispatch:__pkg__",
     ],
 )
 
@@ -477,6 +487,12 @@ go_control_test(
     driver = "//scripts:e2e/issue-create-receiver.sh",
     library = ":store",
     patch = "//scripts:e2e/testdata/issue-create-receiver-backfill.patch",
+)
+
+# keep
+exports_files(
+    ["testdata/dropped_schema.sql"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 # keep

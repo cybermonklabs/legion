@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -36,13 +37,11 @@ func (w *vectorArmWorld) reservableRows(t *testing.T, name string, issueVector [
 	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Who holds the "+name+" marlinspike?", "The mate", "The bosun")
 	apitest.AnswerSearchAsk(t, w.handler, ask, map[string]any{"text": "The mate."})
 	comment := w.searchAtCutWorld.Comment(t, "The "+name+" marlinspike is bent.")
-	message := w.Message(t, "The "+name+" marlinspike is lost.")
 	return []reservableRow{
 		{"issue", issue, graphstore.KindIssue, issue},
 		{"document", document.ID, graphstore.KindArtifact, document.RefKey},
 		{"ask", ask, graphstore.KindAsk, ask},
 		{"comment", comment, graphstore.KindComment, comment},
-		{"message", message, graphstore.KindMessage, message},
 	}
 }
 
@@ -55,7 +54,7 @@ func (w *vectorArmWorld) reservableRows(t *testing.T, name string, issueVector [
 // the one kind whose test every build keeps.
 func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 	t.Parallel()
-	kinds := append(slices.Clone(searchkit.SearchRowNodeKinds), refs.ItemComment.BlockKind(), refs.ItemMessage.BlockKind())
+	kinds := append(slices.Clone(searchkit.SearchRowNodeKinds), refs.ItemComment.BlockKind())
 	if !testserver.InAProcessWhoseGateKeeps(t, 3*time.Minute, kinds...) {
 		return
 	}
@@ -66,7 +65,6 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 	strained := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "strained.md", "The tackle strains.\n")
 	covering := []reservableRow{
 		{kind: "comment", id: w.searchAtCutWorld.Comment(t, "The tackle creaks."), nodeKind: refs.ItemComment.BlockKind()},
-		{kind: "message", id: w.Message(t, "The tackle holds."), nodeKind: refs.ItemMessage.BlockKind()},
 		{kind: "document", id: strained.ID, nodeKind: refs.BlockNodeKind, nodeID: strained.RefKey},
 	}
 	testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
@@ -98,14 +96,14 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 				return err
 			}
 			blocks[row.kind] = block
-			if err := graphseedtest.SeedRow(t.Context(), tx, row.nodeKind, "block", graphstore.Node{ID: cmp.Or(row.nodeID, owner) + "#" + block,
+			if err := graphseedtest.SeedRow(t.Context(), tx, row.nodeKind, row.nodeKind, graphstore.Node{ID: cmp.Or(row.nodeID, owner) + "#" + block,
 				Visibility: graphstore.VisibilityAuthor, State: graphstore.StateLive, MadeAt: time.Now(), MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent}); err != nil {
 				return err
 			}
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("reserve a block of a comment, of a message and of a document for alice: %v", err)
+		t.Fatalf("reserve a block of a comment and of a document for alice: %v", err)
 	}
 
 	search := func(t *testing.T, login string, query url.Values) searchAnswer {
@@ -124,16 +122,17 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 	}
 	byWords, byMeaning := url.Values{"q": {"marlinspike"}, "keywords_only": {"true"}}, url.Values{"q": {searchAtCutQuery}, "project": {project}}
 	for _, read := range []struct {
-		name          string
-		query         url.Values
-		oneList, arms bool
-		unread        []string
+		name    string
+		query   url.Values
+		oneList bool
+		arms    core.MeaningVectorArms
+		unread  []string
 	}{
-		{"by words, a list for each kind", byWords, false, true, nil},
-		{"by words, one list", byWords, true, true, nil},
-		{"by meaning, through the graphs", byMeaning, false, true, nil},
-		{"by meaning, through the graphs of every project", url.Values{"q": {searchAtCutQuery}}, true, true, nil},
-		{"by meaning, before the graphs", byMeaning, false, false, []string{"document", "comment"}},
+		{"by words, a list for each kind", byWords, false, core.MeaningVectorArmsAll, nil},
+		{"by words, one list", byWords, true, core.MeaningVectorArmsAll, nil},
+		{"by meaning, through the graphs", byMeaning, false, core.MeaningVectorArmsAll, nil},
+		{"by meaning, through the graphs of every project", url.Values{"q": {searchAtCutQuery}}, true, core.MeaningVectorArmsAll, nil},
+		{"by meaning, before the graphs", byMeaning, false, core.MeaningVectorArmsOff, []string{"document", "comment"}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			w.served.Deps.SearchOneKeywordList, w.served.Deps.MeaningVectorArms = read.oneList, read.arms
@@ -152,7 +151,7 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 			}
 		})
 	}
-	w.served.Deps.SearchOneKeywordList, w.served.Deps.MeaningVectorArms = false, true
+	w.served.Deps.SearchOneKeywordList, w.served.Deps.MeaningVectorArms = false, core.MeaningVectorArmsAll
 
 	t.Run("by its key", func(t *testing.T) {
 		key, absent := issuesAlone(reserved[0].id), issuesAlone(project+"-999")
@@ -163,25 +162,21 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 			t.Errorf("the key of the issue that alice reserved answers bob %v, want what the key of no issue answers, %v", his.whole, never.whole)
 		}
 	})
-	t.Run("the blocks of a comment, of a message and of a document", func(t *testing.T) {
-		message := covering[1]
+	t.Run("the blocks of a comment and of a document", func(t *testing.T) {
 		hers, his := search(t, "alice", byMeaning), search(t, "bob", byMeaning)
 		for _, row := range covering {
 			if hit := hers.hit(row.kind, row.id); hit == nil || hit.BlockID == nil || *hit.BlockID != blocks[row.kind] {
 				t.Errorf("control: alice is not shown her %s by the block %s", row.kind, blocks[row.kind])
 			}
 		}
-		for _, row := range []reservableRow{covering[0], covering[2]} {
+		for _, row := range covering {
 			if his.hit(row.kind, row.id) != nil {
 				t.Errorf("bob is shown a %s by the meaning of a block that alice reserved", row.kind)
 			}
 		}
-		if hit := his.hit(message.kind, message.id); hit == nil || hit.BlockID != nil {
-			t.Errorf("bob's result for the message is %+v, want one that names no block", hit)
-		}
 	})
 	t.Run("the check for related items", func(t *testing.T) {
-		for _, arms := range []bool{true, false} {
+		for _, arms := range []core.MeaningVectorArms{core.MeaningVectorArmsOn, core.MeaningVectorArmsOff} {
 			w.served.Deps.MeaningVectorArms = arms
 			for _, check := range []struct {
 				project string
@@ -206,7 +201,7 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 					})
 				}
 				if !holds(shared) || holds(reserved) {
-					t.Errorf("the check of %s for %v, through the graphs %t, offers %+v, want a row that everybody may read and none that alice reserved", check.project, check.body, arms, offered)
+					t.Errorf("the check of %s for %v, with the vector arms %d, offers %+v, want a row that everybody may read and none that alice reserved", check.project, check.body, arms, offered)
 				}
 			}
 		}

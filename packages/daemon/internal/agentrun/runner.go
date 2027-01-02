@@ -139,8 +139,10 @@ func newRunner(settings Settings, kept *journal.Journal) *runner {
 		inserted: make(map[string]bool),
 		gave:     make(map[string]*turn),
 		messages: make(map[string]*message),
+		late:     make(map[string]bool),
 		copies:   make(map[string]*acpclient.Session),
 		writers:  make(map[part]written),
+		texts:    make(map[string]written),
 		saved:    make(map[string]bool),
 		gotAt:    make(map[string]time.Time),
 		newest:   make(map[string]uint64),
@@ -175,6 +177,13 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 	r.readWriters()
 	if err := r.readShells(); err != nil {
 		return fmt.Errorf("read which shell commands ran: %w", err)
+	}
+	if taking := kept.Taking(); len(taking) > 0 {
+		r.items = r.unsaidAfter(taking)
+		if err := r.takeBack(taking); err != nil {
+			return fmt.Errorf("save which messages were being taken back: %w", err)
+		}
+		r.items = nil
 	}
 	if err := r.completeProofs(); err != nil {
 		return err
@@ -235,16 +244,20 @@ type runner struct {
 	work         *turn
 	unread       []*turn
 	deaf         bool
+	steering     int
+	rewinding    bool
 	failed       *turn
 	ended        []journal.End
 	unshown      map[string]*turn
 	writers      map[part]written
+	texts        map[string]written
 	saved        map[string]bool
 	played       part
 	items        []*item
 	inserted     map[string]bool
 	commands     map[string]bool
 	messages     map[string]*message
+	late         map[string]bool // the messages of the program's queue that came into the conversation after their turn
 	copies       map[string]*acpclient.Session
 	shells       []*shellRun
 	shell        *shellRun
@@ -410,13 +423,15 @@ func (r *runner) failure(err error) error {
 }
 
 func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan error, error) {
-	kind, directory := r.program.Skills()
-	if err := r.host.Run(ctx, Command{
-		Argv:        []string{r.settings.SkillInstaller, "--role", r.settings.RoleType, "--host", kind, "--target", directory},
-		Environment: r.settings.Environment,
-		Directory:   r.settings.Directory,
-	}); err != nil {
-		return nil, nil, nil, fmt.Errorf("install the skills of the role: %w", err)
+	if r.settings.SkillInstaller != "" {
+		kind, directory := r.program.Skills()
+		if err := r.host.Run(ctx, Command{
+			Argv:        []string{r.settings.SkillInstaller, "--role", r.settings.RoleType, "--host", kind, "--target", directory},
+			Environment: r.settings.Environment,
+			Directory:   r.settings.Directory,
+		}); err != nil {
+			return nil, nil, nil, fmt.Errorf("install the skills of the role: %w", err)
+		}
 	}
 	process, err := r.host.Start(ctx, r.program.Command())
 	if err != nil {
@@ -430,6 +445,7 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 	conn, err := acpclient.Connect(ctx, process, acpclient.Options{
 		Client:       acp.Implementation{Name: "legion", Version: "1"},
 		Capabilities: capabilities,
+		Cursors:      true,
 		Handler:      handler{r},
 		Log:          r.log,
 	})
@@ -445,6 +461,7 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 
 func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	r.findWriters(r.settings.Conversation)
+	leftOut := r.leftOut()
 	session, err := r.program.Open(ctx, conn, r.settings.Conversation)
 	if err != nil {
 		return fmt.Errorf("open the conversation %q: %w", r.settings.Conversation, err)
@@ -469,6 +486,7 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	r.loseShells()
 	switch {
 	case r.interrupted():
+		r.calls.add(leftOut)
 		for i := range r.calls {
 			r.calls[i].owed = true
 		}
@@ -479,6 +497,21 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 		r.announce()
 	}
 	return r.goOn()
+}
+
+func (r *runner) leftOut() []journal.Call {
+	program, keeps := r.program.(Unanswerer)
+	r.mu.Lock()
+	interrupted := r.interrupted()
+	r.mu.Unlock()
+	if !keeps || !interrupted {
+		return nil
+	}
+	open, err := program.Unanswered(r.settings.Conversation)
+	if err != nil {
+		r.log.Error("nobody can read which tool calls of the interrupted turn have no answer", "error", err)
+	}
+	return open
 }
 
 func (r *runner) goOn() error {

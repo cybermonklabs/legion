@@ -13,6 +13,8 @@ import type {
   Agent,
   AgentConversationRead,
   AgentPodRow,
+  CommentDelivery,
+  CommentWithTrees,
   IssueSummary,
   Message,
   MessageDelivery,
@@ -40,6 +42,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { pressArms } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
+import { agentRow, movedMessage } from "../../__tests__/comment-fixture";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -51,7 +54,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ownReplies } from "../../__tests__/own-replies";
 import { answerRegistry, type ListenerAnswer } from "../../__tests__/registry-states";
 import { architectureTree, issueCollaborators } from "../../__tests__/search-fixture";
-import { answerAgentMessages, answerAgentStates } from "../../__tests__/send-answers";
+import { answerAgentStates, answerDirectPosts } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import {
@@ -64,15 +67,18 @@ import {
 } from "../../api/client";
 import { sessionAskCountsQuery, userAgentStateQuery } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
+import type { AgentCommentRow } from "../../api/read-shapes";
 import { AuthGate } from "../../app";
 import type { BroadcastRequest } from "./broadcast-plan";
 import { messageDeliveryFields, momentOnPage } from "./delivery-fixture";
 import "../agent-view/AgentConversationPage";
 import "../margin/Margin";
 import "./BroadcastPage";
+import { retryGuidance } from "../conversation/delivery";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentPart } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { documentItemPath } from "../refs/routes";
 import { KEYED_SEND_ATTEMPT_MS, SendStoppedError } from "../writes/keyed-write";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import { GROUPING_HOLD_MS } from "./AgentsPage";
@@ -96,8 +102,8 @@ const keyedAttempt = expect.objectContaining({
 
 const markAttempt = keyedAttempt;
 
-function messageKeys(createAgentMessage: Mock<typeof api.createAgentMessage>): string[] {
-  return createAgentMessage.mock.calls.map(([, , bounds]) => bounds.key);
+function messageKeys(createDirectPost: Mock<typeof api.createDirectPost>): string[] {
+  return createDirectPost.mock.calls.map(([, , bounds]) => bounds.key);
 }
 
 const BROADCAST_REFUSED = "no selected session takes this broadcast";
@@ -189,6 +195,9 @@ function message(body: string, overrides: Partial<Message> = {}): Message {
   };
 }
 
+function post(body: string, overrides: Partial<Message> = {}): CommentWithTrees {
+  return movedMessage(message(body, overrides));
+}
 const ANSWERED_PIN_AT = "2026-09-14T12:00:00Z";
 
 function LocationProbe() {
@@ -207,6 +216,7 @@ function renderAgents({
   listedAgents = agents,
   issues = [],
   messages = [],
+  rows,
   pods = [],
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: {
@@ -216,6 +226,7 @@ function renderAgents({
   listedAgents?: Agent[];
   issues?: IssueSummary[];
   messages?: AgentConversationRead[];
+  rows?: AgentCommentRow[];
   pods?: AgentPodRow[];
   queryClient?: QueryClient;
 } = {}) {
@@ -229,7 +240,9 @@ function renderAgents({
   );
   const registry = answerRegistry(listedAgents);
   const { listAgentStates, listAgents } = registry;
-  const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue(messages);
+  const listAgentComments = spyOn(api, "listAgentComments").mockResolvedValue(
+    rows ?? messages.map(agentRow)
+  );
   const listIssues = spyOn(api, "listIssues").mockResolvedValue(issues);
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
   const listAgentPods = spyOn(api, "listAgentPods").mockResolvedValue(pods);
@@ -238,13 +251,12 @@ function renderAgents({
     issueCollaborators()
   );
   const getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
-    async (_session, input) => message(input.body)
+  const createDirectPost = spyOn(api, "createDirectPost").mockImplementation(
+    async (session, input) => post(input.body, { target: `session:${session}` })
   );
-  const createMessage = spyOn(api, "createMessage").mockImplementation(async (issue, input) =>
-    message(input.body, { issue_key: issue, target: input.target ?? null })
+  const createComment = spyOn(api, "createComment").mockImplementation(async (issue, input) =>
+    post(input.body ?? "", { issue_key: issue, target: input.mentions?.[0]?.target ?? null })
   );
-  const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
   const broadcasts = new Map<string, BroadcastCreated>();
   const createBroadcast = spyOn(api, "createBroadcast").mockImplementation(async (input) => {
     const created: BroadcastCreated = {
@@ -274,17 +286,19 @@ function renderAgents({
         recipients: [],
       }
   );
-  const createMessageDelivery = spyOn(api, "createMessageDelivery").mockResolvedValue({
-    ...messageDeliveryFields(),
+  const createCommentDelivery = spyOn(api, "createCommentDelivery").mockResolvedValue({
     attempt: 2,
+    comment_id: "message-1",
     created_at: recentAttemptAt,
     delivery: "steer",
+    duplicate: false,
     envelope_id: "envelope-2",
     error: null,
-    message_id: "message-1",
     reply_id: null,
+    resolve_error: null,
     session_id: "planner-session",
     state: "sent",
+    target: "session:planner-session",
   });
   const served: UserAgentStates = { ...agentState };
   let heldReads: (() => void)[] | undefined;
@@ -317,11 +331,10 @@ function renderAgents({
     </MemoryRouter>
   );
   return {
-    createAgentMessage,
+    createDirectPost,
     createComment,
     createBroadcast,
-    createMessageDelivery,
-    createMessage,
+    createCommentDelivery,
     getBroadcast,
     getSessionAskCounts,
     getMyAgentState,
@@ -334,7 +347,7 @@ function renderAgents({
           for (const answer of answers) answer();
         });
     },
-    listAgentMessages,
+    listAgentComments,
     listAgentPods,
     listAgents,
     listen: (answer: ListenerAnswer) => {
@@ -351,16 +364,15 @@ function renderAgents({
       getBroadcast.mockRestore();
       getMyAgentState.mockRestore();
       createComment.mockRestore();
-      createMessage.mockRestore();
-      createAgentMessage.mockRestore();
+      createDirectPost.mockRestore();
       createBroadcast.mockRestore();
-      createMessageDelivery.mockRestore();
+      createCommentDelivery.mockRestore();
       listProjects.mockRestore();
       getIssueCollaborators.mockRestore();
       getArchitecture.mockRestore();
       listUsers.mockRestore();
       listIssues.mockRestore();
-      listAgentMessages.mockRestore();
+      listAgentComments.mockRestore();
       listAgentPods.mockRestore();
       listAgents.mockRestore();
       listAgentStates.mockRestore();
@@ -502,7 +514,7 @@ test("an agent card sends a plain message in the mode the session takes", async 
     // The composer's own form submit, which user-event has no form for.
     fireEvent.submit(within(reviewer).getByRole("form", { name: "Comment composer" }));
     await waitFor(() =>
-      expect(page.createAgentMessage).toHaveBeenCalledWith(
+      expect(page.createDirectPost).toHaveBeenCalledWith(
         "reviewer-session",
         { body: "Is the review done?", delivery: "aside" },
         keyedAttempt,
@@ -588,7 +600,7 @@ test("Agents collapses every card by default and expands each one independently"
     expect(
       within(region).queryByRole("textbox", { hidden: true, name: "Comment" })
     ).not.toBeInTheDocument();
-    expect(page.listAgentMessages).not.toHaveBeenCalled();
+    expect(page.listAgentComments).not.toHaveBeenCalled();
     const planner = card(region, "Planner");
     const toggle = within(planner).getByRole("button", { name: "Planner" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -596,7 +608,7 @@ test("Agents collapses every card by default and expands each one independently"
     await expand(user, planner, "Planner");
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(within(planner).getByRole("textbox", { name: "Comment" })).toBeTruthy();
-    await waitFor(() => expect(page.listAgentMessages).toHaveBeenCalledWith("planner-session"));
+    await waitFor(() => expect(page.listAgentComments).toHaveBeenCalledWith("planner-session"));
     const reviewer = card(region, "Reviewer");
     expect(
       within(reviewer).queryByRole("textbox", { hidden: true, name: "Comment" })
@@ -1325,7 +1337,7 @@ test("Agents sends without an issue through the agent message route", async () =
     // The composer's own form submit, which user-event has no form for.
     fireEvent.submit(within(planner).getByRole("form", { name: "Comment composer" }));
     await waitFor(() =>
-      expect(page.createAgentMessage).toHaveBeenCalledWith(
+      expect(page.createDirectPost).toHaveBeenCalledWith(
         "planner-session",
         { body: "Check the deployment", delivery: "btw" },
         keyedAttempt,
@@ -1409,7 +1421,7 @@ function issueList(agentCard: HTMLElement): HTMLElement {
   );
 }
 
-test("Agents keeps selected-issue sends on the issue message route", async () => {
+test("Agents sends a selected-issue message as a comment of that issue", async () => {
   const user = userEvent.setup();
   const page = renderAgents({ issues: [coreIssue] });
 
@@ -1455,7 +1467,7 @@ async function pickIssue(user: UserEvent, row: HTMLElement, issue: string): Prom
 test("a direct message refused on an Agents row goes with the issue pick, and its Retry comments there", async () => {
   const user = userEvent.setup();
   const page = renderAgents({ issues: [coreIssue] });
-  page.createAgentMessage.mockRejectedValueOnce(
+  page.createDirectPost.mockRejectedValueOnce(
     new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
   );
 
@@ -1480,9 +1492,9 @@ test("a direct message refused on an Agents row goes with the issue pick, and it
     expect(page.createComment.mock.calls.map(([issue, input]) => [issue, input.body])).toEqual([
       ["CORE-1", "[@Planner](dispatch://agent/planner-session) Status please"],
     ]);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(1);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(1);
     expect(page.createComment.mock.calls[0]?.[2].key).not.toBe(
-      page.createAgentMessage.mock.calls[0]?.[2].key
+      page.createDirectPost.mock.calls[0]?.[2].key
     );
   } finally {
     page.view.unmount();
@@ -1727,18 +1739,13 @@ test("Agents keeps an issue-attached legacy reply on its issue message route", a
     fireEvent.submit(within(planner).getByRole("form", { name: "Comment composer" }));
 
     await waitFor(() =>
-      expect(page.createMessage).toHaveBeenCalledWith(
+      expect(page.createComment).toHaveBeenCalledWith(
         "CORE-1",
-        {
-          body: "Follow up",
-          delivery: "btw",
-          in_reply_to: "message-1",
-          target: "session:planner-session",
-        },
+        expect.objectContaining({ body: "Follow up", reply_to: "message-1" }),
         keyedAttempt
       )
     );
-    expect(page.createAgentMessage).not.toHaveBeenCalled();
+    expect(page.createDirectPost).not.toHaveBeenCalled();
   } finally {
     page.view.unmount();
     page.restore();
@@ -1787,11 +1794,21 @@ test("Agents retain targeted-message retries and attempt history", async () => {
     expect(sameMode).not.toHaveAttribute("aria-disabled");
     await user.click(retry);
     await waitFor(() =>
-      expect(page.createMessageDelivery).toHaveBeenCalledWith("message-1", "steer", keyedAttempt)
+      expect(page.createCommentDelivery).toHaveBeenCalledWith(
+        "message-1",
+        "session:planner-session",
+        "steer",
+        keyedAttempt
+      )
     );
     await user.click(sameMode);
     await waitFor(() =>
-      expect(page.createMessageDelivery).toHaveBeenCalledWith("message-1", "btw", keyedAttempt)
+      expect(page.createCommentDelivery).toHaveBeenCalledWith(
+        "message-1",
+        "session:planner-session",
+        "btw",
+        keyedAttempt
+      )
     );
   } finally {
     page.view.unmount();
@@ -1845,7 +1862,7 @@ test.each([
     which: "message's",
   },
   {
-    drawn: ["Retry", "Use BTW instead"],
+    drawn: ["Retry", "Use Aside instead", "Use BTW instead"],
     exchange: {
       message: message("Can this ship?"),
       replies: [
@@ -1876,8 +1893,8 @@ test.each([
       messages: [{ message: exchange.message, replies: [...exchange.replies] }],
       queryClient: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
     });
-    const delivered = Promise.withResolvers<MessageDelivery>();
-    page.createMessageDelivery.mockImplementation(() => delivered.promise);
+    const delivered = Promise.withResolvers<CommentDelivery>();
+    page.createCommentDelivery.mockImplementation(() => delivered.promise);
     const stopFocusFixup = emulateChromiumFocusFixup();
 
     try {
@@ -1889,7 +1906,7 @@ test.each([
         buttons: drawn.map((name) => `${name}: held`),
         focus: `button ${pressedName}`,
       };
-      const reads = page.listAgentMessages.mock.calls.length;
+      const reads = page.listAgentComments.mock.calls.length;
       jest.useFakeTimers();
       const onClock = userOnFakeClock();
       const pressAgain = async () => {
@@ -1901,25 +1918,37 @@ test.each([
       act(() => pressed.focus());
       await onClock.keyboard("{Enter}");
       await tick(0);
-      expect(page.createMessageDelivery).toHaveBeenCalledWith(retried, mode, keyedAttempt);
+      expect(page.createCommentDelivery).toHaveBeenCalledWith(
+        retried,
+        "session:planner-session",
+        mode,
+        keyedAttempt
+      );
       expect(row()).toEqual(held);
       await pressAgain();
-      expect(page.createMessageDelivery).toHaveBeenCalledTimes(1);
+      expect(page.createCommentDelivery).toHaveBeenCalledTimes(1);
 
       delivered.resolve({
-        ...failedAttempt(retried, mode),
         attempt: 2,
+        comment_id: retried,
+        created_at: recentAttemptAt,
+        delivery: mode,
+        duplicate: false,
         envelope_id: "envelope-2",
         error: null,
+        reply_id: null,
+        resolve_error: null,
+        session_id: "planner-session",
         state: "sent",
+        target: "session:planner-session",
       });
       await tick(1_000);
       expect(
-        page.queryClient.getQueryState(["agents", "planner-session", "messages"])?.fetchStatus
+        page.queryClient.getQueryState(["agents", "planner-session", "comments"])?.fetchStatus
       ).toBe("paused");
       expect(row()).toEqual(held);
       await pressAgain();
-      expect(page.createMessageDelivery).toHaveBeenCalledTimes(1);
+      expect(page.createCommentDelivery).toHaveBeenCalledTimes(1);
 
       await tick(REQUEST_DEADLINE_MS - 2_000);
       expect(row()).toEqual(held);
@@ -1929,14 +1958,14 @@ test.each([
         buttons: drawn.map((name) => `${name}: free`),
         focus: `button ${pressedName}`,
       });
-      expect(page.listAgentMessages.mock.calls.length).toBe(reads);
+      expect(page.listAgentComments.mock.calls.length).toBe(reads);
       expect(within(planner).getByText(/^Could not load this conversation\./).textContent).toBe(
         "Could not load this conversation. Dispatch could not be reached."
       );
 
       act(() => onlineManager.setOnline(true));
       await tick(0);
-      expect(page.listAgentMessages.mock.calls.length).toBeGreaterThan(reads);
+      expect(page.listAgentComments.mock.calls.length).toBeGreaterThan(reads);
       expect(within(planner).queryByText(/^Could not load this conversation\./)).toBeNull();
     } finally {
       stopFocusFixup();
@@ -1948,6 +1977,30 @@ test.each([
     }
   }
 );
+
+test("Agents offers a failed post's Retry and its other modes, and says the agent may see it again", async () => {
+  const user = userEvent.setup();
+  const failed = failedAttempt("message-1", "btw");
+  const root = message("Can this ship?", {
+    deliveries: [{ ...failed, error: RECEIPT_TIMEOUT_CAUSE }],
+    issue_key: "CORE-1",
+  });
+  const page = renderAgents({
+    listedAgents: steerCapableAgents(),
+    rows: [agentRow({ message: root, replies: [] })],
+  });
+  try {
+    const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
+    await expand(user, planner, "Planner");
+    await within(planner).findByText(`Failed: ${RECEIPT_TIMEOUT_CAUSE} ${retryGuidance}`);
+    expect(within(planner).getByRole("button", { name: "Retry" })).toBeEnabled();
+    expect(within(planner).getByRole("button", { name: "Use Aside instead" })).toBeEnabled();
+    expect(within(planner).getByRole("button", { name: "Use Send instead" })).toBeEnabled();
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
 
 test("Use Send instead is refused when the target does not advertise steer", async () => {
   const user = userEvent.setup();
@@ -2113,9 +2166,10 @@ for (const [name, session, read, headline, retries] of [
       const target = card(await screen.findByRole("region", { name: "Agents" }), session);
       await expand(user, target, session);
       await within(target).findByText(wholeText(headline));
-      expect(
-        within(target).queryAllByRole("button", { name: /^(Send again as BTW|Use BTW instead)$/ })
-      ).toHaveLength(retries);
+      expect(within(target).queryAllByRole("button", { name: "Send again as BTW" })).toHaveLength(
+        retries
+      );
+      expect(within(target).queryByRole("button", { name: "Retry" })).toBeNull();
     } finally {
       page.view.unmount();
       page.restore();
@@ -2648,12 +2702,12 @@ test("a reply to an Aside-only agent after a refused Send goes as an Aside", asy
     // The composer's own form submit, which user-event has no form for.
     fireEvent.submit(within(reviewer).getByRole("form", { name: "Comment composer" }));
     await waitFor(() =>
-      expect(page.createAgentMessage).toHaveBeenCalledWith(
+      expect(page.createDirectPost).toHaveBeenCalledWith(
         "reviewer-session",
         {
           body: "Can this ship now?",
           delivery: "aside",
-          in_reply_to: "message-1",
+          reply_to: "message-1",
         },
         keyedAttempt,
         undefined
@@ -2662,6 +2716,63 @@ test("a reply to an Aside-only agent after a refused Send goes as an Aside", asy
   } finally {
     page.view.unmount();
     page.restore();
+  }
+});
+
+test("a document comment on an agent's row names its document, and a reply to it is a comment of the document naming the session", async () => {
+  const user = userEvent.setup();
+  const artifact = {
+    id: "artifact-9",
+    issue_key: null,
+    kind: "doc",
+    name: "Plan",
+    primary: false,
+    project: "CORE",
+    session_id: null,
+    slug: "plan-md",
+  };
+  const root: AgentCommentRow = {
+    ...agentRow({ message: message("Check the plan.", { target: null }), replies: [] }),
+    artifact_id: artifact.id,
+    direct_session_id: null,
+    mentions: [
+      { delivery: "steer", session_id: "planner-session", target: "session:planner-session" },
+    ],
+  };
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact as never);
+  const createArtifactComment = spyOn(api, "createArtifactComment").mockReturnValue(
+    new Promise(() => {})
+  );
+  const page = renderAgents({ rows: [root] });
+  try {
+    const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
+    await expand(user, planner, "Planner");
+    expect(await within(planner).findByRole("link", { name: "Plan" })).toHaveAttribute(
+      "href",
+      documentItemPath(artifact as never, { id: root.id, kind: "comment" })
+    );
+    await user.click(within(planner).getByRole("button", { name: "Reply" }));
+    await type(user, within(planner).getByRole("textbox", { name: "Comment" }), "Looks right.");
+    // The composer's own form submit, which user-event has no form for.
+    fireEvent.submit(within(planner).getByRole("form", { name: "Comment composer" }));
+    await waitFor(() =>
+      expect(createArtifactComment).toHaveBeenCalledWith(
+        artifact.id,
+        {
+          body: "Looks right.",
+          delivery: "btw",
+          mentions: [{ target: "session:planner-session" }],
+          reply_to: root.id,
+        },
+        keyedAttempt
+      )
+    );
+    expect(page.createDirectPost).not.toHaveBeenCalled();
+  } finally {
+    page.view.unmount();
+    page.restore();
+    getArtifact.mockRestore();
+    createArtifactComment.mockRestore();
   }
 });
 
@@ -2721,12 +2832,12 @@ test("Agents replies to an issue-less exchange through the agent route, threaded
     // The composer's own form submit, which user-event has no form for.
     fireEvent.submit(composer);
     await waitFor(() =>
-      expect(page.createAgentMessage).toHaveBeenCalledWith(
+      expect(page.createDirectPost).toHaveBeenCalledWith(
         "planner-session",
         {
           body: "Ship it.",
           delivery: "btw",
-          in_reply_to: "message-2",
+          reply_to: "message-2",
         },
         keyedAttempt,
         undefined
@@ -2842,12 +2953,12 @@ test("a reply inherits the mode of the exchange's newest attempt even within one
     // The composer's own form submit, which user-event has no form for.
     fireEvent.submit(within(planner).getByRole("form", { name: "Comment composer" }));
     await waitFor(() =>
-      expect(page.createAgentMessage).toHaveBeenCalledWith(
+      expect(page.createDirectPost).toHaveBeenCalledWith(
         "planner-session",
         {
           body: "Ship it.",
           delivery: "btw",
-          in_reply_to: "message-2",
+          reply_to: "message-2",
         },
         keyedAttempt,
         undefined
@@ -2911,7 +3022,7 @@ test("a message to a role that nobody took names the role on the row of the sess
   }
 });
 
-test("a root targeted-message retry on the Agents page checks the role's current holder after a handoff", async () => {
+test("a role mention's attempt on the row of the session it reached is retried by the role, as that session's modes allow", async () => {
   const user = userEvent.setup();
   const root = message("Can this ship?", {
     target: "role:reviewer",
@@ -2922,10 +3033,10 @@ test("a root targeted-message retry on the Agents page checks the role's current
         created_at: recentAttemptAt,
         delivery: "steer",
         envelope_id: null,
-        error: `${NO_LIVE_SESSION} old-reviewer-session`,
+        error: "session new-reviewer-session () does not advertise steer",
         message_id: "message-1",
         reply_id: null,
-        session_id: "old-reviewer-session",
+        session_id: "new-reviewer-session",
         state: "failed",
       },
     ],
@@ -2958,16 +3069,77 @@ test("a root targeted-message retry on the Agents page checks the role's current
       name: "Retry",
     });
     expect(heldNotDisabled(sendNormally, "Retry")).toBe(true);
-    expect(
-      within(reviewerCard).getByRole("button", { name: "Use BTW instead" })
-    ).not.toHaveAttribute("aria-disabled");
+    const useBtw = within(reviewerCard).getByRole("button", { name: "Use BTW instead" });
+    expect(useBtw).not.toHaveAttribute("aria-disabled");
+    await user.click(useBtw);
+    await waitFor(() =>
+      expect(page.createCommentDelivery).toHaveBeenCalledWith(
+        "message-1",
+        "role:reviewer",
+        "btw",
+        keyedAttempt
+      )
+    );
   } finally {
     page.view.unmount();
     page.restore();
   }
 });
 
-test("a reply's targeted-message retry on the Agents page checks the thread's current role holder after a handoff", async () => {
+test("a Retry of a post that names a session and its role repeats the newest attempt, whichever of the two it went to", async () => {
+  const user = userEvent.setup();
+  const root = agentRow({ message: message("Can this ship?"), replies: [] });
+  const attempt = (
+    target: string,
+    number: number,
+    delivery: MessageDeliveryMode,
+    createdAt: string
+  ) => ({
+    attempt: number,
+    comment_id: root.id,
+    created_at: createdAt,
+    delivery,
+    duplicate: false,
+    envelope_id: null,
+    error: `${NO_LIVE_SESSION} planner-session`,
+    reply_id: null,
+    resolve_error: null,
+    session_id: "planner-session",
+    state: "failed" as const,
+    target,
+  });
+  const page = renderAgents({
+    rows: [
+      {
+        ...root,
+        deliveries: [
+          attempt("role:planner", 1, "aside", "2026-09-14T00:00:01Z"),
+          attempt("role:planner", 2, "btw", "2026-09-14T00:00:01.1235Z"),
+          attempt("session:planner-session", 1, "aside", "2026-09-14T00:00:01.123456Z"),
+        ],
+      },
+    ],
+  });
+
+  try {
+    const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
+    await expand(user, planner, "Planner");
+    await user.click(await within(planner).findByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(page.createCommentDelivery).toHaveBeenCalledWith(
+        root.id,
+        "role:planner",
+        "btw",
+        keyedAttempt
+      )
+    );
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a reply's role mention attempt on the row of the session it reached offers the retry its modes allow", async () => {
   const user = userEvent.setup();
   const root = message("Can this ship?", {
     target: "role:reviewer",
@@ -2981,13 +3153,13 @@ test("a reply's targeted-message retry on the Agents page checks the thread's cu
         error: null,
         message_id: "message-1",
         reply_id: null,
-        session_id: "old-reviewer-session",
+        session_id: "new-reviewer-session",
         state: "sent",
       },
     ],
   });
   const sessionAnswer = message("Looking into it.", {
-    author: { id: "old-reviewer-session", kind: "session" },
+    author: { id: "new-reviewer-session", kind: "session" },
     id: "message-2",
     in_reply_to: root.id,
   });
@@ -3000,10 +3172,10 @@ test("a reply's targeted-message retry on the Agents page checks the thread's cu
         created_at: recentAttemptAt,
         delivery: "steer",
         envelope_id: null,
-        error: `${NO_LIVE_SESSION} old-reviewer-session`,
+        error: "session new-reviewer-session () does not advertise steer",
         message_id: "message-3",
         reply_id: null,
-        session_id: "old-reviewer-session",
+        session_id: "new-reviewer-session",
         state: "failed",
       },
     ],
@@ -4113,19 +4285,19 @@ test("a broadcast out or refused when the page reloads is there again after it",
 
 test("a live-view send out when the page reloads is sent again under its key and shown again", async () => {
   const user = userEvent.setup();
-  const createAgentMessage = api.createAgentMessage.bind(api);
-  const answer = Promise.withResolvers<Message>();
-  answerAgentMessages()
-    .mockReturnValueOnce(Promise.withResolvers<Message>().promise)
+  const createDirectPost = api.createDirectPost.bind(api);
+  const answer = Promise.withResolvers<CommentWithTrees>();
+  answerDirectPosts()
+    .mockReturnValueOnce(Promise.withResolvers<CommentWithTrees>().promise)
     .mockReturnValueOnce(answer.promise);
   const send = spyOn(api, "send");
   const before = await renderPlannerLiveView();
-  before.createAgentMessage.mockImplementationOnce(createAgentMessage);
-  let pressed: (typeof before.createAgentMessage.mock.calls)[number] | undefined;
+  before.createDirectPost.mockImplementationOnce(createDirectPost);
+  let pressed: (typeof before.createDirectPost.mock.calls)[number] | undefined;
   try {
     await sendFromLiveView(user, "Status please");
-    expect(before.createAgentMessage).toHaveBeenCalledTimes(1);
-    pressed = before.createAgentMessage.mock.calls[0];
+    expect(before.createDirectPost).toHaveBeenCalledTimes(1);
+    pressed = before.createDirectPost.mock.calls[0];
     expect(pressed?.[3]).toBe(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE);
   } catch (error) {
     before.view.unmount();
@@ -4141,7 +4313,7 @@ test("a live-view send out when the page reloads is sent again under its key and
     expect(within(held).getByText("Your message")).toBeTruthy();
     expect(within(held).getByText("Status please")).toBeTruthy();
     expect(within(held).getByRole("status").textContent).toBe("Sending…");
-    const path = `/api/v1/agents/${pressed?.[0]}/messages`;
+    const path = `/api/v2/agents/${pressed?.[0]}/comments`;
     expect(send.mock.calls.filter(([request]) => request.path === path)).toEqual([
       [
         { body: pressed?.[1], messageSource: pressed?.[3], method: "POST", path },
@@ -4149,7 +4321,7 @@ test("a live-view send out when the page reloads is sent again under its key and
       ],
     ]);
 
-    await act(async () => answer.resolve(message("Status please")));
+    await act(async () => answer.resolve(post("Status please")));
     await waitFor(() => expect(screen.queryByTestId("agent-send-held")).not.toBeInTheDocument());
     expect(window.sessionStorage.getItem(`dispatch.write:${pressed?.[2].key}`)).toBeNull();
   } finally {
@@ -4444,15 +4616,17 @@ test("an open row a collapsed group hides marks nothing read, and opening the gr
       createdAt: "2026-09-14T01:05:00Z",
       unread: true,
     });
-    page.listAgentMessages.mockResolvedValue([
-      {
-        ...answered,
-        replies: (answered.replies ?? []).map((reply) => ({
-          ...reply,
-          author: { id: "stale-session", kind: "session" as const },
-        })),
-      },
-    ]);
+    page.listAgentComments.mockResolvedValue(
+      [
+        {
+          ...answered,
+          replies: (answered.replies ?? []).map((reply) => ({
+            ...reply,
+            author: { id: "stale-session", kind: "session" as const },
+          })),
+        },
+      ].map(agentRow)
+    );
     page.getMyAgentState.mockResolvedValue({ "stale-session": { unread_replies: 1 } });
     await act(async () => {
       await page.queryClient.invalidateQueries();
@@ -4737,9 +4911,9 @@ test("before a first read of the agent list settles the page draws the loading s
 
 test("a row back after its session left mid-send holds the send it left until it lands", async () => {
   const user = userEvent.setup();
-  const sent = Promise.withResolvers<Message>();
+  const sent = Promise.withResolvers<CommentWithTrees>();
   const page = renderAgents({ issues: [coreIssue] });
-  page.createAgentMessage.mockImplementationOnce(() => sent.promise);
+  page.createDirectPost.mockImplementationOnce(() => sent.promise);
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
@@ -4782,14 +4956,14 @@ test("a row back after its session left mid-send holds the send it left until it
     expect(field().value).toBe("Status please");
 
     await act(async () => {
-      sent.resolve(message("Status please"));
+      sent.resolve(post("Status please"));
       await sent.promise;
     });
     await waitFor(() => expect(choose().disabled).toBe(false));
     expect(held()).toBe(false);
     expect(field().value).toBe("");
   } finally {
-    sent.resolve(message("Status please"));
+    sent.resolve(post("Status please"));
     page.view.unmount();
     page.restore();
   }
@@ -4797,9 +4971,9 @@ test("a row back after its session left mid-send holds the send it left until it
 
 test("a send that lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
   const user = userEvent.setup();
-  const sent = Promise.withResolvers<Message>();
+  const sent = Promise.withResolvers<CommentWithTrees>();
   const page = renderAgents();
-  page.createAgentMessage.mockImplementationOnce(() => sent.promise);
+  page.createDirectPost.mockImplementationOnce(() => sent.promise);
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
@@ -4808,7 +4982,7 @@ test("a send that lands after a live update took away the control the reader mov
     const field = () => within(planner).getByRole("textbox", { name: "Comment" });
     await type(user, field(), "Status please");
     await user.keyboard("{Control>}{Enter}{/Control}");
-    await waitFor(() => expect(page.createAgentMessage).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(page.createDirectPost).toHaveBeenCalledTimes(1));
     expect(field()).toHaveFocus();
 
     const mark = within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" });
@@ -4819,7 +4993,7 @@ test("a send that lands after a live update took away the control the reader mov
     expect(document.activeElement).toBe(document.body);
 
     await act(async () => {
-      sent.resolve(message("Status please"));
+      sent.resolve(post("Status please"));
       await sent.promise;
     });
     await waitFor(() => expect(field()).toHaveValue(""));
@@ -4827,7 +5001,7 @@ test("a send that lands after a live update took away the control the reader mov
     expect(document.activeElement).toBe(document.body);
     expect(field()).not.toHaveFocus();
   } finally {
-    sent.resolve(message("Status please"));
+    sent.resolve(post("Status please"));
     page.view.unmount();
     page.restore();
   }
@@ -4835,9 +5009,9 @@ test("a send that lands after a live update took away the control the reader mov
 
 test("a send pressed with the focus off its field gives the focus back to the field as it lands", async () => {
   const user = userEvent.setup();
-  const sent = Promise.withResolvers<Message>();
+  const sent = Promise.withResolvers<CommentWithTrees>();
   const page = renderAgents();
-  page.createAgentMessage.mockImplementationOnce(() => sent.promise);
+  page.createDirectPost.mockImplementationOnce(() => sent.promise);
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
@@ -4849,17 +5023,17 @@ test("a send pressed with the focus off its field gives the focus back to the fi
     expect(document.activeElement).toBe(document.body);
     // The composer's own form submit, which user-event has no form for.
     fireEvent.submit(within(planner).getByRole("form", { name: "Comment composer" }));
-    await waitFor(() => expect(page.createAgentMessage).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(page.createDirectPost).toHaveBeenCalledTimes(1));
     expect(document.activeElement).toBe(document.body);
 
     await act(async () => {
-      sent.resolve(message("Status please"));
+      sent.resolve(post("Status please"));
       await sent.promise;
     });
     await waitFor(() => expect(field()).toHaveValue(""));
     expect(field()).toHaveFocus();
   } finally {
-    sent.resolve(message("Status please"));
+    sent.resolve(post("Status please"));
     page.view.unmount();
     page.restore();
   }
@@ -4867,9 +5041,9 @@ test("a send pressed with the focus off its field gives the focus back to the fi
 
 test("a press of Send that puts the focus on the agent's row, as Safari's does, gives the focus back to the field as the send lands", async () => {
   const user = userEvent.setup();
-  const sent = Promise.withResolvers<Message>();
+  const sent = Promise.withResolvers<CommentWithTrees>();
   const page = renderAgents();
-  page.createAgentMessage.mockImplementationOnce(() => sent.promise);
+  page.createDirectPost.mockImplementationOnce(() => sent.promise);
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
@@ -4893,17 +5067,17 @@ test("a press of Send that puts the focus on the agent's row, as Safari's does, 
     });
     await user.click(send);
     expect(focusAtClick).toEqual([planner]);
-    await waitFor(() => expect(page.createAgentMessage).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(page.createDirectPost).toHaveBeenCalledTimes(1));
     expect(document.activeElement).toBe(planner);
 
     await act(async () => {
-      sent.resolve(message("Status please"));
+      sent.resolve(post("Status please"));
       await sent.promise;
     });
     await waitFor(() => expect(field()).toHaveValue(""));
     expect(field()).toHaveFocus();
   } finally {
-    sent.resolve(message("Status please"));
+    sent.resolve(post("Status please"));
     page.view.unmount();
     page.restore();
   }
@@ -5362,7 +5536,7 @@ async function backToAgents(user: UserEvent): Promise<void> {
 
 async function renderPlannerLiveView(listedAgents: Agent[] = agents) {
   const page = renderAgents({ listedAgents });
-  page.createAgentMessage.mockRejectedValue(
+  page.createDirectPost.mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
   );
   await screen.findByRole("region", { name: "Agents" });
@@ -5393,9 +5567,9 @@ test("a live-view send that keeps failing outlives the view, under one key, unti
 
   try {
     await sendFromLiveView(user, "Status please");
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(1);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(1);
     await jump(1_000);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(2);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(2);
 
     const planner = screen.getByRole("region", { name: "Left pane" });
     await backToAgents(user);
@@ -5411,7 +5585,7 @@ test("a live-view send that keeps failing outlives the view, under one key, unti
       within(reviewer.getByTestId("agent-composer")).getByRole("button", { name: "Send" })
     ).toHaveAttribute("title", "Type a message first.");
     await jump(2_000);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(3);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(3);
 
     await backToAgents(user);
     await openLiveView(user, "Planner");
@@ -5421,7 +5595,7 @@ test("a live-view send that keeps failing outlives the view, under one key, unti
     expect(within(held).getByRole("status").textContent).toBe("Sending…");
     await jump(4_000);
     await jump(8_000);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(5);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(5);
     await jump(15_000);
     expect(within(held).getByRole("status").textContent).toBe(KEYED_SEND_LATE_TEXT);
 
@@ -5429,15 +5603,15 @@ test("a live-view send that keeps failing outlives the view, under one key, unti
     await tick(0);
     expect(screen.getByTestId("agent-send-error").textContent).toBe(keyedStopped);
     await jump(30 * 60_000);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(5);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(5);
     expect(
       new Set(
-        page.createAgentMessage.mock.calls.map(
+        page.createDirectPost.mock.calls.map(
           ([session, input, bounds]) => `${session} ${input.body} ${bounds.key}`
         )
       ).size
     ).toBe(1);
-    expect(page.createAgentMessage.mock.calls[0]?.[0]).toBe("planner-session");
+    expect(page.createDirectPost.mock.calls[0]?.[0]).toBe("planner-session");
 
     await user.click(within(held).getByRole("button", { name: "Discard" }));
     expect(screen.queryByTestId("agent-send-held")).not.toBeInTheDocument();
@@ -5456,7 +5630,7 @@ test("the session's Agents row shows a live-view send as its own turn and can st
   try {
     await sendFromLiveView(user, "Status please");
     await jump(1_000);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(2);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(2);
 
     await backToAgents(user);
     const region = screen.getByRole("region", { name: "Agents" });
@@ -5471,23 +5645,23 @@ test("the session's Agents row shows a live-view send as its own turn and can st
     expect(field.closest("fieldset")?.disabled).toBe(false);
 
     for (const wait of [2_000, 4_000, 8_000, 15_000]) await jump(wait);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(5);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(5);
     expect(within(held).getByRole("status").textContent).toBe(KEYED_SEND_LATE_TEXT);
     await user.click(within(held).getByRole("button", { name: "Stop trying" }));
     await tick(0);
     expect(within(planner).getByTestId("agent-send-error").textContent).toBe(keyedStopped);
     await jump(30 * 60_000);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(5);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(5);
 
-    page.createAgentMessage.mockResolvedValueOnce(message("Status please"));
+    page.createDirectPost.mockResolvedValueOnce(post("Status please"));
     await user.click(
       within(within(planner).getByTestId("agent-send-held")).getByRole("button", {
         name: "Retry",
       })
     );
     await tick(0);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(6);
-    expect(new Set(messageKeys(page.createAgentMessage)).size).toBe(1);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(6);
+    expect(new Set(messageKeys(page.createDirectPost)).size).toBe(1);
     expect(within(planner).queryByTestId("agent-send-held")).not.toBeInTheDocument();
   } finally {
     realClock();
@@ -5509,26 +5683,26 @@ test("the Agents row's Retry of a live-view send re-sends it as it was", async (
   try {
     await sendFromLiveView(user, "Status please");
     for (const wait of [1_000, 2_000, 4_000, 8_000, 15_000]) await jump(wait);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(5);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(5);
     await user.click(screen.getByRole("button", { name: "Stop trying" }));
     await tick(0);
-    const pressed = page.createAgentMessage.mock.calls[0]?.[1];
-    const pressedKey = page.createAgentMessage.mock.calls[0]?.[2].key;
+    const pressed = page.createDirectPost.mock.calls[0]?.[1];
+    const pressedKey = page.createDirectPost.mock.calls[0]?.[2].key;
     expect(pressed).toEqual({ body: "Status please", delivery: "aside" });
 
     await backToAgents(user);
     const planner = card(screen.getByRole("region", { name: "Agents" }), "Planner");
     await expand(user, planner, "Planner");
-    page.createAgentMessage.mockResolvedValueOnce(message("Status please"));
+    page.createDirectPost.mockResolvedValueOnce(post("Status please"));
     await user.click(
       within(within(planner).getByTestId("agent-send-held")).getByRole("button", {
         name: "Retry",
       })
     );
     await tick(0);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(6);
-    expect(page.createAgentMessage.mock.calls[5]?.[1]).toEqual(pressed);
-    expect(page.createAgentMessage.mock.calls[5]?.[2].key).toBe(pressedKey);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(6);
+    expect(page.createDirectPost.mock.calls[5]?.[1]).toEqual(pressed);
+    expect(page.createDirectPost.mock.calls[5]?.[2].key).toBe(pressedKey);
     expect(within(planner).queryByTestId("agent-send-held")).not.toBeInTheDocument();
   } finally {
     realClock();
@@ -5541,7 +5715,7 @@ test("a refused live-view send shows on the Agents row, and Discard there drops 
   const user = userEvent.setup();
   const page = await renderPlannerLiveView();
   try {
-    page.createAgentMessage.mockRejectedValueOnce(
+    page.createDirectPost.mockRejectedValueOnce(
       new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
     );
     await sendFromLiveView(user, "Status please");
@@ -5563,7 +5737,7 @@ test("a refused live-view send shows on the Agents row, and Discard there drops 
     expect(within(planner).queryByTestId("agent-send-held")).not.toBeInTheDocument();
     await openLiveView(user, "Planner");
     expect(screen.queryByTestId("agent-send-held")).not.toBeInTheDocument();
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(1);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(1);
   } finally {
     page.view.unmount();
     page.restore();
@@ -5576,7 +5750,7 @@ test("the Agents row's composer warns about its own message, not a live-view sen
   const plainNotice = /does not advertise Send/;
   try {
     await pickLiveViewMode(user, "BTW");
-    page.createAgentMessage.mockRejectedValueOnce(
+    page.createDirectPost.mockRejectedValueOnce(
       new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
     );
     await type(
@@ -5588,7 +5762,7 @@ test("the Agents row's composer warns about its own message, not a live-view sen
       within(screen.getByTestId("agent-composer")).getByRole("button", { name: "Send" })
     );
     await screen.findByTestId("agent-send-error");
-    expect(page.createAgentMessage.mock.calls[0]?.[1].delivery).toBe("btw");
+    expect(page.createDirectPost.mock.calls[0]?.[1].delivery).toBe("btw");
 
     await backToAgents(user);
     const planner = card(screen.getByRole("region", { name: "Agents" }), "Planner");
@@ -5612,7 +5786,7 @@ test("an edit typed over a refused row survives a reload", async () => {
     const region = await screen.findByRole("region", { name: "Agents" });
     const planner = card(region, "Planner");
     await expand(user, planner, "Planner");
-    before.createAgentMessage.mockRejectedValueOnce(
+    before.createDirectPost.mockRejectedValueOnce(
       new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
     );
     const field = within(planner).getByRole("textbox", { name: "Comment" });
@@ -5642,7 +5816,7 @@ test("an edit typed over a refused row survives a reload", async () => {
     const field = within(planner).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     expect(field.value).toBe("Status please, now");
     expect(within(planner).getByText("Couldn't send — Dispatch refused the message")).toBeTruthy();
-    expect(after.createAgentMessage).not.toHaveBeenCalled();
+    expect(after.createDirectPost).not.toHaveBeenCalled();
   } finally {
     after.view.unmount();
     after.restore();
@@ -5670,7 +5844,7 @@ test("a reply refused before a reload quotes no word of its message until the co
     expect(
       within(composer).getByText(wholeText("Replying to Planner — Yes, it can."))
     ).toBeTruthy();
-    before.createMessage.mockRejectedValueOnce(
+    before.createComment.mockRejectedValueOnce(
       new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
     );
     await type(user, within(planner).getByRole("textbox", { name: "Comment" }), "Ship it.");
@@ -5691,7 +5865,9 @@ test("a reply refused before a reload quotes no word of its message until the co
   reloadTab(before);
   const after = renderAgents();
   const conversation = Promise.withResolvers<AgentConversationRead[]>();
-  after.listAgentMessages.mockReturnValue(conversation.promise);
+  after.listAgentComments.mockReturnValue(
+    conversation.promise.then((reads) => reads.map(agentRow))
+  );
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     await expand(user, planner, "Planner");
@@ -5735,14 +5911,14 @@ test("a send alice left behind is not resumed for bob, and is dropped", async ()
     const region = await screen.findByRole("region", { name: "Agents" });
     const planner = card(region, "Planner");
     await expand(user, planner, "Planner");
-    alice.createAgentMessage.mockReturnValueOnce(Promise.withResolvers<Message>().promise);
+    alice.createDirectPost.mockReturnValueOnce(Promise.withResolvers<CommentWithTrees>().promise);
     const comment = within(planner).getByRole("textbox", { name: "Comment" });
     await type(user, comment, "Status please");
     // The composer's own form submit, which user-event has no form for.
     await act(async () => {
       fireEvent.submit(within(planner).getByRole("form", { name: "Comment composer" }));
     });
-    await waitFor(() => expect(alice.createAgentMessage).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(alice.createDirectPost).toHaveBeenCalledTimes(1));
     expect(
       Array.from({ length: window.sessionStorage.length }, (_, index) =>
         window.sessionStorage.key(index)
@@ -5769,7 +5945,7 @@ test("a send alice left behind is not resumed for bob, and is dropped", async ()
     const region = await screen.findByRole("region", { name: "Agents" });
     const planner = card(region, "Planner");
     await expand(user, planner, "Planner");
-    expect(bob.createAgentMessage).not.toHaveBeenCalled();
+    expect(bob.createDirectPost).not.toHaveBeenCalled();
     expect(screen.queryByTestId("agent-send-held")).not.toBeInTheDocument();
     expect(screen.queryByText("Status please")).not.toBeInTheDocument();
     expect(
@@ -5791,8 +5967,8 @@ test("a send alice left behind is not resumed for bob, and is dropped", async ()
 test("a send pressed offline goes late with Stop trying, and lands when the network returns", async () => {
   const online = onlineManager.isOnline();
   const page = await renderPlannerLiveView();
-  page.createAgentMessage.mockRejectedValue(
-    new NetworkError("/api/v1/agents/planner-session/messages", new TypeError("Failed to fetch"))
+  page.createDirectPost.mockRejectedValue(
+    new NetworkError("/api/v2/agents/planner-session/comments", new TypeError("Failed to fetch"))
   );
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -5800,20 +5976,20 @@ test("a send pressed offline goes late with Stop trying, and lands when the netw
   try {
     onlineManager.setOnline(false);
     await sendFromLiveView(user, "Status please");
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(1);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(1);
     const held = screen.getByTestId("agent-send-held");
     expect(within(held).getByRole("status").textContent).toBe("Sending…");
 
     for (const wait of [1_000, 2_000, 4_000, 8_000, 15_000]) await jump(wait);
     expect(within(held).getByRole("status").textContent).toBe(KEYED_SEND_LATE_TEXT);
     expect(within(held).getByRole("button", { name: "Stop trying" })).toBeTruthy();
-    expect(page.createAgentMessage.mock.calls.length).toBeGreaterThan(1);
+    expect(page.createDirectPost.mock.calls.length).toBeGreaterThan(1);
 
-    page.createAgentMessage.mockResolvedValueOnce(message("Status please"));
+    page.createDirectPost.mockResolvedValueOnce(post("Status please"));
     onlineManager.setOnline(true);
     await tick(30_000);
     expect(screen.queryByTestId("agent-send-held")).not.toBeInTheDocument();
-    expect(new Set(messageKeys(page.createAgentMessage)).size).toBe(1);
+    expect(new Set(messageKeys(page.createDirectPost)).size).toBe(1);
   } finally {
     realClock();
     onlineManager.setOnline(online);
@@ -5874,7 +6050,7 @@ test("the Agents page marks a reply's quote of an edited parent, and not of a st
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     await expand(user, planner, "Planner");
-    const turn = (id: string) => planner.querySelector(`[data-turn="message:${id}"]`);
+    const turn = (id: string) => planner.querySelector(`[data-turn="comment:${id}"]`);
     await waitFor(() =>
       expect(turn("reply-1")?.textContent).toContain("· edited — Can this ship?")
     );
@@ -5913,7 +6089,7 @@ test("the Agents page offers no Reply on a deleted message, and a standing one k
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     await expand(user, planner, "Planner");
     await within(planner).findByText("Yes, it can.");
-    const turn = (id: string) => planner.querySelector(`[data-turn="message:${id}"]`);
+    const turn = (id: string) => planner.querySelector(`[data-turn="comment:${id}"]`);
     expect({
       answer: ownReplies(turn("reply-1")),
       exchange: ownReplies(turn("message-1")),
@@ -5936,11 +6112,10 @@ function manySessions(count: number): Agent[] {
 }
 
 function scrollingList(): { restore: () => void; scrollTo: (offset: number) => void } {
-  let listTop = 0;
   const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function box(
     this: Element
   ) {
-    const top = this.matches("[data-agents-list]") ? listTop : 0;
+    const top = this.matches("[data-agents-list], [data-agents-list] > ul") ? -window.scrollY : 0;
     return {
       bottom: top,
       height: 0,
@@ -5954,11 +6129,14 @@ function scrollingList(): { restore: () => void; scrollTo: (offset: number) => v
     } as DOMRect;
   });
   return {
-    restore: () => boxes.mockRestore(),
+    restore: () => {
+      boxes.mockRestore();
+      window.scrollTo(0, 0);
+    },
     scrollTo: (offset: number) => {
-      listTop = -offset;
       // A scroll of the window, which user-event has no form for.
       act(() => {
+        window.scrollTo(0, offset);
         fireEvent.scroll(window);
       });
     },
@@ -5982,15 +6160,12 @@ test("the windowed list tells a screen reader how many items it holds and where 
   ];
   const places = () => {
     const region = screen.getByRole("region", { name: "Agents" });
-    const list = within(region)
-      .getAllByRole("list")
-      .find((each) => each.matches("[data-agents-list]"));
-    expect(list).toBeDefined();
-    return within(list as HTMLElement)
+    const list = within(region).getByRole("list", { name: "Agents" });
+    return within(list)
       .getAllByRole("listitem")
       .filter((item) => item.parentElement === list)
       .map((item) => [
-        item.getAttribute("data-row-key"),
+        item.getAttribute("data-window-row"),
         item.getAttribute("aria-posinset"),
         item.getAttribute("aria-setsize"),
       ]);

@@ -146,6 +146,7 @@ func NewRewriteRigWith(t *testing.T, capabilities []string, options apitest.Rewr
 		Lifetime:        lifetime,
 		DocsTestOptions: options.DocsTestOptions,
 		Metrics:         options.Metrics, Tracer: options.Tracer,
+		EnvoyDirectory: options.EnvoyDirectory,
 	})
 	rig := &RewriteRig{T: t, Handler: handler, Database: database, Served: served, EndLifetime: endLifetime, Stand: stand, Listener: listener}
 	rig.Issue = apitest.CreateInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key
@@ -219,9 +220,9 @@ func (rig *RewriteRig) SideQuestionOf(id string) string {
 	return testwait.Until(rig.T, "the side question of ask "+id+", sent to the writer session", func() (string, bool) {
 		var question string
 		err := rig.Database.Pool.QueryRow(context.Background(), `
-			select m.id::text from messages m join message_deliveries d on d.message_id = m.id
-			where m.author->>'kind' = 'system' and m.target = 'session:'||$1 and d.session_id = $1 and d.state = 'sent'
-				and position('/ask/'||$2 in m.body) > 0`,
+			select c.id::text from comments c join comment_deliveries d on d.comment_id = c.id
+			where c.author->>'kind' = 'system' and c.direct_session_id = $1 and d.session_id = $1 and d.state = 'sent'
+				and position('/ask/'||$2 in c.body) > 0`,
 			apitest.AskWriter, id).Scan(&question)
 		return question, err == nil
 	})
@@ -229,7 +230,7 @@ func (rig *RewriteRig) SideQuestionOf(id string) string {
 
 func (rig *RewriteRig) AnswerSideQuestion(question, body string) {
 	rig.T.Helper()
-	reply := apitest.AgentRequest(rig.T, rig.Handler, http.MethodPost, "/api/v1/messages/"+question+"/reply", map[string]any{
+	reply := apitest.AgentRequest(rig.T, rig.Handler, http.MethodPost, "/api/v1/comments/"+question+"/direct-replies", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": apitest.AskWriter}, "attempt": 1, "body": body,
 	}, "agent-token")
 	if reply.Code != http.StatusCreated {
@@ -299,9 +300,9 @@ func (rig *RewriteRig) RunRow(id string) apitest.RewriteRun {
 	rig.T.Helper()
 	var row apitest.RewriteRun
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
-		select run::text, state, calls::text, reason, question_message::text, started_at, finished_at, first_text_at, refined_at
+		select run::text, state, calls::text, reason, question_comment::text, started_at, finished_at, first_text_at, refined_at
 		from ask_rewrites where ask_id = $1::uuid`, id).Scan(&row.Run, &row.State, &row.Calls, &row.Reason,
-		&row.QuestionMessage, &row.StartedAt, &row.FinishedAt, &row.FirstTextAt, &row.RefinedAt); err != nil {
+		&row.QuestionComment, &row.StartedAt, &row.FinishedAt, &row.FirstTextAt, &row.RefinedAt); err != nil {
 		rig.T.Fatalf("read ask %s's run: %v", id, err)
 	}
 	return row

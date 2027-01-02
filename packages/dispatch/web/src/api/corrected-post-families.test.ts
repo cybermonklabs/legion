@@ -7,7 +7,6 @@ import {
   ID_AMBIGUOUS,
   type IDCandidate,
   type IssueReferences,
-  type MessageRead,
   type MessageWithTrees,
   type ReferenceLink,
 } from "@legion/contracts";
@@ -22,8 +21,12 @@ import {
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
-import { commentThreadPage } from "../__tests__/comment-fixture";
+import {
+  agentRow,
+  commentThreadPage,
+  movedMessage,
+  movedThreads,
+} from "../__tests__/comment-fixture";
 import {
   type CorrectionFeed,
   correction,
@@ -104,10 +107,14 @@ const insertComment = () => ({
 
 const wordyMessage = () => ({ ...messageOf(), body_tree: WORDS_TREE });
 
-function quotingReply(kind: "comment" | "message") {
+function quotingReply(kind: "comment"): CommentWithTrees;
+function quotingReply(kind: "message"): MessageWithTrees;
+function quotingReply(kind: "comment" | "message"): CommentWithTrees | MessageWithTrees {
   const reply_block = {
     block_id: "b1",
     node: `${kind}/${POST}#b1`,
+    occurrence: 1,
+    quote: OLD_WORDS,
     removed: false,
     text: OLD_WORDS,
     text_tree: WORDS_TREE,
@@ -297,6 +304,16 @@ const messageBlockReferences = (): IssueReferences => ({
   truncated: false,
 });
 
+const AUTHORED = {
+  created_at: "2026-11-19T00:00:00Z",
+  href: `/issues/CORE-1/comments/${POST}`,
+  id: POST,
+  kind: "comment",
+  relations: ["authored_by"],
+  title: OLD_WORDS,
+  title_tree: WORDS_TREE,
+};
+
 const ROWS: readonly WriteRow[] = [
   {
     answer: askThread(),
@@ -372,11 +389,11 @@ const ROWS: readonly WriteRow[] = [
     kind: "comment",
   },
   {
-    answer: DOCUMENT,
+    answer: { pageParams: [0], pages: [{ items: DOCUMENT.versions, offset: 0, total: 2 }] },
     copies: () => [],
     deleted: ACCEPTED_DELETE,
-    family: "artifact-ref",
-    key: ["artifact-ref", "CORE/spec"],
+    family: "artifact",
+    key: ["artifact", "doc-1", "versions"],
     kind: "comment",
   },
   {
@@ -433,47 +450,47 @@ const ROWS: readonly WriteRow[] = [
     kind: "message",
   },
   {
-    answer: [{ message: wordyMessage(), replies: [quotingReply("message")] }],
-    copies: (answer) => [
-      marksAt(answer, 0, "message"),
-      marksAt(answer, 0, "replies", 0, "reply_block"),
-    ],
+    answer: [agentRow({ message: wordyMessage(), replies: [quotingReply("message")] })],
+    copies: (answer) => [marksAt(answer, 0), marksAt(answer, 0, "replies", 0, "reply_block")],
     family: "agents",
-    key: ["agents", "019a1c01-0d7b-7a2a-8e93-000000000a01", "messages"],
+    key: ["agents", "019a1c01-0d7b-7a2a-8e93-000000000a01", "comments"],
     kind: "message",
   },
   {
-    answer: { message: wordyMessage(), replies: [quotingReply("message")] },
-    copies: (answer) => [marksAt(answer, "message"), marksAt(answer, "replies", 0, "reply_block")],
-    family: "issue-message",
-    key: ["issue-message", "CORE-1", POST],
+    answer: {
+      comment: movedMessage(wordyMessage()),
+      replies: [movedMessage(quotingReply("message"), wordyMessage())],
+    },
+    copies: (answer) => [marksAt(answer, "comment"), marksAt(answer, "replies", 0, "reply_block")],
+    family: "comment",
+    key: ["comment", POST],
     kind: "message",
   },
   {
-    answer: [{ message: wordyMessage(), replies: [quotingReply("message")] }],
-    copies: (answer) => [
-      marksAt(answer, 0, "message"),
-      marksAt(answer, 0, "replies", 0, "reply_block"),
-    ],
-    family: "issue-messages",
-    key: ["issue-messages", "CORE-1"],
+    answer: movedThreads([{ message: wordyMessage(), replies: [quotingReply("message")] }]),
+    copies: (answer) => [marksAt(answer, 0), marksAt(answer, 1, "reply_block")],
+    family: "comments",
+    key: ["comments", "CORE-1"],
     kind: "message",
   },
   {
     answer: threadsReadPages([
-      { message: wordyMessage(), replies: [quotingReply("message")] },
       {
-        message: { ...messageOf(OTHER), body: "Ship it?" },
-        replies: [{ ...wordyMessage(), in_reply_to: OTHER }],
+        comment: movedMessage(wordyMessage()),
+        replies: [movedMessage(quotingReply("message"), wordyMessage())],
+      },
+      {
+        comment: movedMessage({ ...messageOf(OTHER), body: "Ship it?" }),
+        replies: [movedMessage({ ...wordyMessage(), in_reply_to: OTHER }, messageOf(OTHER))],
       },
     ]),
     copies: (answer) => [
-      marksAt(answer, "pages", 0, "threads", 0, "message"),
+      marksAt(answer, "pages", 0, "threads", 0, "comment"),
       marksAt(answer, "pages", 0, "threads", 0, "replies", 0, "reply_block"),
       marksAt(answer, "pages", 0, "threads", 1, "replies", 0),
     ],
-    family: "issue-messages",
-    key: ["issue-messages", "CORE-1", "threads", { person: "in" }],
+    family: "comments",
+    key: ["comments", "CORE-1", "threads", { author: "alice", person: "in" }],
     kind: "message",
   },
   {
@@ -528,15 +545,7 @@ const ROWS: readonly WriteRow[] = [
           limit: 50,
           offset: 0,
           items: [
-            {
-              created_at: "2026-11-19T00:00:00Z",
-              href: `/issues/CORE-1/comments/${POST}`,
-              id: POST,
-              kind: "comment",
-              relations: ["authored_by"],
-              title: OLD_WORDS,
-              title_tree: WORDS_TREE,
-            },
+            AUTHORED,
             {
               created_at: "2026-11-18T00:00:00Z",
               href: `/issues/CORE-1/comments/${OTHER}`,
@@ -673,7 +682,9 @@ const ROWS: readonly WriteRow[] = [
 ];
 
 for (const row of ROWS) {
-  test(`a delete writes its mark into ${row.family} (${JSON.stringify(row.key)}), and keeps none of the post's words in any field`, () => {
+  const [aDelete, anEdit] =
+    row.kind === "message" ? ["a message's delete", "a message's edit"] : ["a delete", "an edit"];
+  test(`${aDelete} writes its mark into ${row.family} (${JSON.stringify(row.key)}), and keeps none of the post's words in any field`, () => {
     const client = new QueryClient();
     client.setQueryData(row.key, row.answer);
     expect(JSON.stringify(client.getQueryData(row.key))).toContain(OLD_WORDS);
@@ -688,7 +699,7 @@ for (const row of ROWS) {
     }
   });
 
-  test(`an edit writes its time into ${row.family} (${JSON.stringify(row.key)})`, () => {
+  test(`${anEdit} writes its time into ${row.family} (${JSON.stringify(row.key)})`, () => {
     const client = new QueryClient();
     client.setQueryData(row.key, row.answer);
     markCorrectedPost(client, correction(row.kind, POST, true));
@@ -703,6 +714,47 @@ for (const row of ROWS) {
     }
   });
 }
+
+test("a correction finds the post by its id, whichever kind its event and the kept copy name", () => {
+  const crossed = ROWS.flatMap((row) => {
+    const named = row.kind === "comment" ? ("message" as const) : ("comment" as const);
+    const anchored = JSON.stringify(row.answer).includes(INSERT_ANCHOR.mark_id);
+    return row.deleted !== undefined || (named === "message" && anchored) ? [] : [{ named, row }];
+  });
+  expect(new Set(crossed.map(({ row }) => row.family))).toEqual(
+    new Set([
+      "agents",
+      "comment",
+      "comments",
+      "events",
+      "issue",
+      "me answers",
+      "me replies",
+      "people",
+      "reference-targets",
+      "references to",
+      "search",
+    ])
+  );
+  for (const { named, row } of crossed) {
+    const what = `${named}.deleted in ${JSON.stringify(row.key)}`;
+    const client = new QueryClient();
+    client.setQueryData(row.key, row.answer);
+    markCorrectedPost(client, correction(named, POST, true));
+    expect(
+      row.copies(client.getQueryData(row.key)).map((copy) => copy.edited_at),
+      what
+    ).toEqual(row.copies(row.answer).map(() => EDITED_AT));
+    markCorrectedPost(client, POST_DELETES[named]);
+    const answer = client.getQueryData(row.key);
+    const marked = [...row.copies(answer), ...(row.deletedCopies?.(answer) ?? [])];
+    expect(
+      marked.map((copy) => copy.deleted_at),
+      what
+    ).toEqual(marked.map(() => DELETION.deleted_at));
+    expect(JSON.stringify(answer), what).not.toContain(OLD_WORDS);
+  }
+});
 
 test("a delete empties the name of an issue's references row whose node is the post or a block of it, and leaves another post's row as it was", () => {
   const reads = [
@@ -926,11 +978,11 @@ test("references to: a delete writes its mark into an answer a refused prefix re
 });
 
 test("an answer a read out at a delete lands with the post's words keeps the delete's mark, and no body, when the refetch after it fails", async () => {
-  const list = ["issue-messages", "CORE-1"];
-  const read: MessageRead = { message: messageOf(), replies: [] };
-  const held = Promise.withResolvers<MessageRead[]>();
+  const list = ["comments", "CORE-1"];
+  const read = movedMessage(messageOf());
+  const held = Promise.withResolvers<CommentWithTrees[]>();
   let reads = 0;
-  const fetchList = (): Promise<MessageRead[]> => {
+  const fetchList = (): Promise<CommentWithTrees[]> => {
     reads += 1;
     if (reads === 1) return Promise.resolve([read]);
     if (reads === 2) return held.promise;
@@ -949,10 +1001,10 @@ test("an answer a read out at a delete lands with the post's words keeps the del
         createElement(QueryClientProvider, { client }, children),
     }
   );
-  const message = () => client.getQueryData<MessageRead[]>(list)?.[0]?.message;
+  const message = () => client.getQueryData<CommentWithTrees[]>(list)?.[0];
 
   try {
-    await waitFor(() => expect(hook.result.current.data?.[0]?.message.body).toBe(OLD_WORDS));
+    await waitFor(() => expect(hook.result.current.data?.[0]?.body).toBe(OLD_WORDS));
     feed.start();
     void hook.result.current.refetch();
     await waitFor(() => expect(reads).toBe(2));
@@ -1002,39 +1054,79 @@ test("an issue's references read whose refetch fails after a linking comment's d
   expect(read.kept).not.toContain(OLD_WORDS);
 });
 
+for (const kind of ["comment", "message"] as const) {
+  test(`a reply that quotes a post keeps none of the quoted words, and says that they are withheld, when the read after the post's ${kind}.deleted fails`, async () => {
+    const nodes = [`comment/${POST}#b1`, `message/${POST}#b1`];
+    const read = await readAroundAFailedRefetch(
+      ["comments", "CORE-1"],
+      nodes.map((node) => {
+        const reply = quotingReply("comment");
+        return { ...reply, reply_block: { ...reply.reply_block, node } } as CommentWithTrees;
+      }),
+      correction(kind, POST, false),
+      (cached) => cached?.map((reply) => reply.reply_block)
+    );
+    expect(read.before?.map((block) => block?.quote)).toEqual([OLD_WORDS, OLD_WORDS]);
+    expect(read.after).toEqual(
+      nodes.map((node) => ({
+        block_id: "b1",
+        ...DELETION,
+        node,
+        quote_withheld: true,
+        removed: true,
+        text: "",
+      }))
+    );
+    expect(read.kept).not.toContain(OLD_WORDS);
+  });
+
+  test(`a person's page reads its rows again on a post's ${kind}.deleted, and keeps the mark and none of the words when that read fails`, async () => {
+    const page = { limit: 50, offset: 0, person: "alice", items: [AUTHORED], total: 1 };
+    const read = await readAroundAFailedRefetch(
+      ["people", "alice", "nodes"],
+      { pageParams: [0], pages: [page] },
+      correction(kind, POST, false),
+      (cached) => cached?.pages[0]?.items[0]
+    );
+    expect(read.before?.title).toBe(OLD_WORDS);
+    expect(read.after).toMatchObject({ ...DELETION, title: "" });
+    expect(read.kept).not.toContain(OLD_WORDS);
+  });
+}
+
 test("a correction is kept only while a read out at its arrival is out", async () => {
-  const list = ["issue-messages", "CORE-1"];
-  const read: MessageRead = { message: messageOf(), replies: [] };
+  const list = ["comments", "CORE-1"];
+  const read = movedMessage(messageOf());
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const held = Promise.withResolvers<MessageRead[]>();
+  const held = Promise.withResolvers<CommentWithTrees[]>();
   const out = client.fetchQuery({ queryFn: () => held.promise, queryKey: list });
   expect(client.getQueryState(list)?.fetchStatus).toBe("fetching");
   markCorrectedPost(client, correction("message", POST, false));
   held.resolve([read]);
   await out;
-  expect(client.getQueryData<MessageRead[]>(list)?.[0]?.message.body).toBe("");
+  expect(client.getQueryData<CommentWithTrees[]>(list)?.[0]?.body).toBe("");
 
   client.setQueryData(list, [read]);
-  expect(client.getQueryData<MessageRead[]>(list)?.[0]?.message.body).toBe(OLD_WORDS);
+  expect(client.getQueryData<CommentWithTrees[]>(list)?.[0]?.body).toBe(OLD_WORDS);
   client.clear();
 });
 
 test("a kept correction is written into the answer of a read it was kept for, and not into another query's", async () => {
-  const list = ["issue-messages", "CORE-1"];
-  const other = ["issue-messages", "CORE-2"];
-  const read: MessageRead = { message: messageOf(), replies: [] };
+  const list = ["comments", "CORE-1"];
+  const other = ["comments", "CORE-2"];
+  const read = movedMessage(messageOf());
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const held = Promise.withResolvers<MessageRead[]>();
+  const held = Promise.withResolvers<CommentWithTrees[]>();
   const out = client.fetchQuery({ queryFn: () => held.promise, queryKey: list });
   markCorrectedPost(client, correction("message", POST, false));
 
   await client.fetchQuery({ queryFn: () => Promise.resolve([read]), queryKey: other });
   expect(client.getQueryState(list)?.fetchStatus).toBe("fetching");
-  expect(client.getQueryData<MessageRead[]>(other)?.[0]?.message.body).toBe(OLD_WORDS);
+  expect(client.getQueryData<CommentWithTrees[]>(other)?.[0]?.body).toBe(OLD_WORDS);
 
   held.resolve([read]);
   await out;
-  expect(client.getQueryData<MessageRead[]>(list)?.[0]?.message.body).toBe("");
+  expect(client.getQueryData<CommentWithTrees[]>(list)?.[0]?.body).toBe("");
   client.clear();
 });
 
@@ -1117,17 +1209,17 @@ test("a margin action refused after its comment's delete puts back no word of th
 });
 
 test("an answer that lands carrying a later edit than a kept one keeps its own edit's time", async () => {
-  const list = ["issue-messages", "CORE-1"];
+  const list = ["comments", "CORE-1"];
   const later = "2026-11-20T00:45:00.5Z";
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData<MessageRead[]>(list, []);
-  const held = Promise.withResolvers<MessageRead[]>();
+  client.setQueryData<CommentWithTrees[]>(list, []);
+  const held = Promise.withResolvers<CommentWithTrees[]>();
   const out = client.fetchQuery({ queryFn: () => held.promise, queryKey: list });
   markCorrectedPost(client, correction("message", POST, true));
-  expect(client.getQueryData<MessageRead[]>(list)).toEqual([]);
-  held.resolve([{ message: { ...messageOf(), edited_at: later }, replies: [] }]);
+  expect(client.getQueryData<CommentWithTrees[]>(list)).toEqual([]);
+  held.resolve([movedMessage({ ...messageOf(), edited_at: later })]);
   await out;
-  expect(client.getQueryData<MessageRead[]>(list)?.[0]?.message.edited_at).toBe(later);
+  expect(client.getQueryData<CommentWithTrees[]>(list)?.[0]?.edited_at).toBe(later);
   client.clear();
 });
 

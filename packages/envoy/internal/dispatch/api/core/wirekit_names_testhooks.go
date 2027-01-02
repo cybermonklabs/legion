@@ -19,7 +19,6 @@ type (
 	BroadcastExclusionForTest         = wirekit.BroadcastExclusionForTest
 	BroadcastRecoveryForTest          = wirekit.BroadcastRecoveryForTest
 	CommentInputForTest               = wirekit.CommentInputForTest
-	CreateMessageInputForTest         = wirekit.CreateMessageInputForTest
 	EditLostErrorForTest              = wirekit.EditLostErrorForTest
 	GoingAnswerItemsFieldsForTest     = wirekit.GoingAnswerItemsFieldsForTest
 	KeySettlementForTest              = wirekit.KeySettlementForTest
@@ -189,10 +188,6 @@ func ResolvedCallerErrForTest(v *wirekit.ResolvedCaller) error {
 
 func ResolvedCallerHumanForTest(v *wirekit.ResolvedCaller) bool {
 	return wirekit.ResolvedCallerHumanForTest(v)
-}
-
-func TestHookV2Pattern(pattern string) string {
-	return wirekit.TestHookV2Pattern(pattern)
 }
 
 func V2BodyForTest[T any](r *http.Request) T {

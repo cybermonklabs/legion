@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -59,8 +60,8 @@ func TestAPlainRevokeFollowsItsObject(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(got, row.want) {
-				t.Errorf("the baseline repeats\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(row.want, "\n"))
+			if statements := statementsOf(got); !slices.Equal(statements, row.want) {
+				t.Errorf("the baseline repeats\n%s\nwant\n%s", strings.Join(statements, "\n"), strings.Join(row.want, "\n"))
 			}
 		})
 	}
@@ -73,16 +74,22 @@ func TestTheCutAsksAboutARevokeWhoseObjectABlockCanDrop(t *testing.T) {
 		name, block string
 		declared    []guard
 		asks        bool
+		revoke      string
 	}{
-		{"a block drops the table", "do $$ begin execute 'drop table public.t'; execute 'create table public.t (c text)'; end $$", nil, true},
-		{"a block renames the table", "do $$ begin alter table t rename to s; end $$", nil, true},
-		{"a block names the table in capitals", "do $$ begin DROP TABLE T; end $$", nil, true},
-		{"a block moves the table to another schema", "do $$ begin alter table t set schema older; end $$", nil, true},
-		{"the declared revoke", "do $$ begin drop table t; end $$", []guard{{file: "0001_revoke.up.sql", statements: []string{revoke}}}, false},
-		{"a block drops another table", "do $$ begin drop table public.t_older; end $$", nil, false},
-		{"a block that drops nothing", "do $$ begin update t set c = 'x'; end $$", nil, false},
+		{"a block drops the table", "do $$ begin execute 'drop table public.t'; execute 'create table public.t (c text)'; end $$", nil, true, ""},
+		{"a block renames the table", "do $$ begin alter table t rename to s; end $$", nil, true, ""},
+		{"a block names the table in capitals", "do $$ begin DROP TABLE T; end $$", nil, true, ""},
+		{"a block moves the table to another schema", "do $$ begin alter table t set schema older; end $$", nil, true, ""},
+		{"the declared revoke", "do $$ begin drop table t; end $$", []guard{{file: "0001_revoke.up.sql", statements: []string{revoke}}}, false, ""},
+		{"a block drops another table", "do $$ begin drop table public.t_older; end $$", nil, false, ""},
+		{"a block that drops nothing", "do $$ begin update t set c = 'x'; end $$", nil, false, ""},
+		{"a block drops a table whose name has a hyphen", `do $$ begin drop table "t-x"; end $$`, nil, true, `revoke all on "t-x" from reader`},
+		{"a block drops a table by a text with a hyphen", `do $$ begin execute format('drop table %I', 't-x'); end $$`, nil, true, `revoke all on "t-x" from reader`},
+		{"a block drops a table whose name has a letter of another alphabet", "do $$ begin drop table t\u00e4; end $$", nil, true, "revoke all on t\u00e4 from reader"},
+		{"a block drops a table that begins with the same letter", "do $$ begin drop table t\u00e4; end $$", nil, false, ""},
+		{"a block drops the table that a name with a dot ends with", "do $$ begin drop table t; end $$", nil, false, `revoke all on "x.t" from reader`},
 	} {
-		_, err := plainRevokes([]pgmigrate.Migration{{Version: 1, Name: "0001_revoke.up.sql", SQL: revoke + ";"}, {Version: 2, Name: "0002_block.up.sql", SQL: row.block + ";"}}, 2, row.declared, []string{"reader"})
+		_, err := plainRevokes([]pgmigrate.Migration{{Version: 1, Name: "0001_revoke.up.sql", SQL: cmp.Or(row.revoke, revoke) + ";"}, {Version: 2, Name: "0002_block.up.sql", SQL: row.block + ";"}}, 2, row.declared, []string{"reader"})
 		if asks := errors.As(err, new(undecided)); asks != row.asks || asks && (!strings.Contains(err.Error(), "0001_revoke.up.sql") || !strings.Contains(err.Error(), "0002_block.up.sql")) || !asks && err != nil {
 			t.Errorf("%s: the cut answers %v; want a question that names both files: %t", row.name, err, row.asks)
 		}

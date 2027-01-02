@@ -5,6 +5,11 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -13,6 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"golang.org/x/sys/unix"
 )
 
 type row struct {
@@ -27,6 +34,7 @@ type row struct {
 	Message   struct {
 		Role    string `json:"role"`
 		Writer  string `json:"attribution"`
+		Call    string `json:"toolCallId"`
 		Tag     string `json:"tag"`
 		Model   string `json:"model"`
 		Reason  string `json:"stopReason"`
@@ -37,8 +45,11 @@ type row struct {
 		} `json:"stopDetails"`
 		Error   string `json:"errorMessage"`
 		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
+			Type  string          `json:"type"`
+			Text  string          `json:"text"`
+			ID    string          `json:"id"`
+			Tool  string          `json:"name"`
+			Input json.RawMessage `json:"arguments"`
 		} `json:"content"`
 		Usage struct {
 			Cost struct {
@@ -67,11 +78,12 @@ type work struct {
 	compacted  bool
 }
 
-// since reads the model's work that it has not read before, and looks into the sessions database for no
-// longer than bound. It knows each row by its ID and not by its place, because Oh My Pi 18 writes the whole
-// conversation again, and shorter, when it takes pictures out of it. Of a row from before missed, which belongs to
-// an earlier turn, it counts only the cost. It counts the cost of each model call once: when Oh My Pi puts a turn
-// back after a recovery, it copies its rows under new IDs, and each copy names the row of the call (copyOf).
+// since reads the model's work that it has not read before, and looks into the sessions database, where that has
+// the conversation, for no longer than bound. It knows each row by its ID and not by its place, because Oh My Pi 18
+// writes the whole conversation again, and shorter, when it takes pictures out of it. Of a row from before missed,
+// which belongs to an earlier turn, it counts only the cost. It counts the cost of each model call once: when Oh My
+// Pi puts a turn back after a recovery, it copies its rows under new IDs, and each copy names the row of the call
+// (copyOf).
 func (o *OhMyPi) since(bound time.Duration) (work, error) {
 	var done work
 	last := ""
@@ -111,17 +123,16 @@ func (o *OhMyPi) since(bound time.Duration) (work, error) {
 
 // Shows finds a message by the runner's ID of it, which Oh My Pi keeps as the tag of its row. Oh My Pi writes the row
 // before the request that gives the message to the model, so each later answer of the model read it, unless a
-// compaction took the row away before. When Oh My Pi sends the conversation again, it gives each message a new ID, so
-// nobody can say which of them this one is.
+// compaction took the row away before. When Oh My Pi sends the conversation again, it names that tag beside each message.
 func (o *OhMyPi) Shows(id string, sent []string) (agentrun.Shown, error) {
 	var shown agentrun.Shown
 	at, place, seen := map[string]int{}, 0, false
-	err := o.scan(id, []string{`"id":`}, lookup, func(line row) bool {
+	err := o.present(id, func(line row) bool {
 		at[line.ID] = len(at)
 		tag := cmp.Or(line.Message.Tag, line.Tag)
 		switch {
 		case tag != "" && slices.Contains(sent, tag):
-			shown, place, seen = agentrun.Shown{ID: tag}, at[line.ID], true
+			shown, place, seen = agentrun.Shown{ID: tag, Message: tag}, at[line.ID], true
 		case line.Type == "compaction":
 			kept, known := at[line.FirstKept]
 			seen = seen && known && kept <= place
@@ -130,10 +141,21 @@ func (o *OhMyPi) Shows(id string, sent []string) (agentrun.Shown, error) {
 		}
 		return true
 	})
+	if err == nil && shown.ID != "" && o.sessionsDir != "" {
+		err = o.keep(id, shown.ID)
+	}
 	if err != nil {
 		return agentrun.Shown{}, err
 	}
 	return shown, nil
+}
+
+func (o *OhMyPi) keep(id, message string) error {
+	path, err := o.file(id)
+	if err != nil {
+		return err
+	}
+	return o.disk.Keep(path, message, slices.Values([]string{message}))
 }
 
 func (*OhMyPi) Size(blocks []acp.ContentBlock) int { return len(blocks) }
@@ -143,7 +165,7 @@ func (*OhMyPi) Size(blocks []acp.ContentBlock) int { return len(blocks) }
 func (o *OhMyPi) Place(id string, sought agentrun.Sought) (agentrun.Place, error) {
 	var place agentrun.Place
 	at := map[string]int{}
-	err := o.scan(id, []string{`"id":`}, lookup, func(line row) bool {
+	err := o.present(id, func(line row) bool {
 		at[line.ID] = len(at)
 		switch {
 		case line.Type == "compaction":
@@ -167,9 +189,122 @@ const (
 	atTheEnd = 5 * time.Second
 )
 
-// scan is rows.Read of the conversation in the sessions database. A conversation that Oh My Pi has not kept yet
-// has no rows.
+// scan is rows.Read of the conversation.
 func (o *OhMyPi) scan(id string, marks []string, bound time.Duration, visit func(row) bool) error {
+	content, err := o.content(id, bound)
+	if err != nil {
+		return err
+	}
+	_, err = rows.Scan(bytes.NewReader(content), 0, marks, visit)
+	return err
+}
+
+// present is scan of each row that the conversation has now. What a person took back stays in the file or
+// the database.
+func (o *OhMyPi) present(id string, visit func(row) bool) error {
+	content, err := o.content(id, lookup)
+	if err != nil {
+		return err
+	}
+	path, err := branch(content)
+	if err != nil {
+		return err
+	}
+	_, err = rows.Scan(bytes.NewReader(content), 0, []string{`"id":`}, func(line row) bool { return !path[line.ID] || visit(line) })
+	return err
+}
+
+type link struct {
+	Type   string          `json:"type"`
+	ID     string          `json:"id"`
+	Parent json.RawMessage `json:"parentId"`
+	Leaf   json.RawMessage `json:"activeLeafId"`
+}
+
+// branch gives the IDs of the rows from the first one to the present end of the conversation, as Oh My Pi finds them
+// when it loads it. The last row is that end, or names it when it came late, such as the cost of an earlier request.
+// A row without a parent that the conversation has goes on from the row before it in the file, and one with null is
+// the first.
+func branch(content []byte) (map[string]bool, error) {
+	parents := map[string]string{}
+	before, end, newest := "", "", ""
+	_, err := rows.Scan(bytes.NewReader(content), 0, []string{`"id":`}, func(line link) bool {
+		if line.Type == "session" {
+			return true
+		}
+		parent := ""
+		if err := json.Unmarshal(line.Parent, &parent); err != nil {
+			parent = before
+		} else if _, known := parents[parent]; parent != "" && !known {
+			parent = before
+		}
+		parents[line.ID], before = parent, line.ID
+		if line.Leaf == nil {
+			end, newest = line.ID, line.ID
+			return true
+		}
+		end = ""
+		return json.Unmarshal(line.Leaf, &end) == nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if _, known := parents[end]; end != "" && !known {
+		end = newest
+	}
+	path := map[string]bool{}
+	for id := end; id != "" && !path[id]; id = parents[id] {
+		path[id] = true
+	}
+	return path, nil
+}
+
+// content is the conversation, in its file or in the sessions database, and nothing when Oh My Pi has not kept it
+// yet. It looks into the database for no longer than bound.
+func (o *OhMyPi) content(id string, bound time.Duration) ([]byte, error) {
+	if o.sessionsDir == "" {
+		return o.databaseContent(id, bound)
+	}
+	path, err := o.file(id)
+	if err != nil || path == "" {
+		return nil, err
+	}
+	file, err := rolefile.OpenFile(path, unix.O_RDONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	return io.ReadAll(file)
+}
+
+func (o *OhMyPi) file(id string) (string, error) {
+	folders, err := os.ReadDir(o.sessionsDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var unread error
+	for _, folder := range folders {
+		path := filepath.Join(o.sessionsDir, folder.Name())
+		files, err := os.ReadDir(path)
+		if err != nil {
+			if unread == nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, unix.ENOTDIR) {
+				unread = err
+			}
+			continue
+		}
+		for _, file := range files {
+			if strings.HasSuffix(file.Name(), "_"+id+".jsonl") {
+				return filepath.EvalSymlinks(filepath.Join(path, file.Name()))
+			}
+		}
+	}
+	return "", unread
+}
+
+func (o *OhMyPi) databaseContent(id string, bound time.Duration) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), bound)
 	defer cancel()
 	var conn *ompsessions.Conn
@@ -180,19 +315,18 @@ func (o *OhMyPi) scan(id string, marks []string, bound time.Duration, visit func
 		conn, err = ompsessions.Connect(ctx, o.databaseFile)
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
 	path, found, _, err := ompsessions.FindByID(ctx, conn, id)
 	if err != nil || !found {
-		return err
+		return nil, err
 	}
 	content, kept, err := ompsessions.Read(ctx, conn, path)
 	if err != nil || !kept {
-		return err
+		return nil, err
 	}
-	_, err = rows.Scan(bytes.NewReader(content), 0, marks, visit)
-	return err
+	return content, nil
 }
 
 func (r row) isMessage() bool {
@@ -245,20 +379,15 @@ func (r row) pictures() int {
 }
 
 func written(blocks []acp.ContentBlock) (text string, pictures int) {
-	var texts []string
 	for _, block := range blocks {
 		switch {
-		case block.Text != nil:
-			texts = append(texts, block.Text.Text)
 		case block.Image != nil:
 			pictures++
-		case block.Resource != nil && block.Resource.Resource.TextResourceContents != nil:
-			texts = append(texts, block.Resource.Resource.TextResourceContents.Text)
-		default:
+		case block.Text == nil && (block.Resource == nil || block.Resource.Resource.TextResourceContents == nil):
 			return "", 0
 		}
 	}
-	return strings.TrimSpace(strings.Join(texts, between)), pictures
+	return agentrun.Joined(blocks), pictures
 }
 
 const between = "\n\n"

@@ -32,8 +32,9 @@ var roleHolderVerbs = []string{
 // micro service's queue alone, the micro service's monitoring subjects and its own inbox. Publish: the
 // hand-over of a send to a listener and the question to one who holds a role, for each caller kind the
 // prefix of its role replies (native.RoleServiceReplyPrefix) and no other reply, since a program can
-// take a message on its inbox for a stream's confirmation, and LoginSubject. It holds no JetStream call
-// and no notification topic.
+// take a message on its inbox for a stream's confirmation, the live subject of each session, where the
+// push says that role mail waits, the word to the listeners that it waits for a holder behind one of them,
+// and LoginSubject. It holds no JetStream call and no notification topic.
 func RoleService() Permissions {
 	subscribe := []string{RoleServiceInbox + ".>"}
 	for _, verb := range append([]string{native.RoleSendVerb, native.RoleHoldersVerb, native.RoleChainVerb}, roleHolderVerbs...) {
@@ -52,6 +53,8 @@ func RoleService() Permissions {
 			ReplyRoot + "." + native.RoleCallerDispatch + ".*." + native.RoleReplyToken + ".>",
 			ReplyRoot + "." + native.RoleCallerDaemon + ".*." + native.RoleReplyToken + ".>",
 			ReplyRoot + "." + native.RoleCallerOperator + ".*." + native.RoleReplyToken + ".>",
+			native.SessionLivePrefix + "*.*",
+			native.RolePassMailSubject,
 			LoginSubject,
 		},
 		Subscribe: subscribe,
@@ -113,25 +116,40 @@ func RoleListenerScope(machineID string, allProjects bool, projects []string) (n
 	return scope, nil
 }
 
-var roleListenerVerbs = []string{
-	native.RoleSendVerb, native.RoleCallVerbClaim, native.RoleCallVerbRelease, native.RoleCallVerbRead, native.RoleHoldersVerb,
-}
+var (
+	roleListenerVerbs = []string{
+		native.RoleSendVerb, native.RoleCallVerbClaim, native.RoleCallVerbRelease, native.RoleCallVerbRead, native.RoleHoldersVerb,
+	}
+	roleHolderMailVerbs = []string{native.RoleCallVerbCatchup, native.RoleCallVerbReceipt, native.RoleCallVerbRefuse}
+)
 
-// RoleListener is what the verified identity of a listener, one of every project or an edge listener,
-// adds to its grant. It calls the role service with a send, a claim, a release, a question who holds a
-// role and a read of the holders, and takes the answers under its own reply prefix, each under machineID
-// in the listener's spelling (bus.ListenerSpelling) and under the context id of scope, which
-// RoleListenerScope makes from its entry. The role service believes the scope that a listener states
-// because this grant lets it state no other.
+// RoleListener is what the verified identity of a listener that sessions register at, one of every project or
+// an edge listener, adds to its grant. It calls the role service with a send, a claim, a release, a question who holds a
+// role, a read of the holders, and a read, a receipt and a refusal of the mail of a role that one of its
+// sessions holds, and takes the answers under its own reply prefix, each under machineID in the listener's
+// spelling (bus.ListenerSpelling) and under the context id of scope, which RoleListenerScope makes from
+// its entry. The role service believes the scope that a listener states because this grant lets it state
+// no other.
 //
 // It also has RoleListenerReads, and writes none of the role service's stores.
 func RoleListener(machineID string, scope native.CanonicalScope) (Permissions, error) {
+	return roleListener(machineID, scope, slices.Concat(roleListenerVerbs, roleHolderMailVerbs))
+}
+
+// RoleDispatchListener is RoleListener for the listener beside Dispatch, without the three calls on the mail of
+// a role: no session registers at it, and the role service believes the session that a listener names, so with
+// them it could read and end the mail of a role that a session of another listener holds.
+func RoleDispatchListener(machineID string, scope native.CanonicalScope) (Permissions, error) {
+	return roleListener(machineID, scope, roleListenerVerbs)
+}
+
+func roleListener(machineID string, scope native.CanonicalScope, verbs []string) (Permissions, error) {
 	identity := bus.ListenerSpelling(machineID)
 	contextID, err := native.ListenerContextID(identity, scope)
 	if err != nil {
 		return Permissions{}, err
 	}
-	grant, err := roleCaller(native.RoleCallerListener, identity, contextID, roleListenerVerbs...)
+	grant, err := roleCaller(native.RoleCallerListener, identity, contextID, verbs...)
 	if err != nil {
 		return Permissions{}, err
 	}
@@ -173,13 +191,16 @@ func roleCaller(kind, identity, contextID string, verbs ...string) (Permissions,
 // RolePassListener is what the verified identity of an all-project listener, one that receives
 // webhooks or not, adds to Listener or WebhookListener: the role service's hand-overs and its
 // questions who holds a role, in the listeners' queue alone, so that one listener takes each and none
-// takes a second copy, and the answers to them. An edge listener and a static user hold none of it.
+// takes a second copy, and the answers to them. It also hears that mail waits for a role whose holder
+// claimed it through a listener, in no queue, since the service does not know which listener delivers to
+// that session. An edge listener and a static user hold none of it.
 func RolePassListener() Permissions {
 	return built(Permissions{
 		Publish: []string{RoleServiceInbox + ".>"},
 		Subscribe: []string{
 			native.RolePassSubject + " " + native.RolePassQueue,
 			native.RolePassReadSubject + " " + native.RolePassQueue,
+			native.RolePassMailSubject,
 		},
 	})
 }
@@ -193,8 +214,8 @@ func RolePassListener() Permissions {
 // other kind, and what Edge refuses.
 //
 // It lacks the denies that the auth service adds as it issues the grant (ProtectedConsumers.Deny and
-// FamilyDeny): each release carries it (cmd/dispatch-grant -listeners) for a comparison with another
-// release's, which would take a new deny for a right withdrawn.
+// FamilyDeny): each release carries it (cmd/dispatch-grant) for a comparison with another release's, which
+// would take a new deny for a right withdrawn.
 func ListenerEntry(kind, machineID string, storeWords []string, allProjects bool, projects []string) (Permissions, error) {
 	var static, pass Permissions
 	var privateProjects []string
@@ -235,6 +256,10 @@ func entryRoleCalls(kind, machineID string, allProjects bool, projects []string)
 	scope, err := RoleListenerScope(machineID, allProjects, projects)
 	if err != nil {
 		return Permissions{}
+	}
+	if kind == KindDispatchListener {
+		calls, _ := RoleDispatchListener(machineID, scope)
+		return calls
 	}
 	calls, _ := RoleListener(machineID, scope)
 	return calls

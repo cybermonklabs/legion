@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"sync"
 
@@ -147,19 +148,29 @@ func (s *Server) meaningVectorsFillOn(ctx context.Context, q store.Queryer) core
 
 const MeaningVectorArmsHeader = "Dispatch-Meaning-Vector-Arms"
 
-func (s *Server) meaningVectorArmsFill(ctx context.Context, q store.Queryer, asked bool) core.FillState {
-	if !s.Deps.MeaningVectorArms && !asked {
+// MeaningVectorArmsAsked reads MeaningVectorArmsHeader: a value other than on and all asks for nothing.
+func MeaningVectorArmsAsked(header http.Header) core.MeaningVectorArms {
+	switch header.Get(MeaningVectorArmsHeader) {
+	case "on":
+		return core.MeaningVectorArmsOn
+	case "all":
+		return core.MeaningVectorArmsAll
+	}
+	return core.MeaningVectorArmsOff
+}
+
+func (s *Server) meaningVectorArms(asked core.MeaningVectorArms) core.MeaningVectorArms {
+	return max(s.Deps.MeaningVectorArms, asked)
+}
+
+func (s *Server) meaningVectorArmsFill(ctx context.Context, q store.Queryer, asked core.MeaningVectorArms) core.FillState {
+	if s.meaningVectorArms(asked) == core.MeaningVectorArmsOff {
 		return core.FillNotDone
 	}
 	return s.meaningVectorsFillOn(ctx, q)
 }
 
 const meaningVectorsFillReadFailedLine = "dispatch search: read whether the meaning vector fill is finished; until a read answers, a search leaves its meaning half out, marked degraded"
-
-func meaningVectorReached(arm *meaningVectorArmKind, project string, p meaningVectorParams) string {
-	return "((coalesce(" + project + " = any(" + searchParam(p.walked(arm)) + "::text[]), false) and " + meaningVectorGraphsGate + ")" +
-		" or coalesce(" + project + " = any(" + searchParam(p.exact(arm)) + "::text[]), false))"
-}
 
 const meaningVectorReadFailedLine = "dispatch search: reading how the meaning arms reach their projects failed, so the search ranks without them, marked degraded"
 

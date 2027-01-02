@@ -108,3 +108,14 @@ func TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep(t *test
 		t.Errorf("the architect has %d volume-near-full notices after two identical sweeps two hours apart, want 2: an event id built from the report's own contents makes the second the first one again, and ApplyFact drops it", got)
 	}
 }
+
+func TestTheDaemonPreservesTheHardLinkLimitOnOnlyTheReportedSize(t *testing.T) {
+	t.Parallel()
+	sizes := volumeSizes([]shimwire.LauncherVolumeSize{
+		{Path: "caches/uv", Bytes: 1 << 30, HardLinkLimitReached: true},
+		{Path: "scratch/tmp", Bytes: 1 << 20},
+	})
+	if len(sizes) != 2 || !sizes[0].HardLinkLimitReached || sizes[1].HardLinkLimitReached {
+		t.Errorf("volume report sizes lost or misplaced the hard-link limit: %+v", sizes)
+	}
+}

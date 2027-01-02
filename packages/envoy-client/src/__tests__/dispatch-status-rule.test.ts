@@ -7,6 +7,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { onlyAsked } from "../../test/issue-answers";
 import { keyedLayer } from "../../test/keyed-layer";
+import { pageOf } from "../../test/page-answer";
 import { problemAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
@@ -74,7 +75,7 @@ const requests: Recorded[] = [];
 const makeDirectory = temporaryDirectories("dispatch-status-rule");
 const TOKEN = fixtureSecret("dsp");
 const AT = "2026-01-01T00:00:01Z";
-const MESSAGE_ID = "00000000-0000-4000-8000-0000000000aa";
+const REASON_ID = "00000000-0000-4000-8000-0000000000aa";
 const COMMENT_ID = "00000000-0000-4000-8000-0000000000bb";
 
 interface Row {
@@ -162,7 +163,7 @@ const systemComment = {
   author: { kind: "system", id: "parent-status-rule" },
   body: "Dispatch removed this issue from ACME-2, because alice's status change of ACME-2 passed `unlink_children`. Dispatch keeps a parent's status in line with its children's: a closed issue has no open issue below it.",
   anchor: null,
-  state: "open",
+  resolved: false,
   reply_to: null,
   created_at: AT,
   updated_at: AT,
@@ -172,7 +173,8 @@ const server = Bun.serve({
   port: 0,
   fetch: keyedLayer(
     async (request: Request) => {
-      const { pathname, search, searchParams } = new URL(request.url);
+      const url = new URL(request.url);
+      const { pathname, search } = url;
       if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
       const text = await request.text();
       const body = text === "" ? undefined : JSON.parse(text);
@@ -187,15 +189,8 @@ const server = Bun.serve({
         sent.status >= 400
           ? problemAnswer(sent.status, { code: "", error: "", ...sent.body })
           : Response.json(sent.body, { status: sent.status });
-      if (pathname === "/api/v1/issues" && request.method === "GET") {
-        const rows = listing.map(summary);
-        if (!searchParams.has("limit")) return Response.json(rows);
-        return Response.json({
-          issues: rows,
-          total: rows.length,
-          limit: Number(searchParams.get("limit")),
-          offset: Number(searchParams.get("offset")),
-        });
+      if (pathname === "/api/v2/issues" && request.method === "GET") {
+        return Response.json(pageOf(listing.map(summary), url));
       }
       if (
         pathname === "/api/v2/issues" &&
@@ -215,12 +210,12 @@ const server = Bun.serve({
         }
         return answer(dry_run === true ? statusDryRun : statusChange);
       }
-      const messages = pathname.match(/^\/api\/v2\/issues\/(ACME-\d+)\/messages$/);
-      if (messages !== null && request.method === "POST") {
+      const reasons = pathname.match(/^\/api\/v2\/issues\/(ACME-\d+)\/comments$/);
+      if (reasons !== null && request.method === "POST") {
         return Response.json(
           {
-            id: MESSAGE_ID,
-            issue_key: messages[1],
+            id: REASON_ID,
+            issue_key: reasons[1],
             author: body.actor,
             body: body.body,
             to: [],
@@ -233,7 +228,7 @@ const server = Bun.serve({
       }
       if (issue !== undefined && request.method === "GET") {
         return Response.json(
-          onlyAsked(details(issue), ["artifacts", "children", "open_asks"], searchParams)
+          onlyAsked(details(issue), ["artifacts", "children", "open_asks"], url.searchParams)
         );
       }
       if (pathname === `/api/v1/comments/${COMMENT_ID}`) {
@@ -331,7 +326,7 @@ function requestOrder(): string[] {
 
 describe("dispatch issue-update closes with a reason", () => {
   const issuePath = "/api/v2/issues/ACME-4";
-  const notePost = "POST /api/v2/issues/ACME-4/messages";
+  const notePost = "POST /api/v2/issues/ACME-4/comments";
   const closePatch = `PATCH ${issuePath}`;
   const closePreview = `${closePatch} as a dry run`;
   const close = ["issue-update", "--issue", "ACME-4", "--status", "done", "--reason", "Shipped."];
@@ -482,7 +477,7 @@ describe("dispatch issue-update closes with a reason", () => {
 
     expect(requestOrder()).toEqual([
       `GET ${issuePath}`,
-      "GET /api/v1/issues",
+      "GET /api/v2/issues",
       closePreview,
       notePost,
       closePatch,
@@ -520,7 +515,7 @@ describe("dispatch issue-update closes with a reason", () => {
 
     expect(requestOrder().slice(0, 4)).toEqual([
       `GET ${issuePath}`,
-      "GET /api/v1/issues",
+      "GET /api/v2/issues",
       closePreview,
       notePost,
     ]);
@@ -561,10 +556,10 @@ describe("dispatch issue-update with an option of the status change", () => {
     expect(code).toBe(0);
     expect(requestOrder()).toEqual([
       "GET /api/v2/issues/ACME-4",
-      "GET /api/v1/issues",
+      "GET /api/v2/issues",
       "PATCH /api/v2/issues/ACME-4",
     ]);
-    expect(sent("GET", "/api/v1/issues").search).toBe("?project=ACME");
+    expect(sent("GET", "/api/v2/issues").search).toBe("?project=ACME&limit=200&offset=0");
     const body = sent("PATCH", "/api/v2/issues/ACME-4").body as Record<string, unknown>;
     expect(Object.keys(body).sort()).toEqual(["actor", "include_children", "status"]);
     expect(body).toMatchObject({ status: "backlog", include_children: true });
@@ -601,9 +596,9 @@ describe("dispatch issue-update with an option of the status change", () => {
     expect(code).toBe(0);
     expect(requestOrder()).toEqual([
       "GET /api/v2/issues/ACME-4",
-      "GET /api/v1/issues",
+      "GET /api/v2/issues",
       "PATCH /api/v2/issues/ACME-4 as a dry run",
-      "POST /api/v2/issues/ACME-4/messages",
+      "POST /api/v2/issues/ACME-4/comments",
       "PATCH /api/v2/issues/ACME-4",
     ]);
     const [check, body] = statusChanges("ACME-4");
@@ -614,7 +609,7 @@ describe("dispatch issue-update with an option of the status change", () => {
       [
         "ACME-6: status in_progress -> done",
         "ACME-5: status todo -> done",
-        `ACME-4: reason posted as message ${MESSAGE_ID} (dispatch://ACME-4/message/${MESSAGE_ID}); status in_progress -> done`,
+        `ACME-4: reason posted as comment ${REASON_ID} (dispatch://ACME-4/comment/${REASON_ID}); status in_progress -> done`,
         "Recipients: unknown.",
         "",
       ].join("\n")
@@ -643,7 +638,7 @@ describe("dispatch issue-update with an option of the status change", () => {
     expect(code).toBe(1);
     expect(requestOrder()).toEqual([
       "GET /api/v2/issues/ACME-4",
-      "GET /api/v1/issues",
+      "GET /api/v2/issues",
       "PATCH /api/v2/issues/ACME-4 as a dry run",
     ]);
     expect(statusChanges("ACME-4")).toEqual([
@@ -671,12 +666,12 @@ describe("dispatch issue-update with an option of the status change", () => {
     expect(code, stdout).toBe(0);
     expect(requestOrder()).toEqual([
       "GET /api/v2/issues/ACME-4",
-      "GET /api/v1/issues",
+      "GET /api/v2/issues",
       "PATCH /api/v2/issues/ACME-4 as a dry run",
-      "POST /api/v2/issues/ACME-4/messages",
+      "POST /api/v2/issues/ACME-4/comments",
       "PATCH /api/v2/issues/ACME-4",
     ]);
-    expect(stdout).toContain(`ACME-4: reason posted as message ${MESSAGE_ID}`);
+    expect(stdout).toContain(`ACME-4: reason posted as comment ${REASON_ID}`);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -883,7 +878,7 @@ describe("dispatch issue-update with an option of the status change", () => {
     expect(waits).toHaveLength(3);
     expect(requestOrder()).toEqual([
       "GET /api/v2/issues/ACME-4",
-      "GET /api/v1/issues",
+      "GET /api/v2/issues",
       ...Array(4).fill("PATCH /api/v2/issues/ACME-4"),
     ]);
   });
@@ -909,7 +904,7 @@ describe("dispatch issue-update with an option of the status change", () => {
     );
     expect(requestOrder()).toEqual([
       "GET /api/v2/issues/ACME-4",
-      "GET /api/v1/issues",
+      "GET /api/v2/issues",
       ...Array(4).fill("PATCH /api/v2/issues/ACME-4 as a dry run"),
     ]);
   });
@@ -972,7 +967,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     expect(patch.code).toBe(1);
     const patchLines = patch.stdout.split("\n");
     expect(patchLines[0]).toStartWith(
-      `PARENT_STATUS_CONFLICT: ${errorOf(conflict)} The reason already landed as message ${MESSAGE_ID}`
+      `PARENT_STATUS_CONFLICT: ${errorOf(conflict)} The reason already landed as comment ${REASON_ID}`
     );
     expect(patchLines.slice(1)).toEqual(["ACME-5 [todo] Child in work", childFlags, ""]);
 
@@ -990,7 +985,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     expect(midway.code).toBe(1);
     const midwayLines = midway.stdout.split("\n");
     expect(midwayLines[0]).toStartWith(
-      `PARENT_STATUS_CONFLICT: ${errorOf(conflictMidway)} The steps before the refusal changed ACME-8 (status todo -> done); the reason already landed as message ${MESSAGE_ID}`
+      `PARENT_STATUS_CONFLICT: ${errorOf(conflictMidway)} The steps before the refusal changed ACME-8 (status todo -> done); the reason already landed as comment ${REASON_ID}`
     );
     expect(midwayLines.slice(1)).toEqual([
       "ACME-10 [triage] Filed between two steps",
@@ -1038,7 +1033,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     expect(close.code).toBe(1);
     const lines = close.stdout.split("\n");
     expect(lines[0]).toStartWith(
-      `PARENT_STATUS_CONFLICT: ${errorOf(refusal)} The reason already landed as message ${MESSAGE_ID}`
+      `PARENT_STATUS_CONFLICT: ${errorOf(refusal)} The reason already landed as comment ${REASON_ID}`
     );
     expect(lines.slice(1)).toEqual([
       "ACME-10 [triage] Filed between two steps",
@@ -1094,7 +1089,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     expect(reparent.code).toBe(1);
     const lines = reparent.stdout.split("\n");
     expect(lines[0]).toStartWith(
-      `PARENT_STATUS_CONFLICT: ${errorOf(refusal)} The reason already landed as message ${MESSAGE_ID}`
+      `PARENT_STATUS_CONFLICT: ${errorOf(refusal)} The reason already landed as comment ${REASON_ID}`
     );
     expect(lines.slice(1)).toEqual([
       "ACME-5 [todo] Child in work",
@@ -1207,7 +1202,7 @@ describe("dispatch issues --json", () => {
     const { code, stdout } = await run(["issues", "--project", "ACME", "--json"]);
 
     expect(code).toBe(0);
-    expect(sent("GET", "/api/v1/issues").search).toBe("?project=ACME&limit=50&offset=0");
+    expect(sent("GET", "/api/v2/issues").search).toBe("?project=ACME&limit=50&offset=0");
     const printed = JSON.parse(stdout) as {
       readonly issues: readonly Record<string, unknown>[];
       readonly total: number;

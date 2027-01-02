@@ -20,7 +20,6 @@ export {
   ISSUE_UPDATE_PATCH_FIELDS,
   isBareCommentReply,
   isJsonObjectText,
-  isSessionMoveAPIPath,
   isSessionMoveRoute,
   issueStatusOptionsOf,
   POINTER_KINDS,
@@ -31,6 +30,7 @@ export {
   SEARCH_RANKED_WORDS_MAX,
   SEARCH_TOTAL_CAP,
   STEP_ANSWERS_MAX,
+  sessionMoveReservationMethod,
   withoutOwnerRule,
 } from "./dispatch-tools/shared";
 export * from "./dispatch-tools-constants";
@@ -46,6 +46,7 @@ export * from "./dispatch-tools-constants";
 //carry:part packages/contracts/src/dispatch-tools/catalogue.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_followers.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_comment.ts
+//carry:part packages/contracts/src/dispatch-tools/dispatch_check_in.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_suggest.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_accept_suggestion.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_reject_suggestion.ts

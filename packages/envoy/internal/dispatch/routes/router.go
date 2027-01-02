@@ -11,6 +11,7 @@ import (
 	"golang.org/x/sync/semaphore"
 	"golang.org/x/time/rate"
 
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -20,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
@@ -47,16 +47,30 @@ type router struct {
 	askAtCommit   func(context.Context, http.ResponseWriter, *http.Request) context.Context
 	sourceMap     http.HandlerFunc
 	cspReportRate *rate.Limiter
+	declared      []api.MountedRoute
+	addressWords  func() *logform.Words
 }
 
 func newRouter(ctx *AppContext) *router {
-	return &router{
+	r := &router{
 		ctx:           ctx,
 		retainedHeld:  semaphore.NewWeighted(maxRetainedBytesHeld),
 		assets:        newAssetCache(maxCachedAssetBytes),
 		pageScripts:   pageScripts{byTag: make(map[string]string)},
 		cspReportRate: rate.NewLimiter(cspReportsPerSecond, cspReportBurst),
 	}
+	r.addressWords = sync.OnceValue(func() *logform.Words {
+		patterns := text.PagePatterns()
+		for _, route := range r.declared {
+			patterns = append(patterns, route.Pattern)
+		}
+		for route := range EndedV2Routes {
+			_, pattern, _ := strings.Cut(route, " ")
+			patterns = append(patterns, pattern)
+		}
+		return logform.WordsOf(patterns...)
+	})
+	return r
 }
 
 func (r *router) now() time.Time {
@@ -113,10 +127,13 @@ func mountOn(ctx *AppContext, mux routeMux, mount APIMount, set roles.Set) (*rou
 	deps := ctx.apiDeps
 	deps.ProcessRoles = set
 	if !set.Has(roles.API) {
-		return r, mount(mux, ctx.lifetime, deps)
+		background := mount(mux, ctx.lifetime, deps)
+		r.declared = background.DeclaredRoutes
+		return r, background
 	}
 	shares := deps.Shares
 	background := mount(mux, ctx.lifetime, deps)
+	r.declared = background.DeclaredRoutes
 	r.eventHead = ctx.eventHead
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead
@@ -124,21 +141,24 @@ func mountOn(ctx *AppContext, mux routeMux, mount APIMount, set roles.Set) (*rou
 	r.pageLogin = background.PageLogin
 	r.askAtCommit = background.AskAtCommit
 	r.sourceMap = background.SourceMap
-	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
-	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
+	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(signInRefusalPages(signInToAskedPage).answering(r.authStart)), shares))
+	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(signInRefusalPages(r.signInToPendingPage).answering(r.authCallback)), shares))
 	write := func(pattern, remedy string, handler http.HandlerFunc) http.HandlerFunc {
 		return background.TimeAuth(accesslog.HandlerFunc(pattern, background.WrapWriteMount(http.MethodPost, pattern, remedy, handler), shares))
 	}
 	authLogoutPath.HandleFunc(mux, usecases.NameCaller(write(authLogoutPath.Pattern(), api.SendAgain, r.authLogout)))
-	githubLinkStartRoute.HandleFunc(mux, usecases.NameCaller(write(githubLinkStartRoute.Pattern(), api.SendAgain, r.authGitHubStart)))
-	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback, shares))
+	githubLinkStartRoute.HandleFunc(mux, usecases.NameCaller(write(githubLinkStartRoute.Pattern(), api.SendAgain, githubLinkRefusalPages().answering(r.authGitHubStart))))
+	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), githubLinkRefusalPages().answering(r.authGitHubCallback), shares))
 	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares))
 	githubLinkCompleteRoute.HandleFunc(mux, usecases.NameCaller(r.endingGitHubLinkFlow(write(githubLinkCompleteRoute.Pattern(), "start again in Settings", r.authGitHubComplete))))
+	// arch: receives id=web-session at="Dispatch server"
 	authWhoamiPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares))))
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
+	// arch: receives id=web-rum at="Dispatch server"
 	rumForwardRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares))))
 	internalRUMForwardRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(internalRUMForwardRoute.Pattern(), r.forwardRUM, shares))))
 	githubRESTPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(githubapi.GitHubProxyCaller, r.apiGithubRest), shares))))
+	// arch: receives id=web-shell at="Dispatch server"
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
 		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn, shares))
@@ -165,18 +185,6 @@ var serverRoots = []string{"/api", "/v1", "/auth", "/ws", "/healthz"}
 
 const unmatchedRoute = "unmatched"
 
-var addressWords = sync.OnceValue(func() *logform.Words {
-	patterns := text.PagePatterns()
-	for _, route := range api.DeclaredRoutes() {
-		patterns = append(patterns, route.Pattern)
-	}
-	for route := range EndedV2Routes {
-		_, pattern, _ := strings.Cut(route, " ")
-		patterns = append(patterns, pattern)
-	}
-	return logform.WordsOf(patterns...)
-})
-
 //carry:part dashboard_files.go
 
 func (r *router) writeNoRoute(w http.ResponseWriter, req *http.Request) {
@@ -184,7 +192,7 @@ func (r *router) writeNoRoute(w http.ResponseWriter, req *http.Request) {
 	call := req.Method + " " + req.URL.Path
 	code, message, hint := apicode.NotFound, "no route for "+call, "GET /api/v2 lists every route"
 	successor, endedV2 := r.ctx.endedV2.successorOf(req)
-	endedV1 := underAPIV1(req) && !awaitsAPIV1Route(req)
+	endedV1 := underAPIV1(req)
 	switch {
 	case endedV2:
 		code = apicode.APIRouteEnded

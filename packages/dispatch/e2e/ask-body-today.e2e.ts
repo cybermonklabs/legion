@@ -1407,7 +1407,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const paths = getPaths(traffic);
   const issue = `/api/v1/issues/${data.key}`;
   const api = "/api/v1";
-  const referenceReads = `${api}/reference-reads`;
+  const referenceReads = "/api/v2/reference-reads";
   const specArtifact = `${api}/artifacts/${data.specArtifactId}`;
   const specDocument = `/api/v2/artifacts/${data.specArtifactId}`;
   const picture = versionPath({ id: data.pictureId });
@@ -1450,12 +1450,12 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       data.asks.approval.id,
     ].map(askRead)
   );
-  const replyPaneReads = new Set([askRead(data.records.thread), issueRead, `${issue}/messages`]);
+  const replyPaneReads = new Set([askRead(data.records.thread), issueRead]);
   const commentThreadRead = `${api}/comments/${data.threads.comment}`;
   const threadReads = new Set([
     commentThreadRead,
-    `${issue}/messages/${data.threads.message}`,
-    `${issue}/messages/${data.threads.daemon}`,
+    `${api}/comments/${data.threads.message}`,
+    `${api}/comments/${data.threads.daemon}`,
   ]);
   const inbox =
     surface.startsWith("Inbox") || surface.startsWith("reading pane") || surface === "ThreadBody";
@@ -1543,7 +1543,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       conversationTab &&
       (path === `${issue}/asks?state=all&thread=1` ||
         path === `${issue}/comments?limit=100&order=activity` ||
-        [`${issue}/messages`, `${issue}/handoffs`, picture].includes(path) ||
+        [`${issue}/handoffs`, picture].includes(path) ||
         (sent.pathname === `${issue}/events` && sent.searchParams.get("limit") === "1"))
     );
   };
@@ -1772,7 +1772,7 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   await measure("Conversation");
 
   await page.goto(DONE);
-  const answers = (await listMyAnswers()).rows ?? [];
+  const answers = (await listMyAnswers()).items ?? [];
   for (const [part, id] of all) {
     const count = answers.filter((answer) => answer.ask_id === id).length;
     if (count === 0) continue;

@@ -26,6 +26,9 @@ export interface DispatchToolSpec {
   readonly name: string;
   readonly order: number;
   readonly description: string;
+  readonly nearest?: { readonly name: `dispatch_${string}`; readonly why: string };
+  readonly replaces?: `dispatch_${string}`;
+  readonly until?: { readonly ends: string; readonly deletedBy: string };
   readonly arguments: <E extends SchemaNode<E>>(z: SchemaApi<E>) => ToolArgumentsShape;
   readonly validation?: {
     readonly check: (value: unknown) => boolean;
@@ -401,7 +404,7 @@ const documentEditValidation: NonNullable<DispatchToolSpec["validation"]> = {
 
 const commentOwner = documentOwnerValidation(true);
 const COMMENT_OWNER_RULE =
-  "Use issue or a supported ref, unless reply_to alone names a comment. For a document not attached to an issue, use project and artifact.";
+  "Use issue or a supported ref, unless session names the direct-post session or reply_to alone names a comment. For a document not attached to an issue, use project and artifact.";
 const COMMENT_UNDER_RULE =
   "under places the comment in its issue's conversation tree: name no project, artifact, quote, occurrence, reply_to or reply_to_ask with it.";
 const COMMENT_UNDER_EXCLUDES = [
@@ -469,12 +472,23 @@ const askValidation: NonNullable<DispatchToolSpec["validation"]> = {
   refusal: (value) => askProblem(value) ?? ASK_RULE,
 };
 const COMMENT_BARE_REPLY_EXCLUDES = ["issue", "project", "artifact", "quote", "ref"] as const;
+const COMMENT_SESSION_RULE =
+  "Use session alone for a direct post. Omit issue, project, artifact, quote, ref, reply_to_ask, turn, under, after and responds_to.";
 const COMMENT_TURN_RULE =
   "turn requires reply_to_ask or an under that names an ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id or under with its address, or drop turn. With responds_to, add under with the address of the ask that the row responds_to names stands under.";
 const COMMENT_UNDER_MESSAGE_RULE =
-  "an under that names a message makes the comment a reply to that message, and a reply to a message takes no mentions: drop mentions, and reach another party with a comment on the issue.";
+  "an under that names a message makes the comment a reply to that message, and a reply to a message takes no mentions and no delivery: drop them, and reach another party with a comment on the issue.";
 const COMMENT_AFTER_MESSAGE_RULE =
   "an under that names a message makes the comment a reply in that message's thread, which takes no after or responds_to: drop them.";
+
+const COMMENT_SESSION_EXCLUDES = [
+  ...COMMENT_BARE_REPLY_EXCLUDES,
+  "reply_to_ask",
+  "turn",
+  "under",
+  "after",
+  "responds_to",
+] as const;
 
 const COMMENT_MENTION_LIMIT_RULE = `mentions allow at most ${MAX_COMMENT_MENTIONS} targets`;
 
@@ -515,14 +529,22 @@ export function isBareCommentReply(input: Readonly<Record<string, unknown>>): bo
 
 function commentProblem(value: unknown): string | undefined {
   const input = value as Readonly<Record<string, unknown>> & {
+    readonly session?: unknown;
     readonly turn?: unknown;
     readonly reply_to_ask?: unknown;
     readonly mentions?: unknown;
+    readonly delivery?: unknown;
     readonly under?: unknown;
     readonly after?: unknown;
     readonly responds_to?: unknown;
   };
   const mention = mentionProblem(input.mentions);
+  if (input.session !== undefined) {
+    return brokenParts([
+      [COMMENT_SESSION_EXCLUDES.every((name) => input[name] === undefined), COMMENT_SESSION_RULE],
+      [mention === undefined, mention ?? ""],
+    ]);
+  }
   return brokenParts([
     [isBareCommentReply(input) || commentOwner.check(value), COMMENT_OWNER_RULE],
     [
@@ -536,8 +558,8 @@ function commentProblem(value: unknown): string | undefined {
     [
       typeof input.under !== "string" ||
         underMessage(input.under) === undefined ||
-        !Array.isArray(input.mentions) ||
-        input.mentions.length === 0,
+        (input.delivery === undefined &&
+          (!Array.isArray(input.mentions) || input.mentions.length === 0)),
       COMMENT_UNDER_MESSAGE_RULE,
     ],
     [afterHasUnder(input), AFTER_RULE],
@@ -551,7 +573,7 @@ function commentProblem(value: unknown): string | undefined {
   ]);
 }
 
-const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_TURN_RULE} ${COMMENT_UNDER_RULE} ${COMMENT_RESPONDS_TO_RULE} ${COMMENT_UNDER_MESSAGE_RULE} ${AFTER_RULE} ${COMMENT_AFTER_MESSAGE_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
+const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_SESSION_RULE} ${COMMENT_TURN_RULE} ${COMMENT_UNDER_RULE} ${COMMENT_RESPONDS_TO_RULE} ${COMMENT_UNDER_MESSAGE_RULE} ${AFTER_RULE} ${COMMENT_AFTER_MESSAGE_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
 
 const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => commentProblem(value) === undefined,
@@ -562,7 +584,7 @@ const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
 const ISSUE_UPDATE_FIELDS_RULE =
   "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, remove_external_link, route, parent, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
-  "status done requires a nonblank reason. An ordinary close posts it before closing; a fold records it on the event; an ended close sends it as the reason of Dispatch's close request";
+  "status done requires a nonblank reason. An ordinary close posts it as a comment before closing; a fold records it on the event; an ended close sends it as the reason of Dispatch's close request";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
 const ISSUE_UPDATE_FENCE_RULE = "expected_sequence goes without reason and without status done";
 const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}. Posting the closing reason changes the issue's sequence. Omit expected_sequence to close the issue.`;
@@ -890,8 +912,7 @@ const SPEC_WRITING_POINTER = "Follow skill://dispatch-writing-specs when writing
 
 const CI_CHECK_RULE =
   "To derive a check result from CI, set ci_check to the job that runs the check. Set when to before_merge, supply negative_control, and omit run. " +
-  "To add or change ci_check when a result already exists, write a new check with a new ID. " +
-  "You can reuse the existing block if Dispatch recorded the result for a job it treated as absent. " +
+  "A check that already holds results can take ci_check: the results recorded before stay in its history and do not stand for its new words, and CI proves it from then on. " +
   "Use a specific job name, not ci, merge-bot, merge-window, ci-ok or ci-ok (<why>). An unchanged ci-ok check can stay. " +
   "These CI rules apply only to checks with ci_check. Dispatch checks them when a write adds one or changes ci_check, ci_repo, run, when or negative_control. " +
   'Set ci_repo="<owner>/<repo>" when a check applies to only one of the issue\'s pull request repositories. ' +
@@ -1001,6 +1022,8 @@ const followersTargetValidation = oneOfTwoValidation("comment", "issue", FOLLOWE
 const MESSAGE_ARGUMENT =
   "Message id (uuid), or a dispatch://KEY/message/<id> reference; a reference accepts an " +
   "8+ character id prefix that is unique on its owner.";
+
+const MESSAGE_IS_A_COMMENT = "Every message is stored as a comment with the same ID.";
 
 const ASK_BOUND_RULE =
   "The server limits the question and options together. Use dispatch limits to read the bound. Ask one thing and put the reasoning in the document.";
@@ -1313,8 +1336,11 @@ export const API_ROUTE_PATTERN = /^\/api\/v[12](?=[/?]|$)/;
 
 const SESSION_MOVE_API_PATH = "/api/v2/session-moves";
 
-export function isSessionMoveAPIPath(path: string): boolean {
-  return path === SESSION_MOVE_API_PATH;
+const SESSION_MOVE_OF_SESSION = /^\/api\/internal\/session-moves\/[\w-]+$/;
+
+export function sessionMoveReservationMethod(path: string): "POST" | "PUT" | undefined {
+  if (path === SESSION_MOVE_API_PATH) return "POST";
+  return SESSION_MOVE_OF_SESSION.test(path) ? "PUT" : undefined;
 }
 
 export function isSessionMoveRoute(route: string): boolean {
@@ -1331,7 +1357,7 @@ export const DISPATCH_API_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
 export type DispatchApiMethod = (typeof DISPATCH_API_METHODS)[number];
 
 const API_PATH_RULE =
-  'path begins /api/v1 or /api/v2. Under /api/v2/session-moves, only that exact path is sent, with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, {, | or }, and no segment before the query is . or ..';
+  'path begins /api/v1 or /api/v2, or is /api/internal/session-moves/<session_id>, sent with method PUT alone. Under /api/v2/session-moves, only that exact path is sent, with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, {, | or }, and no segment before the query is . or ..';
 
 const API_BODY_RULE =
   "body goes only with method: a call that names no method is a GET, which sends no body.";
@@ -1342,8 +1368,9 @@ function apiPathProblem(value: unknown): string | undefined {
   const { path, method } = value as { readonly path?: unknown; readonly method?: unknown };
   if (typeof path !== "string") return undefined;
   const named = JSON.stringify(path);
-  if (isSessionMoveAPIPath(path)) {
-    return method === "POST" ? undefined : `path ${named} requires method POST.`;
+  const reserves = sessionMoveReservationMethod(path);
+  if (reserves !== undefined) {
+    return method === reserves ? undefined : `path ${named} requires method ${reserves}.`;
   }
   if (!API_ROUTE_PATTERN.test(path)) {
     return `path ${named} is no route under /api/v1 or /api/v2: give the route alone, beginning /api/v1 or /api/v2, with no scheme or host (dispatch api --path /api/v2 lists every route of /api/v2).`;
@@ -1645,6 +1672,7 @@ export {
   issueUpdateProblem,
   lazyToolSpecs,
   MESSAGE_ARGUMENT,
+  MESSAGE_IS_A_COMMENT,
   mergeBotDayProblem,
   messageValidation,
   OWNER_REFERENCE,

@@ -280,7 +280,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		`, specID, block, node)
 		execFixture(t, tx, "store spec block "+block+"'s node", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ('block', $1, 'paragraph', 'project', $2, now(), '{"kind":"user","id":"alice"}', 0)
+			values ('block', $1, 'block', 'project', $2, now(), '{"kind":"user","id":"alice"}', 0)
 		`, node, state)
 	}
 	for _, link := range []struct {
@@ -368,7 +368,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 	}
 	insertReference(t, tx, "artifact", specID, "block", notesBlock)
 	insertReference(t, tx, "message", rootMessage, "artifact", notesRef)
-	insertReference(t, tx, "future", "x#y", "issue", "CORE-1")
+	insertReference(t, tx, "invented_future", "x#y", "issue", "CORE-1")
 	for _, authored := range []struct{ fromKind, fromID, toKind, toID string }{
 		{"lens", backlinkLens, "person", "person-backlink@example.com"},
 		{"interaction", "22222222-2222-4222-8222-222222222222", "session", "session-backlink"},
@@ -465,6 +465,11 @@ func backlinkExclusionCases(toKind string) [][]string {
 	return cases
 }
 
+var releaseOneView = `(select g.kind, g.from_kind, g.from_id,
+		case g.to_kind when 'message' then 'comment' when 'message_block' then 'comment_block' else g.to_kind end as to_kind,
+		case g.to_kind when 'message_block' then 'comment/' || substr(g.to_id, 9) else g.to_id end as to_id
+	from graph_edges g where g.from_kind not in ('message', 'message_block'))`
+
 func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 	t.Parallel()
 	fixture := newBacklinkFixture(t)
@@ -498,7 +503,18 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 				if err != nil {
 					t.Fatalf("count %s backlinks excluding %v: %v", toKind, exclusions, err)
 				}
-				want := refstest.ViewBacklinkCounts(t, pool, "graph_edges", toKind, ids, nodeKinds, exclusions)
+				viewKind, _ := MovedPostTarget(toKind, "")
+				viewIDs := make([]string, len(ids))
+				for index, id := range ids {
+					_, viewIDs[index] = MovedPostTarget(toKind, id)
+				}
+				want := map[string]int{}
+				for id, count := range refstest.ViewBacklinkCounts(t, pool, releaseOneView, viewKind, viewIDs, nodeKinds, exclusions) {
+					if toKind == ItemMessage.BlockKind() {
+						id = string(ItemMessage) + strings.TrimPrefix(id, string(ItemComment))
+					}
+					want[id] = count
+				}
 				if !maps.Equal(counts, want) {
 					t.Errorf("%s backlink counts excluding %v = %v; the view says %v", toKind, exclusions, counts, want)
 				}
@@ -758,6 +774,9 @@ func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 		mentionTables[match[1]] = false
 	}
 	for _, arm := range got {
+		if arm.fromKind == string(ItemMessage) || arm.fromKind == ItemMessage.BlockKind() {
+			continue
+		}
 		if arm.toKind != "" {
 			viewed = append(viewed, arm.toKind+"/"+arm.kind)
 		} else if _, ok := mentionTables[arm.table]; !ok {
