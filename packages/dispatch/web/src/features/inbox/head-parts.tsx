@@ -113,6 +113,7 @@ export interface HeadActions {
   readonly assign?: AssignFacts;
   readonly dismiss?: MyReplyRow;
   readonly more: HeadMore;
+  readonly muteInMore?: boolean;
   readonly snooze?: {
     readonly askId: string;
     readonly label: string;
@@ -548,7 +549,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
           </GivesWay>
         )}
         {snooze === undefined ? null : <Snooze refusalHost={refusalHost} snooze={snooze} />}
-        {mute === undefined ? null : (
+        {mute === undefined || actions.muteInMore === true ? null : (
           <GivesWay place="mute">
             <MuteControl thread={mute} />
           </GivesWay>

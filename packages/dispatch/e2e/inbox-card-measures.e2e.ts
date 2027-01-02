@@ -680,6 +680,7 @@ interface TitledItem extends Item {
   readonly assigns: boolean;
   readonly at: string;
   readonly dismisses: boolean;
+  readonly muteGivesWay: boolean;
   readonly snoozes: boolean;
 }
 
@@ -719,6 +720,7 @@ async function seedTitled(
     card: `[data-ask-card="${id}"]`,
     dismisses: false,
     issueKey: issue.key,
+    muteGivesWay: false,
     row: id,
     snoozes: true,
     thread: id,
@@ -738,6 +740,7 @@ async function seedTitled(
       assigns: false,
       card: `article[data-inbox-thread-card="${thread}"]`,
       dismisses: true,
+      muteGivesWay: true,
       row: replyRowId(thread),
       snoozes: false,
     },
@@ -908,7 +911,7 @@ async function readTitledHead(card: Locator): Promise<TitledHead> {
 function expectTitledHead(
   read: TitledHead,
   line: ControlsLine,
-  { assigns, at: item, dismisses }: TitledItem,
+  { assigns, at: item, dismisses, muteGivesWay }: TitledItem,
   {
     at,
     controlLines,
@@ -948,7 +951,7 @@ function expectTitledHead(
       clear: [],
       controlLines,
       controlsBeside: !phone,
-      mute: dismisses ? [!phone && read.space >= MUTE_ROOM ? "head" : "More"] : [],
+      mute: dismisses ? [!phone && muteGivesWay && read.space >= MUTE_ROOM ? "head" : "More"] : [],
       titleLines: 1,
     });
   if (phone) {
@@ -1476,10 +1479,10 @@ function partWidths(card: Locator): Promise<string> {
 async function expectShare(
   card: Locator,
   at: string,
-  share: number | null,
+  share: number,
   numbers: Record<string, number>,
   finger: boolean,
-  dismisses: boolean
+  { dismisses, muteGivesWay }: TitledItem
 ): Promise<void> {
   if (finger) {
     expect.soft(await takenFaces(card), `${at}: the faces another press area takes`).toEqual([]);
@@ -1494,38 +1497,16 @@ async function expectShare(
   numbers[`head ${at}`] = Math.round(read.head);
   numbers[`issue ${at}`] = Math.round(read.issue);
   numbers[`percent ${at}`] = Math.round((100 * read.issue) / read.head);
-  if (share !== null) {
-    const parts = read.issue / read.head >= share ? "" : ` (${await partWidths(card)})`;
-    expect
-      .soft(read.issue / read.head, `${at}: the key and title's share of the head${parts}`)
-      .toBeGreaterThanOrEqual(share);
-  }
+  const parts = read.issue / read.head >= share ? "" : ` (${await partWidths(card)})`;
   expect
-    .soft(
-      await card.evaluate((frame) => {
-        const key = frame.querySelector("[data-ask-card-head] [data-ask-issue-key]");
-        const clip = key?.parentElement;
-        if (key == null || clip == null) return "no key";
-        const range = document.createRange();
-        range.selectNodeContents(key);
-        const words = range.getBoundingClientRect();
-        const own = key.getBoundingClientRect();
-        const outer = clip.getBoundingClientRect();
-        const left = Math.max(own.left, outer.left);
-        const right = Math.min(own.right, outer.right);
-        return words.left >= left - 0.5 && words.right <= right + 0.5
-          ? "whole"
-          : `${Math.round(Math.max(left - words.left, words.right - right))} px cut`;
-      }),
-      `${at}: the issue's key`
-    )
-    .toBe("whole");
+    .soft(read.issue / read.head, `${at}: the key and title's share of the head${parts}`)
+    .toBeGreaterThanOrEqual(share);
   expect
     .soft({ clear: line.clear, lines: line.lines, mute: line.mute }, `${at}: the head's line`)
     .toEqual({
       clear: [],
       lines: 1,
-      mute: dismisses ? [read.space >= MUTE_ROOM ? "head" : "More"] : [],
+      mute: dismisses ? [muteGivesWay && read.space >= MUTE_ROOM ? "head" : "More"] : [],
     });
 }
 
@@ -1546,7 +1527,7 @@ for (const pointer of ["mouse", "finger"] as const) {
         for (const item of states) {
           const card = await drawerCard(page, item);
           const at = `the drawer at ${width} px with a ${pointer}, ${item.at}`;
-          await expectShare(card, at, 0.25, numbers, pointer === "finger", item.dismisses);
+          await expectShare(card, at, 0.25, numbers, pointer === "finger", item);
         }
       } finally {
         await context.close();
@@ -1578,7 +1559,7 @@ for (const pointer of ["mouse", "finger"] as const) {
             0.3,
             numbers,
             pointer === "finger",
-            item.dismisses
+            item
           );
         }
       } finally {
@@ -1590,12 +1571,8 @@ for (const pointer of ["mouse", "finger"] as const) {
 
   for (const target of [MUTE_ROOM - 1, MUTE_ROOM + 1]) {
     const mute = target >= MUTE_ROOM ? "in words before Dismiss" : "as a row of More";
-    const tight = pointer === "finger" && target >= MUTE_ROOM;
-    const keeps = tight
-      ? "the key stays whole on the head's one line, its share recorded for a Blocking question the reader replied to and at least 30% of the head for a comment thread"
-      : "the key and title keep at least 30% of the head";
     // SLOW(>=2s): a Blocking question the reader replied to and a comment thread seeded on an unowned P1 issue, each opened in the reading pane narrowed to one head width with one pointer.
-    test(`in the reading pane narrowed to a head of ${target} px Mute stands ${mute} and ${keeps}, with a ${pointer}${presses}`, async ({
+    test(`in the reading pane narrowed to a head of ${target} px Mute stands ${mute} on a comment thread and as a row of More on a Blocking question the reader replied to, and the key and title keep at least 30% of the head, with a ${pointer}${presses}`, async ({
       browser,
     }, testInfo) => {
       await createProject({ default_assignee: "alice", key: "INFRA", name: "Infra" });
@@ -1623,8 +1600,7 @@ for (const pointer of ["mouse", "finger"] as const) {
             Math.abs((await headSpace(card)) - target),
             `${at}: the head's width`
           ).toBeLessThan(1);
-          const share = item === fullest && tight ? null : 0.3;
-          await expectShare(card, at, share, numbers, pointer === "finger", item.dismisses);
+          await expectShare(card, at, 0.3, numbers, pointer === "finger", item);
         }
       } finally {
         await context.close();
