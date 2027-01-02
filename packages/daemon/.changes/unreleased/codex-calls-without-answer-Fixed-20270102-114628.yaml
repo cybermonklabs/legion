@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  After a Codex agent or its pod ended in the middle of a turn, the agent's next turn now names the
+  tool calls that got no answer, also where the disk with the launcher's own record was lost. Codex
+  answers a long shell command while it still runs, so such a command now counts as open until its
+  end. Before, the agent read that no call was open, and did not check what the command had done.
+time: 2027-01-02T11:46:28Z
+custom:
+    Issue: codex-calls-without-answer
