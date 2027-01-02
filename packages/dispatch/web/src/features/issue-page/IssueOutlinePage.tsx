@@ -4,17 +4,18 @@ import { Navigate, useLocation } from "react-router-dom";
 
 import { usePageRead } from "../../api/page-error";
 import { issueQuery } from "../../api/queries";
-import { LoadingLine } from "../../components/LoadingLine";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { IssueContentsPane, PAGE_INSET, useContentsPaneWidth } from "./contents-frame";
+import { IssueContentsPane, useContentsPaneWidth } from "./contents-frame";
 import { useDrawerPage } from "./drawer-page";
 import { IssueLoadError } from "./IssueLoadError";
+import { IssuePageFrame } from "./IssuePageFrame";
 import { presetPath } from "./issue-address";
 import { useIssuePageDrawn } from "./issue-page-drawn";
+import { PAGE_INSET } from "./page-inset";
 import { FollowingReaderActsProvider } from "./reader-acts";
 import type { SlotProps } from "./slot-props";
 import { DetailsSlot } from "./slots/details";
@@ -38,11 +39,14 @@ export function IssueOutlinePage(): ReactNode {
         {route === undefined ? (
           <NotFoundPage />
         ) : route.kind === "steps" ? (
-          <Navigate
-            replace
-            state={{ fromSteps: true }}
-            to={{ hash, pathname: presetPath(route.key, "plan"), search }}
-          />
+          <>
+            <IssuePageFrame />
+            <Navigate
+              replace
+              state={{ fromSteps: true }}
+              to={{ hash, pathname: presetPath(route.key, "plan"), search }}
+            />
+          </>
         ) : (
           // key={route.key}: a move to another issue starts every slot fresh, as today's page
           // keys `IssueDetail`.
@@ -55,11 +59,11 @@ export function IssueOutlinePage(): ReactNode {
 
 /**
  * The page of one issue. A read that Dispatch refuses draws the failed state whether or not an
- * issue is held, and so does any failed read while none is held; then comes the loading line, and
+ * issue is held, and so does any failed read while none is held; then comes the loading frame, and
  * only a loaded issue mounts the slots. A background refetch keeps the issue, so the slots stay
  * mounted through it, and through one that ends with no answer.
  *
- * The words of the failed, missing and loading states are copied from today's `IssueDetail` in
+ * The words of the failed and missing states are copied from today's `IssueDetail` in
  * `features/issue/IssuePage.tsx`, because R33 of INFRA-1196 changes no file today's page uses
  * but by adding. The copy goes with INFRA-1196's last step, which removes today's page.
  */
@@ -94,7 +98,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
     );
   }
   if (issue.data === undefined) {
-    return <LoadingLine className={`pt-2 ${PAGE_INSET}`}>Loading issue…</LoadingLine>;
+    return <IssuePageFrame />;
   }
 
   // The slots, each given the same props: the header and the view row across the page; then the

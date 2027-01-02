@@ -847,8 +847,13 @@ export function AgentTranscript({
   });
   const columnWidth = useColumnWidth(turnList);
   const reasoningThread = useMemo(
-    () => ({ holdLine: follow.holdLine, turns: nearTurns, width: columnWidth }),
-    [columnWidth, follow.holdLine, nearTurns]
+    () => ({
+      holdLine: follow.holdLine,
+      landOn: follow.landOn,
+      turns: nearTurns,
+      width: columnWidth,
+    }),
+    [columnWidth, follow.holdLine, follow.landOn, nearTurns]
   );
   const historyButtonLeft = useFocusHandOff((left) =>
     viewport !== null && causedByReader(left) ? ownStopOf(viewport) : null

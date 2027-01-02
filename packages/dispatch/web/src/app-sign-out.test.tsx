@@ -42,6 +42,7 @@ import {
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
+import { signedInLogin } from "./api/query-client";
 import type { ArtifactText, AuthenticatedUser, HandoffBodies, Priority } from "./api/types";
 import {
   aliceWrite,
@@ -96,7 +97,7 @@ import { DRAFT_KEPT_UNITS } from "./features/writes/draft-store";
 import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
 import { writesOf } from "./features/writes/useWrites";
-import { plainWrite, signedInLogin } from "./features/writes/write-store";
+import { plainWrite } from "./features/writes/write-kind";
 import { preloadRoute, routeAt } from "./route-loaders";
 import "./features/agent-view/AgentConversationPage";
 import "./features/margin/Margin";

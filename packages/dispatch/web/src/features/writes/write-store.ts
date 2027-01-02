@@ -16,6 +16,7 @@ import {
   askAfterSignInNews,
   askSignInAgain,
   invalidateWaitingForPaused,
+  signedInLogin,
 } from "../../api/query-client";
 import { pressThroughReads } from "../../api/read-bound";
 import type { AuthenticatedUser } from "../../api/types";
@@ -32,13 +33,12 @@ import {
 import { endNamedWrite } from "../../lib/browser-timings";
 import { newSendKey } from "../../lib/send-key";
 import { isConflict } from "./conflicts";
-import { adoptEarlierDocumentWrite } from "./earlier-document-write";
 import { indexedDbFiles, type KeptFiles } from "./kept-files";
 import {
+  type Attempt,
   endedWithoutVerdict,
   endingOf,
   KEYED_SEND_ATTEMPT_MS,
-  type RetryWords,
   retriesUnderItsKey,
   SEND_DEADLINE_MS,
   SendInterruptedError,
@@ -49,9 +49,7 @@ import {
   WriteDiscardedError,
   writeUnderKey,
 } from "./keyed-write";
-import type { Shape } from "./tab-storage";
 import {
-  type Attempt,
   endingLeftOpen,
   type From,
   type InlineRefusal,
@@ -63,7 +61,8 @@ import {
   type WriteEnd,
   type Entry as WriteEntry,
 } from "./write-entry";
-import { type GroupPick, WriteGroups, type WritePick } from "./write-groups";
+import { WriteGroups, type WritePick } from "./write-groups";
+import { type AnyKind, adoptedByItsKind, kinds, ofKind, type WriteKind } from "./write-kind";
 import {
   baseOf,
   firstPress,
@@ -75,7 +74,6 @@ import {
 } from "./write-rows";
 import {
   KEPT_SEND_RESUME_MS,
-  type KeptRefusal,
   type KeptWrite,
   keptRequest,
   type Presentation,
@@ -94,108 +92,6 @@ const FOR_ITS_REFUSAL: OnceAct = "for its refusal";
 interface Entry extends WriteEntry {
   madeUnder: WritePress;
 }
-
-export interface IndicatorRow {
-  readonly draft: string;
-  readonly line: string;
-  readonly retryLabel: string | undefined;
-}
-
-export interface WriteKind<D, K = D> {
-  readonly name: string;
-  readonly kept: Shape<K>;
-  readonly keep?: (detail: D) => K;
-  readonly restore?: (kept: K) => D;
-  readonly resume?: (detail: D, request: WriteRequest | null) => Attempt<unknown> | undefined;
-  readonly adopts?: (kept: KeptWrite) => KeptWrite | undefined;
-  readonly storedAs?: (kept: KeptWrite) => KeptWrite;
-  readonly checksOnTakeUp?: (detail: D) => boolean;
-  readonly recoverInIndicator?: (detail: D) => boolean;
-  readonly named?: (detail: D) => readonly string[];
-  readonly destination?: (detail: D) => string | undefined;
-  readonly keptInIndicator?: (detail: D) => boolean;
-  readonly rowInIndicator?: (write: Write<D>) => IndicatorRow | undefined;
-  readonly refusalOfAnotherBuild?: (detail: D, refusal: KeptRefusal) => boolean;
-  readonly fallback?: (
-    detail: D,
-    refusal: Error
-  ) => { readonly detail: D; readonly request: WriteRequest } | undefined;
-  readonly landed?: (
-    client: QueryClient,
-    write: Write<D>,
-    answer: unknown,
-    awaited: boolean
-  ) => Promise<void> | void;
-  readonly undone?: (client: QueryClient, write: Write<D>) => void;
-  readonly refused?: (client: QueryClient, write: Write<D>) => void;
-  readonly claims?: (client: QueryClient, write: Write<D>, refusal: ApiError) => boolean;
-  readonly draft?: (write: Write<D>) => string | undefined;
-  readonly supersedes?: (refused: Write<D>, unsent: Write<D>) => boolean;
-  readonly outdates?: (carrier: Write<D>, earlier: Write<D>) => boolean;
-  readonly reset?: () => void;
-  readonly opened?: (client: QueryClient, writes: Writes) => void;
-  readonly keepsMade?: boolean;
-  readonly started?: (
-    client: QueryClient,
-    write: Write<D>,
-    settled: Promise<unknown>,
-    late: boolean
-  ) => void;
-  readonly mayHaveLanded?: (refusal: Error) => boolean;
-  readonly alreadyDone?: (refusal: unknown) => boolean;
-  readonly retryWords?: RetryWords;
-  readonly retryRefusal?: (client: QueryClient, write: Write<D>) => string | null;
-  readonly refusalNote?: string;
-}
-
-// biome-ignore lint/suspicious/noExplicitAny: each write's record is read only by its own kind.
-type AnyKind = WriteKind<any, any>;
-
-const kinds = new Map<string, AnyKind>();
-
-export function defineWriteKind<D, K = D>(kind: WriteKind<D, K>): WriteKind<D, K> {
-  kinds.set(kind.name, kind);
-  return kind;
-}
-
-function adoptedByItsKind(kept: KeptWrite): KeptWrite {
-  for (const kind of kinds.values()) {
-    const adopted = kind.adopts?.(kept);
-    if (adopted !== undefined) return adopted;
-  }
-  return kept;
-}
-
-export function ofKind<D, K>(write: Write, kind: WriteKind<D, K>): Write<D> | undefined {
-  return write.kind === kind.name ? (write as Write<D>) : undefined;
-}
-
-export function writeDraft(write: Write): string | undefined {
-  if (write.status !== "refused") return undefined;
-  const kind = kinds.get(write.kind);
-  if (!isConflict(write.refusal) && kind?.recoverInIndicator?.(write.detail) !== true) {
-    return undefined;
-  }
-  return kind?.draft?.(write);
-}
-
-export function indicatorRow(write: Write): IndicatorRow | undefined {
-  return kinds.get(write.kind)?.rowInIndicator?.(write);
-}
-
-export function retryWords(write: Write): RetryWords | undefined {
-  return kinds.get(write.kind)?.retryWords;
-}
-
-export function refusalNote(write: Write): string | undefined {
-  return kinds.get(write.kind)?.refusalNote;
-}
-
-export const plainWrite = defineWriteKind<null>({
-  adopts: adoptEarlierDocumentWrite,
-  kept: (value): value is null => value === null,
-  name: "write",
-});
 
 export type WriteSpec<T, D, K> = WriteSpecBase<D, K> &
   WriteShown &
@@ -292,33 +188,6 @@ export function pressStillReaders(press: WritePress): boolean {
   return seen !== undefined && (seen.out > 0 || seen.mayHaveMade);
 }
 
-function picksOf(write: Write): GroupPick[] {
-  const picks: GroupPick[] = [
-    { id: write.id },
-    { key: write.key },
-    { pressedKey: write.pressedKey },
-    { kind: write.kind },
-  ];
-  if (write.subject !== undefined) picks.push({ subject: write.subject });
-  if (write.target !== undefined) picks.push({ target: write.target });
-  if (write.status === "late") picks.push({ late: true });
-  const kind = kinds.get(write.kind);
-  const destination = kind?.destination?.(write.detail);
-  if (destination !== undefined) picks.push({ destination });
-  const name = kind?.named?.(write.detail);
-  if (name !== undefined) {
-    picks.push({ named: name });
-    for (let length = 0; length <= name.length; length += 1) {
-      picks.push({ under: name.slice(0, length) });
-    }
-  }
-  return picks;
-}
-
-export function signedInLogin(client: QueryClient): string | undefined {
-  return client.getQueryData<AuthenticatedUser>(["whoami"])?.login;
-}
-
 const watchers = new Set<(store: Writes) => void>();
 
 export class Writes {
@@ -327,7 +196,7 @@ export class Writes {
   readonly #kept: WriteStorage;
   readonly #files: KeptFiles;
   readonly #entries = new Map<number, Entry>();
-  readonly #groups = new WriteGroups(picksOf);
+  readonly #groups = new WriteGroups();
   readonly #outcomes = new Set<(outcome: WriteOutcome) => void>();
   readonly #issueWrites = new Map<string, Set<IssueWriteListener>>();
   readonly #signedOut = new Set<(login: string) => void>();

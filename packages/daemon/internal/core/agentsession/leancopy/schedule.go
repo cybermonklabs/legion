@@ -43,7 +43,7 @@ func FormatEvent(e agentsession.Event) string {
 		if e.Final {
 			final = "final"
 		}
-		line := fmt.Sprintf("reply %d %d %d %s %s", e.Seq, e.Turn, e.Step, final, e.Fault)
+		line := fmt.Sprintf("reply %d %d %d %d %s %s", e.Seq, e.Turn, e.Step, e.RequestSeq, final, e.Fault)
 		for _, c := range e.Calls {
 			line += " " + q(string(c.ID)) + " " + c.Placement.String()
 		}
@@ -91,6 +91,9 @@ func FormatEvent(e agentsession.Event) string {
 	case agentsession.ContextFull:
 		return "context_full " + q(e.Method)
 	case agentsession.CompactFailed:
+		if e.HistoryRefused {
+			return "compact_failed history_refused"
+		}
 		return "compact_failed"
 	}
 	panic(fmt.Sprintf("leancopy: no schedule line for the event %T", e))
@@ -111,7 +114,7 @@ func ParseSchedule(text string) (agentsession.State, []agentsession.Event, error
 		if state, ok := strings.CutPrefix(line, "start "); ok && first {
 			b, err := hex.DecodeString(strings.TrimSpace(state))
 			if err == nil {
-				start, err = agentsession.Init(b)
+				start, err = agentsession.Init(agentsession.StateVersion, b)
 			}
 			if err != nil {
 				return start, nil, fmt.Errorf("line %d: the start state: %w", n+1, err)
@@ -145,7 +148,7 @@ func ParseEvent(line string) (agentsession.Event, error) {
 	case "turn_started":
 		e = agentsession.TurnStarted{Seq: p.int(), Turn: p.int()}
 	case "reply":
-		r := agentsession.Reply{Seq: p.int(), Turn: p.int(), Step: p.int(), Final: p.flag("final", "more"),
+		r := agentsession.Reply{Seq: p.int(), Turn: p.int(), Step: p.int(), RequestSeq: p.int(), Final: p.flag("final", "more"),
 			Fault: agentsession.Fault(p.enum(faultWordsOf()))}
 		for p.more() {
 			r.Calls = append(r.Calls, agentsession.ToolCall{ID: agentsession.CallID(p.str()),
@@ -194,7 +197,12 @@ func ParseEvent(line string) (agentsession.Event, error) {
 	case "context_full":
 		e = agentsession.ContextFull{Method: p.str()}
 	case "compact_failed":
-		e = agentsession.CompactFailed{}
+		var cf agentsession.CompactFailed
+		if p.more() {
+			p.word("history_refused")
+			cf.HistoryRefused = true
+		}
+		e = cf
 	default:
 		return nil, fmt.Errorf("no event is named %q", toks[0].text)
 	}
@@ -224,11 +232,11 @@ func resultWordsOf() []string {
 }
 
 func codeWordsOf() []string {
-	return wordsOf(int(agentsession.CodeClosed)+1, func(i int) agentsession.TurnCode { return agentsession.TurnCode(i) })
+	return wordsOf(int(agentsession.CodeHistoryRefused)+1, func(i int) agentsession.TurnCode { return agentsession.TurnCode(i) })
 }
 
 func faultWordsOf() []string {
-	return wordsOf(int(agentsession.FaultRefusedLoop)+1, func(i int) agentsession.Fault { return agentsession.Fault(i) })
+	return wordsOf(int(agentsession.FaultHistoryRefused)+1, func(i int) agentsession.Fault { return agentsession.Fault(i) })
 }
 
 type token struct {
