@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -188,6 +189,9 @@ func TestIssuesRunsAnswersEachRunOnce(t *testing.T) {
 		{name: "ended by a report with no event", attempt: &seededAttempt{report: &seededReport{launch: 1, decision: report.TaskPass},
 			launches: []seededLaunch{{session: "one", ended: new(minute(4))}}},
 			want: "step tester #1 of 2, 1 to 4, result passed, session one, agent agent of one, sessions one, team LEG, report of its handoff, commits - to b, rated 4, plan 4f1c 3"},
+		{name: "ended by a report of a start without a session", attempt: &seededAttempt{report: &seededReport{launch: 2, decision: report.TaskPass},
+			launches: []seededLaunch{{session: "one", ended: new(minute(4))}, {ended: new(minute(6)), agent: new("the next agent")}}},
+			want: "step tester #1 of 2, 1 to 6, result passed, agent the next agent, sessions one, team LEG, report of its handoff, commits - to b, rated 4, plan 4f1c 3"},
 		{name: "retired without a report", attempt: &seededAttempt{launches: []seededLaunch{{session: "one", ended: new(minute(4)), retired: true}}},
 			want: "step tester #1 of 2, 1 to 4, result stopped, session one, agent agent of one, sessions one, team LEG, plan 4f1c 3"},
 		{name: "let go with a next start without a session", attempt: &seededAttempt{launches: []seededLaunch{{session: "one", ended: new(minute(4)), retired: true}, {retired: true}}},
@@ -257,13 +261,36 @@ func TestIssuesRunsAnswersEachRunOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	plans, err := PlansOfIssues(t.Context(), pool, keys, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	factsText := func(facts IssuePlan) string {
+		at := func(moment *time.Time) string {
+			if moment == nil {
+				return "-"
+			}
+			return fmt.Sprint(moment.Sub(t0).Minutes())
+		}
+		return fmt.Sprintf("%d runs from %s to %s, %d failed, %d fixes, models %+v", facts.Attempts, at(facts.StartedAt), at(facts.EndedAt),
+			facts.Failures, facts.Fixes, facts.SetModelSteps)
+	}
+	facts := map[string]string{}
+	for _, issue := range plans {
+		facts[issue.Issue] = factsText(issue)
+	}
 	for i, test := range cases {
 		var got []string
+		var want IssuePlan
 		for _, run := range runs[keys[i]] {
 			got = append(got, runText(run))
+			want.addRun(run)
 		}
 		if text := strings.Join(got, "\n"); text != test.want {
 			t.Errorf("%s reads\n%s\nwant\n%s", test.name, text, test.want)
+		}
+		if want := factsText(want); facts[keys[i]] != want {
+			t.Errorf("%s: the facts of the plans hold %q, want those of the run above, %q", test.name, facts[keys[i]], want)
 		}
 	}
 }
@@ -315,17 +342,24 @@ func TestTheNamedPullRequestsOfARun(t *testing.T) {
 	}
 	attempt := imported
 	attempt.Step, attempt.recorded = Step{PullRequest: pull(2)}, nil
+	shared := imported
+	shared.Starts, shared.PullRequests = nil, []StepPullRequest{*pull(1), *pull(2)}
+	reported := StepRead{Step: Step{PullRequest: pull(9)}, TeamProject: "TEAM", Starts: []RunStart{{PullRequest: pull(9)}}, PullRequests: []StepPullRequest{*pull(7), *pull(9)}}
 	for name, test := range map[string]struct {
 		run  StepRead
 		sees []string
 		want string
 	}{
-		"both forms, to a reader who sees both":                             {imported, []string{"LEG", "TEAM"}, "1 2 3"},
-		"both forms, to a reader who does not see the team":                 {imported, []string{"LEG"}, "1 2-hidden 3-hidden"},
-		"both forms, to a reader who does not see the writer of the record": {imported, []string{"TEAM"}, "1-hidden 2-hidden 3-hidden"},
-		"an attempt alone, to a reader who sees the team":                   {attempt, []string{"TEAM"}, "2 3"},
-		"an attempt alone, to a reader who does not see the team":           {attempt, nil, "2-hidden 3-hidden"},
-		"a run that names none":                                             {StepRead{}, nil, ""},
+		"both forms, to a reader who sees both":                                {imported, []string{"LEG", "TEAM"}, "1 2 3"},
+		"both forms, to a reader who does not see the team":                    {imported, []string{"LEG"}, "1 2-hidden 3-hidden"},
+		"both forms, to a reader who does not see the writer of the record":    {imported, []string{"TEAM"}, "1-hidden 2 3"},
+		"a record and an attempt that name one, to a reader who sees the team": {shared, []string{"TEAM"}, "1 2"},
+		"a record and an attempt that name one, to a reader who sees neither":  {shared, nil, "1-hidden 2-hidden"},
+		"an attempt alone, to a reader who sees the team":                      {attempt, []string{"TEAM"}, "2 3"},
+		"an attempt alone, to a reader who does not see the team":              {attempt, nil, "2-hidden 3-hidden"},
+		"a start whose report names another, to a reader who sees the team":    {reported, []string{"TEAM"}, "9 7"},
+		"a start whose report names another, to a reader who does not":         {reported, nil, "9-hidden 7-hidden"},
+		"a run that names none": {StepRead{}, nil, ""},
 	} {
 		var got []string
 		for _, named := range test.run.NamedPullRequests(func(project string) bool { return slices.Contains(test.sees, project) }) {
@@ -419,51 +453,87 @@ func TestIssuesRunsShowsARunWhosePlanIsGone(t *testing.T) {
 	}
 }
 
-func TestAnImportedRunWithAHiddenNodeIsLeftOut(t *testing.T) {
+func TestAReaderOfOneFormOfAnImportedRunReadsThatFormAlone(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	seedIssues(t, pool, "LEG", seededIssue{key: "LEG-1", status: "todo"})
-	hiddenNode, hiddenAttempt := uuid.NewString(), uuid.NewString()
-	launches := []seededLaunch{{session: "one", ended: new(minute(4)), retired: true}}
-	both := func(id, team string, maker model.Actor) {
+	seedIssues(t, pool, "PRIV", seededIssue{key: "PRIV-1", status: "todo"})
+	private := model.Actor{Kind: "session", ID: "legion-daemon:PRIV"}
+	record := func(write StepWrite, maker model.Actor) {
 		t.Helper()
 		if _, err := committed(pool, func(ctx context.Context, tx pgx.Tx) (Step, error) {
-			step, _, err := PutStep(ctx, tx, startOf(implementer(id), minute(1)), maker, minute(1))
+			step, _, err := PutStep(ctx, tx, write, maker, minute(1))
 			return step, err
 		}); err != nil {
 			t.Fatal(err)
 		}
-		seedAttempt(t, pool, "LEG-1", seededAttempt{id: id, role: "implementer", team: team, started: minute(1), launches: launches})
 	}
-	both(hiddenNode, "LEG", model.Actor{Kind: "session", ID: "legion-daemon:PRIV"})
-	both(hiddenAttempt, "PRIV", daemon)
-	team := seedAttempt(t, pool, "LEG-1", seededAttempt{role: "tester", team: "PRIV", started: minute(1), launches: launches})
+	attempt := func(id, team string, started int) string {
+		t.Helper()
+		return seedAttempt(t, pool, "LEG-1", seededAttempt{id: id, role: "tester", team: team, started: minute(started),
+			launches: []seededLaunch{{session: "one", pull: 7, ended: new(minute(started + 1)), retired: true}}})
+	}
+	hiddenNode, hiddenAttempt := uuid.NewString(), uuid.NewString()
+	ended := endOf(startOf(implementer(hiddenNode), minute(1)), ResultFailed, minute(30))
+	ended.Task, ended.Session, ended.Model, ended.FixCheck = new("recorded"), new("private"), new("private-model"), new("b1")
+	ended.PullRequest = &StepPullRequest{Repo: acceptanceRepo, Number: 9}
+	record(ended, private)
+	record(startOf(implementer(hiddenAttempt), minute(2)), daemon)
+	attempt(hiddenNode, "LEG", 10)
+	attempt(hiddenAttempt, "PRIV", 20)
+	team, own := attempt("", "PRIV", 3), attempt("", "LEG", 12)
+	elsewhere := startOf(implementer(own), minute(4))
+	elsewhere.Issue = "PRIV-1"
+	record(elsewhere, private)
+	attemptText := func(number, started int) string {
+		return fmt.Sprintf("work tester by one on [7], stopped from %d to %d, number %d", started, started+1, number)
+	}
 	for _, test := range []struct {
-		name    string
-		sees    func(string) bool
-		visible []string
-		want    map[string]string
+		name             string
+		sees             func(string) bool
+		visible          []string
+		want             map[string]string
+		first, last      int
+		failures, checks int
 	}{
-		{"everybody", func(string) bool { return true }, nil, map[string]string{hiddenNode: ResultStopped, hiddenAttempt: ResultStopped, team: ResultStopped}},
-		{"a reader of LEG alone", func(project string) bool { return project == "LEG" }, []string{"LEG"}, map[string]string{hiddenAttempt: ""}},
+		{"everybody", func(string) bool { return true }, nil, map[string]string{
+			hiddenNode:    "recorded implementer by private on [9 7], failed from 1 to 30, number 1",
+			hiddenAttempt: "default implementer by one on [7], stopped from 2 to 21, number 1",
+			team:          attemptText(1, 3), own: attemptText(3, 12)}, 1, 30, 1, 1},
+		{"a reader of LEG alone", func(project string) bool { return project == "LEG" }, []string{"LEG"}, map[string]string{
+			hiddenNode: attemptText(1, 10), hiddenAttempt: "default implementer by  on [], open from 2, number 1", own: attemptText(2, 12)}, 2, 13, 0, 0},
 	} {
 		runs, err := IssuesRuns(t.Context(), pool, []string{"LEG-1"}, test.sees)
 		if err != nil {
 			t.Fatal(err)
 		}
 		got := map[string]string{}
+		minutes := func(at *time.Time) int { return int(at.Sub(minute(0)) / time.Minute) }
 		for _, run := range runs["LEG-1"] {
-			got[run.ID] = run.Result
+			var pulls []int
+			for _, pull := range run.NamedPullRequests(test.sees) {
+				pulls = append(pulls, pull.Number)
+			}
+			end := fmt.Sprintf("open from %d", minutes(run.StartedAt))
+			if run.EndedAt != nil {
+				end = fmt.Sprintf("%s from %d to %d", run.Result, minutes(run.StartedAt), minutes(run.EndedAt))
+			}
+			got[run.ID] = fmt.Sprintf("%s %s by %s on %v, %s, number %d", run.Task, run.Role, run.Session, pulls, end, run.Attempt)
 		}
-		if fmt.Sprint(got) != fmt.Sprint(test.want) || len(runs["LEG-1"]) != len(test.want) {
-			t.Errorf("%s reads %v, want %v", test.name, got, test.want)
+		if !maps.Equal(got, test.want) || len(runs["LEG-1"]) != len(test.want) {
+			t.Errorf("%s reads\n%v, want\n%v", test.name, got, test.want)
 		}
 		plans, err := PlansOfIssues(t.Context(), pool, []string{"LEG-1"}, test.visible)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(plans) != 1 || plans[0].Attempts != len(test.want) {
-			t.Errorf("the plans that %s reads are %+v, want %d runs", test.name, plans, len(test.want))
+		if len(plans) != 1 {
+			t.Fatalf("%s reads the plans of %d issues, want 1", test.name, len(plans))
+		}
+		if facts := plans[0]; facts.Attempts != len(test.want) || minutes(facts.StartedAt) != test.first || minutes(facts.EndedAt) != test.last ||
+			facts.Failures != test.failures || facts.FailedSteps != test.failures || facts.Fixes != test.checks {
+			t.Errorf("the plan facts that %s reads are %+v, want %d runs from %d to %d, %d of them failed and %d that fix a check",
+				test.name, facts, len(test.want), test.first, test.last, test.failures, test.checks)
 		}
 	}
 }

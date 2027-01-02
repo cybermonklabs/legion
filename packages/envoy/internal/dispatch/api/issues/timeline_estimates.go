@@ -3,7 +3,6 @@ package issues
 import (
 	"context"
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 	"time"
@@ -116,14 +115,17 @@ func readEstimateClocks(ctx context.Context, q store.Queryer, project string, vi
 	if err != nil {
 		return nil, err
 	}
-	wanted := make(map[string]map[string]int, len(keys))
-	for _, key := range keys {
-		if wanted[key.Issue] == nil {
-			wanted[key.Issue] = map[string]int{}
+	overNodes := make(map[string]workflowstore.StepRead)
+	for _, runs := range imported {
+		for _, run := range runs {
+			overNodes[run.ID] = run
 		}
-		wanted[key.Issue][key.Task] = math.MaxInt32
 	}
-	attempts, err := held.Steps(ctx, q, wanted)
+	tasks := make(map[string][]string, len(keys))
+	for _, key := range keys {
+		tasks[key.Issue] = append(tasks[key.Issue], key.Task)
+	}
+	attempts, err := held.TaskRuns(ctx, q, tasks)
 	if err != nil {
 		return nil, err
 	}
@@ -136,8 +138,10 @@ func readEstimateClocks(ctx context.Context, q store.Queryer, project string, vi
 	}
 	clocks := make(map[estimateTask]estimateTaskClocks, len(keys))
 	for _, key := range keys {
-		runs, _ := workflowstore.OverNodes(nodes[key], imported[key.Issue])
-		for _, run := range append(runs, native[key]...) {
+		for _, run := range append(nodes[key], native[key]...) {
+			if attempt, ok := overNodes[run.ID]; ok {
+				run = workflowstore.OverNode(run, attempt)
+			}
 			start, end := run.StartedAt, run.EndedAt
 			if start == nil || start.After(asOf) {
 				continue

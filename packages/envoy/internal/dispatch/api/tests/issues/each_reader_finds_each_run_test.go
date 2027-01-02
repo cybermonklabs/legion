@@ -5,6 +5,7 @@ package issues_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -564,5 +565,52 @@ func TestTheEvidenceOfABlockerNamesThePullRequestOfAMergesNewestStart(t *testing
 	}](t, apitest.WantStatus(t, "read the evidence", rig.Call(t, http.MethodGet, "?include=blocker_evidence", rig.Daemon, nil), http.StatusOK))
 	if merges := read.Evidence.Merges; len(merges) != 1 || merges[0].Number != 7 {
 		t.Errorf("the merge started for the pull requests %v, and the evidence names %+v, want 7", pulls, merges)
+	}
+}
+
+func TestTheEvidenceOfABlockerShowsTheAttemptOfAMergeWithoutItsHiddenRecord(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	run, started := uuid.NewString(), apitest.StepStart.Add(time.Hour)
+	apitest.WantStatus(t, "store the record of the merge", rig.Call(t, http.MethodPut, "/steps/"+run, rig.Daemon, map[string]any{
+		"task": "recorded", "step": 0, "kind": "merge", "role": "merger", "generation": 3,
+		"started_at": apitest.StepStart, "session": "private-merger", "repo": apitest.SettlementRepo, "pull_request": 12,
+	}), http.StatusOK)
+	apitest.SeedTaskRun(t, rig.Database, apitest.TaskRun{ID: run, Issue: rig.Issue.Key, TaskKey: "generated/merger/1/default/work", Role: "merger",
+		Started: started, Starts: []apitest.TaskRunStart{{Session: "merger", Place: report.Placement{
+			Workspace: "issue", PlaceKey: "place", Repository: apitest.SettlementRepo, Revision: apitest.HeadCommit, PullRequest: 7}}}})
+	apitest.CreateTestProject(t, rig.Handler, "HID")
+	apitest.SeedExec(t, rig.Database, "a private project wrote the record", `
+		with hidden as (update projects set visibility = 'private' where key = 'HID')
+		update workflow_nodes set made_by = '{"kind":"session","id":"legion-daemon:HID"}' where kind = 'step' and id = $1`, run)
+	for login, want := range map[string]string{
+		"alice": fmt.Sprintf("generations [3], merges [3 recorded 12 %s]", apitest.StepStart.UTC().Format(time.RFC3339)),
+		"bob":   fmt.Sprintf("generations [1], merges [1 generated/merger/1/default/work 7 %s]", started.UTC().Format(time.RFC3339)),
+	} {
+		read := apitest.DecodeBody[struct {
+			Evidence struct {
+				Generations []struct {
+					Generation int64 `json:"generation"`
+				} `json:"generations"`
+				Merges []struct {
+					Generation int64     `json:"generation"`
+					Task       string    `json:"task"`
+					Number     int       `json:"number"`
+					StartedAt  time.Time `json:"started_at"`
+				} `json:"merges"`
+			} `json:"blocker_evidence"`
+		}](t, apitest.WantStatus(t, login+" reads the evidence", apitest.DispatchRequest(t, rig.Handler, http.MethodGet,
+			"/api/v2/issues/"+rig.Issue.Key+"?include=blocker_evidence", nil, login), http.StatusOK))
+		var generations []int64
+		for _, generation := range read.Evidence.Generations {
+			generations = append(generations, generation.Generation)
+		}
+		var merges []string
+		for _, merge := range read.Evidence.Merges {
+			merges = append(merges, fmt.Sprintf("%d %s %d %s", merge.Generation, merge.Task, merge.Number, merge.StartedAt.UTC().Format(time.RFC3339)))
+		}
+		if got := fmt.Sprintf("generations %v, merges %v", generations, merges); got != want {
+			t.Errorf("the evidence for %s holds %s, want %s", login, got, want)
+		}
 	}
 }

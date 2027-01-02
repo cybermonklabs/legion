@@ -17,7 +17,7 @@ import (
 // visible admits may see. It reads each table once for the whole issue, and q is one snapshot. It
 // refuses to leave an attempt out: one without a launch, without a session or without a plan is a run with
 // those members empty, one that its task let go before any launch, or whose task left the plan then, is a
-// stopped run, and an attempt that names no task or no role fails the read. IssueNativeSteps lists fewer.
+// stopped run, and an attempt that names no task or no role fails the read. IssuesRuns lists fewer.
 //
 // With a cut it reads them as they stood then: an attempt from its start, or from the import that
 // brought it, a report from its acceptance, and a launch's end from the end's own time. An attempt
@@ -76,26 +76,8 @@ type nativeRunFacts struct {
 func readNativeRunFacts(ctx context.Context, q store.Queryer, issue string, cut *time.Time) (nativeRunFacts, error) {
 	facts := nativeRunFacts{undatedReports: map[string]bool{}, continued: map[string]bool{}}
 	var err error
-	if facts.runs, err = readIssueTaskRuns(ctx, q, issue); err != nil || len(facts.runs) == 0 {
+	if facts.runs, err = readIssueTaskRuns(ctx, q, issue); err != nil || len(facts.runs) == 0 || cut == nil {
 		return facts, err
-	}
-	holders := map[string]string{}
-	if err := readTaskRows(ctx, q, issue, `
-		select task_key, attempt::text from public.workflow_task_slots
-		where issue_key = $1 and attempt is not null and not cancelled`, func(row pgx.Rows) error {
-		var key, attempt string
-		err := row.Scan(&key, &attempt)
-		holders[key] = attempt
-		return err
-	}); err != nil {
-		return facts, err
-	}
-	for i := range facts.runs {
-		run := &facts.runs[i]
-		run.letGo = holders[run.attempt.TaskKey] != run.attempt.ID
-	}
-	if cut == nil {
-		return facts, nil
 	}
 	imported, err := facts.readImports(ctx, q, issue)
 	if err != nil {

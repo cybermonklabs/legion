@@ -37,7 +37,8 @@ const hiddenRunText = "A run that an agent of a private project recorded is left
 const continuedRunText = "A run of the older form that an import carried on as a taken run keeps its id, task, step, kind, generation and " +
 	"attempt. Where that older record has an end of its own, the run keeps the record's values. Where it has none, the run has the taken " +
 	"run's end once that has ended or is retired: ended_at, result, report, " +
-	"end_commit, rating and rating_reason, and its agent, session, type, model, start_commit, repo and pull_request where it names them. "
+	"end_commit, rating and rating_reason, and its agent, session, type, model, start_commit, repo and pull_request where it names them. " +
+	"A caller who cannot see the project that recorded one of the two reads the other alone, with its own values and number. "
 
 const DependencyConflictText = "A write that meets other writes of the same parents or dependencies at each of its attempts " +
 	"is 503 WRITE_CONFLICT with Retry-After: it changed nothing, so send the same request again. "

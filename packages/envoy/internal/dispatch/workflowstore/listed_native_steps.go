@@ -12,7 +12,7 @@ import (
 
 type listedNativeStepBudget struct {
 	listedNativeTask
-	Slots int `json:"slots"`
+	Slots *int `json:"slots"`
 }
 
 // Steps loads only the native payloads that fit in the listed issues' prefixes.
@@ -21,26 +21,12 @@ func (read ListedNativeStepRead) Steps(ctx context.Context, q store.Queryer, bud
 	var selected []listedNativeStepBudget
 	for issue, tasks := range budgets {
 		for task, slots := range tasks {
-			selected = append(selected, listedNativeStepBudget{listedNativeTask{issue, task}, slots})
+			selected = append(selected, listedNativeStepBudget{listedNativeTask{issue, task}, &slots})
 		}
 	}
-	if len(selected) == 0 {
-		return nil, nil
-	}
-	stored, err := readTaskRuns(ctx, q, `
-		select i.key as issue, chosen.id
-		from jsonb_to_recordset($1::jsonb) b(issue text, task text, slots integer)
-		join issues i on i.key = b.issue
-		cross join lateral (
-			select k.id from workflow_task_attempts k
-			where k.issue_key = i.key and k.task_id = b.task
-				and `+listedNativeStepVisible+` and `+listedNativeStepRan+` and not `+listedNativeStepTwin+`
-			order by k.started_at, k.id
-			limit b.slots
-		) chosen
-	`, selected, read.visibleProjects)
+	stored, err := read.chosen(ctx, q, selected)
 	if err != nil {
-		return nil, fmt.Errorf("read native steps of %d issues: %w", len(budgets), err)
+		return nil, err
 	}
 	attempts := map[string][]storedTaskRun{}
 	cursors := map[listedNativeTask]listedNativeCursor{}
@@ -58,6 +44,47 @@ func (read ListedNativeStepRead) Steps(ctx context.Context, q store.Queryer, bud
 		steps[issue] = countUnlisted(nativeRuns(held, read.plans[issue].Versions), unlisted[issue])
 	}
 	return steps, nil
+}
+
+// TaskRuns loads every native run of the named tasks of each issue. It gives them no number.
+func (read ListedNativeStepRead) TaskRuns(ctx context.Context, q store.Queryer, tasks map[string][]string) (map[string][]StepRead, error) {
+	var selected []listedNativeStepBudget
+	for issue, named := range tasks {
+		for _, task := range named {
+			selected = append(selected, listedNativeStepBudget{listedNativeTask: listedNativeTask{issue, task}})
+		}
+	}
+	stored, err := read.chosen(ctx, q, selected)
+	if err != nil {
+		return nil, err
+	}
+	runs := make(map[string][]StepRead, len(tasks))
+	for _, attempt := range stored {
+		runs[attempt.issue] = append(runs[attempt.issue], attempt.run())
+	}
+	return runs, nil
+}
+
+func (read ListedNativeStepRead) chosen(ctx context.Context, q store.Queryer, budgets []listedNativeStepBudget) ([]storedTaskRun, error) {
+	if len(budgets) == 0 {
+		return nil, nil
+	}
+	stored, err := readTaskRuns(ctx, q, `
+		select i.key as issue, chosen.id
+		from jsonb_to_recordset($1::jsonb) b(issue text, task text, slots integer)
+		join issues i on i.key = b.issue
+		cross join lateral (
+			select k.id from workflow_task_attempts k
+			where k.issue_key = i.key and k.task_id = b.task
+				and `+listedNativeStepVisible+` and `+listedNativeStepRan+` and not `+listedNativeStepTwin+`
+			order by k.started_at, k.id
+			limit b.slots
+		) chosen
+	`, budgets, read.visibleProjects)
+	if err != nil {
+		return nil, fmt.Errorf("read native steps of %d tasks: %w", len(budgets), err)
+	}
+	return stored, nil
 }
 
 func countUnlisted(runs []StepRead, unlisted []listedNativeUnlisted) []StepRead {

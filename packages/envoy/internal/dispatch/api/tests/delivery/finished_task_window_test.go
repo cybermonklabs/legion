@@ -37,9 +37,9 @@ type windowSlot struct {
 }
 
 type windowStep struct {
-	task, role, team string
-	place            int
-	start, end       time.Time
+	id, task, role, team string
+	place                int
+	start, end           time.Time
 }
 
 type windowIssue struct {
@@ -174,6 +174,15 @@ func (w *windowFixture) mixedSources() {
 	w.positionalTask(first, "hidden-positional", "HIDE", 1)
 	w.nativeEligibility(first)
 	w.positionalTask(tied, "positional", "WIN", 1)
+	w.closedNativeSlot(tied, "recorded-elsewhere", "recorded-elsewhere", "WIN", tied.closed)
+	w.positionalTask(open, "elsewhere", "HIDE", 1)
+	open.steps[len(open.steps)-1].id = tied.attempts[0].id
+	for _, writer := range []string{"WIN", "HIDE"} {
+		task := "recorded-by-" + writer
+		w.closedNativeSlot(tied, "attempt-"+task, "attempt-"+task, "WIN", tied.closed.Add(-2*time.Hour))
+		w.positionalTask(tied, task, writer, 1)
+		tied.steps[len(tied.steps)-1].id = tied.attempts[len(tied.attempts)-1].id
+	}
 
 	for range 30 {
 		issue := w.addIssue(w.rng.IntN(5) != 0, w.asOf.Add(-time.Duration(2+w.rng.IntN(4))*time.Hour))
@@ -254,11 +263,11 @@ func (w *windowFixture) seed(t *testing.T, q *store.Pool) {
 		}
 		for _, st := range is.steps {
 			batch.Queue(`insert into workflow_nodes (kind, id, supertag, state, visibility, attributes, made_at, made_by, source_event)
-				values ('step', gen_random_uuid()::text, 'step', 'live', 'project',
+				values ('step', coalesce(nullif($8, ''), gen_random_uuid()::text), 'step', 'live', 'project',
 					jsonb_build_object('issue', $1::text, 'generation', 1, 'task', $2::text, 'kind', 'step', 'step', $3::int,
 						'role', $4::text, 'started_at', $5::timestamptz, 'ended_at', $6::timestamptz, 'result', 'passed'),
 				$5, jsonb_build_object('kind', 'session', 'id', 'legion-daemon:' || $7::text, 'project', $7::text), 0)`,
-				is.key, st.task, st.place, st.role, st.start, st.end, st.team)
+				is.key, st.task, st.place, st.role, st.start, st.end, st.team, st.id)
 		}
 	}
 	if err := q.SendBatch(ctx, batch).Close(); err != nil {
@@ -282,10 +291,11 @@ func (w *windowFixture) expect(seesTeam func(string) bool) []core.FinishedTask {
 
 	var tasks []core.FinishedTask
 	for _, issue := range done[:min(len(done), finishedWindowIssues)] {
-		byTask := map[string]time.Time{}
+		byTask, recorded := map[string]time.Time{}, map[string]bool{}
 		for _, step := range issue.steps {
 			if seesTeam(step.team) {
 				byTask[step.task] = issue.closed
+				recorded[step.id] = step.id != ""
 			}
 		}
 		slots := map[string]windowSlot{}
@@ -293,7 +303,7 @@ func (w *windowFixture) expect(seesTeam func(string) bool) []core.FinishedTask {
 			slots[slot.key] = slot
 		}
 		for _, a := range issue.attempts {
-			if !a.bound || strings.HasPrefix(a.slot, "generated/retro/") || !seesTeam(a.team) || a.started.After(w.asOf) {
+			if !a.bound || strings.HasPrefix(a.slot, "generated/retro/") || !seesTeam(a.team) || a.started.After(w.asOf) || recorded[a.id] {
 				continue
 			}
 			slot := slots[a.slot]

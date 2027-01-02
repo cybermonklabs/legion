@@ -116,6 +116,13 @@ func TestIssueTimelineDatesRecordedPositionalCompletion(t *testing.T) {
 	if err := json.Unmarshal(finished.DoneAt, &doneAt); err != nil || doneAt == nil || !doneAt.Equal(ended) {
 		t.Errorf("the positional task's done_at is %s, want its recorded merge end %s (decode error %v)", finished.DoneAt, ended, err)
 	}
+	apitest.SeedExec(t, tour.Database, "the start that the implementation step's session took up", `insert into workflow_run_launches
+		(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id) values ($1, $2::uuid, 1, 'work', 'step', 1, 1, 'positional-builder', gen_random_uuid())`, issue.Key, id)
+	apitest.SeedTaskRun(t, tour.Database, apitest.TaskRun{Issue: issue.Key, TaskKey: workflowstore.PlanningTaskKey, Role: "planner", Started: ended,
+		Starts: []apitest.TaskRunStart{{Session: "next-planner"}}})
+	if task := read(); string(task.DoneAt) != string(finished.DoneAt) {
+		t.Errorf("a planning attempt must preserve the recorded completion of a task that step records alone hold: %+v", task)
+	}
 	retro := uuid.NewString()
 	tour.WriteStep(t, issue, retro, apitest.WithFields(apitest.TourRetroStart(), map[string]any{
 		"task": "work", "started_at": ended.Add(time.Second),

@@ -339,6 +339,12 @@ func TestIssueTimelineStartedChildKeepsItsNewestRunsAndCountsTheRest(t *testing.
 		t.Errorf("the started child shows %d runs and omitted_runs %s, the run that its attempt starts among them %t and the second oldest %t; want 200, 2, that run and not the second oldest",
 			len(runs), omitted, held(runs, "started-by-its-attempt"), held(runs, "worker-2"))
 	}
+
+	seedTimelineAttempt(t, tour, started, uuid.NewString(), "apart", "an-attempt-alone", start.Add(250*time.Minute), ended)
+	if runs, omitted = row("and an attempt alone beside it"); len(runs) != 200 || omitted != "3" || !held(runs, "started-by-its-attempt") || !held(runs, "an-attempt-alone") || held(runs, "worker-3") {
+		t.Errorf("the started child shows %d runs and omitted_runs %s, the run that its attempt starts among them %t, the attempt alone %t and the third oldest %t; want 200, 3, both and not the third oldest",
+			len(runs), omitted, held(runs, "started-by-its-attempt"), held(runs, "an-attempt-alone"), held(runs, "worker-3"))
+	}
 }
 
 func TestIssueTimelineFoldedChildKeepsItsNewestRunsAndCountsTheRest(t *testing.T) {

@@ -54,13 +54,17 @@ var finishedTaskNativeSight = `
 	and ($3 or a.team_project in ('', $1) or a.team_project = any($4::text[]))
 	and ` + workflowstore.AttemptStarted("a.issue_key", "a.id") + `
 	and not ` + workflowstore.GeneratedRetroSQL("a.task_key") + `
-	and not exists (select from workflow_nodes n where n.kind = 'step' and n.id = a.id::text)`
+	and not exists (
+		select from workflow_step_order o
+		where o.id = a.id::text collate "C" and o.issue = a.issue_key and ` + finishedTaskRecordSight + `
+	)`
+
+const finishedTaskRecordSight = `($3 or coalesce(o.writer_projects, public.unfilled_step_writer_projects(o.id)) <@ array_append($4::text[], $1))`
 
 const finishedTaskPositionalSight = `
 	join workflow_nodes n on n.kind = 'step' and n.id = o.id collate "default"
 	where n.attributes->>'kind' = 'step'
-		and ($3 or coalesce(o.writer_projects, public.unfilled_step_writer_projects(o.id))
-			<@ array_append($4::text[], $1))`
+		and ` + finishedTaskRecordSight
 
 var finishedTaskWindowSQL = `
 	with selected as materialized (

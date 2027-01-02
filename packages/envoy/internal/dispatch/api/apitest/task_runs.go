@@ -37,7 +37,7 @@ type TaskRunStart struct {
 }
 
 // TaskRunReport is the report that a run ended with, by its start Launch, and the time at which
-// Dispatch accepted it.
+// Dispatch accepted it, zero where no event tells of it.
 type TaskRunReport struct {
 	Launch      int
 	Decision    report.TaskDecision
@@ -89,6 +89,9 @@ func SeedTaskRun(t *testing.T, database *store.Store, run TaskRun) string {
 			(id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision, result_pull_request)
 		values ($1::uuid, $2, $3::uuid, $4, 'The work.', $5, $6, '{}', $5, $7)`,
 		receipt, run.Issue, id, run.Report.Launch, string(run.Report.Decision), run.Report.Commit, run.Report.PullRequest)
+	if run.Report.Accepted.IsZero() {
+		return id
+	}
 	SeedExec(t, database, "the event of that report", `
 		with bumped as (
 			update issues set last_seq = last_seq + 1 where key = $1 returning key, last_seq

@@ -10,7 +10,8 @@ import (
 
 // ListedNativeStepRead holds the plan and sight facts of one issue-list snapshot.
 // A nil visibleProjects means that the reader can see attempts from any project.
-// A non-nil list names exactly the projects the reader can see.
+// A non-nil list names exactly the projects the reader can see. An attempt that has a step
+// record which the reader sees is not among the native steps: the record shows the run.
 type ListedNativeStepRead struct {
 	plans           map[string]IssuePlans
 	visibleProjects []string

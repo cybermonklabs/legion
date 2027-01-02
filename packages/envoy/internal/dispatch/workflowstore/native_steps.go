@@ -16,20 +16,9 @@ type RecordedStepPass struct {
 	At, ClosedAt *time.Time
 }
 
-// IssueNativeSteps answers the issue's attempts that the reader may see, numbered as IssueNativeRuns
-// numbers them. IssueStepsByWriter reads the runs that step nodes hold, and OverNodes makes of both the
-// runs that the page shows.
-func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans []MadePlan, visible func(string) bool) ([]StepRead, error) {
-	stored, err := readTaskRuns(ctx, q, `select issue_key as issue, id from workflow_task_attempts where issue_key = $1`, issue)
-	if err != nil {
-		return nil, err
-	}
-	return nativeRuns(slices.DeleteFunc(stored, func(attempt storedTaskRun) bool { return !attempt.seen(visible) }), plans), nil
-}
-
 // StandingPasses answers the standing pass of each task that attempts of the issue hold, without its
 // time: that is the end of the run that the attempt and its node make together. attempted names each
-// task of which an attempt began.
+// task of which an attempt began, and no task that step records alone hold.
 func StandingPasses(ctx context.Context, q store.Queryer, issue string) (passes map[string]RecordedStepPass, attempted map[string]bool, err error) {
 	held, err := IssueHasTaskAttempts(ctx, q, issue)
 	if err != nil || !held {
@@ -47,7 +36,7 @@ func StandingPasses(ctx context.Context, q store.Queryer, issue string) (passes 
 	passes, attempted = make(map[string]RecordedStepPass), make(map[string]bool)
 	for i := range w.Attempts {
 		attempt := &w.Attempts[i]
-		if slices.ContainsFunc(attempt.Launches, func(launch AttemptLaunch) bool { return launch.Session != "" }) {
+		if attempt.Step == nil && slices.ContainsFunc(attempt.Launches, func(launch AttemptLaunch) bool { return launch.Session != "" }) {
 			attempted[attempt.Task] = true
 		}
 		if slot := w.Slot(attempt.TaskKey); attempt.PlanID != "" && attempt.PassStands && slot != nil {
@@ -59,9 +48,9 @@ func StandingPasses(ctx context.Context, q store.Queryer, issue string) (passes 
 
 // ProjectNativeSteps adds Step records for views of native attempts. It uses
 // each attempt's own plan and the event that accepted its exact report, lays an imported attempt
-// over its step node (OverNode), and numbers the attempts as IssueNativeRuns does. visible answers whether the reader
-// sees the project whose agents run an attempt, and writer whether the reader sees the node that an
-// actor wrote.
+// over its step node (OverNode), and gives each run the number that IssuesRuns gives it. visible answers whether
+// the reader sees the project whose agents run an attempt, and writer whether the reader sees the node that an
+// actor wrote: an attempt whose node is hidden gets the record of an attempt that has none.
 func (w *TaskWorkflow) ProjectNativeSteps(ctx context.Context, q store.Queryer, visible func(string) bool, writer func(model.Actor) bool) error {
 	var stored []storedTaskRun
 	for _, attempt := range w.Attempts {
@@ -90,9 +79,7 @@ func (w *TaskWorkflow) ProjectNativeSteps(ctx context.Context, q store.Queryer, 
 			continue
 		}
 		if at := slices.IndexFunc(nodes, func(node StepRead) bool { return node.ID == run.ID }); at >= 0 {
-			attempt := run.Attempt
 			run = OverNode(nodes[at], run)
-			run.Attempt = attempt
 		}
 		record := run.Record()
 		w.Attempt(run.ID).Step = &record
