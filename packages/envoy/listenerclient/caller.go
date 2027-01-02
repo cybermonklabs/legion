@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/writeoutcome"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -275,63 +276,64 @@ func call[T any](ctx context.Context, c *Caller, method, path string, input any,
 			return Result[T]{}, localError("INVALID_REQUEST", "the listener request could not be encoded")
 		}
 	}
-	raw, fault := c.request(ctx, method, path, body, key)
-	return decode[T](c, method, key, raw, fault)
-}
-
-func decode[T any](c *Caller, method, key string, raw Result[struct{}], fault *Error) (Result[T], error) {
-	result := Result[T]{Raw: raw.Raw, Status: raw.Status, Headers: raw.Headers}
-	if fault != nil {
-		if fault.Code == "KEPT" {
-			_ = json.Unmarshal(raw.Raw, &result.Value)
+	readable := func(raw []byte) string {
+		var value T
+		if json.Unmarshal(raw, &value) != nil || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			return "the listener's answer could not be read"
 		}
-		return result, fault
+		if path == sendRoute || path == publishRoute {
+			return receiptProblem(raw)
+		}
+		return ""
 	}
-	if err := json.Unmarshal(raw.Raw, &result.Value); err != nil || bytes.Equal(bytes.TrimSpace(raw.Raw), []byte("null")) {
-		e := localError("INVALID_ANSWER", "the listener's answer could not be read")
-		e.Status, e.RequestID = raw.Status, c.redact(requestID(raw.Headers))
-		if method != http.MethodGet {
-			e.Applied, e.IdempotencyKey = AppliedAnswerLost, key
-		}
-		return result, e
+	raw, fault := c.requestReading(ctx, method, path, body, key, readable)
+	result := Result[T]{Raw: raw.Raw, Status: raw.Status, Headers: raw.Headers}
+	if fault == nil || fault.Code == "KEPT" {
+		_ = json.Unmarshal(raw.Raw, &result.Value)
+	}
+	if fault != nil {
+		return result, fault
 	}
 	return result, nil
 }
 
 func (c *Caller) request(ctx context.Context, method, path string, body []byte, key string) (Result[struct{}], *Error) {
+	return c.requestReading(ctx, method, path, body, key, func([]byte) string { return "" })
+}
+
+func (c *Caller) requestReading(ctx context.Context, method, path string, body []byte, key string, readable func([]byte) string) (Result[struct{}], *Error) {
 	const attempts = 2
-	var latest Result[struct{}]
-	var fault, unknown *Error
-	for attempt := 1; ; attempt++ {
-		var sent bool
-		latest, fault, sent = c.attempt(ctx, method, path, body, key)
-		if fault == nil || !fault.Retryable {
-			break
+	var earlier writeoutcome.Verdict
+	var earlierFault *Error
+	var earlierResult Result[struct{}]
+	for n := 1; ; n++ {
+		var result Result[struct{}]
+		var fault *Error
+		var verdict writeoutcome.Verdict
+		if n > 1 && !pause(ctx) {
+			verdict = writeoutcome.Judge(writeoutcome.Attempt{Write: method != http.MethodGet, Keyed: key != "", Cancelled: true})
+			fault = c.problem(ctx, key, writeoutcome.Attempt{Cancelled: true}, verdict, result, "")
+		} else {
+			result, fault, verdict = c.attempt(ctx, method, path, body, key, readable)
 		}
-		if fault.Applied == AppliedUnknown {
-			unknown = fault
+		if n > 1 && writeoutcome.After(earlier, verdict) != verdict {
+			return earlierResult, unsettled(earlierFault, fault)
 		}
-		if sent && method != http.MethodGet && key == "" {
-			break
+		if !verdict.Again || n >= attempts {
+			return result, fault
 		}
-		if attempt >= attempts {
-			break
-		}
-		if !pause(ctx) {
-			fault = cancelled(method, key, ctx.Err(), false)
-			break
-		}
+		earlier, earlierFault, earlierResult = verdict, fault, result
 	}
-	if fault != nil && fault.Code == "CANCELLED" {
-		if fault.Applied == AppliedNo && unknown != nil {
-			fault.Applied, fault.IdempotencyKey = AppliedUnknown, key
-		}
-		return latest, fault
+}
+
+func unsettled(earlier, last *Error) *Error {
+	e := *earlier
+	evidence := last.Code + ": " + last.Detail
+	if last.Status != 0 {
+		evidence = fmt.Sprintf("with status %d, %s", last.Status, evidence)
 	}
-	if fault != nil && fault.Applied == AppliedNo && unknown != nil {
-		return latest, unknown
-	}
-	return latest, fault
+	e.Detail = earlier.Detail + "; the second attempt ended " + evidence + ", which does not settle the first"
+	return &e
 }
 
 func pause(ctx context.Context) bool {
@@ -349,50 +351,65 @@ type traceKey struct{}
 
 type listenerTrace struct {
 	reached   atomic.Bool
+	counting  atomic.Bool
 	mu        sync.Mutex
-	conns     []*countedConn
-	before    []int64
+	conns     []tracedConn
 	uncounted bool
+}
+
+type tracedConn struct {
+	conn   *countedConn
+	mark   int64
+	marked bool
 }
 
 func (t *listenerTrace) got(conn net.Conn) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	counted := countedOf(conn)
+	counted, multiplexed := countedOf(conn)
 	if counted == nil {
 		t.uncounted = true
 		return
 	}
-	t.conns = append(t.conns, counted)
-	t.before = append(t.before, counted.written.Load())
+	traced := tracedConn{conn: counted}
+	if !multiplexed {
+		traced.mark, traced.marked = counted.written.Load(), true
+	}
+	t.conns = append(t.conns, traced)
 }
 
-func (t *listenerTrace) sent() bool {
+func (t *listenerTrace) wroteHeaderField() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.uncounted {
-		return true
+	if n := len(t.conns); n > 0 && !t.conns[n-1].marked {
+		t.conns[n-1].mark, t.conns[n-1].marked = t.conns[n-1].conn.written.Load(), true
 	}
-	for i, conn := range t.conns {
-		if conn.written.Load() > t.before[i] {
-			return true
-		}
-	}
-	return false
 }
 
-func countedOf(conn net.Conn) *countedConn {
+func (t *listenerTrace) bytes() writeoutcome.Bytes {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.counting.Load() || t.uncounted {
+		return writeoutcome.BytesUnknown
+	}
+	for _, traced := range t.conns {
+		if traced.marked && traced.conn.written.Load() > traced.mark {
+			return writeoutcome.BytesSome
+		}
+	}
+	return writeoutcome.BytesNone
+}
+
+func countedOf(conn net.Conn) (counted *countedConn, multiplexed bool) {
 	for {
 		switch c := conn.(type) {
 		case *countedConn:
-			return c
+			return c, multiplexed
 		case *tls.Conn:
-			if c.ConnectionState().NegotiatedProtocol == "h2" {
-				return nil
-			}
+			multiplexed = c.ConnectionState().NegotiatedProtocol == "h2"
 			conn = c.NetConn()
 		default:
-			return nil
+			return nil, false
 		}
 	}
 }
@@ -447,16 +464,21 @@ type listenerConnection struct{ base http.RoundTripper }
 func (t listenerConnection) RoundTrip(r *http.Request) (*http.Response, error) {
 	if trace, ok := r.Context().Value(traceKey{}).(*listenerTrace); ok {
 		trace.reached.Store(true)
-		r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { trace.got(info.Conn) }}))
+		_, counting := t.base.(*http.Transport)
+		trace.counting.Store(counting)
+		r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
+			GotConn:          func(info httptrace.GotConnInfo) { trace.got(info.Conn) },
+			WroteHeaderField: func(string, []string) { trace.wroteHeaderField() },
+		}))
 	}
 	return t.base.RoundTrip(r)
 }
 
-func (c *Caller) attempt(ctx context.Context, method, path string, body []byte, key string) (Result[struct{}], *Error, bool) {
-	var trace listenerTrace
-	request, err := c.listener.newRequest(context.WithValue(ctx, traceKey{}, &trace), method, path, body)
+func (c *Caller) attempt(ctx context.Context, method, path string, body []byte, key string, readable func([]byte) string) (Result[struct{}], *Error, writeoutcome.Verdict) {
+	trace := new(listenerTrace)
+	request, err := c.listener.newRequest(context.WithValue(ctx, traceKey{}, trace), method, path, body)
 	if err != nil {
-		return Result[struct{}]{}, localError("INVALID_REQUEST", "the listener request could not be built"), false
+		return Result[struct{}]{}, localError("INVALID_REQUEST", "the listener request could not be built"), writeoutcome.Verdict{Outcome: writeoutcome.Failed}
 	}
 	request.GetBody = nil
 	if c.agent != "" {
@@ -466,103 +488,113 @@ func (c *Caller) attempt(ctx context.Context, method, path string, body []byte, 
 		request.Header.Set(listenerwire.ReadsHeader, listenerwire.ReadsKeyTaken)
 	}
 	got, err := c.listener.exchange(request)
-	if err != nil && ctx.Err() != nil {
-		sent := trace.sent()
-		return Result[struct{}]{}, cancelled(method, key, ctx.Err(), sent), sent
-	}
-	if err != nil && c.traded && !trace.reached.Load() {
-		e := localError("NOT_SIGNED_IN", "the broker did not trade a new listener credential for session "+c.session+" during the call")
-		e.Retryable = true
-		return Result[struct{}]{}, e, false
-	}
+	a := writeoutcome.Attempt{Write: method != http.MethodGet, Keyed: key != "", Cancelled: ctx.Err() != nil}
 	if err != nil {
-		sent := trace.sent()
-		return Result[struct{}]{}, transportFault(method, key, sent), sent
+		var refusal *writeoutcome.Refusal
+		switch {
+		case errors.As(err, &refusal):
+			a.Refused = true
+			verdict := writeoutcome.Judge(a)
+			return Result[struct{}]{}, &Error{Code: c.redact(refusal.Code), Detail: c.redact(refusal.Error()), Status: refusal.Status, Applied: verdict.Applied()}, verdict
+		case !a.Cancelled && c.traded && !trace.reached.Load():
+			verdict := writeoutcome.Judge(a)
+			e := localError("NOT_SIGNED_IN", "the broker did not trade a new listener credential for session "+c.session+" during the call")
+			e.Retryable = verdict.Retryable
+			return Result[struct{}]{}, e, verdict
+		}
+		a.Bytes = trace.bytes()
+		verdict := writeoutcome.Judge(a)
+		return Result[struct{}]{}, c.problem(ctx, key, a, verdict, Result[struct{}]{}, ""), verdict
 	}
 	result := Result[struct{}]{Raw: got.body, Status: got.status, Headers: got.header}
-	if got.unread != nil && ctx.Err() != nil {
-		e := cancelled(method, key, ctx.Err(), true)
-		e.Status, e.RequestID = got.status, c.redact(requestID(got.header))
-		return result, e, true
-	}
-	if got.unread != nil && got.status/100 == 2 {
-		e := transportFault(method, key, true)
-		if method != http.MethodGet {
-			e.Applied, e.Retryable = AppliedAnswerLost, false
+	a.Bytes, a.Status, a.Complete = writeoutcome.BytesSome, got.status, got.unread == nil
+	var unreadable string
+	switch {
+	case a.Status/100 == 2 && a.Complete:
+		a.KeyTaken = key != "" && keyTaken(got.body)
+		if !a.KeyTaken {
+			unreadable = readable(got.body)
+			a.Unreadable = unreadable != ""
 		}
-		e.Status, e.RequestID = got.status, c.redact(requestID(got.header))
-		return result, e, true
+	case a.Status/100 != 2 && a.Complete:
+		code := refusalOf(got.body).Code
+		a.KeyTaken = a.Status == http.StatusConflict && code == codeKeyTaken
+		a.Definite = definiteCodes[code]
 	}
-	return result, c.classify(method, path, key, result), true
+	verdict := writeoutcome.Judge(a)
+	return result, c.problem(ctx, key, a, verdict, result, unreadable), verdict
 }
 
-func transportFault(method, key string, connected bool) *Error {
-	e := localError("TRANSPORT", "the listener did not answer")
-	e.Retryable = true
-	if method != http.MethodGet && connected {
-		e.Applied, e.IdempotencyKey = AppliedUnknown, key
-	}
-	return e
+const codeKeyTaken = "key_taken"
+
+var definiteCodes = map[string]bool{
+	listenerwire.CodeStreamFull:          true,
+	listenerwire.CodeNotSent:             true,
+	listenerwire.CodeListenerStopping:    true,
+	listenerwire.CodeRolePassBusy:        true,
+	listenerwire.CodeRolePassUnavailable: true,
 }
 
-func cancelled(method, key string, cause error, connected bool) *Error {
-	detail := "the caller cancelled the call before the listener's answer was read"
-	if errors.Is(cause, context.DeadlineExceeded) {
-		detail = "the call's deadline passed before the listener's answer was read"
-	}
-	e := &Error{Code: "CANCELLED", Detail: detail, Applied: AppliedNo, cause: cause}
-	if method != http.MethodGet && connected {
-		e.Applied, e.IdempotencyKey = AppliedAnswerLost, key
-	}
-	return e
-}
-
-func (c *Caller) classify(method, path, key string, result Result[struct{}]) *Error {
-	status := result.Status
-	id := c.redact(requestID(result.Headers))
-	if status >= 200 && status < 300 {
-		if key != "" && keyTaken(result.Raw) {
-			return &Error{Code: "KEY_TAKEN", Detail: "another sender's message holds this idempotency key", Applied: AppliedConflict, Status: status, RequestID: id, IdempotencyKey: key}
-		}
-		if path == sendRoute || path == publishRoute {
-			if problem := receiptProblem(result.Raw); problem != "" {
-				return &Error{Code: "INVALID_ANSWER", Detail: problem, Applied: AppliedAnswerLost, Status: status, RequestID: id, IdempotencyKey: key}
-			}
-		}
-		if status != http.StatusAccepted {
-			return nil
-		}
-		e := &Error{Code: "KEPT", Detail: "no live session took the message, and the listener keeps it", Applied: AppliedYes, Status: status, RequestID: id, IdempotencyKey: key}
-		if path == sendRoute {
-			var kept listenerwire.KeptSendResponse
-			if json.Unmarshal(result.Raw, &kept) == nil {
-				e.Kept = &kept
-			}
-		}
-		return e
-	}
+func refusalOf(raw []byte) listenerwire.APIError {
 	var answer listenerwire.APIError
-	_ = json.Unmarshal(result.Raw, &answer)
-	if answer.Code == "" {
-		answer.Code = fallbackCode(status)
+	_ = json.Unmarshal(raw, &answer)
+	return answer
+}
+
+func (c *Caller) problem(ctx context.Context, key string, a writeoutcome.Attempt, verdict writeoutcome.Verdict, result Result[struct{}], unreadable string) *Error {
+	if verdict.Outcome == writeoutcome.Done {
+		return nil
 	}
-	if answer.Error == "" {
-		answer.Error = http.StatusText(status)
+	e := &Error{Status: a.Status, RequestID: c.redact(requestID(result.Headers)), Applied: verdict.Applied(), Retryable: verdict.Retryable}
+	if verdict.Outcome != writeoutcome.Failed {
+		e.IdempotencyKey = key
 	}
-	e := &Error{Code: c.redact(answer.Code), Detail: c.redact(answer.Error), Status: status, RequestID: id, Applied: AppliedNo}
-	for _, field := range answer.Expected {
-		e.Expected = append(e.Expected, c.redact(field))
-	}
-	e.Retryable = status >= 500 || status == http.StatusRequestTimeout
-	if method != http.MethodGet && e.Retryable && !strings.HasPrefix(answer.Error, contracts.MessageNotSentPrefix) {
-		e.Applied, e.IdempotencyKey = AppliedUnknown, key
+	switch {
+	case verdict.Outcome == writeoutcome.Kept:
+		e.Code, e.Detail = "KEPT", "no live session took the message, and the listener keeps it"
+		var kept listenerwire.KeptSendResponse
+		if json.Unmarshal(result.Raw, &kept) == nil && kept.EventID != "" {
+			e.Kept = &kept
+		}
+	case a.Cancelled && (a.Status == 0 || !a.Complete):
+		e.Code, e.Detail, e.cause = "CANCELLED", "the caller cancelled the call before the listener's answer was read", ctx.Err()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			e.Detail = "the call's deadline passed before the listener's answer was read"
+		}
+	case a.Status == 0:
+		e.Code, e.Detail = "TRANSPORT", "the listener did not answer"
+	case a.Status/100 == 2 && a.KeyTaken:
+		e.Code, e.Detail = "KEY_TAKEN", "another sender's message holds this idempotency key"
+	case a.Status/100 == 2 && !a.Complete:
+		e.Code, e.Detail = "INVALID_ANSWER", fmt.Sprintf("the listener answered %d, and its answer was cut short", a.Status)
+	case a.Status/100 == 2:
+		e.Code, e.Detail = "INVALID_ANSWER", unreadable
+	default:
+		answer := refusalOf(result.Raw)
+		if answer.Code == "" {
+			answer.Code = fallbackCode(a.Status)
+		}
+		if answer.Error == "" {
+			answer.Error = http.StatusText(a.Status)
+		}
+		e.Code, e.Detail = c.redact(answer.Code), c.redact(answer.Error)
+		for _, field := range answer.Expected {
+			e.Expected = append(e.Expected, c.redact(field))
+		}
 	}
 	return e
 }
 
 func keyTaken(raw []byte) bool {
-	var held listenerwire.SendResponse
-	return json.Unmarshal(raw, &held) == nil && held.Duplicate && held.EventID != "" && held.Source == "" && held.SourceSession == "" && held.PayloadSummary == ""
+	var held struct {
+		EventID        string  `json:"event_id"`
+		Duplicate      bool    `json:"duplicate"`
+		Source         *string `json:"source"`
+		PayloadSummary *string `json:"payload_summary"`
+		SourceSession  string  `json:"source_session"`
+	}
+	return json.Unmarshal(raw, &held) == nil && held.Duplicate && held.EventID != "" &&
+		held.Source != nil && *held.Source == "" && held.PayloadSummary != nil && *held.PayloadSummary == "" && held.SourceSession == ""
 }
 
 func receiptProblem(raw []byte) string {
