@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "textparts",
     srcs = [
+        "inside.go",
         "lines.go",
         "rows.go",
         "textparts.go",
@@ -16,6 +17,7 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "inside_test.go",
         "reader_test.go",
         "textparts_test.go",
     ],

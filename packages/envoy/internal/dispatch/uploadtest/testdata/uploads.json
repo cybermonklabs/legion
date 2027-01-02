@@ -161,6 +161,83 @@
     "needs": "more"
   },
   {
+    "name": "table: cells change in three rows far apart",
+    "stored": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "uploaded": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 22 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| sixth | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 110 |\n| twelve | 12 |\n\nAfter.\n",
+    "document": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 22 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| sixth | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 110 |\n| twelve | 12 |\n\nAfter.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "table: cells change in its first and its last row",
+    "stored": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "uploaded": "Before.\n\n| Name | Count |\n| --- | --- |\n| first | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| last | 12 |\n\nAfter.\n",
+    "document": "Before.\n\n| Name | Count |\n| --- | --- |\n| first | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| last | 12 |\n\nAfter.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "table: a row goes and a cell changes far below",
+    "stored": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "uploaded": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| tenth | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "document": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| tenth | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "table: a row comes and a far one goes",
+    "stored": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "uploaded": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| between | 0 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| twelve | 12 |\n\nAfter.\n",
+    "document": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| between | 0 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| twelve | 12 |\n\nAfter.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "table: two far rows change places",
+    "stored": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "uploaded": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| ten | 10 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| three | 3 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "document": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| ten | 10 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| three | 3 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "table: a row comes a second time",
+    "stored": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "uploaded": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| two | 2 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "document": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| two | 2 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "table: cells change in the last row of a text that ends with it",
+    "stored": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n",
+    "uploaded": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| fifth | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| last | 12 |\n",
+    "document": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| fifth | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| last | 12 |\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "table: a row gets fewer cells than the heading",
+    "stored": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "uploaded": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "document": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five |  |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "table: a row gets more cells than the heading",
+    "stored": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "uploaded": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 | V |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "refusal": "outside Proof schema: a table row holding 3 cells where its table has 2, written \"| five | 5 | V |\": a cell ends at every | not written \\|, in code and links too, and at a | after an even run of backslashes (\\\\|), and goldmark drops the cells past the table's width, which the browser editor's parser keeps; write a | inside a cell as \\|, or give the header and delimiter rows as many cells as the row",
+    "needs": "more"
+  },
+  {
+    "name": "table: a row gets an empty cell beyond the heading",
+    "stored": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "uploaded": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 | |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "document": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "table: a mark in one row names a far definition",
+    "stored": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.[^n]\n\n[^n]: A note.\n",
+    "uploaded": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five[^n] | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.[^n]\n\n[^n]: A note.\n",
+    "document": "Before.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five[^n] | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nAfter.[^n]\n\n[^n]: A note.\n",
+    "needs": "footnotes"
+  },
+  {
     "name": "fence: it opens and does not close",
     "stored": "First before.\n\nSecond before.\n\nThird before.\n\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
     "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n```\nMiddle.\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
@@ -446,6 +523,83 @@
     "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nChanged.\n\nMore inside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
     "document": "First before.\n\nSecond before.\n\nThird before.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nChanged.\n\nMore inside.\n:::\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
     "needs": "nothing"
+  },
+  {
+    "name": "typed block: a row of the table in it changes",
+    "stored": "First.\n\nBefore.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst inside.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| five | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nLast inside.\n:::\n\nAfter.\n\nLast.\n",
+    "uploaded": "First.\n\nBefore.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst inside.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| fifth | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nLast inside.\n:::\n\nAfter.\n\nLast.\n",
+    "document": "First.\n\nBefore.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst inside.\n\n| Name | Count |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n| three | 3 |\n| four | 4 |\n| fifth | 5 |\n| six | 6 |\n| seven | 7 |\n| eight | 8 |\n| nine | 9 |\n| ten | 10 |\n| eleven | 11 |\n| twelve | 12 |\n\nLast inside.\n:::\n\nAfter.\n\nLast.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "typed block: two far blocks in it change",
+    "stored": "First.\n\nBefore.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst inside.\n\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth inside.\n:::\n\nAfter.\n\nLast.\n",
+    "uploaded": "First.\n\nBefore.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst changed.\n\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth changed.\n:::\n\nAfter.\n\nLast.\n",
+    "document": "First.\n\nBefore.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst changed.\n\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth changed.\n:::\n\nAfter.\n\nLast.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "typed block: its first block goes and one comes at its end",
+    "stored": "First.\n\nBefore.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst inside.\n\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth inside.\n:::\n\nAfter.\n\nLast.\n",
+    "uploaded": "First.\n\nBefore.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth inside.\n\nSeventh inside.\n:::\n\nAfter.\n\nLast.\n",
+    "document": "First.\n\nBefore.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth inside.\n\nSeventh inside.\n:::\n\nAfter.\n\nLast.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "typed block: a line in it closes it",
+    "stored": "First.\n\nBefore.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst inside.\n\nSecond inside.\n\nThird inside.\n\nFourth inside.\n\nFifth inside.\n\nSixth inside.\n:::\n\nAfter.\n\nLast.\n",
+    "uploaded": "First.\n\nBefore.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst inside.\n\nSecond inside.\n\nThird inside.\n\n:::\n\nFourth inside.\n\nFifth inside.\n\nSixth inside.\n:::\n\nAfter.\n\nLast.\n",
+    "document": "First.\n\nBefore.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst inside.\n\nSecond inside.\n\nThird inside.\n:::\n\nFourth inside.\n\nFifth inside.\n\nSixth inside. :::\n\nAfter.\n\nLast.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "typed block: a new question has text after its options",
+    "stored": "First.\n\nBefore.\n\nAfter.\n\nLast.\n",
+    "uploaded": "First.\n\nBefore.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: a\n- gRPC: b\n\nmore\n:::\n\nAfter.\n\nLast.\n",
+    "refusal": "ask block \"ask-1\", asking \"Which transport should we expose?\", holds a paragraph after its options where its content rule, paragraph+ bullet_list?, allows one or more paragraphs and then at most one bullet list, last",
+    "needs": "more"
+  },
+  {
+    "name": "typed block: a question gets a second list",
+    "stored": "First.\n\nBefore.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: a\n- gRPC: b\n:::\n\nAfter.\n\nLast.\n",
+    "uploaded": "First.\n\nBefore.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: a\n- gRPC: b\n\n1. more\n:::\n\nAfter.\n\nLast.\n",
+    "refusal": "ask block \"ask-1\", asking \"Which transport should we expose?\", holds an ordered list where its content rule, paragraph+ bullet_list?, allows one or more paragraphs and then at most one bullet list, last",
+    "needs": "more"
+  },
+  {
+    "name": "typed block: a block beside a question with text after its options changes",
+    "stored": "First.\n\nBefore.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: a\n- gRPC: b\n\nmore\n:::\n\nAfter.\n\nLast.\n",
+    "uploaded": "First.\n\nBefore.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: a\n- gRPC: b\n\nmore\n:::\n\nAfter that.\n\nLast.\n",
+    "document": "First.\n\nBefore.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: a\n- gRPC: b\n\nmore\n:::\n\nAfter that.\n\nLast.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "typed block: a question with text after its options stays in a text that is read whole",
+    "stored": "First.\n\nBefore.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: a\n- gRPC: b\n\nmore\n:::\n\nAfter.\n\nLast.\n",
+    "uploaded": "First.\n\nBefore.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: a\n- gRPC: b\n\nmore\n:::\n\nAfter [that].\n\n[that]: https://example.com/a\n\nLast.\n",
+    "document": "First.\n\nBefore.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: a\n- gRPC: b\n\nmore\n:::\n\nAfter [that](https://example.com/a).\n\nLast.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "typed block: a question with text after its options stays in a quote, in a text that is read whole",
+    "stored": "First.\n\nBefore.\n\n> :::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\n> Which transport should we expose?\n>\n> - REST: a\n>\n> - gRPC: b\n>\n> more\n> :::\n\nAfter.\n\nLast.\n",
+    "uploaded": "First.\n\nBefore.\n\n> :::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\n> Which transport should we expose?\n>\n> - REST: a\n>\n> - gRPC: b\n>\n> more\n> :::\n\nAfter [that].\n\n[that]: https://example.com/a\n\nLast.\n",
+    "document": "First.\n\nBefore.\n\n> :::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\n> Which transport should we expose?\n>\n> - REST: a\n>\n> - gRPC: b\n>\n> more\n> :::\n\nAfter [that](https://example.com/a).\n\nLast.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "typed block: a question with text after its options changes",
+    "stored": "First.\n\nBefore.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: a\n- gRPC: b\n\nmore\n:::\n\nAfter.\n\nLast.\n",
+    "uploaded": "First.\n\nBefore.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n- REST: a\n- gRPC: b\n\nmore text\n:::\n\nAfter.\n\nLast.\n",
+    "refusal": "ask block \"ask-1\", asking \"Which transport should we expose?\", holds a paragraph after its options where its content rule, paragraph+ bullet_list?, allows one or more paragraphs and then at most one bullet list, last",
+    "needs": "more"
+  },
+  {
+    "name": "typed block: a requirement gets a list",
+    "stored": "First.\n\nBefore.\n\n:::requirement{#r1}\nThe page lists every open question.\n:::\n\nAfter.\n\nLast.\n",
+    "uploaded": "First.\n\nBefore.\n\n:::requirement{#r1}\nThe page lists every open question.\n\n* more\n:::\n\nAfter.\n\nLast.\n",
+    "refusal": "outside Proof schema: typed block \"requirement\" content \"paragraph+\" requires one or more paragraphs",
+    "needs": "more"
   },
   {
     "name": "id: a typed block takes the id of a far one",
