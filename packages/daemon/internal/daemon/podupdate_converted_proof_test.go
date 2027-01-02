@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -148,8 +149,20 @@ func TestConvertedPodUpdateObsoleteReports(t *testing.T) {
 		rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 		states, request := savedConvertedProofRequest(t)
 		saveConvertedProofReport(t, request)
-		arrived, revoked := make(chan struct{}), make(chan struct{})
+		original, err := os.ReadFile(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const (
+			launchNumber = 1
+			bindingID    = "saved-binding"
+			retryCode    = "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE"
+			revokedCode  = "RUN_REPORT_FORBIDDEN"
+		)
+		arrived, answer, revoked, refused := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 		markArrived := sync.OnceFunc(func() { close(arrived) })
+		markRefused := sync.OnceFunc(func() { close(refused) })
+		allowAnswer := sync.OnceFunc(func() { close(answer) })
 		revoke := sync.OnceFunc(func() { close(revoked) })
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodPost && r.URL.Path == "/legion/v1/claims/activity" {
@@ -162,17 +175,31 @@ func TestConvertedPodUpdateObsoleteReports(t *testing.T) {
 				http.NotFound(w, r)
 				return
 			}
+			var reportBody report.Submission
+			if err := json.NewDecoder(r.Body).Decode(&reportBody); err != nil || reportBody.Launch != launchNumber || reportBody.BindingID != bindingID {
+				t.Errorf("report request did not name launch %d and its binding: %+v, %v", launchNumber, reportBody, err)
+				http.Error(w, "unexpected launch", http.StatusBadRequest)
+				return
+			}
 			markArrived()
 			select {
 			case <-r.Context().Done():
 				return
-			case <-revoked:
+			case <-answer:
 			}
 			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = fmt.Fprint(w, `{"code":"RUN_REPORT_FORBIDDEN","error":"The sender no longer has authority for the launch."}`)
+			select {
+			case <-revoked:
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]string{"code": revokedCode, "error": "The sender no longer has authority for the launch."})
+				markRefused()
+			default:
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_ = json.NewEncoder(w).Encode(map[string]string{"code": retryCode, "error": "Dispatch cannot confirm the identity of the pull request yet."})
+			}
 		}))
 		t.Cleanup(func() {
+			allowAnswer()
 			revoke()
 			server.Close()
 		})
@@ -191,12 +218,28 @@ func TestConvertedPodUpdateObsoleteReports(t *testing.T) {
 		newPodUpdateRoute(t, rig.s, rig.sup, rig.log).answered(podUpdateIssue, requestedRound)
 		rig.sweepSettled()
 		expectConvertedPodRetained(t, pod, "while Dispatch still owes an answer")
-		revoke()
-		testwait.WithinPolling(t, reportStateBound, testwait.Poll, "the launcher processes the authority refusal", func() bool {
+		allowAnswer()
+		testwait.WithinPolling(t, reportStateBound, testwait.Poll, "the launcher processes the temporary refusal", func() bool {
 			n, known := pod.pods.UnansweredReports(loc)
-			return known && n == 0
+			return known && n == 0 && pod.UnsentReports(podUpdateIssue, podUpdatePod).Count == 1
+		})
+		rig.sweepSettled()
+		expectConvertedPodRetained(t, pod, "after the temporary refusal of a still-authorized launch")
+		t.Logf("issue %s, attempt %s, launch %d, original pod UID %s: HTTP 503 %s held the pod",
+			podUpdateIssue, custodyTestAttempt, launchNumber, pod.uid, retryCode)
+		revoke()
+		testwait.ReceiveWithin(t, reportStateBound, "the authority refusal of the original launch", "no revoked request reached Dispatch", refused)
+		t.Logf("issue %s, attempt %s, launch %d, original pod UID %s: HTTP 403 %s, no sender authority",
+			podUpdateIssue, custodyTestAttempt, launchNumber, pod.uid, revokedCode)
+		testwait.Holds(reportStateBound, testwait.Poll, func() bool {
+			rig.sweepSettled()
+			return len(pod.evictions) > 0
 		})
 		expectConvertedPodEvicted(t, rig, pod, "after Dispatch refused the report's sender authority")
+		preserved, err := os.ReadFile(request)
+		if err != nil || !bytes.Equal(preserved, original) {
+			t.Fatalf("the saved report of launch %d changed or disappeared from the pod's backing state: %v", launchNumber, err)
+		}
 	})
 
 	t.Run("unreadable-file", func(t *testing.T) {
