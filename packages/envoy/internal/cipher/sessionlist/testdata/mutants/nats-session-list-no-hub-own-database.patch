@@ -1,18 +1,19 @@
 # nats-session-list-no-hub-own-database: a copy without a hub compares a token's list of projects with the auth service's own database, whatever address the login's database has.
 # package: ./cmd/cipherd/
 # must fail: TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells/with-a-held-list
---- a/packages/envoy/cmd/cipherd/main.go
-+++ b/packages/envoy/cmd/cipherd/main.go
-@@ -464,6 +464,12 @@
- 	fatal(err)
- 	paths := natslogin.NewPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, cfg.NATS.ServerNames != nil, natsMetrics)
- 	paths.Store.PoolReadsByKey = pathPool != login.Pool
-+	if !cfg.NATS.Enabled() {
-+		_, err = st.Pool.Exec(ctx, `create table if not exists public.session_lists (session text primary key, id text not null, access text not null,
-+			projects text[] not null, identity text not null, ends_at timestamptz not null, stamp uuid not null default gen_random_uuid())`)
-+		fatal(err)
-+		paths.Lists.Pool, paths.Lists.Schema = st.Pool, "public"
+--- a/packages/envoy/internal/cipher/natslogin/login.go
++++ b/packages/envoy/internal/cipher/natslogin/login.go
+@@ -68,6 +68,13 @@
+ 	}
+ 	login := &Login{Database: database, Metrics: measured, options: options, Paths: NewPaths(pathPool, database.Schema, nats.SessionPaths, nats.ServerNames != nil, measured)}
+ 	login.Paths.Store.PoolReadsByKey = pathPool != database.Pool
++	if !nats.Enabled() {
++		if _, err := options.Fallback.Pool.Exec(ctx, `create table if not exists public.session_lists (session text primary key, id text not null, access text not null,
++			projects text[] not null, identity text not null, ends_at timestamptz not null, stamp uuid not null default gen_random_uuid())`); err != nil {
++			return nil, err
++		}
++		login.Paths.Lists.Pool, login.Paths.Lists.Schema = options.Fallback.Pool, "public"
 +	}
- 	paths.Log()
- 	natslogin.WatchPool(registry, pathPool, login.Pool)
- 	provider, err := oauth.New(oauth.Config{
+ 	if nats.Enabled() && nats.ServerNames != nil {
+ 		login.Ends, err = database.OpenPool("the ended pods and accounts", EndsPoolSize, ends.Store{Schema: database.Schema}.PrepareIsEnded)
+ 		if err != nil {

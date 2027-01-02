@@ -73,10 +73,11 @@ func calloutSettings(nats config.NATSCallout) natscallout.Settings {
 	}
 }
 
-// Start starts the auth service at today's servers, and at the new ones where nats names them. It answers the error of
+// Start starts login at today's servers, and at the new ones where its settings name them. It answers the error of
 // today's first start. answering runs once, as soon as one of the two answers. failed gets an error that today's
 // servers give later. A fault at the new servers is logged and ends nothing.
-func (s *Sets) Start(ctx context.Context, nats config.NATSCallout, deps natscallout.Deps, answering func(), failed func(error)) error {
+func (s *Sets) Start(ctx context.Context, login *Login, deps natscallout.Deps, answering func(), failed func(error)) error {
+	nats := login.options.NATS
 	answering = sync.OnceFunc(answering)
 	service, err := natscallout.Start(ctx, calloutSettings(nats), deps)
 	if err != nil {
