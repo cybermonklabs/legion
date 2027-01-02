@@ -348,7 +348,8 @@ Any other move of a change time, a link that another project or a checkout makes
 The limit that is left: a write, with its times put back, between the look right before the store's link and the link itself.
 The store hands out no bytes that are not those of their digest: an object with other bytes goes to `damaged/` in the store, one line says so, and the unit runs or its result is fetched.
 For a unit that reads such a file, a change time at or after the moment from which the engine watches the unit counts as a change while it ran.
-Where the engine saw the file before that moment, also as the store kept it, and only its change time moved since, the engine reads the file once more: with the bytes that it had then, the record stays complete; with other bytes it does not, and the next run runs the unit again.
+Where the engine saw the file before that moment, also as the store kept it, and only its change time moved since, with more names than it had then, the engine reads the file once more: with the bytes that it had then, the record stays complete; with other bytes it does not, and the next run runs the unit again.
+With as many names as then or fewer, somebody can have put another file there for a while, and the record is not complete either.
 A plug-in that does not wait gets such records too, and its units are not kept; `incremental-engine check` lists them.
 An edit of an output while its own unit runs, before the line, is taken as the unit's result, and each record says so.
 Some file systems give no time to a file without a name, and the store can be on another one; on some the clock moves in steps of 10 ms or more.
@@ -732,7 +733,8 @@ A unit whose own output is still open for writing when it ends runs again, as no
 These are known, and each needs an edit at the moment that is named.
 A unit can then be kept although what it rests on is another thing now.
 
-- A read-only file that is replaced and put back while one unit runs: somebody puts another file that nobody may write at its path, as a hard link, and then the first one again.
+- A read-only file that is replaced and put back while one unit runs, with a new name of it made elsewhere in that time: somebody puts another file at its path, the unit reads that, then the first file comes back, and it has more names than before.
+  With as many names as before or fewer, the unit runs again.
 - A read-only file with more than one hard link that is changed in place: somebody gives it the right to write, writes another text of the same length into it, sets its time back and takes the right away again.
   The engine then takes it for a file that only got another link.
 - Under the recorder, a unit rewrites a file that it also reads, and somebody puts the old text back at most 10 ms after the last call of the unit that changed the file.

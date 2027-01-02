@@ -74,3 +74,57 @@ fn an_object_that_takes_the_place_of_a_file_while_its_unit_runs_keeps_no_unit() 
         assert_eq!(ends["a"], KEPT, "swapped: {is_swapped}: {ends:?}");
     }
 }
+
+/// `b` reads `two`, a link to an object of a cache, and the engine knows that before the run. While `b` runs, somebody puts another
+/// file at `two`, `b` reads that, and then somebody checks out the object of `two` again. The other file is the object of another
+/// version, or a file that anybody may write, put in place by a rename. So `two` is the file of before, with as many names, and only
+/// the time of its last change moved. What `b` made rests on the other file, so the next run starts it.
+#[test]
+fn another_file_at_the_place_of_an_object_while_its_unit_runs_keeps_no_unit() {
+    for other in ["writable", "object"] {
+        let scratch = Scratch::new();
+        for (object, path) in [("1", "one"), ("2", "two")] {
+            let at = format!("cache/{object}");
+            scratch.write(&at, object);
+            fs::set_permissions(scratch.path(&at), fs::Permissions::from_mode(0o444)).unwrap();
+            fs::hard_link(scratch.path(&at), scratch.path(path)).unwrap();
+        }
+        later();
+        let is_first = Cell::new(true);
+        let run = |name: &str| {
+            let is_first = is_first.replace(false);
+            if is_first {
+                later();
+                if other == "object" {
+                    checks_out(&scratch, "1", "two");
+                } else {
+                    scratch.write("next", "mine");
+                    fs::rename(scratch.path("next"), scratch.path("two")).unwrap();
+                }
+            }
+            let read = scratch.read("two");
+            if is_first {
+                later();
+                checks_out(&scratch, "2", "two");
+                later();
+            }
+            scratch.write("out/b", &read);
+            with_path(done(name, vec![Asked::Alone(file("two"))]), "text", "out/b")
+        };
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Asks(_) => value(json!({"asks": [file("two")]})),
+            _ => yes(asked),
+        };
+        let mut plugin = Closures::new(vec![unit("b")], answer, run);
+        let ends = scratch.drive(&mut plugin);
+        assert!(matches!(ends["b"], End::Ran(..)), "UNKNOWN: {ends:?}");
+        assert_ne!(scratch.read("out/b"), "2", "UNKNOWN: the unit did not read the other file");
+        later();
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!(
+            scratch.read("out/b"),
+            scratch.read("two"),
+            "a run from nothing makes this of `two`; {other}: {ends:?}"
+        );
+    }
+}

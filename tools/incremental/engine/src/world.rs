@@ -858,6 +858,9 @@ struct First {
     content: Option<String>,
     /// A later stamp of it with which it was read again and had those bytes still.
     checked: Option<Stamp>,
+    /// How many names each look found, with the time of the last change that the look saw: each name that is made or removed
+    /// moves that time, so the number holds until the next time.
+    names: Vec<((i64, i64), u64)>,
 }
 
 /// The bit of [`Known::may`] for a right that a question can be about ([`Question::May`]).
@@ -3014,15 +3017,24 @@ impl World {
         }
         let mut first = self.first.borrow_mut();
         let content = content.map(str::to_owned);
-        let one = first.entry(path.to_owned()).or_insert(First { stamp: *stamp, links, content: None, checked: None });
+        let one = first.entry(path.to_owned()).or_insert(First {
+            stamp: *stamp,
+            links,
+            content: None,
+            checked: None,
+            names: Vec::new(),
+        });
         one.links = links.max(one.links);
         // What was first seen holds where only the time of a change moved, and the bytes are those of then where they are
         // known both times. Else it is no ground for later.
         let is_other = content.is_some() && one.content.is_some() && content != one.content;
         if !one.stamp.may_hold(stamp, one.links) || is_other {
-            *one = First { stamp: *stamp, links, content, checked: None };
+            *one = First { stamp: *stamp, links, content, checked: None, names: Vec::new() };
         } else if one.content.is_none() && one.stamp == *stamp {
             one.content = content;
+        }
+        if one.names.last().is_none_or(|(changed, _)| *changed != stamp.changed) {
+            one.names.push((stamp.changed, links));
         }
     }
 
@@ -3032,14 +3044,21 @@ impl World {
     /// path moves no more than the time that a link to it moves. Who gives the file the right to write, edits it, sets its times
     /// back and takes the right away moves no more than that either, and after the moment the run can have read either. So the
     /// file is read once more, and holds only with the bytes that it had when it was first seen there: where those are not
-    /// known, it does not hold. Named limit: another object that is put at the path and away again, with the first one back,
-    /// all of it while a unit runs, is not seen.
+    /// known, it does not hold. Who puts another file at the path and the first one back again leaves as many names as there
+    /// were at the moment, and who removes one leaves fewer: so it holds only with more names than a look before the moment
+    /// found, as after a name that was made elsewhere. Named limit: another file that is put at the path and away again, with
+    /// the first one back and a name of it made elsewhere beside that, all of it while a unit runs, is not seen.
     fn held_since(&self, at: &Path, there: &Metadata, moment: SystemTime) -> bool {
         let now = Stamp::of(there);
         let content = {
             let first = self.first.borrow();
             let Some(one) = first.get(at) else { return false };
             if one.stamp.since(moment) || !one.stamp.may_hold(&now, there.nlink().max(one.links)) {
+                return false;
+            }
+            let is_since = |(changed, _): &&((i64, i64), u64)| crate::clock::is_since(*changed, moment);
+            let before = one.names.iter().rev().find(|names| !is_since(names)).map(|(_, names)| *names);
+            if before.is_none_or(|names| there.nlink() <= names) {
                 return false;
             }
             if one.stamp == now || one.checked == Some(now) {
