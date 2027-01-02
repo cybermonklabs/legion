@@ -6,6 +6,6 @@ diff --git a/scripts/e2e/parent-waits.sh b/scripts/e2e/parent-waits.sh
 @@ -156,4 +156,5 @@
  parent_case() {
    local step=$1 title=$2 slug=$3 test=$4 timeout=$5
-+  if [[ $step == closed-root-child ]]; then timeout=1s; fi
++  if [[ $step == closed-root-child ]]; then timeout=100ms; fi
    begin "$step"
    (
