@@ -1,4 +1,4 @@
-package issues
+package plans
 
 import (
 	"fmt"
