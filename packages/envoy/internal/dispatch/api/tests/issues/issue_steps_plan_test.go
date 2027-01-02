@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"reflect"
 	"strings"
@@ -56,15 +57,17 @@ func TestTheStepsOfAnIssueListThePlansTasks(t *testing.T) {
 	}
 
 	apitest.PutPlanRecordOK(t, handler, defaults, uuid.NewString(), apitest.DefaultPlanBody(daemon, 1))
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+defaults+"/steps", nil, "alice")
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+defaults+"/runs", nil, "alice")
 	if got, want := apitest.StepsTasks(apitest.DecodeBody[model.IssueSteps](t, read)), []apitest.StepsTask{{Task: "default", Planned: apitest.NotStarted(apitest.DefaultStepLine...)}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the steps of %s, whose plan node records no needs =\n%+v\nwant\n%+v", defaults, got, want)
 	}
-	if !strings.Contains(read.Body.String(), `"task":"default","needs":null,`) {
+	if !strings.Contains(read.Body.String(), `"task":"default","document":null,"needs":null,`) {
 		t.Fatalf("the steps of %s answer %s, want the default task's needs null: its node recorded none", defaults, read.Body.String())
 	}
-	if body := read.Body.String(); !strings.HasSuffix(strings.TrimSpace(body), `],"steps":[]}]}`) {
-		t.Fatalf("the steps of %s answer %s, want the default task's runs []: none of its steps ran", defaults, body)
+	if runs := apitest.DecodeBody[struct {
+		Runs *[]json.RawMessage `json:"runs"`
+	}](t, read).Runs; runs == nil || len(*runs) != 0 {
+		t.Fatalf("the steps of %s answer %s, want its runs []: no step of it ran", defaults, read.Body.String())
 	}
 
 	later := apitest.StartRun(t, handler, "LEG", none, "y", "implementer", 1, 1, apitest.StepStart.Add(time.Minute))

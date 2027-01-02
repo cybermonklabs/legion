@@ -128,10 +128,7 @@ func TestIssueDependencyReadsKeepNeedsAndDeployedArtifactFields(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	keys := apitest.CreateListedIssues(t, handler, "READREL", 2)
-	patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[0], map[string]any{"needs": []string{keys[1]}}, "alice")
-	if patched.Code != http.StatusOK {
-		t.Fatalf("set needs: %d %s", patched.Code, patched.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, keys[0], map[string]any{"needs": []string{keys[1]}}, "alice")
 	requireNeeds := func(what string, fields map[string]json.RawMessage) {
 		t.Helper()
 		requireIssueWaits(t, what, fields, []string{keys[1]})
@@ -264,10 +261,7 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		t.Fatalf("resolveIssueWaits = %+v, err %v", resolved, err)
 	}
 
-	set := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[0], map[string]any{"blocked_by": []string{keys[1]}}, "alice")
-	if set.Code != http.StatusOK {
-		t.Fatalf("seed blocker: %d %s", set.Code, set.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, keys[0], map[string]any{"blocked_by": []string{keys[1]}}, "alice")
 	nulls := []struct {
 		name string
 		body map[string]any
@@ -309,7 +303,7 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		want       []string
 	}{
 		{"needs:null beside blocked_by [X]", "/api/v2/issues/" + keys[0], map[string]any{"needs": nil, "blocked_by": []string{keys[2]}}, []string{keys[2]}},
-		{"needs [] beside blocked_by [X]", "/api/v1/issues/" + keys[0], map[string]any{"needs": []string{}, "blocked_by": []string{keys[1]}}, []string{}},
+		{"needs [] beside blocked_by [X]", "/api/v2/issues/" + keys[0], map[string]any{"needs": []string{}, "blocked_by": []string{keys[1]}}, []string{}},
 	} {
 		written := apitest.DispatchRequest(t, handler, http.MethodPatch, row.path, row.body, "alice")
 		if written.Code != http.StatusOK {
@@ -318,13 +312,13 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		requireIssueWaits(t, row.path+" "+row.name, apitest.DecodeBody[map[string]json.RawMessage](t, written), row.want)
 	}
 
-	selfLegacy := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[0], map[string]any{"blocked_by": []string{keys[0]}}, "alice")
+	selfLegacy := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+keys[0], map[string]any{"blocked_by": []string{keys[0]}}, "alice")
 	apitest.RequireRefusal(t, "legacy self", selfLegacy, "BLOCKED_BY_INPUT", keys[0]+" cannot be blocked by itself")
-	selfNeeds := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[0], map[string]any{"needs": []string{keys[0]}}, "alice")
+	selfNeeds := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+keys[0], map[string]any{"needs": []string{keys[0]}}, "alice")
 	apitest.RequireRefusal(t, "needs self", selfNeeds, "NEEDS_INPUT", "needs cannot name "+keys[0]+" itself")
-	missingLegacy := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[0], map[string]any{"blocked_by": []string{"SPELL-999"}}, "alice")
+	missingLegacy := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+keys[0], map[string]any{"blocked_by": []string{"SPELL-999"}}, "alice")
 	apitest.RequireRefusal(t, "legacy missing target", missingLegacy, "BLOCKED_BY_INPUT", "blocked_by issue SPELL-999 not found")
-	missingNeeds := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[0], map[string]any{"needs": []string{"SPELL-999"}}, "alice")
+	missingNeeds := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+keys[0], map[string]any{"needs": []string{"SPELL-999"}}, "alice")
 	apitest.RequireRefusal(t, "needs missing target", missingNeeds, "NEEDS_INPUT", "needs issue SPELL-999 not found")
 	tooMany := make([]string, contracts.MaxIssueBlockers+1)
 	for i := range tooMany {
@@ -334,7 +328,7 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		{"blocked_by", "BLOCKED_BY_INPUT"},
 		{"needs", "NEEDS_INPUT"},
 	} {
-		over := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[0], map[string]any{row.field: tooMany}, "alice")
+		over := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+keys[0], map[string]any{row.field: tooMany}, "alice")
 		apitest.RequireRefusal(t, row.field+" cap exceeded", over, row.code, "")
 	}
 	for _, row := range []struct {
@@ -344,13 +338,13 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 	}{
 		{"unknown target", http.MethodPost, "/api/v1/issues", []string{"SPELL-999"}, "BLOCKED_BY_INPUT", "blocked_by issue SPELL-999 not found"},
 		{"unknown target", http.MethodPost, "/api/v2/issues", []string{"SPELL-999"}, "BLOCKED_BY_INPUT", "blocked_by issue SPELL-999 not found"},
-		{"unknown target", http.MethodPatch, "/api/v1/issues/" + keys[0], []string{"SPELL-999"}, "BLOCKED_BY_INPUT", "blocked_by issue SPELL-999 not found"},
+		{"unknown target", http.MethodPatch, "/api/v2/issues/" + keys[0], []string{"SPELL-999"}, "BLOCKED_BY_INPUT", "blocked_by issue SPELL-999 not found"},
 		{"self", http.MethodPatch, "/api/v1/issues/" + keys[0], []string{keys[0]}, "BLOCKED_BY_INPUT", keys[0] + " cannot be blocked by itself"},
 		{"self", http.MethodPatch, "/api/v2/issues/" + keys[0], []string{keys[0]}, "BLOCKED_BY_INPUT", keys[0] + " cannot be blocked by itself"},
-		{"over the cap", http.MethodPost, "/api/v1/issues", tooMany, "BLOCKED_BY_INPUT", "blocked_by is 1 over the"},
+		{"over the cap", http.MethodPost, "/api/v2/issues", tooMany, "BLOCKED_BY_INPUT", "blocked_by is 1 over the"},
 		{"over the cap", http.MethodPatch, "/api/v2/issues/" + keys[0], tooMany, "BLOCKED_BY_INPUT", "blocked_by is 1 over the"},
 		{"no array", http.MethodPost, "/api/v2/issues", "bad", "INVALID_JSON", "blocked_by takes a list, not a string"},
-		{"no array", http.MethodPatch, "/api/v1/issues/" + keys[0], "bad", "INVALID_JSON", "blocked_by takes a list, not a string"},
+		{"no array", http.MethodPatch, "/api/v2/issues/" + keys[0], "bad", "INVALID_JSON", "blocked_by takes a list, not a string"},
 	} {
 		before := apitest.ReadIssue(t, handler, keys[0], "alice")
 		body := map[string]any{"project": "SPELL", "title": "Refused relation write", "force": true, "needs": row.list, "blocked_by": row.list}
@@ -365,9 +359,7 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		}
 		requireIssueWaits(t, path+" one list under both names", apitest.DecodeBody[map[string]json.RawMessage](t, both), []string{keys[2]})
 	}
-	if link := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[1], map[string]any{"blocked_by": []string{keys[0]}}, "alice"); link.Code != http.StatusOK {
-		t.Fatalf("link for cycle: %d %s", link.Code, link.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, keys[1], map[string]any{"blocked_by": []string{keys[0]}}, "alice")
 	cycleV1 := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[0], map[string]any{"blocked_by": []string{keys[1]}}, "alice")
 	if cycleV1.Code != http.StatusConflict || !strings.Contains(cycleV1.Body.String(), "DEPENDENCY_CYCLE") ||
 		!strings.Contains(cycleV1.Body.String(), keys[0]+" would wait on itself through blocked_by and parent links") {
@@ -394,7 +386,7 @@ func TestPredecessorShapedDependencySQLStaysConsistentWithStaleTuple(t *testing.
 
 	readCountAndBlocks := func(key string) (int, []string) {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"?include=referenced_by_count,blocks", nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("read %s: %d %s", key, response.Code, response.Body.String())
 		}
@@ -472,13 +464,15 @@ func TestPredecessorShapedDependencySQLStaysConsistentWithStaleTuple(t *testing.
 				expectedEdge = 1
 				expectedBlocks = []string{subject}
 			}
-			refsResp := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/references?to=dispatch://"+target+"&kind=blocked_by", nil, "alice")
+			refsResp := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/references?to=dispatch://"+target+"&kind=blocked_by&limit=200", nil, "alice")
 			if refsResp.Code != http.StatusOK {
 				t.Fatalf("%s references %s: %d %s", phase, target, refsResp.Code, refsResp.Body.String())
 			}
-			edges := apitest.DecodeBody[struct {
-				Edges []json.RawMessage `json:"edges"`
-			}](t, refsResp).Edges
+			page := apitest.DecodeBody[core.PageForTest[json.RawMessage]](t, refsResp)
+			if page.Total != len(page.Items) {
+				t.Fatalf("%s %s returned %d of %d blocked_by edges", phase, target, len(page.Items), page.Total)
+			}
+			edges := page.Items
 			if len(edges) != expectedEdge {
 				t.Fatalf("%s %s blocked_by edges = %d, want %d", phase, target, len(edges), expectedEdge)
 			}
@@ -490,7 +484,7 @@ func TestPredecessorShapedDependencySQLStaysConsistentWithStaleTuple(t *testing.
 				t.Fatalf("%s %s blocks = %v, want %v", phase, target, gotBlocks, expectedBlocks)
 			}
 		}
-		retitle := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+subject, map[string]any{"title": "After " + phase}, "alice")
+		retitle := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+subject, map[string]any{"title": "After " + phase}, "alice")
 		if retitle.Code != http.StatusOK {
 			t.Fatalf("%s retitle: %d %s", phase, retitle.Code, retitle.Body.String())
 		}
@@ -513,10 +507,7 @@ func TestPredecessorShapedDependencySQLStaysConsistentWithStaleTuple(t *testing.
 	}
 	assertViews("predecessor-remove", []string{})
 
-	currentPatch := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+subject, map[string]any{"needs": []string{targets[1]}}, "alice")
-	if currentPatch.Code != http.StatusOK {
-		t.Fatalf("dependency patch: %d %s", currentPatch.Code, currentPatch.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, subject, map[string]any{"needs": []string{targets[1]}}, "alice")
 	assertViews("current-patch", []string{targets[1]})
 }
 
@@ -539,9 +530,11 @@ func TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy(t *testing
 	}
 	s := &api.ServerForTest{Server: &core.Server{}}
 	response := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/OLD-1/status-change", nil)
+	request := httptest.NewRequest(http.MethodPatch, "/api/v2/issues/OLD-1", nil)
 	route := core.NewRecoverableWriteForTest(core.RecoverableWriteFieldsForTest{Replay: api.ServerReplayStatusChangeFuncForTest(s)}).On(s.Server)
-	core.KeyedRouteReplayForTest(core.RecoveryRouteKeyedForTest(&route))(response, request, *core.NewHeldRequestKeyForTest(core.HeldRequestKeyFieldsForTest{Recovery: point}), nil)
+	api.WithAPIVersionForTest(core.ApiV2ForTest, func(w http.ResponseWriter, r *http.Request) {
+		core.KeyedRouteReplayForTest(core.RecoveryRouteKeyedForTest(&route))(w, r, *core.NewHeldRequestKeyForTest(core.HeldRequestKeyFieldsForTest{Recovery: point}), nil)
+	})(response, request)
 	if response.Code != http.StatusOK {
 		t.Fatalf("replay = %d %s, want 200", response.Code, response.Body.String())
 	}
@@ -560,8 +553,18 @@ func TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy(t *testing
 	}
 	requireIssueWaits(t, "the replayed OLD-2 entry", answer.Changed[0].Issue, []string{"OLD-9"})
 	requireIssueWaits(t, "the replayed OLD-1 entry", answer.Changed[1].Issue, []string{"OLD-8", "OLD-9"})
-	for _, issue := range []map[string]json.RawMessage{answer.Issue, answer.Changed[0].Issue, answer.Changed[1].Issue} {
-		issuestest.RequireNoIssueEligibility(t, "the replayed v1 status change", issue)
+	for _, replayed := range []struct {
+		key   string
+		issue map[string]json.RawMessage
+	}{{"OLD-1", answer.Issue}, {"OLD-2", answer.Changed[0].Issue}, {"OLD-1", answer.Changed[1].Issue}} {
+		issue := replayed.issue
+		if string(issue["key"]) != fmt.Sprintf("%q", replayed.key) {
+			t.Errorf("the replayed status change answers the issue %s, want %s", issue["key"], replayed.key)
+		}
+		if string(issue["eligible"]) != "false" || string(issue["unmet_blockers"]) != string(issue["blocked_by"]) {
+			t.Errorf("the replayed status change answers %s with eligible %s and unmet_blockers %s, want false and its blockers %s",
+				issue["key"], issue["eligible"], issue["unmet_blockers"], issue["blocked_by"])
+		}
 	}
 }
 

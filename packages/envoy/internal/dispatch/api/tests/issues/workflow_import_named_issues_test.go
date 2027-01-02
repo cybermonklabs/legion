@@ -60,7 +60,7 @@ func TestATaskImportChecksTheIssuesItsTasksName(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			_, request := taskImportBase(t, tour, core.ApiRouteForTest{})
 			parent := request.Path["key"]
-			child := apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create the child", apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues",
+			child := apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create the child", apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues",
 				map[string]any{"project": core.LegionProjectOfForTest(parent), "title": "The delegated work", "parent": parent}, "alice"), http.StatusCreated)).Key
 			body := request.Body.(map[string]any)
 			body["plan"].(map[string]any)["tasks"], body["attempts"] = test.tasks(child), []any{}

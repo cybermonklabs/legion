@@ -59,15 +59,14 @@ func chosenLabelAsk(t *testing.T) (http.Handler, string, string) {
 func TestEveryReadOfAnAnswerCarriesTheTreeOfEachLabelItChose(t *testing.T) {
 	t.Parallel()
 	handler, issueKey, askID := chosenLabelAsk(t)
-	node, _ := testserver.ReadOpenAPITree(t)
-	document, _ := node.(map[string]any)
+	documents := readOpenAPIDocuments(t)
 
 	for _, test := range []struct{ name, pattern, target, answer string }{
 		{"the caller's answer history, the current answer", "/api/v1/me/answers", "/api/v1/me/answers",
 			"rows.0.answer"},
 		{"the caller's answer history, an answer that chose a renamed option", "/api/v1/me/answers",
 			"/api/v1/me/answers", "rows.1.answer"},
-		{"one ask's earlier answer", "/api/v1/asks/{id}", "/api/v1/asks/" + askID, "answers.0"},
+		{"one ask's earlier answer", "/api/v2/asks/{id}", "/api/v2/asks/" + askID + "?include=thread", "thread.answers.0"},
 		{"one ask's current answer in its thread", "/api/v1/asks/{id}", "/api/v1/asks/" + askID, "answers.1"},
 		{"one ask's own answer", "/api/v1/asks/{id}", "/api/v1/asks/" + askID, "ask.answer"},
 		{"the issue's ask list", "/api/v1/issues/{key}/asks", "/api/v1/issues/" + issueKey + "/asks",
@@ -75,7 +74,7 @@ func TestEveryReadOfAnAnswerCarriesTheTreeOfEachLabelItChose(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			requireChosenLabelTrees(t, handler, test.target, test.answer)
-			apitest.RequireTreeInAnswerSchema(t, document, test.pattern, test.answer+".selected_trees.0")
+			apitest.RequireTreeInAnswerSchema(t, documents.of(t, test.pattern), test.pattern, test.answer+".selected_trees.0")
 		})
 	}
 
@@ -92,7 +91,7 @@ func TestEveryReadOfAnAnswerCarriesTheTreeOfEachLabelItChose(t *testing.T) {
 			t.Fatalf("GET %s answered no hit of ask %s: %v", target, askID, hits)
 		}
 		requireChosenLabelTrees(t, handler, target, "results."+strconv.Itoa(at)+".ask.answer")
-		apitest.RequireTreeInAnswerSchema(t, document, "/api/v1/search", "results.0.ask.answer.selected_trees.0")
+		apitest.RequireTreeInAnswerSchema(t, documents.of(t, "/api/v1/search"), "/api/v1/search", "results.0.ask.answer.selected_trees.0")
 	})
 }
 

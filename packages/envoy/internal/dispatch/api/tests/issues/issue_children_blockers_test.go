@@ -65,11 +65,11 @@ func TestIssueChildrenCarryEachBlockersTitleAndStatus(t *testing.T) {
 	first := apitest.CreateAtCutIssue(t, handler, "CBLK", "Blocker B", nil)
 	second := apitest.CreateAtCutIssue(t, handler, "CBLK", "Blocker C", nil)
 	empty := apitest.CreateAtCutIssue(t, handler, "CBLK", "Child E", map[string]any{"parent": root})
-	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+second, map[string]any{"status": "done"}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+first, map[string]any{"status": "todo"}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"blocked_by": []string{second, first}}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+second, map[string]any{"status": "done"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+first, map[string]any{"status": "todo"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"blocked_by": []string{second, first}}, "alice")
 
-	target := "/api/v1/issues/" + root
+	target := "/api/v2/issues/" + root + "?include=children"
 	blocked := readChildBlockers(t, handler, target, child)
 	if blocked.Title != "Child A" || !reflect.DeepEqual(blocked.Needs, []string{first, second}) {
 		t.Errorf("child's title and needs = %q, %v; want Child A and [%s %s]", blocked.Title, blocked.Needs, first, second)
@@ -88,13 +88,13 @@ func TestIssueChildrenBlockersAtACutReadTheCut(t *testing.T) {
 	root := apitest.CreateAtCutIssue(t, handler, "CBCT", "Root", nil)
 	child := apitest.CreateAtCutIssue(t, handler, "CBCT", "Child", map[string]any{"parent": root})
 	blocker := apitest.CreateAtCutIssue(t, handler, "CBCT", "Old blocker title", nil)
-	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+blocker, map[string]any{"status": "todo"}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"blocked_by": []string{blocker}}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+blocker, map[string]any{"status": "todo"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"blocked_by": []string{blocker}}, "alice")
 	cut := apitest.CutAfterSettling(t, database, settle)
-	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+blocker, map[string]any{"title": "New blocker title", "status": "done"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+blocker, map[string]any{"title": "New blocker title", "status": "done"}, "alice")
 	settle()
 
-	target := "/api/v1/issues/" + root
+	target := "/api/v2/issues/" + root + "?include=children"
 	requireChildBlockers(t, readChildBlockers(t, handler, target, child), []childBlockerAnswer{
 		{Key: blocker, Title: "New blocker title", Status: "done"},
 	})
