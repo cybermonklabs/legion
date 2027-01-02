@@ -10,7 +10,7 @@ import (
 
 // Claim gives by the role, or says who holds it.
 func (e *Engine) Claim(ctx context.Context, by rolelease.Caller, ask native.RoleClaimRequest) native.RoleClaimAnswer {
-	answer, err := e.claim(ctx, by, ask)
+	answer, err := afterStop(ctx, e, func() (native.RoleClaimAnswer, error) { return e.claim(ctx, by, ask) })
 	if err != nil {
 		return native.RoleClaimAnswer{Result: native.RoleClaimResultUnavailable, RetryAfterMs: e.later(ctx, native.RoleCallVerbClaim, ask.Role, err)}
 	}
@@ -28,7 +28,7 @@ func (e *Engine) claim(ctx context.Context, by rolelease.Caller, ask native.Role
 	}
 	defer end()
 	for range writeTries {
-		f, revision, err := e.read(ctx, group, role)
+		f, revision, seen, err := e.read(ctx, rolelease.ActClaim, group, role)
 		if err != nil {
 			return native.RoleClaimAnswer{}, err
 		}
@@ -42,6 +42,7 @@ func (e *Engine) claim(ctx context.Context, by rolelease.Caller, ask native.Role
 				continue
 			}
 		}
+		stands := f.Lease
 		if next := decision.Next; next != nil {
 			landed, err := e.writeLease(ctx, *next, revision)
 			if err != nil {
@@ -51,8 +52,21 @@ func (e *Engine) claim(ctx context.Context, by rolelease.Caller, ask native.Role
 				continue
 			}
 			e.changed(ctx, f.Lease, *next)
+			stands = *next
 		}
-		return decision.Answer, nil
+		again := false
+		switch decision.Answer.Result {
+		case native.RoleClaimResultHeld:
+			again, err = e.look(ctx, rolelease.ActClaim, seen, stands, decision.Next != nil)
+		case native.RoleClaimResultRefused:
+			_, err = e.goesOn(ctx, rolelease.ActAnswer, seen)
+		}
+		if err != nil {
+			return native.RoleClaimAnswer{}, err
+		}
+		if !again {
+			return decision.Answer, nil
+		}
 	}
 	return native.RoleClaimAnswer{}, errContended
 }
@@ -73,7 +87,7 @@ func (e *Engine) changed(ctx context.Context, before, after rolelease.Lease) {
 
 // Release gives a role up at once, or hands it back.
 func (e *Engine) Release(ctx context.Context, by rolelease.Caller, ask native.RoleReleaseRequest) native.RoleEndAnswer {
-	answer, err := e.release(ctx, by, ask)
+	answer, err := afterStop(ctx, e, func() (native.RoleEndAnswer, error) { return e.release(ctx, by, ask) })
 	if err != nil {
 		return native.RoleEndAnswer{Result: native.RoleEndResultUnavailable, RetryAfterMs: e.later(ctx, native.RoleCallVerbRelease, ask.Role, err)}
 	}
@@ -91,20 +105,28 @@ func (e *Engine) release(ctx context.Context, by rolelease.Caller, ask native.Ro
 	}
 	defer end()
 	for range writeTries {
-		f, revision, err := e.read(ctx, group, role)
+		f, revision, seen, err := e.read(ctx, rolelease.ActRelease, group, role)
 		if err != nil {
 			return native.RoleEndAnswer{}, err
 		}
 		decision := rolelease.Release(f, by, ask.HolderEpoch, ask.Mode)
 		if decision.Next == nil {
-			return decision.Answer, nil
+			_, err := e.goesOn(ctx, rolelease.ActAnswer, seen)
+			return decision.Answer, err
 		}
 		landed, err := e.writeLease(ctx, *decision.Next, revision)
 		if err != nil {
 			return native.RoleEndAnswer{}, err
 		}
-		if landed {
-			e.changed(ctx, f.Lease, *decision.Next)
+		if !landed {
+			continue
+		}
+		e.changed(ctx, f.Lease, *decision.Next)
+		again, err := e.look(ctx, rolelease.ActRelease, seen, *decision.Next, true)
+		if err != nil {
+			return native.RoleEndAnswer{}, err
+		}
+		if !again {
 			return decision.Answer, nil
 		}
 	}
@@ -113,7 +135,7 @@ func (e *Engine) release(ctx context.Context, by rolelease.Caller, ask native.Ro
 
 // ReadHolder says who holds a role. It is ErrListenerServes if a listener has to say it.
 func (e *Engine) ReadHolder(ctx context.Context, by rolelease.Caller, ask native.RoleLeaseReadRequest) (native.RoleLeaseRead, error) {
-	answer, err := e.readHolder(ctx, by, ask)
+	answer, err := afterStop(ctx, e, func() (native.RoleLeaseRead, error) { return e.readHolder(ctx, by, ask) })
 	switch {
 	case errors.Is(err, ErrListenerServes):
 		return native.RoleLeaseRead{}, ErrListenerServes
@@ -133,7 +155,7 @@ func (e *Engine) readHolder(ctx context.Context, by rolelease.Caller, ask native
 		return native.RoleLeaseRead{}, err
 	}
 	defer end()
-	f, _, err := e.read(ctx, group, role)
+	f, _, _, err := e.read(ctx, rolelease.ActReadHolder, group, role)
 	if err != nil {
 		return native.RoleLeaseRead{}, err
 	}
