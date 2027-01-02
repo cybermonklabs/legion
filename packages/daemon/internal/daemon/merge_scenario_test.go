@@ -647,6 +647,11 @@ func (s *mergeScenario) protectedMerge(merger attestationTask, head string, pull
 		receipt, refused = merger.send(t, s.client, facts)
 		return refused == nil || !strings.Contains(refused.Error(), "has not verified the reviewed component content")
 	}) || refused != nil {
+		for line := range strings.Lines(s.r.dispatch.output.String()) {
+			if strings.Contains(line, "WARN") || strings.Contains(line, "ERROR") {
+				t.Logf("dispatch: %s", strings.TrimSpace(line))
+			}
+		}
 		t.Fatalf("the merger's report of the protected merge %s of #%d: %v", merge, pull, refused)
 	}
 	if kept, err := s.client.RunReportReceipt(t.Context(), merger.worker.issue, merger.start.Run, receipt.ID); err != nil || kept.ID != receipt.ID || !kept.Facts.SameAs(facts) {
