@@ -20,6 +20,10 @@ For these it also reads the tool calls in the log of the agent's pod, and it pri
 For an agent that failed it also prints UNKNOWN when the logs do not show that its last turn had ended.
 For the others it gives only the turns that the daemon wrote, also where there are none, because who stopped them is known.
 
+A change of `acp_roles` holds for an agent's next start, so an agent that began before the move can work on the older way for hours.
+`stops` names each such agent that had a turn after its role's move and that did not end or start again since, and the result is UNKNOWN until it does.
+An agent of the older way that had no turn since the move is in neither report.
+
 The older way stopped an agent that left messages unread, at the latest about seven minutes after the first one.
 So for each project the check wants one agent that left a message unread in a turn for ten minutes and then finished the turn.
 Give an agent a task with one tool call of 12 minutes, send it a message just after the call starts, and name both with `--unread <claim>@<time of the message>`.
