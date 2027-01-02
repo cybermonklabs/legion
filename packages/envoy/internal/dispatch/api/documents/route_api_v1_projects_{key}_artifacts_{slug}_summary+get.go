@@ -10,6 +10,7 @@ import (
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/projects/{key}/artifacts/{slug}/summary",
+	Ended:       routing.EndedV1,
 	Caller:      routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:       routing.SightPath,
 	Description: "What a reference to a project document shows, read without its versions: {id, project, slug, name, kind, latest_version}, the slug or unambiguous filename resolved as the project document read resolves it (404 ARTIFACT_NOT_FOUND, 400 ARTIFACT_REFERENCE_AMBIGUOUS).",

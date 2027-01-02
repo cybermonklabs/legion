@@ -12,6 +12,7 @@ import (
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/artifacts/{id}/versions/{number}",
+	Ended:   routing.EndedV1,
 	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:   routing.SightPath,
 	Description: "One version of a document, a file or an image. A named or settled document version answers as JSON; a file or an image version answers its bytes under its own content type, with Content-Disposition: attachment naming the artifact's name and -v<number> before the extension for an older version (report-v2.pdf). Successful answers carry Cache-Control: private, no-cache so each use revalidates the request's caller. With ?download=true every kind answers Content-Disposition: attachment with that name, and a document answers its Markdown as text/markdown, its name ending in .md when the stored name has no Markdown extension. {number} is a version from 1 to 2147483647 (the largest the store holds), and any other is 400 INVALID_VERSION. A version's author carries proven: true only when the credential of every write that author made to the version proved it. With ?blocks=true a document version's JSON carries that version's typed blocks, each under the id its opening line writes, with byte ranges into the markdown of the same answer: the version as this build renders it." +

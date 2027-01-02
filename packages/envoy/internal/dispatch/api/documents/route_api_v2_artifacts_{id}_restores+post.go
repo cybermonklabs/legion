@@ -12,7 +12,7 @@ import (
 
 var RoutePostArtifactsIdRestores = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Ended: routing.EndedBoth, Caller: routing.Caller{Kind: routing.CallerSignedIn},
 		Sight: routing.SightPath,
 		Description: "Restore a deleted document {actor?}. This Dispatch does not restore documents yet: every restore is " +
 			"409 RESTORE_NOT_AVAILABLE, a live document's included, and changes no mark, ask, version or event. A " +

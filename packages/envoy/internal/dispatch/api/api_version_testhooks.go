@@ -42,6 +42,7 @@ func (mux servedMux) serveTests(pattern string, handler http.Handler) {
 }
 
 func answerEnded(w http.ResponseWriter, r *http.Request) {
+	testcall.Note(r)
 	code := apicode.APIV1Ended
 	if routing.UnderV2(r.URL.Path) {
 		code = apicode.APIRouteEnded

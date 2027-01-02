@@ -45,7 +45,7 @@ func TestTheRegistryKeepsTodaysSchemas(t *testing.T) {
 			operations = append(operations, binding.Facts())
 		}
 	}
-	for _, difference := range differencesFromEmitted(t, api.OpenAPIRoutesForTest(core.ApiV2), operations) {
+	for _, difference := range differencesFromEmitted(t, api.OpenAPIRoutesForTest(core.ApiV2, apptest.Composed(false)), operations) {
 		t.Error(difference)
 	}
 }
@@ -76,7 +76,7 @@ func TestAListedModuleNeedsNoRow(t *testing.T) {
 	for index, facts := range operations {
 		operations[index].ServedBefore = facts.Ref != scratchops.CreateTint.Ref()
 	}
-	for _, difference := range differencesFromEmitted(t, api.OpenAPIRoutesForTest(core.ApiV2), operations) {
+	for _, difference := range differencesFromEmitted(t, api.OpenAPIRoutesForTest(core.ApiV2, apptest.Composed(false)), operations) {
 		t.Error(difference)
 	}
 }

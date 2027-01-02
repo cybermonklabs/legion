@@ -2,7 +2,7 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "testcall",
-    srcs = ["testcall.go"],
+    srcs = ["rehearsal.go", "testcall.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/testcall",
     visibility = ["//packages/envoy:__subpackages__"],
 )

@@ -1,3 +1,4 @@
+import { readFileSync, rmSync } from "node:fs";
 import { test as base } from "@playwright/test";
 
 import * as api from "./api";
@@ -58,6 +59,13 @@ export const test = base.extend<DispatchOptions & DispatchFixtures, DispatchWork
       const before = blockStateCalls;
       if (!seededByBlock) await resetDatabase();
       await use(undefined);
+      const notes = `${process.env.TEST_TMPDIR ?? "/work/tmp"}/rehearsal-410.log`;
+      try {
+        for (const line of readFileSync(notes, "utf8").split("\n")) {
+          if (line !== "") console.log(`${line} test=${testInfo.file.split("/e2e/").at(-1)}:${testInfo.line}`);
+        }
+        rmSync(notes);
+      } catch {}
       if (testInfo.status !== testInfo.expectedStatus) return;
       if (seededByBlock && blockStateCalls === before) {
         throw new Error(
@@ -74,6 +82,12 @@ export const test = base.extend<DispatchOptions & DispatchFixtures, DispatchWork
   ],
   context: async ({ context, conversation, signedIn, freshDatabase: _resetFirst }, use) => {
     markTestCalls(context.request);
+    context.on("response", (response) => {
+      if (response.status() !== 410 || !response.url().includes("/api/")) return;
+      const at = base.info();
+      const path = response.url().replace(/^https?:\/\/[^/]+/, "");
+      console.log(`REHEARSAL-PAGE ${response.request().method()} ${path} test=${at.file.split("/e2e/").at(-1)}:${at.line} ${at.title}`);
+    });
     if (signedIn !== false) {
       await signIn(context, signedIn, { conversation });
     }
