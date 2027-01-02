@@ -331,6 +331,9 @@ _LIMIT_PEAK = ["TestTheOpenDocumentsOfThreePeaksFitTheLimit"]
 _FOLD_HEAP = ["TestTheChargeOfAFoldedDocumentCoversItsHeap"]
 
 # keep
+_NESTED_HEAP = ["TestTheChargeOfNestedAndMarkedDocumentsCoversTheirHeap"]
+
+# keep
 _EDIT_REBUILD = [
     "TestACatchUpPastTheDecodeCapIsRefusedWithoutChangingHistory",
     "TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision",
@@ -1125,7 +1128,7 @@ go_test(
     race = "on",  # keep
     race_memory_limit_kb = 8388608,  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 61,  # keep
+    shards = 59,  # keep
     tags = [
         "resources:memory:3900",
     ],  # keep
@@ -1595,6 +1598,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_FOLD_HEAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_nested_heap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_NESTED_HEAP),
         "-test.v",
     ],
     deadline = 60,

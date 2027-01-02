@@ -522,7 +522,8 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		l.claude = claudeInputs{legion: r.tools.Legion, session: claudelaunch.NewSessionID(), mcp: string(mcp),
 			servers: claudelaunch.MCPServers(claudeBun, claudePluginDir, rolestart.ClaudeConfigDir(slot))}
 		if spec.ResumeSessionFile != "" {
-			session, err := claudelaunch.ResumeSession(rolestart.ClaudeConfigDir(slot), spec.ResumeSessionFile)
+			l.spec.ResumeSessionFile = claudelaunch.RecordedTranscript(spec.ResumeSessionFile, spec.ResumeSessionID)
+			session, err := claudelaunch.ResumeSession(rolestart.ClaudeConfigDir(slot), l.spec.ResumeSessionFile)
 			if err != nil {
 				return launch{}, refuse("%v", err)
 			}

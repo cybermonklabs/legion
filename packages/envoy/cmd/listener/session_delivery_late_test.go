@@ -700,6 +700,40 @@ func TestASessionUsesAnEarlierConsumerOfAnotherCallWhileItsOwnCreateIsUnderWay(t
 	}
 }
 
+func TestARegistrationServedByAnotherCallsConsumerTellsItsGapWhileItsOwnCreateIsUnderWay(t *testing.T) {
+	t.Parallel()
+	c := startCutOffCreate(t, "ses_other_call_gap", true, nil)
+	c.makeAt(t, c.asked)
+	c.serve(openKnownSessionsOn(t, c.harness.client.Conn, time.Now))
+	register := func(delivery listenerwire.SubscribeDelivery) (raw string, gap bool, key *listenerwire.GapKey) {
+		t.Helper()
+		delivery.Consumer, delivery.Epoch, delivery.ConfirmsGap = true, "epoch-2", true
+		answered := c.subscribe(t, string(mustJSON(t, listenerwire.SubscribeRequest{SessionID: c.sessionID, SelfSubscribed: true, Topics: []string{}, Delivery: &delivery})))
+		if !c.deps.consumers.consumers.CreateUnderWay(c.sessionID) || slices.ContainsFunc(answered.Warnings, warnsStarting) {
+			t.Fatalf("control: the registration of %s answered %s, want one that uses the other call's consumer while its own create is under way", c.sessionID, answered.raw)
+		}
+		var answer listenerwire.SubscribeResponse
+		if err := json.Unmarshal([]byte(answered.raw), &answer); err != nil {
+			t.Fatalf("decode the answer %s: %v", answered.raw, err)
+		}
+		return answered.raw, *answer.Delivery.Gap, answer.Delivery.GapKey
+	}
+	first, _ := c.streamSeqs(t)
+	front, read := session.ExpiryKey{StreamID: session.FrontKeyStream(c.streamID), Sequence: max(first, 2) - 1}, uint64(1)
+
+	raw, gap, key := register(listenerwire.SubscribeDelivery{Resume: &listenerwire.SubscribeResume{StreamID: "a-stream-before-this-one", Seq: &read}})
+	if !gap || key == nil || session.ExpiryKey(*key) != front {
+		t.Errorf("the answer to a session that comes back from another stream is %s, want a gap under %+v", raw, front)
+	}
+	confirmed := listenerwire.GapKey(front)
+	if raw, gap, key := register(listenerwire.SubscribeDelivery{ConfirmedGap: &confirmed}); gap || key != nil {
+		t.Errorf("the answer to the confirmation tells a gap again: %s", raw)
+	}
+	if record, _ := c.deps.known.Get(c.sessionID); !record.Expiry.HasConfirmed(front) {
+		t.Errorf("the record holds %+v, want the confirmation of %+v", record.Expiry, front)
+	}
+}
+
 func (c *cutOffCreate) moveTakesItsStart(t *testing.T) {
 	t.Helper()
 	consumers := c.deps.consumers.consumers
