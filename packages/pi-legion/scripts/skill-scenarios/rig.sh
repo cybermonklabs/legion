@@ -3024,10 +3024,9 @@ controller_plugin_inventory() {
 controller_session() {
   local fixture=$R/fixture.json project port proxy_url rpc_reports_activity=0 rpc_controller_started_ms=''
   local rpc_controller_start='' rpc_card_wakes=$R/card-wake.jsonl
-  local rpc_session rpc_claim_role rpc_claim_url rpc_claim_token_file launcher_socket legion_binary
+  local rpc_session='' rpc_claim_role rpc_claim_url rpc_claim_token_file launcher_socket legion_binary
   local timeout_seconds=${SKILL_SCENARIOS_TIMEOUT:-1500}
   project=$(jq -er .project "$fixture")
-  rpc_session=$(cat /proc/sys/kernel/random/uuid)
   rpc_claim_role=legion-${project,,}-controller
   rpc_claim_url=$(service_value ENVOY_URL)
   rpc_claim_token_file=$(service_value ENVOY_TOKEN_FILE)
@@ -3040,7 +3039,7 @@ controller_session() {
     "$bun_bin" "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$evidence/dispatch-proxy.jsonl" \
     --writes "$work/services/dispatch-token" "$R/dispatch-writes.jsonl"
   start_listening launcher "$timeout_seconds" "the launcher stand-in to listen" '^listening on (.+)$' launcher_socket \
-    "$bun_bin" "$here/launcher-standin.ts" "$rpc_session" "$R/state"
+    "$bun_bin" "$here/launcher-standin.ts" "$R/session-id" "$R/state"
   base_env "$R/bin" "$R/tmp"
   standins controller
   pod_standins credentials

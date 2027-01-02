@@ -1,21 +1,25 @@
 #!/usr/bin/env bun
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { LAUNCHER_VERSION, type LauncherAgentIdentity } from "@legion/contracts/launcher";
 
-const [session, saved] = Bun.argv.slice(2);
-if (!session || !saved) {
-  console.error("usage: bun launcher-standin.ts <session> <saved directory>");
+const [sessionFile, saved] = Bun.argv.slice(2);
+if (!sessionFile || !saved) {
+  console.error("usage: bun launcher-standin.ts <session id file> <saved directory>");
   process.exit(2);
 }
 
-const agent = { state: "ok", role: "controller", session, saved } as const;
-
-function answer(line: string): LauncherAgentIdentity | { id: string; state: "refused" } {
-  const request = JSON.parse(line) as { v: number; id: string; kind: string };
-  return request.v === LAUNCHER_VERSION && request.kind === "agent"
-    ? { id: request.id, ...agent }
-    : { id: request.id, state: "refused" };
+function answer(
+  line: string,
+  file: string,
+  state: string
+): LauncherAgentIdentity | { id: string; state: "refused" } {
+  const { v, id, kind } = JSON.parse(line) as { v: number; id: string; kind: string };
+  if (v !== LAUNCHER_VERSION || kind !== "agent" || !existsSync(file)) {
+    return { id, state: "refused" };
+  }
+  const session = readFileSync(file, "utf8").trim();
+  return { id, state: "ok", role: "controller", session, saved: state };
 }
 
 const dir = mkdtempSync("/tmp/rig-launcher.");
@@ -32,7 +36,7 @@ Bun.listen<{ read: string }>({
     data(socket, chunk) {
       const lines = (socket.data.read + chunk.toString()).split("\n");
       socket.data.read = lines.pop() ?? "";
-      for (const line of lines) socket.write(`${JSON.stringify(answer(line))}\n`);
+      for (const line of lines) socket.write(`${JSON.stringify(answer(line, sessionFile, saved))}\n`);
     },
   },
 });

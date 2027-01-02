@@ -446,7 +446,12 @@ function scoredControllerRun(work: string, env: Record<string, string> = {}) {
   const name = "controller-p0-claude-tick-1";
   const run = path.join(work, "maps", "runs", name);
   const read = (file: string) => readFileSync(path.join(run, file), "utf8");
-  const why = existsSync(path.join(run, "rig-error.txt")) ? read("rig-error.txt") : "";
+  const why = existsSync(path.join(run, "rig-error.txt"))
+    ? ["rig-error.txt", "omp-stderr.txt"]
+        .filter((file) => existsSync(path.join(run, file)))
+        .map((file) => read(file).slice(-4_000))
+        .join("\n")
+    : "";
   expect({ failed: why, missingRun: output.includes(`${name} (`) ? "" : output }).toEqual({
     failed: "",
     missingRun: "",
