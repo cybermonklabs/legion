@@ -119,12 +119,6 @@ func (s WorkingCopyStart) Prepare(ctx context.Context, run func(args ...string) 
 	}
 	base := s.Base
 	fallback := at == "" && base != ""
-	if fallback {
-		base, at, err = fallbackStartTip(inGit, startRef)
-		if err != nil {
-			return StartedAt{}, err
-		}
-	}
 	if at == "" {
 		return StartedAt{}, fmt.Errorf("origin has no %s to start %s from", startRef, ref)
 	}
