@@ -370,38 +370,54 @@ func (s *runServer) launch(t *testing.T, env ...string) {
 	if !strings.Contains(server.output.String(), "decides with a measured decision model") {
 		t.Fatalf("the server does not decide with the fake decision model, so its planner does not run:\n%s", server.outputTail())
 	}
+	s.targets = make([]createdIssue, s.seed.targets)
+	failures := make([]error, s.seed.targets)
+	ctx, name := testwait.Context(t), t.Name()
+	var creating sync.WaitGroup
 	for index := range s.seed.targets {
-		issue := server.createIssue(t, fmt.Sprintf("Harbour target %d", index), s.spec())
-		s.memory.waitForSettled(t, issue.PrimaryArtifactID)
-		s.targets = append(s.targets, issue)
-		if _, err := s.memory.database.Pool.Exec(t.Context(), `insert into comments (issue_key, author, body, created_at)
-			select $1, '{"kind":"user","id":"bob"}', 'Remark ' || n || ' on the harbour hull.', now() - ($2 - n) * interval '1 second'
-			from generate_series(1, $2) n`, issue.Key, s.seed.comments); err != nil {
-			t.Fatalf("seed the comments of %s: %v", issue.Key, err)
-		}
-		if s.seed.events > 0 {
-			s.seedEvents(t, issue.Key)
-		}
+		creating.Go(func() { s.targets[index], failures[index] = s.createTarget(ctx, name, index) })
+	}
+	creating.Wait()
+	if err := errors.Join(failures...); err != nil {
+		t.Fatal(err)
 	}
 	s.settle(t)
 }
 
-func (s *runServer) seedEvents(t *testing.T, key string) {
-	t.Helper()
+// createTarget creates target index, its spec settled, with its comments and events. The server
+// creates the targets of a launch at once, as it creates the issues of people who file them at
+// once, so that the launch waits out each spec's settlement once and not once per target.
+func (s *runServer) createTarget(ctx context.Context, testName string, index int) (createdIssue, error) {
+	issue, err := s.tryCreateIssue(fmt.Sprintf("Harbour target %d", index), s.spec())
+	if err != nil {
+		return createdIssue{}, err
+	}
+	if err := s.memory.tryWaitForSettled(ctx, testName, issue.PrimaryArtifactID); err != nil {
+		return createdIssue{}, err
+	}
 	pool := s.memory.database.Pool
-	if _, err := pool.Exec(t.Context(), `with added as (
+	if _, err := pool.Exec(ctx, `insert into comments (issue_key, author, body, created_at)
+		select $1, '{"kind":"user","id":"bob"}', 'Remark ' || n || ' on the harbour hull.', now() - ($2 - n) * interval '1 second'
+		from generate_series(1, $2) n`, issue.Key, s.seed.comments); err != nil {
+		return createdIssue{}, fmt.Errorf("seed the comments of %s: %w", issue.Key, err)
+	}
+	if s.seed.events == 0 {
+		return issue, nil
+	}
+	if _, err := pool.Exec(ctx, `with added as (
 			insert into events (issue_key, seq, type, actor, payload, notify)
 			select $1, top.seq + n, first.type, first.actor, first.payload, false
 			from (select type, actor, payload from events where issue_key = $1 order by seq limit 1) first,
 				(select max(seq) seq from events where issue_key = $1) top, generate_series(1, $2) n
 			returning id
 		)
-		insert into event_delivery_state (id, published_at) select id, now() from added`, key, s.seed.events); err != nil {
-		t.Fatalf("seed the events of %s: %v", key, err)
+		insert into event_delivery_state (id, published_at) select id, now() from added`, issue.Key, s.seed.events); err != nil {
+		return createdIssue{}, fmt.Errorf("seed the events of %s: %w", issue.Key, err)
 	}
-	if _, err := pool.Exec(t.Context(), `update issues set last_seq = (select max(seq) from events where issue_key = $1) where key = $1`, key); err != nil {
-		t.Fatalf("move the event sequence of %s past its seeded events: %v", key, err)
+	if _, err := pool.Exec(ctx, `update issues set last_seq = (select max(seq) from events where issue_key = $1) where key = $1`, issue.Key); err != nil {
+		return createdIssue{}, fmt.Errorf("move the event sequence of %s past its seeded events: %w", issue.Key, err)
 	}
+	return issue, nil
 }
 
 func (s *runServer) readEvents(key string) (int, error) {

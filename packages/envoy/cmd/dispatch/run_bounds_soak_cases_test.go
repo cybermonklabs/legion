@@ -8,13 +8,17 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type soakCase string
@@ -70,13 +74,30 @@ func newSoakDriver(t *testing.T, s *runServer) *soakDriver {
 	t.Helper()
 	d := &soakDriver{s: s, approvals: map[string]createdIssue{}, runs: map[string]*soakRun{}, next: map[string]int{},
 		approving: map[string]bool{}, ended: map[soakCase]int{}, reasons: map[soakCase]map[string]int{}}
+	titles, specs := []string{"Harbour large target"}, []string{runBoundsMarker + "0 " + runBoundsProse(soakLargeSpec)}
 	for _, login := range runBoundsPeople {
-		issue := s.createIssue(t, "Harbour approval target of "+login, s.spec())
-		s.memory.waitForSettled(t, issue.PrimaryArtifactID)
-		d.approvals[login] = issue
+		titles, specs = append(titles, "Harbour approval target of "+login), append(specs, s.spec())
 	}
-	d.large = s.createIssue(t, "Harbour large target", runBoundsMarker+"0 "+runBoundsProse(soakLargeSpec))
-	s.memory.waitForSettled(t, d.large.PrimaryArtifactID)
+	issues := make([]createdIssue, len(titles))
+	failures := make([]error, len(titles))
+	ctx, name := testwait.Context(t), t.Name()
+	var creating sync.WaitGroup
+	for index := range titles {
+		creating.Go(func() {
+			issues[index], failures[index] = s.tryCreateIssue(titles[index], specs[index])
+			if failures[index] == nil {
+				failures[index] = s.memory.tryWaitForSettled(ctx, name, issues[index].PrimaryArtifactID)
+			}
+		})
+	}
+	creating.Wait()
+	if err := errors.Join(failures...); err != nil {
+		t.Fatal(err)
+	}
+	d.large = issues[0]
+	for index, login := range runBoundsPeople {
+		d.approvals[login] = issues[index+1]
+	}
 	return d
 }
 

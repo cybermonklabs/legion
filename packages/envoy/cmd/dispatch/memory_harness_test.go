@@ -1058,16 +1058,27 @@ type createdIssue struct {
 
 func (p *memoryServer) createIssue(t *testing.T, title, spec string) createdIssue {
 	t.Helper()
-	body, err := json.Marshal(map[string]any{"project": "MEM", "title": title, "spec": spec, "force": true})
+	issue, err := p.tryCreateIssue(title, spec)
 	if err != nil {
-		t.Fatalf("encode the issue: %v", err)
-	}
-	created := p.send(t, http.MethodPost, "/api/v1/issues", "application/json", bytes.NewReader(body), http.Header{"X-Dispatch-User": {"alice"}})
-	var issue createdIssue
-	if created.status != http.StatusCreated || json.Unmarshal(created.body, &issue) != nil || issue.PrimaryArtifactID == "" {
-		t.Fatalf("create the issue %q: status %d body %.300s", title, created.status, created.body)
+		t.Fatal(err)
 	}
 	return issue
+}
+
+func (p *memoryServer) tryCreateIssue(title, spec string) (createdIssue, error) {
+	body, err := json.Marshal(map[string]any{"project": "MEM", "title": title, "spec": spec, "force": true})
+	if err != nil {
+		return createdIssue{}, fmt.Errorf("encode the issue: %w", err)
+	}
+	created, err := p.trySend(http.MethodPost, "/api/v1/issues", "application/json", bytes.NewReader(body), http.Header{"X-Dispatch-User": {"alice"}})
+	if err != nil {
+		return createdIssue{}, err
+	}
+	var issue createdIssue
+	if created.status != http.StatusCreated || json.Unmarshal(created.body, &issue) != nil || issue.PrimaryArtifactID == "" {
+		return createdIssue{}, fmt.Errorf("create the issue %q: status %d body %.300s", title, created.status, created.body)
+	}
+	return issue, nil
 }
 
 func (p *memoryServer) edit(t *testing.T, artifactID string, op map[string]any) response {
