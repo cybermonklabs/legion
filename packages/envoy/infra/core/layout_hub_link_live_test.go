@@ -171,8 +171,7 @@ func TestTheMirrorsFillThroughTheHubLink(t *testing.T) {
 		sides = append(sides, &rigStatic{name: "new-" + m.account, account: m.account, grant: everything})
 	}
 	newServer := startLinkServer(t, "new-hub", withStatic(t, newHub.render(t), sides...))
-	callout := newHub.startCallout(t, []string{newServer.srv.ClientURL()}, "released")
-	defer callout.stop(t)
+	inLog, inReceipts := connectStatic(t, newServer.srv.ClientURL(), sides[0]), connectStatic(t, newServer.srv.ClientURL(), sides[1])
 
 	oldHub.auth.Link = &core.HubLink{NewServers: net.JoinHostPort(newServer.host, strconv.Itoa(natslayout.HubLinkPort))}
 	linked := withStatic(t, oldHub.render(t), admin, limited)
@@ -186,6 +185,7 @@ func TestTheMirrorsFillThroughTheHubLink(t *testing.T) {
 	require.NoError(t, oldServer.reload(t, linked))
 
 	body := func(n int) []byte { return []byte(strconv.Itoa(n) + strings.Repeat(".", 48<<10)) }
+	streams[0].operator, streams[1].operator = rigJetStream(t, inLog.Conn), rigJetStream(t, inReceipts.Conn)
 	for _, m := range streams {
 		m.old, err = oldJS.CreateStream(rigContext(t), jetstream.StreamConfig{Name: m.stream, Subjects: []string{m.subject}, Storage: jetstream.FileStorage})
 		require.NoError(t, err)
@@ -195,9 +195,6 @@ func TestTheMirrorsFillThroughTheHubLink(t *testing.T) {
 		}
 		require.NoError(t, m.old.Purge(rigContext(t), jetstream.WithPurgeSequence(6)))
 		require.NoError(t, m.old.DeleteMsg(rigContext(t), 50))
-		operator, err := service(t, newServer.srv.ClientURL(), natsgrant.KindOperator, natslayout.OperatorUser(m.account), "")
-		require.NoError(t, err)
-		m.operator = rigJetStream(t, operator.Conn)
 		m.startMirror(t, newServer)
 		for n := range 50 {
 			_, err := oldJS.Publish(rigContext(t), m.subject, body(150+n))
@@ -209,7 +206,6 @@ func TestTheMirrorsFillThroughTheHubLink(t *testing.T) {
 	}
 
 	log, receipts := streams[0], streams[1]
-	inLog, inReceipts := connectStatic(t, newServer.srv.ClientURL(), sides[0]), connectStatic(t, newServer.srv.ClientURL(), sides[1])
 	before := log.last(t)
 	for _, call := range []string{"INFO", "STREAM.DELETE." + log.stream, "STREAM.PURGE." + log.stream, "STREAM.INFO." + log.stream, "STREAM.MSG.GET." + log.stream, "CONSUMER.CREATE." + receipts.stream} {
 		requireNoRespondersTo(t, inLog.Conn, natslayout.OldHubAPI+"."+call, nil)

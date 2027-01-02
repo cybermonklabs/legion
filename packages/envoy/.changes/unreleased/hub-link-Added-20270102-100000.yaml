@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Two sets of NATS servers can be linked while Envoy's message log moves from one to the other. The
+  input `hubLink` of a clustered hub makes one side of the link: the old servers open it and sign in
+  with a key. It carries the calls that make and end the copies of the moved stores, and their
+  messages. Nothing else crosses. `hubLink` is taken away again once the log has moved.
+time: 2027-01-02T10:00:00Z
+custom:
+    Issue: INFRA-7055
