@@ -1,0 +1,76 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "degraded": {
+      "description": "Why the answer is less than a whole search.",
+      "type": "string"
+    },
+    "filters": {
+      "$ref": "#/components/schemas/HitFilters",
+      "description": "What the search was narrowed by."
+    },
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/SearchResult"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "next": {
+      "description": "The address of the next page, to be sent as it stands, or null on the last page.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "offset": {
+      "description": "How many hits stand before this page.",
+      "type": "integer"
+    },
+    "query": {
+      "$ref": "#/components/schemas/SearchQueryReading",
+      "description": "How q was read."
+    },
+    "reachable": {
+      "description": "How many of the matches the pages reach, with each issue that stands above its own document.",
+      "type": "integer"
+    },
+    "rerank_fallback": {
+      "description": "Why the reranker did not order the hits.",
+      "enum": [
+        "timed_out",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "search_id": {
+      "description": "The record of this search.",
+      "type": "string"
+    },
+    "took_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "total": {
+      "description": "How many items match, of those that the caller may see.",
+      "type": "integer"
+    },
+    "total_capped": {
+      "description": "More items may match than total says.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "items",
+    "total",
+    "next",
+    "offset",
+    "reachable",
+    "took_ms",
+    "query",
+    "filters"
+  ],
+  "type": "object"
+}
