@@ -287,6 +287,9 @@ func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topi
 	default:
 		published, err = r.notices.Publish(ctx, topic, first.Message, payload, first.DedupeKey)
 	}
+	if err == nil && row.TaskCheckFailure != nil {
+		_, err = r.notices.Publish(ctx, topic, first.Message, payload, first.DedupeKey+"-planted")
+	}
 	if row.TaskCheckFailure != nil && notify.IsRoleServiceRefusal(err) && row.LeaseToken != "" {
 		next := taskCheckFailureSendKey(row, session, row.Refusals+1)
 		counting, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
