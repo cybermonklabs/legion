@@ -1,5 +1,5 @@
+import type { DispatchEvent, DisplayTree } from "@legion/contracts";
 import { Fragment, type ReactNode } from "react";
-import type { DispatchEvent, DisplayTree } from "../../api/types";
 import { AgentName, type AgentPart, askResolutionParts } from "../refs/AgentName";
 import { askResolutionReason } from "../refs/actor";
 import { MarkdownBody } from "../refs/MarkdownBody";
