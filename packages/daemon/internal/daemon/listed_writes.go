@@ -266,6 +266,10 @@ func (w *workflowRuntime) todoOutdatesStops(recorded record.Issue, events []json
 		if stoppedBy != "" {
 			continue
 		}
+		if root && head.Type == "issue.closed" {
+			status = record.DoneStatus
+			continue
+		}
 		if root && head.Type == "issue.updated" {
 			fact, _, err := intake.DecodeDispatchEvent(w.dispatchProject, recorded.Key, raw)
 			if err != nil {

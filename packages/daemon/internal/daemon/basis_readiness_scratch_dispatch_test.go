@@ -216,16 +216,22 @@ func basisDispatchEventHandled(t *testing.T, natsURL, project, issue string, eve
 	}
 	subject := dispatchSubject(project+"."+issue, event.Type)
 	var sequence uint64
+	next := uint64(1)
 	testwait.Eventually(t, fmt.Sprintf("Dispatch event %s on %s", event.factID(), subject), func() bool {
-		message, err := stream.GetLastMsgForSubject(ctx, subject)
-		var envelope struct {
-			EventID string `json:"event_id"`
+		for {
+			message, err := stream.GetMsg(ctx, next, jetstream.WithGetMsgSubject(subject))
+			if err != nil {
+				return false
+			}
+			var envelope struct {
+				EventID string `json:"event_id"`
+			}
+			if json.Unmarshal(message.Data, &envelope) == nil && envelope.EventID == event.factID() {
+				sequence = message.Sequence
+				return true
+			}
+			next = message.Sequence + 1
 		}
-		if err != nil || json.Unmarshal(message.Data, &envelope) != nil || envelope.EventID != event.factID() {
-			return false
-		}
-		sequence = message.Sequence
-		return true
 	})
 	dispatchHandled(t, js, project, sequence)
 }

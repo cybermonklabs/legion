@@ -203,6 +203,27 @@ func TestAListingTodoOutdatesAStopBeforeItOnlyWithTheAuthorityToResumeIt(t *test
 	}
 }
 
+func TestAListingTreatsReopeningAClosedRootIntoBacklogAsAnotherStop(t *testing.T) {
+	t.Parallel()
+	const root = nativeReadmitKey
+	recorded := record.Issue{Key: root, Tree: root, Project: "LEGION", Phase: phase.Done,
+		Status: "backlog", DispatchStatus: "backlog", LastDispatchSeq: 1, HandedOver: true}
+	log := []json.RawMessage{
+		issueEvent(root, 2, "issue.closed", nativeReadmitPerson,
+			map[string]any{"key": root, "status": record.DoneStatus, "labels": []string{dispatch.LegionLabel}}),
+		nativeStatusMove(root, 3, nativeReadmitPerson, "backlog", map[string]any{"changed": []string{"status", "closed_at"}}),
+		nativeStatusMove(root, 4, nativeReadmitController, "todo", nativeReadmitControllerFields()),
+	}
+	w := &workflowRuntime{dispatchProject: "LEGION"}
+	if allowed, err := w.todoOutdatesStops(recorded, log, 4); err != nil || allowed {
+		t.Fatalf("the controller's Todo after a close and a new park outruns the stop = %t, error = %v", allowed, err)
+	}
+	log[2] = nativeStatusMove(root, 4, nativeReadmitPerson, "todo", nil)
+	if allowed, err := w.todoOutdatesStops(recorded, log, 4); err != nil || !allowed {
+		t.Fatalf("the person's Todo after a close and a new park resumes the root = %t, error = %v", allowed, err)
+	}
+}
+
 // TestAListingWithholdsNoRunningRootOutsideVerificationForAMoveProof: listingReadmits decides
 // whether the native listing (reconcileTaskAdmission) holds a root's todo until its event log
 // proves the move back to todo, and withholds the listing otherwise. The task admission attaches a

@@ -205,7 +205,7 @@ func TestParkedRootKeepsCustodyThroughApprovalAnswerAndSessionTodo(t *testing.T)
 		t.Fatalf("the architect got %+v, want the original review of %s version %d at %s by user:smoke, sequence %d",
 			got, root.PrimaryArtifactID, review.Version, review.CreatedAt, approved.Seq)
 	}
-	r.applied(todo)
+	basisDispatchEventHandled(t, r.scratch.natsURL, r.cfg.Project, root.Key, todo)
 	for _, event := range []scratchEvent{approved, answered, todo} {
 		if _, err := r.apply(ctx, "dispatch", event.factID(), readFact(event)); err != nil {
 			t.Fatalf("replay Dispatch event %s: %v", event.factID(), err)
