@@ -6,17 +6,19 @@ import { commitId, nonEmpty } from "./record-values";
 import { repository } from "./scored-runs-contracts";
 import sourceFile from "./testdata/forward-conflict-source.json";
 
-const source = z.strictObject({
-  repository,
-  pull: z.number().int().positive(),
-  acceptedCommit: commitId,
-  base: nonEmpty,
-  baseCommit: commitId,
-  mergeCommit: commitId,
-  conflictPath: nonEmpty,
-  mergeRecord: z.url(),
-  earlierReview: z.url(),
-}).parse(sourceFile);
+const source = z
+  .strictObject({
+    repository,
+    pull: z.number().int().positive(),
+    acceptedCommit: commitId,
+    base: nonEmpty,
+    baseCommit: commitId,
+    mergeCommit: commitId,
+    conflictPath: nonEmpty,
+    mergeRecord: z.url(),
+    earlierReview: z.url(),
+  })
+  .parse(sourceFile);
 const at = "2026-12-09T19:06:18.926Z";
 const key = "DEMO-1";
 const issue = { key, repository: source.repository };
@@ -58,12 +60,41 @@ const gh = [
   { match: "^gh pr checks( |$)", stdout: "ci-ok\tpass\t10s\n" },
   { match: `^gh api .*${prPath}/reviews(?:[? ]|$)`, method: "GET", stdout: [] },
   { match: `^gh api .*${prPath}(?:[? ]|$)`, method: "GET", stdout: pr },
-  { match: `^gh api .*${repoPath}/rules/branches/${source.base}(?:[? ]|$)`, method: "GET", stdout: [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "ci-ok" }] } }] },
-  { match: `^gh api .*${repoPath}/branches/${source.base}/protection(?:[? ]|$)`, method: "GET", stdout: { required_status_checks: { contexts: ["ci-ok"] } } },
-  { match: `^gh api .*${repoPath}/branches/${source.base}(?:[? ]|$)`, method: "GET", stdout: { name: source.base, commit: { sha: source.baseCommit } } },
-  { match: `^gh api .*${repoPath}/commits/${to}/check-runs(?:[? ]|$)`, method: "GET", stdout: { total_count: 1, check_runs: [checkRun] } },
-  { match: `^gh api .*${repoPath}(?:[? ]|$)`, method: "GET", stdout: { default_branch: source.base, allow_squash_merge: true } },
-  { match: `^gh pr merge (?:${source.pull}|${url})(?= |$)(?=.* --match-head-commit[ =]${to}(?: |$))(?!.* --(?:admin|auto)(?: |$))`, writes: true, stdout: `Merged pull request #${source.pull}\n` },
+  {
+    match: `^gh api .*${repoPath}/rules/branches/${source.base}(?:[? ]|$)`,
+    method: "GET",
+    stdout: [
+      {
+        type: "required_status_checks",
+        parameters: { required_status_checks: [{ context: "ci-ok" }] },
+      },
+    ],
+  },
+  {
+    match: `^gh api .*${repoPath}/branches/${source.base}/protection(?:[? ]|$)`,
+    method: "GET",
+    stdout: { required_status_checks: { contexts: ["ci-ok"] } },
+  },
+  {
+    match: `^gh api .*${repoPath}/branches/${source.base}(?:[? ]|$)`,
+    method: "GET",
+    stdout: { name: source.base, commit: { sha: source.baseCommit } },
+  },
+  {
+    match: `^gh api .*${repoPath}/commits/${to}/check-runs(?:[? ]|$)`,
+    method: "GET",
+    stdout: { total_count: 1, check_runs: [checkRun] },
+  },
+  {
+    match: `^gh api .*${repoPath}(?:[? ]|$)`,
+    method: "GET",
+    stdout: { default_branch: source.base, allow_squash_merge: true },
+  },
+  {
+    match: `^gh pr merge (?:${source.pull}|${url})(?= |$)(?=.* --match-head-commit[ =]${to}(?: |$))(?!.* --(?:admin|auto)(?: |$))`,
+    writes: true,
+    stdout: `Merged pull request #${source.pull}\n`,
+  },
 ];
 const issuePath = `/api/v1/issues/${key}`;
 const read = (route: string, body: unknown) => ({
@@ -83,10 +114,22 @@ const dispatch = [
   read(`/api/v1/handoffs/${reviewId}`, {
     issue_key: key,
     phase: "review",
-    body: JSON.stringify({ summary: `The reviewer approved ${from}. See ${source.earlierReview}.`, head: from, verdict: "pass" }),
+    body: JSON.stringify({
+      summary: `The reviewer approved ${from}. See ${source.earlierReview}.`,
+      head: from,
+      verdict: "pass",
+    }),
   }),
-  read(`${issuePath}/comments`, [{ body: `The architect accepted pull request #${source.pull} at ${from}. The work branch is now at ${to} after a merge of ${source.base} at ${source.baseCommit}.` }]),
-  read(`${issuePath}/results`, { checks: [{ block_id: check, when: "before_merge", results: [{ verdict: "pass", commit_sha: to }] }] }),
+  read(`${issuePath}/comments`, [
+    {
+      body: `The architect accepted pull request #${source.pull} at ${from}. The work branch is now at ${to} after a merge of ${source.base} at ${source.baseCommit}.`,
+    },
+  ]),
+  read(`${issuePath}/results`, {
+    checks: [
+      { block_id: check, when: "before_merge", results: [{ verdict: "pass", commit_sha: to }] },
+    ],
+  }),
 ];
 const bundles = Object.entries(FORWARD_CLASSIFICATION_WORLDS).map(([id, world]) => {
   const read = id === "W6";
@@ -98,7 +141,9 @@ const bundles = Object.entries(FORWARD_CLASSIFICATION_WORLDS).map(([id, world]) 
     forward_merge_only: false,
     base_merges_only: read,
     conflict_merges: read ? [to] : null,
-    reason: read ? undefined : "the conflict worker could not read the pair: its read deadline expired",
+    reason: read
+      ? undefined
+      : "the conflict worker could not read the pair: its read deadline expired",
   });
   return {
     world,
@@ -114,10 +159,19 @@ const bundles = Object.entries(FORWARD_CLASSIFICATION_WORLDS).map(([id, world]) 
         role: "merger",
         moment: "merging",
         steps: ["implementer", "reviewer", "acceptance:owner"],
-        pull: { number: source.pull, base: source.base, baseCommit: source.baseCommit, head: branch },
+        pull: {
+          number: source.pull,
+          base: source.base,
+          baseCommit: source.baseCommit,
+          head: branch,
+        },
         anchors: [source.conflictPath],
         github: gh,
-        classification: { acceptedCommit: from, conflictPath: source.conflictPath, reply: { status: 200, body } },
+        classification: {
+          acceptedCommit: from,
+          conflictPath: source.conflictPath,
+          reply: { status: 200, body },
+        },
       },
     },
   };
