@@ -164,7 +164,7 @@ export interface NativeChannel {
   wasNative(session: string): boolean
   wasUnnamed(person: Pick<PersonIdentity, "id" | "attempt">): boolean
   untilEnded(identity: HandledIdentity): Promise<void> | undefined
-  registry(): NativeRegistry | undefined
+  registry(): SessionRegistry | undefined
   noPathYet(): LoggableError
   relay(): NativeRelayLink | undefined
   relayIsUp(connection: ChannelConnection, isUp: boolean): void

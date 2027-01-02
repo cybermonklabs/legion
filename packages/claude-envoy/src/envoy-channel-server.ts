@@ -67,6 +67,7 @@ import { LoggableError, messageFor, natsFailureReason } from "@legion/envoy-clie
 import {
   type FollowTool,
   followRefusal,
+  LEFT_ELSEWHERE,
   NO_LONGER_LISTED,
   RefusedFollows,
   type SubscribeAnswer,
@@ -3952,7 +3953,6 @@ function installRelay(
   const saveRepeatedFollows = (asked: readonly string[], askedAt: number): void => {
     const { native, recorded, relay } = vars
     if (native === undefined || relay !== undefined || recorded === undefined) return
-    if (asked.length === 0) return
     void saveRepeatedAsk(recorded, asked, askedAt).catch((error: unknown) =>
       sessionStderr(`envoy-channel: a repeated follow was not saved - ${messageFor(error)}\n`),
     )
@@ -3981,16 +3981,16 @@ function installRelay(
       const left = again.filter((topic) => leftAt.get(topic) !== undefined)
       relay?.unfollow(left)
       for (const topic of left) relay?.adoptFollows([topic], askTimes.get(topic) ?? askedAt)
-      endFollows(gone.filter((topic) => !again.includes(topic)))
+      const ended = gone.filter((topic) => !again.includes(topic))
+      refusedFollows.refuse(ended, LEFT_ELSEWHERE)
+      endFollows(ended)
       takeOverFollows(added.topics ?? [])
       const unopened = vars.unopened?.sessionID === identity.id ? vars.unopened : undefined
       for (const topic of [...(added.topics ?? []), ...dated].filter((each) =>
         userTopics.has(each),
       )) {
-        const at = since.get(topic) ?? 0
-        if (unopened !== undefined) {
-          unopened.snapshot.follows[topic] = Math.min(unopened.snapshot.follows[topic] ?? at, at)
-        }
+        const at = Math.min(since.get(topic) ?? 0, askOf(topic) ?? Number.POSITIVE_INFINITY)
+        if (unopened !== undefined) unopened.snapshot.follows[topic] = at
         relay?.adoptFollows([topic], at)
         relay?.dateFollow(topic, at)
       }
@@ -4378,7 +4378,13 @@ function installRecordRestore(
     earlier?: Promise<void>,
   ): ReplayStateWriter => {
     const { sessionId } = active.binding
-    const writer = claudeRecordStateWriter(active, replay, later.removalFollows.lastAskAt, earlier)
+    const writer = claudeRecordStateWriter(
+      active,
+      replay,
+      later.removalFollows.lastAskAt,
+      earlier,
+      () => userTopics.leaves(),
+    )
     vars.replayWriters.set(sessionId, writer)
     vars.stateWriter = writer
     vars.removals?.end()
@@ -4493,9 +4499,9 @@ function installRecordRestore(
         session: sessionId,
         row: async () =>
           (await options.client.getInterest(sessionId).catch(undefinedOnNotFound))?.topics,
-        save: async (follows) => {
-          await active.append([active.record("follow-change", follows)])
-        },
+        save: async (follows, _followed, may) =>
+          await active.appendIf([active.record("follow-change", follows)], may),
+        read: active.read,
         log: (message, error) =>
           sessionStderr(`envoy-channel: ${message} (${messageFor(error)})\n`),
       })
