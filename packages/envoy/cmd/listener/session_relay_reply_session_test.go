@@ -833,7 +833,7 @@ func TestALedgerThatFailsLeavesTheMessageToTheConsumerAndSaysWhy(t *testing.T) {
 	repeated := func(t *testing.T, ledger *dedupe.KV, seq uint64, acker bus.SessionAcker) bool {
 		t.Helper()
 		relays := relaysOver(ledger)
-		return relays.answeredBefore(run, relays.messageHeld(run, "test-stream", seq), bus.SessionMessage{StreamSeq: seq, Delivered: 2, SessionAcker: acker}, bus.SessionConsumerStart{})
+		return relays.answeredBefore(run, relays.messageHeld(run, "test-stream", seq), bus.SessionMessage{StreamSeq: seq, Delivered: 2, SessionAcker: acker}, bus.SessionConsumerStart{}, nil)
 	}
 
 	t.Run("a done the ledger refuses is acknowledged all the same", func(t *testing.T) {
@@ -910,7 +910,7 @@ func TestAWithheldDoneIsNotTakenAsAnsweredByALaterRelay(t *testing.T) {
 			relays.onReply(reply)
 			testwait.Returns(t, "the done's ledger write and acknowledgement", relays.lines.Wait)
 			record.expiry.progress.Take(session.ExpiryCandidate{StreamID: "test-stream", Sequence: row.seq}, 2)
-			again := relays.answeredBefore(run, relays.messageHeld(run, "test-stream", row.seq), bus.SessionMessage{StreamSeq: row.seq, ConsumerSeq: 2, Delivered: 2, SessionAcker: repeat}, bus.SessionConsumerStart{})
+			again := relays.answeredBefore(run, relays.messageHeld(run, "test-stream", row.seq), bus.SessionMessage{StreamSeq: row.seq, ConsumerSeq: 2, Delivered: 2, SessionAcker: repeat}, bus.SessionConsumerStart{}, nil)
 			waits := relays.expiryWaits(sessionID, session.ExpiryKey{StreamID: "test-stream", Sequence: row.seq})
 			if acker.acks.Load() != 1 || again == row.withheld || repeat.acks.Load() != map[bool]int32{true: 0, false: 1}[row.withheld] || waits != row.withheld {
 				t.Fatalf("the done was acknowledged %d times; its repeat was taken as answered %t, acknowledged %d times and waits in the relay's expiry progress %t; want one acknowledgement, and the repeat answered, acknowledged and let go only for a done that was not withheld",
@@ -965,6 +965,62 @@ func TestARepeatTheLedgerHoldsAnsweredIsAcknowledgedWithTheServersConfirmation(t
 		}
 		return
 	}
+}
+
+type heldAnswerRead struct {
+	natsgo.KeyValue
+	key            *atomic.Pointer[string]
+	began, release chan struct{}
+	once           *sync.Once
+}
+
+func (kv heldAnswerRead) Get(key string) (natsgo.KeyValueEntry, error) {
+	if held := kv.key.Load(); held != nil && *held == key {
+		kv.once.Do(func() { close(kv.began) })
+		<-kv.release
+	}
+	return kv.KeyValue.Get(key)
+}
+
+func TestARelayWhoseTermEndsWhileItReadsTheLedgerLeavesTheAnsweredRepeatUnacknowledged(t *testing.T) {
+	t.Parallel()
+	state := leaseBucket(t)
+	held := heldAnswerRead{KeyValue: state.Legacy(), key: &atomic.Pointer[string]{}, began: make(chan struct{}), release: make(chan struct{}), once: &sync.Once{}}
+	release := sync.OnceFunc(func() { close(held.release) })
+	ledger := dedupe.NewKV(func() bus.KeyValue { return bus.NewKeyValue(held, state.WatchHandle(), state.Streams()) },
+		dedupe.KVConfig{Durable: bus.ListenerDurable("test-machine"), Boot: "0123456789abcdef", TakeoverAfter: time.Hour})
+	rig := newRelayRigPatient(t, func(m *sessionRelays) { m.nakDelay, m.cfg.ledger = 20*time.Millisecond, ledger })
+	t.Cleanup(release)
+	sessionID := "ses_ledger_term_end_" + id.New()
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	stored, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	frame := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{frame}, stored)
+	answerKey := relayAnswerKey(frame.msg.Header.Get(bus.RelayHeaderStreamID), seq, frameStoredAt(t, frame))
+	if err := ledger.Answered(answerKey, sessionID); err != nil {
+		t.Fatalf("record in the ledger that %s answered message %d: %v", sessionID, seq, err)
+	}
+	ledgerKey := ledger.Key(answerKey, sessionID)
+	held.key.Store(&ledgerKey)
+	standIn.reply(frame, bus.RelayReplyReceived)
+	standIn.reply(frame, bus.RelayReplyNak)
+	testwait.Receive(t, "the relay's ledger read for the message's second delivery", held.began)
+	rig.relays.clearOwned(nil)
+	release()
+	waitFor(t, "the relay to settle the repeat it read from the ledger", func() bool {
+		logs := rig.harness.logs.String()
+		return strings.Contains(logs, relayAnsweredBeforeUnacked) || strings.Contains(logs, relayAnsweredBeforeLine)
+	})
+	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
+	if err != nil {
+		t.Fatalf("read the consumer of %s: %v", sessionID, err)
+	}
+	if info.AckFloor.Stream >= seq || info.NumAckPending != 1 {
+		t.Fatalf("the consumer's ack floor is %d with %d messages awaiting an ack, want message %d unacknowledged: the relay's term ended while it read the ledger, so it owns the consumer no more",
+			info.AckFloor.Stream, info.NumAckPending, seq)
+	}
+	rig.requireOneLogLine(t, "WARN", relayAnsweredBeforeUnacked, sessionID, map[string]any{"stream_seq": seq, "error": bus.ErrSessionConsumerBound.Error()})
 }
 
 type armedAnswerCreate struct {

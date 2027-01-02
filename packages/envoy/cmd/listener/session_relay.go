@@ -3143,7 +3143,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			m.refuse(run, streamID, msg, "", rules.reason, m.acknowledgeWithheld(sessionID, streamID, msg, rules), held)
 			return readyFrame{}, false
 		}
-		if m.answersRepeat(run, held, raw) || m.answeredBefore(run, held, raw, start) {
+		if m.answersRepeat(run, held, raw) || m.answeredBefore(run, held, raw, start, bound) {
 			return readyFrame{}, false
 		}
 		if lane := m.laneVerdict(ctx, sessionID, msg); lane.action != framePass {

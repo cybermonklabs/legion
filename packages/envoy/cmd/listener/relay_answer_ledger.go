@@ -74,7 +74,7 @@ func (m *sessionRelays) awaitDoneAcks(stop context.Context, run *relayRun) bool 
 	}
 }
 
-func (m *sessionRelays) answeredBefore(run *relayRun, held relayHeldMessage, msg bus.SessionMessage, start bus.SessionConsumerStart) bool {
+func (m *sessionRelays) answeredBefore(run *relayRun, held relayHeldMessage, msg bus.SessionMessage, start bus.SessionConsumerStart, bound bus.ConsumerBound) bool {
 	ledger := m.answerLedger()
 	if ledger == nil || msg.Delivered <= 1 && msg.StreamSeq > start.PriorDelivered {
 		return false
@@ -89,11 +89,16 @@ func (m *sessionRelays) answeredBefore(run *relayRun, held relayHeldMessage, msg
 	if !answered {
 		return false
 	}
+	acker := termAcker{SessionAcker: msg.SessionAcker, bound: bound}
+	attrs := []slog.Attr{slog.String("session_id", run.sessionID), slog.Uint64("stream_seq", msg.StreamSeq), slog.Uint64("delivered", msg.Delivered)}
+	if !acker.holds() {
+		m.logger.Warn(relayAnsweredBeforeUnacked, append(attrs, slog.String("error", bus.ErrSessionConsumerBound.Error()))...)
+		return true
+	}
 	key := session.ExpiryKey{StreamID: streamID, Sequence: msg.StreamSeq}
 	m.expiryWithheld(run.sessionID, key, msg.ConsumerSeq)
 	m.repeatAnswered(run.sessionID, key)
-	attrs := []slog.Attr{slog.String("session_id", run.sessionID), slog.Uint64("stream_seq", msg.StreamSeq), slog.Uint64("delivered", msg.Delivered)}
-	if err := ackAnswered(msg.SessionAcker); err != nil {
+	if err := acker.ackSync(); err != nil {
 		m.logger.Warn(relayAnsweredBeforeUnacked, append(attrs, slog.String("error", err.Error()))...)
 		return true
 	}
