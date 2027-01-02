@@ -219,7 +219,7 @@ type dependencyWakeRig struct {
 func newDependencyWakeRig(t *testing.T, publisher dependencyPublisher) *dependencyWakeRig {
 	t.Helper()
 	natsURL := testnats.URL(t)
-	github := blockersGitHub(t)
+	github := blockersGitHubWithDelivery(t, true)
 	r := &dependencyWakeRig{t: t, publisher: publisher, recorder: newDispatchRecorder(t), trace: &intakeTrace{}}
 	options := scratchDispatchOptions{natsURL: natsURL, github: github, env: []string{"DISPATCH_PROOF_ORIGINS=" + r.recorder.url}}
 	if publisher.earlier {
