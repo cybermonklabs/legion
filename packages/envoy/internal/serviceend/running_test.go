@@ -149,14 +149,18 @@ func TestAnEndLeavesAnAnswerThatItsHandlerHasFinished(t *testing.T) {
 
 func TestAnEndStopsAHandlerWhoseRequestBodyIsUnread(t *testing.T) {
 	t.Parallel()
-	stopped := make(chan struct{})
+	stopped, release := make(chan struct{}), make(chan struct{})
 	w := serveWatched(t, 0, func(answer http.ResponseWriter, r *http.Request) {
 		defer close(stopped)
 		control := http.NewResponseController(answer)
 		_ = control.EnableFullDuplex()
 		_ = control.Flush()
-		<-r.Context().Done()
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
 	})
+	t.Cleanup(func() { close(release) })
 	client := w.dial(t)
 	client.send(t, leakedPod, "0", "Content-Length: 10\r\n\r\nabc")
 	response := client.answer(t)
@@ -171,6 +175,9 @@ func TestAHandlerWithGraceAnswersTheEndItself(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
 	w := serveWatched(t, time.Second, func(answer http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Pod") == soundPod {
+			return
+		}
 		<-r.Context().Done()
 		if r.FormValue("size") != "0" {
 			<-release
@@ -189,6 +196,10 @@ func TestAHandlerWithGraceAnswersTheEndItself(t *testing.T) {
 	w.fake.Advance(time.Second)
 	if response, err := http.ReadResponse(late.read, nil); err == nil {
 		t.Errorf("a handler that has used up its grace answered %d, want a closed connection", response.StatusCode)
+	}
+	prompt.send(t, soundPod, "0", "\r\n")
+	if status := prompt.answer(t).StatusCode; status != http.StatusOK {
+		t.Errorf("the next caller on the connection of the prompt answer gets %d, want 200", status)
 	}
 }
 
