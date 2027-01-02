@@ -61,7 +61,7 @@ var RemoveSource = routing.Declare(Operations, routing.Operation[RemoveSourceInp
 		Description: "Take a repository away from the project's sources, its architecture with the components and its spec. " +
 			"A bearer names its session in actor or in the key session. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
 	},
-	Policy: sourceWrite(projectMissing, sourceMissing, namesNoSession, sessionMismatch),
+	Policy: sourceWrite(projectMissing, sourceMissing, sessionMismatch),
 })
 
 var AddPerson = routing.Declare(Operations, routing.Operation[PersonInput, AccessAnswer]{
@@ -99,7 +99,6 @@ var (
 	sourceMissing    = apicode.Refusal{Condition: apicode.SourceMissing, Code: apicode.SourceNotFound}
 	githubUnanswered = apicode.Refusal{Condition: apicode.GitHubReadFailed, Code: apicode.GitHubUnreadable}
 	sourceUnreadable = apicode.Refusal{Condition: apicode.SourceUnreadable, Code: apicode.SourceAccess}
-	namesNoSession   = apicode.Refusal{Condition: apicode.BearerNamesNoSession, Code: apicode.ActorKind}
 	sessionMismatch  = apicode.Refusal{Condition: apicode.ActingSessionMismatch, Code: apicode.ActorSessionMismatch}
 	accessNotOwned   = apicode.Refusal{Condition: apicode.AccessNotOwned, Code: apicode.ProjectOwnerRequired}
 	accessListFull   = apicode.Refusal{Condition: apicode.AccessListAtCapacity, Code: apicode.AccessListFull}
