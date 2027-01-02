@@ -229,10 +229,10 @@ func launchError(err error) error {
 	return appendCallError(err)
 }
 
-// OpenLaunchTickets counts the launch rights of one generation of an incarnation that are not
+// OpenGenerationTickets counts the launch rights of one generation of an incarnation that are not
 // closed: reserved, or consumed and not yet handed off or aborted. A generation with any of them
 // may still have a fork the log cannot account for, so it is never recorded lost.
-func (l *PG) OpenLaunchTickets(ctx context.Context, sid, incarnation uuid.UUID, generation int64) (int, error) {
+func (l *PG) OpenGenerationTickets(ctx context.Context, sid, incarnation uuid.UUID, generation int64) (int, error) {
 	var open int
 	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
 		return tx.QueryRow(ctx, pg.Read(`select count(*) from public.launch_tickets

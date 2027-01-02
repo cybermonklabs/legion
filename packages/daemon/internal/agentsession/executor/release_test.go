@@ -127,7 +127,7 @@ func (r *idleRig) closeRight(t *testing.T, sid uuid.UUID, gen *generation, kind,
 	if err != nil {
 		t.Fatal(err)
 	}
-	open, err := r.log.OpenLaunchTickets(ctx, sid, reporter.Incarnation, gen.number)
+	open, err := r.log.OpenGenerationTickets(ctx, sid, reporter.Incarnation, gen.number)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func TestARunsGenerationIsReleasedOnlyOnceItsLaunchRightsClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	open, err := r.log.OpenLaunchTickets(ctx, r.sid, reporter.Incarnation, gen.number)
+	open, err := r.log.OpenGenerationTickets(ctx, r.sid, reporter.Incarnation, gen.number)
 	if err != nil {
 		t.Fatal(err)
 	}

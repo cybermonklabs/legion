@@ -49,7 +49,7 @@ type idleEntry struct {
 }
 
 type launchTickets interface {
-	OpenLaunchTickets(ctx context.Context, sid, incarnation uuid.UUID, generation int64) (int, error)
+	OpenGenerationTickets(ctx context.Context, sid, incarnation uuid.UUID, generation int64) (int, error)
 }
 
 var _ launchTickets = (*sessionlog.PG)(nil)
@@ -400,7 +400,7 @@ func (e *Executor) idleByLog(session uuid.UUID, gen *generation) error {
 	if recorded := head.Reapers[reporter.ExecutorID+"/"+reporter.Incarnation.String()].Generation; recorded != gen.number {
 		return fmt.Errorf("%w: the log records generation %d, and this executor holds %d", errGenerationBusy, recorded, gen.number)
 	}
-	open, err := tickets.OpenLaunchTickets(e.ctx, session, reporter.Incarnation, gen.number)
+	open, err := tickets.OpenGenerationTickets(e.ctx, session, reporter.Incarnation, gen.number)
 	if err != nil {
 		return err
 	}
