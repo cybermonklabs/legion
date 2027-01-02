@@ -30,6 +30,9 @@ create table signin_list_ends (
 );
 
 -- The broker's own rows of other kinds than token and path stay in nats_cuts for ever, so rows that are
--- to go are found by the cause that their writer gives them.
+-- to go are found by the cause that their writer gives them. The runner applies this migration in a
+-- transaction, where CONCURRENTLY is refused, and the build holds back the writers of this small table for
+-- less than a second.
+-- squawk-ignore require-concurrent-index-creation
 create index nats_cuts_swept_by_cause on nats_cuts (cause, finished_at)
 	where finished_at is not null and kind not in ('token', 'path');
