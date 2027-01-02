@@ -45,7 +45,7 @@ type CIConsumerState struct {
 	AckFloorStreamSeq  uint64
 	DeliveredStreamSeq uint64
 	Created            int64
-	Config             nats.ConsumerConfig
+	Config             jetstream.ConsumerConfig
 }
 
 func (c *Client) CIConsumerInfo(ctx context.Context, durable string) (CIConsumerState, error) {
@@ -58,7 +58,7 @@ func (c *Client) CIConsumerInfoOn(ctx context.Context, stream, durable string) (
 		return CIConsumerState{}, err
 	}
 	var response struct {
-		nats.ConsumerInfo
+		jetstream.ConsumerInfo
 		Counting bool                `json:"counting"`
 		Error    *jetstream.APIError `json:"error"`
 	}

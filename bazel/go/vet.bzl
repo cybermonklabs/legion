@@ -28,6 +28,7 @@ on a binary, such as the daemon's move fixture, are vetted when Bazel builds tha
 
 load("@rules_go//go:def.bzl", "go_context", "go_rule", "go_test_nogo_rule", "new_go_info")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/sh:command_result.bzl", "COMMAND_RESULT_ATTRS", "command_result")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
 VET_ANALYZERS = [
@@ -208,10 +209,7 @@ done < "$2" > "$1"
         substitutions = {"@@MANIFEST@@": manifest.short_path},
         is_executable = True,
     )
-    return [DefaultInfo(
-        executable = executable,
-        runfiles = ctx.runfiles(files = [manifest] + reports),
-    )]
+    return [command_result(ctx, executable, ctx.runfiles(files = [manifest] + reports))]
 
 def _variant_input_labels(input_labels):
     return [Label(label) for label in input_labels]
@@ -226,7 +224,7 @@ go_vet_test = rule(
         "input_labels": attr.string_list(mandatory = True),
         "_variant_inputs": attr.label_list(default = _variant_input_labels, cfg = _variants),
         "_check": attr.label(default = Label("//bazel/go:vet-variant-check.sh"), allow_single_file = True),
-    },
+    } | COMMAND_RESULT_ATTRS,
     test = True,
     doc = "Fails on any nogo finding in a module's packages across the given platforms and build tags.",
 )
@@ -304,6 +302,7 @@ def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, ta
         size = "small",
         args = ["--in", package, "bazel/go/vet-tag-sets.sh", "//%s:%s" % (package, name), goos, goarch] + [chosen or "''" for chosen in sets],  # Bazel drops an empty argument.
         test = ":%s_tag_sets_command" % name,
+        command_case = True,
         tags = tag_set_test_tags,
         tools = [
             "go",
@@ -326,12 +325,7 @@ def _go_vet_suite_test_impl(ctx):
         },
         is_executable = True,
     )
-    return [DefaultInfo(
-        executable = executable,
-        runfiles = ctx.runfiles(
-            files = [vet[0], ctx.executable.nogo] + ctx.files.data,
-        ),
-    )]
+    return [command_result(ctx, executable, ctx.runfiles(files = [vet[0], ctx.executable.nogo] + ctx.files.data))]
 
 go_vet_suite_test = rule(
     implementation = _go_vet_suite_test_impl,
@@ -339,7 +333,7 @@ go_vet_suite_test = rule(
         "data": attr.label_list(allow_files = True),
         "nogo": attr.label(mandatory = True, cfg = "exec", executable = True),
         "_check": attr.label(default = ":vet-suite-check.sh", allow_single_file = True),
-    },
+    } | COMMAND_RESULT_ATTRS,
     test = True,
     toolchains = ["@rules_go//go:toolchain"],
     doc = "Compares the analyzers in the built nogo tool with cmd/vet's.",
