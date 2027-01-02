@@ -42,6 +42,7 @@ type session struct {
 	judged, judging bool
 	wanted          bool
 	gapFirst        bool
+	startGap        bool
 	named           *native.FanoutListEntry
 	passed, entry   *StoredList
 	missing         *missingList

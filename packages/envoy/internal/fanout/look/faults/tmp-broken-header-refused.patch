@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/fanout/look/store.go b/packages/envoy/internal/fanout/look/store.go
+--- a/packages/envoy/internal/fanout/look/store.go
++++ b/packages/envoy/internal/fanout/look/store.go
+@@ -132,7 +132,9 @@
+ 	}
+ 	var header nats.Header
+ 	if len(m.Header) > 0 {
+-		header, _ = nats.DecodeHeadersMsg(m.Header)
++		if header, err = nats.DecodeHeadersMsg(m.Header); err != nil {
++			return route.Message{}, err
++		}
+ 	}
+ 	return route.Message{Seq: m.Seq, StoredAt: m.Time.UnixNano(), Subject: m.Subject, Header: header, Data: m.Data}, nil
+ }

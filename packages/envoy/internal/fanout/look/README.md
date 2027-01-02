@@ -12,6 +12,7 @@ It decides over numbers, stored times and identities that it is given, and every
 `ages.go` holds every age by which fan-out trusts its stores, since some of them rest on others.
 `leader.go` reads a stream at its leader: who leads it, as logread's `Info` gives it, the newest message on a subject, and whether any list entry stands in it.
 `read.go` judges each single read of `StreamLeader`: an answer that does not fit the question is an error, and "no such message" counts only where the leader's state or its list of subjects agrees.
+Any client can write a message whose header nats.go cannot decode, so such a one comes without a header, as nats.go gives it to a subscriber.
 Where they do not agree the read is made once more, and a message that stands but is not found then is an error too.
 A read by time has to give the first message from there, so `Since` also looks at the message before the one that it got: where that one is not older than the time, the answer belongs to another request.
 

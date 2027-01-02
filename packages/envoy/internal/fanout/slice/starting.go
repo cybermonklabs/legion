@@ -206,11 +206,7 @@ func (c *core) markStart(s *session, st *starting, from uint64, counts *native.F
 			s.lists[i].from = from
 		}
 	}
-	marked := &behind{mark: mark, search: st.search}
-	if s.behind != nil {
-		marked.turn = s.behind.turn
-	}
-	s.behind, st.marked = marked, true
+	s.behind, st.marked = &behind{mark: mark, search: st.search}, true
 	c.d.Writer.TakeBack(s.name)
 	c.marks = append(c.marks, markWrite{s: s})
 }
@@ -243,7 +239,7 @@ func (c *core) startWaits(s *session) bool {
 }
 
 func (c *core) noteStart(s *session, st *starting) {
-	if !st.moved() {
+	if !s.movesBy(st.list) {
 		c.endStart(s)
 		return
 	}
@@ -267,12 +263,16 @@ func (c *core) gapAtStart(s *session, gap native.FanoutGap, told func()) {
 		told()
 		return
 	}
-	o.byID, o.answered = true, told
+	o.byID, o.answered = true, func() {
+		s.startGap = false
+		told()
+		c.endServed(s)
+	}
 	at := 0
 	if s.sent != nil {
 		at = 1
 	}
-	s.open, s.gapFirst = slices.Insert(s.open, at, o), true
+	s.open, s.gapFirst, s.startGap = slices.Insert(s.open, at, o), true, true
 }
 
 func (c *core) endStart(s *session) {
@@ -430,6 +430,8 @@ func (c *core) lookAtMissing(s *session, b *behind, lost func()) {
 		c.r.queue.put(func() {
 			switch {
 			case s.behind != b:
+			case c.signed:
+				c.compareAgain(s, b)
 			case err == nil && (found.Verdict == look.NoLoss || found.Verdict == look.EndedByAge):
 				lost()
 			case err == nil && found.Verdict == look.Sign:

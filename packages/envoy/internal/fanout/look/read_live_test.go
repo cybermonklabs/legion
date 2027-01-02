@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/unanswered"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -146,6 +147,37 @@ func TestASingleReadBelievesNoWrongAnswer(t *testing.T) {
 	}
 	if found, err := s.answering(t, noMessage, 1).AnyEntry(ctx); err != nil || !found {
 		t.Errorf("one read that found no list entry says that one stands: %t (%v), want true", found, err)
+	}
+}
+
+func TestAMessageWithABrokenHeaderComesWithoutOne(t *testing.T) {
+	s := newRig(t).store(t, "READS", "reads", 0, 0)
+	ctx := testwait.Context(t)
+	testnats.PublishHeaderBlock(t, s.rig.js.Conn().ConnectedUrl(), "", "reads.broken", []byte("NATS/1.0\r\nno colon\r\n\r\n"), []byte("its data"))
+	testwait.Until(t, "the message to be stored", func() (uint64, bool) {
+		info, err := s.leader().Info(ctx)
+		return info.Last, err == nil && info.Last == 1
+	})
+	for name, read := range map[string]func() (route.Message, error){
+		"by number":     func() (route.Message, error) { return s.leader().Get(ctx, 1) },
+		"by time":       func() (route.Message, error) { return s.leader().Since(ctx, time.Unix(0, 0)) },
+		"of the newest": func() (route.Message, error) { return s.leader().Newest(ctx, "reads.broken") },
+	} {
+		if got, err := read(); err != nil || got.Seq != 1 || got.Subject != "reads.broken" || string(got.Data) != "its data" || got.Header != nil {
+			t.Errorf("a read %s gives %+v, %v, want message 1 with its data and no header", name, got, err)
+		}
+	}
+	if got, err := s.leader().Next(ctx, "reads.broken", 1); err != nil || got != 1 {
+		t.Errorf("a read of the next gives message %d, %v, want 1", got, err)
+	}
+}
+
+func TestAReadWithALongLimitOutlivesTheLimitOfTheBus(t *testing.T) {
+	s := newRig(t).store(t, "READS", "reads", 0, 0)
+	want := s.publish(t, "asked").Seq
+	late := s.relayed(t, func(string) string { time.Sleep(bus.RequestTimeout + 100*time.Millisecond); return "" })
+	if got, err := late.Within(time.Minute).Next(testwait.Context(t), "reads.asked", 1); err != nil || got != want {
+		t.Errorf("with an answer after %s a read with a limit of a minute gives message %d, %v, want %d", bus.RequestTimeout, got, err, want)
 	}
 }
 

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/look/store.go b/packages/envoy/internal/fanout/look/store.go
+--- a/packages/envoy/internal/fanout/look/store.go
++++ b/packages/envoy/internal/fanout/look/store.go
+@@ -105,6 +105,8 @@
+ 	if err != nil {
+ 		return route.Message{}, err
+ 	}
++	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
++	defer cancel()
+ 	prefix := strings.TrimSuffix(cmp.Or(s.js.Options().APIPrefix, jetstream.DefaultAPIPrefix), ".")
+ 	answer, err := s.js.Conn().RequestWithContext(ctx, prefix+".STREAM.MSG.GET."+s.stream, body)
+ 	if err != nil {

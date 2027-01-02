@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
+--- a/packages/envoy/internal/fanout/slice/starting.go
++++ b/packages/envoy/internal/fanout/slice/starting.go
+@@ -430,8 +430,6 @@
+ 		c.r.queue.put(func() {
+ 			switch {
+ 			case s.behind != b:
+-			case c.signed:
+-				c.compareAgain(s, b)
+ 			case err == nil && (found.Verdict == look.NoLoss || found.Verdict == look.EndedByAge):
+ 				lost()
+ 			case err == nil && found.Verdict == look.Sign:
