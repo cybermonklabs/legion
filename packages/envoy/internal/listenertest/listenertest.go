@@ -84,6 +84,7 @@ type Options struct {
 	Observe       bool
 	Holds         []string
 	Unprovisioned bool
+	Port          int
 }
 
 // Listener is a listener process a test started, serving /v1 on the loopback port Port of URL.
@@ -100,6 +101,7 @@ type Listener struct {
 // Start starts a listener as options say, on a loopback port the test holds from that moment,
 // which the process inherits as ENVOY_LISTEN_FD and serves on, so no other program can take the
 // port before it serves; PORT names the same port, which the listener checks against the socket.
+// Options.Port names the port of a listener that has stopped, to start it again on its old address.
 // It provisions the server first (Provision) unless Options.Unprovisioned. With Options.Observe it
 // waits for the line that names the control server's address, and fails the test when the listener
 // exits first.
@@ -112,7 +114,12 @@ func Start(t testing.TB, options Options) *Listener {
 	if !options.Unprovisioned {
 		Provision(t, options.NATSURL, options.Env)
 	}
-	held := cmdtest.HoldPort(t)
+	var held *cmdtest.HeldPort
+	if options.Port > 0 {
+		held = cmdtest.HoldPortAgain(t, options.Port)
+	} else {
+		held = cmdtest.HoldPort(t)
+	}
 	url := "http://127.0.0.1:" + strconv.Itoa(held.Port)
 	cmd := exec.Command(binary)
 	cmd.Env = []string{

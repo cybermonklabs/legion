@@ -681,6 +681,14 @@ listener_variant(
 
 # keep
 listener_variant(
+    name = "listener_test_short_session_ack",
+    program = ":listener_test_plain",
+    visibility = ["//packages/envoy/internal/roleservice/server:__pkg__"],
+    x_defs = {"main.sessionAckWaitBuild": "10s"},
+)
+
+# keep
+listener_variant(
     name = "listener_test_refill",
     program = ":listener_test_plain",
     visibility = ["//packages/envoy/scripts:__pkg__"],

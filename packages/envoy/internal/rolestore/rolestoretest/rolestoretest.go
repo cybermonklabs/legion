@@ -71,15 +71,21 @@ func Configs() map[string]nats.StreamConfig {
 	return configs
 }
 
+// Servers is the hub on which the stores are made.
+type Servers interface {
+	Size() int
+	AwaitInterest(t testing.TB, subject string)
+}
+
 // Make makes one stream with a copy on each server. It gets an identity that no stream had before, as each
 // provisioning and each restore gives it.
-func Make(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn, config nats.StreamConfig) {
+func Make(t testing.TB, servers Servers, conn *nats.Conn, config nats.StreamConfig) {
 	t.Helper()
-	config.Replicas = len(cluster.Servers)
+	config.Replicas = servers.Size()
 	config.Metadata = withIdentity(config.Metadata)
 	testnats.CreateStreamOn(t, conn, config)
 	testnats.AwaitStreamCopies(t, jetStream(t, conn), config.Name, config.Replicas)
-	awaitWriters(t, cluster, config)
+	awaitWriters(t, servers, config)
 }
 
 func withIdentity(metadata map[string]string) map[string]string {
@@ -93,10 +99,10 @@ func withIdentity(metadata map[string]string) map[string]string {
 
 // awaitWriters returns once each server passes a write to the stream on. A server that does not know of a
 // new stream yet answers a write with "no responders".
-func awaitWriters(t testing.TB, cluster *testnats.Cluster, config nats.StreamConfig) {
+func awaitWriters(t testing.TB, servers Servers, config nats.StreamConfig) {
 	t.Helper()
 	for _, subject := range config.Subjects {
-		cluster.AwaitInterest(t, subject)
+		servers.AwaitInterest(t, subject)
 	}
 }
 
@@ -142,13 +148,13 @@ func ProvisionOn(js nats.JetStreamContext) error {
 }
 
 // ProvisionMissing makes each of those stores that the servers lack.
-func ProvisionMissing(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn) {
+func ProvisionMissing(t testing.TB, servers Servers, conn *nats.Conn) {
 	t.Helper()
 	js := jetStream(t, conn)
 	for name, config := range Configs() {
 		switch _, err := js.StreamInfo(name); {
 		case errors.Is(err, nats.ErrStreamNotFound):
-			Make(t, cluster, conn, config)
+			Make(t, servers, conn, config)
 		case err != nil:
 			t.Fatalf("read the stream %s: %v", name, err)
 		}
