@@ -511,6 +511,73 @@ func TestStagingFinishedRunWaitsWhereALaterPassDecidedAMemberOtherwise(t *testin
 	}
 }
 
+// A finished run does not send a member away not ready on an evaluation that a later pass of the
+// window superseded with a wait for the member's conflict result. The bot's evaluation, read after
+// the run's end, holds #1 not judged for a fact of its own, so #1 would leave. The other replica's
+// later pass holds #1 not judged too, now waiting only for GitHub's conflict result, which lets #1
+// wait. The journal's head, verdict ("unread") and conflict result are the same in both, so only
+// the journal's record of that wait tells the passes apart: the run waits for an evaluation that
+// decides as the journal does, and the 30-minute stall bounds the wait. Before, the bot sent #1
+// away. The control: a later pass that decides #1 as the bot's evaluation did sends #1 away.
+func TestStagingFinishedRunWaitsWhereALaterPassLetsAMemberWaitForItsConflictResult(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		pending bool
+		want    mergebot.StagingVerdict
+	}{
+		{"control_the_later_pass_decides_as_the_evaluation", false, mergebot.StagingNotReady},
+		{"the_later_pass_waits_for_the_conflict_result_of_1", true, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+			r.step(t)
+			moveWindowOn(t, r, "a-pass-before-the-end")
+			r.g.jobs[100] = greenStagingJobs()
+			mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+			st := r.first(t)
+			if st.Verdict != "" || len(st.Pushes) != 1 || st.Pushes[0].CompletedAt.IsZero() {
+				t.Fatalf("setup: the run did not finish and wait for an evaluation read after its end: %+v", st)
+			}
+			completed := ageCompletion(t, r, st, "5 minutes")
+			for i := range r.readiness.Evaluation.Admissions {
+				if a := &r.readiness.Evaluation.Admissions[i]; a.Number == 1 {
+					a.Kind = mergewindow.NotJudged
+				}
+			}
+			notJudged := func(pending bool) []mergewindow.HeadVerdict {
+				return []mergewindow.HeadVerdict{{Head: "head-1", PullRequests: []mergewindow.PullRequestVerdict{
+					{Number: 1, Kind: mergewindow.NotJudged, ConflictReadPending: pending}}}}
+			}
+			r.readiness.Evaluation.Heads = notJudged(false)
+			r.readiness.Evaluation.InputFingerprint = "read-after-the-end"
+			r.readiness.Evaluation.InputReadAt = completed.Add(time.Second)
+			r.readiness.Evaluation.PassAt = completed.Add(time.Minute)
+			r.evaluate(t, r.b)
+			later := r.readiness.Evaluation
+			later.Heads = notJudged(row.pending)
+			seen, then := mergewindow.JournalDecisions(r.readiness.Snapshot, r.readiness.Evaluation)[1], mergewindow.JournalDecisions(r.readiness.Snapshot, later)[1]
+			if seen.Head != then.Head || seen.Verdict != then.Verdict || seen.Mergeable != then.Mergeable || seen.Verdict != "unread" {
+				t.Fatalf("setup: the journal tells the passes apart by more than the wait: %+v and %+v", seen, then)
+			}
+			journalAs(t, r, mergewindow.JournalDecisions(r.readiness.Snapshot, later))
+			moveWindowOn(t, r, "a-later-pass")
+			mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+			got := r.first(t)
+			if got.Verdict != row.want || len(got.Pushes) != 1 {
+				t.Fatalf("5 minutes after its end the finished green run is %q, want %q: %+v", got.Verdict, row.want, got)
+			}
+			if row.want == "" {
+				if later := verdictAtTheStall(t, r, got); later != mergebot.StagingStalled {
+					t.Fatalf("at 30 minutes the finished run that the later pass's wait holds is %q, want %q", later, mergebot.StagingStalled)
+				}
+			}
+		})
+	}
+}
+
 func landsRedFailures(t *testing.T) mergebot.RunFailures {
 	t.Helper()
 	var file mergebot.FailedTargetsFile
