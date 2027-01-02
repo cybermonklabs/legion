@@ -7,28 +7,11 @@ import {
 import { DELIVERY_CAPABILITIES } from "./dispatch-api-constants";
 import { InboundActorSchema } from "./dispatch-api-core";
 import { DispatchEventSchema } from "./dispatch-api-events";
-import { MessageEventPayloadSchema } from "./dispatch-api-messages";
 import { lazySchema } from "./lazy-schema";
 
 export const DispatchTargetedResourceIDSchema = /* @__PURE__ */ lazySchema(
   "DispatchTargetedResourceIDSchema",
   () => z.uuid()
-);
-
-export const DispatchTargetedMessagePayloadSchema = /* @__PURE__ */ lazySchema(
-  "DispatchTargetedMessagePayloadSchema",
-  () =>
-    MessageEventPayloadSchema.extend({
-      id: DispatchTargetedResourceIDSchema,
-      issue_key: z.string().nullable(),
-      author: InboundActorSchema,
-      body: z.string(),
-      target: z.string(),
-      in_reply_to: z.string().nullable(),
-      broadcast_id: z.string().nullish(),
-      deliveries: z.array(z.unknown()),
-      created_at: z.string(),
-    })
 );
 
 export const DispatchTargetedCommentPayloadSchema = /* @__PURE__ */ lazySchema(
@@ -49,34 +32,16 @@ export const DispatchTargetedCommentPayloadSchema = /* @__PURE__ */ lazySchema(
     })
 );
 
-export const DispatchTargetedMessageDeliverySchema = /* @__PURE__ */ lazySchema(
-  "DispatchTargetedMessageDeliverySchema",
+export const DispatchTargetedCommentDeliverySchema = /* @__PURE__ */ lazySchema(
+  "DispatchTargetedCommentDeliverySchema",
   () =>
     z.object({
       attempt: z.number().int().positive(),
       mode: z.enum(DELIVERY_CAPABILITIES),
-    })
-);
-
-export const DispatchTargetedCommentDeliverySchema = /* @__PURE__ */ lazySchema(
-  "DispatchTargetedCommentDeliverySchema",
-  () =>
-    DispatchTargetedMessageDeliverySchema.extend({
       comment_id: DispatchTargetedResourceIDSchema,
       target: z.string(),
     })
 );
-
-export const DispatchTargetedDeliverySchema = /* @__PURE__ */ lazySchema(
-  "DispatchTargetedDeliverySchema",
-  () => z.union([DispatchTargetedCommentDeliverySchema, DispatchTargetedMessageDeliverySchema])
-);
-
-export function isCommentTargetedDelivery(
-  delivery: z.infer<typeof DispatchTargetedDeliverySchema>
-): delivery is z.infer<typeof DispatchTargetedCommentDeliverySchema> {
-  return "comment_id" in delivery;
-}
 
 export const DispatchTargetedFrameSchema = /* @__PURE__ */ lazySchema(
   "DispatchTargetedFrameSchema",
@@ -84,55 +49,29 @@ export const DispatchTargetedFrameSchema = /* @__PURE__ */ lazySchema(
     z
       .object({
         event: DispatchEventSchema,
-        delivery: DispatchTargetedDeliverySchema,
+        delivery: DispatchTargetedCommentDeliverySchema,
       })
-      .superRefine(({ event, delivery }, context) => {
-        if (
-          event.type === "message.created" &&
-          !isCommentTargetedDelivery(delivery) &&
-          DispatchTargetedMessagePayloadSchema.safeParse(event.payload).success
-        ) {
-          return;
-        }
-        if (
+      .refine(
+        ({ event }) =>
           event.type === "comment.created" &&
-          isCommentTargetedDelivery(delivery) &&
-          DispatchTargetedCommentPayloadSchema.safeParse(event.payload).success
-        ) {
-          return;
-        }
-        context.addIssue({
-          code: "custom",
-          message:
-            event.type === "comment.created"
-              ? "targeted delivery requires a complete comment.created event"
-              : "targeted delivery requires a complete message.created event",
-        });
-      })
+          DispatchTargetedCommentPayloadSchema.safeParse(event.payload).success,
+        { message: "targeted delivery requires a complete comment.created event" }
+      )
 );
 
 export const RecoverableDispatchDeliveryFailureSchema = /* @__PURE__ */ lazySchema(
   "RecoverableDispatchDeliveryFailureSchema",
   () =>
-    z
-      .object({
-        event: z
-          .object({
-            type: z.enum(["message.created", "comment.created"]),
-            issue_key: z.string().nullable(),
-            payload: z.object({ id: z.string(), body: z.string().optional() }).passthrough(),
-          })
-          .passthrough(),
-        delivery: DispatchTargetedDeliverySchema,
-      })
-      .refine(
-        ({ event, delivery }) =>
-          event.type === "comment.created"
-            ? isCommentTargetedDelivery(delivery)
-            : !isCommentTargetedDelivery(delivery) &&
-              DispatchTargetedResourceIDSchema.safeParse(event.payload.id).success,
-        { message: "delivery resource must match its event type" }
-      )
+    z.object({
+      event: z
+        .object({
+          type: z.literal("comment.created"),
+          issue_key: z.string().nullable(),
+          payload: z.object({ id: z.string(), body: z.string().optional() }).passthrough(),
+        })
+        .passthrough(),
+      delivery: DispatchTargetedCommentDeliverySchema,
+    })
 );
 
 export type DispatchPayloadReading =
@@ -140,7 +79,7 @@ export type DispatchPayloadReading =
       readonly kind: "event";
       readonly event: z.infer<typeof DispatchEventSchema>;
       readonly wireEvent: Readonly<Record<string, unknown>>;
-      readonly delivery?: z.infer<typeof DispatchTargetedDeliverySchema>;
+      readonly delivery?: z.infer<typeof DispatchTargetedCommentDeliverySchema>;
     }
   | {
       readonly kind: "recovered";
@@ -149,26 +88,27 @@ export type DispatchPayloadReading =
   | { readonly kind: "raw"; readonly targeted: boolean };
 
 export function readDispatchPayload(value: unknown): DispatchPayloadReading {
-  if (typeof value === "object" && value !== null && "delivery" in value) {
-    const targeted = DispatchTargetedFrameSchema.safeParse(value);
-    if (targeted.success) {
-      const { event: wireEvent } = value as {
-        readonly delivery: unknown;
-        readonly event: Readonly<Record<string, unknown>>;
-      };
-      return {
-        kind: "event",
-        event: targeted.data.event,
-        wireEvent,
-        delivery: targeted.data.delivery,
-      };
-    }
-    const recovered = RecoverableDispatchDeliveryFailureSchema.safeParse(value);
-    if (recovered.success) return { kind: "recovered", failure: recovered.data };
-    return { kind: "raw", targeted: true };
+  if (typeof value !== "object" || value === null || !("delivery" in value)) {
+    const parsed = DispatchEventSchema.safeParse(value);
+    return parsed.success
+      ? { kind: "event", event: parsed.data, wireEvent: value as Readonly<Record<string, unknown>> }
+      : { kind: "raw", targeted: false };
   }
-  const parsed = DispatchEventSchema.safeParse(value);
-  return parsed.success
-    ? { kind: "event", event: parsed.data, wireEvent: value as Readonly<Record<string, unknown>> }
-    : { kind: "raw", targeted: false };
+  const { event: wireEvent } = value as {
+    readonly delivery: unknown;
+    readonly event: Readonly<Record<string, unknown>>;
+  };
+  const event = DispatchEventSchema.safeParse(wireEvent);
+  if (event.success && event.data.type !== "comment.created") {
+    return { kind: "event", event: event.data, wireEvent };
+  }
+  const targeted = DispatchTargetedFrameSchema.safeParse(value);
+  if (targeted.success) {
+    const { event, delivery } = targeted.data;
+    return { kind: "event", event, wireEvent, delivery };
+  }
+  const recovered = RecoverableDispatchDeliveryFailureSchema.safeParse(value);
+  return recovered.success
+    ? { kind: "recovered", failure: recovered.data }
+    : { kind: "raw", targeted: true };
 }

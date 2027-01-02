@@ -346,26 +346,88 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(read.stdout).toContain("Body: main.");
     });
 
-    test("issue-update --reason stores the reason as a comment", async () => {
-      const issue = await createIssue(PROJECT, "Close with a reason");
-
-      const run = await runAs(SESSION, "issue-update", [
-        "--issue",
-        issue.key,
-        "--status",
-        "done",
-        "--reason",
-        "Shipped in the release.",
-      ]);
-
-      expect(run.code, run.stdout + run.stderr).toBe(0);
-      const comments = await database(
-        (db) => db<{ id: string }[]>`
-          select id::text from comments
-          where issue_key = ${issue.key} and body = 'Shipped in the release.'`
+    async function threadsOf(issue: string, person: "in" | "none"): Promise<string> {
+      return JSON.stringify(
+        await asPerson("GET", `/api/v2/issues/${issue}/comment-threads?person=${person}`)
       );
+    }
+
+    const reasonsOf = (issue: string, reason: string) =>
+      database(
+        (db) => db<{ id: string }[]>`
+          select id::text from comments where issue_key = ${issue} and body = ${reason}`
+      );
+
+    const closeCall = (issue: string, reason: string, ...more: readonly string[]) => [
+      "--issue",
+      issue,
+      "--status",
+      "done",
+      "--reason",
+      reason,
+      ...more,
+    ];
+
+    test("the reason of issue-update stands with the threads of the issue's people, as the comment that the answer names", async () => {
+      const issue = await createIssue(PROJECT, "Close with a reason");
+      const reason = "Shipped in the release.";
+
+      const run = await runAs(SESSION, "issue-update", closeCall(issue.key, reason));
+
+      console.log(`close: exit ${run.code}\n${run.stdout}${run.stderr}`);
+      expect(run.code, run.stdout + run.stderr).toBe(0);
+      const comments = await reasonsOf(issue.key, reason);
       expect(comments).toHaveLength(1);
-      expect(run.stdout).toContain(`reason posted as comment ${comments[0]?.id}`);
+      const id = comments[0]?.id ?? "";
+      expect(run.stdout).toContain(
+        `reason posted as comment ${id} (dispatch://${issue.key}/comment/${id}); status in_progress -> done`
+      );
+      expect(await threadsOf(issue.key, "in")).toContain(id);
+      expect(await threadsOf(issue.key, "none")).not.toContain(id);
+    });
+
+    test("a close with the issues under it names its reason and not Dispatch's own comment", async () => {
+      const parent = await createIssue(PROJECT, "Close with a child");
+      const child = await createIssue(PROJECT, "Closed with its parent", parent.key);
+      const reason = "Shipped with its child.";
+
+      const run = await runAs(
+        SESSION,
+        "issue-update",
+        closeCall(parent.key, reason, "--include-children"),
+        undefined,
+        await personsToken()
+      );
+
+      console.log(`close with a child: exit ${run.code}\n${run.stdout}${run.stderr}`);
+      expect(run.code, run.stdout + run.stderr).toBe(0);
+      const comments = await reasonsOf(parent.key, reason);
+      expect(comments).toHaveLength(1);
+      expect(run.stdout).toContain(`reason posted as comment ${comments[0]?.id} `);
+      expect(run.stdout).toContain(`${child.key}: status in_progress -> done`);
+    });
+
+    test("a close that Dispatch refuses stores no reason, and names the change that it wrote before", async () => {
+      const issue = await createIssue(PROJECT, "Close with an ask in the reason");
+      const reason = ":::ask\nShip it?\n:::";
+      const before = await threadsOf(issue.key, "in");
+
+      const run = await runAs(
+        SESSION,
+        "issue-update",
+        closeCall(issue.key, reason, "--title", "Renamed before the close")
+      );
+
+      console.log(`refused close: exit ${run.code}\n${run.stdout}${run.stderr}`);
+      expect(run.code).toBe(1);
+      expect(run.stdout).toContain('already written (title "Renamed before the close")');
+      expect(run.stdout).toContain("the close did not take effect and this call stored no reason");
+      expect(await asPerson<object>("GET", `/api/v1/issues/${issue.key}`)).toMatchObject({
+        status: "in_progress",
+        title: "Renamed before the close",
+      });
+      expect(await reasonsOf(issue.key, reason)).toEqual([]);
+      expect(await threadsOf(issue.key, "in")).toBe(before);
     });
   }
 );

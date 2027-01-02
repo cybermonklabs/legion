@@ -1,0 +1,26 @@
+kind: Removed
+body: |-
+  The commands `dispatch message`, `dispatch edit-message`, `dispatch delete-message` and
+  `dispatch send-to-agent`, and the flag `--message` of `dispatch read`, are removed. Dispatch
+  stores each message as a comment with the same id, so the commands below do their work. Each old form
+  does nothing, exits with 2 and names in one line what to use.
+  - `dispatch comment --issue <KEY> --body '…'` posts on an issue. An agent's comment that
+    names nobody stands under Agents in the issue's Threads. To reach one person, name them with
+    `--mention-person`. For a note to everyone on the issue, add `--note`: it stands under All, and
+    comes to nobody's Inbox. The skill `using-dispatch` says so too.
+  - `dispatch comment --reply-to <id> --body '…'` answers a post, also a person's direct post.
+  - `dispatch comment --session <id> --body '…'` writes to one agent session. It needs a credential
+    that holds the person scope, as `dispatch send-to-agent` did.
+  - `dispatch edit-comment --comment <id> --body '…'` and `dispatch delete-comment --comment <id>`
+    edit and withdraw a post.
+  - `dispatch read --comment <id>` reads a post and its thread.
+
+  `dispatch read --ref dispatch://KEY/message/<id>` still works, and prints the comment.
+
+  A message that Dispatch stored before and that reaches a session late is shown as a plain card,
+  with its text and no command. The session does not take it as the person's own turn.
+  An answer that the session had saved for such a message, and could not send before, still goes out.
+  Such a message does not show again when a Stop withdrew it, or the session ended it, before the update.
+time: 2027-01-01T06:00:00Z
+custom:
+  Issue: INFRA-10495

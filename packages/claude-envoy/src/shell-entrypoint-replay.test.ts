@@ -12,7 +12,7 @@ import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import type { Binding, RecordView } from "@legion/envoy-client/host/records"
 import type { ShellCommandOutcome } from "@legion/envoy-client/shell-host"
-import { personSendFrame } from "../tests/dispatch-frames"
+import { personPostFrame } from "../tests/dispatch-frames"
 import { NO_TRANSCRIPT } from "../tests/no-transcript"
 import { createClaudeHostRecords } from "./claude-host-records"
 import {
@@ -46,10 +46,10 @@ describe("Codex replay: command idempotency through recorded path", () => {
   })
 
   function rawFrameWithAttempt(body: string, attempt: number, messageId = MESSAGE_ID): string {
-    return personSendFrame({
+    return personPostFrame({
       session: SESSION,
       eventId: `evt-replay-${messageId}-${attempt}`,
-      messageId,
+      postId: messageId,
       body,
       attempt,
     })
@@ -130,13 +130,13 @@ describe("Codex replay: command idempotency through recorded path", () => {
         opts?.dispatch ??
         (async () =>
           ({
-            acceptMessageDelivery: async (
+            acceptCommentDelivery: async (
               id: string,
               attempt: number,
               take: { actor: { id: string } },
             ) => ({
               session_id: take.actor.id,
-              message_id: id,
+              comment_id: id,
               attempt,
               accepted_at: new Date().toISOString(),
               accepted_as: "user_turn",
@@ -198,10 +198,10 @@ describe("Codex replay: command idempotency through recorded path", () => {
   ) {
     return async () =>
       ({
-        getMessageThread: async (id: string, sessionId: string) => {
+        getComment: async (id: string, _read: unknown, _signal: unknown, sessionId: string) => {
           expect({ id, sessionId }).toEqual({ id: MESSAGE_ID, sessionId: SESSION })
           return {
-            message: {
+            comment: {
               id,
               body,
               deliveries: [
@@ -246,8 +246,8 @@ describe("Codex replay: command idempotency through recorded path", () => {
         state: userTurnState(join(directory, "state"), { handled: [], commands: [], rows: [] }),
         dispatch: async () =>
           ({
-            acceptMessageDelivery: async () => ({
-              message_id: MESSAGE_ID,
+            acceptCommentDelivery: async () => ({
+              comment_id: MESSAGE_ID,
               body: "!printf accepted",
               delivery: "steer",
             }),
@@ -569,11 +569,11 @@ describe("Codex replay: command idempotency through recorded path", () => {
       managedAcceptance,
       dispatch: async () =>
         ({
-          acceptMessageDelivery: async () => {
+          acceptCommentDelivery: async () => {
             if (dispatchThrows) throw new Error("lost synthetic answer")
             return {
               session_id: SESSION,
-              message_id: MESSAGE_ID,
+              comment_id: MESSAGE_ID,
               attempt: 1,
               accepted_at: new Date().toISOString(),
               accepted_as: "user_turn",
@@ -599,16 +599,16 @@ describe("Codex replay: command idempotency through recorded path", () => {
       managedAcceptance,
       dispatch: async () =>
         ({
-          getMessageThread: async (id: string) => ({
-            message: {
+          getComment: async (id: string) => ({
+            comment: {
               id,
               body: "!printf synthetic",
               deliveries: [{ session_id: SESSION, attempt: 1, state: "sent" }],
             },
           }),
-          acceptMessageDelivery: async () => ({
+          acceptCommentDelivery: async () => ({
             session_id: SESSION,
-            message_id: MESSAGE_ID,
+            comment_id: MESSAGE_ID,
             attempt: 1,
             accepted_at: new Date().toISOString(),
             accepted_as: "user_turn",
@@ -848,13 +848,13 @@ describe("Codex replay: command idempotency through recorded path", () => {
       records: h.runtime,
       dispatch: async () =>
         ({
-          acceptMessageDelivery: async (
+          acceptCommentDelivery: async (
             id: string,
             attempt: number,
             take: { actor: { id: string } },
           ) => ({
             session_id: take.actor.id,
-            message_id: id,
+            comment_id: id,
             attempt,
             accepted_at: new Date().toISOString(),
             accepted_as: "user_turn",

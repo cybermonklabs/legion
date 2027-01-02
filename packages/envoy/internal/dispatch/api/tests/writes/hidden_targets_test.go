@@ -143,7 +143,7 @@ type writeTargetDrive struct {
 }
 
 func TestEveryWriteAgreesOnHiddenAndMissingTargets(t *testing.T) {
-	fixture := fillWriteMatrixAlone(t, "comments", "documents", "messages", "records")
+	fixture := fillWriteMatrixAlone(t, "comments", "documents", "records")
 	t.Parallel()
 	callers := []string{"browser-outsider", "person-broker", "writing-personal", "shared-agent", "project-scoped"}
 	for _, className := range callers {
@@ -272,7 +272,6 @@ func readHiddenTargetFixtures(t *testing.T, rig testserver.WriteRig) hiddenTarge
 			core.ProjectPathArtifactForTest: {of: core.ProjectPathArtifactForTest, hidden: privateArtifact, missing: writeMissingID},
 			core.ProjectPathAskForTest:      {of: core.ProjectPathAskForTest, hidden: privateAsk, missing: writeMissingID},
 			core.ProjectPathCommentForTest:  {of: core.ProjectPathCommentForTest, hidden: apitest.WriteCommentPrivate, missing: writeMissingID},
-			core.ProjectPathMessageForTest:  {of: core.ProjectPathMessageForTest, hidden: matrixMessageID(matrixPrivateMessage), missing: writeMissingID},
 			core.ProjectPathResultForTest:   {of: core.ProjectPathResultForTest, hidden: privateResult, missing: writeMissingID},
 			core.ProjectPathSessionForTest:  {of: core.ProjectPathSessionForTest, hidden: writePairHiddenSession, missing: writePairMissingSession},
 		},
@@ -301,7 +300,7 @@ func requireHiddenPairFixtures(t *testing.T, rig testserver.WriteRig, class apit
 	rig.WithCallerTx(t, class, func(ctx context.Context, tx pgx.Tx, caller core.RuleCallerForTest) {
 		for _, kind := range []core.ProjectPathForTest{
 			core.ProjectPathIssueForTest, core.ProjectPathProjectForTest, core.ProjectPathArtifactForTest, core.ProjectPathAskForTest,
-			core.ProjectPathCommentForTest, core.ProjectPathMessageForTest, core.ProjectPathResultForTest, core.ProjectPathSessionForTest,
+			core.ProjectPathCommentForTest, core.ProjectPathResultForTest, core.ProjectPathSessionForTest,
 		} {
 			pair := targets.byPath[kind]
 			key := core.SightRowValueOfForTest(core.SightRowsForTest[kind])
@@ -330,7 +329,7 @@ func requireHiddenPairFixtures(t *testing.T, rig testserver.WriteRig, class apit
 	rig.WithCallerTx(t, owner, func(ctx context.Context, tx pgx.Tx, caller core.RuleCallerForTest) {
 		for _, kind := range []core.ProjectPathForTest{
 			core.ProjectPathIssueForTest, core.ProjectPathProjectForTest, core.ProjectPathArtifactForTest, core.ProjectPathAskForTest,
-			core.ProjectPathCommentForTest, core.ProjectPathMessageForTest, core.ProjectPathResultForTest, core.ProjectPathSessionForTest,
+			core.ProjectPathCommentForTest, core.ProjectPathResultForTest, core.ProjectPathSessionForTest,
 		} {
 			pair := targets.byPath[kind]
 			key := core.SightRowValueOfForTest(core.SightRowsForTest[kind])
@@ -390,8 +389,7 @@ func writeTargetDrives(targets hiddenTargetFixtures) map[string]writeTargetDrive
 	documentPair := targets.byPath[core.ProjectPathArtifactForTest]
 	commentPair := targets.byPath[core.ProjectPathCommentForTest]
 	askPair := targets.byPath[core.ProjectPathAskForTest]
-	messagePair := targets.byPath[core.ProjectPathMessageForTest]
-	directPair := hiddenTargetPair{of: core.ProjectPathMessageForTest, hidden: matrixMessageID(matrixDirectMessage), missing: writeMissingID}
+	directPair := hiddenTargetPair{of: core.ProjectPathCommentForTest, hidden: matrixUnreadPost, missing: writeMissingID}
 
 	return map[string]writeTargetDrive{
 		"POST /api/v2/issues/{key}/asks": {
@@ -482,6 +480,30 @@ func writeTargetDrives(targets hiddenTargetFixtures) map[string]writeTargetDrive
 					pair:     commentPair,
 					valueOf:  asString,
 					base:     map[string]any{"artifact": targets.projectDocumentID, "body": "A reply."},
+					refused:  map[string]any{"body": apitest.TheDecisionBlock},
+				},
+			},
+		},
+		"POST /api/v2/agents/{session_id}/comments": {
+			tool:            "dispatch_comment",
+			pathArgs:        map[string]any{"delivery": "btw"},
+			refused:         map[string]any{"body": apitest.TheDecisionBlock},
+			pathRefusedOnly: true,
+			bodyTargets: []writeBodyTarget{
+				{
+					name:     "reply_to",
+					argument: "reply_to",
+					pair:     commentPair,
+					valueOf:  asString,
+					base:     map[string]any{"session": apitest.UnreadableRowRecipient, "delivery": "btw", "body": "A reply."},
+					refused:  map[string]any{"body": apitest.TheDecisionBlock},
+				},
+				{
+					name:     "reply_to-of-anothers-conversation",
+					argument: "reply_to",
+					pair:     directPair,
+					valueOf:  asString,
+					base:     map[string]any{"session": apitest.UnreadableRowRecipient, "delivery": "btw", "body": "A reply."},
 					refused:  map[string]any{"body": apitest.TheDecisionBlock},
 				},
 			},
@@ -598,59 +620,6 @@ func writeTargetDrives(targets hiddenTargetFixtures) map[string]writeTargetDrive
 			tool:            "dispatch_issue_update",
 			pathArgs:        map[string]any{"status": "done", "ended": true, "reason": "The work was superseded.", "expected_sequence": 1},
 			noRefusedReason: "the close route's caller rule runs in its late layer, inside the sight layer that reads the issue",
-		},
-		"POST /api/v2/issues/{key}/messages": {
-			tool:     "dispatch_message",
-			pathArgs: map[string]any{"body": "A message."},
-			refused:  map[string]any{"body": "   "},
-			bodyTargets: []writeBodyTarget{
-				{
-					name:     "in_reply_to",
-					argument: "in_reply_to",
-					pair:     messagePair,
-					valueOf:  asString,
-					base:     map[string]any{"issue": apitest.WriteIssueTitled, "body": "A reply."},
-					refused:  map[string]any{"body": "   "},
-				},
-			},
-		},
-		"POST /api/v2/agents/{session_id}/messages": {
-			tool:            "dispatch_send_to_agent",
-			pathArgs:        map[string]any{"delivery": "btw"},
-			refused:         map[string]any{"body": "   "},
-			pathRefusedOnly: true,
-			bodyTargets: []writeBodyTarget{
-				{
-					name:     "in_reply_to",
-					argument: "in_reply_to",
-					pair:     messagePair,
-					valueOf:  asString,
-					base:     map[string]any{"session": apitest.UnreadableRowRecipient, "delivery": "btw", "body": "A reply."},
-					refused:  map[string]any{"body": "   "},
-				},
-				{
-					name:     "in_reply_to-of-anothers-conversation",
-					argument: "in_reply_to",
-					pair:     directPair,
-					valueOf:  asString,
-					base:     map[string]any{"session": apitest.UnreadableRowRecipient, "delivery": "btw", "body": "A reply."},
-					refused:  map[string]any{"body": "   "},
-				},
-			},
-		},
-		"POST /api/v2/messages/{id}/replies": {
-			tool:     "dispatch_message",
-			pathArgs: map[string]any{"body": "A delivery reply."},
-			refused:  map[string]any{"body": "   "},
-		},
-		"PATCH /api/v2/messages/{id}": {
-			tool:     "dispatch_edit_message",
-			pathArgs: map[string]any{"body": "Edited message."},
-			refused:  map[string]any{"body": "   "},
-		},
-		"DELETE /api/v2/messages/{id}": {
-			tool:    "dispatch_delete_message",
-			refused: otherActor,
 		},
 		"PUT /api/v2/results/{id}/state": {
 			tool:     "dispatch_result",

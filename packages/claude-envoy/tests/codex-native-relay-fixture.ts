@@ -62,6 +62,7 @@ import { codexWrites, hookContextRow, TOOL_USE } from "./codex-record-fixture"
 import { codexRecordOutage } from "./codex-record-outage"
 import { recordedTakes } from "./codex-recorded-takes"
 import { neverEnds } from "./codex-role-fixture"
+import { personPostFrame } from "./dispatch-frames"
 import { FakeNatsServer } from "./fake-nats-server"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -378,8 +379,8 @@ async function checkManagedLifecycle(
   let holdPrompt: string | undefined
   let providerFailure: unknown
   const claimToken = "legion-fixture-managed-codex-implementer"
-  const messageRoute = `/api/v1/messages/${fixtureMessage}`
-  const acceptRoute = `${messageRoute}/deliveries/1/accept`
+  const messageRoute = `/api/v1/comments/${fixtureMessage}`
+  const acceptRoute = `/api/v2/comments/${fixtureMessage}/deliveries/1/state`
   const acceptCrash =
     variant ===
     "committed Dispatch accept waits out an outage of Dispatch, then recovers its retained body before handoff journaling"
@@ -390,7 +391,7 @@ async function checkManagedLifecycle(
   const capacity = variant === "pinned native queue capacity refusal retries the same managed ID"
   const failedAdd = unsent || refused || capacity
   const retried = variant === "a person's Retry of a taken message shows once, as a card"
-  const retryRoute = `/api/v1/messages/${fixtureMessage}/deliveries/2/accept`
+  const retryRoute = `/api/v2/comments/${fixtureMessage}/deliveries/2/state`
   const retryPosts: unknown[] = []
   const lostAccept =
     variant ===
@@ -720,7 +721,7 @@ async function checkManagedLifecycle(
           })
         }
         case acceptRoute: {
-          expect(request.method).toBe("POST")
+          expect(request.method).toBe("PUT")
           expect(request.headers.get("Authorization")).toBe(`DPoP ${brokerToken}`)
           const posted = { key: request.headers.get("Idempotency-Key"), body: await request.text() }
           const body = JSON.parse(posted.body)
@@ -728,7 +729,7 @@ async function checkManagedLifecycle(
           const original = acceptPosts[0]
           acceptPosts.push(posted)
           const answer = {
-            message_id: fixtureMessage,
+            comment_id: fixtureMessage,
             session_id: threadId,
             attempt: 1,
             body: queuedOrdinary,
@@ -764,7 +765,7 @@ async function checkManagedLifecycle(
             )
           }
           return Response.json({
-            message: {
+            comment: {
               id: fixtureMessage,
               body: queuedOrdinary,
               deliveries: accepted.map(() => ({
@@ -1018,33 +1019,15 @@ async function checkManagedLifecycle(
       seq,
       reply,
       storedAt: at.toISOString(),
-      payload: JSON.stringify({
-        event_id: event,
-        source: "dispatch",
-        source_event_id: attempt === 1 ? fixtureMessage : event,
-        topic: subject,
-        dedupe_key: attempt === 1 ? key : `${key}:${attempt}`,
-        issued_at: at.getTime(),
-        payload_summary: words,
-        trace_id: event,
-        payload: JSON.stringify({
-          event: {
-            type: "message.created",
-            actor,
-            issue_key: null,
-            payload: {
-              author: actor,
-              body: words,
-              created_at: at.toISOString(),
-              deliveries: [],
-              id: fixtureMessage,
-              in_reply_to: null,
-              issue_key: null,
-              target: `session:${threadId}`,
-            },
-          },
-          delivery: { attempt, mode: "steer" },
-        }),
+      payload: personPostFrame({
+        session: threadId,
+        eventId: event,
+        dedupeKey: attempt === 1 ? key : `${key}:${attempt}`,
+        issuedAt: at.getTime(),
+        postId: fixtureMessage,
+        body: words,
+        attempt,
+        author: actor,
       }),
     }
     const deliver = (delivered: number): void => {
