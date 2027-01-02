@@ -30,11 +30,6 @@ begin
         and link.to_kind = 'session' and link.to_id = stored.session_id
         and (link.at > stored.since or link.at = stored.since and link.asserted = stored.follows))
     order by comment.issue_key, comment.artifact_id loop
-    perform from public.issues where key = held.issue_key for no key update;
-    perform from public.artifacts where id = held.artifact_id for no key update;
-    continue when exists (select from public.graph_tuples link
-      where link.from_kind = 'comment' and link.from_id = held.comment_id::text and link.kind = 'followed_by'
-        and link.to_kind = 'session' and link.to_id = held.session_id and link.at > held.since);
     begin
       perform public.link_comment_thread_follow(held.comment_id, held.session_id);
     exception when raise_exception or unique_violation then
