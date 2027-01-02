@@ -362,15 +362,35 @@ func (f *composedOutside) observeOwnerAcceptance(label string, pull composedPull
 func (f *composedOutside) reportOwnerAcceptanceAndObserveClose(pull composedPull, frame composedOwnerAcceptance) {
 	t := f.t
 	t.Helper()
+	if state := f.readClose("close-held-before-owner-acceptance", pull.issue); state.State != "open" || state.Disposition != nil {
+		t.Fatalf("Dispatch closed %s before the assigned architect reported acceptance: %+v", pull.issue, state)
+	}
+	f.reportOwnerAcceptance(pull, frame)
+
+	var closed composedCloseState
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the daemon to request verified close after acceptance", func() bool {
+		closed = f.readClose("automatic-verified-close", pull.issue)
+		return closed.State == "closed"
+	})
+	actor := scratchActor{Kind: "session", ID: dispatch.DaemonSession(f.home.cfg.Project)}
+	if closed.Disposition == nil || *closed.Disposition != "verified" || closed.Request == nil ||
+		closed.Request.Outcome != "closed" || closed.Request.Issue != pull.issue || closed.Request.Actor != actor {
+		t.Fatalf("the daemon did not record verified close for the accepted change: %+v", closed)
+	}
+	f.verifiedCloseEvent(pull.issue, closed.Request.RequestID, actor)
+}
+
+// reportOwnerAcceptance sends the pass of the acceptance launch in frame as the issue's current
+// architect and ends the architect's turn. It answers the receipt Dispatch recorded.
+func (f *composedOutside) reportOwnerAcceptance(pull composedPull, frame composedOwnerAcceptance) report.Receipt {
+	t := f.t
+	t.Helper()
 	launch := frame.TaskLaunch
 	client, session := f.architectClient(composedTeam{rig: f.home, issue: pull.issue})
 	start := composedWorkerStart{Attempt: launch.Attempt, Launch: launch.Launch}
 	binding, err := composedReportBinding(frame.Message, start)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if state := f.readClose("close-held-before-owner-acceptance", pull.issue); state.State != "open" || state.Disposition != nil {
-		t.Fatalf("Dispatch closed %s before the assigned architect reported acceptance: %+v", pull.issue, state)
 	}
 	reportWrite := report.Submission{
 		Launch: launch.Launch, BindingID: binding,
@@ -390,18 +410,7 @@ func (f *composedOutside) reportOwnerAcceptanceAndObserveClose(pull composedPull
 	}
 	frame.stream.send(shimwire.AgentEnd{})
 	frame.stream.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: true, Status: "completed"})
-
-	var closed composedCloseState
-	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the daemon to request verified close after acceptance", func() bool {
-		closed = f.readClose("automatic-verified-close", pull.issue)
-		return closed.State == "closed"
-	})
-	actor := scratchActor{Kind: "session", ID: dispatch.DaemonSession(f.home.cfg.Project)}
-	if closed.Disposition == nil || *closed.Disposition != "verified" || closed.Request == nil ||
-		closed.Request.Outcome != "closed" || closed.Request.Issue != pull.issue || closed.Request.Actor != actor {
-		t.Fatalf("the daemon did not record verified close for the accepted change: %+v", closed)
-	}
-	f.verifiedCloseEvent(pull.issue, closed.Request.RequestID, actor)
+	return receipt
 }
 
 func composedReviewGitHub(t *testing.T, w http.ResponseWriter, req *http.Request, name string, repo *githubtest.GitRepo, observations *sync.Map) {

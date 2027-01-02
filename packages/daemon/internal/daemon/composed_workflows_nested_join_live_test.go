@@ -45,13 +45,11 @@ const (
 	nestedSecondInputInParent
 )
 
-// nestedRefusal is what Dispatch and the daemon said about the child's close after a join that lacks
-// an input: Dispatch's answer to the close request and the reason of the daemon's notice to the
-// child's architect.
+// nestedRefusal is Dispatch's answer to the child architect's verified close after a join that
+// lacks an input, and the input it lacks.
 type nestedRefusal struct {
 	observed bool
 	closing  string
-	notice   string
 	input    string
 }
 
@@ -92,7 +90,7 @@ func composedNestedJoin(t *testing.T) {
 		if !refusal.observed {
 			t.Fatal("UNKNOWN: the story ended before Dispatch refused the close of the child whose join lacks an input")
 		}
-		for source, text := range map[string]string{"Dispatch's refusal of the verified close": refusal.closing, "the daemon's notice to the child's architect": refusal.notice} {
+		for source, text := range map[string]string{"Dispatch's refusal of the child architect's verified close": refusal.closing} {
 			if !strings.Contains(text, refusal.input) {
 				t.Errorf("%s does not name the input %s that the join's result lacks: %q", source, refusal.input, text)
 			}
@@ -284,45 +282,17 @@ func (s *nestedScenario) offerJoinWithoutSecondInput() {
 	s.receipts = append(s.receipts, f.report(joiner, report.Facts{Summary: "Joined the inputs", Commit: s.wrongPull.head, PullRequest: s.wrongPull.result(), Body: `{}`}))
 	checkStart, checked := f.passDeliveryCheck(s.wrongPull, "j-check")
 	s.starts, s.receipts = append(s.starts, checkStart), append(s.receipts, checked)
-	slot := s.servedBy("j", "merger")
-	t.Logf("the first join's merge task %s: ready %t, launch ready %t, attempt %q", slot.Key, slot.Ready, slot.LaunchReady, slot.Attempt)
-	merger := f.workerFor(f.home, s.child.Key, claim.RoleMerger, slot.Key)
-	s.starts = append(s.starts, merger.start)
-	landed := f.landDeliveryPull(s.listener, "first-join-protected", s.wrongPull, true)
-	s.receipts = append(s.receipts, f.report(merger, report.Facts{Summary: "The first join is merged", Commit: s.wrongPull.head,
-		PullRequest: &report.ResultPullRequest{Repository: composedSourceRepo, Number: s.wrongPull.number, MergeCommit: landed.Merge}}))
+	if ready := nestedSnapshotSlot(f, s.child.Key, "j").DeliveryReady; ready == nil || *ready {
+		t.Fatalf("Dispatch counts the delivery of the join that lacks f2 as ready or does not say: %v", ready)
+	}
+	landed := f.landDeliveryPull(s.listener, "first-join-outside-merge", s.wrongPull, true)
+	t.Logf("GitHub merged the first join outside a merge task at %s", landed.Merge)
 	f.assertChildWaiting("h-after-first-join", s.parent.Key, "h", s.child.Key)
 	if joined := nestedAttemptOf(t, f.workflow("first-join-landed", s.child.Key), "j"); joined.Delivered {
 		t.Fatalf("Dispatch counts the join %s, whose head lacks f2, as delivered", joined.ID)
 	}
 
-	type notice struct {
-		Kind   string `json:"kind"`
-		Reason string `json:"reason"`
-	}
-	var told []string
-	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the daemon to tell the child's architect why Dispatch refused the close", func() bool {
-		told = told[:0]
-		for _, message := range f.notices.acceptedOn(s.childTopic) {
-			var sent notice
-			if json.Unmarshal([]byte(message.Payload), &sent) == nil && sent.Kind == "close-refused" {
-				told = append(told, sent.Reason)
-			}
-		}
-		return len(told) > 0
-	})
-	for _, reason := range told {
-		t.Logf("the daemon told %s: %s", s.childTopic, reason)
-		if !strings.Contains(reason, "Dispatch did not close "+s.child.Key) {
-			t.Fatalf("the child's architect was told %q, want Dispatch's refusal of the child's close", reason)
-		}
-	}
-	for _, message := range f.notices.acceptedOn(s.parentTopic) {
-		if strings.Contains(message.Payload, "close-refused") {
-			t.Fatalf("the parent's architect was told of the child's refused close: %s", message.Payload)
-		}
-	}
-
+	client, _ := f.architectClient(s.childTeam)
 	var refused struct {
 		Outcome string  `json:"outcome"`
 		Code    *string `json:"code"`
@@ -333,12 +303,12 @@ func (s *nestedScenario) offerJoinWithoutSecondInput() {
 		if state.State != "open" {
 			t.Fatalf("the child whose join lacks an input closed: %+v", state)
 		}
-		answer := f.callWith(f.clients[f.home], fmt.Sprintf("first-join-close-refused-%d", try+1), http.MethodPost, "/api/v2/issues/"+s.child.Key+"/close",
+		answer := f.callWith(client, fmt.Sprintf("first-join-close-refused-%d", try+1), http.MethodPost, "/api/v2/issues/"+s.child.Key+"/close",
 			map[string]any{"request_id": uuid.NewString(), "expected_revision": *state.Revision}, http.StatusConflict)
 		if err := json.Unmarshal(answer, &refused); err != nil || refused.Outcome != "refused" || refused.Code == nil {
 			t.Fatalf("decode Dispatch's refusal of the child's close: %s (%v)", answer, err)
 		}
-		t.Logf("Dispatch refused the verified close of %s: %s", s.child.Key, answer)
+		t.Logf("Dispatch refused the child architect's verified close of %s: %s", s.child.Key, answer)
 		if *refused.Code != "CLOSE_REVISION_STALE" {
 			break
 		}
@@ -349,7 +319,7 @@ func (s *nestedScenario) offerJoinWithoutSecondInput() {
 	if after := f.readClose("first-join-still-open", s.child.Key); after.State != "open" || after.Disposition != nil {
 		t.Fatalf("the refused close changed the child: %+v", after)
 	}
-	s.refusal = nestedRefusal{observed: true, closing: refused.Reason, notice: strings.Join(told, "\n"), input: "f2"}
+	s.refusal = nestedRefusal{observed: true, closing: refused.Reason, input: "f2"}
 }
 
 // addJoinAndRefuseOtherVersions lets the child's architect select the version that adds join f3 of
@@ -503,7 +473,7 @@ func (s *nestedScenario) deliverJoin(head string, pull composedPull) (composedFi
 	s.starts, s.receipts = append(s.starts, checkStart), append(s.receipts, checked)
 
 	f.assertChildWaiting("h-before-protected-merge", s.parent.Key, "h", s.child.Key)
-	merger := f.workerFor(f.home, s.child.Key, claim.RoleMerger, s.servedBy("f3", "merger").Key)
+	merger := f.workerFor(f.home, s.child.Key, claim.RoleMerger, nestedServedBy(f, s.child.Key, "f3", "merger").Key)
 	s.starts = append(s.starts, merger.start)
 	landed := f.landDeliveryPull(s.listener, "child-protected", pull, true)
 	s.receipts = append(s.receipts, f.report(merger, report.Facts{Summary: "The join is merged", Commit: head,
@@ -529,14 +499,34 @@ func (s *nestedScenario) deliverJoin(head string, pull composedPull) (composedFi
 	return landed, f.verifyClose(composedTeam{rig: f.home, issue: s.child.Key})
 }
 
-// servedBy answers the child's generated task of role that serves task id.
-func (s *nestedScenario) servedBy(id, role string) dispatch.WorkflowTaskSlot {
-	f, t := s.f, s.t
+// nestedSnapshot reads Dispatch's workflow of issue.
+func nestedSnapshot(f *composedOutside, label, issue string) dispatch.WorkflowSnapshot {
+	f.t.Helper()
 	var snapshot dispatch.WorkflowSnapshot
-	body := f.callWith(f.clients[f.home], "child-"+role+"-of-"+id, http.MethodGet, "/api/v2/issues/"+s.child.Key+"/workflow", nil, http.StatusOK)
-	if err := json.Unmarshal(body, &snapshot); err != nil || snapshot.Issue != s.child.Key {
-		t.Fatalf("read the child's workflow: %s (%v)", body, err)
+	body := f.callWith(f.clients[f.home], label, http.MethodGet, "/api/v2/issues/"+issue+"/workflow", nil, http.StatusOK)
+	if err := json.Unmarshal(body, &snapshot); err != nil || snapshot.Issue != issue {
+		f.t.Fatalf("read the workflow of %s: %s (%v)", issue, body, err)
 	}
+	return snapshot
+}
+
+// nestedSnapshotSlot answers the uncancelled task id of issue as Dispatch's workflow shows it.
+func nestedSnapshotSlot(f *composedOutside, issue, id string) dispatch.WorkflowTaskSlot {
+	f.t.Helper()
+	snapshot := nestedSnapshot(f, issue+"-slot-"+id, issue)
+	for _, slot := range snapshot.Tasks {
+		if slot.ID == id && !slot.Cancelled {
+			return slot
+		}
+	}
+	f.t.Fatalf("UNKNOWN: %s has no task %s: %+v", issue, id, snapshot.Tasks)
+	return dispatch.WorkflowTaskSlot{}
+}
+
+// nestedServedBy answers the generated task of role on issue that serves its task id.
+func nestedServedBy(f *composedOutside, issue, id, role string) dispatch.WorkflowTaskSlot {
+	f.t.Helper()
+	snapshot := nestedSnapshot(f, issue+"-"+role+"-of-"+id, issue)
 	served := ""
 	for _, slot := range snapshot.Tasks {
 		if slot.ID == id && !slot.Cancelled {
@@ -548,7 +538,20 @@ func (s *nestedScenario) servedBy(id, role string) dispatch.WorkflowTaskSlot {
 			return slot
 		}
 	}
-	t.Fatalf("UNKNOWN: the child has no %s task that serves %s (%s): %s", role, id, served, body)
+	f.t.Fatalf("UNKNOWN: %s has no %s task that serves %s (%s): %+v", issue, role, id, served, snapshot.Tasks)
+	return dispatch.WorkflowTaskSlot{}
+}
+
+// nestedDelegated answers the task of issue that is bound to child, as Dispatch's workflow shows it.
+func nestedDelegated(f *composedOutside, label, issue, child string) dispatch.WorkflowTaskSlot {
+	f.t.Helper()
+	snapshot := nestedSnapshot(f, label, issue)
+	for _, slot := range snapshot.Tasks {
+		if slot.Child != nil && slot.Child.Issue == child {
+			return slot
+		}
+	}
+	f.t.Fatalf("UNKNOWN: %s holds no task bound to its child %s: %+v", issue, child, snapshot.Tasks)
 	return dispatch.WorkflowTaskSlot{}
 }
 
