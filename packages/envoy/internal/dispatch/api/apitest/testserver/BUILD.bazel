@@ -521,6 +521,7 @@ go_library(
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/docs/roombus",
+        "//packages/envoy/internal/dispatch/doctext",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/envoy",

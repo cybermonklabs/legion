@@ -24,11 +24,11 @@ func codeText(text string) string {
 	return pmdoc.TextContent(&pmdoc.Node{Type: "paragraph", Children: inlineWithCode(text)})
 }
 
-func optionsRead(list *pmdoc.Node, options []model.AskOption) []model.AskOption {
+func optionsRead(merged []mergedOption, options []model.AskOption) []model.AskOption {
 	read := make([]model.AskOption, len(options))
-	for index, merged := range mergeAskOptions(list, options, inlineWithCode) {
-		if merged.whole {
-			read[index] = optionOfItem(merged.held)
+	for index, option := range merged {
+		if option.whole {
+			read[index] = optionOfItem(option.held)
 			continue
 		}
 		read[index] = model.AskOption{Label: codeText(options[index].Label), Description: codeText(options[index].Description)}

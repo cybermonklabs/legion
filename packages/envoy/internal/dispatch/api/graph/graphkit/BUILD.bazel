@@ -58,6 +58,7 @@ go_library(
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/doctext",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/issues",
