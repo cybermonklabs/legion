@@ -1041,7 +1041,7 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	}
 	graphstore.QueueNodes(batch, b.stated)
 	if len(b.respelledIDs) > 0 {
-		batch.Queue(fmt.Sprintf("record the blocks version %d of %s holds respelled", version, artifactID), `
+		batch.QueueList(len(b.respelledIDs), fmt.Sprintf("record the blocks version %d of %s holds respelled", version, artifactID), `
 			update document_blocks d set text_sha256 = r.sum, excerpt = r.excerpt
 			from unnest($2::text[], $3::text[], $4::text[]) as r (id, sum, excerpt)
 			where d.artifact_id = $1 and d.block_id = r.id
