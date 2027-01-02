@@ -11,7 +11,7 @@ import {
   type WriteBounds,
 } from "../../api/client";
 import { useReadBound } from "../../api/read-bound";
-import { dsGhostControl } from "../../components/design-controls";
+import { dsGhostControl, PeopleIcon } from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { StripMeasure } from "../../components/strip-measure";
@@ -330,6 +330,7 @@ export function AskRecipients({
     );
   };
 
+  const reachCount = unknownRoute ? `${count}+` : String(count);
   const heading = counted ? reachLabel({ count, unknownRoute }) : "Recipients";
   return (
     <section
@@ -348,13 +349,14 @@ export function AskRecipients({
         // biome-ignore lint/plugin/native-control: the Reaches disclosure, the card's ghost control (dsGhostControl: 8 px inset, 28 px tall, 36 px on touch) with a chevron; the design DisclosureButton draws another look and a triangle, and Button takes only a string child
         <button
           aria-expanded={opened}
-          className={`${dsGhostControl} -ml-2 ${textMutedOnSurface}`}
+          className={`${dsGhostControl} -ml-2 align-top ${textMutedOnSurface}`}
           data-ask-reaches=""
           onClick={() => setOpened((shown) => !shown)}
           ref={reachesRef}
           type="button"
         >
-          <span className="grid tabular-nums *:col-start-1 *:row-start-1">
+          <PeopleIcon className="hidden max-md:block" />
+          <span className="grid tabular-nums *:col-start-1 *:row-start-1 max-md:sr-only">
             <span className="whitespace-nowrap">{heading}</span>
             <StripMeasure className="whitespace-nowrap" text="Recipients" />
             <StripMeasure
@@ -366,7 +368,20 @@ export function AskRecipients({
               }
             />
           </span>
-          <span className={opened ? "rotate-180" : undefined}>
+          <span
+            aria-hidden="true"
+            className="hidden tabular-nums *:col-start-1 *:row-start-1 max-md:grid"
+          >
+            <span
+              className="whitespace-nowrap before:content-[attr(data-reach-count)]"
+              data-reach-count={counted ? reachCount : ""}
+            />
+            <StripMeasure
+              className="whitespace-nowrap"
+              text={subscribersQuery.isError || followersUnread ? "" : reachCount}
+            />
+          </span>
+          <span className={opened ? "rotate-180 max-md:hidden" : "max-md:hidden"}>
             <Icon name="chevron-down" />
           </span>
         </button>
