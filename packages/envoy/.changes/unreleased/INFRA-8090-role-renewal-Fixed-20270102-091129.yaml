@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A session can renew its registration and existing role claims over HTTP while its relay is unavailable during `/clear`.
+  Renewal leaves delivery alone and requires the current token to admit every project in a stored broker registration.
+time: 2027-01-02T09:11:29Z
+custom:
+  Issue: INFRA-8090
