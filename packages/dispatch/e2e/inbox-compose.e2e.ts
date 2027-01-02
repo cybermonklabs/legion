@@ -1037,9 +1037,15 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await expect(async () => {
       await closeRecipients(page);
       list = await openRecipients(page);
-      await expect(list.getByRole("option")).toHaveCount(101, { timeout: 1_000 });
+      await expect(list.getByRole("option").first()).toHaveAttribute("aria-setsize", "101", {
+        timeout: 1_000,
+      });
     }).toPass({ timeout: REGISTRY_MS });
-    for (let index = 0; index < 101; index++) await list.getByRole("option").nth(index).click();
+    const search = page.getByRole("combobox", { name: "Search agents" });
+    for (let picks = 0; picks < 101; picks += 1) {
+      await search.press("Enter");
+      await search.press("ArrowDown");
+    }
     await closeRecipients(page);
     await expect(
       dialog.getByText("At most 100 recipients per broadcast; this one would reach 101.")
