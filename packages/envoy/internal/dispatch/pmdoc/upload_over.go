@@ -60,3 +60,9 @@ func isWritten(node *Node, index int) bool {
 	}
 	return index == 0 && node.Children[1].Type != "paragraph" && (node.Type == "list_item" || opensWithAParagraph(node.Type))
 }
+
+// ReadBackOf is what ParseWritten answers of an upload that d renders, where who wrote d has proved
+// that its text reads back. No node of d stands in it.
+func (d *RenderedDocument) ReadBackOf() WrittenReadBack {
+	return WrittenReadBack{Markdown: d.Markdown, Tree: cloneNode(d.Tree), reading: d.Layout.Reading(), schema: d.Schema, written: d}
+}

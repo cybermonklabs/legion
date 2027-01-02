@@ -198,7 +198,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		if err := working(); err != nil {
 			return err
 		}
-		upload, err := readUpload(pmdoc.ParseWritten, current, markdown)
+		upload, err := s.readUploadOver(ctx, was, current, markdown)
 		if err != nil {
 			return err
 		}

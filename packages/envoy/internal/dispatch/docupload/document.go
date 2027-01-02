@@ -6,7 +6,7 @@ import (
 )
 
 // Document is the document that an upload makes. Tree holds no mark of a comment and no attribute that
-// the server sets, as an upload never gives them. Changes makes its text of the stored one. A change
+// the server sets, since an upload never gives them. Changes makes its text of the stored one. A change
 // without Written has a text that the parts did not give: it holds an id that this document gave, or
 // lacks an attribute that they had.
 type Document struct {
@@ -15,9 +15,15 @@ type Document struct {
 	Changes []doctext.Change
 }
 
+// WithoutImageLinks is r with each image of the document without the link around it.
+func (r Reading) WithoutImageLinks() Reading {
+	r.unlinks = true
+	return r
+}
+
 // Document puts the reading and the stored blocks that stay together, makes the checks that need the
-// whole document, and gives the blocks their ids. live is the tree of stored. A reading of the whole
-// text that is refused or Broken has no document.
+// whole document, and gives the blocks their ids. live is the tree of stored, without its image links
+// where r goes without them. A reading of the whole text that is refused or Broken has no document.
 func (r Reading) Document(stored *pmdoc.RenderedDocument, live *pmdoc.Node) (Document, error) {
 	parts, blocks := r.Changes, r.kept
 	if r.Whole != nil {
@@ -54,25 +60,25 @@ func (r Reading) Document(stored *pmdoc.RenderedDocument, live *pmdoc.Node) (Doc
 		add(part)
 	}
 	keep(len(blocks))
+	read := tree.Children
+	if r.unlinks {
+		tree, _ = pmdoc.WithoutImageLinks(tree)
+	}
 	tree, stands, err := pmdoc.IdentifyUpload(tree, live)
 	if err != nil {
 		return Document{}, err
 	}
+	pmdoc.StripServerOwnedAttrs(tree)
 	out := Document{Tree: tree, Stands: stands}
-	if pmdoc.UploadTakesOut(tree) {
-		out.Tree = pmdoc.StripAnchorMarks(tree)
-		pmdoc.StripServerOwnedAttrs(out.Tree)
-	}
 	for index, change := range changes {
 		first := places[index]
 		last := first + len(change.Blocks)
-		blocks := out.Tree.Children[first:last:last]
-		taken := out.Tree != tree && !same(blocks, tree.Children[first:last])
+		blocks := tree.Children[first:last:last]
 		if r.Whole == nil && change.To == change.From+1 && !change.Written.Same && len(blocks) == 1 && r.kept[change.From] != nil && blocks[0].EqualWithBlockIDs(r.kept[change.From]) {
 			continue
 		}
 		change.Blocks = blocks
-		if taken || !change.Written.Same {
+		if !change.Written.Same || !same(blocks, read[first:last]) {
 			change.Written, change.Inside = doctext.Writing{}, nil
 		}
 		if last := len(out.Changes) - 1; last >= 0 && change.Inside == nil && change.From < change.To && out.Changes[last].From == change.From && out.Changes[last].To == change.To {
@@ -80,12 +86,13 @@ func (r Reading) Document(stored *pmdoc.RenderedDocument, live *pmdoc.Node) (Doc
 		}
 		out.Changes = append(out.Changes, change)
 	}
+	stands.GivePageIDs()
 	return out, nil
 }
 
 func same(blocks, others []*pmdoc.Node) bool {
 	for index := range blocks {
-		if !blocks[index].EqualWithBlockIDs(others[index]) {
+		if !blocks[index].Equal(others[index]) {
 			return false
 		}
 	}

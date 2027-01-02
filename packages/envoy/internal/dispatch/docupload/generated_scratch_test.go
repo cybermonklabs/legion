@@ -266,6 +266,9 @@ func compared(t *testing.T, codec doctext.Codec, stored *pmdoc.RenderedDocument,
 		if err != nil {
 			return "refused by both", ""
 		}
+		if pmdoc.AskWrittenContentError(stored.Tree) != nil {
+			return "a broken question that stays", ""
+		}
 		return kind, "the whole text is refused: " + refused
 	}
 	if err != nil {

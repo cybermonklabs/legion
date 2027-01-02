@@ -27,6 +27,7 @@ type Reading struct {
 	Whole   *doctext.Reading
 	Why     string
 	kept    []*pmdoc.Node
+	unlinks bool
 }
 
 const (
@@ -91,8 +92,14 @@ func Read(ctx context.Context, codec doctext.Codec, stored *pmdoc.RenderedDocume
 	left := len(kept)
 	for _, s := range stretches {
 		changes := s.changes()
-		if changes[0].Inside != nil && pmdoc.UploadContentError(changes[0].Blocks) != nil {
-			return r.whole(ctx, text, wholePart)
+		if s.inner != nil || s.words != nil {
+			blocks, ok := pmdoc.BlocksAsRead(&pmdoc.Node{Type: "doc", Children: changes[0].Blocks})
+			if !ok || pmdoc.UploadContentError(blocks) != nil {
+				return r.whole(ctx, text, wholePart)
+			}
+			for index := range changes {
+				changes[index].Blocks = blocks
+			}
 		}
 		out.Changes = append(out.Changes, changes...)
 		left += len(changes[0].Blocks) - (s.to - s.from)
