@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -230,15 +231,7 @@ func TestAnOldControllerSessionIsReplacedAtADaemonDrivenRelaunch(t *testing.T) {
 	})
 }
 
-func storedDelivery(sup *supervisor) (supervise.Delivery, bool) {
-	store := sup.deps.Store.(*outboxClaimStore)
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	d, ok := store.deliveries[claim.ControllerToken("legion")]
-	return d, ok
-}
-
-func TestAnAgedControllerSessionReplacementIsLogged(t *testing.T) {
+func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	old := sessionAged(now, 73*time.Hour)
@@ -275,16 +268,20 @@ func TestAnAgedControllerSessionReplacementIsLogged(t *testing.T) {
 	if len(ready) != 1 || ready[0]["oldSession"] != old || ready[0]["newSession"] != fresh || ready[0]["claim"] != string(token) {
 		t.Fatalf("the fresh session's ready lines are %+v, want one naming %s and %s", ready, old, fresh)
 	}
-	claimReadyHook(k, nil)(m.Claim())
+	k.ready(m.Claim())
 	testwait.Returns(t, "the controller's machine's decisions in flight to end", m.Wait)
-	if got := conn.Prompts(); len(got) != 0 {
-		t.Fatalf("the fresh controller received %v before an operator gave it a task", got)
+	prompts := conn.Prompts()
+	if len(prompts) != 1 {
+		t.Fatalf("the fresh controller was prompted %d times, want the start message once", len(prompts))
 	}
-	const task = "Report the release blockers."
-	handleAll(t, m, supervise.RequestDeliver{Claim: token, Task: task})
-	testwait.Returns(t, "the controller's operator task to reach the connection", m.Wait)
-	if got := conn.Prompts(); len(got) != 1 || got[0].Message != task {
-		t.Fatalf("the fresh controller received %v, want the operator's task alone: %q", got, task)
+	first := prompts[0].Message
+	for _, want := range []string{strconv.Quote(old), "was replaced", "older than controller_session_max_age_hours", "Envoy messages sent to that session may be lost"} {
+		if !strings.Contains(first, want) {
+			t.Errorf("the fresh session's first prompt does not say %q:\n%s", want, first)
+		}
+	}
+	if !strings.HasSuffix(first, "\n\n"+ControllerStartMessage) {
+		t.Errorf("the fresh session's first prompt is %q, want the replacement told before the start message", first)
 	}
 }
 

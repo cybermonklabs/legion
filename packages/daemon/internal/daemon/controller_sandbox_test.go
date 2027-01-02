@@ -183,11 +183,6 @@ func controllerSandboxMove(t *testing.T, from, to controllerSandboxSetting, rout
 		t.Errorf("the controller's pods were started %d times, want twice: the first boot's and the relaunch's", starts)
 	}
 	r.kube.requireServed(t)
-	for _, generation := range []uint64{first.generation, relaunched.generation} {
-		if prompts := r.pods.shim(generation).prompts; prompts != 0 {
-			t.Errorf("the controller's generation %d took %d prompts, want none: the daemon sends its controller no start message", generation, prompts)
-		}
-	}
 }
 
 type controllerSandboxRig struct {
@@ -319,16 +314,13 @@ type controllerSandboxServing struct {
 	pod        controllerSandboxPodSeen
 }
 
-// awaitServing waits for a generation of the controller registered in its pod and ready. The daemon
-// sends its controller no start message, so a launch with nothing addressed to it stays ready and
-// takes no turn.
 func (r *controllerSandboxRig) awaitServing(what, notUID string, after uint64) controllerSandboxServing {
 	r.t.Helper()
 	var serving controllerSandboxServing
 	kept := false
 	r.await(what, func() bool {
 		c, listed := r.claim()
-		if !listed || !claimHeldIn(c, supervise.ClaimState("ready"), r.d.stored(r.token)) || c.Pending != nil || c.Generation <= after ||
+		if !listed || !claimHeldIn(c, supervise.StateIdle, r.d.stored(r.token)) || c.Pending != nil || c.Generation <= after ||
 			c.Locator == nil || c.Locator.Sandbox == nil || !r.pods.shim(c.Generation).registered {
 			return false
 		}
@@ -368,7 +360,7 @@ func (r *controllerSandboxRig) awaitReadopted(first controllerSandboxServing) co
 			return false
 		}
 		c, listed := r.claim()
-		if !listed || !claimHeldIn(c, supervise.ClaimState("ready"), r.d.stored(r.token)) || c.Generation != first.generation ||
+		if !listed || !claimHeldIn(c, supervise.StateIdle, r.d.stored(r.token)) || c.Generation != first.generation ||
 			c.Locator == nil || c.Locator.Sandbox == nil || c.Locator.Sandbox.PodUID != first.pod.uid {
 			return false
 		}
@@ -681,7 +673,6 @@ func (p *controllerSandboxPods) die(generation uint64) error {
 
 type controllerSandboxShimState struct {
 	acks       int
-	prompts    int
 	registered bool
 	ended      bool
 }
@@ -703,7 +694,7 @@ func (p *controllerSandboxPods) shimsLine() string {
 	var lines []string
 	for _, generation := range generations {
 		s := p.shim(generation)
-		lines = append(lines, fmt.Sprintf("g%d acks=%d prompts=%d registered=%t ended=%t", generation, s.acks, s.prompts, s.registered, s.ended))
+		lines = append(lines, fmt.Sprintf("g%d acks=%d registered=%t ended=%t", generation, s.acks, s.registered, s.ended))
 	}
 	return "[" + strings.Join(lines, ", ") + "]"
 }
@@ -719,7 +710,6 @@ type controllerSandboxShim struct {
 	mu         sync.Mutex
 	conn       net.Conn
 	acks       int
-	prompts    int
 	registered bool
 	ended      bool
 }
@@ -727,7 +717,7 @@ type controllerSandboxShim struct {
 func (s *controllerSandboxShim) state() controllerSandboxShimState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return controllerSandboxShimState{acks: s.acks, prompts: s.prompts, registered: s.registered, ended: s.ended}
+	return controllerSandboxShimState{acks: s.acks, registered: s.registered, ended: s.ended}
 }
 
 func (s *controllerSandboxShim) end() {
@@ -915,9 +905,6 @@ func (s *controllerSandboxShim) answer(writer *shimwire.Writer, frame shimwire.F
 		}
 		return writer.WriteFrame(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
 	case shimwire.Prompt:
-		s.mu.Lock()
-		s.prompts++
-		s.mu.Unlock()
 		for _, reply := range []shimwire.Frame{
 			shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true},
 			shimwire.AgentStart{}, shimwire.AgentEnd{},

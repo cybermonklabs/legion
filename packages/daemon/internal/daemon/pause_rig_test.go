@@ -918,7 +918,8 @@ func (r *pauseDaemonRig) controllerUpWithSecret() (*shim, string) {
 	}, false); status != http.StatusNoContent {
 		r.t.Fatalf("the controller's ready = %d; body %s", status, body)
 	}
-	r.awaitState(token, supervise.StateReady, "the controller reports ready")
+	r.takeTurn(sh, ControllerStartMessage)
+	r.awaitState(token, supervise.StateIdle, "the controller's start turn has ended")
 	return sh, registration.Secret
 }
 

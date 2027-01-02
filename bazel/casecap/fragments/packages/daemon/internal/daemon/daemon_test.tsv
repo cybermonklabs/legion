@@ -795,6 +795,7 @@
 ["TestTheDaemonClientNamesItselfToScratchDispatch"]	120
 ["TestTheDaemonDeclaresItsContractAgainEachPeriod"]	120
 ["TestTheDaemonGivesTheWorkflowCoreEachEventsSourceTime"]	120
+["TestTheDaemonLaunchesItsControllerAndHandsItTheStartMessage"]	120
 ["TestTheDaemonLeavesTheExchangeNamesToTheOperatorWhileTheExchangeIsOff"]	120
 ["TestTheDaemonNeverSendsTheTransitionToken"]	120
 ["TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatch"]	120

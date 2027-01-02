@@ -625,7 +625,7 @@ func (s *issueCreateStandin) launch(m roleProfileMessages) string {
 	if token := ownTopic(m.systemText(), func(token string) bool { _, ok := s.scripts[token]; return ok }); token != "" {
 		return token
 	}
-	if !strings.Contains(m.userText(), issueCreateControllerTask) {
+	if !strings.Contains(m.userText(), ControllerStartMessage) {
 		return ""
 	}
 	for token := range s.scripts {

@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"log/slog"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -9,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-const controllerOperatorTask = "Report the release blockers."
+const controllerStart = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
 
 // notReplacedText is the text of sessionNotReplacedLine, written out so a change to the line's words fails these
 // tests.
@@ -74,34 +75,6 @@ func (h *harness) wantEnds(want int) {
 	}
 }
 
-func TestControllerRestartDropsOnlyTheOldAutomaticStartupTask(t *testing.T) {
-	t.Parallel()
-	const startup = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
-	for _, tc := range []struct {
-		name   string
-		reason string
-		want   int
-	}{
-		{name: "legacy automatic startup"},
-		{name: "operator intentionally submits the same text", reason: "operator task", want: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := controllerClaim()
-			c.Pending = &Delivery{ID: "delivery-1", Task: startup, Reason: tc.reason, QueuedAt: epoch}
-			h := newHarnessOf(t, c)
-			h.reach(StateReady)
-			prompts := h.wantPrompts(tc.want)
-			if tc.want == 0 {
-				if pending := h.store.load(h.token).Pending; pending != nil {
-					t.Fatalf("the retired startup task remains in the store: %+v", pending)
-				}
-			} else if prompts[0].Message != startup {
-				t.Fatalf("the operator's task was delivered as %q", prompts[0].Message)
-			}
-		})
-	}
-}
-
 func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *testing.T) {
 	t.Parallel()
 	t.Run("a: a resumed session dies before ready twice", func(t *testing.T) {
@@ -125,24 +98,19 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		}
 	})
 
-	t.Run("b: a pending operator task survives replacement", func(t *testing.T) {
+	t.Run("b: a resumed session says ready and dies with its start message waiting, twice", func(t *testing.T) {
 		h := controllerUp(t)
-		h.must(RequestDeliver{Claim: h.token, Task: controllerOperatorTask})
+		h.must(RequestDeliver{Claim: h.token, Task: controllerStart})
 		h.dies()
 		h.wantEnds(1)
 		h.relaunched()
-		if p := h.claim().Pending; p == nil || p.Task != controllerOperatorTask {
-			t.Fatalf("the relaunched controller holds %+v, want the operator's task still waiting", p)
+		if p := h.claim().Pending; p == nil || p.Task != controllerStart {
+			t.Fatalf("the relaunched controller holds %+v, want its start message still waiting", p)
 		}
 		resumes, spawns := h.startsSoFar()
 		h.dies()
 
 		h.wantFreshSince(resumes, spawns, session)
-		base := len(h.prompts())
-		h.registerFresh()
-		if got := h.wantPrompts(base + 1)[base].Message; got != controllerOperatorTask {
-			t.Fatalf("the fresh controller was prompted %q, want the pending operator task alone: %q", got, controllerOperatorTask)
-		}
 	})
 
 	t.Run("c: ready alone does not reset the count", func(t *testing.T) {
@@ -161,7 +129,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h := controllerUp(t)
 		h.dies()
 		h.relaunched()
-		h.must(RequestDeliver{Claim: h.token, Task: controllerOperatorTask})
+		h.must(RequestDeliver{Claim: h.token, Task: controllerStart})
 		h.must(StreamTurnStart{Claim: h.token})
 		h.must(StreamTurnEnd{Claim: h.token})
 		h.wantEnds(0)
@@ -218,7 +186,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h.relaunched()
 		h.dies()
 		h.registerFresh()
-		h.must(RequestDeliver{Claim: h.token, Task: controllerOperatorTask})
+		h.must(RequestDeliver{Claim: h.token, Task: controllerStart})
 
 		// The fresh session's run stays up for an hour, so its death starts the launch failure count over.
 		h.clock.setNow(h.clock.Now().Add(61 * time.Minute))
@@ -289,7 +257,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 	})
 }
 
-func TestAReplacedControllerSessionGetsNoPreface(t *testing.T) {
+func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 	t.Parallel()
 	h := controllerUp(t)
 	h.dies()
@@ -326,9 +294,18 @@ func TestAReplacedControllerSessionGetsNoPreface(t *testing.T) {
 	}
 
 	base := len(h.prompts())
-	h.must(RequestDeliver{Claim: h.token, Task: controllerOperatorTask})
-	if got := h.wantPrompts(base + 1)[base].Message; got != controllerOperatorTask {
-		t.Fatalf("the fresh controller was prompted %q, want the operator's task alone: %q", got, controllerOperatorTask)
+	h.must(RequestDeliver{Claim: h.token, Task: controllerStart})
+	first := h.wantPrompts(base + 1)[base].Message
+	for _, want := range []string{
+		strconv.Quote(session), "was replaced", "ended before it finished a turn", "died before the controller was ready",
+		"Envoy messages sent to that session may be lost",
+	} {
+		if !strings.Contains(first, want) {
+			t.Errorf("the fresh session's first prompt does not say %q:\n%s", want, first)
+		}
+	}
+	if !strings.HasSuffix(first, "\n\n"+controllerStart) {
+		t.Errorf("the fresh session's first prompt is %q, want the replacement told before the start message", first)
 	}
 
 	// The fresh session's run stays up for an hour, so its death starts the launch failure count over.
@@ -337,38 +314,6 @@ func TestAReplacedControllerSessionGetsNoPreface(t *testing.T) {
 	h.registerFresh()
 	if ready := h.records.of(freshSessionReadyLine); len(ready) != 1 {
 		t.Fatalf("the fresh session's ready lines after its relaunch are %d, want the one", len(ready))
-	}
-}
-
-func TestAReplacementControllerGetsTheInterruptionOfItsOwnTask(t *testing.T) {
-	t.Parallel()
-	h := controllerUp(t)
-	h.dies()
-	h.dies()
-	h.registerFresh()
-	h.advance(time.Second)
-	base := len(h.prompts())
-	h.must(RequestDeliver{Claim: h.token, Task: controllerOperatorTask})
-	original := h.wantPrompts(base + 1)[base]
-	if original.Message != controllerOperatorTask {
-		t.Fatalf("initial prompt = %q, want only the addressed task", original.Message)
-	}
-	h.must(StreamTurnStart{Claim: h.token})
-	h.wantState(StateWorking)
-	// The fresh session's run stays up for an hour, so its death starts the launch failure count over.
-	h.clock.setNow(h.clock.Now().Add(61 * time.Minute))
-	h.dies()
-	h.registerFresh()
-	resent := h.wantPrompts(base + 2)[base+1]
-	stored := h.store.load(h.token)
-	if stored.Pending == nil || stored.Pending.ID != original.DeliveryID ||
-		stored.Pending.Task != controllerOperatorTask || !stored.Pending.Interrupted ||
-		resent.DeliveryID != original.DeliveryID {
-		t.Fatalf("durable task = %+v and prompt = %+v, want original interrupted delivery %s", stored.Pending, resent, original.DeliveryID)
-	}
-	if !strings.Contains(resent.Message, "interrupted") ||
-		!strings.HasSuffix(resent.Message, controllerOperatorTask) {
-		t.Fatalf("replayed task = %q, want the interruption note and the original addressed task", resent.Message)
 	}
 }
 

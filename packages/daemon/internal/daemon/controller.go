@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+const ControllerStartMessage = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
+
 const ControllerStartCommand = "/legion-controller-start"
 
 const (
