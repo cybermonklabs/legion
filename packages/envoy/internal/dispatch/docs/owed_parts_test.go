@@ -303,12 +303,12 @@ func TestARoomIsChargedForPartsThatSendersKeep(t *testing.T) {
 	if err := service.warmLiveDocument(ctx, room); err != nil {
 		t.Fatal(err)
 	}
-	want = loadedCharge(t, service, room)
-	if charge := chargeOf(service, room); charge != want {
+	want = openDocumentCharge(t, service, room)
+	if charge := chargeOf(service, room); !chargedAs(charge, want) {
 		t.Fatalf("the open room is charged %d, want %d", charge, want)
 	}
 	service.reviseRoomCharge(ctx, room)
-	if charge := chargeOf(service, room); charge != want {
+	if charge := chargeOf(service, room); !chargedAs(charge, want) {
 		t.Fatalf("the open room is charged %d once its rows are read again, want %d", charge, want)
 	}
 }
