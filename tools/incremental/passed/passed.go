@@ -155,6 +155,10 @@ func unread(name string, err error) map[string]seen {
 	return map[string]seen{}
 }
 
+func runIn(eventsFile string, targetsFiles []string, builtFile, listsFile string) error {
+	return run(eventsFile, targetsFiles, builtFile)
+}
+
 func run(eventsFile string, targetsFiles []string, builtFile string) error {
 	events, err := os.Open(eventsFile)
 	if err != nil {

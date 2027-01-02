@@ -87,15 +87,23 @@ type verdict struct {
 	tests []string
 	// why is empty for a target that is left out.
 	why string
+	// held are the tests that a target which runs in part leaves out.
+	held []string
 }
 
 type decision struct {
-	list     []string
-	out, run []verdict
+	list           []string
+	out, run, part []verdict
 	// all is the line of the list that asks for more than one target.
 	all      string
 	recorded records
 }
+
+func decideIn(list []string, targets map[string]target, recorded records, parts bool) *decision {
+	return decide(list, targets, recorded)
+}
+
+func (d *decision) lists() string { return "" }
 
 // decide goes through the list in its order. A label that is no target with known tests stays, such as that of a library.
 func decide(list []string, targets map[string]target, recorded records) *decision {
@@ -207,7 +215,7 @@ func (d *decision) report() string {
 
 // files are the names of what the command reads and writes. Says and report can be missing.
 type files struct {
-	list, targets, built, report string
+	list, targets, built, report, parts string
 	// status and says can be several, one of each for every start of the engine.
 	status, says []string
 }

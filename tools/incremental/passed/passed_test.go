@@ -49,6 +49,26 @@ func TestOnlyATargetThatBazelSawPassHasItsNewWay(t *testing.T) {
 	}
 }
 
+// A pass in part shows nothing of the tests that it left out, so the target keeps what it had. A failure in part is a failure.
+func TestATargetThatPassedInPartKeepsWhatItHad(t *testing.T) {
+	at := inDir(t)
+	events := at("events", began(7)+summary("//a:part", "PASSED")+summary("//a:failed", "FAILED")+summary("//a:whole", "PASSED")+end)
+	built := at("built", `{"//a:part":{"built":"old","status":"PASSED","at":1},"//a:failed":{"built":"old","status":"PASSED","at":1},"//a:whole":{"built":"old","status":"PASSED","at":1}}`)
+	targets := at("targets", `{"//a:part":{"built":"new"},"//a:failed":{"built":"new"},"//a:whole":{"built":"new"}}`)
+	lists := at("lists", "//a:part\tTestA\tstored pass recorded at c1\n//a:failed\tTestA\tstored pass recorded at c1\n")
+	if err := runIn(events, []string{targets}, built, lists); err != nil {
+		t.Fatal(err)
+	}
+	now, err := readBuilt(built)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]seen{"//a:part": {Built: "old", Status: "PASSED", At: 1}, "//a:failed": {Status: "FAILED", At: 7}, "//a:whole": {Built: "new", Status: "PASSED", At: 7}}
+	if !maps.Equal(now, want) {
+		t.Errorf("the file is\n%v\nwant\n%v", now, want)
+	}
+}
+
 func TestEventsWithoutTheirStartOrEndChangeNothing(t *testing.T) {
 	at := inDir(t)
 	const old = `{"//a:test":{"built":"old","status":"PASSED","at":1}}`

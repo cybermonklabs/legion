@@ -186,3 +186,137 @@ func TestWithNoKnownTargetTheReportSaysSo(t *testing.T) {
 		t.Errorf("it leaves out %d, and says:\n%s", len(d.out), said)
 	}
 }
+
+// parts decides as decide does, with runs in part allowed.
+func parts(list []string, targets map[string]target, recorded records) *decision {
+	return decideIn(list, targets, recorded, true)
+}
+
+func TestATargetRunsInPartOnlyWhereItCouldBeLeftOutButForSomeTests(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(map[string]target, records)
+		held   map[string][]string
+	}{
+		{"nothing changed", func(map[string]target, records) {}, nil},
+		{"no record of one test", func(_ map[string]target, r records) { delete(r.Tests, "app TestC") }, map[string][]string{two: {"TestB"}}},
+		{"no record of any test of it", func(_ map[string]target, r records) {
+			delete(r.Tests, "app TestB")
+			delete(r.Tests, "app TestC")
+		}, map[string][]string{one: {"TestA"}}},
+		{"another way to build or start it", func(m map[string]target, r records) {
+			m[two] = target{Tests: m[two].Tests, Built: "other"}
+			delete(r.Tests, "app TestC")
+		}, nil},
+		{"Bazel saw it fail last", func(_ map[string]target, r records) {
+			delete(r.Built, two)
+			r.Ended[two] = "FAILED"
+			delete(r.Tests, "app TestC")
+		}, nil},
+		{"a target that says why it is not known", func(m map[string]target, r records) {
+			m[two] = target{Tests: m[two].Tests, Built: "as before", Unknown: "its arguments hold a pattern that nobody can read"}
+			delete(r.Tests, "app TestC")
+		}, nil},
+		{"a name that the program has twice", func(m map[string]target, r records) {
+			m[two] = target{Tests: []string{"app TestB", "app TestB", "app TestC"}, Built: "as before"}
+			delete(r.Tests, "app TestC")
+		}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			targets, recorded := known()
+			c.change(targets, recorded)
+			d := parts([]string{one, other, two}, targets, recorded)
+			held := map[string][]string{}
+			for _, v := range d.part {
+				held[v.label] = v.held
+			}
+			if len(held) == 0 {
+				held = nil
+			}
+			if !reflect.DeepEqual(held, c.held) {
+				t.Errorf("runs in part %v, want %v", held, c.held)
+			}
+			for label := range c.held {
+				if !slices.Contains(d.list, label) {
+					t.Errorf("%s runs in part and is not in the list %q", label, d.list)
+				}
+			}
+		})
+	}
+}
+
+func TestWithoutPartsATargetRunsWhole(t *testing.T) {
+	targets, recorded := known()
+	delete(recorded.Tests, "app TestC")
+	if d := decide([]string{one, two}, targets, recorded); len(d.part) != 0 {
+		t.Errorf("without parts %d targets run in part", len(d.part))
+	}
+}
+
+func TestARunOfEverythingRunsNothingInPart(t *testing.T) {
+	targets, recorded := known()
+	delete(recorded.Tests, "app TestC")
+	if d := parts([]string{two, "//..."}, targets, recorded); len(d.part) != 0 || d.lists() != "" {
+		t.Errorf("a run of everything runs %d targets in part, and the lists say %q", len(d.part), d.lists())
+	}
+}
+
+func TestTheReportNamesEachLeftOutTestOfATargetThatRunsInPart(t *testing.T) {
+	targets, recorded := known()
+	targets[two] = target{Tests: []string{"app TestB", "app TestC", "app TestD"}, Built: "as before"}
+	recorded.Tests["app TestB"] = held{From: "c2", Gap: []string{"app.Other"}}
+	recorded.Tests["app TestD"] = held{From: "c3", GapUnknown: true}
+	said := parts([]string{one, two}, targets, recorded).report()
+	for _, want := range []string{
+		"1 of 2 targets with known tests are left out",
+		"1 runs in part: 2 of its 3 tests are left out",
+		"runs part " + two + ": leaves out 2 of 3 tests",
+		"left out  app TestB (recorded at c2) can reach app.Other, which changed and which its run did not run",
+		"left out  app TestD (recorded at c3): nobody knows whether it can reach changed code that its run did not run",
+		"runs      app TestC: no record holds",
+	} {
+		if !strings.Contains(said, want) {
+			t.Errorf("the report does not say %q:\n%s", want, said)
+		}
+	}
+}
+
+func TestTheListsNameEachLeftOutTestOfATargetThatRunsInPartWithWhy(t *testing.T) {
+	targets, recorded := known()
+	targets[two] = target{Tests: []string{"app TestC", "app TestB", "app TestD"}, Built: "as before"}
+	recorded.Tests["app TestB"] = held{From: "c2", Gap: []string{"app.Other"}}
+	recorded.Tests["app TestD"] = held{From: "c3", GapUnknown: true}
+	want := two + "\tTestB\tstored pass recorded at c2; it can reach app.Other, which changed and which its run did not run\n" +
+		two + "\tTestD\tstored pass recorded at c3; nobody knows whether it can reach changed code that its run did not run\n"
+	if got := parts([]string{one, two}, targets, recorded).lists(); got != want {
+		t.Errorf("the lists are\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestTheListsAreWrittenWhereAllCouldBeRead(t *testing.T) {
+	dir := t.TempDir()
+	at := func(name string) string { return filepath.Join(dir, name) }
+	f := files{list: at("list"), targets: at("targets"), built: at("built"), status: []string{at("status")}, says: []string{at("says")}, parts: at("lists")}
+	for name, text := range map[string]string{
+		f.list:      one + "\n" + two + "\n",
+		f.targets:   `{"` + one + `": {"tests": ["app TestA"], "built": "b"}, "` + two + `": {"tests": ["app TestB", "app TestC"], "built": "b"}}`,
+		f.built:     `{"` + one + `": {"built": "b", "status": "PASSED", "at": 1}, "` + two + `": {"built": "b", "status": "PASSED", "at": 1}}`,
+		f.status[0]: "holds app TestA: as it was\nholds app TestB: as it was\nruns app TestC: app.go changed\n",
+		f.says[0]:   `{"app TestA": {"tests": ["TestA"], "commit": "c1"}, "app TestB": {"tests": ["TestB"], "commit": "c1"}, "app TestC": {"tests": ["TestC"], "commit": "c1"}}`,
+	} {
+		if err := os.WriteFile(name, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := run(f); err != nil {
+		t.Fatal(err)
+	}
+	list, err := os.ReadFile(f.list)
+	if err != nil || string(list) != two+"\n" {
+		t.Errorf("the list is %q (%v), want %q", list, err, two+"\n")
+	}
+	lists, err := os.ReadFile(f.parts)
+	if want := two + "\tTestB\tstored pass recorded at c1\n"; err != nil || string(lists) != want {
+		t.Errorf("the lists are %q (%v), want %q", lists, err, want)
+	}
+}
