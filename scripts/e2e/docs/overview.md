@@ -50,11 +50,12 @@ The entry scripts that [`lib/proofs.bzl`](../lib/proofs.bzl) lists also run as B
 Every `docker run` or `docker create` in these scripts or their Go drivers sets a CPU and a memory limit inline, and its container is removed when the run ends (an `EXIT` trap's `docker rm -f -v`, `--rm`, or a surviving reaper):
 the proofs run on a shared devbox, where an unbounded container takes cores and memory from every other run there.
 What an earlier run left stays for [`lib/leftovers.sh`](./lib/leftovers.md#libleftoverssh) to name to the operator.
-Every scratch Postgres keeps its data directory on `tmpfs`, so no run leaves a volume behind, and tmpfs is charged to the container's memory.
-Every scratch Postgres gets `--cpus 2 --memory 2g`.
+Every scratch PostgreSQL container keeps its data directory on `tmpfs`, so no run leaves a volume behind, and tmpfs is charged to the container's memory.
+Every scratch PostgreSQL container gets `--cpus 2 --memory 2g`.
 A scratch PostgreSQL container using the default `dynamic_shared_memory_type=posix` also gets `--shm-size 1g` ([Containers a test starts](../../../docs/testing/containers-a-test-starts.md)).
 Only `host-records-pod-kind.sh`'s PostgreSQL publishes a host port that Docker chooses, on loopback, because its stack takes only a loopback DSN ([its page](./host-records-pod-kind.md#selectors-and-pod-cases) says why).
-NATS gets `--cpus 1` `--memory 512m`, except the sealed credential proof's NATS helpers, which get `--cpus 2` `--memory 512m`.
+A NATS container gets `--cpus 1` `--memory 512m`, except the sealed credential proof's NATS helpers, which get `--cpus 2` `--memory 512m`.
+[`single-node-acceptance.sh`](./single-node-acceptance.md) starts neither container: its PostgreSQL ([`legion-testpg`](../../../packages/daemon/docker/legion-testpg)) and its NATS run as processes on the host, with their data in the run's work directory, so no Docker limit applies to them.
 `dispatch-compose-credential.sh` and `//scripts:dispatch_compose_credential_live_test` apply a proof-only Compose override from `lib/dispatch-compose-credential.sh` that gives the proof `dispatch` service `cpus: 2` and `mem_limit: 2g` without adding production defaults to `dispatch.compose.yml`; the sealed live proof also bounds its helper containers, and its PostgreSQL is the server its Bazel target declares, not a container.
 `broker-boot-recovery.sh`'s nginx sidecars get `--memory 256m` in every arm.
 The original candidate positive and an already-fixed actual merge base get `--cpus 0.2` with one worker.

@@ -57,6 +57,7 @@ It refuses `--source` when the checkout has changes outside its current commit.
 
 [`legion-testpg`](../../../packages/daemon/docker/legion-testpg) starts a private PostgreSQL cluster containing the `legion` and `dispatch` databases.
 Its Unix socket lives in a directory accessible only to the account that started the run.
+Each `psql` call of the driver ends after 30 seconds (`rig_psql_wait`), since neither `psql` nor the cluster's `statement_timeout` bounds it; a call that reaches that limit fails with the database it read, and ends the wait that polled it with that reason.
 Dispatch, the daemon, the tmux server and the Oh My Pi profile run under the work directory, with each process carrying the run's mark (`LEGION_E2E_RUN`).
 The run asks once whether a Docker daemon answers ([`choose_rig_backend`](lib/rig-services.md)), only so that [`lib/leftovers.sh`](lib/leftovers.md) lists the containers an earlier run may have left; it starts no container.
 Nothing is shared with another run but the test repository, the secrets broker, and the operator's Rust toolchain and Cargo homes, which every pane gets as `RUSTUP_HOME` and `CARGO_HOME` (by default `~/.rustup` and `~/.cargo`, resolved before the daemon's `HOME` moves).
@@ -95,7 +96,7 @@ Green creates a disposable App key for only scratch Dispatch and passes it throu
   [The tree-stop scenario](#the-tree-stop-scenario) says how the run shows it.
 
 In `two-merges` and the review control, the plan is the issue's document `plan-md`, version 1: in task form for `--expect two-merges`, and in positional form for `--expect refused` and the review control; the deployment's `instructions` tell the architect to register it unchanged.
-The driver starts the positive run's scratch Dispatch with `DISPATCH_CREATE_HELD_PLAN_FIELDS=on` so it can store the plan's `role` and `attests` fields.
+The driver starts the positive run's scratch Dispatch with `DISPATCH_CREATE_HELD_PLAN_FIELDS=on` so it can store the plan's `role` and `attests` fields, and every other run's with `off`, whatever the driver's own environment holds.
 The design gate is off, so the issue's work needs no approval, and Dispatch reads the approval of the issue's documents itself, so there is nothing to register.
 The driver fails when the relay has ended before a runner call or ends while the runner waits, with the relay's last line.
 `two-merges` also fails if the architect's claim fails before its plan answer.

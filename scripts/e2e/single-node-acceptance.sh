@@ -78,6 +78,7 @@ omp_home="$work/omp-home"
 profile_agent="$omp_home/.omp/profiles/$profile/agent"
 repo=${SINGLE_NODE_REPOSITORY:-sjawhar/legion-smoke}
 testpg_dir=
+rig_psql_wait=30
 listener_pid=
 nats_pid=
 teardown_done=
@@ -294,9 +295,20 @@ require_postgres() {
 }
 
 rig_psql() {
-  local database=$1
+  local database=$1 status=0
   shift
-  "${PGBIN:+$PGBIN/}psql" -X -w -v ON_ERROR_STOP=1 "$(pg_dsn "$database")" "$@"
+  timeout --foreground --kill-after=5 "$rig_psql_wait" \
+    "${PGBIN:+$PGBIN/}psql" -X -w -v ON_ERROR_STOP=1 "$(pg_dsn "$database")" "$@" || status=$?
+  if ((status == 124 || status == 137)); then
+    printf 'psql on the %s database did not end within %s s\n' "$database" "$rig_psql_wait" >&2
+    return 124
+  fi
+  return "$status"
+}
+
+psql_poll_stop() {
+  [ "$1" != 124 ] || until_true_stop="psql did not end within $rig_psql_wait s"
+  return 1
 }
 
 start_postgres() {
@@ -740,7 +752,7 @@ counter_db() { rig_psql legion -tAc "$1"; }
 counter_park_queued() {
   local seen
   seen=$(counter_db "select 1 from single_node_outbox_audit where op = 'INSERT' and row->>'issue' = '$issue'
-    and row->>'kind' = 'supervise' and row->'payload'->>'op' in ('end_session', 'suspend') and at >= '$1' limit 1") || return 1
+    and row->>'kind' = 'supervise' and row->'payload'->>'op' in ('end_session', 'suspend') and at >= '$1' limit 1") || { psql_poll_stop $?; return; }
   [ "$seen" = 1 ]
 }
 counter_legacy_branch_visible() {
@@ -778,7 +790,7 @@ proxy_comment_reviews() {
 
 counter_review_recorded() {
   local seen
-  seen=$(counter_db "select 1 from submitted_reviews where issue = '$issue' and number = $1 and review_id is not null limit 1") || return 1
+  seen=$(counter_db "select 1 from submitted_reviews where issue = '$issue' and number = $1 and review_id is not null limit 1") || { psql_poll_stop $?; return; }
   [ "$seen" = 1 ]
 }
 
@@ -988,14 +1000,14 @@ EOF
 }
 
 start_fixture_dispatch() {
+  local held_plan_fields=DISPATCH_CREATE_HELD_PLAN_FIELDS=off
+  [ "${expect:-}" != two-merges ] || held_plan_fields=DISPATCH_CREATE_HELD_PLAN_FIELDS=on
   if [ -z "$ci_delivery" ]; then
-    start_scratch_dispatch "$kit/envoy-dispatch"
+    start_scratch_dispatch "$kit/envoy-dispatch" "$held_plan_fields"
     return
   fi
   local pem port pattern='single-node Dispatch GitHub adapter on 127\.0\.0\.1:'
   local -a adapter=("$bun_bin" "$root/scripts/e2e/lib/single-node-dispatch-github.ts" "$repo" "${implement_app_secret}_READ" "$work/dispatch-app-public.pem")
-  local -a dispatch_settings=()
-  [ "${expect:-}" != two-merges ] || dispatch_settings+=(DISPATCH_CREATE_HELD_PLAN_FIELDS=on)
   if github_uses_airlock; then
     adapter=(agent-secrets "$app_proxy_read_profile" --target "$repo" --ttl "$(airlock_ttl)"
       --reason "single-node acceptance's scratch Dispatch reads $repo as the implement App through the airlock proxy" --
@@ -1013,7 +1025,7 @@ start_fixture_dispatch() {
   DISPATCH_APP_CLIENT_ID=single-node-fixture DISPATCH_APP_PEM_B64="$pem" \
     DISPATCH_DEV_SIGNIN='' DISPATCH_DEV_SIGNIN_SHARED_KEY='' \
     DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$port" \
-    start_scratch_dispatch "$kit/envoy-dispatch" "${dispatch_settings[@]}"
+    start_scratch_dispatch "$kit/envoy-dispatch" "$held_plan_fields"
 }
 
 relay_control_applied() {
@@ -1029,7 +1041,7 @@ select jsonb_build_object(
   'receipt_position', (select coalesce(max(last_applied_seq), 0) from ci_event_positions
       where durable = 'dispatch-ci-receipts'));
 SQL
-  ) || return
+  ) || { psql_poll_stop $?; return; }
   jq -e --slurpfile expected "$expected" '
     . as $rows | $expected[0] as $want |
     .receipt_position >= $want.receipts and
@@ -1522,9 +1534,11 @@ tree_stop_taken() {
 tree_stop_within() {
   local limit=$1 what=$2 began=$SECONDS
   shift 2
+  until_true_stop=
   note "waiting up to ${limit}s for $what"
   while ((SECONDS - began < limit)); do
     if "$@" >/dev/null 2>&1; then return 0; fi
+    [ -z "$until_true_stop" ] || return 1
     sleep 2
   done
   "$@" >/dev/null 2>&1
@@ -1670,7 +1684,7 @@ tree_stop_applied() {
 
 tree_stop_applied_late() {
   local answer
-  answer=$(tree_stop_applied "$1") || return 1
+  answer=$(tree_stop_applied "$1") || { psql_poll_stop $?; return; }
   [[ $answer =~ ^[1-9][0-9]*\|[0-9]+$ ]]
 }
 
@@ -1788,6 +1802,8 @@ run_tree_stop() {
     tree_stop_unknowns+=("the daemon's Dispatch consumer did not acknowledge the late event of C's move under P (stream sequence $late_seq) within 300s")
   elif tree_stop_within 60 "the daemon to apply $reparent_event" tree_stop_applied_late "$reparent_event"; then
     note "the daemon took stream sequence $late_seq, the first delivery of $reparent_event, Dispatch's event of C's move under P, and applied it after C's move to Q"
+  elif [ -n "$until_true_stop" ]; then
+    tree_stop_unknowns+=("could not read whether the daemon applied $reparent_event after its late delivery (stream sequence $late_seq): $until_true_stop")
   else
     tree_stop_unknowns+=("the daemon acknowledged the late event (stream sequence $late_seq) but applied no fact of $reparent_event, so the workflow did not see the stale parent")
   fi

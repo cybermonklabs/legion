@@ -576,6 +576,8 @@ report_port() { printf '4242\\n'; }
 start_scratch_dispatch() {
   printf '%s' "\${DISPATCH_GITHUB_API_BASE-}" >"$work/api-base"
   printf '%s\\0' "$@" >"$work/dispatch.argv"
+  shift
+  env "$@" bash -c 'printf "%s" "\${DISPATCH_CREATE_HELD_PLAN_FIELDS-unset}"' >"$work/dispatch.held"
 }
 ${functions("start_fixture_dispatch")}
 start_fixture_dispatch`;
@@ -629,24 +631,27 @@ test("the release transport starts the Dispatch adapter in renewable release mod
   ]);
 });
 
-for (const [scenario, verdict, ci, settings] of [
-  ["two-merges", "two-merges", "1", ["DISPATCH_CREATE_HELD_PLAN_FIELDS=on"]],
-  ["two-merges", "refused", "", []],
-  ["counter-control", "", "", []],
-  ["relay-control", "", "1", []],
-  ["tree-stop", "", "", []],
+for (const [scenario, verdict, ci, held] of [
+  ["two-merges", "two-merges", "1", "on"],
+  ["two-merges", "two-merges", "", "on"],
+  ["two-merges", "refused", "", "off"],
+  ["two-merges", "refused", "1", "off"],
+  ["counter-control", "", "", "off"],
+  ["relay-control", "", "1", "off"],
+  ["tree-stop", "", "", "off"],
 ] as const) {
-  test(`scratch Dispatch gets the held plan fields setting for ${scenario} ${verdict || "alone"}`, () => {
+  test(`scratch Dispatch for ${scenario} ${verdict || "alone"}${ci ? " with CI delivery" : ""} runs with held plan fields ${held} when the driver's environment has them on`, () => {
     const run = bash(
       `github_route=proxy scenario=${scenario} expect='${verdict}' ci_delivery='${ci}'
 ${fixtureDispatch}`,
-      { SINGLE_NODE_PROXY_TRANSPORT: "release" }
+      { SINGLE_NODE_PROXY_TRANSPORT: "release", DISPATCH_CREATE_HELD_PLAN_FIELDS: "on" }
     );
     expect(run.stderr).toBe("");
     expect(run.status).toBe(0);
     expect(readFileSync(join(run.work, "dispatch.argv"), "utf8").split("\0").slice(0, -1)).toEqual([
       "/kit/envoy-dispatch",
-      ...settings,
+      `DISPATCH_CREATE_HELD_PLAN_FIELDS=${held}`,
     ]);
+    expect(readFileSync(join(run.work, "dispatch.held"), "utf8")).toBe(held);
   });
 }
