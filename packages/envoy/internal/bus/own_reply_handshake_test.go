@@ -135,6 +135,40 @@ func TestARequestOnItsOwnReplyEndsWithItsConnectionsClose(t *testing.T) {
 	}
 }
 
+// A connection's drain drains each subscription, and nats.go then ends one a second time that its question has ended
+// meanwhile.
+func TestAQuestionMayEndWhileItsInboxDrains(t *testing.T) {
+	t.Parallel()
+	conn := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(conn.Close)
+	for drainedFirst := true; drainedFirst; {
+		arrived := make(chan *nats.Msg, nats.RequestChanLen)
+		replies, err := subscribeReplies(conn, conn.NewInbox(), arrived)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := replies.Drain(); err != nil {
+			t.Fatal(err)
+		}
+		err = replies.Unsubscribe()
+		if drainedFirst = errors.Is(err, nats.ErrBadSubscription); err != nil && !drainedFirst {
+			t.Fatal(err)
+		}
+		testwait.Until(t, "the drain of the inbox to end", func() (bool, bool) {
+			draining := replies.IsDraining()
+			return draining, !draining
+		})
+		select {
+		case _, open := <-arrived:
+			if open {
+				t.Fatal("an inbox that nobody wrote to holds a message")
+			}
+		default:
+			t.Fatal("the channel of an inbox that has ended is open")
+		}
+	}
+}
+
 // nats.go holds its connection lock through a reconnect's handshake, and a client holds its own while it waits for that
 // one.
 func TestARequestOnItsOwnReplyEndsWithItsContextWhileALockIsHeld(t *testing.T) {

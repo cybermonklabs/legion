@@ -1399,7 +1399,8 @@ func subscribeReplies(conn *nats.Conn, address string, arrived chan *nats.Msg) (
 	if err != nil {
 		return nil, err
 	}
-	replies.SetClosedHandler(func(string) { close(arrived) })
+	end := sync.OnceFunc(func() { close(arrived) })
+	replies.SetClosedHandler(func(string) { end() })
 	return replies, nil
 }
 
