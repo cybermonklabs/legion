@@ -741,10 +741,9 @@ fn a_file_that_changed_while_the_unit_ran() {
 }
 
 /// A cache that links one object into several places: while the unit runs, its input gets one more name elsewhere. This moves
-/// the time of a change of the input, which is no change of it. A file that somebody may write, or that has a new write time,
-/// or that is another one, has changed: its content can have been another one while the unit ran. So has one that has no more
-/// names than before: whoever puts another file at the path for a while and then the first one back leaves as many, and who
-/// removes a name leaves fewer.
+/// the time of a change of the input, which is no change of it. A file that has a new write time, or that is another one, has
+/// changed: its content can have been another one while the unit ran. So has one that has no more names than before: whoever
+/// puts another file at the path for a while and then the first one back leaves as many, and who removes a name leaves fewer.
 #[test]
 fn a_file_that_got_or_lost_a_link_while_the_unit_ran() {
     let later = || std::thread::sleep(Duration::from_millis(60));
@@ -753,7 +752,8 @@ fn a_file_that_got_or_lost_a_link_while_the_unit_ran() {
             ("one link more", 0o444, true),
             ("one link less", 0o444, false),
             ("one link less and one more", 0o444, false),
-            ("one link more, and somebody may write it", 0o644, false),
+            ("one link more, and somebody may write it", 0o644, true),
+            ("one link less, and somebody may write it", 0o644, false),
             ("another write time", 0o444, false),
             ("another file", 0o444, false),
             ("one link alone", 0o444, false),
@@ -790,7 +790,7 @@ fn a_file_that_got_or_lost_a_link_while_the_unit_ran() {
                     _ => {}
                 }
                 // So each of the others has more names than before, and is refused for what it is about.
-                if !["one link less", "one link alone"].contains(&what) {
+                if what != "one link alone" && (!what.starts_with("one link less") || what.ends_with("one more")) {
                     fs::hard_link(&at, scratch.path("new")).unwrap();
                 }
                 later();
