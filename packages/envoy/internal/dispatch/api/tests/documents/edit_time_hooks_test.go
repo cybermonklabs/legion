@@ -544,6 +544,7 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 		name      string
 		meanwhile func(t *testing.T, b between)
 		copies    int64
+		asks      bool
 		authors   map[string][]string
 	}{
 		{
@@ -585,9 +586,11 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 				closes(t, b)
 				again := apitest.ConnectBrowserPeer(t, b.rig.documents, b.document.id)
 				testcleanup.Add(t, func() { again.CloseAndWait(t) })
+				typesInPage(t, again, "The second place.", " "+typed)
+				b.rig.awaitRoomText(t, b.document, typed)
 			},
-			copies:  1,
-			authors: map[string][]string{changed: {agent}},
+			asks:    true,
+			authors: map[string][]string{changed: {agent, person}, typed: {agent, person}},
 		},
 		{
 			name:      "a rebuild",
@@ -613,8 +616,9 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 			document := rig.upload(t, "open.md", "# Open\n\nThe first place.\n\nThe second place.\n\nThe third place.\n")
 			page := apitest.ConnectBrowserPeer(t, rig.documents, document.id)
 			testcleanup.Add(t, func() { page.CloseAndWait(t) })
-			var copies atomic.Int64
+			var copies, difference atomic.Int64
 			testcleanup.Add(t, func() { rig.documents.OnForkPointPositionForTest(nil) })
+			rig.documents.OnDifferenceTakenForTest(func(_ string, bytes int) { difference.Add(int64(bytes)) })
 
 			err := rig.editsAround(t, document, editRequest{ops: replaces("The first place.", changed)}, func() {
 				test.meanwhile(t, between{rig: rig, document: document, page: page, signals: signals, rebuilds: rebuilds})
@@ -629,6 +633,9 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 			}
 			if made := copies.Load(); made != test.copies {
 				t.Errorf("the edit copied the open document %d times under its lock, want %d", made, test.copies)
+			}
+			if asked, whole := difference.Load(), int64(len(rig.stored(t, document))); asked > 0 != test.asks || 2*asked > whole {
+				t.Errorf("the edit took %d bytes of a stored document of %d as what its copy lacked; want some: %t, and less than half", asked, whole, test.asks)
 			}
 			var texts []string
 			versions := rig.versions(t, document)

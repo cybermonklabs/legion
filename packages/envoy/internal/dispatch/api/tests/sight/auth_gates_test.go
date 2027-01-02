@@ -53,7 +53,7 @@ var whatIsNoGate = map[string][]string{
 		"refs.readLinkRows", "refs.ReferencedByCount", "searchkit.readBM25As", "searchkit.countMatched", "searchkit.querySearchPage", "searchkit.(*Server).openPageItems",
 	},
 	"it shares its round trip with the content that the handler reads": {"asks.(*Reads).ReadWith", "asks.(*Reads).InRead", "issues.(*Server).commitRunReport", "going.(*PlanBackend).visibleTitles"},
-	"its answer is the same for every caller":                          {"conversationkit.(*Server).DescribeAsk", "core.(*Server).ReadLegionIssue", "issuekit.(*Server).PrepareIssueWrite", "documentkit.(*Server).LockUploadDestination", "conversationkit.ReadNewComment", "core.readLegionBoardSetting", "asking.(*Asks).StartRun", "conversationkit.askServer.HoldAsk"},
+	"its answer is the same for every caller":                          {"conversationkit.(*Server).DescribeAsk", "core.(*Server).ReadLegionIssue", "issuekit.(*issueWrite).planLocks", "documentkit.(*Server).LockUploadDestination", "conversationkit.ReadNewComment", "core.readLegionBoardSetting", "asking.(*Asks).StartRun", "conversationkit.askServer.HoldAsk"},
 	"it asks who may make one change to a record":                      {"issuekit.readIssuePriorityStanding"},
 	"it writes what the request asked for":                             {"writequeue.(*Writes).CommitReading"},
 	"it reads the grant a run stored, not the request's credential":    {"going.(*Server).goingGrantCallerChecked"},
@@ -505,7 +505,7 @@ func snippetGateRows(t *testing.T, gates *testserver.GateReads) []apitest.GateRo
 	apitest.SeedPeople(t, database, "bob")
 	read := func(login string) func() *httptest.ResponseRecorder {
 		return func() *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 20), nil, login)
+			return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, apitest.SnippetsTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 20), nil, login)
 		}
 	}
 	return []apitest.GateRow{

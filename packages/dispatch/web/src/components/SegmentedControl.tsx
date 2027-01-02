@@ -8,7 +8,7 @@ export interface SegmentedControlProps<Value extends string = string> {
   readonly narrow?: boolean;
   readonly onChange: (value: NoInfer<Value>) => void;
   readonly parts: readonly [Segment<Value>, Segment<Value>, ...Segment<Value>[]];
-  readonly size?: ControlSize;
+  readonly size?: ControlSize | "page";
   readonly value: NoInfer<Value>;
 }
 
