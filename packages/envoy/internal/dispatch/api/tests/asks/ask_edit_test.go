@@ -102,7 +102,7 @@ func TestEditOpenAskByAuthorPersistsUpdatedAskAndEditEvent(t *testing.T) {
 	var unpublished bool
 	var rawPayload []byte
 	if err := database.Pool.QueryRow(context.Background(), `
-		select payload, published_at is null from events where id = $1
+		select payload, published_at is null from event_delivery where id = $1
 	`, editedEventID).Scan(&rawPayload, &unpublished); err != nil {
 		t.Fatalf("read persisted ask.edited event: %v", err)
 	}

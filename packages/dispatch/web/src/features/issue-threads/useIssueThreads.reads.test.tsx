@@ -1,6 +1,19 @@
 import { afterEach, describe, expect, jest, spyOn } from "bun:test";
-import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
-import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type {
+  AskRead,
+  CommentRead,
+  CommentThreadPage,
+  DispatchEvent,
+  Handoff,
+  HandoffSummary,
+  IssueDetails,
+  MessageRead,
+  MessageThreadPage,
+  MyReplyRow,
+  MyReplyThreadRow,
+  UserIssueState,
+} from "@legion/contracts";
+import { onlineManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -28,8 +41,9 @@ import { answerRequests } from "../../__tests__/network";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
-import { ApiError, api } from "../../api/client";
-import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
+import { ApiError, api, NetworkError } from "../../api/client";
+import { eventRefreshTargets, lostConnectionReads } from "../../api/event-refresh";
+import { keepItemRefusals } from "../../api/item-refusals";
 import {
   askThreadQuery,
   handoffQuery,
@@ -40,21 +54,12 @@ import {
   userStateQuery,
   whoAmIQuery,
 } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import { readContext } from "../../api/read-purpose";
-import type {
-  AskRead,
-  CommentRead,
-  DispatchEvent,
-  Handoff,
-  HandoffSummary,
-  IssueDetails,
-  MessageRead,
-  MyReplyRow,
-  MyReplyThreadRow,
-  UserIssueState,
-} from "../../api/types";
+import { PanelShown } from "../../components/KeptPanel";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
+import { useAskThreadRead } from "../inbox/useAskThreadRead";
 import askBody from "../issue-page/threads/fixtures/ask.json";
 import commentBody from "../issue-page/threads/fixtures/comment-head.json";
 import commentsBody from "../issue-page/threads/fixtures/comments-in.json";
@@ -63,7 +68,6 @@ import messagesInBody from "../issue-page/threads/fixtures/messages-in.json";
 import agentMessagesBody from "../issue-page/threads/fixtures/messages-none.json";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
-import { PanelShown } from "../shell/KeptPanel";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { issueThreadRow } from "./issue-thread-rows";
@@ -122,6 +126,8 @@ function handoff(id: string, created_at: string, issue_key = ISSUE.key): Handoff
 }
 
 function seededClient(seed: {
+  readonly agentComments?: CommentThreadPage["threads"];
+  readonly agentMessages?: MessageThreadPage["threads"];
   readonly asks?: readonly AskRead[];
   readonly comments?: CommentThreadPage["threads"];
   readonly events?: readonly DispatchEvent[];
@@ -130,7 +136,7 @@ function seededClient(seed: {
   readonly replies?: readonly MyReplyRow[];
   readonly roots?: readonly CommentRead[];
 }): QueryClient {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: {
       queries: {
         gcTime: Number.POSITIVE_INFINITY,
@@ -140,6 +146,7 @@ function seededClient(seed: {
       },
     },
   });
+  keepItemRefusals(client);
   clients.push(client);
   const replies = [...(seed.replies ?? [])];
   client.setQueryData(
@@ -147,12 +154,16 @@ function seededClient(seed: {
     page(seed.comments ?? [], seed.more ?? false)
   );
   client.setQueryData(
+    issueCommentThreadsQuery(ISSUE.key, undefined, "none").queryKey,
+    page(seed.agentComments ?? [], false)
+  );
+  client.setQueryData(
     issueMessageThreadsQuery(ISSUE.key, { person: "in" }).queryKey,
     page([], false)
   );
   client.setQueryData(
     issueMessageThreadsQuery(ISSUE.key, { person: "none" }).queryKey,
-    page(AGENT_MESSAGES, false)
+    page(seed.agentMessages ?? AGENT_MESSAGES, false)
   );
   client.setQueryData(issueAskThreadsQuery(ISSUE.key).queryKey, page([], false));
   client.setQueryData(handoffsQuery(ISSUE.key).queryKey, [...(seed.handoffs ?? [])]);
@@ -341,6 +352,28 @@ test("Waiting on me draws every row at once while a thread's own record is still
   }
 });
 
+test.each([
+  ["are all refused", { "detail-ask": 404, "other-ask": 403 }, 404],
+  ["are refused and lost", { "detail-ask": 404, "other-ask": 503 }, 503],
+] as const)(
+  "where the records of threads %s, one that a second try can help names the failure",
+  async (_what, answers: Readonly<Record<string, number>>, named) => {
+    const asks = spyOn(api, "getAsk").mockImplementation(async (id) => {
+      throw new ApiError(answers[id] ?? 500, { error: "no" });
+    });
+    try {
+      const list = hookOf(
+        "waiting",
+        seededClient({ replies: [...UNREAD, unread("ask", "other-ask")] })
+      );
+      await waitFor(() => expect(asks).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(list.current.failure).toHaveProperty("status", named));
+    } finally {
+      asks.mockRestore();
+    }
+  }
+);
+
 test("a thread whose own record fails to load keeps every row of Waiting on me and says so in one line", async () => {
   const failed = spyOn(api, "getAsk").mockRejectedValue(new Error("server unavailable"));
   try {
@@ -442,7 +475,7 @@ test("a failed record read keeps every Waiting row's element and the focus", asy
   }
 });
 
-test("a focused Waiting row that its record takes out of State: Open hands the focus to the row left", async () => {
+test("a focused Waiting row that its record takes out of State: Open stays in its place under the focus, and goes once the focus leaves it", async () => {
   const rootRead = commentBody as unknown as CommentRead;
   const resolved = {
     ...rootRead.comment,
@@ -463,22 +496,25 @@ test("a focused Waiting row that its record takes out of State: Open hands the f
     };
     const client = seededClient({ replies: [unread("message", "healthy-message"), lateReply] });
     drawWaiting(client, "&state=open");
-    focusedTitle("late-comment");
+    const title = focusedTitle("late-comment");
 
     await act(async () => gate.resolve({ ...rootRead, comment: resolved }));
+    await afterFrameAndTasks();
+
+    expect(document.querySelector('[data-inbox-row="reply:late-comment"]')).not.toBeNull();
+    expect(document.activeElement).toBe(title);
+
+    const healthy = document.querySelector<HTMLElement>('[data-inbox-row="reply:healthy-message"]');
+    act(() => healthy?.focus());
     await waitFor(() =>
       expect(document.querySelector('[data-inbox-row="reply:late-comment"]')).toBeNull()
-    );
-
-    expect(document.activeElement).toBe(
-      document.querySelector('[data-inbox-row="reply:healthy-message"]')
     );
   } finally {
     held.mockRestore();
   }
 });
 
-test("a focused last Waiting row that its record takes out of State: Open hands the focus to the list that now says it is empty", async () => {
+test("a focused last Waiting row that its record takes out of State: Open stays in its place under the focus, and the list says it is empty once the focus leaves it", async () => {
   const rootRead = commentBody as unknown as CommentRead;
   const resolved = {
     ...rootRead.comment,
@@ -499,17 +535,19 @@ test("a focused last Waiting row that its record takes out of State: Open hands 
     };
     const client = seededClient({ replies: [lastReply] });
     drawWaiting(client, "&state=open");
-    focusedTitle("last-comment");
+    const title = focusedTitle("last-comment");
 
     await act(async () => gate.resolve({ ...rootRead, comment: resolved }));
+    await afterFrameAndTasks();
+
+    expect(document.querySelector('[data-inbox-row="reply:last-comment"]')).not.toBeNull();
+    expect(document.querySelector("[data-issue-threads-empty]")).toBeNull();
+    expect(document.activeElement).toBe(title);
+
+    act(() => screen.getByRole("searchbox", { name: "Search threads" }).focus());
     await waitFor(() =>
       expect(document.querySelector("[data-issue-threads-empty]")).not.toBeNull()
     );
-
-    expect(document.activeElement).toBe(document.querySelector("[data-issue-threads-list]"));
-    expect(
-      document.activeElement?.contains(document.querySelector("[data-issue-threads-empty]"))
-    ).toBe(true);
   } finally {
     held.mockRestore();
   }
@@ -574,7 +612,7 @@ test("Agents keeps its agent threads when its handoff read fails, says so in one
     await waitFor(() => expect(drawn()).toContain("handoff:handoff-back"));
     expect(
       document.querySelector(
-        '[data-inbox-row="handoff:handoff-back"] [role="img"] svg[data-kind-glyph="handoff"]'
+        '[data-inbox-row="handoff:handoff-back"] [role="img"] svg[data-sign="handoff"]'
       )
     ).not.toBeNull();
     expect(screen.queryByText("Couldn't load some of this issue's threads.")).toBeNull();
@@ -675,12 +713,10 @@ test("at column width, Escape from New thread's composer gives the focus back to
 test("Escape from New thread's composer gives the focus to the New thread drawn now, after a narrow and wide again width drew it anew", async () => {
   const sizes = installResizeObserver();
   try {
+    act(() => viewportOf(window).setViewport({ width: 1_440 }));
     drawThreads(seededClient({ comments: [commentThread("c-5", 5)] }));
     const tab = document.querySelector<HTMLElement>("[data-issue-threads]");
     if (tab === null) throw new Error("the Threads tab is not drawn");
-    let width = 1_440;
-    Object.defineProperty(tab, "clientWidth", { configurable: true, get: () => width });
-    act(() => sizes.resize(tab));
     expect(tab.dataset.issueThreads).toBe("columns");
     const first = screen.getByRole("button", { name: "New thread" });
     act(() => {
@@ -690,12 +726,10 @@ test("Escape from New thread's composer gives the focus to the New thread drawn 
     const box = await screen.findByRole("textbox", { name: "Comment" });
     await waitFor(() => expect(document.activeElement).toBe(box));
 
-    width = 700;
-    act(() => sizes.resize(tab));
+    act(() => viewportOf(window).setViewport({ width: 700 }));
     expect(tab.dataset.issueThreads).toBe("single");
     await waitFor(() => expect(first.isConnected).toBe(false));
-    width = 1_440;
-    act(() => sizes.resize(tab));
+    act(() => viewportOf(window).setViewport({ width: 1_440 }));
     const drawn = screen.getByRole("button", { name: "New thread" });
     expect(drawn, "the wide width drew New thread anew").not.toBe(first);
 
@@ -709,6 +743,7 @@ test("Escape from New thread's composer gives the focus to the New thread drawn 
     await waitFor(() => expect(document.querySelector("[data-issue-threads-new]")).toBeNull());
     expect(document.activeElement).toBe(drawn);
   } finally {
+    act(() => viewportOf(window).setViewport({ width: windowWidth }));
     sizes.restore();
   }
 });
@@ -729,6 +764,10 @@ function positionOf(id: string, minute: number): string {
 
 function absent(): ApiError {
   return new ApiError(404, { error: "not found" });
+}
+
+function unavailable(): ApiError {
+  return new ApiError(503, { error: "unavailable" });
 }
 
 test("one failed read of the list keeps the rows the other reads returned and says so in one line", async () => {
@@ -1145,9 +1184,55 @@ test("with every page read, Show more counts the threads left to draw", () => {
   );
 });
 
+test("Agents lists the agents' own comment threads beside their messages by last activity, 20 at a time, and Show more counts both", () => {
+  const message = AGENT_MESSAGES[0];
+  if (message === undefined) throw new Error("the recorded page holds no agent thread");
+  const agentComment = (index: number) => {
+    const thread = commentThread(`agent-comment-${index}`, 59 - 2 * index);
+    return {
+      ...thread,
+      comment: { ...thread.comment, author: { id: "implementer", kind: "session" as const } },
+    };
+  };
+  const agentMessage = (index: number) => ({
+    ...message,
+    last_activity_at: new Date(Date.UTC(2026, 10, 26, 12, 58 - 2 * index)).toISOString(),
+    message: { ...message.message, id: `agent-message-${index}` },
+  });
+  const client = seededClient({
+    agentComments: Array.from({ length: 15 }, (_, index) => agentComment(index)),
+    agentMessages: Array.from({ length: 10 }, (_, index) => agentMessage(index)),
+  });
+
+  const list = hookOf("agents", client).current;
+
+  expect(list.rows.map(entryRecord)).toEqual(
+    Array.from({ length: 10 }, (_, index) => [
+      `agent-comment-${index}`,
+      `agent-message-${index}`,
+    ]).flat()
+  );
+  expect(list.left).toBe(5);
+  render(
+    <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=agents`]}>
+      <QueryClientProvider client={client}>
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={undefined}
+          title={ISSUE.title}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  expect(screen.getByRole("button", { name: /^Show more/u }).textContent).toBe(
+    "Show more (5 left)"
+  );
+});
+
 test("Retry after one failed read keeps the rows the other reads returned and the failure line until the read answers", async () => {
   const answer = Promise.withResolvers<CommentThreadPage>();
-  const failed = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
+  const failed = spyOn(api, "listCommentThreads").mockRejectedValue(unavailable());
   try {
     const client = seededClient({});
     client.removeQueries({ queryKey: issueCommentThreadsQuery(ISSUE.key).queryKey });
@@ -1426,6 +1511,108 @@ test("the open thread a complete refetch leaves out stays in the list, Closed as
   expect(list.current.rows.map(entryRecord), "in another section").not.toContain("c-3");
 });
 
+test("the open thread its read takes out of Waiting on me stays in the list without its Unread mark until the reader closes it", () => {
+  const client = seededClient({ replies: [unread("message", "healthy-message")] });
+  type Props = { readonly open: string | undefined };
+  const { rerender, result: list } = renderHook(
+    ({ open }: Props) => useIssueThreads(ISSUE, "waiting", "alice", open),
+    { ...within(client), initialProps: { open: "healthy-message" } as Props }
+  );
+  const drawn = () =>
+    list.current.rows.map((entry) => [
+      entryRecord(entry),
+      entry.row.kind === "thread" ? entry.row.thread.unread : undefined,
+      entry.thread?.unread,
+      entry.unread,
+    ]);
+  expect(drawn()).toEqual([["healthy-message", true, true, undefined]]);
+
+  act(() =>
+    client.setQueryData(dashboardRepliesQuery(ISSUE.key).queryKey, {
+      as_of: "2026-11-26T12:01:00Z",
+      limit: 50,
+      offset: 0,
+      rows: [],
+      total: 0,
+    })
+  );
+  expect(drawn(), "once its read takes it out").toEqual([
+    ["healthy-message", false, false, undefined],
+  ]);
+  const kept = list.current.rows[0];
+  rerender({ open: "healthy-message" });
+  expect(list.current.rows[0], "the kept row on the next draw").toBe(kept);
+
+  rerender({ open: undefined });
+  expect(drawn(), "once the reader closes it").toEqual([]);
+});
+
+test("an open thread retains Unread when pagination displaces it without a read", async () => {
+  const answer = Promise.withResolvers<CommentThreadPage>();
+  const next = spyOn(api, "listCommentThreads").mockReturnValue(answer.promise);
+  try {
+    const older = othersThread("c-3", 3, []);
+    const key = issueCommentThreadsQuery(ISSUE.key).queryKey;
+    const client = seededClient({ events: [writtenBy(5, "c-3")] });
+    client.setQueryData(userStateQuery().queryKey, { [ISSUE.key]: issueState(4) });
+    client.setQueryData(
+      key,
+      page([commentThread("c-5", 5), commentThread("c-4", 4), older], true, positionOf("c-3", 3))
+    );
+    const { result: list } = renderHook(
+      () => useIssueThreads(ISSUE, "all", "alice", "c-3"),
+      within(client)
+    );
+    const mark = () => {
+      const row = list.current.rows.find((entry) => entryRecord(entry) === "c-3")?.row;
+      return row?.kind === "thread" ? [row.thread.unread, row.thread.unread_count] : undefined;
+    };
+    expect(mark(), "before the unrelated update").toEqual([true, 1]);
+
+    await act(async () => {
+      client.setQueryData(
+        key,
+        page(
+          [commentThread("c-6", 6), commentThread("c-5", 5), commentThread("c-4", 4)],
+          true,
+          positionOf("c-4", 4)
+        )
+      );
+    });
+    await waitFor(() => expect(next).toHaveBeenCalledTimes(1));
+    expect(list.current.loadingMore).toBe(true);
+    expect(mark(), "while pagination refills and the read position is unchanged").toEqual([
+      true,
+      1,
+    ]);
+
+    await act(async () => answer.resolve({ before: null, remaining: 0, threads: [older] }));
+    await waitFor(() => expect(list.current.loadingMore).toBe(false));
+    expect(mark(), "once the older page has returned").toEqual([true, 1]);
+  } finally {
+    next.mockRestore();
+  }
+});
+
+test("an open thread that newer unread ones push out of a full Waiting on me keeps its Unread mark", () => {
+  const client = seededClient({ replies: [unread("message", "healthy-message")] });
+  const { result: list } = renderHook(
+    () => useIssueThreads(ISSUE, "waiting", "alice", "healthy-message"),
+    within(client)
+  );
+  act(() =>
+    client.setQueryData(dashboardRepliesQuery(ISSUE.key).queryKey, {
+      as_of: "2026-11-26T12:01:00Z",
+      limit: 50,
+      offset: 0,
+      rows: [],
+      total: 51,
+    })
+  );
+  const row = list.current.rows.find((entry) => entryRecord(entry) === "healthy-message")?.row;
+  expect(row?.kind === "thread" ? row.thread.unread : undefined).toBe(true);
+});
+
 type OpenKind = "ask" | "comment" | "message";
 
 const OPEN_AT = "2026-11-26T12:05:00.000Z";
@@ -1492,7 +1679,7 @@ function openThreadClient(kind: OpenKind): QueryClient {
     ...ask,
     ask: { ...ask.ask, id: "open", issue_key: ISSUE.key },
   });
-  client.setQueryData(["subscribers", ISSUE.key], []);
+  client.setQueryData(["subscribers", ISSUE.key], { rows: [] });
   return client;
 }
 
@@ -1882,7 +2069,7 @@ test("a scroll over rows that stay held after they are drawn looks once more and
       scroller.scrollTop = 800;
       scroller.dispatchEvent(new Event("scroll"));
     });
-    expect(looks).toBe(2);
+    expect(looks, "the scroll's two looks and the list's viewport anchor's one").toBe(3);
   } finally {
     Element.prototype.getBoundingClientRect = measure;
     Element.prototype.hasAttribute = hasAttribute;
@@ -2360,7 +2547,7 @@ test("while a refresh of the cached list fails, All marks nothing read, and mark
 
 test("a refresh of the cached list that fails keeps every row, says so with Retry, and Retry reads the list again and clears the line", async () => {
   const comments = [commentThread("c-5", 5), commentThread("c-4", 4)];
-  const refresh = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
+  const refresh = spyOn(api, "listCommentThreads").mockRejectedValue(unavailable());
   try {
     const client = seededClient({ comments });
     readSeeds(client);
@@ -2415,7 +2602,7 @@ test("a refresh that fails while Show more waits keeps its line, Retry and no re
     });
     await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
     act(() => screen.getByRole("button", { name: /^Show more/u }).click());
-    await act(async () => refreshed.reject(absent()));
+    await act(async () => refreshed.reject(unavailable()));
     await rowDrawn("reply:c-2");
     const asked = reads.mock.calls.map(([, input]) => input?.before ?? "first");
     expect(asked.at(-1), "the waiting press read the older page").toBe(CURSOR);
@@ -2462,6 +2649,46 @@ test("a refresh that fails while Show more waits keeps its line, Retry and no re
   }
 });
 
+for (const [refresh, older, retries] of [
+  ["refused", "answered", 0],
+  ["failed", "refused", 1],
+  ["refused", "failed", 0],
+] as const) {
+  test(`after a refresh of the cached list that was ${refresh} and an older page that was ${older}, the line ${retries === 1 ? "offers" : "offers no"} Retry`, async () => {
+    const answers = { failed: unavailable, refused: absent };
+    const reads = spyOn(api, "listCommentThreads").mockImplementation(async (_key, input) => {
+      if (input?.before === undefined) throw answers[refresh]();
+      if (older !== "answered") throw answers[older]();
+      return { before: null, remaining: 0, threads: [commentThread("c-2", 2)] };
+    });
+    try {
+      const client = seededClient({
+        comments: [commentThread("c-4", 4), commentThread("c-3", 3)],
+        more: true,
+      });
+      readSeeds(client);
+      drawThreads(client);
+      await rowDrawn("reply:c-4");
+      const key = issueCommentThreadsQuery(ISSUE.key).queryKey;
+      await act(() => client.invalidateQueries({ queryKey: key }));
+      const line = (await screen.findByText(/^Couldn't refresh this issue's threads\./u)).closest(
+        "[role=alert]"
+      ) as HTMLElement;
+      act(() => screen.getByRole("button", { name: /^Show more/u }).click());
+      await waitFor(() =>
+        expect(reads.mock.calls.some(([, input]) => input?.before === CURSOR)).toBe(true)
+      );
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      if (older === "answered") await rowDrawn("reply:c-2");
+      await waitFor(() =>
+        expect(inside(line).queryAllByRole("button", { name: "Retry" })).toHaveLength(retries)
+      );
+    } finally {
+      reads.mockRestore();
+    }
+  });
+}
+
 test("a reader who leaves after a failed refresh and a loaded older page, and comes back, gets the first page read again, with no read mark before it answers and Retry if it fails", async () => {
   const viewport = installIntersectionObserver();
   let first = Promise.withResolvers<CommentThreadPage>();
@@ -2485,7 +2712,7 @@ test("a reader who leaves after a failed refresh and a loaded older page, and co
     });
     await waitFor(() => expect(firstReads()).toHaveLength(1));
     act(() => screen.getByRole("button", { name: /^Show more/u }).click());
-    await act(async () => first.reject(absent()));
+    await act(async () => first.reject(unavailable()));
     await rowDrawn("reply:c-2");
     await screen.findByRole("alert");
     left.unmount();
@@ -2501,7 +2728,7 @@ test("a reader who leaves after a failed refresh and a loaded older page, and co
     expect(watchers(viewport, newest), "the stale newest row is watched for the read mark").toBe(
       watchers(viewport, older)
     );
-    await act(async () => first.reject(absent()));
+    await act(async () => first.reject(unavailable()));
     const line = await screen.findByRole("alert");
     expect(line.textContent).toContain("Couldn't refresh this issue's threads.");
 
@@ -2525,7 +2752,7 @@ test("under Agents, a refresh of the handoffs that fails keeps every handoff row
     handoff("handoff-5", "2026-11-26T12:05:00Z"),
     handoff("handoff-4", "2026-11-26T12:04:00Z"),
   ];
-  const refresh = spyOn(api, "listHandoffs").mockRejectedValue(absent());
+  const refresh = spyOn(api, "listHandoffs").mockRejectedValue(unavailable());
   try {
     const client = seededClient({ handoffs });
     readSeeds(client);
@@ -2565,7 +2792,7 @@ test("under Agents, a lost connection takes only the handoffs out of the list un
     const row = await rowDrawn(`reply:${message.message.id}`);
     act(() => row.focus());
 
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     await waitFor(() =>
       expect(document.querySelector('[data-inbox-row="handoff:handoff-5"]')).toBeNull()
     );
@@ -2594,7 +2821,7 @@ test("under Agents, an open handoff leaves the list with the others when the con
     const records = () => list.current.rows.map(entryRecord);
     expect(records()).toContain("handoff-5");
 
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     expect(records()).toEqual(AGENT_MESSAGES.map((thread) => thread.message.id));
     expect(list.current.pending).toBe(false);
 
@@ -2647,7 +2874,7 @@ for (const [name, { empty, handoffs, messages = true, search = "" }] of Object.e
       drawThreads(client, `&section=agents${search}`);
       await rowDrawn("handoff:handoff-5");
 
-      act(() => refreshQueries(client, accessSensitiveReads));
+      act(() => refreshQueries(client, lostConnectionReads));
       await waitFor(() => expect(document.querySelectorAll("[data-inbox-row]")).toHaveLength(0));
       expect(screen.queryByText("Loading threads…")).toBeVisible();
       expect(screen.queryByText(empty)).toBeNull();
@@ -2701,7 +2928,7 @@ const ACCESS_GROUP_CHANGED = {
 } as DispatchEvent;
 
 const ACCESS_CHANGES = {
-  "the connection is lost": accessSensitiveReads,
+  "the connection is lost": lostConnectionReads,
   "an access group changes": eventRefreshTargets(ACCESS_GROUP_CHANGED, "alice"),
 };
 
@@ -2806,7 +3033,7 @@ for (const [change, targets] of Object.entries(ACCESS_CHANGES)) {
     });
   }
 
-  test(`under Agents, when ${change}, an open handoff that the reader may no longer read says that the thread is not on this issue, and its text does not come back`, async () => {
+  test(`under Agents, when ${change}, an open handoff that the reader may no longer read says that they can no longer see it, and its text does not come back`, async () => {
     const listReads = spyOn(api, "listHandoffs").mockResolvedValue([]);
     const detailReads = spyOn(api, "getHandoff").mockRejectedValue(
       new ApiError(403, { code: "FORBIDDEN", error: "forbidden" })
@@ -2817,7 +3044,7 @@ for (const [change, targets] of Object.entries(ACCESS_CHANGES)) {
       await handoffSays("Written before");
 
       act(() => refreshQueries(client, targets));
-      expect(await screen.findByText("That thread is not on this issue.")).toBeVisible();
+      expect(await screen.findByText("You can no longer see this item.")).toBeVisible();
       expect(screen.queryByText("Written before")).toBeNull();
       expect(detailReads).toHaveBeenCalled();
       expect(client.getQueryData(handoffQuery(OPEN_HANDOFF.id).queryKey)).toBeUndefined();
@@ -2840,7 +3067,7 @@ test("under Agents, when the connection is lost and the open handoff's text cann
     await handoffSays("Written before");
     const head = paneHead();
 
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     expect(await screen.findByText("Could not load the handoff.")).toBeVisible();
     expect(paneHead()).toBe(head);
     expect(screen.queryByText("Written before")).toBeNull();
@@ -2863,7 +3090,7 @@ test("under Agents, when the connection is lost and neither the handoffs nor the
   try {
     await handoffSays("Written before");
 
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     expect(await screen.findByText("Could not load this thread.")).toBeVisible();
     expect(screen.queryByText("Written before")).toBeNull();
   } finally {
@@ -2883,7 +3110,7 @@ test("under Agents, while the page has no connection after a gap, the open hando
     const head = paneHead();
 
     act(() => onlineManager.setOnline(false));
-    act(() => refreshQueries(client, accessSensitiveReads));
+    act(() => refreshQueries(client, lostConnectionReads));
     await waitFor(() => expect(screen.queryByText("Written before")).toBeNull());
     await afterFrameAndTasks();
     expect(screen.getByText("Loading handoff…")).toBeVisible();
@@ -3166,6 +3393,13 @@ function KeyedThreads({
   );
 }
 
+const windowWidth = window.innerWidth;
+
+function viewportOf(shown: Window): { setViewport(size: { width: number }): void } {
+  return (shown as unknown as { happyDOM: { setViewport(size: { width: number }): void } })
+    .happyDOM;
+}
+
 async function drawKeyedThreads(
   width: number,
   {
@@ -3173,6 +3407,7 @@ async function drawKeyedThreads(
     anchored = false,
     asks = [],
     record,
+    retry,
     shown = true,
     unread = [],
   }: {
@@ -3180,6 +3415,7 @@ async function drawKeyedThreads(
     readonly anchored?: boolean;
     readonly asks?: readonly (ReturnType<typeof othersAsk> | ReturnType<typeof decisionAsk>)[];
     readonly record?: string;
+    readonly retry?: number;
     readonly shown?: boolean;
     readonly unread?: readonly string[];
   } = {}
@@ -3191,6 +3427,7 @@ async function drawKeyedThreads(
       return this.hasAttribute("data-issue-threads") ? width : (real?.get?.call(this) ?? 0);
     },
   });
+  viewportOf(window).setViewport({ width });
   const fourth = commentThread("c-4", 4);
   const third = commentThread("c-3", 3);
   const client = seededClient({
@@ -3207,7 +3444,7 @@ async function drawKeyedThreads(
     key: ISSUE.key,
     title: ISSUE.title,
   } as unknown as IssueDetails);
-  client.setQueryData(["subscribers", ISSUE.key], []);
+  client.setQueryData(["subscribers", ISSUE.key], { rows: [] });
   const readThread = (id: string) => {
     const read = commentBody as unknown as CommentRead;
     client.setQueryData(commentQuery(id).queryKey, {
@@ -3232,7 +3469,16 @@ async function drawKeyedThreads(
     return ask === undefined ? undefined : ({ ...ask.thread, ask } as unknown as AskRead);
   };
   for (const ask of alone) client.setQueryData(askQuery(ask.id).queryKey, aloneRead(ask.id));
+  if (retry !== undefined) {
+    client.setDefaultOptions({
+      queries: { ...client.getDefaultOptions().queries, retry, retryDelay: 0 },
+    });
+  }
   client.setQueryData(commentQuery("c-far").queryKey, farRead);
+  const documentReads = [
+    spyOn(api, "getArtifact").mockReturnValue(new Promise(() => {})),
+    spyOn(api, "getArtifactText").mockReturnValue(new Promise(() => {})),
+  ];
   const aloneReads =
     alone.length === 0
       ? []
@@ -3265,6 +3511,7 @@ async function drawKeyedThreads(
   );
   if (record === undefined || width >= 1_000) await rowDrawn("reply:c-3");
   return {
+    client,
     editLabels,
     focused: () =>
       document.activeElement?.getAttribute("data-inbox-row") ??
@@ -3276,7 +3523,8 @@ async function drawKeyedThreads(
     readThread: (id: string) => act(() => readThread(id)),
     restore: () => {
       if (real !== undefined) Object.defineProperty(HTMLElement.prototype, "clientWidth", real);
-      for (const spy of aloneReads) spy.mockRestore();
+      act(() => viewportOf(window).setViewport({ width: windowWidth }));
+      for (const spy of [...aloneReads, ...documentReads]) spy.mockRestore();
     },
     setPriority,
     unmount,
@@ -3323,7 +3571,9 @@ test("beside the list, the Inbox's keys walk the threads, enter the open one and
     await waitFor(() => expect(page.opened()).toEqual(openThread("c-5")));
     await user.keyboard("jk");
     expect(page.opened()).toEqual(openThread("c-5"));
-    expect(page.focused()).toBe("reply:c-5");
+    expect(page.focused(), "j and k with the focus on nothing").toBe("BODY");
+    const opened = await rowDrawn("reply:c-5");
+    act(() => opened.focus());
     await user.keyboard("jj");
     expect(page.opened()).toEqual(openThread("c-3"));
     await user.keyboard("j");
@@ -3344,7 +3594,8 @@ test("beside the list, the Inbox's keys walk the threads, enter the open one and
     await user.keyboard("{Escape}");
     expect(page.focused()).toBe("BODY");
     await user.keyboard("l");
-    expect(page.editLabels, "l with the focus outside the threads").toHaveBeenCalledTimes(1);
+    expect(page.focused(), "l on the page's body with a thread open").toBe("inbox-pane-scroller");
+    expect(page.editLabels).not.toHaveBeenCalled();
 
     await user.keyboard("r");
     const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
@@ -3480,9 +3731,8 @@ test("a reply box drawn before its thread's read takes the letters typed at once
   const page = await drawKeyedThreads(1_440, { unread: ["c-4"] });
   try {
     const { user } = page;
-    const row = await rowDrawn("reply:c-4");
-    act(() => row.focus());
-    await user.keyboard("{Enter}r");
+    await user.click(await rowDrawn("reply:c-4"));
+    await user.keyboard("r");
     expect(page.opened()).toEqual(openThread("c-4"));
     const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
     expect(document.activeElement).toBe(box);
@@ -3499,26 +3749,261 @@ test("a reply box drawn before its thread's read takes the letters typed at once
   }
 });
 
-test("an answer box that comes late takes the caret only from the reader who still waits for it", async () => {
+test("a listed question opened on arrival and walked past and back before its read lands takes no caret, also when the read lands", async () => {
   const held = spyOn(api, "getAsk").mockReturnValue(new Promise(() => {}));
-  const page = await drawKeyedThreads(700, { asks: [othersAsk("ask-1", 6)], unread: ["ask-1"] });
+  const page = await drawKeyedThreads(1_440, { asks: [othersAsk("ask-1", 6)], unread: ["ask-1"] });
   try {
     const { user } = page;
     await rowDrawn("ask-1");
-    await user.keyboard("j{Enter}");
-    expect(page.opened()).toEqual(openThread("ask-1"));
+    await waitFor(() => expect(page.opened()).toEqual(openThread("ask-1")));
+    expect(document.activeElement, "on arrival").not.toBe(
+      screen.getByRole("textbox", { name: "Your answer" })
+    );
     await user.keyboard("j");
     expect(page.opened()).toEqual(openThread("c-5"));
     await user.keyboard("k");
     expect(page.opened()).toEqual(openThread("ask-1"));
+    const box = screen.getByRole("textbox", { name: "Your answer" });
+    expect(document.activeElement).not.toBe(box);
     page.readAsk("ask-1");
-    const box = await screen.findByRole("textbox", { name: "Your answer" });
+    expect(screen.getByRole("textbox", { name: "Your answer" })).toBe(box);
     expect(document.activeElement, "after a walk away and back").not.toBe(box);
   } finally {
     held.mockRestore();
     page.restore();
   }
 });
+
+function heldAskReads() {
+  const attempts: ReturnType<typeof Promise.withResolvers<AskRead>>[] = [];
+  const spy = spyOn(api, "getAsk").mockImplementation(() => {
+    const attempt = Promise.withResolvers<AskRead>();
+    attempts.push(attempt);
+    return attempt.promise;
+  });
+  const answer = async (at: number, error: Error) => {
+    await waitFor(() => expect(attempts.length).toBeGreaterThan(at));
+    await act(async () => {
+      attempts[at]?.reject(error);
+    });
+  };
+  return { answer, attempts, restore: () => spy.mockRestore() };
+}
+
+function listedCardShown(): boolean {
+  return (
+    document.querySelector('[data-ask-card="ask-1"]') !== null ||
+    screen.queryByRole("textbox", { name: "Your answer" }) !== null ||
+    screen.queryByText("Leave them out") !== null
+  );
+}
+
+async function walkAwayAndBack(page: Awaited<ReturnType<typeof drawKeyedThreads>>) {
+  act(() => document.querySelector<HTMLElement>('[data-inbox-row="ask-1"]')?.focus());
+  await page.user.keyboard("j");
+  expect(page.opened()).toEqual(openThread("c-5"));
+  await page.user.keyboard("k");
+  expect(page.opened()).toEqual(openThread("ask-1"));
+}
+
+for (const status of [403, 404]) {
+  test(`a listed question whose read is refused with ${status} and then fails twice with 500 shows none of its card after a walk away and back while the next read is out, and the read that lands draws it`, async () => {
+    const reads = heldAskReads();
+    const page = await drawKeyedThreads(1_440, {
+      asks: [askWithOptions("ask-1", 6)],
+      retry: 2,
+      unread: ["ask-1"],
+    });
+    try {
+      await waitFor(() => expect(page.opened()).toEqual(openThread("ask-1")));
+      expect(listedCardShown(), "drawn from the list at once").toBe(true);
+      await reads.answer(0, new ApiError(status, { error: "refused" }));
+      await reads.answer(1, new ApiError(500, { error: "failed" }));
+      await reads.answer(2, new ApiError(500, { error: "failed again" }));
+      await screen.findByText("Could not load this thread.");
+      expect(listedCardShown(), "after the refusal and two 500s").toBe(false);
+      await walkAwayAndBack(page);
+      await waitFor(() => expect(reads.attempts).toHaveLength(4));
+      await afterFrameAndTasks();
+      expect(listedCardShown(), "while the next read is out").toBe(false);
+      const ask = askWithOptions("ask-1", 6);
+      await act(async () => {
+        reads.attempts[3]?.resolve({ ...ask.thread, ask } as unknown as AskRead);
+      });
+      await waitFor(() => expect(listedCardShown()).toBe(true));
+    } finally {
+      reads.restore();
+      page.restore();
+    }
+  });
+}
+
+test("a listed question whose read is refused while another thread is open shows none of its card when the reader comes back and the next read is out", async () => {
+  const reads = heldAskReads();
+  const page = await drawKeyedThreads(1_440, {
+    asks: [askWithOptions("ask-1", 6)],
+    retry: 2,
+    unread: ["ask-1"],
+  });
+  try {
+    await waitFor(() => expect(page.opened()).toEqual(openThread("ask-1")));
+    expect(listedCardShown(), "drawn from the list at once").toBe(true);
+    act(() => document.querySelector<HTMLElement>('[data-inbox-row="ask-1"]')?.focus());
+    await page.user.keyboard("j");
+    expect(page.opened()).toEqual(openThread("c-5"));
+    await reads.answer(0, new ApiError(403, { error: "refused" }));
+    await page.user.keyboard("k");
+    expect(page.opened()).toEqual(openThread("ask-1"));
+    await waitFor(() => expect(reads.attempts).toHaveLength(2));
+    await afterFrameAndTasks();
+    expect(listedCardShown(), "while the next read is out").toBe(false);
+  } finally {
+    reads.restore();
+    page.restore();
+  }
+});
+
+for (const failure of [
+  { error: () => new ApiError(500, { error: "failed" }), name: "a 500" },
+  {
+    error: () => new NetworkError("/api/v1/asks/ask-1", new TypeError("Failed to fetch")),
+    name: "a lost connection",
+  },
+]) {
+  test(`a listed question whose read fails with ${failure.name} keeps its card from the list after a walk away and back`, async () => {
+    const reads = heldAskReads();
+    const page = await drawKeyedThreads(1_440, {
+      asks: [askWithOptions("ask-1", 6)],
+      retry: 2,
+      unread: ["ask-1"],
+    });
+    try {
+      await waitFor(() => expect(page.opened()).toEqual(openThread("ask-1")));
+      for (const at of [0, 1, 2]) await reads.answer(at, failure.error());
+      await screen.findByText("Could not load this thread.");
+      expect(listedCardShown(), "after the failed read").toBe(true);
+      await walkAwayAndBack(page);
+      await waitFor(() => expect(reads.attempts).toHaveLength(4));
+      expect(listedCardShown(), "after the walk, while the next read is out").toBe(true);
+    } finally {
+      reads.restore();
+      page.restore();
+    }
+  });
+}
+
+for (const status of [403, 404, 500]) {
+  const refused = status !== 500;
+  test(`a listed question whose read from another view is answered ${status} and then twice 500 before any pane opens it ${refused ? "shows none of its card" : "shows its card from the list"} at its first open while the next read is out, and the read that lands draws it`, async () => {
+    const listed = askWithOptions("ask-1", 6);
+    const fresh = Promise.withResolvers<AskRead>();
+    const detail = spyOn(api, "getAsk")
+      .mockRejectedValueOnce(new ApiError(status, { error: "from another view" }))
+      .mockRejectedValueOnce(new ApiError(500, { error: "failed" }))
+      .mockRejectedValueOnce(new ApiError(500, { error: "failed again" }))
+      .mockReturnValue(fresh.promise);
+    const page = await drawKeyedThreads(1_440, {
+      asks: [listed],
+      record: "c-5",
+      unread: [listed.id],
+    });
+    try {
+      expect(page.opened()).toEqual(openThread("c-5"));
+      expect(detail).not.toHaveBeenCalled();
+      const query = askThreadQuery(listed.id);
+      await act(async () => {
+        const failure = await page.client
+          .fetchQuery({ ...query, retry: 2, retryDelay: 0, staleTime: 0 })
+          .catch((error: unknown) => error);
+        expect(failure).toMatchObject({ status: 500 });
+      });
+      expect(detail).toHaveBeenCalledTimes(3);
+      expect(page.client.getQueryState(query.queryKey)?.data).toBeUndefined();
+      await page.user.keyboard("k");
+      expect(page.opened()).toEqual(openThread(listed.id));
+      await waitFor(() => expect(detail).toHaveBeenCalledTimes(4));
+      await afterFrameAndTasks();
+      expect(listedCardShown(), "at the first open, while the next read is out").toBe(!refused);
+      await act(async () => {
+        fresh.resolve({
+          ...listed.thread,
+          ask: { ...listed, question: "A question the reader may now see" },
+        } as unknown as AskRead);
+      });
+      await waitFor(() =>
+        expect(document.querySelector('[data-ask-card="ask-1"]')?.textContent).toContain(
+          "A question the reader may now see"
+        )
+      );
+    } finally {
+      detail.mockRestore();
+      page.restore();
+    }
+  });
+}
+
+for (const status of [403, 404]) {
+  test(`a listed question refused ${status} and then twice 500 before any pane opens it, then written into the cache only from an older Inbox row that is gone again, shows none of its card at its first open while the next read is out`, async () => {
+    const listed = askWithOptions("ask-1", 6);
+    const fresh = Promise.withResolvers<AskRead>();
+    const detail = spyOn(api, "getAsk")
+      .mockRejectedValueOnce(new ApiError(status, { error: "from another view" }))
+      .mockRejectedValueOnce(new ApiError(500, { error: "failed" }))
+      .mockRejectedValueOnce(new ApiError(500, { error: "failed again" }))
+      .mockReturnValue(fresh.promise);
+    const page = await drawKeyedThreads(1_440, {
+      asks: [listed],
+      record: "c-5",
+      unread: [listed.id],
+    });
+    try {
+      const query = askThreadQuery(listed.id);
+      page.client.setQueryDefaults(query.queryKey, { gcTime: 400 });
+      await act(async () => {
+        const failure = await page.client
+          .fetchQuery({ ...query, retry: 2, retryDelay: 0, staleTime: 0 })
+          .catch((error: unknown) => error);
+        expect(failure).toMatchObject({ status: 500 });
+      });
+      const seed = { ...listed.thread, ask: listed } as unknown as AskRead;
+      const requests = jest.fn(() => fresh.promise);
+      const inbox = renderHook(
+        () => useAskThreadRead({ ask: listed, getAskThread: requests, initialThread: seed }),
+        within(page.client)
+      );
+      expect(page.client.getQueryState(query.queryKey)).toMatchObject({
+        data: seed,
+        dataUpdateCount: 1,
+        errorUpdateCount: 1,
+      });
+      expect(requests).not.toHaveBeenCalled();
+      inbox.unmount();
+      await waitFor(() => expect(page.client.getQueryState(query.queryKey)).toBeUndefined(), {
+        timeout: 3_000,
+      });
+      expect(detail).toHaveBeenCalledTimes(3);
+      await page.user.keyboard("k");
+      expect(page.opened()).toEqual(openThread(listed.id));
+      await waitFor(() => expect(detail).toHaveBeenCalledTimes(4));
+      await afterFrameAndTasks();
+      expect(listedCardShown(), "at the first open, while the next read is out").toBe(false);
+      await act(async () => {
+        fresh.resolve({
+          ...listed.thread,
+          ask: { ...listed, question: "A question the reader may now see" },
+        } as unknown as AskRead);
+      });
+      await waitFor(() =>
+        expect(document.querySelector('[data-ask-card="ask-1"]')?.textContent).toContain(
+          "A question the reader may now see"
+        )
+      );
+    } finally {
+      detail.mockRestore();
+      page.restore();
+    }
+  });
+}
 
 test("r on a thread whose read is slow puts the caret in its reply box at once, and the box keeps it when the read lands", async () => {
   const held = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
@@ -3538,17 +4023,20 @@ test("r on a thread whose read is slow puts the caret in its reply box at once, 
   }
 });
 
-test("Enter on a question whose read is slow puts the caret in its answer box once it is drawn", async () => {
+test("Enter on a listed question whose read is slow puts the caret in its answer box at once, and the box keeps it and the letters when the read lands", async () => {
   const held = spyOn(api, "getAsk").mockReturnValue(new Promise(() => {}));
   const page = await drawKeyedThreads(700, { asks: [othersAsk("ask-1", 6)], unread: ["ask-1"] });
   try {
     await rowDrawn("ask-1");
-    await page.user.keyboard("j{Enter}");
+    await page.user.keyboard("j{Enter}jk");
     expect(page.opened()).toEqual(openThread("ask-1"));
-    expect(screen.queryByRole("textbox", { name: "Your answer" })).toBeNull();
+    const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" });
+    expect(document.activeElement).toBe(box);
+    expect(box.value).toBe("jk");
     page.readAsk("ask-1");
-    const box = await screen.findByRole("textbox", { name: "Your answer" });
-    await waitFor(() => expect(document.activeElement).toBe(box));
+    expect(screen.getByRole("textbox", { name: "Your answer" })).toBe(box);
+    expect(document.activeElement).toBe(box);
+    expect(box.value).toBe("jk");
   } finally {
     held.mockRestore();
     page.restore();
@@ -3684,7 +4172,7 @@ test.each([
       const second = () => screen.getByRole<HTMLInputElement>("radio", { name: /Keep them/ });
       await waitFor(() => expect(second().checked).toBe(true));
       expect(page.setPriority).not.toHaveBeenCalled();
-      expect(page.focused()).toBe(width < 1_000 ? "inbox-pane-scroller" : "ask-1");
+      expect(page.focused()).toBe("ask-1");
       await page.user.keyboard("1");
       expect(second().checked).toBe(false);
       expect(page.setPriority).not.toHaveBeenCalled();
@@ -3792,6 +4280,7 @@ describe("o opens the document an item lives in", () => {
       await page.user.keyboard("o");
       expect(page.place()).toBe(`/issues/${ISSUE.key}/spec#b-decide`);
     } finally {
+      page.unmount();
       page.restore();
     }
   });
@@ -3824,7 +4313,7 @@ describe("o opens the document an item lives in", () => {
   );
 });
 
-test("a digit on another row than the open question's belongs to that row, and leaves the open question's answer", async () => {
+test("a digit on another row than the open question's picks the open question's option and sets no priority", async () => {
   const page = await drawKeyedThreads(1_440, {
     asks: [askWithOptions("ask-1", 6), askWithOptions("ask-2", 2)],
   });
@@ -3834,18 +4323,19 @@ test("a digit on another row than the open question's belongs to that row, and l
     await page.user.keyboard("2");
     const keep = () => screen.getByRole<HTMLInputElement>("radio", { name: /Keep them/ });
     await waitFor(() => expect(keep().checked).toBe(true));
+    const leave = () => screen.getByRole<HTMLInputElement>("radio", { name: /Leave them out/ });
     const comment = await rowDrawn("reply:c-4");
     act(() => comment.focus());
     await page.user.keyboard("1");
     expect(page.opened()).toEqual(openThread("ask-1"));
-    expect(keep().checked, "the open question's answer").toBe(true);
-    expect(page.setPriority, "a thread without options").toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(leave().checked, "the open question's answer").toBe(true));
+    expect(page.setPriority, "a thread without options").not.toHaveBeenCalled();
     const other = await rowDrawn("ask-2");
     act(() => other.focus());
     await page.user.keyboard("2");
-    expect(page.opened()).toEqual(openThread("ask-2"));
+    expect(page.opened()).toEqual(openThread("ask-1"));
     await waitFor(() => expect(keep().checked).toBe(true));
-    expect(page.setPriority).toHaveBeenCalledTimes(1);
+    expect(page.setPriority).not.toHaveBeenCalled();
   } finally {
     page.restore();
   }
@@ -3872,8 +4362,9 @@ test("once the open thread has left the list, j and k go on from the place where
 test("with the focus in the list, the open question's own keys act on it", async () => {
   const page = await drawKeyedThreads(1_440, { asks: [othersAsk("ask-1", 6)] });
   try {
-    await rowDrawn("ask-1");
+    const row = await rowDrawn("ask-1");
     await waitFor(() => expect(page.opened()).toEqual(openThread("ask-1")));
+    act(() => row.focus());
     await page.user.keyboard("jk");
     expect(page.focused()).toBe("ask-1");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -3991,7 +4482,7 @@ for (const lost of ["read again", "not read again"] as const) {
       await waitFor(() => expect(handoffShown()).toBe(true));
 
       reads.mockImplementation(() => again.promise);
-      act(() => refreshQueries(client, accessSensitiveReads));
+      act(() => refreshQueries(client, lostConnectionReads));
       await waitFor(() =>
         expect(document.querySelector(`[data-inbox-row="handoff:${newest.id}"]`)).toBeNull()
       );

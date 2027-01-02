@@ -27,13 +27,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-func newLaneSceneIn(t *testing.T, mode string, options ...envoybustest.ConnectOption) *laneScene {
-	t.Helper()
-	scene := newLaneScene(t, options...)
-	deliveryWriteActivate(t, scene.database, mode)
-	return scene
-}
-
 type endingHold struct {
 	unfenced
 	ended atomic.Bool
@@ -53,7 +46,7 @@ func copiedComment(number int) model.Event {
 
 func copiedMessage(number int) model.Event {
 	return model.Event{IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("lane-message-%03d", number), IssueKey: new("T-1"), Body: "copied"}}}
+		Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("00000000-0000-0000-0010-%012d", number), IssueKey: new("T-1"), Body: "copied"}}}
 }
 
 func (s *laneScene) sendCopiesWithoutTheirAnswer(t *testing.T, count, copies int, start func()) (written []model.Event, answer func()) {
@@ -61,12 +54,12 @@ func (s *laneScene) sendCopiesWithoutTheirAnswer(t *testing.T, count, copies int
 	s.routeToReader(t)
 	first := s.proxy.Withhold(laneReaderSubject(), "")
 	t.Cleanup(first.Drop)
-	covering := s.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, uint64(2*count+copies))
+	covering := s.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, uint64(count+copies))
 	t.Cleanup(covering.Drop)
 	written = s.appendEach(t, count, copiedComment)
 	start()
 	testwait.Receive(t, "the first event's copy, which waits for nothing", first.Held())
-	s.awaitTopicsRead(t, float64(2*count))
+	s.awaitTopicsRead(t, float64(count))
 	first.Release()
 	testwait.Receive(t, "the answer that covers the session's copies held at the proxy", covering.Held())
 	pings := s.proxy.Withhold("", "")
@@ -151,7 +144,7 @@ func (s *laneScene) timesNamed(t *testing.T, written []model.Event) []int {
 	t.Helper()
 	named := make([]int, len(written))
 	for index, event := range written {
-		for _, subject := range readDelivery(t, s.database, event.ID).destinations {
+		for _, subject := range readRefusedRow(t, s.database, event.ID).destinations {
 			if subject == laneReaderSubject() {
 				named[index]++
 			}
@@ -189,9 +182,9 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		run  func(t *testing.T, scene *laneScene) (copied []model.Event)
+		run  func(t *testing.T, scene *laneScene, holds *clocktest.Fake, recorded bool) (copied []model.Event)
 	}{
-		{"fenced: the next process publishes, then the held answer goes on", func(t *testing.T, scene *laneScene) []model.Event {
+		{"fenced: the next process publishes, then the held answer goes on", func(t *testing.T, scene *laneScene, _ *clocktest.Fake, _ bool) []model.Event {
 			var run *laneScan
 			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() { run = scene.scan(t) })
 			scene.takeTheRouteAway(t)
@@ -203,12 +196,31 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			scene.recordLate(t)
 			return written
 		}},
-		{"fenced: the held answer goes on, then the next process publishes and keeps its hold", func(t *testing.T, scene *laneScene) []model.Event {
+		{"fenced: the held answer goes on, then the next process publishes and keeps its hold", func(t *testing.T, scene *laneScene, holds *clocktest.Fake, _ bool) []model.Event {
+			scene.outbox.holdClock = holds
+			atRest := restReading(t, scene.outbox)
 			scene.serveAnEmptyLane(t)
+			stagePublisherHold(t, scene.database, scene.outbox.instance)
+			atRest("the first process to rest on the empty lane, listening")
 			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() {})
 			scene.takeTheRouteAway(t)
+			turn := scene.outbox.hold.Load()
+			renewals, _ := openTransaction(t, scene.database, `select from duty_holds where name = '`+publisherHold+`' for update`)
+			holds.Set(turn.Deadline())
+			testwait.Receive(t, "the first process to lose its hold at the hold's own deadline", turn.Lost())
+			if err := renewals.Rollback(t.Context()); err != nil {
+				t.Fatalf("let the hold's row go: %v", err)
+			}
+			batches := scene.outbox.claims.Load()
 			lapseHold(t, scene.database, scene.outbox.instance)
 			next, hold := scene.successorOffTheProxy(t)
+			for range 2 {
+				scene.outbox.signal()
+				waitFor(t, "the first process's pass to take a wake while it waits for the answer", func() bool { return len(scene.outbox.wake) == 0 })
+			}
+			if started := scene.outbox.claims.Load() - batches; started != 0 {
+				t.Fatalf("the first process started %d batches after its hold's own deadline, want none: each ends the one that waits for its answer", started)
+			}
 			answer()
 			waitFor(t, "the first process's turn to end", func() bool { return scene.outbox.hold.Load() == nil })
 			next.publishAsTheNextHolder(t, hold, written)
@@ -219,7 +231,7 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			}
 			return written
 		}},
-		{"fenced: the first process's pass ends by its hold's deadline with one more copy to go", func(t *testing.T, scene *laneScene) []model.Event {
+		{"fenced: the first process's pass ends by its hold's deadline with one more copy to go", func(t *testing.T, scene *laneScene, _ *clocktest.Fake, recorded bool) []model.Event {
 			scene.outbox.deps.LaneWindow = 4
 			var hold endingHold
 			run := &laneScan{done: make(chan struct{})}
@@ -239,12 +251,15 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			next, taken := scene.successorOffTheProxy(t)
 			next.publishAsTheNextHolder(t, taken, written)
 			scene.recordLate(t)
+			if recorded {
+				return written
+			}
 			if named := scene.timesNamed(t, unsent); named[0] != 0 {
 				t.Errorf("event %d names the session, though its copy never went", unsent[0].ID)
 			}
 			return copied
 		}},
-		{"lost: the first process's record fails and it keeps the hold", func(t *testing.T, scene *laneScene) []model.Event {
+		{"lost: the first process's record fails and it keeps the hold", func(t *testing.T, scene *laneScene, _ *clocktest.Fake, _ bool) []model.Event {
 			lapseHold(t, scene.database, scene.outbox.instance)
 			failing := &failingRead{fragment: "event_record_hold", failed: make(chan struct{})}
 			deps := scene.outbox.deps
@@ -263,7 +278,7 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			scene.assertPublishedWithoutAttempts(t, written)
 			return written
 		}},
-		{"refused: the database refuses the first process's record for its data and it keeps the hold", func(t *testing.T, scene *laneScene) []model.Event {
+		{"refused: the database refuses the first process's record for its data and it keeps the hold", func(t *testing.T, scene *laneScene, _ *clocktest.Fake, _ bool) []model.Event {
 			refused := scene.refuseTheFirstRecord(t)
 			scene.serveAnEmptyLane(t)
 			turn := scene.outbox.hold.Load()
@@ -279,30 +294,24 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			return written
 		}},
 	} {
-		for _, mode := range deliveryWriteModes() {
-			t.Run(row.name+", "+mode, func(t *testing.T) {
-				t.Parallel()
-				scene := newLaneSceneIn(t, mode)
-				copied := row.run(t, scene)
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			withAndWithoutRecordedRecipients(t, func(t *testing.T, recorded bool) {
+				holds := clocktest.New(time.Now())
+				scene := newLaneScene(t, envoybustest.WithWindowClock(holds))
+				if !recorded {
+					scene.broker.LeaveRecipients()
+				}
+				copied := row.run(t, scene, holds, recorded)
 				scene.requireNamedOnce(t, copied)
 			})
-		}
+		})
 	}
 }
 
 func TestALateCopyIsNotNamedWhileItsEventIsOpen(t *testing.T) {
 	t.Parallel()
-	for _, mode := range deliveryWriteModes() {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			requireNoLateNameWhileOpen(t, mode)
-		})
-	}
-}
-
-func requireNoLateNameWhileOpen(t *testing.T, mode string) {
-	t.Helper()
-	scene := newLaneSceneIn(t, mode)
+	scene := newLaneScene(t)
 	var run *laneScan
 	written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() { run = scene.scan(t) })
 	lapseHold(t, scene.database, scene.outbox.instance)
@@ -331,17 +340,7 @@ func requireNoLateNameWhileOpen(t *testing.T, mode string) {
 
 func TestACopyOfAnEventThatAnEarlierHolderPublishedFirstNamesItsSession(t *testing.T) {
 	t.Parallel()
-	for _, mode := range deliveryWriteModes() {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			requireNamedThoughPublishedFirst(t, mode)
-		})
-	}
-}
-
-func requireNamedThoughPublishedFirst(t *testing.T, mode string) {
-	t.Helper()
-	scene := newLaneSceneIn(t, mode)
+	scene := newLaneScene(t)
 	var pass batchResult
 	var failed error
 	done := make(chan struct{})
@@ -358,7 +357,7 @@ func requireNamedThoughPublishedFirst(t *testing.T, mode string) {
 	if _, _, err := recordBatch(t.Context(), Deps{Store: scene.database}, []outcome{late}, uuid.New(), graphWrite{}); err != nil {
 		t.Fatalf("the earlier holder's late record: %v", err)
 	}
-	if readDelivery(t, scene.database, late.id).publishedAt == nil {
+	if readRefusedRow(t, scene.database, late.id).publishedAt == nil {
 		t.Fatal("setup: the earlier holder's late record did not publish the event")
 	}
 	answer()
@@ -423,17 +422,15 @@ func (s *laneScene) catchUpTheRecipientsPast(t *testing.T, eventID int64) {
 
 func TestALateCopyIsListedThoughTheCatchUpPassWentByItsEvent(t *testing.T) {
 	t.Parallel()
-	for _, mode := range deliveryWriteModes() {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			requireListedPastTheCatchUpPass(t, mode)
-		})
-	}
+	withAndWithoutRecordedRecipients(t, requireListedPastTheCatchUpPass)
 }
 
-func requireListedPastTheCatchUpPass(t *testing.T, mode string) {
+func requireListedPastTheCatchUpPass(t *testing.T, recorded bool) {
 	t.Helper()
-	scene := newLaneSceneIn(t, mode, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	scene := newLaneScene(t)
+	if !recorded {
+		scene.broker.LeaveRecipients()
+	}
 	var run *laneScan
 	written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() { run = scene.scan(t) })
 	var copied []string
@@ -445,8 +442,12 @@ func requireListedPastTheCatchUpPass(t *testing.T, mode string) {
 	next, hold := scene.successorOffTheProxy(t)
 	next.publishAsTheNextHolder(t, hold, written)
 	scene.catchUpTheRecipientsPast(t, written[len(written)-1].ID)
-	if listed := listedToTheReader(t, scene.database); len(listed) != 0 {
-		t.Fatalf("setup: before its late copies are recorded the session's answers list %v, want none", listed)
+	before := []string{}
+	if recorded {
+		before = copied
+	}
+	if listed := listedToTheReader(t, scene.database); !slices.Equal(listed, before) {
+		t.Fatalf("before its late copies are recorded the session's answers list %v, want %v", listed, before)
 	}
 	answer()
 	scene.requireFenced(t, run)
@@ -456,51 +457,51 @@ func requireListedPastTheCatchUpPass(t *testing.T, mode string) {
 	}
 }
 
-func TestALateCopyLeavesOneRowOfAPersonsWordsWhereItsWriteRecordedNone(t *testing.T) {
+func TestALateCopyLeavesOneRowOfACommentOrAPersonsWordsWhereItsWriteRecordedNone(t *testing.T) {
 	t.Parallel()
-	for _, mode := range deliveryWriteModes() {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			requireOneRowOfALateCopy(t, mode)
-		})
-	}
-}
-
-func requireOneRowOfALateCopy(t *testing.T, mode string) {
-	t.Helper()
-	database, broker := storetest.Open(t), events.NewBroker()
-	deliveryWriteActivate(t, database, mode)
+	database, broker := storetest.Open(t), events.NewBroker().LeaveRecipients()
 	seedIssue(t, database, "T-1", nil)
 	deps := New(Deps{Store: database}).deps
 	atCommit := storetest.RecipientRow{Kind: model.RecipientKindRole, Addressee: "reviewer", Reason: model.RecipientReasonRoute, Place: 1}
 	atCommitStored := atCommit
 	atCommitStored.PersonWords, atCommitStored.AtCommit = true, true
 	late := storetest.RecipientRow{Kind: model.RecipientKindSession, Addressee: laneReader, Reason: model.RecipientReasonFollower, Place: 2, PersonWords: true, FollowsThread: true}
+	lateOfAgent := late
+	lateOfAgent.PersonWords = false
 	standing := storetest.RecipientRow{Kind: model.RecipientKindSession, Addressee: laneReader, Reason: model.RecipientReasonRoute, Place: 1, PersonWords: true}
 	reader := []string{laneReaderSubject()}
+	tooLong := randRole(3000 - len(contracts.AgentTopicPrefix))
 	for index, row := range []struct {
-		name            string
-		session         string
-		byAgent, marked bool
-		settled         []storetest.RecipientRow
-		published       []string
-		refused         map[string]string
-		names           []string
-		want            []storetest.RecipientRow
+		name, session                    string
+		byAgent, edited, message, marked bool
+		settled                          []storetest.RecipientRow
+		published                        []string
+		refused                          map[string]string
+		names                            []string
+		want                             []storetest.RecipientRow
 	}{
 		{name: "a person's comment", names: reader, want: []storetest.RecipientRow{late}},
-		{name: "a person's comment to a session whose subject is past the record's bound", session: randRole(model.MaxRecordedSubjectBytes + 1 - len(contracts.AgentTopicPrefix))},
+		{name: "a person's comment to a session whose id is past Envoy's bound", session: tooLong, names: []string{contracts.LegacyAgentSubject(tooLong)}},
 		{name: "a person's comment that names the session already", published: reader, names: reader, want: []storetest.RecipientRow{late}},
 		{name: "a person's comment whose later copy was refused", refused: map[string]string{laneReaderSubject(): "too large"}, want: []storetest.RecipientRow{late}},
 		{name: "a person's comment whose recipients another holder settled", settled: []storetest.RecipientRow{standing}, names: reader, want: []storetest.RecipientRow{standing}},
 		{name: "a person's comment whose write recorded its recipients", marked: true, names: reader, want: []storetest.RecipientRow{atCommitStored}},
-		{name: "an agent's comment", byAgent: true, names: reader},
+		{name: "an agent's comment", byAgent: true, names: reader, want: []storetest.RecipientRow{lateOfAgent}},
+		{name: "an agent's edit of its comment", byAgent: true, edited: true, names: reader, want: []storetest.RecipientRow{lateOfAgent}},
+		{name: "an agent's comment to a session whose id is past Envoy's bound", session: tooLong, byAgent: true, names: []string{contracts.LegacyAgentSubject(tooLong)}},
+		{name: "an agent's message", byAgent: true, message: true, names: reader},
 	} {
-		comment := copiedComment(index + 1)
-		if row.byAgent {
-			comment.Actor = model.Actor{Kind: "session", ID: "lane-writer"}
+		copied := copiedComment(index + 1)
+		if row.message {
+			copied = copiedMessage(index + 1)
 		}
-		event := appendEvent(t, database, broker, comment)
+		if row.edited {
+			copied.Type = model.CommentEdited.Type()
+		}
+		if row.byAgent {
+			copied.Actor = model.Actor{Kind: "session", ID: "lane-writer"}
+		}
+		event := appendEvent(t, database, broker, copied)
 		if row.marked {
 			storetest.MarkWithRows(t, database, event.ID, model.PersonWordsEventTypesSQL, []storetest.RecipientRow{atCommit})
 		}
@@ -508,7 +509,7 @@ func requireOneRowOfALateCopy(t *testing.T, mode string) {
 			storetest.SettleWithRows(t, database, event.ID, model.PersonWordsEventTypesSQL, row.settled)
 		}
 		if _, err := database.Pool.Exec(t.Context(), `
-			update `+deliveryWriteRelation(mode)+` set published_at = now(), published_destinations = coalesce($2::text[], '{}'), refused_destinations = nullif($3::jsonb, 'null') where id = $1
+			update event_delivery_state set published_at = now(), published_destinations = coalesce($2::text[], '{}'), refused_destinations = nullif($3::jsonb, 'null') where id = $1
 		`, event.ID, row.published, row.refused); err != nil {
 			t.Fatalf("%s: publish the event: %v", row.name, err)
 		}
@@ -524,12 +525,12 @@ func requireOneRowOfALateCopy(t *testing.T, mode string) {
 			},
 			outcome: outcome{reached: reached},
 		}
-		sent.outcome.recipients, sent.outcome.unrecorded = deps.lookupPathRecipients(sent), unrecordedCopies(sent)
+		sent.outcome.recipients = deps.lookupPathRecipients(sent)
 		deps.late.keep([]*batchEvent{sent}, false, nil)
 		if err := deps.late.record(t.Context()); err != nil {
 			t.Fatalf("%s: record the late copy: %v", row.name, err)
 		}
-		if names := readDelivery(t, database, event.ID).destinations; !slices.Equal(names, row.names) {
+		if names := readRefusedRow(t, database, event.ID).destinations; !slices.Equal(names, row.names) {
 			t.Errorf("%s: the event names %v, want %v", row.name, names, row.names)
 		}
 		if got := storetest.ReadRecipientRows(t, database, []int64{event.ID})[event.ID]; !slices.Equal(got, row.want) {
@@ -540,18 +541,7 @@ func requireOneRowOfALateCopy(t *testing.T, mode string) {
 
 func TestALateCopyIsAddedOnlyWhereItsEventHoldsItInNoForm(t *testing.T) {
 	t.Parallel()
-	for _, mode := range deliveryWriteModes() {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			requireAddedInNoOtherForm(t, mode)
-		})
-	}
-}
-
-func requireAddedInNoOtherForm(t *testing.T, mode string) {
-	t.Helper()
 	database, broker := storetest.Open(t), events.NewBroker()
-	deliveryWriteActivate(t, database, mode)
 	seedIssue(t, database, "T-1", nil)
 	onForm, err := native.DispatchAgentSubject("TT", laneReader)
 	if err != nil {
@@ -585,7 +575,7 @@ func requireAddedInNoOtherForm(t *testing.T, mode string) {
 		}
 		event := appendEvent(t, database, broker, copied(index+1))
 		if _, err := database.Pool.Exec(t.Context(), `
-			update `+deliveryWriteRelation(mode)+` set published_at = now(), published_destinations = coalesce($2::text[], '{}'), refused_destinations = nullif($3::jsonb, 'null') where id = $1
+			update event_delivery_state set published_at = now(), published_destinations = coalesce($2::text[], '{}'), refused_destinations = nullif($3::jsonb, 'null') where id = $1
 		`, event.ID, row.published, row.refused); err != nil {
 			t.Fatalf("%s: publish the event: %v", row.name, err)
 		}
@@ -599,7 +589,7 @@ func requireAddedInNoOtherForm(t *testing.T, mode string) {
 			t.Fatalf("%s: %d copies are kept, want the one", row.name, len(late.kept))
 		}
 		if row.fails {
-			failing := &failingRead{fragment: "update events e set published_destinations", failed: make(chan struct{})}
+			failing := &failingRead{fragment: "update event_delivery_state s set published_destinations", failed: make(chan struct{})}
 			late.store = tracedStore(t, database, failing)
 			if err := late.record(t.Context()); err == nil {
 				t.Fatalf("setup: %s: the write went through", row.name)
@@ -614,7 +604,7 @@ func requireAddedInNoOtherForm(t *testing.T, mode string) {
 		if row.gone {
 			continue
 		}
-		if reached := readDelivery(t, database, event.ID).destinations; !slices.Equal(reached, row.want) {
+		if reached := readRefusedRow(t, database, event.ID).destinations; !slices.Equal(reached, row.want) {
 			t.Errorf("%s: the event names %v, want %v", row.name, reached, row.want)
 		}
 		comment, _ := commentOf(event)
@@ -627,9 +617,9 @@ func requireAddedInNoOtherForm(t *testing.T, mode string) {
 	}
 }
 
-func publishWithoutACopy(t *testing.T, database *store.Store, mode string, event model.Event) {
+func publishWithoutACopy(t *testing.T, database *store.Store, event model.Event) {
 	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), `update `+deliveryWriteRelation(mode)+`
+	if _, err := database.Pool.Exec(t.Context(), `update event_delivery_state
 		set published_at = now(), attempt_count = 2, owed_keys = '{}', owed_seq = 1 where id = $1`, event.ID); err != nil {
 		t.Fatalf("publish event %d: %v", event.ID, err)
 	}
@@ -641,22 +631,11 @@ func keepACopyOf(late *lateCopies, event model.Event) {
 
 func TestALateCopySchedulesNothingAgain(t *testing.T) {
 	t.Parallel()
-	for _, mode := range deliveryWriteModes() {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			requireNothingScheduledByALateCopy(t, mode)
-		})
-	}
-}
-
-func requireNothingScheduledByALateCopy(t *testing.T, mode string) {
-	t.Helper()
 	database := storetest.Open(t)
-	deliveryWriteActivate(t, database, mode)
 	seedIssue(t, database, "T-1", nil)
 	written := []model.Event{appendEvent(t, database, events.NewBroker(), copiedComment(1))}
 	event := written[0]
-	publishWithoutACopy(t, database, mode, event)
+	publishWithoutACopy(t, database, event)
 	type standing struct {
 		delivery, publication string
 		scheduled             bool
@@ -683,30 +662,19 @@ func requireNothingScheduledByALateCopy(t *testing.T, mode string) {
 	if err := late.record(t.Context()); err != nil {
 		t.Fatalf("record the late copy: %v", err)
 	}
-	if reached := readDelivery(t, database, event.ID).destinations; !slices.Equal(reached, []string{laneReaderSubject()}) {
+	if reached := readRefusedRow(t, database, event.ID).destinations; !slices.Equal(reached, []string{laneReaderSubject()}) {
 		t.Fatalf("the event names %v, want the session of its late copy", reached)
 	}
 	if after := read(); after != before {
 		t.Errorf("the late copy left the event as %+v, want all but its destinations as before, %+v", after, before)
 	}
-	deliveryWriteAssertEvents(t, database, mode, rows, written)
+	deliveryWriteAssertEvents(t, database, rows, written)
 	requireUnsent(t, withHeldRoles(Deps{Store: database}), "after the late copy", map[string]int64{})
 }
 
 func TestAFullReadListsALateCopyOnce(t *testing.T) {
 	t.Parallel()
-	for _, mode := range deliveryWriteModes() {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			requireLateCopyInAFullRead(t, mode)
-		})
-	}
-}
-
-func requireLateCopyInAFullRead(t *testing.T, mode string) {
-	t.Helper()
-	database, broker := storetest.Open(t), events.NewBroker()
-	deliveryWriteActivate(t, database, mode)
+	database, broker := storetest.Open(t), events.NewBroker().LeaveRecipients()
 	seedIssue(t, database, "T-1", nil)
 	deps := New(Deps{Store: database}).deps
 	var listed []string
@@ -721,7 +689,7 @@ func requireLateCopyInAFullRead(t *testing.T, mode string) {
 			})
 			before = listed
 		}
-		publishWithoutACopy(t, database, mode, event)
+		publishWithoutACopy(t, database, event)
 		if got := listedToTheReader(t, database); !slices.Equal(got, before) {
 			t.Fatalf("setup: recipients recorded at commit %t: before the late copy the session's answers list %v, want %v", atCommit, got, before)
 		}
@@ -741,83 +709,27 @@ func requireLateCopyInAFullRead(t *testing.T, mode string) {
 	}
 }
 
-func TestALateCopyIsNamedBeforeTheSeedReachesItsEvent(t *testing.T) {
-	t.Parallel()
-	for _, mode := range deliveryWriteModes() {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			requireNamedBeforeTheSeed(t, mode)
-		})
-	}
-}
-
-func requireNamedBeforeTheSeed(t *testing.T, mode string) {
-	t.Helper()
-	database := storetest.Open(t)
-	seedIssue(t, database, "T-1", nil)
-	event := appendEvent(t, database, events.NewBroker(), copiedComment(1))
-	publishWithoutACopy(t, database, "compatibility", event)
-	leaveDeliveryRowsUnseeded(t, database, []int64{event.ID})
-	if _, err := database.Pool.Exec(t.Context(), `update event_delivery_rollout set legacy_writes = $1`, mode == "compatibility"); err != nil {
-		t.Fatalf("set whether the events' own columns are written: %v", err)
-	}
-	published := readDelivery(t, database, event.ID).publishedAt
-	if published == nil {
-		t.Fatal("setup: the event without a state row does not read as published")
-	}
-	late := New(Deps{Store: database}).deps.late
-	keepACopyOf(late, event)
-	if err := late.record(t.Context()); err != nil {
-		t.Fatalf("record the late copy: %v", err)
-	}
-	requireNamed := func(when string) {
-		t.Helper()
-		readDelivery(t, database, event.ID)
-		row := stateOnlyRefusedRow(t, database, event.ID)
-		if !slices.Equal(row.destinations, []string{laneReaderSubject()}) || row.publishedAt == nil || !row.publishedAt.Equal(*published) {
-			t.Fatalf("%s the event's state names %v and was published at %v, want the session once and %v", when, row.destinations, row.publishedAt, published)
-		}
-	}
-	requireNamed("after the late copy")
-	deliveryWriteActivate(t, database, mode)
-	requireNamed("after the seed")
-}
-
 func TestLateCopiesLockTheirEventsInTheRecordsOrder(t *testing.T) {
 	t.Parallel()
-	for _, mode := range deliveryWriteModes() {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			requireLateCopiesLockInOrder(t, mode)
-		})
-	}
-}
-
-func requireLateCopiesLockInOrder(t *testing.T, mode string) {
-	t.Helper()
 	database := storetest.Open(t)
-	deliveryWriteActivate(t, database, mode)
 	seedIssue(t, database, "T-1", nil)
 	written := appendEvents(t, database, events.NewBroker(), copiedComment(1), copiedComment(2))
 	lower, higher := written[0].ID, written[1].ID
 	// Published last, the lower event stands behind the higher one in the table, so a scan of the
 	// table alone does not take them in the order of their ids.
 	for _, event := range slices.Backward(written) {
-		publishWithoutACopy(t, database, mode, event)
+		publishWithoutACopy(t, database, event)
 	}
 	lock := func(hold *recordHold, relation string, ids ...int64) error {
 		_, err := hold.tx.Exec(t.Context(), `select from `+relation+` where id = any($1::bigint[]) for no key update nowait`, ids)
 		return err
 	}
-	if mode == "state-only" {
-		if err := lock(beginRecordHold(t, t.Context(), database, "both events' own rows"), "events", lower, higher); err != nil {
-			t.Fatalf("hold the events' own rows: %v", err)
-		}
+	if err := lock(beginRecordHold(t, t.Context(), database, "both events' own rows"), "events", lower, higher); err != nil {
+		t.Fatalf("hold the events' own rows: %v", err)
 	}
-	first := deliveryWriteRelation(mode)
-	held := beginRecordHold(t, t.Context(), database, "the lower event's first row")
-	if err := lock(held, first, lower); err != nil {
-		t.Fatalf("hold the lower event's row of %s: %v", first, err)
+	held := beginRecordHold(t, t.Context(), database, "the lower event's state row")
+	if err := lock(held, "event_delivery_state", lower); err != nil {
+		t.Fatalf("hold the lower event's state row: %v", err)
 	}
 	separate := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
@@ -836,20 +748,17 @@ func requireLateCopiesLockInOrder(t *testing.T, mode string) {
 	finished := make(chan error, 1)
 	go func() { finished <- late.record(poolguard.ForConcurrentWorker(t.Context())) }()
 	if ended, early := storetest.WaitForQueuedBehind(t, held.tx, pid, finished); early {
-		t.Fatalf("the late copies were recorded, error %v, while the lower event's row of %s was held", ended, first)
+		t.Fatalf("the late copies were recorded, error %v, while the lower event's state row was held", ended)
 	}
-	if err := lock(held, "event_delivery_state", lower, higher); err != nil {
-		t.Fatalf("waiting for the lower event's row of %s, the late copies hold a state row: %v", first, err)
-	}
-	if err := lock(held, first, higher); err != nil {
-		t.Fatalf("waiting for the lower event's row of %s, the late copies hold the higher event's: %v", first, err)
+	if err := lock(held, "event_delivery_state", higher); err != nil {
+		t.Fatalf("waiting for the lower event's state row, the late copies hold the higher event's: %v", err)
 	}
 	held.release()
 	if err := testwait.Receive(t, "the late copies to be recorded once the lower event is free", finished); err != nil {
 		t.Fatalf("record the late copies: %v", err)
 	}
 	for _, event := range written {
-		if reached := readDelivery(t, database, event.ID).destinations; !slices.Equal(reached, []string{laneReaderSubject()}) {
+		if reached := readRefusedRow(t, database, event.ID).destinations; !slices.Equal(reached, []string{laneReaderSubject()}) {
 			t.Errorf("event %d names %v, want the session of its late copy", event.ID, reached)
 		}
 	}

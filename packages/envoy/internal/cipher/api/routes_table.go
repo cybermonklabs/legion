@@ -320,9 +320,9 @@ func accountAuth(needs power, h func(*server, http.ResponseWriter, *http.Request
 // may call too, with the platform token that operatorAuth's routes take. A token that is not the
 // operator's is judged as accountAuth's is, also where the broker names no operator, so the power is
 // asked of a listed caller alone. A token for a NATS audience whose issuer could not be read is
-// 503 ISSUER_UNAVAILABLE with Retry-After. Where the broker cuts connections, the operator's token of
-// a pod or an account that the operator has ended is 403 service_ended, and 503 DATABASE_UNAVAILABLE
-// while that cannot be read (admitOperator). The handler is given the name that the answer's record
+// 503 ISSUER_UNAVAILABLE with Retry-After. The operator's token of a pod or an account that has been
+// ended is 403 service_ended, and 503 DATABASE_UNAVAILABLE while that cannot be read (admitOperator).
+// The handler is given the name that the answer's record
 // has for the caller, which it logs when it acts, and the operator's account, "" for a listed caller.
 func accountOrOperatorAuth(needs power, h func(s *server, w http.ResponseWriter, r *http.Request, callerName, operator string)) routeHandler {
 	return routeHandler{auth: authAccountOrOperator, power: needs, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
@@ -363,7 +363,7 @@ func accountScopedAuth(needs power, h func(*server, http.ResponseWriter, *http.R
 //
 // An account that BROKER_POD_OPERATORS maps to a person is refused, 403 PERSON_ACCOUNT
 // (serviceCaller), for a token bound to a pod and for a token bound to no pod. A person's pod
-// calls no route of this class.
+// calls no route of this class. Nor does a pod that the operator has ended, 403 service_ended.
 //
 // It is a class of its own rather than a power of accountAuth's because the two lists are two
 // authorities: BROKER_API_ACCOUNTS names the callers that relay a person's decisions and read
@@ -413,7 +413,7 @@ func signInAuth(h func(*approval.Page, http.ResponseWriter, *http.Request, appro
 	}}
 }
 
-// operatorAuth is a route of the NATS writer hold, or the one that ends a pod or an account at the hub,
+// operatorAuth is a route of the NATS writer hold, or the one that ends a pod or an account,
 // for its one caller: the operator entry of
 // BROKER_NATS_SERVICES, presenting its own platform token (Authorization: Bearer), the
 // Kubernetes ServiceAccount token for the NATS audience that the auth service verifies the
@@ -424,9 +424,9 @@ func signInAuth(h func(*approval.Page, http.ResponseWriter, *http.Request, appro
 // broker token is also every session that person's agents run, so it cannot single out one
 // operator. A token whose check reached no verdict because its issuer's discovery document has
 // not been read or its key set could not be read is no refusal: 503 issuer_unavailable with
-// Retry-After (operatorCaller). Where the broker cuts connections, a token of a pod or an account that the
-// operator has ended is 403 service_ended, and 503 DATABASE_UNAVAILABLE while that cannot be read
-// (admitOperator). Every route of the class spends its source address's
+// Retry-After (operatorCaller). A token of a pod or an account that the operator has ended is 403
+// service_ended, and 503 DATABASE_UNAVAILABLE while that cannot be read, in the broker's database or,
+// where the broker cuts connections, in the login's (admitOperator). Every route of the class spends its source address's
 // DefaultAccountLimit bucket first (authenticate), so a flood of forged tokens costs no
 // verification. The handler is given the operator's account, which every row it writes names as
 // its writer.
@@ -446,9 +446,8 @@ func operatorAuth(h func(*server, http.ResponseWriter, *http.Request, string)) r
 // signature of the request. Any other token, a session's own among them, is 403 not_operator, before
 // the address, the query or the body of the request is judged, so its caller learns nothing of them.
 // A token whose check reached no verdict because its issuer could not be read is no refusal: 503
-// issuer_unavailable with Retry-After. Where the broker cuts connections, a token of a pod or an
-// account that the operator has ended is 403 service_ended, and 503 try_again with Retry-After while
-// that cannot be read. Every route of the class spends its source address's
+// issuer_unavailable with Retry-After. A token of a pod or an account that the operator has ended is
+// 403 service_ended, and 503 try_again with Retry-After while that cannot be read. Every route of the class spends its source address's
 // DefaultAccountLimit bucket first (authenticate). The handler is given the caller's account, which
 // the change it makes is recorded under, and whether it is the operator.
 func sessionMoveAuth(h func(*server, http.ResponseWriter, *http.Request, pathCaller)) routeHandler {
@@ -589,12 +588,6 @@ func routes() []apiRoute {
 		// registration of a later generation stays live. The caller authenticates as at the
 		// registration. Mounted only when the broker runs its OAuth provider.
 		{http.MethodPost, "/v1/oauth/exchange/pane-sessions/release", public((*server).releasePaneSession)},
-		// Keep the first proof key on the actor's binding so a later exchange cannot replace it.
-		{http.MethodPost, "/v1/oauth/exchange/actor-bindings", bounded(wire.OAuthDeadline, serviceAuth((*server).registerActorBinding))},
-		// End only the generation the registrar names, so retries leave a newer generation live.
-		{http.MethodPost, "/v1/oauth/exchange/actor-bindings/end", bounded(wire.OAuthDeadline, serviceAuth((*server).endActorBinding))},
-		// Require a proof for the binding's URL so the actor needs no new Google assertion.
-		{http.MethodPost, "/v1/oauth/exchange/actor-bindings/{id}/renew", bounded(wire.OAuthDeadline, public((*server).renewActorBinding))},
 		// Extend the calling session's lease.
 		{http.MethodPost, "/v1/enrollments/{id}/renew", renewAuth((*server).renewEnrollment)},
 		// Describe the caller's enrollment, pending requests and live grants.
@@ -689,7 +682,20 @@ func routes() []apiRoute {
 		// one, from the kind the broker keeps, and is listed as while it answers. It works for at
 		// most 4 seconds (wire.RelayedDeadline), less than the 5 Dispatch waits, so a store that
 		// does not answer is 500 INTERNAL before Dispatch gives up.
+		// With ?limit=, one or more and held at 200, and at least one ?state=, it answers a page of
+		// those records and next_after, which is the ?after= of the next page; the last page has
+		// none. The pages hold pending and expired records in one order, by requested_at and then
+		// record_id: newest first, or oldest first with ?sort=requested_at, which every page of one
+		// list sends alike. A page can hold fewer records than its limit and still name a next one,
+		// and is empty only where no record follows. A record that expires between two pages of both
+		// states keeps its place. One decided before its own page is read, and with the newest first
+		// one made after the first page, is on none of them. A page asked for in any other way, and
+		// ?sort= without a page, is 400 PAGE_INVALID.
 		{http.MethodGet, "/v1/pending", bounded(wire.RelayedDeadline, accountAuth(relaysDecisions, (*server).listPending))},
+		// Count the records GET /v1/pending lists for the named person in each ?state= asked for,
+		// under the same rules, time limit and failures. With no ?state=, it counts the records they
+		// can still decide, those of ?state=pending.
+		{http.MethodGet, "/v1/pending/count", bounded(wire.RelayedDeadline, accountAuth(relaysDecisions, (*server).countPending))},
 		// Approve a pending machine login as the named person, who must type its code: the broker
 		// takes the person's name on the caller's word, from a listed service's ServiceAccount
 		// token whose name carries relaysDecisions. It reads the record only once the caller is
@@ -1050,7 +1056,7 @@ func routes() []apiRoute {
 		// signature and shared-floor checks for every admitted caller; only accepted 200 or 404
 		// no_row answers acknowledge version 1. Invalid present versions are 400 bad_request.
 		// Admission runs first. Without the marker, operator reads retain stored-row semantics.
-		// Where the broker cuts connections, an operator's token that is ended is 403 service_ended.
+		// A token of a pod or an account that the operator has ended is 403 service_ended.
 		// A 404 no_row carries hold_read, which must be false for usable census evidence.
 		{http.MethodGet, "/v1/nats-hold", holdReadAuth((*server).readNATSHold)},
 		// Move the writer hold's row, in one statement with its log row, from the gen the body
@@ -1119,16 +1125,25 @@ func routes() []apiRoute {
 		{http.MethodPut, "/v1/nats-hold/cutover", operatorAuth((*server).putNATSHoldCutover)},
 		// List every family's cutover row, each with its signature.
 		{http.MethodGet, "/v1/nats-hold/cutover", operatorAuth((*server).readNATSHoldCutovers)},
-		// End one pod of a service, or every token of one Google service account up to now, at the NATS hub.
-		// The end and the row that has the connections cut are stored in one transaction. From then on the auth
-		// service refuses each token of the pod, whatever its age, or each token of the account that was made
-		// at or before the end, as service_ended, and the hub's connections by them are cut within 10 seconds.
-		// The other pods of the service go on. The same request again answers the pod's first end, and ends an
+		// End one pod of a service, or every token of one Google service account up to now, on every route of
+		// the broker and at the NATS hub. The broker's database takes the end first, and after it, in
+		// transactions of their own, the end of the machine
+		// logins that came from it and of the enrollments that run in the pod, or of the sessions that the
+		// account's logins enrolled. The login's database takes it
+		// next, in one transaction with the row that has the connections cut. From then on each token of the
+		// pod, whatever its age, or each token of the account that was made at or before the end, is refused as
+		// service_ended, with the broker tokens that were traded for it, and the hub's connections by them are
+		// cut within 10 seconds. The answer is 200 only when both databases have confirmed the end. Otherwise it
+		// is 503 DATABASE_UNAVAILABLE, which says what is not confirmed, and the operator sends the request
+		// again. The answer counts the machine logins and the enrollments that the request ended, and names the
+		// panes that an ended account registered, which go on. The other pods of the service go on. The same
+		// request again answers the pod's first end, and ends an
 		// account's newer tokens too; both cut once more. A Kubernetes account is 400 kubernetes_account, since
 		// its good pods would stay out with the bad one until each has a new token. A body that names both or
 		// neither, no reason, a pod by its name or an account that no setting could name is 400 bad_request. A
-		// broker that cuts no connection stores nothing and answers 409 cut_off.
-		{http.MethodPost, "/v1/nats/ends", operatorAuth((*server).endNATSService)},
+		// broker that cuts no connection stores the end for its routes alone and answers 409 cut_off, and the
+		// operator sends the request again once it cuts them, for an account only within two hours.
+		{http.MethodPost, natsEndsRoute, operatorAuth((*server).endNATSService)},
 		// Read one session's mail path: the path the broker stores for it, legacy or native, none
 		// without one, or unknown for a word that this release does not know, the path's random id
 		// (link), what the session's program last said that it can run, both paths for an actor, and

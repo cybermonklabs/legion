@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { isSessionMoveAPIPath } from "@legion/contracts/dispatch-tools";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { cutText } from "@legion/contracts/text-cut";
+import { architectCommand, runArchitectCommand } from "./dispatch-architect-commands";
 import { askInputProblem } from "./dispatch-ask-input";
 import {
   commandHelp,
@@ -18,10 +19,11 @@ import { sendApiCall } from "./dispatch-commands/api";
 import { printsJson } from "./dispatch-commands/as-of";
 import {
   askOnceWithin,
-  type DispatchToolResult,
+  type DispatchText,
   DRY_RUN_DEADLINE_MS,
   defined,
 } from "./dispatch-commands/context";
+import { resolveIssueDocumentId } from "./dispatch-commands/document-targets";
 import { envoyCredentialCommand } from "./dispatch-commands/envoy-credential";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import { parentStatusConflictLines } from "./dispatch-commands/failures";
@@ -29,8 +31,7 @@ import {
   callDispatch,
   callSession,
   dryRunDispatch,
-  hostedDispatch,
-  hostSessionDirectory,
+  HOSTS,
   unhostedDispatch,
 } from "./dispatch-commands/host-session";
 import { isJobResult, jobResultCommand, type ResultBound } from "./dispatch-commands/job-result";
@@ -57,6 +58,20 @@ import {
   finishedWriteText,
   stillRunningText,
 } from "./dispatch-http";
+import {
+  isAgentCommand,
+  isDeclareWaitCommand,
+  isLauncherManaged,
+  isReportCommand,
+  isStartTaskCommand,
+  isTaskStartCommand,
+  launcherIdentity,
+  runAgentCommand,
+  runDeclareWaitCommand,
+  runReportCommand,
+  runStartTaskCommand,
+} from "./dispatch-launcher-cli";
+import { runTaskStartCommand as runNewTaskStartCommand } from "./dispatch-launcher-task-start-command";
 import { LOGIN_COMMAND } from "./dispatch-login-command";
 import { runDispatchProxy, socketPathTaken } from "./dispatch-proxy";
 import { PROXY_COMMAND, parseProxyArgv, proxyExitLine, proxyHelp } from "./dispatch-proxy-command";
@@ -185,7 +200,8 @@ export function fitOutput(
   pictures: readonly string[],
   kept: readonly string[],
   limit: number,
-  writeFull: (full: string) => string
+  writeFull: (full: string) => string,
+  closing?: string
 ): string {
   const whole = [text, ...pictures, ...kept].join("\n");
   if (whole.length <= limit) return whole;
@@ -193,13 +209,14 @@ export function fitOutput(
   const marker = `(the full result, ${full.length} characters: ${writeFull(full)})`;
   const droppedLine = (left: number): string =>
     `(${left} more picture line${left === 1 ? "" : "s"} left out: see the full result)`;
-  const keptLength = kept.reduce((sum, line) => sum + line.length + 1, 0);
+  const last = closing === undefined ? kept : [closing, ...kept];
+  const lastLength = last.reduce((sum, line) => sum + line.length + 1, 0);
   let pictureLength = pictures.reduce((sum, line) => sum + line.length + 1, 0);
   let shown = pictures.length;
   const tailLength = (): number => {
     const left = pictures.length - shown;
     return (
-      marker.length + pictureLength + (left === 0 ? 0 : droppedLine(left).length + 1) + keptLength
+      marker.length + pictureLength + (left === 0 ? 0 : droppedLine(left).length + 1) + lastLength
     );
   };
   while (shown > 0 && tailLength() + 1 > limit) {
@@ -211,38 +228,61 @@ export function fitOutput(
     marker,
     ...pictures.slice(0, shown),
     ...(left === 0 ? [] : [droppedLine(left)]),
-    ...kept,
+    ...last,
   ].join("\n");
   const room = limit - after.length - 1;
   return room >= 0 ? `${cutText(text, room)}\n${after}` : cutText(after, limit);
 }
 
-function printedText({ text, stored }: DispatchToolResult, terminal: boolean): string {
-  if (terminal || !stored) return visibleControls(text);
-  return text.split(stored).map(visibleControls).join(stored);
+function printedText({ text, stored }: DispatchText, terminal: boolean): string {
+  if (terminal || stored === undefined) return visibleControls(text);
+  const { start, end } = stored;
+  return `${visibleControls(text.slice(0, start))}${text.slice(start, end)}${visibleControls(text.slice(end))}`;
 }
 
 function commandHost(
   env: Readonly<Record<string, string>>,
   nearest: (names: readonly string[]) => string | undefined
 ): string | undefined {
-  if (env.LEGION_CODEX_THREAD_FILE !== undefined || env.LEGION_CODEX_PANE_RECEIPT !== undefined) {
+  if (
+    env["LEGION_CODEX_THREAD_FILE"] !== undefined ||
+    env["LEGION_CODEX_PANE_RECEIPT"] !== undefined
+  ) {
     return "codex";
   }
   const inherited =
-    (env.DISPATCH_HOST !== undefined && env.DISPATCH_HOST !== "codex") ||
-    env.CLAUDE_CODE_CHILD_SESSION === "1";
-  if (env.CODEX_THREAD_ID !== undefined && env.DISPATCH_HOST !== "codex") {
+    (env["DISPATCH_HOST"] !== undefined && env["DISPATCH_HOST"] !== "codex") ||
+    env["CLAUDE_CODE_CHILD_SESSION"] === "1";
+  if (env["CODEX_THREAD_ID"] !== undefined && env["DISPATCH_HOST"] !== "codex") {
     if (!inherited) return "codex";
     if (nearest(["codex", "claude", "omp"]) === "codex") return "codex";
   }
-  if (env.DISPATCH_HOST !== undefined) return env.DISPATCH_HOST;
-  return env.CLAUDE_CODE_CHILD_SESSION === "1" ? "claude" : undefined;
+  if (env["DISPATCH_HOST"] !== undefined) return env["DISPATCH_HOST"];
+  return env["CLAUDE_CODE_CHILD_SESSION"] === "1" ? "claude" : undefined;
+}
+
+async function managedDispatchSession(
+  rawEnv: Readonly<Record<string, string | undefined>>
+): Promise<{ session: string | undefined } | { problem: string }> {
+  if (!isLauncherManaged(rawEnv)) return { session: undefined };
+  try {
+    const identity = await launcherIdentity(rawEnv);
+    if (identity === undefined || goTrimSpace(identity.session) === "") {
+      return { problem: "dispatch: launcher socket set but identity unavailable" };
+    }
+    return { session: identity.session };
+  } catch (error) {
+    return { problem: `dispatch: launcher identity failed: ${messageFor(error)}` };
+  }
+}
+
+function programWithoutPlugin(program: string | undefined): boolean {
+  return !HOSTS.some((host) => program === host);
 }
 
 async function runProxyCommand(
   rest: readonly string[],
-  env: Readonly<Record<string, string>>,
+  env: Record<string, string>,
   rawEnv: Readonly<Record<string, string | undefined>>,
   io: DispatchCliIo,
   hostName: () => string | undefined
@@ -264,15 +304,23 @@ async function runProxyCommand(
     return USAGE;
   };
 
-  const hosted = hostSessionDirectory(hostName(), env);
+  const managed = await managedDispatchSession(rawEnv);
+  if ("problem" in managed) return cannotStart(managed.problem);
+  const program = hostName();
+  const hostless = managed.session !== undefined && programWithoutPlugin(program);
+  const hosted = callSession(hostless, program, env, managed.session);
   if ("problem" in hosted) return cannotStart(hosted.problem);
-  const { sessionId, file } = hosted;
-  if ((env.DISPATCH_TOKEN_BROKER ?? "").trim() !== "1") {
+  const sessionId = hosted.dispatchSessionId;
+  if (sessionId === undefined) return cannotStart("dispatch proxy: no session");
+  if ((env["DISPATCH_TOKEN_BROKER"] ?? "").trim() !== "1") {
     return cannotStart(
       "dispatch proxy: DISPATCH_TOKEN_BROKER is not 1, so this session holds no broker token for the proxy to serve with. The proxy runs only where the deployment trades this session's Dispatch credential at the secrets broker, and never with a bearer."
     );
   }
-  const resolved = await hostedDispatch(file, env, { cwd: io.cwd, session: sessionId });
+  const resolved = await callDispatch(hosted, env, {
+    cwd: io.cwd,
+    command: PROXY_COMMAND,
+  });
   for (const line of resolved.warnings) say(line);
   if ("problem" in resolved) return cannotStart(resolved.problem);
   const { config } = resolved;
@@ -365,6 +413,7 @@ export async function runDispatchCli(
       sleep: io.sleep,
     });
   }
+  let managedSession: string | undefined;
   let resolvedHost: { readonly name: string | undefined } | undefined;
   const ledgerHost = (): string | undefined => {
     resolvedHost ??= {
@@ -375,11 +424,12 @@ export async function runDispatchCli(
   const ledgerRefusal = (text: string, tool?: string): void => {
     const sessionId =
       ledgerHost() === "codex"
-        ? (registeredCodexSession(env) ?? env.CODEX_THREAD_ID)
+        ? (registeredCodexSession(env) ?? env["CODEX_THREAD_ID"])
         : SESSION_VARIABLES.map((variable) => env[variable]).find((id) => id !== undefined);
-    if (sessionId === undefined) return;
+    const localSessionId = sessionId ?? managedSession;
+    if (localSessionId === undefined) return;
     try {
-      appendResult(sessionDirectory(env, sessionId), {
+      appendResult(sessionDirectory(env, localSessionId), {
         tool: tool ?? "dispatch",
         error: text.trimEnd(),
       });
@@ -408,6 +458,66 @@ export async function runDispatchCli(
     });
   }
 
+  if (isAgentCommand(argv)) {
+    return await runAgentCommand(argv.slice(1), rawEnv, {
+      stdout: (text) => io.stdout(text),
+      stderr: (text) => io.stderr(text),
+    });
+  }
+
+  if (isTaskStartCommand(argv)) {
+    return await runNewTaskStartCommand(argv, rawEnv, {
+      stdout: (text) => io.stdout(text),
+      stderr: (text) => io.stderr(text),
+      fetchImpl: io.fetchImpl,
+    });
+  }
+
+  if (isStartTaskCommand(argv)) {
+    return await runStartTaskCommand(argv.slice(1), rawEnv, {
+      stdout: (text) => io.stdout(text),
+      stderr: (text) => io.stderr(text),
+      fetchImpl: io.fetchImpl,
+    });
+  }
+
+  if (isDeclareWaitCommand(argv)) {
+    return await runDeclareWaitCommand(argv.slice(1), rawEnv, {
+      stdout: (text) => io.stdout(text),
+      stderr: (text) => io.stderr(text),
+      readText: (path) => io.readText(path),
+    });
+  }
+
+  if (isReportCommand(argv)) {
+    return await runReportCommand(argv.slice(1), rawEnv, {
+      stdout: (text) => io.stdout(text),
+      stderr: (text) => io.stderr(text),
+      fetchImpl: io.fetchImpl,
+      readText: (path) => io.readText(path),
+    });
+  }
+
+  const architect = architectCommand(argv);
+  if (architect !== undefined) {
+    return await runArchitectCommand(architect, argv, rawEnv, {
+      stdout: (text) => io.stdout(text),
+      stderr: (text) => io.stderr(text),
+      documentId: async (issue, reference) => {
+        const agent = isLauncherManaged(rawEnv) ? await launcherIdentity(rawEnv) : undefined;
+        if (agent !== undefined) env["DISPATCH_SESSION_ID"] = agent.session;
+        const resolved = await unhostedDispatch(env, architect);
+        if ("problem" in resolved) throw new Error(resolved.problem);
+        const { url, credential } = resolved.config;
+        const client = new DispatchClient(url, credential, dispatchFetch(credential), {
+          userAgent: io.userAgent,
+        });
+        return await resolveIssueDocumentId(client, issue, reference);
+      },
+      fetchImpl: io.fetchImpl,
+    });
+  }
+
   const job = isJobResult(argv);
   let parsed: ParsedCommand;
   try {
@@ -421,7 +531,8 @@ export async function runDispatchCli(
   }
   if (parsed.kind === "retired") {
     const session = callSession(ledgerHost() === undefined, ledgerHost(), env);
-    return refuse(retiredCommandRefusal(parsed.command, session), USAGE);
+    const caller = "problem" in session ? session : { sessionId: session.localSessionId };
+    return refuse(retiredCommandRefusal(parsed.command, caller), USAGE);
   }
   if (parsed.kind === "refused") {
     const problems = job ? parsed.problems.map(printable) : parsed.problems;
@@ -434,6 +545,10 @@ export async function runDispatchCli(
           parsed.tool
         );
   }
+
+  const managed = await managedDispatchSession(rawEnv);
+  if ("problem" in managed) return refuse(managed.problem, REFUSED);
+  managedSession = managed.session;
   const command = dispatchCommands[parsed.tool as DispatchToolName];
   const documentFields = command?.documentFields ?? [];
   if (parsed.kind === "unstorable") {
@@ -446,9 +561,9 @@ export async function runDispatchCli(
   }
   const askProblem =
     parsed.tool === "dispatch_ask"
-      ? askInputProblem(parsed.args.question, "question")
+      ? askInputProblem(parsed.args["question"], "question")
       : parsed.tool === "dispatch_request_approval"
-        ? askInputProblem(parsed.args.summary, "summary")
+        ? askInputProblem(parsed.args["summary"], "summary")
         : undefined;
   if (askProblem !== undefined) {
     return refuse(
@@ -467,7 +582,7 @@ export async function runDispatchCli(
     command?.documentPathField === undefined ? undefined : parsed.args[command.documentPathField];
   let pathBytes: Uint8Array<ArrayBuffer> | undefined;
   if (typeof uploadPath === "string") {
-    const uploadName = parsed.args.name;
+    const uploadName = parsed.args["name"];
     const read = await documentFileRead(
       uploadedFile(io.cwd, uploadPath, typeof uploadName === "string" ? uploadName : undefined)
     );
@@ -482,19 +597,23 @@ export async function runDispatchCli(
    * A refusal's code word does not always name one status: the server answers
    * FILE_STORE_UNAVAILABLE with 502 and with 503, and DOC_SCHEMA with 409 for a stored document
    * outside its schema and 500 for an internal failure. Standard output keeps the refusal's own
-   * words, unchanged; a reader that must decide whether to ask again reads the number from here.
+   * words; a reader that must decide whether to ask again reads the number from here.
    */
   const stateStatus = (error: unknown): void => {
     if (parsed.tool !== "dispatch_api") return;
     const answered = answeredStatus(error);
     if (answered !== undefined) io.stderr(`${DISPATCH_STATUS_PREFIX}${answered}\n`);
   };
-  const hostless = command?.hostless !== undefined && ledgerHost() === undefined;
+  const program = ledgerHost();
+  const hostless =
+    managedSession === undefined
+      ? command?.hostless !== undefined && program === undefined
+      : programWithoutPlugin(program);
   const privateReservation =
     parsed.tool === "dispatch_api" &&
-    parsed.args.method === "POST" &&
-    typeof parsed.args.path === "string" &&
-    isSessionMoveAPIPath(parsed.args.path);
+    parsed.args["method"] === "POST" &&
+    typeof parsed.args["path"] === "string" &&
+    isSessionMoveAPIPath(parsed.args["path"]);
   const reservationDryRun = "Dispatch session move reservation not sent; request body omitted";
   if (hostless && parsed.tool === "dispatch_api") {
     const { problems, args } = await checkDispatchCall({
@@ -511,7 +630,7 @@ export async function runDispatchCli(
       print(privateReservation ? reservationDryRun : JSON.stringify(parsed.args, null, 2));
       return OK;
     }
-    const resolved = await unhostedDispatch(env, commandName(parsed.tool));
+    const resolved = await unhostedDispatch(env, commandName(parsed.tool), managedSession);
     if ("problem" in resolved) return refuseUnset(resolved.problem, parsed.tool);
     const { url, credential } = resolved.config;
     try {
@@ -532,9 +651,9 @@ export async function runDispatchCli(
     }
   }
 
-  const session = callSession(hostless, ledgerHost(), env);
+  const session = callSession(hostless, program, env, managedSession);
   if ("problem" in session) return refuseUnset(session.problem, parsed.tool);
-  const { host, sessionId, dir } = session;
+  const { host, dir, dispatchSessionId: sessionId } = session;
   if (
     hostless &&
     command?.hostless === "named session" &&
@@ -629,13 +748,22 @@ export async function runDispatchCli(
   const fetchImpl = dispatchFetch(config.credential);
   const callFields = (): Pick<
     ExecuteDispatchToolInput,
-    "cwd" | "host" | "sessionId" | "sessionTitle" | "config" | "env" | "fetchImpl" | "userAgent"
+    | "cwd"
+    | "host"
+    | "sessionId"
+    | "localSessionId"
+    | "sessionTitle"
+    | "config"
+    | "env"
+    | "fetchImpl"
+    | "userAgent"
   > => ({
     cwd: io.cwd,
     host,
     sessionId,
+    ...defined("localSessionId", session.localSessionId),
     sessionTitle:
-      env.DISPATCH_SESSION_TITLE ?? (dir === undefined ? undefined : readSessionTitle(dir)),
+      env["DISPATCH_SESSION_TITLE"] ?? (dir === undefined ? undefined : readSessionTitle(dir)),
     config,
     env,
     fetchImpl,
@@ -670,7 +798,7 @@ export async function runDispatchCli(
       const envoy = await sessionEnvoySettings(session.file, env, {
         cwd: io.cwd,
         nats: false,
-        session: session.sessionId,
+        session: session.localSessionId,
       });
       if (!envoy.enabled || envoy.credential === undefined) return null;
       const listener = createEnvoyClient({
@@ -680,7 +808,7 @@ export async function runDispatchCli(
         timeoutMs: SUBSCRIPTIONS_TIMEOUT_MS,
         retry: false,
       });
-      return (await listener.getInterest(session.sessionId)).topics;
+      return (await listener.getInterest(session.localSessionId)).topics;
     } catch (error) {
       return error instanceof EnvoyApiError && error.details.status === 404 ? [] : null;
     }
@@ -694,13 +822,13 @@ export async function runDispatchCli(
   if (session.dir !== undefined) {
     try {
       pruneSessions(sessionStateRoot(env), Date.now());
-      follows = loadSessionMemory(session.dir, session.sessionId);
+      follows = loadSessionMemory(session.dir, session.localSessionId);
     } catch (error) {
       return refuseUnset(`dispatch: ${messageFor(error)}`, parsed.tool);
     }
   }
   const { tool, args } = parsed;
-  let text: string;
+  let answer: DispatchText;
   let body: Uint8Array | undefined;
   const pictures: string[] = [];
   const notes: string[] = [];
@@ -717,7 +845,7 @@ export async function runDispatchCli(
       onWritten: (line) => {
         if (line.length > outputMax / 2) return;
         print(line);
-        writtenLine = `${visibleControls(line)}\n`;
+        writtenLine = visibleControls(`${line}\n`);
       },
       onRunWait: ({ key, withinMs, toldRunning }) => {
         const seconds = Math.ceil(withinMs / 1_000);
@@ -733,7 +861,7 @@ export async function runDispatchCli(
         );
       },
     });
-    text = printedText(result, raw.terminal === true);
+    answer = result;
     body = result.body;
     for (const warning of result.warnings ?? []) {
       io.stderr(`${warning}\n`);
@@ -759,9 +887,9 @@ export async function runDispatchCli(
     entry = { tool, details: result.details };
     code = result.refused === true ? REFUSED : OK;
   } catch (error) {
-    text = visibleControls(
-      (parentStatusConflictLines(error, tool, args) ?? [messageFor(error)]).join("\n")
-    );
+    answer = {
+      text: (parentStatusConflictLines(error, tool, args) ?? [messageFor(error)]).join("\n"),
+    };
     // Here, where the status is known, and not at a later return: a refusal leaves this command
     // by more than one path, and a reader needs the number from every one of them.
     stateStatus(error);
@@ -769,18 +897,18 @@ export async function runDispatchCli(
       entry = { tool, details: { landed_without_answer: error.code } };
       code = OK;
     } else {
-      entry = { tool, error: text };
+      entry = { tool, error: answer.text };
       code = error instanceof ToolInputError ? USAGE : REFUSED;
     }
   }
   if (session.dir !== undefined) {
     try {
-      recordOutcome(session.dir, session.sessionId, follows, entry);
+      recordOutcome(session.dir, session.localSessionId, follows, entry);
     } catch (error) {
       problems.push(messageFor(error));
     }
   }
-  const kept = [...notes, ...problems.map(stateWriteFailed)].map(visibleControls);
+  const kept = [...notes, ...problems.map(stateWriteFailed)];
   if (body !== undefined) {
     writeBody(body, kept);
     return code;
@@ -794,7 +922,17 @@ export async function runDispatchCli(
     }
   };
   if (machineReadable) for (const line of kept) io.stderr(`${line}\n`);
-  const output = fitOutput(text, pictures, machineReadable ? [] : kept, outputMax, writeFull);
-  print(output.startsWith(writtenLine) ? output.slice(writtenLine.length) : output, raw.stdout);
+  const output = fitOutput(
+    printedText(answer, raw.terminal === true),
+    pictures.map(visibleControls),
+    machineReadable ? [] : kept.map(visibleControls),
+    outputMax,
+    writeFull,
+    answer.closing === undefined ? undefined : visibleControls(answer.closing)
+  );
+  print(
+    output.startsWith(writtenLine) ? output.slice(writtenLine.length) : output,
+    answer.stored === undefined ? io.stdout : raw.stdout
+  );
   return code;
 }

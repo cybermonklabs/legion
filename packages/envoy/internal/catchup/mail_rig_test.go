@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/rolecaller"
@@ -67,6 +68,8 @@ type mailHub struct {
 	rows    map[string]native.FanoutRow
 	clocks  []*clocktest.Fake
 	box     *mailboxes
+
+	fanoutDraws bool
 }
 
 func startMailHub(t *testing.T, sessions ...string) *mailHub {
@@ -94,14 +97,7 @@ func mailHubOn(t *testing.T, started *hub) *mailHub {
 
 func mailHubOver(t *testing.T, log, mail *hub) *mailHub {
 	t.Helper()
-	h := &mailHub{
-		hub: mail, log: log, t: t,
-		ids:    map[string]string{bus.Stream: "log-a", native.MailboxStream: "mail-a", recordsStream: recordsID, fanoutStream: fanoutID},
-		losses: map[string]native.FanoutLoss{}, rows: map[string]native.FanoutRow{}, box: &mailboxes{kept: map[string][]boxed{}},
-	}
-	for _, url := range h.store.URLs() {
-		h.members = append(h.members, testnats.Connect(t, url))
-	}
+	h := newMailHub(t, log, mail)
 	mailStores(t, log, mail)
 	for store, stream := range lossStores {
 		h.losses[store] = native.FanoutLoss{Value: lossValue, At: 1, StreamID: h.ids[stream]}
@@ -110,17 +106,35 @@ func mailHubOver(t *testing.T, log, mail *hub) *mailHub {
 	return h
 }
 
+func newMailHub(t *testing.T, log, mail *hub) *mailHub {
+	t.Helper()
+	h := &mailHub{
+		hub: mail, log: log, t: t,
+		ids:    map[string]string{bus.Stream: "log-a", native.MailboxStream: "mail-a", recordsStream: recordsID, fanoutStream: fanoutID},
+		losses: map[string]native.FanoutLoss{}, rows: map[string]native.FanoutRow{}, box: &mailboxes{kept: map[string][]boxed{}},
+	}
+	for _, url := range h.store.URLs() {
+		h.members = append(h.members, testnats.Connect(t, url))
+	}
+	return h
+}
+
 func (h *mailHub) staysOn(i int) {
 	h.t.Helper()
-	h.hub = hubOf(h.t, h.store, h.members[i])
+	if h.log == h.hub {
+		h.hub = hubOf(h.t, h.store, h.members[i])
+		h.log = h.hub
+	} else {
+		h.hub = hubWithoutPresences(h.t, h.store, h.members[i])
+	}
 	h.url = h.store.URLs()[i]
-	h.log = h.hub
 }
 
 var lossStores = map[string]string{native.FanoutLossStoreLog: bus.Stream, native.FanoutLossStoreMailboxes: native.MailboxStream}
 
 var servedVerbs = []string{
 	native.HeartbeatVerb, native.SessionCallVerbList, native.SessionCallVerbMail, native.SessionCallVerbReceipt, native.SessionCallVerbRefuse,
+	native.SessionCallVerbRead,
 }
 
 func mailGrant(session string) natsgrant.Permissions {
@@ -151,14 +165,17 @@ func (h *mailHub) compared() {
 }
 
 type runsAs struct {
-	url       string
-	logURL    string
-	mayFollow []string
-	duties    bool
-	prepare   func(*catchup.Service)
-	old       chains.Old
-	ahead     time.Duration
-	unready   bool
+	url         string
+	logURL      string
+	mayFollow   []string
+	sourceCheck bool
+	duties      bool
+	noOldMail   bool
+	prepare     func(*catchup.Service)
+	old         chains.Old
+	ahead       time.Duration
+	unready     bool
+	oneClock    bool
 }
 
 func (h *mailHub) run(with runsAs) *replica {
@@ -170,16 +187,22 @@ func (h *mailHub) run(with runsAs) *replica {
 	}
 	c.Advance(with.ahead)
 	h.clocks = append(h.clocks, c)
-	r := &replica{clock: c, waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: tokenFile(t, serviceToken), ended: make(chan error, 1)}
+	r := &replica{clock: c, list: clocktest.Held(), waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: tokenFile(t, serviceToken), ended: make(chan error, 1)}
 	r.waits.limitBy(clock.Real())
 	if with.mayFollow == nil {
 		with.mayFollow = []string{topics.EveryTopic}
 	}
-	settings := catchup.Values{NATSURLs: strings.Split(cmp.Or(with.url, h.url), ","), TokenFile: r.token}
+	settings := catchup.Values{NATSURLs: strings.Split(cmp.Or(with.url, h.url), ","), TokenFile: r.token, SourceCheck: with.sourceCheck, OldMailBytes: benchOldMailBytes}
 	if h.log != h.hub {
 		settings.NATSURLs, settings.NativeNATSURLs = strings.Split(cmp.Or(with.logURL, h.log.url), ","), settings.NATSURLs
 	}
+	if with.noOldMail {
+		settings.OldMailBytes = 0
+	}
 	r.service = catchup.NewFollowing(settings, slog.New(slog.NewJSONHandler(r.logs, nil)), r.waits, with.mayFollow)
+	if !with.oneClock {
+		r.service.ListPrivateBy(r.list)
+	}
 	r.service.EndsBy(func() (time.Duration, error) { return natsgrant.MailLoginLife, nil })
 	if with.old != nil {
 		r.service.ReadOldBy(with.old, with.mayFollow)
@@ -202,6 +225,7 @@ func (h *mailHub) run(with runsAs) *replica {
 				return
 			case <-time.After(10 * time.Millisecond):
 				c.Advance(0)
+				r.list.Advance(0)
 			}
 		}
 	})
@@ -230,9 +254,23 @@ func (h *mailHub) awaitCallsHeard() {
 	}
 }
 
+func (r *replica) knowsList(t *testing.T, state visible.ListState, projects ...string) {
+	t.Helper()
+	r.list.Advance(time.Second)
+	testwait.Until(t, "the replica to know the list of private projects", func() (visible.PrivateList, bool) {
+		list := r.service.PrivateList(testnats.Context(t))
+		return list, list.State == state && slices.Equal(list.Projects, projects)
+	})
+}
+
 func (r *replica) keepsItsLogins(t *testing.T) {
 	t.Helper()
 	require.NoError(t, os.WriteFile(r.token, []byte(tokenThatEnds(r.clock.Now())), 0o600))
+}
+
+func (r *replica) renewsItsLogins(t *testing.T) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(r.token, []byte(serviceToken), 0o600))
 }
 
 type mailSession struct {
@@ -536,6 +574,13 @@ func (h *mailHub) lastNumber() uint64 {
 	return info.State.LastSeq
 }
 
+func (h *mailHub) storedAt(number uint64) time.Time {
+	h.t.Helper()
+	message, err := h.stored.GetMsg(bus.Stream, number)
+	require.NoError(h.t, err)
+	return message.Time
+}
+
 func (h *mailHub) says(subject string) uint64 {
 	h.t.Helper()
 	ack, err := h.log.stored.Publish(subject, []byte("{}"))
@@ -717,7 +762,11 @@ func (h *mailHub) plants(session string, list listentry.List) {
 	ack, err := h.log.stored.PublishMsg(&natsgo.Msg{Subject: native.SessionListPrefix + session, Header: header, Data: body})
 	require.NoError(h.t, err)
 	copied.Before = before
-	copied.Newest = &stores.FinishedList{Seq: ack.Sequence, FirstSeq: ack.Sequence, Write: entry.Write, FirstWrite: entry.Write, Count: entry.Count, List: body}
+	firstSeq, firstWrite := ack.Sequence, entry.Write
+	if list.FirstSeq != nil {
+		firstSeq, firstWrite = *list.FirstSeq, list.FirstWrite
+	}
+	copied.Newest = &stores.FinishedList{Seq: ack.Sequence, FirstSeq: firstSeq, Write: entry.Write, FirstWrite: firstWrite, Count: entry.Count, List: body}
 	value, err := stores.EncodeListCopy(copied)
 	require.NoError(h.t, err)
 	h.put(h.t, recordsKey+"list."+session, value)
@@ -782,34 +831,49 @@ func (h *mailHub) names(stream, identity string, recovered bool) {
 
 func (h *mailHub) renames(stream, identity string, recovered bool) (store string, loss native.FanoutLoss) {
 	h.t.Helper()
-	ctx := testnats.Context(h.t)
-	info, err := h.js.Stream(ctx, stream)
+	info, err := h.js.Stream(testnats.Context(h.t), stream)
 	require.NoError(h.t, err)
-	config, through := info.CachedInfo().Config, info.CachedInfo().State.LastSeq
-	before := h.ids[stream]
-	config.Metadata = maps.Clone(config.Metadata)
-	config.Metadata[bus.StreamIDMetadataKey] = identity
+	last := info.CachedInfo().State
 	if recovered {
-		config.Metadata["envoy_recovery.before"], config.Metadata["envoy_recovery.through"] = before, strconv.FormatUint(through, 10)
+		h.recovers(stream, identity, last.LastSeq, last.LastTime)
+	} else {
+		h.identifies(stream, map[string]string{bus.StreamIDMetadataKey: identity})
 	}
-	_, err = h.js.UpdateStream(ctx, config)
-	require.NoError(h.t, err)
-	h.ids[stream] = identity
 	for store, of := range lossStores {
 		if of != stream {
 			continue
 		}
 		loss = native.FanoutLoss{Value: newRequestID(), At: uint64(time.Now().Add(-time.Minute).UnixMilli()), StreamID: identity}
 		if recovered {
-			loss.Before, loss.Through = h.losses[store].Value, through
+			loss.Before, loss.Through = h.losses[store].Value, last.LastSeq
 		}
 		return store, loss
 	}
 	return "", loss
 }
 
+func (h *mailHub) recovers(stream, identity string, through uint64, at time.Time) {
+	h.t.Helper()
+	h.identifies(stream, map[string]string{
+		bus.StreamIDMetadataKey: identity, "envoy_recovery.before": h.ids[stream],
+		"envoy_recovery.through": strconv.FormatUint(through, 10), "envoy_recovery.at": at.Format(time.RFC3339Nano),
+	})
+}
+
+func (h *mailHub) identifies(stream string, values map[string]string) {
+	h.t.Helper()
+	h.changes(stream, func(config *jetstream.StreamConfig) {
+		config.Metadata = maps.Clone(config.Metadata)
+		maps.Copy(config.Metadata, values)
+	})
+	h.ids[stream] = values[bus.StreamIDMetadataKey]
+}
+
 func (h *mailHub) draws(store string, loss native.FanoutLoss) {
 	h.t.Helper()
+	if h.fanoutDraws {
+		return
+	}
 	h.losses[store] = loss
 	h.putFanout(h.t, lossKey(h.t, store), loss.Encode)
 }

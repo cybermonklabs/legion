@@ -1,17 +1,39 @@
 kind: Changed
 body: |-
-  The last 28 `/api/v2` routes that answered a refusal as `{code, error}` under `application/json`
+  The last 35 `/api/v2` routes that answered a refusal as `{code, error}` under `application/json`
   now answer an RFC 9457 problem under `application/problem+json`: `type`, `title`, `status` and
   `detail`, then the `code`, the `error` and the other members it carried before. Among them are
   the reads and writes of an issue's close, state, node operations, notice comments, workflow
-  import and launches, an issue's Referenced by rows and their count, a result's supersession and
-  the unsubscribe requests of an agent. A client that reads `code` and `error` needs no change. A
+  import and launches, an issue's Referenced by rows and their count, a result's supersession, the
+  unsubscribe requests of an agent, a project's Legion board, daemon and observations, and
+  `/api/v2/settings/delivery`. A client that reads `code` and `error` needs no change. A
   keyed write's refusal names the steps of its invocation under `invocation_steps`, which was
   `steps`: a problem's own `steps` list the writes of a refused write of several.
 
-  These keep `{code, error}` under `application/json`: the refusals of their own that the Legion
-  board, daemon and observations routes of a project and `/api/v2/settings/delivery` answer, the
-  test hooks under `/api/v2/_test/`, and every refusal outside `/api/v2`.
+  These keep `{code, error}` under `application/json`: the refusals that the route of a test hook
+  under `/api/v2/_test/` writes, its layers' included, and every refusal outside `/api/v2` and
+  `/api/internal`, except that `GET /assets/{chunk}.js.map`, a source map of the web page, answers
+  its own as problems.
+
+  A multipart upload that its client cuts short answers `REQUEST_BODY_UNREADABLE` on `/api/v2`, and
+  a malformed one answers `INVALID_BODY` in fixed words. A request body whose read fails, such as by
+  a broken connection, answers `REQUEST_BODY_UNREADABLE`, where it answered `INVALID_JSON`, on
+  `PUT /api/v2/settings/delivery`, `PUT /api/v2/projects/{key}/legion/daemon`, that route's `DELETE`
+  by a token that proves no session, and `POST /api/v2/asks/{id}/rewrites` without an
+  `Idempotency-Key`. The server logs why. A body that ends in the middle of its JSON keeps
+  `INVALID_JSON`. A live-socket refusal written with a code
+  that no frame carries is sent as `INTERNAL`, and the server logs the line that wrote it.
+
+  Thirteen operations name a code that they answered before: `PUT /api/v2/issues/{key}/plans/{id}`,
+  `DOC_SERVICE_UNAVAILABLE` and `DOCUMENT_UNLOADABLE` for a Verification document that cannot be
+  read; `POST` of a comment on an
+  issue and on a document, `INVALID_ATTRIBUTE_VALUE` for a `visibility` other than `project` and `author`;
+  `DELETE /api/v2/comments/{id}`, `ARTIFACT_DELETED` for a pending insert suggestion in a deleted
+  document; and `POST /api/v2/issues/{key}/role-failures`, `EDIT_QUEUE_FULL` for an issue that
+  other writes hold too long. The writes of an issue's constraints, risks, findings, pointers and node
+  states, and the write and the removal of a spec source, name `EDIT_QUEUE_FULL` too, for an issue or
+  a project that other writes hold too long. So does `PUT /api/v2/going-runs/{id}/reversal`, when it
+  undoes a row that a later writer changed.
 time: 2026-12-30T18:00:00Z
 custom:
     Issue: every-v2-refusal-a-problem

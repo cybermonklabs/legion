@@ -46,19 +46,35 @@ func newLooksRig(t *testing.T) *looksRig {
 	}
 	r := &looksRig{registry: metrics.New(), states: map[string]closer.State{}}
 	r.cutLooks = &cutLooks{
-		rights: oauthstore.New(st.Pool), ends: ends.Store{Pool: st.Pool, Schema: schema}, lists: sessionlist.Store{Pool: st.Pool, Schema: schema, Looks: true}, servers: []string{"n1", "n2"},
+		rights: oauthstore.New(st.Pool), ends: ends.Store{Pool: st.Pool, Schema: schema}, lists: sessionlist.Store{Pool: st.Pool, Schema: schema, Looks: true},
 		clock: clock.Real(), metrics: newCutMetrics(r.registry), overdue: map[int64]bool{},
 		label: func(kind, id string) string { return "label-of-" + kind + "-" + id },
-		ask: func(_ context.Context, rows []closer.Row, inquiries ...closer.Inquiry) (closer.Report, error) {
+		sets: []cutSet{{servers: []string{"n1", "n2"}, ask: func(_ context.Context, rows []closer.Row, inquiries ...closer.Inquiry) (closer.Report, error) {
 			r.asked, r.inquired = append(r.asked, rows), append(r.inquired, inquiries)
-			report := r.report
-			for _, row := range rows {
-				report.States = append(report.States, r.states[row.Label])
-			}
-			return report, r.failed
-		},
+			return reportWith(r.report, rows, r.states), r.failed
+		}}},
 	}
 	return r
+}
+
+func reportWith(report closer.Report, rows []closer.Row, states map[string]closer.State) closer.Report {
+	for _, row := range rows {
+		report.States = append(report.States, states[row.Label])
+	}
+	return report
+}
+
+type secondSet struct {
+	states map[string]closer.State
+	report closer.Report
+}
+
+func (r *looksRig) addSecondSet() *secondSet {
+	second := &secondSet{states: map[string]closer.State{}}
+	r.sets = append(r.sets, cutSet{servers: []string{"m1", "m2"}, ask: func(_ context.Context, rows []closer.Row, _ ...closer.Inquiry) (closer.Report, error) {
+		return reportWith(second.report, rows, second.states), nil
+	}})
+	return second
 }
 
 func (r *looksRig) write(t *testing.T, record string, found time.Duration, state closer.State) int64 {
@@ -196,20 +212,20 @@ func TestASessionThatAsksForAnotherListIsLookedForTwoTimes(t *testing.T) {
 	r.sign(t, askedList, false)
 	r.looks(t, 1)
 	look, first, second := r.inquiry(t)
-	if !slices.Equal(first, r.servers) || second != nil {
+	if !slices.Equal(first, r.servers()) || second != nil {
 		t.Fatalf("the first look asked %q and %q, want the first question of each server alone", first, second)
 	}
-	r.report = replies(look, sessionlist.First, false, r.servers...)
+	r.report = replies(look, sessionlist.First, false, r.servers()...)
 	r.looks(t, 1)
 	r.exec(t, `update session_list_looks set found_at = found_at - interval '5 seconds'`)
 	r.report = closer.Report{Unnamed: []string{"n3"}}
-	r.report.Replies = replies(look, sessionlist.Second, false, r.servers...).Replies
+	r.report.Replies = replies(look, sessionlist.Second, false, r.servers()...).Replies
 	r.looks(t, 1)
-	if again, first, second := r.inquiry(t); again != look || first != nil || !slices.Equal(second, r.servers) {
+	if again, first, second := r.inquiry(t); again != look || first != nil || !slices.Equal(second, r.servers()) {
 		t.Fatalf("five seconds later the look %s asked %q and %q of %s, want the second question of each server alone", look, first, second, again)
 	}
 	r.sign(t, askedList, false)
-	r.report = closer.Report{Unheld: r.servers}
+	r.report = closer.Report{Unheld: r.servers()}
 	r.looks(t, 1)
 	r.sign(t, askedList, false)
 	r.report = closer.Report{}
@@ -227,6 +243,32 @@ func TestASessionThatAsksForAnotherListIsLookedForTwoTimes(t *testing.T) {
 	}
 }
 
+func TestALookForAnotherListNeedsEachServerOfBothSets(t *testing.T) {
+	t.Parallel()
+	r := newLooksRig(t)
+	second := r.addSecondSet()
+	r.sign(t, heldList, true)
+	r.sign(t, askedList, false)
+	r.looks(t, 1)
+	look, first, _ := r.inquiry(t)
+	if want := []string{"n1", "n2", "m1", "m2"}; !slices.Equal(first, want) {
+		t.Fatalf("the first look asked %q, want %q", first, want)
+	}
+	r.report, second.report = replies(look, sessionlist.First, false, "n1", "n2"), replies(look, sessionlist.First, false, "m1", "m2")
+	r.looks(t, 1)
+	r.exec(t, `update session_list_looks set found_at = found_at - interval '5 seconds'`)
+	r.report, second.report = replies(look, sessionlist.Second, false, "n1", "n2"), replies(look, sessionlist.Second, false, "m1")
+	r.looks(t, 1)
+	r.sign(t, askedList, false)
+	r.report, second.report = closer.Report{}, replies(look, sessionlist.Second, false, "m2")
+	second.report.Unheld = []string{"m1", "m2"}
+	r.looks(t, 1)
+	r.sign(t, askedList, false)
+	second.report = closer.Report{Unheld: []string{"m1"}}
+	r.looks(t, 1)
+	r.sign(t, askedList, true)
+}
+
 func TestAShownConnectionEndsTheLookForAnotherList(t *testing.T) {
 	t.Parallel()
 	for _, question := range []sessionlist.Question{sessionlist.First, sessionlist.Second} {
@@ -236,7 +278,7 @@ func TestAShownConnectionEndsTheLookForAnotherList(t *testing.T) {
 		r.looks(t, 1)
 		look, _, _ := r.inquiry(t)
 		for _, each := range []sessionlist.Question{sessionlist.First, sessionlist.Second} {
-			absent := replies(look, each, false, r.servers...)
+			absent := replies(look, each, false, r.servers()...)
 			if each == question {
 				absent.Replies = append(absent.Replies, closer.Reply{Look: look, Question: int(each), Server: "n1", Present: true})
 			}
@@ -247,7 +289,7 @@ func TestAShownConnectionEndsTheLookForAnotherList(t *testing.T) {
 		r.sign(t, askedList, false)
 		r.report = closer.Report{}
 		r.looks(t, 1)
-		if next, first, _ := r.inquiry(t); next == look || !slices.Equal(first, r.servers) {
+		if next, first, _ := r.inquiry(t); next == look || !slices.Equal(first, r.servers()) {
 			t.Errorf("after a connection showed at question %d the next try asked %q for the look %s, want a new look from its start", question, first, next)
 		}
 	}
@@ -410,6 +452,98 @@ func TestARowThatIsStillOpenEightSecondsAfterItsFindCountsOnceByItsReason(t *tes
 	r.looks(t, 1)
 	want[`overdue_total{reason="server_silent"}`] = "3"
 	r.requireSeries(t, "after another row", want)
+}
+
+// TestAnAnsweredEndIsAskedAboutAgainAndNeverCountsAsOverdue goes back from two sets of servers to one.
+func TestAnAnsweredEndIsAskedAboutAgainAndNeverCountsAsOverdue(t *testing.T) {
+	t.Parallel()
+	r := newLooksRig(t)
+	requireOpen := func(when string, want map[int64]bool) {
+		t.Helper()
+		rows, err := r.ends.Open(t.Context())
+		got := map[int64]bool{}
+		for _, row := range rows {
+			got[row.Number] = row.Answered
+		}
+		if err != nil || !maps.Equal(got, want) {
+			t.Errorf("%s the open ends, each with whether it is answered, are %v (%v), want %v", when, got, err, want)
+		}
+	}
+	r.ends.OtherServers = true
+	answered := r.write(t, "answered", 9*time.Second, closer.Finished)
+	r.looks(t, 1)
+	r.ends.OtherServers = false
+	r.states["label-of-path-answered"] = closer.ServerSilent
+	r.looks(t, 2)
+	r.requireSeries(t, "after two looks at an answered end that a server is silent about", cutSeries(nil))
+	requireOpen("after two looks", map[int64]bool{answered: true})
+	unanswered := r.write(t, "unanswered", 9*time.Second, closer.ServerSilent)
+	r.looks(t, 1)
+	want := cutSeries(map[string]string{`overdue_total{reason="server_silent"}`: "1"})
+	r.requireSeries(t, "after a look at an end that nobody has answered too", want)
+	requireOpen("with one that nobody has answered", map[int64]bool{answered: true, unanswered: false})
+	r.states["label-of-path-answered"] = closer.Finished
+	r.looks(t, 1)
+	requireOpen("once each server has answered for the first one", map[int64]bool{unanswered: false})
+	r.requireSeries(t, "once one is finished", want)
+}
+
+func TestAnEndIsFinishedOnlyWhereBothSetsSaySo(t *testing.T) {
+	t.Parallel()
+	r := newLooksRig(t)
+	second := r.addSecondSet()
+	states := []closer.State{closer.ServerSilent, closer.ServerUnnamed, closer.ConnectionStays, closer.Waiting, closer.Finished}
+	stay := map[int64]string{}
+	for _, todays := range states {
+		for _, other := range states {
+			record := string(todays) + "-and-" + string(other)
+			number := r.write(t, record, 9*time.Second, todays)
+			second.states["label-of-path-"+record] = other
+			if todays != closer.Finished || other != closer.Finished {
+				stay[number] = record
+			}
+		}
+	}
+	want := cutSeries(map[string]string{`overdue_total{reason="server_silent"}`: "9", `overdue_total{reason="server_unnamed"}`: "7", `overdue_total{reason="connection_stays"}`: "5"})
+	for _, when := range []string{"after the first look at both sets", "after a second look at both sets"} {
+		r.looks(t, 1)
+		r.requireSeries(t, when, want)
+	}
+	open, err := r.ends.Open(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := map[int64]string{}
+	for _, row := range open {
+		left[row.Number] = row.Record
+	}
+	if !maps.Equal(left, stay) {
+		t.Errorf("the open ends are %v, want each but the one that both sets finished: %v", left, stay)
+	}
+}
+
+func TestTheSetsAreAskedAtTheSameTime(t *testing.T) {
+	t.Parallel()
+	r := newLooksRig(t)
+	r.write(t, "gone", 6*time.Second, closer.Finished)
+	todays, others := make(chan struct{}), make(chan struct{})
+	once := func(own, other chan struct{}) func(context.Context, []closer.Row, ...closer.Inquiry) (closer.Report, error) {
+		return func(ctx context.Context, rows []closer.Row, _ ...closer.Inquiry) (closer.Report, error) {
+			close(own)
+			select {
+			case <-other:
+				return reportWith(closer.Report{}, rows, r.states), nil
+			case <-ctx.Done():
+				return closer.Report{}, ctx.Err()
+			}
+		}
+	}
+	r.sets = []cutSet{{servers: []string{"n1"}, ask: once(todays, others)}, {servers: []string{"m1"}, ask: once(others, todays)}}
+	ctx, cancel := r.clock.WithTimeout(t.Context(), lookLate)
+	defer cancel()
+	if err := r.look(ctx); err != nil {
+		t.Errorf("a look whose sets each answer once the other is asked ends with %v, want none", err)
+	}
 }
 
 func TestAnEndOfAKindThatNoConnectionCarriesStaysOpen(t *testing.T) {

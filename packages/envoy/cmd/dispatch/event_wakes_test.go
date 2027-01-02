@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,8 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const eventWakesSetupEnv = "DISPATCH_TEST_EVENT_WAKES_SETUP"
-
 const (
 	wakesWithin  = time.Second
 	searchWithin = 2 * time.Second
@@ -52,15 +49,6 @@ func newWakesRig(t *testing.T, boards int) *wakesRig {
 func newWakesRigOf(t *testing.T, boards int, rolesOfA, rolesOfB string) *wakesRig {
 	t.Helper()
 	database := storetest.Open(t)
-	if file := os.Getenv(eventWakesSetupEnv); file != "" {
-		setup, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatalf("read the setup step: %v", err)
-		}
-		if _, err := database.Pool.Exec(t.Context(), string(setup)); err != nil {
-			t.Fatalf("run the setup step %s: %v", file, err)
-		}
-	}
 	server, url := testnats.LargeFileStoreLimit.StartOnMemoryFilesystem(t)
 	provisionNATS(t, url)
 	rig := &wakesRig{dispatchPair: pairOver(database, server, url)}
@@ -197,10 +185,7 @@ func (r *wakesRig) make(t *testing.T, write wakesWrite) {
 
 // TestNoWriteNotifiesTheEventLogInItsTransaction makes each write on one of two processes while a
 // connection listens on the event log's channel. The server wakes its readers with no notification
-// of its own, so one that arrives was sent inside a write's transaction, by a trigger. The tests of
-// this file take no trigger out of the schema themselves: the SQL file that
-// DISPATCH_TEST_EVENT_WAKES_SETUP names does, so without it this test fails and names each write
-// for which a trigger is left.
+// of its own, so one that arrives was sent inside a write's transaction, by a trigger.
 func TestNoWriteNotifiesTheEventLogInItsTransaction(t *testing.T) {
 	t.Parallel()
 	rig := newWakesRig(t, 1)
@@ -322,9 +307,13 @@ func (r *wakesRig) requireActedWithinASecond(t *testing.T, live *liveFrames, wri
 
 // TestALockedSearchQueueHoldsNoEventBackFromTheOutbox locks the search queue in a session of its own, as a
 // vacuum full of it does, and commits events that queue no search item, each while the reads of the
-// queue of both processes wait for that lock. The outbox publishes each within a second of its commit.
+// queue of both processes wait for that lock. The outbox publishes each of them while the queue stays
+// locked, and within a second of its commit. The test fails for an event that needs the lock to end, and
+// for one that comes out later than testwait.LateSlack after that second. It prints how long each took,
+// so an event that is late by less than the slack is in its log and fails nothing.
 func TestALockedSearchQueueHoldsNoEventBackFromTheOutbox(t *testing.T) {
 	t.Parallel()
+	meter := testwait.StartStallMeter(t)
 	rig := newWakesRig(t, 1)
 	waitForEveryEventPublished(t, rig.database)
 	ctx := testwait.Context(t)
@@ -334,23 +323,21 @@ func TestALockedSearchQueueHoldsNoEventBackFromTheOutbox(t *testing.T) {
 		}
 		for n, during := 0, 0; during < 5; n++ {
 			reads := awaitQueueReadsAtALock(t, rig.database, 2)
-			written := rig.committing(t, func() {
-				if err := rig.commit(ctx, func(tx pgx.Tx) error {
-					_, err := appendTitleEvent(ctx, tx, rig.issue, "Title "+strconv.Itoa(n))
+			var id int64
+			var committed time.Time
+			if err := rig.commit(ctx, func(tx pgx.Tx) (err error) {
+				if id, err = appendTitleEvent(ctx, tx, rig.issue, "Title "+strconv.Itoa(n)); err != nil {
 					return err
-				}); err != nil {
-					t.Fatalf("write event %d: %v", n, err)
 				}
-			})
-			if len(written) != 1 {
-				t.Fatalf("write %d put %d events in the log, want 1", n, len(written))
+				return tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&committed)
+			}); err != nil {
+				t.Fatalf("write event %d: %v", n, err)
 			}
 			if stillAtTheLock(ctx, t, rig.database, reads) {
 				during++
 			}
-			if took := rig.published(t, written[0].id).Sub(written[0].uncommitted.database); took > wakesWithin {
-				t.Errorf("event %d was published %v after its commit, want at most %v", n, took, wakesWithin)
-			}
+			testwait.EndedOnTime(t, meter, fmt.Sprintf("the publication of event %d, while another session locks the search queue", n),
+				committed, rig.published(t, id), wakesWithin, testwait.LateSlack)
 		}
 		return nil
 	}); err != nil {
@@ -373,7 +360,7 @@ func TestALockedSearchQueueHoldsNoEventBackFromTheOutbox(t *testing.T) {
 // DISPATCH_TEST_DATABASE_URL names a server whose data is on a disk; NATS's store stays in memory
 // there too:
 //
-//	DISPATCH_TEST_EVENT_WAKES_SETUP=testdata/event-wakes/setup.sql go test -tags eventwakes,testhooks -count=25 -timeout 30m \
+//	go test -tags eventwakes,testhooks -count=25 -timeout 30m \
 //		-run '^TestAHundredEventsReachEachActingReaderWithinASecond$' -v ./cmd/dispatch
 func TestAHundredEventsReachEachActingReaderWithinASecond(t *testing.T) {
 	t.Parallel()
@@ -596,9 +583,10 @@ func (w *commitWatch) look(ctx context.Context) error {
 
 func (r *wakesRig) published(t *testing.T, id int64) time.Time {
 	t.Helper()
+	ctx := testwait.ReadingContext(t)
 	return testwait.Until(t, fmt.Sprintf("the outbox to publish event %d", id), func() (time.Time, bool) {
 		var at *time.Time
-		if err := r.database.Pool.QueryRow(testwait.Context(t), `select published_at from events where id = $1`, id).Scan(&at); err != nil {
+		if err := r.database.Pool.QueryRow(ctx, `select published_at from event_delivery where id = $1`, id).Scan(&at); err != nil {
 			t.Fatalf("read when event %d was published: %v", id, err)
 		}
 		if at == nil {

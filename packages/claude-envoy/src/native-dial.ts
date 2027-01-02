@@ -1,4 +1,4 @@
-import { brokerSignIn } from "@legion/envoy-client/native/broker-sign-in"
+import { signInOnDemand } from "@legion/envoy-client/host/native-build"
 import { systemClock } from "@legion/envoy-client/native/clock"
 import { brokerNatsCredential } from "@legion/envoy-client/nats-credential"
 import { connect } from "@nats-io/transport-node"
@@ -6,7 +6,6 @@ import { type ChannelNatsSettings, channelReopener, dialChannelNats } from "./ch
 import type { NativeSessionOptions } from "./native-channel"
 
 export interface NativeDialOptions extends Pick<NativeSessionOptions, "useStream"> {
-  readonly nats: ChannelNatsSettings
   readonly name: string
   readonly listenerUrl: string
   readonly signal: AbortSignal
@@ -17,30 +16,31 @@ export interface NativeDialOptions extends Pick<NativeSessionOptions, "useStream
 export function nativeDial(
   options: NativeDialOptions,
 ): Pick<NativeSessionOptions, "clock" | "dialRelay" | "signIn" | "useStream"> {
-  const { listenerUrl, name, nats, stopping, useStream, warn } = options
+  const { listenerUrl, name, stopping, useStream, warn } = options
   return {
     clock: systemClock,
     useStream,
-    signIn: (served, tokens) =>
-      brokerSignIn({
+    signIn: (served, tokens, servers) =>
+      signInOnDemand({
         env: process.env,
         session: () => served,
         ...(tokens === undefined ? {} : { tokens }),
-        servers: nats.natsUrls,
+        servers,
         connectionName: name,
         warn,
         dial: connect,
       }),
-    async dialRelay(served, { signal: life, tokens }) {
+    async dialRelay(served, { servers, signal: life, tokens }) {
       const signal = AbortSignal.any([options.signal, life])
       const dialledFor: ChannelNatsSettings = {
-        ...nats,
+        natsUrls: servers.urls,
+        natsServersSetting: servers.setting,
         natsCredential: {
           kind: "broker",
           broker: brokerNatsCredential(process.env, served, undefined, undefined, tokens),
         },
       }
-      const relay = await dialChannelNats(dialledFor, name, warn, connect, signal)
+      const relay = await dialChannelNats(dialledFor, () => served, name, warn, connect, signal)
       let stop = relay.stop
       return {
         connection: relay.connection,

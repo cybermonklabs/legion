@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -139,8 +140,8 @@ func TestASideThatIsNotKnownRefusesOtherTopicsBesideACreateUnderWay(t *testing.T
 
 func TestAHeartbeatIsRefusedOnceTheSessionMoves(t *testing.T) {
 	t.Parallel()
-	c, s := newCauseCase(t, causeRigConfig{}), newCauseSession(t, "moves", "notifications.team.moves")
-	records := followMoves(t, c.a.sessionConsumerRig)
+	c, records := newMovesCase(t)
+	s := newCauseSession(t, "moves", "notifications.team.moves")
 	c.keep(t, s)
 	records.put(t, s.id, moveOpen)
 	c.a.deps.consumers.paths.Ask(testwait.Context(t), s.id, nil)
@@ -173,8 +174,8 @@ func TestARegistrationBesideItsOwnCreateHearsOfTheMove(t *testing.T) {
 func TestAHeartbeatPastTheListenersTrustServesOnWhileTheSideIsNotKnown(t *testing.T) {
 	t.Parallel()
 	whileTheSideIsNotKnown(t, func(t *testing.T, begin func(*moveRecords, string)) {
-		c, s := newCauseCase(t, causeRigConfig{}), newCauseSession(t, "trust_ends", "notifications.team.moves")
-		records := followMoves(t, c.a.sessionConsumerRig)
+		c, records := newMovesCase(t)
+		s := newCauseSession(t, "trust_ends", "notifications.team.moves")
 		moment := c.trustClock()
 		c.keep(t, s)
 		created := c.a.created(t, s.id)
@@ -192,4 +193,25 @@ func TestAHeartbeatPastTheListenersTrustServesOnWhileTheSideIsNotKnown(t *testin
 		requireFrames(t, standIn.receive(t, 1), event)
 		c.a.requireSameConsumer(t, s.id, created)
 	})
+}
+
+func TestMailThatTheWalkPassedBeforeAReturnIsTold(t *testing.T) {
+	t.Parallel()
+	rig := newExpiryRig(t)
+	records := followMoves(t, rig.sessionConsumerRig)
+	rig.elsewhere.delivery = records.delivery
+	records.delivery.returned.ctx = nil
+	records.leave(t, rig.relayRig, expirySession)
+	start := rig.storeBeside(t)
+	lost := rig.store(t, rig.inbox())
+	rig.pass(t, walkedAge)
+	records.putReturned(t, expirySession, rig.streamID(t), start, func(*native.TransferStart) {})
+	if _, err := rig.relays.finishReturnOnce(testwait.Context(t), expirySession); err != nil {
+		t.Fatal(err)
+	}
+	rig.ageOut(t, lost)
+	rig.requireGaps(t, "while the session can still prove that it lost nothing", expiryReturn{}, false)
+	rig.times.pass(session.ExpiryLossPatience)
+	rig.setClock(rig.now())
+	rig.requireGaps(t, "an hour after mail of the time on the new side has expired", expiryReturn{}, true, false)
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestARecordCoversAMessageOnlyBehindAnUnsettledOneOfItsSet(t *testing.T) {
@@ -63,13 +64,16 @@ func TestMessagesThatAskDifferentlyOfTheirReaderAreDifferentSets(t *testing.T) {
 		} {
 			facts = append(facts, ExpiryAccessFacts{Projects: []string{"INFRA"}, Asks: asks})
 		}
+		for _, login := range []native.LoginEntry{"login:", "login:INFRA", "login:INFRA,PRIV"} {
+			facts = append(facts, ExpiryAccessFacts{Projects: []string{"INFRA"}, Login: login})
+		}
 		return facts
 	}
 	for i, owed := range sets() {
 		record := &KnownExpiry{Owed: []ExpiryCandidate{{StreamID: "stream-a", Sequence: 3, AccessFacts: owed}}}
 		for j, next := range sets() {
 			if got := record.Covers(ExpiryCandidate{StreamID: "stream-a", Sequence: 7, AccessFacts: next}); got != (i == j) {
-				t.Errorf("a message that asks %+v covers one that asks %+v: %t, want %t", owed.Asks, next.Asks, got, i == j)
+				t.Errorf("a message with the facts %+v (asks %+v) covers one with %+v (asks %+v): %t, want %t", owed, owed.Asks, next, next.Asks, got, i == j)
 			}
 		}
 	}
@@ -149,7 +153,7 @@ func TestAWriteFromAnOlderCopyKeepsWhatTheExpiryWalkRecorded(t *testing.T) {
 				write           func(sessionID string) error
 			}{
 				{"a change of the followed topics", "ses_topics", func(sessionID string) error {
-					return known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming("INFRA"), true, func(context.Context) ([]string, bool, error) { return layout.topics, true, nil }, nil)
+					return known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming("INFRA"), true, func(context.Context) ([]string, bool, error) { return layout.topics, true, nil }, nil, nil)
 				}},
 				{"a clean stop's touch", "ses_touch", func(sessionID string) error {
 					return known.TouchWithin(ctx, sessionID, registrationNaming("INFRA"), nil)
@@ -561,7 +565,7 @@ func TestAWriteOverARecordThatCannotBeReadOwesItsSessionOneNotice(t *testing.T) 
 			return register(t, known, registered("person:grace@example.com"))
 		}},
 		{"a change of the followed topics", false, "", func(_ *testing.T, ctx context.Context, known *KnownSessions) error {
-			return known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, true, func(context.Context) ([]string, bool, error) { return append(slices.Clone(topics), added), true, nil }, nil)
+			return known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, true, func(context.Context) ([]string, bool, error) { return append(slices.Clone(topics), added), true, nil }, nil, nil)
 		}},
 		{"a clean stop's touch", false, "", func(_ *testing.T, ctx context.Context, known *KnownSessions) error {
 			return known.TouchWithin(ctx, sessionID, registrationNaming(), nil)
@@ -837,18 +841,18 @@ func TestTheExpiryPartOfARecordInChunksIsRead(t *testing.T) {
 	if err := raw.Delete(kvchunktest.HeadLayout(t, raw, damaged).Keys()[0]); err != nil {
 		t.Fatalf("delete a chunk of the record of %s: %v", damaged, err)
 	}
-	expiry, err := known.ReadExpiry(testwait.Context(t), sessionID)
-	if err != nil || expiry.OldestOwed(stream, 1) != 7 {
-		t.Errorf("the record in chunks answers %+v, %v, want the owed message 7", expiry, err)
+	record, err := known.ReadWhole(testwait.Context(t), sessionID)
+	if err != nil || record.Expiry.OldestOwed(stream, 1) != 7 {
+		t.Errorf("the record in chunks answers %+v, %v, want the owed message 7", record.Expiry, err)
 	}
-	if expiry, err := known.ReadExpiry(testwait.Context(t), damaged); !errors.Is(err, kvchunk.ErrDamaged) {
-		t.Errorf("the record with a lost chunk answers %+v, %v, want kvchunk.ErrDamaged", expiry, err)
+	if record, err := known.ReadWhole(testwait.Context(t), damaged); !errors.Is(err, kvchunk.ErrDamaged) {
+		t.Errorf("the record with a lost chunk answers %+v, %v, want kvchunk.ErrDamaged", record.Expiry, err)
 	}
-	if expiry, err := known.ReadExpiry(testwait.Context(t), "ses_owed_no_record"); err != nil || expiry != nil {
-		t.Errorf("a session with no record answers %+v, %v, want nothing", expiry, err)
+	if record, err := known.ReadWhole(testwait.Context(t), "ses_owed_no_record"); err != nil || record.Expiry != nil {
+		t.Errorf("a session with no record answers %+v, %v, want nothing", record.Expiry, err)
 	}
 	var unopened *KnownSessions
-	if _, err := unopened.ReadExpiry(testwait.Context(t), sessionID); !errors.Is(err, ErrKnownSessionsUnavailable) {
+	if _, err := unopened.ReadWhole(testwait.Context(t), sessionID); !errors.Is(err, ErrKnownSessionsUnavailable) {
 		t.Errorf("a store that is not open answers %v, want ErrKnownSessionsUnavailable", err)
 	}
 }
@@ -871,7 +875,7 @@ func TestAnInterestRemovalStillFencesARegistrationAfterExpiryWrites(t *testing.T
 				t.Fatal(err)
 			}
 			rowTopics := slices.Clone(topics)
-			if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming("PUB"), true, func(context.Context) ([]string, bool, error) { return rowTopics, true, nil }, nil); err != nil {
+			if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming("PUB"), true, func(context.Context) ([]string, bool, error) { return rowTopics, true, nil }, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			for _, sequence := range []uint64{57, 58} {

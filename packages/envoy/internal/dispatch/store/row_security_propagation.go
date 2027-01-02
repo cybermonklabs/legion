@@ -1,61 +1,16 @@
+//go:build testhooks
+
 package store
 
 import (
 	"cmp"
 	"fmt"
-	"maps"
-	"math"
 	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
-
-const keyFillTable = "dispatch.key_fill"
-
-const keysPassed = "dispatch.keys_passed_"
-
-const keysStrayed = "dispatch.keys_strayed_"
-
-var lookupHints = []struct {
-	on   *regexp.Regexp
-	hint string
-}{
-	{regexp.MustCompile(`p\.kind = case t\.(\w+) when 'lens_block' then 'block' else t\.\w+ end`),
-		`t.${1} <> 'value' and t.${1} = any(case p.kind when 'block' then array['block', 'lens_block'] else array[p.kind] end)`},
-	{regexp.MustCompile(`p\.ref_key = split_part\(t\.(\w+), '#', 1\)`),
-		`split_part(t.${1}, '#', 1) collate "C" = p.ref_key and t.${1} collate "C" >= p.ref_key and t.${1} collate "C" < p.ref_key || '$$'`},
-	{regexp.MustCompile(`t\.(\w+) like '(\w+)/%' and p\.id::text = split_part\(split_part\(`),
-		`split_part(t.${1}, '#', 1) collate "C" >= '${2}/' || p.id::text and split_part(t.${1}, '#', 1) collate "C" < '${2}/' || p.id::text || '0'` +
-			` and t.${1} collate "C" >= '${2}/' || p.id::text and t.${1} collate "C" < '${2}/' || p.id::text || '0'`},
-	{regexp.MustCompile(`\(p\.ref_key = t\.(\w+) or p\.id::text = t\.\w+\)`), `t.${1} = any(array[p.ref_key, p.id::text])`},
-	{regexp.MustCompile(`t\.kind = '(\w+)_(?:block|part)' and p\.id::text = split_part\(split_part\(t\.id,`), `split_part(t.id, '#', 1) = '${1}/' || p.id::text`},
-	{regexp.MustCompile(`t\.kind = '(\w+)_(?:block|part)' and p\.id::text = split_part\(split_part\(t\.owner_key,`), `t.owner_key = '${1}/' || p.id::text`},
-	{regexp.MustCompile(`t\.kind = 'document_block' and p\.id::text = split_part\(t\.owner_key,`), `t.owner_key = p.id::text`},
-	{regexp.MustCompile(`^p\.kind = t\.from_kind and p\.id = t\.from_id$`), `(t.to_kind <> 'value' or t.to_kind = 'value')`},
-	{regexp.MustCompile(`^p\.kind = t\.to_kind and p\.id = t\.to_id$`), `t.to_kind <> 'value'`},
-}
-
-func lookupCondition(edges []RowSecurityParent) string {
-	conditions := make([]string, len(edges))
-	for index, edge := range edges {
-		var terms []string
-		if edge.Lookup != "" {
-			terms = append(terms, edge.Lookup)
-		}
-		for _, hint := range lookupHints {
-			if found := hint.on.FindStringSubmatchIndex(edge.On); found != nil {
-				terms = append(terms, string(hint.on.ExpandString(nil, hint.hint, edge.On, found)))
-			}
-		}
-		conditions[index] = strings.Join(append(terms, edge.On), " and ")
-	}
-	if len(conditions) == 1 {
-		return conditions[0]
-	}
-	return "(" + strings.Join(conditions, ") or (") + ")"
-}
 
 func (l RowSecurityList) restampBelow(child, row, on string) string {
 	key := pgx.Identifier{l.KeyColumns(child)[0]}.Sanitize()
@@ -91,52 +46,9 @@ func (l RowSecurityList) lockUpper(changed, child, row, on, upper, changesOn str
 }
 
 var (
-	conditionWord  = regexp.MustCompile(`[()]|\b(?:case|end|and|or|between)\b`)
-	columnsEqual   = regexp.MustCompile(`^([pt])\.(\w+) = ([pt])\.(\w+)$`)
 	columnIsOneOf  = regexp.MustCompile(`^t\.(\w+) (?:=|in) \(?('[^']*'(?:, '[^']*')*)\)?$`)
 	parentColumnIs = regexp.MustCompile(`^p\.(\w+) = ('[^']*')$`)
 )
-
-func conjuncts(on string) []string {
-	unquoted := sqlString.ReplaceAllStringFunc(on, func(literal string) string { return strings.Repeat("_", len(literal)) })
-	var terms []string
-	start, depth := 0, 0
-	for _, at := range conditionWord.FindAllStringIndex(unquoted, -1) {
-		switch unquoted[at[0]:at[1]] {
-		case "(", "case":
-			depth++
-		case ")", "end":
-			depth--
-		case "and":
-			if depth == 0 {
-				terms = append(terms, strings.TrimSpace(on[start:at[0]]))
-				start = at[1]
-			}
-		default:
-			if depth == 0 {
-				return []string{on}
-			}
-		}
-	}
-	return append(terms, strings.TrimSpace(on[start:]))
-}
-
-func joinedColumns(on, row string) []string {
-	var pairs []string
-	for _, term := range conjuncts(on) {
-		sides := columnsEqual.FindStringSubmatch(term)
-		switch {
-		case sides == nil || sides[1] == sides[3]:
-			return nil
-		case sides[1] == row:
-			pairs = append(pairs, sides[2]+" "+sides[4])
-		default:
-			pairs = append(pairs, sides[4]+" "+sides[2])
-		}
-	}
-	slices.Sort(pairs)
-	return slices.Compact(pairs)
-}
 
 func contradicts(one, other string) bool {
 	allowed := func(on string) map[string][]string {
@@ -156,64 +68,6 @@ func contradicts(one, other string) bool {
 	}
 	return false
 }
-
-type propagationStep struct {
-	table, on string
-	edges     []RowSecurityParent
-	above     bool
-	inserted  string
-	joins     []string
-	changed   []string
-}
-
-func (l RowSecurityList) passesTo(parent, child string) []RowSecurityParent {
-	current, found := l[child]
-	if found && !slices.ContainsFunc(slices.Concat(current.Parents, current.Targets), func(edge RowSecurityParent) bool { return !edge.Copy }) {
-		return nil
-	}
-	return l.liveEdges(parent, child)
-}
-
-func (l RowSecurityList) propagationSteps(parent string, installed []string) []propagationStep {
-	var changes []RowSecurityParent
-	if slices.Contains(installed, parent) {
-		changes = slices.DeleteFunc(slices.Clone(l[parent].Changes), func(changed RowSecurityParent) bool { return !l[changed.Table].installed() })
-	}
-	var steps []propagationStep
-	for _, child := range slices.Sorted(maps.Keys(l)) {
-		if !slices.Contains(installed, child) {
-			continue
-		}
-		edges := slices.DeleteFunc(l.passesTo(parent, child), func(edge RowSecurityParent) bool {
-			joined := joinedColumns(edge.On, "t")
-			return len(joined) != 0 && slices.ContainsFunc(changes, func(changed RowSecurityParent) bool {
-				return changed.Table == child && slices.Equal(joined, joinedColumns(changed.On, "p"))
-			})
-		})
-		if len(edges) == 0 {
-			continue
-		}
-		step := propagationStep{table: child, on: lookupCondition(edges), edges: edges}
-		if late := slices.DeleteFunc(slices.Clone(edges), func(edge RowSecurityParent) bool {
-			return !edge.Late && parent != "agent_sessions"
-		}); len(late) != 0 {
-			for index, edge := range late {
-				if edge.LateWhen != "" {
-					late[index].On += " and " + edge.LateWhen
-				}
-			}
-			step.inserted = lookupCondition(late)
-		}
-		steps = append(steps, step)
-	}
-	for _, changed := range changes {
-		steps = append(steps, propagationStep{table: changed.Table, on: changed.On, edges: from{changed}, above: true, inserted: changed.On})
-	}
-	slices.SortStableFunc(steps, func(a, b propagationStep) int { return cmp.Compare(l[a.table].place(), l[b.table].place()) })
-	return steps
-}
-
-func (t RowSecurityTable) place() int { return cmp.Or(t.LockOrder, math.MaxInt) }
 
 type propagationUpperStep struct {
 	step      propagationStep
@@ -340,15 +194,40 @@ func (l RowSecurityList) keysRead(parent string, step propagationStep) []string 
 	})
 }
 
-func propagationGuard(step propagationStep, row, statements string, passed int) string {
+func (l RowSecurityList) propagationGuard(parent string, step propagationStep, row, statements string, passed int) (string, error) {
+	joins, err := step.joins()
+	if err != nil {
+		return "", err
+	}
 	var guards []string
-	if row == "old" {
-		guards = append(guards, changedColumns(step.joins))
-	} else if len(step.changed) < passed {
-		guards = append(guards, changedColumns(step.changed))
+	if changed := union(l.keysRead(parent, step), joins); row == "old" {
+		guards = append(guards, changedColumns(joins))
+	} else if len(changed) < passed {
+		guards = append(guards, changedColumns(changed))
 	}
 	guards = append(guards, "(started is null or '"+step.table+"' = any(started))")
-	return "if " + strings.Join(guards, " and ") + " then\n" + statements + "end if;\n"
+	return "if " + strings.Join(guards, " and ") + " then\n" + statements + "end if;\n", nil
+}
+
+func (s propagationStep) joins() ([]string, error) {
+	alias := "p"
+	if s.above {
+		alias = "t"
+	}
+	edges := make([]string, len(s.edges))
+	for at, edge := range s.edges {
+		edges[at] = edge.On
+	}
+	return columnsRead(strings.Join(edges, " "), alias)
+}
+
+func union(columns, more []string) []string {
+	for _, column := range more {
+		if !slices.Contains(columns, column) {
+			columns = append(columns, column)
+		}
+	}
+	return columns
 }
 
 func insertGuard(on, statements string) string {
@@ -400,36 +279,18 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 	}
 	keyColumns := l.KeyColumns(parent)
 	passed := slices.Clone(keyColumns)
-	for index, step := range steps {
-		alias := "p"
-		if step.above {
-			alias = "t"
-		}
-		edges := make([]string, len(step.edges))
-		for at, edge := range step.edges {
-			edges[at] = edge.On
-		}
-		joins, err := columnsRead(strings.Join(edges, " "), alias)
+	for _, step := range steps {
+		joins, err := step.joins()
 		if err != nil {
 			return "", err
 		}
-		stepChanged := l.keysRead(parent, step)
-		for _, column := range joins {
-			if !slices.Contains(passed, column) {
-				passed = append(passed, column)
-			}
-			if !slices.Contains(stepChanged, column) {
-				stepChanged = append(stepChanged, column)
-			}
-		}
-		step.joins, step.changed = joins, stepChanged
-		steps[index] = step
+		passed = union(passed, joins)
 	}
-	sessionTuples := !l[parent].sessionTuplesBefore && parent == "agent_sessions" && slices.Contains(installed, "graph_tuples")
+	sessionTuples := parent == "agent_sessions" && slices.Contains(installed, "graph_tuples")
 	if sessionTuples {
 		steps = slices.DeleteFunc(steps, func(step propagationStep) bool { return step.table == "graph_tuples" })
 	}
-	if !l[parent].sessionTuplesBefore && parent == "graph_nodes" {
+	if parent == "graph_nodes" {
 		for index := range steps {
 			if steps[index].table == "graph_tuples" {
 				steps[index].on = "(" + steps[index].on + ") and not (p.kind = 'session' and exists (select from public.agent_sessions session_row where session_row.id = p.id))"
@@ -459,7 +320,11 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 			if err != nil {
 				return "", err
 			}
-			updated.WriteString(propagationGuard(upper.step, row, taken, len(passed)))
+			guarded, err := l.propagationGuard(parent, upper.step, row, taken, len(passed))
+			if err != nil {
+				return "", err
+			}
+			updated.WriteString(guarded)
 		}
 	}
 	for _, step := range steps {
@@ -498,7 +363,11 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 			if step.table == parent {
 				write = "if current_setting('" + keyFillTable + "', true) is distinct from '" + parent + "' then\n" + write + "end if;\n"
 			}
-			updated.WriteString(propagationGuard(step, row, write, len(passed)))
+			guarded, err := l.propagationGuard(parent, step, row, write, len(passed))
+			if err != nil {
+				return "", err
+			}
+			updated.WriteString(guarded)
 		}
 	}
 	var written []string
@@ -546,20 +415,25 @@ revoke all on function public.%s_row_security_propagate() from public;
 create or replace trigger zz_row_security_propagate after insert on public.%s for each row execute function public.%s_row_security_propagate();
 `, parent, planCache, declarations, inserted.String(), parent, parent, parent), nil
 	}
+	writes, insertTrigger := "insert or update", ""
+	onInsert, end := "if tg_op = 'INSERT' then\n"+inserted.String()+"else\n", "end if;\n"
+	if l[parent].NarrowInsert {
+		writes, insertTrigger = "update", insertTriggerSQL(parent, steps)
+		if insertTrigger == "" {
+			onInsert, end = "", ""
+		}
+	}
 	return fmt.Sprintf(`create or replace function public.%s_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$
 declare started text[]; passed bigint;%s
 begin
-if tg_op = 'INSERT' then
-%selse
-  if not %s then return null; end if;
-%s%send if;
-return null;
+%s  if not %s then return null; end if;
+%s%s%sreturn null;
 end
 $$;
 revoke all on function public.%s_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.%s for each row execute function public.%s_row_security_propagate();
-`, parent, planCache, declarations, inserted.String(), changedColumns(passed), held, updated.String(), parent, parent, parent), nil
+create or replace trigger zz_row_security_propagate after %s on public.%s for each row execute function public.%s_row_security_propagate();
+%s`, parent, planCache, declarations, onInsert, changedColumns(passed), held, updated.String(), end, parent, writes, parent, parent, insertTrigger), nil
 }
 
 func sessionTuplesPrepareSQL() string {

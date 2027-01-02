@@ -142,10 +142,10 @@ func (s *RoleService) Request(ctx context.Context, body []byte, limitPassed func
 	return RoleServiceAnswer{ReplySubject: reply, Subject: answer.Subject, Headers: headers, Body: answer.Data}, nil
 }
 
-// ServerRefusal gives the server's own words where err, an error of RoleService.Request, holds its
-// refusal of a right: under ErrRefused, and under ctx's own error where the server refused a send
-// while several were on their way. The second still matches ctx's error alone, since the role service
-// may have taken that request.
+// ServerRefusal gives the server's own words where err, an error of RoleService.Request or of an
+// endpoint of DispatchSessions, holds its refusal of a right: under ErrRefused, and under ctx's own
+// error where the server refused a send while several were on their way. The second still matches
+// ctx's error alone, since that request may have been taken.
 func ServerRefusal(err error) (words string, refused bool) { return bus.ServerRefusal(err) }
 
 // ReplyState answers the state and, under RepliesRefused alone, the server's words. A lost

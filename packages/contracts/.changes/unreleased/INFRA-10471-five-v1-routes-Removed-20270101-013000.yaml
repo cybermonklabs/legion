@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  The Dispatch OpenAPI document of `/api/v1` no longer has these five routes, which answer `410 API_V1_ENDED`: `GET /api/v1/machine-logins`, `GET /api/v1/signins`, `POST /api/v1/deploys`, `POST /api/v1/machine-logins/{id}/revoke` and `POST /api/v1/signins/{id}/revoke`.
+  - The schemas `DeployInput`, `LauncherCredentialResp` and `PersonSignInResp` are in the `/api/v2` document alone, so their types come from `@legion/contracts/dispatch-api-v2`.
+  - `DeployResponse`, `LauncherCredentialsResponse`, `PersonSignInRevokedResponse` and `PersonSignInsResponse` are gone. `POST /api/v2/deploys` answers a `Deploy`, `DELETE /api/v2/me/signins/{id}` a `SignInRevokedV2`, and each list a page of its rows.
+time: 2027-01-01T01:30:00Z
+custom:
+  Issue: INFRA-10471

@@ -77,6 +77,7 @@ export const choiceLabel = (page: Page, name: string) =>
 export const CONTROL_ROWS = [
   "actions",
   "decision",
+  "links",
   "compact",
   "held",
   "icons",
@@ -84,6 +85,7 @@ export const CONTROL_ROWS = [
   "icons-solid",
   "icons-signs",
   "icons-marks",
+  "icons-places",
   "icons-bar",
   "choices",
   "radios",

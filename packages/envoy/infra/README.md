@@ -7,13 +7,16 @@
 | <a name="hostlistener"></a>`host:Listener` | A listener on a Docker host. |
 | <a name="the-aws-components"></a>`aws:NatsService` | Three NATS JetStream servers on Amazon ECS Fargate, with Cloud Map, Tailscale, CloudWatch alarms, and an optional TLS WebSocket endpoint. |
 | `aws:WebhookListener` | The webhook listener on Fargate, with a load balancer target and alarms. |
+| `aws:WebhookIntake` | A public webhook receiver on Fargate, three SQS queues, and alerts. |
 | <a name="awsdispatch"></a>`aws:Dispatch` | Dispatch on Fargate, with PostgreSQL, object storage, and backups. See [database role setup](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
 | <a name="awssecretsbroker"></a>`aws:SecretsBroker` | The secrets broker on Fargate, with Aurora PostgreSQL and nightly dumps. |
 | <a name="awseventstore"></a>`aws:EventStore` | ClickHouse and its event reader on one Amazon EC2 instance, with a retained disk. |
 | `gcp:NatsHub` | NATS with JetStream on one Google Cloud virtual machine on a tailnet. |
 | <a name="gcpclusterednatshub"></a>`gcp:ClusteredNatsHub` | Three NATS servers on Google Kubernetes Engine (GKE), with an optional session listener and tailnet entry. |
+| `gcp:WebhookIntake` | A public webhook receiver on Cloud Run, three Pub/Sub topics with pull subscriptions, and alerts. |
 | <a name="gcpdispatch"></a>[`gcp:Dispatch`](docs/gcp-dispatch-inputs.md) | Dispatch on GKE with Cloud SQL. Configure [inputs](docs/gcp-dispatch-inputs.md#inputs) and [database roles](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
 | <a name="gcpeventstore"></a>`gcp:EventStore` | ClickHouse and its event reader on GKE, with optional replication and Cloud Storage backups. |
+| <a name="gcpfanout"></a>`gcp:Fanout` | Envoy's [fan-out](../cmd/fanout/README.md) on GKE, which copies each message of the log into the mailboxes of its sessions. See [how to deploy it](#deploy-fan-out). |
 
 Component names use the `envoy-infra:` prefix in Pulumi, for example `envoy-infra:gcp:Dispatch`.
 The AWS and Google hubs build static users from the same topology grants.
@@ -23,6 +26,7 @@ Set `protectedConsumers {projects, listenerMachineIds}` for a generated static l
 
 - <a name="envoy-infra-buckets"></a>[`envoy-infra buckets`](docs/buckets.md): create copied key-value buckets, diagnose missing buckets, and prepare a restore. See also [break-glass creation](docs/buckets.md#until-the-cutover-create---break-glass).
 - <a name="envoy-infra-topology"></a>`envoy-infra topology`: list, check and apply declared JetStream stores and consumers.
+  Pass `--set one` where the deployment has a single set of NATS servers. Without it, a run leaves out the stores that belong on the native servers of a deployment with two sets.
 - `envoy-infra routes`: check a clustered hub's routes after an authorization change.
 - `envoy-infra barrier-read` and `step-read`: check a clustered hub stack with a census that they start, before a barrier capture or a layout step.
 - [`envoy-infra accounts-compare`](docs/nats-hub.md#the-comparison-in-a-deploy): compare the accounts that each server of a clustered hub runs with those of the hub's file, in the Job that a deploy starts.
@@ -33,6 +37,7 @@ Set `protectedConsumers {projects, listenerMachineIds}` for a generated static l
   An exit of zero is not a usable reading.
   A gate protects only a resource that depends on it (`dependsOn`): with `--continue-on-error`, an update whose gate is refused still applies each resource that does not.
 - [`envoy-infra census readers`](#census-readers): name each reader whose deliveries a store of the hub takes, before a NATS server build refuses such readers.
+- [`envoy-infra fanout sign`](#a-lost-message-stops-fan-out): find out which NATS servers still hold a message that fan-out found lost, and let fan-out go on once all of them show it.
 - <a name="envoy-infra-render"></a>`envoy-infra render`: print AWS startup scripts, listener environment or metric filters without Pulumi.
 
 ## Install
@@ -80,12 +85,17 @@ The listener's one-off task creates missing copied buckets at the listener's rep
 The update fails before starting the listener if an existing bucket has a different replica count or configuration.
 Use the hub's `topology` input to provision selected declared stores such as the CI event stream.
 Give that job the explicit `command` provider and list the desired stores in `topology.stores`.
+For fan-out, list `ENVOY_MAILBOXES`, `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_private_projects` and `KV_envoy_session_records` there.
+The job runs with `--set one`, so it also makes the readers of those stores, and fan-out's readers of the log where the log stands.
+On a new hub the listener makes the log after this job, and fan-out makes no reader itself.
+So run the job again once the log stands, with `pulumi up --replace <urn>`.
+The `<urn>` is that of the command whose name ends in `-topology-apply`, which `pulumi stack --show-urns` shows.
 Set `topology.image` to a digest-pinned Envoy image that includes `envoy-infra`.
 Use `topology.seedSecretArn` or the pair `topology.natsAudience` and `topology.taskRoleArn`.
 Use the token option when both `authorization.callout` and `authorization.streamsOperatorMade` are set. Those settings remove stream creation from static users.
 With `authorization.heldRender`, configure `authorization.callout` and use the token option because the static topology user loses its JetStream access.
 The task role needs the matching AWS role-token policy and the broker's `topology` grant.
-The topology grant covers the stores listed by `envoy-infra topology list --json`.
+The topology grant covers the stores listed by `envoy-infra topology list --json --set one`, and the update of `ENVOY_NOTIFICATIONS`.
 Use the dedicated bucket operator for the copied listener buckets.
 
 Give `aws:Dispatch` the NATS address and a separate Secrets Manager seed in `natsSeedSecretArn`.
@@ -181,6 +191,70 @@ On the `gcp:NatsHub` virtual machine, use [`listener.alarms`](docs/nats-hub.md#t
 The Google components expose no webhook signing inputs for these listeners. The webhook refusal policy only receives matching logs from a listener that handles signed webhooks.
 Cloud Monitoring evaluates a five-minute sum and uses its PromQL incident closure timing.
 
+### Webhook intake
+
+For a managed receiver on Google Cloud Run or Amazon Fargate, give the component an explicit provider, references to the two signing secrets, and a digest-pinned `envoy-intake-receiver` image from a release that stores events in Pub/Sub or SQS.
+When upgrading, pin `image` on Amazon or `receiverImage` on Google to the matching release's receiver digest.
+Use different identities for the listener and the resend command.
+Use the page destinations for sustained refusals, sustained work-queue backlog and listener crashes.
+Send one-hour failure warnings and failed-queue notices to destinations that do not page.
+
+Cloud Run and Fargate receivers load signing secrets at startup.
+Update the stored secret and roll out receivers with the new value in the same change window as the sender.
+Deploy a new Cloud Run revision or force a new Amazon Elastic Container Service (ECS) deployment.
+Receivers still using the old secret return HTTP 401 for deliveries signed with the new value.
+The intake refusal alarms exclude those responses.
+Redeliver affected deliveries after the rollout. GitHub requires a redelivery request.
+The Dispatch webhook redelivery sweep can request redelivery of HTTP 401 failures on its configured GitHub App hook.
+
+For the listener, set `ENVOY_INTAKE_READ_CI`, `ENVOY_INTAKE_READ_OTHER` and `ENVOY_INTAKE_FAILED` from `listenerCi`, `listenerOther` and `failedWrite`.
+For `envoy-infra intake resend`, set `ENVOY_INTAKE_QUEUE_CI`, `ENVOY_INTAKE_QUEUE_OTHER` and `ENVOY_INTAKE_FAILED` from `resendCi`, `resendOther` and `failedRead`.
+The outputs use topic addresses for writes and subscription addresses for reads on Google.
+On Amazon both operations use the queue URL.
+The AWS deployer needs `iam:GetRole` on the listener and resend roles to look them up.
+On those roles, it also needs `iam:GetRolePolicy`, `iam:PutRolePolicy` and `iam:DeleteRolePolicy` to manage the component's inline queue access policies.
+`iamPath` and `namePrefix` set the two receiver IAM roles' paths and names at creation. Later changes to these settings keep those roles' existing identities.
+The SQS queue policies restrict receiving, deleting and changing message visibility to the listener on the work queues and to the resend role on the failed queue.
+They restrict publishing to the receiver and resend roles on the work queues and to the listener on the failed queue.
+For a signing secret encrypted with a customer-managed key, supply its exact key ARN in `githubWebhookSecretKeyArn` or `slackSigningSecretKeyArn`. The key policy must permit the receiver execution role to decrypt through Secrets Manager.
+The Amazon backlog alarm adds visible and in-flight messages from CloudWatch for each work queue.
+It pages when the sum stays above 1,000 for continuous integration (CI) or above 20 for other events for five consecutive minutes.
+The listener's long polls keep empty work queues active. Amazon can take up to 15 minutes to resume these metrics when an empty queue has had no requests for six hours. [Amazon SQS metrics](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/monitoring-using-cloudwatch.html)
+
+The managed Cloud Run receiver keeps at least 84 instances warm and can scale to 100, with up to 100 concurrent requests per instance.
+At Oregon (`us-west1`) on-demand request-based rates, 84 idle instances with 1 vCPU and 1 GiB each cost about USD $1,089 per 30-day month before free-tier credits or discounts. [Cloud Run pricing](https://cloud.google.com/run/pricing#services-requests-based-billing)
+
+For a listener running on Google Kubernetes Engine (GKE) with a Cloud Run receiver, set `listenerMember` to its service account's `kubernetes.serviceaccount.uid` principal in the workload identity pool.
+Set `listenerCluster`, `listenerLocation`, `listenerNamespace` and `listenerContainer` to scope the listener alarms to its workload.
+Set `ENVOY_INTAKE_PUBSUB_REGION` to the Google region the listener uses for both work subscriptions.
+Both work subscriptions enable exactly-once delivery, and all listener replicas use the same locational endpoint for pulls, lease changes and acknowledgments.
+
+For a receiver you run on GKE, set `kubernetesReceiver.member` to its workload identity principal and `kubernetesReceiver.container` to its container name in the listener's cluster and namespace.
+Set `listenerMember` to the listener's GKE service account principal. Use the service account UID form for GKE accounts.
+Use the same principal form for the receiver, listener and resend accounts that are GKE accounts in the component's workload identity pool.
+The namespace-and-name form gives the same queue access to a service account with that namespace and name in any cluster of the project.
+Cloud Run receiver mode refuses the namespace-and-name form.
+Use unique receiver and listener container names in that namespace so Cloud Logging selects their records.
+Pass an explicit Google provider.
+Omit `receiverImage`, `receiverServiceAccount`, `githubSecret` and `slackSecret` from the component inputs.
+In that receiver, set `ENVOY_INTAKE_QUEUE_CI` and `ENVOY_INTAKE_QUEUE_OTHER` from `receiverCi` and `receiverOther`.
+The receiver deployment supplies the two signing secrets and its ingress.
+The component counts refusals recorded by that container.
+Configure the ingress to page on sustained refusals that occur before a request reaches the receiver.
+
+For each Google work subscription, Cloud Monitoring filters `pubsub.googleapis.com/subscription/num_unacked_messages_by_region` by the exact project and subscription.
+It takes the minimum in each regional series over 60 seconds (`ALIGN_MIN`) and sums those values for the lane (`REDUCE_SUM`).
+It pages when the sum stays above 1,000 for CI or above 20 for other events for 120 seconds.
+A missing sample leaves the threshold condition in its current state (`EVALUATION_MISSING_DATA_NO_OP`).
+A separate metric-absence policy pages when the backlog measurement for either lane is absent for 300 seconds.
+
+Keep the current webhook entry point until the receiver can store a signed event and the listener can take it from the intended queue.
+Preview an existing stack before updating it.
+If the preview enables exactly-once delivery on a work subscription with waiting messages, verify that it updates the subscription in place.
+Amazon protects the `ci`, `other` and `failed` SQS queues from deletion.
+Google protects the `ci`, `other` and `failed` Pub/Sub subscriptions from deletion.
+For a planned trial teardown, save the current stack inventory and use `pulumi state unprotect '<urn>'` for each of those resources in the trial before destroying the stack.
+
 ### The AWS provider for `aws:NatsService`
 
 #### The consumer contract
@@ -197,6 +271,210 @@ The component refuses any other provider version, so an update that moves the co
 Every other resource that uses the same registration moves to the corrected provider too, which is built on the Pulumi AWS release its version starts with.
 Nothing here proves that move for those resources: for a registration on a newer AWS provider it can be a downgrade, so read their part of the preview as well.
 A separate `aws` provider instance for the component suits a new stack only: moving an existing component's children to another provider instance is a change no proof covers.
+
+## Deploy fan-out
+
+`gcp:Fanout` runs `envoy-fanout` in a cluster that the consumer names with `kubeconfig` or `gkeCluster`, as on `gcp:ClusteredNatsHub`.
+It makes a Deployment `<name>-fanout` with its ServiceAccount, and the objects that keep it available, closed to other pods and scraped.
+
+Do these steps in this order:
+
+1. Make the stores that the program reads and writes, since it creates none.
+   The listener makes the log, `ENVOY_NOTIFICATIONS`, and `envoy-infra topology apply` makes the others by its `--set`:
+
+   - `today`, the default, makes `envoy_private_projects` and [fan-out's readers of the log](docs/nats-hub.md#the-auth-service).
+   - `native` makes the mailboxes, `ENVOY_MAILBOXES`, and `envoy_fanout`, `envoy_fanout_liveness` and `envoy_session_records`.
+   - `one` makes all of these, for a deployment with a single set of NATS servers.
+
+   Before the log stands, a run makes no readers of it and ends well all the same, so run it again then.
+   The listener makes the log without `deny_delete` and `deny_purge`, and every slice waits until the log has both.
+2. Add fan-out's namespace to `clientNamespaces` of the hub.
+3. Add two entries to `BROKER_NATS_SERVICES` of the auth service, `fanout/-/*=<account>` and `fanout-answer/-/*=<account>`.
+   The component's output `serviceAccount` is the `<account>`: `system:serviceaccount:<namespace>:<name>-fanout`.
+4. Roll the auth service out.
+5. Roll the read service, `envoy-catchup`, out at the release of fan-out's image or a later one.
+   It reads what fan-out stores, and refuses a field that it does not know.
+   Keep this order at each later release too.
+6. Roll the component out.
+
+| Input | Default | What it sets |
+| --- | --- | --- |
+| `kubeconfig` or `gkeCluster` | One is required | The cluster |
+| `namespace`, `name` | Required | Where the objects stand, and the start of their names |
+| `image` | Required | An Envoy image by digest that holds `envoy-fanout` |
+| `natsUrls` | Required | The NATS servers of the log |
+| `nativeNatsUrls` | The servers of the log | The NATS servers of the mailboxes |
+| `natsAudience` | Required | The audience of the token that both logins present: the one the auth service accepts |
+| `instructionsFrom` | None | The time from which instructions and controls for agents are copied, as RFC 3339. Without it none is |
+| `quietCopies` | 1 | How many copies may be open at once for sessions that had none for a while |
+| `replicas` | 2 | From 1 to 8, since fan-out has eight slices |
+| `cpu`, `memory` | `2`, `8Gi` | What a replica asks for, which is also its limit |
+| `metricsNamespaces` | `gmp-system`, `gke-gmp-system` | The namespaces whose pods may scrape a replica |
+
+The Deployment becomes available only once a replica is ready, and `pulumi up` waits for that.
+`/readyz` of a replica names what keeps it from being ready.
+The [runbook](../alerts/README.md#fan-outs-rules) describes the alerts.
+
+## A lost message stops fan-out
+
+Fan-out compares the messages that it knows with those that the NATS servers still give.
+Where a server lacks one, fan-out writes a note at `sign.<slice>` in the bucket `envoy_fanout`, and every slice stops.
+No session of the native path gets mail then, and nothing is lost by the wait while the log still holds the messages, which is for 72 hours.
+The log line `fanout: a store shows a sign of loss, so every slice stops until an operator has looked` has the slice and the number.
+
+`envoy-infra fanout sign` ends a note, and so does a recovery of the store that the note names, since its new identity leaves the note without a meaning.
+Do not delete one by hand: fan-out would go on over a loss.
+Restart no NATS server while a note stands.
+A server that starts again takes the messages of the one that leads, and can lose good ones that way.
+
+**A deployment without an operator,** such as one for tests whose messages may be lost, can't run this command.
+There, set up the servers of the mailboxes anew and empty, all of them together, and make their stores again with `envoy-infra topology apply --set native`.
+The log can stay.
+Where one set of servers holds everything, set up that one anew, with `--set one`.
+Fan-out then starts as after the loss of all three servers.
+Do not empty `envoy_fanout` alone: fan-out compares the copies in the mailboxes with the log again, and can stop once more.
+
+### Run the command
+
+```sh
+export NATS_URLS=<the servers of the log>
+export NATIVE_NATS_URLS=<the servers of the mailboxes, where those are others>
+envoy-infra fanout sign \
+  --token-file <an operator's token> \
+  --kubeconfig <file> \
+  --namespace <the namespace of the servers of NATS_URLS> \
+  --statefulset <their StatefulSet> \
+  --native-namespace <the namespace of the servers of NATIVE_NATS_URLS> \
+  --native-statefulset <their StatefulSet> \
+  --native-stepdown-token-file <a token of the login stepdown there>
+```
+
+Give the addresses that fan-out itself has.
+Leave `NATIVE_NATS_URLS` and the three flags that begin with `--native-` out where one set of servers holds everything.
+Servers with the account layout `native` let no operator move a lead, so there the command moves it with the login `stepdown`.
+These flags are for a hub in Kubernetes, with three servers in each set.
+For any other hub, see [a hub outside Kubernetes](#a-hub-outside-kubernetes).
+In Kubernetes the command reads and writes the ConfigMap `envoy-lacking-servers`.
+Each set has a namespace of its own, with such a ConfigMap of its own.
+An entry in one of them holds back no server and no note of the other set.
+The auth service has to be of this release or a later one, because it gives the operator the rights.
+An auth service of this release does not serve the account layout `native` yet, so on such servers the command waits for a later one.
+While a writer hold stands, or the auth service cannot read whether one does, the operator may not end a note.
+Do not run the command while a writer hold stands.
+
+Run it between 08:00Z and 01:30Z.
+Outside these hours the cloud can restart a machine of the cluster, and no lead may move then.
+Where a freeze keeps the machines from restarting, give its end with `--freeze-ends <time>`.
+
+The command gives each server the lead of the note's stream in turn, and compares what it shows with the note.
+All turns together take 30 minutes at most.
+It prints numbers, digests, stored times and names of servers, and never the text of a message.
+
+### A hub outside Kubernetes
+
+The one-machine, Docker Compose and Amazon ECS setups have no Kubernetes.
+Name their NATS servers with `--servers` there:
+
+```sh
+export NATS_URLS=<the servers of the log>
+envoy-infra fanout sign \
+  --token-file <an operator's token> \
+  --servers <name>[,<name>,<name>]
+```
+
+Give one name for a server that stands alone, or all three names of a cluster.
+The name of a server is its `server_name`, which its monitoring port shows at `/varz`.
+For a hub without the auth service, give the seed file of a static user with an operator's rights with `--seed-file <file>` in place of `--token-file`.
+Where that user may take replies only below `_INBOX_envoy._operator`, give `--inbox-prefix _INBOX_envoy._operator` too.
+The server of `single-node.compose.yml` has the name `envoy-nats`.
+It checks no login, so any text in the file of `--token-file` is enough there.
+`--servers` goes with no flag for Kubernetes or for a second set of servers, and not with `--freeze-ends`.
+
+Four things are different from a hub in Kubernetes:
+
+- The command runs at any hour, because no plan restarts these machines at night.
+- On a server that stands alone no lead moves.
+  The note goes when this server shows the right messages, or shows that they ended by age.
+  Where it shows a wrong message, [no server holds the messages](#no-server-holds-the-messages).
+- The command writes no entry, so the parts below on entries do not apply.
+  Where one server of three shows a wrong message and another the right one, it prints the name of the wrong one and leaves the note.
+  Give that server an empty store, wait until it has the same messages as the others, and run the command again.
+  Where it prints no name, every server keeps its store, since one of them can hold the last copy.
+- Each run asks every server again, also one that showed a wrong message before.
+  At the end of a run a server that showed everything right leads.
+  Where none did, or the run ended early, restart no server, and run the command again.
+
+### What an answer means
+
+| The line says of a server | Meaning |
+| --- | --- |
+| `shows the right message` | The server holds what the note names |
+| `shows ended by age` | The message was older than 71 hours, and the server has passed its number in good order |
+| `shows not the right message` | The server has another message at the number, or none |
+| `nothing is known of` | The server did not take the lead or did not answer, or `envoy-lacking-servers` names it |
+
+The last lines say what became of each note, and the exit code is 0 only when no note counts any more.
+The command reads the notes at one server, which can be behind the others: if the alert goes on after an exit code of 0, run it once more.
+
+| The command says of a note | What to do |
+| --- | --- |
+| `removed` | Nothing. The slices go on within seconds |
+| `counts for nothing` | Nothing. The note is about a store that was replaced since, and stops no slice |
+| `stays: the noted messages are not at <server>` | That server lacks messages. [Repair it](#repair-a-server-that-lacks-messages) only where the command names it, by its entry or by a line that says `repair its store`. Otherwise every server keeps its disk, since this one can hold the last copy of another message |
+| `stays: nothing is known of <server>` | Bring the server back, and run the command again |
+| `stays: envoy-lacking-servers has the entry <key>` | Settle that entry first. It is in the namespace of the servers that hold the note's store. The note stays as long as an entry there names a server, or the store itself |
+| `stays: its messages ended by age at some servers alone` | Run the command again after some minutes |
+| `stays: no server has the noted messages` | [No server holds the messages](#no-server-holds-the-messages) |
+| `stays: another line says what kept the run from its end` | Put right what that line names, and run the command again |
+| `stays: run the command again: it was written anew` | Fan-out has found an older loss. Run the command again |
+| `stays: nothing shows whether its store is a present one` | The mailboxes hold no copy that tells. Leave the note, and ask the owner of fan-out |
+| `every note stays` | The command could not check any note, and the line says why, for example a wrong name in `--servers`. Put that right, and run the command again |
+| `every note of these servers stays` | The same, for the notes of one set of servers |
+
+### Repair a server that lacks messages
+
+Each entry of `envoy-lacking-servers` is a reason why no server of its set may restart.
+Where a server shows a wrong message and another shows the right one, the command writes the entry `person.fanout-sign.<server>`.
+The entry has the streams, the numbers of the messages and the servers that showed the right ones.
+From then on the command gives this server no lead, and keeps the note.
+
+No program takes this entry out: a comparison of the servers counts messages, and can find a server with a wrong message equal to the others.
+So the way out is yours:
+
+1. Give the server a new disk, and wait until it has the same messages as the others.
+2. Take the entry out, in the namespace of this server:
+
+   ```sh
+   kubectl -n <namespace> patch configmap envoy-lacking-servers --type json -p \
+     '[{"op":"remove","path":"/data/person.fanout-sign.<server>"}]'
+   ```
+
+3. Run the command again. It removes the note when all three servers show the right message.
+
+The command names no server where none is known to be better than the others.
+That is so where no server shows the right message, and where each one that answers lacks a message that another has.
+It also names none that can hold the last copy of another note's message.
+That is so where it alone showed that message, where it gave no answer for one that no other server showed, and where the command could not read a note.
+Repair no server then: every one keeps its disk until the command names it.
+Its own entry stays then.
+
+### The command's own entry
+
+Before the first turn on a set of servers the command writes the entry `compare.fanout-sign` in the namespace of that set.
+It takes the entry out once a server that lacks nothing leads again.
+The entry stays after an interruption, and where the command found a server with a wrong message and names none.
+Run the command again: the next run goes on with it.
+Where no note of the set counts any more, the next run takes the entry out once it is older than 30 minutes.
+A younger entry can be that of a run that still goes on, so the command leaves it and exits 1.
+
+### No server holds the messages
+
+The messages are gone from every server.
+The command does not remove the note, because fan-out may not go on in the same stores: their numbers will come again with other messages.
+The way on is a recovery without a restore, which gives the log and the mailboxes new identities.
+Then the note counts for nothing, and fan-out goes on behind the loss.
+No command of this release does that recovery.
+Leave fan-out stopped, keep the disk of every server, and ask the owner of the NATS hub.
 
 ## Census readers
 
@@ -225,7 +503,7 @@ So find these readers before you roll out a server build with the rule.
 | The line begins with | Meaning |
 | --- | --- |
 | `found, now:` | A store takes the subject now. |
-| `found, only after the deploy:` | No store takes the subject now, but a store of this release does: a store of `envoy-infra topology list --json --webhook-intake`, or the notification stream on a hub that has one. |
+| `found, only after the deploy:` | No store takes the subject now, but a store of this release does: a store of `envoy-infra topology list --json --set one --webhook-intake`, or the notification stream on a hub that has one. |
 
 Each line gives the account, the store, the subject, the reader, the stream that it reads and a server that knows it.
 A reader's name and its subject can hold the name of a project or a session, so keep the output out of public places.

@@ -5,11 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -53,26 +50,15 @@ const replyBlockWrites = `, author(actor) as (
 	), nodes as (
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 		select kind, id::text, kind, 'project', 'live', at, actor, 0 from post, author
+	), written as (
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select 'RBLOCK-1', (select coalesce(max(seq), 0) from events) + row_number() over (),
+		       case kind when 'ask' then 'ask.opened' else kind || '.created' end, actor,
+		       jsonb_build_object('id', id, 'body', 'A post.', 'question', 'A question?', 'created_at', at), false, at
+		from post, author
+		returning id, created_at
 	)
-	insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
-	select 'RBLOCK-1', (select coalesce(max(seq), 0) from events) + row_number() over (),
-	       case kind when 'ask' then 'ask.opened' else kind || '.created' end, actor,
-	       jsonb_build_object('id', id, 'body', 'A post.', 'question', 'A question?', 'created_at', at), false, at, at
-	from post, author`
-
-func replyBlockExec(t *testing.T, database *store.Store, statement string, args ...any) {
-	t.Helper()
-	ctx := context.Background()
-	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, statement, args...)
-		return err
-	}); err != nil {
-		t.Fatalf("%s: %v", statement, err)
-	}
-}
+	insert into event_delivery_state (id, published_at) select id, created_at from written`
 
 func TestReplyBlocksAtACutReadTheRepliesNamedAndNotTheTable(t *testing.T) {
 	t.Parallel()
@@ -84,17 +70,17 @@ func TestReplyBlocksAtACutReadTheRepliesNamedAndNotTheTable(t *testing.T) {
 	database := storetest.Open(t)
 	kinds := []string{string(ItemComment), string(ItemAsk), string(ItemMessage)}
 	for _, table := range []string{"comments", "asks", "messages", "comment_blocks", "ask_blocks", "message_blocks", "graph_nodes", "events"} {
-		replyBlockExec(t, database, `alter table `+table+` set (autovacuum_enabled = false)`)
+		storetest.PastTheTriggersWithoutTimeout(t, database, `alter table `+table+` set (autovacuum_enabled = false)`)
 	}
-	replyBlockExec(t, database, `insert into projects (key, name, default_assignee) values ('RBLOCK', 'RBLOCK', 'alice')`)
-	replyBlockExec(t, database, `insert into issues (key, project_key, number, title, created_by, rank)
+	storetest.PastTheTriggersWithoutTimeout(t, database, `insert into projects (key, name, default_assignee) values ('RBLOCK', 'RBLOCK', 'alice')`)
+	storetest.PastTheTriggersWithoutTimeout(t, database, `insert into issues (key, project_key, number, title, created_by, rank)
 		values ('RBLOCK-1', 'RBLOCK', 1, 'Threads', '{"kind":"user","id":"alice"}', 'U')`)
-	replyBlockExec(t, database, replyBlockPosts+replyBlockWrites, kinds, 1, early, posts)
+	storetest.PastTheTriggersWithoutTimeout(t, database, replyBlockPosts+replyBlockWrites, kinds, 1, early, posts)
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze`); err != nil {
 		t.Fatal(err)
 	}
-	replyBlockExec(t, database, replyBlockPosts+replyBlockWrites, kinds, early+1, posts, posts)
-	replyBlockExec(t, database, replyBlockReplies+replyBlockWrites, kinds, replies)
+	storetest.PastTheTriggersWithoutTimeout(t, database, replyBlockPosts+replyBlockWrites, kinds, early+1, posts, posts)
+	storetest.PastTheTriggersWithoutTimeout(t, database, replyBlockReplies+replyBlockWrites, kinds, replies)
 
 	cut := asof.CutAt(time.Now().Add(-30 * 24 * time.Hour))
 	reader := VisibilityArg(model.Actor{Kind: "user", ID: "alice"})

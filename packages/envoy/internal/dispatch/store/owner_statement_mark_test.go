@@ -1,8 +1,11 @@
+//go:build testhooks
+
 package store
 
 import (
 	"context"
 	"errors"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"slices"
 	"testing"
 	"time"
@@ -45,7 +48,7 @@ func TestTheOwnerMarkHoldsForItsStatementAlone(t *testing.T) {
 	present := WithOwnerRules(WithViewerSource(context.Background(), func(ctx context.Context) (*PreparedViewer, error) {
 		resolvedAs = append(resolvedAs, role(WithViewer(ctx, reader), request))
 		return prepared, nil
-	}), "GET /probe", []OwnerRule{probeRule})
+	}), "GET /probe", []ownerrule.Rule{probeRule})
 
 	for name, ctx := range map[string]context.Context{"the present": present, "the past": inThePast(present)} {
 		requireRoles("a statement on the pool in "+name, ctx, request)

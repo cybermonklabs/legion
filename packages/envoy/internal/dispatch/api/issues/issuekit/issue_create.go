@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -135,7 +136,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		return
 	}
 	input.Title = create.title
-	waits, blockers, advances, assignee := create.Waits, create.Waits.Targets, create.Advances, create.assignee
+	waits, advances, assignee := create.Waits, create.Advances, create.assignee
 	parentKey, labels, priority := create.ParentKey, create.labels, create.Priority
 	components, componentsProvided, repo, dueDate := create.Components, create.ComponentsProvided, create.repo, create.dueDate
 	callerProject, external := caller.CallerProject, create.external
@@ -222,10 +223,6 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	changesGraph := len(blockers) > 0 || parentKey != ""
-	if changesGraph {
-		MarkDependencyWrite(r.Context())
-	}
 	markdown := input.SeededSpec()
 	var tx pgx.Tx
 	var trees *treelocks.Trees
@@ -238,75 +235,24 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	var createdAt time.Time
 	var rankOrdersBefore rankOrders
 	for {
-		tx, err = s.Begin(r.Context())
+		var opened issueCreateOpening
+		tx, err = s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+			opened, err = s.openIssueCreate(ctx, tx, input, create, callerProject)
+			return err
+		})
+		if errors.Is(err, errExternalIssueExists) {
+			s.answerExternalCreateRace(w, r, input, external, actor)
+			return
+		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 		defer tx.Rollback(r.Context())
-		if external.reference != "" {
-			if err := lockExternalIssueCreation(r.Context(), tx, external.reference); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			referenceRepo, referenceNumber, _ := strings.Cut(external.reference, "#")
-			if err := lockGitHubIssueLinks(r.Context(), tx, []string{githubIssueLockKey(referenceRepo, referenceNumber)}); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			_, err := externalIssueForImport(r.Context(), tx, input.External, input.Project, referenceRepo, referenceNumber)
-			switch {
-			case err == nil:
-				s.answerExternalCreateRace(w, r, tx, input, external, actor)
-				return
-			case !errors.Is(err, pgx.ErrNoRows):
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-		}
-		// The trees come before the rank, the project's owner lock and the number, which every other
-		// create of the project waits for. A new issue with no parent and no blocker needs none: nothing
-		// can name it before it commits. A pass that ends lets go of its trees, so each takes its own.
-		if changesGraph {
-			if err := RefuseUnseenDependencies(r.Context(), tx, callerProject, waits, parentKey); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			if trees, err = s.LockDependencyWrite(r.Context(), tx, createTrees(parentKey, blockers), apicode.DependencyCycle); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-		}
-		parentProject, parentAssignee, boardParent = "", nil, ""
-		if parentKey != "" {
-			parentProject, parentAssignee, err = ReadCreateParent(r.Context(), tx, callerProject, parentKey)
-			if err == nil {
-				err = trees.Hold(r.Context(), []string{parentKey})
-			}
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			if err := CreateParentStatusConflict(r.Context(), tx, s.Deps.ParentStatusRule, parentKey); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-		}
-		// Board moves take this lock before the project owners whose order they publish.
-		if err := boardrank.Lock(r.Context(), tx, input.Project); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		// Take the project owner lock before authorizing against its controller row. A
-		// publication or clear takes these locks in the same order.
-		rankOrdersBefore, err = s.LockRankOrders(r.Context(), tx, blockers, actor, input.Project)
+		trees, number, artifactID = opened.trees, opened.number, opened.artifactID
+		parentProject, parentAssignee, boardParent = opened.parentProject, opened.parentAssignee, ""
+		rankOrdersBefore, err = readRankOrders(r.Context(), tx, opened.rankProjects)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		if err := tx.QueryRow(r.Context(), `
-			select next_number, gen_random_uuid()::text from projects where key = $1
-		`, input.Project).Scan(&number, &artifactID); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -442,14 +388,17 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	)
 
 	// The write phase: the statements from here on run back to back.
+	if err := rankOrdersBefore.feedBeside(input.Project).LockProjects(r.Context(), tx); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	var written int
 	var projectDefaultAssignee string
 	if err := tx.QueryRow(r.Context(), `
 		update projects
 		set next_number = next_number + 1
 		where key = $1
-		-- default_assignee as it stands: the column names a person and refuses nothing
-		-- (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql), so the
+		-- default_assignee as it stands: the column names a person and refuses nothing, so the
 		-- chain's last step always lands and this statement reads no other table for it.
 		returning next_number - 1, default_assignee
 	`, input.Project).Scan(&written, &projectDefaultAssignee); err != nil {
@@ -503,7 +452,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	if trees != nil {
 		trees.Created(key)
 	}
-	if err := writeBlockedBy(r.Context(), tx, trees, key, input.Project, callerProject, waits, nil); err != nil {
+	if err := writeBlockedBy(r.Context(), tx, trees, key, input.Project, callerProject, waits, waits.Targets, nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -528,7 +477,11 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			s.answerExternalCreateRace(w, r, tx, input, external, actor)
+			if err := tx.Rollback(r.Context()); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			s.answerExternalCreateRace(w, r, input, external, actor)
 			return
 		}
 	}
@@ -624,13 +577,13 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	// closer that indexes its ask blocks and repairs block ids; queue it now that the
 	// transaction is durable.
 	s.Deps.Docs.ScheduleSettlement(artifactID)
-	s.Publish(r.Context(), *event)
-	s.Publish(r.Context(), core.AppendedEvents(orders...)...)
+	s.PublishAt(r.Context(), ledger.CommittedAt(), *event)
+	s.PublishAt(r.Context(), ledger.CommittedAt(), core.AppendedEvents(orders...)...)
 	if outageComment != nil {
-		s.Publish(r.Context(), *outageComment)
+		s.PublishAt(r.Context(), ledger.CommittedAt(), *outageComment)
 	}
 	if outage != nil {
-		core.WriteJSON(w, http.StatusOK, core.LegionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key})
+		routing.WriteJSON(w, http.StatusOK, core.LegionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key})
 		return
 	}
 	if !recordInTx {
@@ -666,7 +619,69 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	suggestions.LikelyDuplicate = outcome.LikelyDuplicate
 	suggestions.NearCopyCheck = outcome.NearCopyCheck
 	ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &issue)
-	core.WriteJSON(w, http.StatusCreated, displaymodel.WithSuggestions(issue, advice, suggestions))
+	routing.WriteJSON(w, http.StatusCreated, displaymodel.WithSuggestions(issue, advice, suggestions))
+}
+
+var errExternalIssueExists = errors.New("another create made the issue of this external reference")
+
+type issueCreateOpening struct {
+	parentProject  string
+	parentAssignee *string
+	trees          *treelocks.Trees
+	rankProjects   []string
+	number         int
+	artifactID     string
+}
+
+func (s *Server) openIssueCreate(
+	ctx context.Context, tx pgx.Tx, input CreateIssueInput, create IssueCreate, callerProject core.ProjectTie,
+) (opened issueCreateOpening, err error) {
+	if reference := create.external.reference; reference != "" {
+		if err := lockExternalIssueCreation(ctx, tx, reference); err != nil {
+			return opened, err
+		}
+		repo, number, _ := strings.Cut(reference, "#")
+		if err := lockGitHubIssueLinks(ctx, tx, []string{githubIssueLockKey(repo, number)}); err != nil {
+			return opened, err
+		}
+		_, err := externalIssueForImport(ctx, tx, input.External, input.Project, repo, number)
+		if err == nil {
+			return opened, errExternalIssueExists
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return opened, err
+		}
+	}
+	blockers, parentKey := create.Waits.Targets, create.ParentKey
+	if len(blockers) > 0 || parentKey != "" {
+		if err := RefuseUnseenDependencies(ctx, tx, callerProject, create.Waits, parentKey); err != nil {
+			return opened, err
+		}
+		if opened.trees, err = s.LockDependencyWrite(ctx, tx, createTrees(parentKey, blockers), apicode.DependencyCycle); err != nil {
+			return opened, err
+		}
+	}
+	if parentKey != "" {
+		if opened.parentProject, opened.parentAssignee, err = ReadCreateParent(ctx, tx, callerProject, parentKey); err != nil {
+			return opened, err
+		}
+		if err := opened.trees.Hold(ctx, []string{parentKey}); err != nil {
+			return opened, err
+		}
+		if err := CreateParentStatusConflict(ctx, tx, s.Deps.ParentStatusRule, parentKey); err != nil {
+			return opened, err
+		}
+	}
+	if opened.rankProjects, err = s.LockRankProjects(ctx, tx, blockers); err != nil {
+		return opened, err
+	}
+	if err := store.LockOwnerAndRead(ctx, tx, store.ProjectOwner(input.Project), `
+		select next_number, gen_random_uuid()::text from projects where key = $1
+	`, []any{input.Project}, &opened.number, &opened.artifactID); err != nil {
+		return opened, err
+	}
+	store.ClaimNewOwner(tx, store.IssueOwner(fmt.Sprintf("%s-%d", input.Project, opened.number)))
+	return opened, boardrank.Lock(ctx, tx, input.Project)
 }
 
 // readCreateParent reads, under a create's locks, the parent that the create names: the project
@@ -681,12 +696,7 @@ func ReadCreateParent(ctx context.Context, q core.Queryer, caller core.ProjectTi
 	var project string
 	var assignee *string
 	var private bool
-	err := q.QueryRow(ctx, `
-		select i.project_key, i.assignee, p.visibility = 'private'
-		from issues i
-		join projects p on p.key = i.project_key
-		where i.key = $1
-	`, parent).Scan(&project, &assignee, &private)
+	err := q.QueryRow(ctx, access.IssueProjectQuery, parent).Scan(&project, &private, &assignee)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil, parentNotFound(parent)
 	}
@@ -812,13 +822,7 @@ func (outcome nearCopyOutcome) unrecorded() nearCopyOutcome {
 // externalIssueForImport finds an existing import and checks that it belongs to the destination
 // project before its key can be returned to the caller.
 func externalIssueForImport(ctx context.Context, q core.Queryer, ref, project, repo, number string) (string, error) {
-	rows, err := q.Query(ctx, `
-		select distinct issue_key from issue_external_links where lower(url) = any($1) order by issue_key
-	`, externalURLs(repo, number))
-	if err != nil {
-		return "", fmt.Errorf("read the issues that hold %s: %w", ref, err)
-	}
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	keys, err := externalLinkHolders(ctx, q, repo, number)
 	if err != nil {
 		return "", fmt.Errorf("read the issues that hold %s: %w", ref, err)
 	}
@@ -897,6 +901,16 @@ func (s *Server) respondWithExistingExternalIssue(
 	advice := documentkit.Of(s.Server).WriteAdvice(
 		r.Context(), adviceReadTx, core.RouteName(r.Context()), existingKey, actor, documentkit.AdviceAsks{}, existingStatus, "", false,
 	)
+	check := searchkit.NotRunRelatedCheck(searchkit.RelatedInput{
+		Project: project,
+		Source:  searchkit.SuggestionSource{Kind: "issue", IssueKey: existingKey, Actor: actor},
+	}, searchkit.RelatedReasonAlreadyExists, "Dispatch already holds this issue; nothing was created")
+	stored := &pgx.Batch{}
+	check.Queue(stored)
+	if err := adviceReadTx.SendBatch(r.Context(), stored).Close(); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if err := adviceReadTx.Commit(r.Context()); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -905,13 +919,8 @@ func (s *Server) respondWithExistingExternalIssue(
 		existing.LastSeq = verified.Seq
 		s.Publish(r.Context(), verified)
 	}
-	suggestions := searchkit.Of(s.Server).RelatedCheckNotRun(r.Context(), searchkit.RelatedInput{
-		Project: project,
-		Source:  searchkit.SuggestionSource{Kind: "issue", IssueKey: existingKey, Actor: actor},
-		Record:  true,
-	}, searchkit.RelatedReasonAlreadyExists, "Dispatch already holds this issue; nothing was created")
 	ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &existing)
-	core.WriteJSON(w, http.StatusOK, displaymodel.WithSuggestions(existing, advice, suggestions))
+	routing.WriteJSON(w, http.StatusOK, displaymodel.WithSuggestions(existing, advice, check.Suggestions))
 }
 
 func IsUniqueViolation(err error) bool {

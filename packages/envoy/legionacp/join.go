@@ -31,6 +31,9 @@ const (
 	// MethodSessionHistory asks for a part of the lines, with SessionHistoryParams and a
 	// SessionHistoryResult.
 	MethodSessionHistory = "_session/history"
+	// MethodShell runs a command in the agent's directory, with ShellParams and a ShellResult. It has a
+	// KeyDeliveryID, and the same ID again runs nothing and gets the same answer.
+	MethodShell = "_session/shell"
 )
 
 // The _meta keys of the launcher's connection, beside KeyActingFor and KeyTurn. A turn is a string
@@ -95,6 +98,8 @@ const (
 	UpdateSessionEnded = "_session_ended"
 	UpdateProgramState = "_program_state"
 	UpdateMessageState = "_message_state"
+	UpdateShellStarted = "_shell_started"
+	UpdateShellEnded   = "_shell_ended"
 )
 
 // The states of UpdateProgramState: the program does not answer the launcher's own question, and it
@@ -105,10 +110,14 @@ const (
 )
 
 // The states of a message in UpdateMessageState. MessageSaved: the conversation shows it, and it never
-// goes in again. MessageDropped: a stop ended the turn before the model read it, and nothing has it.
+// goes in again. MessageWaiting: the turn ended before the model read it, and the program keeps it and gives
+// it to the model with the next prompt, or the launcher does so after that prompt, when the program that had it is
+// gone. So nobody sends it again. MessageDropped: a stop ended the turn before
+// the model read it, and nothing has it.
 // MessageRefused: it never goes in.
 const (
 	MessageSaved   = "saved"
+	MessageWaiting = "waiting"
 	MessageDropped = "dropped"
 	MessageRefused = "refused"
 )
@@ -116,6 +125,19 @@ const (
 // ReasonPlanMode is why a message or a setting is refused that would bring the program into plan mode:
 // no tool of an agent of Legion leaves it.
 const ReasonPlanMode = "plan_mode"
+
+// ReasonShellBusy is why MethodShell is refused while another command runs.
+const ReasonShellBusy = "shell_busy"
+
+// How a command of MethodShell ended. ShellExit: by itself. ShellLimit: the launcher ended it after 120
+// seconds. ShellClosing: the agent was being ended. ShellUnknown: the launcher does not know, because it
+// ended itself in between or could not start the command.
+const (
+	ShellExit    = "exit"
+	ShellLimit   = "limit"
+	ShellClosing = "closing"
+	ShellUnknown = "unknown"
+)
 
 // ReasonProgramDied is why a message is refused that started turn after turn of its own, and the program
 // ended in each of them.
@@ -136,7 +158,8 @@ const (
 
 // CodeSessionNotFound is of ACP's draft for joining a session. The draft gives CodeNotAuthorized the number
 // -32002, which is "resource not found" in ACP itself, so a client would read it as a session that is gone.
-// ACP and the agents that Legion runs use -32003 and -32004 for other things.
+// ACP and the agents that Legion runs use -32003 and -32004 for other things. CodeAdmissionClosed is the one
+// exception: it is -32003, so a client knows it by its reason.
 const (
 	CodeSessionNotFound = -32001
 	CodeNotAuthorized   = -32005
@@ -221,6 +244,41 @@ type MessageState struct {
 	Reason        string             `json:"reason,omitempty"`
 	Prompt        []acp.ContentBlock `json:"prompt,omitempty"`
 	Meta          acp.Meta           `json:"_meta,omitempty"`
+}
+
+// ShellParams is MethodShell's request. The actor of the command, the KeyActingFor of its _meta or else
+// the one of the connection, is the person who gave it, and is never empty.
+type ShellParams struct {
+	SessionID string   `json:"sessionId"`
+	Command   string   `json:"command"`
+	Meta      acp.Meta `json:"_meta"`
+}
+
+// ShellResult is how the command ended, and at most 8,000 characters of what it wrote. ExitCode comes
+// with ShellExit only. It is 128 and the number of the signal when a signal ended the command.
+type ShellResult struct {
+	Output   string `json:"output"`
+	ExitCode *int   `json:"exitCode,omitempty"`
+	Ended    string `json:"ended"`
+}
+
+// ShellStarted is the update UpdateShellStarted. Message is the KeyDeliveryID of the command, and _meta
+// has its KeyActingFor.
+type ShellStarted struct {
+	SessionUpdate string   `json:"sessionUpdate"`
+	Message       string   `json:"messageId"`
+	Command       string   `json:"command"`
+	Meta          acp.Meta `json:"_meta,omitempty"`
+}
+
+// ShellEnded is the update UpdateShellEnded. One with ShellUnknown also comes after a new start of the
+// launcher, for a command that ran when the launcher ended.
+type ShellEnded struct {
+	SessionUpdate string `json:"sessionUpdate"`
+	Message       string `json:"messageId"`
+	Command       string `json:"command"`
+	ShellResult
+	Meta acp.Meta `json:"_meta,omitempty"`
 }
 
 // SessionEnded is the update UpdateSessionEnded, the last line of a log.

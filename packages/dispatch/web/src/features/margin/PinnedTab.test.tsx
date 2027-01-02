@@ -1,31 +1,31 @@
 import { beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
-import { MemoryRouter } from "react-router-dom";
-
-import { correction, correctionFeed } from "../../__tests__/correction-feed";
-import { afterFrameAndTasks } from "../../__tests__/frames";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { api } from "../../api/client";
-import { useEventFeed } from "../../api/event-feed";
-import { accessSensitiveReads } from "../../api/event-refresh";
-import { issueAsksQuery, whoAmIQuery } from "../../api/queries";
-import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
   Comment,
   CommentWithTrees,
   DispatchEvent,
   IssueAskRow,
   MessageWithTrees,
-} from "../../api/types";
+} from "@legion/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { type ReactNode, useState } from "react";
+import { MemoryRouter } from "react-router-dom";
+import { correction, correctionFeed } from "../../__tests__/correction-feed";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { ApiError, api } from "../../api/client";
+import { useEventFeed } from "../../api/event-feed";
+import { lostConnectionReads } from "../../api/event-refresh";
+import { issueAsksQuery, whoAmIQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { messageQuery } from "../refs/reference-target";
 import { anchoredAsk, comment as commentFixture, stubViewport } from "./margin-fixture";
 import { PinnedTab } from "./PinnedTab";
-import type { MarginAsksRead } from "./useAnsweredAsks";
+import { type MarginAsksRead, useAnsweredAsks } from "./useAnsweredAsks";
 import { type MarginOwner, type MarkPlacement, useMarginItems } from "./useMarginItems";
 
 beforeAll(async () => {
@@ -129,6 +129,33 @@ test("a pinned lifecycle event remains removable", async () => {
   try {
     await user.click(await screen.findByRole("button", { name: "Unpin" }));
     expect(removed).toEqual([2]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test.each([
+  { offers: false, status: 422 },
+  { offers: true, status: 503 },
+])("Pinned asks that Dispatch answers with $status offer Retry: $offers", ({ offers, status }) => {
+  const view = render(
+    <PinnedTab
+      asksStatus={{
+        error: new ApiError(status, { code: "TEST", error: "no" }),
+        pending: false,
+        retry: () => {},
+        retrying: false,
+      }}
+      conversations={[]}
+      events={[]}
+      onUnpin={() => {}}
+      onUnpinConversation={() => {}}
+      pinnedIds={[]}
+    />
+  );
+  try {
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not load this issue's asks.");
+    expect(screen.queryAllByRole("button", { name: "Retry" })).toHaveLength(offers ? 1 : 0);
   } finally {
     view.unmount();
   }
@@ -713,7 +740,7 @@ test("after the connection is lost, the pinned events draw no words read before,
     await userEvent.setup().tab();
     expect(unpin).toHaveFocus();
 
-    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    act(() => refreshQueries(tab.client, lostConnectionReads));
     expect(await screen.findByText("Loading pinned items…")).toBeVisible();
     expect(tab.cards()).toEqual([]);
     expect(screen.queryByText(/Pinned message/u)).toBeNull();
@@ -746,7 +773,7 @@ test("after the connection is lost, a reader who leaves the Pinned tab and comes
     await user.tab();
     expect(screen.getByRole("button", { name: "Unpin" })).toHaveFocus();
 
-    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    act(() => refreshQueries(tab.client, lostConnectionReads));
     await waitFor(() => expect(tab.cards()).toEqual([]));
     const root = tab.root();
     if (!(root instanceof HTMLElement)) throw new Error("the Pinned tab draws no root");
@@ -799,7 +826,7 @@ test.each([
 
       tab.reads.hold();
       readAgainLater();
-      act(() => refreshQueries(tab.client, accessSensitiveReads));
+      act(() => refreshQueries(tab.client, lostConnectionReads));
       expect(await screen.findByRole("status")).toHaveTextContent("Loading pinned items…");
       expect(tab.cards()).toEqual([""]);
       expect(unpin).toHaveFocus();
@@ -836,7 +863,7 @@ test("after the connection is lost in the tabbed layout, a pinned ask that every
 
     gap = true;
     readAgainLater();
-    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    act(() => refreshQueries(tab.client, lostConnectionReads));
     await act(() =>
       tab.client.refetchQueries({ exact: true, queryKey: issueAsksQuery("CORE-1").queryKey })
     );
@@ -864,7 +891,7 @@ test("after the connection is lost, the Pinned tab draws none of a message's wor
 
     tab.reads.hold();
     readAgainLater();
-    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    act(() => refreshQueries(tab.client, lostConnectionReads));
     await waitFor(() => expect(tab.cards()).toEqual([""]));
     await waitFor(() => expect(tab.reads.waiting()).toBe(1));
     expect(tab.cards()).toEqual([""]);
@@ -910,7 +937,7 @@ test("a refresh that is not a gap keeps the pinned words with no line that they 
 
     tab.reads.hold();
     readAgainLater();
-    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    act(() => refreshQueries(tab.client, lostConnectionReads));
     expect(await screen.findByRole("status")).toHaveTextContent("Loading pinned items…");
     expect(tab.cards()).toEqual(["", "", ""]);
     await waitFor(() => expect(tab.reads.waiting()).toBe(3));
@@ -932,7 +959,7 @@ test("after the connection is lost, a pinned comment whose read fails draws no w
     );
     tab.reads.hold();
     readAgainLater();
-    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    act(() => refreshQueries(tab.client, lostConnectionReads));
     await waitFor(() => expect(tab.reads.waiting()).toBe(1));
     expect(screen.getByRole("status")).toHaveTextContent("Loading pinned items…");
 
@@ -972,7 +999,7 @@ test("after the connection is lost, a pinned message whose read fails draws no w
 
     gap = true;
     readAgainLater();
-    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    act(() => refreshQueries(tab.client, lostConnectionReads));
     expect(await screen.findByRole("status")).toHaveTextContent("Loading pinned items…");
     expect(tab.cards()).toEqual(["", ""]);
 
@@ -1018,7 +1045,7 @@ test("after the connection is lost, pinned events whose batch of reads fails dra
 
     gap = true;
     readAgainLater();
-    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    act(() => refreshQueries(tab.client, lostConnectionReads));
     expect(await screen.findByRole("status")).toHaveTextContent("Loading pinned items…");
 
     await act(async () => again.resolve());
@@ -1034,3 +1061,36 @@ test("after the connection is lost, pinned events whose batch of reads fails dra
     tab.restore();
   }
 });
+
+test.each([
+  ["the list of every question", true],
+  ["a list of its own", false],
+] as const)(
+  "a refused read of the pinned questions from %s hands on the error",
+  async (_from, everyAskAtOnce) => {
+    const refused = new ApiError(403, { code: "FORBIDDEN", error: "no" });
+    const reads = spyOn(api, "listIssueAsks").mockRejectedValue(refused);
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { result, unmount } = renderHook(
+      () =>
+        useAnsweredAsks(
+          { key: "CORE-1", kind: "issue" },
+          undefined,
+          { everyAskAtOnce, issueRead: true },
+          true
+        ),
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      }
+    );
+    try {
+      await waitFor(() => expect(result.current.pinnedAsksStatus?.error).toBe(refused));
+    } finally {
+      unmount();
+      client.clear();
+      reads.mockRestore();
+    }
+  }
+);

@@ -189,6 +189,7 @@ type modelStandIn struct {
 	replies        map[string]string
 	delays         map[string]time.Duration
 	obey           bool
+	decide         func(Data) string
 	clock          clock.Clock
 }
 
@@ -231,6 +232,9 @@ func (m *modelStandIn) serve(w http.ResponseWriter, r *http.Request) {
 				keys = append(keys, proxyrulestest.GuidedKey{Name: k.Name, Guidance: k.Guidance})
 			}
 			reply = verdictReply(proxyrulestest.ObeyedVerdict(keys, data.Reason))
+		}
+		if m.decide != nil {
+			reply = verdictReply(m.decide(data), "what the stand-in was shown")
 		}
 	}
 	m.mu.Unlock()
@@ -280,6 +284,13 @@ func chatStream(content string, tokens chatTokens) string {
 	})
 	out.WriteString("data: [DONE]\n\n")
 	return out.String()
+}
+
+func (m *modelStandIn) model() Model {
+	return Model{ID: testModel, Endpoint: agentloop.Endpoint{
+		Kind: agentloop.OpenAIChat, BaseURL: m.server.URL,
+		Token: func(context.Context) (string, error) { return "gateway-token", nil },
+	}}
 }
 
 func (m *modelStandIn) asked() int {
@@ -663,13 +674,7 @@ func testOptions(t *testing.T, d *dispatchStandIn, m *modelStandIn, r *fakeReque
 	return Options{
 		Policy:   r.policy,
 		Dispatch: newDispatchClient(t, d, "projected-token"),
-		Model: Model{
-			ID: testModel,
-			Endpoint: agentloop.Endpoint{
-				Kind: agentloop.OpenAIChat, BaseURL: m.server.URL,
-				Token: func(context.Context) (string, error) { return "gateway-token", nil },
-			},
-		},
+		Model:    m.model(),
 		Requests: r,
 	}
 }

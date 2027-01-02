@@ -3,13 +3,12 @@ import type { GitHubSnippetAnswer, GitHubSnippetRead } from "@legion/contracts";
 import { createHeadlessProof } from "@legion/proof-editor/headless";
 import { settled } from "@legion/test-fixtures/wait";
 
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { drawnSources } from "./drawn-sources";
 import {
   type DrawnGitHubSnippet,
   drawableGitHubSnippet,
   drawGitHubSnippets,
-  fileLanguage,
   type GitHubLineLink,
   gitHubSnippetFigure,
   gitHubSnippetHeader,
@@ -401,6 +400,33 @@ test.each([
   expect(route).toHaveBeenCalledTimes(1);
 });
 
+test("a range asks for its first and last line, and a single line for that line alone", async () => {
+  setGitHubSnippetReader("asked-lines-reader");
+  const route = routeAnswering({ snippet: NOTES_LINES }, { snippet: NOTES_LINES });
+  const range = notesAtACommit();
+
+  await drawnFor(range);
+  await drawnFor({ ...range, to: range.from });
+
+  const line = { blob: `${COMMIT}/notes.txt`, from: 1, repo: "acme/widgets" };
+  expect(route.mock.calls).toEqual([[{ ...line, to: 2 }], [line]]);
+});
+
+test("a server that has no such route leaves the link alone, and the next drawing asks again", async () => {
+  setGitHubSnippetReader("earlier-server-reader");
+  const route = routeAnswering()
+    .mockRejectedValueOnce(new ApiError(404, { code: "NO_ROUTE", error: "no such route" }))
+    .mockResolvedValueOnce({
+      snippet: NOTES_LINES,
+      metadata: { repositoryId: "3130", deadline: Date.now() + 86_400_000 },
+    });
+  const link = notesAtACommit();
+
+  expect(await drawnFor(link)).toBeNull();
+  expect(await drawnFor(link)).toEqual(NOTES_LINES);
+  expect(route).toHaveBeenCalledTimes(2);
+});
+
 test("a link mounted after its repository was invalidated reads again rather than join the read begun before, which answers its own drawing null", async () => {
   setGitHubSnippetReader("invalidated-read-reader");
   const old = Promise.withResolvers<GitHubSnippetRead>();
@@ -478,12 +504,18 @@ test("a snippet's figure links its header to GitHub and draws its lines as a blo
   expect(code?.textContent).toBe("func a() {\n}");
 });
 
-test("a file's language is the one the highlighter reads its extension as, or none", () => {
-  expect(fileLanguage("src/main.go")).toBe("go");
-  expect(fileLanguage("web/App.tsx")).toBe("typescript");
-  expect(fileLanguage("include/a.h")).toBe("c");
-  expect(fileLanguage("README.md")).toBe("md");
-  expect(fileLanguage("Makefile")).toBe("");
-  expect(fileLanguage(".gitignore")).toBe("");
-  expect(fileLanguage("data.unknown")).toBe("");
+test.each([
+  ["theories/Lists.v", "coq"],
+  ["web/Row.tsx", "javascript"],
+  ["include/list.hpp", "cpp"],
+  ["Makefile", undefined],
+])("a snippet of %s is a block of %s", (path, language) => {
+  const link = parseGitHubLineLink(RANGE);
+  if (link === undefined) throw new Error("the range link reads as no line link");
+  const figure = gitHubSnippetFigure(link, RANGE, { commit: COMMIT, lines: ["x"], path }, document);
+  const code = figure.querySelector<HTMLElement>("pre > code");
+  expect([code?.parentElement?.dataset.language, code?.dataset.language]).toEqual([
+    language,
+    language,
+  ]);
 });

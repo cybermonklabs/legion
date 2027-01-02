@@ -60,7 +60,7 @@ function uploaded(pathname: string, artifact: Record<string, unknown>, number: n
   const where =
     owner === "projects" ? { project: key } : owner === "issues" ? { issue_key: key } : {};
   return routeAnswer(route, {
-    artifact: { id: `artifact-${artifact.slug}`, ...where, ...artifact },
+    artifact: { id: `artifact-${artifact["slug"]}`, ...where, ...artifact },
     version: { number },
   });
 }
@@ -168,7 +168,7 @@ describe("sending pictures", () => {
         size: JPEG.length,
       },
     ]);
-    expect(server.posted.map((body) => body.body)).toEqual([
+    expect(server.posted.map((body) => body["body"])).toEqual([
       "Before and after.\n\n" +
         "![shot.png](dispatch://DSP-41/artifact/shot-png@v1)\n" +
         "![photo.png](dispatch://DSP-41/artifact/photo-png@v1)",
@@ -189,7 +189,7 @@ describe("sending pictures", () => {
       { issue: "DSP-41", body: "Two.", images: [shot] },
       server.fetchImpl
     );
-    expect(server.posted.map((body) => body.body)).toEqual([
+    expect(server.posted.map((body) => body["body"])).toEqual([
       "One.\n\n![again.png](dispatch://DSP-41/artifact/again-png@v1)",
       "Two.\n\n![again.png](dispatch://DSP-41/artifact/again-png@v2)",
     ]);
@@ -212,7 +212,7 @@ describe("sending pictures", () => {
 
     expect(failure.message).toBe(over);
     expect(server.uploads.map((upload) => upload.name)).toEqual(["shot.png"]);
-    expect(server.posted.map((posted) => posted.body)).toEqual([`${body}\n\n${line}`]);
+    expect(server.posted.map((posted) => posted["body"])).toEqual([`${body}\n\n${line}`]);
   });
 
   test("an ask's question goes to Dispatch with its ref and its picture lines, and Dispatch bounds it", async () => {
@@ -234,7 +234,7 @@ describe("sending pictures", () => {
     );
 
     expect(failure.message).toBe(over);
-    expect(server.posted.map((posted) => posted.question)).toEqual([
+    expect(server.posted.map((posted) => posted["question"])).toEqual([
       `${question}\n\nRef: ${ref}\n\n${line}`,
     ]);
   });
@@ -299,7 +299,7 @@ describe("sending pictures", () => {
       server.fetchImpl
     );
 
-    expect(server.posted.map((posted) => posted.body)).toEqual([`${body}\n\n${line}`]);
+    expect(server.posted.map((posted) => posted["body"])).toEqual([`${body}\n\n${line}`]);
   });
 
   test("a picture of exactly 25 MiB, the most one Dispatch upload takes, is uploaded and posted", async () => {
@@ -313,7 +313,7 @@ describe("sending pictures", () => {
     );
 
     expect(server.uploads.map((upload) => upload.size)).toEqual([25 * MiB]);
-    expect(server.posted.map((body) => body.body)).toEqual([
+    expect(server.posted.map((body) => body["body"])).toEqual([
       "Full size.\n\n![largest.png](dispatch://DSP-41/artifact/largest-png@v1)",
     ]);
   });
@@ -328,7 +328,7 @@ describe("sending pictures", () => {
       server.fetchImpl
     );
 
-    expect(server.posted.flatMap((body) => pictureAddresses(String(body.body)))).toEqual([
+    expect(server.posted.flatMap((body) => pictureAddresses(String(body["body"])))).toEqual([
       "dispatch://DSP-41/artifact/shot-1-png@v1",
       "dispatch://DSP-41/artifact/half-png@v1",
       "dispatch://DSP-41/artifact/back-slash-png@v1",
@@ -344,7 +344,7 @@ describe("sending pictures", () => {
       server.fetchImpl
     );
 
-    const posted = String(server.posted[0]?.body);
+    const posted = String(server.posted[0]?.["body"]);
     expect(posted).toBe(
       "Two.\n\n" +
         "![a\\`b.png](dispatch://DSP-41/artifact/a-b-png@v1)\n" +
@@ -363,6 +363,9 @@ describe("sending pictures", () => {
   test("a reply to a direct message uploads its pictures to this session's own conversation", async () => {
     const message = "6f1f4bb8-8d3c-4a35-9a0e-3b9e7c1d2f40";
     const server = dispatch((pathname, init) => {
+      if (pathname === `/api/v1/messages/${message}`) {
+        return json({ message: { id: message, deliveries: [] }, replies: [] });
+      }
       if (pathname !== `/api/v1/messages/${message}/reply`) return undefined;
       const body = JSON.parse(String(init.body)) as { body: string };
       return json({ id: "reply-1", body: body.body, in_reply_to: message });
@@ -458,7 +461,7 @@ describe("sending pictures", () => {
     expect(server.uploads.map((upload) => upload.path)).toEqual([
       "/api/v2/projects/CORE/artifacts",
     ]);
-    expect(server.posted.map((body) => body.body)).toEqual([
+    expect(server.posted.map((body) => body["body"])).toEqual([
       "This step.\n\n![step.png](dispatch://CORE/artifact/step-png@v1)",
     ]);
   });
@@ -706,7 +709,7 @@ describe("sending pictures", () => {
     );
 
     expect(failure.message).toBe(over);
-    expect(server.posted.map((sent) => sent.body)).toEqual([`${body}\n\n${posted}`]);
+    expect(server.posted.map((sent) => sent["body"])).toEqual([`${body}\n\n${posted}`]);
   });
 });
 
@@ -946,7 +949,7 @@ describe("reading pictures", () => {
       if (pathname === "/api/v1/artifacts/chart-1/versions/2") {
         return new Response(bytes, { headers: { "Content-Type": "image/png" } });
       }
-      if (pathname === "/api/v1/references") return json({ code: "NOT_FOUND", error: "no" }, 404);
+      if (pathname === "/api/v2/references") return json({ code: "NOT_FOUND", error: "no" }, 404);
       throw new Error(`unexpected request: ${pathname}`);
     };
 
@@ -998,7 +1001,7 @@ describe("reading pictures", () => {
       if (/^\/api\/v1\/artifacts\/pic-\d\/versions\/1$/.test(pathname)) {
         return new Response(png(16), { headers: { "Content-Type": "image/png" } });
       }
-      if (pathname === "/api/v1/references") return json({ code: "NOT_FOUND", error: "no" }, 404);
+      if (pathname === "/api/v2/references") return json({ code: "NOT_FOUND", error: "no" }, 404);
       throw new Error(`unexpected request: ${pathname}`);
     };
 
@@ -1046,7 +1049,7 @@ describe("reading pictures", () => {
     const bytes = png(16);
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
-      if (pathname === "/api/v1/issues/DSP-41") {
+      if (pathname === "/api/v2/issues/DSP-41") {
         return json({
           key: "DSP-41",
           title: "Pictures",
@@ -1130,7 +1133,7 @@ describe("reading pictures", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
       requests.push(pathname);
-      if (pathname === "/api/v1/issues/DSP-41") {
+      if (pathname === "/api/v2/issues/DSP-41") {
         return json({
           key: "DSP-41",
           title: "Pictures",
@@ -1236,7 +1239,7 @@ describe("reading pictures", () => {
       const fetched: string[] = [];
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const { pathname } = new URL(String(url));
-        if (pathname === "/api/v1/issues/DSP-41") {
+        if (pathname === "/api/v2/issues/DSP-41") {
           return json({
             key: "DSP-41",
             title: "Pictures",
@@ -1264,7 +1267,7 @@ describe("reading pictures", () => {
           });
         }
         if (pathname === "/api/v1/issues/DSP-41/events") return json(events);
-        if (pathname === "/api/v1/issues/DSP-41/references" || pathname === "/api/v1/references") {
+        if (pathname === "/api/v2/references") {
           return json({ code: "NOT_FOUND", error: "missing" }, 404);
         }
         const slug = pathname.match(/^\/api\/v1\/issues\/DSP-41\/artifacts\/(p\d-png)$/)?.[1];

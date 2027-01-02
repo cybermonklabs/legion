@@ -35,6 +35,8 @@ type dispatchLogin struct {
 	Made         time.Time `json:"made"`
 }
 
+func (m *manager) inPane() bool { return m.cfg.PaneDispatch != nil }
+
 // dispatchLogin gives the login of the role's last run. In a pod that has had no run each saved request is of an
 // earlier one, so the login is one that is made now. The login of a tmux pane is older than each request.
 func (m *manager) dispatchLogin() (login dispatchLogin, err error) {
@@ -105,7 +107,7 @@ func (m *manager) sendAs(ctx context.Context, session string, send func(to *disp
 		return dispatch.ReportAnswer{}, unreadKey(err)
 	}
 	client, err := cipherclient.New(cipherclient.Config{
-		BrokerURL: cipheraddr.New(login.AgentSecrets), Key: key256, Subject: cipherclient.NewProjectedToken(podTokenFileOf(m.cfg)),
+		BrokerURL: cipheraddr.New(login.AgentSecrets), Key: key256, Subject: cipherclient.NewProjectedToken(exchangeTokenFileOf(m.cfg)),
 		Session: session, NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(), Log: m.agentLog(),
 	})
 	if err != nil {

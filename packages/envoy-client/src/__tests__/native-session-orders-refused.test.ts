@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { faultsOfOrder } from "../../test/native/session-orders/control-orders";
+import { faultsOfOrder } from "../../test/native/session-orders/faults-of-order";
 
 const orders = [
   {
@@ -11,7 +11,7 @@ const orders = [
     name: "a put-off does not shorten the pause of a read that has found no list twice",
     start: "a gap behind new rights and an open copy",
     order:
-      "mail finds no list → time passes → list is answered → the host puts off the oldest → mail finds no list → an older list is answered → list is answered",
+      "mail finds no list → time passes → time passes → list is answered → the host puts off the oldest → mail finds no list → an older list is answered → list is answered",
   },
   {
     name: "a page answers each try of its read",

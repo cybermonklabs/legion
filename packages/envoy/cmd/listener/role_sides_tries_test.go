@@ -6,8 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -180,6 +184,136 @@ func TestALookupOfARoleOfTheServiceGoesByWhatTheServiceSaysOfItsHolder(t *testin
 			}
 			if held.Holder != sidesHolder || held.LastSeen == nil || *held.LastSeen != seen {
 				t.Errorf("the lookup answers %s, want %s, seen at %d", answer.Body, sidesHolder, seen)
+			}
+		})
+	}
+}
+
+func TestALookupOfARoleOfTheServiceGivesTheServicesTimeOnlyToACallerFromWhomNothingCanBeHidden(t *testing.T) {
+	t.Parallel()
+	type registration struct{ process, project string }
+	const service, registered, none = "the service's", "the last registration's", "none"
+	underPRIV, publicly := registration{"epoch-1", "PRIV"}, registration{"epoch-1", "INFRA"}
+	for name, row := range map[string]struct {
+		holder  []registration
+		stops   bool
+		private []string
+		names   []string
+		by      string
+		silent  bool
+		unread  bool
+		bucket  bool
+		want    string
+	}{
+		"no project is private":                                         {holder: []registration{publicly}, names: []string{"INFRA"}, want: service},
+		"a public holder beside a private project":                      {holder: []registration{publicly}, private: []string{"PRIV"}, names: []string{"INFRA"}, want: registered},
+		"a holder that stopped under PRIV":                              {holder: []registration{underPRIV}, stops: true, private: []string{"PRIV"}, names: []string{"INFRA"}, want: none},
+		"a holder that stopped under PRIV, and a daemon asks":           {holder: []registration{underPRIV}, stops: true, private: []string{"PRIV"}, by: "a daemon", want: none},
+		"a holder that stopped under PRIV, which the token names":       {holder: []registration{underPRIV}, stops: true, private: []string{"PRIV"}, names: []string{"INFRA", "PRIV"}, want: service},
+		"the token names PRIV, and not the second private project":      {holder: []registration{underPRIV}, stops: true, private: []string{"PRIV", "PRIW"}, names: []string{"INFRA", "PRIV"}, want: registered},
+		"a holder that registered under PRIV and then publicly":         {holder: []registration{underPRIV, publicly}, private: []string{"PRIV"}, names: []string{"INFRA"}, want: registered},
+		"registered under PRIV and then publicly, by the shared bearer": {holder: []registration{underPRIV, publicly}, private: []string{"PRIV"}, by: "the shared bearer", want: registered},
+		"registered under PRIV and then publicly, by an identity token": {holder: []registration{underPRIV, publicly}, private: []string{"PRIV"}, by: "an identity token", want: registered},
+		"registered under PRIV and then publicly, by open loopback":     {holder: []registration{underPRIV, publicly}, private: []string{"PRIV"}, by: "open loopback", want: registered},
+		"another process of the holder's session registered since":      {holder: []registration{underPRIV, {"epoch-2", "INFRA"}}, private: []string{"PRIV"}, names: []string{"INFRA"}, want: none},
+		"another process registered since, and the list is unread":      {holder: []registration{underPRIV, {"epoch-2", "INFRA"}}, private: []string{"PRIV"}, names: []string{"INFRA"}, unread: true, want: none},
+		"no registration of the holder is known":                        {private: []string{"PRIV"}, names: []string{"INFRA"}, want: none},
+		"no registration of the holder is known, and it names them all": {private: []string{"PRIV"}, names: []string{"INFRA", "PRIV"}, want: service},
+		"the service gives no time of a public holder":                  {holder: []registration{publicly}, private: []string{"PRIV"}, names: []string{"INFRA", "PRIV"}, silent: true, want: registered},
+		"the service gives no time of a holder that stopped":            {holder: []registration{publicly}, stops: true, names: []string{"INFRA"}, silent: true, want: registered},
+		"the service gives no time, and another process stopped since":  {holder: []registration{publicly, {"epoch-2", "INFRA"}}, stops: true, names: []string{"INFRA"}, silent: true, want: none},
+		"no process is named, and only the shared bucket has a time":    {holder: []registration{{"", "INFRA"}}, stops: true, names: []string{"INFRA"}, silent: true, bucket: true, want: none},
+		"the service gives no time, and no registration is known":       {private: []string{"PRIV"}, names: []string{"INFRA", "PRIV"}, silent: true, want: none},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := onlyService(t)
+			for _, project := range row.private {
+				rig.makePrivate(t, project)
+			}
+			process := "epoch-1"
+			if row.bucket {
+				seen, _ := openLastSeenBucket(t, rig.url)
+				rig.deps.sessions.SetLastSeenBucket(seen)
+				process = ""
+			}
+			asks, ofNoProject := sidesDaemonToken, rig.services(t)[row.by]
+			switch {
+			case row.by == "a daemon":
+				rig.broker.Says(sidesDaemonToken, daemonAnswer("INFRA", sidesPerson, rig.caller.JKT()))
+			case ofNoProject == nil:
+				asks = signSidesSession(t, rig.broker, rig.caller.JKT(), sidesOther, sidesPerson, native.TokenMemberFull, row.names...)
+				rig.heartbeat(t, asks, sidesOther, "epoch-1")
+			}
+			ask := func(method, path, body string) *httptest.ResponseRecorder {
+				return rig.call(t, method, asks, path, body)
+			}
+			if ofNoProject != nil {
+				ask = ofNoProject
+			}
+			times := map[string]int64{service: rig.harness.sessionClock.Now().Add(-7 * time.Second).UnixMilli()}
+			for i, as := range row.holder {
+				rig.harness.sessionClock.Advance(time.Second)
+				token := signSidesSession(t, rig.broker, rig.caller.JKT(), sidesHolder, sidesPerson, native.TokenMemberFull, as.project)
+				rig.heartbeat(t, token, sidesHolder, as.process)
+				entry, err := rig.deps.sessions.Get(sidesHolder)
+				if err != nil || entry.ClientInstanceID != as.process || !slices.Equal(entry.Projects, []string{as.project}) {
+					t.Fatalf("the holder is registered as %+v (%v), want process %s under %s", entry, err, as.process, as.project)
+				}
+				if i < len(row.holder)-1 {
+					times["an earlier registration's"] = entry.UpdatedAt
+					continue
+				}
+				times[registered] = entry.UpdatedAt
+				if row.stops {
+					requireStatus(t, rig.call(t, http.MethodDelete, token, "/v1/sessions/"+sidesHolder, ""), http.StatusOK, "the stop of the holder")
+					testwait.Eventually(t, "the listener to remember the stopped registration", func() bool {
+						record, found := rig.deps.known.Get(sidesHolder)
+						last := rig.deps.sessions.LastSeenEntry(t.Context(), sidesHolder)
+						if row.bucket && last.MachineID == "" {
+							times["the shared bucket's"] = last.UpdatedAt
+						}
+						return found && slices.Equal(record.ScopeProjects(), []string{as.project}) && last.UpdatedAt != 0 && (last.MachineID == "") == row.bucket
+					})
+				}
+			}
+			if row.stops || len(row.holder) == 0 {
+				putSnapshotRecord(t, rig.privateRig, publicSnapshot(sidesHolder, rig.harness.sessionClock.Now().Add(-10*time.Minute).UnixMilli()))
+			}
+			rig.stopService(t)
+			if row.unread {
+				ageListPastStale(t, rig.privateRig, &rig.listAge)
+			}
+			for state, status := range map[native.HolderState]int{native.HolderLive: http.StatusOK, native.HolderUnresponsive: http.StatusNotFound, native.HolderGone: http.StatusNotFound} {
+				var seen *int64
+				if !row.silent {
+					seen = new(times[service])
+				}
+				end := rig.answersInPlaceOfTheService(t, native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 7, Holder: &native.RoleLeaseHolder{
+					Session: sidesHolder, ClientInstanceID: process, HolderState: state, LastSeen: seen,
+				}}, native.RoleClaimAnswer{Result: native.RoleClaimResultUnavailable, RetryAfterMs: 1000})
+				answer := ask(http.MethodGet, "/v1/roles/"+sidesRole, "")
+				end()
+				requireStatus(t, answer, status, fmt.Sprintf("the lookup of a role whose holder is %s", state))
+				var held struct {
+					Holder   string `json:"holder"`
+					LastSeen *int64 `json:"last_seen"`
+				}
+				if err := json.Unmarshal(answer.Body.Bytes(), &held); err != nil {
+					t.Fatal(err)
+				}
+				if held.Holder != sidesHolder {
+					t.Fatalf("the lookup answers %s, want the holder %s, so its time is not under test", answer.Body, sidesHolder)
+				}
+				want, hasKey := times[row.want], row.want != none || status == http.StatusOK
+				if (held.LastSeen != nil) != hasKey || hasKey && *held.LastSeen != want {
+					t.Errorf("the lookup of a role whose holder is %s answers %s, want the last time %s of %v", state, answer.Body, row.want, times)
+				}
+				for whose, at := range times {
+					if whose != row.want && strings.Contains(answer.Body.String(), strconv.FormatInt(at, 10)) {
+						t.Errorf("the lookup of a role whose holder is %s carries the time that is %s: %s", state, whose, answer.Body)
+					}
+				}
 			}
 		})
 	}

@@ -16,15 +16,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/generate"
 )
 
 type guarding struct {
-	w      *callerWorld
-	mount  callerMount
-	as     capturedCaller
-	built  callerBuilt
+	w      *callerfixture.CallerWorld
+	mount  callerfixture.CallerMount
+	as     callerfixture.CapturedCaller
+	built  callerfixture.CallerBuilt
 	record string
 	tasks  testserver.TaskWorkflowRig
 	body   map[string]any
@@ -39,33 +40,33 @@ type sideBySideGuard struct {
 	later  func(t *testing.T, g *guarding)
 }
 
-func declaredBodies(mount callerMount) []*generate.Object {
-	if mount.socket {
+func declaredBodies(mount callerfixture.CallerMount) []*generate.Object {
+	if mount.Socket {
 		return nil
 	}
-	if arms := mount.route.Body.Arms; len(arms) > 0 {
+	if arms := mount.Route.Body.Arms; len(arms) > 0 {
 		var bodies []*generate.Object
 		for _, arm := range slices.Sorted(maps.Keys(arms)) {
 			bodies = append(bodies, generate.ObjectOf(reflect.TypeOf(arms[arm])))
 		}
 		return bodies
 	}
-	if body := core.ApiRouteShapeForTest(mount.route).Request; body != nil {
+	if body := core.ApiRouteShapeForTest(mount.Route).Request; body != nil {
 		return []*generate.Object{generate.ObjectOf(reflect.TypeOf(body))}
 	}
 	return nil
 }
 
-func (mount callerMount) unversioned() string {
-	return mount.method + " " + strings.TrimPrefix(strings.TrimPrefix(mount.pattern, "/api/v1"), "/api/v2")
+func callerMountUnversioned(mount callerfixture.CallerMount) string {
+	return mount.Method + " " + strings.TrimPrefix(strings.TrimPrefix(mount.Pattern, "/api/v1"), "/api/v2")
 }
 
-func (rec *sideBySideRecording) guarded(t *testing.T, w *callerWorld, mount callerMount, valid capturedCaller, template generate.Template, build func(t *testing.T) callerBuilt) {
+func (rec *sideBySideRecording) guarded(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, valid callerfixture.CapturedCaller, template generate.Template, build func(t *testing.T) callerfixture.CallerBuilt) {
 	t.Helper()
 	cannot := func(guard, why string) {
 		rec.cannot(mount.Name(), sidebyside.Unmade{Kind: sidebyside.KindGuard, Detail: guard, Reason: why})
 	}
-	if mount.method == http.MethodGet {
+	if mount.Method == http.MethodGet {
 		cannot("", "a read writes nothing")
 		return
 	}
@@ -74,7 +75,7 @@ func (rec *sideBySideRecording) guarded(t *testing.T, w *callerWorld, mount call
 		cannot("", "it declares no member that names a state its caller read")
 		return
 	}
-	at := mount.unversioned()
+	at := callerMountUnversioned(mount)
 	for _, name := range guards {
 		if why := cmp.Or(sideBySideUnguarding[mount.Name()+" "+name], sideBySideUnguarding[at+" "+name]); why != "" {
 			cannot(name, why)
@@ -92,7 +93,7 @@ func (rec *sideBySideRecording) guarded(t *testing.T, w *callerWorld, mount call
 	}
 }
 
-func (rec *sideBySideRecording) guard(t *testing.T, w *callerWorld, mount callerMount, as capturedCaller, name string, guard sideBySideGuard, stale bool, build func(t *testing.T) callerBuilt) {
+func (rec *sideBySideRecording) guard(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, as callerfixture.CapturedCaller, name string, guard sideBySideGuard, stale bool, build func(t *testing.T) callerfixture.CallerBuilt) {
 	t.Helper()
 	rec.kind, rec.detail = sidebyside.KindGuard, name+sidebyside.GuardHeld
 	if stale {
@@ -101,10 +102,10 @@ func (rec *sideBySideRecording) guard(t *testing.T, w *callerWorld, mount caller
 	if guard.caller != "" {
 		as = sideBySideCaller(t, guard.caller)
 	}
-	rec.Setup(as.id)
+	rec.Setup(as.Id)
 	g := &guarding{w: w, mount: mount, as: as, built: build(t)}
-	if strings.HasPrefix(as.id, "personal-") || as.id == "shared" {
-		g.built.send = g.built.send.withBearerActor(w.session)
+	if strings.HasPrefix(as.Id, "personal-") || as.Id == "shared" {
+		g.built.Send = g.built.Send.WithBearerActor(w.Session)
 	}
 	guard.ready(t, g)
 	members := guard.read(t, g)
@@ -128,31 +129,73 @@ func (rec *sideBySideRecording) guard(t *testing.T, w *callerWorld, mount caller
 		}
 		return valid.WithMembers(members)
 	})
-	selected, bound := w.forCaller(t, mount, as)
-	presented := as.present(t, selected, g.built.send.rekeyed(), g.built.target)
-	rec.sends(as.id)
+	selected, bound := w.ForCaller(t, mount, as)
+	presented := as.Present(t, selected, callerSendRekeyed(g.built.Send), g.built.Target)
+	rec.sends(as.Id)
 	selected.Send(t, bound, presented)
 }
 
 // The two halves of a guard differ in one thing: whether another write came between the read and the write.
-// A guard with the read taken out, or with no later write, fails here.
-func TestTheRecorderGuardsAWriteByWhatItJustRead(t *testing.T) {
+// A guard with the read taken out, or with no later write, fails here. The routes are in three tests, each
+// with a world of its own.
+func TestTheRecorderGuardsADocumentOrResultWriteByWhatItJustRead(t *testing.T) {
 	t.Parallel()
 	const (
-		edits, uploads, rebuilds = "POST /api/v2/artifacts/{id}/edits", "POST /api/v2/projects/{key}/artifacts", "POST /api/v1/artifacts/{id}/rebuild"
-		answers, asks            = "POST /api/v1/asks/{id}/answer", "PATCH /api/v1/asks/{id}"
-		moves, comments          = "POST /api/v2/issues/{key}/status-writes", "PUT /api/v2/comments/{id}/body"
-		controllers, retracts    = "PUT /api/v2/projects/{key}/controller", "POST /api/v1/results/{id}/retract"
-		deliveries, unread       = "PUT /api/v2/issues/{key}/plans/{id}", "/unread"
+		edits, uploads, rebuilds     = "POST /api/v2/artifacts/{id}/edits", "POST /api/v2/projects/{key}/artifacts", "POST /api/v1/artifacts/{id}/rebuild"
+		retracts, deliveries, unread = "POST /api/v1/results/{id}/retract", "PUT /api/v2/issues/{key}/plans/{id}", "/unread"
 	)
-	w := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
-	lines, unmade := recordMounts(t, w, []string{edits, uploads, rebuilds, answers, asks, moves, comments, controllers, retracts, deliveries},
-		func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
-			build := w.builds(request(t, w, mount))
+	got := requireGuardsByWhatWasJustRead(t, []string{edits, uploads, rebuilds, retracts, deliveries}, map[string]int{
+		edits + ": precondition.document":   http.StatusConflict,
+		edits + ": precondition.blocks":     http.StatusConflict,
+		edits + ": delete_count":            http.StatusConflict,
+		uploads + ": precondition.document": http.StatusConflict,
+		uploads + ": delete_count":          http.StatusConflict,
+		rebuilds + ": delete_count":         http.StatusConflict,
+	})
+	if why := got[retracts+": "]; why != "it declares no member that names a state its caller read" {
+		t.Errorf("%s: %q, want that it declares no guard", retracts, why)
+	}
+	if why := got[deliveries+unread+": version"]; !strings.HasPrefix(why, "a gap: ") {
+		t.Errorf("%s: its guard with no read says %q, want a gap", deliveries+unread, why)
+	}
+}
+
+func TestTheRecorderGuardsAnAskOrItsAnswerByWhatItJustRead(t *testing.T) {
+	t.Parallel()
+	const answers, asks = "POST /api/v1/asks/{id}/answer", "PATCH /api/v1/asks/{id}"
+	requireGuardsByWhatWasJustRead(t, []string{answers, asks}, map[string]int{
+		asks + ": delete_count":          http.StatusConflict,
+		answers + ": expected_edited_at": http.StatusConflict,
+		answers + ": expected_answer_at": http.StatusConflict,
+	})
+}
+
+func TestTheRecorderGuardsAStatusCommentOrControllerWriteByWhatItJustRead(t *testing.T) {
+	t.Parallel()
+	const (
+		moves, comments = "POST /api/v2/issues/{key}/status-writes", "PUT /api/v2/comments/{id}/body"
+		controllers     = "PUT /api/v2/projects/{key}/controller"
+	)
+	requireGuardsByWhatWasJustRead(t, []string{moves, comments, controllers}, map[string]int{
+		moves + ": expected_sequence": http.StatusConflict,
+		comments + ": If-Match":       http.StatusConflict,
+		controllers + ": revision":    http.StatusOK,
+	})
+}
+
+// requireGuardsByWhatWasJustRead records the guards of mounts in a world of its own. Each guard of refused
+// is answered 2xx held and its status stale. It answers what each guard was answered, or why it is not made.
+func requireGuardsByWhatWasJustRead(t *testing.T, mounts []string, refused map[string]int) map[string]string {
+	t.Helper()
+	const deliveries, unread = "PUT /api/v2/issues/{key}/plans/{id}", "/unread"
+	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	lines, unmade := recordMounts(t, w, mounts,
+		func(t *testing.T, rec *sideBySideRecording, mount callerfixture.CallerMount, request callerfixture.CallerRequest) {
+			build := callerWorldBuilds(w, request(t, w, mount))
 			if mount.Name() == deliveries {
-				mount.pattern += unread
+				mount.Pattern += unread
 			}
-			rec.guarded(t, w, mount, sideBySideCaller(t, "cookie"), sideBySideTemplate(t, build(t).send), build)
+			rec.guarded(t, w, mount, sideBySideCaller(t, "cookie"), sideBySideTemplate(t, build(t).Send), build)
 		})
 	got := map[string]string{}
 	for _, line := range lines {
@@ -163,20 +206,7 @@ func TestTheRecorderGuardsAWriteByWhatItJustRead(t *testing.T) {
 	for _, missing := range unmade {
 		got[missing.Mount+": "+missing.Detail] = missing.Reason
 	}
-	for at, refused := range map[string]int{
-		edits + ": precondition.document":   http.StatusConflict,
-		edits + ": precondition.blocks":     http.StatusConflict,
-		edits + ": delete_count":            http.StatusConflict,
-		uploads + ": precondition.document": http.StatusConflict,
-		uploads + ": delete_count":          http.StatusConflict,
-		rebuilds + ": delete_count":         http.StatusConflict,
-		asks + ": delete_count":             http.StatusConflict,
-		answers + ": expected_edited_at":    http.StatusConflict,
-		answers + ": expected_answer_at":    http.StatusConflict,
-		moves + ": expected_sequence":       http.StatusConflict,
-		comments + ": If-Match":             http.StatusConflict,
-		controllers + ": revision":          http.StatusOK,
-	} {
+	for at, refused := range refused {
 		if held := got[at+sidebyside.GuardHeld]; !strings.HasPrefix(held, "2") {
 			t.Errorf("%s: a write that names what was just read is answered %q, want a 2xx", at, held)
 		}
@@ -184,53 +214,58 @@ func TestTheRecorderGuardsAWriteByWhatItJustRead(t *testing.T) {
 			t.Errorf("%s: a write that names what another write changed is answered %q, want %d", at, stale, refused)
 		}
 	}
-	if why := got[retracts+": "]; why != "it declares no member that names a state its caller read" {
-		t.Errorf("%s: %q, want that it declares no guard", retracts, why)
-	}
-	if why := got[deliveries+unread+": version"]; !strings.HasPrefix(why, "a gap: ") {
-		t.Errorf("%s: its guard with no read says %q, want a gap", deliveries+unread, why)
-	}
+	return got
 }
 
-func TestTheRecorderReadsTheGuardsOfAPlanAndADeploy(t *testing.T) {
+func TestTheRecorderReadsTheGuardsOfAV2PlanAndADeploy(t *testing.T) {
 	t.Parallel()
-	const (
-		plans, plansV1     = "PUT /api/v2/issues/{key}/plans/{id}", "PUT /api/v1/issues/{key}/plans/{id}"
-		deploys, deploysV1 = "POST /api/v2/deploys", "POST /api/v1/deploys"
-		prepared           = "POST /api/v2/issues/{key}/workflow/prepared-pull-check"
-	)
-	requireWriteGuards(t, []string{plans, plansV1, deploys, deploysV1, prepared}, map[string]string{
+	const plans, deploys = "PUT /api/v2/issues/{key}/plans/{id}", "POST /api/v2/deploys"
+	requireWriteGuards(t, []string{plans, deploys}, map[string]string{
 		plans + ": previous_version": "RUN_REPORT_CONFLICT",
 		deploys + ": generation":     "DEPLOY_NOT_NEWEST",
-		deploysV1 + ": generation":   "DEPLOY_NOT_NEWEST",
 	}, map[string]standing{
-		plans + ": generation":            {"source", "owner"},
+		plans + ": generation":          {"source", "owner"},
+		plans + ": version":             {"version", "3"},
+		plans + ": passes_over_version": {"source", "owner"},
+	})
+}
+
+func TestTheRecorderReadsTheGuardsOfAV1PlanAndAPreparedPullCheck(t *testing.T) {
+	t.Parallel()
+	const plansV1, prepared = "PUT /api/v1/issues/{key}/plans/{id}", "POST /api/v2/issues/{key}/workflow/prepared-pull-check"
+	requireWriteGuards(t, []string{plansV1, prepared}, nil, map[string]standing{
 		plansV1 + ": generation":          {"source", "owner"},
-		plans + ": version":               {"version", "3"},
 		plansV1 + ": version":             {"version", "3"},
-		plans + ": passes_over_version":   {"source", "owner"},
 		plansV1 + ": passes_over_version": {"source", "owner"},
 		prepared + ": generation":         {"reason", "plan_mismatch"},
 	})
 }
 
-func TestTheRecorderReadsTheGuardsOfARunAndItsReviews(t *testing.T) {
+func TestTheRecorderReadsTheGuardsOfARunAndItsTasks(t *testing.T) {
 	t.Parallel()
 	const (
-		close, review            = "POST /api/v2/issues/{key}/close", "PUT /api/v2/going-runs/{id}/plan-review"
-		launch, take             = "PUT /api/v2/issues/{key}/runs/{run}/launches/{number}", "POST /api/v2/issues/{key}/tasks/{task}/take"
-		assignments, waits       = "POST /api/v2/session-moves/assign", "PUT /api/v2/issues/{key}/workflow/waits/{id}"
-		continuations, approvals = "PUT /api/v2/issues/{key}/workflow/import/continuation", "POST /api/v2/issues/{key}/parent-approvals"
+		launch, take              = "PUT /api/v2/issues/{key}/runs/{run}/launches/{number}", "POST /api/v2/issues/{key}/tasks/{task}/take"
+		assignments, continuation = "POST /api/v2/session-moves/assign", "PUT /api/v2/issues/{key}/workflow/import/continuation"
 	)
-	requireWriteGuards(t, []string{close, review, launch, take, assignments, waits, continuations, approvals}, map[string]string{
-		close + ": expected_revision":   "CLOSE_REVISION_STALE",
-		review + ": version":            "GOING_PLAN_CHANGED",
+	requireWriteGuards(t, []string{launch, take, assignments, continuation}, map[string]string{
 		launch + ": readiness_revision": "RUN_REPORT_CONFLICT",
 		launch + ": revision":           "RUN_REPORT_CONFLICT",
 		take + ": readiness_revision":   "RUN_REPORT_CONFLICT",
-		continuations + ": generation":  "RUN_REPORT_CONFLICT",
+		continuation + ": generation":   "RUN_REPORT_CONFLICT",
 		assignments + ": generation":    "ALREADY_ACTIONED",
-		waits + ": ask_revision":        "ASK_EDITED",
+	}, nil)
+}
+
+func TestTheRecorderReadsTheGuardsOfTheReviewsOfARun(t *testing.T) {
+	t.Parallel()
+	const (
+		close, review    = "POST /api/v2/issues/{key}/close", "PUT /api/v2/going-runs/{id}/plan-review"
+		waits, approvals = "PUT /api/v2/issues/{key}/workflow/waits/{id}", "POST /api/v2/issues/{key}/parent-approvals"
+	)
+	requireWriteGuards(t, []string{close, review, waits, approvals}, map[string]string{
+		close + ": expected_revision": "CLOSE_REVISION_STALE",
+		review + ": version":          "GOING_PLAN_CHANGED",
+		waits + ": ask_revision":      "ASK_EDITED",
 	}, map[string]standing{
 		approvals + ": spec_version":         {"reviews", "[]"},
 		approvals + ": verification_version": {"reviews", "[]"},
@@ -242,17 +277,17 @@ type standing struct{ member, value string }
 
 func requireWriteGuards(t *testing.T, mounts []string, refusedAs map[string]string, standsAs map[string]standing) {
 	t.Helper()
-	w := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
 	lines, unmade := recordMounts(t, w, mounts,
-		func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
+		func(t *testing.T, rec *sideBySideRecording, mount callerfixture.CallerMount, request callerfixture.CallerRequest) {
 			if mount.Name() == "PUT /api/v2/going-runs/{id}/plan-review" {
 				for _, name := range []string{generate.SignInCookie, generate.SignInIAP} {
-					signIn, _ := w.forCaller(t, mount, capturedCaller{id: name})
-					signIn.handler = rec.Handler(signIn.handler, name)
+					signIn, _ := w.ForCaller(t, mount, callerfixture.CapturedCaller{Id: name})
+					signIn.Handler = rec.Handler(signIn.Handler, name)
 				}
 			}
-			build := w.builds(request(t, w, mount))
-			rec.guarded(t, w, mount, sideBySideCaller(t, "cookie"), sideBySideTemplate(t, build(t).send), build)
+			build := callerWorldBuilds(w, request(t, w, mount))
+			rec.guarded(t, w, mount, sideBySideCaller(t, "cookie"), sideBySideTemplate(t, build(t).Send), build)
 		})
 	got := map[string]int{}
 	codes := map[string]string{}
@@ -311,7 +346,7 @@ func TestTheListNamesTheOptionalPartsOfARequest(t *testing.T) {
 	t.Parallel()
 	const edits, comments, uploads = "POST /api/v1/artifacts/{id}/edits", "GET /api/v2/issues/{key}/comments", "POST /api/v1/projects/{key}/artifacts"
 	optional := map[string][]string{}
-	for _, mount := range callerMounts(t) {
+	for _, mount := range callerfixture.CallerMounts(t) {
 		optional[mount.Name()] = sideBySideOptional(mount)
 	}
 	for mount, parts := range map[string][]string{

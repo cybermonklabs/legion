@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -13,32 +15,12 @@ import (
 // RowSecurityPolicyName is the policy that judges the rows of a request.
 const RowSecurityPolicyName = "dispatch_row_security"
 
-// RowSecurityPolicy describes one RLS policy installed for a relation using source SQL expressions.
-type RowSecurityPolicy struct {
-	Name       string
-	Command    string
-	Permissive bool
-	Roles      []string
-	Using      string
-	WithCheck  string
-}
-
-const (
-	notARequest = "not (select public.dispatch_request_role())"
-	// dispatch_request_role is false for OpenRole, since the functions that ask it hide nothing from that role. So the
-	// policies of a table that is closed to requests name OpenRole as well.
-	neitherRequestRole = "not (select public.dispatch_request_role() or current_user = '" + OpenRole + "')"
-)
+const notARequest = "not (select public.dispatch_request_role())"
 
 // openRolePolicy stands on each table that requests use. PostgreSQL drops a condition that is always true before it
 // plans, so OpenRole keeps every index that the tables' owner has, as long as no restrictive policy reaches it.
 var openRolePolicy = RowSecurityPolicy{Name: "dispatch_open_role", Command: "ALL", Permissive: true,
 	Roles: []string{OpenRole}, Using: "true", WithCheck: "true"}
-
-// closedToRequestsPolicy keeps the rows of a closed table for every other login. Without it row security hides them from a
-// dump too, which then ends without an error and without the rows.
-var closedToRequestsPolicy = RowSecurityPolicy{Name: "dispatch_other_roles", Command: "ALL", Permissive: true,
-	Roles: []string{"public"}, Using: neitherRequestRole}
 
 // rowSecurityPolicies lists every policy of a table whose rows hold their keys in the ordinary columns.
 func rowSecurityPolicies(classes RowSecurityList, name string) ([]RowSecurityPolicy, error) {
@@ -68,27 +50,6 @@ func rowSecurityPolicies(classes RowSecurityList, name string) ([]RowSecurityPol
 		and ("payload" ->> 'login') = (select public.dispatch_viewer_person())`})
 	}
 	return policies, nil
-}
-
-// createSQL renders the policy for one relation, whose name is already quoted.
-func (p RowSecurityPolicy) createSQL(relation string) string {
-	sql := "create policy " + p.Name + " on " + relation
-	if !p.Permissive {
-		sql += " as restrictive"
-	}
-	if p.Command != "ALL" {
-		sql += " for " + p.Command
-	}
-	if !slices.Equal(p.Roles, []string{"public"}) {
-		sql += " to " + strings.Join(p.Roles, ", ")
-	}
-	if p.Using != "" {
-		sql += " using (" + p.Using + ")"
-	}
-	if p.WithCheck != "" {
-		sql += " with check (" + p.WithCheck + ")"
-	}
-	return sql + ";\n"
 }
 
 const fullMemberOfEveryProject = `((select public.dispatch_viewer_open()) and (select public.dispatch_search_sees_every_project()))`
@@ -127,12 +88,22 @@ var contentPolicies = tableStage{
 	AboutOther: "Stored-key policies restrict content while preserving non-request logins.",
 }
 
-// RowSecurityPolicyMigrations renders the policies of the content tables, but for those that ClosedLater leaves open.
+// closedAfterContentPolicies are content tables whose policies stand in a later migration than the files that
+// RowSecurityPolicyMigrations renders. A released file never changes, so a table that a later one closes is named here.
+var closedAfterContentPolicies = []string{
+	"agreements",
+	"podview_metric_cache", "push_deliveries", "push_subscriptions", "request_key_steps", "request_keys",
+	"route_roster_session_projects", "search_term_stats", "search_term_totals", "search_upkeep_counts",
+	"search_upkeep_issues", "session_moves", "session_projects", "session_reached_projects",
+}
+
+// RowSecurityPolicyMigrations renders the policies of the content tables, but for those that ClosedLater leaves open and
+// those of closedAfterContentPolicies.
 func RowSecurityPolicyMigrations() ([]RowSecurityMigration, error) {
 	classes := contentFinalRegistry()
 	policies := map[string]string{}
 	for _, name := range contentSQLTables() {
-		if classes[name].ClosedLater != "" {
+		if classes[name].ClosedLater != "" || slices.Contains(closedAfterContentPolicies, name) {
 			continue
 		}
 		policy, err := rowSecurityPolicySQL(classes, name)
@@ -188,9 +159,9 @@ func RowSecuritySourcePredicate(classes RowSecurityList, name, alias string, vie
 
 func searchRecordPolicies(table string) []RowSecurityPolicy {
 	reader := requestRowViewer
-	reader.Person, reader.Session = "(select public.dispatch_viewer_person())", "(select public.dispatch_viewer_session())"
+	reader.Person, reader.Session, reader.NothingPrivate = "(select public.dispatch_viewer_person())", "(select public.dispatch_viewer_session())", searchNothingPrivate
 	reader.Unfinished = ReadsUnfinished("public.dispatch_viewer_open()", "public.dispatch_viewer_projects()")
-	read := searchRecordPredicate("", reader)
+	read := searchRecordPredicate(table, "", reader)
 	if table == "search_records" {
 		return []RowSecurityPolicy{
 			{Name: "dispatch_search_records_read", Command: "SELECT", Permissive: true, Roles: []string{RequestRole}, Using: read},
@@ -207,25 +178,16 @@ func searchRecordPolicies(table string) []RowSecurityPolicy {
 	}
 }
 
-// RowSecuritySearchPoliciesSQL renders the function that the policies of the stored searches ask, then those policies.
+// RowSecuritySearchPoliciesSQL renders the policies by which a stored search is read.
 func RowSecuritySearchPoliciesSQL() string {
 	tables := []string{"search_opened_hits", "search_records"}
 	var sql strings.Builder
-	sql.WriteString("-- A stored search is read by its maker's rule and by the projects that it was held to.\nset local lock_timeout = '500ms';\n" + lockAtOnce("access exclusive", tables) +
-		`create function public.dispatch_search_sees_every_project() returns boolean
-language sql stable parallel safe security definer
-set search_path = pg_catalog, public, pg_temp
-as $$
-  select public.dispatch_projects_cover_all((select public.dispatch_viewer_projects()))
-$$;
-revoke all on function public.dispatch_search_sees_every_project() from public;
-grant execute on function public.dispatch_search_sees_every_project() to dispatch_app;
-`)
+	sql.WriteString("-- A restricted reader reads its own search without a project filter, as the server's rule of a hit it opened does (searchRecordOfItsMakerSeenSQL), so the note of that hit is not refused.\nset local lock_timeout = '500ms';\n" + lockAtOnce("access exclusive", tables))
 	for _, name := range tables {
-		relation := pgx.Identifier{"public", name}.Sanitize()
-		fmt.Fprintf(&sql, "alter table only %s enable row level security;\n", relation)
 		for _, policy := range searchRecordPolicies(name) {
-			sql.WriteString(policy.createSQL(relation))
+			if policy.Command == "SELECT" || policy.Command == "UPDATE" {
+				fmt.Fprintf(&sql, "alter policy %s on %s using (%s);\n", policy.Name, pgx.Identifier{"public", name}.Sanitize(), policy.Using)
+			}
 		}
 	}
 	return sql.String()

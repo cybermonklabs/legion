@@ -1,4 +1,11 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
+import type {
+  DispatchEvent,
+  Issue,
+  IssueSummary,
+  StatusChangeAnswer,
+  UserState,
+} from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -14,7 +21,6 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
 import { testBoardMoveView } from "../../__tests__/board-move-view";
 import {
   answerBoardReads,
@@ -22,7 +28,6 @@ import {
   installBoardViewport,
   showColumnEnd,
 } from "../../__tests__/board-reads";
-import { controlBar } from "../../__tests__/chips-line";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
@@ -32,6 +37,7 @@ import {
   installIntersectionObserver,
 } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { pick, pickNamed } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -51,14 +57,9 @@ import { boardMoveMutationKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import { backgroundRead, readingAs } from "../../api/read-purpose";
-import type {
-  DispatchEvent,
-  Issue,
-  IssueSummary,
-  StatusChangeAnswer,
-  UserState,
-} from "../../api/types";
 import { pressLive, pressOfWrite } from "../../components/focus-place";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
+import { issueStatuses } from "../../lib/issue-status";
 import { runningAgent } from "../credentials/agent-fixture";
 import { issuePriority } from "../issue/issue-priority";
 import {
@@ -72,9 +73,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { useDialog } from "../shell/useDialog";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { issueStatuses } from "./board-model";
 import { staleBoardMessage, useBoardMoves } from "./board-moves";
 import { IssueBoard } from "./IssueBoard";
 
@@ -688,12 +687,18 @@ test("a board card's opened labels stay open after the card moves to another col
       const old = boardPageQuery("CORE", {}, { status: "todo" }).queryKey;
       const updated = boardPageQuery("CORE", {}, { status: "in_progress" }).queryKey;
       queryClient.setQueryData(old, {
-        pages: [{ items: [], limit: 50, offset: 0, total: 0 }],
+        pages: [{ items: [], limit: 50, offset: 0, total: 0, next: null }],
         pageParams: [0],
       });
       queryClient.setQueryData(updated, {
         pages: [
-          { items: [issue({ labels, status: "in_progress" })], limit: 50, offset: 0, total: 1 },
+          {
+            items: [issue({ labels, status: "in_progress" })],
+            limit: 50,
+            offset: 0,
+            total: 1,
+            next: null,
+          },
         ],
         pageParams: [0],
       });
@@ -1749,6 +1754,8 @@ async function pickIntoP3Lane(others: readonly IssueSummary[], p1 = Promise.reso
       });
       await afterFrameAndTasks();
     },
+    cards: () => articleLabels(lane("3")).map((label) => label?.split(" ")[0]),
+    sent: () => patch.mock.calls.slice(1).map(([key, body]) => [key, body]),
     takenAway: () => {
       taken = true;
     },
@@ -1800,6 +1807,45 @@ for (const order of [
       await board.othersLeave();
       await waitFor(() => expect(board.triggerInP3()).not.toBeNull());
       expect(document.activeElement === board.todoInP3(), `Focus was ${boardFocus()}`).toBe(true);
+    } finally {
+      await board.cleanup();
+    }
+  });
+}
+
+const firstFifty = fullP3Lane.slice(0, 50).map(({ key }) => key);
+
+for (const [who, key, press, rank, order] of [
+  [
+    "the second card",
+    "CORE-101",
+    "K",
+    { before: "CORE-100" },
+    ["CORE-101", "CORE-100", ...firstFifty.slice(2), "CORE-1"],
+  ],
+  [
+    "the first card",
+    "CORE-100",
+    "J",
+    { after: "CORE-101", before: "CORE-102" },
+    ["CORE-101", "CORE-100", ...firstFifty.slice(2), "CORE-1"],
+  ],
+  [
+    "the picked card",
+    "CORE-1",
+    "K",
+    { after: "CORE-148", before: "CORE-149" },
+    [...firstFifty.slice(0, 49), "CORE-1", "CORE-149"],
+  ],
+] as const) {
+  test(`Shift+${press} on ${who} moves it by one place in a lane that draws a picked card behind its first 50 cards`, async () => {
+    const board = await pickIntoP3Lane(fullP3Lane);
+    try {
+      expect(board.cards()).toEqual([...firstFifty, "CORE-1"]);
+      act(() => screen.getByRole("article", { name: new RegExp(`^${key} `) }).focus());
+      await userEvent.setup().keyboard(`{Shift>}${press}{/Shift}`);
+      await waitFor(() => expect(board.sent()).toEqual([[key, { rank }]]));
+      expect(board.cards()).toEqual([...order]);
     } finally {
       await board.cleanup();
     }
@@ -2103,17 +2149,19 @@ test("with lanes on, a card that a refused pick put back stays drawn with the fo
     });
     const back = await controlIn("P0 lane");
     await waitFor(() => expect(back, `Focus was ${boardFocus()}`).toHaveFocus());
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    const reading = () =>
+      new Set(
+        queryClient
+          .getQueryCache()
+          .findAll({ queryKey: boardProjectKey("CORE"), fetchStatus: "fetching" })
+          .map(({ queryKey }) => queryKey[5])
+      );
+    await waitFor(() => expect([...reading()]).toEqual(expect.arrayContaining([0, 3])));
     await act(async () => oldLanes.resolve());
-    await waitFor(() => {
-      const reading = queryClient
-        .getQueryCache()
-        .findAll({ queryKey: boardProjectKey("CORE"), fetchStatus: "fetching" });
-      expect([...new Set(reading.map(({ queryKey }) => queryKey[5]))]).toEqual([0]);
-    });
+    await waitFor(() => expect([...reading()]).toEqual([0]));
     expect(back, `Focus was ${boardFocus()}`).toHaveFocus();
     await act(async () => ownLane.resolve());
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(back, `Focus was ${boardFocus()}`).toHaveFocus();
   } finally {
     cleanup();
@@ -2125,7 +2173,11 @@ type LaneReads = "held" | "answered" | "failed";
 
 async function pickIntoP0Lane(
   status: IssueSummary["status"],
-  reads: { readonly oldLane: LaneReads; readonly newLane: LaneReads }
+  reads: { readonly oldLane: LaneReads; readonly newLane: LaneReads },
+  beforePick?: (read: {
+    readonly client: DispatchQueryClient;
+    readonly fails: () => void;
+  }) => Promise<void>
 ) {
   const low = issue({ key: "CORE-1", priority: 3, rank: "m", status, title: "Picked" });
   const top = issue({ key: "CORE-5", priority: 0, rank: "b", status, title: "Top" });
@@ -2172,6 +2224,10 @@ async function pickIntoP0Lane(
       if (how === "held") await release.promise;
       return server;
     });
+  await beforePick?.({
+    client,
+    fails: () => answersAs({ newLane: "failed", oldLane: "answered" }),
+  });
   act(() => control().focus());
   await user.keyboard("{Enter}0");
   await waitFor(() => expect(cards("P0")).toEqual(["CORE-5", "CORE-1", "CORE-6"]));
@@ -2188,6 +2244,7 @@ async function pickIntoP0Lane(
       patch.mockRestore();
     },
     control,
+    lane,
     async lands() {
       answersAs(reads);
       await act(async () => first.resolve());
@@ -2198,6 +2255,7 @@ async function pickIntoP0Lane(
       await waitFor(() => expect([...new Set(reading())].sort()).toEqual(held));
       expect(cards("P0")).toEqual(["CORE-5", "CORE-1", "CORE-6"]);
     },
+    lanesAnswer: () => act(async () => release.resolve()),
     async laterLands() {
       server = [top, { ...low, ...level(1), last_seq: 3 }, bottom];
       await act(async () => later.resolve({ ...patched, ...level(1), rank: "m", status }));
@@ -2268,6 +2326,54 @@ for (const [oldLane, when] of [
   });
 }
 
+test("the line about a lane that could not be read stays from a pick into that lane until the lane is read", async () => {
+  const line = "Could not load some board columns.";
+  const board = await pickIntoP0Lane(
+    "todo",
+    { newLane: "held", oldLane: "held" },
+    async ({ client, fails }) => {
+      fails();
+      const { queryKey } = boardPageQuery("CORE", {}, { lane: 0, status: "todo" });
+      await act(() => client.invalidateQueries({ queryKey }));
+      await screen.findByText(line);
+    }
+  );
+  try {
+    expect(screen.queryByText(line), "once the card is picked").not.toBeNull();
+    await board.lands();
+    expect(screen.queryByText(line), "once the pick is saved").not.toBeNull();
+    await board.lanesAnswer();
+    await waitFor(() => expect(screen.queryByText(line)).toBeNull());
+  } finally {
+    await board.cleanup();
+  }
+});
+
+test("each lane counts a picked card once while the card stands in the lists of both", async () => {
+  const board = await pickIntoP0Lane("todo", { newLane: "held", oldLane: "held" });
+  const counts = () =>
+    ["P0", "P1", "P2", "P3"].map((name) => {
+      const heading = within(board.lane(name)).getByRole("heading", {
+        name: new RegExp(`^${name}`),
+      });
+      return heading.textContent?.replace(name, "");
+    });
+  try {
+    await board.lands();
+    const held = [0, 3].map((lane) =>
+      board.client
+        .getQueryData<BoardPages>(
+          boardPageQuery("CORE", {}, { lane: lane as 0 | 3, status: "todo" }).queryKey
+        )
+        ?.pages[0]?.items?.some(({ key }) => key === "CORE-1")
+    );
+    expect(held, "the card is kept in both lists").toEqual([true, true]);
+    expect(counts()).toEqual(["3", "0", "0", "0"]);
+  } finally {
+    await board.cleanup();
+  }
+});
+
 test("a card picked into P0 stays there for the keys when the P0 lane is read before the write has landed", async () => {
   const board = await pickIntoP0Lane("todo", { newLane: "answered", oldLane: "answered" });
   try {
@@ -2282,6 +2388,110 @@ test("a card picked into P0 stays there for the keys when the P0 lane is read be
     await waitFor(() => expect(board.cards("P0")).toEqual(["CORE-1", "CORE-5", "CORE-6"]));
   } finally {
     await board.cleanup();
+  }
+});
+
+for (const { press, later, todo, progress, rank } of [
+  {
+    press: "J",
+    later: "CORE-2",
+    todo: ["CORE-1", "CORE-3"],
+    progress: ["CORE-2", "CORE-4"],
+    rank: { after: "CORE-4" },
+  },
+  {
+    press: "L",
+    later: "CORE-2",
+    todo: ["CORE-1", "CORE-3"],
+    progress: ["CORE-2", "CORE-4"],
+    rank: { after: "CORE-4" },
+  },
+  {
+    press: "J",
+    later: "CORE-1",
+    todo: ["CORE-2", "CORE-3"],
+    progress: ["CORE-1", "CORE-4"],
+    rank: { after: "CORE-4" },
+  },
+]) {
+  test(`a refused Shift+${press} on CORE-1 leaves ${later} in the column of its later Shift+L, for the board and for the keys`, async () => {
+    const user = userEvent.setup();
+    const first = Promise.withResolvers<Issue>();
+    const second = Promise.withResolvers<Issue>();
+    const patchIssue = answerIssuePatches()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise);
+    const { cleanup } = renderBoard({}, undefined, keyboardIssues);
+    const moves = async (key: string, letter: string) => {
+      act(() => screen.getByRole("article", { name: new RegExp(`^${key} `) }).focus());
+      await user.keyboard(`{Shift>}${letter}{/Shift}`);
+    };
+    const cards = (name: string) =>
+      articleLabels(screen.getByRole("region", { name })).map((label) => label?.split(" ")[0]);
+    try {
+      await screen.findByRole("article", { name: /^CORE-1 / });
+      await moves("CORE-1", press);
+      await moves(later, "L");
+      await waitFor(() => expect(cards("In progress")).toContain(later));
+      await act(async () => {
+        first.reject(new ApiError(409, { code: "RANK_INPUT", error: "stale" }));
+      });
+      await screen.findByText(staleBoardMessage);
+      expect(cards("Todo")).toEqual(todo);
+      expect(cards("In progress")).toEqual(progress);
+      await moves(later, "J");
+      await act(async () => second.resolve(patched));
+      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(3));
+      expect(patchIssue.mock.calls[2]?.slice(0, 2)).toEqual([later, { rank }]);
+    } finally {
+      second.resolve(patched);
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+}
+
+test("the line about a column that could not be read stays through a move in that column until the column is read", async () => {
+  const line = "Could not load some board columns.";
+  const user = userEvent.setup();
+  const write = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => write.promise);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { cleanup, listIssues } = renderBoard(
+    {},
+    undefined,
+    keyboardIssues,
+    "/projects/CORE",
+    undefined,
+    undefined,
+    client
+  );
+  try {
+    const todo = await screen.findByRole("region", { name: "Todo" });
+    await within(todo).findByRole("article", { name: "CORE-1 Alpha" });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    listIssues.mockImplementationOnce(async () => {
+      throw new ApiError(500, { code: "BROKEN", error: "broken" });
+    });
+    await act(() =>
+      client.invalidateQueries({
+        queryKey: boardPageQuery("CORE", {}, { status: "todo" }).queryKey,
+        exact: true,
+      })
+    );
+    await screen.findByText(line);
+    act(() => within(todo).getByRole("article", { name: "CORE-1 Alpha" }).focus());
+    await user.keyboard("{Shift>}J{/Shift}");
+    await waitFor(() =>
+      expect(articleLabels(todo)).toEqual(["CORE-2 Bravo", "CORE-1 Alpha", "CORE-3 Charlie"])
+    );
+    expect(screen.queryByText(line), "while the move is out").not.toBeNull();
+    await act(async () => write.resolve(patched));
+    await waitFor(() => expect(screen.queryByText(line)).toBeNull());
+  } finally {
+    write.resolve(patched);
+    cleanup();
+    patchIssue.mockRestore();
   }
 });
 
@@ -2889,17 +3099,25 @@ async function openFilters(): Promise<void> {
   }
 }
 
-function bar(): HTMLElement {
-  return controlBar("the Board");
-}
-
 async function pickOption(picker: "Labels", option: string): Promise<void> {
   const user = userEvent.setup();
-  const trigger = screen.getByRole("button", { name: new RegExp(`^${picker}( · \\d+)?$`) });
+  const trigger = screen.getByRole("button", {
+    name: `Filter by ${picker === "Labels" ? "label" : picker}`,
+  });
   if (trigger.getAttribute("aria-expanded") === "false") {
     await user.click(trigger);
   }
   await user.click(await screen.findByRole("option", { name: option }));
+}
+
+async function setFlag(label: string, choice: "Any" | "Only"): Promise<void> {
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: `Filter by ${label.toLowerCase()}` }));
+  await user.click(
+    within(screen.getByRole("listbox", { name: `${label} options` })).getByRole("option", {
+      name: choice,
+    })
+  );
 }
 
 function renderControlRow(
@@ -2926,7 +3144,6 @@ function renderControlRow(
 }
 
 test("Needs you keeps only issues with open asks and lives in the URL", async () => {
-  const user = userEvent.setup();
   const { getMyState, listIssues, view } = renderControlRow([
     issue({ key: "CORE-1", open_asks: 1, title: "Answer me" }),
     issue({ key: "CORE-2", title: "Quiet" }),
@@ -2935,11 +3152,14 @@ test("Needs you keeps only issues with open asks and lives in the URL", async ()
   try {
     await screen.findByText("Answer me");
     await openFilters();
-    await user.click(screen.getByRole("button", { name: "Needs you" }));
+    await setFlag("Needs you", "Only");
+    expect(screen.getByRole("button", { name: "Filter by needs you" }).textContent).toBe(
+      "Needs youOnly"
+    );
     expect(screen.getByText("Answer me")).toBeTruthy();
     expect(screen.queryByText("Quiet")).not.toBeInTheDocument();
     expect(screen.getByTestId("location-search").textContent).toBe("?needs-you=1");
-    await user.click(within(bar()).getByRole("button", { name: "Remove Needs you filter" }));
+    await setFlag("Needs you", "Any");
     expect(screen.getByTestId("location-search").textContent).toBe("");
     expect(await screen.findByText("Quiet")).toBeTruthy();
   } finally {
@@ -2950,7 +3170,6 @@ test("Needs you keeps only issues with open asks and lives in the URL", async ()
 });
 
 test("Unread keeps only issues with events past last_read_seq and lives in the URL", async () => {
-  const user = userEvent.setup();
   const { getMyState, listIssues, view } = renderControlRow(
     [
       issue({ key: "CORE-1", last_seq: 4, title: "Unread" }),
@@ -2965,7 +3184,7 @@ test("Unread keeps only issues with events past last_read_seq and lives in the U
   try {
     await screen.findByRole("link", { name: /CORE-1.*Unread/ });
     await openFilters();
-    await user.click(screen.getByRole("button", { name: "Unread" }));
+    await setFlag("Unread", "Only");
     expect(screen.getByRole("link", { name: /CORE-1.*Unread/ })).toBeTruthy();
     expect(screen.queryByText("Read")).not.toBeInTheDocument();
     expect(screen.getByTestId("location-search").textContent).toBe("?unread=1");
@@ -2976,30 +3195,25 @@ test("Unread keeps only issues with events past last_read_seq and lives in the U
   }
 });
 
-test("Roots only keeps only issues with no parent, counts on the trigger, and lives in the URL", async () => {
-  const user = userEvent.setup();
+test("Roots keeps only issues with no parent, counts on the trigger, and lives in the URL", async () => {
   const { getMyState, listIssues, view } = renderControlRow([
     issue({ key: "CORE-1", title: "Root" }),
     issue({ key: "CORE-2", parent: "CORE-1", title: "Child" }),
   ]);
-  const roots = () => screen.getByRole("button", { name: "Roots only" });
+  const roots = () => screen.getByRole("button", { name: "Filter by roots" });
   try {
     await screen.findByText("Child");
     await openFilters();
-    expect(roots()).toHaveAttribute("aria-pressed", "false");
-    await user.click(roots());
-    expect(roots()).toHaveAttribute("aria-pressed", "true");
+    expect(roots().textContent).toBe("RootsAny");
+    await setFlag("Roots", "Only");
+    expect(roots().textContent).toBe("RootsOnly");
     expect(screen.getByText("Root")).toBeTruthy();
     expect(screen.queryByText("Child")).not.toBeInTheDocument();
     expect(screen.getByTestId("location-search").textContent).toBe("?roots=1");
     expect(screen.getByRole("button", { name: "Filter · 1" })).toBeTruthy();
 
-    await user.click(roots());
-    expect(screen.getByTestId("location-search").textContent).toBe("");
-    expect(await screen.findByText("Child")).toBeTruthy();
-
-    await user.click(roots());
-    await user.click(within(bar()).getByRole("button", { name: "Remove Roots only filter" }));
+    await setFlag("Roots", "Any");
+    expect(roots().textContent).toBe("RootsAny");
     expect(screen.getByTestId("location-search").textContent).toBe("");
     expect(await screen.findByText("Child")).toBeTruthy();
   } finally {
@@ -3009,7 +3223,7 @@ test("Roots only keeps only issues with no parent, counts on the trigger, and li
   }
 });
 
-test("label chips send every selection to the API and retain only AND matches", async () => {
+test("label picks send every selection to the API and retain only AND matches", async () => {
   const { getMyState, listIssues, view } = renderControlRow([
     issue({ key: "CORE-1", labels: ["frontend", "api"], title: "Navigation" }),
     issue({ key: "CORE-2", labels: ["frontend", "docs"], title: "Guidance" }),
@@ -3054,7 +3268,9 @@ test("restores every filter from the URL and writes changes back to it", async (
     await waitFor(() =>
       expect(listIssues).toHaveBeenCalledWith({ label: ["docs"], project: "CORE" })
     );
-    await user.click(screen.getByRole("button", { name: "Labels · 1" }));
+    const labels = screen.getByRole("button", { name: "Filter by label" });
+    expect(labels.textContent).toBe("Labelsdocs");
+    await user.click(labels);
     expect(screen.getByRole("option", { name: "docs" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByTestId("location-search").textContent).toBe("?label=docs");
 
@@ -3069,10 +3285,11 @@ test("restores every filter from the URL and writes changes back to it", async (
     expect(screen.getByTestId("location-search").textContent).toBe(
       "?label=docs&label=frontend&q=guid"
     );
-    await user.click(screen.getByRole("button", { name: "Remove Search: guid filter" }));
+    expect(screen.getByRole("button", { name: "Filter · 3" })).toBeTruthy();
+    await user.clear(screen.getByRole("searchbox", { name: "Search issues" }));
 
     await openFilters();
-    await user.click(screen.getByRole("button", { name: "Labels · 2" }));
+    await user.click(screen.getByRole("button", { name: "Filter by label" }));
     await user.click(screen.getByRole("button", { name: "Clear labels" }));
     expect(screen.getByTestId("location-search").textContent).toBe("");
   } finally {
@@ -3093,21 +3310,22 @@ test("collapses filter controls by default and retains the disclosure preference
     await screen.findByText("Core work");
     const disclosure = screen.getByRole("button", { name: "Filter" });
     expect(disclosure).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("button", { name: "Labels" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Filter by label" })).not.toBeInTheDocument();
 
     await user.click(disclosure);
-    await user.click(screen.getByRole("button", { name: "Needs you" }));
+    await setFlag("Needs you", "Only");
     expect(screen.getByRole("button", { name: "Filter · 1" })).toHaveAttribute(
       "aria-expanded",
       "true"
     );
 
     await user.click(screen.getByRole("button", { name: "Filter · 1" }));
-    await user.click(within(bar()).getByRole("button", { name: "Remove Needs you filter" }));
-    expect(screen.getByRole("button", { name: "Filter" })).toBeTruthy();
     expect(
       window.localStorage.getItem(userPreferenceStorageKey("alice", "project.issue-filters"))
     ).toBe("collapsed");
+    await openFilters();
+    await setFlag("Needs you", "Any");
+    expect(screen.getByRole("button", { name: "Filter" })).toBeTruthy();
   } finally {
     view.unmount();
     getMyState.mockRestore();
@@ -3155,7 +3373,7 @@ test("a panel the stored choice opens as the Board loads takes no focus, and a p
     const trigger = screen.getByRole("button", { name: "Filter · 1" });
     expect(trigger).toHaveAttribute("aria-expanded", "true");
     const panel = screen.getByRole("dialog", { name: "Filter" });
-    expect(within(panel).getByRole("button", { name: "Labels · 1" })).not.toHaveFocus();
+    expect(within(panel).getByRole("button", { name: "Filter by label" })).not.toHaveFocus();
     expect(document.activeElement).toBe(document.body);
     expect(window.localStorage.getItem(PANEL_CHOICE)).toBeNull();
 
@@ -3165,7 +3383,7 @@ test("a panel the stored choice opens as the Board loads takes no focus, and a p
     expect(window.localStorage.getItem(PANEL_CHOICE)).toBe("expanded");
     expect(
       within(screen.getByRole("dialog", { name: "Filter" })).getByRole("button", {
-        name: "Remove Label: bug filter",
+        name: "Filter by label",
       })
     ).toHaveFocus();
   } finally {
@@ -3210,36 +3428,40 @@ test("the trigger's press either way, Escape and a press outside that closes the
 });
 
 // If this test fails because it is brittle, delete it.
-test("a move the reader stopped says it may have been made, not that it failed", async () => {
-  jest.useFakeTimers();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const queryKey = ["issues", "project", "CORE"] as const;
-  queryClient.setQueryData(queryKey, issues);
-  const patchIssue = answerIssuePatches().mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
-  );
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue(issues);
-  const hook = renderMoves(queryClient);
-  try {
-    let moved: Promise<void> | undefined;
-    act(() => {
-      moved = hook.result.current.moveCard("CORE-1", "todo", 1);
-    });
-    await stopTheLateWrite(queryClient);
-    await act(async () => moved);
-    expect(hook.result.current.error).toBe(
-      stoppedWriteNote("the move of CORE-1", "made", {
-        anew: "The board is read again from Dispatch, and moving the card again sends a new move.",
-      })
+test.each(lateEndings)(
+  "a move %s says it may have been made, not that it failed",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryKey = ["issues", "project", "CORE"] as const;
+    queryClient.setQueryData(queryKey, issues);
+    const patchIssue = answerIssuePatches().mockRejectedValue(
+      new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
     );
-  } finally {
-    realClock();
-    hook.unmount();
-    queryClient.clear();
-    patchIssue.mockRestore();
-    listIssues.mockRestore();
+    const listIssues = spyOn(api, "listIssues").mockResolvedValue(issues);
+    const hook = renderMoves(queryClient);
+    try {
+      let moved: Promise<void> | undefined;
+      act(() => {
+        moved = hook.result.current.moveCard("CORE-1", "todo", 1);
+      });
+      await end(queryClient, patchIssue);
+      await act(async () => moved);
+      expect(hook.result.current.error).toBe(
+        stoppedWriteNote("the move of CORE-1", "made", {
+          anew: "The board is read again from Dispatch, and moving the card again sends a new move.",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      hook.unmount();
+      queryClient.clear();
+      patchIssue.mockRestore();
+      listIssues.mockRestore();
+    }
   }
-});
+);
 
 const parentCard = issue({
   key: "CORE-1",
@@ -3414,9 +3636,11 @@ for (const reader of [
         dryRun.resolve(fixtureAnswer("dry-run"));
         await settle();
       });
-      const doneColumn = within(board).getByRole("region", { name: "Done" });
+      const doneColumn = within(board).getByRole("region", { hidden: true, name: "Done" });
       await waitFor(() =>
-        expect(within(doneColumn).getByRole("article", { name: "CORE-1 Parent" })).toBeDefined()
+        expect(
+          within(doneColumn).getByRole("article", { hidden: true, name: "CORE-1 Parent" })
+        ).toBeDefined()
       );
       expect(pressed).not.toBeInTheDocument();
       await afterFrameAndTasks();
@@ -3425,6 +3649,7 @@ for (const reader of [
         "opened another dialog and put the focus on the body": document.body,
         "put the focus on the body": document.body,
         "put the focus on the card's own link": within(doneColumn).getByRole("article", {
+          hidden: true,
           name: "CORE-1 Parent",
         }),
       };
@@ -3766,7 +3991,15 @@ test("board: asking - a list read that fails while the question is open leaves t
   const user = userEvent.setup();
   const statusChanges = answerTheQuestion(() => new Promise<StatusChangeAnswer>(() => {}));
   const patchIssue = patchInFlight();
-  const { cleanup, listIssues, queryClient } = renderBoard({}, true, parentIssues);
+  const { cleanup, listIssues, queryClient } = renderBoard(
+    {},
+    true,
+    parentIssues,
+    undefined,
+    undefined,
+    undefined,
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+  );
   try {
     const shown = await screen.findByRole("region", { name: "Project board" });
     const inFlight = Promise.withResolvers<IssueSummary[]>();

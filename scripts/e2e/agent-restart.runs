@@ -1,0 +1,22 @@
+agent-restart.sh --program omp --case hung-call --run tool-call-hangs --spec-file agent-restart-texts/tool-call-hangs-omp.md
+alone agent-restart.sh --program omp --case hung-call --run daemon-down --spec-file agent-restart-texts/daemon-down-omp.md
+agent-restart.sh --program omp --case hung-call --run model-call-hangs --spec-file agent-restart-texts/model-call-hangs-omp.md
+agent-restart.sh --program omp --case hung-call --run subagent-hangs --spec-file agent-restart-texts/subagent-hangs-omp.md
+agent-restart.sh --program omp --case hung-call --run slow-model --spec-file agent-restart-texts/slow-model-omp.md
+agent-restart.sh --program omp --case hung-call --run own-deadline --spec-file agent-restart-texts/own-deadline-omp.md
+agent-restart.sh --program omp --case hung-call --run slow-subagent --spec-file agent-restart-texts/slow-subagent-omp.md
+alone agent-restart.sh --program omp --case daemon-restart --run daemon-stops --spec-file agent-restart-texts/daemon-stops-omp.md
+alone agent-restart.sh --program omp --case daemon-restart --run daemon-rollout --spec-file agent-restart-texts/daemon-rollout-omp.md
+agent-restart.sh --program omp --case daemon-restart --run daemon-cut --spec-file agent-restart-texts/daemon-cut-omp.md
+agent-restart.sh --program omp --case daemon-restart --run pod-ends --spec-file agent-restart-texts/pod-ends-omp.md
+agent-restart.sh --program claude-code --case hung-call --run tool-call-hangs --spec-file agent-restart-texts/tool-call-hangs.md
+alone agent-restart.sh --program claude-code --case hung-call --run daemon-down --spec-file agent-restart-texts/daemon-down.md
+agent-restart.sh --program claude-code --case hung-call --run model-call-hangs --spec-file agent-restart-texts/model-call-hangs.md
+agent-restart.sh --program claude-code --case hung-call --run subagent-hangs --spec-file agent-restart-texts/subagent-hangs.md
+agent-restart.sh --program claude-code --case hung-call --run slow-model --spec-file agent-restart-texts/slow-model.md
+agent-restart.sh --program claude-code --case hung-call --run own-deadline --spec-file agent-restart-texts/own-deadline.md
+agent-restart.sh --program claude-code --case hung-call --run slow-subagent --spec-file agent-restart-texts/slow-subagent.md
+alone agent-restart.sh --program claude-code --case daemon-restart --run daemon-stops --spec-file agent-restart-texts/daemon-stops.md
+alone agent-restart.sh --program claude-code --case daemon-restart --run daemon-rollout --spec-file agent-restart-texts/daemon-rollout.md
+agent-restart.sh --program claude-code --case daemon-restart --run daemon-cut --spec-file agent-restart-texts/daemon-cut.md
+agent-restart.sh --program claude-code --case daemon-restart --run pod-ends --spec-file agent-restart-texts/pod-ends.md

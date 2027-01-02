@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -205,7 +207,7 @@ new.parties := k.key_parties;`
 			names          []string
 		}{
 			{"from public.asks p where (p.id = t.ask_id)", projectOnly, []string{
-				"answer_agreements", "ask_block_state", "ask_block_texts", "ask_blocks", "ask_followers",
+				"ask_block_state", "ask_block_texts", "ask_blocks", "ask_followers",
 				"ask_rewrites", "push_waits", "user_ask_snooze",
 			}},
 			{"from public.comments p where (p.id = t.comment_id)", projectOnly, []string{
@@ -225,27 +227,30 @@ new.parties := k.key_parties;`
 
 func requireDirectStampProject(t *testing.T, name, migrationStamp, lookup, values string) {
 	t.Helper()
-	stamp, err := RowSecurityClasses.stampSQL(name)
+	// 20261231231143_primary_key_stamp_read renders these classes: a table of one comment has copied its keys only since the
+	// direct posts.
+	classes := beforeDirectPosts(RowSecurityClasses)
+	stamp, err := classes.stampSQL(name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cache, err := newStampSourceCache(RowSecurityClasses, name)
+	cache, err := newStampSourceCache(classes, name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys, err := RowSecurityClasses.keysOfRowFrom(name, false, true, false, false, cache)
+	keys, err := classes.keysOfRowFrom(name, afreshWithCopies{afresh{cache}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(cache.sources) != 1 || len(cache.sources[0].facts) != 1 || cache.sources[0].facts[0].kind != stampHome {
 		t.Fatal("expected exactly one parent home for a direct project assignment")
 	}
-	table, fact := RowSecurityClasses[name], cache.sources[0].facts[0]
+	table, fact := classes[name], cache.sources[0].facts[0]
 	project := stampFactName(fact, "project")
 	onlyParent := "select 0 as place, (" + project + ")::text as project, (" +
 		stampFactName(fact, "owner") + ")::text as owner, (" + stampFactName(fact, "parties") +
 		")::text[] as parties where " + stampFactName(fact, "present")
-	if missing := RowSecurityClasses.missingSource(table.Parents, cache); missing != "" {
+	if missing := classes.missingSource(table.Parents, cache); missing != "" {
 		onlyParent += " union all select 1 as place, ('!')::text as project, (null::text)::text as owner, (null::text[])::text[] as parties where " + missing
 		project = "case when " + missing + " then '!' else " + project + " end"
 	}
@@ -277,15 +282,9 @@ func requireDirectStampProject(t *testing.T, name, migrationStamp, lookup, value
 
 func generatedStatements(t *testing.T) []string {
 	t.Helper()
-	migrations, err := RowSecurityContentMigrations()
-	if err != nil {
-		t.Fatal(err)
-	}
 	var texts []string
-	for _, migration := range migrations {
-		texts = append(texts, migration.Up)
-	}
 	for _, render := range []func() (string, error){
+		RowSecurityContentSQL,
 		RowSecurityDocumentRevisionsSQL,
 		RowSecurityErrorAuthorMarkSQL,
 		func() (string, error) { return RowSecurityIssueNamesSQL(RowSecurityClasses) },
@@ -299,10 +298,22 @@ func generatedStatements(t *testing.T) []string {
 		func() (string, error) { return RowSecurityClasses.stampSQL("workflow_run_launch_seals") },
 		func() (string, error) { return RowSecurityClasses.stampSQL("workflow_run_launches") },
 		func() (string, error) { return RowSecurityClasses.stampSQL("workflow_run_reports") },
-		RowSecurityNodeChangedSQL,
 		RowSecurityLeftToFillSQL,
 		RowSecurityRoleFailedSQL,
 		RowSecurityPrimaryKeyReadSQL,
+		RowSecurityUnseenReadersSQL,
+		checkInRowSecuritySQL,
+		RowSecurityCheckInEventsSQL,
+		RowSecurityInsertPassSQL,
+		RowSecurityDirectPostStampsSQL,
+		RowSecurityDirectPostLookupsSQL,
+		RowSecurityClosedRowsSQL,
+		RowSecurityReplyPreviewsSQL,
+		func() (string, error) {
+			stamp, asks, artifacts, err := RowSecurityAgreementsSQL()
+			return stamp + asks + artifacts, err
+		},
+		RowSecurityMilestoneEventsSQL,
 	} {
 		text, err := render()
 		if err != nil {
@@ -319,6 +330,9 @@ func generatedStatements(t *testing.T) []string {
 			}
 		}
 	}
+	statements = slices.DeleteFunc(statements, func(statement string) bool {
+		return strings.Contains(statement, "answer_agreements_row_security_stamp")
+	})
 	for _, function := range onePlanFunctions {
 		statements = append(statements, "alter function public."+function+onePlanSettings)
 	}

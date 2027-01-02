@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Artifact, Ask, Comment } from "@legion/contracts";
 import { Dialog, DialogPopup } from "@legion/design/ui";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -22,7 +23,6 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
-
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { commentThreadPage } from "../../__tests__/comment-fixture";
@@ -31,7 +31,6 @@ import { sentRequest } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
 import { requireEventReload } from "../../api/event-compatibility";
 import { issueDocumentAsksQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, Ask, Comment } from "../../api/types";
 import { DISCARD_DRAFT_LABEL } from "../conversation/composer-words";
 import { heldSends } from "../conversation/held-sends";
 import { useIssuePageChoice } from "../issue-page/choice";
@@ -48,6 +47,7 @@ import {
 } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
+import { hoverPreviewsOff } from "../refs/ref-preview-card";
 import { DeploymentResilience } from "../shell/DeploymentResilience";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -421,7 +421,7 @@ for (const site of ["Details", "phone review sheet"] as const) {
         const sheet = screen.getByTestId("margin-sheet");
         if (phone) expect(sheet).toHaveAttribute("data-expanded", "true");
         expect(screen.queryByTestId(`margin-comment-${item.id}`)).toBeNull();
-        const outside = screen.getByRole("button", { name: "Outside the margin" });
+        const outside = screen.getByText("Outside the margin");
         if (acted) {
           if (phone) {
             await user.click(screen.getByRole("button", { name: /^Close review panel/ }));
@@ -867,9 +867,11 @@ test("with the list of keys over Details, Escape closes the list alone, the focu
 
     await user.keyboard("?");
     await user.click(screen.getByRole("heading", { name: "Keyboard shortcuts" }));
-    expect(document.activeElement, "a press on the list's text kept the focus").toBe(document.body);
+    expect(document.activeElement, "a press on the list's text took the focus out of it").toBe(
+      list()
+    );
     await user.keyboard("{Escape}");
-    expect(list(), "Escape with the focus on the page left the list open").toBeNull();
+    expect(list(), "Escape with the focus on the list itself left it open").toBeNull();
     expect(details.hasAttribute("hidden"), "that Escape closed Details under the list").toBe(false);
   } finally {
     view.unmount();
@@ -1294,7 +1296,7 @@ interface CloseControls {
   filter?: (block: string) => void;
   replaceHost?: () => void;
   navigate?: NavigateFunction;
-  portalTo?: (host: Element) => void;
+  portalTo?: (host: Element | null) => void;
 }
 
 function FailingMarginRead({ failed }: { failed: boolean }): null {
@@ -1338,9 +1340,14 @@ function CloseHosts({ controls }: { controls: CloseControls }): ReactNode {
         {portal === null
           ? null
           : createPortal(
-              <a href="/issues/CORE-2" onClick={(event) => event.preventDefault()}>
-                Link in the Details portal
-              </a>,
+              <>
+                <a href="/issues/CORE-2" onClick={(event) => event.preventDefault()}>
+                  Link in the Details portal
+                </a>
+                <button onClick={() => setPortal(null)} type="button">
+                  Goes with its press
+                </button>
+              </>,
               portal
             )}
       </MarginSlotProvider>
@@ -1497,6 +1504,7 @@ async function closeFixture(
   const field = within(dialog).getByRole(site === "Thread" ? "textbox" : "button", {
     name: site === "Thread" ? "Reply" : site === "Details" ? "Close" : /^Close review panel/,
   });
+  const firstFocus = document.activeElement;
   act(() => field.focus());
   expect(
     dialog.contains(document.activeElement),
@@ -1508,6 +1516,7 @@ async function closeFixture(
     viewport,
     dialog,
     field,
+    firstFocus,
     opener,
     user,
     restore: () => {
@@ -1587,7 +1596,7 @@ for (const site of ["Review panel", "Thread", "Details"] as const) {
   test(`reader navigation closing ${site} keeps its return`, async () => {
     const fixture = await closeFixture(site);
     try {
-      await fixture.user.click(screen.getByRole("link", { name: "Reader navigation" }));
+      await fixture.user.click(screen.getByText("Reader navigation"));
       expect(
         screen.queryByRole("dialog", { name: site }),
         "reader navigation left the dialog open"
@@ -1827,7 +1836,9 @@ test("Back in a Thread opened by a press on its card's text does not go to a car
 test("closing the Review panel under a Thread opened from its card gives the focus to the panel's own opener", async () => {
   const fixture = await closeFixture("Thread", { pressLeaves: "card" });
   try {
-    await fixture.user.click(screen.getByRole("button", { name: /^Close review panel/ }));
+    await fixture.user.click(
+      screen.getByRole("button", { hidden: true, name: /^Close review panel/ })
+    );
     expect(screen.queryByRole("dialog"), "the panel or its Thread stayed open").toBeNull();
     expect(document.activeElement).toBe(fixture.opener);
   } finally {
@@ -1855,7 +1866,11 @@ for (const site of ["Review panel", "Thread"] as const) {
           "the owner read left the dialog open"
         ).toBeNull()
       );
-      expect(document.activeElement, `the owner read returned ${site}'s focus`).toBe(document.body);
+      await waitFor(() =>
+        expect(document.activeElement, `the owner read returned ${site}'s focus`).toBe(
+          document.body
+        )
+      );
     } finally {
       fixture.restore();
     }
@@ -1870,10 +1885,12 @@ for (const site of ["Review panel", "Thread", "Details"] as const) {
         fixture.field.blur();
         fixture.viewport.resize(site === "Review panel" ? DESKTOP_WIDTH : 900);
       });
-      expect(
-        screen.queryByRole("dialog", { name: site }),
-        "the breakpoint left modal behavior active"
-      ).toBeNull();
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("dialog", { name: site }),
+          "the breakpoint left modal behavior active"
+        ).toBeNull()
+      );
       expect(document.activeElement, `the viewport crossing lost ${site}'s return`).toBe(
         site === "Thread" ? cardButton() : fixture.opener
       );
@@ -1911,6 +1928,71 @@ test("a reader link in Details' portal closes the phone dialog and keeps its ret
   }
 });
 
+test("a reader link in a phone Thread over Details closes both and keeps Details' return", async () => {
+  const fixture = await closeFixture("Thread", { inDetails: true });
+  try {
+    const card = fixture.dialog.querySelector(`[data-margin-item="${comment.id}"]`);
+    if (card === null) throw new Error("the Thread drew no card");
+    act(() => fixture.controls.portalTo?.(card));
+    await fixture.user.click(screen.getByRole("link", { name: "Link in the Details portal" }));
+    expect(
+      screen.queryByRole("dialog", { name: "Thread" }),
+      "the link in the Thread left the Thread open"
+    ).toBeNull();
+    expect(
+      screen.getByTestId("desktop-margin-shell").hidden,
+      "the link in the Thread left Details open over the page it leads to"
+    ).toBe(true);
+    await waitFor(() => expect(document.activeElement).toBe(fixture.opener));
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("a phone Thread over Details keeps the focus when the pressed control goes", async () => {
+  const fixture = await closeFixture("Thread", { inDetails: true });
+  const everywhere = new DOMRect(0, 0, 300, 24);
+  const bounds = spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(everywhere);
+  const rects = spyOn(Element.prototype, "getClientRects").mockReturnValue([
+    everywhere,
+  ] as unknown as DOMRectList);
+  try {
+    const card = fixture.dialog.querySelector(`[data-margin-item="${comment.id}"]`);
+    act(() => fixture.controls.portalTo?.(card));
+    const action = screen.getByRole("button", { name: "Goes with its press" });
+    await fixture.user.click(action);
+    expect(action.isConnected).toBe(false);
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+    expect(fixture.dialog.contains(document.activeElement)).toBe(true);
+  } finally {
+    rects.mockRestore();
+    bounds.mockRestore();
+    fixture.restore();
+  }
+});
+
+for (const inDetails of [true, false]) {
+  test(`a phone Thread over ${inDetails ? "Details" : "the Review panel"} opens with the focus in its reply box`, async () => {
+    const fixture = await closeFixture("Thread", { inDetails });
+    try {
+      expect(fixture.firstFocus).toBe(fixture.field);
+    } finally {
+      fixture.restore();
+    }
+  });
+}
+
+for (const inDetails of [true, false]) {
+  test(`a phone Thread ${inDetails ? "over Details shows no" : "over the Review panel shows the"} preview of a reference under the mouse`, async () => {
+    const fixture = await closeFixture("Thread", { inDetails });
+    try {
+      expect(hoverPreviewsOff(fixture.field)).toBe(inDetails);
+    } finally {
+      fixture.restore();
+    }
+  });
+}
+
 test("the reader's Discard draft closes the phone Thread and keeps its return", async () => {
   const fixture = await closeFixture("Thread", { pressLeaves: "panel" });
   const send = spyOn(api, "createComment").mockRejectedValue(
@@ -1939,7 +2021,9 @@ test("the reader's Discard draft closes the phone Thread and keeps its return", 
 test("the reader's Review panel collapse closes its Thread and keeps its return", async () => {
   const fixture = await closeFixture("Thread");
   try {
-    await fixture.user.click(screen.getByRole("button", { name: /^Close review panel/ }));
+    await fixture.user.click(
+      screen.getByRole("button", { hidden: true, name: /^Close review panel/ })
+    );
     expect(
       screen.queryByRole("dialog", { name: "Thread" }),
       "the review collapse left its Thread open"

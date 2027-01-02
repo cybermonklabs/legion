@@ -1571,6 +1571,9 @@
         "mergeWait": {
           "$ref": "#/definitions/ApiMergeWaitView"
         },
+        "noPlanSelected": {
+          "type": "boolean"
+        },
         "phase": {
           "type": "string"
         },
@@ -1579,6 +1582,9 @@
         },
         "phaseEntryRole": {
           "type": "string"
+        },
+        "plan": {
+          "$ref": "#/definitions/ApiPlanView"
         },
         "podHold": {
           "$ref": "#/definitions/ApiPodHoldView"
@@ -2252,6 +2258,25 @@
         },
         "rounds": {
           "const": 0
+        }
+      },
+      "type": "object"
+    },
+    "ApiPlanView": {
+      "required": [
+        "version",
+        "source"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "document": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer"
         }
       },
       "type": "object"
@@ -2994,6 +3019,12 @@
           },
           "type": "array"
         },
+        "native_nats_urls": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "nats_urls": {
           "items": {
             "type": "string"
@@ -3418,6 +3449,10 @@
         "kind": {
           "type": "string"
         },
+        "lastMovedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
         "mergeWait": {
           "$ref": "#/definitions/ApiMergeWaitView"
         },
@@ -3459,6 +3494,12 @@
         },
         "waitsFor": {
           "$ref": "#/definitions/ApiAgentStepView"
+        },
+        "workerInTurn": {
+          "type": "boolean"
+        },
+        "workerState": {
+          "type": "string"
         }
       },
       "type": "object"
@@ -4075,6 +4116,26 @@
       },
       "type": "object"
     },
+    "RuntimeLauncherConnection": {
+      "required": [
+        "launcherId",
+        "connectionId"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "connectionId": {
+          "type": "string"
+        },
+        "launcherId": {
+          "type": "string"
+        },
+        "preparedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object"
+    },
     "RuntimeLocator": {
       "required": [
         "runtime",
@@ -4091,6 +4152,9 @@
         },
         "outsideTask": {
           "type": "boolean"
+        },
+        "preparedOn": {
+          "$ref": "#/definitions/RuntimeLauncherConnection"
         },
         "runtime": {
           "type": "string"

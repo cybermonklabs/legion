@@ -74,7 +74,7 @@ func TestGoogleTopologyApplyOnARealHub(t *testing.T) {
 	receiverToken := mint(googleReceiver, intakeAudience, signing)
 	apply := func(token string, extra ...string) result {
 		env := append(cleanEnvironment(), googleMetadataSetting(t, token))
-		args := []string{"topology", "apply", "--servers", h.urls[0], "--google-audience", intakeAudience, "--placement-wait", "40s"}
+		args := []string{"topology", "apply", "--set", "one", "--servers", h.urls[0], "--google-audience", intakeAudience, "--placement-wait", "40s"}
 		return runCommand(t, h.bin.infra, append(args, extra...), env, nil)
 	}
 	admin := h.open(t, user("admin")).conn

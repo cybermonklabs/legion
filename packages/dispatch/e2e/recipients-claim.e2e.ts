@@ -280,6 +280,7 @@ test("unfollowing a follower while a role route's holder is unknown says the rou
     );
     await expect(dialog).not.toContainText("will no longer reach them");
   } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
     await alice.close();
   }
 });
@@ -409,6 +410,7 @@ test("a claim that lands while the Inbox is loading reaches the card that mounts
     await expect(claimRow).toContainText("via claim");
   } finally {
     releaseFirst.resolve();
+    await page.unrouteAll({ behavior: "ignoreErrors" });
     await alice.close();
   }
 });

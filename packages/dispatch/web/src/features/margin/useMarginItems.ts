@@ -1,14 +1,3 @@
-import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
-import { type QueryKey, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useMemo, useState } from "react";
-import { useLocation } from "react-router-dom";
-
-import { api } from "../../api/client";
-import { readAfterOwnEdit } from "../../api/corrected-post";
-import { issueAsksQuery, issueCommentsKey, userStateQuery } from "../../api/queries";
-import { useFailedRead } from "../../api/query-client";
-import { useReadAfterGap } from "../../api/read-after-gap";
-import { sameRead } from "../../api/read-purpose";
 import type {
   Actor,
   Anchor,
@@ -19,7 +8,17 @@ import type {
   DecisionEntry,
   DispatchEvent,
   DisplayTree,
-} from "../../api/types";
+} from "@legion/contracts";
+import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
+import { type QueryKey, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useMemo, useState } from "react";
+import { useLocation } from "react-router-dom";
+import { api } from "../../api/client";
+import { readAfterOwnEdit } from "../../api/corrected-post";
+import { issueAsksQuery, issueCommentsKey, userStateQuery } from "../../api/queries";
+import { useFailedRead } from "../../api/query-client";
+import { useReadAfterGap } from "../../api/read-after-gap";
+import { sameRead } from "../../api/read-purpose";
 import { commentWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import { shownEvents } from "../activity/activity-model";
@@ -441,7 +440,7 @@ export function useMarginItems(
     },
     ...freshness,
   });
-  const commentsError = useFailedRead(commentsQueryKey) !== undefined;
+  const commentsError = useFailedRead(commentsQueryKey)?.error;
   const userState = useQuery({ ...userStateQuery(), enabled: owner?.kind === "issue" });
   const dismissed =
     owner?.kind === "issue" ? (userState.data?.[owner.key]?.dismissed ?? NO_PINS) : NO_PINS;
@@ -741,12 +740,9 @@ export function useMarginItems(
   const { actionFailures, editComment, mutateItem, pendingActionIds, retryItem } =
     useMarginCommentActions(owner, commentsQueryKey, comments.data);
 
-  const answeredAskError = answeredAsks.error;
-  const retryAnsweredAsk =
-    answeredAskError === undefined ? undefined : () => answeredAskError.refetch();
-
   return {
     actionFailures,
+    answeredAsksFailure: answeredAsks.failure,
     answeredAsksPending: answeredAsks.pending,
     commentsError,
     commentsFetching: comments.isFetching,
@@ -767,7 +763,6 @@ export function useMarginItems(
     pinnedIds,
     resolvedThreads,
     isClosed: owner?.kind === "document" ? false : undefined,
-    retryAnsweredAsk,
     retryComments: () => comments.refetch(),
     retryItem,
     threads,

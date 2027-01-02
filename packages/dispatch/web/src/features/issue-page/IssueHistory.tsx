@@ -1,3 +1,4 @@
+import type { IssueDetails, UserState } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import {
   replaceEqualDeep,
@@ -15,7 +16,6 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import {
@@ -25,15 +25,14 @@ import {
   issueStepsQuery,
 } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
-import type { IssueDetails, UserState } from "../../api/types";
 import { LoadingLine } from "../../components/LoadingLine";
-import { useReadAgainFocus } from "../../components/read-again-focus";
 import { abortOnReaderAct } from "../../components/reader-acts";
-import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { useLeavingWatch, useRetryHandOff } from "../../hooks/useFocusHandOff";
 import { compareTimestamps } from "../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
 import { useFailedReadLine } from "../conversation/failed-read-line";
+import { useReadAgainFocus } from "../doc/read-again-focus";
 import { nearestScroll } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
@@ -45,7 +44,7 @@ import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { overlaps } from "../shell/viewport-watch";
 import { useStepsCatchUp } from "../steps/steps-catch-up";
 import { issueAsks } from "./agents-only";
-import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
+import { DetailsErrorLine, retryRead } from "./details-error";
 import { ShowMoreWords } from "./details-leaves";
 import type { HandoffFold } from "./HistoryHandoff";
 import { useHandoffBodies } from "./handoff-band";
@@ -97,6 +96,7 @@ function HistoryReadLine({
   if (!neverRead && !failed) return null;
   return (
     <DetailsErrorLine
+      error={read.error}
       failure={read.errorUpdateCount}
       message={neverRead ? unread : notRefreshed}
       onRetry={retryRead(read)}
@@ -268,13 +268,17 @@ export function IssueHistory({
   const drawn = useMemo(() => historyDownTo(days, shownEnd), [days, shownEnd]);
   const pressReads = older && drawn.left <= HISTORY_PAGE;
   const short = asked ? pressReads : end === undefined && older && drawn.left === 0 && !keptBeyond;
-  const [heldFailure, setHeldFailure] = useState<{ failure: number; pages: number }>();
+  const [heldFailure, setHeldFailure] = useState<{
+    error: Error | null;
+    failure: number;
+    pages: number;
+  }>();
   const pagesHeld = log.data?.pages.length ?? 0;
   const pageFailure =
     log.isFetchNextPageError && !log.isFetchingNextPage
       ? heldFailure?.failure === log.errorUpdateCount && heldFailure.pages === pagesHeld
         ? heldFailure
-        : { failure: log.errorUpdateCount, pages: pagesHeld }
+        : { error: log.error, failure: log.errorUpdateCount, pages: pagesHeld }
       : heldFailure !== undefined && log.hasNextPage && pagesHeld <= heldFailure.pages
         ? heldFailure
         : undefined;
@@ -527,7 +531,7 @@ export function IssueHistory({
   const failed = saysFailure ? (
     <div ref={failure} {...listFocus}>
       <DetailsErrorLine
-        error={log.error}
+        error={(pageFailure ?? log).error}
         failure={pageFailure?.failure ?? log.errorUpdateCount}
         message={ANSWER_LINES.history_unreadable}
         onRetry={() => {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
@@ -43,8 +44,10 @@ func renewedList(t *testing.T, change func(*listentry.List)) lists.State {
 	if change != nil {
 		change(&list)
 	}
+	log := stores.Identity{Name: "log-a.v1"}
+	log.Info.Config.Subjects = bus.StreamCapturableSubjects()
 	return lists.State{
-		Session: "ses_a", Log: stores.Identity{Name: "log-a.v1"}, Mailboxes: stores.Identity{Name: "mail-a.v1"},
+		Session: "ses_a", Log: log, Mailboxes: stores.Identity{Name: "mail-a.v1"},
 		Newest:     &mailrules.ListEntry{LogID: "log-a.v1", Number: 90, FirstNumber: 40, WriteID: ownWrite, FirstWrite: firstWrite, Kind: kindList},
 		NewestList: list,
 	}
@@ -55,7 +58,7 @@ func TestEachAnswerHasTheFieldsOfItsStatus(t *testing.T) {
 	shown := &native.SessionList{
 		SessionListBase: native.SessionListBase{LogID: "log-a.v1", ListSeq: 40, Write: firstWrite}, ListID: "list-a",
 		Topics:    at.NewestList.Topics,
-		LeavesOut: leavesOut("ses_a", fullScope, at.NewestList),
+		LeavesOut: leavesOut(at.Session, fullScope, at.Log.Info.Config.Subjects, at.NewestList.Topics),
 		TakenOff:  at.NewestList.TakenOff,
 	}
 	require.NotEmpty(t, shown.LeavesOut, "a topic over all of Dispatch leaves something out")
@@ -119,6 +122,19 @@ func TestEachAnswerHasTheFieldsOfItsStatus(t *testing.T) {
 	}
 }
 
+func TestAnAnswerNamesAsNotStoredWhatItsLogDoesNotStore(t *testing.T) {
+	t.Parallel()
+	const ofALaterBuild, ofThisBuild = "notifications.later.>", "notifications.whatsapp.>"
+	at := renewedList(t, func(l *listentry.List) { l.Topics = []string{ofALaterBuild, ofThisBuild} })
+	at.Log.Info.Config.Subjects = []string{ofALaterBuild}
+	scope := fullScope
+	scope.Member = native.TokenMemberFull
+	require.Equal(t, []native.SessionTopicGap{
+		{Topic: ofALaterBuild, What: []string{"private_projects"}},
+		{Topic: ofThisBuild, What: []string{"not_stored"}},
+	}, listOf(at, scope).LeavesOut)
+}
+
 func TestEachWaitLiesInItsRange(t *testing.T) {
 	const draws = 2000
 	again := func(change func(*lists.TryAgain)) error {
@@ -137,6 +153,10 @@ func TestEachWaitLiesInItsRange(t *testing.T) {
 		{"nothing can be decided now", func() (time.Duration, bool) { return Wait(again(func(*lists.TryAgain) {})) }, RetryMin, RetryMax, false},
 		{"no room for a gap", func() (time.Duration, bool) { return Wait(again(func(e *lists.TryAgain) { e.GapsFull = true })) }, RetryMin, RetryMax, true},
 		{"a crowded sign-in", func() (time.Duration, bool) { return Wait(again(func(e *lists.TryAgain) { e.Crowded = true })) }, SignInRetryMin, SignInRetryMax, false},
+		{"the list is being written", func() (time.Duration, bool) { return Wait(lists.ErrBeingWritten) }, shortRetryMin, shortRetryMax, false},
+		{"somebody else finishes the list", func() (time.Duration, bool) {
+			return Wait(again(func(e *lists.TryAgain) { e.Err = lists.ErrBeingWritten }))
+		}, shortRetryMin, shortRetryMax, false},
 		{"another crowded call", func() (time.Duration, bool) {
 			return Wait(notCrowded(again(func(e *lists.TryAgain) { e.Crowded, e.GapsFull = true, true })))
 		}, RetryMin, RetryMax, true},
@@ -145,7 +165,7 @@ func TestEachWaitLiesInItsRange(t *testing.T) {
 			return time.Duration(resultOf(d, renewedList(t, nil), told{Scope: fullScope}).Later.RetryAfterMs), false
 		}, ms(RetryMin), ms(RetryMax), false},
 		{"a replaced session", func() (time.Duration, bool) {
-			return time.Duration(replacedOf([]string{"ses_b"})["ses_b"].RetryAfterMs), false
+			return time.Duration(wordOf(mailrules.ReplacementDecision{Status: native.SessionReplacedStatusTryAgain}).RetryAfterMs), false
 		}, ms(RetryMin), ms(RetryMax), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -170,8 +190,9 @@ func TestOnlyAnotherWriterMakesACallBeginAnew(t *testing.T) {
 	require.False(t, overtaken(&lists.TryAgain{Why: "the list did not come to rest", Err: lists.ErrChanged}))
 }
 
-func TestAReplacedSessionIsOnlyNamedWhereTheCallNamesOne(t *testing.T) {
-	require.Nil(t, replacedOf(nil))
-	require.Equal(t, map[string]native.SessionReplaced{}, replacedOf([]string{}))
-	require.Equal(t, native.SessionReplacedStatusTryAgain, replacedOf([]string{"ses_b"})["ses_b"].Status)
+func TestOnlyTheWordForAnotherTryNamesATime(t *testing.T) {
+	again := wordOf(mailrules.ReplacementDecision{Status: native.SessionReplacedStatusTryAgain})
+	require.NotZero(t, again.RetryAfterMs)
+	held := mailrules.ReplacementDecision{Status: native.SessionReplacedStatusHeld, By: "ses_b"}
+	require.Equal(t, native.SessionReplaced{Status: native.SessionReplacedStatusHeld, By: "ses_b"}, wordOf(held))
 }

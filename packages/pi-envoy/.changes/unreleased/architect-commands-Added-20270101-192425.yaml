@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The `dispatch` command has `plan register`, `task take` and `issue close` for an architect that has no Legion tool. Each signs its request to the Legion daemon with the key of the agent's own process. A daemon that does not take such a signature yet refuses the request and changes nothing.
+time: 2027-01-01T19:24:26Z
+custom:
+  Issue: INFRA-8609

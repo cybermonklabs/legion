@@ -79,18 +79,22 @@ func TestRouteDeclarationsMarksWhatEachRowDeclares(t *testing.T) {
 	for name, want := range map[string]marks{
 		"POST /api/v2/delivery-rank":                    {noRequestKey: true},
 		"POST /api/v2/projects/{key}/delivery-rank":     {noRequestKey: true},
-		"POST /api/v2/me/capability-checks":             {noRequestKey: true, callerIntrospection: true},
 		"GET /api/v2/openapi":                           {callerIntrospection: true},
 		"GET /api/v2/me/invocations/{id}":               {callerIntrospection: true},
 		"POST /api/v2/issues":                           {},
 		"GET /api/v2/me/inbox":                          {answersAsOf: true},
 		"GET /api/v2/artifacts/{id}":                    {answersAsOf: true},
+		"GET /api/v2/agents/{session_id}/answers":       {answersAsOf: true},
+		"GET /api/v2/artifacts/{id}/versions":           {answersAsOf: true},
 		"POST /api/v2/issues/{key}/lenses":              {releasesRefusals: true},
 		"POST /api/v2/issues/{key}/risks":               {releasesRefusals: true},
 		"POST /api/v2/issues/{key}/constraints":         {releasesRefusals: true},
 		"POST /api/v2/issues/{key}/nodes/{id}/findings": {releasesRefusals: true},
 		"POST /api/v2/issues/{key}/nodes/{id}/pointers": {releasesRefusals: true},
 		"PUT /api/v2/issues/{key}/nodes/{id}/state":     {releasesRefusals: true},
+		"GET /api/v2/issues":                            {answersAsOf: true},
+		"GET /api/v2/issues/{key}":                      {answersAsOf: true},
+		"GET /api/v2/projects/{key}/issues":             {answersAsOf: true},
 	} {
 		have, listed := got[name]
 		if !listed {

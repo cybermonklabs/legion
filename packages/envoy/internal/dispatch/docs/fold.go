@@ -12,6 +12,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -134,29 +135,42 @@ type storedLog struct {
 	oldest     int64
 	marked     bool
 	clients    int64
+	reading    pmdoc.ReadingRecord
 }
 
 func readStoredLog(ctx context.Context, q store.Queryer, room string) (storedLog, error) {
-	return readStoredLogThrough(ctx, q, room, math.MaxInt64)
+	return readStoredLogThrough(ctx, q, room, math.MaxInt64, false)
 }
 
-func readStoredLogThrough(ctx context.Context, q store.Queryer, room string, bound int64) (storedLog, error) {
+func readStoredLogThrough(ctx context.Context, q store.Queryer, room string, bound int64, forEdit bool) (storedLog, error) {
 	var stored storedLog
+	into := []any{&stored.stamp.Version, &stored.stamp.Row, &stored.through, &stored.rows, &stored.bytes, &stored.oldest, &stored.marked,
+		&stored.clients, &stored.generation}
+	reading, totals := "", ""
+	if forEdit {
+		reading = `,
+			k.text_sha256, coalesce(k.schema_digest, ''), coalesce(k.renderer_version, 0),
+			coalesce(k.elements, 0), coalesce(k.nodes, 0), coalesce(k.cells, 0)`
+		totals = `
+		left join document_version_totals k on k.artifact_id = $1 and k.doc_update_version = s.version
+			and k.history_generation = ` + historyGenerationSQL
+		into = append(into, &stored.reading.TextSHA256, &stored.reading.SchemaDigest, &stored.reading.RendererVersion,
+			&stored.reading.Elements, &stored.reading.Nodes, &stored.reading.Cells)
+	}
 	if err := q.QueryRow(ctx, `
 		select s.version, s.row_xmin, least(s.version, $2::bigint), r.updates, r.bytes,
 			coalesce((select min(version) from doc_updates where artifact_id = $1), 0),
 			exists (select 1 from doc_guarded_ranges g where g.artifact_id = $1 and g.version <= least(s.version, $2::bigint)),
 			(select count(*) from doc_retired_clients c where c.artifact_id = $1) +
 				(select count(*) from doc_refused_clients c where c.artifact_id = $1),
-			`+historyGenerationSQL+`
+			`+historyGenerationSQL+reading+`
 		from (`+documentStampSQL+`
-		) s
+		) s`+totals+`
 		cross join lateral (
 			select count(*) as updates, coalesce(sum(octet_length(d.update)), 0)::bigint as bytes
 			from doc_updates d where d.artifact_id = $1 and d.version <= least(s.version, $2::bigint)
 		) r
-	`, room, bound).Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.through, &stored.rows, &stored.bytes, &stored.oldest, &stored.marked,
-		&stored.clients, &stored.generation); err != nil {
+	`, room, bound).Scan(into...); err != nil {
 		return storedLog{}, fmt.Errorf("read the document's stored updates: %w", err)
 	}
 	return stored, nil
@@ -223,6 +237,9 @@ func fold(ctx context.Context, updates updateSource, maxPending int) (state []by
 		return nil, nil, nil, err
 	case seen <= 1:
 		return first, nil, nil, nil
+	}
+	if needsDecodeCapCheck(doc) {
+		doc = joinedCopy(doc, needsDecodeCapCheck, documentCopyOptions(maxPending)...)
 	}
 	state = crdt.EncodeStateAsUpdateV1(doc, nil)
 	made := doc.StateVector()
@@ -311,6 +328,8 @@ type LoadedDocument struct {
 	Doc        *crdt.Doc
 	Stamp      DocumentStamp
 	Generation int64
+
+	reading pmdoc.ReadingRecord
 }
 
 func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
@@ -319,7 +338,7 @@ func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocu
 
 func (p *PgVersioned) loadDocumentThrough(ctx context.Context, room string, end func(context.Context, pgx.Tx) (int64, error)) (LoadedDocument, error) {
 	var doc *crdt.Doc
-	stored, err := p.loadStored(ctx, room, end, refuseUncutRows, func(ctx context.Context, through persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+	stored, err := p.loadStored(ctx, room, end, false, refuseUncutRows, func(ctx context.Context, through persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		doc, err = documentThrough(ctx, p.logger, room, through, updates, p.maxPendingItems)
 		if err != nil || doc == nil {
 			return err
@@ -332,13 +351,15 @@ func (p *PgVersioned) loadDocumentThrough(ctx context.Context, room string, end 
 	return LoadedDocument{Doc: doc, Stamp: stored.stamp, Generation: stored.generation}, nil
 }
 
-// LoadForEdit decodes the stored history into the document an edit can own, with the head and
-// history generation of the same read. A nil document asks the caller to use LoadRoom instead.
-// The document can retain run boundaries between rows; a write that crosses the decode-cap
-// bound must be judged on the folded history with its operation updates replayed.
+// LoadForEdit decodes the stored history into the document an edit can own, with the head, the
+// history generation and the record of its reading of the same read. A nil document asks the caller
+// to use LoadRoom instead.
+// The document can retain run boundaries between rows. Where it then holds too many items for an
+// edit, LoadForEdit answers a clone that joins them. A write that crosses the decode-cap bound is
+// judged on such a clone too.
 func (p *PgVersioned) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
 	var doc *crdt.Doc
-	stored, err := p.loadStored(ctx, room, nil, refuseUncutRows, func(ctx context.Context, _ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+	stored, err := p.loadStored(ctx, room, nil, true, refuseUncutRows, func(ctx context.Context, _ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		if cuts != nil {
 			return nil
 		}
@@ -348,7 +369,7 @@ func (p *PgVersioned) LoadForEdit(ctx context.Context, room string, client crdt.
 	if err != nil {
 		return LoadedDocument{}, err
 	}
-	return LoadedDocument{Doc: doc, Stamp: stored.stamp, Generation: stored.generation}, nil
+	return LoadedDocument{Doc: doc, Stamp: stored.stamp, Generation: stored.generation, reading: stored.reading}, nil
 }
 
 func editDocument(ctx context.Context, updates updateSource, client crdt.ClientID, maxItems int) (*crdt.Doc, error) {
@@ -364,7 +385,12 @@ func editDocument(ctx context.Context, updates updateSource, client crdt.ClientI
 		return nil, nil
 	case err != nil:
 		return nil, err
-	case !eligibleEditDocument(doc, maxItems):
+	}
+	tooMany := func(doc *crdt.Doc) bool { return doc.StructCount() > maxItems }
+	if !parks(doc) && tooMany(doc) {
+		doc = joinedCopy(doc, tooMany, forkOptions(doc.ClientID())...)
+	}
+	if !eligibleEditDocument(doc, maxItems) {
 		return nil, nil
 	}
 	return doc, nil

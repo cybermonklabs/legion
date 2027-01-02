@@ -6,7 +6,8 @@
 # must fail: TestTopologyInputsRefusesAMalformedReaderRow/durable-empty
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -822,8 +822,5 @@
+@@ -829,9 +829,6 @@
+ 	in.EdgeMachines = slices.Clone(edgeMachines)
  	for _, r := range readers {
  		reader := Reader{Stream: r.Stream, Durable: r.Consumer.Config.Durable}
 -		if err := checkReader(reader); err != nil {

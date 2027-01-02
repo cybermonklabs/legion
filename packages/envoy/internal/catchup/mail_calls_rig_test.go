@@ -95,6 +95,17 @@ func (b *mailboxes) Entry(_ context.Context, _ stores.Identity, session string, 
 	return copies.Entry{}, chains.Absent, nil
 }
 
+func (b *mailboxes) Entries(ctx context.Context, mailbox stores.Identity, wanted []chains.Wanted) ([]chains.Reading, error) {
+	read := make([]chains.Reading, len(wanted))
+	for i, each := range wanted {
+		var err error
+		if read[i].Entry, read[i].Found, err = b.Entry(ctx, mailbox, each.Session, each.Seq); err != nil {
+			return nil, err
+		}
+	}
+	return read, nil
+}
+
 func (b *mailboxes) saysNothing(silent bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -370,7 +381,9 @@ func (h *mailHub) startOtherLeader(stream string, leads *atomic.Bool, says func(
 		read := reads[msg.Subject]
 		answer, err := h.admin.Request(read, msg.Data, 5*time.Second)
 		if err != nil {
-			t.Errorf("ask the leader for %s: %v", read, err)
+			if t.Context().Err() == nil {
+				t.Errorf("ask the leader for %s: %v", read, err)
+			}
 			return
 		}
 		body := answer.Data

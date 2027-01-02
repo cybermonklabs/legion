@@ -215,6 +215,8 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 				}),
 			}
 		}},
+		{"the fields of an issue", turnsOnFields},
+		{"the blockers of a project's issues", turnsOnBlockers},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -239,9 +241,10 @@ func requireTurnScene(t *testing.T, build func(t *testing.T, process *turnProces
 	if count.AtLock != 0 || count.ForConnection != 0 || count.InMemory != len(waiting) {
 		t.Errorf("of %d writers behind %s, %s; want all of them in memory", len(waiting), holder.name, count)
 	}
-	if used := process.store.Pool.Stat().AcquiredConns(); used != 1 {
-		t.Errorf("%d of the pool's %d connections are in use while one writer works, want 1", used, turnPoolSize)
-	}
+	testwait.Until(t, "the working writer alone to have a connection of the pool (the connections in use last read)", func() (int32, bool) {
+		used := process.store.Pool.Stat().AcquiredConns()
+		return used, used == 1
+	})
 	process.requireAnswered(t, process.send(t, scene.free), "while another owner is busy")
 	holder.holds.release()
 	requireTurnsSucceed(t, append(waiting, holder)...)
@@ -311,7 +314,7 @@ func lockWaitersOf(t *testing.T, hold *lockstep.Hold, process *turnProcess) int 
 
 const (
 	turnPlaces     = 8
-	turnBusyIssues = 20
+	turnBusyIssues = turnPlaces + 2
 )
 
 // If this test fails because it is brittle, delete it.

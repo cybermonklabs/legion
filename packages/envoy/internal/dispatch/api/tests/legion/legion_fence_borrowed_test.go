@@ -21,11 +21,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -34,9 +37,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -60,10 +65,6 @@ func borrowedOperations(prefix string, scene apitest.DelegationScene) []apitest.
 	}
 	result := apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"observed": "The computation answers without recording."})
 	delete(result, "role")
-	if prefix == "/api/v2" {
-		operations = append(operations, apitest.DelegationOperation{Name: "capability check", Method: http.MethodPost, Path: prefix + "/me/capability-checks",
-			Kind: "capability", Body: map[string]any{"command": "dispatch_comment", "targets": map[string]any{"issue": scene.Issue}}})
-	}
 	return append(operations,
 		apitest.DelegationOperation{Name: "markdown round trip", Method: http.MethodPost, Path: prefix + markdown,
 			Kind: "markdown", Body: map[string]any{"markdown": "A **text** answer."}},
@@ -79,22 +80,29 @@ func borrowedOperations(prefix string, scene apitest.DelegationScene) []apitest.
 			Kind: "dry-run", Body: result})
 }
 
-func borrowedScene(t *testing.T, rig *testserver.DelegationAPIRig, project apitest.ProjectFixture, operation string) apitest.DelegationScene {
+func borrowedOperation(t *testing.T, rig *testserver.DelegationAPIRig, project apitest.ProjectFixture, prefix string, index int) apitest.DelegationOperation {
 	t.Helper()
-	scene := rig.Scene(t, project)
-	if operation == "result dry run" {
+	named := func(scene apitest.DelegationScene) apitest.DelegationOperation {
+		return borrowedOperations(prefix, scene)[index]
+	}
+	scene := rig.OperationScene(t, project, named)
+	operation := named(scene)
+	if operation.Name == "result dry run" {
 		apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+project.Issue, "verification.md", apitest.TwoChecks)
 	}
-	if operation == "project delivery rank" {
+	if operation.Name == "project delivery rank" {
 		apitest.StoreRankOrder(t, rig.Database, project.Key, "board_rank_alone")
 	}
-	if operation == "own conversation follow-up" {
+	if operation.Name == "own conversation follow-up" {
 		first := apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/messages/"+scene.Conversation+"/reply", map[string]any{
 			"actor": model.Actor{Kind: "session", ID: rig.Subject}, "attempt": 1, "body": "The subject's first answer.",
 		})
 		apitest.RequireDelegationStatus(t, "the first answer before the follow-up", first, http.StatusCreated)
 	}
-	return scene
+	if scene.Mentioned != "" || scene.Delivered != "" || scene.Conversation != "" {
+		testserver.AwaitRelayAndOutboxIdle(t, rig.Database)
+	}
+	return operation
 }
 
 func borrowedOperationAnswer(t *testing.T, rig *testserver.DelegationAPIRig, operation apitest.DelegationOperation, response *httptest.ResponseRecorder) {
@@ -121,29 +129,9 @@ func borrowedOperationAnswer(t *testing.T, rig *testserver.DelegationAPIRig, ope
 		if answer.Outcome == "" {
 			t.Fatalf("related computation has no outcome: %s", response.Body.String())
 		}
-	case "capability":
-		if answer := apitest.DecodeBody[struct {
-			Decision string `json:"decision"`
-		}](t, response); answer.Decision != "allowed" {
-			t.Fatalf("the check of a comment answered %s, want it allowed", response.Body.String())
-		}
 	case "rank":
 		issue := operation.Body["starting"].([]string)[0]
-		type band struct {
-			Band     string   `json:"band"`
-			Returned []string `json:"returned"`
-			Starting []string `json:"starting"`
-		}
-		answer := apitest.DecodeBody[struct {
-			Project string    `json:"project"`
-			Setting string    `json:"rank_order"`
-			Bands   []band    `json:"bands"`
-			ReadAt  time.Time `json:"read_at"`
-		}](t, response)
-		want := []band{{Band: "all", Returned: []string{}, Starting: []string{issue}}}
-		if answer.Project != "ACME" || answer.Setting != "board_rank_alone" || answer.ReadAt.IsZero() || !reflect.DeepEqual(answer.Bands, want) {
-			t.Fatalf("rank answer %s, want project ACME, board_rank_alone, bands %+v and snapshot time", response.Body.String(), want)
-		}
+		testserver.RequireDeliveryRank(t, response, "ACME", []issueswire.RankBand{{Band: deliveryrank.All, Returned: []string{}, Starting: []string{issue}}})
 	case "rank-order":
 		answer := apitest.DecodeBody[issues.DeliveryRankOrderForTest](t, response)
 		issue := operation.Body["issues"].([]string)[0]
@@ -164,7 +152,7 @@ func borrowedRouteInventory(t *testing.T) {
 	t.Helper()
 	mounted, covered := map[string]bool{}, map[string]bool{}
 	mux := http.NewServeMux()
-	for _, route := range apptest.ReadOnlyTable() {
+	for _, route := range core.RoutesAndEntries(apptest.ReadOnlyTable()) {
 		if route.Method == http.MethodGet || !core.AdmitsDelegationForTest(core.ApiRoutePolicyForTest(route), route.Method) {
 			continue
 		}
@@ -314,28 +302,26 @@ func TestABorrowedTokensWriteIsTheDaemons(t *testing.T) {
 					borrowedRaise(t, shared, 2)
 					key := fmt.Sprintf("borrowed-%s-%d", version, index)
 					rig := delegationSecondSubject(t, shared, key, ciphertest.DelegationAccount)
-					scene := borrowedScene(t, rig, project, template.Name)
-					operation := borrowedOperations("/api/"+version, scene)[index]
+					operation := borrowedOperation(t, rig, project, "/api/"+version, index)
 					borrowedTie(t, rig, false)
-					for _, row := range []struct{ name, epoch, code string }{
-						{"below", "ACME/1", contracts.StaleEpochCode},
-						{"missing", "", contracts.StaleEpochCode},
-						{"above", "ACME/3", contracts.EpochNotRaisedCode},
+					before := borrowedSnapshot(t, rig)
+					for _, row := range []struct {
+						name, epoch string
+						code        apicode.Code
+					}{
+						{"below", "ACME/1", apicode.StaleEpoch},
+						{"missing", "", apicode.StaleEpoch},
+						{"above", "ACME/3", apicode.EpochNotRaised},
+						{"malformed", "ACME-2", apicode.EpochInput},
 					} {
 						t.Run(row.name, func(t *testing.T) {
-							borrowedTie(t, rig, false)
-							before := borrowedSnapshot(t, rig)
 							response := rig.Serve(borrowedRequest(t, rig, operation, row.epoch, key+"-"+row.name))
-							borrowedUnchanged(t, rig, before)
 							borrowedTie(t, rig, false)
-							requireFenceRefusal(t, operation.Name, response, http.StatusConflict, row.code, "")
+							requireFenceRefusal(t, operation.Name, response, row.code.Status(), row.code.Name(), "")
 						})
 					}
+					borrowedUnchanged(t, rig, before)
 					t.Run("at the fence after refusal", func(t *testing.T) {
-						var before map[string]string
-						if operation.Event == "" {
-							before = borrowedSnapshot(t, rig)
-						}
 						response := rig.Serve(borrowedRequest(t, rig, operation, "ACME/2", key+"-below"))
 						borrowedOperationAnswer(t, rig, operation, response)
 						borrowedTie(t, rig, true)
@@ -346,8 +332,7 @@ func TestABorrowedTokensWriteIsTheDaemons(t *testing.T) {
 					t.Run("fence zero without a header", func(t *testing.T) {
 						apitest.SeedExec(t, rig.Database, "restore the fence to zero", `delete from legion_fences where project_key = 'ACME'`)
 						fresh := delegationSecondSubject(t, shared, key+"-zero", ciphertest.DelegationAccount)
-						scene := borrowedScene(t, fresh, project, template.Name)
-						operation := borrowedOperations("/api/"+version, scene)[index]
+						operation := borrowedOperation(t, fresh, project, "/api/"+version, index)
 						borrowedTie(t, fresh, false)
 						var before map[string]string
 						if operation.Event == "" {
@@ -410,7 +395,7 @@ func TestAReadWithABorrowedTokenRecordsItsSession(t *testing.T) {
 
 func TestABorrowedTokenRaisesNoFence(t *testing.T) {
 	t.Parallel()
-	for _, gate := range []string{"the raise gate", "an outer permission layer"} {
+	for _, gate := range []string{"the raise gate", "the delegation policy refuses the route first"} {
 		t.Run(gate, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewDelegationAPIRig(t)
@@ -424,7 +409,7 @@ func TestABorrowedTokenRaisesNoFence(t *testing.T) {
 			state := borrowedSnapshot(t, rig)
 			request := borrowedRequest(t, rig, apitest.DelegationOperation{Method: http.MethodPut, Path: "/api/v2/projects/ACME/legion/fence", Body: map[string]any{"epoch": 3}}, "ACME/2", "borrowed-raise")
 			response := httptest.NewRecorder()
-			if gate == "an outer permission layer" {
+			if gate == "the delegation policy refuses the route first" {
 				rig.Handler.ServeHTTP(response, request)
 			} else {
 				found := false
@@ -449,7 +434,7 @@ func TestABorrowedTokenRaisesNoFence(t *testing.T) {
 			}
 			borrowedUnchanged(t, rig, state)
 			borrowedTie(t, rig, false)
-			if gate == "an outer permission layer" {
+			if gate == "the delegation policy refuses the route first" {
 				requireDelegationRefusal(t, "a borrowed token's raise", response)
 			} else {
 				requireFenceRefusal(t, "a borrowed token admitted by the outer delegation layer", response, http.StatusForbidden, "FENCE_WRITER", "")
@@ -579,7 +564,7 @@ func TestARaiseOvertakesABorrowedTokensWrite(t *testing.T) {
 					t.Fatal(err)
 				}
 				if point.name == beforeTie {
-					_, err = hold.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1), hashtext($2::text))`, store.SessionOwnerLock, rig.Person)
+					_, err = advisorystore.LockSessionOwners([]string{rig.Person}).Exec(t.Context(), hold)
 				} else {
 					err = rig.Deps.Events.LockOwners(t.Context(), hold, model.Event{IssueKey: &project.Issue})
 				}
@@ -763,8 +748,7 @@ func TestABorrowedTokenRevokedWhileTheSessionsRecordWaits(t *testing.T) {
 				if err := hold.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&holder); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := hold.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1), hashtext($2::text))`,
-					store.SessionOwnerLock, rig.Person); err != nil {
+				if _, err := advisorystore.LockSessionOwners([]string{rig.Person}).Exec(t.Context(), hold); err != nil {
 					t.Fatal(err)
 				}
 				observed, spent := testserver.AuthCounts(t, registry), testserver.AuthSum(t, registry, core.AuthBrokerTokenForTest)
@@ -777,7 +761,7 @@ func TestABorrowedTokenRevokedWhileTheSessionsRecordWaits(t *testing.T) {
 				waits := time.Now()
 				switch change {
 				case "revoked":
-					form := url.Values{"token": {rig.Token}, "client_id": {ciphertoken.ExchangeClientID}}
+					form := url.Values{"token": {rig.Token}, "client_id": {cipheroauth.ExchangeClientID}}
 					request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, fixture.URL+"/v1/oauth/revoke", strings.NewReader(form.Encode()))
 					if err != nil {
 						t.Fatal(err)

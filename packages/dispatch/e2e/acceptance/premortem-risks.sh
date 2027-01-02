@@ -209,7 +209,7 @@ for block in "$requirement" "$check1" "$check2" "$check3"; do
 done
 
 
-send POST "/api/v1/issues/$key/lenses" "$(jq -cn --arg on "$spec" --argjson a "$(actor)" '{on: $on, kind: "pre-mortem", actor: $a}')"
+send POST "/api/v2/issues/$key/lenses" "$(jq -cn --arg on "$spec" --argjson a "$(actor)" '{on: $on, kind: "pre-mortem", actor: $a}')"
 want_status 201 P1 "invoke a pre-mortem on the spec"
 lens="$(jq -er '.address' "$work/body")" || fail P1 "invoke a pre-mortem on the spec" "no address: $(body)"
 readonly lens
@@ -312,7 +312,7 @@ expect P3 "the unpointed constraint shows no requirement" '[]' \
   '[.edges[] | select(.kind == "constrained_by") | .node.ref]'
 
 
-send GET /api/v2/block-schema
+send GET /api/v2/schema
 want_status 200 P4 "read the block schema"
 readonly block_attributes='[.types[] | .name as $t | (.attributes // {}) | to_entries[] | select(.value.kind == "block[]") | "\($t).\(.key)"]'
 expect P4 "the schema read finds the block[] attribute serves on check, so it can see one" true \
@@ -321,7 +321,7 @@ expect P4 "no block type declares a block[] attribute named prevented_by or cons
   "$block_attributes | map(select(endswith(\".prevented_by\") or endswith(\".constrained_by\")))"
 
 
-send POST "/api/v1/issues/$key/lenses" "$(jq -cn --arg on "$spec" --argjson a "$(actor)" '{on: $on, kind: "inversion", actor: $a}')"
+send POST "/api/v2/issues/$key/lenses" "$(jq -cn --arg on "$spec" --argjson a "$(actor)" '{on: $on, kind: "inversion", actor: $a}')"
 want_status 201 P5 "invoke an inversion on the spec"
 inversion="$(jq -er '.address' "$work/body")" || fail P5 "invoke an inversion on the spec" "no address: $(body)"
 readonly inversion

@@ -26,11 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
-
-type ordinaryGradeRoundTrip func(*http.Request) (*http.Response, error)
-
-func (f ordinaryGradeRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // The configured broker admits an installation from GitHub facts read through its own App, reads
 // the roster's tip under the budget, takes the pending grade from its own producer records and
@@ -113,7 +110,7 @@ func TestOrdinaryGradeConfiguredObservation(t *testing.T) {
 	var notFound atomic.Pointer[string]
 	activityRow := map[string]any{"id": 100, "ref": "refs/heads/sample", "before": install.Push.Before, "after": after,
 		"activity_type": "branch_creation", "timestamp": install.Push.Timestamp}
-	transport := ordinaryGradeRoundTrip(func(r *http.Request) (*http.Response, error) {
+	transport := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Scheme != "https" || r.URL.Host != "api.github.com" {
 			return nil, fmt.Errorf("unexpected provider %s://%s", r.URL.Scheme, r.URL.Host)
 		}

@@ -23,9 +23,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
@@ -308,14 +308,14 @@ func TestListIssueSubscribersAnswersACredentialThatSeesTheProject(t *testing.T) 
 		code := hidden.code.Name()
 		missing := apitest.AgentRequest(t, handler, http.MethodGet, hidden.missing, nil, "agent-token")
 		hold(hidden.missing, missing)
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, missing); missing.Code != http.StatusNotFound || refusal.Code != code {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, missing); missing.Code != http.StatusNotFound || refusal.Code != code {
 			t.Fatalf("the shared token reads %s: status=%d body=%s, want 404 %s", hidden.missing, missing.Code, missing.Body.String(), code)
 		}
 		for name, token := range map[string]string{"the shared token": "agent-token", "a personal token listing no project": scopeless} {
 			before := readsSoFar()
 			refused := apitest.AgentRequest(t, handler, http.MethodGet, hidden.target, nil, token)
 			hold(hidden.target, refused)
-			if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, refused); refused.Code != http.StatusNotFound || refusal.Code != code {
+			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refused.Code != http.StatusNotFound || refusal.Code != code {
 				t.Fatalf("%s reads %s: status=%d body=%s, want 404 %s, the answer of an object that does not exist",
 					name, hidden.target, refused.Code, refused.Body.String(), code)
 			}
@@ -331,13 +331,13 @@ func TestListIssueSubscribersAnswersACredentialThatSeesTheProject(t *testing.T) 
 	} {
 		owner := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 		hold(target, owner)
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, owner); owner.Code != http.StatusBadRequest || refusal.Code != apicode.ArtifactLinked.Name() {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, owner); owner.Code != http.StatusBadRequest || refusal.Code != apicode.ArtifactLinked.Name() {
 			t.Fatalf("the private project's owner reads %s: status=%d body=%s, want 400 ARTIFACT_LINKED", target, owner.Code, owner.Body.String())
 		}
 		for name, token := range map[string]string{"the shared token": "agent-token", "a personal token listing no project": scopeless} {
 			refused := apitest.AgentRequest(t, handler, http.MethodGet, target, nil, token)
 			hold(target, refused)
-			if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, refused); refused.Code != http.StatusNotFound || refusal.Code != apicode.ArtifactNotFound.Name() ||
+			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refused.Code != http.StatusNotFound || refusal.Code != apicode.ArtifactNotFound.Name() ||
 				strings.Contains(refused.Body.String(), hiddenKey) {
 				t.Fatalf("%s reads %s: status=%d body=%s, want 404 ARTIFACT_NOT_FOUND naming no issue",
 					name, target, refused.Code, refused.Body.String())
@@ -502,7 +502,13 @@ func newUnsubscribeRig(t *testing.T, options testserver.TestServerOptions) unsub
 	key := testserver.CreateTestIssue(t, rig.handler, "TEST", "Issue")
 	rig.contract = testserver.NewTourContract(t)
 	rig.places = unsubscribePlaces(t, key, testserver.CreateProjectDocument(t, rig.handler, "TEST", "Design notes", "# Design notes\n"))
-	rig.removals = rig.places[2:]
+	for _, name := range []string{"v2 issue", "v2 document"} {
+		at := slices.IndexFunc(rig.places, func(place unsubscribePlace) bool { return place.name == name })
+		if at < 0 {
+			t.Fatalf("the rig holds no place %q to unsubscribe a session from: %+v", name, rig.places)
+		}
+		rig.removals = append(rig.removals, rig.places[at])
+	}
 	return rig
 }
 
@@ -790,7 +796,7 @@ func TestASessionThatTheReaderMayNotSeeIsNoSubscriber(t *testing.T) {
 					rig.answerInterest(state.refuse)
 					defer rig.answerInterest(nil)
 					unknown := caller.send(t, place.removePath+"/ses_unknown")
-					if refused := apitest.DecodeBody[core.ErrorBodyForTest](t, unknown); unknown.Code != state.refusal.Status() || refused.Code != state.refusal.Name() {
+					if refused := apitest.DecodeBody[apitest.RefusalAnswer](t, unknown); unknown.Code != state.refusal.Status() || refused.Code != state.refusal.Name() {
 						t.Fatalf("the end of an unknown session's subscription: status=%d body=%s, want %d %s",
 							unknown.Code, unknown.Body.String(), state.refusal.Status(), state.refusal.Name())
 					}
@@ -1072,7 +1078,7 @@ func TestARemovalActsOnWhatEachReadAnswers(t *testing.T) {
 						}
 					} else {
 						rig.contract.HoldStatusOrDefault(t, place.removal, pressed)
-						if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, pressed); pressed.Code != row.refusal.Status() || refusal.Code != row.refusal.Name() {
+						if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, pressed); pressed.Code != row.refusal.Status() || refusal.Code != row.refusal.Name() {
 							t.Fatalf("status=%d body=%s, want %d %s", pressed.Code, pressed.Body.String(), row.refusal.Status(), row.refusal.Name())
 						}
 					}
@@ -1143,7 +1149,7 @@ func TestAnUnsubscribeWithNoOpenRequestIsRefusedAsTheListenerAnswers(t *testing.
 				rig.answerInterest(nil)
 
 				rig.contract.HoldStatusOrDefault(t, place.removal, refused)
-				if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, refused); refused.Code != state.refusal.Status() || refusal.Code != state.refusal.Name() {
+				if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refused.Code != state.refusal.Status() || refusal.Code != state.refusal.Name() {
 					t.Fatalf("status=%d body=%s, want %d %s", refused.Code, refused.Body.String(), state.refusal.Status(), state.refusal.Name())
 				}
 				rig.requireRequests(t, place, session)
@@ -1180,6 +1186,42 @@ func TestTheReportOfTheOnlyRequestTakesTheSessionOutOfTheList(t *testing.T) {
 				t.Fatalf("a press after the report: status=%d body=%s, want 404 SUBSCRIBER_NOT_FOUND", again.Code, again.Body.String())
 			}
 		})
+	}
+}
+
+// The unsubscribe routes took each session id that RequestSessionID takes before check-ins came,
+// and a colon is no character of the native wire's session ids.
+func TestAnUnsubscribeRequestOfASessionWhoseIDHoldsAColonIsListedAndReported(t *testing.T) {
+	t.Parallel()
+	rig := newUnsubscribeRig(t, testserver.TestServerOptions{})
+	const session = "session:prior"
+	place, requests := rig.places[0], "/api/v2/agents/"+session+"/unsubscribe-requests"
+	rig.register(session, "planner", 200)
+	rig.Follow(session, place.topic)
+	rig.requireUnsubscribeTaken(t, "unsubscribe", place, session, rig.press(t, place, session))
+	want := fmt.Sprintf("dispatch-%d", rig.requireRequests(t, place, session, []string{place.topic})[0].ID)
+	open := func() []string {
+		t.Helper()
+		listed := apitest.AgentRequest(t, rig.handler, http.MethodGet, requests, nil, "agent-token")
+		if listed.Code != http.StatusOK {
+			t.Fatalf("list the requests of %s: status=%d body=%s, want 200", session, listed.Code, listed.Body.String())
+		}
+		var ids []string
+		for _, item := range apitest.DecodeBody[core.PageForTest[access.UnsubscribeRequestForTest]](t, listed).Items {
+			ids = append(ids, item.EventID)
+		}
+		return ids
+	}
+	if ids := open(); !slices.Equal(ids, []string{want}) {
+		t.Fatalf("the open requests of %s are %v, want [%s]", session, ids, want)
+	}
+	reported := apitest.AgentRequest(t, rig.handler, http.MethodPut, requests+"/"+want+"/report",
+		map[string]any{"actor": map[string]any{"kind": "session", "id": session}}, "agent-token")
+	if reported.Code != http.StatusNoContent {
+		t.Fatalf("report the request of %s: status=%d body=%s, want 204", session, reported.Code, reported.Body.String())
+	}
+	if ids := open(); len(ids) != 0 {
+		t.Fatalf("the open requests of %s after the report are %v, want none", session, ids)
 	}
 }
 
@@ -1524,7 +1566,7 @@ func TestTheSubscriberListAddsTheSessionsWithAnOpenRequestThatTheListenerKnows(t
 			if strings.HasPrefix(place.path, "/api/v2/") {
 				rig.contract.HoldStatusOrDefault(t, place.list, refused)
 			}
-			if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, refused); refused.Code != http.StatusServiceUnavailable || refusal.Code != apicode.EnvoyUnavailable.Name() {
+			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refused.Code != http.StatusServiceUnavailable || refusal.Code != apicode.EnvoyUnavailable.Name() {
 				t.Fatalf("the list where a session's read fails: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", refused.Code, refused.Body.String())
 			}
 		})
@@ -1731,7 +1773,7 @@ func TestTheRemovalNamesAndRemovesTopicsInTheListenersStoredOrder(t *testing.T) 
 
 func TestTwoUnsubscribesAtOnceAreTwoRequests(t *testing.T) {
 	t.Parallel()
-	rig := newUnsubscribeRig(t, testserver.TestServerOptions{})
+	rig := newUnsubscribeRig(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
 	ctx := context.Background()
 	for index, place := range rig.removals {
 		t.Run(place.name, func(t *testing.T) {
@@ -1754,7 +1796,7 @@ func TestTwoUnsubscribesAtOnceAreTwoRequests(t *testing.T) {
 					answered <- response
 				}()
 			}
-			storetest.WaitForLockWaiters(t, holder, 2)
+			apitest.AwaitMarkTurnPlaces(t, rig.database, holder, 1, 1, answered)
 			if err := holder.Commit(ctx); err != nil {
 				t.Fatalf("release the owner's lock: %v", err)
 			}
@@ -1783,11 +1825,15 @@ func TestTheUnsubscribeRequestsAreReadThroughAnIndex(t *testing.T) {
 	// The triggers on events cost ten times the insert itself, and no read here needs what they write.
 	apitest.SeedExec(t, rig.database, "a long event log", `
 		set local session_replication_role = replica;
-		insert into events (issue_key, seq, type, actor, payload, notify, published_at)
-		select 'NOISE-' || 2 + n % 500, 1000 + n,
-			case n % 10 when 0 then 'subscription.removed' when 1 then 'subscription.remove_requested' else 'issue.updated' end,
-			'{"kind":"user","id":"alice"}', jsonb_build_object('session_id', 'ses_noise_' || n % 1000), false, now()
-		from generate_series(1, 50000) n`)
+		with written as (
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select 'NOISE-' || 2 + n % 500, 1000 + n,
+				case n % 10 when 0 then 'subscription.removed' when 1 then 'subscription.remove_requested' else 'issue.updated' end,
+				'{"kind":"user","id":"alice"}', jsonb_build_object('session_id', 'ses_noise_' || n % 1000), false
+			from generate_series(1, 50000) n
+			returning id
+		)
+		insert into event_delivery_state (id, published_at) select id, now() from written`)
 	if err := testdb.ExecSetupMaintenance(ctx, rig.database.Pool, `analyze events`); err != nil {
 		t.Fatal(err)
 	}
@@ -1917,7 +1963,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 	count := func(t *testing.T, where string) int {
 		t.Helper()
 		var found int
-		if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from events where `+where).Scan(&found); err != nil {
+		if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from event_delivery where `+where).Scan(&found); err != nil {
 			t.Fatalf("count the events where %s: %v", where, err)
 		}
 		return found
@@ -1937,7 +1983,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 					challenge = core.InsufficientScopeChallengeForTest(model.ScopePerson)
 				}
 				rig.contract.HoldStatusOrDefault(t, place.removal, response)
-				refused := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+				refused := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 				if response.Code != refusal.code.Status() || refused.Code != refusal.code.Name() || refused.Error != refusal.words ||
 					response.Header().Get("WWW-Authenticate") != challenge {
 					t.Errorf("status=%d challenge=%q body=%s, want %d %s, the challenge %q and the words %q", response.Code,
@@ -2007,7 +2053,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 		ofIssue := 0
 		for _, item := range sent(t) {
 			switch {
-			case strings.HasPrefix(item.Topic, contracts.LegacyDispatchIssueSubject(fixture.Issue, "")):
+			case strings.HasPrefix(item.Topic, contracts.DispatchIssueSubject(apitest.BrokerTestProject, fixture.Issue, "")):
 				ofIssue++
 			case item.Topic == contracts.LegacyAgentSubject(session):
 				t.Errorf("the session was sent %+v", item)
@@ -2099,7 +2145,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 			if strings.HasPrefix(path, "/api/v2/") {
 				rig.contract.HoldStatusOrDefault(t, unfollow, refused)
 			}
-			if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, refused); refused.Code != http.StatusForbidden || refusal.Code != apicode.FollowerForbidden.Name() || !follows(t) {
+			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refused.Code != http.StatusForbidden || refusal.Code != apicode.FollowerForbidden.Name() || !follows(t) {
 				t.Fatalf("status=%d body=%s, want 403 FOLLOWER_FORBIDDEN and the follow kept", refused.Code, refused.Body.String())
 			}
 		})
@@ -2237,7 +2283,7 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 	} {
 		refused := removeAs(own.session, base+own.other)
 		contract.HoldStatusOrDefault(t, removalRoute, refused)
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, refused); refused.Code != http.StatusForbidden || refusal.Code != apicode.OAuthScopeRequired.Name() ||
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); refused.Code != http.StatusForbidden || refusal.Code != apicode.OAuthScopeRequired.Name() ||
 			refused.Header().Get("WWW-Authenticate") != core.InsufficientScopeChallengeForTest(model.ScopePerson) {
 			t.Fatalf("%s removing %s's subscription: status=%d challenge=%q body=%s, want 403 OAUTH_SCOPE_REQUIRED naming the person scope",
 				own.session, own.other, refused.Code, refused.Header().Get("WWW-Authenticate"), refused.Body.String())
@@ -2263,7 +2309,7 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 		target := "/api/v2/issues/" + hiddenKey + "/subscribers/" + removal.path
 		hidden := apitest.AgentRequest(t, handler, http.MethodDelete, target, naming(removal.named), "agent-token")
 		contract.HoldStatusOrDefault(t, removalRoute, hidden)
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, hidden); hidden.Code != http.StatusNotFound || refusal.Code != apicode.IssueNotFound.Name() {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, hidden); hidden.Code != http.StatusNotFound || refusal.Code != apicode.IssueNotFound.Name() {
 			t.Fatalf("the shared token naming %s at %s: status=%d body=%s, want 404 ISSUE_NOT_FOUND",
 				removal.named, target, hidden.Code, hidden.Body.String())
 		}
@@ -2296,7 +2342,7 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 	target := "/api/v2/issues/" + hiddenKey + "/subscribers/planner"
 	taken := apitest.AgentRequest(t, handler, http.MethodDelete, target, map[string]any{}, personToken)
 	contract.HoldStatusOrDefault(t, removalRoute, taken)
-	if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, taken); taken.Code != http.StatusNotFound || refusal.Code != apicode.IssueNotFound.Name() {
+	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, taken); taken.Code != http.StatusNotFound || refusal.Code != apicode.IssueNotFound.Name() {
 		t.Fatalf("a personal token holding the person scope and listing no project at %s: status=%d body=%s, want 404 ISSUE_NOT_FOUND",
 			target, taken.Code, taken.Body.String())
 	}
@@ -2462,7 +2508,7 @@ func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) 
 	requireRefusal := func(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) {
 		t.Helper()
 		contract.HoldStatusOrDefault(t, removalRoute, response)
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response); response.Code != status || refusal.Code != code {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != status || refusal.Code != code {
 			t.Errorf("%s: status=%d body=%s, want %d %s", what, response.Code, response.Body.String(), status, code)
 		}
 	}

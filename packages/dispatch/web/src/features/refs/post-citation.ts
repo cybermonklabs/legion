@@ -1,4 +1,4 @@
-import type { Actor, ReferenceTarget } from "../../api/types";
+import type { Actor, ReferenceTarget } from "@legion/contracts";
 import type { AgentText } from "./AgentName";
 import { routeItem } from "./block-reference";
 import { deletedLineText, editedName, type PostDeletion } from "./post-marks";

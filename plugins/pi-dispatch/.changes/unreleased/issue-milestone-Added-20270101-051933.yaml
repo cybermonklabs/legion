@@ -1,0 +1,6 @@
+kind: Added
+body: |
+  The bundled `dispatch milestone` command lists, writes, completes, reopens, sets a due date on, and removes an issue's milestones.
+time: 2027-01-01T05:19:33Z
+custom:
+  Issue: INFRA-10248

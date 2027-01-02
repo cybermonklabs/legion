@@ -18,7 +18,7 @@ type AccessGroupEventPayload struct {
 // each one a document of the root issue: its Verification document and its primary document.
 // GatedStepsKnown is the set in the order the gate runs them, which the route checks a published
 // list against. The `decisions` step is gone: no write of this build
-// stores it, and a stored list that holds it reads without it (api's gatedStepsWithout).
+// stores it, and a stored list that holds it reads without it (api's GatedStepsWithout).
 const (
 	GatedStepCriteria = "criteria"
 	GatedStepSpec     = "spec"
@@ -29,20 +29,16 @@ var GatedStepsKnown = []string{GatedStepCriteria, GatedStepSpec}
 const ControllerFeedEventType = "controller.feed"
 
 // StepRecordedEventType and PlanRecordedEventType are the events the steps and plans routes
-// append for each write of a step record or a run's plan that sets a field (api/steps.go,
-// commitRecordWrite). RecordEventTypes lists both, the list a server.started announcement carries
-// as emits and stores in its row (internal/dispatch/startup, Deps.Lists.Emits), so a reader learns
-// which builds publish them.
+// append for each write of a step record or a run's plan that sets a field (api/issues/steps.go,
+// commitRecordWrite).
 const (
 	StepRecordedEventType = "step.recorded"
 	PlanRecordedEventType = "plan.recorded"
 )
 
-// RecordEventTypes is the event kinds this build publishes for the Legion daemon's step and plan
-// writes: rows of events that no issue owns, published on their own subject family
-// (contracts.DispatchRecordSubject), so they never move an issue's last_seq. Every place that
-// recognises a record reads this list, so a kind is published exactly when it is announced.
-var RecordEventTypes = []string{StepRecordedEventType, PlanRecordedEventType}
+// RecordEventTypes lists the types published on contracts.DispatchRecordSubject and named in
+// server.started's emits. These records name the issue in their payload and leave its last_seq alone.
+var RecordEventTypes = []string{StepRecordedEventType, PlanRecordedEventType, MilestoneRecordedEventType}
 
 // RecordEventFields is the fields this build adds to events that existed before it, each
 // `<event type>:<field>`, which a server.started announcement carries as emits_fields and stores

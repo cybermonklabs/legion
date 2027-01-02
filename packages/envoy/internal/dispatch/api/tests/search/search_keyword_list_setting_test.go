@@ -33,7 +33,7 @@ func TestAListForEachKindSendsTheStatementsItSentBeforeTheOneList(t *testing.T) 
 	reads, keywordPages, meaningPages := sha256.New(), sha256.New(), sha256.New()
 	engine := sha256.Sum256([]byte(searchkit.SearchEngineReadingForTest))
 	sent := 0
-	for kinds := searchkit.SearchKinds(0); kinds < searchkit.SearchNoKindForTest; kinds++ {
+	for kinds := searchkit.SearchKinds(0); kinds < searchkit.SearchNoKind; kinds++ {
 		left := len(searchkit.SearchIndexedKinds) - bits.OnesCount64(uint64(kinds))
 		for _, set := range missing {
 			if set != 0 && left != 1 && left != len(searchkit.SearchIndexedKinds) {
@@ -56,9 +56,9 @@ func TestAListForEachKindSendsTheStatementsItSentBeforeTheOneList(t *testing.T) 
 	}
 	for _, group := range []struct{ name, got, want string }{
 		{"reading of the search's words", hex.EncodeToString(engine[:]), "62f66402972ea1d70bc61ded485a316036fb3d95f292dc5b4b39b984a73dc096"},
-		{"keyword reads and counts", hex.EncodeToString(reads.Sum(nil)), "e21d3996b54238e4361ec9e3226819452ec71d9c516f7ee985bdfe1492eb7ac7"},
-		{"keyword pages", hex.EncodeToString(keywordPages.Sum(nil)), "62710975074a9a4388c5050f07f6583e53b5a8a9650e6efa36a715025dde8e72"},
-		{"meaning pages", hex.EncodeToString(meaningPages.Sum(nil)), "4c4244f660aa55261b1dfff63a578833e63a26a955b1c9b31a773e34dca28955"},
+		{"keyword reads and counts", hex.EncodeToString(reads.Sum(nil)), "55eb26d932b27d4eef330adc8132706862a7869406ca20dc1fe9711a4201f781"},
+		{"keyword pages", hex.EncodeToString(keywordPages.Sum(nil)), "2bd06265f0df748f79d4ca7750f444dbb87955ec52e210c343d17fb3fa29440e"},
+		{"meaning pages", hex.EncodeToString(meaningPages.Sum(nil)), "59918290fa2528c52ff84a00abd8d4582e0dd93986b43e4d10cd13d341fd1e42"},
 	} {
 		if group.got != group.want {
 			t.Errorf("the %s hash to %s, want %s", group.name, group.got, group.want)
@@ -80,14 +80,14 @@ var searchRowsRead = regexp.MustCompile(`websearch_to_tsquery|from search_items 
 func TestTheRouteSendsNoStatementOfTheOneListWithAListForEachKind(t *testing.T) {
 	t.Parallel()
 	known := map[string]bool{searchkit.SearchEngineReadingForTest: true}
-	for kinds := searchkit.SearchKinds(0); kinds < searchkit.SearchNoKindForTest; kinds++ {
+	for kinds := searchkit.SearchKinds(0); kinds < searchkit.SearchNoKind; kinds++ {
 		read, keyword, meaning := searchkit.SearchStatementTextsForTest(kinds, 0, false, kindLists)
 		for _, text := range slices.Concat(read, keyword, meaning) {
 			known[text] = true
 		}
 		known[searchkit.SearchBM25AuthorCountForTest(searchkit.SearchStatementsBm25CountForTest(searchkit.SearchKindsStatementsForTest(kinds)))] = true
 	}
-	for _, lists := range []searchkit.SearchKeywordListsForTest{kindLists, oneList} {
+	for _, lists := range []searchkit.SearchKeywordLists{kindLists, oneList} {
 		recorder := &storetest.StatementRecorder{}
 		options := serverOnLists(lists)
 		options.Tracer, options.Embedder = recorder, &apitest.FakeEmbedder{}
@@ -153,7 +153,7 @@ func TestTheOneListWaitsForTheFillOfTheStoredTerms(t *testing.T) {
 		}
 		api.ServerDetachedForTest(served).Wait()
 		record := oneSearchRecord(t, database, "id = $1::uuid", apitest.SearchIDOf(t, state.name, response))
-		read := slices.IndexFunc(record.Steps, func(step searchkit.SearchStepForTest) bool { return step.Name == searchkit.SearchStepBM25ReadForTest })
+		read := slices.IndexFunc(record.Steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepBM25ReadForTest })
 		if read < 0 || record.Steps[read].Path != state.path {
 			t.Errorf("%s: the record's steps are %+v, want %s on %s", state.name, record.Steps, searchkit.SearchStepBM25ReadForTest, state.path)
 		}
@@ -168,7 +168,7 @@ func TestAServerWithoutTheIndexOverEveryKindReadsAsWithoutTheSetting(t *testing.
 	_, _, _, served := testserver.NewRegisteredTestServer(t, serverOnLists(oneList))
 	for name, state := range map[string]struct {
 		read store.SearchRead
-		want searchkit.SearchKeywordListsForTest
+		want searchkit.SearchKeywordLists
 	}{
 		"every index":              {store.SearchRead{}, oneList},
 		"no pg_textsearch":         {store.SearchRead{Builtin: true}, kindLists},

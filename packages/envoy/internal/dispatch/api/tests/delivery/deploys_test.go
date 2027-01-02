@@ -55,44 +55,38 @@ func TestTheDeployRoutesRecordAndReadEachProgram(t *testing.T) {
 
 func TestANewDeployAnswersAnUnknownAudience(t *testing.T) {
 	t.Parallel()
-	for _, version := range deployVersions {
-		t.Run(version, func(t *testing.T) {
-			t.Parallel()
-			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-			path := "/api/" + version + "/deploys"
-			const key = "a-new-deploy"
-			first := apitest.KeyedRequest(t, handler, http.MethodPost, path, apitest.DeployBody("renderer", apitest.AfterMergeC1), "alice", key)
-			if first.Code != http.StatusCreated {
-				t.Fatalf("POST %s: %d %s, want 201", path, first.Code, first.Body)
-			}
-			var owed int
-			if err := database.Pool.QueryRow(context.Background(), `select count(*) from deploys where fanned_out_at is null`).Scan(&owed); err != nil || owed != 1 {
-				t.Fatalf("%d deploys owe their deploy.recorded events (read error %v), want the one recorded", owed, err)
-			}
-			if recipients := apitest.DecodeBody[struct {
-				core.WriteRecipientFieldsForTest
-			}](t, first).Recipients; recipients == nil || recipients.Known {
-				t.Errorf("POST %s of a new deploy answered the recipients %+v, want an unknown audience", path, recipients)
-			}
-			again := apitest.KeyedRequest(t, handler, http.MethodPost, path, apitest.DeployBody("renderer", apitest.AfterMergeC1), "alice", key)
-			if again.Code != http.StatusCreated || !apitest.Replayed(again) {
-				t.Fatalf("POST %s repeated under its key: %d replayed=%t %s, want the stored 201 replayed", path, again.Code, apitest.Replayed(again), again.Body)
-			}
-			if recipients := apitest.DecodeBody[struct {
-				core.WriteRecipientFieldsForTest
-			}](t, again).Recipients; recipients == nil || recipients.Known {
-				t.Errorf("POST %s repeated under its key answered the recipients %+v, want the unknown audience its first answer named", path, recipients)
-			}
-			same := apitest.KeyedRequest(t, handler, http.MethodPost, path, apitest.DeployBody("renderer", apitest.AfterMergeC1), "alice", "the-current-build-again")
-			if same.Code != http.StatusOK {
-				t.Fatalf("POST %s of the current build again: %d %s, want 200", path, same.Code, same.Body)
-			}
-			if recipients := apitest.DecodeBody[struct {
-				core.WriteRecipientFieldsForTest
-			}](t, same).Recipients; recipients == nil || !recipients.Known || len(recipients.Items) != 0 {
-				t.Errorf("POST %s of the current build again answered the recipients %+v, want a known empty audience", path, recipients)
-			}
-		})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	const path, key = "/api/v2/deploys", "a-new-deploy"
+	first := apitest.KeyedRequest(t, handler, http.MethodPost, path, apitest.DeployBody("renderer", apitest.AfterMergeC1), "alice", key)
+	if first.Code != http.StatusCreated {
+		t.Fatalf("POST %s: %d %s, want 201", path, first.Code, first.Body)
+	}
+	var owed int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from deploys where fanned_out_at is null`).Scan(&owed); err != nil || owed != 1 {
+		t.Fatalf("%d deploys owe their deploy.recorded events (read error %v), want the one recorded", owed, err)
+	}
+	if recipients := apitest.DecodeBody[struct {
+		core.WriteRecipientFieldsForTest
+	}](t, first).Recipients; recipients == nil || recipients.Known {
+		t.Errorf("POST %s of a new deploy answered the recipients %+v, want an unknown audience", path, recipients)
+	}
+	again := apitest.KeyedRequest(t, handler, http.MethodPost, path, apitest.DeployBody("renderer", apitest.AfterMergeC1), "alice", key)
+	if again.Code != http.StatusCreated || !apitest.Replayed(again) {
+		t.Fatalf("POST %s repeated under its key: %d replayed=%t %s, want the stored 201 replayed", path, again.Code, apitest.Replayed(again), again.Body)
+	}
+	if recipients := apitest.DecodeBody[struct {
+		core.WriteRecipientFieldsForTest
+	}](t, again).Recipients; recipients == nil || recipients.Known {
+		t.Errorf("POST %s repeated under its key answered the recipients %+v, want the unknown audience its first answer named", path, recipients)
+	}
+	same := apitest.KeyedRequest(t, handler, http.MethodPost, path, apitest.DeployBody("renderer", apitest.AfterMergeC1), "alice", "the-current-build-again")
+	if same.Code != http.StatusOK {
+		t.Fatalf("POST %s of the current build again: %d %s, want 200", path, same.Code, same.Body)
+	}
+	if recipients := apitest.DecodeBody[struct {
+		core.WriteRecipientFieldsForTest
+	}](t, same).Recipients; recipients == nil || !recipients.Known || len(recipients.Items) != 0 {
+		t.Errorf("POST %s of the current build again answered the recipients %+v, want a known empty audience", path, recipients)
 	}
 }
 

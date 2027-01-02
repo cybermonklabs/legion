@@ -66,9 +66,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &keys))
 	require.NotContains(t, keys, "version")
 	require.NotContains(t, keys, "inputsDigest")
-	declared := slices.DeleteFunc(topology.Declared(), func(store topology.Store) bool {
-		return store.Name() == webhookHandledStream
-	})
+	declared := rowsOn(t, topology.LogServers)
 	require.Equal(t, reportedFileStore(listed.Stores), listed.FileStore)
 	require.Len(t, listed.Stores, len(declared))
 	for i, store := range declared {
@@ -108,7 +106,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.Equal(t, "0s", privateProjects.MaxAge)
 	require.Equal(t, 3, privateProjects.Replicas)
 	require.Empty(t, privateProjects.Consumers)
-	ci := listed.Stores[5]
+	ci := listed.Stores[4]
 	require.Equal(t, "ENVOY_CI_EVENTS", ci.Name)
 	require.Equal(t, "stream", ci.Kind)
 	require.Equal(t, "72h0m0s", ci.MaxAge)
@@ -209,7 +207,7 @@ func TestTopologyListGivesEachRowItsSubjects(t *testing.T) {
 		{Stream: &nats.StreamConfig{Name: "NONE", Mirror: &nats.StreamSource{Name: "TWO"}}},
 		{Bucket: &nats.KeyValueConfig{Bucket: "kept"}},
 		{Object: &nats.ObjectStoreConfig{Bucket: "bodies"}},
-	})
+	}, nil)
 	require.NoError(t, err)
 	var listed struct {
 		Stores []struct {
@@ -251,10 +249,10 @@ func TestTopologyApplyRefusesGoogleAudienceWithAnyOtherCredential(t *testing.T) 
 func TestTopologyListPrintsTheCIEventsRowAtBothKindsLimit(t *testing.T) {
 	t.Parallel()
 	listed := listTopology(t)
-	ci := listed.Stores[5]
+	ci := listed.Stores[4]
 	require.Equal(t, "ENVOY_CI_EVENTS", ci.Name)
 	require.Equal(t, int64(134_836_387_840), ci.MaxBytes)
-	listed.Stores[5].MaxBytes = 106_184_048_640
+	listed.Stores[4].MaxBytes = 106_184_048_640
 	require.Equal(t, int64(31_517_573_120), listed.FileStore-reportedFileStore(listed.Stores))
 }
 

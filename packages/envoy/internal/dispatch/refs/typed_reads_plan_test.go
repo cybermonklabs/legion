@@ -28,6 +28,9 @@ func TestAnEditReadsNoOtherLinkOfItsDocumentForTheTypedNodes(t *testing.T) {
 	for index := range paragraphs {
 		fmt.Fprintf(&markdown, "Paragraph %d cites %s.\n\n", index, strings.Join(cited, " and "))
 	}
+	for index := range plain {
+		fmt.Fprintf(&markdown, "Plain paragraph %d.\n\n", index)
+	}
 	for _, decision := range []string{"row", "link"} {
 		fmt.Fprintf(&markdown, ":::decision{#%s shaped=%q}\nWe chose it.\n:::\n\n", decision, cited[0])
 	}

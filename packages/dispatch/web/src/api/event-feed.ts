@@ -1,26 +1,26 @@
+import type { AuthenticatedUser, DispatchEvent } from "@legion/contracts";
 import { isEventType } from "@legion/contracts/dispatch-api-constants";
 import { focusManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
-
-import { reaskHeldCredentialList } from "../features/credentials/pending";
+import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
 import {
   markPendingAskThreadInvalidation,
   markPendingAskThreadsOnIssue,
-} from "../features/inbox/ask-thread-freshness";
-import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
-
+} from "./ask-thread-freshness";
 import { markCorrectedPost } from "./corrected-post";
+import { reaskHeldCredentialList } from "./credential-pending";
 import { requireEventReload } from "./event-compatibility";
 import {
-  accessSensitiveReads,
+  accessChangeReads,
   askThreadsIssue,
   eventRefreshTargets,
+  lostConnectionReads,
   unknownEventTargets,
 } from "./event-refresh";
 import { liveSocketFor } from "./live-socket";
 import { inboxKey } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
-import { DispatchQueryClient, hearLiveEvent } from "./query-client";
+import { DispatchQueryClient, hearLiveEvent, signedInLogin } from "./query-client";
 import {
   type RefreshTarget,
   refreshOnFocus,
@@ -28,7 +28,6 @@ import {
   trackQueryFetches,
 } from "./query-refresh";
 import { backgroundRead, readingAs } from "./read-purpose";
-import type { AuthenticatedUser, DispatchEvent } from "./types";
 
 export interface EventPages {
   pageParams: unknown[];
@@ -193,7 +192,7 @@ export function useEventFeed({
     const stop = live.subscribeEvents({
       since: () => (cursor === null ? null : cursor.toString()),
       // The events missed in a gap may include a loss of access.
-      onGap: () => refreshQueries(queryClient, accessSensitiveReads),
+      onGap: () => refreshQueries(queryClient, lostConnectionReads),
       onStart: (since, afterGap, replayComplete) => {
         const resumed = cursor !== null;
         if (cursor === null || !replayComplete) {
@@ -202,14 +201,14 @@ export function useEventFeed({
         const missedReplay = !replayComplete && (resumed || afterGap);
         if (!replayComplete) invalidateGitHubSnippets();
         if (missedReplay) {
-          refreshQueries(queryClient, accessSensitiveReads);
+          refreshQueries(queryClient, accessChangeReads);
           refreshEverything();
         } else if (afterGap) {
           // `onGap` dropped these answers and read them again while Dispatch may have been out of
           // reach. A read with no answer since then is sent again. A read that has one is not.
           refreshQueries(
             queryClient,
-            accessSensitiveReads.map((target) => ({
+            lostConnectionReads.map((target) => ({
               ...target,
               matchesKey: (key) =>
                 target.matchesKey?.(key) !== false && queryClient.getQueryData(key) === undefined,
@@ -240,7 +239,7 @@ export function useEventFeed({
         if (event.type === "project.access_changed" || event.type === "access_group.changed") {
           accessChanged = true;
         }
-        const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
+        const viewer = signedInLogin(queryClient);
         let targets: RefreshTarget[];
         try {
           targets = eventRefreshTargets(event, viewer);

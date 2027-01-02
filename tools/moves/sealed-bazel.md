@@ -10,6 +10,8 @@ It has three parts: one build action that carries the tree and checks it in the 
 
 The action, `//tools/moves/cmd/legion-carry:native_clock_carried` (`NativeClockCarry`), runs `TestNativeClockCarry` with the tree's own Bazel.
 Bazel reserves four CPUs and 2400 MB for the action; these are scheduling reservations, not limits on its processes.
+The test's temporary directories, the nested Bazel's output base, install base and checkout among them, are in a directory of the action's own under the `TMPDIR` the action is given, which for a local action is the Bazel client's; `run_in_scratch` of `tools/moves/internal/sealedbazel/go_test_action.bzl` makes it.
+The action removes that directory when the test exits, and the next action that uses `run_in_scratch` removes one that a killed action left, which it tells apart by a lock that only a live action's processes hold.
 It applies the compatibility patch `native_clock_compatibility.diff`, then the composed root-module map, then the move of `packages/envoy/internal/clock` with `testwait` and `logtest`, each with the built `legion-carry`.
 It records Gazelle's diff of the whole tree (`bazel run //:gazelle -- -mode=diff`) before the first map and after each, buildozer's print of the moved packages, the packages they left and untouched `packages/envoy/internal/dispatch/model`, a fresh Gazelle run's names for the moved packages, and what `bazel mod tidy` changes in the module files.
 It derives the Go targets the move reaches with that Bazel's own query: every `go_library`, `go_test` and `go_binary` rule of the moved packages with `model`, and of every importer, the packages of the moved packages' one-deep reverse dependencies and of the changed Go files, less the moved packages.
@@ -102,6 +104,7 @@ The tree's `.bazelrc` is the head's with one more line, which lets a glob match 
 On that tree a `bazel_format` map moves a package the test adds to the `tools` module, and the declared comparison regenerates the move's head with the tree's `//:gazelle`, with downloads off; the same comparison with git alone on `PATH` refuses the map with `no-bazel-tool`.
 `//tools/moves/registry:gazelle_cache`, a build action, builds the tree's `//:gazelle` once with that sealed Bazel and keeps its disk cache, and vendors the two repositories whose fetch compiles a program: hermetic_cc_toolchain's `zig_config`, its Zig launcher, and Gazelle's `bazel_gazelle_go_repository_tools`, the Go programs that its `go_repository` runs.
 Its `VENDOR.bazel` pins both, so the nested Bazel uses them as they are, and fails where one is missing.
+Like the native clock action, it runs in a `TMPDIR` of its own (`run_in_scratch`).
 Each map's nested Bazel uses the two as the head built them, also for a merged-range entry with another tree: they only help to build `//:gazelle`, and the `//:gazelle` that writes the map's files comes from the entry's own tree.
 `format_report` and `registry_format_test` each copy that disk cache to private writable regular files, so Bazel can refresh their timestamps without changing the declared producer, and link the vendor directory without copying it.
 Their nested builds reuse cached `//:gazelle` actions and compile none of those programs.

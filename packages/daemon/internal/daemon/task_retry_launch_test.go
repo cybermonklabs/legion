@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -43,6 +45,8 @@ const taskRetryAtStartRecord = "start record"
 const taskRetryAtStartCut = "start cut"
 
 const taskRetryAtProcessStart = "process start"
+
+const taskRetryAtTaskSnapshot = "task snapshot"
 
 const taskRetryAnotherAgent = "is another agent's"
 
@@ -192,26 +196,6 @@ func (f *taskRetryFront) passes() int {
 	return f.reads
 }
 
-func taskRetryWorkflowRead(issue string) func(*http.Request) bool {
-	return func(r *http.Request) bool {
-		return r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/issues/"+issue+"/workflow")
-	}
-}
-
-func taskRetryReconcileRead(issue string) func(*http.Request) bool {
-	read, retryRead := taskRetryWorkflowRead(issue), false
-	return func(r *http.Request) bool {
-		if !read(r) {
-			return false
-		}
-		if !retryRead {
-			retryRead = true
-			return false
-		}
-		return true
-	}
-}
-
 func taskRetryLaunchBind(launch uint64) func(*http.Request) bool {
 	return func(r *http.Request) bool {
 		return r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, fmt.Sprintf("/launches/%d", launch))
@@ -253,6 +237,7 @@ func newTaskRetryRigOf(t *testing.T, tune func(*supervise.Claim)) *taskRetryRig 
 	p.cfg.DispatchURL = r.front.url
 	p.o.holdOutbox, p.o.passedStartStop, p.o.beforeStartRecord = r.rows.holds, r.rows.passedStop, r.rows.beforeRecord
 	p.o.beforeStartCut, p.o.beforeProcessStart = r.rows.beforeCut, r.rows.beforeProcess
+	p.o.beforeTaskSnapshot = r.beforeTaskSnapshot
 	p.boot()
 	p.eventually("the boot to bind the implementer of "+r.issue+" to the launch of its task", func() bool {
 		c := p.claim(r.token)
@@ -264,6 +249,42 @@ func newTaskRetryRigOf(t *testing.T, tune func(*supervise.Claim)) *taskRetryRig 
 	})
 	r.spawned = r.launches()
 	return r
+}
+
+func (r *taskRetryRig) beforeTaskSnapshot(ctx context.Context, issue string) {
+	if issue == r.issue {
+		r.rows.wait(ctx, taskRetryAtTaskSnapshot, record.OutboxRow{})
+	}
+}
+
+func (r *taskRetryRig) holdTaskReconcile() func() {
+	r.t.Helper()
+	entered, release := r.rows.gate(r.t, taskRetryAtTaskSnapshot, 0)
+	r.cueTaskReconcile(pauseTaskWorkRevision - 1)
+	testwait.Receive(r.t, "the issue worker to wait before reading the workflow of "+r.issue, entered)
+	return release
+}
+
+func (r *taskRetryRig) cueTaskReconcile(revision int64) func() {
+	r.t.Helper()
+	js, err := jetstream.New(testnats.Connect(r.t, r.cfg.NatsURLs[0]))
+	if err != nil {
+		r.t.Fatalf("open the broker for the workflow cue of %s: %v", r.issue, err)
+	}
+	event := busEvent{ID: revision, Key: r.issue, Type: "workflow.task.changed", Seq: revision,
+		Actor: busPerson, Payload: map[string]any{"task": r.took.Task}, At: r.clock.Now()}
+	raw := event.raw()
+	r.board.storeEvent(r.issue, event.ID, raw)
+	subject := dispatchSubject(r.issue, event.Type)
+	envelope, err := json.Marshal(dispatchEnvelope(subject, event.ID, raw))
+	if err != nil {
+		r.t.Fatalf("encode the workflow cue of %s: %v", r.issue, err)
+	}
+	ack, err := js.Publish(testwait.Context(r.t), subject, envelope)
+	if err != nil {
+		r.t.Fatalf("publish the workflow cue of %s: %v", r.issue, err)
+	}
+	return func() { dispatchHandled(r.t, js, r.cfg.Project, ack.Sequence) }
 }
 
 func (r *taskRetryRig) launchesOfTask() []store.SavedTaskLaunch {
@@ -608,11 +629,20 @@ func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
 				older, refusedRow(), r.say("after the older retry ran"), r.binding)
 		}
 
-		heldRead, releaseRead := r.front.hold(taskRetryReconcileRead(r.issue))
+		releaseRead := r.holdTaskReconcile()
 		r.retry("the retry before the second stop")
-		testwait.Receive(t, "the read the retry queued of the workflow of "+r.issue, heldRead)
+		retried := r.claim(r.token)
+		if retried.StopHolds() || retried.LastStartRow <= stopped.StoppedStartRow {
+			t.Fatalf("the retry did not lift the first stop at row %d. %s", stopped.StoppedStartRow, r.say("after the retry"))
+		}
 		second := r.stop("the second stop marks the worker stopped again")
+		if second.StoppedStartRow < retried.LastStartRow {
+			t.Fatalf("the second stop at row %d did not cover the retry at row %d. %s",
+				second.StoppedStartRow, retried.LastStartRow, r.say("after the second stop"))
+		}
 		releaseRead()
+		waitForReconcile := r.cueTaskReconcile(pauseTaskWorkRevision)
+		waitForReconcile()
 		if brought := testwait.Holds(taskRetryHold, testwait.Poll, func() bool {
 			return r.latest().Launch > r.took.Launch || r.launches() != r.spawned || !r.claim(r.token).StopHolds()
 		}); brought {
@@ -915,9 +945,8 @@ func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
 			t.Fatalf("the premise does not stand: the phase start row %d of agent %s, let on after the stop mark %d, did not reach the record of its start in %s. %s; "+
 				"want it to read its stopped claim and go on", early, other, stopped.StoppedStartRow, taskRetryStart, r.say("after the stop"))
 		}
-		heldRead, releaseRead := r.front.hold(taskRetryReconcileRead(r.issue))
+		releaseRead := r.holdTaskReconcile()
 		r.retryPastRow(early)
-		testwait.Receive(t, "the read the retry queued of the workflow of "+r.issue, heldRead)
 		if waiting := r.claim(r.token); waiting.State != supervise.StateQueued || waiting.StopHolds() || waiting.LastStartRow <= early {
 			t.Fatalf("the premise does not stand: the retry did not leave the worker queued with its stop lifted past row %d. %s",
 				early, r.say("after the retry"))
@@ -1162,21 +1191,15 @@ func TestAFreshSessionRetryOfAFailedTaskWorkerWhoseProcessLivesIsRefusedAndKeeps
 	}
 }
 
-func TestARetriedTaskWorkerThatAsksForItsTaskByCommandIsNotToldItHasNone(t *testing.T) {
+func TestNoStopHoldsARetriedTaskWorker(t *testing.T) {
 	t.Parallel()
 	r := newTaskRetryRig(t)
 	stopped := r.stop("the operator's stop ends its session and keeps its task")
 	r.retry("the retry")
 	r.awaitNext("the retry")
-	c := r.claim(r.token)
-	if c.StopHolds() {
-		t.Fatalf("the premise does not stand: the stop of mark %d still holds after the retry. %s", stopped.StoppedStartRow, r.say("after the retry"))
-	}
-	answer, held := (&taskwayRuns{}).workHeld(r.ctx, func(claim.Token) (supervise.Claim, bool) { return c, true },
-		func(context.Context, string) (taskWorkHold, error) { return taskWorkFree, nil }, r.token, r.issue, "ask")
-	if held {
-		t.Fatalf("the retried worker that asks for its task by command is told %q (%q) while no stop holds it: stop mark %d at last start row %d. %s; "+
-			"want its task", answer.State, answer.Reason, c.StoppedStartRow, c.LastStartRow, r.say("after the retry"))
+	if c := r.claim(r.token); c.StopHolds() || supervise.ClaimOver(&c) {
+		t.Fatalf("the stop of mark %d still holds after the retry: stop mark %d at last start row %d. %s; want the worker free for its task",
+			stopped.StoppedStartRow, c.StoppedStartRow, c.LastStartRow, r.say("after the retry"))
 	}
 }
 
@@ -1278,9 +1301,8 @@ func TestAFreshSessionRetryOfATaskWorkerQueuedForItsNextLaunchStartsThatLaunchIn
 	t.Parallel()
 	r := newTaskRetryRig(t)
 	stopped := r.stop("the operator's stop ends its session and keeps its task")
-	heldRead, releaseRead := r.front.hold(taskRetryReconcileRead(r.issue))
+	releaseRead := r.holdTaskReconcile()
 	r.retry("the plain retry")
-	testwait.Receive(t, "the read the plain retry queued of the workflow of "+r.issue, heldRead)
 	waiting := r.claim(r.token)
 	if waiting.State != supervise.StateQueued || waiting.StopHolds() || waiting.Locator != nil || waiting.Pending == nil ||
 		waiting.Pending.TaskLaunch == nil || waiting.Session == "" || waiting.Session != stopped.Session || r.launches() != r.spawned {

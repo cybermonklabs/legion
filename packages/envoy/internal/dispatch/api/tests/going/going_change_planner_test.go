@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -370,17 +372,24 @@ func TestCommandBarWritesApprovedChangesOnceTheDatabaseTakesThem(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
+		fault   string
+		refused int
 		rowTime time.Duration
+		writes  int
 		kills   int
 	}{
-		{"within the time of one change", time.Hour, 0},
-		{"after the run went back to the queue", 0, 1},
+		{"within the time of one change", pgerrcode.RaiseException, 1, time.Hour, 2, 0},
+		{"after the run went back to the queue", pgerrcode.RaiseException, 1, 0, 2, 1},
+		{"after its write met another at each attempt", pgerrcode.SerializationFailure, 3, 0, 4, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			if tc.fault == pgerrcode.SerializationFailure {
+				apitest.ExpectConflict(t)
+			}
 			w := testserver.NewCommandWitness(t)
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
-			refuseFirst(t, w, "insert on going_plan_landings", 1)
+			refuseFirst(t, w, "insert on going_plan_landings", tc.fault, tc.refused)
 			startChangePlanner(t, w.Server, &scriptedDecisions{yes: []string{"op:status"}, picks: map[string]string{"status:" + issue: "done"}}, "",
 				func(a *going.AgentListener) { *going.AgentListenerRowTimeForTest(a) = tc.rowTime })
 			path := w.Ask(t, going.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
@@ -391,8 +400,8 @@ func TestCommandBarWritesApprovedChangesOnceTheDatabaseTakesThem(t *testing.T) {
 				strings.TrimPrefix(path, apitest.CommandBarRuns+"/")).Scan(&tries, &kills); err != nil {
 				t.Fatal(err)
 			}
-			if tries != 2 || kills != tc.kills {
-				t.Fatalf("the change took %d writes and %d returns to the queue, want 2 and %d", tries, kills, tc.kills)
+			if tries != tc.writes || kills != tc.kills {
+				t.Fatalf("the change took %d writes and %d returns to the queue, want %d and %d", tries, kills, tc.writes, tc.kills)
 			}
 		})
 	}
@@ -405,7 +414,7 @@ func TestCommandBarWaitsLongerBeforeEachTryOfAWriteUpToFiveSeconds(t *testing.T)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
 	path := w.ApproveClose(t, issue)
 	pauses := []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 5 * time.Second, 5 * time.Second}
-	refuseFirst(t, w, "insert on going_plan_landings", len(pauses))
+	refuseFirst(t, w, "insert on going_plan_landings", pgerrcode.RaiseException, len(pauses))
 	written := w.PlannerCarriesOutAside(t, time.Hour)
 	for i, pause := range pauses {
 		served.AwaitArmedAt(t, fmt.Sprintf("the pause of %v after refused write %d", pause, i+1), served.Now().Add(pause))
@@ -422,7 +431,7 @@ func TestCommandBarEndsItsTriesOfAWriteOnTheServersClock(t *testing.T) {
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
 	path := w.ApproveClose(t, issue)
 	apitest.SeedExec(t, w.Db, "make this the run's last try", `update going_runs set kills = 2 where id = $1::uuid`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
-	refuseFirst(t, w, "insert on going_plan_landings", 2)
+	refuseFirst(t, w, "insert on going_plan_landings", pgerrcode.RaiseException, 2)
 	written := w.PlannerCarriesOutAside(t, time.Minute)
 	served.AwaitArmedAt(t, "the pause after the first refused write", served.Now().Add(500*time.Millisecond))
 	served.Advance(time.Minute)
@@ -448,7 +457,7 @@ func TestThePlannerPausesOnTheServersClockBeforeItTriesAgain(t *testing.T) {
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
 			path := w.Ask(t, going.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
 			if tc.refused != "" {
-				refuseFirst(t, w, tc.refused, 1)
+				refuseFirst(t, w, tc.refused, pgerrcode.RaiseException, 1)
 			}
 			faults := make(chan struct{}, 1)
 			for range tc.faults {
@@ -462,14 +471,14 @@ func TestThePlannerPausesOnTheServersClockBeforeItTriesAgain(t *testing.T) {
 	}
 }
 
-func refuseFirst(t *testing.T, w testserver.CommandWitness, write string, count int) {
+func refuseFirst(t *testing.T, w testserver.CommandWitness, write, fault string, count int) {
 	t.Helper()
 	apitest.SeedExec(t, w.Db, "count refused writes", `create sequence refused_writes`)
 	apitest.SeedExec(t, w.Db, "make the refusal", fmt.Sprintf(`create function refuse_write() returns trigger language plpgsql as $$
 		begin
-			if nextval('refused_writes') <= %d then raise exception 'planted fault'; end if;
+			if nextval('refused_writes') <= %d then raise exception 'planted fault' using errcode = '%s'; end if;
 			return new;
-		end $$`, count))
+		end $$`, count, fault))
 	apitest.SeedExec(t, w.Db, "refuse the first writes", `create trigger refuse_write before `+write+`
 		for each row execute function refuse_write()`)
 }

@@ -62,6 +62,14 @@ func MeasureRendering(doc *Node, markdown string, kept *WrittenReadBack) Documen
 	return MeasureDocument(markdown)
 }
 
+// Reading is the reading that l holds of the text it was made with. The zero value says nothing.
+func (l *Layout) Reading() TextReading {
+	if l == nil {
+		return TextReading{}
+	}
+	return l.reading
+}
+
 // WithReading is l with the reading of the text it was made with.
 func (l *Layout) WithReading(reading TextReading) *Layout {
 	if l == nil || !reading.Known() {
@@ -73,15 +81,17 @@ func (l *Layout) WithReading(reading TextReading) *Layout {
 }
 
 // ReadChanges reads the blocks of after that an edit of d changed, each with the next block on both
-// sides, and answers what a read of the whole text would. runs is what RunsTo answers for after,
-// and markdown and layout are what after was rendered as. The answer says nothing where the changed
-// blocks cannot decide, and where one of them reads back otherwise. Only a read of the whole text
-// answers then.
-func (d *RenderedDocument) ReadChanges(after *Node, markdown string, layout *Layout, runs []BlockRun) TextReading {
-	if d.Layout == nil || layout == nil || !d.Layout.reading.Known() || d.Layout.reading.schema != ServedSchema() {
+// sides, and answers what a read of the whole text would. runs is what RunsTo answers for after, and
+// markdown and layout are what after was rendered as. kept is what ReadBacksOf answered for the edit,
+// or nil: a part that an operation of the edit has read is not read again. The answer says nothing where
+// kept holds the whole text read back, where the changed blocks cannot decide, where they hold half
+// of d's text or more, where the marker of a kept list turns with the list before it, and where one
+// of them reads back otherwise. Only a read of the whole text answers then.
+func (d *RenderedDocument) ReadChanges(after *Node, markdown string, layout *Layout, runs []BlockRun, kept *WrittenReadBack) TextReading {
+	if d.Layout == nil || layout == nil || !d.Layout.reading.Known() || d.Layout.reading.schema != ServedSchema() || kept.holds(markdown, ServedSchema()) {
 		return TextReading{}
 	}
-	from, to := laidOut{d.Tree, d.Markdown, d.Layout}, laidOut{after, markdown, layout}
+	from, to := laidOutOf(d), laidOut{after, markdown, layout}
 	if from.readsAcrossBlocks() || to.readsAcrossBlocks() {
 		return TextReading{}
 	}
@@ -89,20 +99,26 @@ func (d *RenderedDocument) ReadChanges(after *Node, markdown string, layout *Lay
 	if !ok {
 		return TextReading{}
 	}
+	var proven *provenBlocks
+	if kept != nil {
+		proven = kept.proven
+	}
 	counts := d.Layout.reading.counts
 	for _, window := range windows {
-		_, before, err := from.read(window.old)
+		before, err := from.read(window.old, proven)
 		if err != nil {
 			return TextReading{}
 		}
-		back, after, err := to.read(window.next)
-		if err != nil || readDifference(asWritten(to.part(window.next)), back, skip{}) != "" {
+		after, err := to.read(window.next, proven)
+		if err != nil || readDifference(asWritten(documentPart(to.tree, window.next)), after.back, skip{}) != "" {
 			return TextReading{}
 		}
-		counts = counts.replace(before, after)
+		counts = counts.replace(before.counts, after.counts)
 	}
 	return readingOf(d.Layout.reading.schema, markdown, counts)
 }
+
+func (l *Layout) holdsFootnotes() bool { return len(l.labels) > 0 || len(l.footnotes.keys) > 0 }
 
 type laidOut struct {
 	tree     *Node
@@ -110,16 +126,22 @@ type laidOut struct {
 	layout   *Layout
 }
 
+func laidOutOf(d *RenderedDocument) laidOut { return laidOut{d.Tree, d.Markdown, d.Layout} }
+
 type blockSpan struct{ first, end int }
 
 func (s blockSpan) empty() bool { return s.first == s.end }
 
 func (d laidOut) readsAcrossBlocks() bool {
-	if len(d.layout.ends) == 0 || len(d.tree.Children) != len(d.layout.ends) || len(d.layout.labels) > 0 || len(d.layout.footnotes.keys) > 0 {
+	if len(d.layout.ends) == 0 || len(d.tree.Children) != len(d.layout.ends) || d.layout.holdsFootnotes() {
 		return true
 	}
-	unmarked, _ := text.WithoutLeadingMark(d.markdown)
-	return strings.HasPrefix(unmarked, "---") && d.tree.Children[0].Type != "frontmatter"
+	return opensAsFrontmatter(d.markdown, d.tree.Children[0])
+}
+
+func opensAsFrontmatter(markdown string, first *Node) bool {
+	unmarked, _ := text.WithoutLeadingMark(markdown)
+	return strings.HasPrefix(unmarked, "---") && first.Type != "frontmatter"
 }
 
 func (d laidOut) text(blocks blockSpan) string {
@@ -129,22 +151,23 @@ func (d laidOut) text(blocks blockSpan) string {
 	return d.markdown[d.layout.start(blocks.first):min(int(d.layout.ends[blocks.end-1])+1, len(d.markdown))]
 }
 
-func (d laidOut) part(blocks blockSpan) *Node {
-	return &Node{Type: d.tree.Type, Attrs: d.tree.Attrs, Children: d.tree.Children[blocks.first:blocks.end]}
-}
-
 func (d laidOut) writes(block int) bool { return d.layout.flags[block]&blockEmptyParagraph == 0 }
 
-func (d laidOut) read(blocks blockSpan) (*Node, textCounts, error) {
+func (d laidOut) read(blocks blockSpan, proven *provenBlocks) (partRead, error) {
 	if blocks.empty() {
-		return nil, textCounts{}, nil
+		return partRead{}, nil
 	}
+	return proven.part(partText{d.text(blocks), blocks.first == 0})
+}
+
+func readPart(markdown string, opensDocument bool) (*Node, textCounts, error) {
 	leading := keepLeadingMark
-	if blocks.first == 0 {
+	if opensDocument {
 		leading = dropLeadingMark
 	}
+	countPartRead(len(markdown))
 	budget := countingBudget()
-	back, err := parseMarkdown(blockReader, d.text(blocks), fromStart, leading, blocks.first == 0, "", budget, nil)
+	back, err := parseMarkdown(blockReader, markdown, fromStart, leading, opensDocument, "", budget, nil)
 	if err != nil {
 		return nil, textCounts{}, err
 	}
@@ -155,27 +178,51 @@ func (d laidOut) read(blocks blockSpan) (*Node, textCounts, error) {
 type changedWindow struct{ old, next blockSpan }
 
 func changedWindows(runs []BlockRun, from, to laidOut) ([]changedWindow, bool) {
-	changed, ok := changedSpans(runs, from, to)
+	changed, ok := changedSpans(runs, len(from.layout.ends), len(to.layout.ends), func(was, now blockSpan) bool {
+		return from.text(was) == to.text(now)
+	})
 	if !ok {
 		return nil, false
 	}
+	windows := withNeighbours(changed, len(to.layout.ends), to.writes)
+	for _, window := range windows {
+		written := false
+		for block := window.next.first; block < window.next.end && !written; block++ {
+			written = to.writes(block)
+		}
+		if !written {
+			return nil, false
+		}
+	}
+	return windows, !from.halfStandsIn(windows)
+}
+
+func (d laidOut) halfStandsIn(windows []changedWindow) bool {
+	read := 0
+	for _, window := range windows {
+		read += len(d.text(window.old))
+	}
+	return 2*read >= len(d.markdown)
+}
+
+func withNeighbours(changed []changedWindow, blocks int, writes func(block int) bool) []changedWindow {
 	var windows []changedWindow
-	kept, read := 0, 0
+	kept := 0
 	for index, window := range changed {
-		following := len(to.layout.ends)
+		following := blocks
 		if index+1 < len(changed) {
 			following = changed[index+1].next.first
 		}
 		end := window.next.end
 		for window.next.first > kept {
 			window.old.first, window.next.first = window.old.first-1, window.next.first-1
-			if to.writes(window.next.first) {
+			if writes(window.next.first) {
 				break
 			}
 		}
 		for window.next.end < following {
 			window.old.end, window.next.end = window.old.end+1, window.next.end+1
-			if to.writes(window.next.end - 1) {
+			if writes(window.next.end - 1) {
 				break
 			}
 		}
@@ -186,20 +233,10 @@ func changedWindows(runs []BlockRun, from, to laidOut) ([]changedWindow, bool) {
 		}
 		windows = append(windows, window)
 	}
-	for _, window := range windows {
-		written := false
-		for block := window.next.first; block < window.next.end && !written; block++ {
-			written = to.writes(block)
-		}
-		if !written {
-			return nil, false
-		}
-		read += len(from.text(window.old)) + len(to.text(window.next))
-	}
-	return windows, read < len(to.markdown)
+	return windows
 }
 
-func changedSpans(runs []BlockRun, from, to laidOut) ([]changedWindow, bool) {
+func changedSpans(runs []BlockRun, before, after int, stays func(was, now blockSpan) bool) ([]changedWindow, bool) {
 	var changed []changedWindow
 	old, next, open := 0, 0, false
 	for _, run := range runs {
@@ -210,13 +247,13 @@ func changedSpans(runs []BlockRun, from, to laidOut) ([]changedWindow, bool) {
 		if run.Edit != BlockDeleted {
 			now.end += run.Blocks
 		}
-		if was.end > len(from.layout.ends) || now.end > len(to.layout.ends) {
+		if was.end > before || now.end > after {
 			return nil, false
 		}
 		old, next = was.end, now.end
 		switch {
 		case run.Edit == BlockKept:
-			if from.text(was) != to.text(now) {
+			if !stays(was, now) {
 				return nil, false
 			}
 			open = false
@@ -228,5 +265,5 @@ func changedSpans(runs []BlockRun, from, to laidOut) ([]changedWindow, bool) {
 			open = true
 		}
 	}
-	return changed, old == len(from.layout.ends) && next == len(to.layout.ends)
+	return changed, old == before && next == after
 }

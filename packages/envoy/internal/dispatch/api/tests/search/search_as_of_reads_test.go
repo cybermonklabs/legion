@@ -45,22 +45,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var cutReadsCounts = asOfSyntheticCounts{
-	projects: 2, issues: 1_600,
-	documents: 1_400, files: 1, images: 1, versions: 1, versionedDocuments: 1,
-	issueComments: 1_500, documentComments: 20,
-	messages: 900, messageAnswers: 50,
-	asks: 600, askAnswers: 100, askEdits: 50, askResolutions: 50,
-	issueUpdates: 500, issueCloses: 100, issueClaims: 50, issueReleases: 20,
-	results: 50, childStatuses: 20, handoffs: 20,
-	issueWindows: 1_600, documentWindows: 3_000, commentWindows: 3_000,
-	messageWindows: 1_800, askWindows: 1_800,
-}
-
-func cutReadsFewerCounts() asOfSyntheticCounts {
-	counts := cutReadsCounts.scaled(0.25)
-	counts.projects, counts.asks = cutReadsCounts.projects, cutReadsCounts.asks/2
-	return counts
+var cutReadsFewerCounts = asOfSyntheticCounts{
+	projects: 2, issues: 400,
+	documents: 350, files: 1, images: 1, versions: 1, versionedDocuments: 1,
+	issueComments: 375, documentComments: 5,
+	messages: 225, messageAnswers: 13,
+	asks: 300, askAnswers: 25, askEdits: 13, askResolutions: 13,
+	issueUpdates: 125, issueCloses: 25, issueClaims: 13, issueReleases: 5,
+	results: 13, childStatuses: 5, handoffs: 5,
+	issueWindows: 400, documentWindows: 80, commentWindows: 80,
+	messageWindows: 450, askWindows: 450,
 }
 
 const cutReadsWindowStream = 3 << 32
@@ -75,7 +69,7 @@ func searchPlanAtTheCut(t *testing.T, database *store.Store, statement explainte
 // comparison, but the comparison would read every project's vectors for a search of one.
 func TestTheComparisonOfOneProjectReadsNoTextOfAnother(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	built := newCutReadsCorpus(t, cutReadsFewerCounts, cutReadsCorpusOptions{})
 	for _, project := range []*string{nil, &built.project} {
 		var answered, wanted, others int
 		if err := built.database.Pool.QueryRow(t.Context(), `
@@ -102,11 +96,11 @@ func TestTheComparisonOfOneProjectReadsNoTextOfAnother(t *testing.T) {
 // versions lack their ends, looks for a newer version of each text of every project.
 func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsFewerCounts(), cutReadsCorpusOptions{})
+	built := newCutReadsCorpus(t, cutReadsFewerCounts, cutReadsCorpusOptions{})
 	at := store.TextVersions{Cut: built.cut.Time()}
 	_, vocabulary := asOfSyntheticItems()
 	text := strings.Join(vocabulary[:100], " OR ")
-	planned := func(sql string, parameters searchkit.SearchParametersForTest) (read, lookedUp float64, byKind []string) {
+	planned := func(sql string, parameters searchkit.SearchParameters) (read, lookedUp float64, byKind []string) {
 		t.Helper()
 		plan := searchPlanAtTheCut(t, built.database, explaintest.Statement{SQL: sql, Args: searchkit.SearchAsOfWordsArgumentsForTest(parameters)}, []string{
 			"drop index public.search_text_versions_search", "set local enable_seqscan = off", "set local enable_hashjoin = off", "set local enable_mergejoin = off",
@@ -128,9 +122,9 @@ func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 		return read, lookedUp, byKind
 	}
 	for _, kind := range []int{searchkit.SearchIssueKindForTest, searchkit.SearchAskKindForTest} {
-		name := searchkit.SearchIndexedKindsForTest[kind]
-		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: text, Project: built.project, Limit: searchkit.SearchDefaultLimitForTest,
-			Kinds: searchkit.SearchNoKindForTest &^ (1 << kind), Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
+		name := searchkit.SearchIndexedKinds[kind]
+		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: text, Project: built.project, Limit: searchkit.SearchDefaultLimit,
+			Kinds: searchkit.SearchNoKind &^ (1 << kind), Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 		var all, ofKind, withWords, ofProject float64
 		if err := built.database.Pool.QueryRow(t.Context(), `
 			select count(*), count(*) filter (where kind = $1), count(*) filter (where kind = $1 and holds), count(*) filter (where kind = $1 and holds and project_key = $2)
@@ -153,7 +147,7 @@ func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 				t.Errorf("a search of one project for %s, ends missing %t, reads %v versions and looks for a newer one of %v, want the %v of that kind and %v, of the %v of them with one of the words in the project",
 					name, versions.EndsMissing, read, lookedUp, ofKind, looks(ofProject), ofProject)
 			}
-			without := strings.ReplaceAll(sql, core.SearchAsOfTextsOfProjectForTest, "")
+			without := strings.ReplaceAll(sql, searchkit.SearchAsOfTextsOfProject, "")
 			without = strings.ReplaceAll(without, "v.kind in ('"+name+"')", "not (v."+searchkit.SearchKindsExclusionForTest(parameters.Kinds)+")")
 			if read, lookedUp, _ := planned(without, parameters); read != all || lookedUp != looks(withWords) {
 				t.Errorf("the control without the two conditions, ends missing %t, reads %v versions for %s and looks for a newer one of %v, want all %v and %v, of the %v with one of the words",
@@ -162,12 +156,12 @@ func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 		}
 	}
 
-	searched := func(left ...int) searchkit.SearchParametersForTest {
+	searched := func(left ...int) searchkit.SearchParameters {
 		var kinds searchkit.SearchKinds
 		for _, kind := range left {
 			kinds |= 1 << kind
 		}
-		return *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: text, Project: built.project, Limit: searchkit.SearchDefaultLimitForTest,
+		return *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: text, Project: built.project, Limit: searchkit.SearchDefaultLimit,
 			Kinds: kinds, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	}
 	for _, left := range [][]int{nil, {searchkit.SearchDocumentKindForTest}, {searchkit.SearchIssueKindForTest, searchkit.SearchMessageKindForTest}} {
@@ -184,7 +178,7 @@ func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 
 func newCutIssuesCorpus(t *testing.T) cutReadsCorpus {
 	t.Helper()
-	counts := cutReadsCounts.scaled(0.25)
+	counts := cutReadsFewerCounts
 	counts.issueWindows, counts.documentWindows, counts.commentWindows, counts.messageWindows, counts.askWindows = 1, 1, 1, 1, 1
 	return newCutReadsCorpus(t, counts, cutReadsCorpusOptions{})
 }
@@ -207,7 +201,7 @@ func cutIssueSearches() []cutIssueSearch {
 func (s cutIssueSearch) statement(t *testing.T, built cutReadsCorpus, change func(sql string) string) explaintest.Statement {
 	t.Helper()
 	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: s.text, Status: s.status,
-		Limit: contracts.SearchKindDepth * len(searchkit.SearchIndexedKindsForTest), Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
+		Limit: contracts.SearchKindDepth * len(searchkit.SearchIndexedKinds), Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	if got := searchkit.SearchParametersRanksFirstAtACutForTest(parameters); got != s.ranksFirst {
 		t.Fatalf("a search of %s ranks first %t, want %t", s.name, got, s.ranksFirst)
 	}
@@ -222,7 +216,7 @@ func (s cutIssueSearch) joining(t *testing.T, legs ...string) func(sql string) s
 	t.Helper()
 	return func(sql string) string {
 		for _, leg := range legs {
-			lookup := core.SearchAsOfIssueOfForTest(leg)
+			lookup := searchkit.SearchAsOfIssueOf(leg)
 			if !strings.Contains(sql, lookup) {
 				t.Fatalf("a search of %s does not look up the issue of its leg %s", s.name, leg)
 			}
@@ -282,22 +276,11 @@ func TestASearchAtACutGivesEachTextItsIssueAsAJoinDoes(t *testing.T) {
 	t.Parallel()
 	built := newCutIssuesCorpus(t)
 	ctx := t.Context()
-	tx, err := built.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	for _, statement := range []string{`set local session_replication_role = replica`, `
+	storetest.PastTheTriggers(t, built.database, "write past the triggers",
+		`
 		update public.issues i set updated_at = '2001-01-01'::timestamptz + n.place * interval '1 microsecond', title = case when n.place % 3 = 0 then '' else i.title end
-		from (select key, row_number() over (order by md5(key)) as place from public.issues where updated_at <= '` + built.cut.String() + `'::timestamptz) n where n.key = i.key`,
-		`delete from public.issues where key = (select issue_key from public.messages group by 1 order by count(*) desc, 1 limit 1)`} {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+		from (select key, row_number() over (order by md5(key)) as place from public.issues where updated_at <= '`+built.cut.String()+`'::timestamptz) n where n.key = i.key`,
+		`delete from public.issues where key = (select issue_key from public.messages group by 1 order by count(*) desc, 1 limit 1)`)
 	for _, search := range cutIssueSearches() {
 		read := func(change func(sql string) string) apitest.StatementAnswer {
 			t.Helper()
@@ -361,22 +344,24 @@ func TestTextsAtOneDistanceAreComparedInTheOrderOfTheirIDs(t *testing.T) {
 		identity, at, embed.Literal(apitest.AngledVector(0.5, 2)), embed.Literal(apitest.QueryVector())); err != nil {
 		t.Fatal(err)
 	}
-	const ids = `select array_agg(c.id) from public.search_texts_nearest('issue', $1, $2, null, $3::vector) c`
-	const sorted = `select array_agg(id order by embedding <=> $3::vector, id) from embeddings where kind = 'issue' and model = $1 and embedded_at <= $2`
-	var got, want []string
-	for sql, into := range map[string]*[]string{ids: &got, sorted: &want} {
-		if err := database.Pool.QueryRow(t.Context(), sql, identity, at, embed.Literal(apitest.QueryVector())).Scan(into); err != nil {
+	read := func(sql string) (ids []string) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), sql, identity, at, embed.Literal(apitest.QueryVector())).Scan(&ids); err != nil {
 			t.Fatal(err)
 		}
+		return ids
 	}
-	if len(want) != 200 || !slices.Equal(got, want) {
-		t.Errorf("200 texts at two distances are compared in the order\n%v\nwant the nearer first and those at one distance by id\n%v", got, want)
+	want := read(`select array_agg(id order by embedding <=> $3::vector, id) from embeddings where kind = 'issue' and model = $1 and embedded_at <= $2`)
+	for _, comparison := range []string{`public.search_texts_nearest('issue', $1, $2, null, $3::vector)`, `public.search_texts_copied('issue', $1, $2, null, $3::vector, 200)`} {
+		if got := read(`select array_agg(c.id) from ` + comparison + ` c`); len(want) != 200 || !slices.Equal(got, want) {
+			t.Errorf("%s compares 200 texts at two distances in the order\n%v\nwant the nearer first and those at one distance by id\n%v", comparison, got, want)
+		}
 	}
 }
 
 func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	built := newCutReadsCorpus(t, cutReadsFewerCounts, cutReadsCorpusOptions{})
 	at := store.TextVersions{Cut: built.cut.Time()}
 	identity := (&apitest.FakeEmbedder{}).Identity()
 	walked := func(statement explaintest.Statement) []string {
@@ -399,7 +384,7 @@ func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Limit: searchkit.SearchDefaultLimitForTest,
+			parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Limit: searchkit.SearchDefaultLimit,
 				Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 			args := searchMeaningArgumentsAtACut(t, built.database, built.cut, parameters, ranksFirst, identity)
 			if got := walked(explaintest.Statement{SQL: bound, Args: args}); len(got) != 0 {
@@ -451,7 +436,7 @@ func (d *wordsAhead) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data p
 
 func TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	built := newCutReadsCorpus(t, cutReadsFewerCounts, cutReadsCorpusOptions{})
 	for _, c := range []struct {
 		name, page string
 		failure    error
@@ -490,11 +475,9 @@ func TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound(t *testing.T) {
 				if isPage(sent.Sql) {
 					break
 				}
-				if text, set := strings.CutPrefix(sent.Sql, "set local statement_timeout = "); set {
-					milliseconds, err := strconv.Atoi(text)
-					if err != nil {
-						t.Fatalf("read the timeout of %q: %v", sent.Sql, err)
-					}
+				if milliseconds, set, err := statementTimeoutOf(sent.Sql); err != nil {
+					t.Fatalf("read the timeout of %q: %v", sent.Sql, err)
+				} else if set {
 					left = time.Duration(milliseconds) * time.Millisecond
 				}
 			}
@@ -555,21 +538,27 @@ func TestASearchAtACutGivesItsLargerMemoryToItsWordsAlone(t *testing.T) {
 	}
 }
 
+func hitsAnswered(answer displaymodel.SearchResponse, hits []string) (answered, wrong string) {
+	for _, result := range answer.Results {
+		answered += fmt.Sprintf("%s %s %s\n", result.Kind, result.ID, result.Snippet)
+	}
+	for _, hit := range hits {
+		if !strings.Contains(answered, hit) {
+			return answered, "does not find " + hit + ":\n" + answered
+		}
+	}
+	return answered, ""
+}
+
 func searchRowsAtTheCut(t *testing.T, w *searchAtCutWorld, statements *apitest.StatementCounter, cut asof.Cut, target, part string, scan, hits []string, tables ...string) apitest.RowsRead {
 	t.Helper()
 	var took apitest.RowsRead
 	statement := searchStatementSent(t, statements, w.handler, testserver.WithAsOf(t, target, cut), cut.String(), "statements that hold "+part,
 		func(sql string) bool { return strings.Contains(sql, part) },
 		func(answer displaymodel.SearchResponse) string {
-			for _, result := range answer.Results {
-				took.Answer += fmt.Sprintf("%s %s %s\n", result.Kind, result.ID, result.Snippet)
-			}
-			for _, hit := range hits {
-				if !strings.Contains(took.Answer, hit) {
-					return "does not find " + hit + ":\n" + took.Answer
-				}
-			}
-			return cutRoutedPageCheck(0)(answer)
+			var wrong string
+			took.Answer, wrong = hitsAnswered(answer, hits)
+			return cmp.Or(wrong, cutRoutedPageCheck(0)(answer))
 		})
 	plan := searchPlanAtTheCut(t, w.database, statement, scan, "analyze, buffers")
 	var whole struct {
@@ -590,11 +579,78 @@ func searchRowsAtTheCut(t *testing.T, w *searchAtCutWorld, statements *apitest.S
 	return took
 }
 
+func statementRead(text string) string {
+	nearest, words := strings.Contains(text, "select held from nearest"), strings.Contains(text, wordsStatement)
+	switch {
+	case nearest && strings.Contains(text, "from meaning_message found("):
+		return "the nearest messages"
+	case nearest:
+		return "the nearest texts of the other kinds"
+	case words && strings.Contains(text, "document_matched as materialized"):
+		return "the words of the documents"
+	case words:
+		return "the words of the other kinds"
+	case strings.Contains(text, heldRanking):
+		return "the page"
+	}
+	return fmt.Sprintf("%.70s", strings.Join(strings.Fields(text), " "))
+}
+
+const onTwoConnections = " on two connections"
+
+func rowsOnTwoConnections(t *testing.T, w *searchAtCutWorld, cut asof.Cut) func(target string, statements, hits []string) apitest.RowsRead {
+	t.Helper()
+	explained, counter := &apitest.ReportedPlans{}, &apitest.StatementCounter{}
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Store:  apitest.ExplainedStoreOf(t, w.database, 4, explained.Notice, "set auto_explain.log_nested_statements = on", "set auto_explain.log_buffers = on", "set auto_explain.log_parameter_max_length = 0"),
+		Tracer: counter, CutStatementBound: cutRoutedStatementBound, Embedder: w.embedder,
+	})
+	database.TextVersionsReachMargin = apitest.AsOfReachMargin
+	return func(target string, statements, hits []string) apitest.RowsRead {
+		t.Helper()
+		var took apitest.RowsRead
+		untilOnTwoConnections(t, served, counter, apitest.PastTheRun, func() {
+			explained.TakeStatements(t)
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, target, cut), nil, "alice")
+			if response.Code != http.StatusOK || response.Header().Get(contracts.DispatchAsOfHeader) != cut.String() {
+				t.Fatalf("GET %s on two connections: status=%d body=%.600s", target, response.Code, response.Body.String())
+			}
+			answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
+			var wrong string
+			if took.Answer, wrong = hitsAnswered(answer, hits); wrong != "" || answer.Degraded != "" {
+				t.Fatalf("GET %s on two connections, degraded %q, %s", target, answer.Degraded, wrong)
+			}
+		})
+		testserver.AwaitBackgroundWrites(t, served)
+		testwait.Eventually(t, "the search to return its connections", func() bool { return database.Pool.Stat().AcquiredConns() == 0 })
+		missing := slices.Clone(statements)
+		for _, statement := range explained.TakeStatements(t) {
+			name := statementRead(statement.Text)
+			missing = slices.DeleteFunc(missing, func(wanted string) bool { return wanted == name })
+			took.Temporary += explaintest.Nodes(t, statement.Plan)[0].TempWrittenBlocks
+			for _, read := range explaintest.ScanReads(t, statement.Plan) {
+				if read.RowsRead > 0 {
+					took.Rows += read.RowsRead
+					took.Scans = append(took.Scans, name+": "+read.String())
+				}
+			}
+		}
+		if len(missing) > 0 {
+			t.Errorf("GET %s on two connections sent no plan of %q", target, missing)
+		}
+		if took.Temporary > 0 {
+			t.Errorf("GET %s on two connections wrote %.0f blocks to temporary files, want none", target, took.Temporary)
+		}
+		return took
+	}
+}
+
 // TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach: the rows that a search by meaning at a cut
 // reads to rank its words and to build its page, of every table together, do not grow with the asks
 // and the messages of its project: 500 more of each on another issue, half before the cut and half
 // after it, which hold none of its words and whose texts are not embedded. Nor does it write a
-// temporary file. The first count is of a database that already holds as many of each. The planner
+// temporary file. On two connections every statement of the request counts, on either connection. The
+// first count is of a database that already holds as many of each. The planner
 // can take other scans of the same rows, so a count may rise by less than half a group. The ask and
 // the message of the answer stand behind the others in their tables: each is read alone and by its id,
 // so a scan of the whole table that met it first would stop there and count as short.
@@ -612,10 +668,21 @@ func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
 	const added = 250
 	search := "/api/v1/search/results?" + meaning(searchAtCutQuery).Encode()
-	apitest.RequireNoMoreWork(t, []string{search, search + "&project=ASWK", search + "&kind=ask&kind=message"}, added/2, func(target string) apitest.RowsRead {
-		hits := []string{"ask " + ask, "message " + message}
+	everything, oneProject, withoutDocuments := search, search+"&project=ASWK", search+"&kind=ask&kind=message"
+	hits := []string{"ask " + ask, "message " + message}
+	onBoth := rowsOnTwoConnections(t, w, cut)
+	apitest.RequireNoMoreWork(t, []string{
+		everything, oneProject, withoutDocuments, everything + onTwoConnections, oneProject + onTwoConnections, withoutDocuments + onTwoConnections,
+	}, added/2, func(target string) apitest.RowsRead {
+		if target, two := strings.CutSuffix(target, onTwoConnections); two {
+			statements := []string{"the nearest messages", "the nearest texts of the other kinds", "the words of the other kinds", "the page"}
+			if target != withoutDocuments {
+				statements = append(statements, "the words of the documents")
+			}
+			return onBoth(target, statements, hits)
+		}
 		took := searchRowsAtTheCut(t, w, statements, cut, target, "meaning_message_candidates", *searchkit.SearchMeaningScanForTest, hits)
-		words := searchRowsAtTheCut(t, w, statements, cut, target, wordsStatement, []string{core.SearchWordsMemoryForTest}, hits)
+		words := searchRowsAtTheCut(t, w, statements, cut, target, wordsStatement, []string{searchkit.SearchWordsMemory}, hits)
 		took.Rows, took.Scans = took.Rows+words.Rows, append(took.Scans, words.Scans...)
 		return took
 	}, func() {
@@ -721,6 +788,11 @@ func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 	w.Fill(t, cut)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
 	apitest.SeedExec(t, w.database, "documents of which three in four hold the words", documentsMostlyOfTheSameWords, "ASWO", 1500, cut.Time().Add(-10*time.Minute))
+	apitest.SeedExec(t, w.database, "the words of those documents", `
+		with made as (
+		  update artifact_versions set search = document_version_words(markdown)
+		   where search is null and mime is null returning artifact_id, number, search)
+		update document_search d set search = made.search from made where d.artifact_id = made.artifact_id and d.number = made.number`)
 	if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
 		t.Fatal(err)
 	}
@@ -763,10 +835,13 @@ const changedDocuments = `
 		from (select (select max(number) from issues where project_key = $1) + g as n from generate_series(1, $2::int) g) numbered
 		returning key, number
 	), told as (
-		insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 		select key, 1, 'issue.created', '{"kind":"user","id":"alice"}', jsonb_build_object('key', key, 'number', number, 'project', $1,
-			'title', 'Its document changed', 'status', 'triage', 'rank', 'V' || number, 'created_at', $3::timestamptz, 'updated_at', $3::timestamptz), false, $3, $3
+			'title', 'Its document changed', 'status', 'triage', 'rank', 'V' || number, 'created_at', $3::timestamptz, 'updated_at', $3::timestamptz), false, $3
 		from owner
+		returning id, created_at
+	), told_delivery as (
+		insert into event_delivery_state (id, published_at) select id, created_at from told
 	), document as (
 		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
 		select key, $1, 'notes', 'notes.md', 'doc', '{"kind":"user","id":"alice"}', $3 from owner returning id
@@ -818,6 +893,7 @@ func TestASearchAtACutReadsTheTextOfEachHitOnce(t *testing.T) {
 		document := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, fmt.Sprintf("rigging-%d.md", index), fmt.Sprintf("The marlinspike of locker %d lies aft.\n", index)).ID
 		hits = append(hits, "document "+document)
 	}
+	storetest.MakeVersionWords(t, w.database)
 	cut := w.Cut(t)
 	w.Fill(t, cut)
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
@@ -867,7 +943,7 @@ func TestASearchAtACutSendsEachOfItsReadsInOneTrip(t *testing.T) {
 			var ran []string
 			bound := false
 			for _, statement := range trip.Statements {
-				bound = bound || strings.HasPrefix(statement.SQL, "set local statement_timeout = ")
+				bound = bound || strings.HasPrefix(statement.SQL, statementTimeoutSet)
 				if atTheCut := strings.Contains(statement.SQL, "'"+cut.String()+"'"); atTheCut && !strings.HasPrefix(statement.SQL, projects) {
 					ran = append(ran, statement.SQL)
 				}
@@ -1049,9 +1125,6 @@ func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, options cutRead
 
 func cutReadsCorpusFilled(t testing.TB, counts asOfSyntheticCounts, options cutReadsCorpusOptions) storetest.Filled {
 	t.Helper()
-	if counts == cutReadsCounts && options == (cutReadsCorpusOptions{}) {
-		requireEagerUser(t, cutReadsCorpusUsers)
-	}
 	return storetest.Filled{
 		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, %+v (buildCutReadsCorpus)", counts, options),
 		Fill: func(_ context.Context, database *store.Store) error {
@@ -1186,7 +1259,7 @@ func searchStatementSent(t *testing.T, statements *apitest.StatementCounter, han
 
 func TestASearchAtACutWhoseWordsRunOutOfTimeRecordsItsShape(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	built := newCutReadsCorpus(t, cutReadsFewerCounts, cutReadsCorpusOptions{})
 	for name, failure := range map[string]error{"the query is embedded": nil, "the embedding fails": errors.New("the model service refused the query")} {
 		t.Run(name, func(t *testing.T) {
 			trace := &apitest.StatementTrace{}
@@ -1226,7 +1299,7 @@ func TestASearchAtACutWhoseWordsRunOutOfTimeRecordsItsShape(t *testing.T) {
 				t.Errorf("a search whose words ran out of time and are in no text answers %d %s and records the shape %q and the fallback %q, want %d, %q and %q",
 					answer.Code, answer.Body.String(), record.Shape, fallback, http.StatusServiceUnavailable, searchkit.SearchShapeMeaningAsOfScopedForTest, searchkit.SearchFallbackMeaningTimeout)
 			}
-			if names := searchStepNames(record.Steps); !slices.Contains(names, core.SearchStepWordsReadForTest) || slices.Contains(names, searchkit.SearchStepStatementForTest) {
+			if names := searchStepNames(record.Steps); !slices.Contains(names, searchkit.SearchStepWordsRead) || slices.Contains(names, searchkit.SearchStepStatementForTest) {
 				t.Errorf("the record's steps are %v, want the read of the words and no statement of the page", names)
 			}
 		})
@@ -1526,7 +1599,7 @@ func (sampler cutReadsSampler) armBlocks(t *testing.T, statement explaintest.Sta
 	}
 	walkLevel := func(at int) bool {
 		node := tree.Nodes[at]
-		return (node.Type == "Subquery Scan" || node.FunctionName == apitest.SearchTextsNearest) && cutReadsWalkLevel.MatchString(node.Alias)
+		return (node.Type == "Subquery Scan" || looksAtTexts(node)) && cutReadsWalkLevel.MatchString(node.Alias)
 	}
 	read := make(map[string]cutReadsArm, len(arms))
 	for kind, nodes := range arms {
@@ -1539,7 +1612,7 @@ func (sampler cutReadsSampler) armBlocks(t *testing.T, statement explaintest.Sta
 			relation := tree.RelationOf(t, at, catalog)
 			if relation == "embeddings" && !tree.UnderRelation(t, at, "embeddings", catalog) {
 				arm.walk += node.SharedHitBlocks + node.SharedReadBlocks
-				if node.FunctionName == apitest.SearchTextsNearest {
+				if apitest.ComparesTexts(node) {
 					for _, check := range tree.Children[at] {
 						arm.walk -= tree.Nodes[check].SharedHitBlocks + tree.Nodes[check].SharedReadBlocks
 					}

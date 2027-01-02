@@ -95,11 +95,11 @@ func (s *laneScene) requireOneCoveredBatch(t *testing.T, since int, written []mo
 	t.Helper()
 	calls, _ := s.publisher.snapshot()
 	calls = calls[since:]
-	if len(calls) != 1 || len(calls[0].items) != 2*len(written) || calls[0].outcome.Err != nil || calls[0].outcome.Stored != len(calls[0].items) {
+	if len(calls) != 1 || len(calls[0].items) != len(written) || calls[0].outcome.Err != nil || calls[0].outcome.Stored != len(calls[0].items) {
 		t.Fatalf("batches %+v, want one covered batch of the %d events no process had sent", calls, len(written))
 	}
 	for index, item := range calls[0].items {
-		if want := fmt.Sprint(written[index/2].ID); item.SourceEventID != want {
+		if want := fmt.Sprint(written[index].ID); item.SourceEventID != want {
 			t.Fatalf("batch item %d is of event %s, want %s", index, item.SourceEventID, want)
 		}
 	}
@@ -108,7 +108,7 @@ func (s *laneScene) requireOneCoveredBatch(t *testing.T, since int, written []mo
 func (s *laneScene) requireUnmarked(t *testing.T, written []model.Event) {
 	t.Helper()
 	for _, event := range written {
-		row := readDelivery(t, s.database, event.ID)
+		row := readRefusedRow(t, s.database, event.ID)
 		if row.publishedAt != nil || row.attempts != 0 || row.nextAttempt != nil {
 			t.Fatalf("event %d has published_at %v, attempt_count %d and next_attempt_at %v, want it unmarked with nothing scheduled",
 				event.ID, row.publishedAt, row.attempts, row.nextAttempt)
@@ -173,7 +173,7 @@ func TestAnEventWhoseRecordFailedGoesAloneAtTheNextScan(t *testing.T) {
 	if !run.end.failed {
 		t.Fatalf("the pass whose record was refused ended %+v, want it failed", run.end)
 	}
-	scene.requireCovered(t, 40)
+	scene.requireCovered(t, 20)
 	scene.requireUnmarked(t, written)
 	allow()
 	before := scene.mark()
@@ -319,8 +319,8 @@ func TestEventsBehindABatchsLostFirstMessageGoAsOneBatchAtTheNextPass(t *testing
 				t.Fatalf("the pass whose batch %s ended = %+v, want %+v", row.name, run.end, row.want)
 			}
 			calls, singles := scene.publisher.snapshot()
-			if len(calls) != 1 || len(calls[0].items) != 40 || calls[0].outcome.Sent != 1 || calls[0].outcome.Stored != 0 || len(singles) != 0 {
-				t.Fatalf("setup: the pass made batches %+v and %d single publishes, want one batch of 40 that handed NATS its first message alone", calls, len(singles))
+			if len(calls) != 1 || len(calls[0].items) != 20 || calls[0].outcome.Sent != 1 || calls[0].outcome.Stored != 0 || len(singles) != 0 {
+				t.Fatalf("setup: the pass made batches %+v and %d single publishes, want one batch of 20 that handed NATS its first message alone", calls, len(singles))
 			}
 			if row.want.fenced {
 				scene.requireUnmarked(t, written)
@@ -352,7 +352,7 @@ func TestAReadThatOutlastsTheHoldsOldExpiryStillReadsTheLane(t *testing.T) {
 	}
 	scene.scan(t).await(t)
 	written := scene.append(t, 20, 0, 0, 0)
-	answer := scene.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 40)
+	answer := scene.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 20)
 	defer answer.Drop()
 	if _, err := stall.Exec(t.Context(), `lock table events in access exclusive mode`); err != nil {
 		t.Fatal(err)
@@ -390,7 +390,7 @@ func TestAReadThatOutlastsTheHoldsOldExpiryStillReadsTheLane(t *testing.T) {
 	answer.Release()
 	pings.Release()
 	run.await(t)
-	scene.requireCovered(t, 40)
+	scene.requireCovered(t, 20)
 	scene.assertStored(t, written, "")
 	scene.assertPublishedWithoutAttempts(t, written)
 }
@@ -403,13 +403,13 @@ func (s *laneScene) refuseMarks(t *testing.T) (allow func()) {
 			if new.published_at is not null then raise exception 'the record fails'; end if;
 			return new;
 		end $$;
-		create trigger refuse_mark before update on events for each row execute function refuse_mark();
+		create trigger refuse_mark before update on event_delivery_state for each row execute function refuse_mark();
 	`); err != nil {
 		t.Fatalf("make the records fail: %v", err)
 	}
 	return func() {
 		t.Helper()
-		if _, err := s.database.Pool.Exec(t.Context(), `drop trigger refuse_mark on events`); err != nil {
+		if _, err := s.database.Pool.Exec(t.Context(), `drop trigger refuse_mark on event_delivery_state`); err != nil {
 			t.Fatalf("let the records succeed: %v", err)
 		}
 	}
@@ -417,7 +417,7 @@ func (s *laneScene) refuseMarks(t *testing.T) (allow func()) {
 
 func (s *laneScene) successorOffTheProxy(t *testing.T) (*laneScene, *duty.Hold) {
 	t.Helper()
-	client, err := envoybustest.Connect([]string{s.url})
+	client, err := envoybustest.Connect([]string{s.url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the successor's publisher: %v", err)
 	}
@@ -436,9 +436,9 @@ func (s *laneScene) successorOffTheProxy(t *testing.T) (*laneScene, *duty.Hold) 
 
 func TestABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 	t.Parallel()
-	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	scene := newLaneScene(t)
 	allow := scene.refuseMarks(t)
-	held := scene.proxy.WithholdFrom(laneSubjects()[1], "lane-event-005-only")
+	held := scene.proxy.WithholdFrom(laneSubjects()[0], "lane-event-005-only")
 	defer held.Drop()
 	scene.outbox.holdClock = clocktest.New(time.Now().Add(time.Hour))
 	stopped := takeHold(t, scene.outbox)
@@ -471,7 +471,7 @@ func TestABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 	}
 	held.Release()
 	testwait.Receive(t, "the first holder's scan to return", late.done)
-	scene.requireCovered(t, 10)
+	scene.requireCovered(t, 5)
 	if !late.end.fenced {
 		t.Fatalf("the first holder's scan ended %+v, want it fenced by its record", late.end)
 	}
@@ -488,7 +488,7 @@ func TestABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 func TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing(t *testing.T) {
 	t.Parallel()
 	scene := newLaneScene(t)
-	held := scene.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 40)
+	held := scene.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 20)
 	defer held.Drop()
 	first := takeHold(t, scene.outbox)
 	written := scene.append(t, 20, 0, 0, 0)
@@ -506,9 +506,9 @@ func TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing(t *testing.T)
 	if end := testwait.Receive(t, "the first take's scan", ended); !end.fenced {
 		t.Fatalf("the first take's scan ended %+v, want it fenced by its record", end)
 	}
-	scene.requireCovered(t, 40)
+	scene.requireCovered(t, 20)
 	scene.requireUnmarked(t, written)
-	scene.requireCounted(t, 40, 0)
+	scene.requireCounted(t, 20, 0)
 	if end := scene.outbox.readPriorSends(t.Context()); end != "" {
 		t.Fatalf("the second take's read of the events before it ended %q", end)
 	}
@@ -519,7 +519,7 @@ func TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing(t *testing.T)
 	scene.requireSentAlone(t, before, written)
 	scene.assertStored(t, written, "")
 	scene.assertPublishedWithoutAttempts(t, written)
-	scene.requireCounted(t, 80, 20)
+	scene.requireCounted(t, 40, 20)
 }
 
 func TestARecordMarksNoEventAfterItsReadOfTheHold(t *testing.T) {

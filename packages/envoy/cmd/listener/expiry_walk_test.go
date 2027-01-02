@@ -465,11 +465,13 @@ func (r *expiryRig) awaitStartJudged(t *testing.T) {
 
 func (r *expiryRig) awaitStartsJudged(t *testing.T, sessions int) {
 	t.Helper()
-	testwait.Eventually(t, "the judgement beside each relay's start to end", func() bool {
-		r.relays.runs.mu.Lock()
-		defer r.relays.runs.mu.Unlock()
-		return r.relays.runs.n == sessions
-	})
+	testwait.Eventually(t, "the judgement beside each relay's start to end", func() bool { return r.startsJudged(sessions) })
+}
+
+func (r *expiryRig) startsJudged(sessions int) bool {
+	r.relays.runs.mu.Lock()
+	defer r.relays.runs.mu.Unlock()
+	return r.relays.runs.n == sessions
 }
 
 func (r *expiryRig) requireGaps(t *testing.T, when string, back expiryReturn, want ...bool) {
@@ -781,9 +783,7 @@ func TestASessionIsToldOnceOfTheMailItLostAndOfNoOther(t *testing.T) {
 			}},
 		{name: "mail to a consumer the server removed with no floor read", want: []bool{true, false},
 			lose: func(t *testing.T, rig *expiryRig) expiryReturn {
-				if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, rig.sessionID)); err != nil {
-					t.Fatalf("remove the session's consumer: %v", err)
-				}
+				rig.removeConsumer(t)
 				lost := rig.store(t, rig.inbox())
 				rig.pass(t, walkedAge)
 				rig.ageOut(t, lost)
@@ -2009,6 +2009,12 @@ func TestALostCIMessageIsToldOnlyToASessionItWasFor(t *testing.T) {
 	t.Parallel()
 	const repository, ci = "notifications.github.acme.widgets.>", "notifications.github.acme.widgets.ci.>"
 	reference, receipt := expiryCIMail(t)
+	formerCopy, formerInput := ciDeliveryOf(t, "d1", strings.Replace(ciCopyBody, "acme/widgets", "acme/old-widgets", 1))
+	former := ciReference(t, formerCopy, ciReceipt(t, formerInput, 1, 1), 0)
+	renames, err := ghrename.Parse("acme/old-widgets=acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, row := range []struct {
 		name  string
 		topic string
@@ -2018,11 +2024,13 @@ func TestALostCIMessageIsToldOnlyToASessionItWasFor(t *testing.T) {
 		{"a full CI message and a repository's wildcard", repository, receipt, false},
 		{"a CI copy's reference and a repository's wildcard", repository, reference, false},
 		{"a CI copy's reference and the repository's CI topic", ci, reference, false},
+		{"a CI copy's reference from before the repository got its present name", ciFormerLane, former, false},
 		{"a full CI message and the repository's CI topic", ci, receipt, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newExpiryRig(t, row.topic)
+			rig.relays.cfg.repositoryRenames = renames
 			rig.storeBeside(t)
 			lost := rig.storeRaw(t, row.item.Topic, marshalListenerEnvelope(t, row.item))
 			rig.pass(t, walkedAge)
@@ -2142,7 +2150,7 @@ func TestAFollowThatBeginsBetweenAReceiptAndItsReferenceIsOwedTheReference(t *te
 			reference := storeCIEnvelope(t, js, ciReference(t, copied, item, place))
 			dropCICopies(t, js)
 			if row.closed {
-				rig.closeRecords(t)
+				closeRecords(t, rig.deps.known)
 			}
 			if !row.expired {
 				rig.store(t, rig.inbox())
@@ -2184,7 +2192,7 @@ func TestAReceiptStandsForACICopyWhereTheConsumerSendsIt(t *testing.T) {
 		}, true},
 		{"the records are not open", both, both, func(t *testing.T, rig *expiryRig) {
 			t.Helper()
-			rig.closeRecords(t)
+			closeRecords(t, rig.deps.known)
 		}, true},
 		{"the listener has no store of records", both, both, func(_ *testing.T, rig *expiryRig) { rig.serve(nil) }, true},
 	} {

@@ -8,7 +8,9 @@ none, needs no edit of a BUILD file.
 A part runs the binary of its package's go_test, which the race detector instruments. The parts that
 hold a test to a plan, a count or a time that the race detector changes run one plain build of the
 package, which they share. So does each part that _PARTS lists after the package's first plain part: a
-part whose tests need the race detector comes before it.
+part whose tests need the race detector comes before it. The parts caller_writes_N,
+document_refusals_N, held_refusals_N, keyed_writes_N, sight_walk_N and limited_walk_N run plain
+because the race detector makes them too slow, and no other target runs their tests.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
@@ -38,7 +40,9 @@ API_DATA = [
     "//packages/envoy/internal/dispatch/model:event_payload_recordings",
     "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
     "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+    "//packages/envoy/internal/dispatch/pmdoc:testdata/ask-block-scanner.json",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",
     "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",
     "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",
 ]
@@ -70,6 +74,7 @@ _CONTRACTS_DATA = [
     "//packages/contracts:fixtures/live/event.json",
     "//packages/contracts:fixtures/priority-ids.json",
     "//packages/contracts:fixtures/references-sections.json",
+    "//packages/contracts:fixtures/session-delivery-modes.json",
     "//packages/contracts:srcs",
 ]
 
@@ -155,7 +160,10 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["caller_reads_%d" % part for part in range(1, 11)] + ["route_inventory_%d" % part for part in range(1, 3)] + ["second_addresses_%d" % part for part in range(1, 7)] + [
+    for group in ["caller_reads_%d" % part for part in range(1, 11)] + ["first_commits_%d" % part for part in range(1, 7)] + ["route_inventory_%d" % part for part in range(1, 3)] + [
+        "other_project_walk_%d" % part
+        for part in range(1, 5)
+    ] + [
         "branch_discovery",
         "carried_results",
         "defined_terms",
@@ -163,6 +171,7 @@ _PARTS = {
         "listener_results",
         "open_head_states",
         "published_states",
+        "read_class_drive",
         "read_only_results",
         "settle_stops",
         "settler_ci_record",
@@ -179,20 +188,27 @@ _PARTS = {
     )
     for part in range(1, 6)
 } | {
+    "second_addresses_%d_test" % part: _part(
+        ["second_addresses_%d" % part],
+        check = _SKIPS_CHECK,
+        parallel = 4,
+        services = ["postgres_dispatch_large"],
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    )
+    for part in range(1, 7)
+} | {
     group + "_test": _part(
         [group],
         check = _SKIPS_CHECK,
     )
     for group in [
+        "condition_words",
         "cut_asks_messages",
         "cut_candidate_reads",
-        "cut_nearest_items",
-        "cut_one_project",
-        "cut_rankings",
         "cut_task_comments",
-        "cut_vector_index",
-        "cut_word_time",
-        "cut_words_out_of_time",
         "hidden_direct_messages",
         "hidden_keyword_answers",
         "hidden_keyword_stopped",
@@ -202,6 +218,7 @@ _PARTS = {
         "index_builds",
         "index_missing",
         "joined_meaning_plans",
+        "moving_vectors",
         "one_list_depth",
         "one_list_depth_counts",
         "one_list_equal_scores",
@@ -210,7 +227,9 @@ _PARTS = {
         "one_list_indexes",
         "one_list_kind_scan_ends",
         "one_list_kind_scans",
+        "one_list_live_mean",
         "one_list_long_texts",
+        "one_list_lookup",
         "one_list_main_asks",
         "one_list_main_comments",
         "one_list_main_documents",
@@ -228,7 +247,6 @@ _PARTS = {
         "one_list_scan_counts",
         "one_list_scores",
         "one_list_settings",
-        "one_list_tied_rows",
         "one_list_ties",
         "one_list_totals",
         "one_list_twins",
@@ -244,6 +262,7 @@ _PARTS = {
         ["access_cases"],
         limit = _limit("medium", "long", 900),
         check = _SKIPS_CHECK,
+        parallel = 4,
         tags = ["resources:memory:9600"],
     ),
     "architecture_notes_test": _part(
@@ -266,21 +285,6 @@ _PARTS = {
         ["board_visibility"],
         limit = _SHORT,
         check = _SKIPS_CHECK,
-    ),
-    "capability_checks_test": _part(
-        ["capability_checks"],
-        check = _SKIPS_CHECK,
-        tags = ["resources:memory:9600"],
-    ),
-    "capability_matrix_issues_test": _part(
-        ["capability_matrix_issues"],
-        check = _SKIPS_CHECK,
-        tags = ["resources:memory:9600"],
-    ),
-    "capability_matrix_posts_test": _part(
-        ["capability_matrix_posts"],
-        check = _SKIPS_CHECK,
-        tags = ["resources:memory:9600"],
     ),
     "ci_failures_test": _part(
         ["ci_failures"],
@@ -307,6 +311,28 @@ _PARTS = {
         ["cut_bounds"],
         check = _SKIPS_CHECK,
         tags = ["resources:memory:1400"],
+    ),
+    "cut_copies_answers_test": _part(
+        ["cut_copies_answers"],
+        check = _SKIPS_CHECK,
+        parallel = 1,
+        services = ["postgres_dispatch_large"],
+    ),
+    "cut_copies_reads_test": _part(
+        ["cut_copies_reads"],
+        check = _SKIPS_CHECK,
+        parallel = 1,
+        services = ["postgres_dispatch_large"],
+    ),
+    "cut_few_items_test": _part(
+        ["cut_few_items"],
+        check = _SKIPS_CHECK,
+        services = ["postgres_dispatch_large"],
+    ),
+    "cut_nearest_items_test": _part(
+        ["cut_nearest_items"],
+        check = _SKIPS_CHECK,
+        services = ["postgres_dispatch_large"],
     ),
     "dependency_deadlocks_test": _part(
         ["dependency_deadlocks"],
@@ -409,6 +435,14 @@ _PARTS = {
         ["independent_attestation"],
         check = _SKIPS_CHECK,
     ),
+    "kept_document_test": _part(
+        ["kept_document"],
+        check = _SKIPS_CHECK,
+    ),
+    "kept_documents_stop_test": _part(
+        ["kept_documents_stop"],
+        check = _SKIPS_CHECK,
+    ),
     "kept_items_test": _part(
         ["kept_items"],
         check = _SKIPS_CHECK,
@@ -453,6 +487,10 @@ _PARTS = {
         check = _SKIPS_CHECK,
     ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
+    "one_list_counted_test": _part(
+        ["one_list_counted"],
+        check = _SKIPS_CHECK,
+    ),
     "one_source_test": _part(
         ["one_source"],
         limit = _SHORT,
@@ -803,6 +841,16 @@ _PARTS = {
         plain = True,
         tags = _ALONE,
     ),
+    "write_matrix_test": _part(
+        ["write_matrix"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+    ),
+    "write_rows_test": _part(
+        ["write_rows"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+    ),
 } | {
     group + "_test": _part(
         [group],
@@ -810,7 +858,18 @@ _PARTS = {
         plain = True,
         tags = _MEMORY + ["cpu:4"],
     )
-    for group in ["caller_writes_%d" % part for part in range(1, 19)] + ["sight_walk_%d" % part for part in range(1, 13)]
+    for group in ["caller_writes_%d" % part for part in range(1, 19)] + ["document_refusals_%d" % part for part in range(1, 5)] + ["held_refusals_%d" % part for part in range(1, 5)] + ["sight_walk_%d" % part for part in range(1, 13)] + ["limited_walk_%d" % part for part in range(1, 13)]
+} | {
+    # Each test keeps three servers and their databases until it ends, so two run at one time: four
+    # fill the room that a small test's PostgreSQL has in /dev/shm.
+    "keyed_writes_%d_test" % part: _part(
+        ["keyed_writes_%d" % part],
+        check = _SKIPS_CHECK,
+        parallel = 2,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
+    )
+    for part in range(1, 25)
 }
 
 # These parts add a build, a server or a setting to a test, hold one that the race build leaves

@@ -5,8 +5,8 @@ package issues
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *Server) readTaskProgressWorker(w http.ResponseWriter, r *http.Request) {
@@ -19,7 +19,7 @@ func (s *Server) readTaskProgressWorker(w http.ResponseWriter, r *http.Request) 
 		documentkit.WriteDocumentTestHookError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, state)
+	routing.WriteJSON(w, http.StatusOK, state)
 }
 
 func (s *Server) pauseTaskProgressWorker(w http.ResponseWriter, r *http.Request) {
@@ -32,7 +32,7 @@ func (s *Server) pauseTaskProgressWorker(w http.ResponseWriter, r *http.Request)
 		documentkit.WriteDocumentTestHookError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, state)
+	routing.WriteJSON(w, http.StatusOK, state)
 }
 
 func (s *Server) resumeTaskProgressWorker(w http.ResponseWriter, r *http.Request) {
@@ -45,5 +45,5 @@ func (s *Server) resumeTaskProgressWorker(w http.ResponseWriter, r *http.Request
 		documentkit.WriteDocumentTestHookError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, state)
+	routing.WriteJSON(w, http.StatusOK, state)
 }

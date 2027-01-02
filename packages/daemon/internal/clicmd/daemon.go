@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/tlstimeout"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
@@ -55,6 +56,8 @@ var DaemonClient = sync.OnceValue(func() *http.Client {
 type Operator struct {
 	Base   string
 	Bearer string
+	// Claim is the claim whose secret Bearer is. It is empty for the operator's own bearer.
+	Claim claim.Token
 }
 
 // Do is one request to the daemon: body as JSON when it is not nil, the bearer as its
@@ -79,6 +82,9 @@ func (op Operator) Do(ctx context.Context, method, path string, body any) (int, 
 	}
 	if op.Bearer != "" {
 		request.Header.Set("Authorization", "Bearer "+op.Bearer)
+	}
+	if op.Claim != "" {
+		request.Header.Set(api.StateClaimHeader, string(op.Claim))
 	}
 	request.Header.Set("Legion-Plugin-Contract", strconv.Itoa(api.DaemonAPIVersion()))
 	if body != nil {

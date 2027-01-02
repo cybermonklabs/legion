@@ -107,6 +107,8 @@ func TestFollowerFramesNameOnlyTheReceivingSessionUnlessEverythingIsPublic(t *te
 	rig := publicSessionRig(t)
 	type row struct {
 		name, kind string
+		member     string
+		followers  []string
 		hide       func(payload map[string]any)
 		summary    string
 	}
@@ -114,9 +116,9 @@ func TestFollowerFramesNameOnlyTheReceivingSessionUnlessEverythingIsPublic(t *te
 		return func(payload map[string]any) { payload["ask_sessions"] = append([]any{}, sessions...) }
 	}
 	rows := []row{
-		{"the reader and another", "comment.created", followedBy(payloadSession), "PUB-1 comment created: Readable reply"},
-		{"another alone", "comment.answered", followedBy(), "PUB-1 comment answered: Readable reply"},
-		{"the reader alone", "comment.created", nil, "PUB-1 comment created: Readable reply"},
+		{"the reader and another", "comment.created", "ask_sessions[]", []string{payloadSession, otherFollower}, followedBy(payloadSession), "PUB-1 comment created: Readable reply"},
+		{"another alone", "comment.answered", "ask_sessions[]", []string{otherFollower}, followedBy(), "PUB-1 comment answered: Readable reply"},
+		{"the reader alone", "comment.created", "ask_sessions[]", []string{payloadSession}, nil, "PUB-1 comment created: Readable reply"},
 	}
 	for _, change := range []struct{ kind, summary string }{
 		{"ask.follower_added", "PUB-1 ask follower_added"},
@@ -125,8 +127,8 @@ func TestFollowerFramesNameOnlyTheReceivingSessionUnlessEverythingIsPublic(t *te
 		{"thread.follower_removed", "PUB-1 thread follower_removed"},
 	} {
 		rows = append(rows,
-			row{"the reader", change.kind, nil, change.summary + ": ses_v"},
-			row{"another", change.kind, func(payload map[string]any) { delete(payload, "session_id") }, change.summary})
+			row{"the reader", change.kind, "session_id", []string{payloadSession}, nil, change.summary + ": ses_v"},
+			row{"another", change.kind, "session_id", []string{otherFollower}, func(payload map[string]any) { delete(payload, "session_id") }, change.summary})
 	}
 	for _, reader := range []struct {
 		name  string
@@ -147,6 +149,16 @@ func TestFollowerFramesNameOnlyTheReceivingSessionUnlessEverythingIsPublic(t *te
 				} {
 					t.Run(row.kind+"/"+row.name+"/"+route, func(t *testing.T) {
 						data := withTopic(t, dispatchFrame(t, row.kind+" on PUB-1, followed by "+row.name), subject)
+						_, _, stored := readFrame(t, data)
+						for _, follower := range []string{payloadSession, otherFollower} {
+							var want []string
+							if slices.Contains(row.followers, follower) {
+								want = []string{row.member}
+							}
+							if held := membersThatHold(stored, "", follower); !slices.Equal(held, want) {
+								t.Fatalf("the frame's payload names %s in %v, want %v: %s", follower, held, want, data)
+							}
+						}
 						verdict := reader.judge(subject, data)
 						if verdict.action != framePass {
 							t.Fatalf("a readable frame was withheld: %+v", verdict)

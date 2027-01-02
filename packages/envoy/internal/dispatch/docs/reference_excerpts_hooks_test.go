@@ -216,6 +216,15 @@ func TestAFailingDocumentsExcerptsAreRetriedAtGrowingIntervals(t *testing.T) {
 		}
 		fake.Advance(time.Nanosecond)
 	}
+	if _, err := database.Pool.Exec(ctx, `update reference_excerpt_backoff set attempts = 20 where artifact_id = $1`, failing); err != nil {
+		t.Fatal(err)
+	}
+	fake.Advance(time.Nanosecond)
+	report := testwait.Receive(t, "the excerpt loop's wait after many attempts", waits)
+	earliest, latest := fake.Now().Add(6*time.Hour), fake.Now().Add(7*time.Hour+12*time.Minute)
+	if !report.armed || report.at.Before(earliest) || report.at.After(latest) {
+		t.Fatalf("after many attempts the excerpt loop reports %+v, want a timer in [%v, %v]", report, earliest, latest)
+	}
 	if !isOwed(t, database, failing) {
 		t.Fatal("the failing document's mention is no longer owed")
 	}

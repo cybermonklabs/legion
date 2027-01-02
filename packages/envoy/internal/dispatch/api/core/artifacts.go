@@ -9,17 +9,19 @@ import (
 
 	"math"
 
+	"mime/multipart"
+
 	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/files"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -30,56 +32,13 @@ import (
 )
 
 const (
-	MaxArtifactBlobSize      = files.MaxObjectSize
 	MaxDocumentMarkdownBytes = pmdoc.MaxDocumentBytes // A Markdown document, and what a write may grow one to (docs' refuseGrowth); maxJSONRequestBytes bounds an issue's spec and every edit the same way (LEGION-465).
 
 	MaxNewArtifactNameBytes = 2692
 )
 
-type ArtifactTarget struct {
-	IssueKey *string
-	Project  string
-	Session  string
-}
-
-func (target ArtifactTarget) RefPrefix() string {
-	if target.Session != "" {
-		return agentOwnerKey(target.Session)
-	}
-	if target.IssueKey != nil {
-		return *target.IssueKey
-	}
-	return target.Project
-}
-
-// Owned is the condition, with owner as its $1, that an artifact is the target's. A project's also
-// says that issue_key is null, because an issue's artifacts hold their project's key too, and that
-// session_id is null, because the planner reads artifacts_project_documents only for a condition
-// that states its whole predicate.
-func (target ArtifactTarget) Owned() (where, owner string) {
-	switch {
-	case target.Session != "":
-		return `session_id = $1`, target.Session
-	case target.IssueKey != nil:
-		return `issue_key = $1`, *target.IssueKey
-	}
-	return `project_key = $1 and issue_key is null and session_id is null`, target.Project
-}
-
-func (target ArtifactTarget) AtSlug(slug string) (where string, args []any) {
-	refKey := target.RefPrefix() + "/" + slug
-	switch {
-	case target.Session != "":
-		return `ref_key = $1 and session_id = $2`, []any{refKey, target.Session}
-	case target.IssueKey != nil:
-		return `ref_key = $1 and issue_key = $2`, []any{refKey, *target.IssueKey}
-	}
-	return `ref_key = $1 and issue_key is null and project_key = $2`, []any{refKey, target.Project}
-}
-
-type UploadRecovery struct {
-	ArtifactID string `json:"artifact_id"`
-	Version    int    `json:"version"`
+func MarksFilePicker(form *multipart.Form) bool {
+	return slices.Equal(form.Value[contracts.DispatchUploadSourceField], []string{contracts.DispatchFilePickerUploadSource})
 }
 
 func UploadAdvice(what string) string {
@@ -110,17 +69,38 @@ func (mismatch *FileBaseMismatch) Error() string {
 	return fmt.Sprintf("%q stands at version %d, whose token is not the one this upload names", mismatch.Name, mismatch.Standing.Number)
 }
 
+func (s *Server) DocumentDeleteCounts(ctx context.Context, artifactIDs []string) ([]int64, error) {
+	rows, err := s.Deps.Store.Pool.Query(ctx, `
+		select coalesce(d.delete_count, 0) from unnest($1::uuid[]) with ordinality as asked(id, place)
+		left join artifact_deletions d on d.artifact_id = asked.id order by asked.place
+	`, artifactIDs)
+	if err != nil {
+		return nil, fmt.Errorf("read the documents' counts of deletes: %w", err)
+	}
+	counts, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, fmt.Errorf("read the documents' counts of deletes: %w", err)
+	}
+	return counts, nil
+}
+
 const MaxIntegerColumn = math.MaxInt32
 
 func FitsIntegerColumn[N int | int64](number N) bool {
 	return number <= MaxIntegerColumn
 }
 
-func Deref(value *string) string {
-	if value == nil {
-		return ""
-	}
-	return *value
+// EditArtifactResponseV2 is the answer to an edit on /api/v2. The document's token lets its reader remove
+// any text of the document, so only a sender that proved a read of the document gets it.
+type EditArtifactResponseV2 struct {
+	Applied         int                           `json:"applied"`
+	Changed         bool                          `json:"changed"`
+	LostOps         []int                         `json:"lost_ops"`
+	Token           string                        `json:"token,omitempty" description:"The document's token after the edit. Absent unless the edit carried the document's token in precondition.document."`
+	UnchangedOps    []int                         `json:"unchanged_ops"`
+	Version         *model.Version                `json:"version"`
+	Written         string                        `json:"written"`
+	UnguardedBlocks []model.EditBlockPrecondition `json:"unguarded_blocks,omitempty"`
 }
 
 func ArtifactIssueKey(artifact model.Artifact) string {
@@ -213,21 +193,11 @@ func ScanArtifactOrNotFound(row pgx.Row, extra ...any) (model.Artifact, error) {
 }
 
 func LoadArtifactRowByID(ctx context.Context, q Queryer, id string) (model.Artifact, error) {
-	return LoadArtifactRowByIDWith(ctx, q, id, "")
-}
-
-func LoadArtifactRowByIDWith(ctx context.Context, q Queryer, id, columns string, targets ...any) (model.Artifact, error) {
 	parsed, err := SeenArtifactID(ctx, id)
 	if err != nil {
 		return model.Artifact{}, err
 	}
-	if columns == "" {
-		return ScanArtifactOrNotFound(q.QueryRow(ctx, ArtifactByIDStatement, parsed))
-	}
-	return ScanArtifactOrNotFound(q.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+`, `+columns+`
-		from artifacts`+docs.ArtifactDeletionJoin+` where id = $1
-	`, parsed), targets...)
+	return ScanArtifactOrNotFound(q.QueryRow(ctx, ArtifactByIDStatement, parsed))
 }
 
 func SeenArtifactID(ctx context.Context, id string) (string, error) {

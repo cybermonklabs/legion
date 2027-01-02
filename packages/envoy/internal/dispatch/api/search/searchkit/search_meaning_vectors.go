@@ -85,14 +85,14 @@ var meaningVectorCommentReads = `
 func meaningVectorDocumentLive(seen string) string {
 	return `a.kind = 'doc' and ` + meaningVectorTestNeutral("a.project_key = v.project_key") + `
      and ` + meaningVectorTestNeutral("not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)") + `
-     and ` + refs.VisibleKind("artifact", "a.ref_key", seen) + `
+     and ` + refs.VisibleKindGated("artifact", "a.ref_key", seen) + `
      and ` + searchOwnWindowDocument.blocksSeen("e", "a", seen)
 }
 
 func meaningVectorCommentLive(seen string) string {
 	return `c.deleted_at is null and ` + meaningVectorTestNeutral("not "+refs.StatusCommentAuthorSQL("c.author")) + `
      and ` + meaningVectorTestNeutral(searchMeaningCommentProject+" = v.project_key") + `
-     and ` + refs.VisibleKind("comment", "c.id::text", seen) + `
+     and ` + refs.VisibleKindGated("comment", "c.id::text", seen) + `
      and ` + searchOwnWindowComment.blocksSeen("e", "c", seen)
 }
 
@@ -103,7 +103,7 @@ func meaningVectorArmFinds(own searchOwnWindowKind, arm *meaningVectorArmKind, p
 		notStatus = `
                               and not (v.author_kind = 'system' and ` + refs.StatusCommentAuthorSQL(searchStatusStoredAuthorSQL("l.id")) + `)`
 	}
-	return `select from meaning_vectors v` + meaningVectorSourceRead(own.windowKind, "$11", "") + `
+	return `select from meaning_vectors v` + meaningVectorSourceRead(own.windowKind, "$11") + `
                             where v.project_key = ` + own.project + ` and v.project_key = any(` + reached + `)
                               and v.kind = '` + own.windowKind + `'
                               and v.owner_id = l.id and v.model = $11` + notStatus + `
@@ -116,7 +116,7 @@ func meaningVectorRowsSQL(arm *meaningVectorArmKind) string {
    where v.project_key = $1 and v.kind = '` + arm.kind + `' and v.id > $3 order by v.id limit $4
 )
 select (select count(*) from v), (select max(v.id) from v), (select ` + arm.rowsCounted + `
-          from v` + arm.reads + meaningVectorSourceRead(arm.kind, "v.model", "") + arm.rowsJoins + `
+          from v` + arm.reads + meaningVectorSourceRead(arm.kind, "v.model") + arm.rowsJoins + `
          where ` + arm.live("$2") + `)`
 }
 

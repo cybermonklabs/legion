@@ -71,8 +71,11 @@ type tasksRig struct {
 	changesAsked    map[string]int
 	afterStep       func(c *stepClaimant, step taskStep)
 	ended           map[claim.Token]bool
+	stoppedStarts   []string
 	done            bool
 	tune            func(*overrides)
+
+	holdArchitectPrompt func(shimwire.Prompt) bool
 }
 
 type toldCopy struct {
@@ -580,13 +583,16 @@ func (r *tasksRig) copyFor(branch string) toldCopy {
 	return toldCopy{branch: branch, dir: r.taskDir(branch)}
 }
 
-func (r *tasksRig) attach() {
+func (r *tasksRig) attach(roles ...claim.Role) {
 	r.t.Helper()
 	calls := r.rt.Calls()
 	last := map[claim.Token]runtime.SpawnSpec{}
 	var order []claim.Token
 	for _, call := range calls {
 		if call.Method != "Spawn" && call.Method != "Resume" {
+			continue
+		}
+		if len(roles) != 0 && !slices.Contains(roles, call.Spec.Role) {
 			continue
 		}
 		if _, seen := last[call.Spec.Claim]; !seen {
@@ -597,7 +603,7 @@ func (r *tasksRig) attach() {
 	for _, token := range order {
 		spec := last[token]
 		c, ok := r.claims[token]
-		if ok && c.bootToken == spec.BootToken {
+		if ok && c.bootToken == spec.BootToken || slices.Contains(r.stoppedStarts, spec.BootToken) {
 			continue
 		}
 		// The fake runtime records a call even when its process never becomes attachable.
@@ -609,6 +615,7 @@ func (r *tasksRig) attach() {
 		switch {
 		case !ok || r.ended[token]:
 			if !r.joinTaskAgent(spec, agent, &secret) {
+				r.stoppedStarts = append(r.stoppedStarts, spec.BootToken)
 				continue
 			}
 			if ok {
@@ -665,6 +672,7 @@ func (r *tasksRig) newTaskAgent(spec runtime.SpawnSpec) *stepClaimant {
 	c := &stepClaimant{r: r.stepRecordsRig, token: spec.Claim, issue: spec.Issue, tree: spec.Tree, role: spec.Role,
 		session: session, model: stepRecordsModel, setModel: stepRecordsModel,
 		bootToken: spec.BootToken, prompts: make(chan shimwire.Prompt, 8)}
+	c.holdArchitectPrompt = r.holdArchitectPrompt
 	c.walksSteps.Store(spec.Role == claim.RoleArchitect)
 	c.turnsAtArrival.Store(true)
 	return c
@@ -1166,8 +1174,20 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 		preparedHeads: map[string]string{}, lasts: map[string]string{}, tested: map[string]string{},
 		changesAsked: map[string]int{}, ended: map[claim.Token]bool{}}
 	r.repo.Commit(t, "main", map[string]string{"x.txt": tasksMainLine}, "x.txt holds one line")
+	permissions := map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read"}
 	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
-		if !r.repo.Handler(w, req) {
+		if r.repo.Handler(w, req) {
+			return
+		}
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/repos/acme/widgets/installation":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": 1, "account": map[string]string{"login": "acme"}, "permissions": permissions,
+			})
+		case req.Method == http.MethodPost && req.URL.Path == "/app/installations/1/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			mintedToken(w, "tasks-rig-installation-token", permissions)
+		default:
 			r.githubMu.Lock()
 			r.unserved = append(r.unserved, req.Method+" "+req.URL.String())
 			r.githubMu.Unlock()

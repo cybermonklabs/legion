@@ -257,15 +257,15 @@ func TestALinkToAFollowerChangesTheRevisionOfAQuestionAndNotOfAComment(t *testin
 	questionMoved := rig.write("move the question", "alice", moveOp(question, above))
 	commentMoved := rig.write("move the comment", "alice", moveOp(comment, above))
 	for _, followed := range []string{question, comment} {
-		if _, err := rig.database.Pool.Exec(t.Context(), `
+		apitest.SeedExec(t, rig.database, "link "+followed+" to its follower", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 			values ($1, $2, $3, $4, 'session-follower', now(), '{"kind":"user","id":"alice"}', 0)`,
-			addressedNode(followed).Kind, addressedNode(followed).ID, graphstore.TupleFollowedBy, graphstore.KindSession); err != nil {
-			t.Fatalf("link %s to its follower: %v", followed, err)
-		}
+			addressedNode(followed).Kind, addressedNode(followed).ID, graphstore.TupleFollowedBy, graphstore.KindSession)
 	}
 	rig.write("move the comment back with the revision from before the link", "alice",
 		moveOp(comment, issue, "revision", commentMoved[0].Revision))
+	rig.refused("move the comment again with the revision that its move back replaced",
+		rig.send("alice", moveOp(comment, above, "revision", commentMoved[0].Revision)), http.StatusConflict, "NODE_CHANGED")
 	rig.refused("move the question back with the revision from before the link",
 		rig.send("alice", moveOp(question, issue, "revision", questionMoved[0].Revision)), http.StatusConflict, "NODE_CHANGED")
 }

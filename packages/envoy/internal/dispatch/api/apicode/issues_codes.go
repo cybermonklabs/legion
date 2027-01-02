@@ -15,7 +15,7 @@ var (
 )
 
 var (
-	AssigneeNotAllowed = both("ASSIGNEE_NOT_ALLOWED", http.StatusBadRequest, "The assignee has not signed in to Dispatch or is not an available assignee on the project, or a project's default assignee is not a full member who has signed in.")
+	AssigneeNotAllowed = both("ASSIGNEE_NOT_ALLOWED", http.StatusBadRequest, "The assignee has not signed in to Dispatch, is not an available assignee on the project or cannot read the project that an ask is about, or a project's default assignee is not a full member who has signed in.")
 )
 
 var (
@@ -150,7 +150,7 @@ var (
 )
 
 var (
-	RouteInvalid = both("ROUTE_INVALID", http.StatusBadRequest, "The issue's route is invalid.")
+	RouteInvalid = both("ROUTE_INVALID", http.StatusBadRequest, "The issue's route is invalid, or it is an agent or a role that what its limited writer says does not reach.")
 )
 
 var (
@@ -167,14 +167,14 @@ var (
 )
 
 var (
-	// The refusals of the lists of issues' continuations (GET /api/v2/issues and GET
-	// /api/v2/projects/{key}/issues): a later page read by its
-	// page_token, and an offset beside it or beside a first page's continuation=true.
+	// The refusals of a later page of a list read by its page_token, which holds the place of the page
+	// before it or, on the two lists of issues, names a continuation: and of an offset beside it or
+	// beside a first page's continuation=true.
 	//
-	// PageTokenInvalid is a page_token that does not decode, names no continuation, names another
-	// route or project path, carries an expiry its continuation does not have, or names a place
-	// outside its list.
-	PageTokenInvalid = v2Only("PAGE_TOKEN_INVALID", http.StatusBadRequest, "The page_token does not decode, names no continuation, names another route or project path, carries an expiry its continuation does not have, or names a place outside its list.")
+	// PageTokenInvalid is a page_token that does not decode, that another list or path made, that names
+	// no continuation or carries an expiry its continuation does not have, or that names a place outside
+	// its list.
+	PageTokenInvalid = v2Only("PAGE_TOKEN_INVALID", http.StatusBadRequest, "The page_token is no token of this list: it does not decode, another list or path made it, it names no continuation or carries an expiry its continuation does not have, or it names a place outside its list.")
 	// PageTokenFilters is a page_token another query made: the request's filters, their values and
 	// order, its sort, or its options moved and include are not those its first page read the list
 	// with.

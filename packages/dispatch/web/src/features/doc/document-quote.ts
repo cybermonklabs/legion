@@ -1,8 +1,7 @@
+import type { Artifact } from "@legion/contracts";
 import { blockQuoteRange, documentQuoteRange } from "@legion/proof-editor/display";
 import { type RefObject, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
-
-import type { Artifact } from "../../api/types";
 import {
   issueDocumentCommentKey,
   issueDocumentQuoteNavigation,
@@ -21,7 +20,9 @@ import type { EditorHandle, EditorOptions } from "./editor";
 export type DocumentQuoteReply = NonNullable<EditorOptions["onQuoteReply"]>;
 
 export function useDocumentQuoteReply(
-  artifact: Artifact | undefined,
+  artifact:
+    | Pick<Artifact, "id" | "issue_key" | "kind" | "primary" | "project" | "session_id" | "slug">
+    | undefined,
   page: boolean,
   version: number | undefined,
   refuse: (message: string | undefined) => void,

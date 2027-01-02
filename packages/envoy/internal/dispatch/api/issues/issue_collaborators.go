@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -102,7 +103,7 @@ func (s *Server) getIssueCollaborators(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, collaborators)
+	routing.WriteJSON(w, http.StatusOK, collaborators)
 }
 
 func (s *Server) issueCollaboratorsOf(ctx context.Context, key string) (issueCollaborators, error) {
@@ -132,6 +133,9 @@ func (s *Server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 	}
 	held.addStored(stored.Holders...)
 	if err := tx.Commit(ctx); err != nil {
+		return issueCollaborators{}, err
+	}
+	if err := s.leaveOutHiddenHolders(ctx, held); err != nil {
 		return issueCollaborators{}, err
 	}
 	agents, err := s.collaboratorAgents(ctx, sessions, roleHolderAgentsOf(key, held))
@@ -237,6 +241,19 @@ func (held collaboratorRoleHolders) keep(pair issueRoleHolder, at time.Time, cur
 	}
 	record.current = record.current || current
 	held[pair] = record
+}
+
+func (s *Server) leaveOutHiddenHolders(ctx context.Context, held collaboratorRoleHolders) error {
+	sessions := make([]string, 0, len(held))
+	for pair := range held {
+		sessions = append(sessions, pair.Session)
+	}
+	hidden, err := s.SessionHidden(ctx, s.Deps.Store.Pool, sessions)
+	if err != nil {
+		return fmt.Errorf("read which role holders the caller sees: %w", err)
+	}
+	maps.DeleteFunc(held, func(pair issueRoleHolder, _ collaboratorRoleHolderRecord) bool { return hidden(pair.Session) })
+	return nil
 }
 
 func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaboratorLegionAgent {

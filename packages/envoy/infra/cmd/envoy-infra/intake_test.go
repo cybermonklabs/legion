@@ -220,7 +220,7 @@ func TestIntakeResendDistinguishesEmptyQueueFromReadFailure(t *testing.T) {
 			fixture := newResendInvocation(t)
 			fixture.queues[0].batch = []queue.Taken{}
 			fixture.queues[0].takeErr = tc.err
-			code := resendBatch(ctx, fixture.queues[0], nil, 1, &fixture.stdout, &fixture.stderr, nil)
+			code := resendBatch(ctx, fixture.queues[0], nil, 1, &fixture.stdout, &fixture.stderr)
 			if tc.want == "" {
 				if code != 0 || fixture.stdout.String() != "Resent 0 of 0 failed deliveries.\n" || fixture.stderr.Len() != 0 {
 					t.Fatalf("empty queue: exit %d, stdout %q, stderr %q", code, &fixture.stdout, &fixture.stderr)

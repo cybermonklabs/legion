@@ -27,7 +27,7 @@ holds a made-up value. The steps below are the ones the video shows, with a stil
 On the agent's machine, `agent-secrets machine login` prints a code and the address of Dispatch's
 machine-login page, `/credentials/machine`. Alice opens that page, types the code, and checks the
 record it finds: a machine login for `example-host-build`, with her as its approver. She approves
-it, the page lists it under **Machine logins**, where **Revoke** would end it and every session
+it, the page lists it under **Live logins**, where **Revoke** would end it and every session
 it started ([end a machine's login](/legion/broker/guides/revoke-a-session/#end-a-machines-login)),
 and the login on the machine returns. `agent-secrets machine login-status` checks the machine
 login at any time: it prints `issued` while the machine holds one, and says when that login
