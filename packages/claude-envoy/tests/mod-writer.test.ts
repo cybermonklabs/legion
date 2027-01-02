@@ -38,6 +38,7 @@ interface Submitted {
 }
 
 const RECORDED: MessageWriterOptions["attribute"] = async () => ({ saved: true })
+const UNANSWERED_ROW_MS = 10_000
 
 function rig(claudeVersion: string, attribute?: MessageWriterOptions["attribute"]) {
   const appends: string[] = []
@@ -54,6 +55,7 @@ function rig(claudeVersion: string, attribute?: MessageWriterOptions["attribute"
   let asked: (() => void) | undefined
   let heldLines: readonly string[] = []
   const sleepers: (() => void)[] = []
+  const limits: (() => void)[] = []
   let left: string | undefined
   const engine: WriterHost = {
     append: async (args: SessionAppendArgs): Promise<SessionAppendResult> => {
@@ -99,7 +101,8 @@ function rig(claudeVersion: string, attribute?: MessageWriterOptions["attribute"
     send: (event) => events.push(event),
     sessionId: () => "session",
     isSessionOver: async (sessionId) => sessionId === left,
-    sleep: () => new Promise((resolve) => sleepers.push(resolve)),
+    sleep: (ms) =>
+      new Promise((resolve) => (ms === UNANSWERED_ROW_MS ? limits : sleepers).push(resolve)),
     attribute: attribute ?? NO_RECORDS,
   })
   const writer = {
@@ -196,6 +199,14 @@ function rig(claudeVersion: string, attribute?: MessageWriterOptions["attribute"
       const { promise, resolve } = Promise.withResolvers<void>()
       held = promise
       return resolve
+    },
+    holdsNoFurther: () => {
+      held = undefined
+    },
+    passLimits: async () => {
+      await settled()
+      for (const pass of limits.splice(0)) pass()
+      await settled()
     },
     keepRows: (...uuids: string[]) => {
       standing = uuids
@@ -1160,6 +1171,76 @@ test("a Stop during the save of a held message takes its words back too", async 
   ])
 }, 5_000)
 
+describe("a line that Claude Code never answers", () => {
+  const words = "Not that file."
+
+  test("holds up the card behind a Stop's note, and the Stop, for a time only", async () => {
+    const running = rig(LAST_BEFORE_TURN_PROMPTS)
+    const { appends, arm, card, enter, holdAppends, holdsNoFurther, person, submits } = running
+    const { passLimits, writer } = running
+    writer.turnStarted("turn")
+    await person("m1", words)
+    arm("turn")
+    holdAppends()
+    const stopped = writer.turnEnded("turn", "aborted")
+    await settled()
+    holdsNoFurther()
+    const behind = card("The build is green.")
+    await settled()
+    expect(appends).toEqual([expect.stringContaining(words)])
+    await passLimits()
+    expect(await stopped).toEqual({ token: "turn", withdrawn: [], error: expect.any(String) })
+    await settled()
+    expect(submits.map(({ args }) => args.text)).toEqual(["The build is green."])
+    expect(enter(0)).toBe("entered")
+    submits[0]?.answer({ text: "The build is green." })
+    expect(await behind).toMatchObject({ as: "row" })
+    expect(appends).toEqual([expect.stringContaining(words)])
+  })
+
+  test("holds up the card behind a status line for a time only", async () => {
+    const { appends, card, holdAppends, holdsNoFurther, passLimits, write, writer } = rig(
+      MOD_TURN_PROMPT_CLAUDE_VERSION,
+    )
+    writer.turnStarted("turn")
+    holdAppends()
+    void write({ kind: "status", text: "Messages arrive again." })
+    await settled()
+    holdsNoFurther()
+    const behind = card("The build is green.")
+    await settled()
+    expect(appends).toEqual([])
+    await passLimits()
+    expect(await behind).toMatchObject({ as: "row" })
+    expect(appends).toEqual(["The build is green."])
+  })
+
+  test("holds up a person's message behind a held line for a time only", async () => {
+    const { appends, frame, holdAppends, holdsNoFurther, keepRows, passLimits, writer } = rig(
+      LAST_BEFORE_TURN_PROMPTS,
+      RECORDED,
+    )
+    writer.turnStarted("first")
+    await frame("evt-1", "m1", words)
+    keepRows()
+    await writer.turnEnded("first", "aborted")
+    holdAppends()
+    void writer.promptEnters()
+    await settled()
+    holdsNoFurther()
+    writer.turnStarted("second")
+    const behind = frame("evt-2", "m2", "The other file.")
+    await settled()
+    expect(appends).toHaveLength(1)
+    await passLimits()
+    expect(await behind).toMatchObject({ as: "row" })
+    expect(appends).toEqual([
+      expect.stringContaining(words),
+      expect.stringContaining("The other file."),
+    ])
+  })
+})
+
 describe("a Stop where a message was sent twice", () => {
   const words = "Not that file."
   const ended = { token: "turn", withdrawn: [] }
@@ -1219,6 +1300,18 @@ describe("a Stop where a message was sent twice", () => {
     const stopped = writer.turnEnded("turn", "aborted")
     await pass()
     expect(await stopped).toEqual(ended)
+  })
+
+  test("says which of the two came back, where the other one may run", async () => {
+    const { arm, frame, pass, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION, RECORDED)
+    writer.turnStarted("turn")
+    await frame("evt-1", "m1", words)
+    await frame("evt-2", "m1", words)
+    arm("turn")
+    submits[1]?.answer({ drop: DROPPED })
+    const stopped = writer.turnEnded("turn", "aborted")
+    await pass()
+    expect(await stopped).toEqual({ ...ended, letGo: ["evt-2"] })
   })
 
   test("does not name the message while its held line is written, and takes that line's words back", async () => {

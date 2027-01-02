@@ -46,6 +46,7 @@ const channelFor = (envoy: StandInEnvoy, parts: Partial<NativeChannelHost> = {})
       log: () => undefined,
     }),
     recordOf: async () => undefined,
+    isResumed: () => false,
     left: async () => [],
     openRelay: async () => undefined,
     closeRelay: async () => undefined,
