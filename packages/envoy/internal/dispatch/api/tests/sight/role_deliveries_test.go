@@ -40,7 +40,7 @@ func TestWhoReadsTheProjectsOfARoleHearsWhatBecameOfAPostToIt(t *testing.T) {
 		heard  int
 	}
 	var receipts []receipt
-	for _, kind := range []string{"comment.delivery", "comment.accepted", "comment.withdrawn", "message.delivery", "message.accepted", "message.withdrawn"} {
+	for _, kind := range []string{"comment.delivery", "comment.accepted", "comment.withdrawn", "comment.written", "message.delivery", "message.accepted", "message.withdrawn"} {
 		for _, row := range []struct {
 			target string
 			heard  int
