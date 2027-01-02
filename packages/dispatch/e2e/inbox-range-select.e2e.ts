@@ -1,7 +1,7 @@
 /** @stack real each range ends in a dismiss, a restore or a snooze the server takes and the list
  *  reads again; a thread arrives live inside a run, and another tab's dismiss reaches the open
  *  page */
-import type { MyRepliesResponse } from "@legion/contracts";
+import type { MyThreadsV2 } from "@legion/contracts/dispatch-api-v2";
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -63,7 +63,7 @@ async function dismissedPage(
   await page.setViewportSize({ height: 900, width });
   const read = page.waitForResponse((response) => isDismissedPage(response));
   await page.goto("/?show=dismissed");
-  const loaded = pageIds((await (await read).json()) as MyRepliesResponse);
+  const loaded = pageIds((await (await read).json()) as MyThreadsV2);
   expect(loaded).toHaveLength(count);
   await expect(row(page, loaded[0] ?? "")).toBeVisible();
   return { loaded, page };
@@ -424,7 +424,7 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
     const firstPage = page.waitForResponse((response) => isDismissedPage(response));
     await page.goto("/?show=dismissed");
     await expect(page).toHaveURL(/[?&]show=done(&|$)/);
-    const loadedIds = pageIds((await (await firstPage).json()) as MyRepliesResponse);
+    const loadedIds = pageIds((await (await firstPage).json()) as MyThreadsV2);
     expect(loadedIds).toHaveLength(200);
     await expect(rows(page).first()).toHaveAttribute("aria-setsize", String(loadedIds.length));
     const span = loadedIds.slice(0, 150);

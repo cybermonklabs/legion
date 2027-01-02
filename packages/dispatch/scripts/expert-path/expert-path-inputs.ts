@@ -30,8 +30,8 @@ export const ACCEPT_WINDOW = 60_000;
 export const PRESS_CLOCK_SKEW_MS = 5_000;
 
 export const ROUTES = {
-  inbox: "/api/v1/inbox",
-  replies: "/api/v1/me/replies",
+  inbox: "/api/v2/me/inbox",
+  replies: "/api/v2/me/threads",
   issue: "/api/v1/issues/{key}",
   ...DISPATCH_TIMING_GET_ROUTES,
   askAnswer: TIMED_WRITE_ROUTES[TIMING_MARK.askAnswer],

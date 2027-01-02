@@ -1246,11 +1246,15 @@ test("tree-answer-words: no word of an answer that chose three options and wrote
   );
   expect(asked.status, `the ask: ${await asked.clone().text()}`).toBe(201);
   const id = ((await asked.json()) as { readonly id: string }).id;
-  await answerAsk(id, {
-    expected_edited_at: null,
-    selected: [...MANY],
-    text: "Waiting on me first, then the reader.",
-  });
+  await answerAsk(
+    id,
+    {
+      expected_edited_at: null,
+      selected: [...MANY],
+      text: "Waiting on me first, then the reader.",
+    },
+    { expectedStatus: 200 }
+  );
   for (const width of [800, 390]) {
     await page.setViewportSize({ height: 900, width });
     await page.goto(`/issues/${key}/conversation?conversation=tree`);

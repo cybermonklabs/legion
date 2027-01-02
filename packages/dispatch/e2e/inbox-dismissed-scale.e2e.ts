@@ -1,14 +1,15 @@
 /** @stack real the real server's first Dismissed page over thousands of stored dismissals:
  *  draws a window of its rows, follows the cursor and restores a row */
 
-import type { MyRepliesResponse } from "@legion/contracts";
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
+import type { MyThreadsV2 } from "@legion/contracts/dispatch-api-v2";
 import { setLiveSessions } from "./agents";
 import { createIssue, createProject, getInbox, listMyReplies } from "./api";
 import {
   countDismissedThreads,
   dismissedPageQuery,
   isDismissedPage,
+  pageBelow,
   seedDismissedThreads,
 } from "./dismissed-seed";
 import { expectWindowBounds, openDismissed, readWindow, row, WIDE } from "./dismissed-view";
@@ -45,40 +46,40 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
     await page.setViewportSize(WIDE);
     const nextPages: string[] = [];
     page.on("request", (request) => {
-      const cursor = dismissedPageQuery(request)?.get("cursor");
-      if (cursor != null) nextPages.push(cursor);
+      const before = dismissedPageQuery(request)?.get("before");
+      if (before != null) nextPages.push(before);
     });
     const opened = await openDismissed(page);
     expect(opened.ids.length).toBeGreaterThan(0);
     expect(opened.ids.length).toBeLessThanOrEqual(200);
-    expect(opened.cursor).toBeDefined();
+    expect(opened.below).toBeDefined();
 
     const box = inboxList(page);
     await expectWindowBounds(page, box, opened.ids);
 
-    const second = page.waitForResponse((response) => isDismissedPage(response, opened.cursor));
+    const second = page.waitForResponse((response) => isDismissedPage(response, opened.below));
     await box.evaluate((scroller) => {
       scroller.scrollTop = scroller.scrollHeight;
     });
-    const secondAnswer = (await (await second).json()) as MyRepliesResponse;
+    const secondAnswer = (await (await second).json()) as MyThreadsV2;
     await expect.poll(async () => (await readWindow(box)).loaded).toBe(400);
-    expect(nextPages).toEqual([opened.cursor]);
+    expect(nextPages).toEqual([opened.below]);
 
     const more = box.locator('[data-inbox-show-more="done"]');
     const third = page.waitForResponse((response) =>
-      isDismissedPage(response, secondAnswer.next_cursor ?? undefined)
+      isDismissedPage(response, pageBelow(secondAnswer))
     );
     await more.focus();
-    const thirdAnswer = (await (await third).json()) as MyRepliesResponse;
+    const thirdAnswer = (await (await third).json()) as MyThreadsV2;
     await expect.poll(async () => (await readWindow(box)).loaded).toBe(600);
     await expect(more).toHaveText("Show more");
     const fourth = page.waitForResponse((response) =>
-      isDismissedPage(response, thirdAnswer.next_cursor ?? undefined)
+      isDismissedPage(response, pageBelow(thirdAnswer))
     );
     await page.keyboard.press("Enter");
     await fourth;
     await expect.poll(async () => (await readWindow(box)).loaded).toBe(800);
-    expect(nextPages).toEqual([opened.cursor, secondAnswer.next_cursor, thirdAnswer.next_cursor]);
+    expect(nextPages).toEqual([opened.below, pageBelow(secondAnswer), pageBelow(thirdAnswer)]);
 
     await box.evaluate((scroller) => {
       scroller.scrollTop = 0;

@@ -1,7 +1,7 @@
-import type { MyRepliesResponse } from "@legion/contracts";
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
+import type { MyThreadsV2 } from "@legion/contracts/dispatch-api-v2";
 import type { Request, Response } from "@playwright/test";
-import { dismissInbox, listMyReplies } from "./api";
+import { dismissInbox, listMyThreads } from "./api";
 import { agentRowId, replyRowId, seedBulkReplyThreads } from "./inbox-threads";
 
 export async function seedDismissedThreads({
@@ -40,22 +40,28 @@ export function isDismissedPage(response: Response, before?: string): boolean {
   return dismissedPageQuery(response.request())?.get("before") === (before ?? null);
 }
 
-export function pageIds(answer: MyRepliesResponse): string[] {
-  return (answer.rows ?? []).map((row) =>
+/** The `before` that reads the page below this one; undefined when this page is not full. */
+export function pageBelow({ items, limit }: MyThreadsV2): string | undefined {
+  const last = items?.length === limit ? items.at(-1) : undefined;
+  return last === undefined ? undefined : `${last.dismissed_at},${last.thread_id}`;
+}
+
+export function pageIds(answer: MyThreadsV2): string[] {
+  return (answer.items ?? []).map((row) =>
     row.kind === "agent" ? agentRowId(row.thread_id) : replyRowId(row.thread_id)
   );
 }
 
 export async function countDismissedThreads(login = "alice"): Promise<number> {
   let counted = 0;
-  let cursor: string | undefined;
+  let before: string | undefined;
   do {
-    const page = await listMyReplies(
-      { kind: INBOX_THREAD_KINDS, state: "dismissed", ...(cursor === undefined ? {} : { cursor }) },
+    const page = await listMyThreads(
+      { before, kind: INBOX_THREAD_KINDS, state: "dismissed" },
       { login }
     );
-    counted += page.rows?.length ?? 0;
-    cursor = page.next_cursor ?? undefined;
-  } while (cursor !== undefined);
+    counted += page.items?.length ?? 0;
+    before = pageBelow(page);
+  } while (before !== undefined);
   return counted;
 }

@@ -243,17 +243,30 @@ function messageSteps(...threadReads: readonly string[]) {
   };
 }
 
-const BEFORE_FOCUSED_COMMENT: RecordFormat = {
+const BEFORE_THREADS_READ: RecordFormat = {
   ...CURRENT,
-  steps: { ...CURRENT.steps, ...messageSteps() },
+  steps: {
+    ...CURRENT.steps,
+    "inbox-first": {
+      ...currentRule("inbox-first"),
+      requestParts: ["Server GET /api/v1/inbox", "Server GET /api/v1/me/replies"],
+    },
+  },
+};
+const BEFORE_FOCUSED_COMMENT: RecordFormat = {
+  ...BEFORE_THREADS_READ,
+  steps: { ...BEFORE_THREADS_READ.steps, ...messageSteps() },
 };
 const BEFORE_FOCUSED_MESSAGE: RecordFormat = {
-  ...CURRENT,
-  steps: { ...CURRENT.steps, ...messageSteps(ROUTES.comment) },
+  ...BEFORE_THREADS_READ,
+  steps: { ...BEFORE_THREADS_READ.steps, ...messageSteps(ROUTES.comment) },
 };
 const BEFORE_DIRECT_POSTS: RecordFormat = {
-  ...CURRENT,
-  steps: { ...CURRENT.steps, ...messageSteps(ROUTES.comment, MESSAGE_ROUTES.issueThread) },
+  ...BEFORE_THREADS_READ,
+  steps: {
+    ...BEFORE_THREADS_READ.steps,
+    ...messageSteps(ROUTES.comment, MESSAGE_ROUTES.issueThread),
+  },
 };
 
 function earlierPress(title: string, serverParts: readonly string[] = []): StepRule {
@@ -267,7 +280,7 @@ function earlierPress(title: string, serverParts: readonly string[] = []): StepR
 }
 
 const SHARED_STEPS = Object.fromEntries(
-  Object.entries(CURRENT.steps).filter(([, { kind }]) => kind !== "press")
+  Object.entries(BEFORE_THREADS_READ.steps).filter(([, { kind }]) => kind !== "press")
 );
 
 const FORMATS = new Map<string | undefined, RecordFormat>([
@@ -303,7 +316,8 @@ const FORMATS = new Map<string | undefined, RecordFormat>([
   ["5", BEFORE_FOCUSED_COMMENT],
   ["6", BEFORE_FOCUSED_MESSAGE],
   ["7", BEFORE_DIRECT_POSTS],
-  ["8", CURRENT],
+  ["8", BEFORE_THREADS_READ],
+  ["9", CURRENT],
 ]);
 
 function partAllowed({ kind, serverParts, requestParts }: StepRule, part: string): boolean {
@@ -563,7 +577,7 @@ export function validateRows(
 }
 
 const FORMAT_PREFIX = "Timing report format:";
-const FORMAT = `${FORMAT_PREFIX} 8.`;
+const FORMAT = `${FORMAT_PREFIX} 9.`;
 const HEADER =
   "| Step | Part | Cohort | Browser asset | UTC window (end exclusive) | Count | Median (ms) | p90 (ms) | Max (ms) | Source | Cause |";
 const DASH = "—";

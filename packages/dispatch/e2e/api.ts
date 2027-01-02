@@ -17,6 +17,7 @@ import type {
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import { everyRow } from "@legion/contracts/whole-list";
 import type { Cookie } from "@playwright/test";
+import { inboxAsksOf } from "../web/src/api/inbox-one-read";
 import {
   type Answer,
   type Body,
@@ -580,8 +581,8 @@ export async function listPriorityActs(id: string, options: ApiOptions = {}) {
   return (await get(route, { params: { id }, query: EVERY_ROW }, options)).items ?? [];
 }
 
-export function getInbox(options: ApiOptions = {}) {
-  return get("/api/v1/inbox", {}, options);
+export async function getInbox(options: ApiOptions = {}) {
+  return inboxAsksOf(await get("/api/v2/me/inbox", {}, options));
 }
 
 export function search(query: string, options: ApiOptions = {}) {
@@ -595,13 +596,25 @@ export function listMyAnswers(
   return get("/api/v2/me/answers", { query: page }, options);
 }
 
-export function listMyReplies(
-  page: Omit<Query<"/api/v1/me/replies", "get">, "kind"> & {
+export function listMyThreads(
+  page: Omit<Query<"/api/v2/me/threads", "get">, "kind"> & {
     kind?: readonly InboxThreadKind[];
   } = {},
   options: ApiOptions = {}
 ) {
-  return get("/api/v1/me/replies", { query: { ...page, kind: page.kind?.join(",") } }, options);
+  return get(
+    "/api/v2/me/threads",
+    { query: { limit: 200, ...page, kind: page.kind?.join(",") } },
+    options
+  );
+}
+
+export async function listMyReplies(
+  page: Parameters<typeof listMyThreads>[0] = {},
+  options: ApiOptions = {}
+) {
+  const { items, total, ...rest } = await listMyThreads(page, options);
+  return { ...rest, rows: items, total: total ?? items.length };
 }
 
 export function markThreadRead(threadId: string, readThrough: string, options: ApiOptions = {}) {

@@ -85,8 +85,8 @@ export const PRESS_REQUEST_PART = "Browser request";
 export const BUILD_UNKNOWN = "Unattributed";
 export const CLOCK_UNKNOWN = "No asset in this source";
 export const REQUEST_PARTS = {
-  inbox: ["inbox-first", "Server GET /api/v1/inbox"],
-  replies: ["inbox-first", "Server GET /api/v1/me/replies"],
+  inbox: ["inbox-first", "Server GET /api/v2/me/inbox"],
+  replies: ["inbox-first", "Server GET /api/v2/me/threads"],
   issueA: ["issue-a-first", "Server GET issue A"],
   issueB: ["issue-b-first", "Server GET issue B"],
   live: ["live-first", "Server GET session messages"],

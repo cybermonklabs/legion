@@ -206,7 +206,6 @@ export async function runPreviewFirstWordTiming(
               actor,
               token: "e2e-token",
               signal: pressSignal,
-              expectedStatus: 201,
             }
           );
           if (!nonblank(ask.id)) throw new Error("Opening the preview ask returned no ID");

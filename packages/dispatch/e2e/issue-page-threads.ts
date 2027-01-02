@@ -835,10 +835,13 @@ export async function readRoutePage(
   query: PageQuery,
   reader: string = READER
 ): Promise<RoutePage> {
-  const shared = { author: query.author, before: query.before, limit: 20, order: "activity" };
   if (route === "comments") {
     const page = await readAs<CommentThreadPage>(
-      routeUrl("/api/v1/issues/{key}/comments", { key }, { ...shared, person: query.person }),
+      routeUrl(
+        "/api/v1/issues/{key}/comments",
+        { key },
+        { ...query, limit: 20, order: "activity" }
+      ),
       reader
     );
     return {

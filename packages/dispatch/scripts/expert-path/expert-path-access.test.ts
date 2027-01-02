@@ -8,8 +8,8 @@ const request = {
   severity: "INFO",
   message: "dispatch: request",
   method: "GET",
-  route: "/api/v1/inbox",
-  path: "/api/v1/inbox",
+  route: "/api/v2/me/inbox",
+  path: "/api/v2/me/inbox",
   caller_kind: "user",
   caller: "reader@example.com",
   user_agent: agent,
@@ -19,7 +19,7 @@ const request = {
   db_calls: 2,
   db_wait_ms: 0,
 };
-const text = `time=${time} level=INFO msg="dispatch: request" method=GET route=/api/v1/inbox path=/api/v1/inbox caller_kind=user caller=reader@example.com user_agent=${JSON.stringify(agent)} status=200 elapsed_ms=17 db_ms=3 db_calls=2 db_wait_ms=0`;
+const text = `time=${time} level=INFO msg="dispatch: request" method=GET route=/api/v2/me/inbox path=/api/v2/me/inbox caller_kind=user caller=reader@example.com user_agent=${JSON.stringify(agent)} status=200 elapsed_ms=17 db_ms=3 db_calls=2 db_wait_ms=0`;
 
 for (const [name, line] of [
   ["structured stderr", request],

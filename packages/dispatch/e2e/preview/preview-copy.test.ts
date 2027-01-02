@@ -50,7 +50,7 @@ async function copy(
       'const reads = await Bun.file(new URL("reads.json", import.meta.url)).json();',
       'const url = new URL(path, "http://production");',
       `const asked = url.pathname === "/api/v2/issues/${KEY}/asks";`,
-      'if (asked && url.search.startsWith("?include=thread&limit=20&offset=")) {',
+      "if (asked && /^\\?include=thread&limit=20&offset=\\d+$/u.test(url.search)) {",
       '  const file = new URL("asks.json", import.meta.url);',
       "  const { asks, leaves } = await Bun.file(file).json();",
       '  const offset = Number(url.searchParams.get("offset"));',
@@ -219,6 +219,7 @@ test("an ask that leaves the list between two pages takes no other ask out of th
 
 test.each([
   ["resolved", "resolved"],
+  ["declined", "declined"],
   ["retracted", "retracted"],
   ["withdrawn", "retracted"],
 ])("an ask that ended as %s ends in the copy as %s", async (kind, state) => {
