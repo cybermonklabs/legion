@@ -12,8 +12,9 @@ const (
 
 // changedChildren tells which of the children of a block, or of the blocks of a document, an edit took out and which it
 // wrote. Olds and nexts hold, by its place before and after, the children of a block that stands for the one of its type that
-// stood there, so that only the textblocks that differ count as changed.
+// stood there, so that only the textblocks that differ count as changed. Reads is what a batch keeps of the children.
 type changedChildren struct {
+	reads         *NodeReads
 	before, after []*Node
 	out, written  []bool
 	olds, nexts   map[int]*changedChildren
@@ -21,7 +22,7 @@ type changedChildren struct {
 }
 
 // changesOfBlocks compares the blocks of two documents. A block that only moved counts as left alone.
-func changesOfBlocks(before, after []*Node) *changedChildren {
+func changesOfBlocks(before, after []*Node, reads *NodeReads) *changedChildren {
 	first, end := ChangedBlocks(before, after)
 	old := make(map[*Node]bool, end-first)
 	for _, block := range before[first : len(before)-len(after)+end] {
@@ -33,14 +34,14 @@ func changesOfBlocks(before, after []*Node) *changedChildren {
 			moved[block] = true
 		}
 	}
-	changes := changesOf(before, after, moved)
+	changes := changesOf(before, after, moved, reads)
 	changes.ofDocument = true
 	return changes
 }
 
-func changesOf(before, after []*Node, moved map[*Node]bool) *changedChildren {
+func changesOf(before, after []*Node, moved map[*Node]bool, reads *NodeReads) *changedChildren {
 	c := &changedChildren{
-		before: before, after: after, out: make([]bool, len(before)), written: make([]bool, len(after)),
+		reads: reads, before: before, after: after, out: make([]bool, len(before)), written: make([]bool, len(after)),
 		olds: map[int]*changedChildren{}, nexts: map[int]*changedChildren{},
 	}
 	first, end := ChangedBlocks(before, after)
@@ -59,7 +60,7 @@ func changesOf(before, after []*Node, moved map[*Node]bool) *changedChildren {
 			was, now := before[old], after[next]
 			if c.out[old] && c.written[next] && was.Type == now.Type && !isTextblock(now.Type) && len(now.Children) > 0 {
 				countTreeWork(2)
-				inside := changesOf(was.Children, now.Children, nil)
+				inside := changesOf(was.Children, now.Children, nil, reads.inside(now))
 				c.olds[old], c.nexts[next] = inside, inside
 			}
 		}
@@ -68,22 +69,22 @@ func changesOf(before, after []*Node, moved map[*Node]bool) *changedChildren {
 }
 
 // eachUnit visits each unit that differs, and each that an edit left alone in a block that it changed.
-func (c *changedChildren) eachUnit(visit func(unit *Node, side unitSide)) {
+func (c *changedChildren) eachUnit(visit func(unit *Node, side unitSide, reads *NodeReads)) {
 	for index, unit := range c.before {
 		switch inside := c.olds[index]; {
 		case inside != nil:
 			inside.eachUnit(visit)
 		case c.out[index]:
-			visit(unit, unitTakenOut)
+			visit(unit, unitTakenOut, c.reads)
 		}
 	}
 	for index, unit := range c.after {
 		switch {
 		case c.nexts[index] != nil:
 		case c.written[index]:
-			visit(unit, unitWritten)
+			visit(unit, unitWritten, c.reads)
 		case !c.ofDocument:
-			visit(unit, unitLeftAlone)
+			visit(unit, unitLeftAlone, c.reads)
 		}
 	}
 }

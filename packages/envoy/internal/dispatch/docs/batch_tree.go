@@ -811,7 +811,7 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 		if err != nil {
 			return editBatch{}, stampOperation(index, err)
 		}
-		next = places.KeepPlaces(tree.node, next)
+		next = backs.remarked(next, places.KeepPlaces(tree.node, next))
 		if replacements != nil && budget.ReadLinkDefinition() {
 			return editBatch{}, nil
 		}
@@ -872,7 +872,7 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 		}
 	}
 	return editBatch{
-		tree:         places.KeepLostPlaces(beforeTree, tree.node),
+		tree:         backs.remarked(tree.node, places.KeepLostPlaces(beforeTree, tree.node)),
 		beforeTree:   beforeTree,
 		unchanged:    unchanged,
 		operations:   len(ops),

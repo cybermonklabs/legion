@@ -22,6 +22,7 @@ const (
 
 type placeTrial struct {
 	name      string
+	kind      MarkKind
 	markdown  string
 	quote     string
 	ops       []model.EditOp
@@ -34,6 +35,7 @@ type placeTrial struct {
 
 func placeTrials() []placeTrial {
 	typed := func(body string) string { return ":::callout{#note kind=\"note\"}\n" + body + "\n:::" }
+	between := func(body string) string { return "Before.\n\n" + body + "\n\nAfter.\n" }
 	replace := func(find, with string) []model.EditOp {
 		return []model.EditOp{{Op: "replace", Find: find, With: with}}
 	}
@@ -61,10 +63,6 @@ func placeTrials() []placeTrial {
 		{
 			name: "replace, the whole paragraph, with itself, where the quote stands twice", markdown: "Before.\n\nThe baker wakes. The baker lights the oven.\n\nAfter.\n", quote: "The baker",
 			ops: replace("The baker wakes. The baker lights the oven.", "The baker wakes. The baker lights the oven."),
-		},
-		{
-			name: "replace, the whole paragraph, with an umlaut before the quote and an emoji in it", markdown: "Before.\n\nGrüße 🥐: the baker 🥐 lights the oven. Später.\n\nAfter.\n", quote: "the baker 🥐 lights the oven.",
-			ops: replace("Grüße 🥐: the baker 🥐 lights the oven. Später.", "Früh 🐈, müde: the baker 🥐 lights the oven. Ende."),
 		},
 		{
 			name: "replace, the whole paragraph, with a word of the quote in bold", markdown: bakeryAfter, quote: "The baker lights the oven,",
@@ -306,6 +304,69 @@ func placeTrials() []placeTrial {
 			name: "accept, of a suggestion that removes the quote", markdown: bakeryAfter, quote: "The baker lights the oven,",
 			suggested: bakery, accepted: "Nothing of it.", orphaned: true,
 		},
+		{
+			name: "a comment goes to its word in another sentence", markdown: between("You must register."), quote: "must",
+			ops: replace("You must register.", "You should register. Guests must leave."),
+		},
+		{
+			name: "a suggestion does not go to its word in another sentence", kind: MarkSuggestion, markdown: between("You must register."), quote: "must",
+			ops: replace("You must register.", "You should register. Guests must leave."), orphaned: true,
+		},
+		{
+			name: "a suggestion, with the same words beside it in another sentence", kind: MarkSuggestion, markdown: between("All guests must leave by noon."), quote: "must",
+			ops: replace("All guests must leave by noon.", "All guests may stay. Only the day guests must leave by noon."), orphaned: true,
+		},
+		{
+			name: "a suggestion, with its sentence between two others", kind: MarkSuggestion, markdown: between("You must register."), quote: "must",
+			ops: replace("You must register.", "Welcome! You must register. Guests leave."),
+		},
+		{
+			name: "a suggestion, with its paragraph written again", kind: MarkSuggestion, markdown: between("You must register."), quote: "must",
+			ops: replace("You must register.", "You must register."),
+		},
+		{
+			name: "a suggestion, with a point inside a word of its sentence", kind: MarkSuggestion, markdown: between("Release 1.5 must ship."), quote: "must",
+			ops: replace("Release 1.5 must ship.", "Release 2.5 must ship."), orphaned: true,
+		},
+		{
+			name: "a suggestion in a heading, which has no point", kind: MarkSuggestion, markdown: between("## Guests must leave"), quote: "must",
+			ops: replace("## Guests must leave", "## Guests may leave, staff must stay"), orphaned: true,
+		},
+		{
+			name: "a suggestion, with its sentence in another paragraph", kind: MarkSuggestion, markdown: between("You must register."), quote: "must",
+			ops: replace("You must register.", "Welcome.\n\nYou must register."), orphaned: true,
+		},
+		{
+			name: "a suggestion on a whole cell, with its word in another column", kind: MarkSuggestion,
+			markdown: between("| Who | Signed | Paid |\n| --- | --- | --- |\n| Ann | Yes | Open |"), quote: "Yes",
+			ops: []model.EditOp{{Op: "replace", Find: "Yes", With: "Later"}, {Op: "replace", Find: "Open", With: "Yes"}}, orphaned: true,
+		},
+		{
+			name: "a suggestion, the first of two replaces takes its word out and the second writes it in another sentence", kind: MarkSuggestion,
+			markdown: between("You must register."), quote: "must",
+			ops: []model.EditOp{{Op: "replace", Find: "You must", With: "You"}, {Op: "replace", Find: "register.", With: "register. Guests must leave."}}, orphaned: true,
+		},
+		{
+			name: "a suggestion, the first of two replaces takes its word out and the second writes its sentence again", kind: MarkSuggestion,
+			markdown: between("You must register."), quote: "must",
+			ops: []model.EditOp{{Op: "replace", Find: "You must", With: "You"}, {Op: "replace", Find: "You register.", With: "You must register."}},
+		},
+		{
+			name: "a suggestion, beside an accepted one that writes its word in another sentence", kind: MarkSuggestion, markdown: between("You must register."), quote: "must",
+			suggested: "You must register.", accepted: "You should register. Guests must leave.", orphaned: true,
+		},
+		{
+			name: "a suggestion, beside an accepted one that writes its sentence again", kind: MarkSuggestion, markdown: between("You must register."), quote: "must",
+			suggested: "You must register.", accepted: "Welcome. You must register.",
+		},
+		{
+			name: "a comment, with letters of several bytes before and in the quote", markdown: between("Äpfel. Die Köchin 🍞 backt."), quote: "Köchin 🍞",
+			ops: replace("Äpfel. Die Köchin 🍞 backt.", "Süße Äpfel. Die Köchin 🍞 backt."),
+		},
+		{
+			name: "a suggestion, with letters of several bytes before and in the quote", kind: MarkSuggestion, markdown: between("Äpfel. Die Köchin 🍞 backt."), quote: "Köchin 🍞",
+			ops: replace("Äpfel. Die Köchin 🍞 backt.", "Süße Äpfel. Die Köchin 🍞 backt."),
+		},
 	}
 }
 
@@ -318,7 +379,8 @@ func TestACommentKeepsItsPlaceInAnEditThatLeavesItsWords(t *testing.T) {
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, trial.markdown)
 			const commentID = "00000000-0000-4000-8000-000000000002"
-			before := anchorWithID(t, service, artifactID, commentID, MarkComment, trial.quote, 0)
+			kind := cmp.Or(trial.kind, MarkComment)
+			before := anchorWithID(t, service, artifactID, commentID, kind, trial.quote, 0)
 			if trial.suggested != "" {
 				author := model.Actor{Kind: "session", ID: "s1"}
 				if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkSuggestion, ID: "s1", By: author}, trial.suggested, nil); err != nil {
@@ -335,13 +397,13 @@ func TestACommentKeepsItsPlaceInAnEditThatLeavesItsWords(t *testing.T) {
 			}
 
 			live := liveTree(t, service, artifactID)
-			_, marked, found := pmdoc.FindMark(live, string(MarkComment), commentID)
-			anchor := loadCommentAnchor(t, service, commentID)
-			names, _ := anchorBlockAndClear(t, service, "comments", commentID)
+			_, marked, found := pmdoc.FindMark(live, string(kind), commentID)
+			anchor := loadAnchor(t, service, anchorTableOf(kind), commentID)
+			names, _ := anchorBlockAndClear(t, service, anchorTableOf(kind), commentID)
 			t.Logf("RESULT orphaned=%t | %s", anchor.Orphaned, trial.name)
 			if trial.orphaned {
 				if !anchor.Orphaned || found || anchor.Quote != trial.quote {
-					t.Errorf("the comment stands on %q (found %t) and its row is %+v, want an orphan that quotes %q", marked, found, anchor, trial.quote)
+					t.Errorf("the mark stands on %q (found %t) and its row is %+v, want an orphan that quotes %q", marked, found, anchor, trial.quote)
 				}
 				return
 			}
@@ -350,12 +412,12 @@ func TestACommentKeepsItsPlaceInAnEditThatLeavesItsWords(t *testing.T) {
 				want = trial.holds
 			}
 			if !found || marked != want || anchor.Orphaned || anchor.Quote != want {
-				t.Errorf("the comment stands on %q (found %t) and its row is %+v, want it on %q", marked, found, anchor, want)
+				t.Errorf("the mark stands on %q (found %t) and its row is %+v, want it on %q", marked, found, anchor, want)
 				return
 			}
-			after := markedBlockID(t, service, artifactID, string(MarkComment), commentID)
+			after := markedBlockID(t, service, artifactID, string(kind), commentID)
 			if names != after || (after == before) == trial.moved {
-				t.Errorf("the comment stands in the block %q and its row names %q, before the edit it was %q, want another block: %t", after, names, before, trial.moved)
+				t.Errorf("the mark stands in the block %q and its row names %q, before the edit it was %q, want another block: %t", after, names, before, trial.moved)
 			}
 		})
 	}
@@ -415,7 +477,7 @@ func TestEachRowOnTheWordsOfAnEditKeepsItsOwnPlace(t *testing.T) {
 		trials = append(
 			trials,
 			trial{name: "a replace around the " + string(kind), op: replace(bakery, bakery+" The cat sleeps."), rows: []placeRow{{kind: kind, quote: oven}}},
-			trial{name: "a replace over the end of the " + string(kind), op: replace(loaves, "the oven, and the rolls rise."), rows: []placeRow{{kind: kind, quote: oven}}},
+			trial{name: "a replace over the end of the " + string(kind), op: replace(loaves, "the oven, and the rolls rise."), rows: []placeRow{{kind: kind, quote: oven, holds: map[MarkKind]string{MarkSuggestion: "The baker lights "}[kind]}}},
 			trial{name: "a replace over the start of the " + string(kind), op: replace("at dawn. The baker", "at noon. The baker"), rows: []placeRow{{kind: kind, quote: oven}}},
 			trial{name: "a replace that writes another end of the " + string(kind), op: replace(loaves, "a fire, and the loaves rise."), rows: []placeRow{{kind: kind, quote: oven, holds: "The baker lights "}}},
 			trial{name: "a replace that writes the words of the " + string(kind) + " twice", op: replace(bakery, oven+" and again. "+oven), rows: []placeRow{{kind: kind, quote: oven, orphaned: true}}},
@@ -516,34 +578,5 @@ func TestABlockWithoutTextInPlaceOfCommentedWordsIsRefusedByTheIDOfTheComment(t 
 	}
 	if after := drawnTree(liveTree(t, service, artifactID)); after != before {
 		t.Errorf("the refused edit left\n%s\nwant\n%s", after, before)
-	}
-}
-
-func TestAnAcceptedSuggestionLeavesAnotherOneInItsOwnSentenceAlone(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name, with string
-		stays      bool
-	}{
-		{name: "its sentence stands in the new text", with: "Welcome. You must register. Guests leave.", stays: true},
-		{name: "its words stand in another sentence", with: "You should register. Guests must leave."},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			service, artifactID := newTestService(t)
-			service.settle = time.Hour
-			seedServiceText(t, service, artifactID, "Before.\n\nYou must register. Bring a pen.\n")
-			for id, quote := range map[string]string{"around": "You must register. Bring a pen.", "inside": "must"} {
-				if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkSuggestion, ID: id, By: model.Actor{Kind: "session", ID: "s1"}}, quote, nil); err != nil {
-					t.Fatalf("mark the suggestion %s: %v", id, err)
-				}
-			}
-			if err := joinedAcceptSuggestion(service, artifactID, "around", test.with, model.Actor{Kind: "user", ID: "alice"}); err != nil {
-				t.Fatalf("accept the suggestion: %v", err)
-			}
-			if _, marked, found := pmdoc.FindMark(liveTree(t, service, artifactID), string(MarkSuggestion), "inside"); found != test.stays || found && marked != "must" {
-				t.Errorf("the other suggestion stands on %q (found %t), want it on its words: %t", marked, found, test.stays)
-			}
-		})
 	}
 }

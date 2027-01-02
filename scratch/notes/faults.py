@@ -3,10 +3,10 @@ import os, re, shutil, subprocess, sys
 KEPT = "internal/dispatch/pmdoc/kept_places.go"
 BATCH = "internal/dispatch/docs/batch_tree.go"
 MARKS = "internal/dispatch/docs/marks.go"
-RUN = "^(TestACommentKeepsItsPlaceInAnEditThatLeavesItsWords|TestEachRowOnTheWordsOfAnEditKeepsItsOwnPlace|TestAMarkOverTwoBlocks.*|TestAGeneratedEdit.*|TestASuggestionGoes.*|TestAnAcceptedSuggestionLeaves.*|TestTheRowsAndChildrenThatDifferAnswerAsTheirWholeBlocks)$"
+RUN = "^(TestACommentKeepsItsPlaceInAnEditThatLeavesItsWords|TestEachRowOnTheWordsOfAnEditKeepsItsOwnPlace|TestAMarkOverTwoBlocks.*|TestAGeneratedEdit.*|TestASuggestionGoes.*|TestACommentInEachChanged.*|TestALaterChangeOfACommented.*|TestABatchCounts.*|TestTheRowsAndChildrenThatDifferAnswerAsTheirWholeBlocks)$"
 FAULTS = {
     "none": [],
-    "no rule after an operation": [(BATCH, "next = places.KeepPlaces(tree.node, next)", "_ = next")],
+    "no rule after an operation": [(BATCH, "places.KeepPlaces(tree.node, next)", "next")],
     "no rule after the whole edit": [(BATCH, "places.KeepLostPlaces(beforeTree, tree.node)", "tree.node")],
     "no rule after an accept": [(MARKS, "pmdoc.KeepMarksWithin(pmdoc.PlaceKeeper{}.KeepPlaces(tree, next), ", "pmdoc.KeepMarksWithin(next, ")],
     "words that stood twice before count": [(KEPT, " || len(was.placesOf(piece, was, was.blocks[id])) != 1 {", " {")],
@@ -18,13 +18,14 @@ FAULTS = {
     "the whole edit gives a mark to another block": [(KEPT, "sameBlock && places[0].block.Node.ID() != id", "false && sameBlock")],
     "the whole edit moves a mark that still stands": [(KEPT, "if sameBlock && slices.ContainsFunc(marked", "if false && slices.ContainsFunc(marked")],
     "the second pass puts the mark on other words": [(KEPT, "\treturn own, false\n}", "\tif sameBlock {\n\t\tat := now.blocks[id][0].Content.From\n\t\town = []Range{{From: at, To: at + 1}}\n\t}\n\treturn own, false\n}")],
-    "a suggestion goes to another sentence": [(KEPT, "place.block.Node.ID() == id && was.sameSentence(block, piece.Range, now, place)", "place.block.Node.ID() == id")],
-    "a suggestion goes to another block": [(KEPT, "id != \"\" && place.block.Node.ID() == id && was", "was")],
-    "a sentence ends only at the edge of its block": [(KEPT, "strings.ContainsRune(\".!?\", rune(whole.units[at-1]))", "false")],
+    "a suggestion goes to another sentence": [(KEPT, "return err == nil && before == after", "return err == nil || before == after")],
+    "a suggestion goes to another block": [(KEPT, " || place.block.Node.ID() != block.Node.ID() {", " {")],
+    "a sentence ends only at the edge of its block": [(KEPT, " && strings.ContainsRune(\".!?\", rune(t.units[at-1]))", " && false")],
     "the words are cut by UTF-16 units": [(KEPT, "width, _ := text.DisplayByte16(rest, to-from)", "width := min(to-from, len(rest))\n\t\t_ = text.DisplayByte16")],
     "the same text does not keep the offset": [(KEPT, "; same {", "; same && false {")],
     "no row beside that holds a part of the mark": [(KEPT, "beside[unit] = true", "_ = unit")],
-    "a row beside without an id does not count": [(KEPT, "narrow = !runs.unnamed", "narrow = true || runs.unnamed")],
+    "a row beside without an id does not count": [(KEPT, "narrow = !unnamed", "narrow = true || unnamed")],
+    "a mark that goes back loses what was read": [("internal/dispatch/docs/accept.go", "if backs == nil {\n\t\treturn next", "if backs == nil || next != tree {\n\t\treturn next")],
     "an ask goes into a code block": [(KEPT, "!MarkAllowedInTextblock(markType, places[0].block.Node.Type)", "markType == \"\"")],
 }
 

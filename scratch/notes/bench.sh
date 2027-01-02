@@ -3,7 +3,7 @@ set -uo pipefail
 D=internal/dispatch/docs
 cp ../../scratch/notes/bench_places_test.go.txt $D/zz_bench_places_test.go
 go test -c -o /tmp/with.test ./$D || exit 9
-sed -i 's/next = places.KeepPlaces(tree.node, next)/_ = next/; s/places.KeepLostPlaces(beforeTree, tree.node)/tree.node/; s/places := pmdoc.PlaceKeeper/_ = pmdoc.PlaceKeeper/' $D/batch_tree.go
+sed -i 's/places.KeepPlaces(tree.node, next)/next/; s/places.KeepLostPlaces(beforeTree, tree.node)/tree.node/; s/places := pmdoc.PlaceKeeper/_ = pmdoc.PlaceKeeper/' $D/batch_tree.go
 go test -c -o /tmp/without.test ./$D || exit 9
 git checkout -- $D/batch_tree.go; rm $D/zz_bench_places_test.go
 cd $D

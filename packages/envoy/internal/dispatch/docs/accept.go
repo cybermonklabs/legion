@@ -343,6 +343,23 @@ func (backs *blockReadBacks) dropBefore(block *pmdoc.Node) {
 	}
 }
 
+// remarked returns next, and keeps for its blocks what was read back of those of tree. The two documents differ in the marks
+// of comments, suggestions and asks alone, and a rendering holds none of these.
+func (backs *blockReadBacks) remarked(tree, next *pmdoc.Node) *pmdoc.Node {
+	if backs == nil {
+		return next
+	}
+	first, end := pmdoc.ChangedBlocks(tree.Children, next.Children)
+	for index := first; index < end; index++ {
+		was := readBackKey{block: tree.Children[index]}
+		if back, read := backs.read[was]; read {
+			backs.read[readBackKey{block: next.Children[index]}] = back
+			delete(backs.read, was)
+		}
+	}
+	return next
+}
+
 func (backs *blockReadBacks) across(pairs ...pmdoc.TablePair) blockReader {
 	paired := make(map[*pmdoc.Node]pmdoc.TablePair, 2*len(pairs))
 	for _, pair := range pairs {

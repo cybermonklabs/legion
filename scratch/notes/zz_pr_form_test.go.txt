@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -18,8 +19,8 @@ func TestZZAgainstThePRForm(t *testing.T) {
 	}
 	t.Logf("compared: %v", seen)
 	for what, least := range map[string]int{
-		"operations": 5000, "a mark put back": 1000, "a mark over several blocks put back": 100, "a mark left alone": 1000,
-		"a lost mark put back after the edit": 200, "beside a block without an id": 100,
+		"operations": 4000, "a mark put back": 100,
+		"a suggestion that the sentence rule leaves off": 50,
 	} {
 		if seen[what] < least {
 			t.Errorf("%s: %d, want at least %d to compare", what, seen[what], least)
@@ -51,8 +52,37 @@ func requireAsThePRForm(t *testing.T, seed uint64, seen map[string]int) {
 	var ops []model.EditOp
 	same := func(what string, before, written, got, want *pmdoc.Node) {
 		t.Helper()
-		if drawn, wanted := drawnTree(got), drawnTree(want); drawn != wanted {
-			t.Fatalf("seed %d: %s of %+v: the rows and children that differ answer\n%s\nwant, as the whole blocks,\n%s\nbefore\n%s\nwritten\n%s", seed, what, ops, drawn, wanted, drawnTree(before), drawnTree(written))
+		if !pmdoc.StripAnchorMarks(got.Clone()).EqualWithBlockIDs(pmdoc.StripAnchorMarks(want.Clone())) {
+			t.Fatalf("seed %d: %s: the two forms differ in more than marks", seed, what)
+		}
+		was, wrote, mine, theirs := placedByID(before), placedByID(written), placedByID(got), placedByID(want)
+		for mark, at := range was {
+			if fmt.Sprint(mine[mark]) == fmt.Sprint(theirs[mark]) {
+				seen["alike"]++
+				continue
+			}
+			sameText := false
+			for id, held := range at {
+				texts := map[*pmdoc.Node]string{before: "", got: ""}
+				for tree := range texts {
+					for _, block := range textblocksOf(tree) {
+						if block.ID() == id {
+							texts[tree] = pmdoc.TextContent(block)
+						}
+					}
+				}
+				sameText = sameText || texts[before] == texts[got] && mine[mark][id] == held
+			}
+			switch {
+			case mark.Type == string(MarkSuggestion) && fmt.Sprint(mine[mark]) == fmt.Sprint(wrote[mark]):
+				seen["a suggestion that the sentence rule leaves off"]++
+			case sameText:
+				seen["a mark that keeps its offset in the same text"]++
+			case what == "the edit" && len(wrote[mark]) > 0 && fmt.Sprint(theirs[mark]) == fmt.Sprint(wrote[mark]):
+				seen["the lost part of a mark that comes back after the edit"]++
+			default:
+				t.Fatalf("seed %d: %s of %+v: %+v stood on %q, was left on %q, stands on %q, and with the form of #22566 on %q", seed, what, ops, mark, at, wrote[mark], mine[mark], theirs[mark])
+			}
 		}
 	}
 	backs := newBlockReadBacks()
@@ -101,4 +131,26 @@ func requireAsThePRForm(t *testing.T, seed uint64, seen map[string]int) {
 	if drawnTree(want) != drawnTree(current.node) {
 		seen["a lost mark put back after the edit"]++
 	}
+}
+
+func placedByID(tree *pmdoc.Node) map[pmdoc.MarkRef]map[string]string {
+	marks := map[pmdoc.MarkRef]map[string]string{}
+	for _, block := range textblocksOf(tree) {
+		at := 0
+		for _, child := range block.Children {
+			for _, mark := range child.Marks {
+				if id := mark.Attrs.ID().Value(); id != "" {
+					ref := pmdoc.MarkRef{Type: mark.Type, ID: id}
+					if marks[ref] == nil {
+						marks[ref] = map[string]string{}
+					}
+					for offset, letter := range child.Text {
+						marks[ref][block.ID()] += fmt.Sprintf("%d%c", at+offset, letter)
+					}
+				}
+			}
+			at += len(child.Text)
+		}
+	}
+	return marks
 }

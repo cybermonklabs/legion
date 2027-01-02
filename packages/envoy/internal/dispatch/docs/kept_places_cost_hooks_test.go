@@ -13,6 +13,51 @@ import (
 )
 
 //nolint:paralleltest // The count is of the whole process's work.
+func TestACommentInEachChangedItemOfAListAddsNoReadBackOfTheList(t *testing.T) {
+	const items, changes = 60, 20
+	var markdown strings.Builder
+	for item := range items {
+		fmt.Fprintf(&markdown, "- Item %d says what it says.\n", item)
+	}
+	plain, err := pmdoc.ParseWithBlockIDs(markdown.String(), pmdoc.MintBlockID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks := textblocksOf(plain)
+	marked := plain
+	ops := make([]model.EditOp, changes)
+	for at := range ops {
+		marked = withCommentOn(marked, fmt.Sprint("c", at), rangeOfWords(marked, blocks[at].ID(), 0, 3))
+		ops[at] = model.EditOp{Op: "replace", Find: pmdoc.TextContent(blocks[at]), With: "Now: " + pmdoc.TextContent(blocks[at])}
+	}
+	count := countBlockReadBacks(t)
+	read := func(tree *pmdoc.Node, kept int) int64 {
+		valid, err := pmdoc.ValidateDocument(tree, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		start, err := editTree(valid, func() (*pmdoc.Node, error) { return tree, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := count.Load()
+		batch, err := runBatch(start, ops, nil, newBlockReadBacks(), notInTransaction)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if placed := len(pmdoc.ListMarks(batch.tree)); placed != kept {
+			t.Fatalf("%d comments have a place after the edit, want %d", placed, kept)
+		}
+		return count.Load() - before
+	}
+	without, with := read(plain, 0), read(marked, changes)
+	t.Logf("%d changes of one list read it back %d times without a comment, and %d times with one in each item", changes, without, with)
+	if with != without {
+		t.Errorf("%d changes of one list read it back %d times with a comment in each item, want %d as without one", changes, with, without)
+	}
+}
+
+//nolint:paralleltest // The count is of the whole process's work.
 func TestALaterChangeOfACommentedRowReadsNoMoreOfItsTableThanTheSecond(t *testing.T) {
 	const rows, most = 2000, 96
 	var markdown strings.Builder
