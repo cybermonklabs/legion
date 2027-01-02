@@ -15228,7 +15228,7 @@ describe("executeDispatchTool", () => {
         });
       }
       if (path === "/api/v2/artifacts/artifact-42/edits") {
-        return response({ applied: 1, version: null, token: "sha256:after-edit" });
+        return response({ applied: 1, version: null });
       }
       throw new Error(`unexpected request: ${path}`);
     };
@@ -15248,7 +15248,7 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(result.details).toEqual({ issue: "DSP-42", applied: 1, token: "sha256:after-edit" });
+    expect(result.details).toEqual({ issue: "DSP-42", applied: 1 });
     expect(requests[1]?.url).toContain("/api/v2/artifacts/artifact-42/edits");
   });
 
@@ -15273,7 +15273,6 @@ describe("executeDispatchTool", () => {
           version: null,
           changed: false,
           unchanged_ops: [0, 1],
-          token: "sha256:unchanged",
           written: "",
         });
       }
@@ -15302,13 +15301,12 @@ describe("executeDispatchTool", () => {
 
     expect(result.text).toBe(
       "Applied 2 ops; nothing changed (no new version); operations 0, 1 changed nothing\n" +
-        "Document token: sha256:unchanged"
+        "This edit did not carry the document's token, so read the document again before an edit that needs one."
     );
     expect(result.details).toEqual({
       issue: "DSP-42",
       applied: 2,
       changed: false,
-      token: "sha256:unchanged",
     });
   });
 
@@ -15334,7 +15332,6 @@ describe("executeDispatchTool", () => {
           changed: true,
           unchanged_ops: [],
           lost_ops: [],
-          token: "sha256:after-edit",
           written: "## Plan\n\n- first\n- second\n\nb-9 paragraph: removed",
           advice: {
             decision_block_checks: [
@@ -15371,7 +15368,7 @@ describe("executeDispatchTool", () => {
         "Ask block ask-block-1:\n" +
         "Related-item check searched and found nothing.\n" +
         "## Plan\n\n- first\n- second\n\nb-9 paragraph: removed\n" +
-        "Document token: sha256:after-edit"
+        "This edit did not carry the document's token, so read the document again before an edit that needs one."
     );
   });
 
@@ -15397,7 +15394,6 @@ describe("executeDispatchTool", () => {
           changed: true,
           unchanged_ops: [],
           lost_ops: [],
-          token: "sha256:after-edit",
           written: "",
           unguarded_blocks: [{ id: "c1", token: "sha256:callout" }],
         });
@@ -15431,7 +15427,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe(
       "Applied 1 ops (version 3)\n" +
         "Block guard: this edit rewrote in place a typed block the guard did not name: c1 (token sha256:callout); compare its token with the one you read.\n" +
-        "Document token: sha256:after-edit"
+        "This edit did not carry the document's token, so read the document again before an edit that needs one."
     );
     expect(result.details).toEqual({
       issue: "DSP-42",
@@ -15439,7 +15435,6 @@ describe("executeDispatchTool", () => {
       version: 3,
       lost_ops: [],
       unguarded_blocks: [{ id: "c1", token: "sha256:callout" }],
-      token: "sha256:after-edit",
     });
   });
 
@@ -15651,7 +15646,7 @@ describe("executeDispatchTool", () => {
     });
 
     expect(result.text).toBe(
-      "Applied 1 ops (no new version)\nThis edit did not carry the document's token, so read the document again before a delete."
+      "Applied 1 ops (no new version)\nThis edit did not carry the document's token, so read the document again before an edit that needs one."
     );
     expect(result.details).toEqual({ issue: "DSP-42", applied: 1 });
   });

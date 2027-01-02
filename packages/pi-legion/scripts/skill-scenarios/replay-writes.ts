@@ -24,7 +24,6 @@ import { type AnsweredWorld, type HeldDocument, RunMemory } from "./replay-memor
 import { goQuote, isJson, type Json, text, tokenOf } from "./replay-values";
 import type { ApprovalPath, DispatchCodeRefusal } from "./scored-runs-contracts";
 import { notCapturedAnswer, recordedWriteRefusal } from "./stand-in-answers";
-import { refuseUnquotedRemoval } from "./unquoted-removal";
 import { type UploadInput, uploadInput } from "./upload-input";
 import {
   Answer,
@@ -159,6 +158,19 @@ function refuseClosedUpdate(issue: Json, input: Json, status: string | undefined
   )
     refuseClosed(issue);
 }
+
+const MAY_START_WITH_A_LIST_MARKER = /^\s*[-*+\d]/;
+
+function mayRemoveUnquoted(op: Json): boolean {
+  if (op.op === "retype") return true;
+  if (op.op === "replace") return (text(op.with) ?? "").includes(":::");
+  return (
+    op.op === "delete" &&
+    (Boolean(text(op.block)) || MAY_START_WITH_A_LIST_MARKER.test(text(op.find) ?? ""))
+  );
+}
+
+const STATUS_AT_V2: Readonly<Record<string, number>> = { PRECONDITION_REQUIRED: 428 };
 
 export class ReplayWrites {
   readonly memory: RunMemory;
@@ -541,15 +553,27 @@ export class ReplayWrites {
       throw new NotAnswered(
         `doc-edit's ${table} is a table edit, which the stand-in does not apply`
       );
-    const blocks: Record<string, string> = Object.create(null);
-    for (const block of live.blocks) blocks[block.id] ??= tokenOf(block.markdown);
-    const edited = this.#parser.edit(live, body, { document: doc.token, blocks });
-    if (isRefusal(edited)) throw parserRefused(edited);
     const parsed = parsedJson(body);
     const input = isJson(parsed) ? parsed : {};
-    if (atV2) refuseUnquotedRemoval(input, live);
+    const edits = (Array.isArray(input.ops) ? input.ops : []).filter(isJson);
+    if (
+      atV2 &&
+      !isJson(input.precondition) &&
+      edits.some(mayRemoveUnquoted) &&
+      !this.#parser.holdsRemovalRule()
+    )
+      throw new NotAnswered(
+        `the case's parser (built from ${this.#parser.build.commit}) has no rule on an edit without a token that may remove text it does not quote, which /api/v2 refuses`
+      );
+    const blocks: Record<string, string> = Object.create(null);
+    for (const block of live.blocks) blocks[block.id] ??= tokenOf(block.markdown);
+    const edited = this.#parser.edit(live, body, { document: doc.token, blocks }, atV2);
+    if (isRefusal(edited)) {
+      const status = atV2 ? STATUS_AT_V2[edited.body.code] : undefined;
+      throw parserRefused({ ...edited, status: status ?? edited.status });
+    }
     const answersToken =
-      !atV2 || (isJson(input.precondition) && text(input.precondition.document) !== undefined);
+      !atV2 || (isJson(input.precondition) && Boolean(text(input.precondition.document)));
     const summary = goTrimSpace(text(input.summary) ?? "") || null;
     if (edited.changed && summary === null && doc.versions.length === 0)
       throw refusal(404, "NOT_FOUND", "not found");

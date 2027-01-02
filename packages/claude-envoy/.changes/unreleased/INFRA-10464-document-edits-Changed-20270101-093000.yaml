@@ -4,7 +4,7 @@ body: |-
   Dispatch now refuses an edit that carries no token and removes text that it does not quote, such as a delete by block ID, and writes nothing.
   The refusal says how to read a token, and the help of `doc-edit` lists these edits.
   `doc-edit` prints `Document token:` only for an edit that carried the document's token.
-  For another edit it says to read the document again before a delete.
+  After any other edit it says to read the document again before an edit that needs one.
 time: 2027-01-01T09:30:00Z
 custom:
   Issue: INFRA-10464

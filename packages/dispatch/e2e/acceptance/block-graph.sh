@@ -147,11 +147,10 @@ expect() {
 block_ref() { printf '%s#b-%s' "$1" "${2//_/%5F}"; }
 
 doc_edit() {
-  local document_token
-  run "$1" "$2: read the document" doc-read --issue "$key" --artifact "$3"
-  document_token="$(sed -n 's/^Document token: //p' "$work/out" | tail -n 1)"
+  local doc_token
+  read_token "$1" "$key" "$3"
   run "$1" "$2" doc-edit --issue "$key" --artifact "$3" --ops-json "$4" \
-    --precondition-json "$(jq -cn --arg t "$document_token" '{document: $t}')"
+    --precondition-json "$(jq -cn --arg t "$doc_token" '{document: $t}')"
   [[ "$(<"$work/out")" =~ Applied\ [0-9]+\ ops\ \(version\ ([0-9]+)\) ]] ||
     fail "$1" "$2" "no version in: $(<"$work/out")"
   version="${BASH_REMATCH[1]}"

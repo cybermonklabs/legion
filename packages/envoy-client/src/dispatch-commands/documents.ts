@@ -180,7 +180,7 @@ function guardedBlockList(blocks: readonly EditBlockPrecondition[], kind: string
 }
 
 const NO_TOKEN_RETURNED =
-  "This edit did not carry the document's token, so read the document again before a delete.";
+  "This edit did not carry the document's token, so read the document again before an edit that needs one.";
 
 export async function docEditCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, linkBase, documentOwner, resolveDocument } = context;

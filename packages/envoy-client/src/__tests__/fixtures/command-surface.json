@@ -1394,7 +1394,7 @@
       "outcome": "result",
       "text": [
         "Applied 1 ops (version 1)",
-        "This edit did not carry the document's token, so read the document again before a delete."
+        "This edit did not carry the document's token, so read the document again before an edit that needs one."
       ]
     },
     {
