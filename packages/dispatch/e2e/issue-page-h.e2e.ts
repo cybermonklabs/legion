@@ -371,8 +371,12 @@ test("Details opens on the properties and holds no conversation @phone", async (
     await phonePin.click();
     await expect(marginShell(page), "a pin's link left Details open on a phone").toBeHidden();
     await expect(page).toHaveURL(
-      buildIssuePath({ id: seeded.pinnedCommentId, key: one, kind: "comment" })
+      buildIssuePath({ key: one, kind: "threads", record: seeded.pinnedCommentId })
     );
+    await expect(
+      page.getByText(PINNED_FIRST_LINE).locator("visible=true").first(),
+      "the pin's link shows no pinned comment where it lands"
+    ).toBeVisible();
     await openDetails(page);
     const firstDocument = (await getIssue(one)).artifacts?.[0];
     expect(firstDocument, `${one} holds no document`).toBeDefined();
