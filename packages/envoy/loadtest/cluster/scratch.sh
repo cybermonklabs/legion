@@ -853,10 +853,11 @@ prepare_run() {
   # shellcheck disable=SC2016
   SCRATCH_STEPS=$(jq -c --argjson c "$COPY_STEPS" '. + $c' <<<"$SCRATCH_STEPS") || die "prepare: recording the copy's step times failed"
   scratch_step fills-after-multiply "$COPY_SEED_FINISH_STARTED" "$COPY_SEED_FINISH_ENDED"
+  prepare_calls_again
   prepare_seed_finish_steps
   prepare_first_count
   [ -z "$PREPARE_M1_PID" ] || prepare_m1_join
-  multiple=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" | jq -er .multiple) && [[ $multiple =~ ^[1-9][0-9]*$ ]] ||
+  multiple=$(call_again kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" | jq -er .multiple) && [[ $multiple =~ ^[1-9][0-9]*$ ]] ||
     die "prepare: reading the copy's multiple from $COPY_DIR/copy.json in the runner failed"
   started=$(utc_ms)
   prepare_hnsw_count "database dispatch" "$multiple" "$COPY_DIR/hnsw-m10.json" "$COPY_DIR/hnsw-m1.json"
@@ -886,6 +887,13 @@ prepare_run() {
   [ -z "${OPT[ready-tier]:-}" ] || prepare_ready_tier "$name"
   down_run
   RUN_TAKEN=""
+}
+
+# From the end of its fills a preparation holds a copy of many hours, which a failure deletes. So its
+# calls to the cluster and to the database are tried for some minutes before they end it.
+prepare_calls_again() {
+  exec {CALL_NOTES}>&2
+  CALL_TRIES=11 EXEC_REFUSALS=60 LOCK_READ_TRIES=60
 }
 
 prepare_dump_kind() {
@@ -1021,7 +1029,7 @@ prepare_copy_check() {
   : >"$out"
   {
     kube cp "$file" "$RESTORE_POD:/work/copy-check.sql" -c restore >/dev/null 2>"$log" &&
-      sql_pod_psql 15000 dispatch -q -v VERBOSITY=sqlstate -v "percent=$percent" -c "$PREPARE_COPY_CHECK_SQL" -f /work/copy-check.sql >"$out" 2>>"$log"
+      CALL_TRIES=1 sql_pod_psql 15000 dispatch -q -v VERBOSITY=sqlstate -v "percent=$percent" -c "$PREPARE_COPY_CHECK_SQL" -f /work/copy-check.sql >"$out" 2>>"$log"
   } || rc=$?
   ended=$(utc_ms)
   restore_delete
@@ -1773,12 +1781,12 @@ prepare_keyword_option_wait() {
   local what="prepare: the finished copy" log=$RUN_DIR/logs/keyword-option.log expected=false sql pods pod started runs servers=0 with_job=0 indexes began waited=null reading=ready
   [ -z "${OPT[expect-keyword-option]:-}" ] || expected=true
   sql=$(<"$here/readiness-keyword-option.sql")
-  pods=$(dispatch_pods_started) || pods=""
+  pods=$(call_again dispatch_pods_started) || pods=""
   [ -n "$pods" ] || prepare_keyword_option_unknown "$expected" "$what: its Dispatch pods could not be listed"
   while IFS='|' read -r pod _ started; do
     [ -n "$pod" ] || continue
     servers=$((servers + 1))
-    runs=$(kube_read exec "$pod" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" -since-time="$started" -timestamps 2>>"$log" </dev/null |
+    runs=$(call_again kube_read exec "$pod" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" -since-time="$started" -timestamps 2>>"$log" </dev/null |
       awk -v job="$KEYWORD_OPTION_JOB" 'index($0, " msg=\"dispatch: jobs\" ") { runs = index($0, job) ? "true" : "false" } END { print runs }') || runs=""
     [ -n "$runs" ] || prepare_keyword_option_unknown "$expected" "$what: the log of $pod holds no line 'dispatch: jobs' ($log holds what kubectl said)"
     [ "$runs" != true ] || with_job=$((with_job + 1))
@@ -1873,9 +1881,19 @@ scratch_workers_check() {
 # prepare_workers_back NAME: after the last index build and before a clone, which has its source's flags. The
 # change restarts the server.
 prepare_workers_back() {
-  local started
+  local started try first=""
   started=$(utc_ms)
-  scratch_sql_run set "$1" --no-flag max_worker_processes
+  # The tool refuses to take away a flag that is gone, so a set that failed may follow one that
+  # worked: what the server runs with decides.
+  for ((try = 1; try <= CALL_TRIES; try++)); do
+    SCRATCH_SQL_RETRY=1
+    ! scratch_sql_run set "$1" --no-flag max_worker_processes || break
+    ! (LOADTEST_DIE_FILE="" CALL_TRIES=1 && scratch_workers_check "$1") </dev/null || break
+    first=${first:-$(now)}
+    (($(now) - first < CALL_AGAIN_SECONDS)) || break
+    sleep "$CALL_PAUSE_SECONDS"
+  done
+  SCRATCH_SQL_RETRY=""
   scratch_workers_check "$1"
   scratch_step workers-back "$started"
 }
@@ -2032,18 +2050,22 @@ PREPARE_GRAPH_BUILT_LINE='msg="dispatch: built a meaning vector index"'
 PREPARE_GRAPH_BUILT_LINE_PER_KIND='msg="dispatch: built a meaning graph"'
 
 prepare_largest_graph() {
-  local counts index="" bytes="" pods pod log took="" s
+  local counts index="" bytes="" pods pod log took="" unread="" s
   PREPARE_LARGEST_GRAPH=null PREPARE_LARGEST_GRAPH_NOTE=""
   counts=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/hnsw-m10.json") ||
-    die "prepare: reading $COPY_DIR/hnsw-m10.json in the runner failed"
+    PREPARE_LARGEST_GRAPH_NOTE="reading $COPY_DIR/hnsw-m10.json in the runner failed"
   read -r index bytes < <(jq -r '[.indexes[]? | select(.meaning)] | max_by(.bytes) // empty | "\(.name | sub("^.*[.]"; "")) \(.bytes)"' <<<"$counts") || :
   if [ -z "$index" ]; then
-    PREPARE_LARGEST_GRAPH_NOTE="hnsw-m10.json counts no meaning graph at the multiple"
+    PREPARE_LARGEST_GRAPH_NOTE=${PREPARE_LARGEST_GRAPH_NOTE:-hnsw-m10.json counts no meaning graph at the multiple}
+  elif ! pods=$(replay_dispatch_pods); then
+    PREPARE_LARGEST_GRAPH_NOTE="listing the copy's Dispatch pods to read their meaning graphs' build lines failed"
   else
-    pods=$(replay_dispatch_pods) || die "prepare: listing the copy's Dispatch pods to read their meaning graphs' build lines failed"
     for pod in $pods; do
       log=$RUN_DIR/logs/graph-builds-$pod.log
-      kube_read exec "$pod" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" >"$log.all" 2>&1 || die "prepare: reading the log of the copy's Dispatch pod $pod failed; $log.all holds what kubectl said"
+      kube_read exec "$pod" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" >"$log.all" 2>&1 || {
+        unread+="; the log of $pod could not be read: $(tail -n 1 -- "$log.all")"
+        continue
+      }
       grep -F -e "$PREPARE_GRAPH_BUILT_LINE" -e "$PREPARE_GRAPH_BUILT_LINE_PER_KIND" "$log.all" >"$log" || :
       rm -f -- "$log.all"
       took=$(awk -v i="index=$index" '{ hit = 0; t = ""; for (f = 1; f <= NF; f++) { if ($f == i) hit = 1; if ($f ~ /^took=/) t = substr($f, 6) } }
@@ -2051,7 +2073,7 @@ prepare_largest_graph() {
       [ -z "$took" ] || break
     done
     if [ -z "$took" ]; then
-      PREPARE_LARGEST_GRAPH_NOTE="no line '$PREPARE_GRAPH_BUILT_LINE' of the copy's Dispatch pods ($(tr '\n' ' ' <<<"$pods" | sed 's/ $//')) names index=$index, the largest meaning graph at the multiple: a build that logs no such line, or a pod that restarted after the build"
+      PREPARE_LARGEST_GRAPH_NOTE="no line '$PREPARE_GRAPH_BUILT_LINE' of the copy's Dispatch pods ($(tr '\n' ' ' <<<"$pods" | sed 's/ $//')) names index=$index, the largest meaning graph at the multiple: a build that logs no such line, or a pod that restarted after the build$unread"
     elif ! s=$(go_duration_seconds "$took"); then
       PREPARE_LARGEST_GRAPH_NOTE="the line that names index=$index gives took=$took, which is no Go duration"
     else
@@ -2094,7 +2116,7 @@ prepare_hnsw_count() {
   script=$(printf '# hnsw-count\nDSN_DBNAME=dispatch\n%s%s\n/work/loadgen hnsw-count -pg-file "$f" -multiple %s -out %s%s\n' \
     "$at" "$COPY_DSN_ENV_PREFIX" "$multiple" "$out" "${compare:+ -compare $compare}")
   note "prepare: counting each HNSW index of embeddings and of meaning_vectors' partitions on $where at multiple $multiple (loadgen hnsw-count${compare:+ -compare})"
-  output=$(runner_exec -t 7200 sh -c "$script" sh 2>&1) || rc=$?
+  output=$(call_again runner_exec -t 7200 sh -c "$script" sh 2>&1) || rc=$?
   [ -z "$output" ] || note "$output"
   ((rc == 0)) && return 0
   [ -z "$compare" ] ||
@@ -2125,6 +2147,13 @@ neighbour_seed() {
   started=$(utc_ms)
   output=$(runner_exec -t 7200 sh -c "$script" sh 2>&1) || rc=$?
   [ -z "$output" ] || note "$output"
+  # The databases that a failed try left are the harness's own, and only -replace makes them again.
+  if ((rc != 0 && CALL_TRIES > 1)); then
+    rc=0
+    sleep "$CALL_PAUSE_SECONDS"
+    output=$(call_again runner_exec -t 7200 sh -c "${script/neighbour-seed -dsn-file/neighbour-seed -replace -dsn-file}" sh 2>&1) || rc=$?
+    [ -z "$output" ] || note "$output"
+  fi
   ((rc == 0)) || die "$CMD: loadgen neighbour-seed on instance $name ended with $rc (above)"
   scratch_step neighbour-seed "$started"
 }
