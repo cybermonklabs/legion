@@ -32,7 +32,7 @@ func TestAnIssueWriteThatRunsAgainKeepsOnlyWhatItsLastRunDidBesideItsFields(t *t
 		mutation.Stopped("KEEP-1", []string{"KEEP-2", "KEEP-3"})
 	})
 	if len(kept) != 1 || kept[0].Effect == nil || kept[0].Effect.Beside == nil ||
-		len(kept[0].Effect.Beside.Withdrawn) != 1 || kept[0].Effect.Beside.Stopped != 2 {
+		len(kept[0].Effect.Beside.Withdrawn) != 1 || len(kept[0].Effect.Beside.Stopped) != 2 {
 		t.Fatalf("the first run kept %+v, want its withdrawn question and its two stops beside the status, or the repeat below proves nothing", kept)
 	}
 	run(func() {})
