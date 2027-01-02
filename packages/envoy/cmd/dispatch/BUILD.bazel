@@ -1107,6 +1107,29 @@ _DISPATCH_TEST_PARTS = [
             shared = True,
         ),
     ),
+    dict(
+        cases = ["TestSurfaceEditorCode", "TestTheServerGivesItsCodecToDocumentsAndTheAPI", "TestOffIsTheGoCode", "TestOnWithoutTheEditorsCodeRefusesToStart", "TestTheInstancesFitBesideGosMemoryLimit"],
+        rule = dict(
+            name = "dispatch_editor_surface_test",
+            size = "medium",
+            timeout = "moderate",
+            of = "dispatch_openapi_document_test",
+            data = [
+                ":dispatch_editor",
+                ":dispatch_test_plain",
+            ],
+            deadline = 250,
+            env = {"ENVOY_TEST_BINARIES": json.encode([{
+                "binaries": [
+                    _PLAIN_BINARY["binaries"][0],
+                    {"flags": [], "path": "$(rlocationpath :dispatch_editor)"},
+                ],
+                "command": "envoy-dispatch",
+            }])},
+            services = ["postgres"],
+            shared = True,
+        ),
+    ),
 ] + [
     dict(
         cases = [case],
