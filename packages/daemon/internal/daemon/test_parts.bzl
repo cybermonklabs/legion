@@ -142,12 +142,15 @@ _MARK_LAUNCH = [
     "TestAMarkTheLaunchCouldNotWriteStaysDue",
 ]
 
-# This test runs a scratch Dispatch and a daemon through about forty steps, one after another. In a shard of
-# daemon_test, beside the shard's other tests, it took 64.5 s and 73.1 s in Full CI run 53281334596, over the
-# 60 s that a case may take. So it runs in a part of its own, without those tests beside it. Its case keeps
-# the 60 s cap: alone, it took 42 to 54 s.
+# These four tests were one test, which ran a scratch Dispatch and a daemon through about forty steps. In a
+# shard of daemon_test, beside the shard's other tests, it took 64.5 s and 73.1 s in Full CI run 53281334596,
+# over the 60 s that a case may take. Each part of it now starts its own daemon and scratch Dispatch, and the
+# four run in this part of their own, without the shard's other tests. Each case keeps the 60 s cap.
 _BLOCKED_SCRATCH_DISPATCH = [
+    "TestARootWaitingOnAnOpenIssueStartsAtItsCloseAlone",
     "TestBlockedIssuesAreNotStartedAgainstScratchDispatch",
+    "TestChildrenHeldOnAnIssueOutsideTheirTreeWaitForItThroughTheTreesCloseAndReopen",
+    "TestChildrenHeldOnAnOpenIssueStartAtItsCloseThroughDispatch",
 ]
 
 # Each of these tests runs a daemon, a Dispatch server and workers for one task after another (the custom
