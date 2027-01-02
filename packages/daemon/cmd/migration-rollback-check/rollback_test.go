@@ -3358,13 +3358,13 @@ func TestTheRecordsCommandTakesThePreviousReleaseBeforeTheCandidate(t *testing.T
 
 // TestTheCheckReadsThePreviousSourceWithoutTheCallersAttributes runs check on a candidate whose
 // foreign key the previous daemon's source reads, first with no git attributes file of the caller's,
-// then with one at $XDG_CONFIG_HOME/git/attributes or at $HOME/.config/git/attributes that drops .go
-// files from git archive or re-encodes them as UTF-16, which git check-attr shows in effect. The check
-// reads the previous source as the commit holds it, so each run prints and refuses what the run with
-// no file does.
+// then with one at $XDG_CONFIG_HOME/git/attributes, at $HOME/.config/git/attributes or at
+// info/attributes in the repository's git directory that drops .go files from git archive or
+// re-encodes them as UTF-16, which git check-attr shows in effect. The check reads the previous
+// source as the commit holds it, so each run prints and refuses what the run with no file does.
 func TestTheCheckReadsThePreviousSourceWithoutTheCallersAttributes(t *testing.T) {
 	const migration = daemon + "/internal/store/migrations/20990101000001_fence.up.sql"
-	gitRepository(t, claimsReader, map[string]string{migration: "create table fence (claim_token text references claims (token));\n"})
+	dir := gitRepository(t, claimsReader, map[string]string{migration: "create table fence (claim_token text references claims (token));\n"})
 	run := func() (string, string) {
 		var out strings.Builder
 		err := check(&out, "HEAD~1", "HEAD", runStatic)
@@ -3374,16 +3374,16 @@ func TestTheCheckReadsThePreviousSourceWithoutTheCallersAttributes(t *testing.T)
 	if want := "previous release uses it at " + daemon + "/store/claims.go:3:"; !strings.Contains(wantErr, want) {
 		t.Fatalf("check with no attributes file = %s, want a refusal that holds %q", wantErr, want)
 	}
-	for _, where := range []string{"XDG_CONFIG_HOME", "HOME"} {
+	for _, where := range []string{"XDG_CONFIG_HOME", "HOME", "info/attributes"} {
 		for _, tc := range []struct{ attributes, live string }{
 			{"*.go export-ignore\n", "export-ignore: set"},
 			{"*.go working-tree-encoding=UTF-16\n", "working-tree-encoding: UTF-16"},
 		} {
 			t.Run(where+" "+strings.TrimSpace(tc.attributes), func(t *testing.T) {
-				plantGitAttributes(t, where, tc.attributes)
+				plantGitAttributes(t, dir, where, tc.attributes)
 				requireGitAttribute(t, daemon+"/store/claims.go", tc.live)
 				if out, err := run(); out != wantOut || err != wantErr {
-					t.Errorf("check with %q in the caller's attributes file under %s = %q, %s; want %q, %s", tc.attributes, where, out, err, wantOut, wantErr)
+					t.Errorf("check with %q in the attributes file at %s = %q, %s; want %q, %s", tc.attributes, where, out, err, wantOut, wantErr)
 				}
 			})
 		}
@@ -3398,7 +3398,7 @@ func TestTheCheckReadsThePreviousSourceWithoutTheCallersAttributes(t *testing.T)
 func TestTheReplayExtractsEachFileAsTheCommitHoldsIt(t *testing.T) {
 	const source = daemon + "/store/claims.go"
 	const migration = daemon + "/internal/store/migrations/20990101000001_fence.up.sql"
-	gitRepository(t, map[string]string{source: claimsReader[source], migration: "create table fence (claim_token text);\n"})
+	dir := gitRepository(t, map[string]string{source: claimsReader[source], migration: "create table fence (claim_token text);\n"})
 	const dropped = "*.go export-ignore\n*.sql export-ignore\n"
 	const utf16 = "*.go working-tree-encoding=UTF-16\n*.sql working-tree-encoding=UTF-16\n"
 	for _, tc := range []struct {
@@ -3407,19 +3407,19 @@ func TestTheReplayExtractsEachFileAsTheCommitHoldsIt(t *testing.T) {
 	}{
 		{"no attributes file", func(*testing.T) {}},
 		{"export-ignore under XDG_CONFIG_HOME", func(t *testing.T) {
-			plantGitAttributes(t, "XDG_CONFIG_HOME", dropped)
+			plantGitAttributes(t, dir, "XDG_CONFIG_HOME", dropped)
 			requireGitAttribute(t, migration, "export-ignore: set")
 		}},
 		{"UTF-16 under XDG_CONFIG_HOME", func(t *testing.T) {
-			plantGitAttributes(t, "XDG_CONFIG_HOME", utf16)
+			plantGitAttributes(t, dir, "XDG_CONFIG_HOME", utf16)
 			requireGitAttribute(t, migration, "working-tree-encoding: UTF-16")
 		}},
 		{"export-ignore under HOME", func(t *testing.T) {
-			plantGitAttributes(t, "HOME", dropped)
+			plantGitAttributes(t, dir, "HOME", dropped)
 			requireGitAttribute(t, migration, "export-ignore: set")
 		}},
 		{"UTF-16 under HOME", func(t *testing.T) {
-			plantGitAttributes(t, "HOME", utf16)
+			plantGitAttributes(t, dir, "HOME", utf16)
 			requireGitAttribute(t, migration, "working-tree-encoding: UTF-16")
 		}},
 		{"core.autocrlf in the caller's git config", func(t *testing.T) {
@@ -3452,14 +3452,97 @@ func TestTheReplayExtractsEachFileAsTheCommitHoldsIt(t *testing.T) {
 	}
 }
 
-func plantGitAttributes(t *testing.T, where, attributes string) {
+// TestAPartialCloneReadsThePreviousSourceInOneFetch runs check in a clone made with
+// --filter=blob:none, as the CI jobs clone, with the candidate checked out. The clone lacks the blobs
+// of the three previous files that the candidate changes, and its info/attributes drops .go files
+// from git archive. The check prints and refuses what it does in the full repository with no
+// attributes file, and git asks the origin for the missing blobs once, not once for each blob.
+func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
+	const migration = daemon + "/internal/store/migrations/20990101000001_fence.up.sql"
+	previous := maps.Clone(claimsReader)
+	candidate := map[string]string{migration: "create table fence (claim_token text references claims (token));\n"}
+	for i := range 3 {
+		name := fmt.Sprintf("%s/store/changed%d.go", daemon, i)
+		previous[name] = fmt.Sprintf("package store\n\nconst changed%d = 1\n", i)
+		candidate[name] = fmt.Sprintf("package store\n\nconst changed%d = 2\n", i)
+	}
+	origin := gitRepository(t, previous, candidate)
+	var out strings.Builder
+	wantErr := fmt.Sprint(check(&out, "HEAD~1", "HEAD", runStatic))
+	wantOut := out.String()
+	if want := "previous release uses it at " + daemon + "/store/claims.go:3:"; !strings.Contains(wantErr, want) {
+		t.Fatalf("check in the full repository = %s, want a refusal that holds %q", wantErr, want)
+	}
+	run := fixturegit.Isolated(t, t.TempDir())
+	run.Run(origin, "git", "config", "uploadpack.allowFilter", "true")
+	run.Run(origin, "git", "config", "uploadpack.allowAnySHA1InWant", "true")
+	clone := filepath.Join(t.TempDir(), "clone")
+	run.Run(origin, "git", "clone", "-q", "--filter=blob:none", "file://"+origin, clone)
+	t.Chdir(clone)
+	plantGitAttributes(t, clone, "info/attributes", "*.go export-ignore\n")
+	requireGitAttribute(t, daemon+"/store/claims.go", "export-ignore: set")
+	missing := func() int {
+		listed := run.Out(clone, "git", "rev-list", "--objects", "--missing=print", "HEAD~1")
+		n := 0
+		for line := range strings.SplitSeq(listed, "\n") {
+			if strings.HasPrefix(line, "?") {
+				n++
+			}
+		}
+		return n
+	}
+	if n := missing(); n != 3 {
+		t.Fatalf("the partial clone lacks %d blobs of HEAD~1, want the 3 that the candidate changes", n)
+	}
+	trace := filepath.Join(t.TempDir(), "trace")
+	t.Setenv("GIT_TRACE", trace)
+	out.Reset()
+	gotErr := fmt.Sprint(check(&out, "HEAD~1", "HEAD", runStatic))
+	publicfixtureenv.Unset(t, "GIT_TRACE")
+	if out.String() != wantOut || gotErr != wantErr {
+		t.Errorf("check in the partial clone = %q, %s; want %q, %s", out.String(), gotErr, wantOut, wantErr)
+	}
+	traced, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetches := 0
+	for line := range strings.SplitSeq(string(traced), "\n") {
+		if strings.Contains(line, "run_command:") && strings.Contains(line, "git-upload-pack") {
+			fetches++
+		}
+	}
+	if fetches != 1 {
+		t.Errorf("check in the partial clone asked the origin %d times (git-upload-pack in its GIT_TRACE), want 1", fetches)
+	}
+	if n := missing(); n != 0 {
+		t.Errorf("after the check, the partial clone still lacks %d blobs of HEAD~1", n)
+	}
+}
+
+// plantGitAttributes writes attributes to the caller's attributes file under $XDG_CONFIG_HOME or
+// $HOME, or to info/attributes in the git directory of the repository at dir, which it removes when
+// the test ends.
+func plantGitAttributes(t *testing.T, dir, where, attributes string) {
 	t.Helper()
-	home := t.TempDir()
-	file := filepath.Join(home, "git", "attributes")
-	t.Setenv(where, home)
-	if where == "HOME" {
+	var file string
+	switch where {
+	case "info/attributes":
+		file = filepath.Join(dir, ".git", "info", "attributes")
+		t.Cleanup(func() {
+			if err := os.Remove(file); err != nil {
+				t.Error(err)
+			}
+		})
+	case "HOME":
+		home := t.TempDir()
+		t.Setenv(where, home)
 		file = filepath.Join(home, ".config", "git", "attributes")
 		publicfixtureenv.Unset(t, "XDG_CONFIG_HOME")
+	default:
+		home := t.TempDir()
+		t.Setenv(where, home)
+		file = filepath.Join(home, "git", "attributes")
 	}
 	if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o755), os.WriteFile(file, []byte(attributes), 0o644)); err != nil {
 		t.Fatal(err)
