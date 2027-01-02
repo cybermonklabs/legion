@@ -15,7 +15,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/yamlerr"
 )
 
@@ -155,8 +157,15 @@ func (s *start) withOMPModels(agent []string) ([]string, error) {
 
 // ompModelHeaders are the request headers of the start's own, which its models.yml sets over each
 // provider's headers and over the headers of each model that names some, replacing a header of the
-// same name in any case: none yet.
-func (s *start) ompModelHeaders() map[string]string { return nil }
+// same name in any case: runtime.SpendTagsHeader with runtime.SpendTags of the role's LEGION_ISSUE,
+// as Claude Code and Codex send it, and none where that is empty, as for the controller.
+func (s *start) ompModelHeaders() map[string]string {
+	tags := runtime.SpendTags(shimwire.EnvValue(s.env, "LEGION_ISSUE"))
+	if tags == "" {
+		return nil
+	}
+	return map[string]string{runtime.SpendTagsHeader: tags}
+}
 
 // ompModelKey is the Oh My Pi config value that runs the model-gateway token command: `!` and the
 // command, each word quoted for the shell Oh My Pi runs it with.
@@ -264,9 +273,9 @@ func endpointOf(u *url.URL) string {
 	return net.JoinHostPort(strings.ToLower(u.Hostname()), cmp.Or(u.Port(), "443"))
 }
 
-// setHeaders gives each header of fields whose value is one of originals the value key, and sets
-// own over the headers, removing a header of the same name in any case. It makes the headers only
-// where create is true and own names one.
+// setHeaders gives each header of fields but runtime.SpendTagsHeader whose value is one of originals
+// the value key, and sets own over the headers, removing a header of the same name in any case. It
+// makes the headers only where create is true and own names one.
 func setHeaders(fields map[string]any, originals []string, key string, own map[string]string, create bool) error {
 	raw := fields["headers"]
 	headers, ok := raw.(map[string]any)
@@ -280,7 +289,7 @@ func setHeaders(fields map[string]any, originals []string, key string, own map[s
 		fields["headers"] = headers
 	}
 	for name, value := range headers {
-		if text, _ := value.(string); text != "" && slices.Contains(originals, text) {
+		if text, _ := value.(string); text != "" && slices.Contains(originals, text) && !strings.EqualFold(name, runtime.SpendTagsHeader) {
 			headers[name] = key
 		}
 	}

@@ -202,6 +202,19 @@ var runtimeOwned = func() map[string]bool {
 	return owned
 }()
 
+var operatorRefused = rolestart.RuntimeOwned()
+
+// CheckOperator refuses an operator env, the actors block's env, that sets a variable Legion's
+// runtime sets in every start, as the runtime refuses one in runtime.kubernetes.pod.env.
+func (in Input) CheckOperator() error {
+	for _, pair := range in.Operator {
+		if name, _, _ := strings.Cut(pair, "="); operatorRefused[name] {
+			return fmt.Errorf("runtime.actors.env sets %s, which Legion's runtime sets in every start", name)
+		}
+	}
+	return nil
+}
+
 // Frame builds the role's launcher start frame, as a pod's is built. The worker shim runs with
 // --pod-safety, which puts Oh My Pi's sessions on the baseline and makes on the actor's fresh volume
 // the scratch, the state home and the gh extensions directory that the role's environment names. An
@@ -427,6 +440,9 @@ func (in Input) checked() (runtime.SpawnSpec, error) {
 		if _, taken := spec.Secrets[name]; taken {
 			return spec, fmt.Errorf("its secret %s is a file the start writes itself", name)
 		}
+	}
+	if err := in.CheckOperator(); err != nil {
+		return spec, err
 	}
 	spec.Project = in.Project
 	if err := runtime.ValidateSpawnSpec(spec, runtimeOwned); err != nil {

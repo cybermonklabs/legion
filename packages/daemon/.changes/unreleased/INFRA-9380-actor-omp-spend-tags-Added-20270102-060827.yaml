@@ -1,0 +1,5 @@
+kind: Added
+body: 'An Oh My Pi role in an actor sends the gateway''s `x-litellm-tags` header with `legion-project:<PROJECT>,legion-issue:<KEY>` of its `LEGION_ISSUE` on each provider of `omp-models.yml`, and on each model or model override there that names headers, so each of its model calls is reported against its own issue. The tags replace any `x-litellm-tags` of `runtime.actors.model_routes_file`. A start whose `LEGION_ISSUE` is not one issue key, such as the controller''s, keeps the headers of that file.'
+time: 2027-01-02T06:08:27Z
+custom:
+    Issue: INFRA-9380
