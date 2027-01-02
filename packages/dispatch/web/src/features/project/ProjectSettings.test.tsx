@@ -21,6 +21,7 @@ import {
   assigneeServer,
   core,
   coreDaemon,
+  coreRepository,
   daemonServer,
   drawSettings,
   inSetting,
@@ -469,6 +470,35 @@ test("a reader who is not a person sees the daemon and no control for it", async
   draw({ daemon: daemonServer(coreDaemon).get, human: false });
   await waitFor(() => expect(setting(DAEMON)).toHaveTextContent(coreDaemon.state_url));
   expect(inSetting(DAEMON).queryByRole("button")).toBeNull();
+});
+
+test("a limited member reads each setting of the project and is offered no change that Dispatch would refuse", async () => {
+  draw({
+    daemon: daemonServer(coreDaemon).get,
+    limited: true,
+    projects: async () => [{ ...core, default_repo: "acme/widgets" }],
+    repositories: async () => [coreRepository],
+  });
+  await waitFor(() => expect(setting(DAEMON)).toHaveTextContent(coreDaemon.state_url));
+  await waitFor(() => expect(setting(ASSIGNEE)).toHaveTextContent("alice"));
+  expect(setting(REPOSITORY)).toHaveTextContent("acme/widgets");
+  expect(await screen.findByRole("row", { name: coreRepository.repo })).toBeVisible();
+  await screen.findByText("Limited members see only their own entry and the owner's");
+  for (const name of [/^Edit /, /^Add /, /^Refresh /, /^Remove /, pickNamed(ASSIGNEE)]) {
+    expect(screen.queryByRole("button", { name })).toBeNull();
+  }
+});
+
+test("a failed read of who can see the project leaves the other settings open to change", async () => {
+  draw({
+    access: () => Promise.reject(new ApiError(500, { code: "INTERNAL", error: "boom" })),
+    repositories: async () => [coreRepository],
+  });
+  await screen.findByRole("button", { name: "Retry loading who can see the project" });
+  await edit(REPOSITORY);
+  await edit(DAEMON);
+  await screen.findByRole("button", { name: pickNamed(ASSIGNEE) });
+  await screen.findByRole("button", { name: `Refresh ${coreRepository.repo}` });
 });
 
 test.each([

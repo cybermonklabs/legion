@@ -34,7 +34,7 @@ export function ListSection({
 }): ReactNode {
   return (
     <div className="min-w-0">
-      <div className="flex min-h-9 items-center justify-between gap-2 md:min-h-7">
+      <div className="flex min-h-9 items-center justify-between gap-2 md:min-h-7 any-pointer-coarse:min-h-11">
         <div className={`flex items-center gap-2 text-xs ${textSecondaryOnCanvas}`}>
           <h2 className="font-semibold" ref={headingRef} tabIndex={-1}>
             {title}
@@ -86,7 +86,7 @@ export function PersonSetting({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handlers only start the people list's read when a reader reaches for the list's trigger, which is the button inside, so the wrapper needs no role of its own.
     <div
-      className="-ml-2 grid grid-cols-[minmax(0,max-content)] not-any-pointer-coarse:-my-1"
+      className="-ml-2 grid grid-cols-[minmax(0,max-content)] not-any-pointer-coarse:-my-1 any-pointer-coarse:min-h-11 any-pointer-coarse:items-center"
       onFocus={onReach}
       onPointerEnter={onReach}
       onTouchStart={onReach}
@@ -154,7 +154,7 @@ export function TextSetting({
     );
   }
   return (
-    <div className="flex min-w-0 flex-wrap items-baseline gap-x-3">
+    <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 any-pointer-coarse:min-h-11 any-pointer-coarse:content-center">
       <span className={value === "" ? textMutedOnCanvas : undefined}>
         {value === "" ? "None" : value}
       </span>

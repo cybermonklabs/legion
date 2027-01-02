@@ -118,7 +118,13 @@ function failedWords(sources: readonly ArchitectureSource[]): string | undefined
   return `${many}${first.repo}: ${first.last_error?.replace(/\.?$/, ".")}${stays}`;
 }
 
-export function ArchitectureRepositories({ project }: { readonly project: string }): ReactNode {
+export function ArchitectureRepositories({
+  mayChange,
+  project,
+}: {
+  readonly mayChange: boolean;
+  readonly project: string;
+}): ReactNode {
   const queryClient = useQueryClient();
   const query = projectArchitectureSourcesQuery(project);
   const sources = useQuery(query);
@@ -175,51 +181,57 @@ export function ArchitectureRepositories({ project }: { readonly project: string
   return (
     <ListSection
       add={
-        <Button
-          aria-label="Add a repository"
-          onClick={(event) => {
-            armHeldClick(event);
-            setAdding(true);
-          }}
-          variant="plain"
-        >
-          + Add a repository
-        </Button>
+        mayChange ? (
+          <Button
+            aria-label="Add a repository"
+            onClick={(event) => {
+              armHeldClick(event);
+              setAdding(true);
+            }}
+            variant="plain"
+          >
+            + Add a repository
+          </Button>
+        ) : undefined
       }
       count={sources.data?.length}
       title="Architecture repositories"
     >
       <ListTable
-        acts={({ repo }) => {
-          const refreshing = refresh.isPending && refresh.variables === repo;
-          const busy = remove.isPending || refreshing;
-          return (
-            <>
-              <Button
-                aria-label={`Refresh ${repo}`}
-                onClick={
-                  heldPress(remove.isPending || refresh.isPending, () => refresh.mutate(repo))
-                    .onClick
-                }
-                pending={busy}
-                refused={
-                  busy || !refresh.isPending ? undefined : "Another repository is refreshing."
-                }
-                variant="row"
-              >
-                {refreshing ? "Refreshing…" : "Refresh"}
-              </Button>
-              <Button
-                aria-label={`Remove ${repo}`}
-                onClick={heldPress(remove.isPending, () => remove.mutate(repo)).onClick}
-                pending={remove.isPending}
-                variant="row"
-              >
-                Remove
-              </Button>
-            </>
-          );
-        }}
+        acts={
+          mayChange
+            ? ({ repo }) => {
+                const refreshing = refresh.isPending && refresh.variables === repo;
+                const busy = remove.isPending || refreshing;
+                return (
+                  <>
+                    <Button
+                      aria-label={`Refresh ${repo}`}
+                      onClick={
+                        heldPress(remove.isPending || refresh.isPending, () => refresh.mutate(repo))
+                          .onClick
+                      }
+                      pending={busy}
+                      refused={
+                        busy || !refresh.isPending ? undefined : "Another repository is refreshing."
+                      }
+                      variant="row"
+                    >
+                      {refreshing ? "Refreshing…" : "Refresh"}
+                    </Button>
+                    <Button
+                      aria-label={`Remove ${repo}`}
+                      onClick={heldPress(remove.isPending, () => remove.mutate(repo)).onClick}
+                      pending={remove.isPending}
+                      variant="row"
+                    >
+                      Remove
+                    </Button>
+                  </>
+                );
+              }
+            : undefined
+        }
         empty={sources.data?.length === 0 ? "No repositories." : "No repository matches."}
         kind={REPOSITORIES}
         label="Architecture repositories"

@@ -179,6 +179,7 @@ function refusalText(change: RefusedChange): string {
 
 export interface ProjectAccessView {
   readonly busy: boolean;
+  readonly mayChange: boolean;
   readonly mayEdit: boolean;
   readonly missing: boolean;
   readonly people: {
@@ -258,6 +259,8 @@ export function useProjectAccess(project: string): ProjectAccessView {
   };
   return {
     busy,
+    mayChange:
+      access.isError || me.isError || (me.isSuccess && me.data.member_kind !== "restricted"),
     mayEdit,
     missing: access.error instanceof ApiError && access.error.code === "PROJECT_NOT_FOUND",
     people: {

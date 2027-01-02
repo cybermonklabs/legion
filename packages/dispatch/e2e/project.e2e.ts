@@ -31,6 +31,7 @@ import {
   storedValues,
   watchShown,
 } from "./pick-writes";
+import { settingsOf } from "./project-settings";
 import { navigateInApp } from "./sends";
 import { pickIssueFlag } from "./table-controls";
 import { expect, type Locator, test } from "./test";
@@ -494,8 +495,8 @@ test("on a phone the list of people shows a long address in whole, and stays in 
   }
   await createProject({ key: "CORE", name: "Core" });
   await putProjectAccessPerson("CORE", LONG_ADDRESS);
-  await page.goto("/projects/CORE/access");
-  const button = page.getByRole("button", { exact: true, name: "Add people" });
+  await page.goto(settingsOf("CORE"));
+  const button = page.getByRole("button", { exact: true, name: "Add a person" });
   await button.click();
   const list = listOf(button);
   const words = list

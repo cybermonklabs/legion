@@ -5,7 +5,7 @@ import type {
   LegionSetting,
   Project,
 } from "@legion/contracts";
-import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
+import type { ProjectAccess, ProjectV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -42,6 +42,17 @@ export const coreRepository: ArchitectureSource = {
   last_sync_at: null,
   project: "CORE",
   repo: "acme/core",
+};
+
+const publicCore: ProjectAccess = {
+  groups: [],
+  not_signed_in: [],
+  owner: "alice",
+  people: [],
+  project: "CORE",
+  slack_channels: [],
+  slack_channels_changed_at: null,
+  visibility: "public",
 };
 
 export type ProjectPatch = Parameters<typeof api.patchProject>[1];
@@ -136,40 +147,35 @@ export function repositoryServer(first: readonly ArchitectureSource[]) {
 }
 
 export function drawSettings({
+  access = async () => publicCore,
   assignees = async () => [{ assignee: "alice", project: "CORE" }],
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
   daemon = async () => null,
   human = true,
+  limited = false,
   projects = async () => [core],
   repositories = async () => [],
   users = async () => [{ login: "alice" }, { login: "bob" }, { login: "carol" }],
 }: {
+  readonly access?: typeof api.getProjectAccess;
   readonly assignees?: typeof api.listProjectDefaultAssignees;
   readonly client?: QueryClient;
   readonly daemon?: typeof api.getLegionDaemon;
   readonly human?: boolean;
+  readonly limited?: boolean;
   readonly projects?: typeof api.listProjects;
   readonly repositories?: typeof api.listProjectArchitectureSources;
   readonly users?: typeof api.listUsers;
 } = {}) {
   const reads = {
-    access: spyOn(api, "getProjectAccess").mockResolvedValue({
-      groups: [],
-      not_signed_in: [],
-      owner: "alice",
-      people: [],
-      project: "CORE",
-      slack_channels: [],
-      slack_channels_changed_at: null,
-      visibility: "public",
-    }),
+    access: spyOn(api, "getProjectAccess").mockImplementation(access),
     assignees: spyOn(api, "listProjectDefaultAssignees").mockImplementation(assignees),
     daemon: spyOn(api, "getLegionDaemon").mockImplementation(daemon),
     me: spyOn(api, "getMe").mockResolvedValue({
       admin: false,
       cut: null,
       kind: "user",
-      member_kind: "full",
+      member_kind: limited ? "restricted" : "full",
       person: "alice",
       project: null,
       project_scope: null,
@@ -188,7 +194,7 @@ export function drawSettings({
     ),
   };
   const restoreBox = installTableBox();
-  const open = (project = "CORE") =>
+  const open = (project = "CORE"): void => {
     render(
       <MemoryRouter initialEntries={[`/projects/${project}/settings`]}>
         <QueryClientProvider client={client}>
@@ -200,6 +206,7 @@ export function drawSettings({
         </QueryClientProvider>
       </MemoryRouter>
     );
+  };
   open();
   return {
     client,

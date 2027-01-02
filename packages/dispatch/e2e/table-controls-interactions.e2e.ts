@@ -67,6 +67,7 @@ import { withIssuePage } from "./issue-page-option";
 import { rowSnooze } from "./keyboard-inbox";
 import { modKey } from "./keyboard-palette";
 import { inboxRead } from "./pick-writes";
+import { settingsOf } from "./project-settings";
 import { hasReadingPane, isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { expandedState, settledState, settledValue } from "./settled";
@@ -1321,8 +1322,8 @@ test("a list whose rows come after it opens in a low window shows the first one 
     await people.promise;
     await route.continue();
   });
-  await page.goto("/projects/CORE/access");
-  const button = page.getByRole("button", { exact: true, name: "Add people" });
+  await page.goto(settingsOf("CORE"));
+  const button = page.getByRole("button", { exact: true, name: "Add a person" });
   const drawn = await button.boundingBox();
   if (drawn === null) throw new Error("the button is not on screen");
   const side = 65;
@@ -1710,7 +1711,7 @@ const PICK_LIST_GROUPS = [
   ["Issues and Inbox", 6, false],
   ["Agents", 2, false],
   ["Documents", 4, false],
-  ["Issue properties and Settings", 6, true],
+  ["Issue properties and Settings", 5, true],
 ] as const;
 
 interface PickList {
@@ -1857,9 +1858,9 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
   const repository = listTrigger(page, `Repository of ${seed.header}`);
   const createIssueDialog = page.getByRole("dialog", { name: "Create issue" });
   const dialogProject = listTrigger(createIssueDialog, "Project");
-  const opsDefault = listTrigger(page, "Default assignee of OPS");
-  const newProjectDefault = listTrigger(page, /^Default assignee(?! of )/);
-  const sourceProject = listTrigger(page, "Source project");
+  const opsSettings = page.getByRole("tabpanel", { exact: true, name: "Settings" });
+  const opsDefault = listTrigger(opsSettings, "Default assignee");
+  const newProjectDefault = listTrigger(page, "Default assignee");
   const [personWord, person] = step === 0 ? ["bo", "bob"] : ["car", "carol"];
   const [repositoryWord, repositoryLeft, repositoryPicked] =
     step === 0 ? ["acme/gadgets", [], /^acme\/gadgets$/] : ["inh", ["Inherit"], /^acme\/widgets$/];
@@ -2144,11 +2145,11 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     },
     {
       group: "Issue properties and Settings",
-      name: "the Settings page's Default assignee of OPS",
+      name: "the Default assignee on the tab Settings of OPS",
       reach: async () => {
         await page.keyboard.press("Escape");
         await expect(createIssueDialog).toHaveCount(0);
-        await navigateInApp(page, "/settings");
+        await navigateInApp(page, settingsOf("OPS"));
         await expect(opsDefault).toBeEnabled();
       },
       trigger: opsDefault,
@@ -2160,20 +2161,17 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     {
       group: "Issue properties and Settings",
       name: "the Settings page's New project Default assignee",
+      reach: async () => {
+        await page.keyboard.press("Escape");
+        await navigateInApp(page, "/settings");
+        await expect(opsSettings).toHaveCount(0);
+        await expect(newProjectDefault).toBeEnabled();
+      },
       trigger: newProjectDefault,
       value: shown(newProjectDefault),
       word: personWord,
       left: [person],
       picked: new RegExp(`^${person}$`),
-    },
-    {
-      group: "Issue properties and Settings",
-      name: "the Settings page's Source project",
-      trigger: sourceProject,
-      value: shown(sourceProject),
-      word: "op",
-      left: ["OPS · Ops"],
-      picked: /^OPS · Ops$/,
     },
   ];
 }

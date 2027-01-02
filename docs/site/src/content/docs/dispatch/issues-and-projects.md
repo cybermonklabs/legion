@@ -26,8 +26,16 @@ The project page has these tabs.
   The List has a view of the open issues and a view of the done ones.
 - **Documents** holds documents that belong to the project. Pick or drop a file here to upload it.
 - **Architecture** shows the project's components and how much tracked work each has. The tab
-  appears when you add an architecture source in **Settings → Architecture sources**.
-- **Access** shows who can see the project.
+  appears when you add an architecture repository on the tab **Settings**.
+- **Settings** holds everything that is set for this project alone: who can see it, its default
+  assignee and default repository, its Legion daemon and its architecture repositories.
+
+On the tab **Settings**, only the project's owner and administrators can change the owner, make the
+project private or public, and add or remove people. An administrator can do this for a private
+project they are not in; they see these settings and none of the project's work. A limited member
+sees only their own entry and the owner's. Groups are read there, not changed.
+Everyone else who is signed in can change the default assignee, the default repository and the
+architecture repositories. Only a person can change the Legion daemon.
 
 Opening a project from the sidebar takes you to Architecture when the project has a source, and to
 Issues otherwise. When an ask in the project is waiting on you — its next move a person's, and
@@ -37,10 +45,10 @@ It counts no credential request: a request belongs to no project.
 
 A project's components can come from more than one repository. Each architecture source is one
 repository and the branch whose `.dispatch/architecture/` folder describes components, and the
-project's model is every source's components together. In **Settings → Architecture sources**,
-**Add source** takes the project, the repository and the branch; saving a repository the project
-already has changes its branch, and each source's row has its own **Refresh** and **Delete**.
-Deleting a source removes its components and no other source's. A component id must not repeat
+project's model is every source's components together. On the project's tab **Settings**,
+**Add a repository** takes the repository and the branch; adding a repository the project
+already has changes its branch, and each repository's row has its own **Refresh** and **Remove**.
+Removing a repository removes its components and no other source's. A component id must not repeat
 across a project's sources: an import that brings an id another source already has fails for that
 source, naming the id and the repository that holds it.
 
@@ -312,8 +320,8 @@ The web picker does not list people for limited members. An invitation alone doe
 someone assignable.
 An issue created without an assignee takes the person its token acts for, else its
 parent's assignee in the same project, else its project's default. An API create with
-`unassigned: true` leaves the issue unassigned. A person moves a project's default in
-**Settings → Projects**.
+`unassigned: true` leaves the issue unassigned. A person moves a project's default on the
+project's tab **Settings**.
 
 ### Labels
 

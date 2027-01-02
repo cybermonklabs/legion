@@ -131,7 +131,7 @@ function renderPage(
   const restoreBox = installTableBox();
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
   const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([
-    { assignee: "alice", name: "Core", project: "CORE" },
+    { assignee: "alice", project: "CORE" },
   ]);
   const getLegionDaemon = spyOn(api, "getLegionDaemon").mockResolvedValue(null);
   const listIssues = spyOn(api, "listIssues").mockImplementation(boardIssues);

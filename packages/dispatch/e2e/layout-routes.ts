@@ -318,10 +318,10 @@ const additions: Readonly<
   "not-found": { minElements: shortPage(4), reuseWide: true },
   person: { minElements: shortPage(27), reuseWide: true },
   priority: { states: [priorityLabelsShown] },
-  "project-access": { minElements: shortPage(49) },
   "project-document": { minElements: shortPage(49), reuseWide: true },
   "project-documents": { minElements: shortPage(40), reuseWide: true },
   "project-issues": { states: [twoRowsSelected, stressRowSearched] },
+  "project-settings": { minElements: shortPage(49) },
   settings: { fillsWidth: true, reuseWide: true },
 };
 

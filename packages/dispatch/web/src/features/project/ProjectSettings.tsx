@@ -35,6 +35,7 @@ export function ProjectSettings({
   const view = useProjectAccess(project);
   useDocumentTitle(`${project} settings · Dispatch`, standalone && view.record !== undefined);
   if (view.missing) return <NotFoundPage />;
+  const { mayChange } = view;
   return (
     <>
       {standalone ? <PageTitle className="mb-3">{`${project} settings`}</PageTitle> : null}
@@ -43,24 +44,29 @@ export function ProjectSettings({
           <PropertyGroup title="Project">
             <AccessFields view={view} />
             <ReaderFailed view={view} />
-            {standalone ? null : <LegionDaemon project={project} />}
+            {standalone ? null : <LegionDaemon mayChange={mayChange} project={project} />}
           </PropertyGroup>
           {standalone ? null : (
             <div className={`border-t pt-2 ${borderDefault}`}>
               <PropertyGroup title="New issues">
-                <DefaultAssignee project={project} />
-                <DefaultRepository project={project} />
+                <DefaultAssignee mayChange={mayChange} project={project} />
+                <DefaultRepository mayChange={mayChange} project={project} />
               </PropertyGroup>
             </div>
           )}
         </div>
         <div className="grid min-w-0 gap-4 xl:col-start-1 xl:row-start-1">
           <AccessLists view={view} />
-          {standalone ? null : <ArchitectureRepositories project={project} />}
+          {standalone ? null : <ArchitectureRepositories mayChange={mayChange} project={project} />}
         </div>
       </div>
     </>
   );
+}
+
+interface SettingProps {
+  readonly mayChange: boolean;
+  readonly project: string;
 }
 
 function ReaderFailed({ view }: { readonly view: ProjectAccessView }): ReactNode {
@@ -76,7 +82,7 @@ function ReaderFailed({ view }: { readonly view: ProjectAccessView }): ReactNode
   ) : null;
 }
 
-function DefaultAssignee({ project }: { readonly project: string }): ReactNode {
+function DefaultAssignee({ mayChange, project }: SettingProps): ReactNode {
   const defaults = useQuery(projectDefaultAssigneesQuery());
   const write = useDefaultAssigneeWrite(project);
   const stored = defaults.data?.find((row) => row.project === project)?.assignee;
@@ -84,7 +90,11 @@ function DefaultAssignee({ project }: { readonly project: string }): ReactNode {
   return (
     <Property label="Default assignee">
       {shown !== undefined || defaults.isSuccess ? (
-        <PersonSetting label="Default assignee" onPick={write.submit} person={shown ?? ""} />
+        mayChange ? (
+          <PersonSetting label="Default assignee" onPick={write.submit} person={shown ?? ""} />
+        ) : (
+          (shown ?? "None")
+        )
       ) : defaults.isError ? (
         <QueryError
           error={defaults.error}
@@ -104,7 +114,7 @@ function DefaultAssignee({ project }: { readonly project: string }): ReactNode {
   );
 }
 
-function DefaultRepository({ project }: { readonly project: string }): ReactNode {
+function DefaultRepository({ mayChange, project }: SettingProps): ReactNode {
   const projects = useQuery(projectsQuery());
   const write = useDefaultRepositoryWrite(project);
   const stored = projects.data?.find(({ key }) => key === project)?.default_repo ?? null;
@@ -113,6 +123,7 @@ function DefaultRepository({ project }: { readonly project: string }): ReactNode
     <Property label="Default repository">
       <TextSetting
         label="Default repository"
+        mayEdit={mayChange}
         onSave={(typed) => write.submit(typed === "" ? null : typed)}
         pending={write.pending}
         placeholder="owner/name"
@@ -129,7 +140,7 @@ function DefaultRepository({ project }: { readonly project: string }): ReactNode
   );
 }
 
-function LegionDaemon({ project }: { readonly project: string }): ReactNode {
+function LegionDaemon({ mayChange, project }: SettingProps): ReactNode {
   const human = useIsHuman();
   const daemon = useQuery(legionDaemonQuery(project));
   const write = useLegionDaemonWrite(project);
@@ -150,7 +161,7 @@ function LegionDaemon({ project }: { readonly project: string }): ReactNode {
       ) : (
         <TextSetting
           label="Legion daemon"
-          mayEdit={human}
+          mayEdit={human && mayChange}
           onSave={(typed) => write.submit(typed === "" ? "" : trimmedLegionAddress(typed))}
           pending={write.pending}
           placeholder="https://host:port"

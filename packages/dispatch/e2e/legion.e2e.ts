@@ -1,39 +1,36 @@
-/** @stack real the Settings page's Legion daemon field: naming a project's daemon, refusing a state
- *  URL that is not a daemon's in the server's own words, and removing it */
+/** @stack real the Legion daemon on a project's tab Settings: naming a project's daemon, refusing an
+ *  address that is not a daemon's, and removing it */
 import { baseUrl, userHeaders } from "./api";
-import { listTrigger, pickFromList } from "./filters";
+import { answerTo } from "./keyed-writes";
 import { LEGION_PROJECT, seedLegionDaemon, seedLegionProject } from "./legion-seed";
+import { settingsOf, settingValue, typeSetting } from "./project-settings";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
+const DAEMON = "Legion daemon";
 const DAEMON_URL = "http://legion.acme.internal:9731";
+const daemonPath = `/api/v1/projects/${LEGION_PROJECT}/legion/daemon`;
 
-test("the Settings page names a project's Legion daemon @legion", async ({ browser }) => {
+test("the tab Settings of a project names its Legion daemon @legion", async ({ browser }) => {
   await seedLegionProject();
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
 
   try {
-    await page.goto("/settings");
-    await expect(page.getByRole("heading", { name: "Legion" })).toBeVisible();
-    await page.getByLabel("Legion daemon state URL").fill(DAEMON_URL);
-    await pickFromList(listTrigger(page, "Legion project"), new RegExp(`^${LEGION_PROJECT} · `));
-    const saved = page.waitForResponse(
-      (response) =>
-        response.request().method() === "PUT" &&
-        response.url().endsWith(`/api/v1/projects/${LEGION_PROJECT}/legion/daemon`)
-    );
-    await page.getByRole("button", { name: "Save Legion daemon" }).click();
+    await page.goto(settingsOf(LEGION_PROJECT));
+    await expect(settingValue(page, DAEMON)).toContainText("None");
+    const saved = answerTo(page, "PUT", daemonPath);
+    await typeSetting(page, DAEMON, `${DAEMON_URL}/`);
     expect((await saved).status()).toBe(200);
 
     await page.reload();
-    await expect(page.locator("[data-legion-daemons]")).toContainText(DAEMON_URL);
+    await expect(settingValue(page, DAEMON)).toContainText(DAEMON_URL);
   } finally {
     await context.close();
   }
 });
 
-test("the Settings page refuses a state URL that is not a daemon's, and its Remove stops the reading @legion", async ({
+test("the tab Settings of a project refuses an address that is not a daemon's, as Dispatch does, and an empty one stops the reading @legion", async ({
   browser,
 }) => {
   await seedLegionDaemon(DAEMON_URL);
@@ -42,48 +39,33 @@ test("the Settings page refuses a state URL that is not a daemon's, and its Remo
   const bad = `${DAEMON_URL}/legion/v1/state`;
 
   try {
-    const refusal = await fetch(
-      new URL(`/api/v1/projects/${LEGION_PROJECT}/legion/daemon`, baseUrl),
-      {
-        body: JSON.stringify({ state_url: bad }),
-        headers: { "Content-Type": "application/json", ...(await userHeaders("alice")) },
-        method: "PUT",
-      }
-    );
-    expect(refusal.status).toBe(400);
-    const refused = (await refusal.json()) as { code: string; error: string };
-    expect(refused.code).toBe("LEGION_SETTING_INPUT");
-
-    await page.goto("/settings");
-    const section = page.locator("[data-legion-daemons]");
-    await expect(section).toContainText(DAEMON_URL);
-
-    let wrote = false;
-    page.on("request", (request) => {
-      if (
-        request.method() === "PUT" &&
-        request.url().endsWith(`/api/v1/projects/${LEGION_PROJECT}/legion/daemon`)
-      ) {
-        wrote = true;
-      }
+    const refusal = await fetch(new URL(daemonPath, baseUrl), {
+      body: JSON.stringify({ state_url: bad }),
+      headers: { "Content-Type": "application/json", ...(await userHeaders("alice")) },
+      method: "PUT",
     });
-    await page.getByLabel("Legion daemon state URL").fill(bad);
-    await pickFromList(listTrigger(page, "Legion project"), new RegExp(`^${LEGION_PROJECT} · `));
-    await page.getByRole("button", { name: "Save Legion daemon" }).click();
-    await expect(page.getByRole("alert")).toHaveText(refused.error);
-    expect(wrote).toBe(false);
-    await expect(section).toContainText(DAEMON_URL);
+    expect(refusal.status).toBe(400);
+    expect(await refusal.json()).toMatchObject({ code: "LEGION_SETTING_INPUT" });
 
-    const removed = page.waitForResponse(
-      (response) =>
-        response.request().method() === "DELETE" &&
-        response.url().endsWith(`/api/v1/projects/${LEGION_PROJECT}/legion/daemon`)
+    const wrote: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "PUT") wrote.push(new URL(request.url()).pathname);
+    });
+    await page.goto(settingsOf(LEGION_PROJECT));
+    const shown = settingValue(page, DAEMON);
+    await expect(shown).toContainText(DAEMON_URL);
+    await typeSetting(page, DAEMON, bad);
+    await expect(shown.getByRole("alert")).toHaveText(
+      "Write an http or https address with a host and no path."
     );
-    await page
-      .getByRole("button", { name: `Remove the Legion daemon of ${LEGION_PROJECT}` })
-      .click();
+    expect(wrote).not.toContain(daemonPath);
+
+    const removed = answerTo(page, "DELETE", daemonPath);
+    await typeSetting(page, DAEMON, "");
     expect((await removed).status()).toBeLessThan(300);
-    await expect(section.locator("[data-legion-daemons-empty]")).toBeVisible();
+    await expect(shown).toContainText("None");
+    await page.reload();
+    await expect(shown).toContainText("None");
   } finally {
     await context.close();
   }
