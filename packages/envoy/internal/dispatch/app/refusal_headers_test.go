@@ -22,7 +22,9 @@ import (
 )
 
 type (
-	refusalInput  = routing.In[struct{}, struct{}]
+	refusalInput struct {
+		Name string `path:"name"`
+	}
 	refusalOutput struct{ Body struct{} }
 )
 
@@ -33,12 +35,11 @@ func refusingModule(refusals map[string]error) app.Module {
 			Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightDeployment, Kind: routing.KindItem, Key: "{name}",
 			Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 		},
-		Answers: routing.AnswerSet{Status: http.StatusOK, Response: struct{}{}},
 	})
 	return app.Module{Name: "refusing", Build: func(core.Deps) app.Built {
 		return app.Built{Operations: []routing.Binding{routing.Bind(read, func(_ context.Context, in *refusalInput) (*refusalOutput, error) {
-			return nil, refusals[in.Path("name")]
-		}, routing.Hooks{})}}
+			return nil, refusals[in.Name]
+		}, routing.Hooks{}).AtServedAddress()}}
 	}}
 }
 

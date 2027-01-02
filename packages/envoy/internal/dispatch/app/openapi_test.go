@@ -106,6 +106,9 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 		},
 		nil,
 	}
+	tint := wantedOperation{"/api/v2/projects/{key}/scratch-tints", "post", "postApiV2ProjectsByKeyScratchTints", "application/json", false,
+		[]string{"key", "Idempotency-Key", "Dispatch-Invocation-Id", "Dispatch-Invocation-Digest", "session"}, []string{"201", "400"}, "ProblemWithInvocationSteps"}
+	documents[1] = append(documents[1], tint)
 	if everyRouteDeps.TestHooks.On() {
 		documents = append(documents, []wantedOperation{
 			{"/api/v1/scratch/_test/strip", "post", "postApiV1ScratchTestStrip", "application/json", true, nil, []string{"200"}, "ErrorBody"},

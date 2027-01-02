@@ -24,6 +24,14 @@ type thingOutput struct {
 	Body thing
 }
 
+type keptThing struct {
+	Name string `json:"name" required:"true"`
+}
+
+type keptOutput struct {
+	Kept string `header:"Kept"`
+}
+
 type mappedRefusal struct {
 	Code  string `json:"code"`
 	Error string `json:"error"`
@@ -66,6 +74,10 @@ func newAPI(t *testing.T) (*http.ServeMux, huma.Config) {
 	huma.Register(api, huma.Operation{OperationID: "garble-thing", Method: http.MethodGet, Path: "/garbled"},
 		func(context.Context, *struct{}) (*struct{ Body garbled }, error) {
 			return &struct{ Body garbled }{}, nil
+		})
+	huma.Register(api, huma.Operation{OperationID: "keep-thing", Method: http.MethodPut, Path: "/kept"},
+		func(_ context.Context, input *struct{ Body keptThing }) (*keptOutput, error) {
+			return &keptOutput{Kept: input.Body.Name}, nil
 		})
 	return mux, config
 }
@@ -164,6 +176,24 @@ func TestTheHumaConfigurationKeepsTheRules(t *testing.T) {
 	t.Run("an answer that does not encode ends as WriteJSON's does", func(t *testing.T) {
 		if answer := serve(mux, "/garbled", nil); answer.Code != http.StatusOK || answer.Body.Len() != 0 {
 			t.Fatalf("answer %d %q, want the status that was sent and no body", answer.Code, answer.Body.String())
+		}
+	})
+
+	t.Run("a body is read by ReadJSON, whatever its type says", func(t *testing.T) {
+		for _, test := range []struct{ media, body, kept string }{
+			{"application/merge-patch+json", `{"name":"a","unstated":1}`, "a"},
+			{"text/plain", `{"name":"a"}`, "a"},
+			{"application/json", `{"name":"a","name":"b"}`, ""},
+			{"application/json", `{"Name":"a"}`, ""},
+			{"application/json", `{}`, ""},
+		} {
+			request := httptest.NewRequest(http.MethodPut, "/kept", strings.NewReader(test.body))
+			request.Header.Set("Content-Type", test.media)
+			answer := httptest.NewRecorder()
+			mux.ServeHTTP(answer, request)
+			if kept := answer.Header().Get("Kept"); kept != test.kept || (answer.Code == http.StatusNoContent) != (test.kept != "") {
+				t.Errorf("%s %s: answer %d, and the handler read %q, want %q", test.media, test.body, answer.Code, kept, test.kept)
+			}
 		}
 	})
 

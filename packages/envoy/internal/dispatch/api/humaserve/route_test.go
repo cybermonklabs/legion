@@ -16,15 +16,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func declared(policy routing.Policy, method, path string) routing.OperationFacts {
-	return routing.Declare(routing.NewSet("things", routing.Policy{}), routing.Operation[routing.In[struct{}, struct{}], thingOutput]{
+type thingByID struct {
+	ID string `path:"id"`
+}
+
+func declared[I any](policy routing.Policy, method, path string) routing.OperationFacts {
+	return routing.Declare(routing.NewSet("things", routing.Policy{}), routing.Operation[I, thingOutput]{
 		Huma:   huma.Operation{Method: method, Path: path, Description: "A thing."},
 		Policy: policy,
 	}).Facts()
 }
 
+func servedBefore(facts routing.OperationFacts) routing.OperationFacts {
+	facts.ServedBefore = true
+	return facts
+}
+
 // TestARouteStatesItsOperation builds the route of an operation at each version: where it is served,
-// what it states of itself, and, at /api/v1, the /api/v2 route that succeeds it.
+// what it states of itself, who reads its request, and, at /api/v1, the /api/v2 route that succeeds it.
 func TestARouteStatesItsOperation(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -33,13 +42,14 @@ func TestARouteStatesItsOperation(t *testing.T) {
 		version   core.ApiVersion
 		pattern   string
 		successor string
-		undecoded bool
+		reader    routing.Reader
 	}{
-		{"a read at /api/v1", scratchops.ReadPaint.Facts(), core.ApiV1, "/api/v1/scratch/paints/{name}", "GET /scratch/paints/{name}", false},
-		{"a read at /api/v2", scratchops.ReadPaint.Facts(), core.ApiV2, "/api/v2/scratch/paints/{name}", " ", false},
-		{"a read with its own reader", scratchops.ReadDrying.Facts(), core.ApiV2, "/api/v2/projects/{key}/scratch-drying", " ", true},
-		{"a test hook at /api/v1", scratchops.StripPaints.Facts(), core.ApiV1, "/api/v1/scratch/_test/strip", "POST /_test/scratch/strip", true},
-		{"a test hook at /api/v2", scratchops.StripPaints.Facts(), core.ApiV2, "/api/v2/_test/scratch/strip", " ", true},
+		{"a read at /api/v1", servedBefore(scratchops.ReadPaint.Facts()), core.ApiV1, "/api/v1/scratch/paints/{name}", "GET /scratch/paints/{name}", routing.ReadByDecoder},
+		{"a read at /api/v2", servedBefore(scratchops.ReadPaint.Facts()), core.ApiV2, "/api/v2/scratch/paints/{name}", " ", routing.ReadByDecoder},
+		{"a write at a new address", scratchops.CreateTint.Facts(), core.ApiV2, "/api/v2/projects/{key}/scratch-tints", " ", routing.ReadByHuma},
+		{"a read with its own reader", scratchops.ReadDrying.Facts(), core.ApiV2, "/api/v2/projects/{key}/scratch-drying", " ", routing.ReadByModule},
+		{"a test hook at /api/v1", scratchops.StripPaints.Facts(), core.ApiV1, "/api/v1/scratch/_test/strip", "POST /_test/scratch/strip", routing.ReadByModule},
+		{"a test hook at /api/v2", scratchops.StripPaints.Facts(), core.ApiV2, "/api/v2/_test/scratch/strip", " ", routing.ReadByModule},
 	} {
 		route, served := humaserve.RouteAt(test.facts, test.version)
 		if !served || route.Version != test.version || route.Method != test.facts.Ref.Method || route.Pattern != test.pattern {
@@ -49,19 +59,19 @@ func TestARouteStatesItsOperation(t *testing.T) {
 		if successor := route.Successor.Method + " " + route.Successor.Pattern; successor != test.successor {
 			t.Errorf("the successor of %s is %q, want %q", test.why, successor, test.successor)
 		}
-		if undecoded := route.Policy().Undecoded; undecoded != test.undecoded {
-			t.Errorf("the route of %s is undecoded: %t, want %t", test.why, undecoded, test.undecoded)
+		if undecoded := route.Policy().Undecoded; undecoded != (test.reader == routing.ReadByModule) || route.HumaReads != (test.reader == routing.ReadByHuma) {
+			t.Errorf("the route of %s is undecoded: %t, and read by Huma: %t, want the reader %d", test.why, undecoded, route.HumaReads, test.reader)
 		}
 		if shape := route.ShapeForAPI(); shape.Status != test.facts.Answers.Status || !reflect.DeepEqual(shape.Response, test.facts.Answers.Response) ||
 			!reflect.DeepEqual(shape.Params, test.facts.Query) || route.Description != test.facts.Huma.Description {
 			t.Errorf("the route of %s states %+v and describes it as %q, want what its operation states", test.why, shape, route.Description)
 		}
 	}
-	if route, served := humaserve.RouteAt(declared(routing.Policy{Versions: routing.OnlyV2}, http.MethodGet, "/things"), core.ApiV1); served {
+	if route, served := humaserve.RouteAt(declared[struct{}](routing.Policy{Versions: routing.OnlyV2}, http.MethodGet, "/things"), core.ApiV1); served {
 		t.Errorf("an operation of /api/v2 alone has the /api/v1 route %s %s", route.Method, route.Pattern)
 	}
-	computation, _ := humaserve.RouteAt(declared(routing.Policy{Kind: routing.KindComputation}, http.MethodPost, "/things/count"), core.ApiV2)
-	write, _ := humaserve.RouteAt(declared(routing.Policy{}, http.MethodPost, "/things"), core.ApiV2)
+	computation, _ := humaserve.RouteAt(declared[struct{}](routing.Policy{Kind: routing.KindComputation}, http.MethodPost, "/things/count"), core.ApiV2)
+	write, _ := humaserve.RouteAt(declared[struct{}](routing.Policy{}, http.MethodPost, "/things"), core.ApiV2)
 	if core.ReportsWriteRecipients(computation) || !core.ReportsWriteRecipients(write) {
 		t.Errorf("a computation reports a write's recipients: %t, and a write: %t, want the write alone",
 			core.ReportsWriteRecipients(computation), core.ReportsWriteRecipients(write))
@@ -86,7 +96,7 @@ func TestTheHooksARouteReads(t *testing.T) {
 		{"a path with a block's ID prefix", routing.Policy{IDs: &routing.IDRoute{Blocks: true}}, http.MethodGet, false, routing.HookNeeds{ID: true}},
 		{"a path whose ID is no prefix", routing.Policy{IDs: &routing.IDRoute{Reason: "a thing has a whole ID"}}, http.MethodGet, false, routing.HookNeeds{}},
 	} {
-		route, _ := humaserve.RouteAt(declared(test.policy, test.method, "/things/{id}"), core.ApiV2)
+		route, _ := humaserve.RouteAt(declared[thingByID](test.policy, test.method, "/things/{id}"), core.ApiV2)
 		if got := humaserve.NeedsOf(route, test.hidden); got != test.want {
 			t.Errorf("%s needs the hooks %+v, want %+v", test.why, got, test.want)
 		}
@@ -97,7 +107,7 @@ func TestTheHooksARouteReads(t *testing.T) {
 // routes decide for its route, and reads the same route back from it.
 func TestAStampedOperationKeepsWhatTheServerDecided(t *testing.T) {
 	t.Parallel()
-	facts := declared(routing.Policy{Scope: routing.ScopeNoWrite}, http.MethodPost, "/things/{id}/state")
+	facts := declared[thingByID](routing.Policy{Scope: routing.ScopeNoWrite}, http.MethodPost, "/things/{id}/state")
 	stamped, _ := humaserve.RouteAt(facts, core.ApiV2)
 	stamped.Description += " An approve-only token may approve it."
 	stamped.ApproveOnly, stamped.ApproveApprovalAsks, stamped.ApproveStates = true, true, []string{"approved"}

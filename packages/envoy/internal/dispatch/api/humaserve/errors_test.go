@@ -37,20 +37,20 @@ type thingOutput struct {
 
 func typedThings(failure func() error) []routing.Binding {
 	set := routing.NewSet("things", routing.Policy{})
-	read := routing.Declare(set, routing.Operation[routing.In[struct{}, struct{}], thingOutput]{
+	read := routing.Declare(set, routing.Operation[struct{}, thingOutput]{
 		Huma: huma.Operation{Method: http.MethodGet, Path: "/things", Description: "Read the things."},
 	})
-	return []routing.Binding{routing.Bind(read, func(context.Context, *routing.In[struct{}, struct{}]) (*thingOutput, error) {
+	return []routing.Binding{routing.Bind(read, func(context.Context, *struct{}) (*thingOutput, error) {
 		return nil, failure()
-	}, routing.Hooks{})}
+	}, routing.Hooks{}).AtServedAddress()}
 }
 
 func generatedThings(handler http.HandlerFunc) []routing.Binding {
 	set := routing.NewSet("things", routing.Policy{})
-	read := routing.Declare(set, routing.Generated(routing.Operation[routing.In[struct{}, struct{}], thingOutput]{
+	read := routing.Declare(set, routing.Generated(routing.Operation[struct{}, thingOutput]{
 		Huma: huma.Operation{Method: http.MethodGet, Path: "/things", Description: "Read the things."},
 	}))
-	return []routing.Binding{routing.BindHandler(read, handler, routing.Hooks{})}
+	return []routing.Binding{routing.BindHandler(read, handler, routing.Hooks{}).AtServedAddress()}
 }
 
 type depotError struct{ page string }

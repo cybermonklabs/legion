@@ -20,12 +20,15 @@ import (
 )
 
 func movedFrom(route core.ApiRoute) humaserve.StampedOperation {
-	body := route.Body
-	body.WritesContent = route.WritesContent
-	return humaserve.StampedOperation{Version: route.Version, ApproveStates: route.ApproveStates, Facts: routing.Operation[struct{}, struct{}]{
-		Huma:   huma.Operation{Method: route.Method, Path: strings.TrimPrefix(route.Pattern, core.VersionPrefix(route.Version)), Description: route.Description},
-		Policy: route.Policy(), Query: route.Query, Body: body, Answers: api.AnswerSetOfForTest(route.Shape),
-	}.Facts()}
+	facts := routing.Operation[struct{}, struct{}]{
+		Huma:   huma.Operation{Method: route.Method, Description: route.Description},
+		Policy: route.Policy(),
+	}.Facts()
+	facts.Huma.Path = strings.TrimPrefix(route.Pattern, core.VersionPrefix(route.Version))
+	facts.Ref.Path, facts.ServedBefore = facts.Huma.Path, true
+	facts.Query, facts.Body, facts.Answers = route.Query, route.Body, api.AnswerSetOfForTest(route.Shape)
+	facts.Huma.DefaultStatus, facts.Body.WritesContent = facts.Answers.Status, route.WritesContent
+	return humaserve.StampedOperation{Version: route.Version, ApproveStates: route.ApproveStates, Facts: facts}
 }
 
 func humaPartOf(t *testing.T, version int, operations []humaserve.StampedOperation) humadoc.Part {

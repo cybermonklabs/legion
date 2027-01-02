@@ -125,7 +125,7 @@ func cliInputsOf(route core.ApiRoute) (cliOperationInputs, error) {
 		}
 	}
 	if route.Decoded() {
-		query, err := core.CompileV2Query(route.Query)
+		query, err := route.QuerySchema()
 		inputs.query = query
 		return inputs, err
 	}
