@@ -157,7 +157,7 @@ function answerFor(
       return response({ items: [deployBody()], total: 1, limit: 200, offset: 0 });
     case "GET /api/v2/merge-bot/staging":
       return response({ stagings: [] });
-    case "GET /api/v2/merge-bot/shadow":
+    case "GET /api/internal/merge-bot/shadow":
       return response({
         groups: [],
         queue_reads: [],
