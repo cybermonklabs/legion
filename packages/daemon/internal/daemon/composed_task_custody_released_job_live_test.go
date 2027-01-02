@@ -6,39 +6,39 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os/exec"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
+const liveCustodyJobGrace = time.Second
+
 // TestComposedTaskCustodyReleasedJobLive proves, on real Dispatch with two project daemons whose runtimes
-// start real processes, that while the known job of a task runs on after its agent exited voluntarily and
-// the next launch waits confirmed at the start boundary, Dispatch refuses the holder's release, keeps the
-// holder and refuses the other team's take; that the same release replayed after the job ends gets its
-// original refusal and keeps custody; that a fresh release while an unrelated helper of the team still runs
-// lets the waiting team take and start the task; and that a late confirmation of the released launch, the
-// former holder's daemon reaching its start boundary and a repeat of the original take all leave the new
-// holder in place and start nothing.
+// start real processes, that while the known job of a task runs on in its launch's process scope after its
+// agent exited voluntarily, neither the daemon nor Dispatch holds an end of that launch, Dispatch refuses
+// the holder's release, keeps the holder and refuses the other team's take; that the same release replayed
+// after the job ends gets its original refusal and keeps custody; that a fresh release while an unrelated
+// helper of the team still runs lets the waiting team take and start the task; and that a late confirmation
+// of the released launch and a repeat of the original take leave the new holder in place.
 //
-// The job runs on at Dispatch because the rig holds the daemon's recorded end of the first launch in its
-// outbox and keeps the job's process alive until the test ends it; the daemon has already retired that
-// launch and confirmed the next one. The fresh release is a person's release that names the waiting
-// launch's exact binding with verified_team_stop: Dispatch refuses a team's release while any confirmed
-// launch of the task has no recorded end, and the former holder's daemon cannot record one while it waits
-// at the start boundary. This keeps the order of the check: the new holder, the late confirmation, then
-// the start boundary.
+// The runtime proves the end of the launch's scope only once the job has exited, as the contract of
+// StopTaskScope requires, so the job decides when Legion can record that end. While the scope runs on, the
+// daemon confirms no next launch, so the start boundary of the former holder is
+// TestComposedTaskCustodyStaleBoundaryLive.
 //
 //nolint:paralleltest // The case owns its Dispatch, NATS server and evidence directory.
 func TestComposedTaskCustodyReleasedJobLive(t *testing.T) {
@@ -54,65 +54,63 @@ func TestComposedTaskCustodyReleasedJobLive(t *testing.T) {
 	}
 	holder := taken.taken.Attempt
 	agent := c.requireOneStart("released-job: the original task", c.first, c.second, source.Key, holder, 0)
+	if !job.running() || job.scopeOf() != composedProcessOf(agent.Locator) {
+		t.Fatalf("released-job: the known job does not run in the process scope of %s", agent)
+	}
 	aside := testwait.Receive(t, "the first team's take of the unrelated helper", c.daemonTake(c.first, source.Key, helper.Key))
 	if aside.status != http.StatusOK || aside.taken.Attempt == "" {
 		t.Fatalf("released-job: the first team's take of %s = HTTP %d %s (%v), want its grant", helper.Key, aside.status, aside.body, aside.err)
 	}
 	helperProcess := c.requireOneStart("released-job: the unrelated helper", c.first, c.second, source.Key, aside.taken.Attempt, 0)
 
-	job.arm(holder)
 	agent.exit()
 	testwait.Receive(t, "the original task's agent to exit", agent.exited)
 	c.other.bootRuntime.Emit(runtime.Observation{Locator: agent.Locator, Kind: runtime.Gone})
-	testwait.Receive(t, "the first team's daemon to hold its next confirmed launch at the start boundary", job.arrived)
-	confirmed := c.await("the confirmation of the next launch", func(x liveCustodyExchange) bool {
-		return liveCustodyConfirmationOf(source.Key)(x) && x.Attempt == holder && x.Launch == 2 && x.Done && x.Received
-	}, 1)[0]
-	running := c.custody(source.Key, work.Key)
-	launches, _ := running.attemptOf(holder)
-	if len(launches.Launches) != 2 || !launches.Launches[0].Retired || launches.Launches[0].ScopeEnded || launches.Launches[1].ScopeEnded ||
-		!job.running() || !helperProcess.running() {
-		t.Fatalf("released-job: the rig did not keep the known job running after its agent exited with launch 2 confirmed: custody %+v, job running %t, helper running %t",
-			running, job.running(), helperProcess.running())
-	}
-	t.Logf("the known job of launch 1 runs as pid %d after its agent %s exited; launch 2 waits confirmed at the start boundary", job.pid(), agent)
+	testwait.WithinPolling(t, liveCustodyStartBound, testwait.Poll, "the first team's daemon to ask the runtime to end the scope of launch 1", func() bool {
+		return job.refused.Load() > 0
+	})
+	launch := c.requireUnended("released-job: after the agent exited", source.Key, work.Key, holder, job, helperProcess)
+	t.Logf("the known job of launch 1 runs as pid %d in the scope of its exited agent %s; the runtime refused %d stops of that scope",
+		job.pid(), agent, job.refused.Load())
 
 	release := uuid.NewString()
 	taskPath := "/api/v2/issues/" + source.Key + "/tasks/" + url.PathEscape(work.Key)
 	closed, closeAnswer, _ := c.send(c.clients[c.other], "release-close", http.MethodPost, taskPath+"/release/close", "",
 		dispatch.TaskReleaseClose{TeamRun: c.first.run, Attempt: holder, ReleaseID: release})
-	ended := []dispatch.TaskLaunchEnd{
-		{Attempt: holder, Number: 1, BindingID: launches.Launches[0].BindingID},
-		{Attempt: holder, Number: 2, BindingID: launches.Launches[1].BindingID},
-	}
+	ended := []dispatch.TaskLaunchEnd{{Attempt: holder, Number: uint64(launch.Number), BindingID: launch.BindingID}}
 	first := dispatch.TaskReleaseOpen{TeamRun: c.first.run, ReleaseID: release, Ended: ended}
 	key := uuid.NewString()
 	refused, refusal, _ := c.send(c.clients[c.other], "release-open", http.MethodPost, taskPath+"/release/open", key, first)
 	t.Logf("the holder's close answered HTTP %d %s; its release while the job runs answered HTTP %d %s", closed, closeAnswer, refused, refusal)
-	if refused/100 == 2 {
-		t.Errorf("released-job: Dispatch accepted the release of %s while its known job runs: HTTP %d %s", work.Key, refused, refusal)
+	if closed != http.StatusOK || refused != http.StatusConflict || liveCustodyProblem(refusal) != liveCustodyPendingEnd {
+		t.Errorf("released-job: the holder's close of %s answered HTTP %d %s and its release while the known job runs HTTP %d %s, want the close and then HTTP 409 %s",
+			work.Key, closed, closeAnswer, refused, refusal, liveCustodyPendingEnd)
 	}
 	if held := c.custody(source.Key, work.Key); held.Attempt != holder || !held.Closed || held.ReleaseID != release {
 		t.Fatalf("released-job: the release requested while the job runs left %s as %+v, want the original holder %s under release %s",
 			work.Key, held, holder, release)
 	}
-	other := testwait.Receive(t, "the other team's take while the job runs", c.daemonTake(c.second, source.Key, work.Key))
-	t.Logf("the other team's take while the job runs answered HTTP %d %s (%v)", other.status, other.body, other.err)
-	if kept := c.custody(source.Key, work.Key); other.taken.Attempt != "" || kept.Attempt != holder || len(kept.Attempts) != 1 {
-		t.Fatalf("released-job: the other team's take of %s while the job runs answered HTTP %d %s and left %+v, want a refusal with the original holder %s",
-			work.Key, other.status, other.body, kept, holder)
+	slot := c.custody(source.Key, work.Key)
+	take := c.second.takeOf(source.Key, composedSourceRepo, "implementer", slot.Readiness)
+	other, otherAnswer, _ := c.send(c.clients[c.second.rig], "other-take-while-job-runs", http.MethodPost, composedTakePath(source.Key, work.Key), "", take)
+	t.Logf("the other team's take at readiness %d while the job runs answered HTTP %d %s", slot.Readiness, other, otherAnswer)
+	if kept := c.custody(source.Key, work.Key); other != http.StatusConflict || liveCustodyProblem(otherAnswer).Code != "RUN_REPORT_CONFLICT" ||
+		kept.Attempt != holder || !kept.Closed || len(kept.Attempts) != 1 {
+		t.Fatalf("released-job: the other team's take of %s while the job runs answered HTTP %d %s and left %+v, want HTTP 409 RUN_REPORT_CONFLICT with the original holder %s",
+			work.Key, other, otherAnswer, kept, holder)
 	}
+	c.requireUnended("released-job: after the refused take", source.Key, work.Key, holder, job, helperProcess)
 
 	job.finish()
 	testwait.WithinPolling(t, liveCustodyStartBound, testwait.Poll, "the recorded end of the known job to reach Dispatch", func() bool {
 		state, _ := c.custody(source.Key, work.Key).attemptOf(holder)
-		return len(state.Launches) == 2 && state.Launches[0].ScopeEnded
+		return len(state.Launches) != 0 && state.Launches[0].ScopeEnded
 	})
 	replayed, replay, header := c.send(c.clients[c.other], "release-open-replay", http.MethodPost, taskPath+"/release/open", key, first)
-	t.Logf("the replayed release after the job ended answered HTTP %d %s (replayed %q)", replayed, replay, header.Get("Idempotency-Replayed"))
-	if replayed != refused || !bytes.Equal(replay, refusal) {
-		t.Errorf("released-job: the replayed release after the job ended answered HTTP %d %s, want the original refusal HTTP %d %s",
-			replayed, replay, refused, refusal)
+	t.Logf("the replayed release after the job ended answered HTTP %d %s (replayed %q)", replayed, replay, header.Get(dispatch.IdempotencyReplayedHeader))
+	if replayed != refused || !bytes.Equal(replay, refusal) || header.Get(dispatch.IdempotencyReplayedHeader) != "?1" {
+		t.Errorf("released-job: the replayed release after the job ended answered HTTP %d %s (replayed %q), want the original refusal HTTP %d %s replayed",
+			replayed, replay, header.Get(dispatch.IdempotencyReplayedHeader), refused, refusal)
 	}
 	if kept := c.custody(source.Key, work.Key); kept.Attempt != holder || !kept.Closed || kept.ReleaseID != release {
 		t.Fatalf("released-job: the replayed release changed the custody of %s to %+v, want the original holder %s", work.Key, kept, holder)
@@ -121,8 +119,8 @@ func TestComposedTaskCustodyReleasedJobLive(t *testing.T) {
 	if !helperProcess.running() {
 		t.Fatalf("released-job: the unrelated helper %s stopped before the fresh release", helperProcess)
 	}
-	fresh := map[string]any{"team_run": c.first.run, "release_id": release, "verified_team_stop": true, "ended": []dispatch.TaskLaunchEnd{ended[1]}}
-	opened, openAnswer, _ := c.send(nil, "release-open-fresh", http.MethodPost, taskPath+"/release/open", uuid.NewString(), fresh)
+	fresh := dispatch.TaskReleaseOpen{TeamRun: c.first.run, ReleaseID: release, Ended: []dispatch.TaskLaunchEnd{}}
+	opened, openAnswer, _ := c.send(c.clients[c.other], "release-open-fresh", http.MethodPost, taskPath+"/release/open", uuid.NewString(), fresh)
 	open := c.custody(source.Key, work.Key)
 	t.Logf("the fresh release with the helper %s running answered HTTP %d %s; custody %+v", helperProcess, opened, openAnswer, open)
 	if opened/100 != 2 || open.Attempt != "" || open.Closed {
@@ -138,65 +136,93 @@ func TestComposedTaskCustodyReleasedJobLive(t *testing.T) {
 			work.Key, waiting.status, waiting.body, handed, c.second.run)
 	}
 
+	confirmations := c.gate.seen(func(x liveCustodyExchange) bool {
+		return liveCustodyConfirmationOf(source.Key)(x) && x.Attempt == holder && x.Launch == launch.Number && x.Done && x.Received && x.Status == http.StatusOK
+	})
+	if len(confirmations) == 0 {
+		t.Fatalf("released-job: the rig saw no confirmation of launch %d of %s", launch.Number, holder)
+	}
+	confirmed := confirmations[len(confirmations)-1]
 	late, lateAnswer, _ := c.send(c.clients[c.other], "late-confirmation", http.MethodPut, confirmed.URI, "", json.RawMessage(confirmed.Body))
 	if after := c.custody(source.Key, work.Key); after.Attempt != current || after.Closed {
-		t.Fatalf("released-job: the late confirmation of launch 2 answered HTTP %d %s and left %s as %+v, want the new holder %s",
-			late, lateAnswer, work.Key, after, current)
+		t.Fatalf("released-job: the late confirmation of launch %d answered HTTP %d %s and left %s as %+v, want the new holder %s",
+			launch.Number, late, lateAnswer, work.Key, after, current)
 	}
-	t.Logf("the late confirmation of launch 2 answered HTTP %d %s", late, lateAnswer)
+	t.Logf("the late confirmation of launch %d answered HTTP %d %s", launch.Number, late, lateAnswer)
 
-	boundary := func(x liveCustodyExchange) bool {
-		return liveCustodyConfirmationOf(source.Key)(x) && x.Attempt == holder && x.Launch == 2 && x.Done
-	}
-	before := len(c.gate.seen(boundary))
-	job.releaseStart()
-	testwait.WithinPolling(t, liveCustodyStartBound, testwait.Poll, "the former holder's daemon to pass its start boundary", func() bool {
-		return len(c.gate.seen(boundary)) > before || len(c.newExecs(c.first.rig, source.Key)) != 0
-	})
-	c.settle("released-job: after the start boundary", source.Key)
-	if started := c.newExecs(c.first.rig, source.Key); len(started) != 0 {
-		t.Fatalf("released-job: the former holder's daemon started %d task processes after the release (%s)", len(started), liveCustodyTrace(started))
-	}
-	t.Logf("the former holder's daemon passed its start boundary with %+v", c.gate.seen(boundary)[before:])
-
-	original := c.gate.seen(func(x liveCustodyExchange) bool {
-		return liveCustodyTakeOf(source.Key)(x) && x.TeamRun == c.first.run && x.Done && x.Received && bytes.Contains([]byte(x.Answer), []byte(holder))
-	})
-	if len(original) == 0 {
-		t.Fatalf("released-job: the rig saw no committed original take of %s", work.Key)
-	}
-	retried, retry, _ := c.send(c.clients[c.other], "original-take-retry", http.MethodPost, original[0].URI, "", json.RawMessage(original[0].Body))
-	if final := c.custody(source.Key, work.Key); final.Attempt != current || final.Closed {
-		t.Fatalf("released-job: repeating the original take answered HTTP %d %s and left %s as %+v, want the new holder %s",
-			retried, retry, work.Key, final, current)
-	}
-	t.Logf("repeating the original take answered HTTP %d %s", retried, retry)
+	c.retryOriginalTake("released-job", source.Key, work.Key, holder, current)
 	c.requireOneStart("released-job: the new holder", c.second, c.first, source.Key, current, 0)
 	if !helperProcess.running() {
 		t.Errorf("released-job: the unrelated helper %s stopped", helperProcess)
 	}
 }
 
+var liveCustodyPendingEnd = liveCustodyRefusal{Code: "RUN_REPORT_CONFLICT", Detail: "the task's saved authority or readiness is no longer current: a confirmed outside launch needs an exact recorded end"}
+
+type liveCustodyRefusal struct {
+	Code   string `json:"code"`
+	Detail string `json:"detail"`
+}
+
+func (r liveCustodyRefusal) String() string { return r.Code + ": " + r.Detail }
+
+func liveCustodyProblem(answer []byte) liveCustodyRefusal {
+	var refusal liveCustodyRefusal
+	_ = json.Unmarshal(answer, &refusal)
+	return refusal
+}
+
+func (c *liveCustodyRig) requireUnended(stage, issue, task, attempt string, job *liveCustodyJob, helper liveCustodyExec) liveCustodyLaunch {
+	c.t.Helper()
+	state := c.custody(issue, task)
+	held, _ := state.attemptOf(attempt)
+	built := c.streams[c.first.rig]
+	built.mu.Lock()
+	launchStore := built.store
+	built.mu.Unlock()
+	saved, err := launchStore.ReadTaskLaunch(c.t.Context(), claim.TaskLaunch{Issue: issue, Task: task, Attempt: attempt, Launch: 1}, c.first.run)
+	if err != nil {
+		c.t.Fatalf("%s: read the daemon's launch 1 of %s: %v", stage, attempt, err)
+	}
+	if len(held.Launches) != 1 || held.Launches[0].Ended || held.Launches[0].ScopeEnded || saved.ScopeEnd != nil || saved.EndedAt != nil ||
+		!job.running() || !helper.running() {
+		c.t.Fatalf("%s: with the known job running %t and the helper running %t, Dispatch holds %+v and the daemon holds launch 1 with scope end %v and end %v, want launch 1 alone and no end of it",
+			stage, job.running(), helper.running(), held, saved.ScopeEnd, saved.EndedAt)
+	}
+	return held.Launches[0]
+}
+
+func (c *liveCustodyRig) retryOriginalTake(stage, issue, task, former, current string) {
+	c.t.Helper()
+	original := c.gate.seen(func(x liveCustodyExchange) bool {
+		return liveCustodyTakeOf(issue)(x) && x.TeamRun == c.first.run && x.Done && x.Received && bytes.Contains([]byte(x.Answer), []byte(former))
+	})
+	if len(original) == 0 {
+		c.t.Fatalf("%s: the rig saw no committed original take of %s", stage, task)
+	}
+	retried, retry, _ := c.send(c.clients[c.first.rig], "original-take-retry", http.MethodPost, original[0].URI, "", json.RawMessage(original[0].Body))
+	if final := c.custody(issue, task); final.Attempt != current || final.Closed {
+		c.t.Fatalf("%s: repeating the original take answered HTTP %d %s and left %s as %+v, want the new holder %s",
+			stage, retried, retry, task, final, current)
+	}
+	c.t.Logf("repeating the original take answered HTTP %d %s", retried, retry)
+}
+
 type liveCustodyJob struct {
-	t       *testing.T
-	mu      sync.Mutex
-	source  string
-	task    string
-	attempt string
-	armed   atomic.Bool
-	holding atomic.Bool
-	arrived chan struct{}
-	reached sync.Once
-	open    chan struct{}
-	opened  sync.Once
-	process *exec.Cmd
-	exited  chan struct{}
-	scope   composedProcessKey
+	t          *testing.T
+	mu         sync.Mutex
+	source     string
+	task       string
+	process    *exec.Cmd
+	stdin      io.WriteCloser
+	exited     chan struct{}
+	scope      composedProcessKey
+	generation uint64
+	refused    atomic.Int32
 }
 
 func newLiveCustodyJob(t *testing.T) *liveCustodyJob {
-	j := &liveCustodyJob{t: t, arrived: make(chan struct{}), open: make(chan struct{})}
-	t.Cleanup(j.releaseStart)
+	j := &liveCustodyJob{t: t}
 	t.Cleanup(func() {
 		j.mu.Lock()
 		defer j.mu.Unlock()
@@ -208,20 +234,6 @@ func newLiveCustodyJob(t *testing.T) *liveCustodyJob {
 }
 
 func (j *liveCustodyJob) install(f *composedOutside) {
-	tune := f.other.tune
-	f.other.tune = func(o *overrides) {
-		tune(o)
-		before, hold := o.beforeProcessStart, o.holdOutbox
-		o.beforeProcessStart = func(ctx context.Context, held supervise.Claim) {
-			if before != nil {
-				before(ctx, held)
-			}
-			j.beforeStart(ctx)
-		}
-		o.holdOutbox = func(row record.OutboxRow) bool {
-			return hold != nil && hold(row) || j.holds(row)
-		}
-	}
 	decorate := f.decorateRuntime
 	f.decorateRuntime = func(r *personHandoverRig, w *composedWorkerRuntime) runtime.Runtime {
 		decorated := decorate(r, w)
@@ -238,60 +250,19 @@ func (j *liveCustodyJob) watch(source, task string) {
 	j.source, j.task = source, task
 }
 
-func (j *liveCustodyJob) arm(attempt string) {
-	j.mu.Lock()
-	j.attempt = attempt
-	j.mu.Unlock()
-	j.holding.Store(true)
-	j.armed.Store(true)
-}
-
-func (j *liveCustodyJob) ours(ctx context.Context) bool {
+func (j *liveCustodyJob) started(ctx context.Context, spec runtime.SpawnSpec, loc runtime.Locator) {
 	task, ok := taskLaunchFrom(ctx)
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return ok && j.source != "" && task.Snapshot.Issue == j.source && task.Definition.ID == j.task
-}
-
-func (j *liveCustodyJob) beforeStart(ctx context.Context) {
-	if !j.armed.Load() || !j.ours(ctx) {
+	if !ok || j.source == "" || task.Snapshot.Issue != j.source || task.Definition.ID != j.task || j.process != nil {
 		return
 	}
-	j.reached.Do(func() { close(j.arrived) })
-	select {
-	case <-j.open:
-	case <-ctx.Done():
+	command := exec.Command("sh", "-c", "trap '' TERM; exec cat")
+	stdin, err := command.StdinPipe()
+	if err == nil {
+		err = command.Start()
 	}
-}
-
-func (j *liveCustodyJob) releaseStart() {
-	j.opened.Do(func() { close(j.open) })
-}
-
-func (j *liveCustodyJob) holds(row record.OutboxRow) bool {
-	if !j.holding.Load() || row.Kind != workerevent.TaskLaunchExecutionKind {
-		return false
-	}
-	var payload workerevent.TaskLaunchExecution
-	if err := json.Unmarshal(row.Payload, &payload); err != nil {
-		return false
-	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return payload.SourceIssue == j.source && payload.Attempt == j.attempt && payload.Launch == 1 && payload.Execution.ScopeEnd != nil
-}
-
-func (j *liveCustodyJob) started(ctx context.Context, loc runtime.Locator) {
-	if !j.ours(ctx) {
-		return
-	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if j.process != nil {
-		return
-	}
-	command := exec.Command("sleep", "600")
-	if err := command.Start(); err != nil {
+	if err != nil {
 		j.t.Errorf("the fixture could not start the job of %s: %v", loc.Claim, err)
 		return
 	}
@@ -300,26 +271,35 @@ func (j *liveCustodyJob) started(ctx context.Context, loc runtime.Locator) {
 		_ = command.Wait()
 		close(exited)
 	}()
-	j.process, j.exited, j.scope = command, exited, composedProcessOf(loc)
+	j.process, j.stdin, j.exited, j.scope, j.generation = command, stdin, exited, composedProcessOf(loc), spec.Generation
 }
 
-func (j *liveCustodyJob) stopScope(loc runtime.Locator) {
+func (j *liveCustodyJob) stopScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
 	j.mu.Lock()
-	defer j.mu.Unlock()
-	if j.process != nil && composedProcessOf(loc) == j.scope && !j.holding.Load() {
-		_ = j.process.Process.Kill()
+	process, exited, ours := j.process, j.exited, j.process != nil && composedProcessOf(loc) == j.scope && generation == j.generation
+	j.mu.Unlock()
+	if !ours {
+		return nil
 	}
+	_ = process.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-exited:
+		return nil
+	case <-time.After(liveCustodyJobGrace):
+	case <-ctx.Done():
+	}
+	j.refused.Add(1)
+	return fmt.Errorf("the task scope of %s generation %d did not end: its job pid %d still runs", loc.Claim, generation, process.Process.Pid)
 }
 
 func (j *liveCustodyJob) finish() {
 	j.mu.Lock()
-	process, exited := j.process, j.exited
+	stdin, exited := j.stdin, j.exited
 	j.mu.Unlock()
-	if process != nil {
-		_ = process.Process.Kill()
+	if stdin != nil {
+		_ = stdin.Close()
 		testwait.Receive(j.t, "the known job to end", exited)
 	}
-	j.holding.Store(false)
 }
 
 func (j *liveCustodyJob) running() bool {
@@ -334,6 +314,12 @@ func (j *liveCustodyJob) running() bool {
 	default:
 		return true
 	}
+}
+
+func (j *liveCustodyJob) scopeOf() composedProcessKey {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.scope
 }
 
 func (j *liveCustodyJob) pid() int {
@@ -353,12 +339,14 @@ type liveCustodyJobRuntime struct {
 func (r *liveCustodyJobRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	loc, err := r.liveCustodyExecRuntime.Spawn(ctx, spec)
 	if err == nil {
-		r.job.started(ctx, loc)
+		r.job.started(ctx, spec, loc)
 	}
 	return loc, err
 }
 
 func (r *liveCustodyJobRuntime) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
-	r.job.stopScope(loc)
+	if err := r.job.stopScope(ctx, loc, generation); err != nil {
+		return err
+	}
 	return r.liveCustodyExecRuntime.StopTaskScope(ctx, loc, generation)
 }
