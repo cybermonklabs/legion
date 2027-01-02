@@ -638,15 +638,15 @@ func limitedMemberWritesToAnAgent(t *testing.T, address directAddress) {
 		t.Helper()
 		answer := apitest.WantStatus(t, "bob writes to s1 under a key", apitest.KeyedRequest(t, handler, http.MethodPost, address.path("s1"),
 			map[string]any{"body": "Is the crane free?", "delivery": "steer"}, bob, "crane"), http.StatusCreated)
-		sent := apitest.DecodeBody[struct {
-			ID         string
-			Recipients model.WriteRecipients `json:"write_recipients"`
-		}](t, answer)
+		sent := apitest.DecodeBody[readPost](t, answer)
 		testserver.AwaitIntentsSettled(t, database, sent.ID)
-		return fmt.Sprintf("%s to %+v", sent.ID, sent.Recipients)
+		if len(sent.Deliveries) != 1 || sent.Deliveries[0].State != model.DeliveryStateSent {
+			t.Errorf("bob's write to s1 under a key answers %s, want one attempt, sent", answer.Body)
+		}
+		return sent.ID
 	}
-	if first, again := keyed(), keyed(); first != again || !strings.Contains(first, "s1") {
-		t.Errorf("bob's write to s1 answers %s, and its repeat %s, want the same post and s1 among the recipients of both", first, again)
+	if first, again := keyed(), keyed(); first != again {
+		t.Errorf("bob's write to s1 makes the post %s, and its repeat %s, want the same", first, again)
 	}
 	requireThreads("somebody else's agent", "s1", "Alice, and bob below.", "Is the crane free?", "Is the quay dry?")
 
