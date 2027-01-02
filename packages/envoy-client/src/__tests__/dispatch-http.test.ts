@@ -2,6 +2,7 @@ import { describe, expect, onTestFinished, setSystemTime, test } from "bun:test"
 import { type AddressInfo, createServer, type Socket } from "node:net";
 import {
   CHECK_STATES_UNSETTLED,
+  DISPATCH_AS_OF_HEADER,
   DISPATCH_ASKS_HEADER,
   type GraphEdge,
   type GraphNode,
@@ -24,6 +25,7 @@ import { newProofEachTime, spendsEachProof } from "../../test/spent-proofs";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import {
   AirlockTunnelRefusedError,
+  type AsOfRead,
   CREDENTIAL_ECHOED,
   DISPATCH_TOOL_DEADLINE_MS,
   DISPATCH_WRITE_RETRY,
@@ -37,10 +39,9 @@ import {
   DispatchWriteLandedError,
   type DispatchWriteRetry,
   DispatchWriteUnsettledError,
-  type SearchOptions,
   writeOutcomeUnknown,
 } from "../dispatch-http";
-import { fakeSearchResponse } from "./fake-search-response";
+import { fakeSearchPage, fakeSearchResponse } from "./fake-search-response";
 
 interface RecordedRequest {
   readonly url: string;
@@ -397,35 +398,45 @@ describe("DispatchClient", () => {
     expect(requests).toHaveLength(1);
   });
 
-  test("search encodes q, project, limit, and offset and returns the response body", async () => {
-    const body = fakeSearchResponse(
-      [
-        {
-          kind: "document" as const,
-          owner: { key: "LEGION-2", kind: "issue" as const, title: "Astrolabe", status: "triage" },
-          artifact: { slug: "spec", name: "spec.md" },
-          id: "artifact-2",
-          snippet: "<mark>astrolabe</mark>",
-          rank: 1,
-          href: "/issues/LEGION-2/spec?q=astrolabe",
-        },
-      ],
-      { total: 1, reachable: 1, limit: 5, offset: 10, took_ms: 12 }
-    );
-    const { fetchImpl, requests } = fakeFetch([jsonResponse(body)]);
+  const foundDocument = {
+    kind: "document" as const,
+    owner: { key: "LEGION-2", kind: "issue" as const, title: "Astrolabe", status: "triage" },
+    artifact: { slug: "spec", name: "spec.md" },
+    id: "artifact-2",
+    snippet: "<mark>astrolabe</mark>",
+    rank: 1,
+    href: "/issues/LEGION-2/spec?q=astrolabe",
+  };
+  const secondPage = { total: 1, reachable: 1, limit: 5, offset: 10, took_ms: 12 };
+
+  test("a search of the present reads search-results, and its items are the results", async () => {
+    const page = {
+      ...fakeSearchPage([foundDocument], secondPage),
+      total_capped: true,
+      degraded: "meaning_timeout",
+      rerank_fallback: "failed" as const,
+      query: { operators: ["or"], broadened: true, words_left_out: 2 },
+      search_id: "search-1",
+    };
+    const { fetchImpl, requests } = fakeFetch([jsonResponse(page)]);
     const client = new DispatchClient(
       "http://dispatch.test",
       bearerCredential("secret"),
       fetchImpl
     );
 
-    await expect(
-      client.search("astrolabe sextant", { project: "LEGION", limit: 5, offset: 10 })
-    ).resolves.toEqual(body);
+    const found = await client.search("astrolabe sextant", {
+      project: "LEGION",
+      limit: 5,
+      offset: 10,
+      kind: ["document", "ask"],
+    });
 
+    const { items, ...answer } = page;
+    expect<unknown>(found).toEqual({ ...answer, results: items });
     expect(requests).toHaveLength(1);
     expect(new URL(requests[0]?.url).pathname + new URL(requests[0]?.url).search).toBe(
-      "/api/v1/search?q=astrolabe+sextant&project=LEGION&limit=5&offset=10"
+      "/api/v2/search-results?q=astrolabe+sextant&project=LEGION&limit=5&offset=10&kind=document&kind=ask"
     );
     expect(requests[0]?.init).toMatchObject({
       method: "GET",
@@ -433,50 +444,62 @@ describe("DispatchClient", () => {
     });
   });
 
-  test("a search of q alone stays on /api/v1/search", async () => {
-    const { fetchImpl, requests } = fakeFetch([jsonResponse(fakeSearchResponse([]))]);
+  test("a search of the past reads the route that answers a past time", async () => {
+    const body = fakeSearchResponse([foundDocument], secondPage);
+    const answered = jsonResponse(body);
+    answered.headers.set(DISPATCH_AS_OF_HEADER, "2026-11-10T12:00:00.000000Z");
+    const { fetchImpl, requests } = fakeFetch([answered]);
     const client = new DispatchClient(
       "http://dispatch.test",
       bearerCredential("secret"),
       fetchImpl
     );
 
-    await client.search("astrolabe");
+    const found = await client.search(
+      "astrolabe",
+      { project: "LEGION" },
+      { asOf: "2026-11-10T12:00:00Z" }
+    );
 
-    expect(new URL(requests[0]?.url ?? "").pathname).toBe("/api/v1/search");
+    expect<unknown>(found).toEqual(body);
+    expect(requests.map(({ url }) => new URL(url).pathname + new URL(url).search)).toEqual([
+      "/api/v1/search/results?q=astrolabe&project=LEGION&as_of=2026-11-10T12%3A00%3A00Z",
+    ]);
   });
 
-  test("a search carrying a member everyBuildReadsSearch drops asks for /api/v1/search/results", async () => {
-    const { fetchImpl, requests } = fakeFetch([jsonResponse(fakeSearchResponse([]))]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl
-    );
+  test("the event log of an issue or a document is a page at the present and a list at a past time", async () => {
+    const events = [{ id: 7, seq: 5, type: "issue.updated", payload: {} }];
+    const reads = [
+      [
+        "/issues/DSP-1/events",
+        (client: DispatchClient, read?: AsOfRead) => client.getIssueEvents("DSP-1", 4, 10, read),
+      ],
+      [
+        "/artifacts/artifact-1/events",
+        (client: DispatchClient, read?: AsOfRead) =>
+          client.getArtifactEvents("artifact-1", 4, 10, read),
+      ],
+    ] as const;
+    for (const [path, read] of reads) {
+      const past = jsonResponse(events);
+      past.headers.set(DISPATCH_AS_OF_HEADER, "2026-11-10T12:00:00.000000Z");
+      const { fetchImpl, requests } = fakeFetch([
+        jsonResponse({ items: events, total: 1, limit: 10, offset: 0 }),
+        past,
+      ]);
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl
+      );
 
-    await client.search("astrolabe", {
-      project: "LEGION",
-      status: "in_progress",
-    } as SearchOptions);
-
-    const url = new URL(requests[0]?.url ?? "");
-    expect(url.pathname + url.search).toBe(
-      "/api/v1/search/results?q=astrolabe&project=LEGION&status=in_progress"
-    );
-  });
-
-  test("a boolean member reaches the URL, so the flag the path was picked for is sent", async () => {
-    const { fetchImpl, requests } = fakeFetch([jsonResponse(fakeSearchResponse([]))]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl
-    );
-
-    await client.search("astrolabe", { keywords_only: true } as SearchOptions);
-
-    const url = new URL(requests[0]?.url ?? "");
-    expect(url.pathname + url.search).toBe("/api/v1/search/results?q=astrolabe&keywords_only=true");
+      expect<unknown>(await read(client)).toEqual(events);
+      expect<unknown>(await read(client, { asOf: "2026-11-10T12:00:00Z" })).toEqual(events);
+      expect(requests.map(({ url }) => new URL(url).pathname + new URL(url).search)).toEqual([
+        `/api/v2${path}?after=4&limit=10`,
+        `/api/v1${path}?after=4&limit=10&as_of=2026-11-10T12%3A00%3A00Z`,
+      ]);
+    }
   });
 
   test("lists this session's open asks with an optional server baseline", async () => {
@@ -670,7 +693,7 @@ describe("DispatchClient", () => {
       "/api/v1/artifacts/artifact-1/comments",
       "/api/v2/artifacts/artifact-1/comments",
       "/api/v2/artifacts/artifact-1/comments",
-      "/api/v1/artifacts/artifact-1/events?after=0&limit=200",
+      "/api/v2/artifacts/artifact-1/events?after=0&limit=200",
       "/api/v2/references?to=dispatch%3A%2F%2FCORE-1%2Fask%2Fask-1&limit=200",
       "/api/v2/references?from=dispatch%3A%2F%2FCORE%2Fartifact%2Frunbook-md&kind=mentions%2Cattached_to&limit=200",
       "/api/v2/references?to=dispatch%3A%2F%2FCORE-1&limit=200",
@@ -956,7 +979,7 @@ describe("DispatchClient", () => {
       read(),
       read(),
       jsonResponse({ last_seq: 4 }),
-      jsonResponse([]),
+      jsonResponse({ items: [], total: 0, limit: 10, offset: 0 }),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test/",
@@ -995,7 +1018,7 @@ describe("DispatchClient", () => {
     ).toEqual([
       "/api/v2/issues",
       "/api/v2/issues/DSP-1?exclude=artifacts",
-      "/api/v1/issues/DSP-1/events?after=4&limit=10",
+      "/api/v2/issues/DSP-1/events?after=4&limit=10",
       "/api/v2/issues/DSP-1/asks",
       "/api/v1/issues/DSP-1/comments",
       "/api/v1/issues/DSP-1/comments",
@@ -1008,7 +1031,7 @@ describe("DispatchClient", () => {
       "/api/v1/asks/ask-1",
       "/api/v1/issues/DSP-1/comments",
       "/api/v2/issues/DSP-1?exclude=artifacts",
-      "/api/v1/issues/DSP-1/events?after=0&limit=10",
+      "/api/v2/issues/DSP-1/events?after=0&limit=10",
     ]);
     expect(requests.map((request) => request.init.method)).toEqual([
       "POST",
@@ -1336,7 +1359,7 @@ describe("DispatchClient", () => {
       fetchImpl
     );
 
-    const error = await client.getIssueEvents("DSP-1", 4, 10).then(
+    const error = await client.getIssue("DSP-1", []).then(
       () => {
         throw new Error("expected a refusal");
       },
@@ -1348,7 +1371,7 @@ describe("DispatchClient", () => {
     expect(gateway.transient).toBe(true);
     expect(gateway.mayHaveReachedDispatch).toBe(false);
 
-    const read = async (): Promise<unknown> => await client.getIssueEvents("DSP-1", 4, 10);
+    const read = async (): Promise<unknown> => await client.getIssue("DSP-1", []);
     expect(await read()).toEqual([{ id: 5 }]);
     expect(await read()).toEqual([{ id: 6 }]);
     expect(await read()).toBe("");
@@ -1931,7 +1954,7 @@ describe("DispatchClient", () => {
     const { fetchImpl, requests } = fakeFetch([
       jsonResponse({ items: [{ key: "DSP-42" }], total: 1, limit: 50, offset: 0 }),
       jsonResponse({ key: "DSP-42", last_seq: 3 }),
-      jsonResponse([]),
+      jsonResponse({ items: [], total: 0, limit: 10, offset: 0 }),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -1946,13 +1969,15 @@ describe("DispatchClient", () => {
     ).toEqual([
       "/api/v2/issues?ref=owner%2Frepo%2342",
       "/api/v2/issues/DSP-42?exclude=artifacts",
-      "/api/v1/issues/DSP-42/events?after=0&limit=10",
+      "/api/v2/issues/DSP-42/events?after=0&limit=10",
     ]);
   });
 
   test("read refuses a full page that does not move past its cursor only when it must read on", async () => {
     const page = (from: number, to: number) =>
-      jsonResponse(Array.from({ length: to - from + 1 }, (_, index) => ({ seq: from + index })));
+      jsonResponse({
+        items: Array.from({ length: to - from + 1 }, (_, index) => ({ seq: from + index })),
+      });
     const stuck = fakeFetch([
       jsonResponse({ key: "DSP-1", last_seq: 450 }),
       page(1, 200),

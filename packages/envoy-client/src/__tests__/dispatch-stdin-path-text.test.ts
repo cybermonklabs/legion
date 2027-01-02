@@ -629,7 +629,7 @@ describe("the command against a server that records every request", () => {
         "body",
         ["message", "--issue", "INFRA-6037", "--body", prose],
       ],
-      [["GET /api/v1/search"], "q", ["search", "--query", prose]],
+      [["GET /api/v2/search-results"], "q", ["search", "--query", prose]],
       [
         [`POST /api/v1/artifacts/${ARTIFACT_ID}/approval-requests`],
         "summary",
