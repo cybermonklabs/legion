@@ -26,10 +26,20 @@ function isEmptiedTaskOverSublistOrHeading(item: ProseMirrorNode): boolean {
   );
 }
 
+function spacedBeforeBlock(item: ProseMirrorNode, second: ProseMirrorNode | null): boolean {
+  return (
+    item.attrs.spread === true &&
+    item.attrs.checked == null &&
+    second !== null &&
+    second.type.name !== "paragraph" &&
+    !isListType(second.type.name)
+  );
+}
+
 function writesSecondBlockOnMarkerLine(item: ProseMirrorNode): boolean {
   if (!opensWithEmptyParagraph(item)) return false;
   const second = item.maybeChild(1);
-  if (second?.type.name === "heading") return true;
+  if (second?.type.name === "heading" || spacedBeforeBlock(item, second)) return true;
   const first =
     second?.type.name === "bullet_list" ||
     (second?.type.name === "ordered_list" && second.attrs.order === 1)
@@ -42,37 +52,6 @@ function firstLineHoldsMarkersAlone(item: ProseMirrorNode): boolean {
   return opensWithEmptyParagraph(item) && !writesSecondBlockOnMarkerLine(item);
 }
 
-function spreadAndOpensWithBlock(item: ProseMirrorNode): boolean {
-  const second = item.maybeChild(1)?.type.name;
-  return (
-    item.attrs.spread === true &&
-    item.attrs.checked == null &&
-    opensWithEmptyParagraph(item) &&
-    second !== undefined &&
-    second !== "paragraph" &&
-    !isListType(second)
-  );
-}
-
-function withSpreadSubItemsOnMarkerLine(item: ProseMirrorNode): ProseMirrorNode {
-  let content = item.content;
-  item.forEach((child, _offset, index) => {
-    const before = index > 0 ? item.child(index - 1) : null;
-    const first = child.firstChild;
-    if (
-      before?.type.name === "paragraph" &&
-      before.content.size > 0 &&
-      isListType(child.type.name) &&
-      first !== null &&
-      spreadAndOpensWithBlock(first)
-    ) {
-      const sublist = child.copy(child.content.replaceChild(0, withoutEmptyParagraph(first)));
-      content = content.replaceChild(index, sublist);
-    }
-  });
-  return content === item.content ? item : item.copy(content);
-}
-
 export function sublistOnMarkerLine(base: NodeSchema): NodeSchema {
   const spec = withBlockIdSpec(base);
   return {
@@ -83,8 +62,10 @@ export function sublistOnMarkerLine(base: NodeSchema): NodeSchema {
         const item = isEmptiedTaskOverSublistOrHeading(node)
           ? node.type.create({ ...node.attrs, checked: null }, node.content, node.marks)
           : node;
-        const written = writesSecondBlockOnMarkerLine(item) ? withoutEmptyParagraph(item) : item;
-        spec.toMarkdown.runner(state, withSpreadSubItemsOnMarkerLine(written));
+        spec.toMarkdown.runner(
+          state,
+          writesSecondBlockOnMarkerLine(item) ? withoutEmptyParagraph(item) : item
+        );
       },
     },
   };
