@@ -62,15 +62,16 @@ func (run *releaseRun) settleAbsent(listed []runtime.ProjectSandbox) {
 		if line.Deleted() || slices.ContainsFunc(listed, func(s runtime.ProjectSandbox) bool { return s.Name == line.Name }) {
 			continue
 		}
+		stillLeft := line.Outcome == api.ReleaseLeft && line.Reason == releaseSandboxAbsent
 		line.Outcome, line.Reason = api.ReleaseDeleted, ""
-		if run.couldRunIn(*line) {
+		if stillLeft || run.couldRunIn(*line) {
 			line.Outcome, line.Reason = api.ReleaseLeft, releaseSandboxAbsent
 		}
 	}
 }
 
 func (run *releaseRun) couldRunIn(line api.ReleasedSandbox) bool {
-	return slices.ContainsFunc(run.live, func(c store.ProjectReleaseClaim) bool {
+	return slices.ContainsFunc(run.live, func(c supervise.Claim) bool {
 		if line.Kind == runtime.ProjectSandboxController {
 			return claim.IsController(c.Role, c.Issue, c.Tree)
 		}

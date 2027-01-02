@@ -423,9 +423,9 @@ func releasedClaimLine(line api.ReleasedClaim, dryRun bool) string {
 	words := []string{"claim", string(line.Token), orNone(line.Issue), string(line.Role), orNone(line.Session), orNone(string(line.Ended))}
 	switch {
 	case line.BootStarts && dryRun:
-		words = append(words, "(the next boot would start it)")
+		words = append(words, "(the next boot would start it, in a paused project only after the resume)")
 	case line.BootStarts:
-		words = append(words, "(the next boot starts it)")
+		words = append(words, "(the next boot starts it, in a paused project only after the resume)")
 	case line.Ended != "":
 		words = append(words, "(the next boot does not start it)")
 	}

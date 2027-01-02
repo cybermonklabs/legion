@@ -459,8 +459,8 @@ func TestProjectReleasePrintsOneLinePerSandboxAndPerStoppedClaim(t *testing.T) {
 	want := []string{
 		"sandbox legion-legion-legion-208 issue LEGION-208 deleted_clean",
 		"sandbox legion-legion-cache-acme-widgets cache - deleted",
-		"claim legion-legion-legion-208-architect LEGION-208 architect ses_architect project_release (the next boot starts it)",
-		"claim legion-legion-legion-208-implementer LEGION-208 implementer ses_implementer project_release (the next boot starts it)",
+		"claim legion-legion-legion-208-architect LEGION-208 architect ses_architect project_release (the next boot starts it, in a paused project only after the resume)",
+		"claim legion-legion-legion-208-implementer LEGION-208 implementer ses_implementer project_release (the next boot starts it, in a paused project only after the resume)",
 	}
 	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("legion project release printed\n%s\nwant\n%s", out, strings.Join(want, "\n"))
@@ -615,7 +615,7 @@ func TestProjectReleaseDryRunExitsZeroWhenTheDaemonAnswers(t *testing.T) {
 	for _, want := range []string{
 		"sandbox legion-legion-legion-209 issue LEGION-209 deleted_lost: the workspace of LEGION-209 held 1 unpushed commit(s) and its working copy no change at the last read; its pod runs an image other than the daemon's own; a release would ask implementer",
 		"sandbox legion-legion-legion-210 issue LEGION-210 left: left because the ask to its running roles could not be written",
-		"claim legion-legion-legion-209-implementer LEGION-209 implementer ses_implementer project_release (the next boot would start it)",
+		"claim legion-legion-legion-209-implementer LEGION-209 implementer ses_implementer project_release (the next boot would start it, in a paused project only after the resume)",
 	} {
 		if !strings.Contains(out, want+"\n") {
 			t.Fatalf("the dry run printed %q, want the line %q", out, want)
@@ -723,7 +723,7 @@ func TestProjectReleaseDryRunAnsweredWithAReleaseReadsThatRelease(t *testing.T) 
 	if strings.Contains(out, "would") {
 		t.Fatalf("the command printed %q, a dry run's words for a release that ran", out)
 	}
-	if !strings.Contains(out, "claim legion-legion-legion-208-architect LEGION-208 architect ses_architect project_release (the next boot starts it)\n") {
+	if !strings.Contains(out, "claim legion-legion-legion-208-architect LEGION-208 architect ses_architect project_release (the next boot starts it, in a paused project only after the resume)\n") {
 		t.Fatalf("the command printed %q, want the release's claim line", out)
 	}
 	if !strings.Contains(errb, "answered the dry run with that release") || !strings.Contains(errb, "left 1 Sandbox(es) of the project: legion-legion-legion-209") {

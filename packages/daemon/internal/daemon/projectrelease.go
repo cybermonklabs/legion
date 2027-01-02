@@ -93,6 +93,7 @@ type projectReleaser struct {
 	boundClock         clock.Clock
 	settleOnBoundClock bool
 	atFinish           func(context.Context)
+	atCarryOn          func()
 	log                *slog.Logger
 
 	mu  sync.Mutex
@@ -115,7 +116,7 @@ func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *pr
 		r.now = r.boundClock.Now
 		r.settleOnBoundClock = timing.settleOnBoundClock
 	}
-	r.atFinish = timing.atFinish
+	r.atFinish, r.atCarryOn = timing.atFinish, timing.atCarryOn
 	if reread := s.plan.releaseTiming.reread; reread > 0 {
 		r.reread = reread
 	}
@@ -140,6 +141,9 @@ type projectReleaseTiming struct {
 	// atFinish stands for an operator who stops the daemon the moment the release finishes: the
 	// finish waits in it, and a daemon that stops meanwhile ends no hold.
 	atFinish func(context.Context)
+	// atCarryOn stands for a slow boot: a release that an earlier process started goes on only once it
+	// returns, while the daemon already watches the cluster.
+	atCarryOn func()
 }
 
 func (r *projectReleaser) wallBound(at time.Time) time.Time {
@@ -160,7 +164,7 @@ type releaseRun struct {
 	id    int64
 	bound time.Time
 	stop  []store.ProjectReleaseClaim
-	live  []store.ProjectReleaseClaim
+	live  []supervise.Claim
 
 	mu            sync.Mutex
 	finishedUnder int64
@@ -250,18 +254,29 @@ func (r *projectReleaser) start(ctx context.Context, pause int64, bound time.Dur
 	return view, true, err
 }
 
-func (r *projectReleaser) carryOn(ctx context.Context, release store.ProjectRelease) error {
+// carryOn goes on with a release that an earlier process started. atBoot holds the claims as the boot
+// read them before it watched the cluster: started on another cluster, the daemon finds no Sandbox of a
+// claim there and stores it as running nothing, while its pod can still run in the first one.
+func (r *projectReleaser) carryOn(ctx context.Context, release store.ProjectRelease, atBoot []supervise.Claim) error {
+	if r.atCarryOn != nil {
+		r.atCarryOn()
+	}
 	view, err := api.ProjectReleaseResponseOf(release)
 	if err != nil {
 		return err
 	}
-	live, err := r.store.ProjectReleaseStopSet(ctx, r.project)
+	stop, err := r.store.ProjectReleaseStopSet(ctx, r.project)
 	if err != nil {
 		return err
 	}
-	run := &releaseRun{id: release.ID, bound: release.BoundAt, stop: slices.Clone(live), live: live, result: view.Result, heldRefused: newRefusals()}
+	run := &releaseRun{id: release.ID, bound: release.BoundAt, stop: stop, result: view.Result, heldRefused: newRefusals()}
+	for _, c := range atBoot {
+		if slices.Contains(supervise.LiveStates(), c.State) {
+			run.live = append(run.live, c)
+		}
+	}
 	for _, line := range view.Result.Claims {
-		if slices.ContainsFunc(live, func(c store.ProjectReleaseClaim) bool { return c.Token == line.Token }) {
+		if slices.ContainsFunc(stop, func(c store.ProjectReleaseClaim) bool { return c.Token == line.Token }) {
 			continue
 		}
 		c, found, err := r.store.ReadClaim(ctx, line.Token)
@@ -277,7 +292,7 @@ func (r *projectReleaser) carryOn(ctx context.Context, release store.ProjectRele
 	r.run = run
 	r.mu.Unlock()
 	r.log.Info("project release: goes on with the release an earlier process started; the daemon starts nothing of the project until it finishes",
-		"release", release.ID, "boundAt", release.BoundAt.Format(time.RFC3339), "claims", len(live), "sandboxes", len(view.Result.Sandboxes))
+		"release", release.ID, "boundAt", release.BoundAt.Format(time.RFC3339), "claims", len(stop), "sandboxes", len(view.Result.Sandboxes))
 	if why := r.cannotRelease(); why != nil {
 		go r.fail(pg.Worker(r.ctx, pg.ClassSupervise), run, "the daemon restarted during the release, and it cannot go on with it: "+why.Error())
 		return nil

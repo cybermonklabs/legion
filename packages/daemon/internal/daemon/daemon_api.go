@@ -120,7 +120,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	releaser := newProjectReleaser(s, st, workflow)
 	if p.carriedRelease != nil {
 		carrying, endCarrying := bootBudget(ctx)
-		err := releaser.carryOn(carrying, *p.carriedRelease)
+		err := releaser.carryOn(carrying, *p.carriedRelease, s.claims)
 		endCarrying()
 		if err != nil {
 			return fmt.Errorf("go on with project release %d: %w", p.carriedRelease.ID, err)

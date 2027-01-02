@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,7 +24,7 @@ import (
 
 const carriedReleaseID = 7
 
-func carryReleaseOn(t *testing.T, sup *supervisor, records *releaseRecord, pods *releasePods, left api.ProjectReleaseResult, set func(*projectReleaser)) *projectRelease {
+func carryReleaseOn(t *testing.T, sup *supervisor, records *releaseRecord, pods *releasePods, left api.ProjectReleaseResult, atBoot []supervise.Claim, set func(*projectReleaser)) *projectRelease {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -40,7 +41,7 @@ func carryReleaseOn(t *testing.T, sup *supervisor, records *releaseRecord, pods 
 		set(r)
 	}
 	bound := time.Now().Add(-time.Second)
-	if err := r.carryOn(ctx, store.ProjectRelease{ID: carriedReleaseID, Project: "legion", StartedAt: bound.Add(-time.Minute), BoundAt: bound, Result: encoded}); err != nil {
+	if err := r.carryOn(ctx, store.ProjectRelease{ID: carriedReleaseID, Project: "legion", StartedAt: bound.Add(-time.Minute), BoundAt: bound, Result: encoded}, atBoot); err != nil {
 		t.Fatalf("go on with release %d: %v", carriedReleaseID, err)
 	}
 	return mark
@@ -60,6 +61,7 @@ func TestARestartedDaemonGoesOnWithTheReleaseWhereItStopped(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		running bool
+		died    bool
 		left    api.ProjectReleaseResult
 		stands  []runtime.ProjectSandbox
 		deletes []string
@@ -82,6 +84,12 @@ func TestARestartedDaemonGoesOnWithTheReleaseWhereItStopped(t *testing.T) {
 		{name: "on a cluster that holds none of its pods, while a claim runs", running: true,
 			left: api.ProjectReleaseResult{Claims: stoppedLine, Sandboxes: []api.ReleasedSandbox{line("LEGION-208", api.ReleaseWaiting, "")}},
 			want: map[string]api.ReleasedSandbox{"LEGION-208": line("LEGION-208", api.ReleaseLeft, releaseSandboxAbsent)}},
+		{name: "on a cluster that holds none of its pods, with the claim that ran at the boot stored dead since", died: true,
+			left: api.ProjectReleaseResult{Claims: stoppedLine, Sandboxes: []api.ReleasedSandbox{line("LEGION-208", api.ReleaseWaiting, "")}},
+			want: map[string]api.ReleasedSandbox{"LEGION-208": line("LEGION-208", api.ReleaseLeft, releaseSandboxAbsent)}},
+		{name: "a second time on a cluster that holds none of its pods",
+			left: api.ProjectReleaseResult{Claims: stoppedLine, Sandboxes: []api.ReleasedSandbox{line("LEGION-208", api.ReleaseLeft, releaseSandboxAbsent)}},
+			want: map[string]api.ReleasedSandbox{"LEGION-208": line("LEGION-208", api.ReleaseLeft, releaseSandboxAbsent)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -93,13 +101,18 @@ func TestARestartedDaemonGoesOnWithTheReleaseWhereItStopped(t *testing.T) {
 				c.State, c.ProjectReleaseStopped, c.Locator = supervise.StateIdle, false, workingPane(token)
 				records.live = []store.ProjectReleaseClaim{{Token: token, Tree: c.Tree, Issue: c.Issue, Role: c.Role, Session: c.Session, State: c.State, Generation: 1}}
 			}
+			atBoot := c
+			if tc.died {
+				c.ProjectReleaseStopped = false
+				atBoot.State, atBoot.ProjectReleaseStopped, atBoot.Locator = supervise.StateIdle, false, workingPane(token)
+			}
 			machine, _, err := createPinnedForTest(t, sup, context.Background(), c)
 			if err != nil {
 				t.Fatal(err)
 			}
 			stops := len(rt.CallsOf("Stop"))
 			pods := &releasePods{sandboxes: tc.stands}
-			mark := carryReleaseOn(t, sup, records, pods, tc.left, nil)
+			mark := carryReleaseOn(t, sup, records, pods, tc.left, []supervise.Claim{atBoot}, nil)
 
 			var result api.ProjectReleaseResult
 			if err := json.Unmarshal(testwait.Receive(t, "the release's finish", records.finished), &result); err != nil {
@@ -113,8 +126,12 @@ func TestARestartedDaemonGoesOnWithTheReleaseWhereItStopped(t *testing.T) {
 					t.Errorf("the line of %s is %s, want %s", got.Name, lineJSON(got), lineJSON(want))
 				}
 			}
-			if len(result.Claims) != 1 || result.Claims[0].Token != token || result.Claims[0].Ended != api.ReleasedClaimStopped {
-				t.Errorf("the release's claim lines are %+v, want %s alone, stopped by the release", result.Claims, token)
+			ended := api.ReleasedClaimStopped
+			if tc.died {
+				ended = api.ReleasedClaimEnd(supervise.StateQueued)
+			}
+			if len(result.Claims) != 1 || result.Claims[0].Token != token || result.Claims[0].Ended != ended {
+				t.Errorf("the release's claim lines are %+v, want %s alone, ended %s", result.Claims, token, ended)
 			}
 			pods.mu.Lock()
 			deleted := slices.Clone(pods.deleted)
@@ -145,7 +162,7 @@ func TestARestartedDaemonsReleaseStillWaitsForAnUnfinishedTask(t *testing.T) {
 	pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-210", Kind: runtime.ProjectSandboxIssue,
 		Issue: issue, Tree: issue, PodUID: "uid-210", ConfiguredImage: true}}}
 	ends := &taskEnds{}
-	mark := carryReleaseOn(t, sup, records, pods, api.ProjectReleaseResult{}, func(r *projectReleaser) { r.taskEnds = ends })
+	mark := carryReleaseOn(t, sup, records, pods, api.ProjectReleaseResult{}, []supervise.Claim{c}, func(r *projectReleaser) { r.taskEnds = ends })
 	deleted := func() []string {
 		pods.mu.Lock()
 		defer pods.mu.Unlock()
@@ -280,6 +297,50 @@ func TestProjectReleaseStaysActiveAcrossARestart(t *testing.T) {
 	rig.runsAgainOnce(t, releasedTokens(release), before)
 	if n := rig.count(`select count(*) from project_releases`); n != 1 {
 		t.Errorf("the store holds %d releases, want the one", n)
+	}
+}
+
+func TestAReleaseCarriedOnToAnotherClusterNamesThePodItLeavesInTheFirst(t *testing.T) {
+	t.Parallel()
+	var (
+		rig        *idleWakeRig
+		token      claim.Token
+		storedDead atomic.Bool
+	)
+	rig = newIdleRigWith(t, idleRigOptions{
+		Clock: supervise.RealClock{}, secondCluster: true, aimSecond: true,
+		configure: moveConfiguration, podLoadSettle: idleRigFastPodLoadSettle, noWakeJitter: true,
+		outboxSweep: movePoll, releaseTiming: projectReleaseTiming{poll: movePoll, atCarryOn: func() {
+			storedDead.Store(testwait.Holds(20*time.Second, testwait.Poll, func() bool {
+				var queued bool
+				err := rig.pool.QueryRow(context.Background(), `select state = 'queued' from claims where token = $1`, string(token)).Scan(&queued)
+				return err == nil && queued
+			}))
+		}},
+	}, idleRigSeed{name: "held", roles: []claim.Role{claim.RoleImplementer}, plan: &releaseHeldPlan})
+	rig.launchIssues(rig.issues...)
+	held := rig.issue("held")
+	token = rig.token(held)
+	rig.awaitReported(token, "subagent")
+	started := rig.startRelease("10m")
+	idleRigEventually(t, "the release holding "+held.pod, func() bool {
+		running, _ := rig.releaseNow()
+		line, listed := releaseLineNow(running, held.pod)
+		return listed && line.Outcome == api.ReleaseWaiting
+	})
+
+	rig.stopDaemon()
+	rig.aimAt(rig.kube)
+	rig.restart()
+	if !storedDead.Load() {
+		t.Fatalf("the daemon on the other cluster did not store the claim %s as queued before the release went on", token)
+	}
+	release, _ := rig.awaitReleaseFinished()
+	if !slices.Contains(rig.second.sandboxNames(), held.pod) {
+		t.Fatalf("the first cluster holds %v, want %s, which no daemon deleted", rig.second.sandboxNames(), held.pod)
+	}
+	if line := releaseLine(t, release, held.pod); release.ID != started.ID || line.Outcome != api.ReleaseLeft || line.Reason != releaseSandboxAbsent {
+		t.Fatalf("release %d finished on the other cluster with the line %s, want release %d to name the pod as left there", release.ID, lineJSON(line), started.ID)
 	}
 }
 

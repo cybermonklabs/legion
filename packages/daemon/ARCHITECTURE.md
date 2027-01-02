@@ -782,7 +782,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - A project release holds the project's starts until it finishes, also across a restart of the daemon.
   A boot that finds the newest release unfinished holds the starts before it restores the first claim, and then goes on with that release under its id, its bound and its recorded result (`carryOn`, `internal/daemon/projectrelease.go`).
   It stops the claims that still run and takes each Sandbox that stands, those the release had left included.
-  A Sandbox that the result names and the cluster no longer holds counts as deleted, except where a claim of it was still recorded as running at the boot: the result then names it as left.
+  A Sandbox that the result names and the cluster no longer holds counts as deleted, except where the boot read a claim of it as running before the daemon watched the cluster: the result then names it as left, and so does a later boot of the same release.
   Such a boot makes no image probe, because the probe makes a pod of the project.
   A boot ends only a release that has finished, or one that a newer release followed.
   While a release runs, Resume answers 409 `PROJECT_RELEASING` and the pause stands.
