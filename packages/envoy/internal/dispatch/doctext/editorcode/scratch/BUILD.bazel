@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "scratch_v8_test",
+    size = "medium",
+    timeout = "long",
+    srcs = [
+        "codec_test.go",
+        "gocopy_test.go",
+        "stored_test.go",
+    ],
+    data = [
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_errors_any_md",
+    ],
+    tagged = "editorengine",
+    tags = [
+        "cpu:4",
+        "resources:memory:5500",
+    ],
+    deps = [
+        "//packages/envoy/internal/dispatch/doctext",
+        "//packages/envoy/internal/dispatch/doctext/doctexttest",
+        "//packages/envoy/internal/dispatch/doctext/editorcode",
+        "//packages/envoy/internal/dispatch/editorengine",
+        "//packages/envoy/internal/dispatch/pmdoc",
+    ],
+)
