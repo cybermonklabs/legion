@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/dispatchwire"
@@ -14,7 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 )
 
-// Target adds the resolved document ID and its role to the supplied address.
+// Target adds the resolved document ID and its role to the supplied address. DeletedAt is when a
+// removed document was deleted, and nil for a live one.
 type Target struct {
 	Ref
 	Role          string
@@ -23,6 +25,7 @@ type Target struct {
 	ArtifactKind  string
 	LatestVersion *int
 	Deleted       bool
+	DeletedAt     *time.Time
 	Artifacts     []documents.ArtifactAddress
 }
 
@@ -256,7 +259,7 @@ func owns(ref Ref, row documents.ArtifactAddress) bool {
 
 func found(ref Ref, row documents.ArtifactAddress) Target {
 	ref.ID, ref.Issue, ref.Project, ref.Session, ref.Slug = row.ID, value(row.IssueKey), row.Project, value(row.SessionID), row.Slug
-	return Target{Ref: ref, Role: row.Role, Primary: row.Primary, Name: row.Name, ArtifactKind: row.Kind, LatestVersion: row.LatestVersion, Deleted: row.DeletedAt != nil}
+	return Target{Ref: ref, Role: row.Role, Primary: row.Primary, Name: row.Name, ArtifactKind: row.Kind, LatestVersion: row.LatestVersion, Deleted: row.DeletedAt != nil, DeletedAt: row.DeletedAt}
 }
 
 func isRefusal(err error, codes ...string) bool {

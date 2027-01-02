@@ -11,6 +11,7 @@ go_library(
     deps = [
         "//packages/envoy/dispatchwire/tools",
         "//packages/envoy/internal/dispatchcli",
+        "//packages/envoy/internal/dispatchcli/artifactcmd",
         "//packages/envoy/internal/dispatchcli/corecmd",
     ],
 )

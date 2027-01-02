@@ -40,6 +40,12 @@ func dispatchArtifactRestore() Declaration {
 				Condition: "when the first project lookup does not identify the document, including with removed documents if needed",
 			},
 			{
+				Name: "read-artifact", Role: Support,
+				Route:     Route{Method: "GET", Path: "/api/v2/artifacts/{id}", Document: Public},
+				Final:     []Route{{Method: "GET", Path: "/api/v2/documents/{id}", Document: Public}},
+				Condition: "when the reference is a whole artifact id",
+			},
+			{
 				Name: "restore-artifact", Role: Main, Writes: true,
 				Route:     Route{Method: "POST", Path: "/api/v2/artifacts/{id}/restores", Document: Public, BodyMembers: []string{"actor"}},
 				BuiltFrom: "read-issue",

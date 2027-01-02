@@ -40,6 +40,12 @@ func dispatchArtifactDelete() Declaration {
 				Condition: "when the first project lookup does not identify the document, including with removed documents if needed",
 			},
 			{
+				Name: "read-artifact", Role: Support,
+				Route:     Route{Method: "GET", Path: "/api/v2/artifacts/{id}", Document: Public},
+				Final:     []Route{{Method: "GET", Path: "/api/v2/documents/{id}", Document: Public}},
+				Condition: "when the reference is a whole artifact id",
+			},
+			{
 				Name: "delete-artifact", Role: Main, Writes: true,
 				Route:     Route{Method: "DELETE", Path: "/api/v2/artifacts/{id}", Document: Public, BodyMembers: []string{"actor"}},
 				Final:     []Route{{Method: "DELETE", Path: "/api/v2/documents/{id}", Document: Public, BodyMembers: []string{"actor"}}},

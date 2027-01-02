@@ -1,0 +1,36 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "artifactcmd",
+    srcs = [
+        "add.go",
+        "common.go",
+        "delete.go",
+        "restore.go",
+        "update.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatchcli/artifactcmd",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/dispatchwire/documents",
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/internal/dispatchcli",
+        "//packages/envoy/internal/dispatchcli/docref",
+        "//packages/envoy/internal/dispatchcli/ownertopic",
+        "//packages/envoy/internal/dispatchcli/recipients",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
+
+go_test(
+    name = "artifactcmd_test",
+    srcs = ["manage_test.go"],
+    embed = [":artifactcmd"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/dispatchwire/tools",
+        "//packages/envoy/internal/dispatchcli",
+        "//packages/envoy/internal/dispatchcli/cmdtest",
+    ],
+)
