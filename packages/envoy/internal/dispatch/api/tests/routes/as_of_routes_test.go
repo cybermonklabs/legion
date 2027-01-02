@@ -118,12 +118,12 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // (ApiRoute.HumaReads) answers a query that does not decode 400 INVALID_INPUT, and is asked at the
 // mounted server, since Huma refuses the query inside the handler that the server gives the row.
 // Every row of kind answers runs its handler once, with the cut on its context, rounded down to the
-// microsecond; sent again with no as_of, it runs its handler with no cut. The test identity records the person it resolves, a write, and the
-// cut decorator refuses every write under a cut, so a row whose caller rule implies a scope
-// (GET /api/v1/inbox) runs its handler only when the caller gate resolved the caller before the
-// as_of gate put the cut on the context. Each row is counted once its assertions have run, and the
-// count is held to the rows the registered server mounts at both versions, so a walk that skipped a
-// row fails.
+// microsecond; sent again with no as_of, it runs its handler with no cut. The test identity records
+// the person it resolves, a write, and the cut decorator refuses every write under a cut, so a row
+// whose caller rule implies a scope (GET /api/v1/inbox) runs its handler only when the caller gate
+// resolved the caller before the as_of gate put the cut on the context. Each row is counted once its
+// assertions have run, and the count is held to the rows the registered server mounts at both
+// versions, so a walk that skipped a row fails.
 func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
