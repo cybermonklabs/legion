@@ -20,3 +20,4 @@ Round 2: head to come 1e7de6a033b39df510d04230448cfa7ed1eaa784 (scratch-infra-10
 - new sets for the next push: zz_gaps_test.go (comments that pg_dump can leave out; a statement_timeout of 20 s with the real minute), gaps.sh <label>
 - beside2-rest DONE: 15 of 15 passed (run 20270102T132024Z-88a1d6137079-7628), two-build tests included; beside2-shards DONE: 22 of 30, the other 8 only over the 60 s of one test (run 20270102T132024Z-88a1d6137079-16c3); beside2-store run 20270102T132019Z-88a1d6137079-b2a0
 - finding 11 (argument types _int4 and %type) sent 13:45Z; forms2.sh runs both directions at the new head
+- atpush.sh <head>: my sets at the pushed head (corrected: each 'NOT' is now a fault or the known comment on pg_catalog.now())
