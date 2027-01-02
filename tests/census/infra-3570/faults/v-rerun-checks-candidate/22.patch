@@ -1,5 +1,5 @@
 Fault: With the setting on, the reader keeps a saved join approval live at a head whose Verification check holds no current pass: withdrawJoinedApprovalKeepingCarry ends the approval and keeps the carry but leaves joined_scopes set, so the approval still counts for the join and head.
-Expect: after retracting the carry at [0-9a-f]{40}, [1-9][0-9]* joined approvals stand, want none
+Expect: workflow_joined_merger_test.go:1961: after retracting the carry at [0-9a-f]{40}, [1-9][0-9]* joined approvals stand, want none
 diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_joined_landed.go b/packages/envoy/internal/dispatch/api/delivery/gate_joined_landed.go
 --- a/packages/envoy/internal/dispatch/api/delivery/gate_joined_landed.go
 +++ b/packages/envoy/internal/dispatch/api/delivery/gate_joined_landed.go
