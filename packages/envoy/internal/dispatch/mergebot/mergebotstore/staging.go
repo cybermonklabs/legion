@@ -27,9 +27,10 @@ var runVerdicts = []mergebot.StagingVerdict{mergebot.StagingPassed, mergebot.Sta
 const stagingSelectPrefix = `select now(), s.repo, s.id, s.group_id,
  coalesce(s.half_of, '00000000-0000-0000-0000-000000000000'::uuid), s.base_sha, s.members,
  coalesce(s.sha,''), coalesce(s.tree,''), s.commits, s.retried,
- coalesce(s.verdict,''), s.halves, s.started_at, coalesce(s.started_mode,''), s.ended_at, coalesce(s.ended_mode,''), ` + stagingPassedAtSQL + `, s.refs_deleted_at, s.consumed_halves, s.tester,
+ coalesce(s.verdict,''), s.halves, s.started_at, coalesce(s.started_mode,''), s.ended_at, coalesce(s.ended_mode,''), ` + stagingPassedAtSQL + `, s.tested_at, s.refs_deleted_at, s.consumed_halves, s.tester,
+ s.landing_failure, coalesce(s.discard_reason,''), case when s.ended_at is null then s.landing_wait end,
  coalesce((select jsonb_agg(jsonb_build_object('N',p.n,'Ref',p.ref,'Reason',p.reason,
- 'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'Run',coalesce(p.run,0),'HasRetry',p.retry <> '[]'::jsonb,'TimedOut',p.timed_out,
+ 'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'BuildReadAt',p.build_read_at,'Run',coalesce(p.run,0),'HasRetry',p.retry <> '[]'::jsonb,'TimedOut',p.timed_out,
  'Cancelled',(select jsonb_agg(c.work order by c.work) from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n),
  'CancelReason',coalesce(p.cancel_reason,(select 'outside_cancel' from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n limit 1)),
  'CancelNamed',p.cancel_named_pull_requests`
@@ -40,8 +41,15 @@ const stagingSelectSuffix = `) order by p.n)
  from merge_bot_stagings s `
 
 const stagingSelect = stagingSelectPrefix + stagingSelectSuffix
+
+// stagingHistorySelect also reads each push's retry pairs, its run's base runs, its stored cancel
+// reason as stored, and its lost work row by row, ordered by work: the work, the run it was lost
+// from and when the bot stored it.
 const stagingHistorySelect = stagingSelectPrefix + `,'Retry',p.retry,'BaseRuns',coalesce(
- (select c.base_runs from merge_bot_run_causes c where c.repo=p.repo and c.run=p.run and c.attempt=1 and c.group_sha=s.sha),'[]'::jsonb)` + stagingSelectSuffix
+ (select c.base_runs from merge_bot_run_causes c where c.repo=p.repo and c.run=p.run and c.attempt=1 and c.group_sha=s.sha),'[]'::jsonb),
+ 'StoredCancelReason',p.cancel_reason,
+ 'CancelWorks',(select jsonb_agg(jsonb_build_object('Work',c.work,'Run',c.run,'ObservedAt',c.observed_at) order by c.work)
+ from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n)` + stagingSelectSuffix
 
 type stagingRead struct {
 	staging mergebot.Staging
@@ -50,16 +58,19 @@ type stagingRead struct {
 
 func scanStaging(row pgx.CollectableRow) (stagingRead, error) {
 	var r stagingRead
-	var ended, tested, deleted *time.Time
+	var ended, tested, recorded, deleted *time.Time
 	var members []memberRow
 	s := &r.staging
-	err := row.Scan(&r.now, &s.Repo, &s.ID, &s.Group, &s.HalfOf, &s.BaseSHA, &members, &s.SHA, &s.Tree, &s.Commits, &s.Retried, &s.Verdict, &s.Halves, &s.StartedAt, &s.StartedMode, &ended, &s.EndedMode, &tested, &deleted, &s.ConsumedHalves, &s.Tester, &s.Pushes, &s.Cancels)
+	err := row.Scan(&r.now, &s.Repo, &s.ID, &s.Group, &s.HalfOf, &s.BaseSHA, &members, &s.SHA, &s.Tree, &s.Commits, &s.Retried, &s.Verdict, &s.Halves, &s.StartedAt, &s.StartedMode, &ended, &s.EndedMode, &tested, &recorded, &deleted, &s.ConsumedHalves, &s.Tester, &s.LandingFailure, &s.DiscardReason, &s.LandingWait, &s.Pushes, &s.Cancels)
 	s.Members = membersOf(members)
 	if ended != nil {
 		s.EndedAt = *ended
 	}
 	if tested != nil {
 		s.TestedAt = *tested
+	}
+	if recorded != nil {
+		s.TestRecordedAt = *recorded
 	}
 	if deleted != nil {
 		s.RefsDeletedAt = *deleted
@@ -211,7 +222,7 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	if len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {
 		return false, nil
 	}
-	if landed, err := holdsLandedHead(ctx, tx, staging); err != nil || landed {
+	if landed, err := landedHeads(ctx, tx, staging.Repo, staging.Members); err != nil || len(landed) > 0 {
 		return false, err
 	}
 	var deadline any
@@ -357,48 +368,55 @@ func (s *Store) RecordStagingRun(ctx context.Context, repo string, id uuid.UUID,
 // unless a pod of an earlier build, which reads no timeout, stored lost work for it: the caller then
 // goes on with that lost work, which a stop before the next push would otherwise leave standing.
 func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
-	works = slices.Compact(slices.Sorted(slices.Values(works)))
 	var counts map[string]int
 	ok, err := s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
-		var stored []string
-		var same, timedOut bool
-		if err := tx.QueryRow(ctx, `select coalesce((select array_agg(c.work) from merge_bot_staging_cancels c where c.repo=$1 and c.staging=$2 and c.n=$3),'{}'),
- coalesce(p.cancel_reason,'outside_cancel')=$4 and p.cancel_named_pull_requests is not distinct from $5::integer[], p.timed_out is not null
- from merge_bot_staging_pushes p where p.repo=$1 and p.staging=$2 and p.n=$3`, repo, id, n, reason, named).Scan(&stored, &same, &timedOut); err != nil {
-			return false, err
-		}
-		if timedOut && len(stored) == 0 {
-			return false, nil
-		}
-		slices.Sort(stored)
-		if len(stored) > 0 && (!same || !slices.Equal(stored, works)) {
-			return false, nil
-		}
-		if _, err := tx.Exec(ctx, `insert into merge_bot_staging_cancels(repo,staging,n,run,work) select $1,$2,$3,$4,work from unnest($5::text[]) work on conflict do nothing`, repo, id, n, run, works); err != nil {
-			return false, err
-		}
-		if len(stored) == 0 {
-			if _, err := tx.Exec(ctx, `update merge_bot_staging_pushes set cancel_reason=$4,cancel_named_pull_requests=$5::integer[] where repo=$1 and staging=$2 and n=$3`, repo, id, n, reason, named); err != nil {
-				return false, err
-			}
-		}
-		rows, err := tx.Query(ctx, `select work,count(*) from merge_bot_staging_cancels where repo=$1 and staging=$2 group by work`, repo, id)
-		if err != nil {
-			return false, err
-		}
-		defer rows.Close()
-		counts = map[string]int{}
-		for rows.Next() {
-			var work string
-			var count int
-			if err := rows.Scan(&work, &count); err != nil {
-				return false, err
-			}
-			counts[work] = count
-		}
-		return true, rows.Err()
+		var ok bool
+		var err error
+		counts, ok, err = observeCancels(ctx, tx, repo, id, n, run, works, named, reason)
+		return ok, err
 	})
 	return counts, ok, err
+}
+
+func observeCancels(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
+	works = slices.Compact(slices.Sorted(slices.Values(works)))
+	var stored []string
+	var same, timedOut bool
+	if err := tx.QueryRow(ctx, `select coalesce((select array_agg(c.work) from merge_bot_staging_cancels c where c.repo=$1 and c.staging=$2 and c.n=$3),'{}'),
+ coalesce(p.cancel_reason,'outside_cancel')=$4 and p.cancel_named_pull_requests is not distinct from $5::integer[], p.timed_out is not null
+ from merge_bot_staging_pushes p where p.repo=$1 and p.staging=$2 and p.n=$3`, repo, id, n, reason, named).Scan(&stored, &same, &timedOut); err != nil {
+		return nil, false, err
+	}
+	if timedOut && len(stored) == 0 {
+		return nil, false, nil
+	}
+	slices.Sort(stored)
+	if len(stored) > 0 && (!same || !slices.Equal(stored, works)) {
+		return nil, false, nil
+	}
+	if _, err := tx.Exec(ctx, `insert into merge_bot_staging_cancels(repo,staging,n,run,work) select $1,$2,$3,$4,work from unnest($5::text[]) work on conflict do nothing`, repo, id, n, run, works); err != nil {
+		return nil, false, err
+	}
+	if len(stored) == 0 {
+		if _, err := tx.Exec(ctx, `update merge_bot_staging_pushes set cancel_reason=$4,cancel_named_pull_requests=$5::integer[] where repo=$1 and staging=$2 and n=$3`, repo, id, n, reason, named); err != nil {
+			return nil, false, err
+		}
+	}
+	rows, err := tx.Query(ctx, `select work,count(*) from merge_bot_staging_cancels where repo=$1 and staging=$2 group by work`, repo, id)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	counts := map[string]int{}
+	for rows.Next() {
+		var work string
+		var count int
+		if err := rows.Scan(&work, &count); err != nil {
+			return nil, false, err
+		}
+		counts[work] = count
+	}
+	return counts, true, rows.Err()
 }
 
 // EndStaging ends staging id with verdict, its departures and its halves, in mode. A passing
@@ -472,6 +490,30 @@ func (s *Store) RecordStagingRefsDeleted(ctx context.Context, repo string, id uu
 	_, err := s.pool.Exec(ctx, `update merge_bot_stagings set refs_deleted_at=now() where repo=$1 and id=$2 and ended_at is not null and refs_deleted_at is null`, repo, id)
 	return err
 }
-func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (bool, error) {
-	return s.claimStep(ctx, repo, "staging", interval)
+
+// ClaimStagingStep claims repo's staging step where the claim that stands is at least interval old.
+// It locks the claim row before it writes, so the claim it answers as Prior is the one that its write
+// replaced or that refused it.
+func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (mergebot.StagingClaim, error) {
+	var claim mergebot.StagingClaim
+	err := inTx(ctx, s.pool.Begin, func(tx pgx.Tx) error {
+		var prior *time.Time
+		err := tx.QueryRow(ctx, `select claimed_at from merge_bot_marks where repo=$1 and kind='staging' for update`, repo).Scan(&prior)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if prior != nil {
+			claim.Prior = *prior
+		}
+		err = tx.QueryRow(ctx, `insert into merge_bot_marks(repo,kind,claimed_at) values($1,'staging',now()) on conflict(repo,kind) do update set claimed_at=excluded.claimed_at where merge_bot_marks.claimed_at <= excluded.claimed_at-$2::bigint*interval '1 microsecond' returning claimed_at`, repo, interval.Microseconds()).Scan(&claim.At)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		claim.Won = err == nil
+		return err
+	})
+	if err != nil {
+		return mergebot.StagingClaim{}, err
+	}
+	return claim, nil
 }

@@ -174,6 +174,7 @@ type windowReadinessFence struct {
 	Retry          bool                        `json:"retry,omitempty"`
 	Retries        int                         `json:"retries,omitempty"`
 	RetryAt        time.Time                   `json:"retry_at,omitzero"`
+	Pending        bool                        `json:"pending,omitempty"`
 }
 
 type windowReadinessReviewMark struct {

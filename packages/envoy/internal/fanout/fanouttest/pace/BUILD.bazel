@@ -133,15 +133,15 @@ go_test_binary(
         test = ":pace_unit_test_shard_1",
     )
     for fault, case, message in [
-        ("burst-without-its-reads-passes", "TestSettleGivesEachRunItsOutcome", "outcome \"pass\" with error <nil>, want \"no result\""),
-        ("control-with-fast-answers-is-shown", "TestAControlRunShowsWhatItsFillingDoesAndNeverMissesABar", "want \"repair the filling\" and nothing noted"),
+        ("burst-without-its-reads-passes", "TestSettleGivesEachRunItsOutcome/a_burst_whose_record_lacks_when_a_slice_had_its_messages", "outcome \"pass\" with error <nil>, want \"no result\""),
+        ("control-with-fast-answers-is-shown", "TestAControlRunShowsWhatItsFillingDoesAndNeverMissesABar/fast_answers", "want \"repair the filling\" and nothing noted"),
         ("fast-window-counts-as-slow", "TestARunWithSlowedServersHasToShowThemSlowThreeTimes", "one of them fast in the window: outcome \"pass\""),
         ("late-storing-is-noted-only-alone", "TestLateStoringBesideAnotherReasonForNoResultIsNotedAsTheFirstTime", "late storing in a run that was stopped:"),
-        ("missing-disks-give-a-result", "TestSettleGivesEachRunItsOutcome", "outcome \"pass\" with error <nil>, want \"no result\""),
-        ("moved-lead-excuses-a-missed-bar", "TestSettleGivesEachRunItsOutcome", "outcome \"no result\" with error"),
-        ("own-end-counts-as-a-stop", "TestALoadThatEndsWithItsReplicaStoppedNothing", "want no stop"),
+        ("missing-disks-give-a-result", "TestSettleGivesEachRunItsOutcome/a_record_without_the_disks", "outcome \"pass\" with error <nil>, want \"no result\""),
+        ("moved-lead-excuses-a-missed-bar", "TestSettleGivesEachRunItsOutcome", "TestSettleGivesEachRunItsOutcome/a_lead_that_moved_during_the_play,_and_a_bar_missed_with_it\toutcome \"no result\" with error"),
+        ("own-end-counts-as-a-stop", "TestALoadThatEndsWithItsReplicaStoppedNothing/the_replica_had_ended_by_itself", "want no stop"),
         ("record-loses-the-loads-quiet-rule", "TestARecordIsJudgedAgainAsItWasByABuildThatMakesItsLoad", "want them judged again"),
-        ("server-without-room-excuses-late-storing", "TestSettleGivesEachRunItsOutcome", ", want \"once more\""),
+        ("server-without-room-excuses-late-storing", "TestSettleGivesEachRunItsOutcome", "TestSettleGivesEachRunItsOutcome/messages_stored_late,_and_one_server's_machine_without_room\t, want \"once more\""),
     ]
 ]
 

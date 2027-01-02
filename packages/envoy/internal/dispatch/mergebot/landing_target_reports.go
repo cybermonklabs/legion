@@ -23,8 +23,6 @@ type memberGroupTargets struct {
 	checks []GroupTargetCheck
 }
 
-// errMembersLeft is how the proof before a landing's first merge tells the landing that members
-// left it alone: the landing lands the others, from its start, without them.
 var errMembersLeft = errors.New("members left the landing alone")
 
 func (l *landing) bindGroupTargets(ctx context.Context, members []memberGroupTargets, first bool) (bool, error) {
@@ -41,12 +39,17 @@ func (l *landing) bindGroupTargets(ctx context.Context, members []memberGroupTar
 		checks[m.member.Number] = ordered
 	}
 	push, _ := stagingPushPosition(l.s.Pushes)
-	same, err := l.store.BindLandingTargetChecks(ctx, l.s, push, checks, first)
+	bound, changed, err := l.store.BindLandingTargetChecks(ctx, l.s, push, checks, first)
 	if err != nil {
 		return false, err
 	}
-	if !same {
-		return false, l.fail(ctx, "the remaining members' staging checks no longer match the proof recorded before landing")
+	if !bound {
+		return false, l.fail(ctx, "the staging holds no record of the checks that its test proved")
+	}
+	for _, m := range members {
+		if slices.Contains(changed, m.member.Number) {
+			return false, l.leaveNotReady(ctx, m.member, m.member.Head, "the checks of its issue changed after the test of its group", []int{})
+		}
 	}
 	return true, nil
 }
@@ -62,8 +65,11 @@ func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTa
 	}
 	push, run := stagingPushPosition(l.s.Pushes)
 	evidence, err := l.b.GroupTargets(ctx, l.s, push)
-	if err != nil || evidence == nil {
+	if err != nil {
 		return false, err
+	}
+	if evidence == nil {
+		return false, &landWait{reason: "the target reports of the staging's test run are not complete"}
 	}
 	var departures []StagingLeft
 	var failures []string
@@ -84,7 +90,7 @@ func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTa
 	if len(departures) == 0 {
 		return true, nil
 	}
-	departures = withLayersAbove(l.s, departures, run)
+	departures = l.withLayersAbove(departures, run)
 	gone := make(map[int]bool, len(departures))
 	for _, left := range departures {
 		gone[left.Number] = true

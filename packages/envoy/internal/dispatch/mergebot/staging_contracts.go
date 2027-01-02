@@ -24,6 +24,7 @@ type StagingReads interface {
 // StagingStore is the staging loop's conditional transitions and selection reads.
 type StagingStore interface {
 	StagingSelectionReader
+	SilentHeadStore
 	// StagingWindowInput is the latest recorded window input, pending first.
 	StagingWindowInput(ctx context.Context, repo string) (string, error)
 	IsLegionPR(ctx context.Context, issue, repo string, number int, headBranch string) (bool, error)
@@ -43,7 +44,9 @@ type StagingStore interface {
 	RecordStagingRun(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error)
 	RecordStagingCompletion(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error)
 	RecordStagingTimeout(ctx context.Context, repo string, id uuid.UUID, n int, run int64, jobs []string) (bool, error)
+	RecordBuildRead(ctx context.Context, repo string, id uuid.UUID, n int) error
 	ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (counts map[string]int, ok bool, err error)
+	ObserveUnendedTest(ctx context.Context, repo string, id uuid.UUID, n int, run int64, work, reason string, build *UnendedBuild) (bool, error)
 	EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict StagingVerdict, left []StagingLeft, halves [][]int, mode string) (bool, error)
 	EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, reason string, namesOnlyMembers bool, mode string, issues map[int]string) (bool, error)
 	EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, expected StagingProgress, reason, mode string, issues map[int]string) (bool, error)
@@ -61,5 +64,22 @@ type StagingStore interface {
 	UntoldLeft(ctx context.Context, repo string, limit int) ([]StagingLeft, error)
 	StagingRefsToDelete(ctx context.Context, repo string, keep time.Duration) ([]Staging, error)
 	RecordStagingRefsDeleted(ctx context.Context, repo string, id uuid.UUID) error
-	ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (bool, error)
+	ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (StagingClaim, error)
+}
+
+// SilentHeadStore keeps the heads that left a landing because GitHub gave no answer for one of their
+// facts while it answered for the other members (SilentHead). ForgetSilentHeads deletes each stored
+// head that open, the open pull requests at their heads, does not hold, and each that answered holds.
+type SilentHeadStore interface {
+	RecordSilentHead(ctx context.Context, repo string, head SilentHead) error
+	SilentHeads(ctx context.Context, repo string, candidates []Member) ([]SilentHead, error)
+	ForgetSilentHeads(ctx context.Context, repo string, open, answered []Member) error
+}
+
+// StagingClaim is one claim of a repository's staging step. Won is whether the claim took the step,
+// and At the claim time that it wrote (zero where it did not win). Prior is the time of the claim that
+// stood when it was made (zero where none stood): the claim that it replaced, or the one that refused it.
+type StagingClaim struct {
+	Won       bool
+	At, Prior time.Time
 }

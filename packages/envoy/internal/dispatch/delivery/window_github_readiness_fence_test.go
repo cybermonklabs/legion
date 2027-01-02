@@ -2411,21 +2411,39 @@ func TestReadinessFenceUsesRepositoryRulesBeforeFirstObservation(t *testing.T) {
 	}
 }
 
-func TestIntakeAcceptsReadinessOnItsOwnRepositoryLane(t *testing.T) {
+func TestOfTheListenersReadinessTheIntakeTakesARulesetsAlone(t *testing.T) {
 	t.Parallel()
-	e := readinessQueuedRun(t, 31, "pr-title", 15368)
-	raw, err := json.Marshal(e)
-	if err != nil {
-		t.Fatal(err)
-	}
 	const topic = "notifications.github.acme.widgets.readiness"
-	msg := &natsgo.Msg{Subject: topic, Data: raw}
-	key, _, wanted := intakeKey(msg, []string{"acme/widgets"}, nil)
-	if !wanted || key != "readiness acme/widgets" || e.Topic != topic {
-		t.Fatalf("readiness publication=%q, intake key=%q, wanted=%t; want the dedicated repository readiness lane", e.Topic, key, wanted)
-	}
-	if _, _, wanted := intakeKey(msg, []string{"acme/other"}, nil); wanted {
-		t.Fatal("the readiness intake accepted a delivery for a repository it does not read")
+	repository := map[string]any{"full_name": "acme/widgets"}
+	for _, tc := range []struct {
+		event  string
+		body   map[string]any
+		wanted bool
+	}{
+		{event: "check_run", body: map[string]any{"action": "created", "repository": repository,
+			"check_run": map[string]any{"id": 31, "name": "ci", "status": "queued", "head_sha": "head-7", "app": map[string]any{"id": 15368}}}},
+		{event: "status", body: map[string]any{"repository": repository, "sha": "head-7", "context": "ci", "state": "pending"}},
+		{event: "repository_ruleset", body: map[string]any{"action": "edited", "repository": repository,
+			"repository_ruleset": map[string]any{"id": 71, "target": "branch"}}, wanted: true},
+	} {
+		t.Run(tc.event, func(t *testing.T) {
+			t.Parallel()
+			e, ok := contracts.GithubReadinessEnvelope(contracts.GithubEnvelopeInput{Event: tc.event, Delivery: tc.event, Body: tc.body})
+			if !ok || e.Topic != topic {
+				t.Fatalf("the listener's readiness envelope: made=%t, topic %q; want one on %s", ok, e.Topic, topic)
+			}
+			raw, err := json.Marshal(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantKey := ""
+			if tc.wanted {
+				wantKey = "readiness acme/widgets"
+			}
+			if key, _, wanted := intakeKey(&natsgo.Msg{Subject: topic, Data: raw}, []string{"acme/widgets"}, nil); wanted != tc.wanted || key != wantKey {
+				t.Fatalf("the intake's key = %q, wanted=%t; want %q, %t", key, wanted, wantKey, tc.wanted)
+			}
+		})
 	}
 }
 

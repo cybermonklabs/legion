@@ -10,6 +10,9 @@
       },
       "type": "array"
     },
+    "discard_reason": {
+      "type": "string"
+    },
     "ended_at": {
       "format": "date-time",
       "type": [
@@ -28,6 +31,12 @@
     },
     "id": {
       "type": "string"
+    },
+    "landing_failure": {
+      "type": "string"
+    },
+    "landing_wait": {
+      "$ref": "#/components/schemas/MergeBotLandingWaitV2"
     },
     "left": {
       "items": {
@@ -66,6 +75,13 @@
       "format": "date-time",
       "type": "string"
     },
+    "tested_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "tester": {
       "enum": [
         "github",
@@ -89,6 +105,7 @@
     "tree",
     "started_at",
     "ended_at",
+    "tested_at",
     "verdict",
     "members",
     "pushes",
