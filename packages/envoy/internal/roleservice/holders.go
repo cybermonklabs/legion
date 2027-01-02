@@ -39,7 +39,7 @@ func (g Group) state() native.RoleGroupState {
 }
 
 func (g Group) hasLeases() bool {
-	return g.Side == SideService || g.Side == SideMoving && g.From == SideService
+	return g.note().Side == rolelease.SideService
 }
 
 func (e *Engine) holders(ctx context.Context, by rolelease.Caller, after string) (native.RoleHoldersAnswer, error) {

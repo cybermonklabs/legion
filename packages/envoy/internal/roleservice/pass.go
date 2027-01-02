@@ -211,9 +211,15 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 
 func (e *Engine) endDue(ctx context.Context, group Group, role rolelease.Role, of rolemailbox.Name) (unreadable int, err error) {
 	cutoff, unread := e.stores.LeasesCutoff(ctx, group.name)
-	seen := sight{role: role, group: group, cutoff: cutoff}.rules()
-	may := func(byMover bool) bool { return rolelease.MayEndForAge(rolelease.SideService, byMover, seen) }
-	ends := e.ender(role, group.leads())
+	seen := sight{role: role, group: group, cutoff: cutoff}
+	may := func(byMover bool) bool { return rolelease.MayEndForAge(rolelease.SideService, byMover, seen.rules()) }
+	if unread == nil && may(false) {
+		var now sight
+		if now, unread = e.noteAtLeader(ctx, seen); unread == nil {
+			seen = now
+		}
+	}
+	ends := e.ender(role, seen.group.note().Side)
 	switch {
 	case unread != nil || !may(false):
 		unreadable, err = e.mail.FinishEnds(ctx, of, ends)

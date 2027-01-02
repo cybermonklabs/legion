@@ -245,6 +245,21 @@ func TestAnOldMessageEndsWhereTheListenerServes(t *testing.T) {
 	}
 }
 
+func TestNoMessageEndsForItsAgeByARecordFromBeforeAMove(t *testing.T) {
+	s := plainScene(t)
+	s.send(sender, "m-1", nil)
+	s.world.Pass(72 * time.Hour)
+	s.send(sender, "m-2", nil)
+	stopped := roleservice.Group{Side: roleservice.SideMoving, From: roleservice.SideService, StartedAt: s.world.Now()}
+	s.world.Serve(roleservice.Groups{Small: stopped, Rest: stopped})
+	if err := s.engine.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if copies, told := waiting(t, s), len(notices(s)); copies != 2 || told != 0 {
+		t.Errorf("a move began just before the pass: %d copies are left and the sender heard %d times, want 2 and 0", copies, told)
+	}
+}
+
 func TestTheSenderIsToldWhicheverReleaseStoredTheText(t *testing.T) {
 	complete := func(more string) string {
 		return `{"event_id":"e-1","source":"agent","source_event_id":"source-1","topic":"notifications.role.ACME.reviewer","dedupe_key":"m-1",` +

@@ -189,7 +189,7 @@ func sentOf(record rolelease.CopyRecord, body []byte) *rolelease.Sent {
 }
 
 func (e *Engine) finish(ctx context.Context, group Group, role rolelease.Role, m message) {
-	if err := e.mail.Finish(ctx, rolemailbox.Name(role.Mailbox()), e.ender(role, group.Side), rolemailbox.ID(m.id)); err != nil {
+	if err := e.mail.Finish(ctx, rolemailbox.Name(role.Mailbox()), e.ender(role, group.note().Side), rolemailbox.ID(m.id)); err != nil {
 		e.logger.WarnContext(ctx, "the end of a message waits for a later call", "role", role.Key(), "copy", m.id, "error", err)
 	}
 }

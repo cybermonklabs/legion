@@ -197,7 +197,6 @@ Who makes a store by hand gives it these settings, and as many copies (`num_repl
 
 A process that has started and then cannot reach a store answers each call and each send `unavailable`.
 It hands no send to a listener then: only the stores say which side serves a role, and a message that a listener stores for a role of this service reaches nobody.
-While the servers of `NATS_URLS` are away, a call on those of `NATIVE_NATS_URLS` can find nobody who takes it, and its caller repeats it until a replica answers.
 
 Role mail lies in four streams, `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`, and all mail of one role in one of them (`topology.RoleMailStreamOf`).
 Stream `<n>` takes `notifications.envoy.mailbox.role.<n>.>` and no other subject, and its metadata says which one it is and that they are four (`topology.RoleMailStream`).
@@ -269,6 +268,8 @@ Nobody deletes a cutoff: without one each late write would count again.
 
 A message that nobody confirmed for 72 hours ends, and its sender is told, also where a listener serves its role: what this service keeps for a role stays here when the group of the role goes back.
 While a group moves, has no record or still has `started_at`, no message of its roles ends by its age, because a copy can lie on the other side too.
+A pass reads the group's record at the leader before it ends the first message of a role for its age.
+A move that begins right after that read can still meet the end of such a message.
 It ends with the first pass after that.
 A message whose end was written already, by its receipt, its refusal or its age, is still deleted while its group moves, and its sender is told of a refusal or an end by age.
 Where the group has no record, that waits too.
@@ -300,6 +301,9 @@ envoy-role-service change-group --group rest --side listener
 
 - It moves no role, since it carries no unread mail to the other side.
   So it refuses a `--side` that is not the one in the record, and a new list in `--roles` unless both groups are on one side and no `started_at` is set.
+  It also refuses a new list while the `place` of one group differs from that of the other and the later one is less than 72 hours old, and the refusal names the time from which the list is taken.
+  A `place` in one record alone counts as different, and the rule holds too while the service serves both groups.
+  Each group has a place of its own in the listeners' log, and a role that changes groups gets the other one, so a message that nobody read could be passed over.
   Only the program that moves a group gives it another side.
   Change no list of roles while a move runs or is about to start: the command looks at the other group's record once, and does not see a move that starts after that.
 
@@ -318,7 +322,12 @@ envoy-role-service change-group --group rest --side listener
 - `--side` writes a record again where none counts: it is missing or spoiled in both buckets, or they hold two different ones under one `number`.
   Name the side that served the group last, since with the wrong one the roles get two holders.
   The small group needs its `--roles` too, and `--roles ""` if it has none.
-  The command refuses this where one of the two records comes from a move: the program that moves the group repairs that one when it starts again.
+  Give the same list as before the loss: nothing compares the two, and a role that changes groups can lose mail that nobody read.
+  Make sure of the list before you run the command, because it warns of that only once the record is written.
+  If one of the groups still has a `place` that is less than 72 hours old, the warning names the time from which another list does no harm.
+  A wrong list can be put right only from that time on, and only while both groups are on one side.
+  Neither the service nor a listener names the list in a log line, a metric or an answer, so keep the output of the last `change-group --group small`, which prints the whole record.
+  The command writes no record again where one of the two comes from a move: the program that moves the group repairs that one when it starts again.
 
 - It ends with exit code 0 once everything is written and any wait is over, and with 1 where a record may not be written or the wait was cut short.
   It also ends with 1 where another writer was first in the second bucket with a newer record, or with another one under the same number, as a move that starts meanwhile, and it says which number counts then.
@@ -484,6 +493,8 @@ When both buckets are gone, or a key in both of them, no program writes the reco
 
 3. Write each missing record, with `change-group --group small --side <side> --roles <list> --store-lost` and `change-group --group rest --side <side> --store-lost`.
    The time of an earlier restore is lost with the records, so `--store-lost` gives them the present one: each holder then hears of a gap that it may have missed.
+   Take the list of the small group from the output of the last `change-group --group small`, since no running program names it.
+   Make sure of it before you run the command: a wrong list can be put right only from the time that the command names, and only while both groups are on one side.
    Each command waits 30 seconds after it has written, as after any loss.
    Every process follows the records then, but for one that has read a `number` above the present time (`--number`).
 
