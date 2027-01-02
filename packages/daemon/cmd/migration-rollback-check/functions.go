@@ -398,7 +398,7 @@ func previousMigrations(ref string) (map[string]string, error) {
 	if err != nil || len(listed) == 0 {
 		return files, err
 	}
-	archive, err := git("archive", "--format=tar", ref, dir)
+	archive, err := git("-c", "core.attributesFile=/dev/null", "-c", "core.autocrlf=false", "archive", "--format=tar", ref, dir)
 	if err != nil {
 		return nil, err
 	}
