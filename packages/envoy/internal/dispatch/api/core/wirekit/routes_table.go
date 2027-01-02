@@ -55,7 +55,7 @@ type RouteIndexEntry struct {
 	Description string   `json:"description"`
 }
 
-const SearchVectorArmsLead = "In a meaning search of the present, a comment or a document must match by keyword, its meaning can change its rank, and neither kind marks the answer, whether the server runs the meaning vector arms (DISPATCH_MEANING_VECTOR_ARMS) or not. Where it runs them, an answer marked degraded: meaning_partial can lack issues and asks that match by meaning alone."
+const SearchVectorArmsLead = "In a meaning search of the present, a comment or a document must match by keyword, its meaning can change its rank, and neither kind marks the answer degraded: meaning_partial, whether the server runs the meaning vector arms (DISPATCH_MEANING_VECTOR_ARMS) or not. Where it runs them, an answer marked degraded: meaning_partial can lack issues and asks that match by meaning alone."
 
 const RelatedVectorArmsLead = "The related-item check finds comments and documents by their words alone."
 
