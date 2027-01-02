@@ -550,6 +550,7 @@ func (c *core) message(m route.Message) error {
 		c.listRead(s, list, m, work)
 		work.open++
 		c.rowOwed(s, due{work: work})
+		c.send(s)
 	}
 	for _, name := range verdict.BeforeList {
 		if s := c.session(name); s.row.SubagentBeforeList == nil {

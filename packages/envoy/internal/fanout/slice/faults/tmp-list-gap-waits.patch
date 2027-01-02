@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
+--- a/packages/envoy/internal/fanout/slice/core.go
++++ b/packages/envoy/internal/fanout/slice/core.go
+@@ -550,7 +550,6 @@
+ 		c.listRead(s, list, m, work)
+ 		work.open++
+ 		c.rowOwed(s, due{work: work})
+-		c.send(s)
+ 	}
+ 	for _, name := range verdict.BeforeList {
+ 		if s := c.session(name); s.row.SubagentBeforeList == nil {
