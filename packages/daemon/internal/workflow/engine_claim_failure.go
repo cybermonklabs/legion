@@ -117,7 +117,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 }
 
 func (e *Engine) childArchitectFailed(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimFailed) error {
-	run, wanted, err := e.failedChildArchitectRun(ctx, tx, issue, fact.Launch, false)
+	_, wanted, err := e.failedChildArchitectRun(ctx, tx, issue, fact.Launch, false)
 	if err != nil || !wanted {
 		return err
 	}
@@ -139,8 +139,7 @@ func (e *Engine) childArchitectFailed(ctx context.Context, tx pgx.Tx, issue reco
 	if err := e.notice(ctx, tx, issue.Key, failed); err != nil {
 		return err
 	}
-	_, err = e.queueFailedChildArchitect(ctx, tx, issue, run)
-	return err
+	return nil
 }
 
 // ChildArchitectFailureReason tells a parent how the daemon retries a failed child architect.
