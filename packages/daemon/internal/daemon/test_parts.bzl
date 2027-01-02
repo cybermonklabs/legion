@@ -85,6 +85,10 @@ _NEXT_CHANGE_DOORS = [
     "TestEachDoorOfARequestOnMergedWorkStartsOneNextChange",
 ]
 
+_HIDDEN_STOP_ORDERS = [
+    "TestAStopNoticeWithoutASourceEndsWhereTheNamedOneDoes",
+]
+
 _HELD_SHUTDOWN = [
     "TestAPersonsBacklogMoveDeliveredAgainWhileItsReleaseIsHeldEndsTheAgentOnce",
     "TestAStopRowForAClaimTheDaemonNeitherRunsNorStoresFinishesWithoutALauncherCall",
@@ -261,6 +265,7 @@ PART_TESTS = (
     + _HELD_CHILD_START
     + _STOPPED_HELPER_BOUND
     + _NEXT_CHANGE_DOORS
+    + _HIDDEN_STOP_ORDERS
     + _HELD_SHUTDOWN
     + _TREE_STOP
     + _SESSION_PARK_STOP
@@ -556,6 +561,27 @@ def daemon_test_parts(daemon_test_env):
         tags = ["x86_64"],
         tools = ["jj"],
     )
+
+    for name, args in [
+        ("root", ["-test.run", anchored(_HIDDEN_STOP_ORDERS) + "/^root,"]),
+        ("children", ["-test.run", anchored(_HIDDEN_STOP_ORDERS), "-test.skip", anchored(_HIDDEN_STOP_ORDERS) + "/^root,"]),
+    ]:
+        go_test_part(
+            name = "daemon_hidden_stop_orders_" + name + "_test",
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = args,
+            deadline = 60,
+            images = [],
+            services = ["postgres"],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = ["jj"],
+        )
 
     go_test_part(
         name = "daemon_tree_stop_test",
