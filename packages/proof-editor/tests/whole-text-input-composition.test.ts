@@ -49,17 +49,20 @@ function composeOnThePage(
 
 type PagePlace = [globalThis.Node, number];
 
-function readAnUpdate(view: EditorView, edit: () => PagePlace): void {
+function moveThePagesCaret(view: EditorView, node: globalThis.Node, offset: number): void {
   const page = view.dom.ownerDocument;
   const drop = (event: Event) => event.stopImmediatePropagation();
+  page.addEventListener("selectionchange", drop, true);
+  try {
+    page.getSelection()?.collapse(node, offset);
+  } finally {
+    page.removeEventListener("selectionchange", drop, true);
+  }
+}
+
+function readAnUpdate(view: EditorView, edit: () => PagePlace): void {
   withDomGlobals(["getComputedStyle"], () => {
-    const [node, offset] = edit();
-    page.addEventListener("selectionchange", drop, true);
-    try {
-      page.getSelection()?.collapse(node, offset);
-    } finally {
-      page.removeEventListener("selectionchange", drop, true);
-    }
+    moveThePagesCaret(view, ...edit());
     domObserverOf(view).flush();
   });
 }
@@ -243,6 +246,68 @@ test("a composition of Alo over the whole document starts at a caret in one empt
     expect(markedCharacters(sharedDocument(ydoc, view)), "the shared document").toEqual(expected);
   });
 });
+
+const UNREAD_CLICKS: {
+  what: string;
+  spec: string;
+  select: (doc: Node) => Selection;
+}[] = [
+  {
+    what: "the whole document",
+    spec: "Alpha\n\nBravo",
+    select: (doc) => new AllSelection(doc),
+  },
+  {
+    what: "the whole text of a to-do item",
+    spec: "- [ ] Alpha\n\nBravo",
+    select: (doc) => TextSelection.create(doc, before(doc, "Alpha"), before(doc, "Alpha") + 5),
+  },
+];
+
+const INPUTS_WITHOUT_A_KEY: Record<string, (view: EditorView) => void> = {
+  "a composition": (view) => {
+    composeOnThePage(view, "compositionstart");
+    composeOnThePage(view, "compositionupdate", "Zed");
+    readAnUpdate(view, () => atTheCaret(view, "Zed"));
+    composeOnThePage(view, "compositionend", "Zed");
+  },
+  "text with no key before it": (view) => {
+    const event = new window.InputEvent("beforeinput", {
+      bubbles: true,
+      cancelable: true,
+      data: "Zed",
+      inputType: "insertText",
+    });
+    view.dom.dispatchEvent(event);
+    if (!event.defaultPrevented) readAnUpdate(view, () => atTheCaret(view, "Zed"));
+  },
+};
+
+for (const { what, spec, select } of UNREAD_CLICKS) {
+  for (const [how, put] of Object.entries(INPUTS_WITHOUT_A_KEY)) {
+    test(`${how}, after a click ProseMirror has not read, goes to the place of the click and leaves ${what} that was selected before`, async () => {
+      await withMarksEditor(spec, async ({ view, ydoc }) => {
+        view.focus();
+        view.dispatch(view.state.tr.setSelection(select(view.state.doc)));
+        const unread = view.state.selection;
+        const { node, offset } = view.domAtPos(before(view.state.doc, "Bravo") + 5);
+        moveThePagesCaret(view, node, offset);
+        expect(view.state.selection.eq(unread), "ProseMirror has not read the click").toBe(true);
+        put(view);
+        await endOfTask();
+        const expected = charactersOf(
+          [
+            ["AlphaBravo", false],
+            ["Zed", true],
+          ],
+          [typedMark(view)]
+        );
+        expect(markedCharacters(view.state.doc)).toEqual(expected);
+        expect(markedCharacters(sharedDocument(ydoc, view))).toEqual(expected);
+      });
+    });
+  }
+}
 
 function overPha(doc: Node): Selection {
   return TextSelection.create(doc, before(doc, "pha"), before(doc, "pha") + "pha".length);
