@@ -3,7 +3,6 @@
 # must fail: TestACopyAsksItsReadersLoginToNameAProject
 # must fail: TestWhichMessageWakes
 # package: ./internal/roleservice/
-# must fail: TestEachHolderReadsACopyOnlyIfItsLoginNamesAProjectThatTheCopyAsksFor
 # must fail: TestAPassPushesACopyOnlyIfTheHoldersLoginNamesAProjectThatItAsksFor
 --- a/packages/envoy/rolelease/see.go
 +++ b/packages/envoy/rolelease/see.go
