@@ -152,7 +152,7 @@ func assertSpliceIsWhole(t *testing.T, name, markdown string, offsets []BlockOff
 			at++
 		}
 		t.Errorf("%s: Splice of %v differs from the whole render at byte %d:\n splice: %q\n  whole: %q",
-			name, runs, at, excerpt(got, at), excerpt(want, at))
+			name, runs, at, textAround(got, at), textAround(want, at))
 		return true
 	}
 	if !layoutsEqual(gotLayout, wantLayout) || layoutSize(gotLayout) != layoutSize(wantLayout) {
@@ -181,7 +181,7 @@ func changedRuns(blocks int, touched []int) []BlockRun {
 	return runs
 }
 
-func excerpt(text string, at int) string {
+func textAround(text string, at int) string {
 	return text[max(0, at-60):min(len(text), at+60)]
 }
 
