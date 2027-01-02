@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -46,7 +47,7 @@ func TestASuccessorGetsItsPredecessorsDirectMailAndNoCopyOfARoleOfTheService(t *
 		t.Fatal(err)
 	}
 
-	rig.serve(t, onListener(sidesSmall), onService())
+	rig.serve(t, onListener(sidesSmall), placedAt(onService(), rolelease.Place{Number: rig.lastInLog(t), At: time.Now()}))
 	next := rig.register(t, sidesOther, "epoch-1", "INFRA")
 	requireStatus(t, rig.claimRole(t, first, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesRole}), http.StatusOK, "the predecessor's claim at the service")
 	requireStatus(t, rig.claimRole(t, next, "/v1/roles/set", map[string]any{
