@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/githubfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -79,7 +80,7 @@ func (startup *startupState) prepareServices() {
 	broker := newBroker(boot.RecipientsByLookup)
 	startup.stopCount = broker.Count(startup.met, database.Pool)
 	broker.TimeDeliveries(events.NewLiveDelivery(startup.met, clock.Real()))
-	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
+	documentService, documentOrigins := newDocumentService(boot, serverURL, startup.codec, docs.Deps{
 		Store:       database,
 		Events:      broker,
 		Identity:    requestIdentity,
@@ -117,7 +118,7 @@ func (startup *startupState) configureRuntime() {
 	dashboardEntry, people, sessions := startup.dashboardEntry, startup.people, startup.sessions
 	requestIdentity, identityCache, signIn := startup.requestIdentity, startup.identityCache, startup.signIn
 	database, serverURL, documentService := startup.database, startup.serverURL, startup.documentService
-	specForm, broker := startup.specForm, startup.broker
+	broker := startup.broker
 	appCfg, agentStream := startup.appCfg, startup.agentStream
 	fileStore, serviceTokens := startup.fileStore, startup.serviceTokens
 	mergeWindow, met := startup.mergeWindow, startup.met
@@ -169,7 +170,6 @@ func (startup *startupState) configureRuntime() {
 		Requests:       startup.requests,
 		ServerURL:      serverURL,
 		Docs:           documentService,
-		SpecForm:       &specForm,
 		Embedder:       embedder,
 		HedgeEmbedder:  hedge,
 		Events:         broker,
@@ -183,6 +183,8 @@ func (startup *startupState) configureRuntime() {
 		RewriteDefine:  rewriteDefine,
 		AskCompare:     askCompare,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
+
+		DocumentsDepsInput: startup.documentsDeps(),
 	}
 	startup.meaningVectorResidency = searchkit.NewMeaningVectorResidency()
 	searchkit.RegisterMeaningGraphMisses(met, startup.meaningVectorResidency)
@@ -257,7 +259,8 @@ func (startup *startupState) configureRuntime() {
 	startup.shares = shares
 }
 
-func newDocumentService(boot bootConfig, serverURL string, built docs.Deps) (*docs.Service, text.Origins) {
+func newDocumentService(boot bootConfig, serverURL string, codec doctext.Codec, built docs.Deps) (*docs.Service, text.Origins) {
+	built.Text = codec
 	deps := documentDeps(boot, serverURL, built)
 	return docs.New(deps), deps.Origins
 }
@@ -350,6 +353,10 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 
 func dispatchChecks(boot bootConfig) cievents.DispatchChecks {
 	return cievents.DispatchChecks{VerdictAppID: boot.VerdictAppID}
+}
+
+func (state *startupState) documentsDeps() documents.DocumentsDepsInput {
+	return documents.DocumentsDepsInput{SpecForm: &state.specForm, Text: state.documentService.Codec()}
 }
 
 // postsDeps is what the API needs to send comments and messages, and to take the replies to them. A process

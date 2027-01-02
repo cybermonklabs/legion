@@ -72,6 +72,7 @@ go_library(
         "carry_fallback.go",
         "changed_reading.go",
         "code_text.go",
+        "container_children.go",
         "decision_card.go",
         "delimiters.go",
         "directive.go",
@@ -132,6 +133,7 @@ go_library(
         "parse.go",
         "parts_headline.go",
         "path_copy.go",
+        "pieces.go",
         "pointers.go",
         "position.go",
         "prepare_list.go",
@@ -265,6 +267,7 @@ go_test(
         "code_block_lines_agreement_test.go",
         "code_held_lines_test.go",
         "comment_trials_test.go",
+        "container_children_test.go",
         "core_attrs_test.go",
         "core_number_bounds_test.go",
         "counted_stages_hooks_test.go",
@@ -314,6 +317,7 @@ go_test(
         "flanking_test.go",
         "flattened_text_test.go",
         "footnote_referring_test.go",
+        "footnoted_reading_test.go",
         "footnotes_test.go",
         "fragment_test.go",
         "frozen_test.go",
@@ -934,9 +938,17 @@ filegroup(
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
+        "//packages/envoy/internal/dispatch/doctext:__pkg__",
         "//packages/envoy/internal/dispatch/itemblocks:__pkg__",
         "//packages/envoy/internal/dispatch/text:__pkg__",
     ],
+)
+
+# keep
+filegroup(
+    name = "files_testdata_corpus_errors_any_md",
+    srcs = glob(["testdata/corpus-errors/*.md"]),
+    visibility = ["//packages/envoy/internal/dispatch/doctext:__pkg__"],
 )
 
 # keep

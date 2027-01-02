@@ -167,7 +167,6 @@ type longRoles struct {
 	database *store.Store
 	client   *envoybustest.Client
 	issue    string
-	logs     *logtest.Buffer
 	// held resolves every role to one live holder, and unheld to none that lives.
 	held, unheld outbox.Deps
 	claims       *roleresolutiontest.Registry
@@ -183,13 +182,12 @@ func newLongRoles(t *testing.T) *longRoles {
 	}
 	testcleanup.Add(t, func() { envoybustest.Close(t, client) })
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	rig := &longRoles{handler: handler, database: database, client: client, logs: &logtest.Buffer{},
+	rig := &longRoles{handler: handler, database: database, client: client,
 		issue: apitest.CreateInteractionIssue(t, handler, "TEST", "A role past the subject bound", "A spec").Key}
 	rig.held = outbox.Deps{
 		Store: database, Publisher: client, Broker: deps.Events, Listen: database.Pool.Listener,
 		RoleClaims: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{}, KeptLanes: client, Intents: api.ServerBackgroundForTest(served).RelayIntent,
 		Undelivered: api.ServerBackgroundForTest(served).Undelivered,
-		Logger:      slog.New(slog.NewTextHandler(rig.logs, nil)),
 	}
 	rig.unheld = rig.held
 	holders := roleresolution.NewBuckets(client, roleresolution.Windows{})
@@ -357,64 +355,40 @@ func (rig *longRoles) expiries(t *testing.T, event int64) int {
 	return count
 }
 
-// A route bounds no role's name, so a role's subject can be longer than
-// model.MaxRecordedSubjectBytes. Such a role gets its row and its copy, its subject alone stays out of
-// the published_destinations of a person's event, and nothing waits behind it: a repeat of the batch
-// gives the holder no second copy, the owner's next event goes out, and the notice that its kept copy
-// expired is passed over and leaves the next role's notice handled. Such a copy is kept only while a
-// claim of the role stands.
-func TestARolePastTheSubjectBoundGetsItsCopyAndHoldsNothingBack(t *testing.T) {
+// A route bounds no role's name. A role of 3,000 bytes gets its row and its copy, the event records its
+// subject, and nothing waits behind it: a repeat of the batch gives the holder no second copy, the
+// owner's next event goes out, and the notice that its kept copy expired is passed over and leaves the
+// next role's notice handled. Such a copy is kept only while a claim of the role stands.
+func TestALongRoleGetsItsCopyAndHoldsNothingBack(t *testing.T) {
 	t.Parallel()
 	rig := newLongRoles(t)
 	holder := contracts.LegacyAgentSubject("role-holder")
-	for _, tc := range []struct {
-		name     string
-		bytes    int
-		recorded bool
-	}{
-		{"a role whose subject is at the bound", model.MaxRecordedSubjectBytes - len(subjectnamestest.RoleTopic("")), true},
-		{"a role whose subject is a byte past it", model.MaxRecordedSubjectBytes - len(subjectnamestest.RoleTopic("")) + 1, false},
-		{"a role of 3,000 bytes", 3000, false},
-	} {
-		role := apitest.RandText(tc.bytes)
-		subject := subjectnamestest.RoleTopic(role)
-		rig.routeTo(t, role)
-		event := rig.Comment(t)
-		if reason := recordedReasonOf(t, rig.database, event, model.RecipientKindRole, role); reason != model.RecipientReasonRoute {
-			t.Errorf("%s: the comment's event records the role with the reason %q, want %q", tc.name, reason, model.RecipientReasonRoute)
-		}
-		rig.Publish(t, rig.held, event)
-		if copies := rig.Copies(t, holder, event); len(copies) != 1 {
-			t.Errorf("%s: the holder has %d copies of the comment's event, want one", tc.name, len(copies))
-		}
-		if reached, _ := rig.Recorded(t, event, subject); reached != tc.recorded {
-			t.Errorf("%s: the comment's event records the role's subject: %t, want %t", tc.name, reached, tc.recorded)
-		}
-		warnings := leftOutWarnings(rig.logs, event)
-		if tc.recorded {
-			if len(warnings) != 0 {
-				t.Errorf("%s: the log names the recorded subject left out: %.300q", tc.name, warnings)
-			}
-			continue
-		}
-		if len(warnings) != 1 || !strings.Contains(warnings[0], "reason="+model.RecipientReasonRoute) ||
-			!strings.Contains(warnings[0], "bytes="+strconv.Itoa(len(subject))) || strings.Contains(warnings[0], role[:64]) {
-			t.Errorf("%s: the log holds the warnings %.600q, want one that gives the reason and the length and not the name", tc.name, warnings)
-		}
+	role := apitest.RandText(3000)
+	rig.routeTo(t, role)
+	event := rig.Comment(t)
+	if reason := recordedReasonOf(t, rig.database, event, model.RecipientKindRole, role); reason != model.RecipientReasonRoute {
+		t.Errorf("the comment's event records the role with the reason %q, want %q", reason, model.RecipientReasonRoute)
+	}
+	rig.Publish(t, rig.held, event)
+	if copies := rig.Copies(t, holder, event); len(copies) != 1 {
+		t.Errorf("the holder has %d copies of the comment's event, want one", len(copies))
+	}
+	if reached, _ := rig.Recorded(t, event, subjectnamestest.RoleTopic(role)); !reached {
+		t.Error("the comment's event does not record the role's subject")
+	}
 
-		// A process that dies between the stream's answers and its record leaves the event as it was
-		// read, and the next one sends every copy again.
-		if _, err := rig.database.Pool.Exec(t.Context(), `
-			update event_delivery_state set published_at = null, next_attempt_at = null, published_destinations = '{}' where id = $1
-		`, event); err != nil {
-			t.Fatalf("leave the event as a batch that never recorded it: %v", err)
-		}
-		next := rig.Comment(t)
-		rig.Publish(t, rig.held, event, next)
-		for _, sent := range []int64{event, next} {
-			if copies := rig.Copies(t, holder, sent); len(copies) != 1 {
-				t.Errorf("%s: after the repeated batch the holder has %d copies of event %d, want one", tc.name, len(copies), sent)
-			}
+	// A process that dies between the stream's answers and its record leaves the event as it was
+	// read, and the next one sends every copy again.
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		update event_delivery_state set published_at = null, next_attempt_at = null, published_destinations = '{}' where id = $1
+	`, event); err != nil {
+		t.Fatalf("leave the event as a batch that never recorded it: %v", err)
+	}
+	next := rig.Comment(t)
+	rig.Publish(t, rig.held, event, next)
+	for _, sent := range []int64{event, next} {
+		if copies := rig.Copies(t, holder, sent); len(copies) != 1 {
+			t.Errorf("after the repeated batch the holder has %d copies of event %d, want one", len(copies), sent)
 		}
 	}
 
@@ -423,8 +397,10 @@ func TestARolePastTheSubjectBoundGetsItsCopyAndHoldsNothingBack(t *testing.T) {
 	rig.routeTo(t, long)
 	persons, agents := rig.Comment(t), rig.childAdded(t)
 	rig.Publish(t, rig.unheld, persons, agents)
-	if reached, _ := rig.Recorded(t, agents, subjectnamestest.RoleTopic(long)); !reached {
-		t.Error("the agent's event, which the bounded index does not hold, does not record the role's subject")
+	for _, event := range []int64{persons, agents} {
+		if reached, _ := rig.Recorded(t, event, subjectnamestest.RoleTopic(long)); !reached {
+			t.Errorf("event %d, whose copy is kept, does not record the role's subject", event)
+		}
 	}
 	rig.expireKeptCopy(t, long, persons)
 	rig.expireKeptCopy(t, long, agents)

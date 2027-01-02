@@ -69,6 +69,10 @@ var subcommands = []subcommand{
 		return lensKindAdd(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "stored-order", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+		if _, err := commandDocumentCodec(env); err != nil {
+			fmt.Fprintf(stdout, "stored-order: %v\n", err)
+			return 1
+		}
 		return storedOrder(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
 	{name: "load-card-corpus", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
@@ -189,12 +193,18 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 	version := flags.Int("version", 0, "the version of the API whose public document alone to write or check: 1 or 2; every document of this build where it is left out")
 	out := flags.String("out", "", "write the --version document to this path instead of its entries (- for stdout); with --check, compare this file")
 	check := flags.Bool("check", false, "compare committed entries with a fresh render, write nothing, and exit 1 on a difference")
+	against := flags.String("against", "", "compare the document in this file, the base's, with the head's in the file named after it, or with a fresh render of the same version; write nothing, exit 1 on a difference and 2 where they cannot be compared")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
 	switch {
+	case *against != "" && (*version != 0 || *out != "" || *check || flags.NArg() > 1):
+		fmt.Fprintln(stderr, "openapi: --against takes the base document and at most the head document, and no other flag")
+		return 2
+	case *against != "":
+		return compareOpenAPIDocuments(*against, flags.Args(), stdout, stderr)
 	case flags.NArg() > 0:
-		fmt.Fprintf(stderr, "openapi: unexpected argument %q; the flags are --version, --out and --check\n", flags.Arg(0))
+		fmt.Fprintf(stderr, "openapi: unexpected argument %q; the flags are --version, --out, --check and --against\n", flags.Arg(0))
 		return 2
 	case *version != 0 && *version != 1 && *version != 2:
 		fmt.Fprintf(stderr, "openapi: --version %d: the API's versions are 1 and 2\n", *version)
@@ -203,7 +213,7 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "openapi: --out names one file: name the version of its document with --version 1 or 2")
 		return 2
 	}
-	files, err := api.RenderOpenAPI()
+	files, err := app.RenderOpenAPI()
 	if err != nil {
 		fmt.Fprintf(stderr, "openapi: %v\n", err)
 		return 1

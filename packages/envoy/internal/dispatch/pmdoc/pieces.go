@@ -1,0 +1,374 @@
+package pmdoc
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/yuin/goldmark/ast"
+	extensionast "github.com/yuin/goldmark/extension/ast"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+)
+
+// PieceForm says how ReadPiece and WritePiece take a piece of Markdown. Stored is a text that
+// Dispatch stored before, and not one that somebody sends now. Whole is a whole document, and Opens
+// a piece that starts at the first byte of one. Parent is the type of the block that the piece stands
+// in, or empty. Footnotes are the labels that the document defines outside the piece.
+type PieceForm struct {
+	Stored, Whole, Opens bool
+	Parent               string
+	Footnotes            []string
+}
+
+// PieceReading is what ReadPiece reads in a piece. Starts holds the byte of the given Markdown where
+// each of Blocks starts, or -1 for a block that no byte stands for. Open says that the last
+// construct is not closed in the piece, and Links that the piece held a link definition. Elements,
+// Nodes and Cells are what the size limits count.
+//
+// A refused piece that Dispatch stored keeps the blocks that can be read without the refused ones,
+// so that a caller can count the tasks of a document that the schema refuses.
+type PieceReading struct {
+	Blocks                 []*Node
+	Starts                 []int
+	Open, Links            bool
+	Elements, Nodes, Cells int
+	Source                 []SourceBlock
+	Refused                error
+}
+
+// PieceWriting is what WritePiece writes. Starts holds the byte of Markdown where each block starts.
+// Where Markdown reads back otherwise, or cannot be read back, Same is false and Refused says why
+// (ErrMisreadRendering, ErrRenderingRefused), beside the text. Any other refusal has no text.
+type PieceWriting struct {
+	Markdown string
+	Starts   []int
+	Offsets  []BlockOffset
+	Same     bool
+	Refused  error
+}
+
+// ReadPiece reads a piece of Markdown. A block has an id only where the Markdown carries one. It makes
+// none of the checks that need the live document: whether an id stands there twice (RepeatedBlockID),
+// and whether the write makes an element that this build may not create (RefuseUncreatable).
+func ReadPiece(markdown string, form PieceForm) PieceReading {
+	read := form.read(markdown)
+	if read.Refused != nil {
+		return read
+	}
+	referred := form.labelsBeside(read.Blocks)
+	if len(referred) == 0 || !strings.Contains(markdown, "[^") {
+		return read
+	}
+	referring := form.read(WithStandInDefinitions(markdown, referred))
+	if referring.Refused != nil {
+		return read
+	}
+	kept, ok := withoutStandIns(documentOf(referring.Blocks), referred)
+	if !ok || !sameButReferences(read.Blocks, kept.Children) {
+		return read
+	}
+	added := form.read(WithStandInDefinitions("", referred))
+	read.Blocks = kept.Children
+	read.Elements = referring.Elements - added.Elements
+	read.Nodes = referring.Nodes - added.Nodes
+	read.Cells = referring.Cells - added.Cells
+	return read
+}
+
+func (form PieceForm) labelsBeside(blocks []*Node) []string {
+	if len(form.Footnotes) == 0 {
+		return nil
+	}
+	held := map[string]bool{}
+	for _, label := range FootnoteDefinitionLabels(documentOf(blocks)) {
+		held[FootnoteLabelKey(label)] = true
+	}
+	var beside []string
+	for _, label := range form.Footnotes {
+		if key := FootnoteLabelKey(label); !held[key] {
+			held[key] = true
+			beside = append(beside, label)
+		}
+	}
+	return beside
+}
+
+func documentOf(blocks []*Node) *Node { return &Node{Type: "doc", Children: blocks} }
+
+func (form PieceForm) atDocumentStart() bool { return form.Whole || form.Opens }
+
+func (form PieceForm) leading() leadingMark {
+	if form.Whole || form.Stored && form.Opens {
+		return dropLeadingMark
+	}
+	return keepLeadingMark
+}
+
+func (form PieceForm) budget() *WriteBudget {
+	if form.Stored {
+		return countingBudget()
+	}
+	return NewWriteBudget()
+}
+
+func (form PieceForm) read(markdown string) PieceReading {
+	var read PieceReading
+	var definitions linkDefinitions
+	reader, given, budget := blockReader, markdown, form.budget()
+	if !form.Stored {
+		reader, given = writtenReader, LineFeeds(markdown)
+		reader.definitions = &definitions
+	}
+	doc, err := parseMarkdown(reader, given, fromStart, form.leading(), form.atDocumentStart(), form.Parent, budget,
+		func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets) {
+			at := storedOffsets(markdown, given, 0, offsets)
+			read.Starts = sourceStarts(doc, root, rest)
+			for index, start := range read.Starts {
+				read.Starts[index] = at(start)
+			}
+			read.Source = sourceBlocks(doc, typedSpans(root), storedOffsets(markdown, given, rest, offsets))
+			read.Open = form.reachesPast(root, rest == 0 && form.opensFrontmatter(source))
+		})
+	if err == nil && !form.Stored {
+		if err = writtenContentError(doc); err == nil {
+			doc = settledWithoutDefinitions(doc, definitions.found)
+		}
+	}
+	counts := countsOf(budget)
+	read.Elements, read.Nodes, read.Cells = counts.elements, counts.nodes, counts.cells
+	read.Links = definitions.found
+	if form.Stored && (err != nil || strings.Contains(markdown, "\r")) {
+		read.Source = form.storedSource(markdown)
+	}
+	if err != nil {
+		read.Refused, read.Starts = err, nil
+		form.readRefused(markdown, &read)
+		return read
+	}
+	read.Blocks = doc.Children
+	return read
+}
+
+func (form PieceForm) storedSource(markdown string) []SourceBlock {
+	normalized := LineFeeds(markdown)
+	var blocks []SourceBlock
+	_, err := parseMarkdown(storedVersionReader, normalized, fromStart, form.leading(), form.atDocumentStart(), form.Parent, readBackBudget(),
+		func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
+			blocks = sourceBlocks(doc, typedSpans(root), storedOffsets(markdown, normalized, rest, offsets))
+		})
+	if err != nil {
+		return nil
+	}
+	return blocks
+}
+
+func (form PieceForm) opensFrontmatter(source []byte) bool {
+	if !form.atDocumentStart() {
+		return false
+	}
+	_, _, unclosed := parseFrontmatterBlock(source)
+	return unclosed
+}
+
+func (form PieceForm) reachesPast(root ast.Node, frontmatter bool) bool {
+	if form.Whole {
+		return false
+	}
+	if frontmatter {
+		return true
+	}
+	for block := root.LastChild(); block != nil && block.Type() == ast.TypeBlock; block = block.LastChild() {
+		switch block := block.(type) {
+		case *typedDirective:
+			if block.Closed {
+				return false
+			}
+			return true
+		case *ast.FencedCodeBlock:
+			_, closed := block.Attribute(fenceClosedAttr)
+			return !closed
+		}
+	}
+	return false
+}
+
+func (form PieceForm) readRefused(markdown string, read *PieceReading) {
+	if form.Whole && !form.Stored {
+		return
+	}
+	normalized := LineFeeds(markdown)
+	unmarked, mark := normalized, 0
+	if form.leading() == dropLeadingMark {
+		unmarked, mark = text.WithoutLeadingMark(normalized)
+	}
+	source := []byte(nulAsReplacement(unmarked))
+	loneCRsAsLineFeeds(source)
+	var front *Node
+	rest, unclosed := 0, false
+	if form.atDocumentStart() {
+		front, rest, unclosed = parseFrontmatterBlock(source)
+	}
+	root, err := refusedBlocksOf(source[rest:], unclosed, form.budget())
+	if err != nil {
+		read.Open = !form.Whole && unclosed
+		return
+	}
+	read.Open = form.reachesPast(root, unclosed)
+	if !form.Stored {
+		return
+	}
+	for block := root.FirstChild(); block != nil; block = block.NextSibling() {
+		if block.Kind() == ast.KindLinkReferenceDefinition {
+			read.Links = true
+		}
+	}
+	at := storedOffsets(markdown, normalized, rest, markdownOffsets{mark: mark, nuls: replacementsIn(unmarked)})
+	if front != nil {
+		read.Blocks, read.Starts = append(read.Blocks, front), append(read.Starts, mark)
+	}
+	labels := footnoteLabels(root)
+	for block := root.FirstChild(); block != nil; block = block.NextSibling() {
+		start := sourceStart(block)
+		if start >= 0 {
+			start = at(start)
+		}
+		for _, node := range readableBlocks(block, source[rest:], labels) {
+			read.Blocks, read.Starts = append(read.Blocks, node), append(read.Starts, start)
+		}
+	}
+}
+
+func refusedBlocksOf(source []byte, unclosedFrontmatter bool, budget *WriteBudget) (root ast.Node, err error) {
+	defer recoverPanic(&root, &err, "reading the blocks of a refused text")
+	root, _, _, err = blockReader.read(source, unclosedFrontmatter, budget, 0)
+	return root, err
+}
+
+func readableBlocks(block ast.Node, source []byte, labels map[int]string) []*Node {
+	if node := readableBlock(block, source, labels); node != nil {
+		return []*Node{node}
+	}
+	var inside []*Node
+	switch block.(type) {
+	case *ast.List, *ast.ListItem, *ast.Blockquote, *extensionast.Footnote, *typedDirective:
+		for child := block.FirstChild(); child != nil; child = child.NextSibling() {
+			inside = append(inside, readableBlocks(child, source, labels)...)
+		}
+	}
+	switch block := block.(type) {
+	case *ast.List:
+		return []*Node{{Type: blockType(block), Children: inside}}
+	case *ast.ListItem:
+		attrs := tightListItemCore
+		if checkbox := taskCheckbox(block); checkbox != nil {
+			attrs.Checked = Some(checkbox.IsChecked)
+		}
+		return []*Node{{Type: blockType(block), Attrs: Attrs{Core: attrs}, Children: inside}}
+	}
+	return inside
+}
+
+func readableBlock(block ast.Node, source []byte, labels map[int]string) (node *Node) {
+	var err error
+	defer func() {
+		if err != nil {
+			node = nil
+		}
+	}()
+	defer recoverPanic(&node, &err, "reading a block of a refused text")
+	if node, err = convert(block, source, 1, labels); err != nil {
+		return nil
+	}
+	sortNodeMarks(node)
+	err = validateNode(node, 1)
+	return node
+}
+
+// WritePiece writes blocks as form says. before holds the lists right before blocks, which decide
+// the marker of a list that blocks start with. They are not written.
+func WritePiece(blocks, before []*Node, form PieceForm) PieceWriting {
+	doc := documentOf(blocks)
+	if !form.Whole && len(blocks) == 0 {
+		return PieceWriting{Same: true}
+	}
+	if err := validateWithin(doc, form.Parent); err != nil {
+		return PieceWriting{Refused: err}
+	}
+	if !form.Whole && holdsOnlyAnEmptyParagraph(doc) {
+		return PieceWriting{Starts: []int{0}, Same: true}
+	}
+	lead := form.standInsBefore(before)
+	around := slices.Concat(lead, blocks, form.standInDefinitions(blocks))
+	r, err := renderDocument(documentOf(around), maxSpanCells, false, true)
+	if err != nil {
+		return PieceWriting{Refused: err}
+	}
+	written := r.b.String()
+	from := r.layout.start(len(lead))
+	markdown := written[from:min(int(r.layout.ends[len(lead)+len(blocks)-1])+1, len(written))]
+	writing := PieceWriting{Markdown: markdown, Starts: make([]int, len(blocks)), Offsets: r.blockOffsets}
+	for index := range blocks {
+		writing.Starts[index] = r.layout.start(len(lead)+index) - from
+	}
+	for index := range writing.Offsets {
+		writing.Offsets[index].From -= from
+		writing.Offsets[index].To -= from
+	}
+	writing.Refused = form.misreadOf(doc, markdown)
+	writing.Same = writing.Refused == nil
+	return writing
+}
+
+func (form PieceForm) misreadOf(doc *Node, markdown string) error {
+	var kept *WrittenReadBack
+	if !form.Whole {
+		form.Stored = true
+		back := ReadPiece(markdown, form)
+		kept = &WrittenReadBack{Markdown: markdown, Tree: documentOf(back.Blocks), refused: back.Refused, schema: ServedSchema()}
+	}
+	reading, refused, err := storedMisread(doc, markdown, kept)
+	switch {
+	case err != nil:
+		return err
+	case refused != nil:
+		return fmt.Errorf("%w: %w", ErrRenderingRefused, refused)
+	}
+	if found := reading.misread(); found.reason != "" {
+		return fmt.Errorf("%w (%s)", ErrMisreadRendering, found.reason)
+	}
+	return nil
+}
+
+func standInParagraph() *Node {
+	return &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: standInDefinitionText}}}
+}
+
+func (form PieceForm) standInsBefore(before []*Node) []*Node {
+	if form.atDocumentStart() {
+		return nil
+	}
+	stands := []*Node{standInParagraph()}
+	for _, block := range before {
+		stand := standInParagraph()
+		switch {
+		case isList(block):
+			item := &Node{Type: "list_item", Attrs: Attrs{Core: tightListItemCore}, Children: []*Node{stand}}
+			stand = &Node{Type: block.Type, Attrs: Attrs{Core: block.Attrs.Core}, Children: []*Node{item}}
+		case markerClass(block) == blockEmptyParagraph:
+			stand = &Node{Type: "paragraph"}
+		}
+		stands = append(stands, stand)
+	}
+	return stands
+}
+
+func (form PieceForm) standInDefinitions(blocks []*Node) []*Node {
+	var stands []*Node
+	for _, label := range form.labelsBeside(blocks) {
+		stands = append(stands, &Node{
+			Type: "footnote_definition", Attrs: Attrs{Core: FootnoteAttrs{Label: Some(label)}}, Children: []*Node{standInParagraph()},
+		})
+	}
+	return stands
+}

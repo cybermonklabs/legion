@@ -8,6 +8,7 @@ depends_on:
   dispatch-asks: build
   dispatch-asks-rows: build
   dispatch-docs: build
+  dispatch-doctext: build
   dispatch-duty: build
   dispatch-graph: build
   dispatch-issues: build
@@ -31,6 +32,10 @@ paths:
   - packages/envoy/cmd/dispatch/settings_text_trees.go
   - packages/envoy/cmd/dispatch/settings_text_trees_test.go
   - packages/envoy/cmd/dispatch/boot_config_documents.go
+  - packages/envoy/cmd/dispatch/document_codec.go
+  - packages/envoy/cmd/dispatch/document_codec_test.go
+  - packages/envoy/cmd/dispatch/settings_editor_code.go
+  - packages/envoy/cmd/dispatch/settings_editor_code_test.go
   - packages/envoy/cmd/dispatch/settings_documents.go
   - packages/envoy/cmd/dispatch/settings_documents_test.go
   - packages/envoy/internal/dispatch/api/documents/deps_documents.go
@@ -44,6 +49,7 @@ paths:
   - packages/envoy/dispatchwire/documents
   - packages/envoy/internal/dispatch/api/apitest/module_documents.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_documents.go
+  - packages/envoy/internal/dispatch/api/apitest/routedrives/module_documents.go
   - packages/envoy/internal/dispatch/api/testdata/issue_key_census/documents.txt
   - packages/envoy/internal/dispatch/api/tests/sight/module_documents_test.go
   - packages/envoy/internal/dispatch/api/tests/documents/module_documents_test.go
