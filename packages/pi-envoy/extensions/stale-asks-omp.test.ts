@@ -95,50 +95,6 @@ export default function yieldTool(pi) {
   }
 );
 
-test.skipIf(skipped)(
-  "(f) a session that answered ready_for_update makes no stop read or continuation until its next run",
-  async () => {
-    const updateAnsweredModule = path.resolve(
-      import.meta.dir,
-      "../../pi-shared/src/update-answered.ts"
-    );
-    const marker = `import { markUpdateAnswered } from ${JSON.stringify(updateAnsweredModule)};
-export default function updateMarker(pi) {
-  pi.registerTool({
-    name: "mark_update",
-    label: "mark_update",
-    description: "Record that this session answered ready_for_update",
-    parameters: pi.zod.object({}),
-    execute: async (_id, _params, _signal, _onUpdate, context) => {
-      markUpdateAnswered(context.sessionManager.getSessionId());
-      return { content: [{ type: "text", text: "Marked." }] };
-    },
-  });
-}
-`;
-    const session = await staleSession(binary(), {
-      extension: marker,
-      reply: (step, turn) =>
-        step === 1 && turn === 0
-          ? [{ type: "tool_use", name: "mark_update", input: {} }]
-          : undefined,
-    });
-    session.state.asOf = T;
-
-    await session.prompt("Ready for update.");
-    const marked = session.stepOf(1);
-    expect(marked.turns.map(isReminder)).toEqual([false, false]);
-    expect(marked.stop).toEqual([]);
-
-    await session.prompt("Next turn.");
-    const next = session.stepOf(2);
-    expect(next.stop).toHaveLength(1);
-    expect(reminderOf(next.turns)).toContain("1d 1h · question");
-
-    await session.end();
-  }
-);
-
 // If this test fails because it is brittle, delete it.
 test.skipIf(skipped)(
   "(g) a turn-start read that hangs or gets a 503 holds no turn end, a stop read that does is cut at its deadline, and neither touches the ledger",

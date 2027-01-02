@@ -9,7 +9,6 @@ import {
 } from "@legion/envoy-client/test/harness-scheduler";
 import { type Arrival, createListenerModel } from "@legion/envoy-client/test/listener-model";
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
-import { hasUpdateAnswered, markUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { recordEnvoySession, resolveEnvoySession } from "../src/envoy-session";
 import type { EnvoyModule } from "../test/envoy-module";
@@ -51,7 +50,7 @@ const refusal = (attempt: () => unknown): string => {
 };
 
 describe("the process seam", () => {
-  test("each simulated process keeps its own plugin interface, session records, stale asks and answered updates, apart from the others and from code outside every process", async () => {
+  test("each simulated process keeps its own plugin interface, session records and stale asks, apart from the others and from code outside every process", async () => {
     const processes = useSimProcesses(createListenerModel(), entry, { seed: 1 });
     const one = processes.start("one");
     const two = processes.start("two");
@@ -67,7 +66,6 @@ describe("the process seam", () => {
         hostRoster: () => [],
         owner: {},
       });
-      markUpdateAnswered("ses_one");
       globals[staleAsks] = marker;
     });
     const read = async () => ({
@@ -80,7 +78,6 @@ describe("the process seam", () => {
             | undefined
         )?.owners.size ?? 0,
       resolver: globals[Symbol.for("legion.pi-envoy.envoy-session.main-thread")] !== undefined,
-      answered: hasUpdateAnswered("ses_one"),
       staleAsks: globals[staleAsks] === marker,
     });
     const { scheduler } = processes;
@@ -89,7 +86,6 @@ describe("the process seam", () => {
       child: "",
       owners: 0,
       resolver: false,
-      answered: false,
       staleAsks: false,
     };
 
@@ -103,7 +99,6 @@ describe("the process seam", () => {
         child: "ses_one",
         owners: 1,
         resolver: true,
-        answered: true,
         staleAsks: true,
       },
       two: untouched,

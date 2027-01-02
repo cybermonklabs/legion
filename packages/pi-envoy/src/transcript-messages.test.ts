@@ -83,7 +83,6 @@ for (const [customType, origin] of [
   ["memory-recall", "Oh My Pi memory"],
   ["todo-error-reminder", "Oh My Pi todo error reminder"],
   ["tool-command-mount-notice", "Oh My Pi tool command mount notice"],
-  ["legion-cyber-policy-retry", "Legion cyber policy retry"],
 ] as const) {
   test(`a ${customType} row names its known sender, not a plug-in or hook`, () => {
     const projected = transcriptMessage({

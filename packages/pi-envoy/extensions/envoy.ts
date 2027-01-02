@@ -929,13 +929,7 @@ class SessionLeftError extends Error {}
 
 class RegistrationError extends Error {}
 
-class InboundError extends Error {
-  readonly decided: boolean;
-  constructor(message: string, decided: boolean, options?: ErrorOptions) {
-    super(message, options);
-    this.decided = decided;
-  }
-}
+class InboundError extends Error {}
 
 class RecordsUnavailableError extends LoggableError {}
 
@@ -10665,10 +10659,8 @@ function installReconcile(
     readonly registeredSince?: number;
   }
 
-  const reconcile = (context: SessionContext, cause: PassCause = {}): Promise<boolean> =>
-    registrationState.passes
-      .run((handle) => reconcileNow(context, cause, handle))
-      .then((decided) => decided ?? false);
+  const reconcile = (context: SessionContext, cause: PassCause = {}): Promise<void> =>
+    registrationState.passes.run((handle) => reconcileNow(context, cause, handle));
 
   later.pathMoved = async (context) => {
     await reconcile(context, { heartbeat: true });
@@ -10678,8 +10670,8 @@ function installReconcile(
     context: SessionContext,
     cause: PassCause,
     handle: TaskHandle
-  ): Promise<boolean> => {
-    if (vars.shuttingDown) return false;
+  ): Promise<void> => {
+    if (vars.shuttingDown) return;
     const host = context.sessionManager.getSessionId();
     noteMove(host);
     if (vars.sessionID !== host) restoreLocalSessionState(context);
@@ -10804,7 +10796,6 @@ function installReconcile(
     const moved = await registrationState.roleMoves.run((move) =>
       settleRole(context, host, cause, registration === undefined, move)
     );
-    const decided = moved?.decided ?? false;
     handle.check();
     await settleRoleTopics(
       handle,
@@ -10827,9 +10818,8 @@ function installReconcile(
       );
     }
     if (failureText !== undefined) {
-      throw new InboundError(failureText, decided, { cause: inboundFailure });
+      throw new InboundError(failureText, { cause: inboundFailure });
     }
-    return decided;
   };
 
   let unsettledPredecessor:
