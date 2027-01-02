@@ -8,6 +8,5 @@ func init() {
 	apirefusal.Forwards(
 		(*Server).WriteStatusChangeRefusal,
 		(*Server).RefuseStatusChangeKey,
-		(*Server).RefusePriorityWrite,
 	)
 }

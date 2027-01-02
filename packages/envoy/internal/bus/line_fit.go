@@ -28,6 +28,11 @@ func (c *Client) lineFits(msg *nats.Msg, reply replyShape) error {
 	return protocolLineFits(msg.Subject, replyBytes, total-len(msg.Data), total)
 }
 
+func requestLineFits(request *nats.Msg) error {
+	total := MessageBytes(request)
+	return protocolLineFits(request.Subject, len(request.Reply), total-len(request.Data), total)
+}
+
 func inboxPrefixBytes(prefix string) int {
 	if prefix == "" {
 		return len(nats.InboxPrefix) - len(".")

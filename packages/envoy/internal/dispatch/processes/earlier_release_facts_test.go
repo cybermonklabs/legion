@@ -45,7 +45,7 @@ func TestTheDatabaseKeepsWhatAnEarlierReleaseReadsOfEachProcess(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `
 		with registered as (
 			insert into server_processes (instance, commit, signing_keys, owner_lock_protocol, legion_state_intake)
-			values (gen_random_uuid(), 'earlier', $1, $2, $3)
+			values (gen_random_uuid(), 'earlier', $1, $2, 1)
 			on conflict (instance) do update set heartbeat_at = now()
 			returning instance
 		), recording as (
@@ -57,7 +57,7 @@ func TestTheDatabaseKeepsWhatAnEarlierReleaseReadsOfEachProcess(t *testing.T) {
 			select instance from registered
 			on conflict (instance) do nothing
 		)
-		select instance::text from registered`, fingerprints(t, "K0"), store.OwnerLockProtocol, LegionStateIntake).Scan(&earlier); err != nil {
+		select instance::text from registered`, fingerprints(t, "K0"), store.OwnerLockProtocol).Scan(&earlier); err != nil {
 		t.Fatalf("register a process as an earlier release does: %v", err)
 	}
 	want("beside a process of an earlier release", 3)

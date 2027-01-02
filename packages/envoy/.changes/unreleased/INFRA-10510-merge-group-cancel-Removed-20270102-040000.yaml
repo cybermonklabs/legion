@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  Dispatch no longer cancels the CI runs of a merge group that GitHub's merge queue replaced or removed. These four settings are gone: `DISPATCH_MERGE_GROUP_CANCELS`, `DISPATCH_CANCEL_APP_CLIENT_ID`, `DISPATCH_CANCEL_APP_ID` and `DISPATCH_CANCEL_APP_PEM_B64`. So are the inputs `mergeGroupCancels`, `cancelAppClientId`, `cancelAppId`, `cancelAppPrivateKeySecretName` and `cancelAppPrivateKeySecretKey` of `gcp:Dispatch`. Take the five inputs out of your Pulumi program before you move to this version: a program that still sets one does not compile. Dispatch starts where one of the four settings is still set and does not read it; `envoy-dispatch config check` reports it as `unknown`. The merge window still takes GitHub's `merge_group` events. The metric `envoy_dispatch_delivery_unapplied_total` has no part `merge_group` any more, and the GitHub call counts have no caller `merge_group_cancel`. The tables `merge_group_cancel_events`, `merge_group_cancel_runs` and `merge_group_cancel_calls` stay, and this version does not write to them.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-10510

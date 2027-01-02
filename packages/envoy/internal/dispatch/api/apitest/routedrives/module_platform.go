@@ -9,8 +9,6 @@ import (
 )
 
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
-	"GET /api/v1/request-keys/{key}/received": {Target: "/api/v1/request-keys/drive-upload/received",
-		FromMemory: "it answers this process's count of a body its keyed layer reads now", Status: http.StatusNotFound},
 	"GET /api/v2/request-keys/{key}/received": {Target: "/api/v2/request-keys/drive-upload/received",
 		FromMemory: "it answers this process's count of a body its keyed layer reads now", Status: http.StatusNotFound},
 	"GET /api/v2/me/push": {Target: "/api/v2/me/push", Status: http.StatusForbidden,

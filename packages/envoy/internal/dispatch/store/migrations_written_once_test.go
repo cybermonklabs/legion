@@ -91,6 +91,7 @@ var writtenAgain = map[string]string{
 	"function issue_facts_row_security_stamp":                        "the release that made it stores a name that is no issue without a mark, and a later one marks it",
 	"function issue_blocker_deliveries":                              "the later one gives the same answers with the text of the shared merge walk, and the function only reads",
 	"function issue_filings_row_security_stamp":                      "the release that made it stores a name that is no issue without a mark, and a later one marks it",
+	"function check_states_owe_project":                              "both mark the same issues, and the later one only searches their links first",
 	"function check_results_row_security_propagate":                  "the first one knows check_result_supersessions without its key columns, and would refuse every change of a result's keys if it wrote them",
 	"function check_states_owe_merge_basis":                          "the first one owes no issue whose stored task inputs all attest, and each mark that it gives the later one gives too",
 	"function user_agent_comment_thread_dismissed_clear":             "the first one does the same while no message is mirrored, and the later one stands before the bridge mirrors any",
@@ -101,7 +102,7 @@ var writtenAgain = map[string]string{
 	"function dispatch_session_reader_person":                        "the first one gives a session no reader, and a row that it stamped stays closed to a limited person",
 	"function dispatch_session_hidden":                               "no row keeps what the first one answered, and only for a limited member does the later one hide more",
 	"function dispatch_role_for_build":                               "the release that made it answers its own servers by the first form",
-	"function dispatch_stamp_search_record":                          "the first one leaves a search that read an issue key directly to the readers of every project, and 20270101164657 stamps each such record again",
+	"function dispatch_stamp_search_record":                          "the first one leaves a search that read an issue key directly to the readers of every project, and 20270101164657 stamps each such record again; the second one leaves a search with the shape references to them, and no release before 20270102041500 writes one",
 	"function search_coverage_artifact_versions_refresh":             "the first one goes on writing the older counts once search upkeep has switched, and nothing reads those from then on",
 	"function search_upkeep_off":                                     "the later one does nothing, because no process without the search upkeep starts any more, and neither gives a row its keys",
 	"function search_document_text":                                  "the first one leaves part of an ask in the text that search indexes, and a stored item takes the later one when its text is next saved",
@@ -132,6 +133,7 @@ var writtenAgainBy = map[string]string{
 	"20270101235057_search_records_policies.up.sql":         "the first forms hide from a restricted reader its own search without a project filter, whose opened hit the server's rule records, and no row keeps what a policy answered",
 	"20270102024831_visibility_switch_linked_wakes.up.sql":  "the first forms give a row no keys of a row policy, and the later ones only add a wake at each switch of a project's visibility",
 	"20270101185000_event_delivery_state_only.up.sql":       "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
+	"20270102065900_user_threads_muted.up.sql":              "the first forms know no mute, and a row that the release before writes by them keeps muted false, the column's default, which is what that release means",
 }
 
 // writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.

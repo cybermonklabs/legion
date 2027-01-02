@@ -392,6 +392,9 @@ func importPaths(ctx context.Context, r *gitx.Repo, byPath map[string]gitx.Entry
 	if err != nil || newImport == "" {
 		return "", "", err
 	}
+	if newImport == oldImport && path.Base(source) == path.Base(destination) {
+		return "", "", nil // reading and formatting every file that imports it would change none
+	}
 	return oldImport, newImport, nil
 }
 

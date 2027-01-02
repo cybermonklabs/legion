@@ -18,6 +18,7 @@ go_library(
         "bridge_issues_testhooks.go",
         "bridge_rest_testhooks.go",
         "bridge_shared_testhooks.go",
+        "close_branches.go",
         "close_checks.go",
         "comment_queries.go",
         "constraint_routes.go",
@@ -86,7 +87,10 @@ go_library(
         "task_dependent_notices.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/dispatchwire/report",
