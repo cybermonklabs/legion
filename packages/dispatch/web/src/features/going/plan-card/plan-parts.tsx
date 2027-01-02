@@ -341,7 +341,7 @@ export function ApproveControls({
       </Button>
       <span
         aria-live="polite"
-        className={`min-w-0 text-xs ${inlineWarningText}`}
+        className={`min-w-0 text-xs empty:absolute ${inlineWarningText}`}
         data-plan-early=""
         id={earlyId}
       >
