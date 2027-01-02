@@ -63,23 +63,19 @@ func AskOpenedEventIDSQL(ctx context.Context) string {
 			where e.type in ` + openedEventTypes + `
 			group by e.payload->>'id')`
 	}
-	return `(select min(e.id)
-		from events e
-		where e.type in ` + openedEventTypes + `
-		  and e.payload->>'id' = a.id::text
-		group by e.payload->>'id')`
+	return `(select min(opening.id) from ` + askOpeningKeys + ` opening)`
 }
 
-const AskOpenedEventExistsSQL = `exists (select 1
-		from events e
-		where e.type in ` + openedEventTypes + `
-		  and e.payload->>'id' = a.id::text)`
+// askOpeningKeys are the events that can open the ask a. The database searches them as the tables' owner, because a row policy
+// keeps a request's condition on an event's payload out of the index.
+const askOpeningKeys = `public.dispatch_ask_event_keys(array[a.id::text])`
+
+const AskOpenedEventExistsSQL = `exists (select 1 from ` + askOpeningKeys + `)`
 
 const openedEventIDsStatement = `
 		select e.payload->>'id', min(e.id)
-		from events e
-		where e.type in ` + openedEventTypes + `
-		  and e.payload->>'id' = any($1)
+		from public.dispatch_ask_event_keys($1) opening
+		join events e on e.id = opening.id
 		group by e.payload->>'id'
 	`
 
