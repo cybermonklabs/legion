@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func DocumentSearchSeen() []any {
@@ -94,6 +95,7 @@ func SeedDocumentSearchFixture(t *testing.T, sheetMarkdown string) DocumentSearc
 		}
 	}
 
+	storetest.MakeVersionWords(t, database)
 	apitest.ProcessAllPending(t, database, embedder)
 	return DocumentSearchFixture{Database: database, Embedder: embedder, Project: "DOCS"}
 }

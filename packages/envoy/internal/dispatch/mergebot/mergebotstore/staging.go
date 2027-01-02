@@ -356,48 +356,55 @@ func (s *Store) RecordStagingRun(ctx context.Context, repo string, id uuid.UUID,
 // unless a pod of an earlier build, which reads no timeout, stored lost work for it: the caller then
 // goes on with that lost work, which a stop before the next push would otherwise leave standing.
 func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
-	works = slices.Compact(slices.Sorted(slices.Values(works)))
 	var counts map[string]int
 	ok, err := s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
-		var stored []string
-		var same, timedOut bool
-		if err := tx.QueryRow(ctx, `select coalesce((select array_agg(c.work) from merge_bot_staging_cancels c where c.repo=$1 and c.staging=$2 and c.n=$3),'{}'),
- coalesce(p.cancel_reason,'outside_cancel')=$4 and p.cancel_named_pull_requests is not distinct from $5::integer[], p.timed_out is not null
- from merge_bot_staging_pushes p where p.repo=$1 and p.staging=$2 and p.n=$3`, repo, id, n, reason, named).Scan(&stored, &same, &timedOut); err != nil {
-			return false, err
-		}
-		if timedOut && len(stored) == 0 {
-			return false, nil
-		}
-		slices.Sort(stored)
-		if len(stored) > 0 && (!same || !slices.Equal(stored, works)) {
-			return false, nil
-		}
-		if _, err := tx.Exec(ctx, `insert into merge_bot_staging_cancels(repo,staging,n,run,work) select $1,$2,$3,$4,work from unnest($5::text[]) work on conflict do nothing`, repo, id, n, run, works); err != nil {
-			return false, err
-		}
-		if len(stored) == 0 {
-			if _, err := tx.Exec(ctx, `update merge_bot_staging_pushes set cancel_reason=$4,cancel_named_pull_requests=$5::integer[] where repo=$1 and staging=$2 and n=$3`, repo, id, n, reason, named); err != nil {
-				return false, err
-			}
-		}
-		rows, err := tx.Query(ctx, `select work,count(*) from merge_bot_staging_cancels where repo=$1 and staging=$2 group by work`, repo, id)
-		if err != nil {
-			return false, err
-		}
-		defer rows.Close()
-		counts = map[string]int{}
-		for rows.Next() {
-			var work string
-			var count int
-			if err := rows.Scan(&work, &count); err != nil {
-				return false, err
-			}
-			counts[work] = count
-		}
-		return true, rows.Err()
+		var ok bool
+		var err error
+		counts, ok, err = observeCancels(ctx, tx, repo, id, n, run, works, named, reason)
+		return ok, err
 	})
 	return counts, ok, err
+}
+
+func observeCancels(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
+	works = slices.Compact(slices.Sorted(slices.Values(works)))
+	var stored []string
+	var same, timedOut bool
+	if err := tx.QueryRow(ctx, `select coalesce((select array_agg(c.work) from merge_bot_staging_cancels c where c.repo=$1 and c.staging=$2 and c.n=$3),'{}'),
+ coalesce(p.cancel_reason,'outside_cancel')=$4 and p.cancel_named_pull_requests is not distinct from $5::integer[], p.timed_out is not null
+ from merge_bot_staging_pushes p where p.repo=$1 and p.staging=$2 and p.n=$3`, repo, id, n, reason, named).Scan(&stored, &same, &timedOut); err != nil {
+		return nil, false, err
+	}
+	if timedOut && len(stored) == 0 {
+		return nil, false, nil
+	}
+	slices.Sort(stored)
+	if len(stored) > 0 && (!same || !slices.Equal(stored, works)) {
+		return nil, false, nil
+	}
+	if _, err := tx.Exec(ctx, `insert into merge_bot_staging_cancels(repo,staging,n,run,work) select $1,$2,$3,$4,work from unnest($5::text[]) work on conflict do nothing`, repo, id, n, run, works); err != nil {
+		return nil, false, err
+	}
+	if len(stored) == 0 {
+		if _, err := tx.Exec(ctx, `update merge_bot_staging_pushes set cancel_reason=$4,cancel_named_pull_requests=$5::integer[] where repo=$1 and staging=$2 and n=$3`, repo, id, n, reason, named); err != nil {
+			return nil, false, err
+		}
+	}
+	rows, err := tx.Query(ctx, `select work,count(*) from merge_bot_staging_cancels where repo=$1 and staging=$2 group by work`, repo, id)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	counts := map[string]int{}
+	for rows.Next() {
+		var work string
+		var count int
+		if err := rows.Scan(&work, &count); err != nil {
+			return nil, false, err
+		}
+		counts[work] = count
+	}
+	return counts, true, rows.Err()
 }
 
 // EndStaging ends staging id with verdict, its departures and its halves, in mode. A passing

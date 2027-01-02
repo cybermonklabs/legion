@@ -1,6 +1,5 @@
+import type { LegionIssueResponse } from "@legion/contracts";
 import type { ReactNode } from "react";
-
-import type { LegionIssueResponse } from "../../api/types";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";

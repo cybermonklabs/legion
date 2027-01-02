@@ -166,7 +166,7 @@ func TestTheIndexCheckAnswersEachControlAsItIsNamed(t *testing.T) {
 			t.Errorf("control %q: skipped is %t", at, skipped)
 		}
 		if answer == "CLOSED" {
-			if len(faults) != 1 || !faults[0].Closed || faults[0].Table != "search_items" {
+			if len(faults) != 1 || !faults[0].Closed || faults[0].Table != closedControlTable {
 				t.Errorf("control %q: the check answered %v, want the use of a table of the server alone", at, faults)
 			}
 			continue
@@ -951,6 +951,26 @@ func TestAnUnlistedOwnerFunctionFailsBothTheCatalogueAndProcessEnd(t *testing.T)
 	}
 }
 
+// TestAStatementIsNotToldThatTheViewersListReadsEachProject: each of these functions finds a project by key and asks for the
+// viewer's list, which reads every project. The statement calls one as its proof does, because a call that finds no row
+// never asks for the list.
+func TestAStatementIsNotToldThatTheViewersListReadsEachProject(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t)
+	rows := []string{catalogueProject, catalogueSession, catalogueIssues, catalogueArtifact, catalogueAsk}
+	for _, function := range []string{"dispatch_read_project_rank_revision", "dispatch_session_ask_keys", "dispatch_title_writer_keys", "dispatch_writer_keys"} {
+		report, err := checkStatementsWithProofs(ctx, conn, []requestStatement{
+			{sql: ownerFunctionProofs[function].Calls[0].SQL, place: "prod.caller (caller.go:1)", kept: true},
+		}, rows, ownerFunctionProofs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := faultsOf(report.faults, function); len(got) != 0 {
+			t.Errorf("a statement that calls %s answers %v, want no fault", function, got)
+		}
+	}
+}
+
 func TestAWholeReadOnPurposeIsNotLaidOnAFunctionBesideIt(t *testing.T) {
 	t.Parallel()
 	ctx, conn := checkConnection(t)
@@ -1021,7 +1041,12 @@ func TestAListedOwnerFunctionFailsProcessEndOnAFullReadArgumentAndDefersOnlyAppr
 	}
 
 	proofs["probe_words"] = OwnerFunctionProof{
-		Rows:  catalogueSearched,
+		Rows: []string{catalogueProject, catalogueSession, catalogueIssues, catalogueArtifact, catalogueAsk, catalogueComments, catalogueMessages,
+			`insert into public.search_items (kind, id, project_key, subject_project, author, written_at, node_kind, node_id, text, search)
+			select item.kind, item.id, 'CAT', 'CAT', jsonb_build_object('kind', item.author_kind, 'id', item.author), now(), item.kind, item.id, 'catalogueword', 'catalogueword'
+			from (values ('issue', 'CAT-1', 'user', 'a'), ('document', '` + catalogueArtifactID + `', 'user', 'a'),
+				('comment', '` + catalogueStatusCommentID + `', 'system', 'parent-status-rule'), ('ask', '` + catalogueAskID + `', 'session', 'cat-session'),
+				('message', '` + catalogueMessageID + `', 'user', 'a')) item(kind, id, author_kind, author) on conflict do nothing`},
 		Calls: ownerCalls(`select * from public.probe_words('catalogueword')`),
 	}
 
@@ -1341,7 +1366,9 @@ func TestIsTestSenderClassifiesByFileAndTestPackage(t *testing.T) {
 
 func TestAProcessSkipsStatementsSentByTestsAloneAndJudgesServerSenders(t *testing.T) {
 	t.Parallel()
-	requirePolicyOn(t, Open(t).Pool, "search_items")
+	pool := Open(t).Pool
+	requirePolicyOn(t, pool, closedControlTable)
+	requireJudgedProcesses(t, pool)
 	for _, child := range []struct {
 		name, mode, wantSummary, wantTestsAlone string
 		exits                                   int
@@ -1416,7 +1443,7 @@ func TestAProcessSkipsStatementsSentByTestsAloneAndJudgesServerSenders(t *testin
 					t.Errorf("the child reported faults %q for a tests-alone closed read, want none", named)
 				}
 			} else {
-				for _, want := range []string{"CLOSED:", "search_items", "store.SendRequestStatementForTest (testhooks.go:"} {
+				for _, want := range []string{"CLOSED:", closedControlTable, "store.SendRequestStatementForTest (testhooks.go:"} {
 					if !strings.Contains(named, want) {
 						t.Errorf("the child named faults %q, want %q", named, want)
 					}

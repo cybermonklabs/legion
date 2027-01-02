@@ -1410,12 +1410,13 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     expect(patched, "a key that focuses a control wrote the issue").toEqual([]);
 
     const failure = header.getByRole("alert").filter({ hasText: refusal.error });
+    const retry = failure.locator("..").getByRole("button", { exact: true, name: "Retry" });
     const [keyboardRefusal] = await Promise.all([
       expectRefusedPriority(2),
       page.keyboard.press("2").then(() => expect(failure).toHaveCount(1)),
     ]);
     await expect(failure).toBeVisible();
-    await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
+    await expect(retry).toBeVisible();
     const keyboardAlert = await failure.ariaSnapshot();
     const [pickerRefusal] = await Promise.all([
       expectRefusedPriority(3),
@@ -1423,14 +1424,11 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     ]);
     await expect(failure).toHaveCount(1);
     await expect(failure).toBeVisible();
-    await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
+    await expect(retry).toBeVisible();
     const pickerAlert = await failure.ariaSnapshot();
     await expect.poll(() => getIssue(key)).toMatchObject({ priority: 1 });
     await page.unroute(refused);
-    const [retried] = await Promise.all([
-      priorityResponse(),
-      failure.getByRole("button", { name: "Retry" }).click(),
-    ]);
+    const [retried] = await Promise.all([priorityResponse(), retry.click()]);
     expect(retried.request().postDataJSON()).toEqual({ priority: 3 });
     expect(retried.ok(), "Retry did not save the refused priority").toBe(true);
     await expect(failure).toHaveCount(0);

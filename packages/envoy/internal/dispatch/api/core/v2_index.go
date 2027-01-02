@@ -31,7 +31,7 @@ func RouteIndexPositionOf(route ApiRoute) *routing.RouteIndexPosition {
 }
 
 func RouteIndexListOf(route ApiRoute) *RouteIndexList {
-	query, err := CompileV2Query(route.Query)
+	query, err := route.QuerySchema()
 	if err != nil {
 		return nil
 	}

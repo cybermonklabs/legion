@@ -1,6 +1,5 @@
+import type { AskWithTrees, IssueAskRow } from "@legion/contracts";
 import type { ReactNode } from "react";
-
-import type { AskWithTrees, IssueAskRow } from "../../api/types";
 import { AskBody, type AskBodyProps } from "../ask-body/AskBody";
 import type { AskPalette } from "../ask-body/ask-text";
 import { getAskThread, rewriteAsk } from "../ask-body/ask-writes";

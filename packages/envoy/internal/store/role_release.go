@@ -200,12 +200,19 @@ func (r *Registry) releaseRoleClaim(ctx context.Context, sessionID, role string,
 const roleClaimReleaseAttempts = 3
 
 func (r *Registry) deleteRoleClaim(ctx context.Context, role string, read RoleClaim, stated roleEpochStatement, deletes func(claim RoleClaim) bool) (roleClaimWriteOutcome, RoleClaim, error) {
+	record := r.freeing().Release
 	return r.writeRoleClaim(ctx, read, roleClaimWrite{
 		role:     role,
 		attempts: roleClaimReleaseAttempts,
 		stated:   stated,
 		writes:   deletes,
 		prepare: func(ctx context.Context, claim RoleClaim) (func() (uint64, error), error) {
+			if record != nil {
+				if err := record(ctx, role, claim.HolderSessionID); err != nil {
+					return nil, err
+				}
+				record = nil
+			}
 			return func() (uint64, error) {
 				return 0, r.roles().DeleteWithHeader(ctx, role, claim.Revision, epochDeleteHeader(claim.epochFloor()))
 			}, nil
@@ -266,12 +273,20 @@ func (r *Registry) markRoleClaimHandedBack(ctx context.Context, sessionID, role 
 	return nil
 }
 
-func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string, claim RoleClaim, sessionTTL time.Duration) (ExpiredRoleClaimRelease, error) {
+func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string, claim RoleClaim, sessionTTL time.Duration, record func(ctx context.Context, role, holder string) error) (ExpiredRoleClaimRelease, error) {
 	if claim.Revision == 0 {
 		return ExpiredRoleClaimMissing, nil
 	}
 	if since := r.serviceStart(); !claim.HandedBack && sessionTTL > 0 && claim.Created.Before(since) && r.now().Sub(since) < sessionTTL {
 		return ExpiredRoleClaimRetained, nil
+	}
+	failed := func(err error) (ExpiredRoleClaimRelease, error) {
+		return ExpiredRoleClaimRetained, fmt.Errorf("release role %s's expired claim held by %s: %w", role, claim.HolderSessionID, err)
+	}
+	if record != nil {
+		if err := record(ctx, role, claim.HolderSessionID); err != nil {
+			return failed(err)
+		}
 	}
 	epoch := r.roleViewEpoch()
 	roles := r.roles()
@@ -287,7 +302,7 @@ func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string,
 	case bus.IsCASConflict(err):
 		return ExpiredRoleClaimSuperseded, nil
 	default:
-		return ExpiredRoleClaimRetained, fmt.Errorf("release role %s's expired claim held by %s: %w", role, claim.HolderSessionID, err)
+		return failed(err)
 	}
 }
 

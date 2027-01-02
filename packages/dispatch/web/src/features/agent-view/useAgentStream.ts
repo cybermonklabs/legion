@@ -17,6 +17,7 @@ import {
 } from "react";
 
 import { api, isAgentHistoryNoAnswer } from "../../api/client";
+import { pageFailure } from "../../api/continued-read";
 import { type LiveSocketConnection, liveSocketFor } from "../../api/live-socket";
 import {
   backgroundRead,
@@ -38,6 +39,7 @@ import {
   type HistoryPageRead,
   type HistoryPress,
   historyTopControl,
+  isLauncherLog,
   type PageableGap,
   pageNeedsReplay,
   pauseHistory,
@@ -79,6 +81,7 @@ export type GapControl =
       disabled: boolean;
       error: boolean;
       load: () => Promise<void>;
+      refused?: boolean;
     };
 
 export interface AgentHistoryView {
@@ -107,6 +110,7 @@ export interface AgentStreamState {
   readonly responding: boolean | undefined;
   readonly history: AgentHistoryView;
   readonly rowsSince: number | undefined;
+  readonly fromLauncherLog: boolean;
   readonly pictureReports: PictureReadReports;
 }
 
@@ -168,6 +172,7 @@ function readHistoryCursor(value: unknown): string | null | undefined {
 export interface HistoryPageFrames {
   readonly earlier: string | null | undefined;
   readonly frames: readonly unknown[];
+  readonly supported?: boolean | undefined;
 }
 
 export interface HistoryPageAnswer {
@@ -175,6 +180,7 @@ export interface HistoryPageAnswer {
   readonly frames: readonly unknown[];
   readonly kind: string;
   readonly session_id: string;
+  readonly supported?: boolean | undefined;
   readonly v: number;
 }
 
@@ -190,7 +196,8 @@ export function readHistoryPage(
   ) {
     throw new Error("Invalid agent history page");
   }
-  return { earlier: readHistoryCursor(page.earlier), frames: page.frames };
+  const { frames, supported } = page;
+  return { earlier: readHistoryCursor(page.earlier), frames, supported };
 }
 
 function readConversation(value: unknown): AgentStreamConversationFrame | undefined {
@@ -518,16 +525,17 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         );
         if (current.request !== request) return;
         const page = readHistoryPage(answer, scope.sessionID);
-        const { earlier } = page;
+        const { earlier, supported } = page;
         beforePrepend?.();
         update((previous) => ({
           ...previous,
-          ...acceptHistoryPage(previous, read, page.frames, earlier, previous.replays),
+          ...acceptHistoryPage(previous, read, page.frames, earlier, previous.replays, supported),
         }));
         if (pageNeedsReplay(begun, read, earlier)) current.restart(true);
       } catch (error) {
         if (current.request !== request) return;
-        const failure = rejectHistoryPage(history, read, isAgentHistoryNoAnswer(error), replays);
+        const noAnswer = isAgentHistoryNoAnswer(error);
+        const failure = rejectHistoryPage(history, read, noAnswer, replays, pageFailure(error));
         update((previous) => ({
           ...previous,
           history: anchorPendingGap(failure.history, previous.conversation),
@@ -602,9 +610,10 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           : {
               beforeMessageId,
               disabled,
-              error: gap.error,
+              error: gap.error !== false,
               kind: "gap",
               load: () => loadGap(gap, "line"),
+              refused: gap.error === "refused",
             }
       );
     }
@@ -656,6 +665,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
   );
   return {
     conversation: heard.conversation,
+    fromLauncherLog: isLauncherLog(heard.conversationId),
     hasReplayOrCommands: replays > 0 || heard.conversation.commands !== undefined,
     history: {
       control,
