@@ -545,14 +545,18 @@ case $case in
     staging "do" "$issue" end-pod >/dev/null || unknown "the pod was not ended"
     moment ended "$(now)"
     soon 600 "the agent program of the ended pod is gone" agent_gone || unknown "the agent program did not end"
+    # A new pod is there within seconds, so only a reading taken directly before the writing says whether
+    # the agent ran again before the message was written (a pod that cannot be read yet runs no agent);
+    # the reading after it is kept as evidence only.
+    staging read "$issue" agents >"$dir/agents-before-said.json" 2>/dev/null || echo '[]' >"$dir/agents-before-said.json"
     say "$first_text" || unknown "the message was not written"
     moment said "$(now)"
-    if staging read "$issue" agents >"$dir/agents-said.json" 2>/dev/null &&
-      jq -e 'any(.[]; .role == "implementer")' "$dir/agents-said.json" >/dev/null; then
+    if jq -e 'any(.[]; .role == "implementer")' "$dir/agents-before-said.json" >/dev/null; then
       moment running true
     else
       moment running false
     fi
+    staging read "$issue" agents >"$dir/agents-said.json" 2>/dev/null || true
     within 3600 "the implementer runs again" runs_again || true
     looks=look_pod
     within 1200 "the agent has the message and acts after it" settled || true
