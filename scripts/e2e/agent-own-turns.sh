@@ -49,7 +49,7 @@ judge() {
 }
 
 self_test() {
-  local work faults=0 name change wanted got
+  local work faults=0 got
   work=$(mktemp -d)
   jq -n '[
     {at: 100, id: "a", kind: "call", name: "bash", text: ({command: "sleep 30; echo job-ended $(word) $(date +%s)", async: true} | tojson)},
@@ -59,31 +59,30 @@ self_test() {
     {at: 106, id: "c", kind: "answer", name: "", text: "I wait."},
     {at: 1000000131, id: "d", kind: "message", name: "async-result", text: "Background job sleep-1 (bash) ended\njob-ended 0123456789ab 1000000130"},
     {at: 1000000134, id: "e", kind: "answer", name: "", text: "The job printed job-ended 0123456789ab 1000000130"}]' >"$work/good.json"
-  while IFS='^' read -r name change wanted; do
-    jq "$change" "$work/good.json" >"$work/bad.json"
+  self_test_row() {
+    jq "$2" "$work/good.json" >"$work/bad.json"
     got=$(judge "$work/bad.json" 10 1000000200) || got="the judge failed"
-    [ "$got" = "$wanted" ] || { printf 'FAIL self-test %s: "%s", not "%s"\n' "$name" "$got" "$wanted" >&2; faults=1; }
-  done <<'ROWS'
-a good run^.^
-Claude Code reads the output from a file^.[5] |= (.name = "" | .text = "<task-notification>") | .[6:6] = [{at: 1000000132, id: "r", kind: "result", name: "Read", text: "job-ended 0123456789ab 1000000130"}]^
-no wait^del(.[2, 3])^UNKNOWN the agent declared no wait
-a refused wait^.[3].text = "dispatch declare-wait: refused (422)"^the wait was not taken: dispatch declare-wait: refused (422)
-a refused wait and a good one^.[2:2] = [{at: 101, id: "x", kind: "call", name: "bash", text: "dispatch declare-wait"}, {at: 101, id: "x", kind: "result", name: "bash", text: "dispatch declare-wait: refused (422)"}]^
-no turn after the end^del(.[5, 6])^no turn started after the end of the job
-the job ran in the turn^del(.[5, 6]) + [{at: 1000000131, id: "h", kind: "result", name: "wait", text: "job-ended 0123456789ab 1000000130"}]^UNKNOWN the agent waited for the job in the turn that started it
-the turn goes on^.[4:5] = [{at: 106, id: "h", kind: "call", name: "bash", text: "sleep 60"}]^UNKNOWN the agent was still in its turn when the next message came
-asked for its report^.[5:5] = [{at: 110, id: "s", kind: "message", name: "", text: "there is no report of it, and no wait that you declared is open."}, {at: 112, id: "t", kind: "answer", name: "", text: "I wait."}]^the launcher asked for a report while the declared wait was open
-another message^.[5:5] = [{at: 110, id: "s", kind: "message", name: "envoy", text: "hello"}, {at: 112, id: "t", kind: "answer", name: "", text: "I wait."}]^UNKNOWN another message came before the end of the job
-a late turn^.[5].at += 9 | .[6].at += 9^
-a message, and nothing after it^del(.[6])^the agent did nothing when the job had ended
-a message without a turn^.[6].at += 600^the agent did nothing when the job had ended, until 603 seconds later
-a message without a turn, and the daemon's reminder^.[6:6] = [{at: 1000000700, id: "w", kind: "message", name: "envoy", text: "The time of your wait came"}]^the agent did nothing when the job had ended, until another message came
-a wait that Dispatch refused^.[3].text = "{\"key\":\"k\",\"saved\":true,\"sent\":true,\"status\":422}"^the wait was not taken: {"key":"k","saved":true,"sent":true,"status":422}
-a turn that is too late^.[5].at += 15 | .[6].at += 15^the next turn started 16 seconds after the end of the job
-a turn without the result^.[5].text = "a job ended" | .[6].text = "I do not know."^the agent had another turn, and the output of the job never reached it
-the result twice^.[6:6] = [.[5]]^the result of the job came more than once
-the word is not repeated^.[6].text = "The job ended."^the agent did not repeat the word that only the job printed
-ROWS
+    [ "$got" = "$3" ] || { printf 'FAIL self-test %s: "%s", not "%s"\n' "$1" "$got" "$3" >&2; faults=1; }
+  }
+  self_test_row 'a good run' '.' ''
+  self_test_row 'Claude Code reads the output from a file' '.[5] |= (.name = "" | .text = "<task-notification>") | .[6:6] = [{at: 1000000132, id: "r", kind: "result", name: "Read", text: "job-ended 0123456789ab 1000000130"}]' ''
+  self_test_row 'no wait' 'del(.[2, 3])' 'UNKNOWN the agent declared no wait'
+  self_test_row 'a refused wait' '.[3].text = "dispatch declare-wait: refused (422)"' 'the wait was not taken: dispatch declare-wait: refused (422)'
+  self_test_row 'a refused wait and a good one' '.[2:2] = [{at: 101, id: "x", kind: "call", name: "bash", text: "dispatch declare-wait"}, {at: 101, id: "x", kind: "result", name: "bash", text: "dispatch declare-wait: refused (422)"}]' ''
+  self_test_row 'no turn after the end' 'del(.[5, 6])' 'no turn started after the end of the job'
+  self_test_row 'the job ran in the turn' 'del(.[5, 6]) + [{at: 1000000131, id: "h", kind: "result", name: "wait", text: "job-ended 0123456789ab 1000000130"}]' 'UNKNOWN the agent waited for the job in the turn that started it'
+  self_test_row 'the turn goes on' '.[4:5] = [{at: 106, id: "h", kind: "call", name: "bash", text: "sleep 60"}]' 'UNKNOWN the agent was still in its turn when the next message came'
+  self_test_row 'asked for its report' '.[5:5] = [{at: 110, id: "s", kind: "message", name: "", text: "there is no report of it, and no wait that you declared is open."}, {at: 112, id: "t", kind: "answer", name: "", text: "I wait."}]' 'the launcher asked for a report while the declared wait was open'
+  self_test_row 'another message' '.[5:5] = [{at: 110, id: "s", kind: "message", name: "envoy", text: "hello"}, {at: 112, id: "t", kind: "answer", name: "", text: "I wait."}]' 'UNKNOWN another message came before the end of the job'
+  self_test_row 'a late turn' '.[5].at += 9 | .[6].at += 9' ''
+  self_test_row 'a message, and nothing after it' 'del(.[6])' 'the agent did nothing when the job had ended'
+  self_test_row 'a message without a turn' '.[6].at += 600' 'the agent did nothing when the job had ended, until 603 seconds later'
+  self_test_row "a message without a turn, and the daemon's reminder" '.[6:6] = [{at: 1000000700, id: "w", kind: "message", name: "envoy", text: "The time of your wait came"}]' 'the agent did nothing when the job had ended, until another message came'
+  self_test_row 'a wait that Dispatch refused' '.[3].text = "{\"key\":\"k\",\"saved\":true,\"sent\":true,\"status\":422}"' 'the wait was not taken: {"key":"k","saved":true,"sent":true,"status":422}'
+  self_test_row 'a turn that is too late' '.[5].at += 15 | .[6].at += 15' 'the next turn started 16 seconds after the end of the job'
+  self_test_row 'a turn without the result' '.[5].text = "a job ended" | .[6].text = "I do not know."' 'the agent had another turn, and the output of the job never reached it'
+  self_test_row 'the result twice' '.[6:6] = [.[5]]' 'the result of the job came more than once'
+  self_test_row 'the word is not repeated' '.[6].text = "The job ended."' 'the agent did not repeat the word that only the job printed'
   jq 'del(.[5, 6]) | .[3].at = 1000000150' "$work/good.json" >"$work/bad.json"
   got=$(judge "$work/bad.json" 10 1000000200)
   [ "$got" = "UNKNOWN the job still runs" ] || { printf 'FAIL self-test a job that runs: "%s"\n' "$got" >&2; faults=1; }
