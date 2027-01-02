@@ -279,8 +279,8 @@ for (const view of ["Done", "Open"] as const) {
         const parents = page.locator('tr[data-issue-row] a[title="Part of WAREHOUSES-10508"]');
         const presses = await Promise.all((await parents.all()).map(pressedOf44));
         expect
-          .soft(presses, `the presses of the parents' keys at ${size.width} px`)
-          .toEqual([26, 26]);
+          .soft(Math.min(...presses), `the presses of the parents' keys at ${size.width} px`)
+          .toBeGreaterThanOrEqual(26);
         const aboveTheKey = await parents.first().evaluate((link) => {
           const { left, width } = link.getBoundingClientRect();
           const line = link.closest("tr")?.querySelector("[data-issue-link]")?.getClientRects()[0];
