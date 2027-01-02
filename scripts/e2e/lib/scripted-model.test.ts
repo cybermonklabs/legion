@@ -78,7 +78,11 @@ test("an agent walks its list with what it was told and what its commands answer
     implementer: [
       { bash: "git rev-parse HEAD", take: { TASK: "task (\\S+)" }, save: { HEAD: "^[0-9a-f]+$" } },
       { bash: "never", when: "no such words" },
-      { bash: "recover", when: "is gone", else: { bash: "report ${ISSUE} ${TASK} ${HEAD} ${HOME}" } },
+      {
+        bash: "recover",
+        when: "is gone",
+        else: { bash: "report ${ISSUE} ${TASK} ${HEAD} ${HOME}" },
+      },
       { say: "done with ${TASK}" },
       { bash: "the next task", timeout: 90, pty: true },
     ],
@@ -166,7 +170,9 @@ test("each program gets the form of its own shell tool, and a missing tool is na
 
 test("a side question of the program takes no step", async () => {
   const { agent, log } = world({ implementer: [{ bash: "ls" }] });
-  expect((await agent(roleText("implementer"), []).prompt("A title?")).text).toBe("A scripted agent");
+  expect((await agent(roleText("implementer"), []).prompt("A title?")).text).toBe(
+    "A scripted agent"
+  );
   expect(log()).toMatchObject([{ aside: true, step: null }]);
 });
 
