@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -97,7 +98,7 @@ func TestAPostDeletedAfterTheCutAnswersItsOwnEventsWithNoBody(t *testing.T) {
 				t.Fatalf("GET %s reads at the present what it read at the cut: the deletes after the cut moved nothing it reads", log.target)
 			}
 			asOf := apitest.DocumentRead(t, handler, testserver.WithAsOf(t, log.target, cut))
-			comparison := testserver.AsOfComparison{Route: log.route, Cut: cut, World: posts}
+			comparison := testserver.AsOfComparison{Route: apptest.TableRoute(t, log.route), Cut: cut, World: posts}
 			for _, problem := range comparison.Problems(then[index], asOf) {
 				t.Error(problem)
 			}

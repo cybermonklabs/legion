@@ -688,12 +688,18 @@ test("a board card's opened labels stay open after the card moves to another col
       const old = boardPageQuery("CORE", {}, { status: "todo" }).queryKey;
       const updated = boardPageQuery("CORE", {}, { status: "in_progress" }).queryKey;
       queryClient.setQueryData(old, {
-        pages: [{ items: [], limit: 50, offset: 0, total: 0 }],
+        pages: [{ items: [], limit: 50, offset: 0, total: 0, next: null }],
         pageParams: [0],
       });
       queryClient.setQueryData(updated, {
         pages: [
-          { items: [issue({ labels, status: "in_progress" })], limit: 50, offset: 0, total: 1 },
+          {
+            items: [issue({ labels, status: "in_progress" })],
+            limit: 50,
+            offset: 0,
+            total: 1,
+            next: null,
+          },
         ],
         pageParams: [0],
       });

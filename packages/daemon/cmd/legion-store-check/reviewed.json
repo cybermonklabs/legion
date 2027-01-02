@@ -509,6 +509,21 @@
       "name": "outbox_task_check_failure",
       "sha256": "e8905b552c23ab8df16d91c65cff50ad835de7c84d34238d4b3b3620a67233d8",
       "effect": "adds"
+    },
+    {
+      "name": "pause_task_starts",
+      "sha256": "02d1dfd1d4b7e755e9b478a1f8f5bfb9aa3f9609bf44a50b44811f7363120105",
+      "effect": "adds"
+    },
+    {
+      "name": "task_return_basis",
+      "sha256": "9410b40cde992d873e01274a6eb1984adb6df77e4d688a9ef9cbce6abf6a4b2f",
+      "effect": "adds"
+    },
+    {
+      "name": "task_launch_prepared_pod",
+      "sha256": "e1f5e60f8e42baf4b85e70d4a85bd82099fddda6f83f356a279f4e280cfa200c",
+      "effect": "adds"
     }
   ],
   "maps": {
@@ -781,6 +796,7 @@
     "close-wait-no-result",
     "close-wait-standing",
     "close-waits",
+    "conversations-unsaved",
     "core-obligation-controller",
     "defect-reported",
     "design-approved",

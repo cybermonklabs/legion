@@ -32,10 +32,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"is refused, since a priority belongs to none. Answers 201 the priority.", contracts.IssueTitleMax, priorityIDMax),
 		Handler:  (&Server{Server: s}).createPriorityV2,
 		Resource: "priorities", Kind: routing.KindCollection, Key: "{id}",
-		Body:        routing.RequestBody{Kind: routing.BodyJSON, Type: createPriorityInput{}},
-		Shape:       core.RouteShape{Status: http.StatusCreated, Response: displaymodel.Priority{}},
-		Scope:       routing.ScopeDeployment,
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, priorityInputRefusal, priorityIDHeldRefusal},
-		RefusalForm: routing.RefusalProblem,
+		Body:     routing.RequestBody{Kind: routing.BodyJSON, Type: createPriorityInput{}},
+		Shape:    core.RouteShape{Status: http.StatusCreated, Response: displaymodel.Priority{}},
+		Scope:    routing.ScopeDeployment,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, priorityInputRefusal, priorityIDHeldRefusal},
 	}
 })

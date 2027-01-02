@@ -140,6 +140,33 @@ func validateWithin(doc *Node, parent string) error {
 }
 
 func validateNode(n *Node, depth int) error {
+	if err := validateOwn(n, depth); err != nil {
+		return err
+	}
+	for _, child := range n.Children {
+		if err := validateNode(child, depth+1); err != nil {
+			return err
+		}
+	}
+	return validateContent(n)
+}
+
+func validateBesideChildren(n *Node, depth int) error {
+	if err := validateOwn(n, depth); err != nil {
+		return err
+	}
+	for _, child := range n.Children {
+		if child.Type != "text" {
+			continue
+		}
+		if err := validateNode(child, depth+1); err != nil {
+			return err
+		}
+	}
+	return validateContent(n)
+}
+
+func validateOwn(n *Node, depth int) error {
 	countTreeWork(1)
 	if n == nil {
 		return fmt.Errorf("%w: nil node", ErrSchema)
@@ -179,15 +206,10 @@ func validateNode(n *Node, depth int) error {
 			return err
 		}
 	}
-	if err := attrNestingError("node", n.Type, maxNodeAttrNesting, n.Attrs.Block, n.Attrs.carried); err != nil {
-		return err
-	}
-	for _, child := range n.Children {
-		if err := validateNode(child, depth+1); err != nil {
-			return err
-		}
-	}
+	return attrNestingError("node", n.Type, maxNodeAttrNesting, n.Attrs.Block, n.Attrs.carried)
+}
 
+func validateContent(n *Node) error {
 	switch n.Type {
 	case "doc", "blockquote", "footnote_definition":
 		if contentBreak(BlockContentBlocks, n.Children) != "" {

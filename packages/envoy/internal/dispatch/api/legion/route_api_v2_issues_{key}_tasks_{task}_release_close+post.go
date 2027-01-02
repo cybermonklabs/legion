@@ -17,7 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Going: goingapi.Declared{Row: "Close the custody of a task of", Words: goingReleaseWords, Example: "close the custody of the build task"},
 
 		Method: http.MethodPost, Pattern: "/issues/{key}/tasks/{task}/release/close", Caller: routing.Caller{Kind: routing.CallerTaskRelease}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath, OutsideTeam: routing.OutsideTeamWithAttempt, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
+		Sight: routing.SightPath, FullMembersOnly: true, OutsideTeam: routing.OutsideTeamWithAttempt, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Description: "Close held custody of the entire task as a signed-in person or as its executing team's proven daemon. " +
 			"A daemon can supply the release ID it will use to retry that close. " +
 			"For an untaken selected task, omit the team run, attempt and release ID and use the issue's own proven daemon or a signed-in person's credential. " +

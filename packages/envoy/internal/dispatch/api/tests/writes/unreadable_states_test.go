@@ -434,7 +434,7 @@ func unreadableStateSetNoOps(t *testing.T, contract *testserver.TourContract, ri
 			set := caller.Send(t, rig, call.row, nil, "")
 			if excuse := unreadableStateNoOpExcuse(caller, call); excuse != (unreadableStateExcuse{}) {
 				contract.HoldStatusOrDefault(t, call.route, set)
-				if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, set); set.Code != http.StatusForbidden || refusal.Code != excuse.code {
+				if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, set); set.Code != http.StatusForbidden || refusal.Code != excuse.code {
 					t.Errorf("the no-op of %s by %s: the test holds that it cannot set the state (%s), and setting it answered %d %s, want 403 %s",
 						noOp.route, caller.name, excuse.reason, set.Code, strings.TrimSpace(set.Body.String()), excuse.code)
 				}

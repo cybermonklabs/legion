@@ -3288,7 +3288,7 @@ test("a thread's Dismiss in the Inbox's list leaves a reading column that can sc
     "\n\n"
   );
   for (const word of ["first", "second", "third"]) {
-    await seedCommentThread(issue.key, `Is the ${word} mirror caught up?`, reply);
+    await seedCommentThread(issue.key, `Is the ${word} mirror caught up?\n\n${reply}`, reply);
   }
   await page.goto("/");
   const dismissable = page
@@ -5449,7 +5449,9 @@ test("with rows of the project List marked, a landing of the Inbox drawer's sele
       await page.keyboard.press("Space");
       await expect(mark).toBeChecked();
     }
-    await expect(listBar).toContainText("2 selected");
+    await expect(page.getByRole("toolbar", { name: "Selected issues" })).toContainText(
+      "2 selected"
+    );
     const marked = await clearLanding();
     await expect(listBar, `${where}: the List's bar went with the drawer's landing`).toHaveCount(1);
     if (!none.focused || !marked.focused) {

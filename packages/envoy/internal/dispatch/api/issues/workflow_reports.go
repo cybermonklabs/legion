@@ -53,6 +53,7 @@ type runReportWrite struct {
 	open                 bool
 	events               []model.Event
 	defaultHead          taskLaunchHead
+	outsideWindowHead    taskLaunchHead
 	readGitHub           bool
 	review               reviewLaunchProof
 }
@@ -94,12 +95,12 @@ func (s *Server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if len(events) != 0 {
+		s.Publish(ctx, events...)
+	}
 	if refused, ok := answer.(runReportRefusal); ok {
 		core.WriteError(w, r, refused.code, refused.message)
 		return
-	}
-	if len(events) != 0 {
-		s.Publish(ctx, events...)
 	}
 	routing.WriteJSON(w, http.StatusOK, answer)
 }
@@ -406,11 +407,8 @@ func (s *Server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 		return core.Errorf(apicode.RunReportInput, "launch must be a positive integer")
 	}
 	stop := core.AuthTimeOf(ctx).Span()
-	launch, err := readReportSubmissionLaunch(ctx, pool, target, int64(input.Launch))
+	launch, err := readReportSubmissionLaunch(ctx, pool, writer, project, target, int64(input.Launch))
 	stop()
-	if errors.Is(err, legionkit.ErrReportMissing) {
-		err = missingReport(ctx, writer, project, legionkit.ErrReportMissing)
-	}
 	if err != nil {
 		return err
 	}
@@ -455,10 +453,10 @@ func readRunReportAccess(ctx context.Context, q core.Queryer, writer core.IssueW
 	return project, nil
 }
 
-func readReportSubmissionLaunch(ctx context.Context, q store.Queryer, target core.RunReportTarget, number int64) (workflowstore.RunLaunch, error) {
+func readReportSubmissionLaunch(ctx context.Context, q store.Queryer, writer core.IssueWriter, project string, target core.RunReportTarget, number int64) (workflowstore.RunLaunch, error) {
 	launch, err := workflowstore.ReadRunLaunch(ctx, q, target.Issue, target.Run, number)
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = legionkit.ErrReportMissing
+		err = missingReport(ctx, writer, project, core.Errorf(apicode.RunReportMissing, "no launch %d for run %s on this issue", number, target.Run))
 	}
 	return launch, err
 }
@@ -493,15 +491,15 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 	}
-	ctx := r.Context()
-	launch, err := readReportSubmissionLaunch(ctx, write.tx, write.RunReportTarget, int64(input.Launch))
-	if err != nil {
-		return nil, err
-	}
 	if write.teamIssue != "" && !write.writer.CallerProject.Is(write.teamProject) {
 		return nil, core.ErrReportSession
 	}
-	author, err := reportSubmitter(r, write.writer, write.executingProject(), input, launch.Session)
+	ctx, project := r.Context(), write.executingProject()
+	launch, err := readReportSubmissionLaunch(ctx, write.tx, write.writer, project, write.RunReportTarget, int64(input.Launch))
+	if err != nil {
+		return nil, err
+	}
+	author, err := reportSubmitter(r, write.writer, project, input, launch.Session)
 	if err != nil {
 		return nil, err
 	}

@@ -12,19 +12,19 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
 func servedRoutes() []core.ApiRouteForTest {
-	return api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
+	return apptest.Table(false)
 }
 
 func buildWithToolRows(routes []core.ApiRouteForTest, tool string, rows ...goingtools.Route) error {
@@ -36,7 +36,7 @@ func buildWithToolRows(routes []core.ApiRouteForTest, tool string, rows ...going
 
 func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 	t.Parallel()
-	routes := api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))
+	routes := apptest.Table(true)
 	for _, build := range []struct {
 		name, tool string
 		row        goingtools.Route
@@ -326,7 +326,7 @@ func TestGoingIssueUpdateKeepsTheCloseRefusal(t *testing.T) {
 		{apicode.IssueChecksChanged, "The release check changed; retry the close."},
 	} {
 		t.Run(refusal.code.Name(), func(t *testing.T) {
-			refused := core.ErrorBodyForTest{Code: refusal.code.Name(), Error: refusal.text}
+			refused := apitest.RefusalAnswer{Code: refusal.code.Name(), Error: refusal.text}
 			var writes []map[string]any
 			refusing := http.NewServeMux()
 			refusing.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -346,7 +346,7 @@ func TestGoingIssueUpdateKeepsTheCloseRefusal(t *testing.T) {
 			if len(writes) != 1 || !reflect.DeepEqual(writes[0], map[string]any{"status": "done"}) {
 				t.Fatalf("the close wrote %v, want one write of only status done", writes)
 			}
-			var got core.ErrorBodyForTest
+			var got apitest.RefusalAnswer
 			if err := json.Unmarshal(answer.Body, &got); err != nil {
 				t.Fatalf("the answer %d %s: %v", answer.Status, answer.Body, err)
 			}

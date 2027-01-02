@@ -36,7 +36,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	t.Parallel()
 	table := apptest.ReadOnlyTable()
 	var mounted []string
-	for _, route := range table {
+	for _, route := range core.RoutesAndEntries(table) {
 		if route.CallerIntrospection {
 			mounted = append(mounted, route.Method+" "+route.Pattern)
 		}
@@ -213,7 +213,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			t.Fatalf("%s is not mounted", apitest.IntrospectionDocument)
 		}
 		unmarked[at].CallerIntrospection = false
-		if faults := api.ReadClassRefusalsForTest(unmarked); len(faults) != 0 {
+		if faults := api.ReadClassRefusalsForTest(core.RoutesAndEntries(unmarked)); len(faults) != 0 {
 			t.Errorf("the table without the mark must still mount: %v", faults)
 		}
 		rig := testserver.NewBrokerTokenRig(t)
@@ -297,9 +297,11 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	})
 
 	t.Run("refusals-name-the-routes", func(t *testing.T) {
-		rig := testserver.NewBrokerTokenRig(t)
+		rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 		caller := testserver.NewBrokerCaller(t)
 		routeNames := regexp.MustCompile(`(?:GET|POST|PUT|PATCH|DELETE) /[^ ,;)]+`)
+		routes := testserver.ServedRoutes(rig.Served)
+		apptest.SortAsServed(routes, rig.Served)
 		for _, row := range []struct {
 			name, code, prefix string
 			answer             ciphertoken.Introspection
@@ -319,13 +321,16 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			t.Run(row.name, func(t *testing.T) {
 				rig.Broker.Says(row.name, row.answer)
 				var listed, introspection []string
-				for _, route := range api.ServerRoutesForTest(rig.Served) {
+				visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool { return row.listed(route) || route.CallerIntrospection })
+				for _, route := range routes {
 					name := route.Method + " " + route.Pattern
 					if row.listed(route) {
 						listed = append(listed, name)
+						visits.Add(route)
 					}
 					if route.CallerIntrospection {
 						introspection = append(introspection, name)
+						visits.Add(route)
 					}
 				}
 				var wantDeployMessage string

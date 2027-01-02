@@ -162,7 +162,7 @@ func (s specs) wayOfStart(ctx context.Context, c supervise.Claim) agentWay {
 	if task, exact := taskLaunchFrom(ctx); exact && task.Way != nil {
 		way = *task.Way
 	} else if c.Role != claim.RoleController {
-		way = nextAgentWay(s.agentRole, s.runtime, c.Token, c.Role)
+		way = nextAgentWay(s.agentRole, s.runtime, c.Token, c.ServedRole())
 	}
 	if way.oldPod != "" && s.oldPods != nil {
 		if told, _ := s.oldPods.Swap(c.Token, way.oldPod); told != way.oldPod {
@@ -210,6 +210,8 @@ func (s specs) resolveRole(ctx context.Context, c supervise.Claim) (claimRole, e
 	if err != nil {
 		return claimRole{}, fmt.Errorf("the role of %s: %w", c.Token, err)
 	}
+	// A start that carries no task keeps the program that the last start of this role had.
+	s.serveByCommand(c, c.SessionRun.ServesAs, &resolved)
 	return resolved, nil
 }
 
@@ -287,6 +289,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			spec.TaskRepositoryCredential = &runtime.TaskGitHubRole{App: string(resolved.app), Profile: profile}
 		}
 	}
+	spec.ServesAs = resolved.servesAs
 	commits := resolved.commits && !attests
 	reviews := stepplan.ReviewWorker(c.Role, commits)
 	spec.Model, spec.Backend = resolved.def.Model, runtime.Backend(resolved.def.Backend)
@@ -414,6 +417,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	maps.Copy(spec.Env, reviewerEnv)
 	if resolved.source == stepplan.SourcePlan && resolved.def.Type != "" {
 		spec.Env[runtime.RoleTypeVariable] = string(resolved.def.Type)
+	}
+	if retro {
+		spec.Env[runtime.GeneratedRetroVariable] = "1"
 	}
 	return spec, nil
 }

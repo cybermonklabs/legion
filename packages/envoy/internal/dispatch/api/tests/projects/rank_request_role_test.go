@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -81,6 +82,10 @@ func TestTheRankOrderReadCountsAnIssueThatItsReaderDoesNotSee(t *testing.T) {
 	handler := testserver.RoutesOnRequests(t, rig.Database, rig.Served, "GET /api/v2/projects/{key}/rank-order")
 	for _, reader := range rankReaders {
 		answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/"+apitest.BrokerTestProject+"/rank-order", nil, reader.login)
+		if reader.login == rankLimited {
+			apitest.RequireRefused(t, answer, http.StatusForbidden, apicode.RestrictedMember.Name())
+			continue
+		}
 		apitest.RequireTaken(t, "read the order as "+reader.login, answer, http.StatusOK)
 		read := apitest.DecodeBody[issues.ProjectRankOrderAnswerForTest](t, answer)
 		if read.Revision != committed.Revision || !slices.Equal(read.Keys, committed.Keys) {

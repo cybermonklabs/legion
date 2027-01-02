@@ -238,6 +238,9 @@ func (i Issue) TaskRootNeedsHistory(revision int64) bool {
 		i.LastDispatchSeq > 0 && i.Behind(revision) && began
 }
 
+// Closed says that the daemon's own record holds the issue as done.
+func (i Issue) Closed() bool { return i.Phase == phase.Done && i.Status == DoneStatus }
+
 // VerifiedClosedRoot reports whether the root still stands at its verified close.
 func (i Issue) VerifiedClosedRoot() bool {
 	return claim.IsTreeRoot(i.Key, i.Tree) && i.Parent == nil && i.ClosedOnChecksAt != nil && i.Status == DoneStatus

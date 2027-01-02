@@ -648,6 +648,18 @@ jobs:
           digest=$(tar -xOf "$RUNNER_TEMP/worker.oci.tar" index.json |
             jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))')
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - uses: *checkout_action
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-workflow
+          sparse-checkout: |
+            .github/scripts/worker-image-check.sh
+            packages/daemon/docker/tool-namespace-check.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Check tool shutdown in the worker image
+        working-directory: .release-workflow
+        run: .github/scripts/worker-image-check.sh "$RUNNER_TEMP/worker.oci.tar"
       - uses: *upload_archive_action
         with:
           name: worker-oci

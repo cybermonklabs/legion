@@ -21,7 +21,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: checkkit.CarryCheckResultInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: checkResultDryRun{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
-		Refusals:    carryResultRefusals(),
-		RefusalForm: routing.RefusalProblem,
+		Refusals: carryResultRefusals(),
 	}
 })

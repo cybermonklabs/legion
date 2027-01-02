@@ -82,8 +82,6 @@ hnsw-freeze-work|exclusive|session||advisory|1179802181|0|2|ExclusiveLock
 issue-rank|tried|transaction|project=ACME|advisory|4294967295|4189522129|1|ExclusiveLock
 # captured at 055ea888 (internal/dispatch/store/store.go:611)
 clickhouse-migration|tried|session||advisory|1128813379|1212501313|1|ExclusiveLock
-# captured at eebcf0e7 (internal/dispatch/store/store.go:1087)
-deferred-index-build|tried|session||advisory|1229865551|1481196632|1|ExclusiveLock
 # captured at 5318b926 (internal/dispatch/store/migration_run_key.go)
 migration-run|shared|session||advisory|1296648018|1096041811|1|ShareLock
 # captured at c610ad92 (internal/dispatch/store/search_indexes.go:258)

@@ -49,6 +49,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.TokenScopeNotHeld, Code: apicode.OAuthScopeRequired},
 			{Condition: apicode.AgentTokenExpiryOutOfBounds, Code: apicode.AgentTokenInput},
 		},
-		RefusalForm: routing.RefusalProblem,
 	}
 })

@@ -115,6 +115,10 @@ func documentsTourSteps() []TourStep {
 			Missing: documentMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/artifacts/{id}", Name: "a version with its text and its blocks", Status: http.StatusOK,
+			Setup: onSpec(url.Values{"version": {"1"}, "include": {"text,blocks"}}, nil), Missing: documentMissing,
+		},
+		{
 			Method: http.MethodPatch, Pattern: "/artifacts/{id}", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				document := tour.IssueDocument(t, tour.Issue(t).Key, "Tour notes.md", "# Notes\n\nWhat the tour saw.\n")

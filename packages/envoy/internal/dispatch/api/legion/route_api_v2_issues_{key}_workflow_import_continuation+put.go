@@ -20,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Going: goingapi.Declared{LeftOut: "only the issue's daemon may write it"},
 
 		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import/continuation", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight:       routing.SightPath,
+		Sight: routing.SightPath, FullMembersOnly: true,
 		Description: "Continue one worker the earlier daemon started during rollback. The selected import, team, inputs, positional run and session must still match. An exact retry returns the stored run identity.",
 		Handler:     (&Server{Server: s}).continueTaskImport, Resource: "workflow-import-continuation", Kind: routing.KindItem,
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: workflowstore.TaskImportContinuation{}},

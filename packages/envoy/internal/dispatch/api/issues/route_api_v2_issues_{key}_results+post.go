@@ -67,13 +67,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The role_notice field explains why a session recorded without a role. " +
 			"The caller must prove the session, the daemon must republish the holder with proof, or the daemon " +
 			"has not listed the session. " +
-			resultLineMarksText + " 404 ISSUE_NOT_FOUND.",
+			checkkit.ResultLineText + " 404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).recordIssueResultV2,
 		Resource: "results", Kind: routing.KindCollection, Key: "{id}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: checkkit.CheckResultInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: checkResultRecorded{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
-		Refusals:    checkResultRefusals(core.OwnerBusyRefusal, core.IssueClosedRefusal, apicode.Refusal{Condition: apicode.CheckReworded, Code: apicode.CheckContended}),
-		RefusalForm: routing.RefusalProblem,
+		Refusals: checkResultRefusals(core.OwnerBusyRefusal, core.IssueClosedRefusal, apicode.Refusal{Condition: apicode.CheckReworded, Code: apicode.CheckContended}),
 	}
 })

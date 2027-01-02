@@ -25,7 +25,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:     routing.ScopeProject,
 		ProjectOf: routing.ProjectPathProject,
 		Resource:  "persons", Kind: routing.KindItem, Key: "{email}",
-		Refusals:    projectAccessWriteRefusals(accessListFullRefusal),
-		RefusalForm: routing.RefusalProblem,
+		Refusals: projectAccessWriteRefusals(accessListFullRefusal),
 	}
 })

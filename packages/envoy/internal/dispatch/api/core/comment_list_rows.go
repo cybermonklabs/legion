@@ -3,11 +3,9 @@ package core
 import (
 	"bytes"
 	"compress/flate"
-	"compress/gzip"
 	"container/list"
 
 	"crypto/rand"
-	"encoding/binary"
 
 	"hash/crc32"
 	"io"
@@ -17,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -211,13 +210,6 @@ var commentListClose = func() []byte {
 	return closed.Bytes()
 }()
 
-var gzipHeader = func() []byte {
-	var member bytes.Buffer
-	writer, _ := gzip.NewWriterLevel(&member, AnswerCompressionLevel)
-	_ = writer.Close()
-	return member.Bytes()[:10]
-}()
-
 func (l *CommentList) Plain() []byte {
 	if len(l.Rows) == 0 {
 		return []byte("[]\n")
@@ -232,8 +224,8 @@ func (l *CommentList) Plain() []byte {
 }
 
 func (l *CommentList) Gzipped() []byte {
-	answer := bytes.NewBuffer(make([]byte, 0, len(gzipHeader)+l.Deflated+len(commentListClose)+8))
-	answer.Write(gzipHeader)
+	answer := bytes.NewBuffer(make([]byte, 0, len(wirekit.GzipHeader)+l.Deflated+len(commentListClose)+8))
+	answer.Write(wirekit.GzipHeader)
 	checksum := crc32.NewIEEE()
 	for _, piece := range l.Pieces {
 		answer.Write(piece.Deflated)
@@ -241,7 +233,6 @@ func (l *CommentList) Gzipped() []byte {
 	}
 	answer.Write(commentListClose)
 	_, _ = checksum.Write([]byte("]\n"))
-	trailer := binary.LittleEndian.AppendUint32(nil, checksum.Sum32())
-	answer.Write(binary.LittleEndian.AppendUint32(trailer, uint32(l.Size)))
+	answer.Write(wirekit.GzipTrailer(checksum.Sum32(), uint32(l.Size)))
 	return answer.Bytes()
 }

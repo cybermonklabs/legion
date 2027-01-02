@@ -519,6 +519,17 @@ func TestTheKeyDirectoryOfARoleIsTheOneItsOwnNamespaceBinds(t *testing.T) {
 	if AgentSecretsTokenDir != FixedRoot+"/"+agentSecretsTokenDirName {
 		t.Errorf("the token directory %s is no longer %s under the fixed root", AgentSecretsTokenDir, agentSecretsTokenDirName)
 	}
+	if AgentSecretsExchangeDir != FixedRoot+"/"+agentSecretsExchangeDirName {
+		t.Errorf("the exchange token directory %s is no longer %s under the fixed root", AgentSecretsExchangeDir, agentSecretsExchangeDirName)
+	}
+	root := t.TempDir()
+	exchange := filepath.Join(root, agentSecretsExchangeDirName, AgentSecretsExchangeFile)
+	if err := errors.Join(os.MkdirAll(filepath.Dir(exchange), 0o700), os.WriteFile(exchange, []byte("token"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if got := exchangeTokenFileOf(Config{roleFixedRoot: root}); got != exchange {
+		t.Errorf("a pod with an exchange token trades %s, want %s, which the container mounts", got, exchange)
+	}
 }
 
 func TestTheDaemonGetsTheSameBytesFromAShimAndFromTheLauncher(t *testing.T) {

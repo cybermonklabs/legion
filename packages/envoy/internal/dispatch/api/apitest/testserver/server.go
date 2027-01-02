@@ -144,7 +144,7 @@ func runTests(m *testing.M, storeRun func(run func() int, from []storetest.From,
 	guards = max(guards, apitest.ContentWriteVerdict(os.Stderr, takeContentWriteCensus()))
 	unreached, undeclared, reached := unreachedUndeclaredWrites()
 	if undeclared == 0 {
-		fmt.Fprintln(os.Stderr, "UNKNOWN: the route table holds no mutating route left undeclared WritesContent, so no route was looked for among the requests of this run")
+		fmt.Fprintln(os.Stderr, "UNKNOWN: the servers of this run mounted no mutating route left undeclared WritesContent, so no route was looked for among its requests")
 	} else {
 		fmt.Fprintf(os.Stderr, "%d of the %d mutating routes not declared WritesContent (test hooks left out) were reached by no request of this run, which reached %d routes:\n",
 			len(unreached), undeclared, reached)
@@ -217,6 +217,7 @@ type TestServerOptions struct {
 	LiveKinds              map[string]core.LiveKindForTest
 	DashboardEntry         string
 	RewriteDefine          *core.RewriteDefine
+	AskCompare             *core.AskCompare
 	TestModels             map[string]reviewer.Model
 	BuildCommit            string
 	DashboardAssets        core.DashboardAssets
@@ -410,6 +411,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		LargeFileStorage:       options.LargeFileStorage,
 		DashboardEntry:         options.DashboardEntry,
 		RewriteDefine:          options.RewriteDefine,
+		AskCompare:             options.AskCompare,
 		BuildCommit:            options.BuildCommit,
 		GraphDepsInput:         graphInput,
 		DashboardAssets:        options.DashboardAssets,
@@ -461,6 +463,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	served := register(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
 	installGoingWrites(served, atEnd)
 	failOnConflict(t, served)
+	noteMountedWrites(served)
 	maps.Copy(api.ServerLiveKindsForTest(served), options.LiveKinds)
 	issuesTestServed(options.IssuesTestOptions, served)
 	graphTestServed(options.GraphTestOptions, served)

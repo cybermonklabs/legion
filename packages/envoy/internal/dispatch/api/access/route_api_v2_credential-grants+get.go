@@ -39,9 +39,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).listCredentialGrantsV2,
 		Resource: "credential-grants", Kind: routing.KindCollection, Key: "{id}",
-		Query:       BrokerListV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.ApproverGrantResp]{}, Refusals: BrokerRefusalAnswers(brokerGrantsCall)},
-		Refusals:    core.ListRefusals(BrokerRefusals(nil, brokerGrantsCall)...),
-		RefusalForm: routing.RefusalProblem,
+		Query:    BrokerListV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.ApproverGrantResp]{}, Refusals: BrokerRefusalAnswers(brokerGrantsCall)},
+		Refusals: core.ListRefusals(BrokerRefusals(nil, brokerGrantsCall)...),
 	}
 })

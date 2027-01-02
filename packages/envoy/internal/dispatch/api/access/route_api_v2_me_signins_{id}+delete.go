@@ -29,6 +29,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:       routing.ScopeDeployment,
 		IDs:         &routing.IDRoute{Reason: "a sign-in id at the secrets broker"},
 		Refusals:    BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeSignInCall),
-		RefusalForm: routing.RefusalProblem,
 	}
 })

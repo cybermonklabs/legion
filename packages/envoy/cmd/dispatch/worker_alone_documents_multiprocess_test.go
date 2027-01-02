@@ -22,8 +22,14 @@ func (r *workerAloneRig) seedKeywordFill() {
 	writeKeywordFillComments(r.t, r.db, 2)
 }
 
-func (r *workerAloneRig) seedDeliveryState() {
-	r.exec(`update event_delivery_rollout set seeded = false`)
+func (r *workerAloneRig) seedPlainRefreshToken() {
+	r.exec(`insert into people (email, refresh_token, confirmed_at) values ('plain-token@example.com', 'plain', now())`)
+}
+
+// checkTokenRepair: a worker with no sign-in pool cannot revoke the token, so the repair ends with its one failure.
+func (r *workerAloneRig) checkTokenRepair() {
+	ended := logLine("dispatch: retired the refresh tokens stored in plain text", "retired", "0", "failed", "1")
+	r.waitFor("the token repair to end", func() bool { return r.p.loggedLine(ended) })
 }
 
 func (r *workerAloneRig) checkTableSizes() {
@@ -329,6 +335,13 @@ func (r *workerAloneRig) checkCoverageReport() {
 	r.waitFor("the worker's whole search coverage report", func() bool {
 		return r.p.loggedLine(logLine("dispatch embedqueue: search coverage of a kind", "kind", "document_block")) &&
 			r.p.loggedLine(logLine("dispatch embedqueue: search coverage reported"))
+	})
+}
+
+func (r *workerAloneRig) checkSearchIndexReport() {
+	r.waitFor("the worker's whole report of the search indexes' segments", func() bool {
+		return r.p.loggedLine(logLine("dispatch: segments of a search index", "index", "search_items_bm25_message")) &&
+			r.p.loggedLine(logLine("dispatch: segments of the search indexes reported"))
 	})
 }
 

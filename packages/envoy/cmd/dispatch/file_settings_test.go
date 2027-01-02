@@ -153,6 +153,13 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 			outOfMode:               signInEnvironment,
 			outOfModeMissingRefusal: "DISPATCH_COMMAND_BAR_MODEL_KEY_FILE set, but",
 		},
+		"DISPATCH_ASK_COMPARE_MODEL_KEY_FILE": {
+			inMode: func(o map[string]string) map[string]string {
+				return signInEnvironment(withOverrides(mapWithout(anthropicGroup(askCompareModel, nil), askCompareModel+"KEY_FILE"), o))
+			},
+			outOfMode:               signInEnvironment,
+			outOfModeMissingRefusal: "DISPATCH_ASK_COMPARE_MODEL_KEY_FILE set, but",
+		},
 		"DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE": {
 			inMode: func(o map[string]string) map[string]string {
 				return signInEnvironment(withOverrides(mapWithout(anthropicGroup(rewriteDefineModel, nil), rewriteDefineModel+"KEY_FILE"), o))

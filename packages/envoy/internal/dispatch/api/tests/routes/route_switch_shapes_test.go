@@ -85,7 +85,7 @@ func (shape switchedShape) row(s *core.Server) core.RouteRow {
 		method, pattern, _ := strings.Cut(stated.entry, " ")
 		entry := testserver.RegisteredRow(s, method, pattern)
 		row.Cases[name] = core.Case{Entry: entry, Path: stated.path}
-		row.Shape, row.List, row.NoSession, row.RefusalForm = entry.Shape, entry.List, entry.NoSession, core.RefusalProblem
+		row.Shape, row.List, row.NoSession = entry.Shape, entry.List, entry.NoSession
 		if entry.Body.Kind != 0 {
 			row.Body = core.RequestBodyForAPI{Kind: entry.Body.Kind, Optional: entry.Body.Optional}
 			for _, field := range reflect.VisibleFields(reflect.TypeOf(entry.Body.Type)) {

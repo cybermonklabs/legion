@@ -98,7 +98,7 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 			}
 			refused := func(when string, response *httptest.ResponseRecorder) {
 				t.Helper()
-				if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response); response.Code != http.StatusForbidden || refusal.Code != route.code {
+				if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != http.StatusForbidden || refusal.Code != route.code {
 					t.Errorf("%s: status=%d body=%s, want 403 %s", when, response.Code, response.Body.String(), route.code)
 				}
 				if echo, replay := response.Header().Get(contracts.IdempotencyKeyHeader), response.Header().Get(contracts.IdempotencyReplayedHeader); echo != "" || replay != "" {

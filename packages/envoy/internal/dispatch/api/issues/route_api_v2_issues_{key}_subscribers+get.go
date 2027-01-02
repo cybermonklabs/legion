@@ -27,9 +27,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"for an issue that does not exist or is of a project the caller does not see.",
 		Handler:  (&Server{Server: s}).listIssueSubscribersV2,
 		Resource: "subscribers", Kind: routing.KindCollection, Key: "{session_id}",
-		Query:       issueSubscribersV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[conversationkit.Subscriber]{}},
-		Refusals:    core.ListRefusals(core.EnvoyListenerRefusals(documentkit.IssueMissingRefusal, core.SessionPositionRefusal)...),
-		RefusalForm: routing.RefusalProblem,
+		Query:    issueSubscribersV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[conversationkit.Subscriber]{}},
+		Refusals: core.ListRefusals(core.EnvoyListenerRefusals(documentkit.IssueMissingRefusal, core.SessionPositionRefusal)...),
 	}
 })

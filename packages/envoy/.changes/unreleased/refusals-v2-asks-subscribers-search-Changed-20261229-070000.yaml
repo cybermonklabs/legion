@@ -7,8 +7,7 @@ body: |-
   now answer each refusal the API writes as an RFC 9457 problem under `application/problem+json`:
   `type`, `title`, `status` and `detail` (equal to `error`), then `code`, `error` and every member
   the refusal carried before, in the same order.
-  `GET` and `PUT /api/v2/settings/delivery` and every `/api/v1` route keep
-  `{code, error}` under `application/json`.
+  Every `/api/v1` route keeps `{code, error}` under `application/json`.
 
   On both versions, `ENVOY_UNAVAILABLE` no longer carries an upstream's words: it says
   `the Envoy listener did not answer`. The listener's failures are logged as structured error

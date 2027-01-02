@@ -2,6 +2,7 @@ package upkeep_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -263,11 +264,11 @@ func TestTheCountsStandForTheirSourceAfterARequestsWrites(t *testing.T) {
 	}
 }
 
-func TestTheCoverageReportAnswersARequest(t *testing.T) {
+func TestTheCoverageReportAnswersARequestAsTheTablesOwner(t *testing.T) {
 	t.Parallel()
 	f, _, request, _ := openRequestWriter(t)
 	requests := f.Store.RequestStore(request)
-	reader := store.WithViewer(t.Context(), store.Viewer{Person: "reader@example.com", Sees: []string{"HIDDEN", "SEEN"}})
+	reader := store.WithViewer(t.Context(), store.Viewer{Person: "reader@example.com", Sees: []string{"SEEN"}, Open: true})
 	exec(t, f.Pool, `update issues set title = 'New title' where key = 'HIDDEN-1'`)
 	if marks := number(t, f, `select count(*) from search_upkeep_marks where source = 'issue_text' and key = 'HIDDEN-1'`); marks == 0 {
 		t.Fatal("no mark of the new title waits, so the report reads no issue through search_upkeep_issue_classes")
@@ -280,21 +281,32 @@ func TestTheCoverageReportAnswersARequest(t *testing.T) {
 	if owners.Total.Items == 0 {
 		t.Fatal("the owner's report counts nothing, so it is no measure for the request's")
 	}
-	answered, err := embedqueue.Coverage(reader, requests, "")
+	for _, function := range []string{"search_upkeep_kept_triggers_stand()", "search_upkeep_issue_classes(text[])"} {
+		exec(t, f.Pool, `revoke execute on function `+function+` from dispatch_app`)
+	}
+	declared := store.WithOwnerRules(reader, "GET /api/v2/search-coverage", []store.OwnerRule{store.OwnerReadsSearchCoverage})
+	answered, err := embedqueue.Coverage(declared, requests, "")
 	if err != nil {
 		t.Fatalf("the report to a request: %v", err)
 	}
 	if got, want := counts(answered), counts(owners); got != want {
 		t.Errorf("the report to a request counts %v (items, current, lacking, failed), want the owner's %v", got, want)
 	}
-	for _, function := range []string{"search_upkeep_kept_triggers_stand()", "search_upkeep_issue_classes(text[])"} {
-		t.Run("control: without the right to "+function, func(t *testing.T) {
-			exec(t, f.Pool, `revoke execute on function `+function+` from dispatch_app`)
-			name, _, _ := strings.Cut(function, "(")
-			if _, err := embedqueue.Coverage(reader, requests, ""); err == nil || !strings.Contains(err.Error(), "permission denied for function "+name) {
-				t.Errorf("the report to a request answers %v, want permission denied for function %s", err, name)
+	for _, read := range []string{`select count(*) from search_upkeep_counts`, `select count(*) from search_upkeep_issues`, `select * from search_upkeep_issue_classes(null)`} {
+		t.Run("control: the request's own rights refuse "+read, func(t *testing.T) {
+			err := pgx.BeginFunc(reader, request, func(tx pgx.Tx) error {
+				_, err := tx.Exec(reader, read)
+				return err
+			})
+			if err == nil || !strings.Contains(err.Error(), "permission denied") {
+				t.Errorf("%s on the request's own rights answers %v, want permission denied", read, err)
 			}
-			exec(t, f.Pool, `grant execute on function `+function+` to dispatch_app`)
 		})
 	}
+	t.Run("control: a route that does not declare the rule", func(t *testing.T) {
+		undeclared := store.WithOwnerRules(reader, "GET /api/v2/search-results", nil)
+		if _, err := embedqueue.Coverage(undeclared, requests, ""); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+			t.Errorf("the report under a route without %q answers %v, want %v", store.OwnerReadsSearchCoverage, err, store.ErrOwnerRuleNotDeclared)
+		}
+	})
 }

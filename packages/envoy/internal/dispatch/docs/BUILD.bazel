@@ -81,6 +81,7 @@ go_library(
         "guarded_markers.go",
         "hold_timings.go",
         "image_links_fit.go",
+        "issue_closed_rooms.go",
         "ledger.go",
         "ledger_commit.go",
         "ledger_credit.go",
@@ -110,11 +111,13 @@ go_library(
         "persistence.go",
         "position.go",
         "preloaded_edit.go",
+        "prune.go",
         "read_behind.go",
         "read_cache.go",
         "rebuild.go",
         "rebuild_source.go",
         "rebuild_waiting.go",
+        "rebuild_write.go",
         "reference_excerpts.go",
         "refs_forms.go",
         "refs_one_source_seed.go",
@@ -130,20 +133,24 @@ go_library(
         "room_appends.go",
         "room_ask.go",
         "room_catch_up.go",
+        "room_close.go",
         "room_door.go",
         "room_faults.go",
+        "room_figures.go",
         "room_head.go",
         "room_head_testhooks.go",
         "room_idle.go",
         "room_lock_wait.go",
         "room_metrics.go",
         "room_receiver.go",
+        "room_recovery.go",
         "room_relay.go",
         "room_reread.go",
         "room_server.go",
         "room_signals.go",
         "room_socket_close.go",
         "room_sync.go",
+        "room_tx.go",
         "room_unstored.go",
         "roomcursor.go",
         "roomlimit.go",
@@ -162,16 +169,20 @@ go_library(
         "settlement_limit.go",
         "settlement_read.go",
         "settlement_retirement.go",
+        "settlement_timer.go",
         "settlement_version.go",
+        "settlement_version_credit.go",
+        "settlement_write.go",
         "shadow.go",
+        "shutdown.go",
         "socket_admission.go",
         "socket_caller.go",
         "socket_end.go",
-        "state_content.go",
         "still_working.go",
         "stored_head.go",
         "stored_places.go",
         "storedorder.go",
+        "suppress_slot.go",
         "task_progress.go",
         "testhooks.go",
         "testhooks_commit.go",
@@ -299,19 +310,25 @@ _RENDER_STORMS = [
 # keep
 _LIMIT_HEAP = [
     "TestDocumentsThatOpenTogetherStayWithinTheLimit",
+    "TestTheChargeCoversDeletionsThatSplitALoadedPiece",
     "TestTheChargeCoversPastesThatArriveInOneRelay",
-    "TestTheChargeOfAnOpenDocumentCoversItsHeap",
     "TestWhatOneKeptDocumentTakes",
 ]
+
+# keep
+_ELEMENT_HEAP = ["TestTheChargeOfManyElementsCoversTheirHeap"]
+
+# keep
+_TEXT_HEAP = ["TestTheChargeOfTextAndItsEditsCoversItsHeap"]
+
+# keep
+_CLIENT_HEAP = ["TestTheChargeOfManyClientsCoversTheirHeap"]
 
 # keep
 _LIMIT_PEAK = ["TestTheOpenDocumentsOfThreePeaksFitTheLimit"]
 
 # keep
-_FOLD_HEAP = [
-    "TestTheChargeCoversDeletionsThatSplitALoadedText",
-    "TestTheChargeOfAFoldedDocumentCoversItsHeap",
-]
+_FOLD_HEAP = ["TestTheChargeOfAFoldedDocumentCoversItsHeap"]
 
 # keep
 _EDIT_REBUILD = [
@@ -990,7 +1007,6 @@ go_test(
         "spec_issue_test.go",
         "splice_schema_hooks_test.go",
         "stale_write_page_test.go",
-        "state_content_test.go",
         "statement_bounds_test.go",
         "status_frame_page_test.go",
         "store_before_delivery_hooks_test.go",
@@ -1505,6 +1521,51 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_LIMIT_HEAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_element_heap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_ELEMENT_HEAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_text_heap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_TEXT_HEAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_client_heap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_CLIENT_HEAP),
         "-test.v",
     ],
     deadline = 60,

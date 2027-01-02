@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -816,6 +817,93 @@ func TestACopyThatComesBeforeTheMarkIsReadIsTheSessionsList(t *testing.T) {
 	require.NoError(t, got.err)
 	require.NotNil(t, got.at.Newest, "a session with a list hears that it has none")
 	require.Equal(t, own.Newest.WriteID, got.at.Newest.WriteID)
+}
+
+func TestASlowReadingLeavesARecordThatIsNewerThanItsCopy(t *testing.T) {
+	t.Parallel()
+	const session = "ses_a"
+	isSlow := func(t *testing.T, r *rig, newer func() State, notes func(State, *stores.Session)) {
+		t.Helper()
+		network := testnats.StartProxy(t, r.cluster.URLs()[0])
+		slow, ctx := r.replica(network.URL()), r.ctx()
+		recorded := network.Withhold("", recordsSubject+"session."+session)
+		answered := make(chan error, 1)
+		go func() {
+			at, err := slow.Settle(ctx, slow.store, session, Ask{AllSlices: true})
+			if err == nil && notes != nil {
+				_, err = slow.Note(ctx, slow.store, at, func(record *stores.Session) error {
+					notes(at, record)
+					return nil
+				})
+			}
+			answered <- err
+		}()
+		testwait.Receive(t, "the call to read the record after the copy", recorded.Held())
+		given := fmt.Sprintf(`{"mailbox_id":%q,"next":1,"to":2,"since":1,"given_at":2}`, r.mailID())
+		at := newer()
+		require.Equal(t, []string{"two"}, at.NewestList.Topics)
+		_, err := r.Note(r.ctx(), r.store, at, func(record *stores.Session) error {
+			record.ContextID, record.GivenAgain = at.NewestList.ContextID, json.RawMessage(given)
+			return nil
+		})
+		require.NoError(t, err)
+		recorded.Release()
+		err = testwait.Receive(t, "the call", answered)
+		if notes == nil {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, ErrChanged)
+		}
+		_, record, _ := r.recordOf(session)
+		require.Equal(t, []string{at.NewestList.ContextID, given}, []string{record.ContextID, string(record.GivenAgain)})
+	}
+	t.Run("it takes over a list that the copy lacks", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t)
+		r.stores(session, "one")
+		over := r.handsOver(session, "ses_z")
+		header, body, err := listentry.Encode(listentry.Entry{Write: hex32("77"), Count: over.Newest.Count + 1, WriteBefore: over.Newest.WriteID, Before: over.Newest.Number, List: list("two")})
+		require.NoError(t, err)
+		_, err = r.js.PublishMsg(&nats.Msg{Subject: native.SessionListPrefix + session, Data: body, Header: header})
+		require.NoError(t, err)
+		r.reads(session)
+		isSlow(t, r, func() State {
+			at, _ := r.looks()
+			return at
+		}, nil)
+	})
+	t.Run("it meets a writing that an earlier log never took", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t)
+		r.stores(session, "one")
+		over := r.handsOver(session, "ses_z")
+		stops := r.losing(native.SessionListPrefix+session, 0)
+		_, err := stops.Write(r.short(), stops.store, over, Next{List: list("two"), Kind: "list", Why: Change})
+		requireAgain(t, err)
+		r.loses(r.last(), "log-b", hex32("a2"))
+		r.compared()
+		r.reads(session)
+		isSlow(t, r, func() State { return r.stores(session, "two") }, nil)
+	})
+	for name, notes := range map[string]func(State, *stores.Session){
+		"it notes the rights of its list":          func(at State, record *stores.Session) { record.ContextID = at.NewestList.ContextID },
+		"it notes that no mail is given once more": func(_ State, record *stores.Session) { record.GivenAgain = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.stores(session, "one")
+			r.reads(session)
+			isSlow(t, r, func() State {
+				at, _ := r.looks()
+				other := list("two")
+				other.ContextID = strings.Repeat("d", 64)
+				at, err := r.Write(r.ctx(), r.store, at, Next{List: other, Kind: "list", Why: Change})
+				require.NoError(t, err)
+				return at
+			}, notes)
+		})
+	}
 }
 
 func (r *rig) questions() func() int {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -162,6 +163,9 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		return resolvedDelivery{}, nil, err
 	}
 	c.Comment = comment
+	if unnamed, err := c.endUnnamed(ctx, state); err != nil || unnamed != nil {
+		return resolvedDelivery{}, unnamed, err
+	}
 	c.throughRoleService = (&Server{Server: c.S}).throughRoleService(c.Intent.Target, false)
 	if c.throughRoleService {
 		c.read.ResolveError = nil
@@ -230,6 +234,24 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		body: comment.Body, idempotencyKey: c.Intent.DedupeID, wanted: commentExpectsReply(comment), frame: frame,
 		anyPrivate: state.anyPrivate, protected: state.protected, byLimited: state.byLimited, throughRoleService: c.throughRoleService,
 	}, nil, nil
+}
+
+func (c *CommentRelay) endUnnamed(ctx context.Context, state relayAttemptState) (*RelaySettle, error) {
+	session, direct := strings.CutPrefix(c.Intent.Target, "session:")
+	if !direct || !state.byLimited || state.mayHaveArrived(c.Intent) {
+		return nil, nil
+	}
+	lacks, err := (&Server{Server: c.S}).lacksLogin(ctx, session, state.protected.For(session))
+	if err != nil {
+		return nil, fmt.Errorf("read whether a login of a session that a limited member named gets the post: %w", err)
+	}
+	if !lacks {
+		return nil, nil
+	}
+	return &RelaySettle{
+		claim: state.claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed,
+		failure: new(noLoginForPostText), updateAttempt: true, answered: &listenerAnswered{},
+	}, nil
 }
 
 func (c *CommentRelay) undoStopped(ctx context.Context, fence model.Fence) error {

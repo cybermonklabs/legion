@@ -24,8 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"with no broker. Needs the person scope.",
 		Handler:  Of(s).GetCredentialCapabilities,
 		Resource: "credential-broker", Kind: routing.KindSingleton,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: CredentialCapabilities{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal},
-		RefusalForm: routing.RefusalProblem,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: CredentialCapabilities{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
 	}
 })

@@ -112,6 +112,15 @@ const UPLOAD_FORM = exclusions(
 const SCOPED_BODY = [
   {
     match: routes([
+      ["POST", "/api/v1/artifacts/{id}/asks"],
+      ["POST", "/api/v1/issues/{key}/asks"],
+      ["POST", "/api/v2/artifacts/{id}/asks"],
+      ["POST", "/api/v2/issues/{key}/asks"],
+    ]),
+    fields: exclusions(["comparison", "references to other records"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/issues"],
       ["PATCH", "/api/v1/issues/{key}"],
       ["POST", "/api/v2/issues"],
@@ -121,6 +130,13 @@ const SCOPED_BODY = [
       "due_date",
       "calendar date (YYYY-MM-DD) or null, not person-written prose",
     ]),
+  },
+  {
+    match: routes([["PATCH", "/api/v2/issues/{key}"]]),
+    fields: exclusions(
+      ["milestones.map_key.due_date", "calendar date (YYYY-MM-DD) or null"],
+      ["milestones.map_key.tasks.[]", "task keys in the issue's selected plan"]
+    ),
   },
   {
     match: routes([
@@ -275,7 +291,10 @@ const SCOPED_BODY = [
       ["task_wait.session", "attribution or recipients"],
       ["deadline task_wait.wake_at", "timestamps and cursors"],
       ["disposition", "state or routing tags (received or superseded)"],
-      ["task_wait.end_reason", "state or routing tags (deadline, matched, interrupted or agent_ended)"]
+      [
+        "task_wait.end_reason",
+        "state or routing tags (deadline, matched, interrupted or agent_ended)",
+      ]
     ),
   },
   {
@@ -289,7 +308,20 @@ const SCOPED_BODY = [
         "capability.repository dependency_inputs.[].repository dependency_inputs.[].revision",
         "references to code, deployments or attachments",
       ],
-      ["capability.role", "agent, model and role selectors"]
+      ["capability.role", "agent, model and role selectors"],
+      [
+        under("retry", "attempt findings.[] inputs.[].attempt receipt"),
+        "references to other records",
+      ],
+      [
+        under("retry.round", "failed.[] id inputs.[] members.[] released.[] reports.[]"),
+        "references to other records",
+      ],
+      [
+        under("retry.ci.[]", "check head repository"),
+        "references to code, deployments or attachments",
+      ],
+      ["retry.ci.[].result", "state or routing tags (the recorded result of a check)"]
     ),
   },
   {
@@ -779,6 +811,13 @@ const SCOPED_QUERY = [
   },
   {
     match: routes([
+      ["POST", "/api/v2/artifacts/{id}/asks"],
+      ["POST", "/api/v2/issues/{key}/asks"],
+    ]),
+    fields: exclusions(["dry_run", "the flag that compares a question and opens none"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/agents/{session_id}/stream/_test/publish"],
       ["POST", "/api/v2/_test/agents/{session_id}/stream/publish"],
     ]),
@@ -790,6 +829,10 @@ const SCOPED_QUERY = [
   {
     match: routes([["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}"]]),
     fields: exclusions(["report_write_route", "the fixed durable report route selector"]),
+  },
+  {
+    match: routes([["POST", "/api/v2/issues/{key}/tasks/{task}/take"]]),
+    fields: exclusions(["return", "the flag that takes returned work again (true)"]),
   },
   {
     match: routes([["DELETE", "/api/v2/issues/{key}/runs/{run}/launches/{number}"]]),

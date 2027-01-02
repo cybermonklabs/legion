@@ -11,8 +11,8 @@ import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { useWriteSelection, useWrites } from "../writes/useWrites";
 import { EVERY_WRITE } from "../writes/write-groups";
+import { ofKind } from "../writes/write-kind";
 import type { Write } from "../writes/write-rows";
-import { ofKind } from "../writes/write-store";
 import { NOTHING_KEPT, type WriteAnswer } from "./field-arrival";
 import {
   EDITED_TEXTS,

@@ -115,6 +115,7 @@ func TestWhichWrongServersGetAnEntry(t *testing.T) {
 		{"nobody-known-to-be-right", [3]signkey.Answer{wrong, silent, silent}, [3]signkey.Answer{}, nil, []string{"n1"}},
 		{"ended-by-age-elsewhere", [3]signkey.Answer{aged, wrong, aged}, [3]signkey.Answer{}, nil, []string{"n2"}},
 		{"each-wrong-in-one-store", [3]signkey.Answer{right, wrong, right}, [3]signkey.Answer{wrong, right, wrong}, nil, []string{"n1", "n2", "n3"}},
+		{"alone-with-another-message", [3]signkey.Answer{wrong, right, silent}, [3]signkey.Answer{right, silent, silent}, nil, []string{"n1"}},
 		{"each-that-answers-wrong-in-one-store", [3]signkey.Answer{right, wrong, silent}, [3]signkey.Answer{wrong, right, silent}, nil, []string{"n1", "n2"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

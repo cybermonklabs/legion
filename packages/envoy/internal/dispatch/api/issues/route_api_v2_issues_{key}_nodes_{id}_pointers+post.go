@@ -54,6 +54,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			nodeMissingRefusal, writtenNodeGoneRefusal, nodeBlockIndexOwedRefusal, pointerRuleRefusal,
 			{Condition: apicode.PointerAlreadyStands, Code: apicode.PointerAlreadyAsserted},
 		},
-		RefusalForm: routing.RefusalProblem,
 	}
 })

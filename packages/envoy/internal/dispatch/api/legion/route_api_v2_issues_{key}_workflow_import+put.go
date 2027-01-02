@@ -31,7 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Going: goingapi.Declared{LeftOut: "only the issue's daemon may write it"},
 
 		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight:       routing.SightPath,
+		Sight: routing.SightPath, FullMembersOnly: true,
 		Description: "Convert the issue's earlier daemon work under one import identity. The issue's daemon supplies its exact plan, attempts, launches, reports and pending work. An identical retry returns the saved import. A different import cannot replace converted work.",
 		Handler:     (&Server{Server: s}).importTaskWorkflow, Resource: "workflow-import", Kind: routing.KindItem,
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: workflowstore.TaskWorkflowImport{}},
@@ -197,6 +197,8 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		return nil, err
 	}
 	before, failed, waiting := workflow.TaskNoticeBasis(), false, false
+	type importedReturn struct{ attempt, finding string }
+	var returns []importedReturn
 	for _, converted := range imported {
 		attempt := workflow.Attempt(converted.ID)
 		if converted.LegacyReviewID != 0 {
@@ -225,6 +227,7 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, report.TaskFail, converted.CheckSerial, failedTasks, workflowstore.TestingResult{}); err != nil {
 				return nil, err
 			}
+			returns = append(returns, importedReturn{attempt: failedTasks[0], finding: receipt.ID})
 			failed = true
 			continue
 		}
@@ -282,6 +285,11 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	if err != nil {
 		return nil, err
 	}
+	for _, returned := range returns {
+		if err := resumeImportedTaskReturn(ctx, tx, after, returned.attempt, returned.finding); err != nil {
+			return nil, err
+		}
+	}
 	messages, err := legionkit.TaskDefectNotices(ctx, tx, issue, after, before)
 	if err != nil {
 		return nil, err
@@ -292,6 +300,31 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		return nil, err
 	}
 	return legionkit.AppendTaskNotices(ctx, tx, broker, issue, legionkit.TaskWorkflowActor, append(messages, untraced...))
+}
+
+func resumeImportedTaskReturn(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, attempt, finding string) error {
+	source := workflow.Attempt(attempt)
+	if source == nil || !source.Current {
+		return nil
+	}
+	if source.TeamProject != workflow.Project || source.TeamIssue != "" {
+		return workflowstore.ErrTaskStale
+	}
+	slot, task := workflow.MatchTask(source.TaskKey)
+	if slot == nil || task == nil || slot.Attempt != source.ID {
+		return nil
+	}
+	retry := workflow.LegacyTaskRetry(slot)
+	if retry == nil || !slices.Contains(retry.Findings, finding) {
+		return nil
+	}
+	dependencies, _ := workflow.DependencyInputs(*task)
+	take := report.TaskTake{TeamRun: source.TeamRun, ReadinessRevision: slot.ReadinessRevision,
+		DependencyInputs: dependencies, Retry: retry}
+	_, err := workflow.RetryTask(ctx, tx, slot.Key, workflow.Project, take, func(*workflowstore.TaskAttempt, workflowstore.PlanTask) error {
+		return nil
+	})
+	return err
 }
 
 func importedReturnTarget(attempt *workflowstore.TaskAttempt, converted workflowstore.TaskImportAttempt, imported []workflowstore.TaskImportAttempt, place int) string {

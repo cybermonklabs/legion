@@ -25,23 +25,22 @@ func SessionProjectsSQL(sessionsExpr string) string {
 // (store.OwnerReadsAccess) and gives back no content. HiddenSessionOfRequestClause is the same rule
 // for a statement that runs in the request's own role.
 //
-// For a viewer that is not open, each other project that they do not see counts as well, unless SessionClause passes the
-// session, such as an agent that also works in a project of theirs.
+// A viewer that is not open is passed each other session that SessionClause does not pass as well: whatever somebody else's
+// agent works on, they see of it its id, its kind and whom it works for.
 //
 // HiddenPrivateProjectClause reads the projects of the present, so in a statement bound at a cut a
 // project made after the cut hides the session as well.
 func HiddenSessionClause(sessionExpr, viewerParam string) string {
-	unseen := `not ` + ViewerFlag(viewerParam, "open") + ` and not ` + SessionClause(sessionExpr, viewerParam)
-	return clause("HiddenSessionClause", `(`+hiddenSessionSQL(sessionExpr, viewerParam+`::jsonb->>'session'`, func(keyExpr string) string {
-		return `(` + HiddenPrivateProjectClause(keyExpr, viewerParam) + ` or ` + unseen + ` and ` + unseenProjectSQL(`array[`+keyExpr+`]`, viewerParam) + `)`
-	})+`)`)
+	return clause("HiddenSessionClause", hiddenSessionSQL(sessionExpr, viewerParam+`::jsonb->>'session'`,
+		`not `+ViewerFlag(viewerParam, "open")+` and not `+SessionClause(sessionExpr, viewerParam),
+		func(keyExpr string) string { return HiddenPrivateProjectClause(keyExpr, viewerParam) }))
 }
 
 // hiddenSessionSQL is the one text of that rule. HiddenSessionClause writes it into a statement, and the function
-// dispatch_session_hidden stores it as its body. ownExpr is the reader's own session, and hidden passes a project that
-// hides the session from the reader.
-func hiddenSessionSQL(sessionExpr, ownExpr string, hidden func(keyExpr string) string) string {
-	return `(` + sessionExpr + `) is distinct from (` + ownExpr + `) and (exists (
+// dispatch_session_hidden stores it as its body. ownExpr is the reader's own session, unseenExpr says that a reader who is
+// not open does not see the session, and hidden passes a private project that the reader does not see.
+func hiddenSessionSQL(sessionExpr, ownExpr, unseenExpr string, hidden func(keyExpr string) string) string {
+	return `(` + sessionExpr + `) is distinct from (` + ownExpr + `) and (` + unseenExpr + ` or exists (
 		select from session_projects placed
 		where placed.session_id = (` + sessionExpr + `) and ` + hidden("placed.project_key") + `
 		offset 0

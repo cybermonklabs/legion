@@ -84,6 +84,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:                   routing.ScopeDeployment,
 		IDs:                     &routing.IDRoute{Reason: "a credential request id"},
 		Refusals:                BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal, scopesWithoutApprovalRefusal}, brokerDecisionCall, brokerDismissalCall, BrokerLookupCall.Without(apicode.NoSuchCode)),
-		RefusalForm:             routing.RefusalProblem,
 	}
 })

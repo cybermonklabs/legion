@@ -43,6 +43,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.CheckRunNotTheChecksJob, Code: apicode.CheckNotThisJobs},
 			{Condition: apicode.WorkflowFileUnshown, Code: apicode.WorkflowNotShown},
 		},
-		RefusalForm: routing.RefusalProblem,
 	}
 })

@@ -389,9 +389,12 @@ func TestAReadMayTakeTwiceItsLongestLoggedTime(t *testing.T) {
 		{"/api/v1/references?to=" + url.QueryEscape("dispatch://"+issue), "from graph_edges g where g.to_kind = ", "", 28787 * time.Millisecond},
 		{"/api/v2/artifacts/" + document.ID + "/versions/1", versionStatement, "# Slow", 36985 * time.Millisecond},
 		{"/api/v2/artifacts/" + document.ID + "?include=text&as_of=" + past, "from artifact_versions v where v.artifact_id = $1 and", "# Slow", 26795 * time.Millisecond},
+		{"/api/v2/artifacts/" + document.ID + "?version=1&include=text", versionStatement, "# Slow", 36985 * time.Millisecond},
+		{"/api/v2/artifacts/" + document.ID + "?version=1&include=text&as_of=" + past, versionStatement, "# Slow", 36985 * time.Millisecond},
+		{"/api/v2/artifacts/" + document.ID + "?include=blocks&as_of=" + past, "from artifact_versions v where v.artifact_id = $1 and", `"blocks":`, 26795 * time.Millisecond},
 		{"/api/v2/issues/" + issue + "?include=design_gates", "from design_gates where issue = $1", document.ID, 33927 * time.Millisecond},
-		{"/api/v2/issues?as_of=" + past, "matched) as total, i.in_page", `"items":`, 38 * time.Second},
-		{"/api/v2/projects/" + strings.SplitN(issue, "-", 2)[0] + "/issues?as_of=" + past, "matched) as total, i.in_page", `"items":`, 38 * time.Second},
+		{"/api/v2/issues?as_of=" + past, "matched) as total, (select count(*) from fetched)", `"items":`, 38 * time.Second},
+		{"/api/v2/projects/" + strings.SplitN(issue, "-", 2)[0] + "/issues?as_of=" + past, "matched) as total, (select count(*) from fetched)", `"items":`, 38 * time.Second},
 		{"/api/v2/nodes?person=alice", "select 1 from placed counted", `"items":`, 27470 * time.Millisecond},
 		{"/api/v2/references?to=" + url.QueryEscape("dispatch://"+issue), "from graph_edges g where g.to_kind = ", "", 28787 * time.Millisecond},
 	} {
@@ -399,6 +402,29 @@ func TestAReadMayTakeTwiceItsLongestLoggedTime(t *testing.T) {
 		response := statements.Read(t, handler, request, map[string]time.Duration{row.statement: 2 * row.logged})
 		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), row.holds) {
 			t.Errorf("GET %s, one statement of which takes %s, answered %d %s, want 200 with %q", row.path, 2*row.logged, response.Code, response.Body.String(), row.holds)
+		}
+	}
+}
+
+// TestAnArtifactReadWithNoVersionAndNoPastContentsEndsAtTheDefault: a longer bound belongs to the
+// request that needs it, not to the address.
+func TestAnArtifactReadWithNoVersionAndNoPastContentsEndsAtTheDefault(t *testing.T) {
+	t.Parallel()
+	statements := &apitest.SlowStatements{Clock: clocktest.New(time.Now())}
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: statements})
+	document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+testserver.FileIssue(t, handler), "plain.md", "# Plain\n").Artifact.ID
+	const bound = 20 * time.Second
+	past := url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
+	for _, query := range []string{"", "?include=text", "?include=blocks", "?include=text,blocks", "?as_of=" + past} {
+		read := func(takes time.Duration) *httptest.ResponseRecorder {
+			request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/artifacts/"+document+query, nil, "alice")
+			return statements.Read(t, handler, request, map[string]time.Duration{"coalesce(artifact_deletions.delete_count, 0)": takes})
+		}
+		if whole := read(bound - time.Millisecond); whole.Code != http.StatusOK {
+			t.Errorf("GET %s, whose row is read right before the %s bound, answered %d %s, want 200", query, bound, whole.Code, whole.Body.String())
+		}
+		if cut := read(bound); cut.Code != http.StatusServiceUnavailable || !strings.Contains(cut.Body.String(), bound.String()) {
+			t.Errorf("GET %s, whose row takes the whole %s bound, answered %d %s, want 503 and the bound's name", query, bound, cut.Code, cut.Body.String())
 		}
 	}
 }
@@ -432,7 +458,7 @@ func TestEachGETOperationListsTheReadDeadline(t *testing.T) {
 	checked := 0
 	for path, operations := range document.Paths {
 		operation, ok := operations["get"]
-		if !ok || operation.RefusalCodes == nil {
+		if !ok {
 			continue
 		}
 		checked++
@@ -441,6 +467,6 @@ func TestEachGETOperationListsTheReadDeadline(t *testing.T) {
 		}
 	}
 	if checked == 0 {
-		t.Fatal("no GET operation lists x-refusal-codes")
+		t.Fatal("the /api/v2 document has no GET operation")
 	}
 }

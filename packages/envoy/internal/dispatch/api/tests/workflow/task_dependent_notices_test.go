@@ -70,6 +70,8 @@ func TestTaskInputStandingChangesOweNoticesToExactRunningAttempts(t *testing.T) 
 	failure := f.Take(t, "fail", f.Team)
 	failing := f.Worker(t, "session-failing")
 	failed := f.ReportReview(t, failure, f.ConfirmAt(t, failure, failing, apitest.TaskWorkflowHead), failing, "fail")
+	produced := apitest.TaskAttemptIn(t, f.Workflow(t), source).Report
+	f.TaskWorkflowRig.TakeReturned(t, "join", "", *produced, []string{failed.ID})
 	after := f.Workflow(t)
 	next := apitest.TaskSlotIn(t, after, "join").Attempt
 	if next == "" || next == source || len(after.FailureRounds) != 0 {

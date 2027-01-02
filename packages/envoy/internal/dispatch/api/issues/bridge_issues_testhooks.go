@@ -181,6 +181,8 @@ type IssueSummaryDocumentForTest = IssueSummaryDocument
 
 type IssueSummaryForTest = IssueSummary
 
+type TimelineTaskForTest = timelineTask
+
 var PriorityBacklogStatusesForTest = PriorityBacklogStatuses
 
 var ServerPrioritySideDropsForTest = func(s *core.Server, ctx apicontext.Context, levels []int16, none bool) bool {

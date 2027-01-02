@@ -33,6 +33,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:       routing.ScopeSession,
 		IDs:         v2TokenIDs(),
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, agentTokenMissingRefusal},
-		RefusalForm: routing.RefusalProblem,
 	}
 })

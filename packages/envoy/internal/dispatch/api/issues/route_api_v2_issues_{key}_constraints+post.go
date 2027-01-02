@@ -44,6 +44,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.ConstraintInputInvalid, Code: apicode.ConstraintInput},
 			nodeAttributeInvalidRefusal, authorProvedRefusal,
 		},
-		RefusalForm: routing.RefusalProblem,
 	}
 })

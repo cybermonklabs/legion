@@ -629,7 +629,7 @@ func TestAKeyedRepeatOfACreateLeavesOutEachNearCopyItNamed(t *testing.T) {
 func TestAKeptAnswerLessItsUnreadableNamesKeepsEveryOtherByte(t *testing.T) {
 	t.Parallel()
 	unreadableText, _ := json.Marshal(requestkit.PossibleDuplicateUnreadableTextForTest)
-	namingNote, _ := json.Marshal(graphkit.NearCopyCheckUnrecordedForTest(model.DuplicateCandidate{Key: "T-9", Title: `Nine "of" (them)`}))
+	namingNote, _ := json.Marshal(graphkit.NearCopyCheckUnrecorded(model.DuplicateCandidate{Key: "T-9", Title: `Nine "of" (them)`}))
 	unreadableNote, _ := json.Marshal(graph.NearCopyCheckUnrecordedUnreadableForTest)
 	failedNote, _ := json.Marshal(graphkit.NearCopyCheckFailedForTest)
 	for _, row := range []struct {

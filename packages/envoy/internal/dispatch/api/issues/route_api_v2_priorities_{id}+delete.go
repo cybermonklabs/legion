@@ -21,11 +21,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"to one project is refused.",
 		Handler:  (&Server{Server: s}).deletePriorityV2,
 		Resource: "priorities", Kind: routing.KindItem, Key: "{id}",
-		Body:        routing.RequestBody{Kind: routing.BodyJSON, Type: core.ActorInput{}, Optional: true},
-		Shape:       core.RouteShape{Status: http.StatusNoContent},
-		Scope:       routing.ScopeDeployment,
-		IDs:         &routing.IDRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, priorityMissingRefusal},
-		RefusalForm: routing.RefusalProblem,
+		Body:     routing.RequestBody{Kind: routing.BodyJSON, Type: core.ActorInput{}, Optional: true},
+		Shape:    core.RouteShape{Status: http.StatusNoContent},
+		Scope:    routing.ScopeDeployment,
+		IDs:      &routing.IDRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, priorityMissingRefusal},
 	}
 })

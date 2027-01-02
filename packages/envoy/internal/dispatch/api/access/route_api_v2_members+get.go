@@ -25,7 +25,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		List:     routing.ListBounds{Default: maxMemberPage, Max: maxMemberPage},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[model.Member]{}},
 		Resource: "members", Kind: routing.KindCollection, Key: "{email}",
-		Refusals:    core.ListRefusals(adminRequiredRefusal),
-		RefusalForm: routing.RefusalProblem,
+		Refusals: core.ListRefusals(adminRequiredRefusal),
 	}
 })
