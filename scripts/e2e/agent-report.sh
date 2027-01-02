@@ -40,6 +40,12 @@ told_in() {
   jq '{worker: [.[] | select((.kind == "message" and (.text | test("A report that you saved was refused[.] The answer has the status [0-9]+: ")))
     or (.kind == "result" and (.text // "" | test("dispatch report: refused [(][0-9]+[)]: ")))) | .text]}'
 }
+# read_ask TEXT: true once the agent has read the ask block of the issue text TEXT. A plan cannot hold an ask block, so the
+# task leads to the issue for it.
+read_ask() {
+  jq -e --arg ask "$(sed -n '/:::ask/{n;s/^ *//;p;}' "$1")" \
+    '$ask != "" and any(.[]; (.kind == "result" or .kind == "message") and (.text // "" | contains($ask)))' >/dev/null
+}
 printed_in() { jq '[.[] | select(.kind == "result" and (.text // "" | contains("\"saved\":true"))) | .text]'; }
 disk_of() { jq --arg running "$1" --arg program "$2" '{pod, agent: ($running == $program), reports}'; }
 # saved_of WORKFLOW: the saved requests without those of an implementer that ran before the plan.
@@ -739,6 +745,11 @@ self_test() {
   same "a file with the command in it" "$(start "$(said call 1 '{"content":"dispatch task start"}'),$(said result 1 'Written.')")" no
   same "a refused start, with its exit code" "$(start "$ask,$(said result 1 $'Exit code 1\ndispatch task start: no task is ready')")" no
   same "the result of another command" "$(start "$ask,$(said result 2 'Do it.')")" no
+  local issue_text="$root/scripts/e2e/agent-report-texts/refused.md"
+  knows() { if read_ask "$issue_text" <<<"[$1]"; then echo yes; else echo no; fi; }
+  same "the ask block that the agent read" "$(knows "$(jq -Rsc '{kind: "result", id: 1, text: .}' "$issue_text")")" yes
+  same "a task that leads to the issue for its ask block" "$(knows "$(said result 1 'Do the steps of the spec. The summary is the ask block there.')")" no
+  same "an ask block that the agent wrote itself" "$(knows "$(said call 1 'Which file name is right?'),$(said answer 2 'Which file name is right?')")" no
   same "what the worker was told" \
     "$(told_in <<<"[$(said message 1 "$refusal"),$(said answer 2 "$refusal"),$(said result 3 "$first$no"),$(said result 4 'dispatch report: saved')]" | jq -c .)" \
     "$(told "$refusal" "$first$no" | jq -c .)"
@@ -1194,6 +1205,7 @@ next_counted() { look after && counted; }
 counted() { work_now "$dir/after.json" && jq -e 'any(.[]; .receipt != null)' "$dir/after.json" >/dev/null; }
 answered() { look after && jq -e 'all(.reports[]; .answer != null)' "$dir/disk-after.json" >/dev/null; }
 looked() { look last && { [ "$case" != refused ] || { talk | told_in >"$dir/told.json" && staging read "$issue" comments architect >"$dir/heard.json"; }; }; }
+knows_ask() { talk | read_ask "$spec"; }
 heard() { looked && work_now "$dir/later.json" && [[ $(judge "$case" "$dir" && judge_heard "$dir") != *" was told "* ]]; }
 moved() { look end && jq -e --slurpfile before "$dir/disk-before.json" '(.pod | type == "string" and . != $before[0].pod) and (.reports | type) == "array"' "$dir/disk-end.json" >/dev/null; }
 # gone: the pod of the issue was deleted, or another one stands in its place.
@@ -1281,6 +1293,7 @@ within 3600 "Dispatch has the start of an implementer" works || unknown "no impl
 [ -z "$control" ] || on
 within 900 "the implementer runs $program" runs || unknown "the implementer runs ${read_program:-no program that anybody saw}, not $program"
 within 900 "the implementer has its task" began || unknown "the implementer did not get its task"
+if [ "$case" = refused ]; then within 900 "the implementer has read the ask block" knows_ask || unknown "the implementer did not read the ask block of the issue"; fi
 [ -n "$faulty" ] || on
 for file in during after disk-before disk-during disk-after disk-end seen held told waits-during waits-after disk-waits-before disk-waits-during disk-waits-after woke starts daemon-gone pod-before pod-after between branch \
   published-before published-after printed; do
