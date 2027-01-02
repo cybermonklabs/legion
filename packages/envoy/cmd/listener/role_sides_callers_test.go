@@ -16,6 +16,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -419,9 +420,12 @@ func TestAHolderOnTheNewPathIsNamedByItsSessionList(t *testing.T) {
 	requireHolders("with a private project that neither token names", rig, map[string]string{sidesRole: shown, sidesFree: ""})
 
 	const back, backsRole = "ses_new_path_back", "INFRA.back"
-	moves := followMoves(t, lists)
+	moves := followMovesAt(t, rig.url, lists, clock.Real())
 	moves.put(t, back, moveEnded(native.SideNative, false))
 	moves.look(t)
+	if side := rig.deps.consumers.lastSide(back, nil); !side.Moved {
+		t.Fatalf("UNKNOWN: the listener remembers %+v of %s, want its move to the new path", side, back)
+	}
 	lists.putListEntry(t, back, "INFRA", func(list *listentry.List) { list.Ended, list.LeftBy = "move", new(uint64(9)) })
 	rig.deps.presence.registered(testwait.Context(t), session.SessionEntry{SessionID: back, MachineID: "test-machine", ClientInstanceID: "epoch-1"}, time.Now())
 	if answer := rig.claimsItself(t, back, backsRole, namedScope(sidesPerson, "INFRA"), native.RoleClaimModeHard, ""); answer.Result != native.RoleClaimResultHeld {
