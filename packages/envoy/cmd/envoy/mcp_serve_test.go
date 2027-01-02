@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"reflect"
@@ -11,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/sjawhar/envoy/clitest"
@@ -224,6 +227,220 @@ func TestMCPServeAnswersEveryRequestItReadBeforeItsInputEnded(t *testing.T) {
 		if err := json.Unmarshal(raw, &listed); err != nil || len(listed.Tools) == 0 {
 			t.Errorf("tools/list result %s: %v; want the tools", raw, err)
 		}
+	}
+}
+
+type mcpExchange struct {
+	answers map[float64]json.RawMessage
+	batches []string
+	exit    error
+	stderr  string
+}
+
+type mcpStep struct {
+	lines []string
+	await float64
+}
+
+func exchangeMCP(t *testing.T, cmd *exec.Cmd, steps ...mcpStep) mcpExchange {
+	t.Helper()
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	hung := time.AfterFunc(time.Minute, func() { _ = cmd.Process.Kill() })
+	defer hung.Stop()
+	x := mcpExchange{answers: map[float64]json.RawMessage{}}
+	reader := bufio.NewReader(out)
+	read := func() bool {
+		line, err := reader.ReadString('\n')
+		if line = strings.TrimSpace(line); line != "" {
+			x.note(t, line)
+		}
+		return err == nil
+	}
+	for _, step := range steps {
+		for _, line := range step.lines {
+			if _, err := io.WriteString(in, line+"\n"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for step.await != 0 && x.answers[step.await] == nil && read() {
+		}
+		if step.await != 0 && x.answers[step.await] == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			t.Fatalf("no answer to request %v; stderr %q", step.await, stderr.String())
+		}
+	}
+	if err := in.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for read() {
+	}
+	x.exit, x.stderr = cmd.Wait(), stderr.String()
+	if !hung.Stop() {
+		t.Fatalf("envoy mcp serve was killed after a minute: it did not end when its input ended; %d answers, stderr %q", len(x.answers), x.stderr)
+	}
+	return x
+}
+
+const initializedLine = `{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`
+
+func initializeStep(t *testing.T, version string) mcpStep {
+	t.Helper()
+	initialize, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{
+		"protocolVersion": version, "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "envoy-test", "version": "1"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mcpStep{lines: []string{string(initialize)}, await: 1}
+}
+
+func (x mcpExchange) negotiated(t *testing.T, version string) {
+	t.Helper()
+	var answer struct {
+		Result struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(x.answers[1], &answer); err != nil || answer.Result.ProtocolVersion != version {
+		t.Fatalf("initialize answered %s; want the protocol version %s, or the case tests another version: UNKNOWN", x.answers[1], version)
+	}
+}
+
+func newProtocolCall(t *testing.T, id int, method string, params map[string]any) string {
+	t.Helper()
+	params["_meta"] = map[string]any{
+		mcp.MetaKeyProtocolVersion:    "2026-07-28",
+		mcp.MetaKeyClientInfo:         map[string]any{"name": "envoy-test", "version": "1"},
+		mcp.MetaKeyClientCapabilities: map[string]any{},
+	}
+	line, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(line)
+}
+
+func (x *mcpExchange) note(t *testing.T, line string) {
+	t.Helper()
+	answers := []json.RawMessage{json.RawMessage(line)}
+	if strings.HasPrefix(line, "[") {
+		x.batches = append(x.batches, line)
+		if err := json.Unmarshal([]byte(line), &answers); err != nil {
+			t.Fatalf("stdout line %q is not a JSON array: %v", line, err)
+		}
+	}
+	for _, answer := range answers {
+		var message struct {
+			ID *float64 `json:"id"`
+		}
+		if err := json.Unmarshal(answer, &message); err != nil {
+			t.Fatalf("stdout line %q is not JSON-RPC: %v", line, err)
+		}
+		if message.ID != nil {
+			x.answers[*message.ID] = answer
+		}
+	}
+}
+
+func TestMCPServeGivesAJSONRPCBatchTheSDKsOwnAnswer(t *testing.T) {
+	const batch = `[{"jsonrpc":"2.0","id":2,"method":"ping"}]`
+	for _, tc := range []struct {
+		version  string
+		answered bool
+	}{
+		{"2025-03-26", true},
+		{"2025-06-18", false},
+		{"2025-11-25", false},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			recorder := clitest.NewRecorder(t)
+			x := exchangeMCP(t, mcpServe(t, "ENVOY_URL="+recorder.URL()), initializeStep(t, tc.version), mcpStep{lines: []string{initializedLine, batch}})
+			x.negotiated(t, tc.version)
+			if tc.answered {
+				var got, want any
+				if len(x.batches) != 1 || json.Unmarshal([]byte(x.batches[0]), &got) != nil || json.Unmarshal([]byte(`[{"jsonrpc":"2.0","id":2,"result":{}}]`), &want) != nil || !reflect.DeepEqual(got, want) || x.exit != nil {
+					t.Errorf("a batch at protocol %s: batch answers %q, exit %v, stderr %q; want the SDK's answer [{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}] and exit 0", tc.version, x.batches, x.exit, x.stderr)
+				}
+				return
+			}
+			refusal := "JSON-RPC batching is not supported in 2025-06-18 and later (request version: " + tc.version + ")"
+			var exit *exec.ExitError
+			if x.answers[2] != nil || len(x.batches) != 0 || !errors.As(x.exit, &exit) || exit.ExitCode() != 1 || !strings.Contains(x.stderr, refusal) {
+				t.Errorf("a batch at protocol %s: answer %s, batch answers %q, exit %v, stderr %q; want no answer, exit 1 and the SDK's refusal %q (go-sdk v1.9.1 mcp/transport.go:827-828)", tc.version, x.answers[2], x.batches, x.exit, x.stderr, refusal)
+			}
+		})
+	}
+}
+
+func TestMCPServeGivesACallThatTheClientCancelledTheSDKsOwnAnswer(t *testing.T) {
+	if !slices.Contains(mcp.SupportedProtocolVersions(), "2026-07-28") {
+		t.Fatalf("the SDK's protocol versions %v do not hold 2026-07-28, the first that drops an answer: UNKNOWN", mcp.SupportedProtocolVersions())
+	}
+	post := map[string]any{"name": "slack_post", "arguments": map[string]any{"channel": "C00000000", "text": "hi"}}
+	legacyCall, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": post})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const cancel = `{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2,"reason":"the test cancels it"}}`
+	for _, tc := range []struct {
+		version  string
+		answered bool
+		steps    func(t *testing.T) []mcpStep
+	}{
+		{"2025-11-25", true, func(t *testing.T) []mcpStep {
+			return []mcpStep{initializeStep(t, "2025-11-25"), {lines: []string{initializedLine, string(legacyCall), cancel}, await: 2}}
+		}},
+		{"2026-07-28", false, func(t *testing.T) []mcpStep {
+			return []mcpStep{
+				{lines: []string{newProtocolCall(t, 1, "tools/list", map[string]any{})}, await: 1},
+				{lines: []string{newProtocolCall(t, 2, "tools/call", post), cancel}},
+			}
+		}},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			slack := slackposttest.NewSlack(t, slackposttest.Fixed(slackposttest.Posted()), nil)
+			broker := slackposttest.NewBroker(t)
+			recorder := clitest.NewRecorder(t)
+			cmd := mcpServe(t, append(broker.Env("retry-timeout", slack.URL), "SLACK_POST_SECRET_NAME="+slackposttest.SecretName, "ENVOY_URL="+recorder.URL())...)
+			started := time.Now()
+			x := exchangeMCP(t, cmd, tc.steps(t)...)
+			var first struct {
+				Result json.RawMessage `json:"result"`
+			}
+			if tc.answered {
+				x.negotiated(t, tc.version)
+			} else if json.Unmarshal(x.answers[1], &first) != nil || len(first.Result) == 0 {
+				t.Fatalf("the first call with the %s _meta answered %s; want a result, or the case tests another protocol: UNKNOWN", tc.version, x.answers[1])
+			}
+			if elapsed := time.Since(started); elapsed >= 25*time.Second {
+				t.Errorf("the exchange took %s; want the cancel to end the call before the broker's 30 s wait", elapsed)
+			}
+			if x.exit != nil {
+				t.Errorf("exit %v, stderr %q; want exit 0 when the input ends", x.exit, x.stderr)
+			}
+			if tc.answered && x.answers[2] == nil {
+				t.Errorf("a call cancelled at protocol %s got no answer; want the SDK's answer, which it drops only from 2026-07-28", tc.version)
+			}
+			if !tc.answered && x.answers[2] != nil {
+				t.Errorf("a call cancelled at protocol %s got %s; want no answer (go-sdk v1.9.1 mcp/transport.go:721-734)", tc.version, x.answers[2])
+			}
+			if len(slack.Calls()) != 0 {
+				t.Errorf("Slack got %d posts from a cancelled call; want none", len(slack.Calls()))
+			}
+		})
 	}
 }
 
