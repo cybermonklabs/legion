@@ -23,6 +23,8 @@ const neutralCleanupGuidance = "\n\n**Verify neutral cleanup.** Check the origin
 	"The next deciding role that did not make the new head decides which results still apply."
 
 // StepGuidance says how to do the step of the task, or "" where the task names none.
+// Outside a retro run, a task with no phase assignment (a bound task) gets none of this text,
+// so a rule every role needs belongs in the role texts (prompts/roles), not only here.
 func (d Delivery) StepGuidance() string {
 	if d.RetroRun > 0 {
 		return workerTaskGuidance
