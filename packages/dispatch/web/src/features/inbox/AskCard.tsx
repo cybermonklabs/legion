@@ -148,6 +148,9 @@ export type AskCardProps = AskCardParts &
     | { head: AskCardHead | undefined; headFrame: AskCardHeadFrameComponent }
   );
 
+const HEAD_HELD =
+  "[&_[data-ask-card-head]:not(:focus-within)]:pointer-events-none [&_[data-ask-card-head]:not(:focus-within)]:opacity-0";
+
 export const AskCard = memo(function AskCard({
   artifactSlug,
   ask,
@@ -473,7 +476,7 @@ export const AskCard = memo(function AskCard({
               : scrolls
                 ? `${ASK_CARD_FRAME} ${PANE_FILL}`
                 : ASK_CARD_FRAME
-        }${dense && !bodyDrawn ? " [&_[data-ask-card-head]]:invisible" : ""}`}
+        }${dense && !bodyDrawn ? ` ${HEAD_HELD}` : ""}`}
         data-ask-card={displayedAsk.id}
         data-ask-options-pending={awaitsBlock ? "" : undefined}
         data-testid={completed === null ? `ask-${displayedAsk.id}` : undefined}
