@@ -4304,7 +4304,11 @@ Each issue's segments of one kind and name, from its stored timeline (`events.is
 
 ### events.issue_stage_figures
 
-Each issue's visits of each stage, from its stored row (`events.issue_timeline_rows`' `visits`, as `events.stage_visits` gave them), one row for each project, issue and stage: the board's visits, send-backs and repeats of each issue. Filter by `project` and `issue_key`; an issue no refresh has stored yet has no row.
+Each issue's visits of each stage, from its stored row (`events.issue_timeline_rows`' `visits`, as `events.stage_visits` gave them), one row for each project, issue, issue type and stage: the board's visits, send-backs and repeats of each issue. Filter by `project` and `issue_key`; an issue no refresh has stored yet has no row.
+
+Each row takes one union, of the visits of its own project, issue, issue type and stage. So two stages of an issue that run at once each count the time they share, and an issue's `minutes` can add up to more than its elapsed time: for shares that add to 1, read `events.stage_stats`, whose hours are of `events.issue_intervals`' segments.
+
+A visit's number is a `UInt16` (`visits`' `visit`), so an issue's visits of one stage are numbered rightly up to 65,535. A row of more visits is out of range: the numbers start again at 0, `repeat_visits` misses each later visit numbered 0 or 1, and `repeat_minutes` takes each later visit numbered 1 for a first visit.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -4314,10 +4318,10 @@ Each issue's visits of each stage, from its stored row (`events.issue_timeline_r
 | `stage` | `String` | The stage, as `events.stage_visits`. |
 | `visits` | `UInt64` | The issue's visits of the stage. |
 | `open_visits` | `UInt64` | Those no record has ended. |
-| `minutes` | `Float64` | The minutes of the ended ones; an open visit, or one whose start is missing, adds none. |
+| `minutes` | `Float64` | The length of the union of the row's ended visits, from their exact starts and ends: an instant that several of them share counts once. A visit adds none where it is open, its start or end is missing, or its end is not after its start. |
 | `send_backs` | `UInt64` | The visits a return sent back (`return_row` not empty). |
 | `repeat_visits` | `UInt64` | The stage's second visit and later (`visit` above 1). |
-| `repeat_minutes` | `Float64` | The minutes of the ended repeat visits. |
+| `repeat_minutes` | `Float64` | What the ended repeat visits add to the first visit: `minutes` less the union of the row's ended visits numbered 1 that have a start and a later end, so a repeat inside the first visit adds none. All of `minutes` where the row holds no such visit: the first visit is open, its start is missing, it does not end after its start, or it is of another issue type, so that no visit of the row is numbered 1. |
 | `open_since` | `Nullable(DateTime64(3, 'UTC'))` | The start of the earliest open visit; NULL where none is open or its start is missing. |
 | `computed_at` | `DateTime64(3, 'UTC')` | When the refresh computed the issue's visits. |
 
