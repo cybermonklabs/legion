@@ -20,9 +20,12 @@ var sliceRoundTripVersions = []int{
 	claimsReleaseStoppedVersion, unownedReleaseRemovedVersion,
 	admissionSlotReservationsVersion,
 	roundAndCloseReadNothingVersion,
+	capacityTurnEndsVersion,
 }
 
 const deliveryShimRecordVersion = 20261215202014
+
+const capacityTurnEndsVersion = 20270102015152
 
 const admissionSlotReservationsVersion = 20261228153518
 
