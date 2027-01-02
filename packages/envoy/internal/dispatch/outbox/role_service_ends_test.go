@@ -1059,8 +1059,11 @@ func TestAnUnsentPostsWindowIsNotAWaitForTheRoleService(t *testing.T) {
 // notice of the copy's end names the final_reason recipient_refused), fails with the role service's
 // words for that refusal, and that the comment about its end says that the session could not take
 // it. The outbox's settle of an attempt that was queued before it read the notice, and the API's
-// settle of an attempt whose send reports after the outbox read the notice, word it the same. The
-// role service's notice of an expiry, and the listener's, keep their own words. With the notice's
+// settle of an attempt whose send reports after the outbox read the notice, word it the same. An
+// attempt that an earlier build queued through the role service records no keeper (deferred_by is
+// null), and the role service's notice of its copy's end, the one writer of final_reason, words its
+// failure in the role service's words all the same, for a refusal and for an expiry. The role
+// service's notice of an expiry, and the listener's, keep their own words. With the notice's
 // final_reason unread, a refused copy reads as the end of the role service's 72 hours, and the rows
 // of the refusal fail.
 func TestAKeptPostThatItsHolderRefusedSaysSo(t *testing.T) {
@@ -1111,6 +1114,39 @@ func TestAKeptPostThatItsHolderRefusedSaysSo(t *testing.T) {
 			rig.pass(t)
 			requireKeptAttemptEnded(t, rig, post, refused(rig.mention))
 			rig.requirePostTold(t, post, notDelivered, couldNotTake, sendAgain)
+		}
+	})
+
+	t.Run("the notice of an attempt that an earlier build queued, which records no keeper", func(t *testing.T) {
+		t.Parallel()
+		rig := newServedRig(t, true)
+		expired := "The role service deferred the message for 72 hours, and no live session was the holder of role:" + rig.mention + " in that time."
+		for _, end := range []struct {
+			reason, want, told string
+		}{
+			{native.RoleEndedRecipientRefused, refused(rig.mention), couldNotTake},
+			{native.RoleEndedExpired, expired, "(`expired`)"},
+		} {
+			for _, write := range []func(*testing.T) sentPost{rig.comment, rig.message} {
+				rig.told.tell(rolesend.Answer{Outcome: rolesend.Stored})
+				post := write(t)
+				rig.pass(t)
+				copies := keptLane(t, rig.client, rig.mention)
+				if len(copies) == 0 {
+					t.Fatalf("the role's kept lane holds no copy of the %s", post.kind)
+				}
+				attempts := map[string]string{"comment": "comment_deliveries", "message": "message_deliveries"}[post.kind]
+				var forgot int64
+				if err := rig.database.Pool.QueryRow(t.Context(), `with forgot as (update `+attempts+` set deferred_by = null
+					where `+post.kind+`_id = $1::uuid and deferred_by = $2 returning 1) select count(*) from forgot`,
+					post.id, model.DeferredByRoleService).Scan(&forgot); err != nil || forgot != 1 {
+					t.Fatalf("control: take the keeper off the %s's attempt as an earlier build wrote it: %d rows, %v; want its one attempt that the role service deferred", post.kind, forgot, err)
+				}
+				endAtTheRoleService(t, rig, copies[len(copies)-1], end.reason)
+				rig.outbox.passKeptExpiries(t.Context(), unfenced{})
+				requireKeptAttemptEnded(t, rig, post, end.want)
+				rig.requirePostTold(t, post, notDelivered, end.told, sendAgain)
+			}
 		}
 	})
 
