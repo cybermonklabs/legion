@@ -377,8 +377,9 @@ func (r *Runtime) inTransition(ctx context.Context, records SleepRecords, owner 
 // restore on, runs none of those agents: the write that records its new boot drops the opens, and the supervisor starts
 // each agent again from its saved conversation. A resume of an actor that runs can be refused while its launcher
 // reconnects, so a refusal counts only when no link comes within launchBound: the transition then ends, and the
-// record holds what prior held, also a resume that a wake owes, unless the refusal says the recorded activation
-// failed, which starts its recovery (recoverRefusedResume). A launcher that does not connect after a resume leaves the
+// record holds what prior held, also a resume that a wake owes and the resume that a drain's save owes, which the
+// owner sends again later (pursue), unless the refusal says the recorded activation failed, which starts its recovery
+// (recoverRefusedResume). A launcher that does not connect after a resume leaves the
 // transition recorded, so the next settle sends the resume again. A wake that writes the record during the call
 // changes only its revision and the resume it owes, so each write reads the record again then (inTransition).
 func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner, prior Sleep) (*launcherconn.Link, Owner, error) {
@@ -457,6 +458,9 @@ func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner,
 	case err != nil:
 		refused := fmt.Errorf("resume actor %s (uid %s): %w: %w", owner.Name, owner.UID, actorrequests.ErrRefused, resumeErr)
 		back := Sleep{Suspended: prior.Suspended, Deadline: prior.Deadline, Opens: prior.Opens, ResumeOwed: prior.ResumeOwed}
+		if prior.Phase == PhaseDrainResuming {
+			back.Transition, back.Phase = prior.Transition, prior.Phase
+		}
 		if recovering, recoverErr := r.recoverRefusedResume(ctx, records, owner, resuming, back, resumeErr, previous); recovering || recoverErr != nil {
 			return nil, owner, errors.Join(refused, recoverErr)
 		}
@@ -465,6 +469,9 @@ func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner,
 		})
 		if recordErr != nil {
 			return nil, owner, errors.Join(refused, fmt.Errorf("record the end of the resume of actor %s: %w", owner.Name, recordErr))
+		}
+		if back.Phase == PhaseDrainResuming {
+			r.pursue(owner.UID)
 		}
 		return nil, ended, refused
 	}
