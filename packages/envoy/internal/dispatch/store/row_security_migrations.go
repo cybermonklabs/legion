@@ -340,6 +340,7 @@ func (l RowSecurityList) betweenWalks(parent string, steps []propagationStep) st
 var declaredRowSecurityClasses = cloneRowSecurityClasses(RowSecurityClasses)
 
 var droppedTables = RowSecurityList{
+	"comment_thread_follows":          {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Unkeyed: true, Surface: "content", Activated: true, Leaving: "20270102034217_thread_follows_leave_the_key_fill"},
 	"search_builtin_ranking":          {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
 	"task_run_starts_fill_unreadable": {Class: RowSecurityServer, Holds: "a document version whose text or tasks an earlier release's fill of task run starts could not read, with the class of the error"},
 	"word_records_cursor":             {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},

@@ -418,16 +418,20 @@ A step has begun once its row has a `started_at` that differs from its `done_at`
 The migration that makes a table can set both to one time, because a new table has no row to fill, and that is no beginning.
 `select table_name from key_fills` in production and `keyFills()` (`key_fill.go`) in the release that runs name the tables that it walks; read both again right before the merge.
 Leave the rows of `check_ins`, `embedding_issue_sources` and `search_coverage_issues` out of the first condition, because each has a `started_at` also where the fill has not begun: the migration of `check_ins` writes its row, and [the removal of the older search upkeep](#removing-the-older-search-upkeep) writes the other two.
-In the first case the migration also ends the table's row there: it sets `done_at`, inserts the row where there is none, and leaves `started_at` empty.
+In the first case the migration also ends the table's row there, with the statement of `endKeyFillStep` (`key_fill.go`): it inserts the row where there is none, and gives both times one value.
 It does not delete the row, because an older server adds a missing one again at each start (`NameKeyFillSteps`), and a row without a `done_at` keeps the fill from being done.
 From the merge until every server runs the new build, start no fill and let no paused one go on: a server of the release before still lists the table, and its fill would stop with SQLSTATE 42P01.
 
 **A table that takes keys from another one leaves the key fill a release before the one that drops it.**
 Its entry in `RowSecurityClasses` names that release's migration in `Leaving`, and the key fill and the propagations then pass it by.
 That migration writes each propagation that named the table again without it, and ends the table's row in `key_fills` with the statement of `endKeyFillStep`.
-The key fill ends such a row again wherever a restore has opened it, and no other step waits for it.
+`RowSecurityLeavingSQL` renders it, but not for a table that a parent names in `Changes`, or that is the last one to which a parent passes its keys: change that parent first.
+It also refuses a table with a second step in the key fill, such as `message_deliveries`, because the key fill ends only the step with the table's name behind a restore.
+The key fill ends such a row again wherever a restore has opened it (`endStepsOfLeavingTables`), and no other step waits for it.
+It does the same for a name that is a view now, and for a table that `RetireSearchUpkeep` dropped.
 When the next release drops the table, no function of the database and no server that still runs gives it keys from another table any more.
 The migration that drops it also deletes its row in `key_fills`: no release knows the row after that, so nothing would end it once a restore had opened it again.
+It takes each line about a row of the table out of `waits_for` in `key_fill_control` too, as the last statement of `20270102035540_comment_thread_follows_last_links` does, because no walk of the key fill comes to that row any more.
 That release moves the table's entry to `droppedTables` with the form that the `init` functions gave it, and keeps `Leaving` in it, so the migration of the release before still renders as it did.
 It also takes the table out of `contentRelations`, and the table's stamp out of `onePlanFunctions`, which leaves it in `firstOnePlanFunctions`.
 Where the table holds direct posts, the files `direct_post_columns_other`, `direct_post_policy_other` and `direct_post_stamps` name it in a list, and `standingContentTables` has to keep it there.
@@ -1717,6 +1721,7 @@ While an activation waits for that table, search upkeep is not active, so the st
 So the transaction that drops such a table also records its step in `key_fills` as started and ended, for this release and for the one before it after a rollback.
 It drops first and writes that row second, because a batch of the fill locks its table before it takes the row.
 A batch that waited for the table fails, reads the row on its next try and passes the step over.
+Behind a restore that opens each row of `key_fills` again, the key fill ends the row of such a table before its first step, where the table is gone.
 
 **The columns.**
 `drop column` also drops every index that reads the column.

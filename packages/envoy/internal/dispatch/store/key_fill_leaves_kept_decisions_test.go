@@ -130,7 +130,7 @@ func TestTheKeyFillWaitsForNoRowOfATableThatLeftIt(t *testing.T) {
 		name          string
 		tables, stays []string
 	}{
-		{"beside a row of another table", []string{keptDecisions, "comments", threadFollows}, []string{"comments"}},
+		{"beside a row of another table", []string{keptDecisions, "comments"}, []string{"comments"}},
 		{"alone", []string{keptDecisions}, nil},
 		{"not at all", []string{"comments"}, []string{"comments"}},
 	} {
