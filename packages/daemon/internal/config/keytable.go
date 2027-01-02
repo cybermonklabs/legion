@@ -206,8 +206,8 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.OperatorTokenFile = v }),
 		},
 		{
-			Name: "state_token_file", Default: "no service reads the state: `GET /legion/v1/state`, an issue's record and its pod release records admit the operator's bearer and the sessions the daemon registered alone", RequiredBy: "when Dispatch reads this daemon (a project's Legion daemon setting names it)",
-			Description: "The file holding the read-only bearer Dispatch presents when it reads the daemon's state whole (`GET /legion/v1/state?view=observed`), which opens that route, an issue's record (`GET /legion/v1/issues/{key}/record`) and its pod release records (`GET /legion/v1/issues/pod-release-records`) and nothing else; make it one long random string of its own, never the operator's, and give Dispatch the same value as its file for this project (`DISPATCH_LEGION_STATE_TOKEN_DIR`).",
+			Name: "state_token_file", Default: "the operator bearer and registered sessions can read daemon state and issue records", RequiredBy: "when Dispatch reads this daemon (a project's Legion daemon setting names it)",
+			Description: "The file holding the read-only bearer Dispatch uses for `GET /legion/v1/state?view=observed` and `GET /legion/v1/issues/{key}/record`. Use a separate random token and give Dispatch the same value for this project in `DISPATCH_LEGION_STATE_TOKEN_DIR`.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.StateTokenFile = v }),
 		},
 		{
@@ -357,7 +357,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "capabilities", Default: "every capability the deployment leaves open is reported open", RequiredBy: "no",
-			Description: "The worker capabilities this deployment decides rather than closes: under `decided`, each capability the report would leave open mapped to the reason the boot, `legion state` and the controller's tick then show in the gap's place.",
+			Description: "The worker capabilities this deployment decides rather than closes: under `decided`, each capability the report would leave open mapped to the reason the boot and `legion state` then show in the gap's place.",
 			Read:        reads(readCapabilities, func(f *fileConfig, v *Capabilities) { f.Capabilities = v }),
 		},
 		{
@@ -402,7 +402,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "controller_wake_interval_seconds", RequiredBy: "no",
-			Description: "How often the daemon wakes the project's controller.",
+			Description: "How often the daemon runs its periodic pass, the first a minute after it starts or after this interval where that is sooner. The pass re-reads from Dispatch the issues this project waits on, runs one admission pass, queues a seed for each step that rests on an issue of another project, and re-reads the project's task issue roster. It wakes no controller; the key's name comes from a release whose pass did.",
 			Positive:    &positiveKey{Value: 3600, Duration: func(c *Config) *time.Duration { return &c.ControllerWakeInterval }},
 		},
 		{
@@ -412,7 +412,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "launch_failure_limit", RequiredBy: "no",
-			Description: "How many failed launches, and deaths of a ready agent while it had work outstanding, a claim takes before the daemon fails it.",
+			Description: "How many failed launches, and deaths of a ready agent while it had work outstanding, a claim takes before the daemon fails it. A death after ready counts as a failed launch unless the run stayed up for an hour. Under `controller: daemon` the daemon does not fail the project's controller at this limit: it holds the controller's next launch for up to an hour and then launches it again.",
 			Positive:    &positiveKey{Value: 3, Count: func(c *Config) *int { return &c.LaunchFailureLimit }},
 		},
 		{
@@ -422,7 +422,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "prompt_retire_limit", RequiredBy: "no",
-			Description: "How many times a worker is retired and relaunched over prompts it acknowledged without taking a turn or answering before the daemon fails its claim; an answer leaves the count as it is, and it goes back to zero only when a turn starts, when the pending task is delivered (a turn took it), or when a production check look's report is recorded.",
+			Description: "How many times a worker is retired and relaunched over prompts it acknowledged without taking a turn or answering before the daemon fails its claim; an answer leaves the count as it is, and it goes back to zero only when a turn starts, when the pending task is delivered (a turn took it), or when a production check look's report is recorded. Under `controller: daemon` the daemon does not fail the project's controller at this limit: it holds the controller's next launch for an hour and then launches it again.",
 			Positive:    &positiveKey{Value: 2, Count: func(c *Config) *int { return &c.PromptRetireLimit }},
 		},
 		{
@@ -452,7 +452,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "slow_command_timeout_seconds", RequiredBy: "no",
-			Description: "How long the daemon's slow commands run: the cluster check, each operation of the pane-user probe (at most one minute), the read of an issue pod's workspace before a release or a launch's own replacement takes the pod, and each attempt of the boot's image probe, which takes `worker_boot_timeout_seconds` plus 60 seconds instead wherever that is larger. A pod update round's workspace read has at least 30 minutes, or this setting when it is longer.",
+			Description: "How long the daemon's slow commands run: the cluster check, each operation of the pane-user probe (at most one minute), each probe the plugin gate runs (with a pane user, a launch's whole gate gets one minute more), and each attempt of the boot's image probe, which takes `worker_boot_timeout_seconds` plus 60 seconds instead wherever that is larger.",
 			Positive:    &positiveKey{Value: 300, Duration: func(c *Config) *time.Duration { return &c.SlowCommandTimeout }},
 		},
 		{
