@@ -1,0 +1,500 @@
+//go:build e2e
+
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/remotecommand"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
+)
+
+const checkout630Issue = "RETROPROOF-1"
+
+// Give the throwaway issue pod the role slots before any tested launch. A later
+// launch must not take a pod just because the fixture forgot to give it a slot.
+type checkout630Slots struct{ firstLaunchStore }
+
+func (checkout630Slots) PlanAgents(context.Context, string, string) (map[claim.Agent]claim.Role, error) {
+	return map[claim.Agent]claim.Role{"retro": claim.RoleRetro, "tester": claim.RoleTester}, nil
+}
+
+// Record only fields expressly needed by the experiment. Do not copy the process
+// environment or dump the command line. Read the real worker's cwd before a cd.
+const checkout630Observe = `
+set -eu
+agent=
+for s in /proc/[0-9]*/status; do
+  d=${s%/status}
+  [ "$(sed -n 's/^PPid:[[:space:]]*//p' "$s" 2>/dev/null)" = 1 ] || continue
+  [ "$(tr '\000' '\n' <"$d/cmdline" 2>/dev/null | sed -n '2p')" = worker-shim ] || continue
+  for c in /proc/[0-9]*/status; do
+    [ "$(sed -n 's/^PPid:[[:space:]]*//p' "$c" 2>/dev/null)" = "${d##*/}" ] || continue
+    [ -z "$agent" ] || exit 31
+    agent=${c%/status}
+  done
+done
+[ -n "$agent" ] || exit 32
+cwd=$(readlink "$agent/cwd")
+proc=$(awk '{print $1 ":" $22}' "$agent/stat")
+matches=0
+for marker in "$cwd"/.checkout630-start-"$1"-*; do
+  [ -f "$marker" ] || continue
+  [ "$(sed -n '1p' "$marker")" = "$proc" ] || continue
+  matches=$((matches+1))
+  workspace=$(sed -n '2p' "$marker")
+  generation=$(sed -n '3p' "$marker")
+  role=$(sed -n '4p' "$marker")
+  review=$(sed -n '5p' "$marker")
+done
+[ "$matches" -eq 1 ]
+[ -n "$cwd" ] && [ -n "$workspace" ] && [ -n "$generation" ] && [ -n "$role" ]
+cd "$cwd"
+printf '%s\n' "$cwd" "$workspace" "$generation" "$role" "$proc"
+git rev-parse HEAD
+jj --ignore-working-copy log --no-graph -r '@-' -T commit_id
+printf '\n%s\n' "$review"
+`
+
+// This role's only command after the real role-init and worker-shim is sleep.
+// The Git objects live in this fixture's issue clone; no remote writes, and no
+// inference that this checks cold recovery from an unavailable network object.
+const checkout630Seed = `
+set -eu
+cd "$1"
+common=$(git rev-parse --path-format=absolute --git-common-dir)
+mkdir -p "$common/info"
+printf '/.checkout630-start-*\n' >> "$common/info/exclude"
+base=$(git rev-parse HEAD)
+blob=$(printf 'fixture-owned reviewed content\n' | git hash-object -w --stdin)
+tree=$(printf '100644 blob %s\treviewed.txt\n' "$blob" | git mktree)
+commit() { git -c user.name=Checkout -c user.email=checkout@example.invalid commit-tree "$tree" -p "$base" -m "$1"; }
+reviewed=$(commit 'reviewed change')
+squash=$(commit 'protected squash')
+wrong=$(commit 'different provenance')
+git --git-dir "$common" update-ref refs/heads/checkout630-source "$reviewed"
+git --git-dir "$common" update-ref refs/remotes/checkout630/pull-5 "$reviewed"
+git --git-dir "$common" update-ref refs/remotes/checkout630/protected "$squash"
+git --git-dir "$common" update-ref refs/remotes/checkout630/wrong "$wrong"
+git --git-dir "$common" update-ref -d refs/heads/checkout630-source "$reviewed"
+if git --git-dir "$common" show-ref --verify --quiet refs/heads/checkout630-source; then exit 33; fi
+[ "$reviewed" != "$squash" ] && [ "$wrong" != "$reviewed" ]
+[ "$(git rev-parse "$reviewed^{tree}")" = "$(git rev-parse "$wrong^{tree}")" ]
+[ "$(git rev-parse "$reviewed^{tree}")" = "$(git rev-parse "$squash^{tree}")" ]
+if git merge-base --is-ancestor "$reviewed" "$wrong"; then exit 34; else [ "$?" = 1 ]; fi
+jj git import
+jj file untrack 'glob:.checkout630-start-*'
+jj new --quiet "$squash"
+git reset --mixed --no-refresh "$squash" >/dev/null
+printf 'older tracked issue edit\n' > reviewed.txt
+printf 'older issue worker edit\n' > checkout630-issue-edit.txt
+printf '%s\n' "$base" "$reviewed" "$squash" "$wrong" "$tree"
+`
+
+func checkout630Exec(l *liveRoots, p *corev1.Pod, argv ...string) (string, error) {
+	request := l.clients.CoreV1().RESTClient().Post().Namespace(p.Namespace).Resource("pods").Name(p.Name).SubResource("exec").
+		VersionedParams(&corev1.PodExecOptions{Container: runtime.IssuePodContainer, Command: argv, Stdout: true, Stderr: true}, scheme.ParameterCodec)
+	stream, err := remotecommand.NewSPDYExecutor(l.restConfig, "POST", request.URL())
+	if err != nil {
+		return "", err
+	}
+	var stdout, stderr bytes.Buffer
+	ctx, cancel := context.WithTimeout(l.ctx, 30*time.Second)
+	defer cancel()
+	if err := stream.StreamWithContext(ctx, remotecommand.StreamOptions{Stdout: &stdout, Stderr: &stderr}); err != nil {
+		return "", fmt.Errorf("fixture pod exec: %w (%s)", err, stderr.String())
+	}
+	return strings.TrimRight(stdout.String(), "\n"), nil
+}
+
+func checkout630Role(l *liveRoots, p *corev1.Pod, role, script string, args ...string) (string, error) {
+	argv := []string{"sh", "-c", os.Getenv("CHECKOUT630_ROLE_ENTER"), "role-enter", role, "sh", "-c", script, "fixture"}
+	return checkout630Exec(l, p, append(argv, args...)...)
+}
+
+func checkout630Read(l *liveRoots, p *corev1.Pod, role, script string, args ...string) string {
+	l.t.Helper()
+	s, err := checkout630Role(l, p, role, script, args...)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	return s
+}
+
+func checkout630Observation(l *liveRoots, p *corev1.Pod, role string) []string {
+	l.t.Helper()
+	end := time.Now().Add(30 * time.Second)
+	for {
+		s, err := checkout630Role(l, p, role, checkout630Observe, role)
+		if err == nil {
+			f := strings.Split(s, "\n")
+			if len(f) == 7 {
+				f = append(f, "") // an ordinary architect does not have a recorded review head
+			}
+			if len(f) != 8 || f[3] != role || f[0] != f[1] || f[4] == "" || f[5] == "" || f[6] == "" {
+				l.t.Fatalf("invalid process observation for %s in pod %s: %q", role, p.UID, f)
+			}
+			return f
+		}
+		if time.Now().After(end) || l.ctx.Err() != nil {
+			l.t.Fatalf("no live %s process in pod %s: %v", role, p.UID, err)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+func checkout630Pod(l *liveRoots, uid, image string) *corev1.Pod {
+	l.t.Helper()
+	pods, err := l.clients.CoreV1().Pods(l.namespace).List(l.ctx, metav1.ListOptions{})
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	for i := range pods.Items {
+		p := &pods.Items[i]
+		if string(p.UID) != uid {
+			continue
+		}
+		if liveString(p.Spec.RuntimeClassName) != "gvisor" || liveContainer(l.t, p, runtime.IssuePodContainer).Image != image {
+			l.t.Fatalf("pod %s is not the requested gVisor worker: %s", uid, image)
+		}
+		for _, status := range p.Status.ContainerStatuses {
+			actual := strings.TrimPrefix(status.ImageID, "containerd://")
+			configID := os.Getenv("LEGION_E2E_IMAGE_CONFIG_ID")
+			if status.Name == runtime.IssuePodContainer && (actual == image || configID != "" && actual == configID) {
+				l.t.Logf("POD_IMAGE uid=%s image=%s imageID=%s", uid, image, actual)
+				return p
+			}
+		}
+		l.t.Fatalf("pod %s did not report the pinned roles image digest", uid)
+	}
+	l.t.Fatalf("no pod in the throwaway namespace has uid %s", uid)
+	return nil
+}
+
+func checkout630Spec(l *liveRoots, composer *prompts.Composer, state, key, base, reviewed, squash string, gen uint64, command bool) runtime.SpawnSpec {
+	l.t.Helper()
+	repo := l.repo.String()
+	receipt := &report.Receipt{ID: "checkout630-original-report", Run: "original-producer", Launch: 1, Commit: reviewed,
+		PullRequest: &report.ResultPullRequest{Repository: repo, Number: 5}}
+	a := dispatch.WorkflowAttempt{ID: "fixture-retro-attempt", TaskKey: key, Current: true,
+		Definition: dispatch.WorkflowTask{ID: key, BlockID: key, Role: "retro", Repository: repo, PullRequest: 5},
+		Inputs:     []dispatch.WorkflowInput{{Attempt: "original-producer"}}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: checkout630Issue, Project: "RETROPROOF", Open: true,
+		Attempts:     []dispatch.WorkflowAttempt{a, {ID: "original-producer", TaskKey: "default/build", Delivered: true, Report: receipt}},
+		PullRequests: []dispatch.WorkflowPull{{Repository: repo, Number: 5, Head: reviewed, State: "merged", Merge: squash, BaseCommit: base}}}
+	placement := report.Placement{Workspace: "issue", PlaceKey: checkout630Issue, Repository: repo, PullRequest: 5, Revision: squash}
+	w := &workflowRuntime{}
+	plan, err := w.selectedTaskLaunchSpec(l.ctx, snapshot, a, checkout630Issue, placement)
+	if err != nil || plan.Placement != placement || !plan.usesTaskWorktree() {
+		l.t.Fatalf("retrospective selection did not keep issue placement and a distinct worktree: %v", err)
+	}
+	token, err := claim.NewToken(l.project, checkout630Issue, claim.RoleRetro)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	builder := specs{project: l.project, stateDir: state, prompts: composer, runtimeName: "kubernetes",
+		secrets: map[string]string{"ENVOY_TOKEN": "placeholder-envoy-token"},
+		repository: func(context.Context, string) (launchRepository, error) {
+			return launchRepository{Repo: l.repo, DefaultBranch: l.defaultBranch}, nil
+		}}
+	if command {
+		builder = planRoleSpecs(l.t, l.project, []claim.Role{claim.RoleImplementer}, []claim.Role{claim.RoleImplementer})
+		builder.runtimeName = "kubernetes"
+		builder.runtime = l.rt
+		builder.repository = func(context.Context, string) (launchRepository, error) {
+			return launchRepository{Repo: l.repo, DefaultBranch: l.defaultBranch}, nil
+		}
+		worker := supervise.Claim{Token: token, Issue: checkout630Issue, Role: claim.RoleRetro}
+		role, _, err := resolvedTaskRole(l.ctx, builder, worker, claim.RoleRetro, plan)
+		if err != nil {
+			l.t.Fatal(err)
+		}
+		way := nextAgentWay(agentPrograms(builder.agentRole, builder.backendFor), builder.runtime, worker.Token, role.typeServes)
+		plan.Way = &way
+	}
+	s, err := builder.SpawnSpec(withTaskLaunch(l.ctx, plan), supervise.Claim{Token: token, Project: l.project,
+		Tree: checkout630Issue, Issue: checkout630Issue, Role: claim.RoleRetro, Generation: gen})
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	launch := store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: checkout630Issue, Task: key, Attempt: a.ID, Launch: gen}}
+	brief, err := renderTaskLaunchBrief(snapshot, a, launch, report.Confirmation{Placement: &placement},
+		taskTextOptions{TaskByCommand: command, ServesAs: s.ServesAs, RoleType: s.RoleType})
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	// Carry task text through the mounted prompt file rather than issuing a
+	// Dispatch write or a model turn. This does not exercise task delivery auth.
+	s.Prompt.Addressing += "\n\n" + brief
+	s.Claim, s.Project, s.Tree, s.Issue, s.Role, s.Generation = token, l.project, checkout630Issue, checkout630Issue, claim.RoleRetro, gen
+	s.BootToken = fmt.Sprintf("fixture-%s-%d", token, gen)
+	if s.TaskWorktree == nil || !s.TaskWorktree.RequireBase || s.TaskWorktree.Revision != reviewed || s.ReviewHead != reviewed {
+		l.t.Fatalf("selected physical Git input is not the receipt's commit %s", reviewed)
+	}
+	if command && (s.Backend != runtime.BackendClaude || s.AgentProgram != shimwire.AgentProgramClaudeCode || s.ServesAs != claim.RoleImplementer) {
+		l.t.Fatal("generated retro did not choose the configured implementer command program")
+	}
+	l.mu.Lock()
+	l.boots[s.BootToken] = token
+	l.mu.Unlock()
+	return s
+}
+
+func checkout630Assert(l *liveRoots, p *corev1.Pod, s runtime.SpawnSpec, shared, head, reviewed, squash string) []string {
+	l.t.Helper()
+	seen := checkout630Observation(l, p, "retro")
+	if seen[0] == shared || seen[2] != fmt.Sprint(s.Generation) || seen[5] != head || seen[6] != head || seen[7] != reviewed {
+		l.t.Fatalf("retrospective in pod %s: process observation %q, want a separate checkout, generation %d, HEAD %s and original reviewed input %s", p.UID, seen, s.Generation, head, reviewed)
+	}
+	checkout643Prompt(l, p, "retro", s.Generation, reviewed, squash)
+	l.t.Logf("WORKER_INPUT uid=%s role=%s generation=%s pid:start=%s cwd=%s LEGION_WORKSPACE=%s HEAD=%s jj-parent=%s review=%s pull=%s#5 receipt=checkout630-original-report",
+		p.UID, seen[3], seen[2], seen[4], seen[0], seen[1], seen[5], seen[6], seen[7], l.repo)
+	return seen
+}
+
+func TestCheckout643MountedRetro(t *testing.T) {
+	fixtureenv.Live(t)
+	checkout643Run(t, false)
+}
+
+func TestCheckout643CommandRetro(t *testing.T) {
+	fixtureenv.Live(t)
+	checkout643Run(t, true)
+}
+
+func checkout643Run(t *testing.T, command bool) {
+	if command != (os.Getenv("CHECKOUT643_MODE") == "command") {
+		t.Fatal("run only the named driver test for this fresh Kind fixture")
+	}
+	env := map[string]string{}
+	for _, name := range []string{"LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_IMAGE", "LEGION_E2E_STREAM_HOST", "LEGION_E2E_WORK", "CHECKOUT630_ROLE_ENTER"} {
+		if env[name] = os.Getenv(name); env[name] == "" {
+			t.Fatalf("%s is required; this driver only uses the approved throwaway Kind setup", name)
+		}
+	}
+	image := env["LEGION_E2E_IMAGE"]
+	if !strings.HasPrefix(env["LEGION_E2E_KUBE_CONTEXT"], "kind-") || !strings.Contains(image, "@sha256:") {
+		t.Fatal("requires a private Kind context and the source-checked worker digest")
+	}
+	t.Log("CHECKOUT_PHASE environment")
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
+	defer cancel()
+	path := writeBurstableLiveConfig(t, filepath.Join(env["LEGION_E2E_WORK"], "retro"), "RETROPROOF", env["LEGION_E2E_STREAM_HOST"],
+		image, env["LEGION_E2E_KUBECONFIG"], env["LEGION_E2E_KUBE_CONTEXT"], sharedCloneLiveResources)
+	cfg, err := config.LoadForValidation(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Log("CHECKOUT_PHASE configuration")
+	runs := &checkout643Runs{}
+	l := startLiveRoots(ctx, t, cfg, slog.Default(), burstableLiveRepository, "master", func(o *sandbox.Options) {
+		o.Agent = []string{"/bin/sh", "-c", `set -eu
+marker="$LEGION_WORKSPACE/.checkout630-start-$LEGION_ROLE-$LEGION_GENERATION"
+proc=$(awk '{print $1 ":" $22}' "/proc/$$/stat")
+(set -C; printf '%s\n' "$proc" "$LEGION_WORKSPACE" "$LEGION_GENERATION" "$LEGION_ROLE" "${LEGION_REVIEW_HEAD:-}" > "$marker")
+exec sleep infinity`, "checkout630-observer"}
+		o.Store = checkout630Slots{}
+		if command {
+			o.AgentRuns = runs
+		}
+	})
+	t.Log("CHECKOUT_PHASE runtime")
+	p := l.launch(checkout630Issue)
+	t.Log("CHECKOUT_PHASE issue-pod")
+	p = checkout630Pod(l, string(p.UID), image)
+	t.Log("CHECKOUT_PHASE roles-image")
+	old := checkout630Observation(l, p, "architect")
+	t.Log("CHECKOUT_PHASE architect-worker")
+	shared := old[0]
+	f := strings.Fields(checkout630Read(l, p, "architect", checkout630Seed, shared))
+	if len(f) != 5 || f[0] != old[5] {
+		t.Fatalf("wrong fixture population: old worker %q, fixture Git output %q", old, f)
+	}
+	base, reviewed, squash, wrong, sameTree := f[0], f[1], f[2], f[3], f[4]
+	earlier := checkout630Read(l, p, "architect", `cd "$1" && cat reviewed.txt checkout630-issue-edit.txt`, shared)
+	if earlier != "older tracked issue edit\nolder issue worker edit" {
+		t.Fatal("fixture did not seed both earlier issue edits")
+	}
+	t.Logf("fixture base=%s reviewed=%s squash=%s unrelated=%s equal-tree=%s; source branch absent", base, reviewed, squash, wrong, sameTree)
+	old = checkout630Observation(l, p, "architect")
+	if old[5] != squash || old[6] != squash {
+		t.Fatalf("the earlier process did not keep the fixture's squashed issue checkout: %q", old)
+	}
+	t.Log("CHECKOUT_PHASE history")
+	state := t.TempDir()
+	composer, err := prompts.New(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const obstructionKey = "generated/retro/2/default/build"
+	bad := checkout630Spec(l, composer, state, obstructionKey, base, reviewed, squash, 201, command)
+	badPath, err := workspace.TaskDir(shared, bad.TaskWorktree.Name)
+	if err != nil || badPath == shared {
+		t.Fatalf("distinct negative fixture path: %s %v", badPath, err)
+	}
+	seedToken, err := claim.NewToken(l.project, checkout630Issue, claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := liveRootSpec(l.project, checkout630Issue, seedToken, "fixture-wrong-seed", l.prompt, l.repo, l.defaultBranch)
+	seed.Role, seed.Generation = claim.RoleTester, 101
+	seed.PhaseCommits = builtinCommits(claim.RoleTester)
+	seed.TaskWorktree = &runtime.TaskWorktree{Name: bad.TaskWorktree.Name, Revision: wrong}
+	l.mu.Lock()
+	l.boots[seed.BootToken] = seedToken
+	l.mu.Unlock()
+	seedLoc, err := l.rt.Spawn(ctx, seed)
+	if err != nil || seedLoc.Sandbox == nil || seedLoc.Sandbox.PodUID != string(p.UID) {
+		t.Fatalf("seed of wrong provenance did not start in the observed pod: %v", err)
+	}
+	seeded := checkout630Observation(l, p, "tester")
+	t.Log("CHECKOUT_PHASE wrong-copy")
+	if seeded[0] != badPath || seeded[5] != wrong || seeded[6] != wrong {
+		t.Fatalf("seed was not the unrelated same-tree checkout: %q", seeded)
+	}
+	checkout630Read(l, p, "tester", `cd "$1" && printf 'wrong checkout must keep tracked edit\n' > reviewed.txt && printf 'wrong checkout must keep untracked file\n' > checkout630-wrong-edit.txt`, badPath)
+	const readFiles = `set -eu; cd "$1"; git rev-parse 'HEAD^{tree}'; git rev-parse HEAD; jj --ignore-working-copy log --no-graph -r '@-' -T 'commit_id ++ "\n"'; cat reviewed.txt "${2}"`
+	beforeBad := checkout630Read(l, p, "tester", readFiles, badPath, "checkout630-wrong-edit.txt")
+	if !strings.HasPrefix(beforeBad, sameTree+"\n"+wrong+"\n"+wrong+"\n") {
+		t.Fatalf("the wrong-tree control is not live at the intended path: %q", beforeBad)
+	}
+	t.Log("CHECKOUT_PHASE bootstrap-ready")
+	if command {
+		checkout643Commands(l, p, composer, state, runs, bad, shared, badPath, base, reviewed, squash, beforeBad, readFiles)
+		checkout643Earlier(l, p, old, seeded, shared, earlier, badPath, beforeBad, readFiles)
+		return
+	}
+
+	t.Log("CHECKOUT_PHASE wrong-provenance")
+	seq := connSequence(l.listener, bad.Claim)
+	if seq != 0 {
+		t.Fatalf("negative control included a prior retro connection: %d", seq)
+	}
+	_, err = l.rt.Spawn(ctx, bad)
+	if !checkout643Refused(err, reviewed) {
+		t.Fatalf("wrong parent did not reach the installed checkout refusal for %s: %v", reviewed, err)
+	}
+	// A connection can disappear after briefly opening. A child that reached its
+	// executable also leaves a marker, including if it ran in the old cwd.
+	checkout630Read(l, p, "tester", `set -eu
+test -s "$1/.checkout630-start-architect-1"
+test -s "$2/.checkout630-start-tester-101"
+test ! -e "$1/.checkout630-start-retro-201"
+test ! -e "$2/.checkout630-start-retro-201"`, shared, badPath)
+	if init, probeErr := checkout630Role(l, p, "retro", "echo retro-role-init-present"); probeErr == nil || !strings.Contains(probeErr.Error(), "no role-init of retro") {
+		t.Fatalf("could not establish the absence of a live retro role-init after refusal: %q (%v)", init, probeErr)
+	}
+	if now := connSequence(l.listener, bad.Claim); now != seq {
+		t.Fatalf("wrong parent started a replacement stream: %d -> %d", seq, now)
+	}
+	if got := checkout630Read(l, p, "tester", readFiles, badPath, "checkout630-wrong-edit.txt"); got != beforeBad {
+		t.Fatalf("the checkout refusal altered its target: %q -> %q", beforeBad, got)
+	}
+	if got := checkout630Observation(l, p, "tester"); got[2] != seeded[2] || got[4] != seeded[4] {
+		t.Fatalf("the earlier worker changed on refusal: %q -> %q", seeded, got)
+	}
+	t.Logf("RAN wrong-provenance uid=%s generation=%d wrong=%s expected=%s no-retro-connection=%d files=unchanged", p.UID, bad.Generation, wrong, reviewed, seq)
+
+	t.Log("CHECKOUT_PHASE fresh")
+	const key = "generated/retro/1/default/build"
+	fresh := checkout630Spec(l, composer, state, key, base, reviewed, squash, 202, false)
+	loc, err := l.rt.Spawn(ctx, fresh)
+	if err != nil || loc.Sandbox == nil || loc.Sandbox.PodUID != string(p.UID) {
+		t.Fatalf("fresh retrospective did not start in the existing pod: %v", err)
+	}
+	first := checkout630Assert(l, p, fresh, shared, reviewed, reviewed, squash)
+	checkout630Read(l, p, "retro", `test -s "$1/.checkout630-start-retro-202"`, first[0])
+	checkout643Earlier(l, p, old, seeded, shared, earlier, badPath, beforeBad, readFiles)
+	t.Logf("RAN fresh uid=%s generation=%d old-worker=%s edit=unchanged", p.UID, fresh.Generation, old[4])
+	t.Log("CHECKOUT_PHASE unpublished-edits")
+	const seedDescendant = `set -eu
+cd "$1"
+printf 'only in the retrospective copy\n' > checkout643-unpublished.txt
+jj --config 'user.name="Checkout Fixture"' --config 'user.email="checkout@example.invalid"' commit -m 'Keep unpublished fixture work' >/dev/null
+advanced=$(jj --ignore-working-copy log --no-graph -r '@-' -T commit_id)
+test "$advanced" != "$2"
+test "$(git rev-parse "$advanced^")" = "$2"
+test "$(git rev-parse HEAD)" = "$advanced"
+test "$(git show "$advanced:checkout643-unpublished.txt")" = 'only in the retrospective copy'
+test -z "$(git for-each-ref --contains "$advanced" refs/remotes)"
+printf '%s\n' "$advanced"`
+	advanced := checkout630Read(l, p, "retro", seedDescendant, first[0], reviewed)
+	if seen := checkout630Observation(l, p, "retro"); seen[4] != first[4] || seen[5] != advanced || seen[6] != advanced {
+		t.Fatal("the test did not seed an unpublished descendant in the original retrospective process's checkout")
+	}
+	const descendantRetained = `set -eu
+cd "$1"
+git --no-lazy-fetch --no-replace-objects merge-base --is-ancestor "$3" "$2"
+test "$(git show "$2:checkout643-unpublished.txt")" = 'only in the retrospective copy'
+test "$(cat checkout643-unpublished.txt)" = 'only in the retrospective copy'
+test -z "$(git for-each-ref --contains "$2" refs/remotes)"`
+	checkout630Read(l, p, "retro", `cd "$1" && printf 'retrospective tracked edit\n' > reviewed.txt && printf 'retrospective untracked edit\n' > checkout630-retro-edit.txt`, first[0])
+	edit := checkout630Read(l, p, "retro", readFiles, first[0], "checkout630-retro-edit.txt")
+	if !strings.HasSuffix(edit, "\nretrospective tracked edit\nretrospective untracked edit") {
+		t.Fatalf("fixture did not make both earlier edits: %q", edit)
+	}
+	t.Log("CHECKOUT_PHASE same-pod-replacement")
+	if err := l.rt.Stop(ctx, loc); err != nil {
+		t.Fatal(err)
+	}
+	replacement := checkout630Spec(l, composer, state, key, base, reviewed, squash, 203, false)
+	replacement.InPlaceOfResume = true
+	loc, err = l.rt.Spawn(ctx, replacement)
+	if err != nil || loc.Sandbox == nil || loc.Sandbox.PodUID != string(p.UID) {
+		t.Fatalf("replacement process did not start in the same pod: %v", err)
+	}
+	second := checkout630Assert(l, p, replacement, shared, advanced, reviewed, squash)
+	checkout630Read(l, p, "retro", `test -s "$1/.checkout630-start-retro-203"`, second[0])
+	if second[4] == first[4] || second[0] != first[0] || checkout630Read(l, p, "retro", readFiles, second[0], "checkout630-retro-edit.txt") != edit {
+		t.Fatal("same-pod start did not replace only the process and preserve the edited checkout")
+	}
+	checkout630Read(l, p, "retro", descendantRetained, second[0], advanced, reviewed)
+	checkout643Earlier(l, p, old, seeded, shared, earlier, badPath, beforeBad, readFiles)
+	t.Logf("RAN same-pod-replacement uid=%s generations=%d,%d pid:start=%s,%s unpublished=%s edit=unchanged", p.UID, fresh.Generation, replacement.Generation, first[4], second[4], advanced)
+
+	t.Log("CHECKOUT_PHASE physical-pod-replacement")
+	if err := l.rt.ReplaceIssuePod(ctx, checkout630Issue, string(p.UID), func(context.Context) error { return nil }); err != nil {
+		t.Fatalf("the private fixture could not replace the actual issue pod: %v", err)
+	}
+	thirdSpec := checkout630Spec(l, composer, state, key, base, reviewed, squash, 204, false)
+	thirdSpec.InPlaceOfResume = true
+	loc, err = l.rt.Spawn(ctx, thirdSpec)
+	if err != nil || loc.Sandbox == nil || loc.Sandbox.PodUID == string(p.UID) {
+		t.Fatalf("no new physical pod for generation %d: %v", thirdSpec.Generation, err)
+	}
+	newPod := checkout630Pod(l, loc.Sandbox.PodUID, image)
+	third := checkout630Assert(l, newPod, thirdSpec, shared, advanced, reviewed, squash)
+	checkout630Read(l, newPod, "retro", `test -s "$1/.checkout630-start-retro-204"`, third[0])
+	if third[0] != first[0] || checkout630Read(l, newPod, "retro", readFiles, third[0], "checkout630-retro-edit.txt") != edit {
+		t.Fatal("new physical pod did not recover the edited checkout")
+	}
+	checkout630Read(l, newPod, "retro", descendantRetained, third[0], advanced, reviewed)
+	if checkout630Read(l, newPod, "retro", `cd "$1" && cat reviewed.txt checkout630-issue-edit.txt`, shared) != earlier ||
+		checkout630Read(l, newPod, "retro", readFiles, badPath, "checkout630-wrong-edit.txt") != beforeBad {
+		t.Fatal("physical pod replacement changed a file in the earlier issue or refused checkout")
+	}
+	t.Logf("RAN physical-pod-replacement uid=%s -> %s generations=%d,%d unpublished=%s edit=unchanged", p.UID, newPod.UID, replacement.Generation, thirdSpec.Generation, advanced)
+}
