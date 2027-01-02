@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The database role that serves requests has no right any more on the tables that the intake of GitHub's and CI's deliveries fills, on those where the merge bot and the merge window keep the state of their own work, and on those where Dispatch keeps what it still owes: counts of references, check states and the recipients of events. Two views over them are closed with them. A request's write still owes a count or a check state, through functions of the tables' owner that answer nothing.
+time: 2027-01-02T04:40:00Z
+custom:
+  Issue: INFRA-10020

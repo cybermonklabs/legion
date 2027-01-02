@@ -3,7 +3,6 @@
 package store
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -55,16 +54,23 @@ func TestARequestAsksAClosedTableOnlyForOneRepositoryOrPullRequest(t *testing.T)
 		})
 	}
 	for function := range functions {
-		faults := readNames(t, database.Pool, `select fault from pg_proc p cross join lateral (
-				select 'it has the rights of its caller' where not p.prosecdef
-				union all select 'its search path can change' where not coalesce(p.proconfig @> array['search_path=pg_catalog, public, pg_temp'], false)
-				union all select login || ' may call it' from unnest(array['public', 'dispatch_reader', 'dispatch_row_limited']) login
-					where has_function_privilege(login, p.oid, 'execute')
-				union all select login || ' may not call it' from unnest(array['dispatch_app', 'dispatch_open']) login
-					where not has_function_privilege(login, p.oid, 'execute')
-			) judged(fault) where p.oid = 'public.`+function+`'::regprocedure`)
-		if slices.Sort(faults); len(faults) != 0 {
-			t.Errorf("%s: %q", function, faults)
-		}
+		requireFunctionOfItsOwner(t, database, function, true)
+	}
+}
+
+func requireFunctionOfItsOwner(t *testing.T, database *Store, function string, asked bool) {
+	t.Helper()
+	askers, others := "array['dispatch_app', 'dispatch_open']", "array['public', 'dispatch_reader', 'dispatch_row_limited']"
+	if !asked {
+		askers, others = "array[]::text[]", "array['public', 'dispatch_reader', 'dispatch_row_limited', 'dispatch_app', 'dispatch_open']"
+	}
+	faults := readNames(t, database.Pool, `select fault from pg_proc p cross join lateral (
+			select 'it has the rights of its caller' where not p.prosecdef
+			union all select 'its search path can change' where not coalesce(p.proconfig @> array['search_path=pg_catalog, public, pg_temp'], false)
+			union all select login || ' may call it' from unnest(`+others+`) login where has_function_privilege(login, p.oid, 'execute')
+			union all select login || ' may not call it' from unnest(`+askers+`) login where not has_function_privilege(login, p.oid, 'execute')
+		) judged(fault) where p.oid = 'public.`+function+`'::regprocedure`)
+	if len(faults) != 0 {
+		t.Errorf("%s: %q", function, faults)
 	}
 }
