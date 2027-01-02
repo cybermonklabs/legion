@@ -873,6 +873,7 @@ type doneByChecksGitHub struct {
 type doneByChecksGitHubOptions struct {
 	base, pullTitle, repositoryID string
 	repository                    string
+	numericRepositoryID           int64
 	pullLabels                    []any
 	pullAge                       time.Duration
 	timeline                      bool
@@ -991,6 +992,9 @@ func (g *doneByChecksGitHub) repository(w http.ResponseWriter, _ *http.Request) 
 	answer := map[string]any{"full_name": g.options.repository, "default_branch": "main", "private": false}
 	if g.options.repositoryID != "" {
 		answer["node_id"] = g.options.repositoryID
+	}
+	if g.options.numericRepositoryID > 0 {
+		answer["id"] = g.options.numericRepositoryID
 	}
 	g.write(w, http.StatusOK, answer)
 }
