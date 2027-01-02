@@ -59,16 +59,6 @@ create function public.github_repository_decision_from_old() returns trigger
   language plpgsql security definer set search_path to 'pg_catalog', 'public', 'pg_temp'
 as $$
 begin
-  if new.repository_id <> 0 and coalesce(
-    (select visibility_repository_id <> new.repository_id from github_repository_generations where repository = new.repository),
-    exists (select from github_snippet_files where repository = new.repository))
-  then
-    perform pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0);
-    delete from github_snippet_refs where repository = new.repository;
-    delete from github_snippet_files where repository = new.repository;
-    update github_repository_generations set generation = generation + 1 where repository = new.repository;
-    perform pg_notify('dispatch_github_authority', '');
-  end if;
   insert into github_repository_generations as g
     (repository, visibility_repository_id, visibility, visibility_generation, visibility_checked_at)
   values (new.repository, new.repository_id, new.visibility, new.generation, new.validated_at)
