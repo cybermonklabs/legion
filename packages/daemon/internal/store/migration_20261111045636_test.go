@@ -11,6 +11,44 @@ import (
 
 const experimentAssignmentsVersion = 20261111045636
 
+func TestTheStoreRefusesToRetireAnUncopiedMemoryCarry(t *testing.T) {
+	t.Parallel()
+	store := emptyStore(t)
+	ctx := t.Context()
+	const retirement = 20270102072155
+	migrateThrough(t, store, retirement-1)
+	if _, err := store.Pool().Exec(ctx, `insert into issues
+		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, memory_carried)
+		values ('LEGION-407', 'LEGION-407', 'LEGION', 'root', 'admitted', 1, 'in_progress', 'A', 1, true)`); err != nil {
+		t.Fatal(err)
+	}
+	var refusal interface{ SQLState() string }
+	if _, err := store.Migrate(ctx); !errors.As(err, &refusal) || refusal.SQLState() != "23514" {
+		t.Fatalf("migrate with an uncopied memory mark: %v, want check violation", err)
+	}
+	var carried bool
+	if err := store.Pool().QueryRow(ctx, `select memory_carried from issues where key = 'LEGION-407'`).Scan(&carried); err != nil || !carried {
+		t.Fatalf("memory mark after refusal: %t, %v, want the original true mark", carried, err)
+	}
+	if got := timesRecorded(t, store, retirement); got != 0 {
+		t.Fatalf("retirement recorded after refusal: %d, want zero", got)
+	}
+	if _, err := store.Pool().Exec(ctx, `insert into experiment_assignments (issue_key, experiment, unit, carried)
+		values ('LEGION-407', 'memory', 'tree', true)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate with the memory mark copied: %v", err)
+	}
+	if got := timesRecorded(t, store, retirement); got != 1 {
+		t.Fatalf("retirement recorded after the copy was restored: %d, want one", got)
+	}
+	if err := store.Pool().QueryRow(ctx, `select carried from experiment_assignments
+		where issue_key = 'LEGION-407' and experiment = 'memory' and unit = 'tree'`).Scan(&carried); err != nil || !carried {
+		t.Fatalf("assignment after retirement: %t, %v, want the original true mark", carried, err)
+	}
+}
+
 func TestTheMemoryDrawIsCopiedIntoTheAssignmentsBy20261111045636(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

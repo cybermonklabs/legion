@@ -542,7 +542,7 @@
     },
     {
       "name": "legacy_tree_columns",
-      "sha256": "41f02a3c35493443c38e0b289d9b1549ae0f490cb32ce833731de76a35822eea",
+      "sha256": "ad28ab53a26569ca87e532ae60da5891f05924fcaa5137286f44a0dd8975bf15",
       "effect": ["dispatch_issue_refills.marked_at", "issues.memory_carried"]
     }
   ],
