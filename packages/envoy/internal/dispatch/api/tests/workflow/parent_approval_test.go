@@ -392,6 +392,34 @@ func TestParentApprovalTakesNonWeakerChangesToExistingChecks(t *testing.T) {
 	})
 }
 
+func TestTheParentApprovesAnEditedChildCheckWithoutAPerson(t *testing.T) {
+	for _, approver := range []string{"parent", "person"} {
+		t.Run("first approved by the "+approver, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewParentApprovalFixture(t)
+			child := f.Child(t, f.ParentRequirementRef())
+			first := f.Verification(t, child.Key, f.Check("own-check", apitest.ParentApprovalReadCheck))
+			if approver == "parent" {
+				apitest.RequireTaken(t, "the parent approves the first check",
+					f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{"verification_version": 1}), http.StatusCreated)
+			} else {
+				apitest.ReviewDocument(t, f.Rig.Handler, first.Artifact.ID, "alice", "approved", "")
+			}
+			edited := f.Verification(t, child.Key, f.Check("own-check", parentApprovalDraftCheck))
+			if edited.Artifact.ID != first.Artifact.ID || edited.Version.Number != 2 {
+				t.Fatalf("edited upload = %s v%d, want %s v2", edited.Artifact.ID, edited.Version.Number, first.Artifact.ID)
+			}
+			apitest.RequireTaken(t, "the parent approves an edited check of an unchanged requirement",
+				f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{"verification_version": 2}), http.StatusCreated)
+			reviews := apitest.ListReviews(t, f.Rig.Handler, first.Artifact.ID)
+			if len(reviews) != 2 || reviews[0].Version != 2 || reviews[0].Kind != "parent_owner" || reviews[0].State != "approved" {
+				t.Fatalf("reviews after the edit = %+v, want the parent's approval of v2 above the first approval", reviews)
+			}
+			f.RequireNoAsk(t, child.Key)
+		})
+	}
+}
+
 func requireParentApprovalNotice(t *testing.T, response *httptest.ResponseRecorder, parts ...string) {
 	t.Helper()
 	apitest.RequireTaken(t, "report why no approval was recorded", response, http.StatusOK)
