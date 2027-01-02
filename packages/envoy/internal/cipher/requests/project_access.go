@@ -283,7 +283,7 @@ func (m *Machine) collectProjectFactsFor(ctx context.Context, principal SessionP
 		if facts.states[project] != policy.ProjectPrivate {
 			continue
 		}
-		asked, err := projectaccess.SecretMembershipAsOf(ctx, m.Projects, person, project)
+		asked, err := projectaccess.SecretMembershipAsOf(ctx, m.Projects, person, project, answers[project].AskedAt)
 		switch {
 		case err == nil:
 			facts.projects = append(facts.projects, project)
