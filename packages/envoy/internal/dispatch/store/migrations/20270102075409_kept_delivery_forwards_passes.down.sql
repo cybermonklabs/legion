@@ -1,5 +1,6 @@
--- Writes the functions by which a comment and a message pass their keys on as 20270101125500_insert_pass and
--- 20270101140020_direct_post_stamps made them, without kept_delivery_forwards.
+-- Writes the functions by which a comment and a message pass their keys on as files that main holds made them, without
+-- kept_delivery_forwards: the comment's as 20270102002800_comment_act_tables made it, and the message's as
+-- 20270101125500_insert_pass made it.
 create or replace function public.comments_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare started text[]; passed bigint;
