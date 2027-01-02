@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app/humaconfig",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/platform/routing",
         "@com_github_danielgtaylor_huma_v2//:huma",
         "@com_github_danielgtaylor_huma_v2//adapters/humago",
@@ -19,6 +20,7 @@ go_test(
     srcs = ["humaconfig_test.go"],
     embed = [":humaconfig"],
     deps = [
+        "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/platform/refusalform",
         "//packages/envoy/internal/dispatch/platform/routing",
         "@com_github_danielgtaylor_huma_v2//:huma",
