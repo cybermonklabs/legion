@@ -464,17 +464,16 @@ export async function getIssueLegion(key: string, options: ApiOptions = {}) {
   return legion;
 }
 
-export async function getIssueEvents(
+export function getIssueEvents(
   key: string,
-  query: Query<"/api/v2/issues/{key}/events", "get"> = {},
+  page: Query<"/api/v1/issues/{key}/events", "get"> = {},
   options: ApiOptions = {}
 ): Promise<DispatchEvent[]> {
-  const page = await getAnswering<{ items: DispatchEvent[] }, "/api/v2/issues/{key}/events">(
-    "/api/v2/issues/{key}/events",
-    { params: { key }, query },
+  return getAnswering<DispatchEvent[], "/api/v1/issues/{key}/events">(
+    "/api/v1/issues/{key}/events",
+    { params: { key }, query: page },
     options
   );
-  return page.items;
 }
 
 export async function patchIssue(
@@ -1015,16 +1014,15 @@ export function getReaderWords(
   return get("/api/v2/words", { query: { ...query, reader: login } }, { login, ...options });
 }
 
-export async function getEventLog(
-  query: Query<"/api/v2/events", "get"> = {},
+export function getEventLog(
+  query: Query<"/api/v1/events/log", "get"> = {},
   options: ApiOptions = {}
 ): Promise<DispatchEvent[]> {
-  const page = await getAnswering<{ items: DispatchEvent[] }, "/api/v2/events">(
-    "/api/v2/events",
+  return getAnswering<DispatchEvent[], "/api/v1/events/log">(
+    "/api/v1/events/log",
     { query },
     options
   );
-  return page.items;
 }
 
 export function listAskFollowers(id: string, options: ApiOptions = {}) {
