@@ -158,13 +158,32 @@ func TestAuthoredCancellationReplaysAcrossDaemonRelayVersions(t *testing.T) {
 				return rig.Serve(request)
 			}
 			const reason = "The removed work is no longer required."
+			head := apitest.EventHead(t, rig.Database)
 			first := apitest.WantStatus(t, "cancel one task", put(tc.hints[0], reason), http.StatusOK)
 			before := apitest.PlanEventsOf(t, rig.Database, rig.Issue.Key)
+			var cancelled []int64
+			for _, event := range before {
+				if event.ID > head {
+					cancelled = append(cancelled, event.ID)
+				}
+			}
+			if len(cancelled) != 1 {
+				t.Fatalf("the cancellation wrote %d plan events, want one", len(cancelled))
+			}
+			requireSelector := func(when string) {
+				t.Helper()
+				selector, found := apitest.AuthorizedPlanSelector(t, rig.Handler, rig.Database, head, cancelled[0])
+				if found != (tc.hints[0] != "") || selector != tc.hints[0] {
+					t.Fatalf("%s, the authorized log names selector %q (present %t), want %q", when, selector, found, tc.hints[0])
+				}
+			}
+			requireSelector("before the replay")
 			replay := apitest.WantStatus(t, "replay using the other daemon's request", put(tc.hints[1], reason), http.StatusOK)
 			after := apitest.PlanEventsOf(t, rig.Database, rig.Issue.Key)
 			if first.Body.String() != replay.Body.String() || !reflect.DeepEqual(before, after) {
 				t.Fatal("the change in relay version replaced the cancellation answer or appended an event")
 			}
+			requireSelector("after the replay")
 			apitest.RequireRefused(t, put(tc.hints[1], "A different reason."), http.StatusBadRequest, apicode.PlanInput.Name())
 		})
 	}
