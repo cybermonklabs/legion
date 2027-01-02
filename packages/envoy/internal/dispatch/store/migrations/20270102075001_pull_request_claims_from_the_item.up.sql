@@ -1,5 +1,6 @@
--- 20270102075001_pull_request_claims_from_the_item.up.sql: which issues claim a pull request stands in pull_request_items alone.
+-- 20270102075001_pull_request_claims_from_the_item.up.sql: pull_request_heads no longer repeats which issues claim a pull request.
 --
+-- pull_request_items holds the claims, and delivery_pull_requests still repeats them.
 -- Each issue that a commit names and that exists is among the claims of the item, so the search there finds it. A pull request
 -- without an item is judged by its words at each read. The release before calls these two functions too, and names none of the
 -- four columns that 20270102075002 drops.

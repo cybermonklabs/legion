@@ -203,9 +203,9 @@ func TestAMovedIssueFindsEveryPullRequestThatNamesItsSubtreeByAnIndex(t *testing
 	}
 }
 
-// TestAMovedIssueReachesAPullRequestThatOnlyACommitNames moves an issue that nothing but a commit names. A pull request with an
-// item is found by its stored claims, one without by its row in delivery_pull_requests, and one without that row too by the
-// issue of its head row.
+// TestAMovedIssueReachesAPullRequestThatOnlyACommitNames moves an issue that a commit of two pull requests names, while both head
+// rows stand under another issue. A search finds the one with an item by its stored claims. The one without an item gets no mark,
+// and each read works its claims out.
 func TestAMovedIssueReachesAPullRequestThatOnlyACommitNames(t *testing.T) {
 	t.Parallel()
 	rig := newItemProtectionRig(t)
@@ -217,8 +217,14 @@ func TestAMovedIssueReachesAPullRequestThatOnlyACommitNames(t *testing.T) {
 		serveFirstSourcePull(t, fake, number, &firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: the work\n\nIssue: " + hiddenIssue}})
 		rig.refresh(t, fake, number)
 	}
+	claimMarkExec(t, rig.pool, `update pull_request_heads set issue_key = $2, attribution_source = 'title' where repo = $1`, gadgetsRepo, rig.own)
 	rig.settle(t)
 	claimMarkExec(t, rig.pool, `delete from pull_request_items where repo = $1 and number = $2`, gadgetsRepo, without)
+	var onlyItsCommit int
+	if err := rig.pool.QueryRow(rig.ctx, `select count(*) from pull_request_heads h where h.repo = $1 and h.commit_trailer_keys = array[$2::text]
+		and not exists (select from delivery_pull_requests d where d.repo = h.repo and d.number = h.number)`, gadgetsRepo, hiddenIssue).Scan(&onlyItsCommit); err != nil || onlyItsCommit != 2 {
+		t.Fatalf("%d pull requests have %s in their commits alone (%v), want 2", onlyItsCommit, hiddenIssue, err)
+	}
 	requireHidden := func(when string) {
 		t.Helper()
 		for _, number := range []int{withItem, without} {
@@ -227,26 +233,18 @@ func TestAMovedIssueReachesAPullRequestThatOnlyACommitNames(t *testing.T) {
 		}
 	}
 	requireHidden("before the moves")
-	for _, move := range []struct {
-		name, write string
-		delivered   bool
-	}{
-		{"another parent", `update issues set parent_key = 'HIDE-2' where key = $1`, true},
-		{"another repository", `update issues set repo = 'acme/elsewhere' where key = $1`, false},
+	for _, move := range []struct{ name, write string }{
+		{"another parent", `update issues set parent_key = 'HIDE-2' where key = $1`},
+		{"another repository", `update issues set repo = 'acme/elsewhere' where key = $1`},
 	} {
-		claimMarkExec(t, rig.pool, `delete from pull_request_items where repo = $1 and number = $2`, gadgetsRepo, without)
-		if !move.delivered {
-			claimMarkExec(t, rig.pool, `delete from delivery_pull_requests where repo = $1 and number = $2`, gadgetsRepo, without)
-		}
 		claimMarkExec(t, rig.pool, `delete from pull_request_item_claim_marks`)
 		claimMarkExec(t, rig.pool, move.write, hiddenIssue)
 		var marked []int
 		if err := rig.pool.QueryRow(rig.ctx, `select coalesce(array_agg(distinct number), '{}') from pull_request_item_claim_marks where repo = $1`, gadgetsRepo).Scan(&marked); err != nil {
 			t.Fatal(err)
 		}
-		slices.Sort(marked)
-		if !slices.Equal(marked, []int{withItem, without}) {
-			t.Errorf("%s of %s marks the pull requests %v, want %v", move.name, hiddenIssue, marked, []int{withItem, without})
+		if !slices.Equal(marked, []int{withItem}) {
+			t.Errorf("%s of %s marks the pull requests %v, want %v", move.name, hiddenIssue, marked, []int{withItem})
 		}
 		requireHidden("after " + move.name)
 		rig.settle(t)
