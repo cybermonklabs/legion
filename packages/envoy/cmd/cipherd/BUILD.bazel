@@ -1301,7 +1301,7 @@ go_test(
         "-test.parallel=8",
     ],
     check = "//packages/envoy/scripts:database_skips_check",
-    data = existing_rule("cipherd_test_inner")["data"] + ["//packages/envoy/cmd/dispatch-loss-test"],
+    data = list(existing_rule("cipherd_test_inner")["data"]) + ["//packages/envoy/cmd/dispatch-loss-test"],
     deadline = 60,
     embed = [":cipherd_lib"],
     embedsrcs = ["loss_notes_live_test.go"],
