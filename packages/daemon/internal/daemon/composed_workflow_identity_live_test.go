@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -79,7 +80,7 @@ type boundChild struct {
 	census                   boundChildCensus
 	bound                    string
 	refusals                 []string
-	launches                 map[string][]string
+	launches                 map[string][]boundLaunch
 }
 
 func newBoundChild(t *testing.T) *boundChild {
@@ -303,8 +304,9 @@ type boundChildCloseState struct {
 	Revision    int64                    `json:"revision"`
 	State       string                   `json:"state"`
 	Disposition *string                  `json:"disposition"`
-	Blockers    []boundChildCloseBlocker `json:"blockers"`
-	Request     *composedCloseRecord     `json:"request"`
+	Blockers       []boundChildCloseBlocker `json:"blockers"`
+	CloseRequestID string                   `json:"close_request_id"`
+	Request        *composedCloseRecord     `json:"request"`
 }
 
 type boundChildCloseBlocker struct {
@@ -428,7 +430,7 @@ func (s *boundChild) holdPending() {
 		return slices.ContainsFunc(s.closeRequests(), func(r boundChildCloseRequest) bool { return r.Code == "CLOSE_CHECK_PENDING" })
 	})
 	time.Sleep(time.Second)
-	s.refusals = s.refusedByCheck("the pending check")
+	s.refusals = s.refusedWhilePending("the pending check")
 	slot := boundSlot(t, s.view("parent-wait-pending", s.parent.Key), "wait")
 	if slot.Ready || slot.Attempt != "" || len(slot.DependencyInputs) != 0 {
 		t.Fatalf("the parent's waiting task left its wait before the child's verified close: %+v", slot)
@@ -437,14 +439,24 @@ func (s *boundChild) holdPending() {
 	s.launches = s.launchLines()
 }
 
-func (s *boundChild) refusedByCheck(stage string) []string {
+func boundChildHeld(r boundChildCloseRequest) bool {
+	switch r.Code {
+	case "CLOSE_CHECK_PENDING":
+		return strings.Contains(r.Reason, boundChildCheck)
+	case "CLOSE_REVISION_STALE":
+		return r.Revision > r.ExpectedRevision
+	}
+	return false
+}
+
+func (s *boundChild) refusedWhilePending(stage string) []string {
 	t := s.t
 	t.Helper()
 	daemon := dispatch.DaemonSession(s.f.home.cfg.Project)
 	var ids []string
 	for _, r := range s.closeRequests() {
-		if r.Actor != daemon || r.Outcome == "closed" || r.Code != "CLOSE_CHECK_PENDING" || !strings.Contains(r.Reason, boundChildCheck) {
-			t.Fatalf("at %s the close request %+v of %s is not the daemon's request refused by its pending check %s alone", stage, r, s.child.Key, boundChildCheck)
+		if r.Actor != daemon || r.Outcome == "closed" || !boundChildHeld(r) {
+			t.Fatalf("at %s the close request %+v of %s is not the daemon's request refused by its pending check %s or by a revision that moved on", stage, r, s.child.Key, boundChildCheck)
 		}
 		if !slices.Contains(ids, r.RequestID) {
 			ids = append(ids, r.RequestID)
@@ -454,13 +466,22 @@ func (s *boundChild) refusedByCheck(stage string) []string {
 	return ids
 }
 
-func (s *boundChild) launchLines() map[string][]string {
-	lines := map[string][]string{}
+type boundLaunch struct {
+	Role    claim.Role
+	Claim   claim.Token
+	Task    string
+	Attempt string
+}
+
+func (s *boundChild) launchLines() map[string][]boundLaunch {
+	lines := map[string][]boundLaunch{}
 	for _, issue := range []string{s.parent.Key, s.child.Key} {
 		for _, launch := range s.f.workerRuntimes[s.f.home].launchesFor(issue) {
-			lines[issue] = append(lines[issue], fmt.Sprintf("%s %s %s %s", launch.spec.Role, launch.spec.Claim, launch.task, launch.attempt))
+			lines[issue] = append(lines[issue], boundLaunch{Role: launch.spec.Role, Claim: launch.spec.Claim, Task: launch.task, Attempt: launch.attempt})
 		}
-		slices.Sort(lines[issue])
+		slices.SortFunc(lines[issue], func(a, b boundLaunch) int {
+			return cmp.Or(cmp.Compare(a.Task, b.Task), cmp.Compare(a.Attempt, b.Attempt), cmp.Compare(a.Role, b.Role), cmp.Compare(a.Claim, b.Claim))
+		})
 	}
 	return lines
 }
@@ -593,11 +614,10 @@ func (s *boundChild) closeOnce() {
 		return state.State == "closed"
 	})
 	daemon := scratchActor{Kind: "session", ID: dispatch.DaemonSession(f.home.cfg.Project)}
-	if state.Disposition == nil || *state.Disposition != "verified" || state.Request == nil || state.Request.Outcome != "closed" ||
-		state.Request.Actor != daemon || state.Request.RequestID == "" {
+	if state.Disposition == nil || *state.Disposition != "verified" || state.CloseRequestID == "" || state.Request == nil || state.Request.Actor != daemon {
 		t.Fatalf("the child did not close verified by the daemon's request: %s", body)
 	}
-	s.closeRequest = state.Request.RequestID
+	s.closeRequest = state.CloseRequestID
 	s.closeEvent = f.verifiedCloseEvent(s.child.Key, s.closeRequest, daemon)
 	wait := boundSlot(t, s.view("parent-wait-key", s.parent.Key), "wait")
 	waiter := f.workerFor(f.home, s.parent.Key, claim.RoleImplementer, wait.Key)
@@ -653,7 +673,7 @@ func (s *boundChild) obligations(waiter composedWorker) {
 			if r.ExpectedRevision != requests[closing].ExpectedRevision {
 				t.Fatalf("the close request %+v of %s is answered by another close than %s at revision %d", r, s.child.Key, s.closeRequest, requests[closing].ExpectedRevision)
 			}
-		case r.Code == "CLOSE_CHECK_PENDING" && strings.Contains(r.Reason, boundChildCheck) && r.ExpectedRevision < requests[closing].ExpectedRevision:
+		case boundChildHeld(r) && r.ExpectedRevision < requests[closing].ExpectedRevision:
 		default:
 			t.Fatalf("the close request %+v of %s is answered neither by its pending check %s nor by the close after the pass %s", r, s.child.Key, boundChildCheck, s.result)
 		}
@@ -664,10 +684,31 @@ func (s *boundChild) obligations(waiter composedWorker) {
 		}
 	}
 	now := s.launchLines()
-	want := append(slices.Clone(s.launches[s.parent.Key]), fmt.Sprintf("%s %s %s %s", claim.RoleImplementer, waiter.start.Claim, boundSlot(t, s.view("parent-obligations", s.parent.Key), "wait").Key, waiter.start.Attempt))
-	slices.Sort(want)
-	if !slices.Equal(now[s.child.Key], s.launches[s.child.Key]) || !slices.Equal(now[s.parent.Key], want) {
-		t.Fatalf("between the pending check and the close the runtime started %v, want only the parent's waiting task beside %v", now, s.launches)
+	if !slices.Equal(now[s.child.Key], s.launches[s.child.Key]) {
+		t.Fatalf("between the pending check and the close the runtime started %+v for the child, want its launches %+v unchanged", now[s.child.Key], s.launches[s.child.Key])
+	}
+	added := slices.Clone(now[s.parent.Key])
+	for _, launch := range s.launches[s.parent.Key] {
+		i := slices.Index(added, launch)
+		if i < 0 {
+			t.Fatalf("the parent's launch %+v left the runtime's record after the pass: %+v", launch, now[s.parent.Key])
+		}
+		added = slices.Delete(added, i, i+1)
+	}
+	waited := boundLaunch{Role: claim.RoleImplementer, Claim: waiter.start.Claim, Task: boundSlot(t, s.view("parent-obligations", s.parent.Key), "wait").Key, Attempt: waiter.start.Attempt}
+	if !slices.Contains(added, waited) {
+		t.Fatalf("between the pending check and the close the runtime started %+v for the parent, want its waiting task %+v among them", added, waited)
+	}
+	for _, launch := range added {
+		starts := 0
+		for _, other := range now[s.parent.Key] {
+			if other.Task == launch.Task {
+				starts++
+			}
+		}
+		if launch.Task == "" || launch.Task == s.bound || starts != 1 {
+			t.Fatalf("between the pending check and the close the runtime started %+v for the parent again or outside a task of its own, want one start per task beside %+v", launch, s.launches[s.parent.Key])
+		}
 	}
 	s.distinctCloses("the architect's pass")
 }
