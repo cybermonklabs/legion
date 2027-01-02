@@ -116,10 +116,14 @@ export function projectsOnCommandLine(argv: readonly string[]): string[] {
   return named;
 }
 
+export const loadSpecPattern = /(?:^|\/)issue-page-load\.e2e\.ts$/;
+
 export const clockProjectNames: readonly string[] = [
   "chromium-alone",
   "firefox-alone",
   "webkit-alone",
+  "chromium-load",
+  "iphone-load",
 ];
 
 const clockSpecNames: readonly string[] = [
