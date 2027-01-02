@@ -20,9 +20,9 @@
   tests/census/infra-3570-work/target-changes-2.tsv reads this check's map row
   (//packages/daemon/internal/daemon:daemon_test_shard_1) as NO_TARGET. scripts/proof-selection.tsv
   lists no row for it, since scripts/e2e/issue-create-production-kind.sh selects it
-  (`test=TestIssueCreateProductionKind`). The row therefore uses that script as runner and target, in
-  the form of v-finish-step's composed-workflows rows. The map's treatment row for this test has
-  the same NO_TARGET problem; it needs the same script runner.
+  (`test=TestIssueCreateProductionKind`). The map's job takes only the runners bazel and none, so
+  both rows of this test (the treatment row and the control_case row of fault 1) are `none` rows
+  that name the script. They replace the map's NO_TARGET row daemon_test_shard_1.
 - Not run in this pod. What is missing:
   1. A worker image of the commit under test: the script needs the head worker image by digest, and
      the registry holds neither tag the script asks for c715281ba9ab (both answer 404). The branch's
