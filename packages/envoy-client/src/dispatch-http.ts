@@ -153,6 +153,8 @@ import {
   type MergeBotShadowV2,
   type MergeBotStagingsV2,
   type MeV2,
+  type ProjectRead,
+  type ProjectSource,
   type MilestoneInput,
   type MilestoneRead,
   type MilestoneWritten,
@@ -2478,9 +2480,8 @@ export class DispatchClient {
   }
 
   async listArchitectureSources(project: string): Promise<ArchitectureSource[]> {
-    return this.#wholeList(
-      ["api", "v2", "projects", project, "architecture-sources"],
-      (row) => row.repo
+    return (await this.#projectSources(project)).flatMap(({ repo, architecture }) =>
+      architecture === null ? [] : [{ project, repo, ...architecture }]
     );
   }
 
@@ -2497,7 +2498,19 @@ export class DispatchClient {
   }
 
   async listSpecSources(project: string): Promise<SpecSource[]> {
-    return this.#wholeList(["api", "v2", "projects", project, "spec-sources"], (row) => row.repo);
+    return (await this.#projectSources(project)).flatMap(({ repo, spec }) =>
+      spec === null ? [] : [{ project, repo, ...spec }]
+    );
+  }
+
+  async #projectSources(project: string): Promise<readonly ProjectSource[]> {
+    const { sources } = await this.#json<ProjectRead>(
+      "GET",
+      ["api", "v2", "projects", project],
+      undefined,
+      { include: "sources" }
+    );
+    return sources ?? [];
   }
 
   async resolveAsk(id: string, input: ResolveAskStateInput): Promise<AskWriteV2> {

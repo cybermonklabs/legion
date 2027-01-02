@@ -25,7 +25,8 @@ let project: {
   proven_sessions: boolean;
 };
 let assignee: string;
-let sources: Record<string, Record<string, string>>;
+type Part = { readonly branch: string } | null;
+let sources: Record<string, { readonly architecture: Part; readonly spec: Part }>;
 let newIssue: { label: string; session: string };
 let recipients: object | undefined;
 let otherProjects: number;
@@ -35,7 +36,7 @@ beforeEach(() => {
   requests = [];
   project = { key: "CORE", gated_steps: [], proven_sessions: false };
   assignee = "old@example.com";
-  sources = { "architecture-sources": {}, "spec-sources": {} };
+  sources = {};
   otherProjects = 0;
   newIssue = { label: "", session: "" };
   recipients = undefined;
@@ -110,21 +111,21 @@ beforeEach(() => {
           ...(default_assignee === undefined ? {} : { default_assignee: assignee }),
         });
       }
-      const source = /^\/api\/v2\/projects\/CORE\/([a-z-]+)(?:\/([^/]+)\/([^/]+))?$/.exec(path);
-      const [, kind, owner, repo] = source ?? [];
-      const table = kind === undefined ? undefined : sources[kind];
-      if (table === undefined)
-        return Response.json({ code: "NOT_FOUND", error: path }, { status: 404 });
-      if (request.method === "GET") {
-        return page(Object.entries(table).map(([name, branch]) => ({ repo: name, branch })));
+      if (path === "/api/v2/projects/CORE" && url.search === "?include=sources") {
+        return Response.json({
+          ...project,
+          sources: Object.entries(sources).map(([repo, parts]) => ({ repo, ...parts })),
+        });
       }
-      const name = `${owner}/${repo}`;
-      if (request.method === "PUT") {
-        table[name] = body?.["branch"] as string;
-        return Response.json({ repo: name, branch: body?.["branch"] });
+      const source = /^\/api\/v2\/projects\/CORE\/sources\/([^/]+\/[^/]+)$/.exec(path);
+      const repo = source?.[1]?.toLowerCase();
+      if (repo !== undefined && request.method === "PUT") {
+        const { architecture, spec } = body as { architecture: Part; spec: Part };
+        sources[repo] = { architecture, spec };
+        return Response.json({ repo, architecture, spec, write_recipients: recipients });
       }
-      if (request.method === "DELETE") {
-        delete table[name];
+      if (repo !== undefined && request.method === "DELETE") {
+        delete sources[repo];
         return new Response(null, { status: 204 });
       }
       return Response.json({ code: "NOT_FOUND", error: path }, { status: 404 });
@@ -235,18 +236,23 @@ describe("config setting shapes through the CLI", () => {
     expect(missingList.stdout).not.toContain("wrong@example.com");
   });
 
-  test("reads every page of the projects and of a project's sources", async () => {
+  test("reads every page of the projects and each source of a project", async () => {
     otherProjects = 200;
     project.default_repository = "acme/last";
     assignee = "last@example.com";
     await expectValue("default-repository", "acme/last");
     await expectValue("default-assignee", "last@example.com");
     const names = Array.from({ length: 201 }, (_, at) => `acme/r${at}`);
-    for (const setting of ["architecture-sources", "spec-sources"]) {
-      sources[setting] = Object.fromEntries(names.map((name) => [name, "main"]));
+    sources = Object.fromEntries(
+      names.map((name) => [name, { architecture: { branch: "main" }, spec: { branch: "release" } }])
+    );
+    for (const [setting, branch] of [
+      ["architecture-sources", "main"],
+      ["spec-sources", "release"],
+    ] as const) {
       await expectValue(
         setting,
-        names.map((repo) => ({ repo, branch: "main" }))
+        names.map((repo) => ({ project: "CORE", repo, branch }))
       );
     }
     const list = await run("list", "--project", "CORE");
@@ -336,27 +342,63 @@ describe("config setting shapes through the CLI", () => {
     );
   });
 
-  test.each(["architecture-sources", "spec-sources"])("round-trips %s", async (setting) => {
+  const SOURCE_SETTINGS = [
+    ["architecture-sources", "architecture", "spec"],
+    ["spec-sources", "spec", "architecture"],
+  ] as const;
+
+  test.each(SOURCE_SETTINGS)("round-trips %s", async (setting, part, other) => {
     const source = `${setting}/acme/widgets`;
-    const base = `/api/v2/projects/CORE/${setting}`;
-    expect((await run("set", source, "main", "--project", "CORE")).code).toBe(0);
-    await expectValue(setting, [{ repo: "acme/widgets", branch: "main" }]);
-    expect((await run("unset", source, "--project", "CORE")).code).toBe(0);
+    const path = "/api/v2/projects/CORE/sources/acme/widgets";
+    const writer = expect.objectContaining({ kind: "session", id: actor });
+    const set = await run("set", source, "main", "--project", "CORE");
+    expect(set.code, set.stdout + set.stderr).toBe(0);
+    expect(JSON.parse(set.stdout)).toEqual({
+      repo: "acme/widgets",
+      [part]: { branch: "main" },
+      [other]: null,
+    });
+    await expectValue(setting, [{ project: "CORE", repo: "acme/widgets", branch: "main" }]);
+    const unset = await run("unset", source, "--project", "CORE");
+    expect(unset.code, unset.stdout + unset.stderr).toBe(0);
+    expect(JSON.parse(unset.stdout)).toBeNull();
     await expectValue(setting, []);
-    expect(
-      requests
-        .filter((request) => request.method !== "GET")
-        .map(({ method, path, body }) => ({ method, path, branch: body?.["branch"] ?? null }))
-    ).toEqual([
-      { method: "PUT", path: `${base}/acme/widgets`, branch: "main" },
-      { method: "DELETE", path: `${base}/acme/widgets`, branch: null },
+    expect(requests.filter((request) => request.method !== "GET")).toEqual([
+      {
+        method: "PUT",
+        path,
+        query: "",
+        body: { [part]: { branch: "main" }, [other]: null, actor: writer },
+      },
+      { method: "DELETE", path, query: "", body: { actor: writer } },
     ]);
-    if (setting === "spec-sources") {
-      expect(requests.find((request) => request.method === "DELETE")?.query).toBe(
-        "?session=settings-session"
-      );
-    }
   });
+
+  test.each(SOURCE_SETTINGS)(
+    "a write of %s leaves what else the project reads from the repository",
+    async (setting, part, other) => {
+      const kept = { branch: "kept" };
+      sources = {
+        "acme/widgets": { architecture: null, spec: null, [other]: kept },
+      };
+      recipients = { known: true, items: [], event_ids: [] };
+      const source = `${setting}/Acme/Widgets`;
+      const set = await run("set", source, "main", "--project", "CORE");
+      expect(set.code, set.stdout + set.stderr).toBe(0);
+      expect(sources["acme/widgets"]).toEqual({ [part]: { branch: "main" }, [other]: kept });
+      const unset = await run("unset", source, "--project", "CORE");
+      expect(unset.code, unset.stdout + unset.stderr).toBe(0);
+      expect(JSON.parse(unset.stdout)).toEqual({ value: null, write_recipients: recipients });
+      expect(sources["acme/widgets"]).toEqual({ [part]: null, [other]: kept });
+      const sent = requests.length;
+      const again = await run("unset", source, "--project", "CORE");
+      expect(again.code).toBe(1);
+      expect(again.stdout + again.stderr).toContain(
+        `SOURCE_NOT_FOUND: no ${part} source from acme/widgets configured for CORE`
+      );
+      expect(requests.slice(sent).map(({ method }) => method)).toEqual(["GET"]);
+    }
+  );
 
   test.each([
     [
@@ -380,20 +422,6 @@ describe("config setting shapes through the CLI", () => {
       "/api/v2/projects/CORE",
       "?session=settings-session",
       { proven_sessions: false },
-    ],
-    [
-      ["architecture-sources/acme/infra", "main"],
-      "PUT",
-      "/api/v2/projects/CORE/architecture-sources/acme/infra",
-      "",
-      { branch: "main" },
-    ],
-    [
-      ["spec-sources/acme/app", "main"],
-      "PUT",
-      "/api/v2/projects/CORE/spec-sources/acme/app",
-      "",
-      { branch: "main" },
     ],
   ] as const)("set %j sends %s %s%s", async (args, method, path, query, fields) => {
     const set = await run("set", ...args, "--project", "CORE");

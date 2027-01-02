@@ -74,6 +74,7 @@ import { followedAsk } from "../dispatch-subscribe";
 import { messageFor } from "../errors";
 import { renderSessionAnswersList } from "../session-answers";
 import { ToolInputError } from "../tool-input-errors";
+import { projectWithSources } from "./dispatch-command-surface-responses";
 import { fakeSearchResponse } from "./fake-search-response";
 import { executeDispatchTool as executeTool, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
@@ -295,6 +296,14 @@ function architectureSource(project: string, repo = "sjawhar/legion") {
     components: 0,
   };
 }
+
+function importsFrom(
+  project: string,
+  ...architecture: readonly ReturnType<typeof architectureSource>[]
+): Response {
+  return response(projectWithSources(project, { architecture }));
+}
+
 function issueComponents(
   mode: IssueComponents["mode"],
   ids: string[],
@@ -326,15 +335,16 @@ async function createIssueWithComponents(
         201
       );
     }
-    if (target.pathname === "/api/v2/projects/LEGION/architecture-sources") {
-      if (source === "one") return page(architectureSource("LEGION"));
+    if (target.pathname === "/api/v2/projects/LEGION") {
+      if (source === "one") return importsFrom("LEGION", architectureSource("LEGION"));
       if (source === "several") {
-        return page(
+        return importsFrom(
+          "LEGION",
           architectureSource("LEGION"),
           architectureSource("LEGION", "example-org/deployment")
         );
       }
-      if (source === "none") return page();
+      if (source === "none") return importsFrom("LEGION");
       if (source === "project-not-found") return projectNotFound();
       throw new Error("architecture source network error");
     }
@@ -5603,8 +5613,8 @@ describe("executeDispatchTool", () => {
   test("dispatch_issue forwards force", async () => {
     const requests: Array<{ readonly body: unknown }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      if (new URL(String(url)).pathname === "/api/v2/projects/LEGION/architecture-sources") {
-        return page();
+      if (new URL(String(url)).pathname === "/api/v2/projects/LEGION") {
+        return importsFrom("LEGION");
       }
       requests.push({ body: JSON.parse(String(init?.body)) });
       return response(
@@ -5647,8 +5657,8 @@ describe("executeDispatchTool", () => {
     "dispatch_issue links the public dashboard and names the assignee %p",
     async (assignee, said) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-        if (new URL(String(url)).pathname === "/api/v2/projects/LEGION/architecture-sources") {
-          return page();
+        if (new URL(String(url)).pathname === "/api/v2/projects/LEGION") {
+          return importsFrom("LEGION");
         }
         return response(
           {
@@ -5700,7 +5710,7 @@ describe("executeDispatchTool", () => {
       expect(result.text).toBe([createdIssueLines, architectureComponentsGuidance].join("\n"));
       expect(requests).toEqual([
         "POST /api/v2/issues",
-        "GET /api/v2/projects/LEGION/architecture-sources",
+        "GET /api/v2/projects/LEGION",
       ]);
     }
   );
@@ -5722,8 +5732,8 @@ describe("executeDispatchTool", () => {
           201
         );
       }
-      if (target.pathname === "/api/v2/projects/LEGION/architecture-sources") {
-        return page(architectureSource("LEGION"));
+      if (target.pathname === "/api/v2/projects/LEGION") {
+        return importsFrom("LEGION", architectureSource("LEGION"));
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -5742,7 +5752,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toContain(architectureComponentsGuidance);
     expect(requests).toEqual([
       "POST /api/v2/issues",
-      "GET /api/v2/projects/LEGION/architecture-sources",
+      "GET /api/v2/projects/LEGION",
     ]);
   });
 
@@ -5782,7 +5792,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe(createdIssueLines);
     expect(requests).toEqual([
       "POST /api/v2/issues",
-      "GET /api/v2/projects/LEGION/architecture-sources",
+      "GET /api/v2/projects/LEGION",
     ]);
   });
 
@@ -5801,7 +5811,7 @@ describe("executeDispatchTool", () => {
     );
     expect(requests).toEqual([
       "POST /api/v2/issues",
-      "GET /api/v2/projects/LEGION/architecture-sources",
+      "GET /api/v2/projects/LEGION",
     ]);
   });
 
@@ -5831,7 +5841,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe([createdIssueLines, architectureComponentsGuidance].join("\n"));
     expect(requests).toEqual([
       "POST /api/v2/issues",
-      "GET /api/v2/projects/LEGION/architecture-sources",
+      "GET /api/v2/projects/LEGION",
     ]);
   });
 
@@ -5845,7 +5855,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe([createdIssueLines, architectureSourceUnavailableGuidance].join("\n"));
     expect(requests).toEqual([
       "POST /api/v2/issues",
-      "GET /api/v2/projects/LEGION/architecture-sources",
+      "GET /api/v2/projects/LEGION",
     ]);
   });
 
@@ -5861,8 +5871,8 @@ describe("executeDispatchTool", () => {
   test("dispatch_issue forwards initial labels", async () => {
     const requests: Array<{ readonly body: unknown }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      if (new URL(String(url)).pathname === "/api/v2/projects/LEGION/architecture-sources") {
-        return page();
+      if (new URL(String(url)).pathname === "/api/v2/projects/LEGION") {
+        return importsFrom("LEGION");
       }
       requests.push({ body: JSON.parse(String(init?.body)) });
       return response({
@@ -5892,8 +5902,8 @@ describe("executeDispatchTool", () => {
   test("dispatch_issue forwards an initial priority", async () => {
     const requests: Array<{ readonly body: unknown }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      if (new URL(String(url)).pathname === "/api/v2/projects/LEGION/architecture-sources") {
-        return page();
+      if (new URL(String(url)).pathname === "/api/v2/projects/LEGION") {
+        return importsFrom("LEGION");
       }
       requests.push({ body: JSON.parse(String(init?.body)) });
       return response({
@@ -5921,8 +5931,8 @@ describe("executeDispatchTool", () => {
   test("dispatch_issue forwards an assignee login", async () => {
     const requests: Array<{ readonly body: unknown }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      if (new URL(String(url)).pathname === "/api/v2/projects/LEGION/architecture-sources") {
-        return page();
+      if (new URL(String(url)).pathname === "/api/v2/projects/LEGION") {
+        return importsFrom("LEGION");
       }
       requests.push({ body: JSON.parse(String(init?.body)) });
       return response({
@@ -5952,7 +5962,7 @@ describe("executeDispatchTool", () => {
     const requests: Array<{ readonly method: string; readonly body: unknown }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const pathname = new URL(String(url)).pathname;
-      if (pathname === "/api/v2/projects/LEGION/architecture-sources") return page();
+      if (pathname === "/api/v2/projects/LEGION") return importsFrom("LEGION");
       const method = init?.method ?? "GET";
       if (method === "GET") {
         return response({
@@ -6021,8 +6031,8 @@ describe("executeDispatchTool", () => {
       components: issueComponents("inherit", []),
     };
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      if (new URL(String(url)).pathname === "/api/v2/projects/ACME/architecture-sources") {
-        return page();
+      if (new URL(String(url)).pathname === "/api/v2/projects/ACME") {
+        return importsFrom("ACME");
       }
       const method = init?.method ?? "GET";
       if (method === "PATCH") bodies.push(JSON.parse(String(init?.body)));
@@ -6069,7 +6079,7 @@ describe("executeDispatchTool", () => {
     };
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const pathname = new URL(String(url)).pathname;
-      if (pathname === "/api/v2/projects/LEGION/architecture-sources") return page();
+      if (pathname === "/api/v2/projects/LEGION") return importsFrom("LEGION");
       return response(olderIssue, pathname === "/api/v2/issues" ? 201 : 200);
     };
     const run = (tool: string, args: Record<string, unknown>) =>
@@ -18347,8 +18357,8 @@ describe("executeDispatchTool", () => {
           201
         );
       }
-      if (target.pathname === "/api/v2/projects/TEST/architecture-sources") {
-        return page();
+      if (target.pathname === "/api/v2/projects/TEST") {
+        return importsFrom("TEST");
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -18371,7 +18381,7 @@ describe("executeDispatchTool", () => {
     ).resolves.toMatchObject({ details: { issue: "TEST-1" } });
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
-    ).toEqual(["/api/v2/issues", "/api/v2/projects/TEST/architecture-sources?limit=200&offset=0"]);
+    ).toEqual(["/api/v2/issues", "/api/v2/projects/TEST?include=sources"]);
     expect(JSON.parse(requests[0]?.init.body as string)).toMatchObject({
       project: "TEST",
       title: "External issue",

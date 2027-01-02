@@ -47,8 +47,7 @@ beforeEach(() => {
       }
       if (path === "/api/v2/projects")
         return page([{ key: "CORE", gated_steps: [], proven_sessions: false }]);
-      if (path === "/api/v2/projects/CORE/architecture-sources") return page([]);
-      if (path === "/api/v2/projects/CORE/spec-sources") return page([]);
+      if (path === "/api/v2/projects/CORE") return Response.json({ key: "CORE", sources: [] });
       if (path === "/api/v2/settings") {
         return Response.json({
           new_issue: { label: "", session: "" },

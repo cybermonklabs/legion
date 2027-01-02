@@ -254,6 +254,16 @@ test("config writes are rows in the shared route table", () => {
       "/api/v2/projects/CORE/spec-sources/acme/repo",
       "/api/v2/projects/{key}/spec-sources/{owner}/{repo}",
     ],
+    [
+      "PUT",
+      "/api/v2/projects/CORE/sources/acme/repo",
+      "/api/v2/projects/{key}/sources/{owner}/{repo}",
+    ],
+    [
+      "DELETE",
+      "/api/v2/projects/CORE/sources/acme/repo",
+      "/api/v2/projects/{key}/sources/{owner}/{repo}",
+    ],
     ["PUT", "/api/v2/settings/new-issue", "/api/v2/settings/new-issue"],
     ["DELETE", "/api/v2/settings/new-issue", "/api/v2/settings/new-issue"],
     ["PATCH", "/api/v2/settings", "/api/v2/settings"],

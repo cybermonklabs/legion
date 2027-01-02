@@ -208,7 +208,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v2/projects/CORE/architecture-sources?limit=200&offset=0",
+          "path": "/api/v2/projects/CORE?include=sources",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1997,7 +1997,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v2/projects/DSP/architecture-sources?limit=200&offset=0",
+          "path": "/api/v2/projects/DSP?include=sources",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3788,7 +3788,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v2/projects/CORE/spec-sources?limit=200&offset=0",
+          "path": "/api/v2/projects/CORE?include=sources",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

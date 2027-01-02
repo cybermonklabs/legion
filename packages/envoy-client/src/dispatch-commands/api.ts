@@ -167,6 +167,8 @@ const EARLIER_SETTING_WRITE_ROUTES: readonly WriteRoute[] = (
     ["/api/v1/projects/{key}/legion/daemon", ["PUT", "DELETE"]],
     ["/api/v1/projects/{key}/architecture-sources/{owner}/{repo}", ["PUT", "DELETE"]],
     ["/api/v1/projects/{key}/spec-sources/{owner}/{repo}", ["PUT", "DELETE"]],
+    ["/api/v2/projects/{key}/architecture-sources/{owner}/{repo}", ["PUT", "DELETE"]],
+    ["/api/v2/projects/{key}/spec-sources/{owner}/{repo}", ["PUT", "DELETE"]],
     ["/api/v2/settings/new-issue", ["PUT", "DELETE"]],
   ] as const
 ).flatMap(([pattern, methods]) =>

@@ -1,4 +1,4 @@
-import type { ArchitectureSource } from "@legion/contracts";
+import type { ArchitectureSource, SpecSource } from "@legion/contracts";
 
 export const SESSION = "session-1";
 export const ISSUE = "DSP-1";
@@ -484,6 +484,37 @@ export function specSourceBody(project: string, repo: string, branch: string) {
     created_by: actor,
     created_at: AT,
     updated_at: AT,
+  };
+}
+
+function sourcePart<Row extends { project: string; repo: string }>(
+  rows: readonly Row[],
+  repo: string
+): Omit<Row, "project" | "repo"> | null {
+  const row = rows.find((each) => each.repo === repo);
+  if (row === undefined) return null;
+  const { project: _project, repo: _repo, ...part } = row;
+  return part;
+}
+
+export function projectWithSources(
+  key: string,
+  {
+    architecture = [],
+    spec = [],
+  }: {
+    readonly architecture?: readonly Pick<ArchitectureSource, "project" | "repo" | "branch">[];
+    readonly spec?: readonly Pick<SpecSource, "project" | "repo" | "branch">[];
+  } = {}
+) {
+  const repos = new Set([...architecture, ...spec].map(({ repo }) => repo));
+  return {
+    key,
+    sources: Array.from(repos, (repo) => ({
+      repo,
+      architecture: sourcePart(architecture, repo),
+      spec: sourcePart(spec, repo),
+    })),
   };
 }
 

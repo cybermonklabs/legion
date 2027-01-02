@@ -4808,8 +4808,8 @@ describe("the dispatch CLI's subscription note", () => {
     const creating = (refuse: boolean) =>
       keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
         const { pathname } = new URL(String(input));
-        if (pathname === "/api/v2/projects/DSP/architecture-sources") {
-          return Response.json({ items: [], total: 0, limit: 200, offset: 0 });
+        if (pathname === "/api/v2/projects/DSP") {
+          return Response.json({ key: "DSP", sources: [] });
         }
         if (pathname === "/api/v2/issues" && init?.method === "POST") {
           return refuse

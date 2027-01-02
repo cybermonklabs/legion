@@ -3,8 +3,10 @@ import {
   type DispatchSetting,
   dispatchSettingWriteMethods,
 } from "@legion/contracts";
+import type { ProjectRead, ProjectSource } from "@legion/contracts/dispatch-api-v2";
+import { canonicalRepo } from "@legion/contracts/repo";
 import { everyRow, type ListPage } from "@legion/contracts/whole-list";
-import { type DispatchClient, LIST_KEPT_CHANGING } from "../dispatch-http";
+import { type DispatchClient, DispatchServiceError, LIST_KEPT_CHANGING } from "../dispatch-http";
 import {
   asObject,
   type CommandContext,
@@ -44,7 +46,6 @@ async function readJSON(client: DispatchClient, path: string): Promise<unknown> 
 function settingReader(client: DispatchClient): SettingReader {
   return (path, setting) => {
     if (setting.list === undefined) return readJSON(client, path);
-    const rowKey = setting.list === "projects" ? "key" : "repo";
     const query = path.includes("?") ? "&" : "?";
     return everyRow(
       async ({ limit, offset }) =>
@@ -52,10 +53,14 @@ function settingReader(client: DispatchClient): SettingReader {
           client,
           `${path}${query}limit=${limit}&offset=${offset}`
         )) as ListPage<unknown>,
-      (row) => String(asObject(row)?.[rowKey]),
+      (row) => String(asObject(row)?.["key"]),
       LIST_KEPT_CHANGING
     );
   };
+}
+
+function sourcesIn(answer: unknown): readonly ProjectSource[] {
+  return (answer as Pick<ProjectRead, "sources">).sources ?? [];
 }
 
 async function readSetting(
@@ -65,6 +70,11 @@ async function readSetting(
 ): Promise<unknown> {
   const answer = await read(route(setting.read, project), setting);
   if (setting.shape === "object") return asObject(answer)?.[setting.field] ?? null;
+  if (setting.shape === "source") {
+    return sourcesIn(answer).flatMap(({ repo, [setting.part]: part }) =>
+      part === null ? [] : [{ project, repo, ...part }]
+    );
+  }
   if (setting.list !== "projects") return answer;
   const row = asObject(
     (answer as readonly unknown[]).find((candidate) => {
@@ -76,11 +86,47 @@ async function readSetting(
   return row[setting.field] ?? null;
 }
 
-function writtenPart(answer: unknown, field: string, unset: boolean): unknown {
+interface SourceWrite {
+  readonly method: "PUT" | "DELETE";
+  readonly parts: Readonly<Record<string, { readonly branch: string } | null>>;
+}
+
+async function sourceWrite(
+  client: DispatchClient,
+  setting: Extract<DispatchSetting, { readonly shape: "source" }>,
+  project: string,
+  repo: string,
+  branch: string | undefined
+): Promise<SourceWrite> {
+  const { part } = setting;
+  const other = part === "architecture" ? "spec" : "architecture";
+  const [owner = "", name = ""] = repo.split("/");
+  const canonical = canonicalRepo(owner, name);
+  const held = sourcesIn(await readJSON(client, route(setting.read, project))).find(
+    (source) => source.repo === canonical
+  );
+  const kept = held?.[other];
+  const keeps = kept ? { branch: kept.branch } : null;
+  if (branch !== undefined) return { method: "PUT", parts: { [part]: { branch }, [other]: keeps } };
+  if (keeps === null) return { method: "DELETE", parts: {} };
+  if (held?.[part] === null) {
+    throw new DispatchServiceError(
+      "SOURCE_NOT_FOUND",
+      404,
+      `no ${part} source from ${canonical} configured for ${project}`
+    );
+  }
+  return { method: "PUT", parts: { [part]: null, [other]: keeps } };
+}
+
+function writtenPart(answer: unknown, field: string): unknown {
   const { [field]: part, write_recipients } = asObject(answer) ?? {};
-  const recipients = write_recipients === undefined ? {} : { write_recipients };
-  if (!unset) return { ...asObject(part), ...recipients };
-  return write_recipients === undefined ? null : { value: null, ...recipients };
+  return { ...asObject(part), ...(write_recipients === undefined ? {} : { write_recipients }) };
+}
+
+function unsetAnswer(answer: unknown): unknown {
+  const { write_recipients } = asObject(answer) ?? {};
+  return write_recipients === undefined ? null : { value: null, write_recipients };
 }
 
 export async function configCommand(context: CommandContext): Promise<DispatchToolResult> {
@@ -133,13 +179,21 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
     if (setting.shape === "readonly") throw new Error(setting.readOnlyReason);
     const methods = dispatchSettingWriteMethods(setting);
     const [write = "PUT"] = methods;
-    const method = action === "unset" && methods.includes("DELETE") ? "DELETE" : write;
+    let method = action === "unset" && methods.includes("DELETE") ? "DELETE" : write;
     const unsets = action === "unset" || (setting.shape === "boolean" && value === "false");
     const body: Record<string, unknown> = { actor: context.actor };
     let repo: string | undefined;
     if (setting.shape === "source") {
       repo = sourceParts.join("/");
-      if (action !== "unset") body[setting.field] = value;
+      const sent = await sourceWrite(
+        context.client,
+        setting,
+        project as string,
+        repo,
+        action === "unset" ? undefined : value
+      );
+      method = sent.method;
+      Object.assign(body, sent.parts);
     } else if (setting.shape === "object") {
       body[setting.field] = action === "unset" ? null : JSON.parse(value as string);
     } else if (setting.shape === "boolean") {
@@ -154,9 +208,12 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
     const answer = await context.client.sendRoute(method, path, JSON.stringify(body));
     const noContent = method === "DELETE" && setting.noContentOnDelete === true;
     const answered = "payload" in answer ? answer.payload : null;
-    const unsetPart = setting.shape === "object" && action === "unset";
-    const payload =
-      setting.shape === "object" ? writtenPart(answered, setting.field, unsetPart) : answered;
+    const unsetPart =
+      action === "unset" &&
+      (setting.shape === "object" || (setting.shape === "source" && method === "PUT"));
+    let payload = answered;
+    if (unsetPart) payload = unsetAnswer(answered);
+    else if (setting.shape === "object") payload = writtenPart(answered, setting.field);
     const object = asObject(payload);
     const { value: payloadValue } = object ?? {};
     const negotiatedEmpty =

@@ -4,6 +4,7 @@ import { pageOf } from "../../test/page-answer";
 import {
   architectureSource,
   projectBody,
+  projectWithSources,
   specSourceBody,
 } from "./dispatch-command-surface-responses";
 import { run } from "./dispatch-command-test-run";
@@ -84,28 +85,27 @@ describe("spec source listing and config removal", () => {
     const { result, requests } = run(
       "dispatch_spec_source",
       { action: "list", project: "CORE" },
-      ({ url }) => Response.json(pageOf([], url))
+      () => Response.json(projectWithSources("CORE", { architecture: [architectureSource()] }))
     );
 
     const answered = await result;
 
-    expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "GET /api/v2/projects/CORE/spec-sources",
-    ]);
+    expect(requests.map((call) => `${call.method} ${call.url.pathname}${call.url.search}`)).toEqual(
+      ["GET /api/v2/projects/CORE?include=sources"]
+    );
     expect(answered.text).toBe("CORE names no spec source.");
     expect(answered.details).toEqual({ project: "CORE", sources: [] });
   });
 
   test("list prints each source as repo@branch, in the order Dispatch answered", async () => {
-    const { result } = run("dispatch_spec_source", { action: "list", project: "CORE" }, ({ url }) =>
+    const { result } = run("dispatch_spec_source", { action: "list", project: "CORE" }, () =>
       Response.json(
-        pageOf(
-          [
+        projectWithSources("CORE", {
+          spec: [
             specSourceBody("CORE", "acme/app", "release"),
             specSourceBody("CORE", "acme/lib", "main"),
           ],
-          url
-        )
+        })
       )
     );
 
@@ -125,13 +125,21 @@ describe("spec source listing and config removal", () => {
     const { result, requests } = run(
       "dispatch_config",
       { action: "unset", project: "CORE", setting: "spec-sources/acme/app" },
-      () => new Response(null, { status: 204 })
+      ({ method }) =>
+        method === "GET"
+          ? Response.json(
+              projectWithSources("CORE", { spec: [specSourceBody("CORE", "acme/app", "main")] })
+            )
+          : new Response(null, { status: 204 })
     );
     const answered = await result;
     expect(requests.map((call) => `${call.method} ${call.url.pathname}${call.url.search}`)).toEqual(
-      ["DELETE /api/v2/projects/CORE/spec-sources/acme/app?session=session-1"]
+      [
+        "GET /api/v2/projects/CORE?include=sources",
+        "DELETE /api/v2/projects/CORE/sources/acme/app",
+      ]
     );
-    expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
+    expect(JSON.parse(requests[1]?.body ?? "")).toMatchObject({
       actor: { kind: "session", id: "session-1" },
     });
     expect(JSON.parse(answered.text)).toBeNull();
@@ -140,9 +148,9 @@ describe("spec source listing and config removal", () => {
 });
 
 describe("lists longer than one page", () => {
-  const served = (path: string, rows: readonly unknown[]) => (call: FakeDispatchCall) =>
+  const served = (path: string, answer: (url: URL) => object) => (call: FakeDispatchCall) =>
     call.url.pathname === path
-      ? Response.json(pageOf(rows, call.url))
+      ? Response.json(answer(call.url))
       : Response.json(
           { code: "NO_ROUTE", error: `no route for ${call.url.pathname}` },
           { status: 404 }
@@ -153,13 +161,11 @@ describe("lists longer than one page", () => {
     const { result, requests } = run(
       "dispatch_projects",
       {},
-      served(
-        "/api/v2/projects",
-        keys.map((key) => ({
-          ...projectBody(false),
-          key,
-          name: `Project ${key}`,
-        }))
+      served("/api/v2/projects", (url) =>
+        pageOf(
+          keys.map((key) => ({ ...projectBody(false), key, name: `Project ${key}` })),
+          url
+        )
       )
     );
 
@@ -180,9 +186,10 @@ describe("lists longer than one page", () => {
     const { result, requests } = run(
       "dispatch_architecture_source",
       { action: "list", project: "CORE" },
-      served(
-        "/api/v2/projects/CORE/architecture-sources",
-        repos.map((repo) => architectureSource({ repo }))
+      served("/api/v2/projects/CORE", () =>
+        projectWithSources("CORE", {
+          architecture: repos.map((repo) => architectureSource({ repo })),
+        })
       )
     );
 
@@ -191,10 +198,7 @@ describe("lists longer than one page", () => {
     expect(answered.text.split("\n").slice(1)).toEqual(
       repos.map((repo) => `- ${repo}@main: commit abc1234, 3 components`)
     );
-    expect(requests.map((call) => call.url.search)).toEqual([
-      "?limit=200&offset=0",
-      "?limit=200&offset=199",
-    ]);
+    expect(requests.map((call) => call.url.search)).toEqual(["?include=sources"]);
   });
 
   test("spec-source prints each of 201 sources once, in Dispatch's order", async () => {
@@ -202,36 +206,42 @@ describe("lists longer than one page", () => {
     const { result, requests } = run(
       "dispatch_spec_source",
       { action: "list", project: "CORE" },
-      served(
-        "/api/v2/projects/CORE/spec-sources",
-        repos.map((repo) => specSourceBody("CORE", repo, "main"))
+      served("/api/v2/projects/CORE", () =>
+        projectWithSources("CORE", {
+          spec: repos.map((repo) => specSourceBody("CORE", repo, "main")),
+        })
       )
     );
 
     const answered = await result;
 
     expect(answered.text.split("\n").slice(1)).toEqual(repos.map((repo) => `- ${repo}@main`));
-    expect(requests.map((call) => call.url.search)).toEqual([
-      "?limit=200&offset=0",
-      "?limit=200&offset=199",
-    ]);
+    expect(requests.map((call) => call.url.search)).toEqual(["?include=sources"]);
   });
 });
 
 describe("architecture source listing and config writes", () => {
   test("config set sends the source branch with the acting session", async () => {
-    const source = architectureSource({ last_sync_at: null, last_commit: null, components: 0 });
+    const { project: _project, ...set } = architectureSource({
+      last_sync_at: null,
+      last_commit: null,
+      components: 0,
+    });
+    const { repo, ...architecture } = set;
+    const source = { repo, architecture, spec: null };
     const { result, requests } = run(
       "dispatch_config",
       { action: "set", project: "CORE", setting: "architecture-sources/acme/infra", value: "main" },
-      () => Response.json(source)
+      ({ method }) => Response.json(method === "GET" ? projectWithSources("CORE") : source)
     );
     const answered = await result;
     expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "PUT /api/v2/projects/CORE/architecture-sources/acme/infra",
+      "GET /api/v2/projects/CORE",
+      "PUT /api/v2/projects/CORE/sources/acme/infra",
     ]);
-    expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
-      branch: "main",
+    expect(JSON.parse(requests[1]?.body ?? "")).toMatchObject({
+      architecture: { branch: "main" },
+      spec: null,
       actor: { kind: "session", id: "session-1" },
     });
     expect(JSON.parse(answered.text)).toEqual(source);
@@ -241,14 +251,17 @@ describe("architecture source listing and config writes", () => {
     const { result, requests } = run(
       "dispatch_architecture_source",
       { action: "list", project: "CORE" },
-      ({ url }) => Response.json(pageOf([], url))
+      () =>
+        Response.json(
+          projectWithSources("CORE", { spec: [specSourceBody("CORE", "acme/app", "main")] })
+        )
     );
 
     const answered = await result;
 
-    expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "GET /api/v2/projects/CORE/architecture-sources",
-    ]);
+    expect(requests.map((call) => `${call.method} ${call.url.pathname}${call.url.search}`)).toEqual(
+      ["GET /api/v2/projects/CORE?include=sources"]
+    );
     expect(answered.text).toBe("CORE has no architecture source.");
     expect(answered.details).toEqual({ project: "CORE", sources: [] });
   });
@@ -258,10 +271,10 @@ describe("architecture source listing and config writes", () => {
     const { result } = run(
       "dispatch_architecture_source",
       { action: "list", project: "CORE" },
-      ({ url }) =>
+      () =>
         Response.json(
-          pageOf(
-            [
+          projectWithSources("CORE", {
+            architecture: [
               architectureSource(),
               architectureSource({
                 repo: "acme/app",
@@ -277,8 +290,7 @@ describe("architecture source listing and config writes", () => {
                 components: 0,
               }),
             ],
-            url
-          )
+          })
         )
     );
 
@@ -312,13 +324,17 @@ describe("architecture source listing and config writes", () => {
     const { result, requests } = run(
       "dispatch_config",
       { action: "unset", project: "CORE", setting: "architecture-sources/acme/infra" },
-      () => new Response(null, { status: 204 })
+      ({ method }) =>
+        method === "GET"
+          ? Response.json(projectWithSources("CORE", { architecture: [architectureSource()] }))
+          : new Response(null, { status: 204 })
     );
     const answered = await result;
     expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "DELETE /api/v2/projects/CORE/architecture-sources/acme/infra",
+      "GET /api/v2/projects/CORE",
+      "DELETE /api/v2/projects/CORE/sources/acme/infra",
     ]);
-    const sent = JSON.parse(requests[0]?.body ?? "") as Record<string, unknown>;
+    const sent = JSON.parse(requests[1]?.body ?? "") as Record<string, unknown>;
     expect(Object.keys(sent)).toEqual(["actor"]);
     expect(sent["actor"]).toMatchObject({ kind: "session", id: "session-1" });
     expect(JSON.parse(answered.text)).toBeNull();
@@ -365,11 +381,13 @@ describe("architecture source listing and config writes", () => {
         { action: "unset", project: "CORE", setting: "architecture-sources/acme/infra" },
         404,
         "SOURCE_NOT_FOUND",
-        "no architecture source acme/infra configured for CORE",
+        "no source from acme/infra configured for CORE",
       ],
     ] as const) {
-      const { result } = run("dispatch_config", args, () =>
-        Response.json({ code, error }, { status })
+      const { result } = run("dispatch_config", args, ({ method }) =>
+        method === "GET"
+          ? Response.json(projectWithSources("CORE"))
+          : Response.json({ code, error }, { status })
       );
 
       await expect(result, code).rejects.toMatchObject({
