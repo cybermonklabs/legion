@@ -1861,7 +1861,7 @@ export class DispatchApiClient {
       const address: string = next;
       const page = await same(() => this.json<Json200<Op<typeof pattern, "get">>>(address));
       people.push(...page.items.map(({ email }) => ({ login: email })));
-      next = page.next;
+      next = page.items.length === 0 ? null : page.next;
     }
     return people;
   }
