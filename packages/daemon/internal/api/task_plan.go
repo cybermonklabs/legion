@@ -237,7 +237,10 @@ func keepFixedTaskTypes(held *dispatch.WorkflowPlan, tasks []dispatch.WorkflowTa
 	for i := range tasks {
 		for _, kept := range held.Tasks {
 			if kept.ID == tasks[i].ID && kept.Role == tasks[i].Role {
-				tasks[i].Type = kept.Type
+				tasks[i].Type, tasks[i].Agent, tasks[i].Model = kept.Type, kept.Agent, kept.Model
+				tasks[i].Needs, tasks[i].Attests = append([]string{}, kept.Needs...), kept.Attests
+				tasks[i].Workspace, tasks[i].Merges = kept.Workspace, kept.Merges
+				tasks[i].Repository, tasks[i].PullRequest = kept.Repository, kept.PullRequest
 			}
 		}
 	}
