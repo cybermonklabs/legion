@@ -66,14 +66,6 @@ const (
 	RefusedReceipt   = "receipt"
 )
 
-// CopyFenceKind is the kind of a write fence that the listener stores in the CI copy stream, under
-// cievidence.CopiesFenceSubjectPrefix and so under dispatch-ci's filter: each copy's publish names
-// a fence's last sequence, so a copy lands only in the stream incarnation its receipt names. A fence
-// holds no CI event, so the intake acknowledges it and applies, parks, refuses and logs nothing.
-// Only that subject on the copy stream makes a fence: a repair message whose payload names this
-// kind is no fence, so it parks no_handler, as a repair of any kind with no handler does.
-const CopyFenceKind = "ci_copy_fence"
-
 // Refusal is the error of a message that is refused, with the reason (Refused*).
 type Refusal struct {
 	Reason string
@@ -102,9 +94,6 @@ func subjectKind(raw Raw) string {
 		return ""
 	}
 	if raw.Stream == cievidence.CopiesStream {
-		if key, ok := strings.CutPrefix(raw.Subject, cievidence.CopiesFenceSubjectPrefix); ok && key != "" && !strings.Contains(key, ".") {
-			return CopyFenceKind
-		}
 		if rest, ok := strings.CutPrefix(raw.Subject, cievidence.CopiesSubjectPrefix); ok {
 			tokens := strings.Split(rest, ".")
 			if len(tokens) == 4 && tokens[0] != "" && tokens[1] != "" && ciCopyKind(tokens[2]) && tokens[3] != "" {
@@ -180,9 +169,8 @@ type Result struct {
 
 // Decode reads raw as the message its handlers apply (Message). A message under a subject outside
 // dispatch-ci's filters is refused (a *Refusal); applyOne also refuses one whose dedupe key is
-// applied already. A write fence of the copy stream decodes as CopyFenceKind, its data unread, and
-// applyOne acknowledges it alone. The kind is the subject's token after ci (notifications.github.
-// <owner>.<repo>.ci.<event>.<action>), or a repair's payload kind. A replay message (contracts.RepairReplay) is
+// applied already. The kind is the subject's token after ci (notifications.github.<owner>.<repo>.
+// ci.<event>.<action>), or a repair's payload kind. A replay message (contracts.RepairReplay) is
 // decoded as the delivery it stands for: its original delivery's id as its claim, its parked
 // message's pair and publish time, its original body as the envelope's payload, its GitHub copy
 // subject as the envelope's topic, and Replayed true. A message whose envelope or repair payload
@@ -194,9 +182,6 @@ func Decode(raw Raw) (Message, error) {
 	}
 	if msg.Kind == "" {
 		return msg, &Refusal{Reason: RefusedSubject, Err: fmt.Errorf("the subject %q on %q is not a CI copy, receipt or repair subject", raw.Subject, raw.Stream)}
-	}
-	if msg.Kind == CopyFenceKind {
-		return msg, nil
 	}
 	if err := json.Unmarshal(raw.Data, &msg.Envelope); err != nil {
 		return msg, fmt.Errorf("cievents: decode the envelope: %w", err)
@@ -344,9 +329,6 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	if errors.As(err, &refusal) {
 		return Result{Kind: msg.Kind, Refused: refusal.Reason, Err: refusal}, nil
 	}
-	if err == nil && subjectKind(raw) == CopyFenceKind {
-		return Result{Kind: msg.Kind}, nil
-	}
 	if err != nil {
 		result := Result{Kind: msg.Kind, Parked: ParkedUndecodable, Err: err}
 		return parkOn(ctx, tx, msg, raw.Data, result)
@@ -436,12 +418,18 @@ func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Messa
 	return applied, nil
 }
 
+const claimEffectQuery = `insert into applied_deliveries (delivery_id, effect) values ($1, $2)
+		on conflict (delivery_id, effect) do nothing`
+
+// QueueEffect queues on batch the record that the message id applied effect.
+func QueueEffect(batch *store.WriteBatch, id, effect string) {
+	batch.Queue("", claimEffectQuery, id, effect)
+}
+
 // ClaimEffect records in tx that the message id applied effect, and answers whether tx is to apply
-// it: false where it was applied before. It is delivery.claimEffect's statement, the key
-// (delivery_id, effect) of applied_deliveries.
+// it: false where it was applied before.
 func ClaimEffect(ctx context.Context, tx pgx.Tx, id, effect string) (bool, error) {
-	tag, err := tx.Exec(ctx, `insert into applied_deliveries (delivery_id, effect) values ($1, $2)
-		on conflict (delivery_id, effect) do nothing`, id, effect)
+	tag, err := tx.Exec(ctx, claimEffectQuery, id, effect)
 	if err != nil {
 		return false, err
 	}
@@ -527,13 +515,25 @@ func storable(s string) string {
 // redelivered older message never moves it back; and clears its open fetch's time. A batch of
 // another epoch than the stored one moves no sequence: the gap watch resets the position when the
 // stream is created again.
-func RecordApplied(ctx context.Context, tx pgx.Tx, durable string, epoch int64, seq uint64, published time.Time) error {
+//
+// acknowledged holds the publish times of the batch's messages that are not handed back. open is a
+// time that no message still to be applied is older than. It is the time of the oldest message that
+// the intake still holds, and no later than NATS's time at the check before the batch, or than the
+// newest message of the batch while NATS has messages that it has not delivered: once a newer message
+// is applied, the loss of one that the intake never read shows in behind_since alone.
+//
+// Where behind_since is the time of an acknowledged message it moves on to open, since the gap watch
+// takes a behind_since past MaxAge for a loss. A message that NATS delivered and the intake never read
+// has no known time, so while there is one the caller passes no acknowledged time, and behind_since
+// stays.
+func RecordApplied(ctx context.Context, tx pgx.Tx, durable string, epoch int64, seq uint64, published time.Time, acknowledged []time.Time, open time.Time) error {
 	_, err := tx.Exec(ctx, `update ci_event_positions set
 			last_applied_seq = case when stream_epoch = $2 then greatest(last_applied_seq, $3) else last_applied_seq end,
 			last_applied_published_at = case when stream_epoch = $2 then greatest(last_applied_published_at, $4)
 				else last_applied_published_at end,
 			last_commit_at = now(),
-			oldest_open_published_at = null
-		where durable = $1 and worker = 0`, durable, epoch, int64(seq), published)
+			oldest_open_published_at = null,
+			behind_since = case when stream_epoch = $2 and behind_since = any($5) then $6 else behind_since end
+		where durable = $1 and worker = 0`, durable, epoch, int64(seq), published, acknowledged, open)
 	return err
 }

@@ -16,7 +16,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -184,9 +183,6 @@ func (r *ciLaneRig) streamMessages(t *testing.T, stream string) []*nats.RawStrea
 		msg, err := r.js.GetMsg(stream, seq, testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("read message %d of %s: %v", seq, stream, err)
-		}
-		if strings.HasPrefix(msg.Subject, cievidence.CopiesFenceSubjectPrefix) {
-			continue
 		}
 		held = append(held, msg)
 	}
@@ -415,8 +411,8 @@ func TestEveryRunIsStoredWhetherItNamesAPullRequestOrNot(t *testing.T) {
 	}{
 		{"the documented completed run", recordedRun(t, "completed"), true},
 		{"a merge queue's run", mergeGroupRun(t), true},
-		{"a pull request's run", pullRequestRun(t), false},
-		{"a retired CI-results run of a pull request", ciResultsRun(t), false},
+		{"a pull request's run", pullRequestRun(t), true},
+		{"a retired CI-results run of a pull request", ciResultsRun(t), true},
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			t.Parallel()

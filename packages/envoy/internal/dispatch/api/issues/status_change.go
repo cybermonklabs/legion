@@ -2,13 +2,13 @@ package issues
 
 import (
 	"context"
-
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
@@ -109,72 +108,54 @@ func (s *Server) planStatusChange(
 	ctx context.Context, key string, change core.StatusChange, writer core.IssueWriter, resumed *core.StatusChangeRecovery,
 ) (StatusChangePlan, error) {
 	issuekit.MarkDependencyWrite(ctx)
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return StatusChangePlan{}, err
-	}
-	read, err := issuekit.ReadStatusChange(ctx, pool, key, change)
-	if err != nil {
-		return StatusChangePlan{}, err
-	}
 	for range issuekit.ParentLockAttempts {
-		plan, moved, err := s.planStatusChangeUnderLocks(ctx, key, change, writer, read, resumed)
-		if err != nil || moved == nil {
+		plan, moved, err := s.planStatusChangeUnderLocks(ctx, key, change, writer, resumed)
+		if err != nil || !moved {
 			return plan, err
 		}
-		read = *moved
 	}
 	return StatusChangePlan{}, core.Errorf(apicode.ParentContended,
-		"the issues that the status change of %s writes changed at each of %d attempts while this request waited to lock them, so nothing was applied: read the issue and retry",
+		"the issues that the status change of %s writes changed in each of %d attempts between the read and the locks of this request, so nothing was applied: read the issue and retry",
 		key, issuekit.ParentLockAttempts)
 }
 
 func (s *Server) planStatusChangeUnderLocks(
-	ctx context.Context, key string, change core.StatusChange, writer core.IssueWriter, read core.StatusChangeRead, resumed *core.StatusChangeRecovery,
-) (StatusChangePlan, *core.StatusChangeRead, error) {
-	tx, err := s.Begin(ctx)
+	ctx context.Context, key string, change core.StatusChange, writer core.IssueWriter, resumed *core.StatusChangeRecovery,
+) (_ StatusChangePlan, moved bool, _ error) {
+	var held []string
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		read, err := issuekit.ReadStatusChange(ctx, tx, key, change)
+		if err != nil {
+			return err
+		}
+		held = IssueWriteLocks(read.Steps(change))
+		return LockIssueWriteOwners(ctx, tx, held)
+	})
 	if err != nil {
-		return StatusChangePlan{}, nil, err
+		return StatusChangePlan{}, false, err
 	}
 	defer tx.Rollback(ctx)
-	held := IssueWriteLocks(read.Steps(change))
-	if err := LockIssueWriteOwners(ctx, tx, held); err != nil {
-		return StatusChangePlan{}, nil, err
-	}
-	return s.PlanStatusChangeOn(ctx, tx, key, change, writer, held, resumed, nil)
-}
-
-func (s *Server) PlanStatusChangeOn(
-	ctx context.Context, q core.Queryer, key string, change core.StatusChange, writer core.IssueWriter, held []string, resumed *core.StatusChangeRecovery, readViewer *model.Viewer,
-) (StatusChangePlan, *core.StatusChangeRead, error) {
-	named, err := s.LoadStatusChangeIssue(ctx, q, key, change, writer, resumed)
+	named, err := s.LoadStatusChangeIssue(ctx, tx, key, change, writer, resumed)
 	if err != nil {
-		return StatusChangePlan{}, nil, err
+		return StatusChangePlan{}, false, err
 	}
 	if named.ClosedAt != nil && change.Status == "done" && !resumed.Holds(key) {
-		return StatusChangePlan{}, nil, core.Errorf(apicode.IssueClosed, "issue is closed")
+		return StatusChangePlan{}, false, core.Errorf(apicode.IssueClosed, "issue is closed")
 	}
-	again, err := issuekit.ReadStatusChange(ctx, q, key, change)
+	again, err := issuekit.ReadStatusChange(ctx, tx, key, change)
 	if err != nil {
-		return StatusChangePlan{}, nil, err
+		return StatusChangePlan{}, false, err
 	}
 	steps := slices.DeleteFunc(again.Steps(change), func(step core.StatusChangeStep) bool { return resumed.Holds(step.Key) })
 	if !locksHeld(held, steps) {
-		return StatusChangePlan{}, &again, nil
+		return StatusChangePlan{}, true, nil
 	}
-	steps, writes, err := VisibleStatusChangeSteps(ctx, q, writer, again, steps)
+	steps, writes, err := VisibleStatusChangeSteps(ctx, tx, writer, again, steps)
 	if err != nil {
-		return StatusChangePlan{}, nil, err
+		return StatusChangePlan{}, false, err
 	}
-	if readViewer != nil && !access.SeesEveryRow(*readViewer) {
-		for _, step := range steps {
-			if step.Key != key && !readViewer.Reads(step.Project) {
-				return StatusChangePlan{}, nil, core.ErrStepTargetUnreadable
-			}
-		}
-	}
-	plan, err := s.JudgeStatusChangePlan(ctx, q, named, change, writer, steps, writes, resumed)
-	return plan, nil, err
+	plan, err := s.JudgeStatusChangePlan(ctx, tx, named, change, writer, steps, writes, resumed)
+	return plan, false, err
 }
 
 func (s *Server) LoadStatusChangeIssue(
@@ -345,9 +326,6 @@ func (run *StatusChangeRun) answer(w http.ResponseWriter, r *http.Request, ran [
 		err = run.finish(issue)
 	}
 	r = r.WithContext(core.WithFenceRefusalSoFar(r.Context()))
-	if !errors.Is(err, core.ErrRequestKeyTakenOver) {
-		run.sweep()
-	}
 	changed := []core.StatusChangeEntry{}
 	if run.Resumed != nil {
 		changed = append(changed, run.Resumed.Changed...)
@@ -372,20 +350,6 @@ func (run *StatusChangeRun) namedIssue() (model.Issue, error) {
 		}
 	}
 	return model.Issue{}, fmt.Errorf("the status change of %s ran no step of it, and its recovery point holds no entry of that step with its issue", run.Key)
-}
-
-func (run *StatusChangeRun) sweep() {
-	s := run.Server
-	switch {
-	case run.named.Closed:
-		issuekit.Of(s).SweepClosedIssueAsks(run.Outliving, run.Key, run.named.Withdrawn, run.Writer.Actor)
-	case run.Resumed.Closes(run.Key):
-		withdrawn := make([]asks.Ask, 0, len(run.Resumed.Withdrawn))
-		for _, id := range run.Resumed.Withdrawn {
-			withdrawn = append(withdrawn, asks.Ask{ID: id})
-		}
-		issuekit.Of(s).SweepClosedIssueAsks(run.Outliving, run.Key, withdrawn, run.Writer.Actor)
-	}
 }
 
 func movesLeftOutLine(count int) string {
@@ -446,21 +410,25 @@ func (run *StatusChangeRun) finishUnderSchema(ctx context.Context, issue model.I
 	if body == "" && !run.pointed {
 		return nil
 	}
-	tx, err := s.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
 	if body == "" {
+		tx, err := s.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(ctx)
 		if err := markStatusChangeFinished(ctx, tx, issue); err != nil {
 			return err
 		}
 		return tx.Commit(ctx)
 	}
-	writes := writequeue.New(tx, writequeue.Hooks{})
-	if err := issuekit.LockPatchOwners(ctx, tx, run.Key); err != nil {
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return issuekit.LockPatchOwners(ctx, tx, run.Key)
+	})
+	if err != nil {
 		return err
 	}
+	defer tx.Rollback(ctx)
+	writes := writequeue.New(tx, writequeue.Hooks{})
 	commented, stored, err := conversationkit.Of(s).QueueIssueComment(ctx, tx, writes, core.IssueOwner(run.Key), core.ParentStatusRuleActor, body)
 	if err != nil {
 		return err
@@ -486,7 +454,7 @@ func (run *StatusChangeRun) Call(step core.StatusChangeStep, fence *core.IssueWr
 		Outliving:   run.Outliving,
 		AdviceRoute: run.AdviceRoute,
 		Step: &core.IssueWriteCallStep{
-			Named: run.Key, Fence: fence, Claim: claim, SweepsLater: step.Key == run.Key,
+			Named: run.Key, Fence: fence, Claim: claim,
 		},
 	}
 	if step.Reparent {

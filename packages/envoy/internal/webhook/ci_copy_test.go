@@ -246,14 +246,17 @@ func TestCICopyReceiptNamesTheStreamThatHoldsItsCopy(t *testing.T) {
 	t.Parallel()
 	const stream = "ENVOY_CI_COPIES"
 	for _, row := range []struct {
-		name            string
-		replace, before bool
-		readErr         error
-		noStream        bool
-		answers         int
+		name                  string
+		replace, before       bool
+		readErr               error
+		noStream              bool
+		answers               int
+		landsInTheReplacement bool
 	}{
 		{name: "stream not replaced", answers: 1},
-		{name: "stream replaced after the epoch read, before the publish", replace: true, before: true, answers: 2},
+		// Named limit: the copy lands in the replacement, under the copy subjects both streams share, and
+		// the redelivery's first receipt names the sequence after it; only its copy_accepted receipt names it.
+		{name: "stream replaced after the epoch read, before the publish", replace: true, before: true, answers: 2, landsInTheReplacement: true},
 		{name: "stream replaced right after the acknowledgement", replace: true, answers: 2},
 		{name: "the read after the acknowledgement fails", readErr: errors.New("JetStream did not answer"), answers: 2},
 		{name: "the read after the acknowledgement finds no stream", noStream: true, answers: 2},
@@ -315,7 +318,14 @@ func TestCICopyReceiptNamesTheStreamThatHoldsItsCopy(t *testing.T) {
 			}
 			receipts := rig.receiptsOf(t, delivery)
 			copies := rig.copiesOf(t, delivery)
-			if now := live(); len(receipts) != row.answers+1 || !withoutIDNaming(receipts, now) ||
+			if now := live(); row.landsInTheReplacement {
+				if len(receipts) != row.answers+1 || !withoutIDNaming(receipts, now) || len(copies) != 1 ||
+					receipts[1].CopyAccepted || receipts[1].RawEpoch != now || receipts[1].RawSequence != copies[0].Sequence+1 ||
+					!receipts[2].CopyAccepted || receipts[2].RawEpoch != now || receipts[2].RawSequence != copies[0].Sequence {
+					t.Fatalf("answers %v left receipts %+v and %d copies; want the redelivery's first receipt after copy %d of epoch %d and a copy_accepted receipt naming it",
+						codes, receipts, len(copies), copies[0].Sequence, now)
+				}
+			} else if len(receipts) != row.answers+1 || !withoutIDNaming(receipts, now) ||
 				len(copies) != 1 || !bounds(receipts, copies[0], now) {
 				t.Fatalf("answers %v left receipts %+v and %d copies; want one bounded copy in epoch %d",
 					codes, receipts, len(copies), now)
@@ -508,7 +518,7 @@ func TestUnfollowedCIDeliveryStillStoresADispatchReceipt(t *testing.T) {
 	if len(receipts) != 2 || len(copies) != 1 {
 		t.Fatalf("retained %d receipts and %d copies; want two receipts and one copy", len(receipts), len(copies))
 	}
-	boundTheCopy(receipts[0], copies[0], copies[0].Sequence-1)
+	boundTheCopy(receipts[0], copies[0], copies[0].Sequence)
 	boundTheCopy(receipts[1], copies[0], copies[0].Sequence)
 	info, err := rig.js.StreamInfo(receiptStream, testnats.MaxWait(t))
 	if err != nil || info.State.Msgs != 2 || info.State.Bytes == 0 || info.Config.Storage != nats.FileStorage {
@@ -655,11 +665,11 @@ func TestACutCheckRunCopyFitsWhereTheWholeCopyFits(t *testing.T) {
 				t.Fatal("the whole-body control did not route to the copy stream")
 			}
 			whole.Topic = contracts.GitHubCICopyReferenceStreamSubject(whole.Topic)
-			if _, err := rig.client.PublishCICopyWithin(t.Context(), whole, ciWebhookStoreKey("s", whole.DedupeKey), epoch, nil); err != nil {
+			if _, err := rig.client.PublishStoredEachWithin(t.Context(), whole, stream, ciWebhookStoreKey("s", whole.DedupeKey), nil); err != nil {
 				t.Fatalf("the old whole-body copy must fit: %v", err)
 			}
 			wholeInfo, err := rig.js.StreamInfo(stream)
-			if err != nil || wholeInfo.State.Msgs != 2 {
+			if err != nil || wholeInfo.State.Msgs != 1 {
 				t.Fatalf("read the whole-body copy's size: %+v, %v", wholeInfo, err)
 			}
 			if err := rig.js.PurgeStream(stream); err != nil {
@@ -761,7 +771,7 @@ func TestMeasureStoredCICopyExamples(t *testing.T) {
 			if len(messages) != 1 || envelopeOf(t, messages[0]).Payload != copied {
 				t.Fatal("the stored record does not hold the fields of the fixture that Dispatch reads")
 			}
-			stored := streamBytes(t, rig, copyStream, 2)
+			stored := streamBytes(t, rig, copyStream, 1)
 			escapedCopy, escapedBody := escaped(t, copied), escaped(t, string(fixture.body))
 			if stored <= escapedCopy {
 				t.Fatalf("stored size %d does not include the encoded copy of %d bytes", stored, escapedCopy)
@@ -805,7 +815,7 @@ func TestMeasureStoredCICopyExamples(t *testing.T) {
 				t.Fatalf("oversized delivery did not become a marker: %+v, %v", marker, err)
 			}
 			t.Logf("COPY_CEILING family=%s topic_bytes=%d broker_payload_bytes=%d file_ceiling_bytes=%d oversized_raw_bytes=%d marker_stored_bytes=%d",
-				row.event, len(raw[0].Subject), limit, limit+int64(len(raw[0].Subject))+34, len(body), streamBytes(t, rig, copyStream, 2))
+				row.event, len(raw[0].Subject), limit, limit+int64(len(raw[0].Subject))+34, len(body), streamBytes(t, rig, copyStream, 1))
 		})
 	}
 }
@@ -1177,20 +1187,41 @@ func TestSignedCheckRunReadinessUsesTheSameGateWithAndWithoutAPullRequest(t *tes
 	}
 }
 
-func TestRulesetReadinessUsesTheAuthorizedWebhookAndBodySizeFallback(t *testing.T) {
+// TestRulesetReadinessWakesFromTheAuthorizedWebhookAlone holds a repository_ruleset delivery to one
+// readiness envelope from the readiness App's webhook alone, of a repository's ruleset or an
+// organization's, of a branch target or of none: the envelope only starts the merge window's
+// decisions, so it carries no rules and no body, and a hub that refuses large bodies changes
+// nothing. A tag or push ruleset changes no rule of a branch, so its delivery publishes nothing.
+//
+// Fails where a tag or push ruleset's delivery wakes the window, which then judges every pull
+// request of the repository or organization again with no rule changed.
+func TestRulesetReadinessWakesFromTheAuthorizedWebhookAlone(t *testing.T) {
 	t.Parallel()
 	const ready = "notifications.github.acme.widgets.readiness"
-	const updated = "2026-09-03T12:03:00Z"
-	const branchRuleset = `{"action":"edited","repository":{"full_name":"acme/widgets"},"repository_ruleset":{"id":71,"target":"branch","updated_at":"` + updated + `"}}`
+	const orgReady = "notifications.github.acme.~organization.readiness"
+	const branchRuleset = `{"action":"edited","repository":{"full_name":"acme/widgets"},"repository_ruleset":{"id":71,"target":"branch","updated_at":"2026-09-03T12:03:00Z"}}`
+	const orgRuleset = `{"action":"created","organization":{"login":"acme"},"repository_ruleset":{"id":72,"target":"branch","source_type":"Organization"}}`
 	tagRuleset := strings.Replace(branchRuleset, `"branch"`, `"tag"`, 1)
+	orgTagRuleset := strings.Replace(orgRuleset, `"branch"`, `"tag"`, 1)
+	pushRuleset := strings.Replace(branchRuleset, `"branch"`, `"push"`, 1)
+	untargeted := strings.Replace(branchRuleset, `,"target":"branch"`, ``, 1)
+	repoWake := map[string]string{"kind": "ruleset", "action": "edited", "ruleset_id": "71", "repo": "acme/widgets"}
 	for _, row := range []struct {
 		name, event, targetID, body string
-		copies, tooLarge, published bool
+		copies, tooLarge            bool
+		topic                       string
+		payload                     map[string]string
 	}{
-		{name: "authorized with copies off", event: "repository_ruleset", targetID: ciCopyStatusApp, body: branchRuleset, published: true},
-		{name: "oversized body", event: "repository_ruleset", targetID: ciCopyStatusApp, body: branchRuleset, tooLarge: true, published: true},
+		{name: "authorized with copies off", event: "repository_ruleset", targetID: ciCopyStatusApp, body: branchRuleset, topic: ready, payload: repoWake},
+		{name: "a hub that refuses large bodies", event: "repository_ruleset", targetID: ciCopyStatusApp, body: branchRuleset, tooLarge: true, topic: ready, payload: repoWake},
 		{name: "another app", event: "repository_ruleset", targetID: "5341240", body: branchRuleset, copies: true},
-		{name: "non-branch ruleset", event: "repository_ruleset", targetID: ciCopyStatusApp, body: tagRuleset, copies: true},
+		{name: "a tag ruleset", event: "repository_ruleset", targetID: ciCopyStatusApp, body: tagRuleset, copies: true},
+		{name: "a push ruleset", event: "repository_ruleset", targetID: ciCopyStatusApp, body: pushRuleset, copies: true},
+		{name: "an organization's tag ruleset", event: "repository_ruleset", targetID: ciCopyStatusApp, body: orgTagRuleset, copies: true},
+		{name: "control: a ruleset that names no target", event: "repository_ruleset", targetID: ciCopyStatusApp, body: untargeted, topic: ready, payload: repoWake},
+		{name: "an organization's ruleset", event: "repository_ruleset", targetID: ciCopyStatusApp, body: orgRuleset, topic: orgReady,
+			payload: map[string]string{"kind": "ruleset", "action": "created", "ruleset_id": "72", "org": "acme"}},
+		{name: "a ruleset delivery that names no ruleset", event: "repository_ruleset", targetID: ciCopyStatusApp, body: `{"action":"edited","repository":{"full_name":"acme/widgets"}}`},
 		{name: "status without context or state", event: "status", targetID: ciCopyStatusApp, body: `{"repository":{"full_name":"acme/widgets"}}`, copies: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1198,12 +1229,11 @@ func TestRulesetReadinessUsesTheAuthorizedWebhookAndBodySizeFallback(t *testing.
 			handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{},
 				bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithStatusApp(ciCopyStatusApp),
 				WithBodies(true), WithCICopies(row.copies, func() int64 { return 12345 }, copyEpochAt(12345)))
-			delivery := uuid.NewString()
-			rec := serveSigned(handler, row.event, delivery, []byte(row.body), "integration", row.targetID)
+			rec := serveSigned(handler, row.event, uuid.NewString(), []byte(row.body), "integration", row.targetID)
 			if rec.Code != http.StatusOK {
 				t.Fatalf("status = %d %q, want 200", rec.Code, rec.Body.String())
 			}
-			if !row.published {
+			if row.topic == "" {
 				if len(publisher.published) != 0 {
 					t.Fatalf("published %+v, want no envelopes", publisher.published)
 				}
@@ -1213,22 +1243,15 @@ func TestRulesetReadinessUsesTheAuthorizedWebhookAndBodySizeFallback(t *testing.
 				t.Fatalf("published %+v, want one readiness envelope", publisher.published)
 			}
 			item := publisher.published[0]
-			if item.Topic != ready || item.GithubEvent != row.event {
-				t.Fatalf("published on %q with event %q, want %q with event %q", item.Topic, item.GithubEvent, ready, row.event)
+			if item.Topic != row.topic {
+				t.Fatalf("published on %q, want %q", item.Topic, row.topic)
 			}
-			if !row.tooLarge {
-				if item.GithubBody != row.body || item.GithubBodyOmitted != nil {
-					t.Fatalf("readiness envelope does not carry the ruleset body: %+v", item)
-				}
-				return
-			}
-			marker := item.GithubBodyOmitted
-			if publisher.refused != 1 || item.GithubBody != "" || marker == nil || marker.ObjectID != "71" || marker.Delivery != delivery {
-				t.Fatalf("body refused %d times, want one refusal and a marker for ruleset 71: %+v", publisher.refused, item)
+			if item.GithubEvent != "" || item.GithubBody != "" || item.GithubBodyOmitted != nil || publisher.refused != 0 {
+				t.Fatalf("the wake-up carried a body (%d refusals): %+v", publisher.refused, item)
 			}
 			var payload map[string]string
-			if err := json.Unmarshal([]byte(item.Payload), &payload); err != nil || payload["ruleset_updated_at"] != updated {
-				t.Fatalf("omitted ruleset revision = %q, want %q: %v", payload["ruleset_updated_at"], updated, err)
+			if err := json.Unmarshal([]byte(item.Payload), &payload); err != nil || !maps.Equal(payload, row.payload) {
+				t.Fatalf("payload = %v (%v), want %v", payload, err, row.payload)
 			}
 		})
 	}
@@ -1478,11 +1501,12 @@ func TestCICopyReferenceAlsoUsesTheFormerRepositorySubject(t *testing.T) {
 func TestCICopyStatusContextSize(t *testing.T) {
 	t.Parallel()
 	const receiptTopic, receiptStream = "notifications.github.example-org.Hello-World.ci.receipt", "ENVOY_CI_RECEIPTS"
-	for _, value := range []string{"ci/a", strings.Repeat("🌱", 100)} {
+	post := func(value string) (stored *nats.RawStreamMsg, limit int) {
 		t.Run(fmt.Sprintf("context-%d-bytes", len(value)), func(t *testing.T) {
 			var epoch int64
 			rig := newCILaneRig(t, nil, WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCILane(nil, nil))
 			epoch = addCopyStream(t, rig.js, 12*time.Hour)
+			limit = int(rig.client.Conn.MaxPayload())
 			if err := rig.js.PurgeStream(receiptStream); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
 				t.Fatalf("empty %s: %v", receiptStream, err)
 			}
@@ -1495,17 +1519,49 @@ func TestCICopyStatusContextSize(t *testing.T) {
 			if infoErr != nil {
 				t.Fatalf("read %s: %v", receiptStream, infoErr)
 			}
-			if result.Code != http.StatusOK {
-				t.Fatalf("status context of %d bytes answered %d: %s", len(value), result.Code, result.Body)
+			if result.Code == http.StatusUnprocessableEntity && errors.Is(err, nats.ErrMsgNotFound) {
+				t.Logf("status context of %d bytes refused with %d receipts on %s", len(value), info.State.Msgs, receiptStream)
+				return
 			}
-			if err != nil || info.State.Msgs != 2 {
-				t.Fatalf("status context of %d bytes answered %d, the receipt read returned %v and %s holds %d receipts",
-					len(value), result.Code, err, receiptStream, info.State.Msgs)
+			if result.Code != http.StatusOK || err != nil {
+				t.Fatalf("status context of %d bytes answered %d and receipt read returned %v", len(value), result.Code, err)
+			}
+			if info.State.Msgs != 2 {
+				t.Fatalf("status context of %d bytes answered %d and %s holds %d receipts, want the pair",
+					len(value), result.Code, receiptStream, info.State.Msgs)
 			}
 			decoded, err := contracts.DecodeGitHubCIReceipt(msg.Subject, envelopeOf(t, msg))
 			if err != nil || decoded.Context != value {
 				t.Fatalf("receipt changed the %d-byte status context: %v", len(value), err)
 			}
+			stored = msg
 		})
+		return stored, limit
 	}
+	if short, _ := post("ci/a"); short == nil {
+		t.Fatal("the 4-byte status context was refused")
+	}
+	stress := strings.Repeat("🌱", 100)
+	msg, limit := post(stress)
+	if msg == nil {
+		t.Fatal("the 100-character UTF-8 status context was refused")
+	}
+	t.Logf("status context=%d bytes (100 four-byte characters), receipt envelope=%d, wire-body=%d",
+		len(stress), len(msg.Data), bus.MessageBytes(&nats.Msg{Data: msg.Data, Header: msg.Header}))
+	low, high := 0, limit
+	for high-low > 1 {
+		middle := low + (high-low)/2
+		if candidate, _ := post(strings.Repeat("x", middle)); candidate != nil {
+			low = middle
+		} else {
+			high = middle
+		}
+	}
+	largest, _ := post(strings.Repeat("x", low))
+	firstRefused, _ := post(strings.Repeat("x", high))
+	if largest == nil || firstRefused != nil {
+		t.Fatalf("context admission boundary did not reproduce at %d and %d bytes on the %d-byte broker", low, high, limit)
+	}
+	t.Logf("broker max=%d bytes, longest admitted ASCII context=%d bytes, next byte refused, receipt envelope=%d, wire-body=%d bytes",
+		limit, low, len(largest.Data), bus.MessageBytes(&nats.Msg{Data: largest.Data, Header: largest.Header}))
 }

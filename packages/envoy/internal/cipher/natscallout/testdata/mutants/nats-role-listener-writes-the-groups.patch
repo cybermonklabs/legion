@@ -7,11 +7,12 @@
 # must fail: TestAListenerReadsTheRoleGroupsAndLooksForTheRoleServicesStoresAlone/as-answered/edge-listener
 --- a/packages/envoy/natsgrant/role.go
 +++ b/packages/envoy/natsgrant/role.go
-@@ -112,6 +112,7 @@
+@@ -137,7 +137,7 @@
+ 	if err != nil {
  		return Permissions{}, err
  	}
- 	grant.Publish = slices.Concat(grant.Publish, KVRead(bus.RoleGroupsBucket), KVRead(bus.RoleGroupsCopyBucket), []string{
-+		kvSubjects + bus.RoleGroupsBucket + ".>",
- 		jsAPI + "STREAM.INFO." + kvStream + bus.RoleLeasesBucket,
- 		jsAPI + "STREAM.INFO." + kvStream + bus.RoleSuccessionBucket,
- 		jsAPI + "STREAM.INFO." + kvStream + bus.RoleOutcomesBucket,
+-	grant.Publish = append(grant.Publish, RoleListenerReads()...)
++	grant.Publish = append(append(grant.Publish, RoleListenerReads()...), kvSubjects+bus.RoleGroupsBucket+".>")
+ 	return built(grant), nil
+ }
+ 

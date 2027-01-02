@@ -1,3 +1,4 @@
+import type { Artifact, DecisionEntry, DisplayTree } from "@legion/contracts";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -10,7 +11,6 @@ import {
   useState,
 } from "react";
 import { api } from "../../api/client";
-import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
@@ -31,6 +31,7 @@ import {
   changeWordsOf,
   changeWrite,
   decisionBlockId,
+  keptChangeNote,
 } from "../decision-card/change-anchor";
 import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import {
@@ -44,11 +45,11 @@ import {
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { renderPlainHeadline, usePlainHeadline } from "../refs/plain-text";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { documentSourceOf, type TextSource } from "../refs/text-references";
-import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
-import { refusedRetryNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { doubtedNote, SendInterruptedError } from "../writes/keyed-write";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { useNoteOwnAct } from "./own-act";
 import { authorText, pageChrome } from "./page-structure";
@@ -235,7 +236,12 @@ function DecisionControls({
       </p>
       {keep.error === null ? null : (
         <p className={`text-xs ${tones.failed}`} role="alert" {...pageChrome}>
-          {keep.error.message}
+          {doubtedNote(
+            keep.error,
+            `${DECISION_ACT_WORDS.stopped.keep.before}${name}${DECISION_ACT_WORDS.stopped.keep.after}`,
+            DECISION_ACT_WORDS.stopped.keep_done,
+            DECISION_ACT_WORDS.stopped.keep_anew
+          ) ?? keep.error.message}
         </p>
       )}
       {kept !== undefined ? (
@@ -244,16 +250,14 @@ function DecisionControls({
           role={kept.alert ? "alert" : undefined}
         >
           <p className={`text-xs ${tones.failed}`} {...pageChrome}>
-            {kept.refused !== undefined
-              ? refusedRetryNote(kept.refused)
-              : kept.refusal instanceof SendInterruptedError
-                ? ANSWER_LINES.change_interrupted
-                : ANSWER_LINES.change_not_confirmed}
+            {kept.refusal instanceof SendInterruptedError
+              ? ANSWER_LINES.change_interrupted
+              : keptChangeNote(kept)}
           </p>
           {kept.refusal instanceof SendInterruptedError ? (
             <button
               className={lineButton}
-              {...heldPress(pending, kept.retry)}
+              {...heldPress(pending, () => kept.retry?.())}
               type="button"
               {...pageChrome}
             >
@@ -359,6 +363,7 @@ function ChangeComposer({
     source,
     surface: "decision-change-quote",
   });
+  const { stopped } = DECISION_ACT_WORDS;
   const tones = TONES[useTooltips() ? "main" : "page"];
   const field = useRef<MentionFieldHandle | null>(null);
   useLayoutEffect(() => {
@@ -398,9 +403,8 @@ function ChangeComposer({
       {error === null ? null : (
         <p className={`text-xs ${tones.failed}`} role="alert" {...pageChrome}>
           {}
-          {error instanceof SendStoppedError
-            ? ANSWER_LINES.change_not_confirmed
-            : ANSWER_LINES.change_not_sent}
+          {doubtedNote(error, stopped.change, stopped.change_done, stopped.change_anew) ??
+            ANSWER_LINES.change_not_sent}
         </p>
       )}
       <p className="flex min-w-0 flex-wrap items-baseline gap-2">

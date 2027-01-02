@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, SegmentedControl } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type MouseEvent,
@@ -18,8 +18,9 @@ import { armHeldClick } from "../../components/held-press";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { PinButton } from "../../components/PinButton";
 import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
-import { pageHairBorder, pagePaperBg, textPrimaryOnSurface } from "../../theme/classes";
+import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
+import { ComposerHeader } from "../conversation/ComposerHeader";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { PaneFrame } from "../inbox/PaneDocument";
 import type { ThreadTurn, TurnActions } from "../inbox/ThreadBody";
@@ -38,7 +39,10 @@ import {
   useCommentActionQueue,
 } from "../margin/useCommentActionQueue";
 import { commentQuery } from "../refs/reference-target";
+import { useCardReadHold } from "../writes/read-hold";
 import { DISCARD_LABEL } from "../writes/write-words";
+import { MESSAGE_WORDS } from "./message-words";
+import { NewMessageThread } from "./NewMessageThread";
 
 const ACTION_BUTTONS: Record<
   CommentAction,
@@ -92,7 +96,11 @@ export function ConversationPin({
   readonly kind: ConversationPinKind;
   readonly onMenuPress?: (() => void) | undefined;
 }): ReactNode {
-  const [pinned, toggle] = usePin(issueKey, conversationItemId(kind, id));
+  const [pinned, togglePin] = usePin(issueKey, conversationItemId(kind, id));
+  const readHeld = useCardReadHold();
+  const toggle = () => {
+    if (!readHeld()) togglePin();
+  };
   if (onMenuPress === undefined) return <CardPin onPin={toggle} pinned={pinned} />;
   return (
     // biome-ignore lint/plugin/native-control: a row of the card head's More menu, drawn as its other rows are; the design MenuItem stands only in the design Menu
@@ -266,26 +274,60 @@ export function NewThreadPane({
   const issue = useQuery({ ...issueQuery(issueKey), enabled: false });
   const owner = useMemo(() => ({ issueKey, kind: "issue" as const }), [issueKey]);
   const mutationKey = useMemo(() => ["threads-new", issueKey], [issueKey]);
+  const [kind, setKind] = useState<"comment" | "message">("comment");
+  const [messageOpened, setMessageOpened] = useState(false);
+  const closeComment = useRef<() => void>(null);
   return (
-    <PaneFrame head={null} label="New thread">
+    <PaneFrame label="New thread">
       <PaneCard>
         <div className="flex min-w-0 flex-col gap-3 p-4" data-issue-threads-new="">
-          <h2 className={`text-sm font-semibold ${textPrimaryOnSurface}`}>New thread</h2>
-          <MentionComposer
-            autoFocus
-            box="conversation-composer"
-            closed={issue.data !== undefined && issue.data.closed_at !== null}
-            mutationKey={mutationKey}
-            onClose={onClose}
-            onSent={(answer) => {
-              void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
-              void queryClient.invalidateQueries({ queryKey: myRepliesKey });
-              onSent(sentId(answer));
-            }}
-            owner={owner}
-            replyTo={null}
-            standing
+          <ComposerHeader
+            heading
+            onClose={() => (kind === "comment" ? (closeComment.current ?? onClose) : onClose)()}
+            title="New thread"
           />
+          <SegmentedControl
+            label="Kind of thread"
+            onChange={(next) => {
+              setKind(next);
+              if (next === "message") setMessageOpened(true);
+            }}
+            parts={[
+              { label: MESSAGE_WORDS.comment, value: "comment" },
+              { label: MESSAGE_WORDS.message, value: "message" },
+            ]}
+            size="compact"
+            value={kind}
+          />
+          {messageOpened ? (
+            <div hidden={kind !== "message"}>
+              <NewMessageThread
+                issueKey={issueKey}
+                onSent={(message) => {
+                  void queryClient.invalidateQueries({ queryKey: myRepliesKey });
+                  onSent(message.id);
+                }}
+              />
+            </div>
+          ) : null}
+          <div hidden={kind !== "comment"}>
+            <MentionComposer
+              autoFocus
+              box="conversation-composer"
+              closeAsk={closeComment}
+              closed={issue.data !== undefined && issue.data.closed_at !== null}
+              mutationKey={mutationKey}
+              onClose={onClose}
+              onSent={(answer) => {
+                void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
+                void queryClient.invalidateQueries({ queryKey: myRepliesKey });
+                onSent(sentId(answer));
+              }}
+              owner={owner}
+              replyTo={null}
+              standing
+            />
+          </div>
         </div>
       </PaneCard>
     </PaneFrame>

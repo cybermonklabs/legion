@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const gapCoverVersion = 20261228151437
+const gapCoverVersion = 20270101091000
 
 // The CI intake's position watch locks its ci_event_positions row and then writes ci_event_gaps,
 // and the receipt durable's watch locks its row and then deletes from ci_receipt_commits. The gap
@@ -69,7 +69,7 @@ func TestTheGapCoverMigrationWaitsForAPositionWatchWithoutDeadlock(t *testing.T)
 		}
 	}
 	beside("upgrade", "dispatch-ci-copies", gapWrite, func() error { return store.MigrateThrough(ctx, gapCoverVersion) })
-	down, err := migrationFiles.ReadFile("migrations/20261228151437_ci_lane_gap_cover.down.sql")
+	down, err := migrationFiles.ReadFile(fmt.Sprintf("migrations/%d_ci_lane_gap_cover.down.sql", gapCoverVersion))
 	if err != nil {
 		t.Fatal(err)
 	}

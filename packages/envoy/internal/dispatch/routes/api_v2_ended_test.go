@@ -87,6 +87,7 @@ func TestAnEndedAPIV2RouteNamesWhatTookItsPlace(t *testing.T) {
 		{"a path that no route ever had", http.MethodGet, "/api/v2/widgets/7/paintz"},
 		{"a path below an ended one", http.MethodGet, "/api/v2/widget-words/7"},
 		{"a method that an ended path never took", http.MethodPost, "/api/v2/widget-words"},
+		{"an internal address whose tail is an ended route's", http.MethodGet, "/api/internal/widget-words"},
 	} {
 		body := requireCodedRefusal(t, unknown.what, serveAt(handler, unknown.method, unknown.path), http.StatusNotFound, "NO_ROUTE")
 		if want := "no route for " + unknown.method + " " + unknown.path; body.Error != want {
@@ -95,6 +96,16 @@ func TestAnEndedAPIV2RouteNamesWhatTookItsPlace(t *testing.T) {
 	}
 	if served := serveAt(handler, http.MethodGet, "/api/v2"); served.Code != http.StatusOK {
 		t.Errorf("a route that is listed as ended and still served answered %d, want its own 200", served.Code)
+	}
+}
+
+func TestTheServerReadsItsFilesOfEndedAPIV2Routes(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestRouter(t)
+	response := serveAt(handler, http.MethodPost, "/api/v2/me/capability-checks")
+	refusal := requireCodedRefusal(t, "an ended route of this build", response, http.StatusGone, "API_ROUTE_ENDED")
+	if want := "Dispatch no longer serves POST /api/v2/me/capability-checks, and no route takes its place. "; !strings.HasPrefix(refusal.Error, want) {
+		t.Errorf("an ended route of this build answered %q, want an answer that starts with %q", refusal.Error, want)
 	}
 }
 

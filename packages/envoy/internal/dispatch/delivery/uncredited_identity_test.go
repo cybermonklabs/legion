@@ -195,22 +195,45 @@ func TestAPullRequestInTheRepositoryAnIssueNamesGetsTheIssueOnceThePassRecordsIt
 	}
 }
 
+// A commit names an issue only while the id of the issue's own repository holds it, so a pull
+// request whose commit names it keeps it while the id of the repository it moves to is unknown, and
+// is taken from it once that id is known and differs. A title's one key names an issue while its
+// project records the pull request's repository id (rule 22, INFRA-6481), so the move leaves it
+// credited under the rule throughout.
 func TestAPullRequestKeepsAnIssueWhoseRepositoryChangesUntilTheNewIDIsRecorded(t *testing.T) {
 	t.Parallel()
-	r := newArrivingPullRig(t, deliveryRepo, creditedIssue, "the work")
-	r.recordProjectID(creditedRepository)
-	r.exec(`update project_repository_ids set recorded_at = now() - interval '1 day'`)
-	r.arrive(creditedRepository)
-	r.want("before the change", &creditedIssue, AttributionRuleVersion, false)
-	r.exec(`update issues set repo = 'acme/gizmos' where key = $1`, creditedIssue)
-	r.branchPass()
-	r.refresh()
-	r.want("while the new repository's id is absent", &creditedIssue, attributionRuleUnidentified, false)
-	r.answers["acme/gizmos"] = creditedRepository + 1
-	r.branchPass()
-	r.want("once the new repository's id is recorded", &creditedIssue, attributionRuleUnidentified, true)
-	r.refresh()
-	r.want("after the refresh that knows both ids", nil, attributionRuleUncredited, false)
+	for _, tc := range []struct {
+		name          string
+		title, commit string
+		absent, known int
+		offered       bool
+		after         *string
+		rule          int
+	}{
+		{name: "a commit names it", title: "the work", commit: creditedIssue,
+			absent: attributionRuleUnidentified, known: attributionRuleUnidentified, offered: true, rule: attributionRuleUncredited},
+		{name: "the title names it", title: creditedIssue, commit: "the work",
+			absent: AttributionRuleVersion, known: AttributionRuleVersion, after: &creditedIssue, rule: AttributionRuleVersion},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newArrivingPullRig(t, deliveryRepo, tc.title, tc.commit)
+			r.recordProjectID(creditedRepository)
+			r.exec(`update project_repository_ids set recorded_at = now() - interval '1 day'`)
+			r.arrive(creditedRepository)
+			r.refresh()
+			r.want("before the change", &creditedIssue, AttributionRuleVersion, false)
+			r.exec(`update issues set repo = 'acme/gizmos' where key = $1`, creditedIssue)
+			r.branchPass()
+			r.refresh()
+			r.want("while the new repository's id is absent", &creditedIssue, tc.absent, false)
+			r.answers["acme/gizmos"] = creditedRepository + 1
+			r.branchPass()
+			r.want("once the new repository's id is recorded", &creditedIssue, tc.known, tc.offered)
+			r.refresh()
+			r.want("after the refresh that knows both ids", tc.after, tc.rule, false)
+		})
+	}
 }
 
 // Two projects can name one repository, and the second's id can come later than the first's.
@@ -237,7 +260,7 @@ func TestAnIDRecordedBetweenAReadAndItsWriteLeavesThePullRequestDue(t *testing.T
 	}
 	r.answers[deliveryRepo] = creditedRepository
 	r.branchPass()
-	if _, err := StoreCommitPulls(r.ctx, r.pool, r.broker, read); err != nil {
+	if _, err := StoreCommitPulls(r.ctx, r.pool, r.broker, read, StoredCommitPulls{}); err != nil {
 		t.Fatal(err)
 	}
 	r.want("after the write of a read from before the project's id", nil, attributionRuleUncredited, true)
@@ -245,22 +268,27 @@ func TestAnIDRecordedBetweenAReadAndItsWriteLeavesThePullRequestDue(t *testing.T
 	r.want("after the refresh that knows both ids", &creditedIssue, AttributionRuleVersion, false)
 }
 
-// A title names an issue only while a repository id holds it, so once the issue moves to another
-// repository the event's inputs, which are the stored read's, no longer show the name.
+// A commit names an issue only while the id of the issue's own repository holds it, so once the
+// issue moves to another repository the event's inputs, which are the stored read's, no longer show
+// the name. A title's one key names an issue while its project records the pull request's
+// repository id (rule 22, INFRA-6481), so the move leaves it credited.
 func TestAnEventReusesNoReadOfAnIssueThatItsRepositoryIDHoldsNoMore(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		id   int64
-		want *string
-		rule int
+		name          string
+		title, commit string
+		id            int64
+		want          *string
+		rule          int
 	}{
-		{name: "the other repository's id differs", id: creditedRepository + 1, rule: attributionRuleUncredited},
-		{name: "the other repository's id is absent", want: &creditedIssue, rule: attributionRuleUnidentified},
+		{name: "a commit names it, the other repository's id differs", title: "the work", commit: creditedIssue, id: creditedRepository + 1, rule: attributionRuleUncredited},
+		{name: "a commit names it, the other repository's id is absent", title: "the work", commit: creditedIssue, want: &creditedIssue, rule: attributionRuleUnidentified},
+		{name: "the title names it, the other repository's id differs", title: creditedIssue, commit: "the work", id: creditedRepository + 1, want: &creditedIssue, rule: AttributionRuleVersion},
+		{name: "the title names it, the other repository's id is absent", title: creditedIssue, commit: "the work", want: &creditedIssue, rule: AttributionRuleVersion},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newArrivingPullRig(t, deliveryRepo, creditedIssue, "the work")
+			r := newArrivingPullRig(t, deliveryRepo, tc.title, tc.commit)
 			r.recordProjectID(creditedRepository)
 			r.arrive(creditedRepository)
 			r.refresh()

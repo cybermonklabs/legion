@@ -15,11 +15,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const fakeKind = "check_suite"
@@ -65,6 +63,63 @@ func applyCommitted(t *testing.T, pool *store.Pool, registry *Registry, raws ...
 		t.Fatalf("commit the batch: %v", err)
 	}
 	return results
+}
+
+func TestBuildTargetReportChunkChecksMatchIntake(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	const repo = "octo-org/octo-repo"
+	const constraint = "merge_bot_target_report_chunks_"
+	for _, row := range []struct {
+		name, constraint         string
+		push, index, count, size int
+		valid                    bool
+	}{
+		{"first push", "push_check", 1, 0, 1, 1, true},
+		{"zero push", "push_check", 0, 0, 1, 1, false},
+		{"last index", "check", 1, contracts.MaxBuildTargetReportChunks - 1, contracts.MaxBuildTargetReportChunks, 1, true},
+		{"negative index", "check", 1, -1, 1, 1, false},
+		{"index equal to count", "check", 1, 1, 1, 1, false},
+		{"largest count", "chunk_count_check", 1, 0, contracts.MaxBuildTargetReportChunks, 1, true},
+		{"zero chunks", "chunk_count_check", 1, 0, 0, 1, false},
+		{"too many chunks", "chunk_count_check", 1, 0, contracts.MaxBuildTargetReportChunks + 1, 1, false},
+		{"largest chunk", "data_check", 1, 0, 1, contracts.BuildTargetReportChunkBytes, true},
+		{"empty chunk", "data_check", 1, 0, 1, 0, false},
+		{"oversize chunk", "data_check", 1, 0, 1, contracts.BuildTargetReportChunkBytes + 1, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			chunk := contracts.BuildTargetReportChunk{
+				Run: fmt.Sprintf("01940000-0000-7000-8000-000000000001/%d", row.push), Digest: strings.Repeat("b", 64),
+				Index: row.index, Count: row.count, Data: make([]byte, row.size),
+			}
+			body, err := json.Marshal(chunk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tx, err := db.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = applyBuildTargetReportChunk(t.Context(), tx, Message{
+				ID: chunk.MessageID(repo), Subject: contracts.GithubCIRepairSubject("octo-org", "octo-repo"),
+				Envelope: contracts.Envelope{Source: contracts.CIRepairSource},
+				Repair:   &contracts.CIRepair{Repo: repo, HeadSHA: strings.Repeat("a", 40), Reason: contracts.RepairColdStart, Body: body},
+			})
+			if rollback := tx.Rollback(t.Context()); rollback != nil {
+				t.Fatal(rollback)
+			}
+			if (err == nil) != row.valid || err != nil && !errors.Is(err, ErrPoison) {
+				t.Fatalf("intake error = %v, want valid=%t", err, row.valid)
+			}
+			values := map[string]map[string]any{
+				"push_check": {"push": row.push}, "check": {"chunk_index": row.index, "chunk_count": row.count},
+				"chunk_count_check": {"chunk_count": row.count}, "data_check": {"data": chunk.Data},
+			}
+			storetest.HoldCheckRows(t, db, constraint+row.constraint, []storetest.CheckRow{
+				{Name: row.name, Values: values[row.constraint], Go: err == nil},
+			})
+		})
+	}
 }
 
 type handlerCalls struct {
@@ -508,80 +563,5 @@ func TestABatchDecodesEachMessageOnceForItsLockAndItsApply(t *testing.T) {
 	}
 	if results[1].Parked != ParkedUndecodable {
 		t.Errorf("the message that does not decode = %+v, want parked undecodable", results[1])
-	}
-}
-
-// A write fence that the listener stores in the copy stream decodes as CopyFenceKind whatever its
-// data, and its apply acknowledges it with no refusal, no park and no write. A fence subject on the
-// notification stream, one with no key, and one with a token more are still refused for their
-// subject (the control). Mutant: subjectKind without the fence case (the fence is refused for its
-// subject; fails).
-func TestAWriteFenceOfTheCopyStreamIsAcknowledgedAlone(t *testing.T) {
-	t.Parallel()
-	fence := Raw{
-		Subject: cievidence.CopiesFenceSubjectPrefix + "fence-key", Data: []byte("not an envelope"), Stream: cievidence.CopiesStream,
-		StreamEpoch: applyEpoch, StreamSeq: 7, PublishedAt: published(7),
-	}
-	if msg, err := Decode(fence); err != nil || msg.Kind != CopyFenceKind {
-		t.Fatalf("the fence decodes as kind %q, %v; want %s and no error", msg.Kind, err, CopyFenceKind)
-	}
-	pool := storetest.Open(t).Pool
-	results := applyCommitted(t, pool, Default(), fence)
-	if len(results) != 1 || results[0].Kind != CopyFenceKind || results[0].Outcome != Acknowledge || results[0].Refused != "" ||
-		results[0].Parked != "" || results[0].Err != nil || len(results[0].Applied) != 0 {
-		t.Fatalf("the fence's apply = %+v; want it acknowledged with nothing refused, parked or applied", results)
-	}
-	if row, parked := readParked(t, pool, applyEpoch, 7); parked {
-		t.Fatalf("the fence is parked as %+v, want no row", row)
-	}
-	for _, raw := range []Raw{
-		{Subject: fence.Subject, Data: fence.Data, Stream: testnatsstream.NotificationsStream, StreamEpoch: applyEpoch, StreamSeq: 8},
-		{Subject: cievidence.CopiesFenceSubjectPrefix, Data: fence.Data, Stream: cievidence.CopiesStream, StreamEpoch: applyEpoch, StreamSeq: 9},
-		{Subject: cievidence.CopiesFenceSubjectPrefix + "fence.key", Data: fence.Data, Stream: cievidence.CopiesStream, StreamEpoch: applyEpoch, StreamSeq: 10},
-	} {
-		_, err := Decode(raw)
-		var refused *Refusal
-		if !errors.As(err, &refused) || refused.Reason != RefusedSubject {
-			t.Errorf("%s on %s: %v, want refused for its subject", raw.Subject, raw.Stream, err)
-		}
-	}
-}
-
-// A repair message whose payload names CopyFenceKind is no fence: it parks no_handler, while a fence
-// of the copy stream in the same batch is acknowledged alone.
-// Mutant: the fence case keyed on the decoded kind.
-func TestARepairMessageOfTheCopyFenceKindIsParkedNoHandler(t *testing.T) {
-	t.Parallel()
-	fence := Raw{
-		Subject: cievidence.CopiesFenceSubjectPrefix + "fence-key", Data: []byte("not an envelope"), Stream: cievidence.CopiesStream,
-		StreamEpoch: applyEpoch, StreamSeq: 20, PublishedAt: published(20),
-	}
-	item := contracts.GithubCIRepairEnvelope(contracts.RepairInput{
-		Kind: CopyFenceKind, Repo: "octo-org/octo-repo", ObjectID: 7, Need: "1", HeadSHA: "abc123",
-		Reason: contracts.RepairOverdue, ReadAt: published(21), Status: 200, Phase: contracts.RepairPhaseObject,
-		Body: json.RawMessage(`{"id":7}`),
-	})
-	repair := envelopeRaw(t, item, applyEpoch, 21)
-	if msg, err := Decode(repair); err != nil || msg.Kind != CopyFenceKind || msg.Repair == nil {
-		t.Fatalf("the repair decodes as kind %q (a repair: %t), %v; want %s, a repair and no error", msg.Kind, msg.Repair != nil, err, CopyFenceKind)
-	}
-	pool := storetest.Open(t).Pool
-	results := applyCommitted(t, pool, NewRegistry(), fence, repair)
-	if len(results) != 2 {
-		t.Fatalf("the batch's results = %+v, want two", results)
-	}
-	if got := results[0]; got.Kind != CopyFenceKind || got.Outcome != Acknowledge || got.Parked != "" || got.Refused != "" || got.Err != nil {
-		t.Errorf("the fence's apply = %+v; want it acknowledged with nothing refused or parked", got)
-	}
-	if got := results[1]; got.Kind != CopyFenceKind || got.Outcome != Acknowledge || got.Parked != ParkedNoHandler || !errors.Is(got.Err, ErrNoHandler) {
-		t.Errorf("the repair's apply = %+v; want it parked no_handler", got)
-	}
-	if row, parked := readParked(t, pool, applyEpoch, 20); parked {
-		t.Errorf("the fence is parked as %+v, want no row", row)
-	}
-	row, parked := readParked(t, pool, applyEpoch, 21)
-	if !parked || row.reason != ParkedNoHandler || row.kind != CopyFenceKind || row.delivery != item.SourceEventID || row.payload != string(repair.Data) {
-		t.Errorf("the repair's parked row = %+v (held %t), want reason no_handler, kind %s, delivery %s and the bytes as they came",
-			row, parked, CopyFenceKind, item.SourceEventID)
 	}
 }

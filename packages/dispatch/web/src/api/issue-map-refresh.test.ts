@@ -1,11 +1,10 @@
 import { expect, test } from "bun:test";
-import type { IssueMapResponse } from "@legion/contracts";
+import type { DispatchEvent, IssueMapResponse } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 
 import { eventRefreshTargets } from "./event-refresh";
 import { issueMapQuery } from "./issue-map";
 import { refreshQueries } from "./query-refresh";
-import type { DispatchEvent } from "./types";
 
 const OPEN_MAPS = ["CORE-1", "CORE-2", "CORE-3", "CORE-4", "CORE-9"] as const;
 

@@ -29,10 +29,6 @@ func TestAnUnansweredReadOfTheCICopyStreamInAStoreAsksAgainOnceAndEndsAtAPublish
 			_, err := client.CIStreamInfoWithin(ctx, ciCopyStream)
 			return err
 		}},
-		{name: "the confirmation of a copy's fence", step: true, read: func(ctx context.Context, client *Client, epoch int64) error {
-			_, err := client.newCICopyFenceMarker(ctx, epoch)
-			return err
-		}},
 		{name: "the copy stream's state, read outside a store", read: func(ctx context.Context, client *Client, _ int64) error {
 			_, err := client.CIStreamInfo(ctx, ciCopyStream)
 			return err

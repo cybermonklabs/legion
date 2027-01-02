@@ -457,9 +457,9 @@ func (c *nextCut) calibrationSteps(baseline pgmigrate.Migration, done progress, 
 
 var calibratedText = steps(`
 The checkout holds the new calibration of {{.name}}.
-In the calibration, a cold migration took {{.blocks}} blocks. The bound is {{.bound}} blocks, and the 12 s figure is {{.twelve}} blocks.
+In the calibration, a cold migration took {{.blocks}} blocks. The bound is {{.bound}} blocks, and the {{.mark}} s figure is {{.due}} blocks.
 {{- if .full}}
-The count is not below the 12 s figure, so a new cut is due. To start it, run this command without --calibration:
+The count is not below the {{.mark}} s figure, so a new cut is due. To start it, run this command without --calibration:
      {{.command}}
 {{- end}}
 Commit the calibration with the change that needs it:
@@ -472,8 +472,9 @@ func figuresOf(record calibration.Record) map[string]any {
 		"name":    record.Baseline,
 		"blocks":  record.Set.Blocks,
 		"bound":   record.Bound(),
-		"twelve":  record.Figure(12),
-		"full":    record.Set.Blocks >= record.Figure(12),
+		"mark":    calibration.Mark,
+		"due":     record.Figure(calibration.Mark),
+		"full":    record.Set.Blocks >= record.Figure(calibration.Mark),
 		"record":  calibration.Path,
 		"command": calibration.CutCommand,
 		"job":     record.Job,
@@ -486,12 +487,12 @@ func calibratedAlone(record calibration.Record) string {
 
 var lastText = steps(`
 The checkout holds the new baseline and its calibration.
-In the calibration, a cold migration took {{.blocks}} blocks. The bound is {{.bound}} blocks, and the 12 s figure is {{.twelve}} blocks.
+In the calibration, a cold migration took {{.blocks}} blocks. The bound is {{.bound}} blocks, and the {{.mark}} s figure is {{.due}} blocks.
 {{- with .older}}
-The calibration of main is of {{.name}}. In it, a cold migration took {{.blocks}} blocks. Its bound is {{.bound}} blocks, and its 12 s figure is {{.twelve}} blocks.
+The calibration of main is of {{.name}}. In it, a cold migration took {{.blocks}} blocks. Its bound is {{.bound}} blocks, and its {{.mark}} s figure is {{.due}} blocks.
 {{- end}}
 {{- if .full}}
-The count is not below the 12 s figure, so this cut leaves too little room before the bound. Do not finish it. Undo it:
+The count is not below the {{.mark}} s figure, so this cut leaves too little room before the bound. Do not finish it. Undo it:
 {{.undo}}
    If a pull request holds the cut, close it.
 Wait for a deploy that runs more files of main. Then make a new cut.
@@ -583,7 +584,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
      git push origin HEAD
      set --{{range .tests}} \
        {{.}}{{end}}
-     for shard in $(seq 2 {{.shards}}); do set -- "$@" "{{.shard}}$shard"; done
+     for shard in $(seq {{.shards}}); do set -- "$@" "{{.shard}}$shard"; done
      bazel test "$@"
    In a Legion pod, use this line in place of the last one. The build service then runs the tests, in about {{.minutes}} minutes:
      "$LEGION_REMOTE_TEST" --ref "$(git rev-parse HEAD)" $(printf -- '--bazel %s ' "$@")
@@ -666,9 +667,10 @@ var testsOfACut = []string{
 	"//packages/envoy/cmd/dispatch:dispatch_attribute_removal_test",
 	"//packages/envoy/cmd/dispatch:dispatch_basebuild_test",
 	"//packages/envoy/cmd/dispatch:dispatch_previous_schema_test",
+	"//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_documents_test",
 	"//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
+	"//packages/envoy/cmd/dispatch:dispatch_twobuild_same_documents_test",
 	"//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test",
-	storeTest,
 }
 
 func lastSteps(baseline pgmigrate.Migration, record calibration.Record, done progress, main *trunk, covered changesInCovered, since string, machine []string, shards int) string {

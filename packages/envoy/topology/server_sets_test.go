@@ -31,7 +31,7 @@ func TestEachDeclaredStoreHasItsServers(t *testing.T) {
 	for _, store := range topology.Declared() {
 		streams = append(streams, store.Name())
 	}
-	require.Equal(t, []string{"KV_envoy_session_records"}, onNativeServers(t, streams))
+	require.ElementsMatch(t, []string{"KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_session_records"}, onNativeServers(t, streams))
 }
 
 func TestOnlyTheRoleGroupsOfTheRoleServiceStandBesideTheLog(t *testing.T) {
@@ -56,6 +56,13 @@ func TestEachStreamOfTheReadServicesGrantHasItsServers(t *testing.T) {
 		streams = append(streams, call.Target)
 	}
 	require.Equal(t, []string{"ENVOY_MAILBOXES", "KV_envoy_fanout", "KV_envoy_session_records"}, onNativeServers(t, streams))
+}
+
+func TestTheKeptNoticesStandBesideTheLog(t *testing.T) {
+	t.Parallel()
+	servers, err := topology.ServersOf("ENVOY_KEPT_NOTICES")
+	require.NoError(t, err)
+	require.Equal(t, topology.LogServers, servers)
 }
 
 func TestAStreamWithoutNamedServersIsRefused(t *testing.T) {

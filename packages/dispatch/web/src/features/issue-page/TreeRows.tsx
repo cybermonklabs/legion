@@ -1,14 +1,13 @@
+import type { Artifact } from "@legion/contracts";
 import { Button, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { flushSync } from "react-dom";
-
 import { whoAmIQuery } from "../../api/queries";
-import type { Artifact } from "../../api/types";
 import { focusLost, focusNoScroll } from "../../components/focus-place";
 import { pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import type { PointMark } from "./current-point";
 import { useDocumentAdmissions } from "./document-admission";
 import { documentOfNode } from "./issue-artifacts";

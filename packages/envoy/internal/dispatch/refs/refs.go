@@ -42,21 +42,11 @@ func EditedTargets(previous, body string, origins text.Origins, found []text.Ref
 	return targets
 }
 
-func replaceRefs(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, insertedAt *time.Time, whole bool) ([]Target, error) {
-	replacement, err := PlanReplace(ctx, tx, fromKind, fromID, found, insertedAt)
-	if err != nil {
-		return nil, err
-	}
-	if whole {
-		replacement = replacement.SettlingForms()
-	}
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+func writeReplacement(ctx context.Context, tx pgx.Tx, replacement Replacement) error {
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		replacement.Queue(b)
 		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return replacement.Changed(), nil
+	})
 }
 
 type Replacement struct {
@@ -537,7 +527,7 @@ func resolveAskTargets(ctx context.Context, q store.Queryer, ids []string) (map[
 		return found, nil
 	}
 	rows, err := q.Query(ctx, `
-		select id::text, issue_key, artifact_id::text
+		select id::text, issue_key, artifact_id::text, (select d.project_key from artifacts d where d.id = asks.artifact_id)
 		from asks
 		where id = any($1)
 	`, addressable)
@@ -547,7 +537,7 @@ func resolveAskTargets(ctx context.Context, q store.Queryer, ids []string) (map[
 	defer rows.Close()
 	for rows.Next() {
 		reference := model.ChangedReference{Kind: "ask"}
-		if err := rows.Scan(&reference.ID, &reference.IssueKey, &reference.ArtifactID); err != nil {
+		if err := rows.Scan(&reference.ID, &reference.IssueKey, &reference.ArtifactID, &reference.Project); err != nil {
 			return nil, fmt.Errorf("scan changed ask reference: %w", err)
 		}
 		found[reference.ID] = askTarget(reference)
@@ -560,7 +550,7 @@ func resolveAskTargets(ctx context.Context, q store.Queryer, ids []string) (map[
 		if !queued {
 			return resolvedTarget{}, false
 		}
-		return askTarget(model.ChangedReference{Kind: "ask", ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID}), true
+		return askTarget(model.ChangedReference{Kind: "ask", ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID, Project: ask.Project}), true
 	})
 	return found, nil
 }

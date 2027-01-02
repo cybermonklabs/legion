@@ -84,7 +84,6 @@ func TestAnUnansweredStepOfTheCICopyLeavesTheCILaneWhatOneBoundedStepLeaves(t *t
 		asksAgain   bool
 	}{
 		{name: "the copy stream's state before the first receipt", subject: streamInfo, drops: 2, asksAgain: true},
-		{name: "the confirmation of the copy's fence", subject: streamInfo, pass: 1, drops: 2, asksAgain: true},
 		{name: "the copy's publish", subject: contracts.GitHubCICopyReferenceStreamSubject(copied.Topic), drops: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {

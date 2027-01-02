@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
@@ -48,7 +49,11 @@ func senderStamp(ctx context.Context, clk clock.Timeouts, registry *store.Regist
 		)
 	}
 	if held, err := registry.RolesHeldBy(sourceSession); err == nil {
-		sender.Roles = held
+		sender.Roles = slices.DeleteFunc(held, func(role string) bool { return !registry.Serves(role) })
+	}
+	if elsewhere := authorization.deps.lists.elsewhere(sourceSession); len(elsewhere) > 0 {
+		sender.Roles = append(sender.Roles, elsewhere...)
+		slices.Sort(sender.Roles)
 	}
 	if entryErr == nil {
 		sender.Title = entry.Title

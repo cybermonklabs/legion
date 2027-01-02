@@ -90,9 +90,9 @@ const dueEditNotices = `
 	select artifact_id::text from document_edit_notices
 	where due_at <= now() order by due_at limit $1`
 
-const dueEditNotice = `
+const scheduledEditNotice = `
 	select from_version, to_version, editors, last_editor from document_edit_notices
-	where artifact_id = $1 and due_at <= now()`
+	where artifact_id = $1 and due_at is not null`
 
 const claimEditNotice = `
 	delete from document_edit_notices where artifact_id = $1 and due_at <= now()
@@ -183,6 +183,9 @@ func (s *Service) sendDueEditNotices(ctx context.Context) (int, error) {
 
 var errEditNoticeUnclaimed = errors.New("the due edit notice is no longer the one read")
 
+// An install can land while the step waits for its turn.
+var errEditNoticeReadOutdated = errors.New("the edit notice was read under an earlier block schema")
+
 func ignoreUnclaimed(err error) error {
 	if errors.Is(err, errEditNoticeUnclaimed) {
 		return nil
@@ -190,11 +193,71 @@ func ignoreUnclaimed(err error) error {
 	return err
 }
 
+type editNotice struct {
+	payload         model.ArtifactHumanEditedEventPayload
+	actor           model.Actor
+	serverStateOnly bool
+}
+
+// readEditNotice runs before the owner's lock is taken, because comparing two large versions is slow
+// and each write of that owner waits for the lock. Its answer stays true while the notice's row holds
+// the same two version numbers and the served block schema is the same: the text of a stored version
+// never changes, each write of the row names a newer version, and the schema decides what a text's
+// typed blocks are. It leaves to the claim whether the notice is due, because a notice can fall due
+// while the step waits for the lock.
+func (s *Service) readEditNotice(ctx context.Context, q store.Queryer, artifactID string) (notice editNotice, scheduled bool, err error) {
+	var editors, lastEditor []byte
+	err = q.QueryRow(ctx, scheduledEditNotice, artifactID).Scan(&notice.payload.FromVersion, &notice.payload.ToVersion, &editors, &lastEditor)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return editNotice{}, false, nil
+	}
+	if err != nil {
+		return editNotice{}, false, fmt.Errorf("read edit notice: %w", err)
+	}
+	notice.payload.ArtifactID = artifactID
+	if err := json.Unmarshal(editors, &notice.payload.Editors); err != nil {
+		return editNotice{}, false, fmt.Errorf("decode edit notice editors: %w", err)
+	}
+	if err := json.Unmarshal(lastEditor, &notice.actor); err != nil {
+		return editNotice{}, false, fmt.Errorf("decode edit notice last editor: %w", err)
+	}
+	before, beforeFound, err := editNoticeVersion(ctx, q, artifactID, notice.payload.FromVersion)
+	if err != nil {
+		return editNotice{}, false, err
+	}
+	after, afterFound, err := editNoticeVersion(ctx, q, artifactID, notice.payload.ToVersion)
+	if err != nil {
+		return editNotice{}, false, err
+	}
+	if beforeFound && afterFound {
+		notice.serverStateOnly = serverStateOnly(before, after)
+		if !notice.serverStateOnly {
+			notice.payload.Diff, notice.payload.DiffTruncated = text.UnifiedDiffCut(before.Text, after.Text, editNoticeDiffBytes)
+		}
+	}
+	return notice, true, nil
+}
+
 func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, error) {
+	for {
+		schema := pmdoc.ServedSchema()
+		notice, scheduled, err := s.readEditNotice(ctx, s.store.Pool, artifactID)
+		if err != nil || !scheduled {
+			return false, err
+		}
+		s.serviceSeams.runAfterEditNoticeRead(artifactID)
+		sent, err := s.sendEditNoticeAsRead(ctx, artifactID, schema, notice)
+		if !errors.Is(err, errEditNoticeReadOutdated) {
+			return sent, err
+		}
+	}
+}
+
+func (s *Service) sendEditNoticeAsRead(ctx context.Context, artifactID string, schema pmdoc.Schema, notice editNotice) (bool, error) {
 	var owner artifactOwner
 	var open, gone, sent bool
 	err := s.store.Pool.InBackground(ctx, store.BackgroundStep{
-		Name: "edit-notices", Subject: artifactID, Hold: -1,
+		Name: "edit-notices", Subject: artifactID,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
 			owner, open, err = lockArtifactOwner(ctx, tx, artifactID)
 			if gone = errors.Is(err, pgx.ErrNoRows); gone {
@@ -205,7 +268,7 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
 			defer tx.Rollback(ctx)
 			if !gone {
-				sent, err = s.sendEditNoticeTx(ctx, tx, artifactID, owner, open)
+				sent, err = s.sendEditNoticeTx(ctx, tx, artifactID, schema, notice, owner, open)
 			}
 			return err
 		},
@@ -213,18 +276,10 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 	return sent, err
 }
 
-func (s *Service) sendEditNoticeTx(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, open bool) (bool, error) {
-	schema := pmdoc.ServedSchema()
-	var payload model.ArtifactHumanEditedEventPayload
-	var editors, lastEditor []byte
-	err := tx.QueryRow(ctx, dueEditNotice, artifactID).Scan(&payload.FromVersion, &payload.ToVersion, &editors, &lastEditor)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+func (s *Service) sendEditNoticeTx(ctx context.Context, tx pgx.Tx, artifactID string, schema pmdoc.Schema, notice editNotice, owner artifactOwner, open bool) (bool, error) {
+	if schemaMovedFrom(schema) != nil {
+		return false, errEditNoticeReadOutdated
 	}
-	if err != nil {
-		return false, fmt.Errorf("read due edit notice: %w", err)
-	}
-	s.serviceSeams.runAfterEditNoticeRead(artifactID)
 	claimed := func(row pgx.Row) error {
 		var from, to int
 		err := row.Scan(&from, &to)
@@ -234,12 +289,12 @@ func (s *Service) sendEditNoticeTx(ctx context.Context, tx pgx.Tx, artifactID st
 		if err != nil {
 			return fmt.Errorf("claim edit notice: %w", err)
 		}
-		if from != payload.FromVersion || to != payload.ToVersion {
+		if from != notice.payload.FromVersion || to != notice.payload.ToVersion {
 			return errEditNoticeUnclaimed
 		}
 		return nil
 	}
-	drop := func() (bool, error) {
+	if !open || notice.serverStateOnly {
 		if err := claimed(tx.QueryRow(ctx, claimEditNotice, artifactID)); err != nil {
 			return false, ignoreUnclaimed(err)
 		}
@@ -248,33 +303,8 @@ func (s *Service) sendEditNoticeTx(ctx context.Context, tx pgx.Tx, artifactID st
 		}
 		return false, tx.Commit(ctx)
 	}
-	if !open {
-		return drop()
-	}
-	if err := json.Unmarshal(editors, &payload.Editors); err != nil {
-		return false, fmt.Errorf("decode edit notice editors: %w", err)
-	}
-	var actor model.Actor
-	if err := json.Unmarshal(lastEditor, &actor); err != nil {
-		return false, fmt.Errorf("decode edit notice last editor: %w", err)
-	}
-	before, beforeFound, err := editNoticeVersion(ctx, tx, artifactID, payload.FromVersion)
-	if err != nil {
-		return false, err
-	}
-	after, afterFound, err := editNoticeVersion(ctx, tx, artifactID, payload.ToVersion)
-	if err != nil {
-		return false, err
-	}
-	if beforeFound && afterFound {
-		if serverStateOnly(before, after) {
-			return drop()
-		}
-		payload.Diff, payload.DiffTruncated = text.UnifiedDiffCut(before.Text, after.Text, editNoticeDiffBytes)
-	}
-	payload.ArtifactID = artifactID
-	payload.Name = owner.Name
-	event := documentOwnerEvent(model.ArtifactHumanEdited, owner, artifactID, actor, payload)
+	notice.payload.Name = owner.Name
+	event := documentOwnerEvent(model.ArtifactHumanEdited, owner, artifactID, notice.actor, notice.payload)
 	var appended model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		b.Queue("", claimEditNotice, artifactID).QueryRow(claimed)
@@ -344,8 +374,8 @@ func listItemHoldsTypedBlock(list *pmdoc.Node) bool {
 	return false
 }
 
-func editNoticeVersion(ctx context.Context, tx pgx.Tx, artifactID string, number int) (versions.Stored, bool, error) {
-	stored, err := versions.Text(ctx, tx, artifactID, number)
+func editNoticeVersion(ctx context.Context, q store.Queryer, artifactID string, number int) (versions.Stored, bool, error) {
+	stored, err := versions.Text(ctx, q, artifactID, number)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return versions.Stored{}, false, nil
 	}

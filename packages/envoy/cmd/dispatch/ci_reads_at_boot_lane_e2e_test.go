@@ -1,5 +1,3 @@
-//go:build e2e
-
 package main
 
 import (
@@ -38,6 +36,13 @@ func bootReadsMergeGroup(head string, n int64, base time.Time) (run, suite, work
 	workflowRun = bootReadsWorkflowRunObject(head, runID, suiteID, 1, "success", base, base.Add(6*time.Minute))
 	workflowRun["event"], workflowRun["head_branch"] = "merge_group", branch
 	return run, suite, workflowRun
+}
+
+func bootReadsWhole(head string, number int, n int64, base time.Time) (run, suite, workflowRun map[string]any) {
+	suiteID, runID := n*1000+101, n*1000+201
+	run = bootReadsRunObject(head, n*1000+1, suiteID, runID, "whole", base, base.Add(5*time.Minute), "success")
+	suite = bootReadsSuiteObject(head, number, suiteID, 1, "success", base, base.Add(6*time.Minute))
+	return run, suite, bootReadsWorkflowRunObject(head, runID, suiteID, 1, "success", base, base.Add(6*time.Minute))
 }
 
 func (l *bootReadsLane) publishWhole(runs []map[string]any, suite, workflowRun map[string]any) uint64 {

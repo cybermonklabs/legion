@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -39,7 +40,7 @@ func (s *Server) getGoingPlan(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer.Plan)
+	routing.WriteJSON(w, http.StatusOK, answer.Plan)
 }
 
 func (s *Server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) (goingRunWithPlan, bool) {
@@ -167,8 +168,14 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 		if err := reader.ReleaseForAPI(ctx, plan); err != nil {
 			return err
 		}
-		body, err = json.Marshal(goingPlanCallAnswer(plan))
-		return err
+		if body, err = json.Marshal(goingPlanCallAnswer(plan)); err != nil {
+			return err
+		}
+		rows, err := json.Marshal(plan.Rows)
+		if err != nil {
+			return err
+		}
+		return goingrun.NoteSources(ctx, tx, request.Run, request.LeaseToken, caller.Actor, reader.viewer, sourcesShownIn(rows))
 	})
 	return body, err
 }

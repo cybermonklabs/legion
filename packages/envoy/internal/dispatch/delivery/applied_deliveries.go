@@ -25,13 +25,16 @@ const (
 	effectDeployRecorded   = "deploy_recorded"
 	effectGitHubAuthority  = "github_authority"
 	effectMergeWindow      = "merge_window"
+	effectPushHandOff      = "push_hand_off"
+	effectPushLostClose    = "push_lost_close"
 )
 
 const AppliedDeliveriesKept = 7 * 24 * time.Hour
 
 // PullRequestEventsHeardWithin is how recent a pull request delivery must be for
 // PullRequestEventsArrive to answer yes, so that an answer naming no pull request headed at its
-// commit may be held up to CommitPullHeldMost: the events that end such a hold are arriving.
+// commit may be held up to CommitPullHeldMost, and one naming merged pull requests alone up to
+// CommitPullMergedHeldMost: the events that end such a hold are arriving.
 const PullRequestEventsHeardWithin = 24 * time.Hour
 
 func PullRequestEventsArrive(ctx context.Context, q store.Queryer) (bool, error) {
@@ -66,24 +69,17 @@ type dbWriter interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-const claimEffectQuery = `insert into applied_deliveries (delivery_id, effect) values ($1, $2)
-		on conflict (delivery_id, effect) do nothing`
-
 func claimEffect(ctx context.Context, tx pgx.Tx, effect string) (bool, error) {
 	delivery := deliveryIDOf(ctx)
 	if delivery == "" {
 		return true, nil
 	}
-	tag, err := tx.Exec(ctx, claimEffectQuery, delivery, effect)
-	if err != nil {
-		return false, err
-	}
-	return tag.RowsAffected() == 1, nil
+	return cievents.ClaimEffect(ctx, tx, delivery, effect)
 }
 
 func queueAttributionEffect(ctx context.Context, batch *store.WriteBatch) {
 	if delivery := deliveryIDOf(ctx); delivery != "" {
-		batch.Queue("", claimEffectQuery, delivery, effectAttribution)
+		cievents.QueueEffect(batch, delivery, effectAttribution)
 	}
 }
 
@@ -161,8 +157,9 @@ func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.T
 						and sibling.kind = 'status'
 						and (sibling.repo, sibling.head_sha, sibling.kind, sibling.object_id, sibling.context, sibling.attempt) =
 							(d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt)
-						and (d.answered_status_created_at, d.answered_status_id) >=
-							(sibling.status_created_at, coalesce(sibling.status_id, 0))))
+						and (d.answered_status_created_at > sibling.status_created_at
+							or (d.answered_status_created_at = sibling.status_created_at and (sibling.status_id is null
+								or d.answered_status_id is null or sibling.status_id <= d.answered_status_id)))))
 		)
 		select count(*) from removed`, before, receiptBefore).Scan(&pruned); err != nil {
 		return 0, err

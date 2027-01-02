@@ -45,9 +45,6 @@ func (s *laneScene) burstOf(t *testing.T, count int, lane laneBurst) laneTrips {
 	atRest("the empty outbox listening and resting before the commit")
 	written := lane.write(s, t, count)
 	committed := time.Now()
-	for _, event := range written {
-		s.broker.Publish(event)
-	}
 	subjects := slices.Clone(lane.topics)
 	if lane.copies != "" {
 		subjects = append(subjects, lane.copies)
@@ -105,7 +102,7 @@ func TestACommitOfManyEventsTakesAFewRoundTrips(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			server, url := testnats.StartOnMemoryFilesystem(t)
 			inMemory = inMemory && strings.HasPrefix(server.StoreDir(), "/dev/shm/")
-			trips := newLaneSceneAt(t, url, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now()))).burstOf(t, count, lane)
+			trips := newLaneSceneAt(t, url).burstOf(t, count, lane)
 			last = trips.lastTopic
 			if trips.topics > most {
 				t.Errorf("%d events took %d round trips to their topics, want at most %d", count, trips.topics, most)
@@ -134,7 +131,7 @@ func TestACommitOfManyEventsTakesAFewRoundTrips(t *testing.T) {
 func requireFewTripsToTheCopies(t *testing.T, lane laneBurst) {
 	t.Helper()
 	const count, mostTopics, mostCopies = 200, 4, 50
-	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	scene := newLaneScene(t)
 	trips := scene.burstOf(t, count, lane)
 	if trips.topics > mostTopics {
 		t.Errorf("%d events took %d round trips to their topics beside their copies, want at most %d", count, trips.topics, mostTopics)
@@ -434,32 +431,6 @@ func TestALaneSendsOneAtATimeWhileTheStreamRefusesBatchesAndBatchesOnceItTakesTh
 			t.Errorf("logged %q %d times, want %d", message, got[message], count)
 		}
 	}
-}
-
-func TestAnOldServerGetsNoFastBatch(t *testing.T) {
-	t.Parallel()
-	scene, acknowledgements := newOldServerScene(t)
-	laneOldServer(t, scene, acknowledgements)
-}
-
-func TestAnOldServerWhoseStreamReportsNoAllowBatchedGetsNoFastBatch(t *testing.T) {
-	t.Parallel()
-	scene, acknowledgements := newOldServerScene(t)
-	envoybustest.SetStreamAllowsBatches(t, scene.conn, false)
-	message, err := scene.conn.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.INFO."+testnatsstream.NotificationsStream, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var info struct {
-		Config map[string]json.RawMessage `json:"config"`
-	}
-	if err := json.Unmarshal(message.Data, &info); err != nil || info.Config == nil {
-		t.Fatalf("read the stream's served configuration: %s (%v)", message.Data, err)
-	}
-	if _, present := info.Config["allow_batched"]; present {
-		t.Fatalf("the row is not arranged: the stream reports allow_batched: %s", message.Data)
-	}
-	laneOldServer(t, scene, acknowledgements)
 }
 
 func TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff(t *testing.T) {

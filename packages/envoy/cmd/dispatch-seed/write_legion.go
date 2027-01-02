@@ -12,10 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	deliverylog "github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -47,6 +45,11 @@ const (
 	roleImplementer = "implementer"
 	roleTester      = "tester"
 	roleReviewer    = "reviewer"
+)
+
+const (
+	classInTreeAtDesign = "in_tree_at_design"
+	classOutOfTree      = "out_of_tree"
 )
 
 var legionClaimWords = []string{"starting", "running", "queued"}
@@ -126,12 +129,12 @@ func newLegionPlan(s sizes) *legionPlan {
 	}
 	for w, issue := range l.issues {
 		if root := l.trees[issue.tree].root; root != w {
-			l.filings[l.first+w] = legionFiling{filer: root, role: roleArchitect, class: metrics.ClassInTreeAtDesign, phase: legion.PhasePlanning}
+			l.filings[l.first+w] = legionFiling{filer: root, role: roleArchitect, class: classInTreeAtDesign, phase: legion.PhasePlanning}
 		}
 	}
 	for stray := range s.LegionStrayFilings {
 		l.filings[l.first-1-stray] = legionFiling{
-			filer: l.open[stray%len(l.open)], role: roleTester, class: metrics.ClassOutOfTree, phase: legion.PhaseTesting,
+			filer: l.open[stray%len(l.open)], role: roleTester, class: classOutOfTree, phase: legion.PhaseTesting,
 		}
 	}
 	return l
@@ -281,15 +284,7 @@ func (r *seedRun) writeLegion(ctx context.Context) error {
 	if err := r.writeLegionFacts(ctx, project, tuples); err != nil {
 		return err
 	}
-	if err := r.writeLegionFilings(ctx, project); err != nil {
-		return err
-	}
-	drained, err := deliverylog.DrainPending(ctx, r.database.Pool)
-	if err != nil {
-		return fmt.Errorf("drain the changes the stored rows logged: %w", err)
-	}
-	fmt.Fprintf(r.out, "  delivery changes drained %d\n", drained)
-	return nil
+	return r.writeLegionFilings(ctx, project)
 }
 
 func (r *seedRun) writeLegionObservations(ctx context.Context, project string) error {

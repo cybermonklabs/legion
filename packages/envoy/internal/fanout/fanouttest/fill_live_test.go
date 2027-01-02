@@ -103,7 +103,7 @@ func filledRig(t *testing.T, ctx context.Context, w *Window, f *Filling) (*Rig, 
 			}
 		}()
 		var filled *Filled
-		err := onLists(t, ctx, conn, w, func() (err error) { filled, _, err = f.Write(filling, rig, "n2", made, rec); return err })
+		err := onLists(t, ctx, conn, w, func() (err error) { filled, _, err = f.Write(filling, oneSet(rig), "n2", made, rec); return err })
 		close(done)
 		<-watched
 		if err == nil {
@@ -208,7 +208,7 @@ func TestAFillingIsVoidOnceALeadLeftItsServer(t *testing.T) {
 		moved <- errors.Join(err, moveLeader(ctx, conn, "KV_"+native.FanoutBucket, "n3"))
 	}()
 	rec := f.Record()
-	err = onLists(t, ctx, conn, w, func() error { _, _, err := f.Write(ctx, rig, "n2", made, rec); return err })
+	err = onLists(t, ctx, conn, w, func() error { _, _, err := f.Write(ctx, oneSet(rig), "n2", made, rec); return err })
 	if err := <-moved; err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func TestTheBucketRefusesARowPastItsCapAndKeepsTheOldOnes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := FanoutBucket()
+	cfg := FanoutBucket("fanout")
 	if cfg.MaxBytes != 1200<<20 {
 		t.Errorf("the bucket's cap is %d bytes, want 1200 MiB", cfg.MaxBytes)
 	}
@@ -239,7 +239,7 @@ func TestTheBucketRefusesARowPastItsCapAndKeepsTheOldOnes(t *testing.T) {
 	}
 	states := state.New(kv)
 	row := native.FanoutRow{LogID: "l", MailboxID: "m", MessageID: filledMessageID, Copy: 1 << 20, StoredAt: 1, LogSeq: 1, LogTime: 1, Change: 1}
-	for i := range stepsMax {
+	for i := range native.FanoutStepsMax {
 		row.Steps = append(row.Steps, uint64(1<<20-1-i))
 	}
 	f := &Filling{}

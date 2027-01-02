@@ -116,7 +116,7 @@ func TestARevokedSignInIsRefusedForeverAndLeavesTheOthersWorking(t *testing.T) {
 		}
 	}
 	revoked := signInFor(t, st, signInPerson, signInBoxOne)
-	if _, _, err := revokeSignIn(t, st, revoked.ID, signInPerson); err != nil {
+	if _, err := revokeSignIn(t, st, revoked.ID, signInPerson); err != nil {
 		t.Fatalf("RevokePersonSignInTx: %v", err)
 	}
 	for i := range 2 {
@@ -153,7 +153,7 @@ func TestASignInsBoxKeyPresentedFromAnotherMachineIsRefused(t *testing.T) {
 		t.Fatalf("the machine the sign-in was made on trades again: %v, want it still working", err)
 	}
 	revoked := signInFor(t, st, signInPerson, signInBoxOne)
-	if _, _, err := revokeSignIn(t, st, revoked.ID, signInPerson); err != nil {
+	if _, err := revokeSignIn(t, st, revoked.ID, signInPerson); err != nil {
 		t.Fatalf("RevokePersonSignInTx: %v", err)
 	}
 	if err := record(t, st, signInPerson, signInBoxOne, signInOtherVM); !errors.Is(err, store.ErrSignInRevoked) {
@@ -181,15 +181,15 @@ func TestRevokingASignInEndsTheTokensMintedUnderIt(t *testing.T) {
 		storeAccessToken(t, st, c.signature, c.person, c.thumbprint)
 	}
 	target := signInFor(t, st, signInPerson, signInBoxOne)
-	thumbprint, ended, err := revokeSignIn(t, st, target.ID, signInPerson)
+	revoked, err := revokeSignIn(t, st, target.ID, signInPerson)
 	if err != nil {
 		t.Fatalf("RevokePersonSignInTx: %v", err)
 	}
-	if thumbprint != signInBoxOne {
-		t.Fatalf("the revoke answered the box key %q, want %q: it is what names the launcher credential the sign-in held", thumbprint, signInBoxOne)
+	if revoked.Thumbprint != signInBoxOne || !revoked.Ended {
+		t.Fatalf("the revoke answered %+v, want the box key %q ended: it is what names the launcher credential the sign-in held", revoked, signInBoxOne)
 	}
-	if ended != 2 {
-		t.Fatalf("the revoke ended %d tokens, want the 2 minted on that box under that person", ended)
+	if revoked.Tokens != 2 {
+		t.Fatalf("the revoke ended %d tokens, want the 2 minted on that box under that person", revoked.Tokens)
 	}
 	for signature, want := range map[string]bool{
 		"token-revoked-1":    false,
@@ -201,8 +201,8 @@ func TestRevokingASignInEndsTheTokensMintedUnderIt(t *testing.T) {
 			t.Errorf("%s is active=%t after the revoke, want %t", signature, got, want)
 		}
 	}
-	if thumbprint, ended, err := revokeSignIn(t, st, target.ID, signInPerson); err != nil || ended != 0 || thumbprint != "" {
-		t.Fatalf("revoking it again = %q, %d, %v; want no box key, no token ended and no error", thumbprint, ended, err)
+	if again, err := revokeSignIn(t, st, target.ID, signInPerson); err != nil || again != (store.SignInRevoked{Thumbprint: signInBoxOne}) {
+		t.Fatalf("revoking it again = %+v, %v; want the box key %q, nothing ended and no error", again, err, signInBoxOne)
 	}
 }
 
@@ -295,15 +295,15 @@ func TestASignInRevokeCountsTheReadTokensItEnds(t *testing.T) {
 		storeNarrowedToken(t, st, c.signature, signInPerson, c.credential, c.expires)
 	}
 	target := signInFor(t, st, signInPerson, signInBoxOne)
-	thumbprint, ended, err := revokeSignIn(t, st, target.ID, signInPerson)
+	revoked, err := revokeSignIn(t, st, target.ID, signInPerson)
 	if err != nil {
 		t.Fatalf("RevokePersonSignInTx: %v", err)
 	}
-	if thumbprint != signInBoxOne {
-		t.Fatalf("the revoke answered the box key %q, want %q", thumbprint, signInBoxOne)
+	if revoked.Thumbprint != signInBoxOne {
+		t.Fatalf("the revoke answered the box key %q, want %q", revoked.Thumbprint, signInBoxOne)
 	}
-	if ended != 3 {
-		t.Fatalf("the revoke answered tokens_ended %d, want 3: the access token minted on that box and the two live read tokens that end with its credential", ended)
+	if revoked.Tokens != 3 {
+		t.Fatalf("the revoke answered tokens_ended %d, want 3: the access token minted on that box and the two live read tokens that end with its credential", revoked.Tokens)
 	}
 }
 
@@ -315,8 +315,8 @@ func TestRevokingASignInThatIsNotThePersonsIsAnUnknownId(t *testing.T) {
 	}
 	theirs := signInFor(t, st, signInOther, signInBoxOne)
 	for _, id := range []string{theirs.ID, "00000000-0000-4000-8000-000000000000"} {
-		if _, _, err := revokeSignIn(t, st, id, signInPerson); !errors.Is(err, store.ErrNoSignIn) {
-			t.Errorf("RevokePersonSignInTx(%s as %s) = %v, want %v", id, signInPerson, err, store.ErrNoSignIn)
+		if revoked, err := revokeSignIn(t, st, id, signInPerson); !errors.Is(err, store.ErrNoSignIn) || revoked != (store.SignInRevoked{}) {
+			t.Errorf("RevokePersonSignInTx(%s as %s) = %+v, %v; want nothing and %v", id, signInPerson, revoked, err, store.ErrNoSignIn)
 		}
 	}
 	if live, err := st.PersonSignIns(ctx, signInOther); err != nil || len(live) != 1 {
@@ -347,7 +347,7 @@ func TestPersonSignInsRefusesAValueOutsideItsVocabulary(t *testing.T) {
 	}
 }
 
-func revokeSignIn(t *testing.T, st *store.Store, id, person string) (string, int, error) {
+func revokeSignIn(t *testing.T, st *store.Store, id, person string) (store.SignInRevoked, error) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := st.Pool.Begin(ctx)
@@ -355,14 +355,14 @@ func revokeSignIn(t *testing.T, st *store.Store, id, person string) (string, int
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	thumbprint, ended, err := store.RevokePersonSignInTx(ctx, tx, id, person)
+	revoked, err := store.RevokePersonSignInTx(ctx, tx, id, person)
 	if err != nil {
-		return "", 0, err
+		return revoked, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
-	return thumbprint, ended, nil
+	return revoked, nil
 }
 
 func onlySignIn(t *testing.T, st *store.Store, person string) store.PersonSignIn {
@@ -499,7 +499,7 @@ func TestATradeRacingTheRevokeThatCommitsFirstIsRefused(t *testing.T) {
 		t.Fatalf("begin the revoke: %v", err)
 	}
 	defer revoking.Rollback(ctx)
-	if _, _, err := store.RevokePersonSignInTx(ctx, revoking, signIn.ID, signInPerson); err != nil {
+	if _, err := store.RevokePersonSignInTx(ctx, revoking, signIn.ID, signInPerson); err != nil {
 		t.Fatalf("RevokePersonSignInTx: %v", err)
 	}
 

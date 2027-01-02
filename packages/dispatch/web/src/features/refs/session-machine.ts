@@ -1,4 +1,4 @@
-import type { Agent } from "../../api/types";
+import type { Agent } from "@legion/contracts";
 
 export function sessionMachine(agent: Pick<Agent, "host" | "machine_label">): string {
   return agent.machine_label ?? agent.host;
