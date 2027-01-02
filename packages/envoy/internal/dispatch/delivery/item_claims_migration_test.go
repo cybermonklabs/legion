@@ -24,6 +24,7 @@ func TestTheClaimsOfTheOldDeliveryRecordStayWithTheItem(t *testing.T) {
 		values ('Acme/Carried', 71, 'Work', 'https://github.com/acme/carried/pull/71', 'octocat', now(), ISSUE, '{}', CITED, BRANCH, COMMITS, '{}', '{}', '{}', 'acme/carried')`
 	const title = `insert into delivery_pull_requests (repo, number, title, url, author, merged_at)
 		values ('Acme/Carried', 71, 'HIDE-1: work', 'https://github.com/acme/carried/pull/71', 'octocat', now())`
+	const stale = `update delivery_pull_requests set attribution_inputs_stale = true where number = 71`
 	const head = `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, issue_key, attribution_source)
 		values ('acme/carried', 71, 'first', 'legion/OWN', 'main', 'merged', 'Work', 'OWN', 'branch')`
 	const read = `update pull_request_items i set own_inputs = jsonb_build_object('version', $1::integer, 'head_sha', h.head_sha, 'base_ref', h.base_ref,
@@ -43,6 +44,7 @@ func TestTheClaimsOfTheOldDeliveryRecordStayWithTheItem(t *testing.T) {
 		before, after admitted
 	}{
 		{name: "its own branch chose its issue", writes: []string{stored(`'OWN'`, `'{}'`, `array['OWN']`, `'{}'`)}, before: both, after: both},
+		{name: "its own branch chose its issue, and the row is stale", writes: []string{stored(`'OWN'`, `'{}'`, `array['OWN']`, `'{}'`), stale}, before: nobody, after: nobody},
 		{name: "a commit names a hidden issue", writes: []string{stored(`'OWN'`, `'{}'`, `array['OWN']`, `array['HIDE-1']`)}, before: memberOnly, after: memberOnly},
 		{name: "a hidden issue links what it cites", writes: []string{stored(`null`, `array['`+cited+`']`, `'{}'`, `'{}'`)}, linked: true, before: nobody, after: nobody},
 		{name: "none of its words name its issue", writes: []string{stored(`'OWN'`, `'{}'`, `'{}'`, `'{}'`)}, before: nobody, after: nobody},
@@ -116,7 +118,7 @@ func TestAWriteOfTheOldDeliveryRecordReachesTheItemAtOnce(t *testing.T) {
 		member       bool
 	}{
 		{"a commit", `update delivery_pull_requests set attribution_commit_keys = array['HIDE-1'] where number = 72`, true},
-		{"a title", `update delivery_pull_requests set title = 'HIDE-1: work' where number = 72`, true},
+		{"a title", `update delivery_pull_requests set title = 'HIDE-1: work' where number = 72`, false},
 		{"an issue that its words do not name", `update delivery_pull_requests set issue_key = 'HIDE-1' where number = 72`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

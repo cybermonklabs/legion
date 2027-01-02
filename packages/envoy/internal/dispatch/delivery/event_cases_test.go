@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -94,21 +93,6 @@ func eventCases() []eventCase {
 			},
 		},
 	}
-}
-
-func workflowRunCase(path string) eventCase {
-	return eventCase{name: "workflow run", seed: seedNothing, envelope: func(t *testing.T, guid string, number int) *contracts.Envelope {
-		t.Helper()
-		fields := map[string]string{
-			"kind": "workflow", "action": "requested", "repo": deliveryRepo, "workflow": "CI", "path": path, "branch": "main", "head_branch": "main",
-			"status": "requested", "event": "push", "run_id": strconv.Itoa(number), "run_attempt": "1", "head_sha": eventHead(number),
-			"updated_at": formerHeadsAt(10).UTC().Format(time.RFC3339),
-		}
-		envelope := mergeGroupEnvelope(t, guid, fields)
-		envelope.Topic = contracts.GithubWorkflowSubject("acme", "widgets", pathBaseForTest(path), "requested")
-		envelope.PayloadSummary = "workflow requested"
-		return envelope
-	}}
 }
 
 func eventHead(number int) string { return fmt.Sprintf("%040d", number) }
