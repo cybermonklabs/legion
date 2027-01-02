@@ -138,6 +138,9 @@ func TestADaemonHearsOfNoSessionThatItMayNotSee(t *testing.T) {
 	for _, session := range []string{shared, open, ended, replaced} {
 		require.Len(t, acme.finds(session), 1, session)
 	}
+	old := acme.finds(replaced)["instance-"+replaced]
+	require.Equal(t, native.DaemonSessionStop{Status: native.DaemonStopStopped}, acme.stops(replaced, old, old.StoredAt.Add(time.Millisecond)))
+	require.Empty(t, h.log.instances(t, replaced), "the process of a replaced session outlived its stop")
 	require.Equal(t, native.SessionCallRefusalUnavailable, acme.reads(broken).Refusal.Code)
 	require.Equal(t, native.SessionCallRefusalUnavailable, acme.asksToStop(broken, entry, endedAt).Refusal.Code)
 
