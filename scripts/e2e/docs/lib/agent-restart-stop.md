@@ -6,14 +6,14 @@ It holds the runs `cannot-start` and `no-controller` of the case `frozen-pod`, t
 In both runs, the first pod of the issue is deleted while a command of the agent runs, and each process of each new pod is paused as soon as the pod runs.
 The first pod is not paused, because an agent has finished a turn in it: its freeze would count as one of the day, and three of those give the controller a notice of their own.
 
-After `launch_failure_limit` failures in a row the daemon must stop, and the controller must get one notice that names the issue, the last pod, its node and the last error.
+After `launch_failure_limit` failures in a row the daemon must stop, and the controller must get one notice that says so, with the number of failures, the issue, the last pod, its node and the last error.
 One pod can count as more than one failure, so the daemon may stop after fewer new pods than the limit, and never after more.
 No new pod may come until the controller gives its order.
 After the order, a new pod must come, and the agent must go on there with the same task in the same conversation.
 The controller must also be able to run a command in that pod.
 
 - In `cannot-start`, the controller is there when the daemon stops.
-  The daemon then starts again, and no second notice may come in the 3 minutes after that.
+  The daemon then starts again, and no second notice may come.
   The order is `legion controller delete-pod`.
   The daemon has ended the last frozen pod by then, so the order has no pod to delete and lets the tries go on.
 
@@ -24,3 +24,5 @@ The controller must also be able to run a command in that pod.
 The script gives both orders itself, in the controller's pod and with its login.
 As soon as the notice is there, it holds the agent program of the controller, because the controller could otherwise act by itself.
 When a new pod comes before that, the result is UNKNOWN.
+The daemon sends no notice to a controller that is held, so a second one waits until then.
+So after the last reading of the agent, the script lets the controller go on, and reads the notices only when the daemon has had time to send one that waited.
