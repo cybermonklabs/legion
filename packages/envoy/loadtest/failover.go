@@ -490,6 +490,9 @@ func (r *failoverRun) drive(ctx context.Context, load []string) {
 		}
 	}
 	r.record.Load.Ended = time.Now().UTC()
+	if !r.record.Times.Started.IsZero() {
+		r.readWindowEnd(ctx)
+	}
 	if err != nil {
 		r.record.Load.Error = err.Error()
 	}
@@ -499,6 +502,22 @@ func (r *failoverRun) drive(ctx context.Context, load []string) {
 		r.later.wg.Wait()
 		r.record.Later = joinFailures(r.record.Later, r.later.failures(r.record.Load.Window.End))
 		r.later.findReturns(r.record.Times.Servers)
+	}
+}
+
+func (r *failoverRun) readWindowEnd(ctx context.Context) {
+	for _, path := range []struct {
+		at    *pgx.ConnConfig
+		times *databaseTimes
+	}{{r.direct, &r.record.Times.Direct}, {r.proxied, &r.record.Times.Proxied}} {
+		one, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.probeTimeout)
+		server, err := readDatabaseServer(one, path.at)
+		cancel()
+		if err != nil {
+			path.times.WindowEndError = err.Error()
+			continue
+		}
+		path.times.WindowEnd = &server
 	}
 }
 
@@ -555,7 +574,11 @@ func (r *failoverRun) failOver(run context.Context, loadEnded <-chan error, lead
 	if err != nil {
 		return &cutShort{why: "the database refused a connection before the failover", err: err}
 	}
-	cfg := probeConfig{direct: r.direct, proxied: r.proxied, before: before, servers: r.servers, issues: r.issues, token: r.token,
+	behindProxy, err := readDatabaseServer(ctx, r.proxied)
+	if err != nil {
+		return &cutShort{why: "the database refused a connection through the Auth Proxy before the failover", err: err}
+	}
+	cfg := probeConfig{direct: r.direct, proxied: r.proxied, before: before, behindProxy: behindProxy, servers: r.servers, issues: r.issues, token: r.token,
 		every: r.probeEvery, writeEvery: r.writeProbeEvery, timeout: r.probeTimeout, journal: r.journal, markerPrefix: newMarkerNonce(), written: &atomic.Int64{}}
 	schedule := r.record.Load.Schedule
 	if schedule != nil {

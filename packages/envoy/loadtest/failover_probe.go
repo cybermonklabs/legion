@@ -80,9 +80,22 @@ func eachTick(ctx context.Context, wg *sync.WaitGroup, every time.Duration, atte
 	})
 }
 
+const (
+	directDatabase  = "the database at its own address"
+	proxiedDatabase = "the database through the Auth Proxy"
+
+	// One operation of Cloud SQL can start PostgreSQL twice: where it did, the starts were 28 s apart.
+	failoverSecondStart = time.Minute
+)
+
 type databaseServer struct {
-	Started  time.Time `json:"started"`
-	Database string    `json:"database"`
+	Read              time.Time `json:"read"`
+	Started           time.Time `json:"started"`
+	InRecovery        bool      `json:"in_recovery"`
+	Database          string    `json:"database"`
+	SynchronousCommit string    `json:"synchronous_commit"`
+	SystemIdentifier  string    `json:"system_identifier"`
+	Address           string    `json:"address"`
 }
 
 func readDatabaseServer(ctx context.Context, cfg *pgx.ConnConfig) (databaseServer, error) {
@@ -92,7 +105,9 @@ func readDatabaseServer(ctx context.Context, cfg *pgx.ConnConfig) (databaseServe
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	var s databaseServer
-	err = conn.QueryRow(ctx, `select pg_postmaster_start_time(), current_database()`).Scan(&s.Started, &s.Database)
+	err = conn.QueryRow(ctx, `select pg_postmaster_start_time(), pg_is_in_recovery(), current_database(), current_setting('synchronous_commit'), system_identifier::text, host(inet_server_addr())
+		from pg_control_system()`).Scan(&s.Started, &s.InRecovery, &s.Database, &s.SynchronousCommit, &s.SystemIdentifier, &s.Address)
+	s.Read, s.Started = time.Now().UTC(), s.Started.UTC()
 	return s, err
 }
 
@@ -123,6 +138,7 @@ type probeConfig struct {
 	direct       *pgx.ConnConfig
 	proxied      *pgx.ConnConfig
 	before       databaseServer
+	behindProxy  databaseServer
 	servers      []webServer
 	issues       []string
 	token        string
@@ -134,12 +150,38 @@ type probeConfig struct {
 	written      *atomic.Int64
 }
 
+type databaseStart struct {
+	Started  time.Time `json:"started"`
+	Answered time.Time `json:"first_answered"`
+	Asked    time.Time `json:"last_asked"`
+}
+
+func joinStarts(starts []databaseStart, more ...databaseStart) []databaseStart {
+	for _, s := range more {
+		i := slices.IndexFunc(starts, func(o databaseStart) bool { return o.Started.Equal(s.Started) })
+		if i < 0 {
+			starts = append(starts, s)
+			continue
+		}
+		o := &starts[i]
+		if s.Answered.Before(o.Answered) {
+			o.Answered = s.Answered
+		}
+		if s.Asked.After(o.Asked) {
+			o.Asked = s.Asked
+		}
+	}
+	return starts
+}
+
 type databaseWatch struct {
 	mu       sync.Mutex
 	without  []failoverProbe
 	accepted *failoverProbe
 	firstNew *time.Time
-	starts   []time.Time
+	starts   []databaseStart
+
+	before, firstGood *databaseServer
 }
 
 func (d *databaseWatch) add(sent, answered time.Time, before, server databaseServer, err error) {
@@ -155,20 +197,18 @@ func (d *databaseWatch) add(sent, answered time.Time, before, server databaseSer
 		return
 	}
 	if d.accepted == nil || probe.Sent.Before(d.accepted.Sent) {
-		d.accepted = &probe
+		d.accepted, d.firstGood = &probe, &server
 	}
 	if d.firstNew == nil || probe.Answered.Before(*d.firstNew) {
 		d.firstNew = &probe.Answered
 	}
-	if !slices.ContainsFunc(d.starts, server.Started.Equal) {
-		d.starts = append(d.starts, server.Started.UTC())
-	}
+	d.starts = joinStarts(d.starts, databaseStart{Started: server.Started.UTC(), Answered: probe.Answered, Asked: probe.Sent})
 }
 
 func (d *databaseWatch) times() databaseTimes {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	t := databaseTimes{Accepted: d.accepted, FirstNew: d.firstNew, Starts: slices.Clone(d.starts)}
+	t := databaseTimes{Accepted: d.accepted, FirstNew: d.firstNew, Starts: slices.Clone(d.starts), Before: d.before, FirstGood: d.firstGood}
 	old := time.Time{}
 	for _, probe := range d.without {
 		if probe.OK {
@@ -220,7 +260,7 @@ type failoverProbes struct {
 
 func startFailoverProbes(ctx context.Context, cfg probeConfig) *failoverProbes {
 	ctx, stop := context.WithCancel(ctx)
-	p := &failoverProbes{direct: &databaseWatch{}, proxied: &databaseWatch{}, stop: stop}
+	p := &failoverProbes{direct: &databaseWatch{before: &cfg.before}, proxied: &databaseWatch{before: &cfg.behindProxy}, stop: stop}
 	bounded := func(attempt func(context.Context, time.Time)) func(time.Time) {
 		return func(sent time.Time) {
 			one, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.timeout)
@@ -282,8 +322,17 @@ func (p *failoverProbes) databaseFailures(from, until time.Time) []laterFailure 
 	if recovered := p.ended.Add(failoverLimit); !p.ended.IsZero() && recovered.Before(from) {
 		from = recovered
 	}
-	return slices.Concat(failuresOf("the database at its own address", p.direct.without, from, until),
-		failuresOf("the database through the Auth Proxy", p.proxied.without, from, until))
+	times := failoverTimes{Direct: p.direct.times(), Proxied: p.proxied.times()}
+	second := times.secondStart()
+	recovered := func(path databaseTimes) time.Time {
+		for _, s := range path.Starts {
+			if second != nil && !p.ended.IsZero() && s.Started.Equal(second.Started) && s.Answered.After(from) {
+				return s.Answered
+			}
+		}
+		return from
+	}
+	return slices.Concat(failuresOf(directDatabase, p.direct.without, recovered(times.Direct), until), failuresOf(proxiedDatabase, p.proxied.without, recovered(times.Proxied), until))
 }
 
 func (p *failoverProbes) failures(until time.Time) []laterFailure {
@@ -361,10 +410,17 @@ func (t failoverTimes) end() (end failoverEnd, known bool) {
 	return end, known
 }
 
-func (t failoverTimes) starts() []time.Time {
-	starts := slices.Concat(t.Direct.Starts, t.Proxied.Starts)
-	slices.SortFunc(starts, time.Time.Compare)
-	return slices.CompactFunc(starts, time.Time.Equal)
+func (t failoverTimes) starts() []databaseStart {
+	starts := joinStarts(slices.Clone(t.Direct.Starts), t.Proxied.Starts...)
+	slices.SortFunc(starts, func(a, b databaseStart) int { return a.Started.Compare(b.Started) })
+	return starts
+}
+
+func (t failoverTimes) secondStart() *databaseStart {
+	if starts := t.starts(); len(starts) > 1 && starts[1].Started.Sub(starts[0].Started) <= failoverSecondStart {
+		return &starts[1]
+	}
+	return nil
 }
 
 func (t failoverTimes) lost() time.Time {
@@ -375,12 +431,26 @@ func (t failoverTimes) lost() time.Time {
 }
 
 type databaseTimes struct {
-	Refused     *time.Time     `json:"refused"`
-	LastWithout *time.Time     `json:"last_without"`
-	LastOld     *time.Time     `json:"old_server_last_asked"`
-	Accepted    *failoverProbe `json:"accepted"`
-	FirstNew    *time.Time     `json:"new_server_first_answered"`
-	Starts      []time.Time    `json:"server_starts"`
+	Refused     *time.Time      `json:"refused"`
+	LastWithout *time.Time      `json:"last_without"`
+	LastOld     *time.Time      `json:"old_server_last_asked"`
+	Accepted    *failoverProbe  `json:"accepted"`
+	FirstNew    *time.Time      `json:"new_server_first_answered"`
+	Starts      []databaseStart `json:"server_starts"`
+
+	Before         *databaseServer `json:"before"`
+	FirstGood      *databaseServer `json:"first_good"`
+	WindowEnd      *databaseServer `json:"window_end"`
+	WindowEndError string          `json:"window_end_error,omitempty"`
+}
+
+type databasePath struct {
+	name string
+	databaseTimes
+}
+
+func (t failoverTimes) paths() []databasePath {
+	return []databasePath{{directDatabase, t.Direct}, {proxiedDatabase, t.Proxied}}
 }
 
 type failoverTimes struct {
