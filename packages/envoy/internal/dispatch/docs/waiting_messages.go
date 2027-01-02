@@ -30,26 +30,27 @@ type guardedPart struct {
 }
 
 type messageAccounting struct {
-	mu          sync.Mutex
-	waiting     []*waitingMessage
-	judged      *messageSize
-	shown       int
-	origin      any
-	pageApplies *sync.Map
-	checked     bool
-	applied     []waitingMessage
-	floor       int
-	last        int
-	content     int
-	valid       bool
-	known       bool
-	growth      int64
-	landing     *landingAccounting
-	losses      landingLosses
-	pending     *crdt.IDSet
-	unmeasured  bool
-	shrank      bool
-	freed       bool
+	mu           sync.Mutex
+	waiting      []*waitingMessage
+	judged       *messageSize
+	shown        int
+	origin       any
+	pageApplies  *sync.Map
+	checked      bool
+	applied      []waitingMessage
+	floor        int
+	last         int
+	content      int
+	valid        bool
+	known        bool
+	growth       int64
+	landing      *landingAccounting
+	losses       landingLosses
+	pending      *crdt.IDSet
+	unmeasured   bool
+	stepMeasured int
+	shrank       bool
+	freed        bool
 }
 
 type landingAccounting struct {

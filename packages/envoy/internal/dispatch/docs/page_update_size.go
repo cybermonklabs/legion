@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -16,6 +17,7 @@ const (
 	maxRepeatedInsertBytes = 12 << 20
 	maxTypedInsertBytes    = 1 << 10
 	typingHeadroomBytes    = 64 << 10
+	maxStepMeasuredBytes   = 8 * pmdoc.MaxDocumentBytes
 )
 
 const recordNewMessageFacts = true
@@ -213,8 +215,8 @@ type deletionMeasurement struct {
 }
 
 type beforeDeletion struct {
-	text    *measuredText
-	changed noteScratch
+	blocks map[crdt.SharedType]int
+	byItem bool
 }
 
 type arrivingDeletion struct{}
@@ -270,42 +272,78 @@ func (r *roomRendering) measuredBefore() *measuredText {
 	return m
 }
 
-func (r *roomRendering) beforeDeletion(view *crdt.ApplyView, _ crdt.DeleteStep) any {
-	var changed noteScratch
-	inFragment := false
+func (r *roomRendering) beforeDeletion(view *crdt.ApplyView, step crdt.DeleteStep) any {
+	if step.Index == 0 {
+		r.messages.stepMeasured = 0
+	}
+	if r.messages.stepMeasured >= maxStepMeasuredBytes {
+		return beforeDeletion{byItem: true}
+	}
+	blocks := make(map[crdt.SharedType]int)
+	var scratch noteScratch
 	view.EachStepItem(func(item crdt.DeletedItem) bool {
 		if item.Parent == nil {
 			return true
 		}
-		block, under := changed.topLevelBlock(r.fragment, item.Parent)
-		if !under {
-			return true
+		block, under := scratch.topLevelBlock(r.fragment, item.Parent)
+		if block == nil {
+			block = item.Type
 		}
-		inFragment = true
-		if block != nil {
-			if changed.changed == nil {
-				changed.changed = make(map[crdt.SharedType]struct{})
-			}
-			changed.changed[block] = struct{}{}
+		if under && block != nil {
+			blocks[block] = 0
 		}
 		return true
 	})
-	if !inFragment {
-		return beforeDeletion{}
+	for block := range blocks {
+		blocks[block] = r.stepBlockBytes(view, block)
 	}
-	before, read := r.measuredBefore().after(view, r.fragment, nil)
-	r.paths.limitBlocks.Add(uint64(read))
-	return beforeDeletion{text: before, changed: changed}
+	return beforeDeletion{blocks: blocks}
 }
 
 func (r *roomRendering) afterDeletion(view *crdt.ApplyView, step crdt.DeleteStep) any {
-	before := step.Facts.(beforeDeletion)
-	if before.text == nil {
-		return deletionMeasurement{}
+	before, growth := step.Facts.(beforeDeletion), 0
+	if before.byItem {
+		var scratch noteScratch
+		view.EachStepItem(func(item crdt.DeletedItem) bool {
+			growth -= r.shownItemBytes(&scratch, item.Parent, item.Key, item.Content, item.Type)
+			return true
+		})
 	}
-	after, read := before.text.afterChanges(view, r.fragment, nil, &before.changed)
-	r.paths.limitBlocks.Add(uint64(read))
-	return deletionMeasurement{growth: int64(after.size - before.text.size)}
+	for block, size := range before.blocks {
+		growth += r.stepBlockBytes(view, block) - size
+	}
+	return deletionMeasurement{growth: int64(growth)}
+}
+
+func besideBlock(block ...*pmdoc.Node) *pmdoc.Node {
+	paragraph := func() *pmdoc.Node {
+		return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "x"}}}
+	}
+	return &pmdoc.Node{Type: "doc", Children: slices.Concat([]*pmdoc.Node{paragraph()}, block, []*pmdoc.Node{paragraph()})}
+}
+
+var besideBlockBytes = sync.OnceValue(func() int {
+	text, err := pmdoc.Render(besideBlock())
+	if err != nil {
+		panic(err)
+	}
+	return len(text)
+})
+
+func (r *roomRendering) stepBlockBytes(view *crdt.ApplyView, block crdt.SharedType) (size int) {
+	if view.Deleted(block) {
+		return 0
+	}
+	r.paths.limitBlocks.Add(1)
+	defer func() { r.messages.stepMeasured += size }()
+	if element, ok := block.(*crdt.YXmlElement); ok {
+		if tree, err := pmdoc.ReadBlockForRenderingInView(view, element); err == nil {
+			if text, err := pmdoc.Render(besideBlock(tree)); err == nil {
+				return len(text) - besideBlockBytes()
+			}
+		}
+	}
+	return brokenBytes(view, block)
 }
 
 func (r *roomRendering) judgeMessage(view *crdt.ApplyView, ids *crdt.IDSet, messages []*waitingMessage) error {

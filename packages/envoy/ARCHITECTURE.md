@@ -1124,6 +1124,8 @@ The six share one module, which pins their dependency versions, and one image; t
   Each row of a message holds all of its waiting deletions, so every row of a message that waits with deletions counts towards that limit too.
   The library runs no apply check for an update that only waits, so Dispatch sets a check of its own for it (`SetWaitingCheck`).
   Past the limit, nothing of the update is applied or stored: the page is answered 0, keeps it, and is asked again once space is free or the text has come.
+  What a waiting deletion takes from the text is measured on the top-level blocks that it touches, before and after it, so messages that land together cost what they delete from, and not the whole document each.
+  Past eight times the text limit of measured text in one transaction, the bytes of the deleted items stand for it.
   The nullable size columns permit old writers during a rolling release: a waiting message without size facts uses the previous release's size behavior when its insertions become ready, while schema and membership checks still apply.
   A capable build first deploys with new-message facts disabled; only after every earlier process is drained does a second build enable them.
   Both capable builds preserve and update existing facts, and rollback after activation stops at the capable build (`cmd/dispatch/README.md`, "Two builds at once").
