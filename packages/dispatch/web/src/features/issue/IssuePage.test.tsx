@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun
 import type {
   Agent,
   ApprovalGateLine,
+  Artifact,
   ArtifactReview,
   Ask,
   IssueAskRow,
@@ -26,6 +27,7 @@ import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
+import { documentRow } from "../../__tests__/document-rows";
 import {
   type FakeDocumentRuntime,
   type FakeEditor,
@@ -3870,6 +3872,43 @@ test("IssuePage opens a document at its current name when its slug kept an earli
     view.unmount();
     getArtifact.mockRestore();
     getArtifactText.mockRestore();
+    restore();
+  }
+});
+
+test("IssuePage opens a document that the issue's list leaves out, by its slug", async () => {
+  const retired: Artifact = {
+    created_at: "2026-09-09T01:00:00Z",
+    created_by: { id: "alice", kind: "user" },
+    id: "artifact-notes",
+    issue_key: "CORE-1",
+    project: "CORE",
+    kind: "doc",
+    name: "notes.md",
+    primary: false,
+    ref_key: "CORE-1/notes-md",
+    session_id: null,
+    slug: "notes-md",
+    versions: [],
+  };
+  const restore = stubIssuePage({ ...issue, artifact_count: 1 });
+  const byId = spyOn(api, "getArtifactWithVersions").mockResolvedValue(retired);
+  const asked: string[] = [];
+  answerRequests(
+    http.get("/api/v2/issues/CORE-1/artifacts", ({ request }) => {
+      asked.push(new URL(request.url).search);
+      return Response.json({ items: [documentRow(retired)], limit: 50, offset: 0, total: 1 });
+    })
+  );
+  const view = renderIssuePage("/issues/CORE-1/artifacts/notes-md");
+
+  try {
+    await screen.findByRole("heading", { name: "notes.md" });
+    expect(asked).toEqual(["?include_deleted=true&slug=notes-md"]);
+    expect(byId.mock.calls[0]).toEqual(["artifact-notes"]);
+  } finally {
+    view.unmount();
+    byId.mockRestore();
     restore();
   }
 });
