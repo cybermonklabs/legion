@@ -1361,6 +1361,7 @@ go_test(
         "legacy_move_outage_test.go",
         "legacy_move_record_gone_test.go",
         "legacy_move_refusal_test.go",
+        "legacy_move_release_live_test.go",
         "legacy_record_test.go",
         "legacy_subjects_route_test.go",
         "legion_agents_test.go",
