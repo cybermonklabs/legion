@@ -105,6 +105,9 @@ func (r *RoleReader) Holders(ctx context.Context) (HeldRoles, error) {
 	held := HeldRoles{Holders: map[string]string{}, Unreadable: map[string]struct{}{}}
 	for after := ""; ; {
 		page, err := r.page(ctx, after)
+		if err != nil && after != "" {
+			return held, nil
+		}
 		if err != nil {
 			return HeldRoles{}, err
 		}
