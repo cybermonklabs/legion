@@ -80,6 +80,8 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 				Reason: launcherwire.EndReasonCompleted, At: at, Compaction: true}}},
 		{"a state whose turn has asked the model nothing yet", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","turn":"turn-5","unasked":true}}}`,
 			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17", Turn: "turn-5", Unasked: true}}}},
+		{"a state that names the last turn told as one without a request", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","turn":"turn-6","lastUnasked":"turn-5"}}}`,
+			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17", Turn: "turn-6", LastUnasked: "turn-5"}}}},
 		{"the end of a turn that asked the model nothing", `{"type":"launcher_turn_ended","id":"end-5","generation":9,"session":"ses_1","end":{"turn":"turn-5","number":5,"reason":"completed","at":"2026-12-29T07:00:00Z","unasked":true}}`,
 			LauncherTurnEnded{ID: "end-5", Generation: 9, Session: "ses_1", End: LauncherTurnEnd{Turn: "turn-5", Number: 5,
 				Reason: launcherwire.EndReasonCompleted, At: at, Unasked: true}}},
