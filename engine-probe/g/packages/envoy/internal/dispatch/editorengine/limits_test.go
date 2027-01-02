@@ -26,6 +26,11 @@ const greedyCode = `
     "a list that grows": () => { const held = []; for (;;) held.push(Array(1000).fill(held.length)); },
     "a list of 800 MB": () => { list = []; while (list.length < 200000) list.push(Array(1000).fill(list.length)); return "800 MB"; },
     "how long the list is": () => list.length + "",
+    "a list that grows in a function called 20,000 times before": () => {
+      const grow = new Function("most", "const held = []; for (let at = 0; at < most; at++) held.push(Array(1000).fill(at)); return held.length;");
+      for (let at = 0; at < 20000; at++) grow(1);
+      return grow(Infinity) + "";
+    },
     "a list that doubles": () => { let held = [1, 2, 3, 4]; for (;;) held = held.concat(held); },
     "one parse that passes the limit": () => JSON.parse("[" + "{},".repeat(5592404) + "1]").length + "",
     "a parse whose garbage is gone before the answer": () => {
@@ -83,6 +88,7 @@ func TestEveryInstancePassesItsMemoryLimitAtOneTime(t *testing.T) {
 	// Not parallel: the engines of one process share the room of heaps.
 	for _, request := range []string{
 		"a list that grows",
+		"a list that grows in a function called 20,000 times before",
 		"a list that doubles",
 		"one parse that passes the limit",
 		"a parse whose garbage is gone before the answer",
