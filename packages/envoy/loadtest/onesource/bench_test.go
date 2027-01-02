@@ -409,8 +409,13 @@ func rowFor(table string) onesource.Write {
 
 func lightRow(t *testing.T, bench *onesource.Bench) onesource.Taken {
 	t.Helper()
+	return rowTaken(t, bench, "light")
+}
+
+func rowTaken(t *testing.T, bench *onesource.Bench, table string) onesource.Taken {
+	t.Helper()
 	ctx := context.Background()
-	write := rowFor("light")
+	write := rowFor(table)
 	calls, err := write.Make(ctx, nil, 3)
 	if err != nil {
 		t.Fatal(err)
@@ -765,15 +770,40 @@ func TestAWriteNamesTheStatementThatReadsWithinItsTrigger(t *testing.T) {
 	if err := bench.DB.QueryRow(ctx, `select (pg_relation_size('notes') / current_setting('block_size')::int)::float8`).Scan(&pages); err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, bench.DB, `create table public.inner_read (id int)`)
-	mustExec(t, bench.DB, `create trigger at_once after insert on inner_read for each row execute function read_all()`)
-	items := written(t, bench, &onesource.Shop{Session: "s"}, rowFor("light"), rowFor("heavy"), rowFor("inner_read"))
-	if len(items) != 3 || len(items[0].Takes.Within) != 0 || len(items[1].Takes.Within) != 0 || len(items[2].Takes.Within) != 1 {
-		t.Fatalf("within a plain row run %v, within one whose trigger waits for the end %v, within one whose trigger reads at once %v", items[0].Takes.Within, items[1].Takes.Within, items[2].Takes.Within)
+	mustExec(t, bench.DB, `create table public.inner_read (id int); create table public.small (id int); insert into small values (1)`)
+	mustExec(t, bench.DB, `create function public.read_at_once() returns trigger language plpgsql as $$ begin perform max(filler) from notes; perform max(id) from small; return null; end $$`)
+	mustExec(t, bench.DB, `create trigger at_once after insert on inner_read for each row execute function read_at_once()`)
+	if err := onesource.KeepSets(ctx, bench.DB); err != nil {
+		t.Fatal(err)
 	}
-	for _, inner := range items[2].Takes.Within {
-		if inner.Said != "select notes" || inner.Pages < pages || inner.Pages > items[2].Pages {
-			t.Errorf("the statement of the trigger is %+v; want the %v pages of the notes and no more than the %v of the whole write", inner, pages, items[2].Pages)
+	turns, err := bench.Writes(ctx, &onesource.Shop{Session: "s"}, []onesource.Write{rowFor("light"), rowFor("heavy"), rowFor("inner_read")}, onesource.Item{Item: "a place", Largest: true}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := bench.Measure(ctx, turns, onesource.Pass{Sets: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 3 || len(items[0].Takes.Within) != 0 || len(items[1].Takes.Within) != 0 || len(items[2].Sets) != 3 {
+		t.Fatalf("within a plain row run %v, within one whose trigger waits for the end %v; with %d sets", items[0].Takes.Within, items[1].Takes.Within, len(items[2].Sets))
+	}
+	for name, one := range map[string]struct {
+		taken *onesource.Taken
+		said  onesource.Word
+		whole float64
+	}{
+		"all runs":         {items[2].Takes, "select notes", items[2].Pages},
+		"the first set":    {items[2].Sets[1].Takes, "select notes", items[2].Sets[1].Pages},
+		"the third set":    {items[2].Sets[3].Takes, "select notes", items[2].Sets[3].Pages},
+		"runs in one pass": {new(rowTaken(t, bench, "inner_read")), "", 1.5 * pages},
+	} {
+		if len(one.taken.Within) != 1 {
+			t.Errorf("%s: within the row whose trigger reads two tables at once run %v; want the one that reads much", name, one.taken.Within)
+		}
+		for id, inner := range one.taken.Within {
+			if _, sent := one.taken.Calls[id]; sent || inner.Said != one.said || inner.Pages < pages || inner.Pages > one.whole {
+				t.Errorf("%s: the statement of the trigger is %+v, sent by the server: %v; want %q with the %v pages of the notes and no more than %v", name, inner, sent, one.said, pages, one.whole)
+			}
 		}
 	}
 }

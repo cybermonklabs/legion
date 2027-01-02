@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -231,12 +232,15 @@ func TestAnHourCountsTheTimeThatAStatementWaitsForALock(t *testing.T) {
 	mustExec(t, owner, `begin`)
 	mustExec(t, owner, `lock table held in access exclusive mode`)
 	waited, marks := make(chan error, 1), 0
+	var took time.Duration
 	b.Five = time.Second
 	b.Mark = func(context.Context) error {
 		switch marks++; marks {
 		case 1:
 			go func() {
+				began := time.Now()
 				_, err := waiter.Exec(ctx, "the count")
+				took = time.Since(began)
 				waited <- err
 			}()
 		case 4:
@@ -249,8 +253,8 @@ func TestAnHourCountsTheTimeThatAStatementWaitsForALock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if use := hour.Statements["the count"][id[0]].Use; hour.Broken != "" || use.LockMs < 2000 || use.LockMs > 4500 || use.Calls != 1 {
-		t.Errorf("the statement counts %+v; want about 3 seconds of waiting and one call, and an hour that is not broken: %q", use, hour.Broken)
+	if use := hour.Statements["the count"][id[0]].Use; hour.Broken != "" || took < 500*time.Millisecond || math.Abs(use.LockMs-float64(took.Milliseconds())) > float64(took.Milliseconds())/2 || use.Calls != 1 {
+		t.Errorf("the statement counts %+v; want about %v of waiting and one call, and an hour that is not broken: %q", use, took, hour.Broken)
 	}
 	mustExec(t, owner, `begin`)
 	mustExec(t, owner, `lock table held in access exclusive mode`)

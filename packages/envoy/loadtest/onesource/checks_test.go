@@ -748,6 +748,21 @@ func TestTheCommandHandsItsInputsToTheRun(t *testing.T) {
 	}
 }
 
+func TestTheCommandHandsItsInputsToTheMeasuring(t *testing.T) {
+	t.Parallel()
+	environment := filepath.Join(t.TempDir(), "environment")
+	if err := os.WriteFile(environment, []byte("DISPATCH_AGENT_TOKEN=a-token\nDISPATCH_FILE_SEARCH=off"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := onesource.StationOf("-environment-file", environment, "-server", "original=a-file", "-runs", "31", "-idle", "66s", "-calm-within", "16m", "-answers-stay", "14h", "-lists-may-lack-rows")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Runs != 31 || got.Idle != 66*time.Second || got.Calm != 16*time.Minute || got.Stay != 14*time.Hour || !got.Lacking || got.Agent != "a-token" || got.Program(onesource.Original) != "a-file" {
+		t.Errorf("the measuring runs each item %d times, watches the server for %v, waits %v for a calm machine, lets the answers stay %v, and leaves out a list without a row: %v", got.Runs, got.Idle, got.Calm, got.Stay, got.Lacking)
+	}
+}
+
 func TestOnMaskedClonesOnlyATrialTakesWhatATrialNeeds(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{

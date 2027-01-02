@@ -1025,10 +1025,14 @@ func TestTheDatabaseIsThereAgainOnceItsServerIsAnotherOne(t *testing.T) {
 	if err := c.Anew(t.Context()); err == nil || strings.Contains(err.Error(), "a-planted-word") {
 		t.Errorf("the machine keeps the files of the database in memory, and the start says %v", err)
 	}
+	serves()
+	if err := os.Remove(filepath.Join(c.dir, "keeps")); err != nil {
+		t.Fatal(err)
+	}
 	ctx, stop := context.WithTimeout(t.Context(), 2*time.Second)
 	defer stop()
-	if err := c.Anew(ctx); err == nil {
-		t.Error("the old server counts as a new start of the database")
+	if err := c.Anew(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("no other server of the database comes, and the start says %v; want it to wait", err)
 	}
 }
 

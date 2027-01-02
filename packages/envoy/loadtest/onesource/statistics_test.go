@@ -291,6 +291,7 @@ func TestAPlanIsAskedForWithTheStatisticsOfTheStart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	bench, _ := opened(t, 0)
+	mustExec(t, bench.DB, `alter table public.notes set (autovacuum_enabled = off)`)
 	mustExec(t, bench.DB, `create extension if not exists pg_stat_statements; create index notes_by_holder on public.notes (holder)`)
 	if err := onesource.KeepStart(ctx, bench.DB); err != nil {
 		t.Fatal(err)

@@ -789,6 +789,16 @@ type fromAnotherRun struct {
 	*world
 	firsts []*onesource.Half
 	reads  int
+	after  string
+}
+
+func (f *fromAnotherRun) Write(ctx context.Context, record onesource.Record) error {
+	err := f.world.Write(ctx, record)
+	if _, ended := record[1].Steps[f.after]; ended {
+		f.after = ""
+		panic(died{})
+	}
+	return err
 }
 
 func (f *fromAnotherRun) Read(ctx context.Context) (onesource.Record, error) {
@@ -857,27 +867,33 @@ func TestASecondHalfThatStartsAgainAfterTheOtherOneEndedStillComparesWithIt(t *t
 	options.Half, options.Apart = 1, true
 	one.passes(t, options)
 	options.Half = 2
-	w := newWorld()
-	w.dies = "drop"
-	f := &fromAnotherRun{world: w, firsts: []*onesource.Half{one.kept[0]}}
-	options.Pause = func(_ context.Context, long time.Duration) error {
-		w.now = w.now.Add(long)
-		return nil
-	}
-	starts := func() (err error, lost bool) {
-		defer func() {
-			if e := recover(); e != nil {
-				_, lost = e.(died)
-			}
-		}()
-		clock := func() time.Time { return w.now }
-		return onesource.Run(t.Context(), onesource.NewLog(io.Discard, clock), w, f, clock, options), false
-	}
-	if _, lost := starts(); !lost {
-		t.Fatal("the pod stands")
-	}
-	if err, lost := starts(); err != nil || lost || !w.result().PartTwoPassed || w.result().PartTwo[0].Original != one.kept[0].Loads["original-1"].Numbers[0].Value {
-		t.Errorf("the second start ends with %v, lost %v; want the hours of the first half", err, lost)
+	for name, dies := range map[string]fromAnotherRun{
+		"in part 3":                     {world: &world{dies: "drop"}},
+		"before part 2 is judged":       {world: &world{}, after: "the end of the first half"},
+		"after the items of this build": {world: &world{}, after: "the items of the first half"},
+	} {
+		w := newWorld()
+		w.dies = dies.dies
+		f := &fromAnotherRun{world: w, firsts: []*onesource.Half{one.kept[0]}, after: dies.after}
+		options.Pause = func(_ context.Context, long time.Duration) error {
+			w.now = w.now.Add(long)
+			return nil
+		}
+		starts := func() (err error, lost bool) {
+			defer func() {
+				if e := recover(); e != nil {
+					_, lost = e.(died)
+				}
+			}()
+			clock := func() time.Time { return w.now }
+			return onesource.Run(t.Context(), onesource.NewLog(io.Discard, clock), w, f, clock, options), false
+		}
+		if _, lost := starts(); !lost {
+			t.Fatalf("%s: the pod stands", name)
+		}
+		if err, lost := starts(); err != nil || lost || !w.result().PartTwoPassed || w.result().PartTwo[0].Original != one.kept[0].Loads["original-1"].Numbers[0].Value {
+			t.Errorf("a pod that dies %s: the second start ends with %v, lost %v; want the hours of the first half", name, err, lost)
+		}
 	}
 }
 
@@ -2636,23 +2652,26 @@ func TestFamiliesWithoutARequestThatAreSlowerTogetherAreNoChance(t *testing.T) {
 		head            []float64
 		exit            int
 		longer, shorter int
+		pages           float64
+		more            int
 	}{
-		{"none differs", same, 0, 0, 0},
-		{"none differs, beside a family with requests whose limit both builds miss", same, 0, 0, 0},
-		{"six of eight take over a tenth longer", []float64{1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1, 1}, 0, 6, 0},
-		{"seven of eight do", []float64{1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1}, onesource.NotJudged, 7, 0},
-		{"seven do and one takes over a tenth less", []float64{1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 0.8}, 0, 7, 1},
-		{"one takes over 5 ms longer", []float64{9, 1, 1, 1, 1, 1, 1, 1}, onesource.PartFailed, 1, 0},
+		{"none differs", same, 0, 0, 0, 1, 0},
+		{"none differs, beside a family with requests whose limit both builds miss", same, 0, 0, 0, 1, 0},
+		{"six of eight take over a tenth longer", []float64{1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1, 1}, 0, 6, 0, 1, 0},
+		{"seven of eight do", []float64{1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1}, onesource.NotJudged, 7, 0, 1, 0},
+		{"seven do and one takes over a tenth less", []float64{1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 0.8}, 0, 7, 1, 1, 0},
+		{"one takes over 5 ms longer", []float64{9, 1, 1, 1, 1, 1, 1, 1}, onesource.PartFailed, 1, 0, 1, 0},
+		{"each reads a fifth more pages", same, onesource.PartFailed, 0, 0, 1.2, 8},
 	} {
 		w := newWorld()
-		w.rare = map[onesource.Build][]float64{onesource.Original: same, onesource.Graph: c.head}
+		w.rare, w.rarePages = map[onesource.Build][]float64{onesource.Original: same, onesource.Graph: c.head}, map[onesource.Build]float64{onesource.Graph: c.pages}
 		if strings.Contains(c.name, "both builds miss") {
 			for _, hour := range []string{"original-1", "original-2", "original-3", "graph-1", "graph-2", "graph-3"} {
 				w.loads[hour] = 400
 			}
 		}
 		out := w.passes(t, usual())
-		want := fmt.Sprintf(`"families":8,"over_a_tenth_longer":%d,"over_a_tenth_shorter":%d,"over_a_tenth_more_pages":0,"chance":%v`, c.longer, c.shorter, c.exit != onesource.NotJudged)
+		want := fmt.Sprintf(`"families":8,"over_a_tenth_longer":%d,"over_a_tenth_shorter":%d,"over_a_tenth_more_pages":%d,"chance":%v`, c.longer, c.shorter, c.more, c.exit != onesource.NotJudged)
 		if said := strings.Join(w.result().NotPassed, "; "); w.exit != c.exit || !strings.Contains(out, want) || strings.Contains(said, "it is no chance") != (c.exit == onesource.NotJudged) || w.result().PartTwoPassed != (c.exit == 0) {
 			t.Errorf("%s: it ends with %d because of %q, and the log lacks %s; want %d", c.name, w.exit, said, want, c.exit)
 		}
