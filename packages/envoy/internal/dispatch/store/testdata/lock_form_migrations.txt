@@ -82,3 +82,4 @@
 20270101230812_events_delivery_columns_gone.up.sql
 20270101230813_drop_event_delivery_rollout.up.sql
 20270102033000_github_repository_decision.up.sql
+20270102040756_search_write_tables_closed.up.sql
