@@ -320,7 +320,8 @@ var queriesThatHumaRefuses = []struct {
 
 // TestAQueryIsRefusedBeforeItsKeyIsRead sends a write with a body and one without, whose queries Huma
 // refuses, under a key that holds an answer, under a text that is no key and in a new invocation. Each is
-// refused in the words of the request without a key, beside the steps of its invocation, of which none ran.
+// refused in the words of the request without a key. An invocation counts only with a key, and its steps,
+// of which none ran, stand beside those words.
 func TestAQueryIsRefusedBeforeItsKeyIsRead(t *testing.T) {
 	t.Parallel()
 	bodies := map[string]string{http.MethodPatch: `{"text":"short"}`, http.MethodDelete: ""}
@@ -348,7 +349,8 @@ func TestAQueryIsRefusedBeforeItsKeyIsRead(t *testing.T) {
 				why = fmt.Sprintf("%s ?%s with %s", method, refused.query, why)
 				response := sendKept(t.Context(), served.server, method, target+"?"+refused.query, body, headers...)
 				remarkAnswered(t, why, response, http.StatusBadRequest, codeOf(refused.code.Name()), false)
-				said, steps := strings.Replace(response.Body.String(), `,"invocation_steps":[]`, "", 1), slices.Contains(headers, contracts.DispatchInvocationIDHeader)
+				said := strings.Replace(response.Body.String(), `,"invocation_steps":[]`, "", 1)
+				steps := slices.Contains(headers, contracts.DispatchInvocationIDHeader) && slices.Contains(headers, contracts.IdempotencyKeyHeader)
 				if said != unkeyed.Body.String() || steps != (said != response.Body.String()) || response.Header().Get("Content-Type") != unkeyed.Header().Get("Content-Type") {
 					t.Errorf("%s: answered %s %s, want what the request without a key is answered, %s %s, and the steps of its invocation: %t", why,
 						response.Header().Get("Content-Type"), response.Body, unkeyed.Header().Get("Content-Type"), unkeyed.Body, steps)
