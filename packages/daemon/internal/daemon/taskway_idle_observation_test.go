@@ -133,14 +133,14 @@ func newIdleTaskRig(t *testing.T, previous bool) *idleTaskRig {
 	return &idleTaskRig{t: t, st: st, r: r, w: w, registry: registry, runs: runs, worker: worker, machine: machine, conn: conn, launch: launch, passes: passes, idles: idles}
 }
 
-func (r *idleTaskRig) passWhileWorking(delivery string) {
+func (r *idleTaskRig) passWhileWorking() {
 	r.t.Helper()
-	if row := r.passInTurn(delivery); row.Session != "" || row.ProcessGeneration != 0 {
+	if row := r.passInTurn(); row.Session != "" || row.ProcessGeneration != 0 {
 		r.t.Fatalf("working pass bound the launch: %+v", row)
 	}
 }
 
-func (r *idleTaskRig) passInTurn(delivery string) store.SavedTaskLaunch {
+func (r *idleTaskRig) passInTurn() store.SavedTaskLaunch {
 	r.t.Helper()
 	if err := r.machine.Handle(r.t.Context(), supervise.StreamTurnStart{Claim: r.worker}); err != nil {
 		r.t.Fatal(err)
@@ -185,7 +185,7 @@ func (r *idleTaskRig) wantBoundAfterTurn() {
 func TestATaskMadeCurrentDuringAnAgentTurnBindsAtTheIdleObservation(t *testing.T) {
 	t.Parallel()
 	r := newIdleTaskRig(t, true)
-	r.passWhileWorking("")
+	r.passWhileWorking()
 	if err := r.machine.Handle(t.Context(), supervise.StreamTurnEnd{Claim: r.worker}); err != nil {
 		t.Fatal(err)
 	}
@@ -194,18 +194,15 @@ func TestATaskMadeCurrentDuringAnAgentTurnBindsAtTheIdleObservation(t *testing.T
 
 // TestATaskMadeCurrentDuringTheTurnOfTheTaskBeforeItBindsOnceThatOneEnded: an agent works on a task
 // that names its launch when its next task becomes current, and reports the task it works on. The turn
-// ends and the prompt's result comes, in either order, and nothing else happens on the issue. The claim
-// reports idle once, and the next task is bound to the agent.
+// ends, and nothing else happens on the issue. The claim reports idle once, and the next task is bound to the agent.
 func TestATaskMadeCurrentDuringTheTurnOfTheTaskBeforeItBindsOnceThatOneEnded(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name               string
-		agentRun, endFirst bool
+		name     string
+		agentRun bool
 	}{
-		{"the turn ends, then its result", false, true},
-		{"the result comes first", false, false},
-		{"an agent run: the turn ends, then its result", true, true},
-		{"an agent run: the result comes first", true, false},
+		{"a process with no ordered run", false},
+		{"an agent run", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -223,22 +220,13 @@ func TestATaskMadeCurrentDuringTheTurnOfTheTaskBeforeItBindsOnceThatOneEnded(t *
 					t.Fatalf("%T: %v", ev, err)
 				}
 			}
-			r.passWhileWorking(before.BindingID)
+			r.passWhileWorking()
 			if c := r.machine.Claim(); c.State != supervise.StateWorking {
-				t.Fatalf("the agent is %s, want it at work on the task before",
-					c.State)
+				t.Fatalf("the agent is %s, want it at work on the task before", c.State)
 			}
 			r.report(before)
 
-			ends := []supervise.Event{
-				supervise.StreamTurnEnd{Claim: r.worker},
-			}
-			if row.endFirst {
-				ends[0], ends[1] = ends[1], ends[0]
-			}
-			for _, end := range ends {
-				handle(end)
-			}
+			handle(supervise.StreamTurnEnd{Claim: r.worker})
 			if n := r.idles.Load(); n != 1 {
 				t.Fatalf("the end of the task reported the claim idle %d times, want once", n)
 			}
@@ -264,7 +252,7 @@ func TestATaskMadeCurrentDuringTheTurnOfTheTaskBeforeItBindsOnceThatOneEnded(t *
 func TestANewAgentTurnBeforeTheTaskPassBindsInThatTurnAndStaysBoundAfterIt(t *testing.T) {
 	t.Parallel()
 	r := newIdleTaskRig(t, false)
-	row, c := r.passInTurn(""), r.machine.Claim()
+	row, c := r.passInTurn(), r.machine.Claim()
 	if c.State != supervise.StateWorking || row.Session != c.Session || row.ProcessGeneration != c.Generation {
 		t.Fatalf("the pass in the turn left launch %+v and claim %+v, want the launch bound to the agent that is in its turn", row, c)
 	}
@@ -277,7 +265,7 @@ func TestANewAgentTurnBeforeTheTaskPassBindsInThatTurnAndStaysBoundAfterIt(t *te
 func TestARestartThatFindsTheAgentTurnEndedBindsAtTheIdleObservation(t *testing.T) {
 	t.Parallel()
 	r := newIdleTaskRig(t, true)
-	r.passWhileWorking("")
+	r.passWhileWorking()
 	r.r.sup.stop()
 	restarted := newIssueRig(t)
 	restarted.sup.store, restarted.sup.deps.Store = r.st, r.st

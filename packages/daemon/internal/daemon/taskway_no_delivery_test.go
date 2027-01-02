@@ -55,7 +55,7 @@ func (c *commandTaskConfirmation) ConfirmTaskLaunch(ctx context.Context, issue, 
 	return word, nil
 }
 
-func TestAQueuedTaskOfAnAgentRunIsConsumedWithoutADelivery(t *testing.T) {
+func TestATaskOfAnAgentRunIsSavedOnceAndStartsAProcessOnlyAfterItsLastEnded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -84,7 +84,7 @@ func TestAQueuedTaskOfAnAgentRunIsConsumedWithoutADelivery(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					worker, machine, conn := readyExecutionWorker(t, r, life.Epoch, "command-worker")
+					worker, machine, _ := readyExecutionWorker(t, r, life.Epoch, "command-worker")
 					c := machine.Claim()
 					if ended {
 						r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
@@ -100,9 +100,6 @@ func TestAQueuedTaskOfAnAgentRunIsConsumedWithoutADelivery(t *testing.T) {
 						t.Fatal(err)
 					}
 					recordImportedQueuedStart(t, st, worker, claim.RoleImplementer, take.TeamRun)
-					if got := conn.Prompts(); len(got) != 0 {
-						t.Fatalf("the held fixture already sent %d prompts", len(got))
-					}
 					releaseHeld.Store(false)
 					registry := taskway.NewRegistry()
 					registry.Ordered(worker, taskway.Run{Generation: c.Generation, PodUID: "pod-1"})
@@ -122,16 +119,11 @@ func TestAQueuedTaskOfAnAgentRunIsConsumedWithoutADelivery(t *testing.T) {
 					if len(client.saved) != 1 {
 						t.Fatalf("Dispatch saved %d task texts, want one", len(client.saved))
 					}
-					_, found, err := st.ReadClaim(ctx, worker)
-					if err != nil || !found {
-						t.Fatalf("Dispatch saved %d task texts, want one",
-							len(client.saved))
-					}
-					if got := conn.Prompts(); len(got) != 0 {
-						t.Fatalf("the agent run received %d prompts", len(got))
+					if _, found, err := st.ReadClaim(ctx, worker); err != nil || !found {
+						t.Fatalf("read the claim of the agent run: found %t, %v", found, err)
 					}
 					if ended && machine.Claim().Generation <= c.Generation {
-						t.Fatal("consuming the queued task prevented its process from starting")
+						t.Fatal("the task of the ended process started no new one")
 					}
 				})
 			}

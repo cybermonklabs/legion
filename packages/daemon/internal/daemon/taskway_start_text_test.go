@@ -68,6 +68,25 @@ func newHeldWords(t *testing.T, issues []record.Issue, role claim.Role) *heldWor
 	r := newRetroOutboxRig(t, issues)
 	wireTheChecks(r)
 	w := &heldWords{retroOutboxRig: r, told: &storedMessages{}, logs: &syncBuffer{}, root: issues[len(issues)-1], role: role}
+	retroHolds := r.sup.deps.RetroAfterCloseHolds
+	r.sup.deps.RetroAfterCloseHolds = func(ctx context.Context, c supervise.Claim, start supervise.StartTask) (bool, error) {
+		if w.failCheck.Swap(false) {
+			return false, errors.New(checkFailure)
+		}
+		return retroHolds(ctx, c, start)
+	}
+	r.sup.deps.TaskText = func(_ context.Context, _ supervise.Claim, start supervise.StartTask) (string, error) {
+		if w.planText == nil {
+			return start.Task, nil
+		}
+		return w.planText(start.Task), nil
+	}
+	r.sup.deps.WorkingCopy = func(_ context.Context, _ supervise.Claim, text string) (string, error) {
+		if w.workspace == nil {
+			return text, nil
+		}
+		return w.workspace(text), nil
+	}
 	r.sup.deps.LiftStop = r.st.LiftClaimStop
 	r.runner.reportSender = w.told.send
 	r.runner.log = slog.New(slog.NewTextHandler(w.logs, nil))
@@ -871,9 +890,29 @@ func newArchitectAtRest(t *testing.T) *commandArchitect {
 
 func TestAStartWritesNoNewsItself(t *testing.T) {
 	t.Parallel()
-	r := newArchitectAtRest(t)
-	start := record.SuperviseRequest{Op: "start", Tree: r.root.Tree, Role: claim.RoleArchitect, Generation: r.root.Generation, News: true}
-	start.News, start.Entry, start.Task = false, 1, "Start the tree."
+	for _, tc := range []struct {
+		name  string
+		start record.SuperviseRequest
+	}{
+		{"a start of news", record.SuperviseRequest{News: true}},
+		{"the first start of an agent", record.SuperviseRequest{Entry: 1, Task: "Start the tree."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newArchitectAtRest(t)
+			r.owe(tc.start.Entry)
+			id := r.architectStart(tc.start)
+			r.run(id)
+			var kind string
+			var written bool
+			if err := r.pool.QueryRow(r.ctx, `select kind, first_publish is not null from outbox where id = $1`, id).Scan(&kind, &written); err != nil {
+				t.Fatalf("read what the start left: %v", err)
+			}
+			if kind != string(record.OutboxKindAgentMessage) || written || len(r.sent) != 0 {
+				t.Fatalf("the start left a %s with its text written %t, and %d messages are sent; want a message with no text yet", kind, written, len(r.sent))
+			}
+		})
+	}
 }
 
 func TestAStartOfNewsHearsAnApprovalUntilItsAgentIsReady(t *testing.T) {
