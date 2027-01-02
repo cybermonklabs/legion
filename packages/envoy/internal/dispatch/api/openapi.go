@@ -79,7 +79,8 @@ type OpenAPIFile struct {
 // every list it writes is the table's own order. These three are rendered in one call because the
 // emitter's own tables serve them all, and a row of them is stale only when no document reads it.
 // It states the rows alone, and reads from composed, everything that the server serves, what the
-// modules' operations decide for a row (StampRoutes).
+// modules' operations decide for a row (StampRoutes) and which members of a schema that both parts
+// state an operation leaves out at a past time.
 func RenderOpenAPI(composed []core.Route) ([]OpenAPIFile, error) {
 	documents, err := openAPIDocuments(composed)
 	if err != nil {
@@ -128,7 +129,7 @@ type openAPIEmitter struct {
 	failures      []string
 }
 
-func newOpenAPIEmitter(version core.ApiVersion, routes []core.ApiRoute) (*openAPIEmitter, []reflect.Type) {
+func newOpenAPIEmitter(version core.ApiVersion, routes, operations []core.ApiRoute) (*openAPIEmitter, []reflect.Type) {
 	bodies, bothDirections := openAPIRequestBodyTypes(routes)
 	emitter := &openAPIEmitter{
 		version:       version,
@@ -137,7 +138,7 @@ func newOpenAPIEmitter(version core.ApiVersion, routes []core.ApiRoute) (*openAP
 		rawFragments:  map[rawFieldKeyOf]map[string]any{},
 		rawFieldsSeen: map[rawFieldKeyOf]bool{},
 		requestBodies: bodies,
-		leftOutAtACut: membersLeftOutAtACut(routes),
+		leftOutAtACut: membersLeftOutAtACut(slices.Concat(routes, operations)),
 		schemas:       map[reflect.Type]map[string]any{},
 		declared:      map[string]bool{},
 		declaredAs:    map[reflect.Type]string{},

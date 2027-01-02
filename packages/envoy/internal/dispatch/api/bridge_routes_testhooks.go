@@ -65,7 +65,7 @@ type RawFieldKeyOfForTest = rawFieldKeyOf
 
 var RawFieldMatchForTest = rawFieldMatch
 
-var RenderV2OpenAPIDocumentForTest = renderV2OpenAPIDocument
+var RenderV2OpenAPIDocumentForTest = renderV2OpenAPIDocument(nil)
 
 var RouteIndexEntriesForTest = routeIndexEntries
 
