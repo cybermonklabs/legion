@@ -536,6 +536,62 @@ func TestHost_AnEndThatEnvoyRefusesEndsTheWaitForTheList(t *testing.T) {
 	})
 }
 
+func TestHost_TheWholeListEndsTheWaitForTheList(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes)
+		l.says(false, true)
+		l.host.Tell(nativeclient.Word{Kind: nativeclient.WordLastHandled, LogID: "log", LogSeq: 20})
+		l.gives("a", under(1, "notifications.github.acme.app.push", "e-1"))
+		time.Sleep(20 * time.Second)
+		l.host.WholeList(t.Context(), func([]nativeclient.TopicChange, bool, error) {})
+		time.Sleep(6 * time.Second)
+		synctest.Wait()
+		wantsBodies(t, "after the whole list is named", l.bodies(), "e-1")
+		l.host.Save(t.Context(), nativeclient.SessionNews{List: at(7, pushes, dropped)}, func(error) {})
+		time.Sleep(6 * time.Second)
+		l.gives("b", under(7, "notifications.github.acme.app.push", "e-2"))
+		time.Sleep(6 * time.Second)
+		synctest.Wait()
+		wantsBodies(t, "6 seconds into the next wait", l.bodies(), "e-1")
+	})
+}
+
+func TestHost_TheWholeListEndsTheWaitForTheListAlsoWhileNoMessageWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes)
+		l.says(false, true)
+		l.host.Tell(nativeclient.Word{Kind: nativeclient.WordLastHandled, LogID: "log", LogSeq: 20})
+		l.gives("a", under(1, "notifications.github.acme.app.push", "e-1"))
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		wantsBodies(t, "without the list", l.bodies(), "e-1")
+		l.host.WholeList(t.Context(), func([]nativeclient.TopicChange, bool, error) {})
+		time.Sleep(10 * time.Second)
+		l.host.Save(t.Context(), nativeclient.SessionNews{List: at(7, pushes, dropped)}, func(error) {})
+		time.Sleep(10 * time.Second)
+		l.gives("b", under(7, "notifications.github.acme.app.push", "e-2"))
+		time.Sleep(20 * time.Second)
+		synctest.Wait()
+		wantsBodies(t, "20 seconds into the next wait", l.bodies(), "e-1")
+	})
+}
+
+func TestHost_ARightListEndsTheWaitForItAlsoWhereNoMessageCame(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes)
+		l.host.Tell(nativeclient.Word{Kind: nativeclient.WordLastHandled, LogID: "log", LogSeq: 20})
+		l.host.Save(t.Context(), nativeclient.SessionNews{List: at(7, pushes)}, func(error) {})
+		l.gives("a", under(9, "notifications.github.acme.app.push", "e-1"))
+		time.Sleep(40 * time.Second)
+		l.host.Save(t.Context(), nativeclient.SessionNews{List: at(9, pushes)}, func(error) {})
+		l.host.Save(t.Context(), nativeclient.SessionNews{List: at(10, pushes, dropped)}, func(error) {})
+		l.gives("b", under(10, "notifications.github.acme.app.push", "e-2"))
+		time.Sleep(25 * time.Second)
+		synctest.Wait()
+		wantsBodies(t, "25 seconds into the next wait", l.bodies(), "e-1")
+	})
+}
+
 func TestHost_AGapThatIsDueComesAlsoWhileTheListKeepsChanging(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newLibrary(t, pushes)

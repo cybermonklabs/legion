@@ -28,8 +28,9 @@
 // brings, a message of another topic and a change of the list wait for that word, and so does each message that stands
 // behind such a gap or message.
 //
-// No message waits for Envoy without an end, since a program that stands still is worse than a gap that is not told. One
-// that has waited for its list for 30 seconds goes on, and what comes behind it waits no more until the list is right. The
+// The command holds no message back without an end, since a program that stands still is worse than a gap that is not
+// told. One that has waited for its list for 30 seconds goes on, and what comes behind it waits no more until the list is
+// right. What the library does not hand to the command, as where Envoy's read service is away, still waits. The
 // time in which a newer copy runs does not count, or the older one would go on before the newer one's topic is off the
 // list. A read service before release 104.0.0 never says whether a newer copy runs, so after 30 seconds without that word
 // all goes on too. The command says both. It still changes no list without that word, and gives none where Envoy asks for
