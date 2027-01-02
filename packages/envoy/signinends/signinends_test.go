@@ -467,6 +467,32 @@ func TestAnUnknownKindInTheWholeListLeavesItsKnownEnds(t *testing.T) {
 	require.Zero(t, c.stored.Position)
 }
 
+// namesNoPlace is a client that does not say at which position an end of an unknown kind stood.
+type namesNoPlace struct {
+	*signinendstest.Service
+}
+
+func (s namesNoPlace) Snapshot(ctx context.Context, from signinends.Cursor, highest signinends.Position) (signinends.Page, error) {
+	page, err := s.Service.Snapshot(ctx, from, highest)
+	var unsupported *signinends.UnsupportedKindError
+	if errors.As(err, &unsupported) {
+		unsupported.Latest = signinends.Position{}
+	}
+	return page, err
+}
+
+func TestEntriesOfAHistoryThatNobodyNamesAreNotCompared(t *testing.T) {
+	t.Parallel()
+	service := listOf(2)
+	service.PageSize = 3
+	service.End(signinendstest.UnknownKind, "room-3")
+	c := &consumer{stored: signinends.Start{Asked: asked, Seen: []signinends.Position{{History: "h1", Number: 1, EntryID: "other"}}}}
+	_, err := c.read(t, namesNoPlace{service})
+	require.Error(t, err)
+	require.Equal(t, []string{"unknown [1 2] at 0"}, c.order)
+	require.Empty(t, c.replies[0].History)
+}
+
 func TestTheReadEndsWithAnErrorOfItsCaller(t *testing.T) {
 	t.Parallel()
 	for step, requests := range map[signinends.Step][]string{

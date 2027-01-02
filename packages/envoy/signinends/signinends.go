@@ -251,9 +251,11 @@ func changedID(at Position) *flaw {
 }
 
 func (t *turn) changed(history string, entries []Entry) *flaw {
-	stored := map[int64]string{t.start.Position.Number: t.start.Position.EntryID}
-	for _, seen := range t.seen {
-		stored[seen.Number] = seen.EntryID
+	stored := map[int64]string{}
+	for _, at := range append([]Position{t.start.Position}, t.seen...) {
+		if at.History == history {
+			stored[at.Number] = at.EntryID
+		}
 	}
 	for _, entry := range entries {
 		if id, held := stored[entry.Number]; held && id != entry.ID {
