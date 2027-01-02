@@ -248,7 +248,9 @@ export function TaskSection({
       {rows.length === 0 ? (
         runsInHistory === true && historyBelow ? null : (
           <p className={`text-xs ${textMutedOnCanvas}`}>
-            {runsInHistory === true ? "See this task’s runs under Other task runs." : noRunLine(task)}
+            {runsInHistory === true
+              ? "See this task’s runs under Other task runs."
+              : noRunLine(task)}
           </p>
         )
       ) : (

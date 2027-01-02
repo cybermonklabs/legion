@@ -2253,8 +2253,7 @@ test("History says the comments could not be read, in the drawer at a narrow wid
   });
 });
 
-// SLOW(>=2s): the issue page loads with Details open, and the comments' refresh fails through every
-// attempt the page makes at it before a Retry reads them.
+// SLOW(>=2s): the issue page loads with Details open, and every refresh of the comments fails until a Retry
 test("History keeps the comments it read and says that their refresh failed, until a keyboard Retry reads them", async ({
   browser,
 }) => {
