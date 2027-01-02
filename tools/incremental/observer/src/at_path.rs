@@ -483,6 +483,8 @@ fn uses(fd: i32) -> String {
 /// What becomes of a process that makes this call to start a program.
 fn starts(call: impl Fn() -> c_long) -> String {
     const FAILED: i32 = 64;
+    // The child has all that is open here until it starts the other program, so also what another test closes meanwhile.
+    let _alone = crate::mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
     loop {
         // SAFETY: the child makes only calls of the kernel.
         let child = unsafe { fork() };
@@ -495,7 +497,7 @@ fn starts(call: impl Fn() -> c_long) -> String {
         let mut status = 0;
         assert_eq!(unsafe { waitpid(child, &raw mut status, 0) }, child);
         let code = WEXITSTATUS(status);
-        // The child of another thread here has each file open to write for a moment that this process has.
+        // A child of another thread has each file open to write for a moment that this process has.
         if code != FAILED + ETXTBSY {
             return if code < FAILED { format!("ended with {code}") } else { format!("no start: {}", code - FAILED) };
         }

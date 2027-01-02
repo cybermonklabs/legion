@@ -68,13 +68,22 @@ pub struct Before {
     moments: Vec<(Vec<u8>, [Option<u64>; 2])>,
 }
 
+/// Who said last who may do what at a place, and what was so before.
+#[derive(Clone, Copy)]
+struct Rights {
+    by: usize,
+    was: Stamp,
+    mode: u32,
+    owner: [u32; 2],
+}
+
 /// All that is kept of one place.
 struct Was {
     made: Option<Made>,
     is_link: bool,
     is_mixed: bool,
     written: Option<Vec<Doer>>,
-    rights: Option<(usize, Stamp)>,
+    rights: Option<Rights>,
     taken: Option<Doer>,
     went: Option<Stamp>,
 }
@@ -147,8 +156,7 @@ pub struct Owned {
     written: Map<Vec<u8>, Vec<Doer>>,
     /// Whether any file is there by its number.
     has_numbers: bool,
-    /// Which span said last who may do what at a path, with the stamp from before.
-    rights: Map<Vec<u8>, (usize, Stamp)>,
+    rights: Map<Vec<u8>, Rights>,
     taken: Map<Vec<u8>, Doer>,
     /// The stamp of each of them from before. The kernel can have refused to take it away.
     went: Map<Vec<u8>, Stamp>,
@@ -408,12 +416,19 @@ impl Owned {
                 return are_own(all);
             }
         }
-        // The same for who may do what there, which a write leaves as it is. A call that was refused moved no time.
+        // The same for who may do what there, which a write leaves as it is. A call that was refused moved no time. One that was made may not
+        // have moved it either, where the thing had changed within the same tick of the clock: then the mode or the owner tells it.
+        let is_done = |Rights { was, mode, owner, .. }: &Rights| {
+            let is_other = |now: stat64| {
+                answer::stamp(&now).ctime != was.ctime || (now.st_mode, [now.st_uid, now.st_gid]) != (*mode, *owner)
+            };
+            answer::stat(name, true).is_ok_and(is_other)
+        };
         if right(kind).is_some()
-            && let Some((by, was)) = self.rights.get(name)
-            && answer::stat(name, true).is_ok_and(|there| answer::stamp(&there).ctime != was.ctime)
+            && let Some(rights) = self.rights.get(name)
+            && is_done(rights)
         {
-            return is_own(*by);
+            return is_own(rights.by);
         }
         for at in ups(name) {
             let is_exact = at.len() == name.len();
@@ -646,8 +661,8 @@ impl Owned {
         self.before(by, &at, answer::stat(at[0], true).ok().map(|there| number(&there)))
     }
 
-    /// Who may do what at a path is about to be another one. `was` is what is there until then.
-    pub fn sets_rights(&mut self, name: &[u8], by: usize, was: Stamp, there: &stat64) {
+    /// Who may do what at a path is about to be another one. `there` is what a look gives until then.
+    pub fn sets_rights(&mut self, name: &[u8], by: usize, there: &stat64) {
         self.changes(name);
         // Whether a file may be run is in the answer about its content too.
         let how = if there.st_mode & S_IFMT == S_IFREG { RIGHTS | CONTENT } else { RIGHTS };
@@ -657,7 +672,8 @@ impl Owned {
         }
         self.changes_now(name, by, false);
         self.changed.insert(rights_of(name).to_vec());
-        self.rights.insert(name.to_vec(), (by, was));
+        let (was, mode, owner) = (answer::stamp(there), there.st_mode, [there.st_uid, there.st_gid]);
+        self.rights.insert(name.to_vec(), Rights { by, was, mode, owner });
     }
 
     /// Whether something is where the work took away what was there, at this place or above it, though nobody of the work made it.
@@ -967,7 +983,33 @@ impl Owned {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::span::UNKNOWN;
+    use crate::span::{UNKNOWN, WRITE};
+
+    /// The kernel has the same time for both where a thing gets other rights within the tick of the clock in which it was made, and then the
+    /// time alone says that the call was refused. So here the time is put in as the kernel would give it.
+    #[test]
+    fn a_right_that_the_work_gave_itself_is_its_own_also_within_the_tick_in_which_the_thing_was_made() {
+        use std::os::unix::fs::PermissionsExt;
+        let at = std::env::temp_dir().canonicalize().unwrap().join(format!("observer-rights-{}", std::process::id()));
+        std::fs::create_dir(&at).unwrap();
+        let name = at.as_os_str().as_encoded_bytes();
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let now = answer::stat(name, true).unwrap();
+        let is_own = |before: &dyn Fn(&mut stat64)| {
+            let (mut owned, mut there) = (Owned::default(), now);
+            before(&mut there);
+            owned.sets_rights(name, 7, &there);
+            owned.is_own(name, WRITE, 7, &|by| by == 7, &Cell::new(false))
+        };
+        let found = [
+            is_own(&|_| {}),
+            is_own(&|was| was.st_mode ^= 0o200),
+            is_own(&|was| was.st_gid += 1),
+            is_own(&|was| was.st_ctime -= 1),
+        ];
+        std::fs::remove_dir(&at).unwrap();
+        assert_eq!(found, [false, true, true, true], "nothing is otherwise; the mode is; the group is; the time is");
+    }
 
     /// The work makes, writes, takes away and moves names that are beginnings of each other. What is found by the order of the paths is what
     /// a look at all of them finds.

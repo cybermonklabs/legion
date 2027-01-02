@@ -1365,7 +1365,7 @@ impl World {
             others.into_iter().for_each(|place| self.end(&mut state, place));
         }
         if me == 0 || there.st_uid == me {
-            state.owned.sets_rights(&name, target, answer::stamp(&there), &there);
+            state.owned.sets_rights(&name, target, &there);
         }
     }
 

@@ -168,9 +168,10 @@ one read it.
 A path that nobody lets the work get to is `not readable`. A file or a directory that is there and may not be read is another thing: a look
 at it says that it is there, and how large it is, and a program can rest on what it holds without reading it. Nobody here can say what that
 is, so the answer has its number, its size and the time at which the kernel last noted a change of it, of its rights or of its owner
-(`ctime`, which no program can set back). Where the tree is copied, the unit runs again. That it may
-not be read is what the read came to, and not what its rights say, since a rule of the kernel beside them can refuse it too. A program
-that may be run and not read is a gap (`program`): nobody knows which interpreter or loader the kernel starts for it.
+(`ctime`, which no program can set back). In a copy of the tree and on another machine these are others, so the unit runs again there, also
+one that only meets such a file, as a search through `PATH` does at a `sudo` with the rights 4111. That it may not be read is what the read
+came to, and not what its rights say, since a rule of the kernel beside them can refuse it too. A program that may be run and not read is a
+gap (`program`): nobody knows which interpreter or loader the kernel starts for it.
 
 What the work may do with a path is a question of its own where the work rested on it, since the content of a file is the same
 without the right to write there: `{"may":["data.txt","write"]}`.
