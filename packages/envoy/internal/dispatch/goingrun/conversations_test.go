@@ -223,9 +223,9 @@ func TestAConversationIsKeptSevenDaysAfterItsLastSavedTurn(t *testing.T) {
 func TestTheSweepLeavesAConversationWhoseRunIsAtWork(t *testing.T) {
 	t.Parallel()
 	ctx, pool := t.Context(), storetest.Open(t).Pool
-	queued := createTestRun(t, pool, "alice")
 	working := createTestRun(t, pool, "bob")
 	claimTestRun(t, pool, "agent", working.ID)
+	queued := createTestRun(t, pool, "alice")
 	stopped := createTestRun(t, pool, "carol")
 	if err := Stop(ctx, pool, stopped.ID, atSignIn("carol"), "stopped by its person"); err != nil {
 		t.Fatal(err)
