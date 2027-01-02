@@ -372,7 +372,7 @@ func (a *Admission) capacityHeldAfter(passed []record.SlotPassed, unjudged []rec
 			held = append(held, p.Issue)
 		}
 	}
-	if len(unjudged) == 0 || !a.capacityBlocksAdmission() {
+	if len(unjudged) >= 0 {
 		return held
 	}
 	a.mu.Lock()

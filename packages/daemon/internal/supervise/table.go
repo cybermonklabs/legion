@@ -1709,9 +1709,7 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	recorded := false
 	if r.TurnSequence != 0 && (r.Status == shimwire.PromptStatusCompleted || r.Error != "") {
 		o := TurnOutcome{Generation: m.claim.Generation, Sequence: r.TurnSequence, Refused: r.Error != "", Message: r.Error}
-		if recorded = m.recordTurnOutcome(o); recorded {
-			m.noteCapacityRefusal(o, r.HTTPStatus)
-		}
+		recorded = m.recordTurnOutcome(o)
 	}
 	if r.Error != "" {
 		return m.providerErrored(ctx, r)
