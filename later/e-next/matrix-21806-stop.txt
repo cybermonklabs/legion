@@ -1,0 +1,2 @@
+claude-stop-after-a-second-send|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy|follows/native-stop-after-a-second-send|
+claude-stop-second-send-relay|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy|follows/native-stop-after-a-second-send-on-the-relay|
