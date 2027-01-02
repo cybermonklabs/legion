@@ -274,6 +274,12 @@ func LockDocumentRoom(room string, mode Mode, scope Scope) Take {
 	return TakeOf(&DocumentRoom, mode, scope, room)
 }
 
+// TryDocumentWords tries the lock of a document's rows in document_words until the transaction it
+// is sent in ends. Only the trigger of a removed version waits for that lock.
+func TryDocumentWords(artifactID string) Take {
+	return take(&DocumentWords, Tried, Transaction, artifactID, DocumentWordsNamespace, artifactID)
+}
+
 func LockDutyLease(lease string) Take {
 	return take(&DutyLease, Tried, Session, lease, LeaseNamespace, lease)
 }

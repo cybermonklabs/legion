@@ -38,9 +38,7 @@ func newCopiedSearch(t *testing.T) *copiedSearch {
 	var database string
 	t.Cleanup(func() { untilDropped(t, database) })
 	built := newCutReadsCorpus(t, cutScenarioCounts, cutReadsCorpusOptions{unindexed: true})
-	if err := built.database.Pool.QueryRow(t.Context(), `select current_database()`).Scan(&database); err != nil {
-		t.Fatal(err)
-	}
+	database = built.database.Pool.Config().ConnConfig.Database
 	sql, err := asof.Bind(searchkit.SearchAsOfMeaningQueryForTest(store.TextVersions{Cut: built.cut.Time()}, false, 0), built.cut)
 	if err != nil {
 		t.Fatal(err)
@@ -53,9 +51,13 @@ func untilDropped(t *testing.T, database string) {
 	if database == "" {
 		return
 	}
+	address, err := testdb.ServerOf(storetest.DatabaseURLEnv, os.Getenv(storetest.DatabaseURLEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := testdb.DropContext(t)
 	defer cancel()
-	server, err := testdb.Connect(ctx, storetest.DatabaseURLEnv, os.Getenv(storetest.DatabaseURLEnv))
+	server, err := testdb.Connect(ctx, storetest.DatabaseURLEnv, testdb.DatabaseURL(address, "postgres"))
 	if err != nil {
 		t.Fatal(err)
 	}

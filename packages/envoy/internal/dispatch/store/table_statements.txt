@@ -168,8 +168,9 @@ document_blocks text | the blocks into which a document's newest text divides, e
 document_edit_notices delivery | the notice, still to be sent, that a person changed a document
 document_indexed_versions duty | every version of a document whose blocks the block index has recorded
 document_scope_questions duty | the questions of a document that its comments and asks were last linked against | nearest document_block_versions: a save locks that row first, so it would wait for the worker
-document_search view | the words of a document's newest version, in the form of the first word search | from artifact_versions
+document_search view | the search words of a document's newest version as one list, which version that is, and under which number document_words has the words | from artifact_versions
 document_version_totals view | how many elements, nodes and table cells the newest text of a document makes that was read back as the document | from artifact_versions, doc_updates | nearest artifact_versions: the update that a version's row names never changes, and the one that this row names moves along where a comment's mark changes the document and leaves its text
+document_words view | each word of a document's newest version, and its places there | from artifact_versions | nearest document_search: it keeps the words of a document as one list, so a search for a few words reads the whole list of each document
 dpop_proofs event | the signed proofs that were used once and may not be used again
 duty_holds duty | which process does a piece of work that only one may do, and until when
 duty_lease_generations duty | a number for each piece of work that only one process may do, which rises with each new holder, so that an old holder's write is refused

@@ -8,6 +8,7 @@ go_library(
         "bridge_shared_testhooks.go",
         "broker_token.go",
         "deps_search.go",
+        "document_words.go",
         "embeddings_write_counts_triggers.go",
         "key_fill.go",
         "leased_fill.go",
