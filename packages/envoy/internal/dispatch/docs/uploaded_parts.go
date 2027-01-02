@@ -50,3 +50,12 @@ func (s *Service) uploadOf(ctx context.Context, was *pmdoc.RenderedDocument, liv
 	upload.read = upload.stored.readAs(stored.ReadBackOf())
 	return upload, nil
 }
+
+func (s *Service) unchangedInUpload(ctx context.Context) func(stand, live *pmdoc.Node) (bool, error) {
+	return func(stand, live *pmdoc.Node) (bool, error) {
+		if _, edits := s.codec.Editor(); !edits {
+			return pmdoc.UnchangedUploadedBlock(stand, live), nil
+		}
+		return docupload.Unchanged(ctx, s.codec, stand, live)
+	}
+}

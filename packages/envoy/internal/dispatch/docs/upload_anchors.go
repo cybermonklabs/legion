@@ -15,19 +15,23 @@ type uploadAnchors struct {
 	stands               map[*pmdoc.Node]*pmdoc.Node
 	aligned              *pmdoc.StandIns
 	compared             map[[2]*pmdoc.Node]standInText
+	unchanged            func(stand, live *pmdoc.Node) (bool, error)
 }
 
 type standInText struct{ unchanged, begins bool }
 
-func (u uploadAnchors) compare(stand, live *pmdoc.Node) standInText {
+func (u uploadAnchors) compare(stand, live *pmdoc.Node) (standInText, error) {
 	pair := [2]*pmdoc.Node{stand, live}
 	text, known := u.compared[pair]
 	if !known {
-		text.unchanged = pmdoc.UnchangedUploadedBlock(stand, live)
+		var err error
+		if text.unchanged, err = u.unchanged(stand, live); err != nil {
+			return standInText{}, err
+		}
 		text.begins = text.unchanged && strings.HasPrefix(pmdoc.QuotableText(live), pmdoc.QuotableText(stand))
 		u.compared[pair] = text
 	}
-	return text
+	return text, nil
 }
 
 type uploadPlace struct {
@@ -340,11 +344,15 @@ func (u uploadAnchors) placesOf(lies []pmdoc.BlockSpan, spans map[*pmdoc.Node]pm
 		span, placed := spans[stand]
 		var text standInText
 		if placed {
-			text = u.compare(stand, block.Node)
+			if text, err = u.compare(stand, block.Node); err != nil {
+				return nil, false, err
+			}
 		}
 		if !text.unchanged && len(lies) == 1 {
 			if span, placed = changedOrNone(block.Node); placed {
-				text = u.compare(span.Node, block.Node)
+				if text, err = u.compare(span.Node, block.Node); err != nil {
+					return nil, false, err
+				}
 			}
 		}
 		if !placed || index > 0 && !followsIn(order, standing[index-1].Node, stand) {

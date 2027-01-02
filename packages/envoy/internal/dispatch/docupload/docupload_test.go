@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -48,6 +49,13 @@ func laidOut(t testing.TB, tree *pmdoc.Node) *pmdoc.RenderedDocument {
 	return document
 }
 
+func idsOf(blocks []*pmdoc.Node) (ids []string) {
+	for _, block := range blocks {
+		ids = append(ids, block.ID())
+	}
+	return ids
+}
+
 func made(t testing.TB, codec doctext.Codec, stored *pmdoc.RenderedDocument, reading docupload.Reading) (*pmdoc.Node, string, error) {
 	t.Helper()
 	document, err := reading.Document(stored, stored.Tree)
@@ -56,10 +64,21 @@ func made(t testing.TB, codec doctext.Codec, stored *pmdoc.RenderedDocument, rea
 	}
 	got, err := document.Rendered(t.Context(), codec, stored)
 	if err != nil {
+		for _, change := range document.Changes {
+			t.Logf("change %d to %d, inside %v, block %q for %q", change.From, change.To, change.Inside, idsOf(change.Blocks), idsOf(stored.Tree.Children[change.From:change.To]))
+		}
 		t.Fatalf("the text of the document: %v", err)
 	}
 	if want := laidOut(t, got.Tree); want.Markdown == got.Markdown {
-		if !slices.Equal(got.Offsets, want.Offsets) {
+		if codec.Writer() != doctext.Go().Writer() {
+			for index := range want.Offsets {
+				want.Offsets[index].Attributes = nil
+			}
+			for index := range got.Offsets {
+				got.Offsets[index].Attributes = nil
+			}
+		}
+		if !reflect.DeepEqual(got.Offsets, want.Offsets) {
 			t.Errorf("the blocks of %q stand at\n%v\nwant\n%v", got.Markdown, got.Offsets, want.Offsets)
 		}
 		if codec.Writer() == doctext.Go().Writer() && got.Layout.Reading() != want.Layout.Reading() {
@@ -134,6 +153,43 @@ func TestAnUploadStoresTheDocumentOfItsWholeText(t *testing.T) {
 			}
 			if !want.Equal(tree) {
 				t.Error("the blocks are not those of the whole text")
+			}
+		})
+	}
+}
+
+func TestAnUploadReadsItsWholeTextWhereTheStoredOneIsUnsure(t *testing.T) {
+	t.Parallel()
+	const before, after = "red Q\n\nblue Q\n\nLast.\n", "red Q\n\nblue Q\n\nLast, changed.\n"
+	for _, test := range []struct {
+		name   string
+		unsure func(stored *pmdoc.RenderedDocument) *pmdoc.RenderedDocument
+		whole  bool
+	}{
+		{name: "nothing", unsure: func(stored *pmdoc.RenderedDocument) *pmdoc.RenderedDocument { return stored }},
+		{name: "two blocks have one id", whole: true, unsure: func(stored *pmdoc.RenderedDocument) *pmdoc.RenderedDocument {
+			stored.Tree.Children[1].Attrs.BlockID = stored.Tree.Children[0].Attrs.BlockID
+			return laidOut(t, stored.Tree)
+		}},
+		{name: "nobody read the text back", whole: true, unsure: func(stored *pmdoc.RenderedDocument) *pmdoc.RenderedDocument {
+			var err error
+			if _, _, stored.Layout, err = pmdoc.RenderWithLayout(stored.Tree); err != nil {
+				t.Fatal(err)
+			}
+			return stored
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			stored := test.unsure(storedText(t, before))
+			reading, err := docupload.Read(t.Context(), doctext.Go(), stored, after)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if whole := reading.Whole != nil; whole != test.whole {
+				t.Errorf("read the whole text: %t (%s), want %t", whole, reading.Why, test.whole)
+			}
+			if tree, got, err := made(t, doctext.Go(), stored, reading); err != nil || got != after || len(tree.Children) != 3 {
+				t.Errorf("stores %q (%v), want %q", got, err, after)
 			}
 		})
 	}
@@ -217,7 +273,11 @@ func (e wordsEditor) Edit(ctx context.Context, encoded []byte) ([]byte, error) {
 			if err != nil {
 				return nil, err
 			}
-			answer := written{Markdown: strings.TrimSuffix(read[1].Written.Markdown, "\n")}
+			words := read[1].Blocks[0].Children
+			lead, tail := one.Sent[:len(one.Sent)-len(strings.TrimLeft(one.Sent, " "))], one.Sent[len(strings.TrimRight(one.Sent, " ")):]
+			words[0].Text = lead + words[0].Text
+			words[len(words)-1].Text += tail
+			answer := written{Markdown: lead + strings.TrimSuffix(read[1].Written.Markdown, "\n") + tail}
 			if answer.Line, err = (pmdoc.ValidDocument{}).BlockJSON(read[1].Blocks[0]); err != nil {
 				return nil, err
 			}

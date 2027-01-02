@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -20,12 +21,16 @@ type Document struct {
 	Stands  *pmdoc.StandIns
 	Changes []doctext.Change
 	whole   bool
+	renamed map[string]string
 }
 
 // Rendered is the text of the document. The blocks that stay keep the bytes that stored has for them.
 func (d Document) Rendered(ctx context.Context, codec doctext.Codec, stored *pmdoc.RenderedDocument) (*pmdoc.RenderedDocument, error) {
 	if !d.whole {
-		spliced, err := doctext.Splice(ctx, codec, stored, d.Changes)
+		spliced, err := doctext.Splice(ctx, codec, d.withNewIDs(stored), d.Changes)
+		if err == nil {
+			spliced.Tree = d.Tree
+		}
 		if !errors.Is(err, doctext.ErrWriteWhole) {
 			return spliced, err
 		}
@@ -43,6 +48,45 @@ func (d Document) Rendered(ctx context.Context, codec doctext.Codec, stored *pmd
 		return nil, writings[0].Refused
 	}
 	return d.laidOut(stored.Schema, writings[0])
+}
+
+func (d Document) withNewIDs(stored *pmdoc.RenderedDocument) *pmdoc.RenderedDocument {
+	if len(d.renamed) == 0 {
+		return stored
+	}
+	out := *stored
+	out.Offsets = slices.Clone(stored.Offsets)
+	for index := range out.Offsets {
+		if id, changed := d.renamed[out.Offsets[index].ID]; changed {
+			out.Offsets[index].ID = id
+		}
+	}
+	return &out
+}
+
+func newIDs(ids map[string]string, stored, read, given *pmdoc.Node) {
+	here := map[string]string{}
+	pmdoc.Walk(stored, func(block *pmdoc.Node) bool {
+		if id := block.ID(); id != "" {
+			here[id] = ""
+		}
+		return true
+	})
+	var pair func(read, given *pmdoc.Node)
+	pair = func(read, given *pmdoc.Node) {
+		if _, stays := here[read.ID()]; stays {
+			here[read.ID()] = given.ID()
+		}
+		for index, child := range read.Children {
+			pair(child, given.Children[index])
+		}
+	}
+	pair(read, given)
+	for id, now := range here {
+		if id != now {
+			ids[id] = now
+		}
+	}
 }
 
 func (d Document) laidOut(schema pmdoc.Schema, written doctext.Writing) (*pmdoc.RenderedDocument, error) {
@@ -105,7 +149,8 @@ func (r Reading) Document(stored *pmdoc.RenderedDocument, live *pmdoc.Node) (Doc
 		return Document{}, err
 	}
 	pmdoc.StripServerOwnedAttrs(tree)
-	out := Document{Tree: tree, Stands: stands, whole: r.Whole != nil}
+	out := Document{Tree: tree, Stands: stands, whole: r.Whole != nil, renamed: map[string]string{}}
+	var before [][]*pmdoc.Node
 	for index, change := range changes {
 		first := places[index]
 		last := first + len(change.Blocks)
@@ -123,13 +168,16 @@ func (r Reading) Document(stored *pmdoc.RenderedDocument, live *pmdoc.Node) (Doc
 		if last := len(out.Changes) - 1; last >= 0 && change.Inside == nil && change.From < change.To && out.Changes[last].From == change.From && out.Changes[last].To == change.To {
 			continue
 		}
-		out.Changes = append(out.Changes, change)
+		out.Changes, before = append(out.Changes, change), append(before, read[first:last])
 	}
 	stands.GivePageIDs()
 	for index := range out.Changes {
 		change := &out.Changes[index]
 		if change.Written != nil {
 			change.Written = withIDs(*change.Written, change.Blocks)
+		}
+		if change.Inside != nil && (index == 0 || out.Changes[index-1].From != change.From) {
+			newIDs(out.renamed, stored.Tree.Children[change.From], before[index][0], change.Blocks[0])
 		}
 	}
 	return out, nil

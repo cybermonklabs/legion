@@ -148,6 +148,12 @@ func UnchangedUploadedBlock(next, live *Node) bool {
 	return equalNodeMarks(asReadBack(next), asReadBack(live), unchangedWrittenAttrs, sameWrittenMark)
 }
 
+// SameContent says whether two blocks hold the same, apart from their ids, the marks of comments and
+// what the schema does not know.
+func SameContent(n, o *Node) bool {
+	return equalNodeMarks(asWritten(n), asWritten(o), unchangedWrittenAttrs, sameWrittenMark)
+}
+
 func asReadBack(tree *Node) *Node {
 	written := asWritten(tree)
 	if read := inlineAsReadBack(written, false); read != written {

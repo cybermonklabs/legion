@@ -33,6 +33,7 @@ func TestAnUploadIsReadAlikeByItsParts(t *testing.T) {
 				t.Fatal(err)
 			}
 			was := &pmdoc.RenderedDocument{Tree: live, Markdown: markdown, Offsets: offsets, Layout: layout, Schema: pmdoc.ServedSchema()}
+			was.Layout = layout.WithReading(readingOf(t, was))
 			t.Run("over the stored document", func(t *testing.T) {
 				t.Parallel()
 				sameUpload(t, was, live, upload.Uploaded)
@@ -43,6 +44,19 @@ func TestAnUploadIsReadAlikeByItsParts(t *testing.T) {
 			})
 		})
 	}
+}
+
+func readingOf(t *testing.T, was *pmdoc.RenderedDocument) pmdoc.TextReading {
+	t.Helper()
+	readings, err := doctext.Go().Read(t.Context(), []doctext.Piece{{Markdown: was.Markdown, Source: doctext.Stored, Place: doctext.Whole}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts, sum := readings[0].Counts, pmdoc.TextSum(was.Markdown)
+	return pmdoc.ReadingRecord{
+		TextSHA256: sum[:], SchemaDigest: was.Schema.Digest(), RendererVersion: pmdoc.RendererVersion,
+		Elements: counts.Elements, Nodes: counts.Nodes, Cells: counts.Cells,
+	}.Of(was.Markdown)
 }
 
 func sameUpload(t *testing.T, was *pmdoc.RenderedDocument, live *pmdoc.Node, markdown string) {

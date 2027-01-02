@@ -49,7 +49,8 @@ func (r Reading) Refusal() (err error, question bool) {
 }
 
 const (
-	wholeUnplaced = "a stored block has no place in the stored text"
+	wholeUnplaced = "a stored block has no place of its own in the stored text"
+	wholeUnproved = "the stored text was not read back as the document"
 	wholeUnread   = "a stored block whose Markdown alone says how it reads"
 	wholeEmpty    = "the upload leaves no block"
 	wholePart     = "a changed part does not read as it does in the document"
@@ -59,6 +60,9 @@ const (
 func Read(ctx context.Context, codec doctext.Codec, stored *pmdoc.RenderedDocument, text string) (Reading, error) {
 	text = strings.TrimPrefix(pmdoc.LineFeeds(text), "\ufeff")
 	r := reader{codec: codec, stored: stored, notes: pmdoc.FootnoteDefinitionLabels(stored.Tree)}
+	if stored.Schema != pmdoc.ServedSchema() || !stored.Layout.Reading().Known() {
+		return r.whole(ctx, text, wholeUnproved)
+	}
 	top, ok := r.document()
 	if !ok {
 		return r.whole(ctx, text, wholeUnplaced)
@@ -166,6 +170,13 @@ type level struct {
 }
 
 func (r reader) document() (*level, bool) {
+	ids := make(map[string]struct{}, len(r.stored.Offsets))
+	for _, offset := range r.stored.Offsets {
+		ids[offset.ID] = struct{}{}
+	}
+	if len(ids) < len(r.stored.Offsets) {
+		return nil, false
+	}
 	top := &level{blocks: r.stored.Tree.Children, text: r.stored.Markdown, opens: true, gap: "\n\n"}
 	places, ok := placesOf(top.blocks, r.stored.Offsets, top.text, 0)
 	top.places = places
