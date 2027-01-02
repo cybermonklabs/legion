@@ -800,7 +800,7 @@ func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key str
 	}
 	task := workflow.Plan.dependencyTaskByKey(key)
 	if task == nil {
-		return nil, nil
+		return &TaskDependencyResult{Issue: issue, TaskKey: key}, nil
 	}
 	if task.MergeOf != "" {
 		return r.explicitMergeResult(ctx, workflow, *task)
