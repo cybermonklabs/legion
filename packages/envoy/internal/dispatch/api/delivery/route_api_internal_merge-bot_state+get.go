@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // GET /api/internal/merge-bot/state reads, for merge-bot-check alone, what the merge bot held at the
@@ -13,9 +14,10 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/merge-bot/state", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyInternal,
-		Internal: core.InternalAddress{Programs: []core.Program{core.MergeBotCheck}},
-		Sight:    routing.SightOpenOnly,
-		Resource: "state", Kind: routing.KindReport, Read: core.ReadNoHistory,
+		Internal:   core.InternalAddress{Programs: []core.Program{core.MergeBotCheck}},
+		OwnerRules: []store.OwnerRule{store.OwnerJudgesPullRequestSights},
+		Sight:      routing.SightOpenOnly,
+		Resource:   "state", Kind: routing.KindReport, Read: core.ReadNoHistory,
 		Description: "What the merge bot held in repo (owner/name) at at, an RFC 3339 time. Both keys are required. " +
 			"first_group_at is the pass time of the repository's first group, kept after the retention prunes that group. " +
 			"group_at is the last proposal at or before at, and active_stagings the stagings in progress at at. " +

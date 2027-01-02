@@ -60,7 +60,8 @@ func RepositoryPullRequestSights(ctx context.Context, q store.Queryer, viewer mo
 // and answers none, for a viewer who sees every project. The search for links gets its addresses from a
 // subselect, so that PostgreSQL plans it for a list whose length it does not know: it takes the index of
 // the links where many are stored, and reads each link once where few are. Planned for the addresses of
-// 50 numbers, it would read every link also where thousands are stored.
+// 50 numbers, it would read every link also where thousands are stored. The rows are read as the tables' owner, since a
+// row that the caller's own rights leave out is one that hides a pull request.
 func PullRequestSights(ctx context.Context, q store.Queryer, viewer model.Viewer, pulls []delivery.PullRequestKey) (map[delivery.PullRequestKey]PullRequestSight, error) {
 	if access.SeesEveryRow(viewer) || len(pulls) == 0 {
 		return nil, nil
@@ -77,25 +78,28 @@ func PullRequestSights(ctx context.Context, q store.Queryer, viewer model.Viewer
 			canonical[address] = delivery.PullRequestKey{Repo: repos[i], Number: pull.Number}
 		}
 	}
-	rows, err := q.Query(ctx, pullRequestIssuesSQL, repos, numbers, addresses)
-	if err != nil {
-		return nil, fmt.Errorf("read the issues of pull requests: %w", err)
-	}
 	var (
 		address, holder, title, branch string
 		keys                           []string
 		held, named                    = map[delivery.PullRequestKey][]string{}, map[delivery.PullRequestKey][]string{}
 	)
-	if _, err := pgx.ForEachRow(rows, []any{&address, &holder, &title, &branch}, func() error {
-		key := canonical[address]
-		if holder != "" {
-			held[key] = append(held[key], holder)
-			keys = append(keys, holder)
+	if err := store.AsOwnerIn(ctx, q, store.OwnerJudgesPullRequestSights, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, pullRequestIssuesSQL, repos, numbers, addresses)
+		if err != nil {
+			return err
 		}
-		texts := attributiontext.Keys(title, branch)
-		named[key] = append(named[key], texts...)
-		keys = append(keys, texts...)
-		return nil
+		_, err = pgx.ForEachRow(rows, []any{&address, &holder, &title, &branch}, func() error {
+			key := canonical[address]
+			if holder != "" {
+				held[key] = append(held[key], holder)
+				keys = append(keys, holder)
+			}
+			texts := attributiontext.Keys(title, branch)
+			named[key] = append(named[key], texts...)
+			keys = append(keys, texts...)
+			return nil
+		})
+		return err
 	}); err != nil {
 		return nil, fmt.Errorf("read the issues of pull requests: %w", err)
 	}

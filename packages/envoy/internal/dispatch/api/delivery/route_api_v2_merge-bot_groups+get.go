@@ -5,13 +5,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/merge-bot/groups", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight:    routing.SightOpenOnly,
-		Resource: "groups", Kind: routing.KindReport, Read: core.ReadNoHistory,
+		OwnerRules: []store.OwnerRule{store.OwnerJudgesPullRequestSights},
+		Sight:      routing.SightOpenOnly,
+		Resource:   "groups", Kind: routing.KindReport, Read: core.ReadNoHistory,
 		Description: "The groups the merge bot chose for repo (owner/name, read in lower case) on day (YYYY-MM-DD, UTC), oldest first. " +
 			"Each group gives its id, pass time, base, ordered members and delivery ranks. " +
 			"Its fixed maximum size N comes from DISPATCH_MERGE_BOT_GROUP_SIZES at that pass. " +

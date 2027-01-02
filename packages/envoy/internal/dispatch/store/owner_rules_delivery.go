@@ -15,6 +15,11 @@ const OwnerRecordsWithdrawals ownerrule.Rule = "record every message the stopped
 // other issue that a row is attributed to.
 const OwnerStoresPullRequestHeads ownerrule.Rule = "store pull request heads independently of the caller"
 
+// OwnerJudgesPullRequestSights reads which issues hold or link the pull requests and issues of GitHub's that an answer names,
+// and the titles and branches stored for them. One issue that the caller may not see hides such a pull request, so a row that
+// this read left out would show it. The caller learns whether a pull request is hidden, and not which issue hides it.
+const OwnerJudgesPullRequestSights ownerrule.Rule = "decide which pull requests the caller sees"
+
 // OwnerAnswersReceivedMessage reads and writes one message's delivery for the session that a delivery of it reached
 // or is on its way to. Dispatch delivers a message to a session whose person may not read it, as where others have used
 // that session too, and its sender still waits for the answer. The route admits only a credential that proves
