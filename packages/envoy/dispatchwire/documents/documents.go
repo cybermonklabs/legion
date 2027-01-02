@@ -50,3 +50,8 @@ type ArtifactBlockChange struct {
 	Type   string `json:"type"`
 	Change string `json:"change" enum:"changed,added,removed"`
 }
+
+// MarkdownRoundTripResponse is the markdown that Dispatch would store for a text or a file.
+type MarkdownRoundTripResponse struct {
+	Markdown string `json:"markdown"`
+}

@@ -85,15 +85,6 @@ func referenceTargetsV2ETag(answer core.Page[displaymodel.ReferenceTarget]) stri
 	return `"` + hex.EncodeToString(hash.Sum(nil)) + `"`
 }
 
-func (s *Server) postMarkdownRoundTripV2(w http.ResponseWriter, r *http.Request) {
-	input := core.V2Body[markdownRoundTripV2Input](r)
-	if input.File != nil {
-		s.AnswerFileRoundTrip(w, r, FileRoundTripInput{File: *input.File, NewDocument: input.NewDocument})
-		return
-	}
-	s.AnswerMarkdownRoundTrip(w, r, MarkdownRoundTripInput{Markdown: *input.Markdown, NewDocument: input.NewDocument})
-}
-
 func (s *Server) postFileRoundTripV2(w http.ResponseWriter, r *http.Request) {
 	s.AnswerFileRoundTrip(w, r, core.V2Body[FileRoundTripInput](r))
 }
