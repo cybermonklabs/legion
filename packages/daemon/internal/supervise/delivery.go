@@ -1133,7 +1133,8 @@ func (m *Machine) AskExactTask(ctx context.Context, asker Claim, id string, laun
 	if m.claim.Role != claim.RoleController {
 		conn, ok := m.deps.Conns.Conn(m.claim.Token)
 		if !ok {
-			if m.hasGitHubEnrollmentRoute() {
+			// A task that takes no role step is answered with no connection to the shim, as main answers it.
+			if m.hasGitHubEnrollmentRoute() && p.assignsGitHubRole() {
 				return AskedTask{}, nil
 			}
 		} else if err := m.startGitHubDelivery(ctx, conn, p); err != nil {

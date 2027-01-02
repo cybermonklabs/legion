@@ -66,22 +66,29 @@ func (m *Machine) startGitHubDelivery(ctx context.Context, conn runtime.Conn, d 
 	if !m.hasGitHubEnrollmentRoute() {
 		return nil
 	}
-	if d.assignsGitHubRole() && d.GitHubLeaseRole == "" {
+	role, lease := cmp.Or(d.Role, m.claim.Role), d.GitHubLeaseRole
+	if d.assignsGitHubRole() && lease == "" {
 		if d.TaskLaunch != nil {
 			return errors.New("the task's Cipher GitHub role is still pending")
 		}
-		next := *d
-		lease, err := m.resolveGitHubLeaseRole(ctx, cmp.Or(d.Role, m.claim.Role))
-		if err != nil {
+		var err error
+		if lease, err = m.resolveGitHubLeaseRole(ctx, role); err != nil {
 			return err
 		}
-		next.GitHubLeaseRole = lease
-		if err := m.writeFailed("PutDelivery", m.putDelivery(ctx, next)); err != nil {
-			return err
+		// The lease of the session's own role is the one that the start of the live process recorded, so
+		// the delivery keeps none of it: a delivery that a relaunch sends again takes the new start's lease.
+		// The delivery keeps the lease of another role, and NoGitHubRoleStep, which leaves the worker the
+		// owner route that main serves it.
+		if role != m.claim.Role || lease == NoGitHubRoleStep {
+			next := *d
+			next.GitHubLeaseRole = lease
+			if err := m.writeFailed("PutDelivery", m.putDelivery(ctx, next)); err != nil {
+				return err
+			}
+			*d = next
 		}
-		*d = next
 	}
-	if !d.assignsGitHubRole() {
+	if lease == NoGitHubRoleStep || !d.assignsGitHubRole() {
 		if err := m.discardGitHubDelivery(ctx); err != nil {
 			return err
 		}
@@ -90,20 +97,19 @@ func (m *Machine) startGitHubDelivery(ctx context.Context, conn runtime.Conn, d 
 		}
 		return m.reconcileGitHubRole(ctx, conn, m.claim.GitHubRole, "")
 	}
-	role := cmp.Or(d.Role, m.claim.Role)
 	current := m.claim.GitHubRole
 	if pending := current.Pending; current.holds(m.claim) && pending != nil && pending.ID == d.ID &&
-		pending.Role.TaskRole == role && pending.Role.LeaseRole == d.GitHubLeaseRole {
+		pending.Role.TaskRole == role && pending.Role.LeaseRole == lease {
 		return m.reconcileGitHubRole(ctx, conn, pending.Role, d.ID)
 	}
 	if err := m.discardGitHubDelivery(ctx); err != nil {
 		return err
 	}
 	current = m.claim.GitHubRole
-	if current.Step != "" && current.holds(m.claim) && current.TaskRole == role && current.LeaseRole == d.GitHubLeaseRole {
+	if current.Step != "" && current.holds(m.claim) && current.TaskRole == role && current.LeaseRole == lease {
 		return m.reconcileGitHubRole(ctx, conn, current, "")
 	}
-	desired, err := m.newGitHubRole(role, d.GitHubLeaseRole)
+	desired, err := m.newGitHubRole(role, lease)
 	if err != nil {
 		return err
 	}
@@ -172,19 +178,23 @@ func (m *Machine) wantGitHubRole(ctx context.Context, d *Delivery) error {
 	return nil
 }
 
-// resolveGitHubLeaseRole is the Cipher lease role of role, or NoGitHubRoleStep for a role whose type names
-// none. For the session's own role it is the lease that the start of the live process resolved from its read
-// of the role (SessionRun.GitHubLeaseRole, kept for that start's generation), so that the first GitHub role of
-// a session that no message started asks deps.GitHubLeaseRole, which may read the repository's role file,
-// nothing; main makes no read there. A lease that an earlier start recorded asks deps.GitHubLeaseRole again,
-// as a process that a start left unrecorded and a daemon adopted has no lease of its own.
+// resolveGitHubLeaseRole is the Cipher lease role of role, or NoGitHubRoleStep for a role that takes no role
+// step. For the session's own role of a plan or a repository it is the lease that the start of the live
+// process resolved from its read of the role (SessionRun.GitHubLeaseRole, kept for that start's generation),
+// so that the machine asks deps.GitHubLeaseRole, which may read the repository's role file, nothing for it;
+// main makes no read there. A process whose own start recorded no lease, as one that a daemon without this
+// record started or one that a start left unrecorded before a daemon adopted it, takes no role step for its
+// own role: it keeps the owner route that main serves it. A built-in role and another role than the
+// session's ask deps.GitHubLeaseRole, which reads no role file for a built-in role.
 func (m *Machine) resolveGitHubLeaseRole(ctx context.Context, role claim.Role) (string, error) {
 	if m.deps.GitHubLeaseRole == nil {
 		return "", errors.New("no daemon authority for the worker's Cipher GitHub role")
 	}
-	if run := m.claim.SessionRun; role == m.claim.Role && run.Role == role && run.GitHubLeaseRole != "" &&
-		run.GitHubLeaseGeneration == m.claim.Generation {
-		return run.GitHubLeaseRole, nil
+	if role == m.claim.Role && !claim.IsBuiltin(role) {
+		if run := m.claim.SessionRun; run.Role == role && run.GitHubLeaseRole != "" && run.GitHubLeaseGeneration == m.claim.Generation {
+			return run.GitHubLeaseRole, nil
+		}
+		return NoGitHubRoleStep, nil
 	}
 	lease, err := m.deps.GitHubLeaseRole(ctx, m.claim.Issue, role)
 	if err == nil && lease == "" {
@@ -451,6 +461,10 @@ func (m *Machine) restoreGitHubRole(ctx context.Context) error {
 			if m.waitsForTaskGitHubRole(p) {
 				return nil
 			}
+			confirmed = p
+		} else if p != nil && p.GitHubLeaseRole == NoGitHubRoleStep && (m.asked.delivery == p.ID || m.outstandingPrompt(p.ID)) {
+			// The agent holds a task that takes no role step, and its turn may start before the turn is
+			// known to carry it: no step for the worker's own role starts in its place.
 			confirmed = p
 		}
 		if err := m.wantGitHubRole(ctx, confirmed); err != nil {

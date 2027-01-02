@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -320,26 +321,31 @@ func TestAFirstUnpromptedTurnTakesTheGitHubRoleItsStartResolved(t *testing.T) {
 }
 
 // The machine takes the lease that a start recorded only for the session's own role and only from the start
-// of the live process: a lease from an earlier start, as a daemon that adopts a process whose start left no
-// record finds it, asks deps.GitHubLeaseRole again.
+// of the live process. For the session's own role of a plan or a repository it asks deps.GitHubLeaseRole, which
+// may read the repository's role file, nothing: a process whose own start recorded no lease, as a daemon that
+// adopts a process whose start left no record finds it, takes no role step (NoGitHubRoleStep). Another role,
+// and a built-in role, whose lease reads no role file, ask deps.GitHubLeaseRole.
 func TestAStartsGitHubLeaseServesOnlyItsOwnProcessAndRole(t *testing.T) {
 	t.Parallel()
 	const fuzzer, prober claim.Role = "fuzzer", "prober"
 	for _, c := range []struct {
-		name  string
-		role  claim.Role
-		run   SessionRun
-		lease string
-		asks  int
+		name      string
+		claimRole claim.Role
+		role      claim.Role
+		run       SessionRun
+		lease     string
+		asks      int
 	}{
 		{name: "the lease of the live process's start", role: fuzzer, run: SessionRun{Role: fuzzer, GitHubLeaseRole: "implementer", GitHubLeaseGeneration: 4}, lease: "implementer"},
-		{name: "a lease that an earlier start recorded", role: fuzzer, run: SessionRun{Role: fuzzer, GitHubLeaseRole: "implementer", GitHubLeaseGeneration: 3}, lease: "the lease of a read", asks: 1},
+		{name: "a lease that an earlier start recorded", role: fuzzer, run: SessionRun{Role: fuzzer, GitHubLeaseRole: "implementer", GitHubLeaseGeneration: 3}, lease: NoGitHubRoleStep},
+		{name: "a start of another role", role: fuzzer, run: SessionRun{Role: prober, GitHubLeaseRole: "implementer", GitHubLeaseGeneration: 4}, lease: NoGitHubRoleStep},
+		{name: "a start that recorded no lease", role: fuzzer, run: SessionRun{Role: fuzzer, GitHubLeaseGeneration: 4}, lease: NoGitHubRoleStep},
 		{name: "a role other than the session's", role: prober, run: SessionRun{Role: fuzzer, GitHubLeaseRole: "implementer", GitHubLeaseGeneration: 4}, lease: "the lease of a read", asks: 1},
-		{name: "a start of another role", role: fuzzer, run: SessionRun{Role: prober, GitHubLeaseRole: "implementer", GitHubLeaseGeneration: 4}, lease: "the lease of a read", asks: 1},
-		{name: "a start that recorded no lease", role: fuzzer, run: SessionRun{Role: fuzzer, GitHubLeaseGeneration: 4}, lease: "the lease of a read", asks: 1},
+		{name: "a start of the asked role in a session of another role", role: prober, run: SessionRun{Role: prober, GitHubLeaseRole: "implementer", GitHubLeaseGeneration: 4}, lease: "the lease of a read", asks: 1},
+		{name: "the session's own built-in role", claimRole: claim.RoleImplementer, role: claim.RoleImplementer, run: SessionRun{Role: claim.RoleImplementer, GitHubLeaseGeneration: 4}, lease: "the lease of a read", asks: 1},
 	} {
 		asks := 0
-		m := &Machine{claim: Claim{Issue: "LEGION-209", Role: fuzzer, Generation: 4, SessionRun: c.run},
+		m := &Machine{claim: Claim{Issue: "LEGION-209", Role: cmp.Or(c.claimRole, fuzzer), Generation: 4, SessionRun: c.run},
 			deps: Deps{GitHubLeaseRole: func(context.Context, string, claim.Role) (string, error) {
 				asks++
 				return "the lease of a read", nil
@@ -412,6 +418,97 @@ func TestATaskThatNamesNoLeaseTakesNoStepForTheWorkersOwnRole(t *testing.T) {
 	noGitHubRoleStep(t, h, broker, peer, asked, 0, "the task message")
 	h.must(StreamTurnStart{Claim: h.token})
 	noGitHubRoleStep(t, h, broker, peer, asked, 0, "the task's turn")
+}
+
+// A task message whose role's type names no lease is answered to the agent's ask as main answers it, also where
+// the daemon has no connection to the worker's shim, and a turn that starts before the ask is known to be
+// carried takes no step for the worker's own role in its place: the task's turn keeps the owner route.
+func TestATaskThatNamesNoLeaseIsAnsweredToItsAskAndItsTurnTakesNoStep(t *testing.T) {
+	for _, order := range []string{"TurnStartFirst", "AskCarriedFirst"} {
+		t.Run(order, func(t *testing.T) {
+			broker, peer := &roleSessionTestBroker{}, &roleSessionTestPeer{}
+			asked := 0
+			h := githubRoleHarnessOf(t, queuedClaim(), "", broker, peer, func(_ context.Context, _ string, role claim.Role) (string, error) {
+				asked++
+				return string(role), nil
+			})
+			task := RequestDeliver{Claim: h.token, ID: "curate-task", Role: "curator", Task: "Curate the corpus.", GitHubLeaseRole: NoGitHubRoleStep,
+				TaskLaunch:      &claim.TaskLaunch{Issue: h.claim().Issue, Task: "curate", Attempt: "attempt-1", Launch: 1},
+				TaskLaunchProof: claim.TaskLaunchProof{TeamRun: "team-run-1", BindingID: "binding-1"}}
+			h.must(task)
+			sent := h.wantPrompts(1)[0]
+			h.must(StreamLateRefusal{Claim: h.token, DeliveryID: sent.DeliveryID, SendID: sent.SendID,
+				ConnSequence: h.conn.Sequence(), Outcome: runtime.OutcomePromptRefused, Error: "the provider refused the task prompt"})
+			if p := h.pending(); p.ID != task.ID || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
+				t.Fatalf("before the ask the task must be waiting unread: %+v", p)
+			}
+			h.conns.Remove(h.token)
+			answer, err := h.m.AskExactTask(h.ctx, h.claim(), task.ID, *task.TaskLaunch, func() bool { return false })
+			if err != nil || answer.DeliveryID != task.ID || answer.Task != task.Task {
+				t.Fatalf("the ask with no connection to the shim = %+v, %v; want the task under %q, as main answers it", answer, err, task.ID)
+			}
+			h.conns.Register(h.token, h.conn)
+			carry := func() {
+				t.Helper()
+				if err := h.m.AskCarried(h.ctx, h.claim(), answer.DeliveryID); err != nil {
+					t.Fatalf("AskCarried: %v", err)
+				}
+			}
+			if order == "AskCarriedFirst" {
+				carry()
+			}
+			h.must(StreamTurnStart{Claim: h.token})
+			noGitHubRoleStep(t, h, broker, peer, asked, 0, "the turn's start")
+			if order == "TurnStartFirst" {
+				carry()
+			}
+			if p := h.store.load(h.token).Pending; p == nil || p.ID != task.ID || p.ConfirmedAt.IsZero() {
+				t.Fatalf("the turn did not confirm the task %q: %+v", task.ID, p)
+			}
+			noGitHubRoleStep(t, h, broker, peer, asked, 0, "the task's confirmed turn")
+		})
+	}
+}
+
+// A message to the session's own role takes the lease that the start of the live process recorded, and the
+// delivery keeps none of it: a message that waited through a Cipher outage, and that a relaunch sends again,
+// takes the new start's lease, not the ended process's.
+func TestAMessageThatARelaunchSendsAgainTakesTheNewStartsGitHubLease(t *testing.T) {
+	broker, peer := &roleSessionTestBroker{}, &roleSessionTestPeer{}
+	c := queuedClaim()
+	c.Token, c.Role = "legion-LEGION-209-fuzzer", "fuzzer"
+	h := githubRoleHarnessOf(t, c, "implementer", broker, peer, func(context.Context, string, claim.Role) (string, error) {
+		return "the lease of a read", nil
+	})
+	broker.roleErr = runtime.ErrGitHubCipherUnreachable
+	_ = h.handle(RequestDeliver{Claim: h.token, ID: "fuzz", Task: "Fuzz the parser."})
+	if prompts := h.prompts(); len(prompts) != 0 {
+		t.Fatalf("the message was sent during the Cipher outage: %+v", prompts)
+	}
+	if p := h.store.load(h.token).Pending; p == nil || p.ID != "fuzz" || p.GitHubLeaseRole != "" {
+		t.Fatalf("the waiting message is stored as %+v, want fuzz with no lease of its own", p)
+	}
+	h.specs.mu.Lock()
+	h.specs.gitHubLease = "architect"
+	h.specs.mu.Unlock()
+	h.rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
+		Runtime: runtime.RuntimeSandbox, Claim: h.token, Incarnation: runtime.SandboxIncarnation("pod-uid-9", 2),
+		Sandbox:            &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-209", PodUID: "pod-uid-9", Container: "roles", Generation: 2},
+		GitHubRoleSessions: true,
+	}})
+	h.observe(runtime.Gone)
+	broker.roleErr = nil
+	h.wantState(StateLaunching)
+	h.helloWithIdentity()
+	h.register()
+	h.ready()
+	if sent := h.wantPrompts(1)[0]; sent.DeliveryID != "fuzz" {
+		t.Fatalf("the relaunched process was sent %q, want the waiting message fuzz", sent.DeliveryID)
+	}
+	if got := h.claim().SessionRun; broker.role != "architect" || peer.live == "" || peer.live != broker.step {
+		t.Fatalf("the message went to the relaunched process with the Cipher lease %q (socket step %q, broker step %q); the new start recorded %q in generation %d. Want architect",
+			broker.role, peer.live, broker.step, got.GitHubLeaseRole, got.GitHubLeaseGeneration)
+	}
 }
 
 func TestGitHubRoleSurvivesAnUnpromptedTurnAndDaemonRestart(t *testing.T) {

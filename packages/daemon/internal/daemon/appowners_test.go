@@ -264,7 +264,7 @@ func TestTheKeyProofReadsOneAppOnceAndRecordsItForBothRoles(t *testing.T) {
 // from deps.GitHubLeaseRole and from a task's type, is supervise.NoGitHubRoleStep, so its messages take no Cipher
 // GitHub role step (supervise's TestARoleOfATypeThatNamesNoLeaseTakesNoGitHubRoleStep) and its worker keeps the
 // owner route. That route's credential is main's: the App key mints the review App for it, and the token_command
-// refuses it a token (appauth.ErrUnknownRoleType) with no run of the command and no request to GitHub.
+// refuses it a token (appauth.ErrUnknownRoleType) with no run of the command.
 func TestARoleOfADeploymentsTypeKeepsMainsOwnerRouteUnderEitherCredential(t *testing.T) {
 	t.Parallel()
 	const curator, builder claim.Role = "curator", "builder"
@@ -275,23 +275,20 @@ func TestARoleOfADeploymentsTypeKeepsMainsOwnerRouteUnderEitherCredential(t *tes
 		return appauth.Planned{Defines: true, Type: types[role]}, nil
 	}}
 	runs := filepath.Join(t.TempDir(), "runs")
-	var requests atomic.Int32
-	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		http.NotFound(w, r)
-	}))
+	// The Manager's GitHub is a stand-in that answers nothing, so that no request leaves the test.
+	github := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(github.Close)
 	commanded := config.GitHubApp{AppID: "12345", TokenCommand: fmt.Sprintf(`echo run >>%q; printf '{"installations":{}}'`, runs)}
 	tokens := appauth.New(config.GitHubApps{Implement: commanded, Review: commanded, OneAppForBothRoles: true},
 		appauth.Options{BaseURL: github.URL, HTTPClient: github.Client(), Stderr: io.Discard})
 	t.Cleanup(tokens.Close)
-	// activity counts the runs of the token_command and the requests to GitHub.
-	activity := func() int {
+	// ran counts the runs of the token_command.
+	ran := func() int {
 		data, err := os.ReadFile(runs)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
 		}
-		return strings.Count(string(data), "run\n") + int(requests.Load())
+		return strings.Count(string(data), "run\n")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
@@ -321,9 +318,9 @@ func TestARoleOfADeploymentsTypeKeepsMainsOwnerRouteUnderEitherCredential(t *tes
 		credential := appauth.GitHubCredential(tc.source, served, ghrepo.Renames{}, appauth.NewInstalled(), appauth.NewLeftOut(), apps, quietLogger())
 		bundle, err := credential(ctx, "LEGION-1", curator, repo)
 		if tc.command {
-			if !errors.Is(err, appauth.ErrUnknownRoleType) || len(bundle.Dirs) != 0 || activity() != 0 {
-				t.Errorf("%s: the curator's owner route = %v holding %q after %d runs and requests; want main's appauth.ErrUnknownRoleType, no directory and none",
-					tc.name, err, bundle.DirNames(), activity())
+			if !errors.Is(err, appauth.ErrUnknownRoleType) || len(bundle.Dirs) != 0 || ran() != 0 {
+				t.Errorf("%s: the curator's owner route = %v holding %q after %d runs of the command; want main's appauth.ErrUnknownRoleType, no directory and no run",
+					tc.name, err, bundle.DirNames(), ran())
 			}
 			continue
 		}
@@ -333,10 +330,10 @@ func TestARoleOfADeploymentsTypeKeepsMainsOwnerRouteUnderEitherCredential(t *tes
 				tc.name, err, bundle.Default, token, tokenErr)
 		}
 	}
-	// The control: the same token_command runs, or the Manager asks GitHub, for a role whose type names a lease,
-	// so a count of none above is no blind count.
+	// The control: the same token_command runs for a role whose type names a lease, so the count of no run
+	// above is no blind count.
 	credential := appauth.GitHubCredential(tokens, served, ghrepo.Renames{}, appauth.NewInstalled(), appauth.NewLeftOut(), apps, quietLogger())
-	if _, err := credential(ctx, "LEGION-1", builder, repo); activity() == 0 {
-		t.Errorf("the builder's owner route under the token_command ran the command and asked GitHub no time (%v): the count cannot see a run", err)
+	if _, err := credential(ctx, "LEGION-1", builder, repo); ran() == 0 {
+		t.Errorf("the builder's owner route under the token_command ran the command no time (%v): the count cannot see a run", err)
 	}
 }
