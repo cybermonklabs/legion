@@ -29,29 +29,47 @@ import {
 
 export const SAVE_AFTER_MS = 500;
 
+const CHANGED_WORDS = {
+  "another person": {
+    keep: "Keep their text",
+    lead: "Another person changed this while you wrote.",
+    said: "changed by another person",
+  },
+  // Only the owner of a check-in changes it, so a change that arrives while the owner writes came
+  // from another of the owner's pages or clients, not from another person.
+  elsewhere: {
+    keep: "Keep the new text",
+    lead: "This was changed elsewhere while you wrote.",
+    said: "changed elsewhere",
+  },
+} as const;
+
 export function ChangedMeanwhile({
+  by = "another person",
   id,
   label,
   mine,
   onKeepTheirs,
   onUse,
 }: {
+  by?: keyof typeof CHANGED_WORDS;
   id?: string;
   label: string;
   mine: readonly string[];
   onKeepTheirs: () => void;
   onUse: (text: string) => void;
 }): ReactNode {
+  const words = CHANGED_WORDS[by];
   return (
     <span
-      aria-label={`${label}, changed by another person`}
+      aria-label={`${label}, ${words.said}`}
       className={`mt-1 block space-y-1 rounded-lg border p-2 text-sm font-normal ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
       id={id}
       role="alert"
     >
       {mine.length === 1 ? (
         <>
-          <span className="block">Another person changed this while you wrote. Your text:</span>
+          <span className="block">{`${words.lead} Your text:`}</span>
           <span className="block whitespace-pre-wrap border-l-2 pl-2">{mine[0]}</span>
           <span className="flex flex-wrap items-center gap-3 xl:any-pointer-coarse:gap-y-6">
             <Button
@@ -69,15 +87,13 @@ export function ChangedMeanwhile({
               }}
               variant="link"
             >
-              Keep their text
+              {words.keep}
             </Button>
           </span>
         </>
       ) : (
         <>
-          <span className="block">
-            Another person changed this while you wrote. Your texts, newest first:
-          </span>
+          <span className="block">{`${words.lead} Your texts, newest first:`}</span>
           {mine.map((text) => (
             <span className="block space-y-1" key={text}>
               <span className="block whitespace-pre-wrap border-l-2 pl-2">{text}</span>
@@ -101,7 +117,7 @@ export function ChangedMeanwhile({
               }}
               variant="link"
             >
-              Keep their text
+              {words.keep}
             </Button>
           </span>
         </>
