@@ -357,6 +357,7 @@ func TestImportKeepsAcceptedInputsAcrossIntermediateCommits(t *testing.T) {
 	for _, tc := range []struct {
 		name, reviewHead, mergedHead string
 		retake, stoppedRetro         bool
+		waitingForReturn, joined     bool
 		want                         string
 	}{
 		{name: "tester advances the head", reviewHead: fixed, want: "pass"},
@@ -365,6 +366,9 @@ func TestImportKeepsAcceptedInputsAcrossIntermediateCommits(t *testing.T) {
 			mergedHead: merged, stoppedRetro: true, want: "pass"},
 		{name: "another push precedes the review", reviewHead: later, want: "pass"},
 		{name: "implementation is retaken after review starts", reviewHead: fixed, retake: true, want: "stale"},
+		{name: "returned work waits for its implementer", reviewHead: fixed, waitingForReturn: true},
+		{name: "a reported group member remains passed while the task waits", reviewHead: fixed,
+			waitingForReturn: true, joined: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -391,6 +395,14 @@ func TestImportKeepsAcceptedInputsAcrossIntermediateCommits(t *testing.T) {
 					Kind: "step", Step: i + 1, Role: fixture.role, Agent: fixture.role, Session: fixture.role + "-session",
 					StartedAt: &at, EndedAt: new(at.Add(time.Second)), Result: "passed", EndCommit: new(fixture.end)})
 			}
+			if tc.waitingForReturn {
+				source.Tasks[0].State, source.Tasks[0].RunningKind = "running", "step"
+				source.Tasks[0].Position, source.Tasks[0].StepWait = 1, "agent"
+				steps[2].Result, steps[2].ReturnedTo = "failed", new(1)
+				if tc.joined {
+					source.Tasks[0].JoinReported = []int{1}
+				}
+			}
 			if tc.retake {
 				taken := source.Runs[0]
 				taken.Starts, taken.State, taken.EndCommit = 2, "open", ""
@@ -416,6 +428,18 @@ func TestImportKeepsAcceptedInputsAcrossIntermediateCommits(t *testing.T) {
 				func() ([]report.StepRecord, error) { return steps, nil }, nil)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.waitingForReturn {
+				for i, step := range steps {
+					attempt := findImportAttempt(imported.Attempts, step.ID)
+					if attempt == nil {
+						t.Fatalf("lost the old attempt of the %s", step.Role)
+					}
+					if got, want := attempt.Decision == "pass", i == 0 && tc.joined; got != want {
+						t.Errorf("the old %s pass stands = %t, want %t", step.Role, got, want)
+					}
+				}
+				return
 			}
 			review := findImportAttempt(imported.Attempts, steps[2].ID)
 			if review == nil || review.Report == nil || review.Decision != tc.want {

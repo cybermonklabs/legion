@@ -729,6 +729,14 @@ func (s LegacyTaskSource) unreportedPositionalRuns(generation int64, selected fu
 		if run.State != "ended" || run.StartedAt == nil || run.Record.Result != "" {
 			continue
 		}
+		// A return can move the cursor back before the next attempt gets an agent.
+		if run.Kind == "step" && run.Generation == generation && slices.ContainsFunc(s.Tasks, func(task LegacyTaskState) bool {
+			return task.Task == run.Task && task.Generation == generation && (run.BlockID == "" || task.BlockID == run.BlockID) &&
+				(task.State == "running" || task.State == "held") && task.RunningKind == "step" &&
+				run.Place >= task.Position && !slices.Contains(task.JoinReported, run.Place)
+		}) {
+			continue
+		}
 		earlierHistory := run.Kind == "retro" || run.Kind == "step" && !run.CountedWorkStep()
 		if run.Generation == generation || earlierHistory && selected(run.Task, run.BlockID) != "" && s.HasOriginalWorkBlock(run) {
 			candidates = append(candidates, i)
