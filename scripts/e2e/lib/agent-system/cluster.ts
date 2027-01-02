@@ -20,6 +20,8 @@ export type ClusterSettings = {
   built: string;
   directory: string;
   over: Record<string, string>;
+  /** Paths that no pod has, but the pod with which the daemon tests the image. */
+  gone?: string[];
   podEnv: Record<string, string>;
   hosts: string[];
 };
@@ -134,6 +136,7 @@ export async function startCluster(settings: ClusterSettings): Promise<Cluster> 
     directory: join(directory, "node"),
     logs: { port: logs, cert, key: certKey },
     over: { ...settings.over, [sandboxController]: program("agent-sandbox-controller") },
+    gone: settings.gone,
     env: settings.podEnv,
     hosts: settings.hosts,
     entrypoints: [[/agent-sandbox-controller/, [sandboxController]]],
