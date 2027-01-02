@@ -764,7 +764,7 @@ func TestADispatchPriorityChangeReachesAnActorsCallerRecordEntryThroughTheIntake
 			}
 		}()
 		var seenAt time.Time
-		testwait.Eventually(t, what, func() bool {
+		testwait.WithinPolling(t, callerrecord.DefaultEvery/2, testwait.Poll, what, func() bool {
 			_, _, updates, _ := records.seen()
 			if len(updates) == 0 {
 				return false
@@ -781,7 +781,7 @@ func TestADispatchPriorityChangeReachesAnActorsCallerRecordEntryThroughTheIntake
 				}
 			}
 			return false
-		}, testwait.Span(callerrecord.DefaultEvery/2))
+		})
 		queued := r.rowQueued(key, seenAt)
 		if !queued.After(since) {
 			t.Fatalf("%s: the last gateway-class row of %s before its entry turned %s was queued at %s, before the Dispatch event at %s", what, key, class, queued, since)
