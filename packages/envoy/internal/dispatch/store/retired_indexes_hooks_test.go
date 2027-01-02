@@ -72,7 +72,7 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 		store := openTestStore(t)
 		ctx := t.Context()
 		wantDropped := withReplacedIndexes(retiredGraph)
-		replacements := []string{"public.user_threads_unread_covering", "public.user_threads_dismissed_covering", "public.issues_rank_list_order", "public.comments_artifact_created", "public.user_threads_login_thread_part", "public.graph_tuples_repeat_key"}
+		replacements := []string{"public.user_threads_unread_covering", "public.user_threads_dismissed_covering", "public.issues_rank_list_order", "public.comments_artifact_created", "public.user_threads_login_thread_in_project", "public.graph_tuples_repeat_key"}
 		checkReplacedIndexes := func(wantReplaced bool) {
 			t.Helper()
 			for _, name := range withReplacedIndexes() {
@@ -118,9 +118,10 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 		wrongReplacementDefinition
 	)
 
-	allBut := func(kept string) []string {
-		return slices.DeleteFunc(withReplacedIndexes(retiredGraph), func(name string) bool { return name == kept })
+	allBut := func(kept ...string) []string {
+		return slices.DeleteFunc(withReplacedIndexes(retiredGraph), func(name string) bool { return slices.Contains(kept, name) })
 	}
+	threadMarkIndexes := []string{"public.user_threads_login_thread_project", "public.user_threads_login_thread_part"}
 	for _, pair := range []struct {
 		name, table, replaced, replacement, other, otherReplacement, wrongKey string
 		dropped, retryDrops                                                   []string
@@ -133,8 +134,10 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 			allBut("public.issues_rank_order"), []string{"public.issues_rank_order"}},
 		{"comments of a document", "comments", "public.comments_artifact_id", "comments_artifact_created", "public.issues_rank_order", "public.issues_rank_list_order", "created_at",
 			allBut("public.comments_artifact_id"), []string{"public.comments_artifact_id"}},
-		{"marks of a thread", "user_threads", "public.user_threads_login_thread_project", "user_threads_login_thread_part", "public.comments_artifact_id", "public.comments_artifact_created", "thread_id",
-			allBut("public.user_threads_login_thread_project"), []string{"public.user_threads_login_thread_project"}},
+		{"marks of a thread", "user_threads", "public.user_threads_login_thread_project", "user_threads_login_thread_in_project", "public.comments_artifact_id", "public.comments_artifact_created", "thread_id",
+			allBut(threadMarkIndexes...), threadMarkIndexes},
+		{"marks of a thread with the time of the read", "user_threads", "public.user_threads_login_thread_part", "user_threads_login_thread_in_project", "public.user_threads_login_thread_project", "public.comments_artifact_created", "thread_id",
+			allBut("public.user_threads_login_thread_part"), []string{"public.user_threads_login_thread_part"}},
 		{"once", "graph_tuples", "public.graph_tuples_once", "graph_tuples_repeat_key", "public.graph_tuples_value_once", "public.user_threads_unread_covering", "source_event, seq",
 			slices.Concat([]string{retiredGraph}, narrowIndexes), repeatKeyIndexes},
 		{"value once", "graph_tuples", "public.graph_tuples_value_once", "graph_tuples_repeat_key", "public.graph_tuples_once", "public.user_threads_unread_covering", "source_event, seq",
@@ -150,7 +153,7 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 			{name: "replacement has the wrong definition", state: wrongReplacementDefinition},
 			{name: "replacement changes definition at the last check", state: wrongReplacementDefinition, atCheck: true},
 		} {
-			if pair.name == "value once" && !failure.atCheck {
+			if slices.Contains([]string{"value once", "marks of a thread with the time of the read"}, pair.name) && !failure.atCheck {
 				continue
 			}
 			t.Run(pair.name+"/"+failure.name, func(t *testing.T) {

@@ -27,6 +27,8 @@ type retiredIndex struct {
 
 const graphTuplesRepeatKey = `CREATE UNIQUE INDEX %I ON public.graph_tuples USING btree (source_event, ((md5((((((((((((((((octet_length(from_kind))::text || ' '::text) || (octet_length(from_id))::text) || ' '::text) || (octet_length(kind))::text) || ' '::text) || (octet_length(to_kind))::text) || ' '::text) || (asserted)::text) || ' '::text) || from_kind) || from_id) || kind) || to_kind) || to_id)))::uuid)) WHERE (source_event <> 0)`
 
+const userThreadsInProject = "CREATE INDEX %I ON public.user_threads USING btree (login, thread_id) INCLUDE (project_key) WHERE ((read_through IS NOT NULL) AND (project_key IS NOT NULL))"
+
 var retiredIndexes = []retiredIndex{{
 	schema:     "public",
 	table:      "embeddings",
@@ -93,10 +95,18 @@ var retiredIndexes = []retiredIndex{{
 	schema:                "public",
 	table:                 "user_threads",
 	name:                  "user_threads_login_thread_project",
-	replacement:           "user_threads_login_thread_part",
-	replacementDefinition: "CREATE INDEX %I ON public.user_threads USING btree (login, thread_id) INCLUDE (project_key, read_through)",
+	replacement:           "user_threads_login_thread_in_project",
+	replacementDefinition: userThreadsInProject,
 	definition:            "CREATE INDEX %I ON public.user_threads USING btree (login, thread_id) INCLUDE (project_key)",
 	build:                 "(login, thread_id) include (project_key)",
+}, {
+	schema:                "public",
+	table:                 "user_threads",
+	name:                  "user_threads_login_thread_part",
+	replacement:           "user_threads_login_thread_in_project",
+	replacementDefinition: userThreadsInProject,
+	definition:            "CREATE INDEX %I ON public.user_threads USING btree (login, thread_id) INCLUDE (project_key, read_through)",
+	build:                 "(login, thread_id) include (project_key, read_through)",
 }, {
 	schema:     "public",
 	table:      "check_states",

@@ -1555,7 +1555,8 @@ The replacement has the same keys and also includes `project_key` and `status`, 
 This index does not need the proof below that every earlier process has ended: without `issues_rank_order`, a process of an earlier build gives the same answers, only more slowly.
 It lists `comments_artifact_id` in the same way, which no marked build makes: its replacement `comments_artifact_created` (`20270101040900`) has the same first column and the same condition, so each read of a document's comments uses it, also in a process of an earlier build.
 It lists `user_threads_login_thread_project` as it lists `issues_rank_order`: a marked build makes it (`20270101011039`) and no migration drops it.
-Its replacement `user_threads_login_thread_part` (`20270101060329`) has the same keys in the same order and also includes `read_through`, so it can serve each read of the old index, also in a process of an earlier build.
+It lists `user_threads_login_thread_part` (`20270101060329`) in the same way.
+The replacement of both, `user_threads_login_thread_in_project` (`20270102112006`), has the same keys in the same order, and the condition of every read that they serve: the person has a part in a thread of a project (`store.ProjectThreadPartSQL`).
 It lists `check_states_unpublished` and `check_state_sets_unpublished` too, which the newest baseline makes and no migration drops.
 No release from the rollback floor on reads them, so they have no replacement, and they do not need that proof either.
 The two older repeat keys of `graph_tuples` wait in the same way for `graph_tuples_repeat_key`, which a marked build makes, so they stand while that build is owed ([Retire the two older repeat keys of graph_tuples](#retire-the-two-older-repeat-keys-of-graph_tuples)).
