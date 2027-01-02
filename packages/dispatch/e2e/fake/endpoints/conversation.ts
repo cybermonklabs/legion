@@ -231,6 +231,20 @@ function conversationRoutes(owner: World, seed: ConversationSeed): ConversationR
     placeAfter(given.rows, row, row.under, undefined);
   }
 
+  function replyView(row: Held): ThreadReply {
+    const deleted = row.state === "deleted";
+    const body = deleted ? "" : row.text;
+    return {
+      at: row.madeAt,
+      author: row.author,
+      body,
+      bodyTree: tree(body),
+      deleted: deleted ? row.removed : null,
+      editedAt: row.editedAt,
+      id: row.id,
+    };
+  }
+
   function threadViews(given: Conversation): AskThread[] {
     return given.rows
       .filter((row) => row.kind === "ask")
@@ -239,21 +253,18 @@ function conversationRoutes(owner: World, seed: ConversationSeed): ConversationR
         issue,
         author: row.author,
         at: row.madeAt,
+        editedAt: row.editedAt,
+        revision: row.revision,
         question: row.text,
         options: row.options,
         answer: row.answer,
         readThrough: row.readThrough,
-        replies: repliesUnder(given.rows, row).map((reply) => ({
-          id: reply.id,
-          at: reply.madeAt,
-          author: reply.author,
-          body: reply.state === "deleted" ? "" : reply.text,
-        })),
+        replies: repliesUnder(given.rows, row).map(replyView),
         ...(row.resolution === null
           ? {}
           : {
               resolution: {
-                actor: row.resolution.by,
+                actor: actorOut(row.resolution.by),
                 at: row.resolution.at,
                 kind: row.resolution.kind,
                 reason: row.resolution.reason,
@@ -468,14 +479,9 @@ function conversationRoutes(owner: World, seed: ConversationSeed): ConversationR
 
   function commentOut(rows: readonly Held[], row: Held) {
     const above = byAddress(rows, row.under);
-    const body = row.state === "deleted" ? "" : row.text;
     return {
-      ...commentFields(key, { at: row.madeAt, author: row.author, body, id: row.id }),
+      ...commentFields(key, replyView(row)),
       ask_id: row.reply && above?.kind === "ask" ? above.id : null,
-      body_tree: tree(body),
-      deleted_at: row.state === "deleted" ? (row.removed?.at ?? null) : null,
-      deleted_by: row.state === "deleted" && row.removed !== null ? actorOut(row.removed.by) : null,
-      edited_at: row.editedAt,
       reply_to: row.reply && above?.kind === "comment" ? above.id : null,
     } satisfies CommentWithTrees;
   }
@@ -1055,14 +1061,9 @@ function conversationRoutes(owner: World, seed: ConversationSeed): ConversationR
     answer: (world, ask) => {
       const row = heldRow(world, answerWrite, ask, "ask");
       const body = bodyOf(ask, ["selected", "text", "expected_edited_at", "expected_answer_at"]);
+      if (isIssueClosed(world, key)) plain("ISSUE_CLOSED", "issue is closed", 409);
       if (row.resolution !== null) plain("ASK_RESOLVED", "the ask is resolved", 409);
-      if (isIssueClosed(world, key)) {
-        throw new UnmodelledRequest("the fake models no change of an answer on a closed issue");
-      }
       const expected = body.expected_answer_at ?? null;
-      if (row.answer !== null && expected !== null && row.answer.by !== world.signedInAs.login) {
-        plain("NOT_ANSWERER", "only the person who answered can change that answer", 403);
-      }
       if (row.answer !== null && expected === null) {
         plain(
           "ASK_CLOSED",
@@ -1070,11 +1071,17 @@ function conversationRoutes(owner: World, seed: ConversationSeed): ConversationR
           409
         );
       }
-      if (expected !== null && expected !== row.answer?.at) {
+      if (row.answer === null && expected !== null) {
         plain("ASK_ANSWER_CHANGED", "the answer changed since it was read", 409);
       }
       if ((body.expected_edited_at ?? null) !== row.editedAt) {
         plain("ASK_EDITED", "the ask changed since it was read", 409);
+      }
+      if (row.answer !== null && expected !== row.answer.at) {
+        plain("ASK_ANSWER_CHANGED", "the answer changed since it was read", 409);
+      }
+      if (row.answer !== null && row.answer.by !== world.signedInAs.login) {
+        plain("NOT_ANSWERER", "only the person who answered can change that answer", 403);
       }
       const selected = Array.isArray(body.selected) ? body.selected : [];
       const chosen = selected.filter((label): label is string => row.options.includes(label));

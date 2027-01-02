@@ -365,6 +365,72 @@ test("a reply saved under CORE-12's question keeps its Markdown in the trees eve
   heldTheContract(running, 10);
 });
 
+test("the legacy graph comment list preserves Markdown, edits and deletions", async () => {
+  const running = launch();
+  const list = `/api/v1/issues/${LEASE}/comments`;
+  const post = await as(running, "alice", list, {
+    body: { ask_id: LEASE_QUESTION, body: "Hold it, **wait**." },
+  });
+  expect(post.status).toBe(201);
+  const { id } = (await post.json()) as Reply;
+  const readReply = async () => {
+    const response = await as(running, "bob", list);
+    expect(response.status).toBe(200);
+    const replies = (await response.json()) as (Reply & { body_tree?: TreeJSON })[];
+    const reply = replies.find((each) => each.id === id);
+    expect(reply).toBeDefined();
+    return { reply, text: runs(reply?.body_tree) };
+  };
+
+  const written = await readReply();
+  const edit = await as(running, "alice", `/api/v1/comments/${id}`, {
+    body: { body: "Then **ship**." },
+    method: "PATCH",
+  });
+  expect(edit.status).toBe(200);
+  const { edited_at: editedAt } = (await edit.json()) as { edited_at: string };
+  expect(editedAt).toEqual(expect.any(String));
+  const edited = await readReply();
+  const remove = await as(running, "alice", `/api/v2/comments/${id}`, {
+    body: {},
+    method: "DELETE",
+  });
+  expect(remove.status).toBe(200);
+  const { deleted_at: deletedAt } = (await remove.json()) as { deleted_at: string };
+  expect(deletedAt).toEqual(expect.any(String));
+  const deleted = await readReply();
+
+  expect({ deleted, edited, written }).toMatchObject({
+    deleted: {
+      reply: {
+        body: "",
+        deleted_at: deletedAt,
+        deleted_by: { id: "alice", kind: "user", proven: true },
+        edited_at: editedAt,
+        id,
+      },
+      text: [],
+    },
+    edited: {
+      reply: { body: "Then **ship**.", deleted_at: null, edited_at: editedAt, id },
+      text: [
+        ["Then ", []],
+        ["ship", ["strong"]],
+        [".", []],
+      ],
+    },
+    written: {
+      reply: { body: "Hold it, **wait**.", deleted_at: null, edited_at: null, id },
+      text: [
+        ["Hold it, ", []],
+        ["wait", ["strong"]],
+        [".", []],
+      ],
+    },
+  });
+  heldTheContract(running, 6);
+});
+
 test("a plain reply under CORE-12's question reads back as one paragraph of its own words", async () => {
   const running = launch();
   const words = "Ship it once the canary is green.";
@@ -620,6 +686,17 @@ test("a second person cannot replace Alice's answer even at its current timestam
   expect(first.status).toBe(200);
   const { answer } = (await first.json()) as { answer: { at: string } };
   expect(answer.at).toEqual(expect.any(String));
+  const stale = new Date(Date.parse(answer.at) - 1000).toISOString();
+  const staleEdit = await as(running, "bob", path, {
+    body: { expected_answer_at: stale, expected_edited_at: answer.at, selected: ["A day"] },
+  });
+  const staleAnswer = await as(running, "bob", path, {
+    body: { expected_answer_at: stale, selected: ["A day"] },
+  });
+  expect(await Promise.all([refusal(staleEdit), refusal(staleAnswer)])).toEqual([
+    { code: "ASK_EDITED", status: 409 },
+    { code: "ASK_ANSWER_CHANGED", status: 409 },
+  ]);
 
   const replacement = await as(running, "bob", path, {
     body: { expected_answer_at: answer.at, selected: ["A day"] },
@@ -628,7 +705,7 @@ test("a second person cannot replace Alice's answer even at its current timestam
   expect(await node(running, IDS.open)).toMatchObject({
     answer: { at: answer.at, by: { id: "alice", kind: "user" }, selected: ["A week"] },
   });
-  heldTheContract(running, 3);
+  heldTheContract(running, 5);
 });
 
 test("a node operation writes text, a move, a settle and a new requirement", async () => {
@@ -969,7 +1046,7 @@ test("Alice's close withdraws the question in Bob's first read, and reopening op
   });
   expect(closed?.words_revision).toBeUndefined();
   expect(whileClosed).toEqual([]);
-  expect(await refusal(answer)).toEqual({ code: "ASK_RESOLVED", status: 409 });
+  expect(await refusal(answer)).toEqual({ code: "ISSUE_CLOSED", status: 409 });
   expect(reopened.resolution).toBeUndefined();
   expect(await openAsks()).toEqual([IDS.open]);
   expect((await node(running, IDS.answered)) as Node & { resolution?: unknown }).not.toHaveProperty(

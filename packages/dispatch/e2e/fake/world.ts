@@ -3,6 +3,7 @@ import type {
   Agent,
   AgentPodRow,
   AgentStateRow,
+  CommentWithTrees,
   InboxRow,
   IssueAskRow,
 } from "@legion/contracts";
@@ -37,6 +38,9 @@ export interface ThreadReply {
   readonly author: Actor;
   readonly body: string;
   readonly at: string;
+  readonly bodyTree?: NonNullable<CommentWithTrees["body_tree"]> | null;
+  readonly editedAt?: string | null;
+  readonly deleted?: { readonly at: string; readonly by: Actor } | null;
 }
 
 export interface AskThread {
@@ -44,6 +48,8 @@ export interface AskThread {
   readonly issue: Issue;
   readonly author: Actor;
   readonly at: string;
+  readonly editedAt?: string | null;
+  readonly revision?: number;
   readonly question: string;
   readonly options: readonly string[];
   readonly answer: {

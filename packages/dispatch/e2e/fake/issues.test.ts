@@ -833,6 +833,31 @@ test("CORE-40's issue read lists its open question until it is answered", async 
   expect(await report(running)).toEqual({ checked: 3, offContract: [], unanswered: [] });
 });
 
+test("the Conversation issue read keeps its open question edit time and revision", async () => {
+  const scenario = conversationScenario();
+  const running = fake(scenario.endpoints, scenario.world);
+  const initial = await readIssue(running, CONVERSATION_KEY, "bob");
+  const question = "When should the log remove a finished run?";
+  const edit = await call(running, "PATCH", `/api/v2/asks/${CONVERSATION_IDS.open}`, {
+    body: { question },
+    login: "alice",
+  });
+  expect(edit.status).toBe(200);
+  const written = edit.body as Result<"/api/v2/asks/{id}", "patch">;
+  expect(written.revision).not.toBe(initial.open_asks?.[0]?.revision);
+  expect(written.edited_at).toEqual(expect.any(String));
+  expect((await readIssue(running, CONVERSATION_KEY, "bob")).open_asks).toMatchObject([
+    {
+      edited_at: written.edited_at,
+      id: CONVERSATION_IDS.open,
+      question,
+      revision: written.revision,
+      state: "open",
+    },
+  ]);
+  expect(await report(running)).toEqual({ checked: 3, offContract: [], unanswered: [] });
+});
+
 const LEASE_ASK = "019a2c01-0000-7000-8000-000000000101";
 const LEASE_DETAIL = `/api/v1/asks/${LEASE_ASK}`;
 const LEASE_REPLIES = "/api/v1/issues/CORE-12/comments";
@@ -1171,6 +1196,61 @@ test("Close issue and Reopen append their events, with each withdrawn or restore
   });
   expect((await report(running)).offContract).toEqual([]);
 });
+
+test.each([false, true])(
+  "Conversation Close and Reopen publish the changed question with retracted sibling=%s",
+  async (withRetraction) => {
+    const scenario = conversationScenario();
+    const running = fake(scenario.endpoints, scenario.world);
+    if (withRetraction) {
+      const created = await call(running, "POST", `/api/v2/issues/${CONVERSATION_KEY}/asks`, {
+        body: { question: "Should we postpone the sync?", under: `dispatch://${CONVERSATION_KEY}` },
+      });
+      expect(created.status).toBe(201);
+      const { id } = created.body as { id: string };
+      const retracted = await call(running, "POST", `/api/v1/asks/${id}/resolve`, {
+        body: { kind: "retracted", reason: "The meeting is cancelled." },
+      });
+      expect(retracted.status).toBe(200);
+    }
+    const { last_seq: before } = await readIssue(running, CONVERSATION_KEY);
+    if (typeof before !== "number") throw new Error("Expected the issue sequence");
+    expect((await patchIssue(running, CONVERSATION_KEY, { status: "done" })).status).toBe(200);
+    expect((await patchIssue(running, CONVERSATION_KEY, { status: "backlog" })).status).toBe(200);
+    const result = await call(running, "GET", `/api/v1/issues/${CONVERSATION_KEY}/events`, {
+      login: "bob",
+    });
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject([
+      {
+        payload: {
+          id: CONVERSATION_IDS.open,
+          resolution: { kind: "withdrawn" },
+          state: "resolved",
+        },
+        seq: before + 1,
+        type: "ask.resolved",
+      },
+      { seq: before + 2, type: "issue.closed" },
+      {
+        payload: { id: CONVERSATION_IDS.open, state: "open" },
+        seq: before + 3,
+        type: "ask.opened",
+      },
+      { seq: before + 4, type: "issue.updated" },
+    ]);
+    const events = result.body as { payload: Record<string, unknown>; type: string }[];
+    expect(events.find(({ type }) => type === "ask.opened")?.payload).not.toHaveProperty(
+      "resolution"
+    );
+    expect((await readIssue(running, CONVERSATION_KEY, "bob")).last_seq).toBe(before + 4);
+    expect(await report(running)).toEqual({
+      checked: withRetraction ? 7 : 5,
+      offContract: [],
+      unanswered: [],
+    });
+  }
+);
 
 test("keyed Close replays only for the same request and login, and another Close sees the closed issue", async () => {
   const { running } = shell();

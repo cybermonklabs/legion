@@ -53,8 +53,6 @@ function previewLine(body: string): string {
 
 const readMarks = new WeakMap<World, Map<string, string>>();
 
-const postedReplies = new WeakSet<ThreadReply>();
-
 export function repliesOf(world: World, thread: AskThread): readonly ThreadReply[] {
   const added = replyStore(world).get(thread.id);
   if (added === undefined) return thread.replies;
@@ -226,6 +224,7 @@ function answerOf(thread: AskThread) {
 }
 
 export function commentFields(issueKey: string, given: ThreadReply) {
+  const deleted = given.deleted ?? null;
   return {
     anchor: null,
     answers: null,
@@ -233,13 +232,14 @@ export function commentFields(issueKey: string, given: ThreadReply) {
     ask_id: null,
     author: actor(given.author),
     body: given.body,
+    ...(given.bodyTree === null ? {} : { body_tree: given.bodyTree ?? tree(given.body) }),
     broadcast_id: null,
     created_at: given.at,
-    deleted_at: null,
-    deleted_by: null,
+    deleted_at: deleted?.at ?? null,
+    deleted_by: deleted === null ? null : actor(deleted.by),
     deliveries: [],
     direct_session_id: null,
-    edited_at: null,
+    edited_at: given.editedAt ?? null,
     id: given.id,
     issue_key: issueKey,
     mentions: [],
@@ -257,7 +257,6 @@ function reply(thread: AskThread, given: ThreadReply): CommentWithTrees {
   return {
     ...commentFields(thread.issue.key, given),
     ask_id: thread.id,
-    ...(postedReplies.has(given) ? {} : { body_tree: tree(given.body) }),
   };
 }
 
@@ -298,10 +297,10 @@ function detail(thread: AskThread, world: World): AskRead {
     ask: {
       ...questionFields(thread, thread.issue.key),
       answer: answer === null ? null : { ...answer, id: `b${thread.options.length + 2}` },
-      edited_at: null,
+      edited_at: thread.editedAt ?? null,
       opened_event_id: 1,
       referenced_by_count: 0,
-      revision: answer === null && withdrawn === null ? 1 : 2,
+      revision: thread.revision ?? (answer === null && withdrawn === null ? 1 : 2),
       state: withdrawn !== null ? "resolved" : answer === null ? "open" : "answered",
       ...(withdrawn === null
         ? { waiting_on_person: world.signedInAs.login }
@@ -507,9 +506,9 @@ export const askReply: Endpoint = {
       at: new Date().toISOString(),
       author: { id: world.signedInAs.login, kind: "user" },
       body: text,
+      bodyTree: null,
       id: crypto.randomUUID(),
     };
-    postedReplies.add(given);
     const graph = world.conversations.get(thread.issue.key);
     if (graph === undefined) {
       const replies = replyStore(world);

@@ -30,6 +30,7 @@ import {
   appendIssueEvent,
   approvalGate,
   changeIssueState,
+  closeWithdrawal,
   heldIssue,
   type IssueState,
   issueCreatedAt,
@@ -369,12 +370,19 @@ function writeStatus(world: World, ask: Ask): Answer {
   const wasClosed = before.status === "done";
   if (wasClosed && next === "done") return refusal("ISSUE_CLOSED", "issue is closed", 409);
   const closing = next === "done";
-  const asks =
+  const changedAsks = new Set(
     closing === wasClosed
       ? []
-      : threadsOf(world, issue.key).filter((thread) => thread.answer === null);
+      : threadsOf(world, issue.key)
+          .filter((thread) => {
+            if (thread.answer !== null) return false;
+            const resolution = closeWithdrawal(world, thread);
+            return closing ? resolution === null : resolution?.kind === "withdrawn";
+          })
+          .map((thread) => thread.id)
+  );
   const at = new Date().toISOString();
-  const after = changeIssueState(world, issue.key, { status: next }, at, asks.length + 1);
+  const after = changeIssueState(world, issue.key, { status: next }, at, changedAsks.size + 1);
   const written = patchAnswer(world, issue, after);
   const actor = signedIn(world);
   const event = {
@@ -385,6 +393,7 @@ function writeStatus(world: World, ask: Ask): Answer {
     notify: true,
     project: issue.project,
   };
+  const asks = threadsOf(world, issue.key).filter(({ id }) => changedAsks.has(id));
   for (const [index, thread] of asks.entries()) {
     appendIssueEvent(world, {
       ...event,
