@@ -144,7 +144,7 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		return line, false, err
 	}
 	switch {
-	case answer.Status >= 200 && answer.Status < 300, code == apicode.KeyCommitted, code == apicode.AnswerNotKept:
+	case answer.Status >= 200 && answer.Status < 300, code == apicode.KeyCommitted:
 		for _, field := range effect.Fields {
 			line.Fields = append(line.Fields, undoneGoingField(field))
 		}
