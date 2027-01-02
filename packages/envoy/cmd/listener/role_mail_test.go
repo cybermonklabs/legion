@@ -767,21 +767,21 @@ func TestAClaimThatIsPassedOnBringsTheMailThatWaits(t *testing.T) {
 	}
 	token := signs("INFRA", "PRIV")
 
-	var writes bus.KeyValue
-	swapRegistryInterestHandle(t, rig.deps.registry, func(current bus.KeyValue) bus.KeyValue {
-		writes = current
-		return current
+	var records bus.KeyValue
+	swapSessionHandle(t, rig.deps.consumers, rig.deps.sessions, func(current bus.KeyValue) bus.KeyValue {
+		records = current
+		return bus.NewKeyValue(current.Legacy(), failingUpdates{KeyValue: current.WatchHandle(), err: natsgo.ErrTimeout}, current.Streams())
 	})
-	failInterestUpdates(t, rig.deps.registry, natsgo.ErrTimeout)
 	requireStatus(t, rig.claimRole(t, token, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesSecret}),
-		http.StatusServiceUnavailable, "a claim that the role service grants and the session's records do not take")
+		http.StatusServiceUnavailable, "a claim that the role service grants and the session's record does not take")
 	early := testwait.Holds(time.Second, 10*time.Millisecond, func() bool {
 		_, stored := arrived()
 		return stored
 	})
 	require.False(t, early, "the message is on the session's subject before the session's record has the projects of the claim")
 
-	swapRegistryInterestHandle(t, rig.deps.registry, func(bus.KeyValue) bus.KeyValue { return writes })
+	swapSessionHandle(t, rig.deps.consumers, rig.deps.sessions, func(bus.KeyValue) bus.KeyValue { return records })
+	failInterestUpdates(t, rig.deps.registry, natsgo.ErrTimeout)
 	rig.takes(t, token, sidesHolder, sidesSecret)
 	testwait.Until(t, "the message on the subject of the session whose claim is the first to name the role's project", arrived)
 }
