@@ -207,7 +207,7 @@ func RecordedDefaultBranchTipOf(window, branches string) string {
 	where t.repo = ` + branches + `.repo and t.base_ref = ` + branches + `.default_branch) end`
 }
 
-var ProtectedPullRequestMerge = `coalesce(` + RepositoryDefaultBranch + ` = h.base_ref, false)
+var ProtectedPullRequestMerge = `coalesce(` + RepositoryDefaultBranch + ` is not null, false)
 	and h.state = 'merged' and h.merge_commit_sha <> '' and not ` + PullRequestMergedThrough
 
 // BoundPullObservationOrder chooses the latest spelling for a pull's recorded GitHub IDs.
