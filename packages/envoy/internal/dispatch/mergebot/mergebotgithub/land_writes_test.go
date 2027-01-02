@@ -239,11 +239,32 @@ func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 	}
 }
 
+func TestLandAuthFailuresAreNotMemberRefusals(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(status)
+				_, _ = fmt.Fprintf(w, `{"message":%q}`, http.StatusText(status))
+			})
+			writes := mergebotgithub.NewLandWrites(client, nil, &brokerGrants{})
+			_, squash := writes.SquashMerge(t.Context(), repo, 7, head, "", false)
+			_, stack := writes.MergeStack(t.Context(), repo, 7, head, "", false)
+			for method, err := range map[string]error{"squash": squash, "stack": stack} {
+				var refusal *mergebot.MergeRefusal
+				if err == nil || errors.As(err, &refusal) != (status == http.StatusMethodNotAllowed) {
+					t.Errorf("%s with status %d returned %T %v", method, status, err, err)
+				}
+			}
+		})
+	}
+}
+
 // TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent: an answer the secrets broker's proxy
 // wrote itself (Cipher-Proxy-Forwarded false or unknown) is never GitHub's refusal, at any status.
 // With false the call never left the proxy, so it was not sent; with unknown it may have reached
 // GitHub, so its outcome is unknown. Either way the proxy's words are in no refusal. Control: a 405
-// and a 403 that GitHub gave (no header, or true) are refusals that hold GitHub's message.
+// that GitHub gave (no header) is a refusal that holds GitHub's message, and a 403 that GitHub gave
+// (true) is an authorization wait.
 func TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent(t *testing.T) {
 	const proxyWords = "airlock: the broker released no value for PROBE_NAME (answer 1)"
 	status := http.StatusProxyAuthRequired
@@ -265,9 +286,10 @@ func TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent(t *testing.T) {
 		"stack merge":  func() error { _, err := writes.MergeStack(t.Context(), repo, 8, head, "", false); return err },
 	}
 	const (
-		refused = "a refusal"
-		unsent  = "a request never sent"
-		unknown = "an unknown outcome"
+		refused       = "a refusal"
+		unsent        = "a request never sent"
+		unknown       = "an unknown outcome"
+		authorization = "an authorization wait"
 	)
 	rows := []struct {
 		status          int
@@ -281,7 +303,7 @@ func TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent(t *testing.T) {
 		{http.StatusProxyAuthRequired, "true", unknown},
 		{http.StatusProxyAuthRequired, "", unknown},
 		{http.StatusMethodNotAllowed, "", refused},
-		{http.StatusForbidden, "true", refused},
+		{http.StatusForbidden, "true", authorization},
 	}
 	for name, merge := range merges {
 		for _, row := range rows {
@@ -297,6 +319,8 @@ func TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent(t *testing.T) {
 				got = refused
 			case errors.As(err, &notSent):
 				got = unsent
+			case errors.Is(err, mergebot.ErrMergeAuthorization):
+				got = authorization
 			}
 			if got != row.want {
 				t.Errorf("%s answered %d with Cipher-Proxy-Forwarded %q = %v (%s); want %s", name, row.status, row.forwarded, err, got, row.want)

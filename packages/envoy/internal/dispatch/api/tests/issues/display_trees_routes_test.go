@@ -314,6 +314,8 @@ var plainTextFields = []plainTextField{
 	{delivery.MergeBotFirstReadinessV2ForTest{}, "FirstUnknownReason", plainFixedWord},
 	{delivery.MergeBotStagingPushCancelV2ForTest{}, "Reason", plainFixedWord},
 	{delivery.MergeBotStagingV2ForTest{}, "Verdict", plainFixedWord},
+	{delivery.MergeBotStagingV2ForTest{}, "DiscardReason", plainProgramWords},
+	{delivery.MergeBotLandingWaitV2ForTest{}, "Reason", plainProgramWords},
 	{core.NewIssueSettings{}, "Label", "it is the name of the label that a new issue gets"},
 	{core.RouteIndexEntry{}, "Description", plainProgramWords},
 	{core.RouteIndexV2Entry{}, "Description", plainProgramWords},

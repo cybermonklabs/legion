@@ -141,6 +141,7 @@ type ViewStore interface {
 	InFlightMembers(ctx context.Context, repo string) ([]mergewindow.HeadRef, error)
 	ExcludedHeads(ctx context.Context, repo string, candidates []Member) (map[int][]string, error)
 	StagingMemberCooldowns(ctx context.Context, repo string, members []Member) (map[int]StagingCooldown, error)
+	SilentHeads(ctx context.Context, repo string, candidates []Member) ([]SilentHead, error)
 	// IssueRevisions is, by issue key, the revision of what an issue's results, acceptance and
 	// design gate are computed from: its newest event, its newest design-gate change, the newest
 	// write of its plan, of a run of one of its acceptance steps or of a step that names a pull
@@ -151,7 +152,8 @@ type ViewStore interface {
 
 // Facts is the bot's facts of s's repository (mergewindow.BotView), nil where its mode is off:
 // the members of its groups in flight, the open pull requests it excluded at their current heads,
-// each open pull request's revision of its issue's results and design gate, and the version of
+// among them each head that GitHub gave a landing no answer for (SilentHead), each open pull
+// request's revision of its issue's results and design gate, and the version of
 // the CI records that its last read at its current head folded, from Records' watch, so a write of
 // one makes the repository due with no read of the bucket. While that watch has not read every
 // record the facts are unread (BotFacts.Unread), even with no read of a pull request's results kept
@@ -188,9 +190,13 @@ func (v View) Facts(ctx context.Context, s mergewindow.Snapshot) (*mergewindow.B
 	if err != nil {
 		return nil, fmt.Errorf("read the retry deadlines: %w", err)
 	}
+	silent, err := v.Store.SilentHeads(ctx, s.Repo, candidates)
+	if err != nil {
+		return nil, fmt.Errorf("read the heads that GitHub did not answer for: %w", err)
+	}
 	var excluded []mergewindow.HeadRef
 	for _, c := range candidates {
-		if slices.Contains(excludedHeads[c.Number], c.Head) || cooldowns[c.Number].Active {
+		if slices.Contains(excludedHeads[c.Number], c.Head) || cooldowns[c.Number].Active || slices.ContainsFunc(silent, func(h SilentHead) bool { return h.Number == c.Number }) {
 			excluded = append(excluded, mergewindow.HeadRef{Number: c.Number, Head: c.Head})
 		}
 	}

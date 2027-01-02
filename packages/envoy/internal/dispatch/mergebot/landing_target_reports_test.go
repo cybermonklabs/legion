@@ -270,11 +270,45 @@ The owner review is present.
 		r, g, staging := rejectedPostRuleCase(t, 2, func(r *stagingRig) {
 			r.b.Writes.(*landingGitHub).refuse[4] = "Pull Request is not mergeable"
 		})
-		if merges := g.merges(); !slices.Equal(merges, []string{"merge #1 head-1", "merge #3 head-3", "merge #4 head-4"}) || landingFailure(t, r) == "" {
-			t.Fatalf("merges = %v, landing failure %q; want #1 and #3 merged and the refusal of #4 to fail the landing; logs=%s", merges, landingFailure(t, r), r.logs.String())
+		if merges := g.merges(); !slices.Equal(merges, []string{"merge #1 head-1", "merge #3 head-3", "merge #4 head-4"}) || landingFailure(t, r) != "" || landed(t, r) {
+			t.Fatalf("merges = %v, landing failure %q, landed %t; want #1, #3 and #4 called, #4 refused once, and the landing open for a second call; logs=%s",
+				merges, landingFailure(t, r), landed(t, r), r.logs.String())
+		}
+		w := waitingLandingOn(t, r, g)
+		for range 3 {
+			if !landed(t, r) {
+				w.stepAfter(t, mergebot.MergeCallWait)
+			}
+		}
+		if merges := g.merges(); !slices.Equal(merges, []string{"merge #1 head-1", "merge #3 head-3", "merge #4 head-4", "merge #4 head-4"}) || landingFailure(t, r) != "" || !landed(t, r) {
+			t.Fatalf("merges = %v, landing failure %q, landed %t; want #4 called twice, refused twice, and the landing finished without it; logs=%s",
+				merges, landingFailure(t, r), landed(t, r), r.logs.String())
 		}
 		if g.check("head-4") != "failure" || g.check("head-2") == "failure" {
 			t.Fatalf("merge-bot on head-4 = %q, on head-2 = %q; want failure on the refused head alone, not on #2, which left; posts=%v",
+				g.check("head-4"), g.check("head-2"), g.posts())
+		}
+		if got := departures(t, r, staging.ID); len(got) != 2 || got[2].reason != "check_not_proven" || got[4].reason != mergebot.LeftNotReady {
+			t.Fatalf("departures = %+v; want #2's departure for its check and #4's not-ready departure after two refusals", got)
+		}
+	})
+
+	t.Run("a_failed_landing_posts_nothing_on_the_member_that_left", func(t *testing.T) {
+		r, g, staging := rejectedPostRuleCase(t, 2, func(r *stagingRig) {
+			g := r.b.Writes.(*landingGitHub)
+			g.onMerge = func() {
+				if g.applied[len(g.applied)-1] == 3 {
+					commit := g.commits[g.main]
+					commit.Parents = append(commit.Parents, "another-parent")
+					g.commits[g.main] = commit
+				}
+			}
+		})
+		if merges, failure := g.merges(), landingFailure(t, r); !slices.Equal(merges, []string{"merge #1 head-1", "merge #3 head-3"}) || !strings.Contains(failure, "is not a squash") {
+			t.Fatalf("merges = %v, landing failure %q; want #1 and #3 called and the landing failed at #3; logs=%s", merges, failure, r.logs.String())
+		}
+		if g.check("head-4") != "failure" || g.check("head-2") == "failure" {
+			t.Fatalf("merge-bot on head-4 = %q, on head-2 = %q; want failure on #4, which the landing did not reach, and none on #2, which left; posts=%v",
 				g.check("head-4"), g.check("head-2"), g.posts())
 		}
 		if got := departures(t, r, staging.ID); len(got) != 1 || got[2].reason != "check_not_proven" {
@@ -282,19 +316,7 @@ The owner review is present.
 		}
 	})
 
-	t.Run("departure_that_ends_the_landing_fails_it", func(t *testing.T) {
-		r, g, staging := rejectedPostRuleCase(t, 2, func(r *stagingRig) {
-			r.b.Stagings = notReadyFirst{landingStore: r.s}
-		})
-		if merges, failure := g.merges(), landingFailure(t, r); len(merges) != 0 || !strings.Contains(failure, "the store holds a departure that ends it") {
-			t.Fatalf("merges = %v, landing failure %q; want no merge and the landing failed; logs=%s", merges, failure, r.logs.String())
-		}
-		if got := departures(t, r, staging.ID); len(got) != 1 || got[2].reason != mergebot.LeftNotReady {
-			t.Fatalf("departures = %+v; want #2's not-ready departure alone", got)
-		}
-	})
-
-	t.Run("stage_mode_resume_logs_the_tree_difference", func(t *testing.T) {
+	t.Run("stage_mode_resume_finishes_the_landing", func(t *testing.T) {
 		held := true
 		r, g, _ := rejectedPostRuleCase(t, 2, func(r *stagingRig) {
 			r.b.Stagings = finishHeld{landingStore: r.s, held: &held}
@@ -304,10 +326,10 @@ The owner review is present.
 		}
 		held = false
 		r.b.Modes = mergebot.Modes{stagingRepo: mergebot.ModeStage}
-		before := len(r.logs.String())
 		r.step(t)
-		if resumed := r.logs.String()[before:]; !landed(t, r) || !strings.Contains(resumed, "main holds a tree other than the tested tree") {
-			t.Fatalf("landed %t; want the stage-mode resume to finish the landing and log the tree difference; resume logs=%s", landed(t, r), resumed)
+		if !landed(t, r) || landingFailure(t, r) != "" {
+			t.Fatalf("landed %t, landing failure %q; want the stage-mode resume to finish the landing that #2 left, whatever tree main holds; logs=%s",
+				landed(t, r), landingFailure(t, r), r.logs.String())
 		}
 	})
 
@@ -842,9 +864,11 @@ func TestResumedLandingBindsThePreviouslyProvedTargetChecks(t *testing.T) {
 			}
 			r.landSteps(t, github, 2)
 			if changed {
-				if got := github.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) ||
-					slices.Contains(github.posts(), "post #2 head-2 success") || landingFailure(t, r) == "" {
-					t.Fatalf("landing used an edited check: merges=%v posts=%v failure=%q", got, github.posts(), landingFailure(t, r))
+				left := departures(t, r, staging.ID)
+				if got := github.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #3 head-3"}) || !landed(t, r) ||
+					slices.Contains(github.posts(), "post #2 head-2 success") || landingFailure(t, r) != "" ||
+					len(left) != 1 || left[2].reason != mergebot.LeftNotReady || !strings.Contains(left[2].test, "the checks of its issue changed") {
+					t.Fatalf("with an edited check of #2: merges=%v posts=%v left=%+v failure=%q", got, github.posts(), left, landingFailure(t, r))
 				}
 			} else if !landed(t, r) || len(github.merges()) != 3 {
 				t.Fatalf("landing did not resume with the original checks: merges=%v failure=%q", github.merges(), landingFailure(t, r))
@@ -854,24 +878,6 @@ func TestResumedLandingBindsThePreviouslyProvedTargetChecks(t *testing.T) {
 			}
 		})
 	}
-}
-
-// notReadyFirst records each check_not_proven departure first as the member's not-ready departure,
-// as a process that wrote the two apart could leave it when it stopped before the landing failed.
-type notReadyFirst struct {
-	landingStore
-}
-
-func (s notReadyFirst) RecordLandingDeparture(ctx context.Context, lefts ...mergebot.StagingLeft) error {
-	for _, left := range lefts {
-		if left.Reason != mergebot.LeftLayerBelow {
-			left.Reason = mergebot.LeftNotReady
-			if err := s.landingStore.RecordLandingDeparture(ctx, left); err != nil {
-				return err
-			}
-		}
-	}
-	return s.landingStore.RecordLandingDeparture(ctx, lefts...)
 }
 
 // finishHeld refuses each finish of a landing while held, as a process that stops after the
