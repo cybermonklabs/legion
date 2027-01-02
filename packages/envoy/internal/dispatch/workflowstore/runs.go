@@ -70,16 +70,19 @@ func (run StepRead) HiddenFrom(sees func(project string) bool) bool {
 // agents of an unseen project made is left out. So is an imported run whose node is hidden, though
 // its attempt is not, and an imported run whose attempt alone is hidden is its node.
 func IssuesRuns(ctx context.Context, q store.Queryer, keys []string, sees func(project string) bool) (map[string][]StepRead, error) {
-	nodes, err := readSteps(ctx, q, keys)
+	nodes, attempted, err := readStepsBesideAttempts(ctx, q, keys)
 	if err != nil {
 		return nil, err
 	}
-	stored, err := readTaskRuns(ctx, q, `select issue_key as issue, id from workflow_task_attempts where issue_key = any($1)`, keys)
-	if err != nil {
-		return nil, err
-	}
-	if err := readRunPlans(ctx, q, stored); err != nil {
-		return nil, err
+	var stored []storedTaskRun
+	if attempted {
+		stored, err = readTaskRuns(ctx, q, `select issue_key as issue, id from workflow_task_attempts where issue_key = any($1)`, keys)
+		if err != nil {
+			return nil, err
+		}
+		if err := readRunPlans(ctx, q, stored); err != nil {
+			return nil, err
+		}
 	}
 	attempts := make(map[string][]StepRead, len(stored))
 	for _, attempt := range stored {

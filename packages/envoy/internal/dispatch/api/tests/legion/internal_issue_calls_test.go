@@ -4,7 +4,6 @@ package legion_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -83,23 +82,12 @@ func (callers issueCallers) requireWrittenOnce(t *testing.T, what, first, other 
 	wrote := apitest.WantStatus(t, what, callers.tour.Serve(at(first)), http.StatusOK)
 	repeat := apitest.WantStatus(t, "the repeat of "+what+" at the other address", callers.tour.Serve(at(other)), http.StatusOK)
 	again := apitest.WantStatus(t, "the repeat of "+what, callers.tour.Serve(at(first)), http.StatusOK)
-	if stored, sent := withoutRecipients(t, repeat), withoutRecipients(t, wrote); stored != sent {
+	if stored, sent := apitest.WithoutRecipients(t, repeat), apitest.WithoutRecipients(t, wrote); stored != sent {
 		t.Errorf("the repeat of %s answered %s at %s, want what the write answered at %s: %s", what, stored, other, first, sent)
 	}
 	if repeat.Body.String() != again.Body.String() {
 		t.Errorf("the repeat of %s answered %s at %s, want its answer at %s: %s", what, repeat.Body.String(), other, first, again.Body.String())
 	}
-}
-
-func withoutRecipients(t *testing.T, response *httptest.ResponseRecorder) string {
-	t.Helper()
-	fields := apitest.DecodeBody[map[string]any](t, response)
-	delete(fields, "write_recipients")
-	encoded, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatalf("encode the answer without its recipients: %v", err)
-	}
-	return string(encoded)
 }
 
 func missingIssueBeside(issue string) string { return core.LegionProjectOfForTest(issue) + "-9999" }
@@ -300,7 +288,7 @@ func TestAnAgentFailureIsRecordedTheSameAtBothItsAddresses(t *testing.T) {
 	for _, written := range []struct{ role, first, other string }{{"tester", public, internal}, {"reviewer", internal, public}} {
 		recorded := apitest.WantStatus(t, "the failure at "+written.first, tour.Serve(record(callers.daemon, written.role, "")(written.first)), http.StatusCreated)
 		held := apitest.WantStatus(t, "the same failure at "+written.other, tour.Serve(record(callers.daemon, written.role, "")(written.other)), http.StatusOK)
-		if stored, sent := withoutRecipients(t, held), withoutRecipients(t, recorded); stored != sent {
+		if stored, sent := apitest.WithoutRecipients(t, held), apitest.WithoutRecipients(t, recorded); stored != sent {
 			t.Errorf("the repeat at %s answered %s, want the event of the first write: %s", written.other, stored, sent)
 		}
 	}
