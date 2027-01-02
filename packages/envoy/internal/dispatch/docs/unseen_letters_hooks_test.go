@@ -207,6 +207,7 @@ func TestAPageOnAnotherProcessHearsTheStoredRowsBeforeTheRoomsRecord(t *testing.
 	if outcome, err := pair.taskB.catchUpRoom(context.Background(), pair.database.Pool, pair.artifactID, room); err != nil || outcome != catchUpApplied {
 		t.Fatalf("catch task B's room up = %v, %v, want catchUpApplied", outcome, err)
 	}
+	pair.gateB.release()
 	after := "Keep this.\n\nThe second new paragraph.\n\nThe first new paragraph.\n"
 	if err := page.AwaitText(t, peerMarkdown, after); err != nil {
 		t.Fatal(err)
@@ -215,7 +216,6 @@ func TestAPageOnAnotherProcessHearsTheStoredRowsBeforeTheRoomsRecord(t *testing.
 	requireOwnUpdateFirst(t, page, letters, false)
 	requireUnseenLogged(t, logs, len("wooden old "), len("old "))
 
-	pair.gateB.release()
 	waitForLandedAppends(t, pair.taskB, pair.artifactID)
 	if outcome, err := pair.taskA.catchUpRoom(context.Background(), pair.database.Pool, pair.artifactID, pair.taskA.srv.GetDoc(pair.artifactID)); err != nil || outcome != catchUpApplied {
 		t.Fatalf("catch task A's room up with the pages' letters = %v, %v, want catchUpApplied", outcome, err)
