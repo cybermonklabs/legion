@@ -1290,7 +1290,7 @@ talks() {
   while :; do
     if staging read conversation "$role" >"$dir/conversation.new" 2>"$dir/conversation.err" &&
       mv -- "$dir/conversation.new" "$dir/conversation.json" &&
-      jq -e --arg run "$what" --arg word "$word" --argjson from "${down_at:-null}" --argjson to "${up_at:-null}" \
+      jq -e --arg run "$what" --arg word "$word" --argjson from "${down_at:-null}" --argjson to "${up_at:-null}" --argjson now "$(date +%s)" \
         "$talk $2" "$dir/conversation.json" >/dev/null; then return; fi
     [ "$SECONDS" -lt "$end" ] || return 1
     sleep 5
@@ -1456,9 +1456,9 @@ restarts_daemon() {
   restart_reading "$dir" >"$dir/run.json" || unknown "the readings cannot be joined"
 }
 
-# show prints the last messages that the daemon sent, with the answer of Envoy to each, since run.json has only those that
-# Envoy took. Then it prints run.json, which the judge reads, or the last readings of a run that ended before it. Where a
-# Job runs the script, its log is all that stays of DIR.
+# show prints the last messages that the daemon sent, with the answer of Envoy to each, since run.json does not have them
+# all. Then it prints run.json, which the judge reads, or the last readings of a run that ended before it. Where a Job
+# runs the script, its log is all that stays of DIR.
 show() {
   [ ! -s "$dir/published.json" ] || jq -c '.[-10:][] | {at, to, status, text: (.text // "" | .[:120])}' "$dir/published.json"
   if [ -s "$dir/run.json" ]; then

@@ -1204,8 +1204,9 @@ function endPrograms(role: string, seconds: number, file: string) {
         if (!settings.includes(`LEGION_ROLE=${role}`)) continue;
         const start = settings.find((each) => each.startsWith("LEGION_GENERATION=")) ?? "=0";
         process.kill(Number(pid), "SIGKILL");
-        const flag = fs.constants.O_WRONLY | fs.constants.O_APPEND;
-        fs.appendFileSync(file, `${Date.now() / 1000} ${start.split("=")[1]}\n`, { flag });
+        const ended = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_APPEND);
+        fs.writeSync(ended, `${Date.now() / 1000} ${start.split("=")[1]}\n`);
+        fs.closeSync(ended);
       } catch {}
     Bun.sleepSync(100);
   }
