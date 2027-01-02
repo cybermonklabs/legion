@@ -215,7 +215,12 @@ func declareNative() (Layout, error) {
 	for _, verb := range []string{native.RoleSendVerb, native.RoleCallVerbRead} {
 		n.stream(DaemonAccount, ClientsAccount, native.RoleServicePrefix+verb+"."+native.RoleCallerDaemon+".*")
 	}
-	n.service(DaemonAccount, ClientsAccount, native.DaemonInboxPrefix+"*."+native.RoleReplyToken+".>", Response{})
+	for _, call := range natsgrant.CatchupDaemonCalls() {
+		n.stream(DaemonAccount, ClientsAccount, call)
+	}
+	for _, service := range []string{native.RoleReplyToken, native.CatchupReplyToken} {
+		n.service(DaemonAccount, ClientsAccount, native.DaemonInboxPrefix+"*."+service+".>", Response{})
+	}
 	n.stream(ClientsAccount, DaemonAccount, listenerwire.GitHubRepositoryCacheSubject)
 	for _, account := range nativeStoreAccounts {
 		n.streamAs(account, ClientsAccount, natsgrant.AuditSubject, natsgrant.AuditAccountSubject(AccountWord(account)))

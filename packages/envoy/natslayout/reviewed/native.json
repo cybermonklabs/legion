@@ -1797,6 +1797,12 @@
       "answers": "one"
     },
     {
+      "from": "DAEMON",
+      "to": "CLIENTS",
+      "subject": "_INBOX_envoy.daemon.*.catchup.>",
+      "answers": "one"
+    },
+    {
       "from": "STORE",
       "to": "CATCHUP_STORE",
       "subject": "$KV.envoy_presence.>",
@@ -3087,6 +3093,18 @@
       "answers": "one"
     },
     {
+      "from": "JETSTREAM",
+      "to": "DAEMON",
+      "subject": "notifications.legion.*.state",
+      "answers": "one"
+    },
+    {
+      "from": "JETSTREAM",
+      "to": "DAEMON",
+      "subject": "notifications.legion.*.worker",
+      "answers": "one"
+    },
+    {
       "from": "STORE",
       "to": "DAEMON",
       "subject": "$JS.API.INFO",
@@ -3501,6 +3519,18 @@
       "to": "CLIENTS",
       "subject": "envoy.roles.v1.read.daemon.*",
       "local": "envoy.roles.v1.read.daemon.*"
+    },
+    {
+      "from": "DAEMON",
+      "to": "CLIENTS",
+      "subject": "envoy.catchup.v1.session_state.daemon.*",
+      "local": "envoy.catchup.v1.session_state.daemon.*"
+    },
+    {
+      "from": "DAEMON",
+      "to": "CLIENTS",
+      "subject": "envoy.catchup.v1.session_stop.daemon.*",
+      "local": "envoy.catchup.v1.session_stop.daemon.*"
     },
     {
       "from": "JETSTREAM",

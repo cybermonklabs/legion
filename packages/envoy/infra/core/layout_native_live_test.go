@@ -432,26 +432,51 @@ func TestWhatTheStoresDeliverReachesTheClientsAtNative(t *testing.T) {
 
 func TestTheReadServiceAnswersTheMoveToolAtNative(t *testing.T) {
 	t.Parallel()
-	h := newNativeHub(t)
-	l := h.layout(t, nil)
-	tool := nativeLogin(l, natsgrant.KindSessionMove, natscred.ServiceUser, natsgrant.SessionMove())
-	service := nativeLogin(l, natsgrant.KindCatchupAnswer, natscred.CatchupAnswerUser, natsgrant.CatchupAnswer())
-	c := startRigCluster(t, withStatic(t, h.text(t, l), tool, service))
-	answering := service.connect(t, c.servers[0].url)
-	asking := static(t, c.servers[1].url, tool.name, tool.seed, natsgo.CustomInboxPrefix(natsgrant.CatchupSessionMoveInbox))
-	_, err := answering.QueueSubscribe(native.CatchupMoveEndPrefix+"*", natsgrant.CatchupQueue, func(m *natsgo.Msg) {
-		_ = answering.Publish(m.Reply, []byte(m.Subject))
-	})
-	require.NoError(t, err)
-	require.NoError(t, answering.Flush())
 	subject, err := native.CatchupMoveEndSubject("ses_a")
 	require.NoError(t, err)
-	answer := testwait.Until(t, "the read service answers the move tool", func() (*natsgo.Msg, bool) {
-		answer, err := asking.Request(subject, nil, noAnswer)
-		return answer, err == nil
-	})
-	require.Equal(t, subject, string(answer.Data))
-	require.Empty(t, asking.errs.String()+answering.errs.String(), "the server refused the call or its answer")
+	requireTheReadServiceAnswers(t, natsgrant.KindSessionMove, natsgrant.SessionMove(), natsgrant.CatchupSessionMoveInbox,
+		map[string]string{native.CatchupMoveEndPrefix + "*": subject})
+}
+
+func TestTheReadServiceAnswersADaemonAtNative(t *testing.T) {
+	t.Parallel()
+	const project, token = "ACME", "acme"
+	replies, err := native.DaemonSessionReplyPrefix(token)
+	require.NoError(t, err)
+	grant, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{project}, "a:b:c")
+	require.NoError(t, err)
+	asked := map[string]string{}
+	for _, calls := range natsgrant.CatchupDaemonCalls() {
+		asked[calls] = strings.Replace(calls, "*", token, 1)
+	}
+	require.Len(t, asked, 2)
+	requireTheReadServiceAnswers(t, natsgrant.KindDaemon, grant, replies, asked)
+}
+
+func requireTheReadServiceAnswers(t *testing.T, kind string, grant natsgrant.Permissions, replies string, asked map[string]string) {
+	t.Helper()
+	h := newNativeHub(t)
+	l := h.layout(t, nil)
+	asker := nativeLogin(l, kind, natscred.ServiceUser, grant)
+	service := nativeLogin(l, natsgrant.KindCatchupAnswer, natscred.CatchupAnswerUser, natsgrant.CatchupAnswer())
+	c := startRigCluster(t, withStatic(t, h.text(t, l), asker, service))
+	answering := service.connect(t, c.servers[0].url)
+	asking := static(t, c.servers[1].url, asker.name, asker.seed, natsgo.CustomInboxPrefix(replies))
+	for calls := range asked {
+		_, err := answering.QueueSubscribe(calls, natsgrant.CatchupQueue, func(m *natsgo.Msg) {
+			_ = answering.Publish(m.Reply, []byte(m.Subject))
+		})
+		require.NoError(t, err)
+	}
+	require.NoError(t, answering.Flush())
+	for _, subject := range asked {
+		answer := testwait.Until(t, "the read service answers "+subject, func() (*natsgo.Msg, bool) {
+			answer, err := asking.Request(subject, nil, noAnswer)
+			return answer, err == nil
+		})
+		require.Equal(t, subject, string(answer.Data))
+	}
+	require.Empty(t, asking.errs.String()+answering.errs.String(), "the server refused a call or its answer")
 }
 
 func requireHeard(t *testing.T, sender *rigClient, heard *natsgo.Subscription, subject string) {
