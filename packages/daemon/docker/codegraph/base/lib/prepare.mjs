@@ -32,6 +32,7 @@ import {
   withLock,
 } from "./podstore.mjs";
 import { openBackend, readJson } from "./store.mjs";
+import { pausePoint } from "./testhooks.mjs";
 
 export const EXIT = {
   ready: 0,
@@ -98,29 +99,96 @@ function timer() {
   };
 }
 
-// The repository list: the newest by revision of the regional bucket's v1/sources.json (else the other's), the copy
-// baked into the image and the one this pod read before (held in the store). Never Dispatch or the scheduler.
-export async function readSources({ backend, order, config, root }) {
-  const held = path.join(root, "sources.json");
-  let best = config.sources;
+const LIST_TIMEOUT_MS = 5000;
+// The wait for the store's list lock. The holder only reads and renames one small file.
+const LIST_LOCK_WAIT_S = 10;
+
+const validList = (list) =>
+  Boolean(list) && Number.isSafeInteger(list.revision) && Array.isArray(list.sources);
+
+// v1/sources.json of bucket within timeoutMs: the list, or null when it is missing, unreadable, late or malformed.
+async function readList(backend, bucket, timeoutMs) {
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), timeoutMs);
+    // Not unref'd: a read that never answers must still end in null, not in an empty event loop.
+  });
   try {
-    best = newestSources(best, JSON.parse(fs.readFileSync(held, "utf8")));
-  } catch {}
-  for (const { bucket } of order) {
-    try {
-      const got = await readJson(backend, bucket, SOURCES_NAME);
-      if (!got) continue;
-      const newer = newestSources(best, got.value);
-      if (newer !== best) {
-        best = newer;
-        fs.mkdirSync(root, { recursive: true });
-        fs.writeFileSync(`${held}.tmp`, JSON.stringify(best));
-        fs.renameSync(`${held}.tmp`, held);
-      }
-      break;
-    } catch {}
+    const got = await Promise.race([readJson(backend, bucket, SOURCES_NAME), late]);
+    return validList(got?.value) ? got.value : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+function readHeld(root) {
+  try {
+    const list = JSON.parse(fs.readFileSync(path.join(root, "sources.json"), "utf8"));
+    return validList(list) ? list : null;
+  } catch {
+    return null;
+  }
+}
+
+// Writes list as the held copy <root>/sources.json only when the held copy has a lower revision (or there is none),
+// comparing and writing under the store's list lock, so a reader that fetched an older revision never puts it back over
+// a newer one that another reader wrote meanwhile. Returns the held list after.
+async function holdList(root, list) {
+  fs.mkdirSync(root, { recursive: true });
+  try {
+    return await withLock(
+      path.join(root, "sources.json.lock"),
+      async () => {
+        const held = readHeld(root);
+        if (held && held.revision >= list.revision) return held;
+        const file = path.join(root, "sources.json");
+        const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+        fs.writeFileSync(tmp, JSON.stringify(list));
+        fsyncPath(tmp);
+        fs.renameSync(tmp, file);
+        return list;
+      },
+      { waitSeconds: LIST_LOCK_WAIT_S }
+    );
+  } catch {
+    return readHeld(root);
+  }
+}
+
+// The repository list and where it came from: the newest by revision of the bucket's v1/sources.json (the regional
+// bucket's, else the other's, each read within timeoutMs), the held copy and the baked copy; a tie goes to the bucket,
+// then the held copy. A newer bucket list becomes the held copy (holdList). Never Dispatch or the scheduler (R15).
+async function listFrom({ backend, order, config, root, timeoutMs = LIST_TIMEOUT_MS, env }) {
+  let fetched = null;
+  for (const { bucket } of order) {
+    fetched = await readList(backend, bucket, timeoutMs);
+    if (fetched) break;
+  }
+  await pausePoint("refresh-fetched", env);
+  const held = fetched ? await holdList(root, fetched) : readHeld(root);
+  let best = { sources: config.sources, from: "baked" };
+  for (const [from, list] of [
+    ["held", held],
+    ["bucket", fetched],
+  ])
+    if (validList(list) && list.revision >= best.sources.revision) best = { sources: list, from };
   return best;
+}
+
+// The list prepare classifies with (listFrom's).
+export async function readSources(options) {
+  return (await listFrom(options)).sources;
+}
+
+// The list before a full build of a checkout that the held or baked list does not name (R10): { sources, from }, from
+// "bucket", "held" or "baked", as listFrom reads it from the pod region's bucket pair within timeoutMs per bucket.
+export async function refreshSources(env = process.env, { timeoutMs = LIST_TIMEOUT_MS } = {}) {
+  const config = loadConfig(env);
+  const backend = openBackend(env.CODEGRAPH_BASES_BACKEND || "gcs", env);
+  const order = bucketOrder(config.buckets, await metadataRegion(env));
+  return listFrom({ backend, order, config, root: storeRoot(env), timeoutMs, env });
 }
 
 // The list without a bucket read: the baked copy or the one this pod read before, whichever is newer.
@@ -496,7 +564,16 @@ export async function prepare(dir, env = process.env) {
     const backend = openBackend(env.CODEGRAPH_BASES_BACKEND || "gcs", env);
     const region = await t.step("region", () => metadataRegion(env));
     const order = bucketOrder(config.buckets, region);
-    const sources = await t.step("lists", () => readSources({ backend, order, config, root }));
+    const sources = await t.step("lists", () =>
+      readSources({
+        backend,
+        order,
+        config,
+        root,
+        timeoutMs: bound(env.CODEGRAPH_BASES_LIST_TIMEOUT_MS, LIST_TIMEOUT_MS),
+        env,
+      })
+    );
     const where = await t.step("classify", () => classify(dir, sources, env));
     if (where.state !== "listed")
       return { ...receipt, state: "unlisted", repo: where.repo, timesMs: t.total() };
