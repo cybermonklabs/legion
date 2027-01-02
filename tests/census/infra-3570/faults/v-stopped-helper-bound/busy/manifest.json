@@ -73,22 +73,14 @@
       "before": {
         "pid_namespace": "pid:[4026532286]",
         "visible_processes": 3276,
-        "load": [
-          13.96,
-          18.94,
-          25.16
-        ],
+        "load": [13.96, 18.94, 25.16],
         "mono_ns": 26115844508750,
         "wall": "2027-01-02T11:55:59.592+00:00"
       },
       "after": {
         "pid_namespace": "pid:[4026532286]",
         "visible_processes": 3145,
-        "load": [
-          17.44,
-          19.45,
-          25.2
-        ],
+        "load": [17.44, 19.45, 25.2],
         "mono_ns": 26135339558385,
         "wall": "2027-01-02T11:56:19.087+00:00"
       },
@@ -96,9 +88,7 @@
       "stderr": "parent.stderr",
       "worktree": "parent",
       "kind": "stopped_helper",
-      "tests": [
-        "TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound"
-      ],
+      "tests": ["TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound"],
       "trace": "parent.trace.jsonl"
     },
     {
@@ -120,22 +110,14 @@
       "before": {
         "pid_namespace": "pid:[4026532286]",
         "visible_processes": 3145,
-        "load": [
-          17.44,
-          19.45,
-          25.2
-        ],
+        "load": [17.44, 19.45, 25.2],
         "mono_ns": 26135342076115,
         "wall": "2027-01-02T11:56:19.090+00:00"
       },
       "after": {
         "pid_namespace": "pid:[4026532286]",
         "visible_processes": 3076,
-        "load": [
-          16.73,
-          19.14,
-          24.97
-        ],
+        "load": [16.73, 19.14, 24.97],
         "mono_ns": 26153047984652,
         "wall": "2027-01-02T11:56:36.796+00:00"
       },
@@ -143,9 +125,7 @@
       "stderr": "candidate-1.stderr",
       "worktree": "candidate",
       "kind": "stopped_helper",
-      "tests": [
-        "TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound"
-      ],
+      "tests": ["TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound"],
       "trace": "candidate-1.trace.jsonl"
     },
     {
@@ -167,22 +147,14 @@
       "before": {
         "pid_namespace": "pid:[4026532286]",
         "visible_processes": 3076,
-        "load": [
-          16.73,
-          19.14,
-          24.97
-        ],
+        "load": [16.73, 19.14, 24.97],
         "mono_ns": 26153050974845,
         "wall": "2027-01-02T11:56:36.798+00:00"
       },
       "after": {
         "pid_namespace": "pid:[4026532286]",
         "visible_processes": 3078,
-        "load": [
-          16.3,
-          18.91,
-          24.8
-        ],
+        "load": [16.3, 18.91, 24.8],
         "mono_ns": 26171745318565,
         "wall": "2027-01-02T11:56:55.493+00:00"
       },
@@ -190,9 +162,7 @@
       "stderr": "candidate-2.stderr",
       "worktree": "candidate",
       "kind": "stopped_helper",
-      "tests": [
-        "TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound"
-      ],
+      "tests": ["TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound"],
       "trace": "candidate-2.trace.jsonl"
     },
     {
@@ -214,22 +184,14 @@
       "before": {
         "pid_namespace": "pid:[4026532286]",
         "visible_processes": 3078,
-        "load": [
-          16.3,
-          18.91,
-          24.8
-        ],
+        "load": [16.3, 18.91, 24.8],
         "mono_ns": 26171748748340,
         "wall": "2027-01-02T11:56:55.496+00:00"
       },
       "after": {
         "pid_namespace": "pid:[4026532286]",
         "visible_processes": 3138,
-        "load": [
-          15.49,
-          18.52,
-          24.52
-        ],
+        "load": [15.49, 18.52, 24.52],
         "mono_ns": 26193292576836,
         "wall": "2027-01-02T11:57:17.040+00:00"
       },
@@ -237,9 +199,7 @@
       "stderr": "candidate-3.stderr",
       "worktree": "candidate",
       "kind": "stopped_helper",
-      "tests": [
-        "TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound"
-      ],
+      "tests": ["TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound"],
       "trace": "candidate-3.trace.jsonl"
     },
     {
@@ -261,22 +221,14 @@
       "before": {
         "pid_namespace": "pid:[4026532286]",
         "visible_processes": 131,
-        "load": [
-          15.49,
-          18.52,
-          24.52
-        ],
+        "load": [15.49, 18.52, 24.52],
         "mono_ns": 26193837821022,
         "wall": "2027-01-02T11:57:17.585+00:00"
       },
       "after": {
         "pid_namespace": "pid:[4026532286]",
         "visible_processes": 145,
-        "load": [
-          17.65,
-          18.83,
-          24.46
-        ],
+        "load": [17.65, 18.83, 24.46],
         "mono_ns": 26218859518988,
         "wall": "2027-01-02T11:57:42.607+00:00"
       },
@@ -308,22 +260,14 @@
       "before": {
         "pid_namespace": "pid:[4026532286]",
         "visible_processes": 145,
-        "load": [
-          17.65,
-          18.83,
-          24.46
-        ],
+        "load": [17.65, 18.83, 24.46],
         "mono_ns": 26218859950384,
         "wall": "2027-01-02T11:57:42.607+00:00"
       },
       "after": {
         "pid_namespace": "pid:[4026532286]",
         "visible_processes": 67,
-        "load": [
-          18.41,
-          18.91,
-          24.37
-        ],
+        "load": [18.41, 18.91, 24.37],
         "mono_ns": 26239097089929,
         "wall": "2027-01-02T11:58:02.845+00:00"
       },
@@ -356,22 +300,14 @@
       "before": {
         "pid_namespace": "pid:[4026532286]",
         "visible_processes": 67,
-        "load": [
-          18.41,
-          18.91,
-          24.37
-        ],
+        "load": [18.41, 18.91, 24.37],
         "mono_ns": 26239099854309,
         "wall": "2027-01-02T11:58:02.847+00:00"
       },
       "after": {
         "pid_namespace": "pid:[4026532286]",
         "visible_processes": 79,
-        "load": [
-          18.7,
-          18.91,
-          24.28
-        ],
+        "load": [18.7, 18.91, 24.28],
         "mono_ns": 26255507221232,
         "wall": "2027-01-02T11:58:19.255+00:00"
       },
