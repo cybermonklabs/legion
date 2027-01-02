@@ -45,7 +45,7 @@ beforeEach(() => {
   const revoke = spyOn(URL, "revokeObjectURL").mockImplementation((url: string) => {
     revoked.push(url);
   });
-  const read = spyOn(api, "getArtifactVersion").mockImplementation(async (_id, number) => ({
+  const read = spyOn(api, "getArtifactVersionBytes").mockImplementation(async (_id, number) => ({
     blob: new Blob([`clip ${number}`], { type: "video/webm" }),
     mime: "video/webm",
     version: number,
