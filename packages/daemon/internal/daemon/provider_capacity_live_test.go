@@ -45,7 +45,7 @@ func TestACapacityHoldStopsLaunchesAndAdmissionsAndEndsWithNoBurst(t *testing.T)
 
 func TestProviderCapacityHoldEndsOnRestartAndFreshRefusalsHoldAgain(t *testing.T) {
 	const interval = 7500 * time.Millisecond
-	r := newPacingLive(t, time.Now().Add(-5*time.Minute))
+	r := newPacingLive(t, time.Now().Add(-5*time.Minute).Truncate(time.Minute))
 	r.cfg.AdmissionCap, r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = 5, 8, 1
 	r.cfg.ACPRoles = []claim.Role{claim.RoleImplementer}
 	r.o.githubAPI = admissionIssuesGitHub(t)
@@ -79,10 +79,14 @@ func TestProviderCapacityHoldEndsOnRestartAndFreshRefusalsHoldAgain(t *testing.T
 	for i, launch := range initial {
 		workers[i] = connect(launch.claim, i)
 		workers[i].start(1)
+		r.clock.advanceTo(r.origin.Add(time.Duration(58+i) * time.Second))
 		previous[i] = workers[i].end(1, codes[i])
+		if i < 2 && readCapacityLiveHold(t, r) != nil {
+			t.Fatal("a hold opened before the third refusal crossed the minute boundary")
+		}
 	}
-	if hold := readCapacityLiveHold(t, r); hold == nil {
-		t.Fatal("three accepted refusals did not hold the first daemon")
+	if hold := readCapacityLiveHold(t, r); hold == nil || !hold.Until.Equal(r.origin.Add(3*time.Minute)) {
+		t.Fatal("three accepted refusals did not hold the first daemon across the minute boundary")
 	}
 
 	r.d.stop()
@@ -104,6 +108,9 @@ func TestProviderCapacityHoldEndsOnRestartAndFreshRefusalsHoldAgain(t *testing.T
 		worker.sendEnd(previous[i])
 		worker.checkSaved(previous[i])
 		workers[i] = worker
+		if i == 1 {
+			noHold("acknowledging two of the three old receipts")
+		}
 	}
 	noHold("acknowledging all three old receipts")
 
