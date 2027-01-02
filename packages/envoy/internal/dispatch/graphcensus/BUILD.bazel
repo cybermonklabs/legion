@@ -21,6 +21,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/graphcensus",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/dispatch/agreements",
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
@@ -99,6 +100,7 @@ go_test(
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/agreements",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus/censustest",

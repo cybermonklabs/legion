@@ -32,15 +32,20 @@ async function settledBoxes(page: Page): Promise<Box[]> {
     const painted = Promise.withResolvers<void>();
     requestAnimationFrame(() => requestAnimationFrame(() => painted.resolve()));
     await painted.promise;
-    return Array.from(margin.querySelectorAll("article[data-margin-item]"), (card) => {
-      const { bottom, top } = card.getBoundingClientRect();
-      return {
-        bottom,
-        id: card.getAttribute("data-margin-item") ?? "",
-        region: card.closest("section[aria-label]")?.getAttribute("aria-label") ?? null,
-        top,
-      };
+    const boxes = Promise.withResolvers<Box[]>();
+    const paint = new IntersectionObserver((cards) => {
+      paint.disconnect();
+      boxes.resolve(
+        cards.map(({ boundingClientRect: { bottom, top }, target }) => ({
+          bottom,
+          id: target.getAttribute("data-margin-item") ?? "",
+          region: target.closest("section[aria-label]")?.getAttribute("aria-label") ?? null,
+          top,
+        }))
+      );
     });
+    for (const card of margin.querySelectorAll("article[data-margin-item]")) paint.observe(card);
+    return boxes.promise;
   });
 }
 

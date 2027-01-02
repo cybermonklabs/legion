@@ -3,11 +3,16 @@ import { rankItem, rankings } from "@tanstack/match-sorter-utils";
 import type { ColumnFiltersState, SortingState } from "@tanstack/react-table";
 import type { LayoutColumns } from "../../components/table-layout";
 import { inWindow, readWindow } from "../../lib/closed-window";
+import {
+  type IssueStatus,
+  issueStatuses,
+  openIssueStatuses,
+  statusText,
+} from "../../lib/issue-status";
 import { copyAddress, type TableAddressView } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
 import { issuePriority } from "../issue/issue-priority";
 import type { IssueListQuery } from "../refs/routes";
-import { type IssueStatus, issueStatuses, openIssueStatuses, statusText } from "./board-model";
 
 export interface Item {
   readonly issue: IssueSummary;
