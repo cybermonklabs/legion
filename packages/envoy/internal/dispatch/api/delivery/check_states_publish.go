@@ -460,7 +460,11 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 			return settled, fmt.Errorf("read reviews waiting on the checks of %s: %w", issue, err)
 		}
 	}
-	if taskWorkflow && (len(taskHeads) > 0 || restamp || waitingReview || len(windowWakes) > 0) {
+	var delivered workflowstore.DeliveredTestingEvidence
+	if taskWorkflow && len(marks) != 0 {
+		delivered = computed.deliveredTestingEvidence()
+	}
+	if taskWorkflow && (len(taskHeads) > 0 || restamp || waitingReview || len(windowWakes) > 0 || delivered.Read != nil) {
 		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
 		if err != nil {
 			return settled, err
@@ -468,7 +472,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 		if workflow.Plan.TaskForm() {
 			changed, closedTests, err := workflow.SettleTaskChecks(ctx, tx, func(repo, head string) bool {
 				return restamp || taskHeads[checkSetKey{strings.ToLower(repo), head}]
-			})
+			}, delivered)
 			if err != nil {
 				return settled, err
 			}

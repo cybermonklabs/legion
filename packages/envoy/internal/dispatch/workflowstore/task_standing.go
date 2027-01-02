@@ -72,7 +72,7 @@ func (w *TaskWorkflow) testPassBeforeScopeSettlement(a *TaskAttempt) bool {
 	if launch == nil || launch.Placement == nil || uint64(launch.Number) != a.Report.Launch {
 		return false
 	}
-	decision, serial, _ := w.testingDecision(a, launch.Placement, testedHead(a, launch.Placement), true)
+	decision, serial, _ := w.testingDecision(a, launch.Placement, testedHead(a, launch.Placement), true, nil)
 	return decision == report.TaskPass && serial >= a.CheckSerial
 }
 

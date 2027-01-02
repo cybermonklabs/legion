@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // TestedHead uses the reported commit or the confirmed launch revision when the report omits it.
@@ -61,9 +62,13 @@ func (w *TaskWorkflow) testingDecisionFinal(a *TaskAttempt) bool {
 	if saved == report.TaskFail {
 		return true
 	}
-	return saved == report.TaskPass && (a.CheckSerial == 0 || slices.ContainsFunc(w.Defects, func(defect TaskDefect) bool {
+	return saved == report.TaskPass && (a.CheckSerial == 0 || w.testingDefectRecorded(a))
+}
+
+func (w *TaskWorkflow) testingDefectRecorded(a *TaskAttempt) bool {
+	return slices.ContainsFunc(w.Defects, func(defect TaskDefect) bool {
 		return defect.Receipt == a.Report.ID
-	}))
+	})
 }
 
 func (w *TaskWorkflow) testingInputsMatchPlan(a *TaskAttempt) bool {
@@ -285,9 +290,12 @@ type ClosedTest struct {
 // SettleTaskChecks decides the reports whose check states changed. It also returns the waiting
 // tester reports it ended because their pull requests closed without a merge, since the checks
 // there are no longer published and can never decide them.
-func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedHead func(repo, head string) bool) ([]string, []ClosedTest, error) {
+func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedHead func(repo, head string) bool, evidence DeliveredTestingEvidence) ([]string, []ClosedTest, error) {
 	var changed []string
 	var closed []ClosedTest
+	if evidence.Artifact != w.verificationArtifact || evidence.Version != w.verificationVersion {
+		evidence.Read = nil
+	}
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		latest := a.LatestLaunch()
@@ -311,18 +319,29 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 				relevant = relevant || changedHead(repo, head)
 			})
 		}
-		if !relevant {
-			continue
-		}
-		changed = unionTaskIDs(changed, []string{w.Slot(a.TaskKey).ID})
-		if err := w.SettleProducerCI(ctx, tx, a); err != nil {
-			return nil, nil, err
+		if relevant {
+			changed = unionTaskIDs(changed, []string{w.Slot(a.TaskKey).ID})
+			if err := w.SettleProducerCI(ctx, tx, a); err != nil {
+				return nil, nil, err
+			}
 		}
 		saved := w.byAttempt[a.ID].decision
-		if !w.Open || !a.Current || latest.Retired || !w.TaskForAttempt(a).Testing() || w.testingDecisionFinal(a) {
+		if !w.Open || !a.Current || latest.Retired || !w.TaskForAttempt(a).Testing() ||
+			!relevant && evidence.Read == nil {
 			continue
 		}
-		decision, serial, tested := w.TestingDecision(a, placement, head)
+		final := w.testingDecisionFinal(a)
+		if final && (saved != report.TaskPass || evidence.Read == nil || w.testingDefectRecorded(a)) {
+			continue
+		}
+		decision, serial, tested := w.testingDecision(a, placement, head, false, evidence.Read)
+		if final && (decision != report.TaskFail || len(tested.FailureResults) == 0) {
+			continue
+		}
+		resultIDs := unionTaskIDs(tested.passResults, tested.FailureResults)
+		if !relevant && len(resultIDs) == 0 {
+			continue
+		}
 		if decision == report.TaskWaiting && saved == report.TaskWaiting && w.testedPullsClosed(a, placement, head) {
 			if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, report.TaskStale, a.CheckSerial, nil, tested); err != nil {
 				return nil, nil, err
@@ -337,9 +356,42 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 		if err != nil || saved == outcome.decision && serial == a.CheckSerial {
 			continue
 		}
+		if final && (len(outcome.failed) == 0 || slices.ContainsFunc(outcome.failed, func(id string) bool {
+			input := w.Attempt(id)
+			return input == nil || !input.Delivered || !slices.Contains(tested.Failed, id)
+		})) {
+			continue
+		}
+		if len(resultIDs) != 0 {
+			var current bool
+			err := store.AsOwnerIn(ctx, tx, store.OwnerJudgesChecks, func(q store.Queryer) error {
+				return q.QueryRow(ctx, `select count(*) = cardinality($2::uuid[])
+					from check_results r where r.issue_key = $1 and r.id = any($2::uuid[])
+						and r.verdict = case when r.id = any($5::uuid[]) then 'pass' else 'fail' end
+						and not r.ci_absent and not exists (
+							select from check_result_retractions retracted where retracted.result_id = r.id)
+						and not exists (
+							select from check_results other
+							where other.issue_key = r.issue_key and other.check_artifact_id = r.check_artifact_id
+								and other.check_block_id = r.check_block_id and other.commit_sha = r.commit_sha
+								and lower(coalesce(other.commit_repo, $4)) = lower(coalesce(r.commit_repo, $4))
+								and (other.check_version = $3 or other.check_version = r.check_version or other.check_sha256 = r.check_sha256)
+								and other.verdict in ('pass', 'fail') and other.verdict <> r.verdict
+								and not other.ci_absent and other.event_seq > coalesce(r.event_seq, 0)
+								and not exists (select from check_result_retractions retracted where retracted.result_id = other.id))`,
+					w.Issue, resultIDs, evidence.Version, evidence.Repository, tested.passResults).Scan(&current)
+			})
+			if err != nil {
+				return nil, nil, err
+			}
+			if !current {
+				continue
+			}
+		}
 		if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, outcome.decision, outcome.serial, outcome.failed, tested); err != nil {
 			return nil, nil, err
 		}
+		changed = unionTaskIDs(changed, []string{w.Slot(a.TaskKey).ID})
 	}
 	if len(changed) != 0 {
 		if err := w.FinishFailureRounds(ctx, tx); err != nil {

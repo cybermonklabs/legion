@@ -1,0 +1,5 @@
+kind: Changed
+body: The Legion tool describes how a bound merger reports a defect after Dispatch records the merge. The report names the delivered task and the merged pull request's head.
+time: 2027-01-02T08:50:20.04958376Z
+custom:
+    Issue: INFRA-3570

@@ -5,6 +5,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -323,22 +324,82 @@ func (w *TaskWorkflow) StandaloneTestingPlacements() []report.Placement {
 	return placements
 }
 
+type DeliveredTestingSubject struct {
+	Repository, HeadRepository, Branch, Head, Merge string
+	MergedAt                                        time.Time
+}
+
+type DeliveredTestingEvidence struct {
+	Artifact   string
+	Version    int
+	Repository string
+	Read       func(DeliveredTestingSubject) DeliveredTestingChecks
+}
+
+type DeliveredTestingChecks struct {
+	Checks        []TaskCheck
+	PassResults   []string
+	FailedResults []string
+}
+
+func (w *TaskWorkflow) deliveredTestingSubject(a *TaskAttempt, pull *TaskPull, head string, owners []string) (DeliveredTestingSubject, bool) {
+	if pull == nil || pull.State != "merged" || pull.Head != head || len(owners) == 0 {
+		return DeliveredTestingSubject{}, false
+	}
+	facts := w.pullFacts(pull)
+	merge := w.DeliveryMerge(pull)
+	if merge == "" || facts.mergedAt == nil {
+		return DeliveredTestingSubject{}, false
+	}
+	for _, id := range owners {
+		input := w.Attempt(id)
+		if !input.Delivered || w.DeliveryPull(input) != pull || !w.IndependentOf(a, input) {
+			return DeliveredTestingSubject{}, false
+		}
+	}
+	return DeliveredTestingSubject{
+		Repository: pull.Repository, HeadRepository: w.pullCheckRepository(pull),
+		Branch: facts.applicabilityBranch, Head: head, Merge: merge, MergedAt: *facts.mergedAt,
+	}, true
+}
+
 // TestingDecision judges a tester's launch from the checks published at its tested head. An
 // applicable check without a decisive state keeps it waiting, even when another check failed. At a
 // failure it also names each applicable check, other than CI, that did not pass, in order, and the
 // attested inputs whose own pull requests hold a failed check.
 func (w *TaskWorkflow) TestingDecision(a *TaskAttempt, placement *report.Placement, head string) (report.TaskDecision, int64, TestingResult) {
-	return w.testingDecision(a, placement, head, false)
+	return w.testingDecision(a, placement, head, false, nil)
 }
 
-func (w *TaskWorkflow) testingDecision(a *TaskAttempt, placement *report.Placement, head string, usePublishedScope bool) (report.TaskDecision, int64, TestingResult) {
+func (w *TaskWorkflow) testingDecision(a *TaskAttempt, placement *report.Placement, head string, usePublishedScope bool, deliveredChecks func(DeliveredTestingSubject) DeliveredTestingChecks) (report.TaskDecision, int64, TestingResult) {
 	var serial int64
 	result := TestingResult{Head: head}
 	var notPassed, failedInputs []string
 	waiting, failed, scopeKnown := false, false, true
 	unownedFailure, unownedOpen := false, false
+	read := func(set *TaskCheckSet, ids, owners []string) {
+		pending, failure, names := testingCheckVerdicts(set, ids)
+		waiting, failed = waiting || pending, failed || failure
+		notPassed = unionTaskIDs(notPassed, names)
+		if failure {
+			failedInputs = unionTaskIDs(failedInputs, owners)
+		}
+		unownedFailure = unownedFailure || failure && len(owners) == 0
+		unownedOpen = unownedOpen || pending && len(owners) == 0
+	}
 	bound := w.visitTestingCheckTargets(a, placement, head, func(repo string, pull *TaskPull, number int) {
 		owners := w.attestedPullOwners(a, pull)
+		if deliveredChecks != nil {
+			if subject, ok := w.deliveredTestingSubject(a, pull, head, owners); ok {
+				if evidence := deliveredChecks(subject); len(evidence.Checks) != 0 {
+					serial = max(serial, a.CheckSerial)
+					result.passResults = unionTaskIDs(result.passResults, evidence.PassResults)
+					result.FailureResults = unionTaskIDs(result.FailureResults, evidence.FailedResults)
+					read(&TaskCheckSet{Checks: evidence.Checks}, nil, owners)
+					return
+				}
+			}
+		}
 		set := w.checkSet(repo, head)
 		if set != nil {
 			serial = max(serial, set.Serial)
@@ -374,14 +435,7 @@ func (w *TaskWorkflow) testingDecision(a *TaskAttempt, placement *report.Placeme
 				return
 			}
 		}
-		pending, failure, names := testingCheckVerdicts(set, ids)
-		waiting, failed = waiting || pending, failed || failure
-		notPassed = unionTaskIDs(notPassed, names)
-		if failure {
-			failedInputs = unionTaskIDs(failedInputs, owners)
-		}
-		unownedFailure = unownedFailure || failure && len(owners) == 0
-		unownedOpen = unownedOpen || pending && len(owners) == 0
+		read(set, ids, owners)
 	})
 	result.Traced = !unownedFailure && !unownedOpen
 	if !bound || !scopeKnown || waiting {

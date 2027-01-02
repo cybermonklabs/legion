@@ -61,10 +61,12 @@ func taskIDOverlap(a, b []string) bool {
 // a pull request that holds a failed check, or one whose checks could still fail, is the own pull
 // request of no attested input.
 type TestingResult struct {
-	Head      string
-	NotPassed []string
-	Failed    []string
-	Traced    bool
+	Head           string
+	NotPassed      []string
+	Failed         []string
+	FailureResults []string
+	Traced         bool
+	passResults    []string
 }
 
 // TestingFailureTargets names the attested inputs a failed test fails: those its report names, or
@@ -128,6 +130,7 @@ func (w *TaskWorkflow) UntracedTestFailures() []UntracedTestFailure {
 type testedTaskFailure struct {
 	Receipt string   `json:"receipt"`
 	Targets []string `json:"targets"`
+	Results []string `json:"results,omitempty"`
 }
 
 // reportFailureTargets names the attested inputs that a's failed report fails, as its decision chose them.
@@ -202,8 +205,9 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 		a.TestedCommit = tested.Head
 	}
 	w.rememberTaskDecision(a.ID, decision)
-	if decision == report.TaskFail && len(r.FailedTasks) == 0 && PlanTask(a.Definition).Testing() && len(failed) != 0 {
-		failure := &testedTaskFailure{Receipt: r.ID, Targets: failed}
+	if PlanTask(a.Definition).Testing() && len(failed) != 0 &&
+		(decision == report.TaskFail && len(r.FailedTasks) == 0 || len(tested.FailureResults) != 0) {
+		failure := &testedTaskFailure{Receipt: r.ID, Targets: failed, Results: tested.FailureResults}
 		if _, err := tx.Exec(ctx, `update workflow_task_attempts set task = jsonb_set(task, '{tested_failure}', $3::jsonb)
 			where issue_key = $1 and id = $2`, w.Issue, a.ID, failure); err != nil {
 			return err

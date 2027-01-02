@@ -13,7 +13,7 @@ func (w *TaskWorkflow) DecidedCheckSerial(a *TaskAttempt, placement *report.Plac
 	if !w.reviewDecidesChecks(a) {
 		return 0
 	}
-	decision, serial, _ := w.testingDecision(a, placement, commit, true)
+	decision, serial, _ := w.testingDecision(a, placement, commit, true, nil)
 	if decision != report.TaskPass {
 		return 0
 	}
