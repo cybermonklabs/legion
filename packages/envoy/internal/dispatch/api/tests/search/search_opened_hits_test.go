@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type storedOpenedHit struct {
@@ -413,8 +414,8 @@ func TestAnOpenedHitOfASearchTheCallerMayNotListIsAnsweredAsNoRecord(t *testing.
 	requireOpenedHits(t, rig.Database, "the hits of alice's search", own, storedOpenedHit{Rank: ownRank, Kind: "issue", ItemID: open.Key})
 }
 
-// TestAPersonalTokenOrAServiceAccountOpensAHitOfItsOwnSearchWhileAProjectIsHiddenFromIt: VAULT is
-// private and alice's, so bob, a full member, and a service account may not read it. bob's personal
+// TestAPersonalTokenOrAServiceAccountOpensAHitOfItsOwnSearchWhileAProjectIsHiddenFromIt: beside a request pool with row
+// security on, VAULT is private and alice's, so bob, a full member, and a service account may not read it. bob's personal
 // token, whose list names no project, and the service account each search over every project. A
 // broker agent of bob is answered for a hit of the token's search as for a search id no record has,
 // and so is bob's token for a hit of the service account's search; each stores none. The token and
@@ -422,7 +423,9 @@ func TestAnOpenedHitOfASearchTheCallerMayNotListIsAnsweredAsNoRecord(t *testing.
 func TestAPersonalTokenOrAServiceAccountOpensAHitOfItsOwnSearchWhileAProjectIsHiddenFromIt(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)})
+	var roles storetest.RequestRoles
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t),
+		Register: testserver.BesideRequests(t, func() *storetest.RequestRoles { return &roles }, storetest.Request, api.RegisterForTest)})
 	open := apitest.CreateInteractionIssue(t, rig.Handler, "OPEN", "Ferngallow harbour wall", "Notes on the harbour wall.")
 	apitest.CreateInteractionIssue(t, rig.Handler, "VAULT", "Ferngallow tide tables", "Notes on the tide tables.")
 	apitest.SeedExec(t, rig.Database, "alice and bob, full members",
