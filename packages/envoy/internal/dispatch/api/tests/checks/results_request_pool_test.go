@@ -46,6 +46,8 @@ func newRequestPoolResults(t *testing.T, open func(testing.TB, *store.Store) *st
 		App: &auth.AppConfig{ClientID: "Iv1.test", PEM: standIn.Pem}, GithubAPIBase: standIn.Upstream,
 		Register: testserver.BesideRequests(t, rig.roles.Load, open, api.RegisterForTest),
 	})
+	storetest.CloseTables(t, rig.Database, "branch_commits", "commit_holds", "commit_pull_reads", "merge_bot_pull_request_claims",
+		"pull_request_former_heads", "pull_request_heads", "pull_request_link_reads")
 	for _, project := range []string{apitest.BrokerTestProject, apitest.PrivateTestProject} {
 		testserver.SetDefaultRepository(t, rig.Handler, project, parityRepo)
 	}
@@ -209,15 +211,22 @@ func TestAnotherRequestIsAnsweredWhileAResultsReadWaitsForGitHub(t *testing.T) {
 }
 
 // TestTheFormerHeadsOfAPullRequestAreTheSameOnTheRequestPool reads the commits whose CI states an issue shows, for a caller who
-// doesn't see every project.
+// doesn't see every project. One of the issue's two pull requests is in a hidden project's repository.
 func TestTheFormerHeadsOfAPullRequestAreTheSameOnTheRequestPool(t *testing.T) {
 	t.Parallel()
+	const hiddenRepo = "acme/private-tools"
 	rig := newRequestPoolResults(t, storetest.Request)
-	apitest.SeedExec(t, rig.Database, "store a former head", `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, 61, $2, now())`, parityRepo, behindHeadCommit)
-	heads := []delivery.AttributedHead{{Repo: parityRepo, Number: 61, HeadSHA: apitest.HeadCommit, Open: true}}
+	apitest.SeedExec(t, rig.Database, "give a hidden project a repository", `insert into repo_projects (repo, project, is_default, created_by)
+		values ($1, $2, false, '{"kind":"user","id":"alice"}')`, hiddenRepo, apitest.PrivateTestProject)
+	var heads []delivery.AttributedHead
+	for _, repo := range []string{parityRepo, hiddenRepo} {
+		apitest.WriteHeadOf(t, rig.Database, repo, 71, rig.issue, apitest.PrEventOf("opened", behindHeadCommit, 0))
+		apitest.WriteHeadOf(t, rig.Database, repo, 71, rig.issue, apitest.PushOf(behindHeadCommit, apitest.HeadCommit, 1))
+		heads = append(heads, delivery.AttributedHead{Repo: repo, Number: 71, HeadSHA: apitest.HeadCommit, Open: true})
+	}
 	want, err := checkkit.CheckStateSubjects(t.Context(), rig.Database.Pool, heads)
-	if err != nil || len(want) != 2 {
-		t.Fatalf("the system pool answers %+v (%v), want the head and its former head", want, err)
+	if err != nil || len(want) != 4 {
+		t.Fatalf("the system pool answers %+v (%v), want two heads and a former head of each", want, err)
 	}
 	outsider := store.WithViewer(t.Context(), store.Viewer{Person: "erin@example.com", Sees: []string{apitest.BrokerTestProject}, Open: true})
 	if got, err := checkkit.CheckStateSubjects(outsider, rig.Served.Deps.Requests.Pool, heads); err != nil || !reflect.DeepEqual(got, want) {
