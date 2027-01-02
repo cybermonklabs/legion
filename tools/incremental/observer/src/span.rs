@@ -476,6 +476,8 @@ pub struct Spans {
     first: i32,
     /// Whether the client answers for what one family hands to another.
     by_family: bool,
+    /// Whether the work changed its world ([`Spans::breaks`]).
+    is_broken: bool,
     families: HashMap<Root, usize>,
     /// Where the uses are of units that were open together.
     groups: HashMap<Vec<usize>, usize>,
@@ -520,6 +522,7 @@ impl Spans {
             sent: Some(Files::new()),
             first: 0,
             by_family,
+            is_broken: false,
             families: HashMap::new(),
             groups: HashMap::new(),
             programs: HashMap::new(),
@@ -882,6 +885,9 @@ impl Spans {
             if let Some(old) = old {
                 self.copy(old, target);
                 self.targets[target].gaps = self.targets[old].gaps.clone();
+            }
+            if self.is_broken {
+                self.is_elsewhere(target);
             }
             self.open.entry(by).or_default().push(target);
             self.openers.insert((by, line.began));
@@ -1365,6 +1371,20 @@ impl Spans {
     /// Notes what was not seen.
     pub fn gap(&mut self, target: usize, kind: &'static str, at: &[u8], what: String) {
         *self.targets[target].gaps.entry(Gap { kind, at: at.to_vec(), what }).or_default() += 1;
+    }
+
+    /// The work changed its world, and each answer of the recorder is one from outside. So each unit that is open now has a gap, and
+    /// each one that begins later: set here and at its begin alone, so that no way to an answer can miss it. A unit that ended before
+    /// is as it was.
+    pub fn breaks(&mut self) {
+        self.is_broken = true;
+        let open: Vec<usize> = self.open.values().flatten().copied().collect();
+        open.into_iter().for_each(|unit| self.is_elsewhere(unit));
+    }
+
+    fn is_elsewhere(&mut self, unit: usize) {
+        let what = "the work changed its network, its mounts, its root or the machine's name, and the recorder asks from outside";
+        self.gap(unit, "namespace", b"", what.to_owned());
     }
 
     /// The span of a unit, or why its use can not be told apart from that of others.

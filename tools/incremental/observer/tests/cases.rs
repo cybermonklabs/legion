@@ -1218,14 +1218,13 @@ fn who_took_the_place_of_the_units_own_server_is_a_stranger() {
 }
 
 /// Something that the work made or opened before it changed its world, used after the change: a socket of the network before, or a
-/// handle or a path of the mounts and the root before. The recorder asks about sockets and paths from outside. So the call that
-/// changes the network is a gap, and from then on each question about the network or a path is one, also in a later unit. Where the
-/// kernel here refuses the change, the test says NOT CHECKED.
+/// handle or a path of the mounts and the root before. Or the name of the machine is another one after it. The recorder asks from
+/// outside. So the call that changes the world is a gap, and each unit has one that is open then or begins later. Where the kernel
+/// here refuses the change, the test says NOT CHECKED.
 #[test]
 fn what_was_made_before_a_change_of_world_is_no_answer_after_it() {
     const MOVED: &str = "it went into a network of its own, with the sockets that it had";
-    const NETWORK: &str = "host: a question about the network, after the work went into another network";
-    const PATHS: &str = "namespace: a question about a path, after the work changed where paths lead";
+    const CHANGED: &str = "namespace: the work changed its network, its mounts, its root or the machine's name";
     const STRANGER: &str = "got stranger";
     // How, whether it is root of a user namespace, the unit whose record counts, what that has to say (nothing: it is whole),
     // and what the work prints where it did it.
@@ -1238,11 +1237,15 @@ fn what_was_made_before_a_change_of_world_is_no_answer_after_it() {
         ("thread", true, None, Some(MOVED), STRANGER),
         ("clone", false, None, Some(MOVED), STRANGER),
         ("clone3", false, None, Some(MOVED), STRANGER),
-        ("units", false, Some("two"), Some(NETWORK), STRANGER),
-        ("units-setns", true, Some("two"), Some(NETWORK), STRANGER),
-        ("units-mount", false, Some("two"), Some(PATHS), "two"),
-        ("units-root", false, Some("two"), Some(PATHS), "two"),
-        ("units-handle", false, Some("two"), Some(PATHS), "two"),
+        ("units", false, Some("two"), Some(CHANGED), STRANGER),
+        ("units-setns", true, Some("two"), Some(CHANGED), STRANGER),
+        ("units-mount", false, Some("two"), Some(CHANGED), "two"),
+        ("units-root", false, Some("two"), Some(CHANGED), "two"),
+        ("units-handle", false, Some("two"), Some(CHANGED), "two"),
+        ("units-beside", false, Some("two"), Some(CHANGED), "two"),
+        ("units-socket", false, Some("two"), Some(CHANGED), "connect: No such file"),
+        ("units-name", false, Some("two"), Some(CHANGED), "the name is other"),
+        ("units-name-setns", true, Some("two"), Some(CHANGED), "the name is other"),
         ("units-plain", false, Some("two"), None, "two"),
     ];
     let runs: Vec<_> = ways().into_iter().flat_map(|way| all.iter().map(move |one| (way, one))).collect();
@@ -1286,8 +1289,8 @@ fn world_of(how: &str, is_root: bool, unit: Option<&str>, way: &str) -> Result<(
     let mut words: Vec<String> = vec![];
     if is_root {
         let root = forms::root().ok_or("no user namespace")?;
-        // Beside the work, in the same user namespace, a stranger with a network of its own. The work starts once it has one.
-        let around = "unshare --net sh -c 'echo $$ > holder; exec sleep 60' & n=0
+        // Beside the work, in the same user namespace, a stranger with a network and a name of its own. The work starts once it has one.
+        let around = "unshare --net --uts sh -c 'echo $$ > holder; exec sleep 60' & n=0
             until [ -s holder ] || [ $n = 2000 ]; do sleep 0.01; n=$((n + 1)); done
             \"$@\"; ended=$?; kill $!; exit $ended";
         words.extend(root.iter().chain(&["/bin/sh", "-c", around, "sh"]).map(|word| (*word).to_owned()));

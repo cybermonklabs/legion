@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -47,14 +47,11 @@ const FIRST_FREE_PORT: &[u8] = b"/proc/sys/net/ipv4/ip_unprivileged_port_start";
 const NO_PORT: &str = "the kernel had no port left for it, or somebody else listens at the one that it had";
 /// Why a call to the work's own server can fail all the same.
 const FEW_PORTS: &str = "this network has so many sockets that the kernel can have no port left for the work's own end";
-/// What the work changed of its world, as bits of [`World::changed`]: it went into another network, and where a path leads.
-const NETWORK: u8 = 1;
-const PATHS: u8 = 2;
-/// Why a question is a gap once the work changed that.
-const AFTER_NETWORK: &str = "a question about the network, after the work went into another network";
-const AFTER_PATHS: &str = "a question about a path, after the work changed where paths lead";
 /// Why the call that makes a network of the work's own is a gap: each socket stays in the network in which it was made.
 const OWN_NETWORK: &str = "it went into a network of its own, with the sockets that it had";
+/// The namespaces in which the machine can have another name ([`World::host`]) or `/proc` other values, and why one of them is a gap.
+pub const OTHER_ANSWERS: i32 = CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWCGROUP;
+const OWN_ANSWERS: &str = "it went where the machine can have another name or other limits than the recorder sees";
 /// A call that stopped.
 #[derive(Clone, Copy, Debug)]
 pub struct Call {
@@ -287,10 +284,6 @@ pub struct World {
     pub guard: OnceLock<Guard>,
     /// Whether some process of the work took rights from itself that the client has.
     gave_away: AtomicBool,
-    /// What the work changed of its world until now ([`NETWORK`], [`PATHS`]). A process keeps what it made or opened before the
-    /// change, gives it to its children and over sockets, and does the next unit with it too. The recorder asks about each socket and
-    /// each path from outside, so from then on each question of that kind is a gap, in every unit of the recording.
-    changed: AtomicU8,
     /// Whether the work made a link that leads into `/proc`.
     links_to_proc: AtomicBool,
     /// What the work was born with as its output and can read from, by what `/proc` says of it.
@@ -422,7 +415,6 @@ impl World {
             first: AtomicU64::new(0),
             guard: OnceLock::new(),
             gave_away: AtomicBool::new(false),
-            changed: AtomicU8::new(0),
             links_to_proc: AtomicBool::new(false),
             outputs: Mutex::default(),
             shares: AtomicBool::new(false),
@@ -501,16 +493,13 @@ impl World {
         self.gap_at(tid, kind, b"", what);
     }
 
-    /// The work changes this of its world. The kernel can still refuse the call, but the recorder does not see its answer without a
-    /// second stop, so a try counts.
-    fn changes(&self, tid: i32, what: u8, kind: &'static str, why: String) {
-        self.changed.fetch_or(what, SeqCst);
+    /// The work changes its world: its network, its mounts, its root or the name of the machine. The recorder asks from outside, and a
+    /// process keeps what it made or opened before the change, gives it to others and does the next unit with it. So this is a gap for
+    /// each unit from here on ([`Spans::breaks`]). The kernel can still refuse the call, but the recorder does not see its answer without
+    /// a second stop, so a try counts.
+    fn changes(&self, tid: i32, kind: &'static str, why: String) {
         self.gap(tid, kind, why);
-    }
-
-    /// Whether the work changed this of its world before ([`World::changed`]).
-    fn has_changed(&self, what: u8) -> bool {
-        self.changed.load(SeqCst) & what != 0
+        self.state().spans.breaks();
     }
 
     /// Notes what was not seen of a path.
@@ -883,9 +872,6 @@ impl World {
         if self.gave_away.load(Relaxed) && mem::may_less(tid) {
             let what = "a process that took rights from itself asked for a path, and the client has these rights";
             state.spans.gap(target, "identity", b"", what.to_owned());
-        }
-        if self.has_changed(PATHS) {
-            state.spans.gap(target, "namespace", b"", AFTER_PATHS.to_owned());
         }
         let began = state.spans.began(target);
         let (mut waited_for, mut ahead) = (None, None);
@@ -2194,9 +2180,6 @@ impl World {
     /// Who answers at this address, asked before the call goes there. What anything but the unit itself answers is in no
     /// record of that unit.
     fn reach(&self, call: &Call, peer: Peer) {
-        if !matches!(peer, Peer::Unix(_)) && self.has_changed(NETWORK) {
-            return self.gap(call.tid, "host", AFTER_NETWORK.to_owned());
-        }
         // Which spans made what can answer there. None of them: nobody is there, and the record says so.
         let found: Result<Vec<usize>, String> = match &peer {
             Peer::Unix(path) => {
@@ -2936,9 +2919,6 @@ impl World {
                     self.state().canary = true;
                     return None;
                 }
-                if self.has_changed(PATHS) {
-                    self.gap(tid, "namespace", AFTER_PATHS.to_owned());
-                }
                 // The C library looks there for the stack of the first thread: for the runtime of Rust as each program starts,
                 // and for whoever else asks for that stack. The paths that it reads on the way reach nobody.
                 let is_outside = |library: Vec<u8>| self.told_by(&library).is_empty();
@@ -3113,17 +3093,12 @@ impl World {
                 if args[0] & CLONE_NEWUSER as u64 != 0 {
                     self.gave_away.store(true, Relaxed);
                 }
-                if args[0] & CLONE_NEWNET as u64 != 0 {
-                    self.changes(tid, NETWORK, "host", format!("unshare: {OWN_NETWORK}"));
-                }
+                self.own_world(tid, "unshare", args[0]);
             }
-            // Into a namespace of another process, with all that it has open. Without a kind the descriptor can be of any.
+            // Into a namespace of another process, with all that it has open.
             SYS_setns => {
-                let kinds = if args[1] == 0 { u64::MAX } else { args[1] };
-                let bits = [(CLONE_NEWNET, NETWORK), (CLONE_NEWNS, PATHS)];
-                let what = bits.iter().filter(|(kind, _)| kinds & *kind as u64 != 0).fold(0, |all, (_, bit)| all | bit);
                 let why = "setns: it went into a namespace of another process, with what it had open";
-                self.changes(tid, what, "namespace", why.to_owned());
+                self.changes(tid, "namespace", why.to_owned());
             }
             SYS_exit | SYS_exit_group => {}
             SYS_rt_sigaction => match ends_no_call(tid, args[1]) {
@@ -3279,9 +3254,6 @@ impl World {
                 let inode = mem::socket_inode(tid, args[0] as i32);
                 let mut state = self.state();
                 let peer = inode.and_then(|inode| state.addresses.get(&inode).cloned());
-                if !matches!(peer, Some(Peer::Unix(_))) && self.has_changed(NETWORK) {
-                    return state.spans.gap(by, "host", b"", AFTER_NETWORK.to_owned());
-                }
                 let what = What::Address { peer, is_ours: Ok(false), is_low: false };
                 state.asks.insert(tid, Asks { call: *call, by, what, closed: Vec::new() });
             }
@@ -3332,7 +3304,7 @@ impl World {
             SYS_mount | SYS_umount2 | SYS_pivot_root | SYS_chroot | SYS_move_mount | SYS_fsmount | SYS_open_tree
             | SYS_mount_setattr | SYS_fspick => {
                 let what = "the work changed where a path leads, and the recorder reads paths from outside".to_owned();
-                self.changes(tid, PATHS, "namespace", what);
+                self.changes(tid, "namespace", what);
             }
             SYS_flock => self.lock(call, args[1] as i32 & LOCK_NB != 0),
             SYS_fcntl if args[1] as i32 == F_SETLEASE => self.lock(call, true),
@@ -3428,9 +3400,6 @@ impl World {
             None => self.bound(call, by, None),
             Some(named) => {
                 self.bound(call, by, None); // the socket is the work's own, whatever it gets
-                if self.has_changed(NETWORK) {
-                    return self.gap(call.tid, "host", AFTER_NETWORK.to_owned());
-                }
                 let (mut is_ours, mut is_low) = (Ok(false), false);
                 if let Peer::Inet(address) = named {
                     let port = address.port();
@@ -3593,12 +3562,18 @@ impl World {
         }
     }
 
+    /// A call with these flags gives a process or a thread a network of its own, or a name and limits of the machine.
+    fn own_world(&self, tid: i32, call: &str, flags: u64) {
+        for (kind, why) in [(CLONE_NEWNET, OWN_NETWORK), (OTHER_ANSWERS, OWN_ANSWERS)] {
+            if flags & kind as u64 != 0 {
+                self.changes(tid, "host", format!("{call}: {why}"));
+            }
+        }
+    }
+
     /// A process or a thread is made.
     fn fork(&self, tid: i32, flags: u64) {
-        // A thread, too, can have a network of its own.
-        if flags & CLONE_NEWNET as u64 != 0 {
-            self.changes(tid, NETWORK, "host", format!("clone: {OWN_NETWORK}"));
-        }
+        self.own_world(tid, "clone", flags); // also for a thread
         if flags & CLONE_THREAD as u64 != 0 {
             return;
         }
@@ -3658,9 +3633,6 @@ impl World {
 
     /// The network interfaces are asked for. A network of the work's own is another one than the engine can ask about.
     fn interfaces(&self, tid: i32) {
-        if self.has_changed(NETWORK) {
-            return self.gap(tid, "host", AFTER_NETWORK.to_owned());
-        }
         if mem::has_our_network(tid) {
             self.host(tid, "interfaces");
         } else {

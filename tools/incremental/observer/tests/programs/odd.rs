@@ -1202,7 +1202,7 @@ unsafe fn received_fd(over: c_int) -> c_int {
 }
 
 /// Something made before a change of its world, used after that: a socket of the network before, a handle or a path of the mounts
-/// and the root before. Where it marks units, the change is in the first and the use in the second.
+/// and the root before, or the machine's name. Where it marks units, the change is in the first and the use in the second.
 unsafe fn world(how: &str, port: u16) {
     unsafe {
         // The socket that calls, and one for a server of its own, both made before any change.
@@ -1289,6 +1289,65 @@ unsafe fn world(how: &str, port: u16) {
                     "units-root" => "/x",
                     _ => "d2/x",
                 });
+                mark("end", "two");
+            }
+            // A server of its own at a path, before any unit. After the change nobody is at that path.
+            "units-socket" => {
+                let at = std::env::current_dir().unwrap().join("s");
+                let _server = std::os::unix::net::UnixListener::bind(&at).unwrap();
+                drop(std::os::unix::net::UnixStream::connect(&at).unwrap());
+                mark("begin", "one");
+                must(unshare(CLONE_NEWUSER) as _, "unshare");
+                must(chroot(c"d2".as_ptr()) as _, "chroot");
+                mark("end", "one");
+                mark("begin", "two");
+                println!("connect: {}", std::os::unix::net::UnixStream::connect(&at).unwrap_err());
+                mark("end", "two");
+            }
+            // The name that the machine has after the change.
+            "units-name" | "units-name-setns" => {
+                mark("begin", "one");
+                if how == "units-name" {
+                    must(unshare(CLONE_NEWUSER) as _, "unshare");
+                    must(unshare(CLONE_NEWUTS) as _, "unshare");
+                } else {
+                    let holder = std::fs::read_to_string("holder").unwrap();
+                    let uts = must(open(c(&format!("/proc/{}/ns/uts", holder.trim())).as_ptr(), O_RDONLY) as _, "open");
+                    must(setns(uts, 0) as _, "setns");
+                }
+                must(sethostname(c"other".as_ptr(), 5) as _, "sethostname");
+                mark("end", "one");
+                mark("begin", "two");
+                let mut is: utsname = std::mem::zeroed();
+                must(uname(&raw mut is) as _, "uname");
+                println!("the name is {}", std::ffi::CStr::from_ptr(is.nodename.as_ptr()).to_str().unwrap());
+                mark("end", "two");
+            }
+            // The same where the child does it in a unit of its own, beside the one that gets the directory.
+            "units-beside" => {
+                let mut pair = [0; 2];
+                must(socketpair(AF_UNIX, SOCK_STREAM, 0, pair.as_mut_ptr()) as _, "socketpair");
+                let mut go = 0_u8;
+                let child = fork();
+                if child == 0 {
+                    must(read(pair[1], (&raw mut go).cast(), 1) as _, "read");
+                    mark("begin", "one");
+                    must(unshare(CLONE_NEWUSER | CLONE_NEWNS) as _, "unshare");
+                    must(
+                        mount(c"d2".as_ptr(), c"d1".as_ptr(), std::ptr::null(), MS_BIND, std::ptr::null()) as _,
+                        "mount",
+                    );
+                    mark("end", "one");
+                    _exit(0);
+                }
+                mark("begin", "two");
+                must(write(pair[0], (&raw const go).cast(), 1) as _, "write");
+                let mut ended = 0;
+                waitpid(child, &raw mut ended, 0);
+                if WEXITSTATUS(ended) != 0 {
+                    std::process::exit(WEXITSTATUS(ended));
+                }
+                show("d2/x");
                 mark("end", "two");
             }
             // A child in mounts of its own hands over a directory there.
