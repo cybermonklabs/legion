@@ -860,7 +860,7 @@
 //packages/envoy/internal/dispatch/outbox:outbox_expects_reply_test	medium	moderate	300
 //packages/envoy/internal/dispatch/outbox:outbox_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/outbox:outbox_test
 //packages/envoy/internal/dispatch/outbox:outbox_test_shard_2	medium	moderate	300
-//packages/envoy/internal/dispatch/pmdoc/gen:differential	medium	moderate	180
+//packages/envoy/internal/dispatch/pmdoc/gen:differential	medium	moderate	60
 //packages/envoy/internal/dispatch/pmdoc/genviews:genviews_test	medium	moderate	-
 //packages/envoy/internal/dispatch/pmdoc/schemanodes:schemanodes_test	medium	moderate	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_cache_heap_test	medium	moderate	300
