@@ -706,7 +706,7 @@ test("c-remap-settings: a second key of Go to Inbox runs it in another tab at on
     await expect(other, "with no key, nothing runs Go to Inbox").toHaveURL(
       new RegExp(`${documentPath}$`)
     );
-    await pressOnPage(other, ["?"]);
+    await pressOnPage(other, ["Escape", "?"]);
     await expect(
       other.getByRole("dialog", { name: "Keyboard shortcuts" }),
       "the tab's keys were live while nothing ran"
