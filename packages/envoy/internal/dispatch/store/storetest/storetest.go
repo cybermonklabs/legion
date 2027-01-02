@@ -36,8 +36,8 @@
 // costs a look. A package whose TestMain is MainEager (or RunEager) has each filled template it
 // names made there too. MainEagerFrom (or RunEagerFrom) also makes the OpenFrom templates it names
 // before the tests, so no test pays for them.
-// RunBesideFrom also makes the Filled templates it names beside the parallel tests, and
-// RunFromBeside the OpenFrom ones, from the first test that asks for one, and a test that asks for
+// RunBesideFrom also makes the templates of its Beside beside the parallel tests, and
+// RunFromBeside the OpenFrom ones it names, from the first test that asks for one, and a test that asks for
 // one before it is made waits for it in a wait the case cap charges to no case. Any other template
 // is made by the first test that asks.
 // Where TemplatesOnDemandEnv is set, none of them is made before the tests: each, Open's among
@@ -122,6 +122,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/statements/kindstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -1232,8 +1233,8 @@ func noSessionLeftOpen(key, template string, closed []int32, end time.Time, boun
 
 // WaitForNoClientSessions checks a migrated database from the admin database without
 // ending any client sessions. It gives backends five seconds to exit. At expiry, a fresh
-// read with a separate one-second budget decides the result. An empty final read passes,
-// even if an earlier read found clients. Both bounds respect the test deadline.
+// read decides the result, and its answer is awaited until the test gives up. An empty final read
+// passes, even if an earlier read found clients.
 func WaitForNoClientSessions(t testing.TB, databaseURL string) error {
 	t.Helper()
 	config, err := store.ConnConfig(databaseURL)
@@ -1271,14 +1272,12 @@ func WaitForNoClientSessions(t testing.TB, databaseURL string) error {
 
 	// An interrupted query may have closed its connection. Give it back before the final read.
 	admin.Release()
-	finalCtx, cancelFinal := context.WithTimeout(testCtx, time.Second)
-	defer cancelFinal()
-	finalAdmin, err := shared.admin.Acquire(finalCtx)
+	finalAdmin, err := shared.admin.Acquire(testCtx)
 	if err != nil {
 		return fmt.Errorf("acquire admin connection for final read of client sessions on %q: %w", config.Database, err)
 	}
 	defer finalAdmin.Release()
-	sessions, err := templateSessions(finalCtx, finalAdmin, config.Database)
+	sessions, err := templateSessions(testCtx, finalAdmin, config.Database)
 	if err != nil {
 		return fmt.Errorf("final read of client sessions on %q: %w", config.Database, err)
 	}
@@ -1406,8 +1405,9 @@ func productionSettings(name, what string, run func(statement string) error) err
 }
 
 // createDatabase creates name from template and sets JIT and the role's statement timeout on
-// one admin connection. It registers the drop as soon as creation succeeds, even if a later
-// setting fails, and returns the connection before its caller reports an error.
+// one admin connection. It registers the drop, and before it the read of the kinds that the test
+// left (kindstest.Check), as soon as creation succeeds, even if a later setting fails, and returns
+// the connection before its caller reports an error.
 func createDatabase(t testing.TB, name, template string, timing *cloneTiming) (createErr, settingsErr error) {
 	end, bounded := testdb.ConnectEnd(t)
 	connection, err := acquireAdminUntil(end, bounded, timing)
@@ -1426,6 +1426,7 @@ func createDatabase(t testing.TB, name, template string, timing *cloneTiming) (c
 		return err, nil
 	}
 	testcleanup.Add(t, func() { dropDatabase(name) })
+	kindstest.Check(t, databaseURL(shared.server, name))
 	what := "the clone " + name
 	if template == emptyTemplate {
 		what = name

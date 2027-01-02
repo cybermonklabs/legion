@@ -1,0 +1,5 @@
+kind: Added
+body: The worker can open CodeGraph indexes that share an immutable base and store only the pages each checkout changes.
+time: 2027-01-02T05:33:45Z
+custom:
+    Issue: INFRA-6812

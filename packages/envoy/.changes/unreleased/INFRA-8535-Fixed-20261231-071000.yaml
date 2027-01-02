@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `envoy-role-service` tells the sender of a role message that ends also where the stored text writes a number in a form that Go's own decoder refuses, such as `1e3`. Before, such a message stayed in its mailbox for good, and nobody heard of it. The notice takes each field by its exact name, so a second field whose name differs only in case no longer changes what the sender reads. A text that this release refuses and an older one stored still gives its sender a notice.
+time: 2026-12-31T07:10:00Z
+custom:
+  Issue: INFRA-8535
