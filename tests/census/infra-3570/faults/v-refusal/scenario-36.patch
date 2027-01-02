@@ -1,5 +1,5 @@
 Fault: Any proven worker session of the plan holder's team may write the plan, not only its current architect.
-Expect: answered HTTP 200 .*want 403 RUN_REPORT_FORBIDDEN
+Expect: answered HTTP 200 with code "", want 403 RUN_REPORT_FORBIDDEN
 diff --git a/packages/envoy/internal/dispatch/api/core/task_take_authority.go b/packages/envoy/internal/dispatch/api/core/task_take_authority.go
 index 4c28ec2f1fb2..cddbb13e1037 100644
 --- a/packages/envoy/internal/dispatch/api/core/task_take_authority.go

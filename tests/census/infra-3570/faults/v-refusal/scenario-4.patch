@@ -1,5 +1,5 @@
 Fault: cycle detection omits explicit waits (needs between tasks that are not waits on merge delivery) in every detector, so an explicit A/B cycle is selected
-Expect: the direct route answered HTTP 200 .*want 400 PLAN_INPUT
+Expect: the (direct|relay) route answered HTTP 200 with code "", want (400 PLAN_INPUT|409 PLAN_REFUSED) naming \["task x is in a cycle of dependencies
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
 index bc1076c16698..afb437088b24 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go

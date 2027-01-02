@@ -1,5 +1,5 @@
 Fault: cycle detection omits merge waits (a need on separately merged work no longer waits on its delivery) in every detector, so a check that waits through consumers of its own merge is selected
-Expect: the direct route answered HTTP 200 .*want 400 PLAN_INPUT
+Expect: the (direct|relay) route answered HTTP 200 with code "", want (400 PLAN_INPUT|409 PLAN_REFUSED) naming \["cycle of task dependencies through merge delivery: 
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go b/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go
 index bc1076c16698..e8c97423294e 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_dependency_graph.go

@@ -115,8 +115,8 @@ func TestPlanRefusalsNameTheirCauseAndKeepTheSelectedPlanOnBothRoutes(t *testing
 	const branch = "refused-plans-work"
 	head := r.repo.Commit(t, branch, map[string]string{"work.txt": "work the plans check\n"}, "Build the work")
 	_, pull := attestationPull(r, branch, head, base)
-	if known := s.state(t); !slices.ContainsFunc(known.view.PullRequests, func(p dispatch.WorkflowPull) bool { return p.Number == pull }) {
-		t.Fatalf("Dispatch does not know pull request #%d of the issue: %s", pull, known)
+	if bound := attestationAttempt(t, s.state(t).view, running.start.Run); len(bound.Launches) != 1 || bound.Launches[0].BindingID != running.start.BindingID {
+		t.Fatalf("the running work holds launches %+v, want its one confirmed launch %s", bound.Launches, running.start.BindingID)
 	}
 
 	extra := refusalTask{id: "extra", role: "implementer", merges: "false", workspace: "worktree"}
@@ -134,7 +134,7 @@ func TestPlanRefusalsNameTheirCauseAndKeepTheSelectedPlanOnBothRoutes(t *testing
 		var refusal api.Failure
 		if status != http.StatusForbidden || json.Unmarshal(body, &refusal) != nil || refusal.Code != "RUN_REPORT_FORBIDDEN" ||
 			!strings.Contains(refusal.Error, "only the plan holder's current architect can write the plan") {
-			t.Errorf("the worker's write of version %d answered HTTP %d %s, want 403 RUN_REPORT_FORBIDDEN naming the plan holder's architect", amendment, status, body)
+			t.Errorf("the worker's write of version %d answered HTTP %d with code %q, want 403 RUN_REPORT_FORBIDDEN naming the plan holder's architect; the answer: %s", amendment, status, refusal.Code, bytes.TrimSpace(body))
 		}
 		s.requireKept(t, "the worker's plan write", before)
 	})
@@ -198,7 +198,7 @@ func TestPlanRefusalsNameTheirCauseAndKeepTheSelectedPlanOnBothRoutes(t *testing
 			var refusal api.Failure
 			if status != http.StatusNotFound || json.Unmarshal(body, &refusal) != nil || refusal.Code != "RUN_REPORT_NOT_FOUND" ||
 				!strings.Contains(refusal.Error, missing) {
-				t.Errorf("%s %s answered HTTP %d %s, want 404 RUN_REPORT_NOT_FOUND naming the missing attempt %s", address.method, address.path, status, body, missing)
+				t.Errorf("%s %s answered HTTP %d with code %q, want 404 RUN_REPORT_NOT_FOUND naming the missing attempt %s; the answer: %s", address.method, address.path, status, refusal.Code, missing, bytes.TrimSpace(body))
 			}
 			answers = append(answers, body)
 		}
@@ -421,7 +421,7 @@ func requirePlanRefusal(t *testing.T, route string, status int, body string, cau
 		named = named && strings.Contains(given, part)
 	}
 	if status != wantStatus || refusal.Code != wantCode || !named {
-		t.Errorf("the %s route answered HTTP %d %s, want %d %s naming %q", route, status, body, wantStatus, wantCode, cause)
+		t.Errorf("the %s route answered HTTP %d with code %q, want %d %s naming %q; the answer: %s", route, status, refusal.Code, wantStatus, wantCode, cause, strings.TrimSpace(body))
 		return ""
 	}
 	return given

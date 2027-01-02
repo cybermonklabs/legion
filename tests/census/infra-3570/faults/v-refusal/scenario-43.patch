@@ -1,5 +1,5 @@
 Fault: The unchecked-work guard is skipped for a plan the daemon relays, so only a direct architect write is checked.
-Expect: the relay route answered HTTP 200 .*want 409 PLAN_REFUSED
+Expect: the relay route answered HTTP 200 with code "", want 409 PLAN_REFUSED naming \["no task checks work\. Add a task whose attests names work\.
 diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
 index 7eac8b7b7d5a..6bf0a20bb8b5 100644
 --- a/packages/envoy/internal/dispatch/api/issues/plans.go

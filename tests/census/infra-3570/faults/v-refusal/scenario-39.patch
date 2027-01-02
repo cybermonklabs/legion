@@ -1,5 +1,5 @@
 Fault: An amendment of a selected plan may add an implementation task that no task attests.
-Expect: the direct route answered HTTP 200 .*want 400 PLAN_INPUT
+Expect: the (direct|relay) route answered HTTP 200 with code "", want (400 PLAN_INPUT|409 PLAN_REFUSED) naming \["no task checks extra\. Add a task whose attests names extra\.
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
 index 38cdf565c26a..19309579369d 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
