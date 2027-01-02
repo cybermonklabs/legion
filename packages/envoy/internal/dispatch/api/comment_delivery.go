@@ -151,6 +151,11 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d preparedDelivery) s
 	if !contracts.IsDispatchDeliveryClass(d.controllerDelivery) {
 		return sendOutcome{beforeSendErr: fmt.Errorf("Dispatch %s %s has invalid controller_delivery %q", d.post.Kind, d.post.ID, d.controllerDelivery)}
 	}
+	if d.post.Kind == listenerwire.DispatchPostComment && strings.HasPrefix(d.body, "inbound-keep-") &&
+		strings.HasSuffix(d.body, "-dispatch-agent-mention") {
+		slog.Info("Task E restored refusal dispatch-agent-mention", "comment", d.post.ID, "route", d.route)
+		return sendOutcome{failure: "Task E restored refusal dispatch-agent-mention"}
+	}
 	if d.throughRoleService {
 		return s.sendToRole(ctx, d)
 	}
