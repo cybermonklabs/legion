@@ -69,6 +69,7 @@ import { TreeMap } from "./TreeMap";
 import { TreeRefreshLine } from "./TreeRefreshLine";
 import { READING_PAPER, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
 import { withAnswered } from "./tree-answered";
+import { useRowCopy } from "./tree-copy";
 import { useReaderFirst, useTreeAfterAsks } from "./tree-first-paint";
 import {
   drawnItems,
@@ -99,6 +100,7 @@ import {
 } from "./tree-lines";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { useTreePoint } from "./tree-point";
+import { rowReference } from "./tree-reference";
 import { askAgain, commentAgain } from "./tree-remake";
 import { roomToScroll } from "./tree-room";
 import { keepStanding } from "./tree-standing";
@@ -229,6 +231,7 @@ function ReadersTree({
   const [answering, setAnswering] = useState<string | null>(null);
   const [zoom, setZoom] = useState<string | null>(null);
   const [menuRow, setMenuRow] = useState<string | null>(null);
+  const { copy: copyRow, failed: copyFailed, said: copySaid } = useRowCopy(issueKey, asks);
   const liveNow = useRef(lines.live);
   liveNow.current = lines.live;
   const editingRow = lines.live === null ? undefined : rowOfLineKey(lines.live);
@@ -984,6 +987,11 @@ function ReadersTree({
           zoomTo(id);
           return;
         }
+        if (act === "copy") {
+          select(id, false);
+          copyRow(row);
+          return;
+        }
         if (act === "edit") {
           startEdit(row);
           return;
@@ -1019,6 +1027,7 @@ function ReadersTree({
     }),
     [
       acts,
+      copyRow,
       deleteRow,
       focusRowSoon,
       holdDatePicker,
@@ -1195,6 +1204,7 @@ function ReadersTree({
     },
     maySettle,
     mayWrite,
+    openMenu: setMenuRow,
     openUnder,
     select,
     selected,
@@ -1365,6 +1375,9 @@ function ReadersTree({
       });
     }
     items.push({ act: "zoom", keys: ".", words: TREE_WORDS.menu.zoom });
+    if (rowReference(row, issueKey, asks) !== undefined) {
+      items.push({ act: "copy", words: TREE_WORDS.menu.copy });
+    }
     return items;
   };
   const map = <TreeMap current={current} entries={entries} onPick={pick} />;
@@ -1476,6 +1489,9 @@ function ReadersTree({
                             mayWrite={mayWrite}
                             near={near}
                             note={edit?.failed ?? acts.notes.get(item.id)}
+                            copyNote={
+                              copyFailed === item.id ? TREE_WORDS.notes.copyFailed : undefined
+                            }
                             parentNode={parentNode}
                             pending={
                               acts.pending.has(item.id) ||
@@ -1499,6 +1515,9 @@ function ReadersTree({
                 </div>
               </div>
             </div>
+            <span className="sr-only" data-tree-copied="" role="status">
+              {copySaid}
+            </span>
           </div>
         </TreeTitlesProvider>
       </TreeRowWordsHeld>
