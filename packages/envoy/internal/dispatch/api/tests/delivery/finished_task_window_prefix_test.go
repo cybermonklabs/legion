@@ -336,9 +336,34 @@ func execFinishedWindowPrefix(t *testing.T, q *store.Pool, sql string, args ...a
 		if _, err := tx.Exec(ctx, `set local statement_timeout = 0; set local enable_seqscan = off`); err != nil {
 			return err
 		}
+		if t.Name() == "TestFinishedTaskWindowBoundsNativeLookups" && strings.HasPrefix(sql, "insert into issues (") {
+			return profileNativeFinishedWindowIssues(t, ctx, tx, sql, args...)
+		}
 		_, err := tx.Exec(ctx, sql, args...)
 		return err
 	}); err != nil {
 		t.Fatalf("%v\n%s", err, sql)
 	}
+}
+
+func profileNativeFinishedWindowIssues(t *testing.T, ctx context.Context, tx pgx.Tx, sql string, args ...any) error {
+	t.Helper()
+	started := time.Now()
+	var plan string
+	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+sql, args...).Scan(&plan); err != nil {
+		return err
+	}
+	t.Logf("finished-window-issue-stage insert %d", time.Since(started).Nanoseconds())
+	t.Logf("finished-window-issue-plan %s", strings.ReplaceAll(plan, "\n", " "))
+	started = time.Now()
+	if _, err := tx.Exec(ctx, "set constraints issues_issue_resolved_insert immediate"); err != nil {
+		return err
+	}
+	t.Logf("finished-window-issue-stage issue-resolved %d", time.Since(started).Nanoseconds())
+	started = time.Now()
+	if _, err := tx.Exec(ctx, "set constraints all immediate"); err != nil {
+		return err
+	}
+	t.Logf("finished-window-issue-stage remaining-deferred %d", time.Since(started).Nanoseconds())
+	return nil
 }
