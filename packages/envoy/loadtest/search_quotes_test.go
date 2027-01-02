@@ -48,7 +48,9 @@ func madeQuotedPools() *searchPools {
 		for i := range 30 {
 			p.Terms[class] = append(p.Terms[class], "term"+string(rune('a'+class))+string(rune('a'+i%26))+string(rune('a'+i/26)))
 		}
-		p.QuotedTerms[class] = []string{"quoted" + string(rune('a'+class))}
+		for i := range 3 {
+			p.QuotedTerms[class] = append(p.QuotedTerms[class], "quoted"+string(rune('a'+class))+string(rune('a'+i)))
+		}
 		p.Projects[0].Keys[class] = []searchKey{{Text: "ONLY-1", Class: class + 1, Lexemes: []string{"only-1"}}}
 		p.Projects[0].KeyCounts[class] = 1
 	}
@@ -231,7 +233,7 @@ func TestSearchTimesStandForEachKindOfSearch(t *testing.T) {
 		{searchQuotesOrOR, searchArmBoth, 100, 50, 95, 99},
 		{"all", searchArmKeywords, 100, 50, 95, 99},
 		{"all", searchArmMeaning, 100, 500, 950, 990},
-		{"all", searchArmBoth, 200, 100, 900, 980},
+		{"all", searchArmBoth, 200, 91, 900, 980},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the times by kind are\n%+v, want\n%+v", got, want)
