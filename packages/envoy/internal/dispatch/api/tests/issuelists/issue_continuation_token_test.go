@@ -183,6 +183,8 @@ var digestFilterValues = map[string][2]string{
 	"roots":         {"true", "false"},
 	"include":       {"billing_owner_email", "steps"},
 	"check_in":      {"session-one", "session-two"},
+
+	"planned_or_rated": {"true", "false"},
 }
 
 func queryFieldsOf(route core.ApiRouteForTest) map[string]core.QueryField {
