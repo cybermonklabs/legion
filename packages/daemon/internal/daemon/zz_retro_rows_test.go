@@ -3,8 +3,10 @@ package daemon
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
@@ -65,6 +67,10 @@ func (k *lineTake) retroRows(when string) {
 			old = run
 		}
 	}
+	if old.ID == "" && k.stands == "ownnamestep" {
+		k.note("ROWS %s: the old release had no retro; its runs are %+v", when, k.runs)
+		return
+	}
 	if old.ID == "" {
 		k.cannotSay("rows-old-retro", "%s: the old release left no retro run: %+v", when, k.runs)
 		return
@@ -100,13 +106,24 @@ func (k *lineTake) retroRows(when string) {
 	slotText, _ := json.Marshal(slot)
 	k.note("ROWS %s: the old retro run %s was %s; Dispatch holds it as %.2500s; its task %.1200s; every attempt %q", when, old.ID, old.Run, attemptText, slotText, all)
 
+	open := old.Run == "open"
 	finished := got != nil && got.Report != nil && got.Current && (slot == nil || !slot.LaunchReady)
 	name := "row1-stays-finished"
 	if k.stands == "reopened" {
 		name = "row2-stays-finished"
 	}
-	k.check(name, finished, "%s: an attempt %t, a report %t, current %t, its task launch ready %t", when,
-		got != nil, got != nil && got.Report != nil, got != nil && got.Current, slot != nil && slot.LaunchReady)
+	if open {
+		k.note("ROWS %s: the old retro was open: an attempt %t, a report %t, current %t, its task launch ready %t", when,
+			got != nil, got != nil && got.Report != nil, got != nil && got.Current, slot != nil && slot.LaunchReady)
+	} else if k.row.store == "reopenedretro" {
+		record := retroRowsOld.records[old.ID]
+		k.check("row2-stopped-stays-historical", record.Result == "stopped" && record.Rating == nil && (got == nil || got.Report == nil && len(got.Launches) == 0) && (slot == nil || !slot.LaunchReady),
+			"%s: the step has the result %q and the rating %s; an attempt %t, a report %t, its task launch ready %t", when,
+			record.Result, retroRowsNumber(record.Rating), got != nil, got != nil && got.Report != nil, slot != nil && slot.LaunchReady)
+	} else {
+		k.check(name, finished, "%s: an attempt %t, a report %t, current %t, its task launch ready %t", when,
+			got != nil, got != nil && got.Report != nil, got != nil && got.Current, slot != nil && slot.LaunchReady)
+	}
 
 	var inputs []string
 	if got != nil {
@@ -143,8 +160,35 @@ func (k *lineTake) retroRows(when string) {
 		taskKey = got.TaskKey
 	}
 	original, said := leads(retroRowsOld.generation)
-	k.check("row3-original-attempt-and-source", got != nil && original, "%s: the old retro %s of generation %d is an attempt %t, task %q; its inputs lead to %q",
+	source := k.check
+	if k.row.store == "reopenedretro" {
+		source = func(name string, _ bool, format string, args ...any) {
+			k.note("ROWS "+name+" is not asked of a stopped retro: "+format, args...)
+		}
+	}
+	source("row3-original-attempt-and-source", got != nil && original, "%s: the old retro %s of generation %d is an attempt %t, task %q; its inputs lead to %q",
 		when, old.ID, retroRowsOld.generation, got != nil, taskKey, said)
+	var producers []stepRecordRead
+	for _, record := range retroRowsOld.records {
+		if record.Kind == "step" && record.Role == "implementer" && record.Result == "passed" && record.Generation == retroRowsOld.generation && record.StartedAt != nil {
+			producers = append(producers, record)
+		}
+	}
+	slices.SortFunc(producers, func(a, b stepRecordRead) int { return a.StartedAt.Compare(*b.StartedAt) })
+	if n := len(producers); n > 1 {
+		var made []string
+		for _, one := range producers {
+			made = append(made, fmt.Sprintf("%s started %s, end commit %s, pull %s, an input %t", one.ID, one.StartedAt.Format(time.RFC3339Nano), retroRowsText(one.EndCommit), retroRowsNumber(one.PullRequest), slices.Contains(inputs, one.ID)))
+		}
+		earlier := slices.ContainsFunc(producers[:n-1], func(one stepRecordRead) bool { return slices.Contains(inputs, one.ID) })
+		if k.row.store == "retrosame" {
+			chosen := slices.ContainsFunc(producers, func(one stepRecordRead) bool { return slices.Contains(inputs, one.ID) })
+			k.check("row3-order-chooses-no-producer", !chosen, "%s: %d finished producers at one commit %q; inputs %q", when, n, made, inputs)
+			k.check("row3-both-producers-stay", n == 2, "%s: %q", when, made)
+		} else {
+			k.check("row3-source-is-the-last-producer", slices.Contains(inputs, producers[n-1].ID) && !earlier, "%s: %d finished producers in their order %q; inputs %q", when, n, made, inputs)
+		}
+	}
 	other, otherSaid := leads(retroRowsOld.generation + 1)
 	k.check("row3-negative-other-generation", !other, "%s: the same inputs checked against generation %d must not match: %t, %q", when, retroRowsOld.generation+1, other, otherSaid)
 
@@ -153,13 +197,15 @@ func (k *lineTake) retroRows(when string) {
 	if got != nil && got.Report != nil {
 		rating, reason = got.Report.Facts.Rating, got.Report.Facts.RatingReason
 	}
-	k.check("row4-rating-kept", oldRating != nil && rating != nil && *rating == *oldRating && retroRowsText(reason) == retroRowsText(oldReason),
-		"%s: the old release's step record holds the rating %s, %s; Dispatch's attempt holds %s, %s", when,
-		retroRowsNumber(oldRating), retroRowsText(oldReason), retroRowsNumber(rating), retroRowsText(reason))
+	if !open && k.row.store != "reopenedretro" {
+		k.check("row4-rating-kept", oldRating != nil && rating != nil && *rating == *oldRating && retroRowsText(reason) == retroRowsText(oldReason),
+			"%s: the old release's step record holds the rating %s, %s; Dispatch's attempt holds %s, %s", when,
+			retroRowsNumber(oldRating), retroRowsText(oldReason), retroRowsNumber(rating), retroRowsText(reason))
+	}
 
 	if when == "at the end" {
 		switch k.stands {
-		case "merge", "retroopen":
+		case "merge", "retroopen", "retrolive", "retroqueued", "ownnameboth", "retromerged":
 			closed := k.closed()
 			k.check("row5-close-released", closed != "", "the close after the merge: %q; CI failures %d", closed, len(view.CIFailures))
 		case "reopened":

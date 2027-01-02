@@ -30,6 +30,11 @@ type retroRun struct {
 	live      bool
 	refused   map[string]string
 	taken     []string
+
+	moved       map[string]bool
+	rated       []string
+	replays     []string
+	liveRefused []string
 }
 
 func (k *retroRun) step(limit time.Duration, done func() bool) bool {
@@ -113,7 +118,7 @@ func (k *retroRun) ownRetro(p takePrompt) bool {
 	if _, known := k.keys[p.attempt]; !known {
 		k.view()
 	}
-	return strings.HasPrefix(k.keys[p.attempt], "generated/retro/")
+	return strings.HasPrefix(k.keys[p.attempt], "generated/retro/") && !k.moved[p.attempt]
 }
 
 func (k *retroRun) retroOpen() bool {
@@ -129,7 +134,7 @@ func (k *retroRun) retroReports() []string { return k.reported }
 
 func (k *retroRun) retroAttempts() (attempts []string) {
 	for _, attempt := range k.view().Attempts {
-		if strings.HasPrefix(attempt.TaskKey, "generated/retro/") {
+		if strings.HasPrefix(attempt.TaskKey, "generated/retro/") && !k.moved[attempt.ID] {
 			attempts = append(attempts, attempt.TaskKey+" "+attempt.ID)
 		}
 	}
@@ -148,10 +153,21 @@ func (k *retroRun) launchesFrom(place int) string {
 func (k *retroRun) answer(c *stepClaimant, p takePrompt) {
 	retro := k.ownRetro(p)
 	k.note("TURN of %s in %s ends; its text names attempt %q, task %q, role %q", c.token, c.session, p.attempt, k.keys[p.attempt], k.roles[p.attempt])
+	if p.attempt == "" && strings.Contains(p.text, retroSkill) {
+		k.reportsLive(c)
+		return
+	}
 	if p.attempt == "" || k.roles[p.attempt] == "merger" {
 		return
 	}
+	if k.moved[p.attempt] {
+		k.reportsMoved(c, p)
+		return
+	}
 	facts := report.Facts{Summary: "done", Verdict: "pass", Commit: k.head(), Body: "{}"}
+	if report.HandoffPhase(k.roles[p.attempt]) == "" {
+		facts.Body = ""
+	}
 	if retro {
 		score, reason := 4, "The second retro, on the new release, rated this plan."
 		facts = report.Facts{Summary: "Looked back a second time.", Rating: &score, RatingReason: &reason}

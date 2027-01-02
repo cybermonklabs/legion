@@ -331,6 +331,10 @@ func climbStores(t *testing.T, programs, outputs string, databases map[string]st
 	var all sync.WaitGroup
 	room := make(chan struct{}, lineLaddersAtOnce)
 	for store, dsn := range databases {
+		if strings.HasPrefix(store, "sealed") {
+			fmt.Printf("=== LADDER %s is not needed: a release that runs this ladder's last program or a later one left it\n", store)
+			continue
+		}
 		all.Go(func() {
 			room <- struct{}{}
 			defer func() { <-room }()
