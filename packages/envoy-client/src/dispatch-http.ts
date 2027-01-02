@@ -43,7 +43,6 @@ import type {
   DeploysResponse,
   DispatchApiMethod,
   DispatchEvent,
-  DispatchLimits,
   DispatchServiceErrorShape,
   DocumentAdvised,
   EditArtifactInput,
@@ -81,7 +80,6 @@ import type {
   SessionAnswersResponse,
   SpecCheckResult,
   SpecCheckResultInput,
-  SpecCheckResults,
   SpecFormRead,
   SpecSource,
   StatusChangeAnswer,
@@ -147,6 +145,7 @@ import {
   type CreatedAskV2,
   type CredentialPendingRow,
   type DeployInput,
+  type DispatchLimitSet,
   type FinishedIssue,
   type IssueListItemV2,
   type IssueListPageV2,
@@ -174,6 +173,7 @@ import {
   type RecordedCheckInReminder,
   type ReferenceSummaryV2,
   type ResolveAskStateInput,
+  type SchemaRead,
   type SessionCheckInsView,
   type StepTask,
   type VerifiedCloseRecord,
@@ -255,11 +255,6 @@ export interface ArtifactFileVersion {
   readonly mime: string;
   readonly bytes: Uint8Array;
 }
-
-export type DispatchLimitSet = DispatchLimits & {
-  readonly file_bytes?: number;
-  readonly file_too_large?: string;
-};
 
 export interface AcceptedCommentDelivery {
   readonly comment_id: string;
@@ -2454,7 +2449,8 @@ export class DispatchClient {
   }
 
   async limits(): Promise<DispatchLimitSet> {
-    return this.#json("GET", ["api", "v2", "limit-set"]);
+    const { limits } = await this.#json<SchemaRead>("GET", ["api", "v2", "schema"]);
+    return limits;
   }
 
   async readRoute(path: string, read: CutlessRead = {}): Promise<RouteAnswer> {
@@ -3917,11 +3913,12 @@ export class DispatchClient {
     project: string,
     commit: string,
     check?: string
-  ): Promise<SpecCheckResults> {
-    return this.#json("GET", ["api", "v1", "projects", project, "results"], undefined, {
-      commit,
-      check,
-    });
+  ): Promise<SpecCheckResult[]> {
+    return this.#everyRow<SpecCheckResult>(
+      ["api", "v2", "projects", project, "spec-check-results"],
+      ({ id }) => id,
+      { commit, ...(check === undefined ? {} : { check }) }
+    );
   }
 
   async recordSpecCheckResult(
@@ -3932,7 +3929,7 @@ export class DispatchClient {
     const body = { commit, check, verdict, observed };
     return this.#write(
       "POST",
-      ["api", "v1", "projects", project, "results"],
+      ["api", "v2", "projects", project, "spec-check-results"],
       WRITE_ROWS.recordSpecCheckResult,
       body
     );
