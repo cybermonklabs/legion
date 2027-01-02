@@ -3,11 +3,17 @@
 # must fail: TestThePublisherCoverageRowsNameTheStatedWriters
 --- a/packages/envoy/natslayout/reviewed/families.json
 +++ b/packages/envoy/natslayout/reviewed/families.json
-@@ -105,7 +105,7 @@
+@@ -124,13 +124,7 @@
    },
    {
      "pattern": "notifications.envoy.kept.role.>",
--    "writers": ["listener", "webhook-listener", "dispatch-listener", "dispatch-outbox", "role-move"],
+-    "writers": [
+-      "listener",
+-      "webhook-listener",
+-      "dispatch-listener",
+-      "dispatch-outbox",
+-      "role-move"
+-    ],
 +    "writers": ["listener", "webhook-listener", "dispatch-listener", "role-move"],
      "except": [],
      "class": "may-join",
