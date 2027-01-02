@@ -263,7 +263,8 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 // the candidate-migrated one, and compares the runs. added holds each column that the candidate
 // migrations add, as <table>.<column>. On the candidate-migrated schema it leaves out each subtest one
 // level below a test that newColumnSubtests names, and says so. It requires each record proof in
-// proofs from each candidate-migrated template.
+// proofs once from each candidate-migrated template, and counts each package's proofs against that
+// package's templates.
 func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir string, pending int, added []string, proofs []recordProof) error {
 	fmt.Fprintln(out, "Run previous daemon database tests on the untouched release schema")
 	baseline, baselineErr := runReplayTests(out, tree, buildDir, binary, "", pending, nil)

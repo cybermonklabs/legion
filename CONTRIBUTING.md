@@ -288,7 +288,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Of the session's settings it reads only the search path: the static check refuses a `SET` and a `DO` block, which only a record finding with its reason can accept.
   A test lists each table of `pg_catalog`, and fails on one that the proof neither reads nor excludes with a reason, reads but does not count, or reads in part without saying which rows it leaves out.
   A test makes the cells from the test server's catalogs, and fails on a cell that the proof neither counts, nor reads, nor lists with a reason; each counted or read cell has a probe that writes such a row and must make the proof refuse with that cell's line.
-  The proof fails, naming each object and each count that differs, where the two reads differ or where it cannot make them, and the replay fails unless each candidate-migrated template printed that proof for the check's previous release.
+  The proof fails, naming each object and each count that differs, where the two reads differ or where it cannot make them.
+  The replay fails unless each package that migrated candidate-migrated templates printed that proof for the check's previous release once for each of its templates, and no other package printed it.
 
 - The proof reads a setting by its role and its settings, and takes no whole row of `pg_description`, `pg_shdescription`, `pg_seclabel`, `pg_shseclabel`, `pg_init_privs`, `pg_depend` or `pg_shdepend`.
   Of each such row it takes only the name of the row's object, and of the object depended on, with the comment, the security label and its provider, the privilege type and privileges, or the dependency type.

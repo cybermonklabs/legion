@@ -807,31 +807,51 @@ func readProofLine(line string) (provedRecord, bool) {
 	return provedRecord{version: version, previous: match[2]}, true
 }
 
-// proved requires, for each record proof, that each candidate-migrated template of the run printed
-// the applier's line that the record's migration changed nothing in the schema of the check's
-// previous release, and that no other template did. A run with no template proves nothing.
+// proved requires, for each record proof, that each package that migrated candidate-migrated
+// templates printed the applier's line that the record's migration changed nothing in the schema of
+// the check's previous release once for each of its templates, and that no package that migrated no
+// template printed it. A template and its proof line come from one process, the package's test
+// binary, which gives the line to whichever of its tests is running, so the count holds per package.
+// A run with no template proves nothing.
 func (suite replaySuite) proved(out io.Writer, proofs []recordProof) error {
-	templates := 0
-	for _, count := range suite.templates() {
-		templates += count
+	tests := slices.Concat(slices.Collect(maps.Values(suite.cases)), slices.Collect(maps.Values(suite.packages)))
+	templates, total := map[string]int{}, 0
+	for _, test := range tests {
+		templates[test.pkg] += len(test.templates)
+		total += len(test.templates)
 	}
 	var problems []error
 	for _, proof := range proofs {
-		proved := 0
-		for _, test := range slices.Concat(slices.Collect(maps.Values(suite.cases)), slices.Collect(maps.Values(suite.packages))) {
+		lines := map[string]int{}
+		for _, test := range tests {
 			for _, line := range test.proofs {
 				if line.version == proof.Version && line.previous == proof.Previous {
-					proved++
+					lines[test.pkg]++
 				}
 			}
 		}
-		if templates == 0 || proved != templates {
-			problems = append(problems, fmt.Errorf("record %d: the replay proved on %d of %d candidate-migrated templates that migration %s changes nothing in the schema of previous release %s",
-				proof.Version, proved, templates, proof.Migration, proof.Previous))
+		proved := 0
+		for pkg, count := range templates {
+			if count > 0 && lines[pkg] == count {
+				proved += count
+			}
+		}
+		var refusals []error
+		if total == 0 || proved != total {
+			refusals = append(refusals, fmt.Errorf("record %d: the replay proved on %d of %d candidate-migrated templates that migration %s changes nothing in the schema of previous release %s",
+				proof.Version, proved, total, proof.Migration, proof.Previous))
+		}
+		for _, pkg := range slices.Sorted(maps.Keys(lines)) {
+			if templates[pkg] == 0 {
+				refusals = append(refusals, fmt.Errorf("record %d: package %s printed its proof line but migrated no template", proof.Version, pkg))
+			}
+		}
+		if len(refusals) > 0 {
+			problems = append(problems, refusals...)
 			continue
 		}
 		fmt.Fprintf(out, "record %d: each of %d candidate-migrated templates proved that migration %s changes nothing in the schema of previous release %s\n",
-			proof.Version, templates, proof.Migration, proof.Previous)
+			proof.Version, total, proof.Migration, proof.Previous)
 	}
 	return errors.Join(problems...)
 }
