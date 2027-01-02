@@ -98,9 +98,6 @@ func TestAReadOfAVerifiedClosedRootKeepsItsCloseVerified(t *testing.T) {
 				if read.ClosedOnChecksAt != nil {
 					t.Fatalf("the %s read took a verified close from a listing at revision %d: %v", tc.cause, row.LastSeq, read.ClosedOnChecksAt)
 				}
-				if tc.missedClose {
-					return
-				}
 			} else if !read.VerifiedClosedRoot() || !read.ClosedOnChecksAt.Equal(*took.ClosedOnChecksAt) {
 				t.Fatalf("the %s read erased the verified close the record took: before %v, after %v", tc.cause, took.ClosedOnChecksAt, read.ClosedOnChecksAt)
 			}
@@ -110,7 +107,7 @@ func TestAReadOfAVerifiedClosedRootKeepsItsCloseVerified(t *testing.T) {
 			if reopened.Generation != 2 || reopened.ReadmittedSeq != todo.LastSeq {
 				t.Fatalf("the person's todo at revision %d did not readmit the root: %+v", todo.LastSeq, reopened)
 			}
-			if !tc.listingFirst && (!record.OnNextChange(reopened) || reopened.ClosedOnChecksAt == nil ||
+			if !tc.listingFirst && !tc.missedClose && (!record.OnNextChange(reopened) || reopened.ClosedOnChecksAt == nil ||
 				!reopened.ClosedOnChecksAt.Equal(*took.ClosedOnChecksAt)) {
 				t.Fatalf("the person's todo at revision %d did not start the root's next change: %+v", todo.LastSeq, reopened)
 			}
@@ -118,15 +115,31 @@ func TestAReadOfAVerifiedClosedRootKeepsItsCloseVerified(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := client.SetStatusAt(ctx, stored, "in_progress"); err != nil {
+			if stored, err = client.SetStatusAt(ctx, stored, "in_progress"); err != nil {
 				t.Fatalf("promote the readmitted root as the daemon: %v", err)
 			}
 			promoted, err := client.WorkflowSnapshot(ctx, issue)
 			if err != nil || promoted.Status != "in_progress" {
 				t.Fatalf("Dispatch after the promotion = %+v, %v", promoted, err)
 			}
-			if held, err := w.reopenedRootCloseWaits(ctx, promoted); err != nil || !held {
-				t.Fatalf("the automatic close of the reopened root must wait for its architect: hold %t, error %v", held, err)
+			held, err := w.reopenedRootCloseWaits(ctx, promoted)
+			if err != nil || held == tc.missedClose {
+				t.Fatalf("the automatic close of the reopened root waits %t, want %t (the newest close verified): error %v", held, !tc.missedClose, err)
+			}
+			if tc.missedClose {
+				return
+			}
+			// A status after in_progress, such as the architect's needs_review, drops the readmission from the
+			// admission proof; the close still waits while the architect has not finished its turn.
+			if _, err := client.SetStatusAt(ctx, stored, "needs_review"); err != nil {
+				t.Fatalf("move the readmitted root to needs_review as the daemon: %v", err)
+			}
+			review, err := client.WorkflowSnapshot(ctx, issue)
+			if err != nil || review.Status != "needs_review" {
+				t.Fatalf("Dispatch after needs_review = %+v, %v", review, err)
+			}
+			if held, err := w.reopenedRootCloseWaits(ctx, review); err != nil || !held {
+				t.Fatalf("the automatic close of the reopened root must wait for its architect after needs_review: hold %t, error %v", held, err)
 			}
 		})
 	}
