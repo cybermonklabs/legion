@@ -785,3 +785,5 @@ alter table only "public"."moved_posts_copy" enable row level security;
 create policy dispatch_row_security on "public"."moved_posts_copy" to dispatch_app using (false) with check (false);
 create policy dispatch_other_roles on "public"."moved_posts_copy" using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 revoke select, insert, update, delete on "public"."moved_posts_copy" from dispatch_app;
+
+drop trigger zz_row_security_stamp on public.comments;
