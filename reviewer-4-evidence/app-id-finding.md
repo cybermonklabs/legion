@@ -1,4 +1,4 @@
-Status: taken at ed48b3d2; repair reviewed at scratch b2d21a67; see scratch-findings.md; next fixing commit and tests not yet verified.
+Status: both scratch findings are fixed on source reading at 4c1ec4f8; one App-ID case remains; tests not observed. See 4c1ec4f8-assessment.json.
 
 With supported client-ID-only configuration, a copied verdict with app_id=0 still has zero after its next successful write, contrary to the task's explicit next-write-fill rule. The window takes e.GitHub.AppID(), which returns configured numeric ID only. AppIdentity sends GET /app and returns its numeric answer without populating that getter.
 

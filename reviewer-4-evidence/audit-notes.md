@@ -8,4 +8,4 @@ The builder's PR text reports 54 to 125 ms migration times from an earlier head 
 
 The bot and window use the same session lease, but pool writes can survive lease loss. The withdrawn wider exemption allowed old recovery and new late receipt to lock opposite table copies. The builder reported 9 deadlocks in 2340 transactions; the reviewer did not observe that run or prove it used the exact static trace.
 
-The current design is the column-based exemption in dispatch://INFRA-10507/comment/20f155af-146d-44f1-a00e-1cf51945f5c4. Its repair was reviewed at scratch b2d21a67; see scratch-findings.md. The next fixing commit and its tests are not yet verified; this record approves neither.
+The current design is the column-based exemption in dispatch://INFRA-10507/comment/20f155af-146d-44f1-a00e-1cf51945f5c4. Status: both scratch findings are fixed on source reading at 4c1ec4f8; one App-ID case remains; tests not observed. See 4c1ec4f8-assessment.json. This record approves neither the final implementation nor its tests.

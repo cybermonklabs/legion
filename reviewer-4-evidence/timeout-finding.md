@@ -1,4 +1,4 @@
-Status: taken at ed48b3d2; repair reviewed at scratch b2d21a67; see scratch-findings.md; next fixing commit and tests not yet verified.
+Status: both scratch findings are fixed on source reading at 4c1ec4f8; one App-ID case remains; tests not observed. See 4c1ec4f8-assessment.json.
 
 The one-second idle-transaction timeout can roll back an acknowledged failure while an earlier success remains held. A success answers 502 and holds its head for fifteen seconds. Before that hold ends, facts change and GitHub accepts failure F. If the writer pauses for 1.3 seconds between the verdict upsert and the attempt update, or before commit, the new timeout ends the session and rolls back F's confirmation. The next pass must run before the earlier hold expires. Recovery adopts F unconfirmed because that success is held, and the failure-posting path can create F again.
 

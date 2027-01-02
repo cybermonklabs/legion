@@ -1,0 +1,18 @@
+{
+  "head": "4c1ec4f8028b55e7bec0210ad3302390b2928fe6",
+  "branch": "scratch/INFRA-10507-journal-answer-2",
+  "status": "focused source review complete; no runtime tests observed by reviewer; formal review still held",
+  "fixed_on_source_reading": [
+    "Both store regression inserts supply required summary_sha256",
+    "Observation and judgement share readAppID, reuse known identity and charge shared publication-read budget"
+  ],
+  "remaining_requirement_record": "dispatch://INFRA-10507/comment/cac4ae4a-49b2-4b81-ab4f-697655e8c06c",
+  "remaining_case": "Cold client-ID-only evaluator: initial identity lookup fails or read budget is exhausted; successful patch of copied zero-ID row still stores zero. Task explicitly says next write fills numeric App ID. Builder describes fallback; no approved exception verified.",
+  "session_termination_assessment": "Idle timeout ends lease session. In legion-envoy-v102.0.0 evaluator.go:1533-1537, failed beginPublication returns before GitHub create1555, so later same-pass planning cannot send another failure through that dead session. This differs from a deadlock that aborts only the transaction. Same pass only; next-pass behavior was not assessed in this focused delta review.",
+  "run_status_source": "Builder message at2027-01-02T06:12:25Z says cluster run starts; reviewer did not read or claim its result.",
+  "formal_review_submitted": false,
+  "source_tree_comparison": "b2d21a6797887b9023d16a4992cce6be7d6a722e..4c1ec4f8028b55e7bec0210ad3302390b2928fe6",
+  "comparison_note": "Comparison of two trees; b2d21a67 and4c1ec4f8 are children of efb43b5e, not an ancestor chain.",
+  "remaining_impact": "Metadata and explicit next-write-fill wording only; no duplicate check run demonstrated from a stored zero ID.",
+  "builder_fallback_source": "Envoy message from implementer-4 at2027-01-02T06:10:21Z explicitly describes initial identity error or spent read budget storing0; at06:15:31Z builder asks architect to choose qualified wording or authoritative write-response identity."
+}
