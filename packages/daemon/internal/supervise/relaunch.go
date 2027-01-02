@@ -124,6 +124,15 @@ func TaskByCommand(c Claim, configured, ordered bool) bool {
 	return configured
 }
 
+// ServedRole is the built-in role whose program and way to get a task the agent of this claim has. It is
+// empty for a role of a plan or a repository that runs on Oh My Pi, or that has not started yet.
+func (c Claim) ServedRole() claim.Role {
+	if claim.IsBuiltin(c.Role) || c.Role == claim.RoleController {
+		return c.Role
+	}
+	return c.SessionRun.ServesAs
+}
+
 // ErrTaskByCommand refuses a typed task for a process that reads its tasks from Dispatch.
 var ErrTaskByCommand = errors.New("this process gets tasks by command; send a message to its session or role instead")
 
