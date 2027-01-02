@@ -314,12 +314,13 @@ test("milestone forecast: twelve member timelines load four at a time and only t
       await route.continue();
     });
     await page.goto(presetPath(owner.key, "plan"));
-    await expect(page.locator('[data-timeline-milestone="deliver"]')).toBeVisible();
+    const deliver = page.locator('[data-timeline-milestone="deliver"]');
+    await expect(deliver).toBeVisible();
     await expect.poll(() => [...inFlight].length).toBe(4);
     release.resolve();
-    await expect(
-      page.getByText(`No forecast: ${members[0]?.key} has no steps yet.`, { exact: true })
-    ).toBeVisible();
+    await expect(deliver.locator("[data-timeline-milestone-facts]")).toContainText(
+      `No forecast: ${members[0]?.key} has no steps yet.`
+    );
     await settled(traffic);
     expect(starts.toSorted()).toEqual(members.map(({ key }) => key).sort());
     expect(peak).toBe(4);
