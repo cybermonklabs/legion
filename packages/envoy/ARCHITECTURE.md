@@ -4763,7 +4763,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - `natsgrant.Program` is what `natsgrant.NativeSession` holds for the read service, from one helper, and no more: a program sends no message, reaches no role and calls no store.
   The auth service gives it at the new servers alone, and only where its settings let programs in (`natscallout.Settings.Programs`), which `cipherd` never does.
   Those settings name the Google Cloud projects whose accounts may sign in, since Google signs a token for an account of anybody's project, and the accounts that agents' pods run as or get a token of Google for, which may not.
-  The service does not start with the one and without the other, since each agent of such a pod could sign in as one program.
+  The service does not start with programs let in and no list of those accounts, or an entry in it that it cannot read, since each agent of such a pod could sign in as one program.
+  Nor does it start so where it cannot read which pods and accounts have ended, or has no key for the labels by which the operator finds a connection to end.
   The call `read` brings the full text of a message that came for the program, and also stored messages of a topic that it does not follow, since NATS sees one subject for both; the read service judges each message by the stated rights.
   A program has no consumer of its own on the log, because a private project's messages stand on the same topics as all others, and nats-server checks a login's denies for a message that is sent live, never for a stored one that a consumer delivers.
 

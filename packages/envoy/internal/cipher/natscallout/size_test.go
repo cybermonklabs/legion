@@ -71,7 +71,7 @@ func newSizeRig(t *testing.T, url string, keys testnats.CalloutKeys, kinds ...co
 	r.session.answer.Records = oauthwire.TokenRecords{Request: "request", Credential: "credential", SignIn: "sign-in", Registration: "registration", Account: "account"}
 	r.deps.Introspect = introspector(r.session)
 	r.deps.Paths = pathAnswer(sessionpath.Admission{Path: sessionpath.Legacy, Link: linkOf("ses_a")}, nil, nil)
-	r.deps.Label = readLabel(newLabel(t, labelKey(1)))
+	r.deps = withReaders(t, r.deps)
 	caller := r.deps.ServiceToken
 	r.deps.ServiceToken = func(ctx context.Context, raw string) (identity.Caller, error) {
 		answer, err := caller(ctx, raw)

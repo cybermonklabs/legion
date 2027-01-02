@@ -195,7 +195,7 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 	}
 	if settings.Programs != nil {
 		clients = append(clients, admittedClient{answerSubject{kind: credentialProgram}, labels(serviceRecords(measuredID, measuredID)...), func(layout natslayout.Layout) (Decision, bool, error) {
-			name, err := program.Name(measuredID, measuredAccount)
+			name, err := program.Name(measuredID, longestProgramAccount)
 			if err != nil {
 				return Decision{}, false, err
 			}

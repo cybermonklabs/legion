@@ -3,7 +3,7 @@
 # must fail: TestWhoeverIsNoProgramOfOursGetsNoProgramsName/a_project_of_another_company
 --- a/packages/envoy/internal/cipher/natscallout/programs.go
 +++ b/packages/envoy/internal/cipher/natscallout/programs.go
-@@ -96,7 +96,7 @@
+@@ -130,7 +130,7 @@
  		return "", refused("is an account that several programs can run as")
  	case err != nil:
  		return "", refused("names no program").because(err)

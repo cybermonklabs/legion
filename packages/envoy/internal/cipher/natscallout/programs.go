@@ -68,9 +68,9 @@ func isReadable(account identity.Account) bool {
 
 const programNamePrefix = credentialProgram + "/"
 
-// measuredAccount has the longest namespace and the longest name that Kubernetes takes, so no program's name
+// longestProgramAccount has the longest namespace and the longest name that Kubernetes takes, so no program's name
 // is longer than its.
-var measuredAccount = oauthwire.AccountSubjectPrefix + strings.Repeat("n", 63) + ":" + strings.Repeat("a", 253)
+var longestProgramAccount = oauthwire.AccountSubjectPrefix + strings.Repeat("n", 63) + ":" + strings.Repeat("a", 253)
 
 func decideProgram(ctx context.Context, deps Deps, req Request, layout natslayout.Layout) (Decision, error) {
 	if deps.programs == nil {

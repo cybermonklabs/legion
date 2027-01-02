@@ -1,0 +1,15 @@
+# nats-programs-with-an-unreadable-agents-account: the service starts and lets programs in though it cannot read an account of agents' pods, so those agents could sign in.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheServiceStartsWithProgramsOnlyWhereNoAgentCanBeOne/an_account_of_no_kind
+# must fail: TestTheServiceStartsWithProgramsOnlyWhereNoAgentCanBeOne/an_account_in_another_writing
+--- a/packages/envoy/internal/cipher/natscallout/programs.go
++++ b/packages/envoy/internal/cipher/natscallout/programs.go
+@@ -38,7 +38,7 @@
+ 		return errors.New("natscallout: programs may sign in, and no account is named that agents' pods run as: name them, or each agent's pod could sign in as a program")
+ 	}
+ 	for _, account := range p.AgentAccounts {
+-		if !isReadable(account) {
++		if false && !isReadable(account) {
+ 			return fmt.Errorf("natscallout: programs may sign in, and the account %q of kind %q, named as one that agents' pods run as, is no service account of Kubernetes or of a Google Cloud project: no pod would match it, and its agents could sign in as a program", account.Address, account.Kind)
+ 		}
+ 	}

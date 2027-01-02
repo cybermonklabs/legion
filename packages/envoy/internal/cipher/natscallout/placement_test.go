@@ -100,8 +100,8 @@ func newPlacementRig(t *testing.T, kinds ...config.NATSServiceKind) *placementRi
 		entries[i] = placementEntry(kind)
 		tokens[string(kind)+"-token"] = platformToken{account: placementAccountOf(kind), issued: now, expiry: now.Add(time.Hour)}
 	}
-	program := signedFor(t, measuredID, measuredAccount)
-	tokens[program] = platformToken{account: measuredAccount, issued: now, expiry: now.Add(time.Hour)}
+	program := signedFor(t, measuredID, longestProgramAccount)
+	tokens[program] = platformToken{account: longestProgramAccount, issued: now, expiry: now.Add(time.Hour)}
 	services, err := config.ParseNATSServices(strings.Join(entries, " "), boot.Settings{})
 	require.NoError(t, err)
 	issuer, issuerPublic := newIssuer(t)
