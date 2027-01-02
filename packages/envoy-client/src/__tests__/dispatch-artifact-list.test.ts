@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { DISPATCH_AS_OF_ABSENT_HEADER, DISPATCH_AS_OF_HEADER } from "@legion/contracts";
-import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
+import type { ArtifactBlock, ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { artifactListAnswer, listsArtifacts } from "../../test/artifact-list";
@@ -50,12 +50,16 @@ const GONE = {
   error: "artifact slug-1 (Name 1) was deleted by session ses-other at 2026-11-29T08:00:00Z",
 };
 
+const block = (id: string): ArtifactBlock => ({ id, type: "paragraph", from: 0, to: 5 });
+
 let held: ArtifactV2[] = [];
+let blocks: Record<string, ArtifactBlock[]> = {};
 let requests: string[] = [];
 let answer: (request: number, url: URL) => Response | undefined;
 
 beforeEach(() => {
   held = [];
+  blocks = {};
   requests = [];
   answer = () => undefined;
 });
@@ -69,7 +73,7 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
   const stated = answer(requests.length, url);
   if (stated !== undefined) return stated;
   if (listsArtifacts(url)) {
-    const listed = artifactListAnswer(url, held);
+    const listed = artifactListAnswer(url, held, blocks);
     const cut = url.searchParams.get("as_of");
     if (cut !== null) listed.headers.set(DISPATCH_AS_OF_HEADER, cut);
     return listed;
@@ -156,16 +160,18 @@ const OWNERS = [
     list: "/api/v2/issues/DSP-1/artifacts?",
     of: { issue_key: "DSP-1" },
     read: (name: string, read = {}) => client().getIssueArtifact("DSP-1", name, read),
+    readBlocks: (name: string) => client().issueArtifactBlocks("DSP-1", name),
   },
   {
     owner: "project",
     list: "/api/v2/projects/DSP/artifacts?issue=none&",
     of: {},
     read: (name: string, read = {}) => client().getProjectArtifact("DSP", name, read),
+    readBlocks: (name: string) => client().projectArtifactBlocks("DSP", name),
   },
 ] as const;
 
-for (const { owner, list, of, read } of OWNERS) {
+for (const { owner, list, of, read, readBlocks } of OWNERS) {
   describe(`an artifact of a ${owner} by its name`, () => {
     test("is the one at that slug before the one of that file name", async () => {
       held = [artifact(1, { ...of, name: "guide" }), artifact(2, { ...of, slug: "guide" })];
@@ -236,6 +242,21 @@ for (const { owner, list, of, read } of OWNERS) {
       await expect(read(name)).rejects.toBeInstanceOf(DispatchEmptyPathError);
       await expect(read(name)).rejects.toThrow(`${list.split("?")[0]}/{`);
       expect(requests).toEqual([]);
+    });
+
+    test("gives its blocks in one request", async () => {
+      held = [artifact(1, { ...of, name: "guide.md" })];
+      blocks = { "id-1": [block("b-1"), block("b-2")] };
+      expect(await readBlocks("guide.md")).toEqual(blocks["id-1"] as ArtifactBlock[]);
+      expect(requests).toEqual([`GET ${list}slug=guide.md&include_deleted=true&include=blocks`]);
+    });
+
+    test("has no blocks where it is a file", async () => {
+      held = [artifact(1, { ...of, kind: "file" })];
+      await expect(readBlocks("slug-1")).rejects.toMatchObject({
+        code: "NOT_DOCUMENT",
+        message: "artifact is not a document",
+      });
     });
   });
 }

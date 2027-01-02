@@ -1,4 +1,4 @@
-import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
+import type { ArtifactBlock, ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 
 const ARTIFACT_LIST = /^\/api\/v2\/(issues|projects|agents)\/([^/]+)\/artifacts$/;
 
@@ -26,7 +26,7 @@ interface HeldVersion {
   readonly size?: number;
 }
 
-const ISSUE_KEYS = ["as_of", "limit", "offset", "slug", "include_deleted"];
+const ISSUE_KEYS = ["as_of", "limit", "offset", "slug", "include_deleted", "include"];
 
 const LIST_KEYS: Readonly<Record<string, readonly string[]>> = {
   issues: ISSUE_KEYS,
@@ -67,7 +67,11 @@ function refused(code: string, error: string): Response {
   return Response.json({ code, error }, { status: 400 });
 }
 
-export function artifactListAnswer(url: URL, held: readonly HeldArtifact[]): Response {
+export function artifactListAnswer(
+  url: URL,
+  held: readonly HeldArtifact[],
+  blocks: Readonly<Record<string, readonly ArtifactBlock[]>> = {}
+): Response {
   const [, owners = "", key = ""] = ARTIFACT_LIST.exec(url.pathname) ?? [];
   const query = url.searchParams;
   const unknown = [...query.keys()].find((name) => !LIST_KEYS[owners]?.includes(name));
@@ -79,8 +83,9 @@ export function artifactListAnswer(url: URL, held: readonly HeldArtifact[]): Res
   if (reference !== null && query.has("as_of")) {
     return refused("AS_OF_NOT_SERVED", "a project's list at a past time looks no reference up");
   }
-  const limit = Number(query.get("limit") ?? 50);
-  if (limit > 200) {
+  const withBlocks = query.get("include") === "blocks";
+  const limit = Number(query.get("limit") ?? (withBlocks ? 20 : 50));
+  if (limit > (withBlocks ? 20 : 200)) {
     return refused("INVALID_LIMIT", "limit is past the most rows of a page");
   }
   const offset = Number(query.get("offset") ?? 0);
@@ -103,7 +108,10 @@ export function artifactListAnswer(url: URL, held: readonly HeldArtifact[]): Res
     })
     .filter((row) => reference === null || [row.id, row.slug, row.name].includes(reference));
   return Response.json({
-    items: rows.slice(offset, offset + limit),
+    items: rows.slice(offset, offset + limit).map((row) => {
+      const listed = blocks[row.id];
+      return withBlocks && listed !== undefined ? { ...row, blocks: listed } : row;
+    }),
     total: rows.length,
     limit,
     offset,
