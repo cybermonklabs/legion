@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+
+	"github.com/sjawhar/envoy/dispatchwire/advice"
 )
 
 func WithSuggestions(payload any, advice *WriteAdvice, suggestions *Suggestions) any {
@@ -14,16 +16,16 @@ func WithSuggestions(payload any, advice *WriteAdvice, suggestions *Suggestions)
 	return WithRawAdvice(payload, SuggestionsOnlyAdvice{Suggestions: suggestions})
 }
 
-type AdviceAsk struct {
-	ID       string `json:"id"`
-	Question string `json:"question"`
-}
-
-type AdviceDeclinedAsk struct {
-	ID       string `json:"id"`
-	Question string `json:"question"`
-	Note     string `json:"note"`
-}
+type (
+	AdviceAsk              = advice.AdviceAsk
+	AdviceDeclinedAsk      = advice.AdviceDeclinedAsk
+	DocumentBlocks         = advice.DocumentBlocks
+	UnparsedOpeners        = advice.UnparsedOpeners
+	SupersededApproval     = advice.SupersededApproval
+	SupersededApprovalGate = advice.SupersededApprovalGate
+	MovedApprovalRequest   = advice.MovedApprovalRequest
+	MovedApprovalDocument  = advice.MovedApprovalDocument
+)
 
 type WriteAdvice struct {
 	IssueStatus             string      `json:"issue_status" closedset:"issue_status"`
@@ -42,16 +44,6 @@ type SuggestionsOnlyAdvice struct {
 	Suggestions *Suggestions `json:"suggestions"`
 }
 
-type DocumentBlocks struct {
-	DecisionBlocks  int              `json:"decision_blocks"`
-	UnparsedOpeners *UnparsedOpeners `json:"unparsed_openers,omitempty"`
-}
-
-type UnparsedOpeners struct {
-	Count    int      `json:"count"`
-	Examples []string `json:"examples"`
-}
-
 type EditBlocks struct {
 	DecisionBlocksAdded   int                  `json:"decision_blocks_added"`
 	DecisionBlockChecks   []DecisionBlockCheck `json:"decision_block_checks,omitempty"`
@@ -62,36 +54,6 @@ type DecisionBlockCheck struct {
 	BlockID     string       `json:"block_id"`
 	Question    string       `json:"question"`
 	Suggestions *Suggestions `json:"suggestions"`
-}
-
-type SupersededApproval struct {
-	ApprovedVersion int                      `json:"approved_version"`
-	CarriesVersion  *int                     `json:"carries_version"`
-	Version         int                      `json:"version"`
-	ApprovedBy      string                   `json:"approved_by"`
-	DesignGates     []SupersededApprovalGate `json:"design_gates,omitempty"`
-}
-
-type SupersededApprovalGate struct {
-	Issue string `json:"issue"`
-	// kept for one release: steps-write-admits
-	Step string `json:"step" enum:"decisions,criteria,spec"`
-}
-
-type MovedApprovalRequest struct {
-	AskID     string                  `json:"ask_id"`
-	Issue     string                  `json:"issue,omitempty"`
-	Project   string                  `json:"project,omitempty"`
-	Documents []MovedApprovalDocument `json:"documents"`
-}
-
-type MovedApprovalDocument struct {
-	ArtifactID       string `json:"artifact_id"`
-	Name             string `json:"name"`
-	Primary          bool   `json:"primary"`
-	Role             string `json:"role,omitempty"`
-	RequestedVersion int    `json:"requested_version"`
-	Version          int    `json:"version"`
 }
 
 type advised struct {

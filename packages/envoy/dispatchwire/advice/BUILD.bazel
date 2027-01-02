@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "advice",
+    srcs = ["advice.go"],
+    importpath = "github.com/sjawhar/envoy/dispatchwire/advice",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/dispatchwire/search"],
+)
