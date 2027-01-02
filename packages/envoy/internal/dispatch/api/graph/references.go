@@ -354,7 +354,9 @@ func (s *Server) readSourceQuestionMap(ctx context.Context, caller model.Actor, 
 			return scope, mapMeta, nil
 		}
 		s.QuestionMapHooks.RunBeforeCopySnapshot()
-		refs.QueueQuestionMap(ctx, first, who, scope.Document, s.QuestionBlocksCache, &mapMeta)
+		if err := refs.QueueQuestionMap(ctx, first, who, scope.Document, s.QuestionBlocksCache, &mapMeta); err != nil {
+			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+		}
 	} else if !refs.QueueScopeOf(first, who, kind, id, &scope) && scope.Document == "" {
 		return scope, refs.QuestionMapMeta{}, nil
 	}

@@ -516,7 +516,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	var following asks.Following
 	if plan.thread.AskID != nil {
 		if following, err = asks.FollowAuthor(
-			r.Context(), asks.NewUnsent(writes, s.Deps.Origins), lock, *plan.thread.AskID, actor, plan.createdAt,
+			r.Context(), asks.NewUnsent(writes, s.Deps.Origins).ReadingWith(s.Deps.Texts), lock, *plan.thread.AskID, actor, plan.createdAt,
 		); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

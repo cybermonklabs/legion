@@ -5,9 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 const (
@@ -57,6 +60,49 @@ func (t *Texts) Divide(ctx context.Context, texts ...string) ([]Division, error)
 // Codec.Places.
 func (t *Texts) Places(ctx context.Context, place Place, texts ...string) ([]Places, error) {
 	return ask(ctx, t, "places", place, texts, Codec.Places)
+}
+
+// Questions answers the question blocks of each of texts, which are whole documents. An error is that of
+// Codec.Places.
+func (t *Texts) Questions(ctx context.Context, texts ...string) ([][]pmdoc.QuestionBlock, error) {
+	return ask(ctx, t, "questions", Whole, texts, questionBlocks)
+}
+
+// Code is what mentions.MentionsByCode asks for the code of body, a whole text. A nil Texts leaves body
+// to the Go reader.
+func (t *Texts) Code(ctx context.Context, body string) mentions.Code {
+	if t == nil {
+		return nil
+	}
+	return func() ([]text.CodeRange, error) {
+		places, err := t.Places(ctx, Whole, body)
+		if err != nil {
+			return nil, err
+		}
+		return places[0].Code, nil
+	}
+}
+
+// ReadAhead reads what the references of each of bodies can ask for, so that a write that calls it before
+// its transaction opens asks the Codec nothing inside it. An error is that of Codec.Places.
+func (t *Texts) ReadAhead(ctx context.Context, bodies ...string) error {
+	if t == nil {
+		return nil
+	}
+	_, err := t.Places(ctx, Whole, slices.DeleteFunc(slices.Clone(bodies), func(body string) bool { return !mentions.WritesBare(body) })...)
+	return err
+}
+
+func questionBlocks(codec Codec, ctx context.Context, pieces []Piece) ([][]pmdoc.QuestionBlock, error) {
+	places, err := codec.Places(ctx, pieces)
+	if err != nil {
+		return nil, err
+	}
+	questions := make([][]pmdoc.QuestionBlock, len(places))
+	for index, found := range places {
+		questions[index] = found.Questions
+	}
+	return questions, nil
 }
 
 func divisions(codec Codec, ctx context.Context, pieces []Piece) ([]Division, error) {

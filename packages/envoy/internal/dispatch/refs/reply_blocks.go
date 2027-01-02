@@ -71,7 +71,7 @@ func PlanItemIfOwed(
 	switch kind {
 	case ItemAsk:
 		// An ask has no body of its own: its blocks are its parts, read from its row.
-		return planAskIfOwed(ctx, q, itemID, origins)
+		return planAskIfOwed(ctx, q, texts, itemID, origins)
 	case ItemComment:
 		query = `
 			select c.body, coalesce(c.edited_at, c.created_at), true,
@@ -99,7 +99,9 @@ func PlanItemIfOwed(
 		if err != nil {
 			return ItemRepair{}, fmt.Errorf("read the author of %s %s: %w", kind, itemID, err)
 		}
-		located = NewReader(ctx, q, writer, string(kind), itemID, origins).Mentions(body)
+		if located, err = NewReader(ctx, q, writer, string(kind), itemID, origins).ReadingWith(texts).Read(body); err != nil {
+			return ItemRepair{}, err
+		}
 	}
 	index, err := ReadItemIndex(ctx, q, kind, itemID)
 	if err != nil {

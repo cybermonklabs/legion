@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks/compare"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -141,6 +142,10 @@ type Written struct {
 	Comparison *compare.Tied
 	// Sent is the actor that the request named, or nil.
 	Sent *model.Actor
+}
+
+func (a *Asks) readAhead(ctx context.Context, words model.Ask) error {
+	return a.Texts.ReadAhead(ctx, refs.AskTexts(words)...)
 }
 
 func (a *Asks) withDocuments(

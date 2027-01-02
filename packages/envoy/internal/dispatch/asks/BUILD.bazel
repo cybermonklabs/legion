@@ -39,6 +39,7 @@ go_library(
         "//packages/envoy/internal/dispatch/agreements",
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/doctext",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",

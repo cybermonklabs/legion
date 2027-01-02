@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
@@ -40,7 +40,7 @@ type ScopeChange struct {
 // A version that is a file counts as none, because the question map looks past it to the text before.
 // Read the change before ScopeSources, so that a version which arrives between the two is left for the
 // next look.
-func ReadScopeChange(ctx context.Context, q store.Queryer, doc string) (ScopeChange, error) {
+func ReadScopeChange(ctx context.Context, q store.Queryer, texts *doctext.Texts, doc string) (ScopeChange, error) {
 	var version int
 	var stored []byte
 	err := q.QueryRow(ctx, `select version, questions from document_scope_questions where artifact_id = $1::uuid`, doc).Scan(&version, &stored)
@@ -48,7 +48,7 @@ func ReadScopeChange(ctx context.Context, q store.Queryer, doc string) (ScopeCha
 	if settled && err != nil {
 		return ScopeChange{}, fmt.Errorf("read the questions that the scope of document %s was settled against: %w", doc, err)
 	}
-	meta, err := questionMap(ctx, q, doc, defaultQuestionBlocksCache)
+	meta, err := questionMap(ctx, q, doc, defaultQuestionBlocksCache.ReadingWith(texts))
 	if err != nil {
 		return ScopeChange{}, err
 	}
@@ -75,7 +75,7 @@ func ReadScopeChange(ctx context.Context, q store.Queryer, doc string) (ScopeCha
 	changed := map[string]struct{}{}
 	noteDifferences(changed, asks, change.asks)
 	if change.version > version+1 {
-		if change.WholeBecause, err = noteDifferencesBetween(ctx, q, changed, doc, version+1, change.version); err != nil {
+		if change.WholeBecause, err = noteDifferencesBetween(ctx, q, texts, changed, doc, version+1, change.version); err != nil {
 			return ScopeChange{}, err
 		}
 	}
@@ -96,7 +96,7 @@ func noteDifferences(changed map[string]struct{}, before, after map[string]strin
 	}
 }
 
-func noteDifferencesBetween(ctx context.Context, q store.Queryer, changed map[string]struct{}, doc string, first, last int) (unread string, err error) {
+func noteDifferencesBetween(ctx context.Context, q store.Queryer, texts *doctext.Texts, changed map[string]struct{}, doc string, first, last int) (unread string, err error) {
 	numbers := make([]int, 0, last-first+1)
 	for number := first; number <= last; number++ {
 		numbers = append(numbers, number)
@@ -110,13 +110,20 @@ func noteDifferencesBetween(ctx context.Context, q store.Queryer, changed map[st
 	case len(stored) < len(numbers):
 		return "a version since the settled one is missing", nil
 	}
-	var before map[string]string
+	var documents []string
 	for _, number := range numbers {
-		if stored[number].File {
-			continue
+		if !stored[number].File {
+			documents = append(documents, stored[number].Text)
 		}
+	}
+	questions, err := texts.Questions(ctx, documents...)
+	if err != nil {
+		return "", fmt.Errorf("read the questions of versions %d to %d of document %s: %w", first, last, doc, err)
+	}
+	var before map[string]string
+	for _, blocks := range questions {
 		declared := map[string]string{}
-		for _, block := range pmdoc.QuestionBlocks(stored[number].Text) {
+		for _, block := range blocks {
 			declared[block.ID] = block.CopiedFrom
 		}
 		if before != nil {
@@ -132,22 +139,31 @@ func (c ScopeChange) Empty() bool {
 }
 
 // Reaches says whether a source that is stored now can point elsewhere.
-func (c ScopeChange) Reaches(ctx context.Context, q store.Queryer, kind, id string, origins text.Origins) (bool, error) {
+func (c ScopeChange) Reaches(ctx context.Context, q store.Queryer, texts *doctext.Texts, kind, id string, origins text.Origins) (bool, error) {
 	if kind == string(ItemAsk) {
-		texts, err := askLinkTexts(ctx, q, id)
-		return c.reachesAny(texts, origins), err
+		linked, err := askLinkTexts(ctx, q, id)
+		if err != nil {
+			return false, err
+		}
+		return c.reachesAny(ctx, texts, linked, origins)
 	}
 	body, _, _, err := sourceText(ctx, q, kind, id)
-	return c.reachesAny([]string{body}, origins), err
+	if err != nil {
+		return false, err
+	}
+	return c.reachesAny(ctx, texts, []string{body}, origins)
 }
 
-func (c ScopeChange) reachesAny(texts []string, origins text.Origins) bool {
-	return slices.ContainsFunc(texts, func(body string) bool {
-		if c.WholeBecause != "" {
-			return holdsQuestionCandidate(body, origins)
+func (c ScopeChange) reachesAny(ctx context.Context, texts *doctext.Texts, bodies []string, origins text.Origins) (bool, error) {
+	if c.WholeBecause != "" {
+		return slices.ContainsFunc(bodies, func(body string) bool { return holdsQuestionCandidate(body, origins) }), nil
+	}
+	for _, body := range bodies {
+		if cites, err := mentions.CitesQuestionByCode(body, origins, c.changed, texts.Code(ctx, body)); err != nil || cites {
+			return cites, err
 		}
-		return mentions.CitesQuestion(body, origins, c.changed)
-	})
+	}
+	return false, nil
 }
 
 // Keep stores the questions that c read as the ones that the scope is settled against. Call it once

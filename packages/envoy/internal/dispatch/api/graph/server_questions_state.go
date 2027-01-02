@@ -8,5 +8,5 @@ import (
 
 func RegisterQuestionsState(s *core.Server, deps core.Deps) {
 	s.QuestionMapSeal = NewQuestionMapETagSeal(deps.QuestionMapETagKeys)
-	s.QuestionBlocksCache = refs.DefaultQuestionBlocksCache()
+	s.QuestionBlocksCache = refs.DefaultQuestionBlocksCache().ReadingWith(deps.Texts)
 }

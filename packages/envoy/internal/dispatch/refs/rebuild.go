@@ -554,8 +554,11 @@ func planReindex(
 	if err != nil {
 		return reindexPlan{}, fmt.Errorf("read the author of %s %s: %w", kind, id, err)
 	}
-	resolve := NewReader(ctx, tx, writer, kind, id, origins)
-	located := resolve.Mentions(body)
+	resolve := NewReader(ctx, tx, writer, kind, id, origins).ReadingWith(texts)
+	located, err := resolve.Read(body)
+	if err != nil {
+		return reindexPlan{}, err
+	}
 	switch itemKind := ItemKind(kind); itemKind {
 	case ItemComment:
 		index, err := ReadItemIndex(ctx, tx, itemKind, id)
@@ -610,7 +613,7 @@ func ReindexScopeSource(
 	ctx context.Context, pool store.Queryer, begin func(context.Context) (pgx.Tx, error), texts *doctext.Texts, kind, id string,
 	origins text.Origins, change ScopeChange,
 ) (bool, error) {
-	reached, err := change.Reaches(ctx, pool, kind, id, origins)
+	reached, err := change.Reaches(ctx, pool, texts, kind, id, origins)
 	if err != nil || !reached {
 		return false, err
 	}
@@ -636,8 +639,8 @@ func ReindexScopeSource(
 			return false, err
 		}
 	}
-	if !change.reachesAny(linked, origins) {
-		return false, nil
+	if reached, err := change.reachesAny(ctx, texts, linked, origins); err != nil || !reached {
+		return false, err
 	}
 	plan, err := planReindex(ctx, tx, texts, kind, id, body, origins, author, writtenAt, true)
 	if err != nil {

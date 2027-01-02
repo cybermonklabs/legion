@@ -1479,8 +1479,10 @@ func (s *Server) CheckBody(ctx context.Context, field, body string) error {
 		return Errorf(apicode.DecisionBlockInBody, "%s", err)
 	case errors.As(err, &long), errors.As(err, &many):
 		return Errorf(apicode.CapExceeded, "%s", err)
+	case err != nil:
+		return err
 	}
-	return err
+	return s.Deps.Texts.ReadAhead(ctx, body)
 }
 
 func CapExceeded(w http.ResponseWriter, r *http.Request, field string, length, limit int) {

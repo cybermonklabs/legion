@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -20,6 +21,7 @@ import (
 type Unsent struct {
 	writes  *writequeue.Writes
 	origins text.Origins
+	texts   *doctext.Texts
 	known   map[string]known
 	// added is the asks that this transaction opens, whose rows and ask.opened events no table
 	// holds before the queue goes, each with whether its node is marked.
@@ -58,6 +60,12 @@ func NewUnsent(writes *writequeue.Writes, origins text.Origins) *Unsent {
 	unsent := &Unsent{writes: writes, origins: origins}
 	writes.Require(unsent.eventsAppended)
 	return unsent
+}
+
+// ReadingWith is u, whose asks' texts texts reads.
+func (u *Unsent) ReadingWith(texts *doctext.Texts) *Unsent {
+	u.texts = texts
+	return u
 }
 
 func (u *Unsent) held() bool {
