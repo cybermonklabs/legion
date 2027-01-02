@@ -4,27 +4,21 @@ import (
 	"context"
 	"net/http"
 	"slices"
-	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestTheWindowKeepsTheRunThatTheReleaseBeforePosted(t *testing.T) {
+func TestTheWindowKeepsARunOfNoNamedApp(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
-	t.Run("the configuration names the App", func(t *testing.T) { requireTheRunOfTheReleaseBeforeKept(t, 1) })
-	t.Run("the configuration has the client id alone", func(t *testing.T) { requireTheRunOfTheReleaseBeforeKept(t, 0) })
+	t.Run("the configuration names the App", func(t *testing.T) { requireTheRunOfNoNamedAppKept(t, 1) })
+	t.Run("the configuration has the client id alone", func(t *testing.T) { requireTheRunOfNoNamedAppKept(t, 0) })
 }
 
-func requireTheRunOfTheReleaseBeforeKept(t *testing.T, configured int64) {
+func requireTheRunOfNoNamedAppKept(t *testing.T, configured int64) {
 	t.Helper()
 	t.Parallel()
 	x := newPair(t)
@@ -32,10 +26,7 @@ func requireTheRunOfTheReleaseBeforeKept(t *testing.T, configured int64) {
 	h.Evaluator.GitHub = h.GitHubClientWithID(configured)
 	h.Pass()
 	first := w.require(t, "initial run", create(x.p, "success", freeTitle(1)))[0]
-	publicationSQL(t, h, `create temp table posted on commit drop as
-			select repo, head_sha, check_run_id, conclusion, title, summary_sha256, posted_at, confirmed from merge_window_verdicts;
-		delete from check_run_verdicts;
-		insert into merge_window_verdicts (repo, head_sha, check_run_id, conclusion, title, summary_sha256, posted_at, confirmed) table posted`)
+	h.Exec(`update check_run_verdicts set app_id = 0`)
 	h.Exec(`insert into check_run_verdicts (repo, head_sha, check_name, check_run_id, conclusion, title, summary_sha256, posted_at)
 		values ($1, $2, 'Merge order', 42, 'failure', 'another check', '', $3)`, mergewindowtest.Repo, x.p, h.Clock.Now())
 	app := func(check string) (run, app int64) {
@@ -47,7 +38,7 @@ func requireTheRunOfTheReleaseBeforeKept(t *testing.T, configured int64) {
 		return run, app
 	}
 	if run, id := app("merge-window"); run != first.ID || id != 0 {
-		t.Fatalf("the release before left run %d of App %d, want run %d of no named App", run, id, first.ID)
+		t.Fatalf("the journal holds run %d of App %d, want run %d of no named App", run, id, first.ID)
 	}
 	h.Evaluator = replica(h.Evaluator)
 	h.Pass()
@@ -103,103 +94,7 @@ func TestARunKeepsItsAppWhereTheWriterCannotNameOne(t *testing.T) {
 	stored("after a change by a process that GitHub does not name")
 }
 
-type stallAfter struct {
-	t         *testing.T
-	statement string
-	argument  any
-	armed     atomic.Bool
-}
-
-type stalls struct{}
-
-func (s *stallAfter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, s.statement) && (s.argument == nil || slices.Contains(data.Args, s.argument)) && s.armed.CompareAndSwap(true, false) {
-		return context.WithValue(ctx, stalls{}, true)
-	}
-	return ctx
-}
-
-func (s *stallAfter) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
-	if ctx.Value(stalls{}) != nil {
-		testwait.Span(s.t, 1300*time.Millisecond, "the process has to stall for longer than the second after which the journal's lock ends a transaction")
-	}
-}
-
-// Each row stalls the window for 1.3 seconds between two statements that store what GitHub answered
-// about P. The passes after the stall post nothing that GitHub already shows at P.
-func TestAStallWhileTheWindowStoresAnAnswerPostsNothingTwice(t *testing.T) {
-	t.Parallel()
-	requireDatabaseInCI(t)
-	for _, row := range []struct {
-		name, statement string
-		namesNoHead     bool
-		before          func(t *testing.T, x *pair)
-		posts           int
-	}{
-		{name: "the run of a failure while a lost success is held", statement: "insert into check_run_verdicts", posts: 1,
-			before: func(t *testing.T, x *pair) {
-				x.h.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 1)
-				x.h.Settle(2, x.q, "ci-ok")
-				x.h.Pass()
-				x.w.require(t, "P's success answered 502", patch(x.q))
-				x.h.Settle(2, x.q)
-			}},
-		{name: "a refusal", statement: "update check_run_verdicts set confirmed=$3 where",
-			before: func(_ *testing.T, x *pair) {
-				x.h.GitHub.RefuseWrites(http.MethodPost, http.StatusUnprocessableEntity, 1)
-				x.h.Settle(2, x.q, "ci-ok")
-			}},
-		{name: "the run of a lost create", statement: "update check_run_post_attempts set received_run_id=$2 where", namesNoHead: true,
-			before: func(t *testing.T, x *pair) {
-				x.h.Settle(2, x.q, "ci-ok")
-				x.h.Pass()
-				x.w.require(t, "P is free", create(x.p, "success", freeTitle(1)), patch(x.q))
-				x.h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "failure", LoseResponse: true})
-				x.h.Settle(2, x.q)
-				x.h.Pass()
-				x.w.require(t, "Q holds P, and the answer is lost", create(x.p, "failure", "Held by #2"), patch(x.q))
-				x.h.Clock.Advance(time.Minute)
-			}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			x := newPair(t)
-			h := x.h
-			stall := &stallAfter{t: t, statement: row.statement}
-			if !row.namesNoHead {
-				stall.argument = x.p
-			}
-			h.Evaluator.Pool = storetest.TracedStore(t, h.Store, stall).Pool
-			h.Approve(2, x.q)
-			h.Pass()
-			x.w.require(t, "P held by Q", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
-			row.before(t, x)
-			posted := len(h.Posted())
-			stall.armed.Store(true)
-			h.Pass()
-			if stall.armed.Load() {
-				t.Fatalf("the pass never sent %q", row.statement)
-			}
-			h.Settle(2, x.q)
-			for range 3 {
-				h.Clock.Advance(4 * time.Second)
-				h.Pass()
-			}
-			var creates []string
-			for _, post := range h.Posted()[posted:] {
-				if post.Method == http.MethodPost && post.Head == x.p {
-					creates = append(creates, post.Conclusion+" "+post.Title)
-				}
-			}
-			if len(creates) != row.posts {
-				t.Errorf("after the stall the window made the runs %q at P, want %d", creates, row.posts)
-			}
-			requireLatestPublication(t, h, x.p, "failure", "Held by #2")
-		})
-	}
-}
-
-func TestTheWindowPrunesItsRowsOfClosedHeadsInBothJournals(t *testing.T) {
+func TestTheWindowPrunesItsOwnRowsOfClosedHeads(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	x := newPair(t)
@@ -222,8 +117,6 @@ func TestTheWindowPrunesItsRowsOfClosedHeadsInBothJournals(t *testing.T) {
 	for _, kept := range []struct{ name, query, want string }{
 		{"check_run_verdicts", `select string_agg(head_sha || ' ' || check_name, ', ' order by head_sha) from check_run_verdicts where head_sha in ('old', 'young')`, "old Merge order, young merge-window"},
 		{"check_run_post_attempts", `select string_agg(head_sha || ' ' || check_name, ', ' order by head_sha) from check_run_post_attempts where head_sha in ('old', 'young')`, "old Merge order, young merge-window"},
-		{"merge_window_verdicts", `select string_agg(head_sha, ', ') from merge_window_verdicts where head_sha in ('old', 'young')`, "young"},
-		{"merge_window_post_attempts", `select string_agg(head_sha, ', ') from merge_window_post_attempts where head_sha in ('old', 'young')`, "young"},
 	} {
 		var got string
 		if err := h.Store.Pool.QueryRow(t.Context(), kept.query).Scan(&got); err != nil {
@@ -345,45 +238,5 @@ func TestTheQueueCountsOnlyTheWindowsOwnSuccess(t *testing.T) {
 	h.Pass()
 	if want := []string{heads[2]}; !slices.Equal(published, want) {
 		t.Errorf("the queue counts the successes at %v, want the window's own at %v alone; the other check's is at %s", published, want, heads[1])
-	}
-}
-
-// The journal's own lock, which its triggers take, comes after the budget's in every transaction.
-// The other order would let a reservation and a write wait for each other.
-func TestAReservationTakesTheBudgetsLockBeforeTheJournals(t *testing.T) {
-	t.Parallel()
-	requireDatabaseInCI(t)
-	database := storetest.Open(t)
-	holder, err := database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holder.Rollback(context.Background()) }()
-	if _, err := holder.Exec(t.Context(), `delete from check_run_post_attempts where false`); err != nil {
-		t.Fatal(err)
-	}
-	if err := storetest.LetSitIdle(t.Context(), holder); err != nil {
-		t.Fatal(err)
-	}
-	reserved := make(chan error, 1)
-	go func() {
-		_, _, err := mergewindow.ReserveCheckWrite(testwait.Context(t), database.Pool, "installation:1")
-		reserved <- err
-	}()
-	storetest.WaitForLockWaiters(t, holder, 1)
-	var budget bool
-	if err := holder.QueryRow(t.Context(), `select exists (select from pg_locks l join pg_locks w using (pid)
-		where l.locktype = 'advisory' and l.granted and l.classid::bigint = x'4d575254'::bigint and l.objsubid = 2
-			and w.locktype = 'advisory' and not w.granted)`).Scan(&budget); err != nil {
-		t.Fatal(err)
-	}
-	if !budget {
-		t.Error("the reservation waits for the journal and does not hold the budget's lock")
-	}
-	if err := holder.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-reserved; err != nil {
-		t.Fatal(err)
 	}
 }

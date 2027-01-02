@@ -302,7 +302,6 @@ merge_window_label_writes event | each try of the merge window to set its label 
 merge_window_merge_groups observation | the merge groups that GitHub's queue made, and when each ended
 merge_window_mergeable_attempts duty | when an extra reading of whether a pull request can merge was last tried
 merge_window_passes duty | for each repository, a digest of the facts that the merge window last judged or is judging, and when it tries again
-merge_window_post_attempts event | each try to post the merge window's own check run | until check_run_post_attempts holds its rows, then INFRA-10507 deletes it | into check_run_post_attempts
 merge_window_queues observation | the pull requests in GitHub's own merge queue, in the older form | until its values are compared with merge_bot_queue_reads, then INFRA-10022 deletes it | into merge_bot_queue_reads
 merge_window_readiness_check_runs observation | the newest report of each check run on a commit, kept for a while so that an older answer of GitHub does not replace it | until ci_check_runs holds its rows, then INFRA-10510 deletes it | into ci_check_runs
 merge_window_readiness_policy_fences observation | each set of branch rules of a repository as GitHub last reported it, and when Dispatch stored that
@@ -310,7 +309,6 @@ merge_window_reconcile_attempts duty | when the merge window last turned to each
 merge_window_repairs duty | the pull requests whose merge facts have to be read again, and why
 merge_window_repositories observation | what GitHub last said of a repository that the merge window reads: its default branch, the newest commit there, and its rules for a merge: required checks, reviews and the queue
 merge_window_stack_lending link | the issue of a pull request in a stack whose rank the pull request below it uses
-merge_window_verdicts event | the merge window's own check run on each commit, as last posted to GitHub | until check_run_verdicts holds its rows, then INFRA-10507 deletes it | into check_run_verdicts
 message_block_refs link | the links that each block of a message contains, and since when | until the messages are comments, then INFRA-187 deletes it | into comment_block_refs
 message_block_state duty | which text of a message its blocks were last made from, and whether that is owed again | until the messages are comments, then INFRA-187 deletes it | into comment_block_state
 message_blocks text | the blocks into which a message's text divides, also those since removed, each with a short piece of its words and a name that a link can use | until the messages are comments, then INFRA-187 deletes it | into comment_blocks

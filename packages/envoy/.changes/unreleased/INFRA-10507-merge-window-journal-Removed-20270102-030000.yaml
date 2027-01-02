@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The tables `merge_window_verdicts` and `merge_window_post_attempts` are gone, with the triggers that copied each write to and from them, the advisory lock `check-run-journal` and the name `mirrored:` of a copied attempt. `check_run_verdicts` and `check_run_post_attempts` hold the merge window's rows, as they have since `legion-envoy-vX.Y.Z`. Before you deploy this release, let every serving Dispatch process run that release or a later one.
+time: 2027-01-02T03:00:00Z
+custom:
+  Issue: INFRA-10507

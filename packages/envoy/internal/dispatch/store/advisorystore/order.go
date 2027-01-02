@@ -105,8 +105,6 @@ package advisorystore
 // of them take turns before either commits, or takes no priority members' lock, as the embed
 // worker, the passes over the vectors and the block index's window arm (docs' windowItem and
 // windowDocument) do.
-// The check-run journal's lock, which the triggers of a write of an attempt take, comes after the
-// post budget's, which a reservation takes first (mergewindow's reserveCheckWrite).
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
@@ -167,7 +165,6 @@ var Order = []string{
 	MeaningVectorPartition.Name,
 	TextTreePartition.Name,
 	MergeWindowPostBudget.Name,
-	CheckRunJournal.Name,
 	MergeBotStagingStart.Name,
 	SessionMoves.Name,
 	CILaneControls.Name,
