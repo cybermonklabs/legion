@@ -1918,7 +1918,7 @@ describe("executeDispatchTool", () => {
     ]);
     expect(result.details).toEqual({ session: "ses-b", comment: "comment-9", delivery: "sent" });
     expect(result.text).toStartWith(
-      "Posted comment comment-9 to session ses-b; it reached that session as aside. dispatch read --comment comment-9 reads the conversation back."
+      "Posted comment comment-9 to the agent of session ses-b; it reached that agent as aside. dispatch read --comment comment-9 reads the conversation back."
     );
   });
 
