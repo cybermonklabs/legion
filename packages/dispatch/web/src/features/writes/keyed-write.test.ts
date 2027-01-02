@@ -110,7 +110,7 @@ const UNKEYED_PUT: SentRequest = { method: "PUT", path: "/api/v2/settings/delive
 async function verdictAfter(
   failures: readonly Error[],
   carried: SentRequest | null = null,
-  request: SentRequest = UNKEYED_PUT
+  request: WriteRequest = UNKEYED_PUT
 ): Promise<boolean> {
   jest.useFakeTimers();
   try {
@@ -172,6 +172,34 @@ test("a refusal after an attempt the page had no answer to is no verdict that no
     ])
   ).toBe(true);
   expect(await verdictAfter([lost(), lapsed(), lapsed()])).toBe(false);
+});
+
+test("a refusal of a request whose text holds U+0000 is a verdict, also after an attempt with no answer", async () => {
+  const create = (title: string): WriteRequest => ({
+    body: { labels: ["web"], title },
+    method: "POST",
+    path: "/api/v2/issues",
+  });
+  const lost = () => new NetworkError("/api/v2/issues", new TypeError("Failed to fetch"));
+  const beforeTheKey = (code: string) =>
+    new ApiError(
+      400,
+      { code, error: `the create is refused with ${code}` },
+      undefined,
+      undefined,
+      true
+    );
+
+  for (const code of ["NUL_CHARACTER", "INVALID_INPUT"]) {
+    const verdict = (title: string) =>
+      verdictAfter([lost(), beforeTheKey(code)], null, create(title));
+    expect({
+      code,
+      holdsIt: await verdict("The cold\u0000 rows"),
+      namesItAsText: await verdict("The cold\\u0000 rows"),
+      withoutIt: await verdict("The cold rows"),
+    }).toEqual({ code, holdsIt: true, namesItAsText: false, withoutIt: false });
+  }
 });
 
 test("a refusal in a try after an earlier try sent under the key is no verdict that nothing was made", async () => {

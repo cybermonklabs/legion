@@ -147,6 +147,18 @@ function refusedByItsHandler(ending: Error): boolean {
   return ending instanceof ApiError && !ending.beforeKey && ending.code !== undefined;
 }
 
+type EndedRequest = SentRequest & Pick<WriteRequest, "body">;
+
+function refusedForItsNul(ending: Error, request: EndedRequest | null): boolean {
+  if (!(ending instanceof ApiError) || ending.code === undefined) return false;
+  let holdsNul = false;
+  JSON.stringify(request?.body, (_name, value: unknown) => {
+    holdsNul ||= typeof value === "string" && value.includes("\0");
+    return value;
+  });
+  return holdsNul;
+}
+
 const REFUSED_EVERY_TIME: ReadonlySet<string> = new Set([
   "ALREADY_ACTIONED",
   "ASK_ANSWER_CHANGED",
@@ -171,10 +183,16 @@ const REFUSED_EVERY_TIME: ReadonlySet<string> = new Set([
   "TOKEN_PROJECTS_INPUT",
 ]);
 
-export function endingOf<E>(ending: E, unseen: Unseen | undefined, request: SentRequest | null): E {
+export function endingOf<E>(
+  ending: E,
+  unseen: Unseen | undefined,
+  request: EndedRequest | null
+): E {
   if (!(ending instanceof Error)) return ending;
   endingOfRequest(ending, request);
-  return unseen === undefined || (unseen === "under-key" && refusedByItsHandler(ending))
+  return unseen === undefined ||
+    (unseen === "under-key" && refusedByItsHandler(ending)) ||
+    refusedForItsNul(ending, request)
     ? ending
     : leftOpenBy(ending, unseen);
 }
