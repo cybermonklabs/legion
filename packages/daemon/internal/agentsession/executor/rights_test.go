@@ -552,7 +552,7 @@ func TestAStandaloneLaunchWhoseExecFailsStaysOwed(t *testing.T) {
 // this executor holds.
 func reaperRecord(t *testing.T, r *rig, attempt uuid.UUID) reaper.Attempt {
 	t.Helper()
-	gen := r.e.openGenerationOf(r.sid)
+	gen := r.e.currentGeneration(r.sid)
 	if gen == nil {
 		t.Fatal("the executor holds no generation of the session")
 	}

@@ -91,7 +91,7 @@ func (e *Executor) settleRight(ctx context.Context, sid, attempt uuid.UUID) (Rig
 	c, kept := e.closes.takeAttempt(sid, attempt)
 	if !kept {
 		var gen *generation
-		if held := e.openGenerationOf(sid); held != nil && held.number == right.Generation {
+		if held := e.currentGeneration(sid); held != nil && held.number == right.Generation {
 			gen = held
 		}
 		c = ticketClose{session: sid, gen: gen, attempt: attempt, launcher: right.LauncherID, what: "call " + right.CallID}
