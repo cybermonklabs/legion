@@ -224,6 +224,7 @@ func (w *TaskWorkflow) ResolveDependencies(ctx context.Context, q store.Queryer)
 	r := newDependencyResultsReader(q)
 	r.workflows[w.Issue] = w
 	w.deriveAttempts()
+	w.settleConvertedMergers()
 	legacy, err := r.legacyReportBasis(ctx, w)
 	if err != nil {
 		return err
@@ -374,6 +375,7 @@ func (r *dependencyResultsReader) workflow(ctx context.Context, issue string) (*
 			return nil, err
 		}
 		workflow.deriveAttempts()
+		workflow.settleConvertedMergers()
 	}
 	r.workflows[issue] = workflow
 	return workflow, nil
@@ -405,6 +407,14 @@ func (r *dependencyResultsReader) inputs(ctx context.Context, workflow *TaskWork
 		return nil, false, err
 	}
 	local := make(map[string]bool)
+	mergeInput := func(input *PlanTask) {
+		if input == nil {
+			return
+		}
+		if result := workflow.convertedMergerDelivery(workflow.Slot(input.TaskKey())); result != nil && !slices.Contains(current, *result) {
+			current = append(current, *result)
+		}
+	}
 	addChild := func(input *PlanTask) (bool, error) {
 		if input == nil || input.ChildIssue == "" || local[input.ChildIssue] {
 			return true, nil
@@ -417,6 +427,9 @@ func (r *dependencyResultsReader) inputs(ctx context.Context, workflow *TaskWork
 		current = append(current, *result)
 		return true, nil
 	}
+	for _, id := range taskNeeds(task) {
+		mergeInput(workflow.Plan.taskByID(id))
+	}
 	for _, names := range [][]string{taskNeeds(task), task.Attests} {
 		for _, id := range names {
 			if ready, err := addChild(workflow.Plan.taskByID(id)); err != nil || !ready {
@@ -426,6 +439,7 @@ func (r *dependencyResultsReader) inputs(ctx context.Context, workflow *TaskWork
 	}
 	for _, need := range task.QualifiedNeeds {
 		if need.Issue == workflow.Issue && need.TaskKey != "" {
+			mergeInput(workflow.Plan.TaskByKey(need.TaskKey))
 			if ready, err := addChild(workflow.Plan.TaskByKey(need.TaskKey)); err != nil || !ready {
 				return nil, false, err
 			}
@@ -494,6 +508,10 @@ func (w *TaskWorkflow) readSelectedDeliveryReadiness(ctx context.Context, q stor
 	reader := newDependencyResultsReader(q)
 	reader.workflows[w.Issue] = w
 	for _, task := range w.Plan.Tasks {
+		if slot := w.Slot(task.TaskKey()); w.convertedMergerDelivery(slot) != nil {
+			slot.DeliveryReady = new(true)
+			continue
+		}
 		slot := w.Slot(task.TaskKey())
 		if slot == nil || slot.Cancelled || !w.EffectiveSeparatelyMerges(task) {
 			continue
@@ -573,26 +591,8 @@ func (r *dependencyResultsReader) protectedPullFinalization(ctx context.Context,
 	// The evidence is the outcome that gave the credit standing now: the oldest protected outcome
 	// of this exact merge that no other outcome of the key follows. A replay of the same outcome
 	// keeps it, and after a correction it is the newer protected outcome that restored the credit.
-	var evidence string
-	err := r.q.QueryRow(ctx, `
-		select credit.id::text from events credit
-		where credit.issue_key = $1 and credit.type = 'pull_request.finalized'
-			and lower(credit.payload->>'repository') = lower($2)
-			and credit.payload @> jsonb_build_object(
-				'number', $3::int, 'head', $4::text, 'merge', $5::text,
-				'state', 'merged', 'base', $6::text, 'protected', true)
-			and not exists (select from events later
-				where later.issue_key = $1 and later.type = 'pull_request.finalized' and later.seq > credit.seq
-					and lower(later.payload->>'repository') = lower($2)
-					and later.payload @> jsonb_build_object('number', $3::int, 'state', 'merged')
-					and not later.payload @> jsonb_build_object(
-						'head', $4::text, 'merge', $5::text, 'base', $6::text, 'protected', true))
-		order by credit.seq limit 1`, owner, repository, number, head, merge, base).
-		Scan(&evidence)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
+	evidence, err := readProtectedFinalizationEvidence(ctx, r.q, owner, repository, number, head, merge, base, nil)
+	if err != nil || evidence == "" {
 		return nil, err
 	}
 	return &protectedTaskDelivery{
@@ -636,7 +636,11 @@ func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key str
 	if task.ChildIssue != "" {
 		return r.verifiedClose(ctx, task.ChildIssue)
 	}
-	attempt := workflow.TaskResultAttempt(workflow.Slot(task.TaskKey()))
+	slot := workflow.Slot(task.TaskKey())
+	if result := workflow.convertedMergerDelivery(slot); result != nil {
+		return result, nil
+	}
+	attempt := workflow.TaskResultAttempt(slot)
 	if attempt == nil || attempt.Report == nil {
 		return nil, nil
 	}

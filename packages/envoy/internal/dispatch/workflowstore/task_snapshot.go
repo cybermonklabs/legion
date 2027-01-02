@@ -50,6 +50,7 @@ type taskAttemptState struct {
 	retainedMergerIdentity   ReportPullIdentity
 	retainedMergerNameReused bool
 	retainedMergeFinalized   *TaskPull
+	retainedMergeEvidence    string
 }
 
 // taskSlotState holds a slot's stored facts that the snapshot does not serialize.

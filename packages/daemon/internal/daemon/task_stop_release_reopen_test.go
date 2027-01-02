@@ -342,7 +342,7 @@ func (c *stopReleaseClient) CloseTaskRelease(_ context.Context, issue, task stri
 		at := time.Now()
 		c.closedAt, c.release = &at, cmp.Or(input.ReleaseID, uuid.NewString())
 	}
-	receipt := dispatch.TaskRelease{Task: task, ReleaseID: c.release, ClosedAt: c.closedAt}
+	receipt := dispatch.TaskRelease{Task: task, ReleaseID: c.release, ClosedAt: c.closedAt, Launches: []dispatch.TaskLaunchEnd{}}
 	if c.unlaunchedTask == "" {
 		receipt.Launches = []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 1}}
 	}

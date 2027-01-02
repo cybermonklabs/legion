@@ -2,9 +2,12 @@ package workflowstore
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -155,30 +158,45 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 }
 
 func (w *TaskWorkflow) readRetainedMergerIdentities(ctx context.Context, q store.Queryer) error {
+	seen := make(map[string]bool)
 	for i := range w.Attempts {
-		a := &w.Attempts[i]
-		state := w.byAttempt[a.ID]
-		if !state.imported || a.Definition.Role != generatedMerger || a.Definition.PullRequest <= 0 ||
+		attempt := &w.Attempts[i]
+		held := slices.ContainsFunc(attempt.Launches, launchMayRun)
+		slot := w.Slot(attempt.TaskKey)
+		if !held && (slot == nil || slot.Cancelled || w.ReleaseOwner(slot) != attempt) {
+			continue
+		}
+		a := w.convertedMergerOrigin(attempt)
+		if a == nil || seen[a.ID] || a.Definition.PullRequest <= 0 ||
 			a.Definition.Repository == "" || a.StartedAt == nil {
 			continue
 		}
+		seen[a.ID] = true
+		placeKey := w.Issue
+		var anchored bool
 		for _, launch := range a.Launches {
 			p := launch.Placement
-			if p == nil || p.PlaceKey == "" || p.PullRequest != a.Definition.PullRequest ||
+			if p == nil || p.PullRequest != a.Definition.PullRequest ||
 				!strings.EqualFold(p.Repository, a.Definition.Repository) {
 				continue
 			}
-			if p.RepositoryID == 0 && p.PullID == 0 {
-				if err := q.QueryRow(ctx, retainedMergerProviderIdentity, w.Issue, w.Project,
-					p.Repository, p.PullRequest, a.StartedAt, p.PlaceKey).
-					Scan(&state.retainedMergerIdentity.RepositoryID, &state.retainedMergerIdentity.PullID,
-						&state.retainedMergerNameReused); err != nil {
-					return err
-				}
-				w.byAttempt[a.ID] = state
+			if p.PlaceKey != "" {
+				placeKey = p.PlaceKey
 			}
+			anchored = p.RepositoryID > 0 && p.PullID > 0
 			break
 		}
+		if anchored {
+			continue
+		}
+		state := w.byAttempt[a.ID]
+		if err := q.QueryRow(ctx, retainedMergerProviderIdentity, w.Issue, w.Project,
+			a.Definition.Repository, a.Definition.PullRequest, a.StartedAt, placeKey).
+			Scan(&state.retainedMergerIdentity.RepositoryID, &state.retainedMergerIdentity.PullID,
+				&state.retainedMergerNameReused); err != nil {
+			return err
+		}
+		w.byAttempt[a.ID] = state
 	}
 	return nil
 }
@@ -211,8 +229,8 @@ var retainedMergerProviderIdentity = `
 		select from matching named where lower(named.repo) = lower($3)
 		and (named.pull_repository_id, named.pull_request_id) <> (c.repository_id, c.pull_id))
 	from (select 1) request left join candidate c on not exists (
-		select from pull_request_heads conflict where conflict.pull_request_id = c.pull_id
-		and conflict.pull_repository_id > 0 and conflict.pull_repository_id <> c.repository_id)`
+		select from matching conflict where conflict.pull_request_id = c.pull_id
+		and conflict.pull_repository_id <> c.repository_id)`
 
 var retainedMergerRepositoryObservation = `
 	lower(h.verified_head_repository) = lower(h.repo)
@@ -224,42 +242,36 @@ var retainedMergerRepositoryObservation = `
 
 func (w *TaskWorkflow) readRetainedMergerFinalizations(ctx context.Context, q store.Queryer) error {
 	for i := range w.Tasks {
-		slot := &w.Tasks[i]
-		if slot.Cancelled {
-			continue
-		}
-		a := w.convertedMergerSlot(slot)
-		if a == nil || !w.retainedMergerHolds(a) {
-			continue
-		}
+		a := w.convertedMergerToSettle(&w.Tasks[i])
 		pull := w.convertedMergerDeliveryCandidate(a)
 		if pull == nil {
 			continue
 		}
-		ref, _ := w.retainedMergerPull(a)
+		ref, _ := w.convertedMergerIdentity(a)
 		current, err := ReadTaskPullHeadByID(ctx, q, ref.Repository, ref.Number, ref.RepositoryID, ref.PullID)
 		if err != nil {
 			return err
 		}
 		if current.Ambiguous || current.RepositoryID != ref.RepositoryID || current.PullRequestID != ref.PullID ||
-			current.State != "merged" || current.Head != pull.Head || current.InRepository == nil || !*current.InRepository ||
+			current.State != "merged" || current.InRepository == nil || !*current.InRepository ||
 			!current.AttributionComplete || current.Issue != w.Issue {
 			continue
 		}
-		if !strings.EqualFold(current.Repository, pull.Repository) {
+		if !strings.EqualFold(current.Repository, pull.Repository) || current.Head != pull.Head {
 			pull = w.Pull(current.Repository, ref.Number)
 			if pull == nil || !pull.Protected || pull.State != "merged" || pull.Head != current.Head ||
 				pull.RepositoryID != ref.RepositoryID || pull.PullID != ref.PullID {
 				continue
 			}
 		}
-		finalized, err := ReadProtectedTaskFinalization(ctx, q, w.Issue, pull)
+		evidence, err := readProtectedFinalizationEvidence(ctx, q, w.Issue, pull.Repository, pull.Number, pull.Head, pull.Merge, pull.Base, pull)
 		if err != nil {
 			return err
 		}
-		if finalized {
+		if evidence != "" {
 			state := w.byAttempt[a.ID]
 			state.retainedMergeFinalized = pull
+			state.retainedMergeEvidence = evidence
 			w.byAttempt[a.ID] = state
 		}
 	}
@@ -268,21 +280,41 @@ func (w *TaskWorkflow) readRetainedMergerFinalizations(ctx context.Context, q st
 
 // ReadProtectedTaskFinalization checks the issue's exact attributed protected merge.
 func ReadProtectedTaskFinalization(ctx context.Context, q store.Queryer, issue string, pull *TaskPull) (bool, error) {
-	var finalized bool
+	evidence, err := readProtectedFinalizationEvidence(ctx, q, issue, pull.Repository, pull.Number, pull.Head, pull.Merge, pull.Base, pull)
+	return evidence != "", err
+}
+
+func readProtectedFinalizationEvidence(ctx context.Context, q store.Queryer, issue, repository string, number int, head, merge, base string, anchor *TaskPull) (string, error) {
+	var evidence string
+	var repositoryID, pullID int64
+	if anchor != nil {
+		repositoryID, pullID = anchor.RepositoryID, anchor.PullID
+	}
 	err := q.QueryRow(ctx, `
-		select exists (
-			select from pull_request_heads h join events e on e.issue_key = h.issue_key
-			where h.issue_key = $1 and h.attribution_complete and h.repo = $2 and h.number = $3
-			and h.pull_repository_id = $4 and h.pull_request_id = $5
-			and h.head_sha = $6 and h.merge_commit_sha = $7 and h.base_ref = $8 and h.state = 'merged'
-			and e.type = $9 and e.actor @> '{"kind":"system","id":"pull-request-finalized"}'
-			and lower(e.payload->>'repository') = lower(h.repo)
-			and e.payload @> jsonb_build_object(
-				'number', h.number, 'head', h.head_sha, 'merge', h.merge_commit_sha,
-				'state', h.state, 'base', h.base_ref, 'protected', true)
-		)`, issue, pull.Repository, pull.Number, pull.RepositoryID, pull.PullID,
-		pull.Head, pull.Merge, pull.Base, model.PullRequestFinalized.Type()).Scan(&finalized)
-	return finalized, err
+		select credit.id::text from events credit
+		where credit.issue_key = $1 and credit.type = $9
+		  and lower(credit.payload->>'repository') = lower($2)
+		  and credit.payload @> jsonb_build_object(
+			'number', $3::int, 'head', $4::text, 'merge', $5::text,
+			'state', 'merged', 'base', $6::text, 'protected', true)
+		  and ($10::boolean is false or (
+			credit.actor @> '{"kind":"system","id":"pull-request-finalized"}'
+			and exists (select from pull_request_heads h
+				where h.issue_key = $1 and h.attribution_complete and h.repo = $2 and h.number = $3
+				  and h.pull_repository_id = $7 and h.pull_request_id = $8
+				  and h.head_sha = $4 and h.merge_commit_sha = $5 and h.base_ref = $6 and h.state = 'merged')))
+		  and not exists (select from events later
+			where later.issue_key = $1 and later.type = $9 and later.seq > credit.seq
+			  and lower(later.payload->>'repository') = lower($2)
+			  and later.payload @> jsonb_build_object('number', $3::int, 'state', 'merged')
+			  and not later.payload @> jsonb_build_object(
+				'head', $4::text, 'merge', $5::text, 'base', $6::text, 'protected', true))
+		order by credit.seq limit 1`, issue, repository, number, head, merge, base,
+		repositoryID, pullID, model.PullRequestFinalized.Type(), anchor != nil).Scan(&evidence)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return evidence, err
 }
 
 // readOtherPullObservations reads the issue's attributed occurrences of its pulls that

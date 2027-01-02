@@ -81,9 +81,6 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if w.RevokedByFold(previous) {
 		return report.TaskGrant{}, false, ErrTaskStale
 	}
-	if duty, generated := generatedTaskOf(slot.Key); generated && w.generatedMergerBlocked(duty) {
-		return report.TaskGrant{}, false, fmt.Errorf("%w: the pull is delivered or already has a retained merger", ErrTaskStale)
-	}
 	var keptTask, keptTeam, keptProject, attempt string
 	var revision int64
 	var returned, refused bool
@@ -121,6 +118,9 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	case !errors.Is(err, pgx.ErrNoRows):
 		return report.TaskGrant{}, false, err
 	}
+	if duty, generated := generatedTaskOf(slot.Key); generated && w.generatedMergerBlocked(duty) {
+		return report.TaskGrant{}, false, fmt.Errorf("%w: the pull is delivered or another merger holds its launch", ErrTaskStale)
+	}
 	if previous != nil && (!taskTeamMatches(previous.TeamRun, previous.TeamProject, take.TeamRun, project) ||
 		!taskAuthorityMatches(previous.Authority, authority)) {
 		return report.TaskGrant{}, false, fmt.Errorf("%w: held by team run %s", ErrTaskStale, previous.TeamRun)
@@ -138,7 +138,7 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if !slot.Ready || slot.ReadinessRevision != take.ReadinessRevision {
 		return report.TaskGrant{}, false, ErrTaskStale
 	}
-	inputs, ready := w.taskInputs(*task, false)
+	inputs, ready := w.taskInputs(*task)
 	if !ready {
 		return report.TaskGrant{}, false, ErrTaskStale
 	}

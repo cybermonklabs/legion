@@ -148,7 +148,7 @@ func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
 	attempt := w.Attempt(slot.Attempt)
 	if attempt != nil {
 		w.deriveHeldTaskSlot(slot, attempt)
-		if attempt.Report == nil && duty.role == generatedMerger && w.generatedMergerHeldElsewhere(w.MergerSource(attempt)) {
+		if attempt.Report == nil && attempt.LatestLaunch() == nil && duty.role == generatedMerger && w.generatedMergerBlocked(duty) {
 			slot.ReleaseRequired = true
 		}
 	}
@@ -159,7 +159,7 @@ func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
 		duty.role != generatedMerger && attempt != nil && attempt.Report != nil {
 		return true
 	}
-	inputs, ready := w.generatedInputs(duty, false)
+	inputs, ready := w.generatedInputs(duty)
 	if ready && attempt == nil && w.mergeDutyElsewhere(slot.Key, inputs[0].Attempt) != nil {
 		return true
 	}
@@ -265,13 +265,14 @@ func (w *TaskWorkflow) ProductionMerge(attempt *TaskAttempt) (pull *TaskPull, me
 // MergerLaunchPullIdentity gives a fresh launch the exact open pull the merger is allowed to work on.
 func (w *TaskWorkflow) MergerLaunchPullIdentity(attempt *TaskAttempt, placement *report.Placement) (ReportPullIdentity, bool) {
 	if w.ConvertedMerger(attempt) {
-		ref, disputed := w.retainedMergerPull(attempt)
-		current := w.Pull(placement.Repository, placement.PullRequest)
-		facts := w.pullFacts(current)
-		identity := ReportPullIdentity{RepositoryID: facts.repositoryID, PullID: facts.pullRequestID}
-		return identity, !disputed && current != nil && current.State == "open" && current.Head == placement.Revision &&
-			ref.Number == placement.PullRequest && identity.Known() &&
-			ref.RepositoryID == identity.RepositoryID && ref.PullID == identity.PullID
+		ref, proved := w.convertedMergerIdentity(attempt)
+		if !proved || ref.Number != placement.PullRequest {
+			return ReportPullIdentity{}, false
+		}
+		current := w.openMergerPull(ref)
+		identity := ReportPullIdentity{RepositoryID: ref.RepositoryID, PullID: ref.PullID}
+		return identity, current != nil && current.Head == placement.Revision &&
+			(strings.EqualFold(placement.Repository, ref.Repository) || strings.EqualFold(placement.Repository, current.Repository))
 	}
 	source := w.MergerSource(attempt)
 	if source == nil {
@@ -321,12 +322,6 @@ func (w *TaskWorkflow) retroMayLaunch(a *TaskAttempt) bool {
 	return false
 }
 
-// ConvertedMergerHeadApproved checks the current head against the same evidence as a generated merger.
-func (w *TaskWorkflow) ConvertedMergerHeadApproved(place *report.Placement) bool {
-	pull := w.Pull(place.Repository, place.PullRequest)
-	return pull != nil && pull.Head == place.Revision && w.convertedMergerHeadApproved(pull)
-}
-
 func (w *TaskWorkflow) convertedMergerHeadApproved(pull *TaskPull) bool {
 	source := w.MergeProducer(pull.Repository, pull.Number)
 	if source == nil || !source.PassStands || source.Delivered {
@@ -336,7 +331,7 @@ func (w *TaskWorkflow) convertedMergerHeadApproved(pull *TaskPull) bool {
 	if task == nil {
 		return false
 	}
-	_, ready := w.mergeInputsAtHead(task, source, pull, generatedMerger, false, nil)
+	_, ready := w.mergeInputsAtHead(task, source, pull, generatedMerger, nil)
 	return ready
 }
 
@@ -358,7 +353,7 @@ func (w *TaskWorkflow) pullHoldsReport(pull *TaskPull, receipt *report.Receipt) 
 		(pull.Head == receipt.Commit || slices.Contains(w.pullFacts(pull).carriedReceipts, receipt.ID))
 }
 
-func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([]AttemptInput, bool) {
+func (w *TaskWorkflow) generatedInputs(duty generatedTask) ([]AttemptInput, bool) {
 	task, source := w.generatedSource(duty)
 	if source == nil || !source.PassStands && !source.Delivered {
 		return nil, false
@@ -373,18 +368,10 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
 	if w.generatedMergerBlocked(duty) {
 		return nil, false
 	}
-	pull := w.ReportedPull(source)
-	if pull == nil && replayMerger {
-		pull = w.DeliveryPull(source)
-	}
-	replayUnreadPull := pull == nil && replayMerger
-	if replayUnreadPull {
-		pull = w.ReportedPullObservation(source)
-	}
-	return w.mergeInputsAtHead(task, source, pull, duty.role, replayUnreadPull, inputs)
+	return w.mergeInputsAtHead(task, source, w.ReportedPull(source), duty.role, inputs)
 }
 
-func (w *TaskWorkflow) mergeInputsAtHead(task *PlanTask, source *TaskAttempt, pull *TaskPull, role string, replayUnreadPull bool, inputs []AttemptInput) ([]AttemptInput, bool) {
+func (w *TaskWorkflow) mergeInputsAtHead(task *PlanTask, source *TaskAttempt, pull *TaskPull, role string, inputs []AttemptInput) ([]AttemptInput, bool) {
 	if pull == nil && (ResultPullRequest(source) != nil || task.Merges == nil) ||
 		pull != nil && (pull.State != "open" || !w.pullHoldsReport(pull, source.Report)) {
 		return nil, false
@@ -406,7 +393,7 @@ func (w *TaskWorkflow) mergeInputsAtHead(task *PlanTask, source *TaskAttempt, pu
 			continue
 		}
 		a := w.TaskResultAttempt(slot)
-		if a == nil || !a.PassStands || !replayUnreadPull && !w.reviewReadyForSuccessor(a) {
+		if a == nil || !a.PassStands || !w.reviewReadyForSuccessor(a) {
 			return nil, false
 		}
 		if pull != nil && !w.pullHoldsReport(pull, a.Report) {

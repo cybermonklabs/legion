@@ -225,6 +225,7 @@ func (w *TaskWorkflow) derive() {
 			}
 		}
 	}
+	w.settleConvertedMergers()
 	for i := range w.Tasks {
 		slot := &w.Tasks[i]
 		if w.deriveGeneratedTaskSlot(slot) {
@@ -244,9 +245,6 @@ func (w *TaskWorkflow) derive() {
 			// Only the selected slot may use the current plan role (ReadTaskRoles).
 			if task.TaskKey() == slot.Key {
 				slot.Role = task.Role
-				if task.Role == generatedMerger {
-					w.settleConvertedMerger(slot)
-				}
 			}
 			slot.Ready = w.Open && slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired && w.ReadyToTake(slot, *task)
 		}
@@ -617,6 +615,9 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
 			return w.dependencies[p.TaskKey()].delegated != nil
 		}
 		slot := w.Slot(p.TaskKey())
+		if !attests && w.convertedMergerDelivery(slot) != nil {
+			return true
+		}
 		if w.completedWithoutCommitSatisfies(task, *p, slot, attests) {
 			return true
 		}

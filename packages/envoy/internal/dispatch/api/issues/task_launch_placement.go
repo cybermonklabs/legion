@@ -187,7 +187,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	saved := a.LatestLaunch()
 	active := saved != nil && !saved.Retired && saved.Number == turn.Number && saved.Session != "" && saved.Session == input.Session
 	sameBinding := active && workflow.LaunchHasBinding(a.ID, turn.Number, input.BindingID)
-	if workflow.ConvertedMerger(a) && sameBinding && saved.EndedAt == nil && saved.ScopeEndedAt == nil {
+	if workflow.ReplaysMergerLaunch(a, turn.Number, input.BindingID, input.Session) {
 		p := saved.Placement
 		if p == nil || !launchRepositoryMatches(requested, p.Repository, a.Definition.Repository, "") ||
 			input.Revision != "" && input.Revision != p.Revision || input.PullRequest != 0 && input.PullRequest != p.PullRequest {
@@ -324,11 +324,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		p := latest.Placement
 		if p != nil && turn.Next && workflow.ConvertedMerger(a) && p.Revision != currentHead {
 			moved := *p
-			moved.Repository = currentRepository
 			moved.Revision = currentHead
-			if !workflow.ConvertedMergerHeadApproved(&moved) {
-				return nil, core.ErrReportStale
-			}
 			p = &moved
 		}
 		if p == nil {

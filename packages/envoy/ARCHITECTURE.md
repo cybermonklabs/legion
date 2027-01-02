@@ -2095,13 +2095,15 @@ The six share one module, which pins their dependency versions, and one image; t
   The bound worker reads it, and the recorded time of that first read is no evidence that the worker started.
   A release closes the task before the team inspects its launches and opens it only with the closed task's end proof.
 
-- A merger that the import converted holds the original pull request against a generated merger while its worker runs, across plan generations and repository renames.
-  A replacement needs the original immutable repository and pull request IDs, either saved at launch or proved by Dispatch's attributed provider observations.
-  If the IDs are absent, another merger for the same pull number waits rather than assuming the two repository names identify different repositories.
-  A pass without a protected merge releases the pull for another merger once its worker ends.
-  If the original worker has ended without a report, its exact finalized protected delivery can complete its task without another launch or a worker pass.
-  If the producer has already returned to work, a replacement merger still waits for the producer's passing result.
-  A converted merger holds that producer's work as a generated merger holds the work it merges, as the next item says.
+- Dispatch reserves a pull request for the merger launch that is prepared or running, whether imported or generated and regardless of its plan generation.
+  The launch keeps the pull request it was placed on, even if the producer's result changes or the repository takes a new name.
+  A take alone does not reserve the pull request.
+  An exact replay recovers the saved grant or launch binding without granting new authority.
+  A new launch requires an open pull request, no competing launch and a current producer pass where the plan names a producer.
+  If immutable IDs were not kept, a unique verified observation of the original name can identify the merger's pull request, but does not establish that identity under an unproved rename.
+  Dispatch settles a selected imported merge task once no launch can run on the pull request and its current protected finalization stands.
+  Where a unique producer exists, the merged head must include its report, but that does not prove delivery of the producer's work.
+  A dependent receives the protected commit and its finalization, not an invented worker report.
   The next take of the task holds the released fix: the new attempt has its failed check and its findings, the failure names the new attempt, and the new attempt's pass ends the failure round, as for a fix that its team held and then released.
   A converted merger reports the merge commit of its pull request as a generated merger does, and its failing report for a required check that failed, or for a merge conflict at the pull request's current base, returns that producer's work once, as a generated merger's does.
   Every failing report of a converted merger, and of a generated merger launched on a pull request, asks for that return, and a return names the pull request's head and no pull request: Dispatch refuses another shape with `400`.

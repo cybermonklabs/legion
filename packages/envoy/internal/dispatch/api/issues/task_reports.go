@@ -40,11 +40,23 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 		facts.Verdict != "" || facts.ReturnTo != nil || len(facts.FailedTasks) != 0 {
 		return legionkit.ErrMergerReportShape
 	}
-	pull := workflow.Pull(submitted.Repository, submitted.Number)
+	identity, proved := workflow.MergerReportPullIdentity(attempt, placement)
+	if !proved || !submitted.MatchesIdentity(identity.RepositoryID, identity.PullID) {
+		return core.ErrReportStale
+	}
+	current, err := workflowstore.ReadTaskPullHeadByID(ctx, q, placement.Repository, placement.PullRequest, identity.RepositoryID, identity.PullID)
+	if err != nil {
+		return err
+	}
+	if current.Ambiguous || current.InRepository == nil || !*current.InRepository || current.Issue != workflow.Issue || !current.AttributionComplete {
+		return core.ErrReportStale
+	}
+	pull := workflow.Pull(current.Repository, submitted.Number)
 	if pull == nil || pull.State == "open" {
 		return core.Errorf(apicode.RunReportConflict, "Dispatch has not recorded the assigned pull request's merge yet")
 	}
-	if !pull.Protected || pull.Head != facts.Commit || pull.Merge != submitted.MergeCommit {
+	if pull.RepositoryID != identity.RepositoryID || pull.PullID != identity.PullID ||
+		!pull.Protected || pull.Head != facts.Commit || pull.Merge != submitted.MergeCommit {
 		return core.Errorf(apicode.RunReportInput, "the merger report must match the assigned pull request's protected merge")
 	}
 	source := workflow.MergedWork(attempt)
