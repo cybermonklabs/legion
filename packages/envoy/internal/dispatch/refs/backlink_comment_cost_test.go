@@ -24,7 +24,7 @@ func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 		{"issues", `insert into issues (key,project_key,number,title,created_by,rank) values ('ICOST-1','ICOST',1,'Target','{"kind":"user","id":"alice"}','U'), ('ICOST-2','ICOST',2,'Source','{"kind":"user","id":"alice"}','U')`},
 		{"comment", `insert into comments (issue_key,author,body) values ('ICOST-2','{"kind":"user","id":"alice"}','Source')`},
 		{"private source nodes", `insert into graph_nodes (kind,id,supertag,visibility,state,made_at,made_by,source_event)
-			select 'comment_block',c.id::text||'#b'||n,'paragraph','author','live',now(),'{"kind":"user","id":"alice"}',0
+			select 'comment_block',c.id::text||'#b'||n,'comment_block','author','live',now(),'{"kind":"user","id":"alice"}',0
 			from comments c cross join generate_series(1,30) n where c.issue_key='ICOST-2'`},
 		{"noise", `insert into comment_block_refs (comment_id,block_id,from_node,to_kind,to_id,kind)
     select c.id,'noise'||n,c.id::text||'#noise'||n,'issue','NOISE-'||n,'mentions' from comments c cross join generate_series(1,10000) n where c.issue_key='ICOST-2'`},
@@ -85,7 +85,7 @@ func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 	}
 	if _, err := database.Pool.Exec(ctx, `
 		insert into graph_nodes (kind,id,supertag,visibility,state,made_at,made_by,source_event)
-		select 'comment_block','unrelated-'||n,'paragraph','author','live',now(),'{"kind":"user","id":"bob"}',0
+		select 'comment_block','unrelated-'||n,'comment_block','author','live',now(),'{"kind":"user","id":"bob"}',0
 		from generate_series(1,10000) n
 	`); err != nil {
 		t.Fatal(err)

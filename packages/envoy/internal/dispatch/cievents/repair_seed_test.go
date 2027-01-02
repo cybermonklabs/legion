@@ -1,6 +1,7 @@
 package cievents
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -25,7 +26,26 @@ type world struct {
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	pool, _ := testPool(t)
-	return &world{t: t, pool: pool}
+	w := &world{t: t, pool: pool}
+	t.Cleanup(w.wantEachGiveUpAsked)
+	return w
+}
+
+// wantEachGiveUpAsked fails a test that leaves a head where the view gives a need up and a read of the
+// head's record would not ask the view.
+func (w *world) wantEachGiveUpAsked() {
+	ctx := context.Background()
+	heads, err := collect(ctx, w.pool, `select distinct lower(repo), head_sha from ci_repair_needs where gave_up_at <= now() order by 1, 2`,
+		func(ref *HeadRef) []any { return []any{&ref.Repo, &ref.SHA} })
+	if err != nil {
+		w.t.Errorf("read the heads with a need given up: %v", err)
+		return
+	}
+	asked := askHeads(heads)
+	places, err := collect(ctx, w.pool, headsReadADayOn, func(place *int) []any { return []any{place} }, asked.repos, asked.shas)
+	if err != nil || len(places) != len(heads) {
+		w.t.Errorf("a read asks the view about the places %v (%v) of the heads with a need given up, want each of %v", places, err, heads)
+	}
 }
 
 func (w *world) exec(sql string, args ...any) {

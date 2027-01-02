@@ -25,8 +25,10 @@ tests:
         values: '0 0 5 10 15 20 25 30 35 40 50'
       - series: 'envoy_registrations_refused_total{cause="not_ready",pod="envoy-listener-a",instance="10.0.0.11:8080"}'
         values: '0 0 10 20 30 40 50 60 70 90 100'
+      - series: 'envoy_registrations_refused_total{cause="path_elsewhere",pod="envoy-listener-a",instance="10.0.0.11:8080"}'
+        values: '0+270x10'
     promql_expr_test:
-      - expr: sum by (cause) (increase(envoy_registrations_refused_total[10m]))
+      - expr: sum by (cause) (increase(envoy_registrations_refused_total{cause!="path_elsewhere"}[10m]))
         eval_time: 10m
         exp_samples:
           - labels: '{cause="not_ready"}'
@@ -71,7 +73,7 @@ tests:
       - series: 'envoy_registrations_refused_total{cause="rate_limited",pod="envoy-listener-b",instance="10.0.0.12:8080"}'
         values: '0 0 5 10 15 20 25 30 35 40 40'
     promql_expr_test:
-      - expr: sum by (cause) (increase(envoy_registrations_refused_total[10m]))
+      - expr: sum by (cause) (increase(envoy_registrations_refused_total{cause!="path_elsewhere"}[10m]))
         eval_time: 10m
         exp_samples:
           - labels: '{cause="rate_limited"}'
@@ -80,6 +82,60 @@ tests:
       - {eval_time: 5m, alertname: envoy_registration_refused, exp_alerts: []}
       - {eval_time: 9m30s, alertname: envoy_registration_refused, exp_alerts: []}
       - {eval_time: 10m, alertname: envoy_registration_refused, exp_alerts: []}
+
+  - name: 'envoy_session_move_program_left_behind: a batch of 100 in which every program changes over in time'
+    interval: 1m
+    input_series:
+      - series: 'envoy_registrations_refused_total{cause="path_elsewhere",pod="envoy-listener-a",instance="10.0.0.11:8080"}'
+        values: '0+270x30 8100x10'
+      - series: 'envoy_session_moves_late_old_path_sessions{pod="envoy-listener-a",instance="10.0.0.11:8080"}'
+        values: '0x41'
+      - series: 'envoy_session_moves_late_old_path_sessions{pod="envoy-listener-b",instance="10.0.0.12:8080"}'
+        values: '0x41'
+    promql_expr_test:
+      - expr: max(last_over_time(envoy_session_moves_late_old_path_sessions[5m]))
+        eval_time: 40m
+        exp_samples:
+          - labels: '{}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 10m, alertname: envoy_registration_refused, exp_alerts: []}
+      - {eval_time: 30m, alertname: envoy_registration_refused, exp_alerts: []}
+      - {eval_time: 40m, alertname: envoy_registration_refused, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_session_move_program_left_behind, exp_alerts: []}
+      - {eval_time: 30m, alertname: envoy_session_move_program_left_behind, exp_alerts: []}
+      - {eval_time: 40m, alertname: envoy_session_move_program_left_behind, exp_alerts: []}
+
+  - name: 'envoy_session_move_program_left_behind: one session whose program does not change over'
+    interval: 1m
+    input_series:
+      - series: 'envoy_session_moves_late_old_path_sessions{pod="envoy-listener-a",instance="10.0.0.11:8080"}'
+        values: '0 0 1 1 1 0 0'
+      - series: 'envoy_session_moves_late_old_path_sessions{pod="envoy-listener-b",instance="10.0.0.12:8080"}'
+        values: '0x6'
+    promql_expr_test:
+      - expr: max(last_over_time(envoy_session_moves_late_old_path_sessions[5m]))
+        eval_time: 1m30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: max(last_over_time(envoy_session_moves_late_old_path_sessions[5m]))
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_session_move_program_left_behind, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_session_move_program_left_behind, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_session_move_program_left_behind, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_session_move_program_left_behind, exp_alerts: []}
+      - eval_time: 2m
+        alertname: envoy_session_move_program_left_behind
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              summary: A program of a session still asks for the old path more than 30 minutes after the session's move to the new path ended, so it gets no mail.
+      - {eval_time: 5m, alertname: envoy_session_move_program_left_behind, exp_alerts: []}
 
   # One session goes without its consumer from 1m and stays so; the alert, held for 10 minutes,
   # fires at 11m.
