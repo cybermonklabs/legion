@@ -1,6 +1,6 @@
 // build: the builder Job's work. Fetch the tip of the default branch, full-build it with stock CodeGraph, seal and
 // compress the database, and publish it to each bucket of the pair independently, in s2's record shapes.
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -11,6 +11,14 @@ import zlib from "node:zlib";
 import { loadConfig } from "./config.mjs";
 import { digestFile } from "./digest.mjs";
 import { codegraphCli, engineRoot, readEngine } from "./engine.mjs";
+import {
+  BROKER_PROFILE,
+  brokerTarget,
+  GITHUB_API,
+  githubRepositoryId,
+  githubUrl,
+  sourceEntry,
+} from "./identity.mjs";
 import {
   applyRetention,
   emptyIndex,
@@ -25,14 +33,18 @@ import { indexDirName } from "./origin.mjs";
 import { removeTree } from "./podstore.mjs";
 import { openBackend, PreconditionFailed, readJson, updateJson } from "./store.mjs";
 
-const BROKER_PROFILE = "GITHUB_CODEGRAPH_BASES_READ";
+class Refusal extends Error {}
 
-// The broker's --target for a repository: ACCOUNT/REPOSITORY (agent-secrets --help), owner/name with no host.
-export function brokerTarget(repo) {
-  return repo.split("/").slice(1).join("/");
+// The number of lines in a child's stderr: what the builder reports of it. The text itself can name a private
+// repository's files, so it is never printed.
+function lineCount(text) {
+  if (!text) return 0;
+  return text.split("\n").filter(Boolean).length;
 }
 
-class Refusal extends Error {}
+function fileBackend(opts) {
+  return String(opts.backend ?? "").startsWith("file://");
+}
 
 export function parseBuildArgs(args) {
   const opts = {};
@@ -104,13 +116,23 @@ export function parseBuildArgs(args) {
   if (!west || !central || extra !== undefined)
     throw new Refusal("the bucket pair is <us-west1 bucket>,<us-central1 bucket>");
   opts.buckets = { "us-west1": west, "us-central1": central };
+  // A test names its source; a build fetches only https://github.com/<owner>/<name>.git of its list entry.
+  if (opts.sourceUrl && !fileBackend(opts))
+    throw new Refusal(
+      "--source-url is for tests with a file:// backend; a build fetches its list entry from github.com"
+    );
   return opts;
 }
 
-// Runs a command and samples the resident memory of its process tree four times a second: { status, wallMs, peakRssBytes }.
+// Runs a command and samples the resident memory of its process tree four times a second: { status, wallMs,
+// peakRssBytes, stderrLines }. The command's stderr is counted, not printed.
 async function measured(command, args, options) {
   const start = Date.now();
-  const child = spawn(command, args, { ...options, stdio: ["ignore", "ignore", "inherit"] });
+  const child = spawn(command, args, { ...options, stdio: ["ignore", "ignore", "pipe"] });
+  let stderrLines = 0;
+  child.stderr.on("data", (chunk) => {
+    for (const byte of chunk) if (byte === 10) stderrLines++;
+  });
   let peak = 0;
   const sample = () => {
     const tree = descendants(child.pid);
@@ -131,7 +153,7 @@ async function measured(command, args, options) {
     child.on("close", (code, signal) => resolve(code ?? 128 + (os.constants.signals[signal] || 0)))
   );
   clearInterval(timer);
-  return { status, wallMs: Date.now() - start, peakRssBytes: peak };
+  return { status, wallMs: Date.now() - start, peakRssBytes: peak, stderrLines };
 }
 
 function descendants(root) {
@@ -162,18 +184,31 @@ function sourceGitEnv(env, protocol) {
   };
 }
 
+// Runs one step of the source fetch with its stdout and stderr captured: stdout, trimmed. A failed step throws with the
+// step's name, exit status and the number of lines it wrote on stderr; the lines themselves are never printed, since
+// Git names paths and URLs of the repository in them.
+function sourceStep(label, command, args, env) {
+  const result = spawnSync(command, args, {
+    env,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 1 << 30,
+  });
+  if (result.error) throw new Error(`${label} could not run (${result.error.code})`);
+  if (result.status !== 0)
+    throw new Error(
+      `${label} exited ${result.status ?? result.signal} (${lineCount(result.stderr)} lines on stderr, not shown)`
+    );
+  return result.stdout.trim();
+}
+
 // Fetches the tip of refs/heads/<branch> at depth 1 into dir: { commit, tree, observedAt }. observedAt is the time in
 // milliseconds when the fetch began, the moment the remote names its refs: the entry's runSequence, which orders
 // builds by when they saw the branch, not by the commit's own time, which can repeat or go back.
 function fetchTip({ dir, url, branch, broker, repo, env }) {
   const protocol = url.startsWith("file://") ? "file" : "https";
   const genv = sourceGitEnv(env, protocol);
-  const git = (...args) =>
-    execFileSync("git", ["-C", dir, ...args], {
-      env: genv,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "inherit"],
-    }).trim();
+  const git = (...args) => sourceStep(`git ${args[0]}`, "git", ["-C", dir, ...args], genv);
   fs.mkdirSync(dir, { recursive: true });
   git("init", "--quiet", "--template=", "--object-format=sha1");
   git("check-ref-format", `refs/heads/${branch}`);
@@ -190,7 +225,8 @@ function fetchTip({ dir, url, branch, broker, repo, env }) {
   ];
   const observedAt = Date.now();
   if (broker) {
-    execFileSync(
+    sourceStep(
+      "agent-secrets git fetch",
       "agent-secrets",
       [
         BROKER_PROFILE,
@@ -206,10 +242,7 @@ function fetchTip({ dir, url, branch, broker, repo, env }) {
         dir,
         ...fetch,
       ],
-      {
-        env: { ...genv, AGENT_SECRETS_URL: broker },
-        stdio: ["ignore", "inherit", "inherit"],
-      }
+      { ...genv, AGENT_SECRETS_URL: broker }
     );
   } else {
     git(...fetch);
@@ -246,10 +279,9 @@ function seal(db) {
 
 function manifestFiles(db, src) {
   const blobs = new Map();
-  for (const line of execFileSync("git", ["-C", src, "ls-files", "-s", "-z"], {
-    encoding: "utf8",
-    maxBuffer: 1 << 30,
-  }).split("\0")) {
+  for (const line of sourceStep("git ls-files", "git", ["-C", src, "ls-files", "-s", "-z"]).split(
+    "\0"
+  )) {
     const match = line.match(/^\d+ ([0-9a-f]{40}) \d+\t(.*)$/s);
     if (match) blobs.set(match[2], match[1]);
   }
@@ -355,8 +387,35 @@ export async function build(args, env = process.env) {
   } catch (error) {
     return { code: 2, result: { state: "error", reason: error.message } };
   }
-  const backend = openBackend(opts.backend || "gcs", env);
+  const refuse = (reason) => ({
+    code: 2,
+    result: { state: "error", repo: opts.repo, repositoryId: opts.repositoryId, reason },
+  });
   const config = loadConfig(env);
+  // Which repository this is, before any bucket, workdir or clone: the list entry of --repository-id must name --repo,
+  // and GitHub must give that repository this ID. A test with a file:// backend may name its source
+  // (--source-url) and GitHub (CODEGRAPH_BASES_GITHUB_API); with a source and no API of its own it skips the call.
+  const { entry, refusal } = sourceEntry(config, opts.repo, opts.repositoryId);
+  if (refusal) return refuse(refusal);
+  if (env.CODEGRAPH_BASES_GITHUB_API && !fileBackend(opts))
+    return refuse("CODEGRAPH_BASES_GITHUB_API is for tests with a file:// backend");
+  if (!opts.sourceUrl || env.CODEGRAPH_BASES_GITHUB_API) {
+    const github = await githubRepositoryId({
+      repo: entry.repo,
+      apiBase: env.CODEGRAPH_BASES_GITHUB_API || GITHUB_API,
+      broker: opts.sourceBroker,
+      env,
+    });
+    if (github.status !== 200)
+      return refuse(
+        `GitHub gave no ID for ${brokerTarget(entry.repo)}: ${github.reason ?? `HTTP ${github.status}`}`
+      );
+    if (github.id !== opts.repositoryId)
+      return refuse(
+        `GitHub names ID ${github.id} for ${brokerTarget(entry.repo)}, not --repository-id ${opts.repositoryId}`
+      );
+  }
+  const backend = openBackend(opts.backend || "gcs", env);
   const { engine, hash } = readEngine(engineRoot(env), env);
   const job = opts.job || env.POD_JOB_NAME || "cgb-manual";
   const podUID = opts.podUID || env.POD_UID || crypto.randomUUID();
@@ -389,7 +448,7 @@ export async function build(args, env = process.env) {
     const tip = await phase("fetch", () =>
       fetchTip({
         dir: src,
-        url: opts.sourceUrl || `https://${opts.repo}.git`,
+        url: opts.sourceUrl || githubUrl(entry.repo),
         branch: opts.branch,
         broker: opts.sourceBroker,
         repo: opts.repo,
@@ -424,7 +483,10 @@ export async function build(args, env = process.env) {
       const built = await phase("full-build", () =>
         measured(codegraphCli(env), ["init", "--yes", "--local-only", src], { cwd: src, env })
       );
-      if (built.status !== 0) throw new Error(`stock codegraph init exited ${built.status}`);
+      if (built.status !== 0)
+        throw new Error(
+          `stock codegraph init exited ${built.status} (${built.stderrLines} lines on stderr, not shown)`
+        );
       result.fullBuildMs = built.wallMs;
       result.peakRssBytes = built.peakRssBytes;
       const db = path.join(work, "codegraph.db");
