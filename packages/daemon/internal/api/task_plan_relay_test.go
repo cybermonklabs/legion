@@ -415,6 +415,55 @@ func TestAnArchitectChangesNoTaskOfAnIssueThatRunsItsOwnArchitect(t *testing.T) 
 	}
 }
 
+func TestAPlanOfAnUnrecordedIssueBelongsToTheNearestRunningArchitect(t *testing.T) {
+	t.Parallel()
+	const root, parent, grandchild = "LEGION-208", "LEGION-210", "LEGION-214"
+	const quietRoot, parkedParent, quietGrandchild = "LEGION-211", "LEGION-212", "LEGION-215"
+	const quietDoc = "0b6e4d2a-7c51-4f3e-8a9d-2e1f0c4b5a67"
+	h, documents, writes := newPlanWireHarness(t, map[string]dispatch.WorkflowSnapshot{
+		grandchild:      {Issue: grandchild, Project: "LEGION", Open: true},
+		quietGrandchild: {Issue: quietGrandchild, Project: "LEGION", Open: true},
+	}, "")
+	seedTree(t, h, root, parent)
+	seedTree(t, h, quietRoot, parkedParent)
+	rootArchitect := newLiveClaim(t, h, root, claim.RoleArchitect)
+	parentArchitect := newLiveClaimIn(t, h, root, parent, claim.RoleArchitect)
+	quietArchitect := newLiveClaim(t, h, quietRoot, claim.RoleArchitect)
+	for _, link := range []struct{ key, status, parent string }{
+		{parent, "in_progress", root}, {grandchild, "backlog", parent},
+		{parkedParent, "todo", quietRoot}, {quietGrandchild, "backlog", parkedParent},
+	} {
+		above := link.parent
+		documents.issues[link.key] = dispatch.Issue{Key: link.key, Status: link.status, Parent: &above}
+	}
+	for doc, issue := range map[string]string{planDoc: grandchild, quietDoc: quietGrandchild} {
+		documents.documents[doc] = issue
+		documents.approvals[doc] = dispatch.Approval{LatestVersion: 1}
+		documents.givePlan(doc, 1, dispatch.DocumentBlock{
+			ID: "work", BlockID: "54471dd0-900d-47c9-8d1b-ce4b9233a9cc", Type: plan.TaskBlockType, Text: "Do the work.",
+			Attributes: map[string]string{"role": "implementer"},
+		})
+	}
+	refusedSaying(t, registerPlan(h, rootArchitect.grant(t), grandchild, planDoc, 1), http.StatusForbidden, "ISSUE_NOT_OWNED",
+		"plan registration of "+grandchild+" belongs to the architect of "+parent+", not the architect of "+root+
+			", so nothing changed: an architect changes the tasks of its own issue and of a child that runs no architect of its own.")
+	requireNoTaskPlanWrite(t, writes)
+	for _, tc := range []struct {
+		architect  liveClaim
+		issue, doc string
+	}{
+		{architect: parentArchitect, issue: grandchild, doc: planDoc},
+		{architect: quietArchitect, issue: quietGrandchild, doc: quietDoc},
+	} {
+		if answer := registerPlan(h, tc.architect.grant(t), tc.issue, tc.doc, 1); answer.Code != http.StatusOK {
+			t.Fatalf("the architect of %s registers the plan of %s: HTTP %d %s", tc.architect.issue, tc.issue, answer.Code, answer.Body)
+		}
+		if got := requireTaskPlanWrite(t, writes); !strings.HasPrefix(got.path, "/api/v2/issues/"+tc.issue+"/plans/") || got.relayArchitect != tc.architect.session {
+			t.Fatalf("Dispatch got %s relaying %q, want the plan of %s relaying %s", got.path, got.relayArchitect, tc.issue, tc.architect.session)
+		}
+	}
+}
+
 func TestRegisterPlanRelaysDispositionOnlyForTaskForm(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"

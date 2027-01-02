@@ -9,9 +9,12 @@ package api
 // another graph, the plan is selected with no selector. Dispatch refuses the selection with 403 when an owner exists
 // and the session is not it, or when the owner is above an issue that is closed, and the daemon
 // answers that refusal of a task-plan registration with 502 DISPATCH_UNAVAILABLE, as it answers other Dispatch
-// refusals of that write. No route, request field or answer key moves;
-// TestRegisterTaskPlanRelaysTheRedeemedArchitectWithoutAnAttempt and
-// TestRegisterTaskPlanRelaysTheRedeemedArchitectSession hold it. Why: a reader of the event log can then tell which
+// refusals of that write. Before it relays the plan of an issue that it has not recorded, the daemon finds the
+// architect that owns it by the rule it applies to a recorded issue, starting at the nearest recorded issue above it
+// in Dispatch, and answers 403 ISSUE_NOT_OWNED, naming that architect's issue, when the grant is not that architect.
+// No route, request field or answer key moves; TestRegisterTaskPlanRelaysTheRedeemedArchitectWithoutAnAttempt,
+// TestRegisterTaskPlanRelaysTheRedeemedArchitectSession and TestAPlanOfAnUnrecordedIssueBelongsToTheNearestRunningArchitect
+// hold it. Why: a reader of the event log can then tell which
 // architect selected a supplied plan before its first task starts, where the daemon is the writer.
 const relaySuppliedPlanArchitectContract = 20270102050859
 
