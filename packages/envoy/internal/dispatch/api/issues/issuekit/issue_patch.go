@@ -232,12 +232,6 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 	if read.DueDate, read.DueDateProvided, err = ParseIssueDueDate(input.DueDate); err != nil {
 		return core.IssueWriteRead{}, err
 	}
-	if input.ExternalLinks != nil {
-		for i := range *input.ExternalLinks {
-			link := &(*input.ExternalLinks)[i]
-			link.Kind = lineending.ToLF(link.Kind)
-		}
-	}
 	if read.Parent != nil {
 		read.ParentKey = *read.Parent
 	}

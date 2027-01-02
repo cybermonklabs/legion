@@ -136,13 +136,10 @@ func RefuseTakenExternalLinks(ctx context.Context, q core.Queryer, key string, e
 	return nil
 }
 
-// transaction holds its id. RefuseTakenExternalLinks refused a URL another issue held before the
 func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
 	urls := make([]string, len(links))
-	kinds := make([]string, len(links))
 	for index, link := range links {
 		urls[index] = link.URL
-		kinds[index] = cmp.Or(link.Kind, "url")
 	}
 	if _, err := tx.Exec(ctx, `delete from issue_external_links where issue_key = $1`, key); err != nil {
 		return err
@@ -151,12 +148,12 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 		return nil
 	}
 	rows, err := tx.Query(ctx, `
-		insert into issue_external_links (issue_key, url, kind)
-		select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
+		insert into issue_external_links (issue_key, url)
+		select $1, link.url from unnest($2::text[]) as link(url)
 		order by link.url
 		on conflict (url) do nothing
 		returning url
-	`, key, urls, kinds)
+	`, key, urls)
 	if err != nil {
 		return err
 	}
