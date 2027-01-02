@@ -203,8 +203,8 @@ case $case in
 esac
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
 case $program in
-  omp | claude-code) ;;
-  *) unknown "only the conversations of omp and claude-code can be read, not those of $program" ;;
+  omp | claude-code | codex) ;;
+  *) unknown "only the conversations of omp, claude-code and codex can be read, not those of $program" ;;
 esac
 [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
 self_test >/dev/null || unknown "the judges do not see their own faults"
