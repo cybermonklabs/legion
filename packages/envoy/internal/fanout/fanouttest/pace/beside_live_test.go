@@ -160,7 +160,7 @@ func TestAPlayBesideServicesThatRunNamesTheOneCopyThatIsGone(t *testing.T) {
 			}
 		}
 	}
-	if err := rec.ReadHosts([]string{driversRecord(t, sets, ours)}); err != nil {
+	if err := rec.ReadHosts([]string{driversRecord(t, sets, ours, time.Millisecond, time.Time{})}); err != nil {
 		t.Fatal(err)
 	}
 	summary, err := rec.Judge(runProcesses, t.TempDir())

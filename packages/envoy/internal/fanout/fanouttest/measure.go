@@ -199,15 +199,6 @@ type Copies struct {
 	Examples     []string `json:"examples"`
 }
 
-// HostsJudged are the mailboxes' copies that the load owes, those of the time before the window too, and how
-// many of them no host got by the driver's record. Fan-out has done its part for each of these, so they are
-// named and miss no bar.
-type HostsJudged struct {
-	Copies    int64    `json:"copies"`
-	Unreached int64    `json:"unreached"`
-	Examples  []string `json:"examples,omitempty"`
-}
-
 // StopCounts is how long after a server's stop its late copies are counted apart.
 const StopCounts = 10 * time.Minute
 
@@ -259,6 +250,8 @@ type Judged struct {
 	Away             Away            `json:"away,omitzero"`
 	Lists            ListsStood      `json:"lists,omitzero"`
 	Hosts            HostsJudged     `json:"hosts,omitzero"`
+	HostTimes        *HostTimes      `json:"host_times,omitempty"`
+	Returns          *Returns        `json:"returns,omitempty"`
 	Stop             *ServerStop     `json:"server_stop,omitempty"`
 	Lost             []string        `json:"lost"`
 	Failures         []string        `json:"failures"`
@@ -275,7 +268,8 @@ type JudgedCopy struct {
 	HadAt, WrittenAt, AnsweredAt                 int64
 	Lead, Flooded, Quiet, LeftOut, Omitted, Held bool
 	BehindQuiet, unknown                         [len(BehindReadings)]bool
-	Unreached                                    bool
+	HostAt                                       int64
+	Gone                                         bool
 }
 
 func percentile(sorted []float64, share float64) float64 {
@@ -544,6 +538,7 @@ func Judge(w *Window, l *Loaded, run ReplicaRun, stored []StoredCopy, known map[
 			j.out.FailuresFromSent = append(j.out.FailuresFromSent, j.misses(o, s, true)...)
 		}
 	}
+	j.judgeHosts()
 	for _, by := range j.by {
 		all = append(all, by.stored...)
 	}
@@ -765,15 +760,6 @@ func (j *judge) judgeSessions(stored []StoredCopy, known map[string]int64) {
 				judgedCopy.Held = before == 0 || judgedCopy.WrittenAt-before > QuietAfter.Nanoseconds()
 				before = judgedCopy.WrittenAt
 			}
-			if hosts := j.terms.Hosts; hosts != nil && hosts.got != nil {
-				j.out.Hosts.Copies++
-				if judgedCopy.Unreached = !hosts.reached(c); judgedCopy.Unreached {
-					j.out.Hosts.Unreached++
-					if len(j.out.Hosts.Examples) < 20 {
-						j.out.Hosts.Examples = append(j.out.Hosts.Examples, fmt.Sprintf("the copy of %d at %d in the mailbox of %s", c.LogSeq, c.Seq, session))
-					}
-				}
-			}
 			for r, reading := range BehindReadings {
 				at := c.LogTime
 				if reading == WhenHad {
@@ -814,7 +800,7 @@ func (j *judge) judgeSessions(stored []StoredCopy, known map[string]int64) {
 				continue
 			}
 			of.Missing++
-			if seq >= j.first && (j.stop == 0 || deadline != 0 && j.stop > deadline) {
+			if (seq >= j.first || j.terms.StoresOnly) && (j.stop == 0 || deadline != 0 && j.stop > deadline) {
 				lost++
 			}
 			of.example("%s of slice %d has no copy of %d", session, slice, seq)
@@ -849,15 +835,20 @@ func (j *judge) judgeSessions(stored []StoredCopy, known map[string]int64) {
 			j.out.Named = append(j.out.Named, of)
 		}
 	}
+	held := j.out.Copies
+	if lead := j.out.Lead; j.terms.StoresOnly {
+		held.Owed, held.Stored, held.TooLate, held.Doubled = held.Owed+lead.Owed, held.Stored+lead.Stored, held.TooLate+lead.TooLate, held.Doubled+lead.Doubled
+		held.OutOfOrder, held.OtherContext, held.Unowed = held.OutOfOrder+lead.OutOfOrder, held.OtherContext+lead.OtherContext, held.Unowed+lead.Unowed
+	}
 	for _, missed := range []struct {
 		n    int64
 		what string
-	}{{lost, "were not stored"}, {j.out.Copies.TooLate, "were stored too late"}, {j.out.Copies.Doubled, "were stored twice"}, {j.out.Copies.OutOfOrder, "were stored out of order"}, {j.out.Copies.OtherContext, "were stored under another session's rights"}} {
+	}{{lost, "were not stored"}, {held.TooLate, "were stored too late"}, {held.Doubled, "were stored twice"}, {held.OutOfOrder, "were stored out of order"}, {held.OtherContext, "were stored under another session's rights"}} {
 		if missed.n > 0 {
-			j.out.Lost = append(j.out.Lost, fmt.Sprintf("%d of %d copies %s", missed.n, j.out.Copies.Owed, missed.what))
+			j.out.Lost = append(j.out.Lost, fmt.Sprintf("%d of %d copies %s", missed.n, held.Owed, missed.what))
 		}
 	}
-	if held := j.out.Copies; held.Unowed > 0 {
+	if held.Unowed > 0 {
 		j.out.Lost = append(j.out.Lost, fmt.Sprintf("%d of %d stored copies are owed to nobody", held.Unowed, held.Stored+held.Doubled+held.Unowed))
 	}
 }

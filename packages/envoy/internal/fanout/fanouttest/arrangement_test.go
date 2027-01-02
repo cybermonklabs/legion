@@ -86,8 +86,8 @@ func TestTheBusiestHourIsHeldToItsTimesAndTheHoursBeforeTheReturnSayWhyTheyAreNo
 		if err != nil {
 			t.Fatal(err)
 		}
-		if a.From != 20*time.Hour || a.Span != c.span || a.Sets != 10 || !a.Paced || a.Faults || !a.NoConditions || a.Bars != c.bars || (a.NoTimeBar != "") != c.away || a.Away != c.away {
-			t.Errorf("%s is %+v; want %s from 20:00 in ten sets at the day's pace, without the fault's events, with the bars %q, and with its sessions away and a reason for no time bar: %v", c.name, a, c.span, c.bars, c.away)
+		if a.From != 20*time.Hour || a.Span != c.span || a.Sets != 10 || !a.Paced || a.Faults || !a.NoConditions || a.Bars != c.bars || (a.NoTimeBar != "") != c.away || a.Away != c.away || a.JudgeQuiet == c.away {
+			t.Errorf("%s is %+v; want %s from 20:00 in ten sets at the day's pace, without the fault's events, with the bars %q, and with its sessions away, a reason for no time bar and its quiet copies not judged: %v", c.name, a, c.span, c.bars, c.away)
 		}
 	}
 }

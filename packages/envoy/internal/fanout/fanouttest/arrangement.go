@@ -75,7 +75,7 @@ var Arrangements = []Arrangement{
 	{Name: Smoke, Span: time.Minute, Sets: 1, Faults: true},
 	{Name: "busiest-15m", From: 3*time.Hour + 30*time.Minute, Span: 15 * time.Minute, Lead: lead, Sets: 10, Paced: true, ReadBar: SustainedMessagesASecond, Bars: CopyBars, NoConditions: true},
 	{Name: "busiest-15m-one-set", From: 3*time.Hour + 30*time.Minute, Span: 15 * time.Minute, Lead: lead, Sets: 1, Paced: true, Bars: CopyBars, NoConditions: true, JudgeQuiet: true, OldBlocks: true},
-	{Name: "busiest-1h", From: 20 * time.Hour, Span: time.Hour, Lead: lead, Sets: 10, Paced: true, Bars: CopyBars, NoConditions: true},
+	{Name: "busiest-1h", From: 20 * time.Hour, Span: time.Hour, Lead: lead, Sets: 10, Paced: true, Bars: CopyBars, NoConditions: true, JudgeQuiet: true},
 	{Name: "before-return-4h", From: 20 * time.Hour, Span: 4 * time.Hour, Lead: lead, Sets: 10, Paced: true, NoConditions: true, Away: true, NoTimeBar: "fan-out is stopped on purpose in its last hour, so the copies of that hour come late"},
 	{Name: "busiest-2m", From: 6*time.Hour + 12*time.Minute, Span: 2 * time.Minute, Lead: lead, Sets: 16, Paced: true, ReadBar: BusiestMessagesASecond, Bars: CopyBars, NoConditions: true},
 	{Name: "burst", From: 23*time.Hour + 19*time.Minute + 15*time.Second, Span: 2 * time.Minute, Lead: lead, Sets: 10, Faults: true, Paced: true, Bars: BurstBars, NoConditions: true},

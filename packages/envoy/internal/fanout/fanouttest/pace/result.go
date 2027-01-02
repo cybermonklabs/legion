@@ -356,10 +356,18 @@ func (r *Result) settleStores() {
 		"when fan-out read a message, and so its bar of messages a second",
 		"fan-out's places, its rows and what it held as quiet or marked behind",
 		"how long fan-out's writes took",
-		"the servers' settings, leads, disks and CPU, and the CPU of this machine",
+		"the servers' settings, leads and disks, and the CPU of this machine",
+		"the check's other bar, which whoever runs it measures: the servers' processor time and memory, each at most at 60%",
 	}
 	if r.Arrangement.NoTimeBar != "" {
-		r.NotMeasured = append(r.NotMeasured, fmt.Sprintf("whether a copy came within %s or at any other time, since %s", fanouttest.CopyWithin, r.Arrangement.NoTimeBar))
+		r.NotMeasured = append(r.NotMeasured, fmt.Sprintf("whether a copy was in its mailbox within %s or at any other time, since %s", fanouttest.CopyWithin, r.Arrangement.NoTimeBar))
+	}
+	switch {
+	case r.Arrangement.Short || j.HostTimes != nil || j.Returns != nil:
+	case r.Arrangement.Away:
+		r.NotMeasured = append(r.NotMeasured, "when a session had all its mail after its return, since no driver's record was given")
+	default:
+		r.NotMeasured = append(r.NotMeasured, fmt.Sprintf("when a message was at its session's host, since no driver's record was given: the %s end at the mailbox", fanouttest.CopyWithin))
 	}
 	if r.Load.Failed != "" {
 		r.Failures = append(r.Failures, r.Load.Failed)
@@ -376,7 +384,30 @@ func (r *Result) settleStores() {
 	if unknown := j.Copies.NoContext + j.Lead.NoContext; unknown > 0 {
 		r.NoResult = append(r.NoResult, fmt.Sprintf("no driver's record says with which rights the sessions of %d copies signed in: judge the record again beside it", unknown))
 	}
+	if why := r.noHostTimes(); why != "" && !slices.Contains(r.NoResult, why) {
+		r.NoResult = append(r.NoResult, why)
+	}
 }
+
+// noHostTimes says why the times at the hosts give no result, and nothing where they do or where none were asked for.
+func (r *Result) noHostTimes() string {
+	j := r.Judged
+	switch {
+	case j.HostTimes == nil && j.Returns == nil:
+		return ""
+	case r.Servers.lacksClocks():
+		return noClocks
+	case j.Hosts.OtherClock:
+		return fmt.Sprintf("a host had a copy %.0f ms before its mailbox stored it, and the clocks of the servers and of the machine of pace play can differ by only %.0f ms: the driver ran by another clock", -1e3*j.Hosts.Soonest, 1e3*r.Servers.ClocksApart)
+	case j.HostTimes != nil && j.HostTimes.Copies == 0:
+		return "by the driver's record no session was there for any of the window's copies"
+	case j.Returns != nil && j.Returns.Sessions == 0:
+		return "by the driver's record no session for which mail waited came back"
+	}
+	return ""
+}
+
+const noClocks = "the record lacks how far the machines' clocks differed"
 
 func (r *Result) settled() error {
 	switch {
@@ -464,7 +495,7 @@ func (r *Result) shownNothing() []string {
 	case r.Servers.ClocksApart > fanouttest.ClocksWithin.Seconds():
 		none("the machines' clocks can have differed by %.0f ms, over %s", 1e3*r.Servers.ClocksApart, fanouttest.ClocksWithin)
 	case r.Servers.lacksClocks():
-		none("the record lacks how far the machines' clocks differed")
+		none("%s", noClocks)
 	}
 	if moved := r.Servers.Leads.moved(); moved != "" {
 		none("%s", moved)
@@ -604,7 +635,11 @@ func Summarize(r Result) string {
 		line("SHORT PLAY of %s: NO TRIAL AND NO RUN. It judges nothing and never passes. It shows only that a run with these arguments starts, and that its record can be read.", a.Span)
 	}
 	if a.NoTimeBar != "" {
-		line("NO TIME BAR: this says nothing of the %s within which a copy has to come, nor of any other time, since %s. It says whether each copy came, once and under its session's rights.", fanouttest.CopyWithin, a.NoTimeBar)
+		after := "nor of any other time"
+		if j.Returns != nil {
+			after = "only of the time that each session took after its return"
+		}
+		line("NO TIME BAR: this says nothing of the %s within which a copy has to come, %s, since %s. It says whether each copy came, once and under its session's rights.", fanouttest.CopyWithin, after, a.NoTimeBar)
 	}
 	if a.Away {
 		away := r.Judged.Away
@@ -822,6 +857,37 @@ func (r *Result) copiesSummary(line func(string, ...any)) {
 	}
 }
 
+func (r *Result) hostsSummary(line func(string, ...any)) {
+	j, unknown := r.Judged, r.noHostTimes()
+	if h := j.Hosts; h.Unreached > 0 {
+		line("IN A MAILBOX AND NEVER AT THEIR HOST, by the driver's record: %d of %d copies. Of these, %d are excused, since their session had ended by the day's lists, or had left and did not come back. unreached.tsv.gz names all", h.Unreached, h.Copies, h.Gone)
+	} else if h.Copies > 0 {
+		line("each of %d copies reached its host, by the driver's record", h.Copies)
+	}
+	if t := j.HostTimes; t != nil {
+		if unknown != "" {
+			line("FROM THE LOG TO THE HOST: NO RESULT, since %s", unknown)
+		} else {
+			line("FROM THE LOG TO THE HOST: %d of %d copies, %.2f%%, were at their host within %s of when the log stored their messages (median %.3f s, p99 %.3f s, most %.3f s, without the %d that never came), for %d sessions that were there", t.Copies-t.Late, t.Copies, 100*(1-t.Share()), fanouttest.CopyWithin, t.Median, t.P99, t.Most, t.Never, t.Sessions)
+		}
+		line("  not in it: %d copies whose session was not signed in, or ended within %s, and %d whose session still got mail from before its sign-in", t.NotThere, fanouttest.CopyWithin, t.Behind)
+	}
+	if b := j.Returns; b != nil {
+		if unknown != "" {
+			line("AFTER THE RETURN: NO RESULT, since %s", unknown)
+		} else {
+			line("AFTER THE RETURN: %d of %d sessions did not have all their mail within %s of their return, or of fan-out's last copy for them where that came later (median %.1f s, longest %.1f s, without the %d that never had all)", b.Late, b.Sessions, fanouttest.ReturnWithin, b.Median, b.Most, b.Never)
+			for _, example := range b.Examples {
+				line("  %s", example)
+			}
+		}
+		line("  not in it: %d sessions for which mail waited and which did not come back", b.NotBack)
+	}
+	if j.HostTimes != nil || j.Returns != nil {
+		line("  these times begin by a server's clock and end by the driver's. They are not corrected: D counts against them. It holds for the driver only where that ran on the machine of pace play, which the record does not show")
+	}
+}
+
 func (r *Result) storesSummary(line func(string, ...any)) {
 	j := r.Judged
 	line("PLAYED BESIDE SERVICES THAT RAN ALREADY, and judged by the log and the mailboxes alone. NOT MEASURED: %s", strings.Join(r.NotMeasured, "; "))
@@ -838,11 +904,7 @@ func (r *Result) storesSummary(line func(string, ...any)) {
 	if l := j.Lists; l.Changes > 0 {
 		line("the day's %d list changes count from where the read service's entries stand in the log, the latest %.3f s after its time: only for that %d copies are owed and %d are not; %d changes have no entry, and count from their time", l.Changes, l.LatestSeconds, l.Gained, l.Dropped, l.Absent)
 	}
-	if j.Hosts.Unreached > 0 {
-		line("IN A MAILBOX AND NEVER AT THEIR HOST, by the driver's record: %d of %d copies, all in unreached.tsv.gz", j.Hosts.Unreached, j.Hosts.Copies)
-	} else if j.Hosts.Copies > 0 {
-		line("each of %d copies reached its host, by the driver's record", j.Hosts.Copies)
-	}
+	r.hostsSummary(line)
 	for _, example := range slices.Concat(j.Copies.Examples, j.Lead.Examples, j.Hosts.Examples) {
 		line("  %s", example)
 	}
