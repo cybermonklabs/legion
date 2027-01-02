@@ -81,6 +81,9 @@ type comparedHead struct {
 	unread      error
 }
 
+// runCICompare compares the record of every open pull request's head with GitHub. With no
+// natsClient, as where NATS is not configured or does not connect, its App holds cannot watch the
+// hold, so its App calls go out blind: one at a time, and the first refusal holds the process.
 func runCICompare(ctx context.Context, databaseURL string, app *auth.AppConfig, gitHubAPIBase string, natsClient *bus.Client, hook string,
 	out, errOut io.Writer, clk clock.Clock, network http.RoundTripper) int {
 	database, err := store.Open(ctx, databaseURL)
@@ -94,7 +97,7 @@ func runCICompare(ctx context.Context, databaseURL string, app *auth.AppConfig, 
 	counter.SetRecorder(func(githubrate.Call) { calls.Add(1) })
 	limits := ratelimit.New(database.Pool)
 	holds := newCompareAppHolds(natsClient, limits, hook)
-	holds.watch(ctx)
+	holds.watchFirst(ctx)
 	github, err := newCompareClient(app, gitHubAPIBase, limits, holds.read, counter, network)
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-backfill: %v\n", err)

@@ -11,6 +11,13 @@ body: |-
   calls hold for each App limit that the listener's webhook redelivery sweep still owes Dispatch,
   as Dispatch's own App calls do; it records and clears no such limit, and its one write is the
   redelivery bucket's probe of the NATS server's clock, which a carry makes to measure a limit's age.
+  Before its first App call it waits, at most 12 seconds, until its watch of the redelivery hold has
+  read the hold once, or has found no bucket or no connection; if the watch has not read the hold
+  by then, its App calls go out one at a time until it has. It also runs where NATS is not
+  configured or does not connect. Then its App calls go out one at a time, and the first one that
+  GitHub refuses holds the rest. An App limit that the listener's sweep still owes Dispatch does
+  not hold these calls, so such a run can send Dispatch's App one request that GitHub refuses, and
+  the App calls that GitHub answers, which the limit would have held.
 time: 2027-01-01T07:00:00Z
 custom:
   Issue: ci-backfill-compare

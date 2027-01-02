@@ -277,6 +277,13 @@ a fact with no such time counts as before.
 It writes nothing to the database or to GitHub.
 It connects to NATS as the server does: its App calls hold for each App limit that the listener's [webhook redelivery](/legion/dispatch/server/webhook-redelivery/) sweep still owes Dispatch, as Dispatch's own App calls do.
 It records and clears no such limit; its one write to NATS is the redelivery bucket's probe of the NATS server's clock, which a carry makes to measure a limit's age.
+Before its first App call it waits, at most 12 seconds, until its watch of the redelivery hold has read the hold once, or has found no bucket or no connection.
+If the watch has not read the hold by then, its App calls go out one at a time until it has.
+It also runs where NATS is not configured or does not connect, as it did before it connected to NATS.
+It then prints `ci-backfill: <error>; the comparison's App calls go out one at a time, with no watch of the webhook redelivery hold`, and compares against the database and GitHub.
+Its App calls then go out one at a time, and the first one that GitHub refuses holds the rest.
+The limit of that: an App limit that the listener's sweep still owes Dispatch does not hold these App calls.
+So a run can send Dispatch's App one request that GitHub refuses, and the App calls that GitHub answers, which the limit would have held.
 It takes no other flag, needs no activation, and starts as a Job as [Starting a run](#starting-a-run) says.
 
 It takes the head of every open pull request, whole or not, in every repository that Dispatch stores one of.

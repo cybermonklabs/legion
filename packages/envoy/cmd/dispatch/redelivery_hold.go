@@ -221,6 +221,9 @@ type listenerAppHolds struct {
 	// sightings keeps when a carry in this process first read each App limit the hold owes
 	// (redeliver.Sightings), which the server's carry shares where the process runs one.
 	sightings *redeliver.Sightings
+	// first, where set, is called when a beat first confirms the watch current and at the end of
+	// each watch (watchFirst); nil where nothing waits for the watch's first pass.
+	first func()
 	// applies counts the revisions of the hold the watch has applied (apply), each after its carry,
 	// so an admission that read the ends before one reads the rate limits again before its trip
 	// goes out (ledgerHeld).
@@ -646,6 +649,10 @@ const (
 	// holdWatchCarryBound bounds the carry the watch makes for one revision of the hold: its read of
 	// the hold, its probe of the NATS server's clock, its records and its clear.
 	holdWatchCarryBound = 10 * time.Second
+	// holdWatchFirst is how long watchFirst waits at most for the watch's first pass: a carry of
+	// the hold's first values within holdWatchCarryBound, then a beat's ask within
+	// githubapp.AppHoldsTimeout.
+	holdWatchFirst = holdWatchCarryBound + githubapp.AppHoldsTimeout
 )
 
 // beatAnswer is what a beat of the watch found (listenerAppHolds.beat): sent, when it asked, on
@@ -702,6 +709,29 @@ func (h *listenerAppHolds) watch(ctx context.Context) {
 	}
 }
 
+// watchFirst starts the watch of the hold (watch) and waits, at most holdWatchFirst and as long as
+// ctx allows, until a beat first confirms the watch current or the first watch ends, as with no
+// bucket or no connection. So a process that makes its first App call after it does not send
+// that call blind while the watch is still carrying a limit the hold owes. The wait sends GitHub
+// nothing. Where the watch confirms nothing within holdWatchFirst, the process's App calls go out
+// blind, one at a time, until it does. With no NATS client it waits for nothing.
+func (h *listenerAppHolds) watchFirst(ctx context.Context) {
+	if h.open == nil {
+		return
+	}
+	passed := make(chan struct{})
+	var once sync.Once
+	h.first = func() { once.Do(func() { close(passed) }) }
+	h.watch(ctx)
+	wait := time.NewTimer(holdWatchFirst)
+	defer wait.Stop()
+	select {
+	case <-passed:
+	case <-wait.C:
+	case <-ctx.Done():
+	}
+}
+
 // watchHold watches the hold until ctx ends (watchOnce), and watches it again after each watch
 // ends: holdWatchRetry after a watch that was current, twice the last wait after one that was not,
 // up to holdCarryInterval, and holdCarryInterval where no bucket is there. Between, the watch is
@@ -710,6 +740,9 @@ func (h *listenerAppHolds) watchHold(ctx context.Context) {
 	failing := false
 	retry := holdWatchRetry
 	recovered := func() {
+		if h.first != nil {
+			h.first()
+		}
 		retry = holdWatchRetry
 		if failing {
 			failing = false
@@ -722,6 +755,9 @@ func (h *listenerAppHolds) watchHold(ctx context.Context) {
 		h.applied, h.due, h.unread = 0, 0, false
 		h.lapseLocked()
 		h.view.Unlock()
+		if h.first != nil {
+			h.first()
+		}
 		if ctx.Err() != nil {
 			return
 		}
