@@ -77,6 +77,7 @@ go_library(
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/goingapi",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/conversationnodes",
         "//packages/envoy/internal/dispatch/legion",
