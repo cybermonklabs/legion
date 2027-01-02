@@ -213,15 +213,15 @@ func (c *core) writeMark(w markWrite) {
 }
 
 // SetAsideCauses are the causes for which a slice sets a session aside, so that the pass over the old log gives the
-// session its mail until it has caught up. Each names what the session's oldest open copy waited for.
-var SetAsideCauses = []string{windowFull, mailboxRefuses, copyUnclear, rightsUnreadable, connectionsChanged}
+// session its mail until it has caught up. Each names what made the slice do so, and the session's oldest open copy can
+// wait for something else.
+var SetAsideCauses = []string{windowFull, mailboxRefuses, copyUnclear, rightsUnreadable}
 
 const (
-	windowFull         = "window_full"
-	mailboxRefuses     = "mailbox_refuses"
-	copyUnclear        = "copy_unclear"
-	rightsUnreadable   = "rights_unreadable"
-	connectionsChanged = "connections_changed"
+	windowFull       = "window_full"
+	mailboxRefuses   = "mailbox_refuses"
+	copyUnclear      = "copy_unclear"
+	rightsUnreadable = "rights_unreadable"
 )
 
 func reasonOf(cause string) string {
