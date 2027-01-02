@@ -319,8 +319,16 @@ func (r *runner) holdsBack(key string) bool {
 func (r *runner) forwardSaved(ctx context.Context, waits bool) (left bool) {
 	requests, all := r.savedRequests()
 	left = !all
-	for _, request := range requests {
+	for i, request := range requests {
 		if request.wait() != waits || request.kept || request.earlier || request.over != "" {
+			continue
+		}
+		newer := func(later savedRequest) bool {
+			return later.report() && later.unsent() && later.issue == request.issue &&
+				later.attempt == request.attempt && later.launch == request.launch
+		}
+		if request.report() && slices.ContainsFunc(requests[i+1:], newer) {
+			left = true
 			continue
 		}
 		if _, err := r.forward(ctx, request); err != nil {
@@ -443,10 +451,10 @@ func (r *runner) dropSaved() {
 		launch = r.left
 	}
 	requests, _ := r.savedRequests()
-	counts := counted(requests)
-	counts[""] = len(counts) > 0
-	for _, request := range requests {
-		stays := (request.wait() || request.countsNot()) && !counts[request.attempt] &&
+	anyCounts := slices.ContainsFunc(requests, savedRequest.counting)
+	for i, request := range requests {
+		covered := corrected(requests, i) || request.attempt == "" && anyCounts
+		stays := (request.wait() || request.countsNot()) && !covered &&
 			(launch.Attempt == "" || request.attempt == "" || launch.Attempt == request.attempt)
 		settled := request.answered || request.over != ""
 		if stays || request.of(launch) || !request.earlier && (!settled || !r.journal.Given(request.key)) {
