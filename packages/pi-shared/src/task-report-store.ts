@@ -454,18 +454,7 @@ export class TaskReportStore {
           answer.message ===
             "RUN_REPORT_CONFLICT: this submission already holds different report facts"
         ) {
-          // A report that a different one replaced keeps no key once Dispatch refused it for good: a
-          // call with it again answers the same conflict and leaves its replacement pending.
-          if (settled === 0 && !this.#isPending(report)) {
-            this.#refuseReplaced(report, savedReport.caller_input ?? "");
-          } else {
-            withStore(this.#file, (store) =>
-              store.run("DELETE FROM pending_reports WHERE identity = ? AND submission = ?", [
-                identity,
-                saved,
-              ])
-            );
-          }
+          this.#endConflict(report, savedReport.caller_input ?? "");
           this.#notifyPendingChange();
           if (!agentWaits) await tellAgent?.(REPORT_CONFLICT.error);
           return REPORT_CONFLICT;
@@ -623,16 +612,25 @@ export class TaskReportStore {
     }
   }
 
-  // refuseReplaced keeps a replaced report that Dispatch refused for good as a refusal of its caller
-  // input, where it is still among the replaced reports.
-  #refuseReplaced(report: SavedReport, callerInput: string): void {
+  // endConflict ends a report that Dispatch refused for good because the launch holds a different
+  // report. A pending report goes. A report that a different one replaced keeps no key: it becomes a
+  // refusal of its caller input, so a call with it again gets the same answer and leaves its
+  // replacement pending. One transaction reads where the report stands and moves it.
+  #endConflict(report: SavedReport, callerInput: string): void {
+    if (report.settled !== 0) return;
     withStore(this.#file, (store) => {
-      const refuse = store.transaction(() => {
-        const removed = store.run(
-          "DELETE FROM replaced_reports WHERE identity = ? AND submission = ?",
-          [report.identity, report.submission]
-        );
-        if (removed.changes > 0) {
+      const end = store.transaction(() => {
+        const mark = [report.identity, report.submission];
+        if (
+          store.run("DELETE FROM pending_reports WHERE identity = ? AND submission = ?", mark)
+            .changes > 0
+        ) {
+          return;
+        }
+        if (
+          store.run("DELETE FROM replaced_reports WHERE identity = ? AND submission = ?", mark)
+            .changes > 0
+        ) {
           store.run("INSERT OR IGNORE INTO refused_reports VALUES (?, ?, ?)", [
             report.identity,
             callerInput,
@@ -640,7 +638,7 @@ export class TaskReportStore {
           ]);
         }
       });
-      refuse.immediate();
+      end.immediate();
     });
   }
 

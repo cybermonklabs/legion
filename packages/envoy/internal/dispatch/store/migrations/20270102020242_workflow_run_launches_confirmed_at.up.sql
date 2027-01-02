@@ -6,14 +6,17 @@
 -- confirmed before this column, and for one that an import brought: those are read in the order of
 -- their attempts, before each launch with a time.
 --
--- Additive: the release before names its columns of workflow_run_launches, and a launch that it
--- confirms keeps a null time. A nullable column with no default is a catalog change that rewrites no
--- row.
+-- Additive: the release before names its columns of workflow_run_launches. The default gives a
+-- launch that it confirms during a rolling release its time too, so such a launch does not count
+-- before the launches that the new release confirmed earlier; an import names a null time. The
+-- column is added with no default and the default is set after, so neither statement rewrites a
+-- row: the rows that stand keep a null time.
 --
 -- Locks: ACCESS EXCLUSIVE on workflow_run_launches, which each launch confirmation writes.
 set local lock_timeout = '3s';
 
 alter table public.workflow_run_launches add column confirmed_at timestamptz;
+alter table public.workflow_run_launches alter column confirmed_at set default clock_timestamp();
 
 do $$
 begin
