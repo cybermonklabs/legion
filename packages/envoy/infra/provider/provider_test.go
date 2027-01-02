@@ -590,10 +590,12 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.True(t, strings.HasPrefix(bucket.Ref, "#/types/"))
 	bucketType, ok := s.Types[strings.TrimPrefix(bucket.Ref, "#/types/")]
 	require.True(t, ok, "the schema resolves the bucket operator input")
-	require.NotEmpty(t, bucketType.Required, "the bucket operator needs a Secret reference")
-	for _, field := range bucketType.Required {
-		require.Equal(t, "string", bucketType.Properties[field].Type, field)
-		require.False(t, bucketType.Properties[field].Secret, "%s identifies the Kubernetes Secret or its key", field)
+	require.Empty(t, bucketType.Required, "the Job signs in with its ServiceAccount's projected token and needs no Secret reference")
+	require.ElementsMatch(t, []string{"seedSecretName", "seedSecretKey"}, slices.Collect(maps.Keys(bucketType.Properties)),
+		"the removed seed fields stay in the schema, so a program that sets them is refused by name")
+	for name, field := range bucketType.Properties {
+		require.Equal(t, "string", field.Type, name)
+		require.False(t, field.Secret, name)
 	}
 	for name, in := range hub.InputProperties {
 		require.Equal(t, name == "kubeconfig" || name == "tailnetAuthKey", in.Secret, "%s: kubeconfig and tailnetAuthKey are the only secret inputs", name)
@@ -698,10 +700,10 @@ func TestSchemaServesTheEventStoreComponent(t *testing.T) {
 	require.True(t, store.IsComponent)
 	require.ElementsMatch(t, []string{
 		"kubeconfig", "namespace", "name", "image", "readerImage", "diskSizeGb", "storageClassName", "cpu", "memory",
-		"natsUrls", "natsSeedSecretName", "natsSeedSecretKey", "clientNamespaces", "replicas", "backup",
+		"natsUrls", "natsAudience", "natsSeedSecretName", "natsSeedSecretKey", "clientNamespaces", "replicas", "backup",
 	}, slices.Collect(maps.Keys(store.InputProperties)))
 	require.ElementsMatch(t, []string{
-		"kubeconfig", "namespace", "image", "readerImage", "natsUrls", "natsSeedSecretName", "natsSeedSecretKey", "clientNamespaces",
+		"kubeconfig", "namespace", "image", "readerImage", "natsUrls", "natsAudience", "clientNamespaces",
 	}, store.RequiredInputs)
 	for name, in := range store.InputProperties {
 		require.Equal(t, name == "kubeconfig", in.Secret, "only kubeconfig is a secret input, not %s", name)
@@ -718,7 +720,7 @@ func TestSchemaServesTheEventStoreComponent(t *testing.T) {
 
 	outputs := []string{
 		"namespace", "httpUrl", "nativeAddress", "schemaUser", "schemaPassword", "readerUser", "readerPassword",
-		"dispatchReaderUser", "dispatchReaderPassword", "backupBucket", "backupPrefix",
+		"dispatchReaderUser", "dispatchReaderPassword", "backupBucket", "backupPrefix", "readerServiceAccount",
 	}
 	require.ElementsMatch(t, outputs, slices.Collect(maps.Keys(store.Properties)))
 	require.ElementsMatch(t, outputs, store.Required)
