@@ -816,13 +816,14 @@ func TestRecordLandingDepartureKeepsItsLogLine(t *testing.T) {
 func TestObserveCancelsStoresNoLostWorkOfAStagingWithItsVerdict(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		verdict bool
-		works   []string
+		name     string
+		verdict  bool
+		works    []string
+		unlisted bool
 	}{
-		{"a bound run no longer listed after a passing verdict", true, []string{"start"}},
-		{"a cancelled job after a passing verdict", true, []string{"shard (x86-64-3)"}},
-		{"control: a bound run no longer listed with no verdict", false, []string{"start"}},
+		{"a bound run no longer listed after a passing verdict", true, []string{"start"}, true},
+		{"a cancelled job after a passing verdict", true, []string{"shard (x86-64-3)"}, false},
+		{"control: a bound run no longer listed with no verdict", false, []string{"start"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -835,7 +836,7 @@ func TestObserveCancelsStoresNoLostWorkOfAStagingWithItsVerdict(t *testing.T) {
 					t.Fatalf("UNKNOWN: the passed staging is not in flight to land, so the row tests nothing: %+v %v %v", got, active, err)
 				}
 			}
-			_, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 101, tc.works, []int{}, mergebot.PushOutsideCancel, false)
+			_, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 101, tc.works, []int{}, mergebot.PushOutsideCancel, tc.unlisted)
 			var stored int
 			if scanErr := p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_cancels where repo=$1 and staging=$2`, g.Repo, g.ID).Scan(&stored); scanErr != nil {
 				t.Fatal(scanErr)
