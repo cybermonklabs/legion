@@ -21,7 +21,7 @@ import (
 const nativeTag = "envoy-layout-native"
 
 func everyOccupant() []natslayout.Occupant {
-	occupants := []natslayout.Occupant{sessionOccupant, clickHouseOccupant}
+	occupants := []natslayout.Occupant{sessionOccupant, clickHouseOccupant, programOccupant}
 	for _, kind := range config.NATSServiceKinds() {
 		for _, user := range (config.NATSService{Kind: kind}).Users() {
 			occupants = append(occupants, natslayout.Occupant{Kind: string(kind), User: user})

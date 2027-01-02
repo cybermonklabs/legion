@@ -3,7 +3,6 @@ package cipherfake_test
 import (
 	"crypto/ecdsa"
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -147,13 +146,12 @@ func (b *brokerHalf) login(t *testing.T, person string, scopes ...string) login 
 func (b *brokerHalf) overdueLogin(t *testing.T) login {
 	t.Helper()
 	code := strings.ToUpper(rand.Text()[:4] + "-" + rand.Text()[:4])
-	recordID, _ := b.broker.ExpiredMachineLogin(t, "box.example", code)
-	return login{recordID: recordID, code: code}
+	return login{recordID: b.broker.ExpiredMachineLogin(t, "box.example", code), code: code}
 }
 
 func (b *brokerHalf) box(t *testing.T, person string) login {
 	t.Helper()
-	recordID, code, _ := b.broker.OpenBoxApprove(t, person, boxMachine)
+	recordID, code := b.broker.OpenBoxApprove(t, person, boxMachine)
 	return login{recordID: recordID, code: code}
 }
 
@@ -239,12 +237,6 @@ func (b *fakeHalf) base() server { return b.at }
 
 func (b *fakeHalf) trades() server { return b.at }
 
-func newRecordID() string {
-	id := make([]byte, 32)
-	_, _ = rand.Read(id)
-	return hex.EncodeToString(id)
-}
-
 func (b *fakeHalf) secret(_ *testing.T, overdue bool) string {
 	return b.ask(owner, "DEEL_API_KEY", overdue)
 }
@@ -254,15 +246,12 @@ func (b *fakeHalf) everybodys(*testing.T) string {
 }
 
 func (b *fakeHalf) ask(approver, name string, overdue bool) string {
-	now := time.Now()
-	row := cipherfake.PendingRow{Approver: approver, PendingEntry: cipherwire.PendingEntry{
-		RecordID: newRecordID(), Kind: "agent_secret", Identifiers: []string{name}, RequestedAt: now, ExpiresAt: now.Add(time.Hour),
-		Reason: "to deploy",
-	}}
-	row.ApproveURL = b.at.url + "/approve/" + row.RecordID
+	expiresAt := time.Now().Add(time.Hour)
 	if overdue {
-		row.ExpiresAt = now.Add(-time.Hour)
+		expiresAt = time.Now().Add(-time.Hour)
 	}
+	row := cipherfake.NewSecretRequest(b.at.url, approver, name, expiresAt)
+	row.Reason = "to deploy"
 	b.pending = append(b.pending, row)
 	b.SetPending(b.pending...)
 	return row.RecordID
@@ -279,51 +268,28 @@ func (b *fakeHalf) grant(*testing.T) string {
 	return row.GrantID
 }
 
-func (b *fakeHalf) add(record cipherwire.RecordResponse, signInID string) login {
-	record.RecordID, record.State, record.RequestedAt = newRecordID(), "pending", time.Now()
-	added := cipherfake.MachineLogin{Code: rand.Text()[:4] + "-" + rand.Text()[:4], Record: record, SignInID: signInID}
-	b.machineLogins = append(b.machineLogins, added)
+func (b *fakeHalf) add(asked cipherfake.MachineLogin) login {
+	b.machineLogins = append(b.machineLogins, asked)
 	b.SetMachineLogins(b.machineLogins...)
-	return login{recordID: record.RecordID, code: added.Code}
-}
-
-func machineLogin(person string, expiresAt time.Time) cipherwire.RecordResponse {
-	lifetime := 7 * 24 * 60 * 60
-	return cipherwire.RecordResponse{
-		Kind: "launcher_credential", Approver: person, Identifiers: []string{"box.example"}, LifetimeSeconds: &lifetime,
-		RulesVersion: "rules", ExpiresAt: expiresAt,
-	}
+	return login{recordID: asked.Record.RecordID, code: asked.Code}
 }
 
 func (b *fakeHalf) login(_ *testing.T, person string, scopes ...string) login {
-	record := machineLogin(person, time.Now().Add(time.Hour))
-	if len(scopes) > 0 {
-		record.DispatchScopes = &scopes
-	}
-	added := b.add(record, "")
-	b.pending = append(b.pending, cipherfake.PendingRow{Approver: person, PendingEntry: cipherwire.PendingEntry{
-		RecordID: added.recordID, Kind: record.Kind, Identifiers: record.Identifiers, RequestedAt: time.Now(), ExpiresAt: record.ExpiresAt,
-		DispatchScopes: record.DispatchScopes,
-	}})
+	asked := cipherfake.NewMachineLogin(person, "box.example", time.Now().Add(time.Hour), scopes...)
+	b.pending = append(b.pending, cipherfake.InboxRows(asked)...)
 	b.SetPending(b.pending...)
-	return added
+	return b.add(asked)
 }
 
 func (b *fakeHalf) overdueLogin(*testing.T) login {
-	return b.add(machineLogin(owner, time.Now().Add(-time.Hour)), "")
+	return b.add(cipherfake.NewMachineLogin(owner, "box.example", time.Now().Add(-time.Hour)))
 }
 
 func (b *fakeHalf) box(t *testing.T, person string) login {
-	jkt, machine := thumbprint(t, newKey(t)), boxMachine
-	signIn := cipherfake.SignInRow{Person: person, PersonSignInResp: cipherwire.PersonSignInResp{
-		SignInID: uuid.NewString(), Machine: machine, Thumbprint: jkt, CreatedAt: time.Now(), LastUsedAt: time.Now(),
-	}}
+	signIn, request := cipherfake.NewBox(person, boxMachine, thumbprint(t, newKey(t)), time.Now().Add(time.Hour))
 	b.signIns = append(b.signIns, signIn)
 	b.SetSignIns(b.signIns...)
-	return b.add(cipherwire.RecordResponse{
-		Kind: cipherwire.KindPersonSignInApprove, Approver: person, MachineAccount: &machine, Thumbprint: &jkt, Identifiers: []string{},
-		ExpiresAt: time.Now().Add(time.Hour),
-	}, signIn.SignInID)
+	return b.add(request)
 }
 
 func (b *fakeHalf) serviceLogin(*testing.T) string {

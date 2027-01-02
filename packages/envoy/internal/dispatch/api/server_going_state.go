@@ -16,7 +16,7 @@ func (mux servedMux) Handle(pattern string, handler http.Handler) {
 	mux.RouteMux.Handle(pattern, handler)
 	method, path, _ := strings.Cut(pattern, " ")
 	if method == http.MethodGet && apigoing.GoingAgentReadRoute(path) {
-		mux.agentReads.Handle(pattern, apigoing.AgentRead(path, handler))
+		mux.agentReads.Handle(pattern, handler)
 	}
 	if apigoing.GoingWriteRoute(method, path) {
 		mux.goingWrites.Handle(pattern, handler)

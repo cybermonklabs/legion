@@ -997,10 +997,10 @@ describe("a topic that one process leaves and the other one is asked for", () =>
 
   test.each([
     ["before the first stays", 0, true],
-    ["between the two ends", 1, false],
+    ["between the two stays", 1, true],
     ["after the second ends", 2, false],
   ] as const)(
-    "counts from the first of two follows since the unsubscribe, which both came while its process read the saved list, so at the next start a topic with a removal from %s",
+    "has the time of the last of two follows since the unsubscribe, which both came while its process read the saved list, so at the next start a topic with a removal from %s",
     async (_when, place, isKept) => {
       const world = await twoProcesses()
       const { scheduler, start, kill, open, first, one, second, two } = world

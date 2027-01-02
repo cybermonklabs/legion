@@ -3,7 +3,7 @@ package bus
 import (
 	"time"
 
-	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -22,13 +22,13 @@ const ListenerCIRepairsDurable = "listener-ci-repairs"
 // inactivity threshold, so under the stream's interest retention no answer leaves its pending set
 // but by its acknowledgement, at most 1,000 messages unacknowledged and a minute for each
 // acknowledgement. Each call returns fresh values.
-func ListenerCIRepairsDurableConfig() nats.ConsumerConfig {
-	return nats.ConsumerConfig{
+func ListenerCIRepairsDurableConfig() jetstream.ConsumerConfig {
+	return jetstream.ConsumerConfig{
 		Durable:       ListenerCIRepairsDurable,
 		FilterSubject: contracts.GithubCIRepairFilter(),
-		AckPolicy:     nats.AckExplicitPolicy,
-		DeliverPolicy: nats.DeliverNewPolicy,
-		ReplayPolicy:  nats.ReplayInstantPolicy,
+		AckPolicy:     jetstream.AckExplicitPolicy,
+		DeliverPolicy: jetstream.DeliverNewPolicy,
+		ReplayPolicy:  jetstream.ReplayInstantPolicy,
 		MaxDeliver:    -1,
 		MaxAckPending: 1000,
 		AckWait:       time.Minute,

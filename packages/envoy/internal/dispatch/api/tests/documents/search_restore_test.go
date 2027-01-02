@@ -76,7 +76,10 @@ type upkeepSource struct {
 
 func openCurrent(t *testing.T) *store.Store { return storetest.Open(t) }
 
-const issueBlockerDeliveriesMigration = 20261231222745
+const (
+	upkeepSwitchFunctions           = 20261230232000
+	issueBlockerDeliveriesMigration = 20261231222745
+)
 
 func openBefore(version int) func(*testing.T) *store.Store {
 	return func(t *testing.T) *store.Store {
@@ -92,28 +95,13 @@ func openBefore(version int) func(*testing.T) *store.Store {
 	}
 }
 
-func openWithout(lacks []int) func(*testing.T) *store.Store {
-	return func(t *testing.T) *store.Store {
-		t.Helper()
-		earlier := storetest.OpenThrough(t, storetest.MigrationBefore(t, lacks[0]))
-		embedded, err := store.EmbeddedMigrations()
-		if err != nil {
-			t.Fatal(err)
-		}
-		var later []int
-		for _, migration := range embedded {
-			if migration.Version > lacks[0] && !slices.Contains(lacks, migration.Version) {
-				later = append(later, migration.Version)
-			}
-		}
-		if _, err := storetest.MigrateVersions(t.Context(), earlier, later); err != nil {
-			t.Fatalf("apply every migration above %d but %v: %v", lacks[0], lacks, err)
-		}
-		if _, err := earlier.BuildSearchIndexes(t.Context()); err != nil {
-			t.Fatalf("build the search indexes of the schema without %v: %v", lacks, err)
-		}
-		return earlier
+func openBeforeUpkeepSwitch(t *testing.T) *store.Store {
+	t.Helper()
+	earlier := storetest.OpenWithout(t, upkeepSwitchFunctions)
+	if _, err := earlier.BuildSearchIndexes(t.Context()); err != nil {
+		t.Fatalf("build the search indexes of the schema without %d: %v", upkeepSwitchFunctions, err)
 	}
+	return earlier
 }
 
 func recordedOf(t *testing.T, db *store.Store, versions []int) []int {
@@ -130,7 +118,6 @@ func recordedOf(t *testing.T, db *store.Store, versions []int) []int {
 }
 
 func upkeepSources() []upkeepSource {
-	contraction := []int{20261230232000}
 	return []upkeepSource{
 		{name: "expand", open: openCurrent},
 		{name: "contract", open: func(t *testing.T) *store.Store {
@@ -140,7 +127,7 @@ func upkeepSources() []upkeepSource {
 			}
 			return db
 		}},
-		{name: "contraction/before", open: openWithout(contraction), lacks: contraction},
+		{name: "contraction/before", open: openBeforeUpkeepSwitch, lacks: []int{upkeepSwitchFunctions}},
 		{name: "contraction/after", open: openCurrent, complete: completeUpkeepSwitch},
 		{name: "removal/before", open: openCurrent, complete: completeUpkeepSwitch, upgrade: retireOlderUpkeep},
 		{name: "removal/after", open: openCurrent, complete: completeUpkeepRemoval},

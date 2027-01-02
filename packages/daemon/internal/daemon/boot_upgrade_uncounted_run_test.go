@@ -17,8 +17,9 @@ import (
 // OpenUncountedRuns). The boot's first task roster pass imports it as the reviewer's current attempt,
 // keeps the recorded session as its launch, and writes its step_starts row. The reviewer resumes in the
 // recorded session, and no legacy start of the reviewer's claim is ever queued. The pass marks its end
-// in processed_events once each issue it offered has had its reconcile, so each of these rows stands at
-// the mark.
+// in processed_events once each reconcile it offered has ended, a failed one too, which a later
+// reconcile retries; so the rows are read once the import holds Dispatch's receipt, which the store
+// writes with them.
 func TestAnUpgradeKeepsTheUncountedRunOfTheReleaseBeforeAndGivesItsSessionTheTask(t *testing.T) {
 	t.Parallel()
 	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), leftInReviewing)
@@ -52,18 +53,19 @@ func TestAnUpgradeKeepsTheUncountedRunOfTheReleaseBeforeAndGivesItsSessionTheTas
 		mark = bootPassEvent(r.cfg.Project, boot)
 		return boot != 0 && len(textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id = $1`, mark)) == 1
 	})
+	r.converted()
 	if got := textRows(t, pool, `select a->>'id' from task_workflow_imports i, jsonb_array_elements(i.payload->'attempts') a
 		where i.issue = $1 and i.imported_at is not null and (a->>'current')::boolean and a->>'role' = 'reviewer'`, r.key); !slices.Equal(got, []string{want}) {
-		t.Fatalf("at %s the import of %s holds the current reviewer attempts %q, want the run the uncounted start opened, %s", mark, r.key, got, want)
+		t.Fatalf("after %s and the import's receipt, the import of %s holds the current reviewer attempts %q, want the run the uncounted start opened, %s", mark, r.key, got, want)
 	}
 	if got := textRows(t, pool, `select concat_ws(' ', attempt::text, session) from task_agent_launches
 		where issue = $1 and claim_token = $2`, r.key, string(token)); !slices.Equal(got, []string{want + " " + recorded}) {
-		t.Fatalf("at %s the task custody of %s is %q, want attempt %s in the recorded session %s", mark, token, got, want, recorded)
+		t.Fatalf("after %s and the import's receipt, the task custody of %s is %q, want attempt %s in the recorded session %s", mark, token, got, want, recorded)
 	}
 	if got := textRows(t, pool, `select concat_ws(' ', (attempt).starts::text, run, claim, record->>'id', entry::text) from step_starts
 		where issue = $1 and task = $2 and kind = 'step' and (attempt).place = $3`, r.key, r.left.task, r.left.place); !slices.Equal(got, []string{
 		"0 open " + string(token) + " " + want + " 1"}) {
-		t.Fatalf("at %s the runs of %s at task %s, step %d, are %q, want the one open run at the count 0 with record %s and entry 1",
+		t.Fatalf("after %s and the import's receipt, the runs of %s at task %s, step %d, are %q, want the one open run at the count 0 with record %s and entry 1",
 			mark, r.key, r.left.task, r.left.place, got, want)
 	}
 
