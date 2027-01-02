@@ -11,8 +11,3 @@
 --
 -- The way back is an image rollback alone: the release before reads no owed mark of the writer.
 set local lock_timeout = '3s';
-
-create trigger verification_owe_artifact_versions_insert after insert on artifact_versions
-  for each row execute function verification_owe_on_verification_document();
-create trigger verification_owe_artifact_versions_delete after delete on artifact_versions
-  for each row execute function verification_owe_on_verification_document();
