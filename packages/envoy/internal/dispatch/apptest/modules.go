@@ -4,16 +4,11 @@ package apptest
 
 import (
 	"slices"
-	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
-
-// RenderedOpenAPI is app.RenderOpenAPI, rendered once for a test binary, whose tests read the
-// documents many times.
-var RenderedOpenAPI = sync.OnceValues(app.RenderOpenAPI)
 
 // Serving is a module named name that serves bindings alone.
 func Serving(name string, bindings ...routing.Binding) app.Module {
