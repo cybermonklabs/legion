@@ -356,8 +356,8 @@ func TestALoginWaitsForAChangeThatIsNotCommitted(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // the four seconds before the path's lapse, in which the login has to reach its lock
 func TestALoginUnderWayBringsNoOlderLinkBack(t *testing.T) {
-	t.Parallel()
 	const session = "example-session"
 	for name, row := range map[string]struct {
 		away      string
@@ -463,8 +463,8 @@ func TestAChangeTakesItsTimeAfterTheLoginThatItWaitsFor(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // the reader's lock_timeout of two seconds, in which the change has to end
 func TestTheChangedSessionsWaitForAChangeThatHasItsTime(t *testing.T) {
-	t.Parallel()
 	s := fixture(t)
 	connect(t, s, "example-session", Legacy)
 	var since time.Time

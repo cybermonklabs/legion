@@ -65,8 +65,8 @@ func logWrites(t *testing.T, s Store) (writes int) {
 	return writes
 }
 
+//nolint:paralleltest // it counts the WAL writes of its own connection, and a commit of another test can write them along
 func TestTheReadOfASignInWaitsForNoDiskAndEachWriteAfterItDoes(t *testing.T) {
-	t.Parallel()
 	const times = 50
 	beside := fixture(t)
 	s := oneConnectionThatWaitsForTheDisk(t, beside)
