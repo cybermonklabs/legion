@@ -322,59 +322,92 @@ func TestGeneratedMergerAndRetroKeepTheirReportRulesAcrossLaunchTypes(t *testing
 	}
 }
 
-// R2 and R13: in the default plan, whose tasks are those taskgraph.DefaultGraph makes of an
-// implementer, a reviewer and acceptance, the generated merger and retro wait for the architect's
-// acceptance as well as the independent review. After the review passes neither is ready; the
-// acceptance at the reviewed head makes one of each ready.
+// Both checks can run together, and the duties wait for the architect's acceptance.
 func TestTheDefaultPlansMergerAndRetroWaitForAcceptance(t *testing.T) {
-	rig := testserver.NewTaskWorkflowRig(t)
-	rig.HoldSettlementRepository(t)
-	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
-	rig.SetPlan(t,
-		map[string]any{"id": "implementer", "role": "implementer", "type": "implementation"},
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "planner", "role": "planner", "type": "planning"},
+		map[string]any{"id": "implementer", "role": "implementer", "type": "implementation", "needs": []string{"planner"}},
+		map[string]any{"id": "tester", "role": "tester", "type": "testing", "needs": []string{"implementer"}, "attests": []string{"implementer"}},
 		map[string]any{"id": "reviewer", "role": "reviewer", "type": "review", "needs": []string{"implementer"}, "attests": []string{"implementer"}},
-		map[string]any{"id": "acceptance", "role": "acceptance", "agent": "owner", "needs": []string{"reviewer"}})
-	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
+		map[string]any{"id": "acceptance", "role": "acceptance", "agent": "owner", "needs": []string{"tester", "reviewer"}})
 	if _, err := f.Database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
 		where repo = $1 and number = $2 and issue_key = $3`, apitest.SettlementRepo, apitest.SettlementPull, f.Issue.Key); err != nil {
 		t.Fatal(err)
 	}
-	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
-	finish := func(task string, worker testserver.TourCaller, facts report.Facts) {
+	start := func(task string, worker testserver.TourCaller) (string, string) {
 		t.Helper()
 		attempt := f.Take(t, task, f.Team)
-		binding := uuid.NewString()
-		apitest.WantStatus(t, "confirm "+task+" at the pull request's head", f.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, map[string]any{
-			"team_run": f.Team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
-			"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull, "revision": apitest.TaskWorkflowHead,
-			"readiness_revision": f.LaunchRevision(t, attempt),
-		}), http.StatusOK)
+		return attempt, f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
+	}
+	finish := func(task string, worker testserver.TourCaller, facts report.Facts) string {
+		t.Helper()
+		attempt, binding := start(task, worker)
 		f.ReportFor(t, attempt, binding, worker, facts)
+		return attempt
 	}
-	ready := func() []workflowstore.TaskSlot {
-		slots := generatedRoleSlots(f.Workflow(t), "implementer", "reviewer", "acceptance")
-		return slices.DeleteFunc(slots, func(slot workflowstore.TaskSlot) bool { return !slot.Ready })
+	duties := func() []workflowstore.TaskSlot {
+		slots := f.Workflow(t).Tasks
+		return slices.DeleteFunc(slots, func(slot workflowstore.TaskSlot) bool {
+			return slot.Role != "merger" && slot.Role != "retro"
+		})
 	}
+	held := func(task string) {
+		t.Helper()
+		if slot := apitest.TaskSlotIn(t, f.Workflow(t), task); slot.Ready || slot.LaunchReady || slot.Attempt != "" {
+			t.Fatalf("%s can start before its prerequisites settled: %+v", task, slot)
+		}
+	}
+	held("implementer")
+	finish("planner", f.Worker(t, "session-default-planner"), report.Facts{Summary: "Planned the change", Body: "{}"})
+	held("tester")
+	held("reviewer")
 	finish("implementer", f.Worker(t, "session-default-implementer"), report.Facts{Summary: "The change is ready", Commit: apitest.TaskWorkflowHead, Body: "{}"})
-	finish("reviewer", f.Worker(t, "session-default-reviewer"), report.Facts{Summary: "Independent review", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}"})
-	if pass := apitest.TaskAttemptIn(t, f.Workflow(t), apitest.TaskSlotIn(t, f.Workflow(t), "reviewer").Attempt); !pass.PassStands {
-		t.Fatalf("the independent review did not stand: %+v", pass)
+	tester, reviewer := f.Worker(t, "session-default-tester"), f.Worker(t, "session-default-reviewer")
+	testerID, testBinding := start("tester", tester)
+	reviewerID, reviewBinding := start("reviewer", reviewer)
+	held("acceptance")
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil)
+	f.ReportFor(t, testerID, testBinding, tester, report.Facts{Summary: "Tested the change", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	held("acceptance")
+	f.ReportReview(t, reviewerID, reviewBinding, reviewer, "pass")
+	for _, id := range []string{testerID, reviewerID} {
+		if pass := apitest.TaskAttemptIn(t, f.Workflow(t), id); !pass.PassStands {
+			t.Fatalf("the independent check did not stand: %+v", pass)
+		}
 	}
-	if early := ready(); len(early) != 0 {
-		t.Fatalf("generated tasks %+v became ready while acceptance was pending", early)
+	for _, slot := range duties() {
+		if slot.Ready || slot.LaunchReady || slot.Attempt != "" {
+			t.Fatalf("%s could start while acceptance was pending: %+v", slot.Role, slot)
+		}
 	}
 	architect := f.Worker(t, "session-default-architect")
 	apitest.WantStatus(t, "the daemon names the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
 		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
-	finish("acceptance", architect, report.Facts{Summary: "Accepted the change", Verdict: "pass", Commit: apitest.TaskWorkflowHead})
-	after := ready()
-	roles := make([]string, 0, len(after))
-	for _, slot := range after {
+	accepted := finish("acceptance", architect, report.Facts{Summary: "Accepted the change", Verdict: "pass", Commit: apitest.TaskWorkflowHead})
+	acceptance := apitest.TaskAttemptIn(t, f.Workflow(t), accepted)
+	if !acceptance.PassStands || acceptance.Report == nil || acceptance.Report.ReceivedAt == nil {
+		t.Fatalf("the architect's accepted report is missing: %+v", acceptance)
+	}
+	ready := slices.DeleteFunc(duties(), func(slot workflowstore.TaskSlot) bool { return !slot.Ready })
+	roles := make([]string, 0, len(ready))
+	for _, slot := range ready {
 		roles = append(roles, slot.Role)
 	}
 	slices.Sort(roles)
 	if !slices.Equal(roles, []string{"merger", "retro"}) {
-		t.Fatalf("acceptance made generated tasks %+v ready, want one merger and one retro", after)
+		t.Fatalf("acceptance made %v ready, want one merger and one retro", roles)
+	}
+	for _, slot := range ready {
+		attempt := testserver.TakeGeneratedRolesTask(t, f, slot)
+		worker := f.Worker(t, "session-default-"+slot.Role)
+		f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
+		started := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+		if started.StartedAt == nil || started.StartedAt.Before(*acceptance.Report.ReceivedAt) ||
+			len(started.Launches) != 1 || started.Launches[0].Session != worker.Token {
+			t.Fatalf("%s did not start once after acceptance at %v: %+v", slot.Role, acceptance.Report.ReceivedAt, started)
+		}
+		apitest.WantStatus(t, "a second take cannot start "+slot.Role, f.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(slot.Key)+"/take", f.Daemon,
+			apitest.TakeTaskBody(f.Team, uuid.NewString(), slot.ReadinessRevision)), http.StatusConflict)
 	}
 }
 

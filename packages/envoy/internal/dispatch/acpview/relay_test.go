@@ -40,7 +40,8 @@ func over(conn *nats.Conn) Dial {
 
 func overNATS(t *testing.T, conn *nats.Conn, r registration) *Source {
 	t.Helper()
-	source := New(OverRelay(over(conn), r), agentstream.NewNATS(conn), clocktest.Held())
+	clock := clocktest.Held()
+	source := New(OverRelay(over(conn), r, clock), agentstream.NewNATS(conn), clock)
 	t.Cleanup(source.Close)
 	return source
 }
@@ -116,7 +117,7 @@ func TestADialThatHearsNothingIsTriedAgain(t *testing.T) {
 				}
 				return l.dial(ctx, sessionID)
 			}
-			source := New(OverRelay(dial, registration{words: []string{"acp"}}), agentstream.NewMemory(), clock)
+			source := New(OverRelay(dial, registration{words: []string{"acp"}}, clock), agentstream.NewMemory(), clock)
 			t.Cleanup(source.Close)
 			watch(t, source)
 			replay, err := source.Replay(t.Context(), dispatchSession)

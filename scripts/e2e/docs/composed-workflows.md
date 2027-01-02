@@ -4,9 +4,7 @@ This driver exercises composed workflows through real Dispatch, the full daemon,
 The default selects the available `readers` case.
 The `upgrade` case checks task import on databases written by `legion-v34.1.0` and `legion-v35.2.2`.
 
-`//scripts:composed_workflows_test` runs `--cases readers,upgrade` on x86_64 for Oh My Pi: the `readers` case and the `upgrade` case at the same time, each in a process of its own.
-The `readers` case runs at a lower CPU priority, so that it does not slow the upgrade tests.
-The output of the `readers` case follows that of the `upgrade` case, and stands in `readers.log` of the evidence directory while it runs.
+`//scripts:composed_workflows_test` runs `--cases readers,upgrade` on x86_64 for Oh My Pi: the `readers` case, then the `upgrade` case.
 Each driver run writes its Go report to a file of its own, and at the end the script joins those reports into the test's one JUnit report.
 So `bazel/slow_tests.py` times each top-level test against its limit of 60 seconds ([which tests a CI job ran](../../../docs/testing/which-tests-a-ci-job-ran.md)).
 If the runs pass but a run wrote no report of its own, or a report is missing or holds another test, the test fails.

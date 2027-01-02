@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -288,10 +287,22 @@ func (c *cluster) roleComment(t testing.TB, l *launch, s *started) ([]string, er
 }
 
 func namesHolder(recipients json.RawMessage) bool {
-	var named model.WriteRecipients
-	return json.Unmarshal(recipients, &named) == nil && slices.ContainsFunc(named.Items, func(item model.WriteRecipient) bool {
-		return item.Kind == "role" && item.ID == auditRole && item.SessionID != nil && *item.SessionID == auditHolder
-	})
+	var named struct {
+		Items []struct {
+			Kind      string `json:"kind"`
+			ID        string `json:"id"`
+			SessionID string `json:"session_id"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(recipients, &named); err != nil {
+		return false
+	}
+	for _, item := range named.Items {
+		if item.Kind == "role" && item.ID == auditRole && item.SessionID == auditHolder {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *cluster) roleRoutedOutbox(t testing.TB, l *launch, s *started) ([]string, error) {

@@ -33,10 +33,20 @@ import (
 func TestLegacyPlanWriteCannotReplaceSelectedTaskPlan(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	path := "/plans/" + uuid.NewString()
+	empty := map[string]any{"source": "default", "generation": 1, "tasks": []any{}}
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, rig.Daemon, empty),
+		http.StatusBadRequest, apicode.PlanInput.Name(), "tasks is empty")
+	cancel := apitest.WithFields(empty, map[string]any{
+		"cancellations": []report.PlanTaskCancellation{{Task: "legacy", Reason: "The work is no longer needed."}},
+	})
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, rig.Daemon, cancel),
+		http.StatusBadRequest, apicode.PlanInput.Name())
 	legacy := map[string]any{"source": "default", "generation": 1,
 		"tasks": []map[string]any{{"id": "legacy", "steps": []string{"implementer"}}}}
 	original := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "record a step plan",
 		rig.Call(t, http.MethodPut, path, rig.Daemon, legacy), http.StatusOK))
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, rig.Daemon,
+		apitest.WithFields(cancel, map[string]any{"generation": 2})), http.StatusBadRequest, apicode.PlanInput.Name())
 
 	taskID := uuid.NewString()
 	apitest.WantStatus(t, "select a structured task plan before claiming plan custody",
@@ -416,6 +426,155 @@ func TestArchitectPlanWritersRefuseCyclesAndUnavailableQualifiedInputs(t *testin
 	}
 }
 
+func TestArchitectPlanWritersRefuseConflictingModels(t *testing.T) {
+	t.Parallel()
+	for _, writer := range []string{"architect_session", "daemon_relay"} {
+		t.Run(writer, func(t *testing.T) {
+			rig := testserver.NewTaskWorkflowRig(t)
+			const document = ":::plan_task{#audit}\nAudit the widget.\n:::\n\n" +
+				":::plan_task{#inspect}\nInspect the widget.\n:::\n\n" +
+				":::plan_task{#verify}\nVerify the widget.\n:::\n\n" +
+				":::plan_task{#probe}\nProbe the widget.\n:::\n\n" +
+				":::plan_task{#sample}\nSample the widget.\n:::\n"
+			artifact := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", document, document+"\nUpdated plan.\n")
+			put := planModelWriter(t, rig, writer)
+			tasks := []report.PlanTaskInput{
+				{ID: "audit", Role: "repo-checker", Agent: "shared-auditor", Model: "fixture-a"},
+				{ID: "inspect", Role: "repo-checker", Agent: "shared-auditor"},
+				{ID: "verify", Role: "repo-checker", Agent: "shared-auditor", Model: "fixture-a"},
+				{ID: "probe", Role: "repo-checker", Model: "fixture-a"},
+				{ID: "sample", Role: "repo-checker", Model: "fixture-b"},
+			}
+			id := uuid.NewString()
+			body := map[string]any{
+				"source": "owner", "plan_group": "owner", "generation": 1,
+				"artifact_id": artifact, "version": 1, "tasks": tasks,
+			}
+			apitest.WantStatus(t, "select equal or unspecified models for the explicit key",
+				put(id, body), http.StatusOK)
+			before := testserver.ReadDependencyWorkflow(t, rig)
+			events := len(apitest.PlanEventsOf(t, rig.Database, rig.Issue.Key))
+			conflicting := slices.Clone(tasks)
+			conflicting[2].Model = "fixture-b"
+			rejected := put(id, apitest.WithFields(body, map[string]any{"version": 2, "tasks": conflicting}))
+			requireModelConflict(t, rejected, "shared-auditor", "fixture-a", "fixture-b")
+			after := testserver.ReadDependencyWorkflow(t, rig)
+			if before.Plan == nil || before.Plan.ID != id || before.Plan.Version == nil || *before.Plan.Version != 1 ||
+				!reflect.DeepEqual(before.TaskWorkflow, after.TaskWorkflow) || !reflect.DeepEqual(before.Plan, after.Plan) ||
+				len(apitest.PlanEventsOf(t, rig.Database, rig.Issue.Key)) != events {
+				t.Fatalf("refusal changed the plan or work: before=%+v after=%+v", before.Plan, after.Plan)
+			}
+			apitest.WantStatus(t, "select the amendment after assigning a different explicit key",
+				put(id, apitest.WithFields(body, map[string]any{"version": 2, "tasks": []report.PlanTaskInput{
+					tasks[0], tasks[1], {ID: "verify", Role: "repo-checker", Agent: "other-auditor", Model: "fixture-b"},
+					tasks[3], tasks[4],
+				}})), http.StatusOK)
+		})
+	}
+}
+
+func TestGeneratedDefaultRefusesConflictingModels(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	put := planModelWriter(t, rig, "daemon_relay")
+	tasks := []map[string]any{
+		{"id": "implementer", "role": "implementer", "type": "implementation", "agent": "default-worker", "model": "fixture-a"},
+		{"id": "reviewer", "role": "reviewer", "attests": []string{"implementer"}},
+		{"id": "acceptance", "role": "acceptance", "agent": "default-worker", "model": "fixture-b", "needs": []string{"reviewer"}},
+	}
+	id := uuid.NewString()
+	body := map[string]any{"source": "default", "plan_group": "default", "generation": 1, "tasks": tasks}
+	before := testserver.ReadDependencyWorkflow(t, rig)
+	requireModelConflict(t, put(id, body), "default-worker", "fixture-a", "fixture-b")
+	if after := testserver.ReadDependencyWorkflow(t, rig); after.Plan != nil ||
+		!reflect.DeepEqual(before.TaskWorkflow, after.TaskWorkflow) ||
+		len(apitest.PlanEventsOf(t, rig.Database, rig.Issue.Key)) != 0 {
+		t.Fatalf("refused default selected a plan or started work: %+v", after)
+	}
+	tasks[2] = apitest.WithFields(tasks[2], map[string]any{"agent": "owner"})
+	apitest.WantStatus(t, "select the default after assigning acceptance to a different agent", put(id, body), http.StatusOK)
+}
+
+func TestArchitectPlanWritersReplaySelectedLegacyModelConflict(t *testing.T) {
+	t.Parallel()
+	for _, writer := range []string{"architect_session", "daemon_relay"} {
+		t.Run(writer, func(t *testing.T) {
+			rig := testserver.NewTaskWorkflowRig(t)
+			const document = ":::plan_task{#audit}\nAudit the widget.\n:::\n\n:::plan_task{#verify}\nVerify the widget.\n:::\n"
+			artifact := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", document)
+			put := planModelWriter(t, rig, writer)
+			id := uuid.NewString()
+			tasks := []report.PlanTaskInput{
+				{ID: "audit", Role: "repo-checker", Agent: "legacy-auditor", Model: "fixture-a"},
+				{ID: "verify", Role: "repo-checker", Agent: "legacy-auditor", Model: "fixture-a"},
+			}
+			body := map[string]any{
+				"source": "owner", "plan_group": "owner", "generation": 1,
+				"artifact_id": artifact, "version": 1, "tasks": tasks,
+			}
+			initial := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "select the plan used by the legacy fixture",
+				put(id, body), http.StatusOK))
+			apitest.SeedExec(t, rig.Database, "restore the pre-validation model in the stored selection", `
+				update workflow_nodes
+				set attributes = jsonb_set(attributes, '{tasks,1,model}', to_jsonb('fixture-b'::text))
+				where kind = 'plan' and id = $1`, id)
+			tasks[1].Model = "fixture-b"
+			withBlockIDs := slices.Clone(tasks)
+			for i := range withBlockIDs {
+				withBlockIDs[i].BlockID = initial.Tasks[i].BlockID
+			}
+			before := testserver.ReadDependencyWorkflow(t, rig)
+			events := len(apitest.PlanEventsOf(t, rig.Database, rig.Issue.Key))
+			for _, retry := range [][]report.PlanTaskInput{tasks, withBlockIDs} {
+				reply := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "retry the selected legacy conflict",
+					put(id, apitest.WithFields(body, map[string]any{"tasks": retry})), http.StatusOK))
+				if reply.ID != id || len(reply.Tasks) != 2 || reply.Tasks[0].Model != "fixture-a" || reply.Tasks[1].Model != "fixture-b" {
+					t.Fatalf("the legacy replay did not return the accepted conflict: %+v", reply)
+				}
+			}
+			changed := slices.Clone(tasks)
+			changed[1].Model = "fixture-c"
+			requireModelConflict(t, put(id, apitest.WithFields(body, map[string]any{"tasks": changed})),
+				"legacy-auditor", "fixture-a", "fixture-c")
+			after := testserver.ReadDependencyWorkflow(t, rig)
+			if !reflect.DeepEqual(before.TaskWorkflow, after.TaskWorkflow) || !reflect.DeepEqual(before.Plan, after.Plan) ||
+				len(apitest.PlanEventsOf(t, rig.Database, rig.Issue.Key)) != events {
+				t.Fatalf("legacy plan replay changed the workflow: before=%+v after=%+v", before.Plan, after.Plan)
+			}
+		})
+	}
+}
+
+func planModelWriter(t *testing.T, rig testserver.TaskWorkflowRig, writer string) func(string, map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	team := testserver.ActivateTaskTeam(t, rig)
+	architect := rig.Worker(t, "session-architect")
+	custody := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read held plan task",
+		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)).PlanCustody
+	if custody == nil || custody.Attempt == "" || custody.TeamRun != team {
+		t.Fatalf("plan task has no current custody for the architect's team: %+v", custody)
+	}
+	return func(id string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		if writer == "daemon_relay" {
+			body = apitest.WithFields(body, map[string]any{"plan_attempt": custody.Attempt, "architect_session": architect.Token})
+			return rig.Call(t, http.MethodPut, "/plans/"+id, rig.Daemon, body)
+		}
+		return rig.Call(t, http.MethodPut, "/plans/"+id, architect, body)
+	}
+}
+
+func requireModelConflict(t *testing.T, response *httptest.ResponseRecorder, agent, first, second string) {
+	t.Helper()
+	apitest.RequireRefused(t, response, http.StatusBadRequest, "PLAN_INPUT")
+	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
+	for _, name := range []string{agent, first, second} {
+		if !strings.Contains(refusal.Error, name) {
+			t.Errorf("model conflict does not name %q: %s", name, refusal.Error)
+		}
+	}
+}
+
 func TestAnImplementationRoleCanGiveTheOnlyIndependentPassForAMerge(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -424,6 +583,7 @@ func TestAnImplementationRoleCanGiveTheOnlyIndependentPassForAMerge(t *testing.T
 	}{
 		{name: "reviewer", role: "reviewer", declaredType: "review", launchType: "review"},
 		{name: "explicit", role: "implementer", declaredType: "implementation", launchType: "implementation"},
+		{name: "explicit_testing", role: "tester", declaredType: "testing", launchType: "testing"},
 		{name: "repository", role: "repo-checker", launchType: "implementation"},
 		{name: "plan_defined_implementation", role: "plan-checker", declaredType: "implementation", launchType: "implementation"},
 		{name: "same_author", role: "repo-checker", launchType: "implementation", sameAuthor: true},
@@ -523,7 +683,7 @@ func TestAnImplementationRoleCanGiveTheOnlyIndependentPassForAMerge(t *testing.T
 				t.Fatalf("checker did not launch with the configured type and attested attempt: %+v", started)
 			}
 			facts := report.Facts{Summary: "Checked the change", Verdict: "pass"}
-			if row.role == "implementer" || row.role == "reviewer" {
+			if report.HandoffPhase(row.role) != "" {
 				facts.Body = "{}"
 			}
 			var receipt report.Receipt
@@ -1080,10 +1240,10 @@ func TestFixedPlanOnlyTheDefaultWorkTextCanChange(t *testing.T) {
 					"source": "owner", "artifact_id": doc.ID, "version": 1, "tasks": definitions,
 				}))
 			}
-			apitest.WantStatus(t, "acceptance text is not the default work", writeDoc("wrong.md", "", "Accept without evidence.", tasks), http.StatusBadRequest)
 			structural := []map[string]any{apitest.WithFields(tasks[0], map[string]any{"merges": false}), tasks[1]}
 			apitest.WantStatus(t, "the assigned plan structure cannot change", writeDoc("graph.md", "Refine implementation.", "", structural), http.StatusBadRequest)
-			if after := read(); after.Document != nil || after.Tasks[0].TaskKey() != held.Tasks[0].TaskKey() {
+			apitest.WantStatus(t, "acceptance text is not the default work", writeDoc("wrong.md", "", "Accept without evidence.", tasks), http.StatusBadRequest)
+			if after := read(); !reflect.DeepEqual(after.Tasks, held.Tasks) || after.Document != nil {
 				t.Fatalf("a refused edit replaced selected work: %+v", after)
 			}
 			apitest.WantStatus(t, "revise the default work's text", writeDoc("work.md", "Refine implementation.", "", tasks), http.StatusOK)
@@ -1091,6 +1251,14 @@ func TestFixedPlanOnlyTheDefaultWorkTextCanChange(t *testing.T) {
 			if after.Document == nil || after.Tasks[0].Text != "Refine implementation." || after.Tasks[1].Text != "" ||
 				after.Tasks[0].TaskKey() != held.Tasks[0].TaskKey() || after.Tasks[1].TaskKey() != held.Tasks[1].TaskKey() {
 				t.Fatalf("reloading the edit did not keep the fixed task identities: %+v", after)
+			}
+			for i, task := range after.Tasks {
+				task.BlockID = held.Tasks[i].BlockID
+				task.Text = held.Tasks[i].Text
+				task.SlotKey = held.Tasks[i].SlotKey
+				if !reflect.DeepEqual(task, held.Tasks[i]) {
+					t.Fatalf("the text edit changed task %d's definition: got %+v, want %+v", i, task, held.Tasks[i])
+				}
 			}
 		})
 	}

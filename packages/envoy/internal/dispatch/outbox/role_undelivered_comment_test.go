@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -84,11 +85,14 @@ func lastExpiry(t *testing.T, database *store.Store, eventID int64, role string)
 
 type endsRecorder struct {
 	rolesend.UndeliveredWriter
+	mu   sync.Mutex
 	ends []rolesend.End
 }
 
 func (r *endsRecorder) Queue(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error) {
+	r.mu.Lock()
 	r.ends = append(r.ends, end)
+	r.mu.Unlock()
 	return r.UndeliveredWriter.Queue(ctx, tx, end)
 }
 

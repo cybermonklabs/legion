@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -135,6 +136,8 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 	t.Helper()
 	writerInput := *input
 	writerInput.Old = &writerInput.Server
+	// This process starts one writer, so the writer boots on a database of its own: a template would boot it twice.
+	t.Setenv(lateCompletionDispatchBinary, testbuild.EnvoyBinary(t, "./cmd/dispatch"))
 	r := newLateCompletionLive(t, runtime.BackendOmp, &writerInput, "task-import", "")
 	readRateLaneLive(t, r.js)
 	worker := r.token(claim.RoleImplementer)
