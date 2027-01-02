@@ -445,7 +445,7 @@ func (v verdictRow) detail(modelID string) map[string]any {
 		for _, c := range v.calls {
 			call := map[string]any{"key": c.key, "verdict": c.did(), "reason": c.verdict.Reason}
 			if c.err != nil {
-				call["error"] = requests.SanitizeRedacted(c.err.Error(), maxRawAnswer)
+				call["error"] = errorText(c.err)
 			}
 			if c.raw != "" {
 				call["raw_answer"] = c.raw
@@ -458,7 +458,7 @@ func (v verdictRow) detail(modelID string) map[string]any {
 		detail["raw_answer"] = v.raw
 	}
 	if v.err != nil {
-		detail["error"] = requests.SanitizeRedacted(v.err.Error(), maxRawAnswer)
+		detail["error"] = errorText(v.err)
 	}
 	if v.notPending != "" {
 		detail["not_pending"] = v.notPending
@@ -468,9 +468,20 @@ func (v verdictRow) detail(modelID string) map[string]any {
 		if errors.Is(v.notApplied, requests.ErrCommitUncertain) {
 			detail["applied"] = requests.AppliedUnknown
 		}
-		detail["not_applied"] = requests.SanitizeRedacted(v.notApplied.Error(), maxRawAnswer)
+		detail["not_applied"] = errorText(v.notApplied)
 	}
 	return detail
+}
+
+// errorText is err as the judge writes it, in its row and in its log lines alike: its text with
+// each credential in it found and replaced (requests.SanitizeRedacted), cut to maxRawAnswer, and ""
+// for no error. The judge decides what it did from the error itself (errors.Is, errors.As); it
+// writes only this text, since an error may quote what the model, the store or Dispatch answered.
+func errorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return requests.SanitizeRedacted(err.Error(), maxRawAnswer)
 }
 
 func (r *Runner) write(ctx context.Context, p requests.PendingRequest, row verdictRow) {
@@ -509,9 +520,9 @@ func (r *Runner) write(ctx context.Context, p requests.PendingRequest, row verdi
 	defer cancel()
 	wrote, err := r.opts.Requests.LogJudged(rowCtx, p.RecordID, modelID, row.detail(modelID))
 	if err != nil {
-		attrs := []any{"record", p.RecordID, "request", p.RequestID, "model", modelID, "err", err}
+		attrs := []any{"record", p.RecordID, "request", p.RequestID, "model", modelID, "err", errorText(err)}
 		if row.notApplied != nil {
-			attrs = append(attrs, "not_applied", row.notApplied)
+			attrs = append(attrs, "not_applied", errorText(row.notApplied))
 		}
 		slog.Error("broker judge: the verdict could not be written", attrs...)
 		return
@@ -521,7 +532,7 @@ func (r *Runner) write(ctx context.Context, p requests.PendingRequest, row verdi
 		if refusing {
 			said = "broker judge: the judge's refusal committed, and only its answer was lost; its own row records what it did, so no second row was written"
 		}
-		slog.Info(said, "record", p.RecordID, "request", p.RequestID, "model", modelID, "err", row.notApplied)
+		slog.Info(said, "record", p.RecordID, "request", p.RequestID, "model", modelID, "err", errorText(row.notApplied))
 		return
 	}
 	switch {
@@ -536,7 +547,7 @@ func (r *Runner) write(ctx context.Context, p requests.PendingRequest, row verdi
 }
 
 func (r *Runner) notApplied(p requests.PendingRequest, modelID string, err error, wrote requests.JudgedWrite) {
-	attrs := []any{"record", p.RecordID, "request", p.RequestID, "model", modelID, "err", err}
+	attrs := []any{"record", p.RecordID, "request", p.RequestID, "model", modelID, "err", errorText(err)}
 	switch {
 	case wrote == requests.JudgedAppliedUnknown:
 		slog.Warn("broker judge: whether the judge's approval applied could not be read: its COMMIT failed, and so did the read of its own row; the row it wrote says applied unknown",
@@ -587,7 +598,7 @@ func (r *Runner) refuse(ctx context.Context, p requests.PendingRequest, row verd
 }
 
 func (r *Runner) refusalNotApplied(p requests.PendingRequest, modelID string, err error, wrote requests.JudgedWrite) {
-	attrs := []any{"record", p.RecordID, "request", p.RequestID, "model", modelID, "err", err}
+	attrs := []any{"record", p.RecordID, "request", p.RequestID, "model", modelID, "err", errorText(err)}
 	switch {
 	case wrote == requests.JudgedAppliedUnknown:
 		slog.Warn("broker judge: whether the judge's refusal applied could not be read: its COMMIT failed, and so did the read of its own row; the row it wrote says applied unknown",
@@ -646,7 +657,7 @@ func (r *Runner) logged(p requests.PendingRequest, row verdictRow) {
 		attrs = append(attrs, "raw_answer", row.raw)
 	}
 	if row.err != nil {
-		attrs = append(attrs, "model_err", requests.SanitizeRedacted(row.err.Error(), maxRawAnswer))
+		attrs = append(attrs, "model_err", errorText(row.err))
 	}
 	if row.notPending != "" {
 		attrs = append(attrs, "not_pending", row.notPending)

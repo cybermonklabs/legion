@@ -11,7 +11,9 @@ body: |-
   before it (`DENY` and then `sk_live_…`), where a rule that starts at a word boundary no longer
   found it; an invisible character inside a key had left the rest of it after the piece before the
   character was replaced; and a verdict was cut to 20 characters before it was read. The judge's
-  log line now holds the same redacted error, check detail and state error as its row. The grant
+  log lines now hold each error as its row holds it, also an error met while the judge applied
+  its decision, wrote its refusal or wrote its row, and the same redacted check detail and state
+  error. The grant
   log (GET /v1/grant-log) also reads each stored text for such a joined or escaped credential, and
   for an `Authorization` or `Cookie` header joined to a word, so rows written before this change
   answer none either. The judge's verdict does not change, and its refusal keeps the name of a
