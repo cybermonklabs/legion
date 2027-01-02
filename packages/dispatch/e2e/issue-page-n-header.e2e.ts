@@ -1,22 +1,18 @@
 /** @stack real
  *  the rows write `pull_request_heads` rows into the database and read the issue the server
- *  builds from them, and time the header on a copy the server's block index has taken in */
+ *  builds from them */
 
-import { assigneeControlName } from "../web/src/features/issue/AssigneeControl";
 import { PULL_REQUEST_STATE_WORDS } from "../web/src/features/issue-page/page-words";
-import { getIssue, getMyState, patchIssue, requestApproval } from "./api";
-import { setDefaultFont } from "./default-font";
+import { getIssue, patchIssue, requestApproval } from "./api";
 import { filterRow, gotoIssue, phase } from "./issue-page";
 import { DESKTOP, expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import {
   editTitleButton,
   expectHeaderDrawn,
-  TWENTY_LABELS as HEADER_LABELS,
   headerReading,
   IPHONE_13,
   issueHeader,
-  labelsAgainstTheCount,
   lineOrder,
   MEASURED_TITLE,
   propertiesLine,
@@ -26,12 +22,10 @@ import {
 } from "./issue-page-p";
 import { sql } from "./psql";
 import { PULL_REQUEST_REPOSITORY, writePullRequestHead } from "./pull-request-heads";
-import { seedLargestScaleCopy } from "./scale-seed";
 import { settledValue } from "./settled";
-import { type Browser, type BrowserContext, test as dispatchTest, expect, type Page } from "./test";
+import { test as dispatchTest, expect, type Locator, type Page } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { assertWhole } from "./unclipped";
-import { asUser } from "./users";
 
 const test = dispatchTest.extend({
   context: async ({ context, signedIn }, use) => {
@@ -39,12 +33,6 @@ const test = dispatchTest.extend({
     await use(context);
   },
 });
-
-async function asReader(browser: Browser, login: string): Promise<BrowserContext> {
-  const context = await asUser(browser, login);
-  await withIssuePage(context, login);
-  return context;
-}
 
 interface HeaderSize {
   readonly height: number;
@@ -64,278 +52,6 @@ function headerLimit(
     ? { height: (touch ? 320 : 290) + stateRow, lines: 10 }
     : { height: (touch ? 188 : 180) + stateRow, lines: 7 };
 }
-
-const HEADER_LABELS_MEASURE = "issue-header-labels";
-
-// SLOW(>=2s): the scale copy written as its load reads it - 69 documents, 39 files and
-test("the header fits its labels within 50 ms of a load @phone", async ({ browser }) => {
-  test.setTimeout(60_000);
-  const viewport = test.info().project.name === "iphone" ? IPHONE_13 : DESKTOP;
-  const { copy, reader } = await seedLargestScaleCopy();
-  await patchIssue(copy.key, { labels: [...HEADER_LABELS] });
-  const where = `the cold load of ${copy.key}, the copy of ${copy.census} with ${HEADER_LABELS.length} labels, at ${viewport.width} px`;
-  expect(
-    (await getMyState(reader))[copy.key]?.last_read_seq ?? 0,
-    `${reader} has read ${copy.key} before ${where}, so it is no load of a person who never read it`
-  ).toBe(0);
-  const context = await asReader(browser, reader);
-  try {
-    const page = await context.newPage();
-    await page.setViewportSize(viewport);
-    const cpu = await context.newCDPSession(page);
-    await cpu.send("Emulation.setCPUThrottlingRate", { rate: 4 });
-    let measures: { duration: number; detail: unknown }[];
-    try {
-      const traffic = watchApiRequests(page);
-      await gotoIssue(page, `/issues/${copy.key}/conversation`);
-      await expectQueriesSettled(page, traffic, () => expectHeaderDrawn(page));
-      await page.waitForTimeout(1_000);
-      measures = await page.evaluate(
-        (name) =>
-          performance.getEntriesByName(name, "measure").map((entry) => ({
-            duration: entry.duration,
-            detail: (entry as PerformanceMeasure).detail,
-          })),
-        HEADER_LABELS_MEASURE
-      );
-    } finally {
-      await cpu.send("Emulation.setCPUThrottlingRate", { rate: 1 });
-      await cpu.detach();
-    }
-    const readings = measures.filter(({ detail }) => detail !== "check").length;
-    const sum = measures.reduce((total, { duration }) => total + duration, 0);
-    const each = measures.map(({ duration }) => duration.toFixed(1)).join(", ");
-    const counts = `${measures.length} measures (${readings} readings)`;
-    const said = `SCALE header labels ${copy.census} ${viewport.width} px, CPU slowed 4×: ${counts}, ${sum.toFixed(1)} ms (${each})`;
-    console.log(said);
-    test.info().annotations.push({ description: said, type: "header-labels" });
-    expect(
-      measures.length,
-      `${where} took no ${HEADER_LABELS_MEASURE} measure, so the header read none of its labels`
-    ).toBeGreaterThan(0);
-    expect(
-      sum,
-      `the header's label reading took ${sum.toFixed(1)} ms of ${where}, more than 50 ms, in ${counts}: ${each} ms`
-    ).toBeLessThanOrEqual(50);
-
-    const drawn = await settledValue(`the header's labels after ${where}`, async () => ({
-      ...(await labelsAgainstTheCount(page)),
-      held: await propertiesLine(page).evaluate(
-        (properties) =>
-          properties.querySelectorAll('[data-testid="issue-header-labels"] > [data-header-label]')
-            .length
-      ),
-    }));
-    expect(drawn.cut, `${where}: the labels' box cuts a chip the line holds`).toEqual([]);
-    expect(
-      drawn.held,
-      `${where}: the line holds ${drawn.held} chips and draws ${drawn.whole} of them whole on its first line`
-    ).toBe(drawn.whole);
-    expect(
-      drawn.whole + drawn.left,
-      `${where}: ${drawn.whole} chips drawn whole and a count of ${drawn.left}, of ${HEADER_LABELS.length} labels`
-    ).toBe(HEADER_LABELS.length);
-  } finally {
-    await context.close();
-  }
-});
-
-const NARROWED_ONCE_DRAWN =
-  '[data-testid="issue-state-actions"] [data-testid="issue-header-labels"]:not(.invisible):has(> [data-header-label]:nth-child(13)) { max-width: calc(100% - 120px) !important; }';
-
-interface LabelLine {
-  chips: number;
-  hidden: boolean;
-  maxWidth: string;
-}
-
-declare global {
-  interface Window {
-    __labelLines?: LabelLine[];
-  }
-}
-
-function recordLabelLines(): void {
-  document.addEventListener("DOMContentLoaded", () => {
-    const lines: LabelLine[] = [];
-    window.__labelLines = lines;
-    new MutationObserver(() => {
-      const box = document.querySelector('[data-testid="issue-header-labels"]');
-      if (box === null) return;
-      const line = {
-        chips: box.querySelectorAll(":scope > [data-header-label]").length,
-        hidden: box.classList.contains("invisible"),
-        maxWidth: getComputedStyle(box).maxWidth,
-      };
-      if (JSON.stringify(lines.at(-1)) !== JSON.stringify(line)) lines.push(line);
-    }).observe(document.documentElement, { attributes: true, childList: true, subtree: true });
-  });
-}
-
-// SLOW(>=2s): the header's seed with 20 labels written, then one load of the issue.
-test("a box the fit moves on to the count's line draws no chip it hides when it narrows in the reading's frame", async ({
-  browser,
-}) => {
-  test.setTimeout(120_000);
-  await phase(browser, seedHeader, async (page, seeded) => {
-    await patchIssue(seeded.key, { labels: [...HEADER_LABELS] });
-    await page.context().addInitScript((css) => {
-      document.addEventListener("DOMContentLoaded", () => {
-        const style = document.createElement("style");
-        style.textContent = css;
-        document.documentElement.append(style);
-      });
-    }, NARROWED_ONCE_DRAWN);
-    await page.context().addInitScript(recordLabelLines);
-    await page.setViewportSize(viewportAt(949));
-    const traffic = watchApiRequests(page);
-    await gotoIssue(page, `/issues/${seeded.key}`);
-    await expectQueriesSettled(page, traffic, () => expectHeaderDrawn(page));
-    const countReadings = () =>
-      page.evaluate(
-        (name) =>
-          performance
-            .getEntriesByName(name, "measure")
-            .filter((entry) => (entry as PerformanceMeasure).detail !== "check").length,
-        HEADER_LABELS_MEASURE
-      );
-    let readings = -1;
-    await expect
-      .poll(
-        async () => {
-          const drawn = await page.evaluate(
-            () =>
-              document.fonts.status === "loaded" &&
-              document.querySelector('[data-testid="issue-header-labels"]:not(.invisible)') !== null
-          );
-          const now = await countReadings();
-          const agreed = drawn && now === readings;
-          readings = now;
-          return agreed;
-        },
-        { message: "the labels' readings did not hold still with the box drawn and its face in" }
-      )
-      .toBe(true);
-    const samples = await page.evaluate(() => {
-      const line: {
-        chips: string[];
-        count: string | null;
-        place: "beside" | "under" | null;
-        width: number;
-      }[] = [];
-      const { promise, resolve, reject } = Promise.withResolvers<typeof line>();
-      let start: number | undefined;
-      const sample = (now: number) => {
-        const box = document.querySelector('[data-testid="issue-header-labels"]');
-        if (box === null) {
-          reject(new Error("the labels' box disappeared while sampling the line"));
-          return;
-        }
-        const count = document.querySelector('[data-testid="issue-labels-left"]');
-        const rect = box.getBoundingClientRect();
-        const countRect = count?.getBoundingClientRect();
-        line.push({
-          chips: Array.from(
-            box.querySelectorAll("[data-header-label]"),
-            (chip) => chip.textContent ?? ""
-          ),
-          count: count?.textContent ?? null,
-          place: countRect === undefined ? null : countRect.top < rect.bottom ? "beside" : "under",
-          width: rect.width,
-        });
-        start ??= now;
-        if (now - start >= 1_000) resolve(line);
-        else requestAnimationFrame(sample);
-      };
-      requestAnimationFrame(sample);
-      return promise;
-    });
-    expect(
-      await countReadings(),
-      "the labels took another reading in the second after their readings held still"
-    ).toBe(readings);
-    const first = JSON.stringify(samples[0]);
-    const changed = samples.find((sample) => JSON.stringify(sample) !== first);
-    expect(
-      changed,
-      `the drawn line changed in the second after it settled: ${JSON.stringify(changed)}`
-    ).toBeUndefined();
-    await expect(
-      page.getByTestId("issue-header-labels"),
-      "the labels' box is drawn"
-    ).not.toHaveClass(/\binvisible\b/);
-    const where = "at 949 px, the box narrowed in the frame of the reading that drew its fit";
-    const drawn = await settledValue(`the header's labels ${where}`, async () => ({
-      ...(await labelsAgainstTheCount(page)),
-      held: await propertiesLine(page).evaluate(
-        (properties) =>
-          properties.querySelectorAll('[data-testid="issue-header-labels"] > [data-header-label]')
-            .length
-      ),
-      maxWidth: await propertiesLine(page).evaluate((properties) => {
-        const box = properties.querySelector('[data-testid="issue-header-labels"]');
-        return box === null ? "no box" : getComputedStyle(box).maxWidth;
-      }),
-      moved: await propertiesLine(page).evaluate((properties) => {
-        const box = properties.querySelector('[data-testid="issue-header-labels"]');
-        const count = properties.querySelector('[data-testid="issue-labels-left"]');
-        const first = properties.firstElementChild;
-        if (box === null || count === null || first === null) return false;
-        const outer = box.getBoundingClientRect();
-        return (
-          outer.top >= first.getBoundingClientRect().bottom &&
-          count.getBoundingClientRect().top < outer.bottom
-        );
-      }),
-    }));
-    const lines = await page.evaluate(() => window.__labelLines ?? []);
-    const drawnLines = lines.filter((line) => !line.hidden);
-    expect(
-      drawnLines.some((line) => line.chips === 12 && line.maxWidth !== "none"),
-      `${where}: the narrowing rule never held a drawn line of 12 chips: ${JSON.stringify(lines)}`
-    ).toBe(true);
-    expect(
-      drawnLines.slice(-2),
-      `${where}: the line did not go from 12 narrowed chips to 11 in one trim: ${JSON.stringify(lines)}`
-    ).toEqual([
-      { chips: 12, hidden: false, maxWidth: expect.not.stringMatching(/^none$/) },
-      { chips: 11, hidden: false, maxWidth: "none" },
-    ]);
-    expect(
-      drawn.moved,
-      `${where}: the fit did not move the labels' box under the row's first line, with the count beside it`
-    ).toBe(true);
-    expect(drawn.held, `${where}: the line holds ${drawn.held} chips, not 11`).toBe(11);
-    expect(drawn.maxWidth, `${where}: the narrowing rule still holds the labels' box`).toBe("none");
-    expect(drawn.cut, `${where}: the labels' box cuts a chip the line holds`).toEqual([]);
-    expect(
-      drawn.held,
-      `${where}: the line holds ${drawn.held} chips and draws ${drawn.whole} of them whole on its first line`
-    ).toBe(drawn.whole);
-    expect(
-      drawn.whole + drawn.left,
-      `${where}: ${drawn.whole} chips drawn whole and a count of ${drawn.left}, of ${HEADER_LABELS.length} labels`
-    ).toBe(HEADER_LABELS.length);
-  });
-});
-
-// SLOW(>=2s): the header's seed with 20 labels written, then one load of the issue.
-test("under a default font of 32 px the header draws each label it holds whole", async ({
-  browser,
-}) => {
-  await phase(browser, seedHeader, async (page, seeded) => {
-    await patchIssue(seeded.key, { labels: [...HEADER_LABELS] });
-    await page.setViewportSize(DESKTOP);
-    await gotoIssue(page, `/issues/${seeded.key}`);
-    await expectHeaderDrawn(page);
-    await setDefaultFont(page, 32);
-    await expect
-      .poll(() => labelsAgainstTheCount(page), {
-        message: "the header's labels under a font of 32 px",
-      })
-      .toEqual({ cut: [], left: 12, whole: 8 });
-  });
-});
 
 async function readHeader(page: Page, width: number, where: string): Promise<HeaderSize> {
   await expect(filterRow(page), `the page draws no view row ${where}`).toBeVisible();
@@ -400,19 +116,23 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
     const widths = desktopProject ? [DESKTOP.width, IPHONE_13.width] : [IPHONE_13.width];
     const openUrl = `https://github.com/${PULL_REQUEST_REPOSITORY}/pull/101`;
     const mergedUrl = `https://github.com/${PULL_REQUEST_REPOSITORY}/pull/102`;
-    const link = () => propertiesLine(page).getByRole("link");
+    const link = () => issueHeader(page).getByTestId("issue-pull-request");
     const traffic = watchApiRequests(page);
     const loadAt = async (width: number) => {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${seeded.key}`);
       await expectQueriesSettled(page, traffic, () => expectHeaderDrawn(page));
     };
-    const lineParts = () =>
-      lineOrder(page, [
-        { name: "assignee", selector: "span[hidden]", words: assigneeControlName(seeded.key) },
-        { name: "pull request", selector: '[data-testid="issue-pull-request"]' },
-        { name: "count", selector: '[data-testid="issue-whose-turn"]' },
-      ]);
+    const lineParts = (line: Locator) =>
+      lineOrder(
+        page,
+        [
+          { name: "priority", selector: '[data-list-part="priority"]' },
+          { name: "pull request", selector: '[data-testid="issue-pull-request"]' },
+          { name: "count", selector: '[data-testid="issue-whose-turn"]' },
+        ],
+        line
+      );
     const expectOpenLinked = async (
       where: string,
       judge: (reading: HeaderSize, width: number) => void
@@ -428,19 +148,18 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
           `#101 ${PULL_REQUEST_STATE_WORDS.open}`
         );
         const stateAbove = width <= 760;
+        const stateRow = issueHeader(page).getByTestId("issue-head-state");
         expect(
-          await lineParts(),
+          await lineParts(stateAbove ? stateRow : propertiesLine(page)),
           stateAbove
-            ? "the link does not lead the properties row, before the assignee"
-            : "the link is not between the priority and the count, before the assignee"
-        ).toEqual(
-          stateAbove ? ["pull request", "assignee"] : ["pull request", "count", "assignee"]
-        );
+            ? "the link is not between the priority and the count in the state row above the title"
+            : "the link is not between the priority and the count"
+        ).toEqual(["priority", "pull request", "count"]);
         if (stateAbove) {
-          await expect(
-            issueHeader(page).getByTestId("issue-head-state").getByTestId("issue-whose-turn"),
-            "the count is not in the state row above the title"
-          ).toHaveCount(1);
+          expect(
+            await lineParts(propertiesLine(page)),
+            "the properties row under the title holds a part of the state row"
+          ).toEqual([]);
         }
         judge(await readHeader(page, width, where), width);
       }
@@ -518,10 +237,10 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
       "the issue still carries a pull_request"
     ).toBe(false);
 
-    await patchIssue(seeded.key, { labels: [...HEADER_LABELS], title: MEASURED_TITLE });
-    await expectLinkAddsNothingOn("with the longest title and 20 labels, no request");
+    await patchIssue(seeded.key, { title: MEASURED_TITLE });
+    await expectLinkAddsNothingOn("with the longest title, no request");
     await requestApproval(seeded.specArtifactId, { summary: "Read it back." });
-    await expectLinkAddsNothingOn("with the longest title, 20 labels and a request");
+    await expectLinkAddsNothingOn("with the longest title and a request");
   });
 });
 
@@ -615,10 +334,10 @@ test("by touch the title's top edge opens the title and each button above it wor
         .toBeCloseTo(width > 760 ? 12 : 7, 0);
     };
     for (const width of [IPHONE_13.width, 760, 761]) await readAt(width, "a short title", []);
-    await patchIssue(seeded.key, { labels: [...HEADER_LABELS], title: MEASURED_TITLE });
+    await patchIssue(seeded.key, { title: MEASURED_TITLE });
     await requestApproval(seeded.specArtifactId, { summary: "Read it back." });
     for (const width of [IPHONE_13.width, 760, 761])
-      await readAt(width, "a long title", [MEASURED_TITLE, "Awaiting approval"]);
+      await readAt(width, "a long title", [MEASURED_TITLE]);
   });
 });
 
@@ -634,11 +353,10 @@ function titleBlockEdge(shadow: string, lineColour: string): string[] {
     });
 }
 
-// SLOW(>=2s): the header's seed with 20 labels written, then a load of the issue into a short
+// SLOW(>=2s): the header's seed, then a load of the issue into a short
 test("the title block draws its lower line from the first pixel scrolled", async ({ browser }) => {
   test.setTimeout(120_000);
   await phase(browser, seedHeader, async (page, seeded) => {
-    await patchIssue(seeded.key, { labels: [...HEADER_LABELS] });
     for (const width of [DESKTOP.width, IPHONE_13.width]) {
       const stays = width > 760;
       await page.setViewportSize({ height: 420, width });
@@ -663,16 +381,6 @@ test("the title block draws its lower line from the first pixel scrolled", async
         probe.remove();
         return colour;
       });
-      if (stays) {
-        await expect(
-          propertiesLine(page).locator("[data-header-label]").first(),
-          "the properties line holds no label"
-        ).toBeVisible();
-        await expect(
-          propertiesLine(page).locator("[data-person-avatar]"),
-          "the properties line holds no photo"
-        ).toBeVisible();
-      }
       for (const y of [0, 1, 20, 40, 320]) {
         await page.evaluate((top) => window.scrollTo(0, top), y);
         await expect

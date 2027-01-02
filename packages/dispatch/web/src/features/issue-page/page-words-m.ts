@@ -41,6 +41,7 @@ export default {
       collaborators_others: "Other agents",
       collaborators_people: "People",
       history_list: "Issue activity",
+      show_history: "Show the history",
       history_unread: "New since you last read",
       history_uploaded: "uploaded",
       history_today: "Today",

@@ -41,6 +41,7 @@ import { heldSends } from "../conversation/held-sends";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { DetailsControl } from "../issue-page/DetailsControl";
 import { useDrawerPage } from "../issue-page/drawer-page";
+import { useMarginDrawerState } from "../issue-page/margin-drawer-state";
 import {
   type MarginDrawer,
   type MarginDrawerPage,
@@ -48,7 +49,6 @@ import {
   MarginSlotProvider,
   useFillMarginSlot,
   useMarginDrawer,
-  useMarginDrawerState,
 } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";

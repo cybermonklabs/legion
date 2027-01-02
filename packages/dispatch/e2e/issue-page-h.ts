@@ -1,9 +1,20 @@
 import type { Actor } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
-import type { MarginSection } from "../web/src/features/issue-page/page-structure";
+import {
+  GROUP_LIST_PAGE,
+  PHONE_GROUP_LIST_PAGE,
+} from "../web/src/features/issue-page/group-list-page";
+import {
+  PROPERTY_GROUP_NAMES,
+  type PropertyGroupName,
+} from "../web/src/features/issue-page/page-structure";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
-import { PAGE_SIZE } from "../web/src/features/issue-page/show-more-fixture";
+import {
+  PAGE_SIZE,
+  SHOW_MORE,
+  showMoreName,
+} from "../web/src/features/issue-page/show-more-fixture";
 import { setLiveSessions } from "./agents";
 import {
   claimIssue,
@@ -27,26 +38,92 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { actionsControl, actionsMenu, issueHeader } from "./issue-page-p";
 import { onBody } from "./keyboard-issue";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
+
+export async function openWholeList(
+  list: Locator,
+  entries: Locator,
+  total: number,
+  what: string
+): Promise<void> {
+  const phone = (list.page().viewportSize()?.width ?? 0) < 768;
+  const step = phone ? PHONE_GROUP_LIST_PAGE : GROUP_LIST_PAGE;
+  const more = list.getByRole("button", { name: SHOW_MORE });
+  let drawn = Math.min(step, total);
+  await expect(
+    entries,
+    `${what} did not draw ${drawn} of its ${total} entries at first`
+  ).toHaveCount(drawn);
+  while (drawn < total) {
+    await expect(more, `${what}'s Show more does not say ${total - drawn} are left`).toHaveText(
+      showMoreName(total - drawn)
+    );
+    await more.click();
+    drawn = Math.min(drawn + step, total);
+    await expect(entries, `${what}'s Show more did not draw the next entries`).toHaveCount(drawn);
+  }
+  await expect(more, `${what} draws Show more with every entry drawn`).toHaveCount(0);
+}
 
 export function marginSlot(page: Page): Locator {
   return page.getByTestId("issue-margin");
 }
 
-export function marginSection(page: Page, section: MarginSection): Locator {
+export function marginSection(page: Page, section: string): Locator {
   return marginSlot(page).locator(`[data-margin-section="${section}"]`);
 }
 
-export function marginSectionDisclosure(page: Page, section: MarginSection): Locator {
+export function marginSectionDisclosure(page: Page, section: string): Locator {
   return marginSection(page, section).getByRole("button").first();
 }
 
+export function propertyGroups(page: Page): Locator {
+  return marginSlot(page).getByTestId("issue-property-groups");
+}
+
+export function propertyGroup(page: Page, group: PropertyGroupName): Locator {
+  return propertyGroups(page).locator(`section#issue-property-group-${group}`);
+}
+
+export function propertyGroupHeading(page: Page, group: PropertyGroupName): Locator {
+  return propertyGroup(page, group)
+    .getByRole("heading", { level: 2 })
+    .getByRole("button", { exact: true, name: PROPERTY_GROUP_NAMES[group] });
+}
+
+function wholeText(words: string): RegExp {
+  return new RegExp(`^\\s*${words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`);
+}
+
 export function detailsRow(page: Page, label: string): Locator {
-  return marginSlot(page)
-    .locator("[data-margin-section] > div > div")
-    .filter({ has: page.getByText(label, { exact: true }) });
+  return propertyGroups(page)
+    .locator("section > dl > div")
+    .filter({ has: page.locator("dt", { hasText: wholeText(label) }) });
+}
+
+export function rowValue(row: Locator): Locator {
+  return row.locator(":scope > dd");
+}
+
+export function countControl(page: Page, label: "collaborators"): Locator {
+  const words = PROPERTY_LABELS[label];
+  return detailsRow(page, words).getByRole("button", {
+    name: new RegExp(`^${words} (${CONTROL_LABELS.count_them}|\\d+)$`),
+  });
+}
+
+export async function openAgentsFollowing(page: Page): Promise<Locator> {
+  await actionsControl(page).click();
+  await actionsMenu(page)
+    .getByRole("menuitem")
+    .filter({ hasText: CONTROL_LABELS.agents_following })
+    .click();
+  return issueHeader(page)
+    .getByTestId("issue-following")
+    .getByRole("region", { exact: true, name: "Subscribed agents" });
 }
 
 export async function liveUpdateTakesTheParentLink(
@@ -67,16 +144,85 @@ export async function liveUpdateTakesTheParentLink(
     .toBe(true);
 }
 
-export function addControl(page: Page): Locator {
-  return marginSlot(page).getByRole("button", { exact: true, name: CONTROL_LABELS.add });
+export async function expectOneLineBetweenBlocks(page: Page, where: string): Promise<void> {
+  const list = page.locator("aside[data-details] [data-testid='issue-property-groups']");
+  const read = await list.evaluate((details) => {
+    const across = details.getBoundingClientRect().width;
+    const lines = new Map<number, string>();
+    const nameOf = (element: HTMLElement) =>
+      `${element.tagName.toLowerCase()}${element.dataset.testid === undefined ? "" : `[${element.dataset.testid}]`}`;
+    const fields = "input, textarea, select, button, a, [role='combobox']";
+    for (const element of details.querySelectorAll<HTMLElement>("*")) {
+      if (!element.checkVisibility({ visibilityProperty: true })) continue;
+      if (element.matches(fields)) continue;
+      const box = element.getBoundingClientRect();
+      if (box.width < across / 2) continue;
+      const style = getComputedStyle(element);
+      if (style.borderTopStyle !== "none" && Number.parseFloat(style.borderTopWidth) > 0) {
+        lines.set(Math.round(box.top), `top of ${nameOf(element)}`);
+      }
+      if (style.borderBottomStyle !== "none" && Number.parseFloat(style.borderBottomWidth) > 0) {
+        lines.set(Math.round(box.bottom), `bottom of ${nameOf(element)}`);
+      }
+    }
+    const words: DOMRect[] = [];
+    const range = document.createRange();
+    const texts = document.createTreeWalker(details, NodeFilter.SHOW_TEXT);
+    for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+      const parent = text.parentElement;
+      if ((text.textContent ?? "").trim() === "" || parent === null) continue;
+      if (!parent.checkVisibility({ visibilityProperty: true })) continue;
+      range.selectNodeContents(text);
+      words.push(...[...range.getClientRects()].filter((line) => line.height > 0));
+    }
+    for (const field of details.querySelectorAll<HTMLElement>("input, textarea, select")) {
+      if (field.checkVisibility({ visibilityProperty: true })) {
+        words.push(field.getBoundingClientRect());
+      }
+    }
+    const sorted = [...lines.keys()].sort((a, b) => a - b);
+    const empty: string[] = [];
+    for (let at = 1; at < sorted.length; at += 1) {
+      const top = sorted[at - 1] ?? 0;
+      const bottom = sorted[at] ?? 0;
+      const between = words.some((line) => {
+        const middle = (line.top + line.bottom) / 2;
+        return middle > top && middle < bottom;
+      });
+      if (!between) {
+        empty.push(
+          `${bottom - top} px with no words between the ${lines.get(top)} at ${top} and the ${lines.get(bottom)} at ${bottom}`
+        );
+      }
+    }
+    return { empty, lines: sorted.length };
+  });
+  expect(read.lines, `Details' list draws fewer than two lines across it ${where}`).toBeGreaterThan(
+    1
+  );
+  expect(read.empty, `Details draws two lines with nothing between them ${where}`).toEqual([]);
 }
 
 export function pinsList(page: Page): Locator {
   return page.getByTestId("issue-pins");
 }
 
+export function filesControl(page: Page): Locator {
+  return detailsRow(page, PROPERTY_LABELS.files).getByRole("button", {
+    name: new RegExp(`^${PROPERTY_LABELS.files} \\d+$`),
+  });
+}
+
 export function filesList(page: Page): Locator {
   return marginSlot(page).getByTestId("issue-files");
+}
+
+export async function openFilesList(page: Page): Promise<Locator> {
+  const control = filesControl(page);
+  await expect(control, "Details draws no count of the files and documents").toBeVisible();
+  if ((await control.getAttribute("aria-expanded")) !== "true") await control.click();
+  await expect(filesList(page), "the count of the files opened no list").toBeVisible();
+  return filesList(page);
 }
 
 export const PROJECT = "DET";

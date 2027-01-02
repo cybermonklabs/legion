@@ -28,7 +28,7 @@ import {
 import { type DesignAudit, designFindings, expectDesignAudits } from "./design-audits";
 import { auditControlsWithFinger, auditControlsWithMouse } from "./design-audits-controls";
 import { revealStatusMark, showStatusColumns } from "./filters";
-import { withIssuePage } from "./issue-page-option";
+import { openDetailsDrawer, withIssuePage } from "./issue-page-option";
 import { markIssuesRead } from "./stub/read-issues";
 import { stubbed } from "./stub/stub-test";
 
@@ -512,9 +512,7 @@ async function expectAddPriority(page: Page, issue: string, where: string): Prom
   await page.goto(`/issues/${issue}/conversation`);
   await expect(page.locator("[data-issue-page]")).toHaveCount(1);
   await expect(page.getByTestId("issue-column")).toBeVisible();
-  await page.keyboard.press("Shift+M");
-  const details = page.getByTestId("desktop-margin-shell");
-  await expect(details, `${where}: Shift+M opens Details`).toBeVisible();
+  const details = await openDetailsDrawer(page);
   const trigger = details.getByRole("button", { name: `Add a priority to ${issue}` });
   await expect(trigger).toBeVisible();
   const read = await trigger.evaluate((button) => {
@@ -522,7 +520,7 @@ async function expectAddPriority(page: Page, issue: string, where: string): Prom
     const range = document.createRange();
     range.selectNodeContents(button);
     const words = range.getBoundingClientRect().left;
-    const line = button.closest('[data-testid="issue-advances"]')?.parentElement;
+    const line = button.closest("[data-details-property] > dd");
     if (line === undefined || line === null) return null;
     const style = getComputedStyle(line);
     const before = [...line.querySelectorAll("button")]
@@ -541,11 +539,11 @@ async function expectAddPriority(page: Page, issue: string, where: string): Prom
         : Math.max(...before.map((other) => other.right)) + Number.parseFloat(style.columnGap);
     return { box: box.left, start, words };
   });
-  expect(read, `${where}: "Add a priority" stands in Details' add row`).not.toBeNull();
+  expect(read, `${where}: "Add a priority" stands in Details' Advances row`).not.toBeNull();
   const { box = 0, start = 0, words = 0 } = read ?? {};
   const seen = JSON.stringify(read);
   expect
-    .soft(Math.abs(words - start), `${where}: its words start where the line puts them (${seen})`)
+    .soft(Math.abs(words - start), `${where}: its words start where the row puts them (${seen})`)
     .toBeLessThanOrEqual(0.5);
   expect
     .soft(Math.abs(words - box - 8), `${where}: its box starts 8 px left of its words (${seen})`)
@@ -559,7 +557,7 @@ async function addRow(page: Page, scene: Scene, where: string): Promise<void> {
     .getByRole("button", { name: `Add a priority to ${scene.source}` });
   await expect(add).toBeVisible();
   await add.scrollIntoViewIfNeeded();
-  await expectDesignAudits(page, await auditRoots(add), "the new issue page's add row", {
+  await expectDesignAudits(page, await auditRoots(add), "the new issue page's Advances row", {
     nothingToRead: ["icons"],
   });
 }
@@ -654,7 +652,7 @@ test('with a mouse every status mark and colour holds its look at 1440 and 1024 
   await ghostWithMouse(page, scene);
 });
 
-test("with a mouse every surface that draws a mark passes the design audits at 1440 and 1024 px, and the new issue page's add row stands in its line", async ({
+test("with a mouse every surface that draws a mark passes the design audits at 1440 and 1024 px, and the new issue page's Add a priority stands in its Advances row", async ({
   page,
   scene,
 }) => {

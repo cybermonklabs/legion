@@ -1,6 +1,6 @@
-import { expect, type JSHandle, type Locator, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
-import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
+import type { PropertyGroupName } from "../web/src/features/issue-page/page-structure";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import {
   createAsk,
@@ -11,7 +11,7 @@ import {
   patchIssue,
 } from "./api";
 import { listTrigger } from "./filters";
-import { functionInPage } from "./function-in-page";
+import { openDetailsDrawer } from "./issue-page-option";
 
 export { TYPEFACE, typefaceAddress, typefaceStatuses } from "./issue-page-typeface";
 
@@ -146,14 +146,6 @@ export async function expectHeaderDrawn(page: Page): Promise<void> {
   await expect(propertiesLine(page), "the new page draws no properties line").toBeVisible();
 }
 
-export function headerLabels(page: Page): Locator {
-  return issueHeader(page).locator('[data-testid="issue-header-labels"] > [data-header-label]');
-}
-
-export function labelsLeft(page: Page): Locator {
-  return issueHeader(page).getByTestId("issue-labels-left").getByRole("button");
-}
-
 export function timesDrawn(scope: Locator, words: string): Promise<number> {
   return scope.evaluate((element, words) => {
     const text = (element as HTMLElement).innerText.replace(/\s+/g, " ");
@@ -180,8 +172,12 @@ export interface LinePart {
   readonly words?: string;
 }
 
-export function lineOrder(page: Page, parts: readonly LinePart[]): Promise<string[]> {
-  return propertiesLine(page).evaluate((line, parts) => {
+export function lineOrder(
+  page: Page,
+  parts: readonly LinePart[],
+  line: Locator = propertiesLine(page)
+): Promise<string[]> {
+  return line.evaluate((line, parts) => {
     const drawn = parts.flatMap(({ name, selector, words }) =>
       [...line.querySelectorAll(selector)]
         .filter((element) => words === undefined || (element.textContent ?? "").trim() === words)
@@ -194,48 +190,29 @@ export function lineOrder(page: Page, parts: readonly LinePart[]): Promise<strin
   }, parts);
 }
 
-export const LONGEST_LABEL = "the-longest-label-the-header-never-holds";
-
-export async function labelFillingTheRoom(page: Page, under: number): Promise<string> {
-  const filled = await propertiesLine(page).evaluate((line, under) => {
-    const box = line.querySelector('[data-testid="issue-header-labels"]');
-    const last = [...(box?.querySelectorAll<HTMLElement>("[data-header-label]") ?? [])].at(-1);
-    if (box === null || last === undefined) return { error: "the line draws no label", label: "" };
-    if (line.querySelector('[data-testid="issue-labels-left"]') !== null) {
-      return { error: "the line draws a count", label: "" };
-    }
-    const room =
-      box.getBoundingClientRect().right -
-      last.getBoundingClientRect().right -
-      Number.parseFloat(getComputedStyle(box).columnGap) -
-      under;
-    const probe = last.cloneNode() as HTMLElement;
-    probe.removeAttribute("data-header-label");
-    probe.style.position = "absolute";
-    probe.style.visibility = "hidden";
-    line.append(probe);
-    const words = "the-label-that-fits-only-with-no-count";
-    let label = "";
-    for (const letter of words) {
-      probe.textContent = label + letter;
-      if (probe.getBoundingClientRect().width > room) break;
-      label += letter;
-    }
-    probe.remove();
-    if (label === "") return { error: `${room.toFixed(1)} px holds no label`, label };
-    if (label === words) return { error: `${room.toFixed(1)} px holds all of "${words}"`, label };
-    return { error: null, label };
-  }, under);
-  if (filled.error !== null) throw new Error(`no label fills the line's room: ${filled.error}`);
-  return filled.label;
-}
-
 export function waitingCount(page: Page): Locator {
   return issueHeader(page).getByTestId("issue-whose-turn");
 }
 
 export function details(page: Page): Locator {
   return page.locator("aside[data-details]");
+}
+
+export function detailsGroup(page: Page, group: PropertyGroupName): Locator {
+  return details(page).locator(`section#issue-property-group-${group}`);
+}
+
+export function reviewGroup(page: Page): Locator {
+  return detailsGroup(page, "review");
+}
+
+export async function openReview(page: Page): Promise<Locator> {
+  await openDetailsDrawer(page);
+  return reviewGroup(page);
+}
+
+export function detailsLabels(page: Page): Locator {
+  return detailsGroup(page, "labels").locator('[data-list-part="labels"]');
 }
 
 export function actionsControl(page: Page): Locator {
@@ -259,16 +236,16 @@ export function priorityTrigger(page: Page, key: string): Locator {
 }
 
 export function assigneeTrigger(page: Page, key: string): Locator {
-  return listTrigger(issueHeader(page), `Assignee of ${key}`);
+  return listTrigger(detailsGroup(page, "people"), `Assignee of ${key}`);
 }
 
 export function approvalChip(page: Page, artifactId: string): Locator {
-  return issueHeader(page).locator(`[data-approval-artifact="${cssValue(artifactId)}"]`);
+  return reviewGroup(page).locator(`[data-approval-artifact="${cssValue(artifactId)}"]`);
 }
 
 export function approvalEntry(page: Page, step: string): Locator {
-  return issueHeader(page)
-    .getByTestId("issue-approval-steps")
+  return reviewGroup(page)
+    .getByTestId("issue-details-approval-steps")
     .locator(`[data-approval-step="${cssValue(step)}"]`);
 }
 
@@ -380,40 +357,31 @@ export function undersizedTargets(page: Page): Promise<string[]> {
 }
 
 export function shortControls(page: Page, key: string): Promise<string[]> {
-  const actionWords = Object.values(ACTION_WORDS).map((pattern) => pattern.source);
-  return issueHeader(page).evaluate(
-    (header, { actionWords, key }) => {
-      const actions = actionWords.map((source) => new RegExp(source));
-      const trigger = (name: string) =>
-        [...header.querySelectorAll("button[aria-labelledby]")].find(
-          (button) =>
-            document.getElementById(button.getAttribute("aria-labelledby")?.split(" ")[0] ?? "")
-              ?.textContent === name
-        ) ?? null;
-      const always: [string, Element | null][] = [
-        ["the status", header.querySelector('[role="combobox"][data-list-part="status"]')],
-        ["the priority", trigger(`Priority of ${key}`)],
-        ["Copy issue key", header.querySelector('button[aria-label^="Copy issue key "]')],
-      ];
-      const named: [string, Element | null][] = [
-        ...always,
-        ["the count", header.querySelector('button[data-testid="issue-whose-turn"]')],
-        ["the labels' count", header.querySelector('[data-testid="issue-labels-left"] button')],
-        ...[...header.querySelectorAll("button")]
-          .map((button): [string, Element] => [(button.textContent ?? "").trim(), button])
-          .filter(([words]) => actions.some((action) => action.test(words))),
-      ];
-      return [
-        ...always.filter(([, control]) => control === null).map(([name]) => `${name}: not found`),
-        ...named
-          .filter(([, control]) => control !== null)
-          .map(([name, control]) => [name, control?.getBoundingClientRect().height ?? 0] as const)
-          .filter(([, height]) => height < 24 - 0.5)
-          .map(([name, height]) => `${name}: ${height.toFixed(1)} px`),
-      ];
-    },
-    { actionWords, key }
-  );
+  return issueHeader(page).evaluate((header, key) => {
+    const trigger = (name: string) =>
+      [...header.querySelectorAll("button[aria-labelledby]")].find(
+        (button) =>
+          document.getElementById(button.getAttribute("aria-labelledby")?.split(" ")[0] ?? "")
+            ?.textContent === name
+      ) ?? null;
+    const always: [string, Element | null][] = [
+      ["the status", header.querySelector('[role="combobox"][data-list-part="status"]')],
+      ["the priority", trigger(`Priority of ${key}`)],
+      ["Copy issue key", header.querySelector('button[aria-label^="Copy issue key "]')],
+    ];
+    const named: [string, Element | null][] = [
+      ...always,
+      ["the count", header.querySelector('button[data-testid="issue-whose-turn"]')],
+    ];
+    return [
+      ...always.filter(([, control]) => control === null).map(([name]) => `${name}: not found`),
+      ...named
+        .filter(([, control]) => control !== null)
+        .map(([name, control]) => [name, control?.getBoundingClientRect().height ?? 0] as const)
+        .filter(([, height]) => height < 24 - 0.5)
+        .map(([name, height]) => `${name}: ${height.toFixed(1)} px`),
+    ];
+  }, key);
 }
 
 interface HeaderReading {
@@ -593,72 +561,6 @@ export function headerReading(page: Page): Promise<HeaderReading | null> {
   });
 }
 
-export async function attachHeaderLabels(page: Page, name: string): Promise<void> {
-  const geometry = await page.evaluate(() => {
-    const root = document.querySelector("[data-issue-page]");
-    const header = root?.querySelector("header[data-issue-header]") ?? null;
-    const row = root?.querySelector("[data-filter-row]") ?? null;
-    const labels = header?.querySelector('[data-testid="issue-header-labels"]') ?? null;
-    if (header === null || row === null || labels === null) {
-      throw new Error("the header draws no labels or no view row");
-    }
-    const style = getComputedStyle(labels);
-    return {
-      band: {
-        bottom: row.getBoundingClientRect().top,
-        parts: [...header.children].map((part) => part.getBoundingClientRect().toJSON()),
-      },
-      labels: {
-        box: labels.getBoundingClientRect().toJSON(),
-        chips: [...labels.querySelectorAll("[data-header-label]")].map((chip) => {
-          const clips: {
-            box: DOMRectInit;
-            element: string;
-            overflowX: string;
-            overflowY: string;
-          }[] = [];
-          for (let at: Element | null = chip; at !== null; at = at.parentElement) {
-            const clipping = getComputedStyle(at);
-            if (clipping.overflowX === "visible" && clipping.overflowY === "visible") continue;
-            clips.push({
-              box: at.getBoundingClientRect().toJSON(),
-              element: at.getAttribute("data-testid") ?? at.tagName,
-              overflowX: clipping.overflowX,
-              overflowY: clipping.overflowY,
-            });
-          }
-          const range = document.createRange();
-          range.selectNodeContents(chip);
-          return {
-            box: chip.getBoundingClientRect().toJSON(),
-            clips,
-            rects: [...range.getClientRects()].map((rect) => rect.toJSON()),
-            text: chip.textContent,
-          };
-        }),
-        overflowX: style.overflowX,
-        overflowY: style.overflowY,
-      },
-    };
-  });
-  await test.info().attach(`${name}.json`, {
-    body: JSON.stringify(
-      {
-        geometry,
-        reading: await headerReading(page),
-        labelsAgainstTheCount: await labelsAgainstTheCount(page),
-      },
-      null,
-      2
-    ),
-    contentType: "application/json",
-  });
-  await test.info().attach(`${name}.png`, {
-    body: await page.screenshot(),
-    contentType: "image/png",
-  });
-}
-
 export interface StickyReading {
   readonly block: { readonly bottom: number; readonly height: number; readonly top: number };
   readonly condensed: boolean;
@@ -725,82 +627,6 @@ export function headerFamilies(page: Page): Promise<string[]> {
       .fontFamily.split(",")
       .map((family) => family.replace(/["']/g, "").trim())
   );
-}
-
-export interface LabelsAgainstTheCount {
-  readonly cut: readonly string[];
-  readonly left: number;
-  readonly whole: number;
-}
-
-function readLabelsAgainstTheCount(line: Element): LabelsAgainstTheCount {
-  const box = line.querySelector('[data-testid="issue-header-labels"]');
-  if (box === null) throw new Error("the header draws no labels' box");
-  const outer = box.getBoundingClientRect();
-  const edges = (rect: DOMRect) =>
-    `${rect.left.toFixed(1)}-${rect.right.toFixed(1)} x ${rect.top.toFixed(1)}-${rect.bottom.toFixed(1)}`;
-  const cut: string[] = [];
-  let whole = 0;
-  for (const chip of box.querySelectorAll("[data-header-label]")) {
-    const rect = chip.getBoundingClientRect();
-    const inside =
-      rect.left >= outer.left - 0.5 &&
-      rect.right <= outer.right + 0.5 &&
-      rect.top >= outer.top - 0.5 &&
-      rect.bottom <= outer.bottom + 0.5;
-    const outside =
-      rect.right <= outer.left + 0.5 ||
-      rect.left >= outer.right - 0.5 ||
-      rect.bottom <= outer.top + 0.5 ||
-      rect.top >= outer.bottom - 0.5;
-    if (inside) whole += 1;
-    else if (!outside)
-      cut.push(`${(chip.textContent ?? "").trim()}: ${edges(rect)} in ${edges(outer)}`);
-  }
-  const count = line.querySelector('[data-testid="issue-labels-left"]');
-  return { cut, left: Number(/\d+/.exec(count?.textContent ?? "")?.[0] ?? "0"), whole };
-}
-
-export function labelsReading(
-  page: Page
-): Promise<JSHandle<(line: Element) => LabelsAgainstTheCount>> {
-  return functionInPage(page, readLabelsAgainstTheCount);
-}
-
-export async function labelsAgainstTheCount(
-  page: Page,
-  narrowBy?: number
-): Promise<LabelsAgainstTheCount> {
-  const read = await labelsReading(page);
-  return propertiesLine(page).evaluate(
-    (line, { narrowBy, read }) => {
-      if (narrowBy !== undefined) {
-        line.style.maxWidth = `${line.getBoundingClientRect().width - narrowBy}px`;
-      }
-      return read(line);
-    },
-    { narrowBy, read }
-  );
-}
-
-export async function holdLabelsAtTheirChips(page: Page): Promise<void> {
-  await expect
-    .poll(
-      () =>
-        propertiesLine(page).evaluate((line) => {
-          const box = line.querySelector<HTMLElement>('[data-testid="issue-header-labels"]');
-          const last = [...(box?.querySelectorAll("[data-header-label]") ?? [])].at(-1);
-          if (box === null || last === undefined) throw new Error("the header draws no label");
-          if (box.classList.contains("invisible")) return "still reading its labels";
-          const width = Math.ceil(
-            last.getBoundingClientRect().right - box.getBoundingClientRect().left
-          );
-          box.style.flex = `0 0 ${width}px`;
-          return "held";
-        }),
-      { message: "the header did not finish reading how many labels fit" }
-    )
-    .toBe("held");
 }
 
 export function titlesOfLines(page: Page, lines: readonly number[]): Promise<string[]> {

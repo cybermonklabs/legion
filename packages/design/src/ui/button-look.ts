@@ -29,13 +29,15 @@ export const CARD_HEAD_LOOK =
 export const HELD =
   "aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled";
 
-export const COMPACT_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent ${HELD}`;
+export const COMPACT_SECONDARY = `${CONTROL_TARGET} any-pointer-coarse:before:box-content any-pointer-coarse:before:border any-pointer-coarse:before:border-transparent inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent ${HELD}`;
 
 export function hasSharedLook(variant: string): variant is SharedLook {
   return variant === "plain" || variant in VARIANT;
 }
 
 export const HEADING_LOOK = `${BASE} ${BARE} max-w-full text-left text-xs text-text-muted`;
+
+export const PROPERTY_HEADING_LOOK = `${BASE} ${CONTROL_FACE} max-w-full bg-transparent text-left text-xs text-text`;
 
 export const LINK_ROW_LOOK = `${CONTROL_TARGET} flex! min-h-9! min-w-0 flex-auto flex-wrap items-center gap-x-2 rounded-md px-2 py-1 text-sm text-text md:min-h-7! hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus aria-[current=page]:bg-surface-hover aria-[current=page]:text-accent forced-colors:aria-[current=page]:underline`;
 

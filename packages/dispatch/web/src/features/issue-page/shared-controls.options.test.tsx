@@ -456,10 +456,13 @@ test("the header variant draws the person and the priority bars on the trigger o
         expect(shown?.textContent).toBe(CONTROL_LABELS.unassigned);
         expect(wrapper.querySelector("[data-person-avatar]")).toBeNull();
       } else {
-        expect(shown?.textContent).toBe(`A${assignee}`);
+        expect(shown?.textContent).toBe(assignee);
         const badge = wrapper.querySelector("[data-person-avatar]");
         expect(badge?.textContent).toBe("A");
         expect(badge?.getAttribute("aria-hidden")).toBe("true");
+        expect(select.contains(badge), "the avatar's letter stands inside the named button").toBe(
+          false
+        );
       }
       expectHeaderWrapper(wrapper);
     } finally {
@@ -607,7 +610,7 @@ test("inRow draws no label and the words of Details", async () => {
 });
 
 const DETAILS_CHIP =
-  "min-h-5 rounded-md border px-1 text-xs font-medium border-page-hair bg-page-pane text-page-muted";
+  "min-h-5 rounded-full px-2 text-xs font-medium border-page-hair bg-page-pane text-page-muted";
 
 test("the Details chip shape replaces the chip's class and lets labels wrap", async () => {
   const mainChip =

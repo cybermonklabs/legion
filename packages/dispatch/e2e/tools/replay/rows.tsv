@@ -1125,7 +1125,7 @@ chromium	issue-page-m.e2e.ts	what references the focused row names each task tha
 chromium	issue-page-m.e2e.ts	what references the focused row names a task whose block opens with long attributes by the task's first line	3.747	passed	1
 chromium	issue-page-m.e2e.ts	what references the focused row names a code block that quotes it by the first line of its code, as code	1.632	passed	1
 chromium	issue-page-m.e2e.ts	the facts of a focused ask hold its edit history, its recipients and its copy handles	5.693	passed	1
-chromium	issue-page-m.e2e.ts	each list of Details shows 20 entries and a control for the next 20	6.477	passed	1
+chromium	issue-page-m.e2e.ts	each list of Details shows ten entries and a control for the next ten, and Referenced by 20	6.477	passed	1
 chromium	issue-page-m.e2e.ts	t o, a wheel to the history and the pointer coming to rest on its newest entry: Blocked by growing wholly above Details' view moves no row in the view	2.841	passed	1
 chromium	issue-page-m.e2e.ts	wherever the reader is in Details and wherever their pointer rests on the history, Blocked by growing above the view moves no row in it (t o, the history's top at 45 % of the view)	9.78	passed	1
 chromium	issue-page-m.e2e.ts	wherever the reader is in Details and wherever their pointer rests on the history, Blocked by growing above the view moves no row in it (t o, the history's top at 10 % of the view)	9.986	passed	1

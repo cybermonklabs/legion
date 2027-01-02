@@ -109,6 +109,7 @@
           "^packages/dispatch/web/src/features/conversation/composer-names\\.ts$",
           "^packages/dispatch/web/src/features/conversation/composer-words\\.ts$",
           "^packages/dispatch/web/src/features/conversation/conversation-model\\.ts$",
+          "^packages/dispatch/web/src/features/conversation/failed-read-line\\.tsx$",
           "^packages/dispatch/web/src/features/conversation/delivery-headline\\.ts$",
           "^packages/dispatch/web/src/features/conversation/delivery\\.ts$",
           "^packages/dispatch/web/src/features/conversation/held-sends\\.ts$",

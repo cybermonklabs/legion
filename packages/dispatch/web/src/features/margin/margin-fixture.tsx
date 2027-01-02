@@ -228,6 +228,7 @@ export function SelectedItemLabel(): ReactNode {
 export const PHONE_WIDTH = 390;
 
 export const DESKTOP_WIDTH = 1440;
+export const OVERLAY_WIDTH = 1024;
 
 const PX_PER_REM = 16;
 

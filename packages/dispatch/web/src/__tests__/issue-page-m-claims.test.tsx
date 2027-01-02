@@ -216,6 +216,11 @@ const runIds = () =>
   );
 const handoffLine = () => history().querySelector(`[data-handoff-line="${HANDOFF.id}"]`);
 
+function showTheHistory(): void {
+  const show = screen.getByRole("button", { name: "Show the history" });
+  act(() => show.click());
+}
+
 function expectRefusedSteps(): void {
   expect(within(history()).getByRole("alert").textContent, "the History steps refusal").toBe(
     "Could not load the steps."
@@ -247,6 +252,9 @@ test("History makes no steps read while Details is shut", async () => {
       expect(view.listSteps.mock.calls, "the runs were read with Details shut").toEqual([]);
       await user.click(screen.getByRole("button", { name: "Open Details drawer" }));
       await tick(0);
+      expect(view.listSteps.mock.calls, "the newest history read the runs").toEqual([]);
+      showTheHistory();
+      await tick(0);
       expect(view.listSteps.mock.calls).toEqual([[KEY]]);
       expect(within(history()).getByRole("alert")).toBeVisible();
     } finally {
@@ -259,7 +267,7 @@ test("History isolates a refused steps read and catches up after 2 and 5 seconds
   await onFakeClock(async () => {
     setSystemTime(NOON);
     const readTimes: number[] = [];
-    const started = Date.now();
+    let started = Date.now();
     const view = drawDetails(
       async () => {
         readTimes.push(Date.now() - started);
@@ -268,6 +276,9 @@ test("History isolates a refused steps read and catches up after 2 and 5 seconds
       { handoffs: [HANDOFF] }
     );
     try {
+      await tick(0);
+      started = Date.now();
+      showTheHistory();
       await tick(0);
       expectRefusedSteps();
       expect(readTimes, "History's initial steps read").toEqual([0]);
@@ -293,6 +304,8 @@ test("History Retry reads refused steps once and draws the three runs newest fir
       { handoffs: [HANDOFF] }
     );
     try {
+      await tick(0);
+      showTheHistory();
       await tick(5_000, 100);
       expect(view.listSteps.mock.calls).toEqual([[KEY], [KEY], [KEY]]);
       expect(runIds()).toEqual([]);
@@ -389,6 +402,8 @@ test("History draws no run or failure for an answered empty steps list", async (
     setSystemTime(NOON);
     const view = drawDetails(async () => EMPTY);
     try {
+      await tick(0);
+      showTheHistory();
       await tick(0);
       expect(view.listSteps.mock.calls).toEqual([[KEY]]);
       expect(view.client.getQueryState(issueStepsQuery(KEY).queryKey)?.status).toBe("success");

@@ -296,7 +296,7 @@ export function MarginSheet({
         className={
           drawer
             ? // biome-ignore lint/plugin: a spacing value outside the scale; the shared design's migration replaces it
-              "min-h-0 flex-1 overflow-y-auto px-4 pt-1.5 pb-8"
+              "min-h-0 flex-1 overflow-y-auto px-4 pt-1.5 pb-8 any-pointer-coarse:pt-2"
             : // biome-ignore lint/plugin: numeric layers; the shared design's migration replaces them
               `fixed inset-x-0 bottom-0 ${sheet.expanded && isCompactViewport ? "z-30" : "z-10"} border-t shadow-[0_-8px_24px_var(--color-sheet-shadow)] ${card} ${
                 owner === undefined

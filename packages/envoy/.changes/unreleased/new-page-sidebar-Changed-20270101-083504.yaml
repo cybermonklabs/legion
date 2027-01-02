@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  On the new issue page, Details holds the issue's properties in six groups: People, Labels, Where it
+  sits, Review, Code and About. Under them come the focused row's facts, its pins and the three newest
+  events, with "Show the history" for the rest. From 1280 px Details stands beside the body; below that
+  it lies over the page and is shut at first. Assignee, the children, the approval and the labels left
+  the head, which keeps the status, the priority, the waiting count and the pull requests. `a` and
+  Shift+R approve or request changes on the approval that holds the focus in Review. A refused write or
+  an address opens Details at its row and unfolds that row's group.
+time: 2027-01-01T08:35:04Z
+custom:
+  Issue: INFRA-6758
