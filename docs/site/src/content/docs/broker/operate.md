@@ -507,7 +507,9 @@ Before you turn it on, see that each of these holds:
   An older broker refuses such a loss, and every other loss in the same request with it.
 - Dispatch tells the broker of each agent token that ends, as a loss with `agent_token` at `POST /v1/access-losses`, and the losses arrive: `envoy_dispatch_access_loss_oldest_seconds` at Dispatch goes back to 0 after one.
 - The broker gives no new token for an agent token that has ended, also after a restart, since the end stands in its database.
-  A restored database does not know the ends since its backup, but `envoy-broker after-restore` ends every token in it: see [After a restore of the broker's database](#after-a-restore-of-the-brokers-database).
+  A database that was restored from a backup does not know the ends since then, so Dispatch itself must still refuse an agent token that was revoked after the backup.
+  `envoy-broker after-restore` ends the access tokens and the read tokens in that database, and so each token that this route gave.
+  It leaves machine logins and refresh tokens, which the next step of [After a restore of the broker's database](#after-a-restore-of-the-brokers-database) ends.
 - The open connections of an agent token that is revoked close within 10 seconds on every server that takes connections: `BROKER_NATS_SERVER_NAMES` names all of them, and `BROKER_NATIVE_NATS_SERVER_NAMES` those of a second set.
   On a server that the broker does not ask, a connection stays until its login ends, 15 minutes at most.
 - No broker that serves the stack, and none that you could go back to, opens a secret with such a token.
@@ -518,9 +520,10 @@ The start logs `tokens for sessions with an agent token state=on`.
 To turn it off, unset it and start each again: no session gets a new token, and those that were given run out within an hour.
 To end them at once, revoke their agent tokens in Dispatch.
 
-Do not go back to an older release while such tokens are good: turn the setting off on every broker first, and wait an hour.
-An older broker starts on the migrated database, but it refuses the loss of an agent token.
-So the tokens that were given for an agent token stay good after it is revoked, for an hour at most.
+Once Dispatch tells of agent tokens that end, do not go back to a release from before this one: keep a broker that takes such a loss, and repair a fault in a newer release.
+An older broker starts on the migrated database, but it refuses each request that tells of such an end, with every other loss in it.
+Dispatch then tells all of them again, and until a broker takes them, the tokens of a person who lost a project stay good.
+Turning the setting off and waiting an hour does not make the way back safe, since Dispatch can still have such an end to tell.
 
 **To end one pod, or the tokens of a Google service account or an AWS role**, the operator's entry of
 `BROKER_NATS_SERVICES` sends `POST /v1/nats/ends` with its platform token and a `reason`:

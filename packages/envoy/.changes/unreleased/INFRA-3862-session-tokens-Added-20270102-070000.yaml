@@ -22,8 +22,9 @@ body: |-
   409 `SESSION_TAKEN`, also for the same person.
 
   Migrations 0093, 0094 and 0095 come with this release. An older release starts on the migrated database, but it
-  refuses the loss of an agent token. So before you go back to one, turn the setting off and wait an hour, until
-  the tokens that were given have run out.
+  refuses each note of losses that tells of an agent token, with every other loss in it. So once Dispatch tells
+  of agent tokens that end, do not go back to an older release, also not an hour after you turned the setting
+  off: keep a broker that takes such a loss, and repair a fault in a newer release.
 time: 2027-01-02T07:00:00Z
 custom:
     Issue: INFRA-3862
