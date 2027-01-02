@@ -8,8 +8,11 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app/docbuild"
+	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -37,12 +40,22 @@ func (route ComposedRoute) Answering() []ComposedRoute {
 	return answering
 }
 
-var boundHandlers = map[core.HandlerKey]http.HandlerFunc{}
+// Composition is a module list built for one server: the routes that the modules serve, in the
+// list's order, and the reasons that the server cannot serve them. Mount refuses to start while
+// there is a reason.
+type Composition struct {
+	Routes []ComposedRoute
+	Faults []string
+
+	deps  core.Deps
+	built []Built
+	sets  []*routing.Set
+}
 
 // MountAPI composes the module list and mounts what it composed on mux: package api's table, whose
 // route indexes and going catalogue read the composed routes, and whose rows that share a /api/v1
-// route's core read that route's class through the composition. It refuses to mount routes the
-// composition cannot serve (Compose).
+// route's core read that route's class through the composition, and each module's operations, on
+// Huma. It refuses to mount routes the composition cannot serve (Build).
 func MountAPI(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
 	return MountModules(modules)(mux, lifetime, deps)
 }
@@ -50,66 +63,126 @@ func MountAPI(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Ba
 // MountModules is MountAPI over modules in place of the module list.
 func MountModules(modules []Module) func(api.RouteMux, context.Context, core.Deps) api.Background {
 	return func(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
-		return api.Register(mux, lifetime, composedDeps(modules, deps))
+		return Build(modules, deps).Mount(mux, lifetime)
 	}
 }
 
-func composedDeps(modules []Module, deps core.Deps) core.Deps {
-	deps.BoundHandlers = boundHandlers
-	composed, faults := Compose(modules, deps)
-	if len(faults) > 0 {
-		panic("app.MountAPI: the composed routes cannot be served: " + strings.Join(faults, "; "))
+// Mount mounts the composed routes on mux and answers the server's background work, with each
+// module's loops in it. It panics on a composition that has a fault, naming each, and on an
+// operation that Huma cannot serve behind the server's layers (routing.Compose).
+func (c Composition) Mount(mux api.RouteMux, lifetime context.Context) api.Background {
+	return c.mount(mux, lifetime, api.Register)
+}
+
+func (c Composition) mount(mux api.RouteMux, lifetime context.Context, register func(api.RouteMux, context.Context, core.Deps) api.Background) api.Background {
+	if len(c.Faults) > 0 {
+		panic("app.MountAPI: the composed routes cannot be served: " + strings.Join(c.Faults, "; "))
 	}
-	deps.Routes = routesOf(composed)
-	reads := make(map[string]routing.Read, len(composed))
-	for _, route := range composed {
+	deps := c.serverDeps()
+	background := register(mux, lifetime, deps)
+	if set := deps.ProcessRoles; set == 0 || set.Has(roles.API) {
+		var operations []routing.Binding
+		for _, line := range c.built {
+			operations = append(operations, line.Operations...)
+		}
+		if err := mountOperations(background, deps.TestHooks.On(), operations); err != nil {
+			panic("app.MountAPI: an operation cannot be served: " + err.Error())
+		}
+	}
+	for _, line := range c.built {
+		if line.Background != nil {
+			line.Background(&background)
+		}
+	}
+	return background
+}
+
+func (c Composition) serverDeps() core.Deps {
+	deps := c.deps
+	deps.Routes = routesOf(c.Routes)
+	reads := make(map[string]routing.Read, len(c.Routes))
+	for _, route := range c.Routes {
 		for _, answering := range route.Answering() {
 			reads[answering.Key()] = answering.Policy().Read
 		}
 	}
 	deps.Reads = func(name string) routing.Read { return reads[name] }
+	deps.JoinOpenAPI = func(rendered []byte) ([]byte, error) {
+		return docbuild.Join(api.OpenAPIFile{Version: 2, Path: api.OpenAPIV2DocumentPath, Bytes: rendered}, deps.Routes, c.sets)
+	}
 	return deps
 }
 
-// Compose is the routes each module of modules serves on a server built with deps and the
-// handlers the modules bind (boundHandlers), in the list's order, and every fault that stops the
-// server from serving them: a route two modules declare, a route a line serves that is another
-// module's, a route with no handler, a v1legacy declaration whose handler key no module binds, and
-// a route whose policy leaves its read class or its write scope undecided. Of a route with cases it
-// judges the entries.
-func Compose(modules []Module, deps core.Deps) ([]ComposedRoute, []string) {
-	deps.BoundHandlers = boundHandlers
-	var composed []ComposedRoute
+// Build builds each module of modules once for a server with deps, and composes the routes they
+// serve. Its faults are each reason the server could not serve them: a route two modules declare, a
+// route a line serves that is another module's, a route with no handler, a route whose policy
+// leaves its read class or its write scope undecided, a /api/v1 declaration whose approve or
+// delegation policy names a /api/v2 route that no module serves, an operation that a set of
+// humadoc.Sets declares and no module binds, an operation that states an internal address alone, and a
+// served address of a line that no operation of it has. Of a route with cases it judges the entries.
+func Build(modules []Module, deps core.Deps) Composition {
+	return BuildSets(modules, humadoc.Sets(), deps)
+}
+
+// BuildSets is Build over sets in place of humadoc.Sets, for a test that serves a module of its own.
+func BuildSets(modules []Module, sets []*routing.Set, deps core.Deps) Composition {
+	composition := Composition{deps: deps, sets: sets}
 	var faults []string
-	declaredBy := map[string]string{}
 	for _, module := range modules {
-		for _, route := range module.Bindings(deps) {
-			entry := ComposedRoute{Module: module.Name, Route: route}
-			key := entry.Key()
-			if other, declared := declaredBy[key]; declared {
-				faults = append(faults, fmt.Sprintf("%s is declared by %s and by %s", key, other, module.Name))
+		built, unserved := module.build(deps)
+		composition.built = append(composition.built, built)
+		faults = append(faults, unserved...)
+	}
+	composedBy := map[string]string{}
+	compose := func(module string, route core.Route) {
+		entry := ComposedRoute{Module: module, Route: route}
+		key := entry.Key()
+		if other, declared := composedBy[key]; declared {
+			faults = append(faults, fmt.Sprintf("%s is declared by %s and by %s", key, other, module))
+			return
+		}
+		composedBy[key] = module
+		if owner := route.Module(); owner != module {
+			faults = append(faults, fmt.Sprintf("%s: %s is a route of module %s", module, key, owner))
+		}
+		for index, answering := range entry.Answering() {
+			what := key
+			if route.Route.HasCases() {
+				what = fmt.Sprintf("the case %s of %s", route.Route.Entries[index].Name, key)
+			}
+			if !answering.Handled() {
+				faults = append(faults, fmt.Sprintf("%s: %s has no handler", module, what))
+			}
+			faults = append(faults, policyFaults(answering, what)...)
+		}
+		composition.Routes = append(composition.Routes, entry)
+	}
+	for index, module := range modules {
+		for _, route := range composition.built[index].Rows {
+			compose(module.Name, route)
+		}
+		for _, binding := range composition.built[index].Operations {
+			facts := binding.Facts()
+			if facts.Policy.Versions == routing.OnlyInternal {
+				faults = append(faults, fmt.Sprintf("%s: %s %s is served under %s alone (OnlyInternal), where no operation has an address",
+					module.Name, facts.Ref.Method, facts.Ref.Path, core.InternalPrefix))
 				continue
 			}
-			declaredBy[key] = module.Name
-			if owner := route.Module(); owner != module.Name {
-				faults = append(faults, fmt.Sprintf("%s: %s is a route of module %s", module.Name, key, owner))
+			if facts.Policy.TestHook && !deps.TestHooks.On() {
+				continue
 			}
-			for index, answering := range entry.Answering() {
-				what := key
-				if route.Route.HasCases() {
-					what = fmt.Sprintf("the case %s of %s", route.Route.Entries[index].Name, key)
-				}
-				if handlerKey := answering.HandlerKey(); handlerKey != "" && deps.BoundHandlers[handlerKey] == nil {
-					faults = append(faults, fmt.Sprintf("%s: %s names the handler key %s, which no module binds", module.Name, what, handlerKey))
-				} else if !answering.Handled() {
-					faults = append(faults, fmt.Sprintf("%s: %s has no handler", module.Name, what))
-				}
-				faults = append(faults, policyFaults(answering, what)...)
+			for _, route := range api.OperationRoutes(binding) {
+				compose(module.Name, route)
 			}
-			composed = append(composed, entry)
 		}
 	}
-	return composed, faults
+	faults = append(faults, unboundFaults(sets, composition.built)...)
+	stamped := routesOf(composition.Routes)
+	composition.Faults = append(faults, api.StampRoutes(stamped)...)
+	for index, route := range stamped {
+		composition.Routes[index].Route = route
+	}
+	return composition
 }
 
 func policyFaults(route ComposedRoute, what string) []string {
@@ -136,9 +209,9 @@ func routesOf(composed []ComposedRoute) []core.Route {
 // /api/v1's, version 2 GET /api/v2's, and any other is refused. `envoy-dispatch routes` prints
 // it, and the docs site's API reference is generated from that output.
 func WriteRouteIndex(w io.Writer, version int) error {
-	composed, faults := Compose(modules, core.Deps{})
-	if len(faults) > 0 {
-		return errors.New("the composed routes cannot be served: " + strings.Join(faults, "; "))
+	composition := Build(modules, core.Deps{})
+	if len(composition.Faults) > 0 {
+		return errors.New("the composed routes cannot be served: " + strings.Join(composition.Faults, "; "))
 	}
-	return api.WriteRouteIndexOf(w, version, routesOf(composed))
+	return api.WriteRouteIndexOf(w, version, routesOf(composition.Routes))
 }
