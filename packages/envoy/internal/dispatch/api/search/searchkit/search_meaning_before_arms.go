@@ -125,7 +125,7 @@ func searchMeaningAskArm(scope meaningProjectScope, window searchWindow, seen in
     from embeddings e
     join lateral (select k.* from `+store.RowByKey(askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor, askrows.Author, askrows.CreatedAt, askrows.EditedAt), "k", "id", windowItemUUID)+` limit 1) k on true
     left join issues i on i.key = k.issue_key
-    left join lateral (select coalesce(k.artifact_id, k.block_artifact_id) as id offset 0) a_key on true
+    left join lateral `+store.KeyOf("a", store.Key{Column: "id", Value: "coalesce(k.artifact_id, k.block_artifact_id)"})+` on true
     left join artifacts a on a.id = a_key.id
     left join projects p on p.key = a.project_key, q
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $11`+scope.candidateProject("coalesce(i.project_key, p.key)")+`
@@ -175,7 +175,7 @@ var relatedOtherProjectsSQL = `with ` + searchMeaningCandidates("other_project",
     from embeddings e
     cross join lateral `+store.RowByKey(askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor, askrows.Kind, askrows.State, askrows.AnswerText), "k", "id", windowItemUUID)+`
     left join issues i on i.key = k.issue_key
-    left join lateral (select coalesce(k.artifact_id, k.block_artifact_id) as id offset 0) a_key on true
+    left join lateral `+store.KeyOf("a", store.Key{Column: "id", Value: "coalesce(k.artifact_id, k.block_artifact_id)"})+` on true
     left join artifacts a on a.id = a_key.id
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $3
      and k.kind = 'question' and k.state = '`+asks.StateAnswered+`'

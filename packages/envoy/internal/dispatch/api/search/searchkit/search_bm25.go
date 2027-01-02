@@ -134,7 +134,7 @@ func searchBM25OwnerTest(projects searchProjectScope, viewer, kind string) strin
 	case "ask":
 		return `exists (select from ` + store.RowByKey(askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID), "k", "id", store.CastableUUID("s.id")) + `
 	    left join issues i on i.key = k.issue_key
-	    left join lateral (select coalesce(k.artifact_id, k.block_artifact_id) as id offset 0) a_key on true
+	    left join lateral ` + store.KeyOf("a", store.Key{Column: "id", Value: "coalesce(k.artifact_id, k.block_artifact_id)"}) + ` on true
 	    left join artifacts a on a.id = a_key.id
 	    where ` + projects.ofOwnedReadableBy("coalesce(i.project_key, a.project_key)", "a.session_id", viewer) + ` offset 0)`
 	}

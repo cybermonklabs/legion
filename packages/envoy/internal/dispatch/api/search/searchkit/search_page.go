@@ -145,12 +145,14 @@ func searchSnippetLaterals(texts string, seen int) string {
           when 'document' then (select x.text from document_block_history x
                                  where x.artifact_id = r.artifact_id and x.block_id = covered.block_id
                                  order by x.version desc limit 1)
-          when 'comment' then (select x.text from `+store.RowByKey("comment_block_texts", "x", "comment_id", "r.id::uuid")+`
-                                 where x.block_id = covered.block_id
-                                 order by x.revision desc limit 1)
-          when 'ask' then (select x.text from `+store.RowByKey("ask_block_texts", "x", "ask_id", "r.id::uuid")+`
-                                 where x.block_id = covered.block_id
-                                 order by x.revision desc limit 1)
+          when 'comment' then (select newest.text from `+store.KeyOf("x", store.Key{Column: "comment_id", Value: "r.id::uuid"})+`
+                                 cross join lateral (select x.text from comment_block_texts x
+                                   where x.comment_id = x_key.comment_id and x.block_id = covered.block_id
+                                   order by x.revision desc limit 1) newest)
+          when 'ask' then (select newest.text from `+store.KeyOf("x", store.Key{Column: "ask_id", Value: "r.id::uuid"})+`
+                                 cross join lateral (select x.text from ask_block_texts x
+                                   where x.ask_id = x_key.ask_id and x.block_id = covered.block_id
+                                   order by x.revision desc limit 1) newest)
         end as text
       ) block
      where %[2]s
