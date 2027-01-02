@@ -76,7 +76,7 @@ var controllerOwned = map[string]bool{"LEGION_CONTROLLER": true}
 
 var composed = map[string]bool{runtime.SpendAttributesVariable: true}
 
-var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true}
+var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true, shimwire.ProcessKeyFileVariable: true}
 
 var ownedNames = func() map[string]bool {
 	owned := map[string]bool{"PATH": true, runtime.SystemPromptArmsVariable: true}

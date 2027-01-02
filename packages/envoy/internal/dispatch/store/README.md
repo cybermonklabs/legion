@@ -637,7 +637,8 @@ Triggers keep the two tables equal, and never the program, so the new build has 
 Every write, and every delete of a parent row, takes the row in old first and the row in new after it, so two builds do not wait for each other, but for the saves that step 7 names.
 
 **In the first release, the new build reads and writes new alone.**
-New has each foreign key that old has, with the same actions on a delete and on an update of the key.
+New has each foreign key that old has, with the same actions on a delete and on an update of the key, and each default that a column of old has.
+Without the default, step 5 writes null into old for a column that the save does not name, and both tables lose the value with no error.
 No build changes the key of an item by itself: only the `on update cascade` of a parent may.
 A table whose builds change it does not merge by this guide, because the triggers do not see such a change, and from the second release on that of an older build is lost with no error.
 The migration of this release takes these steps in one transaction and in this order:
@@ -659,6 +660,7 @@ The migration of this release takes these steps in one transaction and in this o
 
 4. Make a trigger on each table, `after insert or update of <value columns> or delete`, that makes the same change in the other one.
    It does nothing if the other one has the change already.
+   Its name sorts before the name of each other `after` trigger of its table: PostgreSQL runs them by name, and where another one changed the row first, this one would write the row as it was before that change over it, in both tables.
    For an update, it first updates the row in the other table, and inserts only if there is none.
    An insert runs the `before insert` triggers of that table also where it meets a stored row, and one of them can lock a parent, as the stamp of the project keys does (`zz_row_security_stamp`).
    The plain update of an older build, which nobody can change, holds the row in old by then, and deadlocks with a move or a delete of that parent.
@@ -672,10 +674,18 @@ The migration of this release takes these steps in one transaction and in this o
      perform from <old> where <key> = new.<key> for update;
      exit when found;
      insert into <old> (…) values (…) on conflict (<key>) do nothing;
-     exit when found;
+     if found then
+       select * into made from <old> where <key> = new.<key>;
+       new.<filled column> := made.<filled column>;
+       exit;
+     end if;
      if i = 100 then raise exception 'the row % comes and goes', new.<key>; end if;
    end loop;
    ```
+
+   `made` has the type of a row of old, and the function takes from it each value column that a trigger of old sets at an insert.
+   It reads the row again for that, because `returning` gives the row as it was before the `after` triggers.
+   Such a trigger fills the row in old alone: without the copy, the row in new has no value there, and step 4 writes that over the value in old with no error.
 
    The key is the one that the save names in its own `on conflict`.
    A table can have several unique keys, such as an id and a post with its attempt: by the id, a second save of the same item with a new id fails on old.
@@ -703,7 +713,7 @@ The migration of this release takes these steps in one transaction and in this o
    So without this step the delete can take new before old, and deadlock with a save.
    Making the trigger locks the parent in `share row exclusive` mode: for a busy parent, such as `issues` or `comments`, it is a migration of its own, before this one.
    A save that needs the parent again after it holds a row still deadlocks with the delete of that parent, as it does without a merge: one that writes a row twice, deletes a row and inserts it again, or adds another row of the same parent.
-   Where a `before` trigger of old sets a value column, each save of the new build writes its row twice, because step 4 brings that value back to new.
+   Where a trigger of old sets a value column at an update, a save of the new build writes its row twice, because step 4 brings that value back to new.
    Such a save locks the parent `for key share` before it asks the function of step 6, and saves nothing if the parent is gone.
    So does each save that inserts, an upsert too, where a trigger of the table locks the parent at an insert, as `zz_row_security_stamp` does.
    Without that lock, the save holds the row in old when the trigger asks for the parent, while a move or a delete of that parent holds the parent and waits for the row.
@@ -730,6 +740,7 @@ Each write of the new build goes in this order:
 4. If the answer is yes, write so that a missing row is made too: `insert … on conflict … do update`, and never an update alone.
    From the second release on the function always answers yes, also for a new item, and the build of the first release still runs then: an update alone would change no row, give no error and lose the value.
    The insert names every column that a new row needs, because PostgreSQL checks them also where the row exists.
+   It gives a value to each column that a trigger of old sets at an insert and that the `do update` takes from `excluded`: where old has the row, that trigger does not run, and the save would write an empty value over the stored one.
    A value that depends on the stored one, such as a count, comes from the row that the insert meets: `do update set <count> = <new>.<count> + 1`.
    Where new has no row yet, point 3 locks nothing, and two sessions that each compute the value before they insert keep one of the two.
 
@@ -746,10 +757,11 @@ The build of the first release does not fill that column, and PostgreSQL does no
 The trigger of step 4 also runs on a delete, where a `when` cannot read `new`, so the condition goes into its function:
 
 ```sql
-if (case when tg_op = 'DELETE' then old.kind else new.kind end) <> '<the kind of old>' then return null; end if;
+if (case when tg_op = 'DELETE' then old.kind else new.kind end) is distinct from '<the kind of old>' then return null; end if;
 ```
 
 Without the parentheses, plpgsql ends the `if` at the first `then`.
+With `<>`, a row whose kind is null counts as one of old's, and its delete takes a row of old away.
 
 Some tables need more:
 
@@ -799,7 +811,10 @@ A function that writes old fails from this release on, because old refuses the w
 One that only reads old gives values that have fallen behind, and in the third release such a view or policy stops the drop of old, and such a function fails after it.
 A function that now writes new follows the order of a write in the first release, because the triggers of steps 4 and 5 still stand: with an update or a delete alone it takes new before old, and deadlocks.
 Where new holds rows of a kind that old never had, each one that now names new gets the condition that leaves them out.
-Its migration drops triggers of old and new, and each foreign key that names old, so it first locks these two and each table with such a key in `access exclusive` mode ([The locks of a merge](#the-locks-of-a-merge)).
+Its migration drops triggers of old and new, each foreign key that names old, and each foreign key of old that is `no action` or `restrict` on a delete, or on an update of a parent's key that a build changes.
+So it first locks these two, each table with a key that names old, and the parent of each key of old that goes, in `access exclusive` mode ([The locks of a merge](#the-locks-of-a-merge)).
+Old keeps each row that a build deletes from now on, so with such a key the later delete of its parent, or the change of its key, fails.
+The same key of new still refuses both while the parent has an item.
 It compares the tables for the last time and moves each foreign key that names old to new.
 It also moves each other trigger of old that new does not have yet, with a condition for the rows of old where new holds rows of another kind: nothing writes old any more, so on old the trigger would never run again, and no error would say so.
 List these triggers from `pg_trigger` (`not tgisinternal`), because the function of a trigger often does not name its own table.
@@ -816,7 +831,7 @@ create trigger <name>_delete before delete on <old>
 They run for each statement, because a trigger for each row does not run where old has no such row, and the write would be lost in silence.
 A trigger of steps 4 and 5 that stays on new writes old, which refuses it, and each save of the new build fails.
 
-Old keeps its own foreign keys and the triggers of step 7 until the third release, because dropping a foreign key alone stops the reads of its parent.
+Old keeps its other foreign keys and the triggers of step 7 until the third release, because dropping a foreign key alone stops the reads of its parent.
 The condition of the second trigger lets the action of such a key pass when a parent row goes, and without it that delete would fail.
 It also passes a delete that another table's trigger makes, which the search for old's name in the functions finds.
 If a foreign key of old has `on delete set null` or `on update cascade`, the update of its column moves into the second trigger.
@@ -867,7 +882,7 @@ Under constant moves of one parent, about one write in 7,000 still ends as a dea
 That is no fault of your form, but many more are.
 `for share` on the parent is no repair: two saves can hold it at once, and then wait for each other when each updates that parent.
 With triggers that ignore a delete, the function of step 6 finds that the tables differ.
-Then, in each release, write an item that has no row yet, delete a parent row, move an item that has a row in old to another project, and read both tables after it.
+Then, in each release, write an item that has no row yet, delete a parent row that has items and one whose items are deleted already, move an item that has a row in old to another project, and read both tables after it, with each value that a trigger sets.
 
 **Values that a trigger cannot keep equal, such as the text of a document, move in one cutover.**
 The migration moves and compares the values, and the database refuses every later write of an older build to the old place.
@@ -899,6 +914,8 @@ Without it, one trigger on old works in one direction, and the releases are thes
 - Each function, view and row policy of the database that reads old reads new before the second release, because old falls behind from then on.
   Each function that writes old writes new only with the second release, because no trigger brings an earlier write from new to old.
 
+- Before the second release, a migration drops each foreign key of old that the second release of the main form drops: no trigger brings a delete in new back to old.
+
 - The other triggers of old do not run for a save of the second release, and no error says so.
   The new build does their work itself, or the second release moves them to new with a condition for the rows of old, at a part of the cost that this form saves.
   Moved, they run once for a write of the first release's build too, which the trigger on old brings to new, and on both tables they would run twice for it.
@@ -913,9 +930,11 @@ Only the trigger from new to old waits for the comparison, because only that one
    For an update, it only updates the row in new, and does nothing if there is none.
    The pass brings that row later with its newest value, because it locks the row in old before it reads it.
    An insert here would lock the parent while the row in old is held, and deadlock with a move (step 4 of the first release).
+   Its name sorts first, as in step 4 of the first release.
    It names the columns, because on every update it would also run when the key fill writes keys, and the fill stops where a trigger writes another table.
 
 2. A release pass (`cmd/dispatch/release_passes.go`) copies in batches, in the order of the key, each batch in its own transaction.
+   If an `on update cascade` can change that key, the order takes a key that no parent changes: a row that moves behind the pass is never copied, and the comparison stops the release.
    It first takes the lock that each save of these rows takes, such as `refs.LockItemOwner` or `lockArtifactOwner` of package `docs`, and locks `for key share` each parent that a trigger of new locks at an insert: otherwise a save of several rows, or a move, can deadlock with the batch.
    Then it locks the rows of the batch in old, `for share`, and inserts with `on conflict do nothing`: otherwise a row that somebody deletes meanwhile comes back in new.
 
@@ -942,6 +961,7 @@ Take this form only if all of this holds, and test it with the previous release 
 
 - The view is a plain one on one table, with a condition that shows only the rows of old, if an older build writes with `on conflict`.
   Through an `instead of` trigger PostgreSQL finds no unique index for that.
+  Such a build names columns in its `on conflict` and not a constraint, because a view has none.
 
 - The older build's reads through the view stay fast at the size of production.
   Where the view and the read both name the kind, PostgreSQL counts that condition twice, expects far too few rows and can leave the index out.
@@ -977,7 +997,8 @@ A table with rows takes these steps:
    The pass waits for them after its comparison and finds them in `pg_locks` (`virtualxid`, `ExclusiveLock`), which every login can read; `pg_stat_activity` hides the start of other logins' transactions.
    A merge without a pass waits for them in a migration of its own, before the one of step 3.
 
-3. One migration for each table refuses unless the pass has finished, locks old, new and each parent ([The locks of a merge](#the-locks-of-a-merge)), compares what can change, drops old and makes the view.
+3. One migration for each table refuses unless the pass has finished or old has no row, as in a new database, where every migration runs before the pass.
+   It locks old, new and each parent ([The locks of a merge](#the-locks-of-a-merge)), compares what can change, drops old and makes the view.
 
 4. The view goes once no older build, no job of the deployment and no login that reads through `dispatch_reader` names it.
 
@@ -1002,7 +1023,8 @@ With `nowait`, the migration fails at once, and the runner tries it again.
 The migration waits for the busy table alone, for at most one second and while it holds nothing, and then takes each table that it drops with `nowait`.
 If `migration_lock_forms_test.go` still refuses a drop beside the busy parent, the first change that needs it adds that case.
 A migration that drops only a trigger of a busy table locks that table alone.
-If old has foreign keys to two such tables, a migration before the third release takes one of the two keys away: it waits for that parent alone and takes old with `nowait`, and it is a case of its own for that test, because old stays.
+A migration that only drops a foreign key of old waits for that busy parent alone and takes old with `nowait`, and it is a case of its own for that test, because old stays.
+It comes before the second release for a key that this release takes from old, and before the third for all others but one, if old has foreign keys to several such tables.
 
 Run `analyze` only on a table that got rows.
 On an empty table it records that there are none, and PostgreSQL can then leave out the index that a query needs, also once rows come.
@@ -1156,7 +1178,7 @@ These rules hold in the generator (`row_security_*.go`), and a change of it has 
   An edge of these four tables that is not `Late`, also one of `Changes`, needs a foreign key or a reason in `judgedEdges`
   (`TestALateParentsInsertReachesItsRowsAlone`).
 
-- An update that only completes a row's keys passes nothing on, and takes no stronger lock on the row, while no fill of the tables below has begun: a row below that reads those keys waits for them itself, and its fill reads them. Such an update gives a row its first home or owner, or its first list of second projects while its home, its owner, its parties and the columns by which other rows find it stay as they are. Every other change of keys passes on at once (`firstKeys`).
+- An update that only completes a row's keys passes nothing on, and takes no stronger lock on the row, while no fill of the tables below has begun: the fill of a row below reads those keys. Until then such a row has no keys, or its owner alone where it finds its parent by one of the parent's keys. Such an update gives a row its first home or owner, or its first list of second projects while its home, its owner, its parties and the columns by which other rows find it stay as they are. Every other change of keys passes on at once (`firstKeys`).
 - From the start of a table's fill on, such an update passes the keys on at once, because the fill may have walked past the rows below. So while the fill of `messages` has not reached a message, the deletion of that message and the relay of its delivery can meet in a deadlock. The delete is a write like any other, so it runs again as a new attempt, at most three times in all. If PostgreSQL ends the relay, the relay tries again by itself. The tables below `messages` are filled after it, and not while it is unfinished (`holdDependents`), so they bring no such case of their own.
 - While `dispatch.key_fill` is set and `JudgedTriggers` names a trigger of the table, the propagation also counts the rows in which more than the keys changed. It reads each row as it stood before with a query in `returning` (`storedRow`): PostgreSQL 17 has no `old` there.
 - While the key fill works, it locks those rows in a separate statement before comparing them, so a change that another writer commits during the wait is not counted as the fill's own.
@@ -1452,6 +1474,9 @@ It also lists the narrow Inbox indexes `user_threads_unread` and `user_threads_d
 It lists `issues_rank_order` too, which a marked build makes and no migration drops, and the retirement drops it under the same conditions on its replacement, `issues_rank_list_order`.
 The replacement has the same keys and also includes `project_key` and `status`, so since commit `e86cf48847`, which added it, no read needs the old index.
 This index does not need the proof below that every earlier process has ended: without `issues_rank_order`, a process of an earlier build gives the same answers, only more slowly.
+It lists `comments_artifact_id` in the same way, which no marked build makes: its replacement `comments_artifact_created` (`20270101040900`) has the same first column and the same condition, so each read of a document's comments uses it, also in a process of an earlier build.
+It lists `user_threads_login_thread_project` as it lists `issues_rank_order`: a marked build makes it (`20270101011039`) and no migration drops it.
+Its replacement `user_threads_login_thread_part` (`20270101060329`) has the same keys in the same order and also includes `read_through`, so it can serve each read of the old index, also in a process of an earlier build.
 The two older repeat keys of `graph_tuples` wait in the same way for `graph_tuples_repeat_key`, which a marked build makes, so they stand while that build is owed ([Retire the two older repeat keys of graph_tuples](#retire-the-two-older-repeat-keys-of-graph_tuples)).
 During the roll of a release that retires an owed index, and after a rollback to the release before, that release still owes it: its job builds the index again, and each of its processes can write the overdue line at its start and every hour, until it stops.
 Where the retiring release also drops the index's column or table, that build fails, and the job of the release before writes `dispatch: an index build failed` in place of the build.
@@ -1594,6 +1619,8 @@ The one-time repair of the windows still uses the other two.
 **What it refuses.**
 It drops nothing until the database has switched and search upkeep is active.
 On a database that has not switched it returns `ErrOlderUpkeepOwed` while a window's text waits, or an item's failure stands, in `embeddings` alone, and names the release that must run first.
+Migration `20270101230811` refuses a database where such work waits, so a migrated database has some only where a restore of single tables brought it.
+The named release cannot write on this schema, so the error asks to run it on the database that the rows came from.
 The activation returns the same error (`RequireOlderUpkeepSettled`), since the switch would leave that work behind.
 
 **Its steps.**
@@ -1758,6 +1785,8 @@ The row of `direct_posts` says that every direct post, and every row that takes 
 
 A row takes no keys from a row that has none yet.
 So the key fill walks over a table after the tables in `takesKeysFrom`, and leaves it out of a round that could not finish one of them.
+Where a table finds a parent by one of the parent's keys, as `agreements` finds a question, a row written before the parent had that key has its owner and no project.
+So the walk over such a table also reads each row without a project, and writes the row if its keys differ (`fillRows`).
 When a change gives a table a new source, a fill that is under way can have passed the table already.
 The change's migration then begins that step again unless the step of the source has ended, or where a stored row still lacks the keys of the new source, as `20270101140100_direct_posts_fill` does.
 
@@ -2194,8 +2223,7 @@ Its primary key is the event id, and no other index depends on those changing va
 What each table holds, and why the nearest other table cannot hold it:
 
 - `event_delivery_state`: how far the outbox is with one event.
-  It replaces the eight columns of `events` with these names, which no statement of this release writes and a later release drops.
-  Beside the bridge, only the function `dispatch_person_words_event_keys` reads one of them, `published_destinations`, so it finds no event that is sent once `legacy_writes` is off.
+  `events` cannot hold it, because each send would then write a new version of the event's row and of every index entry of it.
 
 - `event_delivery_queue`: the events still to be sent, in the order of sending.
   `event_delivery_state` has neither the event's owner nor its time, and an index there on the time of the next try would end the update of its rows in place.
@@ -2203,77 +2231,26 @@ What each table holds, and why the nearest other table cannot hold it:
 - `event_delivery_publications`: when an event with a person's words went out, for a session to resume its answers by.
   `event_delivery_state` has neither the event's type nor its author, so an index there would hold every event, and a resume would read through all of them.
 
-- `event_delivery_rollout`: one row that says whether every older event has its state (`seeded`) and whether a change is mirrored into the old columns (`legacy_writes`).
-  The release before reads it, and so does the bridge.
-  It is dropped with the old columns.
-
 The three `event_delivery*` views take every delivery value from those tables.
 A null `owed_keys` means that no snapshot is known.
 
 The outbox's two owed reads, of the oldest owed event and of the count by destination, list their events from `event_delivery_outstanding`, then look each one up by its id in `event_delivery` (`outbox/owed.go`).
 
-Migration `20261229085819` creates the tables and the bridge, the triggers on `events` that give an event its state row.
-The release that first carries it copies the older events' values into the state while it serves, in its boot repair `seed-event-delivery-state`, and sets `seeded` once every event at or below `event_delivery_rollout.through_id` has its row.
-
-Migration `20270101185000` sets `legacy_writes = false`.
-Where `seeded` is true it asks nothing more.
-Otherwise it looks for an event at or below `through_id` without a state row, and refuses with SQLSTATE `55000` where it finds one: run `legion-envoy-v90.0.0`, wait until `seeded` is true, and migrate again.
-Where there is none, as in a new database, it sets `seeded` itself.
-Beside an open transaction that wrote an event or read `legacy_writes` it gives up at once, and the migration runner tries again.
-
 An append writes its event's state row in its own statement.
-An event that the database writes itself, such as a controller feed of `append_controller_feed`, gets its row from the bridge.
-The bridge queues both from the inserted row, and runs `event_delivery_schedule`, which reads the event and its state back, only for a pending or a published event, or where a state or queue row of that id stood before and says something else.
-While `legacy_writes` is off, the bridge refuses a change of one of the eight old columns with SQLSTATE `55000`.
-A change of another column of an event locks its state row and refreshes the schedule, which depends on the event's payload, owner and time, and replaces no delivery value.
-The four trigger functions of the delivery state run as their owner, so a write by a role from which a row policy hides the event still schedules it.
+Two triggers on `events` do the rest:
+
+- `event_delivery_inserted` queues a new event, unless it is pending or published already, from the inserted row, and gives an event that the database writes itself, such as a controller feed of `append_controller_feed`, its state row.
+  It runs `event_delivery_schedule`, which reads the event and its state back, only for a pending or a published event, or where a queue row of that id stood before.
+
+- `event_delivery_source_changed` refreshes the schedule after a change of an event's payload, type, author, owner or time, which are what the schedule depends on.
+  It locks the event's state row first, so it waits for a settlement of the same event that has not committed, and it replaces no delivery value.
+
+The five trigger functions of the delivery state run as their owner, so a write by a role from which a row policy hides the event still schedules it.
 The publisher's `event_delivery_record` function keeps settlement, recipients and graph rows atomic, locks event ids in order and writes no unchanged delivery state.
 The outbox adds a late copy's session to an event that is published already, so it locks the state rows through `event_delivery_lock`, in the same order, and writes the destinations itself.
 
-The old columns go in three releases:
-
-1. The release before this one reads the state and, while `legacy_writes` is on, mirrors each change into the old columns.
-   It also runs while `legacy_writes` is off, beside this release or after a return to it: it asks the flag before it writes an old column, and it reads the same views and calls the same functions.
-
-2. This release reads and writes the state alone, and its migration turns `legacy_writes` off.
-   A build from before the state tables cannot publish beside it, since the bridge refuses what that build records.
-
-3. A later release drops the old columns, the bridge and `event_delivery_rollout`, and retires the columns' indexes through `retired_indexes.go`.
-   Its migration may run beside this release, and not beside the release before, whose statements name what it drops.
-   It needs two triggers in place of the bridge: one that gives an event that the database writes itself its state row, and one that refreshes the schedule after a change of an event's payload, owner or time.
-   It also replaces or drops `dispatch_person_words_event_keys`: PostgreSQL drops a column that only the text of an SQL function names, and from then on each call of that function fails.
-
-A return to the release before needs no step.
-
-A return to a build from before the state tables needs the old columns to hold what the state holds.
-The [rollback floor](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#running-more-than-one-process) allows no such return, but a removal of the schema starts with the first four of these steps:
-
-1. Stop every process that serves, publishes or writes to the database.
-
-2. Set `legacy_writes = true`, because the bridge refuses a change of the old columns until then.
-
-3. Copy the eight values of `event_delivery_state` into `events`, in pages by event id, and update only the rows whose values differ.
-
-4. Run `20270101185000_event_delivery_state_only.down.sql`.
-   It compares the eight values of every event under an `access exclusive` lock, refuses with SQLSTATE `55000` while an event and its state differ, and puts back the functions and views that mirror.
-
-5. Start the older build.
-   It finds the columns that it reads and writes in place, and the bridge copies its changes into the state.
-
-Removing the schema is an offline step for every build, older ones included.
-Stop every process that serves, publishes or writes to the database before the first down file, and start none until the last one has committed.
-The last file compares the eight values of every event of the history under an `access exclusive` lock on `events`, so for as long as that comparison runs no build can read or write an event.
-A release that carries these migrations may start again only once `migrate` has applied them again.
-Do the first four steps above, then run `20270101120238_event_delivery_caused_by.down.sql`, then `20261230085001_delivery_trigger_owners.down.sql`, then `20261230085000_delivery_trigger_functions_closed.down.sql`, then `20261230035500_dispatch_reader_event_row_version.down.sql`, then `20261229085820_event_delivery_record.down.sql`, then `20261229085819_event_delivery_state.down.sql`.
-Without the first of these, its version stays recorded, and a later upgrade makes the view `event_delivery` again without the column `caused_by`.
-Without the second and the third, their versions stay recorded, and a later upgrade makes the trigger functions again with the rights of the writer and open to `PUBLIC`.
-The fourth takes the read of an event's `xmin` and `ctid` from `dispatch_reader`.
-The last file locks events, state and rollout in writer order before comparing the eight values.
-It refuses removal while `legacy_writes` is off or any state differs from its event.
-Run each down file in one transaction as [Rolling back a migration by hand](#rolling-back-a-migration-by-hand) requires.
-This removal undoes the later migrations first, which that section otherwise forbids.
-Each down file deletes its `schema_migrations` row so a later upgrade applies it again.
-The last file also clears `20261229191607`, so an upgrade reinstalls the insert-schedule function bodies.
+A build from before `legion-envoy-v102.0.0` does not run on this schema, because it reads or writes delivery columns of `events` that migration `20270101230812` dropped, and going back to one needs a backup from before that migration.
+Migration `20270101185000` refuses a database that holds an event without a state row, with SQLSTATE `55000`: [Running Dispatch](../../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) says how to finish the copy first.
 
 The physical-write harness in `outbox/delivery_write_cost_test.go` runs the actual product entry points with 1,000 and 10,000 completed history events, twenty owners and forty foreground events.
 Compare the logged workload digests of two runs before comparing their costs.
@@ -2286,7 +2263,7 @@ Run the two with `bazel test` on their labels in `//packages/envoy/internal/disp
 Each root keeps the default 60-second case cap, and each part has a 60-second deadline.
 
 Each physical interval records every public table's inserts, updates, deletes, HOT and new-page updates, live/dead estimates, heap/index/total bytes and maintenance counters, with aggregate totals.
-It separates history import, broker append/insert bridge, deterministic timestamp setup, catch-up writes and each settlement phase.
+It separates history import, broker append with its insert trigger, deterministic timestamp setup, catch-up writes and each settlement phase.
 It preserves table reloptions and reports the settings that affect WAL, insert-LSN distance, `pg_stat_wal`, checkpoint counts, autovacuum workers and other active or uninspectable clients.
 Before the initial physical check, a bounded wait lets other clients, including a previous fixture's asynchronous database drop, become idle.
 Each Before snapshot is read inside that bounded wait until the accepted snapshot sees no active or uninspectable client.
@@ -2321,5 +2298,5 @@ The idle fixture never advances its fake hold clock, so lease renewal activity a
 It proves that a retry stores a lost copy once and in order, that a resend after the stream's duplicate window keeps its event id and sequence, and that an event past the dead-letter threshold is still published.
 It requires each committed event row unchanged after each fault.
 `outbox/delivery_state_faults_test.go` covers failed records, takeovers and a death between acknowledgement and record.
-`outbox/delivery_state_release_before_test.go` runs the statements of the release before that ask `legacy_writes`, and holds each to a change of the state alone.
 `store/delivery_state_only_migration_test.go` holds migration `20270101185000` to its refusal of an event without state.
+`store/delivery_columns_gone_test.go` holds the two triggers, and the schema to the absence of what the two migrations after it drop.

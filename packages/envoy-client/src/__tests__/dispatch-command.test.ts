@@ -122,11 +122,57 @@ describe("the dispatch command surface", () => {
 
   test("milestone set help names the task flags accepted by the CLI", () => {
     const help = commandHelp("dispatch_milestone");
+    expect(help).toContain("While Legion holds the plan, its architect can change milestones");
     const usage = help.split("\n").find((line) => line.includes("dispatch milestone set"));
     expect(usage).toContain("[--task TASK ... | --clear-tasks]");
     expect(commandFlags("dispatch_milestone")).toContain("--task");
     expect(commandFlags("dispatch_milestone")).toContain("--clear-tasks");
     expect(help).toContain("The list replaces the previous tasks.");
+  });
+
+  test("milestone set takes ordered issue keys, waits and an expected delivery time", () => {
+    const target = ["milestone", "set", "--issue", "ACME-12", "--id", "first-eval"];
+    const argv = [
+      ...target,
+      "--issue-member",
+      "OPEN-9",
+      "--issue-member",
+      "ACME-14",
+      "--wait-for-milestone",
+      "prototype",
+      "--wait-for-issue",
+      "OPEN-8",
+      "--wait-for-ask",
+      "86529d41-f4dd-4981-8498-758675c04298",
+      "--wait-for-ask",
+      "850c7871-66ed-45c4-bcc5-798c07db6891",
+      "--expected-at",
+      "2030-04-05T12:00:00Z",
+    ];
+    const parsed = parseCommand(argv, noFiles);
+    expect(parsed).toMatchObject({
+      kind: "call",
+      tool: "dispatch_milestone",
+      args: {
+        action: "set",
+        issue: "ACME-12",
+        id: "first-eval",
+        issues: ["OPEN-9", "ACME-14"],
+        wait_for_milestones: ["prototype"],
+        wait_for_issues: ["OPEN-8"],
+        wait_for_asks: [
+          "86529d41-f4dd-4981-8498-758675c04298",
+          "850c7871-66ed-45c4-bcc5-798c07db6891",
+        ],
+        expected_at: "2030-04-05T12:00:00Z",
+      },
+    });
+    expect(
+      parseCommand([...target, "--clear-issues", "--clear-waits", "--clear-expected"], noFiles)
+    ).toMatchObject({
+      kind: "call",
+      args: { issues: [], clear_waits: true, clear_expected: true },
+    });
   });
 
   test("a split milestone name names the extra word and shows how to quote it", () => {
