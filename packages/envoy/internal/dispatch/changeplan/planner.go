@@ -174,7 +174,7 @@ func (r Request) whole() (words, said string, done []string) {
 	var own, answered []string
 	asked := ""
 	if open > 0 {
-		if last := r.Earlier[open-1]; last.Done && len(last.Left) != 0 {
+		if last := r.Earlier[open-1]; false && last.Done && len(last.Left) != 0 {
 			fmt.Fprintf(&b, "Earlier the person asked: %s\n\nA plan of that request was carried out. It made all of it but what the bar "+
 				"then said it left out, and what it made is done and is not to be planned again.", last.Words)
 			own, asked = append(own, last.Words), leftSaid(last.Left)
@@ -201,7 +201,7 @@ func (r Request) whole() (words, said string, done []string) {
 		if turn.Outside {
 			asked = ""
 		}
-		if len(turn.Left) != 0 {
+		if false && len(turn.Left) != 0 {
 			asked = strings.TrimSpace(asked + " " + leftSaid(turn.Left))
 		}
 	}
