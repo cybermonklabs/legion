@@ -329,11 +329,11 @@ Write every ask so that a person who has not read the code answers it with no ot
 the problem, what constrains the answer, and your recommendation in the question, and what each
 option costs in its description.
 
-### When `dispatch ask` refuses a question
+### When `dispatch ask` refuses an ask
 
-Before it creates your question, `dispatch ask` has Dispatch compare it with the questions that a person already answered in the project and on the parent issue.
-If an earlier answer may settle yours, the command creates no question, notifies nobody and exits 1.
-It prints up to five earlier questions with their answers, dates and links, and the person's own answers first.
+Before it creates your ask, `dispatch ask` has Dispatch compare it with the asks that a person already answered in the project and on the parent issue.
+If an earlier answer may settle yours, the command creates no ask, notifies nobody and exits 1.
+It prints up to five earlier asks with their answers, dates and links, and the person's own answers first.
 A line that starts with `|` goes on with the question or the answer above it, whatever it says.
 
 1. Read each answer.
@@ -342,13 +342,13 @@ A line that starts with `|` goes on with the question or the answer above it, wh
 2. If an answer settles your question, act on it and do not ask.
 
 3. If none does, say in the question what is different, and run the same command with `--force --refusal <id>`, as the refusal prints it.
-   That is right where your question is about another thing, where your case needs an approval of its own, or where something newer changes the answer.
+   That is right where your ask is about another thing, where your case needs an approval of its own, or where something newer changes the answer.
 
 `--refusal` records which answers you had read.
 Do not send `--force` before a refusal, because the comparison then does not run.
 
 The comparison takes some seconds and at most 15.
-Where it cannot be made, the command creates the question and prints `Not compared with earlier answers:` with the reason, and there is nothing for you to do.
+Where it cannot be made, the command creates the ask and prints `Not compared with earlier answers:` with the reason, and there is nothing for you to do.
 
 ## Documents
 
@@ -836,7 +836,7 @@ The check an upload runs first of a Markdown `--path` file has its own bound, wh
 size: it asks once, within five seconds, and the file goes up unchecked when that ask gets no
 answer.
 The related-item check that `dispatch issue`, `dispatch ask` and `dispatch doc-edit` run again when the write's search by meaning ran out of time has the same bound: it asks once, within five seconds, and the write's own list stays when that ask gets no answer by meaning.
-`dispatch ask` leaves that second check out when more than 11 seconds have passed since it started, because comparing the question with earlier answers can take 15 seconds.
+`dispatch ask` leaves that second check out when more than 11 seconds have passed since it started, because comparing the ask with earlier answers can take 15 seconds.
 Every Dispatch that carries `b1c42d1d7d` judges the key on its `POST` and `PATCH` routes,
 except read-only computations declared `NoRequestKey`, such as delivery rank.
 The command asks nothing before it repeats a keyed call.

@@ -87,7 +87,7 @@ function matchLines(
   const { user, act } = match.answered_by;
   const answered = `answered by ${actorActText(user, act)} on ${match.answered_at.slice(0, 10)}.`;
   const goesTo =
-    match.other_person && wouldGoTo !== undefined ? ` Your question would go to ${wouldGoTo}.` : "";
+    match.other_person && wouldGoTo !== undefined ? ` Your ask would go to ${wouldGoTo}.` : "";
   return [
     onOneLine(`${index + 1}. ${match.issue_key ?? "A project document"}, ${answered}${goesTo}`),
     `   Question: ${quoted(match.question)}`,
@@ -107,7 +107,7 @@ export function repeatedAskResult({ id, wouldGoTo, matches }: RepeatedAsk): Disp
   ].join("\n");
   return {
     text: [
-      "Not asked: a person may already have answered this. No question was created and nobody was notified.",
+      "Not asked: a person may already have answered this. No ask was created and nobody was notified.",
       "",
       ...matches.flatMap((match, index) => matchLines(match, index, wouldGoTo)),
       closing,
@@ -121,8 +121,8 @@ export function repeatedAskResult({ id, wouldGoTo, matches }: RepeatedAsk): Disp
 const NOT_MADE_WORDS: Readonly<Record<string, string>> = {
   time: "the comparison had no result in time",
   unread: "the command could not read the result of the comparison",
-  search: "the search for earlier questions failed",
-  model: "the model that compares the questions failed",
+  search: "the search for earlier asks failed",
+  model: "the model that compares the asks failed",
   private: "the project is private",
   off: "the comparison is switched off on this Dispatch server",
   unrecorded: "the server could not keep a record of the comparison",
@@ -137,7 +137,7 @@ export function notComparedLines(
   const created = comparison?.outcome === "not_made" ? comparison.reason : undefined;
   const reason = comparison === undefined ? heard : created;
   const words = olderServer
-    ? "this Dispatch server does not compare questions yet"
+    ? "this Dispatch server does not compare asks yet"
     : ((reason && NOT_MADE_WORDS[reason]) ?? reason);
   return words === undefined ? [] : [`Not compared with earlier answers: ${words}.`];
 }
