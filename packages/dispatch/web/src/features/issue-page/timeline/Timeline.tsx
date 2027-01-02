@@ -565,7 +565,7 @@ function TimelineChart({
     [clock, counted, milestones, now, only, own, planned, ratio]
   );
   const unmilestoned = useMemo(() => outsideMilestones(own, milestoneRows), [milestoneRows, own]);
-  const firstOpen = useMemo(() => firstOpenMilestone(milestoneRows, now), [milestoneRows, now]);
+  const firstOpen = useMemo(() => firstOpenMilestone(milestoneRows), [milestoneRows]);
   const children = useMemo(
     () => (only === undefined ? read.child_issues : []),
     [only, read.child_issues]
@@ -603,7 +603,7 @@ function TimelineChart({
               now,
               ratio,
               milestoneRows.map((item) => ({
-                done: item.sign === "done",
+                done: item.sign.kind === "done",
                 expectedAt: item.estimate?.at,
               }))
             ),
@@ -1167,7 +1167,7 @@ function TimelineChart({
             label={TIMELINE_WORDS.time_shown}
             onChange={setZoom}
             parts={ZOOM_PARTS}
-            size="compact"
+            size="page"
             value={zoom}
           />
         </span>
@@ -1182,7 +1182,7 @@ function TimelineChart({
             narrow={narrow}
             onChange={setSince}
             parts={SINCE_PARTS}
-            size="compact"
+            size="page"
             value={since}
           />
         </span>
