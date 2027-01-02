@@ -29,6 +29,7 @@ import (
 type documentedCall struct {
 	send        func(context.Context, *dispatch.HTTPClient, *apiDocument) error
 	answer      map[string]any
+	without     []string
 	answerOf    string
 	fullPage    bool
 	dropsAnswer bool
@@ -71,6 +72,13 @@ var eventRefusals = []string{dispatch.PositionInvalid}
 const patchedIssue = "IssuePatchAnswerWithWriteAdvice"
 
 var documentedCalls = map[string]documentedCall{
+	"AdmissionBlocks": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.AdmissionBlocks(ctx))
+		},
+		answer: map[string]any{"items.key": callProject, "admission_block.project": callProject},
+		routes: []string{"GET /api/v2/projects", "GET /api/internal/projects/{key}/work"},
+	},
 	"IssueRow": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.IssueRow(ctx, callIssue))
@@ -347,8 +355,9 @@ var documentedCalls = map[string]documentedCall{
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.RankOrder(ctx, callProject))
 		},
-		answer: map[string]any{"project": callProject},
-		routes: []string{"GET /api/internal/projects/{key}/work"},
+		answer:  map[string]any{"project": callProject},
+		without: []string{"unread", "ranks"},
+		routes:  []string{"GET /api/internal/projects/{key}/work"},
 	},
 	"RequestClose": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -779,12 +788,15 @@ var fieldExceptions = map[exception]map[string][]string{
 		},
 	},
 	brought: {
-		"blocks": {"ArtifactVersionText blocks"},
-		"thread": {"AskV2 thread"},
+		"admission_block": {"ProjectWorkAnswer admission_block"},
+		"blocks":          {"ArtifactVersionText blocks"},
+		"held_tasks":      {"ProjectWorkAnswer held_tasks"},
+		"thread":          {"AskV2 thread"},
 	},
 	leftOut: {
 		"Dispatch leaves out an empty value": {
 			"Actor owner proven",
+			"Admission rank",
 			"ArtifactApprovalWithTrees ask_id at by kind reason seq version waiting_on",
 			"ArtifactBlock attributes block_id",
 			"ArtifactV2 approval role",
@@ -830,10 +842,6 @@ var fieldExceptions = map[exception]map[string][]string{
 		"an outstanding check may have no result for the delivery": {
 			"IssueCloseCheckDelivery result_id", "IssueOutstandingCheck result_id",
 		},
-		"one of the two answers of the route has it": {
-			"DeliveryRankDecision|DeliveryRankUnread bands first hidden_inputs holders rank_order rank_revisions read_set unread",
-			"ProjectRankOrderAnswer|ProjectRankOrderUnread keys unread",
-		},
 	},
 	nullReadsAsZero: {
 		"no close is refused with an empty code":                             {"IssueCloseRecord code"},
@@ -845,7 +853,6 @@ var fieldExceptions = map[exception]map[string][]string{
 		"no pull request is of the empty repository":                         {"IssueReadV2 resolved_repo"},
 	},
 	neverNil: {
-		"the daemon makes the list before it fills it":         {"DeliveryRankRequest returned starting", "TaskOpenInput ended"},
 		"a retained task without inputs is refused beforehand": {"PreparedPullCheckInput inputs"},
 	},
 	notSent: {
@@ -858,10 +865,9 @@ const (
 	besideActor    = "it holds no actor, and each answer or body that holds it holds one"
 	exportedUnused = "Dispatch exports its type, and the daemon does not use it yet"
 	untilExported  = "Dispatch does not export its type yet"
-	joinsAnswers   = "the route answers one of several types, and it reads them all"
 )
 
-var ownReasons = []string{besideActor, joinsAnswers, untilExported, exportedUnused, holdsActor}
+var ownReasons = []string{besideActor, untilExported, exportedUnused, holdsActor}
 
 var documentedCommandReads = map[string]documentedCall{
 	"tree-waits issue": {
@@ -923,11 +929,11 @@ var ownStructs = map[string][]string{
 		"unnamed LogPageOfEvent",
 		"unnamed MessageReadV2",
 		"unnamed MessageReplyInput",
+		"unnamed NamedPlanInput",
 		"unnamed NoticeCommentInput",
 		"unnamed PageOfScopedEvent",
 		"unnamed PatchIssueV2Input",
 		"unnamed PatchProjectV2Input",
-		"unnamed PlanRecordInput",
 		"unnamed ProjectControllerInput",
 		"unnamed StepCommitsInput",
 		"unnamed StepExperimentInput",
@@ -956,8 +962,6 @@ var ownStructs = map[string][]string{
 		"dispatch.TaskImportPlanTask",
 		"dispatch.TaskLaunchEnd",
 		"dispatch.TaskRelease",
-		"dispatch.TaskReleaseClose",
-		"dispatch.TaskReleaseOpen",
 		"dispatch.TaskTake",
 		"dispatch.WorkflowAdmission",
 		"dispatch.WorkflowCIFailure",
@@ -980,6 +984,7 @@ var ownStructs = map[string][]string{
 		"dispatch.WorkflowTaskSlot",
 	},
 	untilExported: {
+		"dispatch.AdmissionBlock",
 		"dispatch.Caller",
 		"dispatch.CloseBlocker",
 		"dispatch.CloseCheck",
@@ -990,7 +995,6 @@ var ownStructs = map[string][]string{
 		"dispatch.CloseVerification",
 		"dispatch.CloseVerificationDelivery",
 		"dispatch.IssuePullRequest",
-		"dispatch.OutsideTaskGrant",
 		"dispatch.PreparedPull",
 		"dispatch.PreparedPullAnswer",
 		"dispatch.PreparedPullCheck",
@@ -1008,15 +1012,10 @@ var ownStructs = map[string][]string{
 		"dispatch.outageAnswer",
 		"dispatch.outageBody",
 		"dispatch.projectResponse",
+		"unnamed Admission",
+		"unnamed AdmissionRank",
 		"unnamed IssueCloseState",
-		"unnamed OutsideTaskGrants",
-		"unnamed ProjectRankOrderAnswer|ProjectRankOrderUnread",
-		"unnamed RunReportReturnInput",
-		"unnamed WorkflowWaitAcknowledgement",
-		"unnamed WorkflowWaitRequest",
-	},
-	joinsAnswers: {
-		"unnamed DeliveryRankDecision|DeliveryRankUnread",
+		"unnamed ProjectWorkAnswer",
 	},
 }
 
@@ -1085,10 +1084,6 @@ func (n *namedExceptions) own(t reflect.Type, schema, reason string) {
 	if slices.Index(ownReasons, reason) > slices.Index(ownReasons, n.owned[name]) {
 		n.owned[name] = reason
 	}
-}
-
-func (n *namedExceptions) joinsExported(schemas string) bool {
-	return strings.Contains(schemas, "|") && !slices.ContainsFunc(strings.Split(schemas, "|"), func(schema string) bool { return !n.exported[schema] })
 }
 
 func (n *namedExceptions) check(t *testing.T) {
@@ -1293,6 +1288,13 @@ func (s *documentedServer) serve(path string, operation *apiOperation) http.Hand
 			return
 		}
 		value, _ := s.document.sample(schema)
+		for _, member := range s.call.without {
+			object, _ := value.(map[string]any)
+			if _, held := object[member]; !held {
+				s.fault("the answer has no %s to leave out", member)
+			}
+			delete(object, member)
+		}
 		for at, member := range s.call.answer {
 			s.placed[at] = put(value, at, member) || s.placed[at]
 		}

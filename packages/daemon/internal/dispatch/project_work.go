@@ -51,8 +51,6 @@ func (c *HTTPClient) RankOrder(ctx context.Context, project string) (RankOrder, 
 func (c *HTTPClient) DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (DeliveryRankAnswer, error) {
 	work, err := c.projectWork(ctx, project)
 	switch {
-	case NoRoute(err):
-		return DeliveryRankAnswer{}, fmt.Errorf("%w: %w", ErrNoDeliveryRankRoute, err)
 	case err != nil:
 		return DeliveryRankAnswer{}, err
 	case work.Unread == nil:
@@ -95,7 +93,7 @@ func lineOf(ranks *issues.OpenRanks, project string, returned, starting, holding
 	if len(line) != 0 {
 		line = line[len(returned):]
 		slices.SortFunc(line, func(a, b string) int { return place[a] - place[b] })
-		decision.Bands = append(decision.Bands, issues.RankBand{Band: "all", Returned: slices.Concat([]string{}, returned), Starting: line})
+		decision.Bands = append(decision.Bands, issues.RankBand{Band: "all", Returned: append([]string{}, returned...), Starting: line})
 	}
 	for _, key := range slices.Concat(returned, line) {
 		if slices.Contains(waiting, key) {

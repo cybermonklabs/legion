@@ -34,8 +34,8 @@ import (
 const dispatchToken = "dispatch-test-token"
 
 func TestConfirmTaskLaunchRequiresMarkedReportBinding(t *testing.T) {
-	const launchPath = "/api/v2/issues/LEGION-208/runs/da744dc4-98bb-43b1-88a5-ae2606370011/launches/1"
-	const durableCatalogue = `{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`
+	const launchPath = "/api/internal/issues/LEGION-208/runs/da744dc4-98bb-43b1-88a5-ae2606370011/launches/1"
+	const durableCatalogue = `{"paths":{"/api/internal/issues/{key}/runs/{run}/reports":{"post":{}}}}`
 	binding := report.Binding{TeamRun: "d4fadf1f-93d1-42ba-ae2b-e3d77b14beb7",
 		BindingID: "4639ffd5-d7d4-4a0f-864d-136ef2fc4c3c", ReadinessRevision: 7}
 	for _, tc := range []struct {
@@ -45,7 +45,7 @@ func TestConfirmTaskLaunchRequiresMarkedReportBinding(t *testing.T) {
 		answer     string
 		durable    bool
 	}{
-		{"prior catalogue refuses before binding", `{"paths":{"/api/v2/issues/{key}/runs/{run}/report":{"put":{}}}}`, 0, "", false},
+		{"prior catalogue refuses before binding", `{"paths":{"/api/internal/issues/{key}/runs/{run}/launches/{number}":{"put":{}}}}`, 0, "", false},
 		{"mixed replica refuses the marked bind", durableCatalogue, http.StatusBadRequest, "", false},
 		{"an unmarked answer cannot deliver the launch", durableCatalogue, http.StatusOK, `{"placement":{"workspace":"issue","place_key":"LEGION-208"}}`, false},
 		{"durable producer confirms the first launch", durableCatalogue, http.StatusOK, `{"placement":{"workspace":"issue","place_key":"LEGION-208"},"report_write_route":"reports"}`, true},
@@ -78,7 +78,7 @@ func TestConfirmTaskLaunchRequiresMarkedReportBinding(t *testing.T) {
 			defer server.Close()
 			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 			got, err := client.ConfirmTaskLaunch(t.Context(), "LEGION-208", "da744dc4-98bb-43b1-88a5-ae2606370011", 1, binding)
-			wantCalls := []string{"GET /api/v2/openapi"}
+			wantCalls := []string{"GET /api/internal/openapi"}
 			if tc.bindStatus != 0 {
 				wantCalls = append(wantCalls, "PUT "+launchPath+"?report_write_route=reports")
 			}
@@ -114,7 +114,7 @@ func TestConfirmTaskLaunchTellsADispatchThatKeepsNoTaskTextsFromOneThatDoes(t *t
 			sent := make(chan report.Binding, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet {
-					writeJSON(t, w, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
+					writeJSON(t, w, json.RawMessage(`{"paths":{"/api/internal/issues/{key}/runs/{run}/reports":{"post":{}}}}`))
 					return
 				}
 				var got report.Binding
@@ -293,19 +293,18 @@ func TestDeliveryRankDecodesDecisionAndUnread(t *testing.T) {
 			defer server.Close()
 			got, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).DeliveryRank(context.Background(), "LEGION", tc.returned, tc.starting, tc.holding, tc.waiting)
 			if err != nil || !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("DeliveryRank = %+v, %v, want %+v", got, err, tc.want)
+				answered, _ := json.Marshal(got)
+				want, _ := json.Marshal(tc.want)
+				t.Fatalf("DeliveryRank = %s, %v, want %s", answered, err, want)
 			}
 		})
 	}
 }
 
-func TestDeliveryRankDistinguishesRouter404(t *testing.T) {
-	for _, tc := range []struct {
-		code, message string
-		missingRoute  bool
-	}{
-		{"NO_ROUTE", "no route for GET /api/internal/projects/LEGION/work", true},
-		{"PROJECT_NOT_FOUND", "project not found", false},
+func TestDeliveryRankKeepsTheCodeOfA404(t *testing.T) {
+	for _, tc := range []struct{ code, message string }{
+		{"NO_ROUTE", "no route for GET /api/internal/projects/LEGION/work"},
+		{"PROJECT_NOT_FOUND", "project not found"},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -314,9 +313,8 @@ func TestDeliveryRankDistinguishesRouter404(t *testing.T) {
 			defer server.Close()
 			got, err := New(server.URL, dispatchtest.Contract, nil).DeliveryRank(context.Background(), "LEGION", nil, nil, nil, nil)
 			var refusal *Error
-			if got != (DeliveryRankAnswer{}) || errors.Is(err, ErrNoDeliveryRankRoute) != tc.missingRoute ||
-				!errors.As(err, &refusal) || refusal.Code != tc.code || refusal.Message != tc.message {
-				t.Fatalf("DeliveryRank = %+v, %v, want a %s refusal, missing route %t", got, err, tc.code, tc.missingRoute)
+			if got != (DeliveryRankAnswer{}) || !errors.As(err, &refusal) || refusal.Code != tc.code || refusal.Message != tc.message {
+				t.Fatalf("DeliveryRank = %+v, %v, want a %s refusal", got, err, tc.code)
 			}
 		})
 	}
@@ -578,7 +576,7 @@ func TestIssueRowReadsTheRowWithOneRequest(t *testing.T) {
 		{name: "an issue that does not exist", answer: issueNotFound, fails: refused(http.StatusNotFound, IssueNotFound), missing: true},
 		{name: "an issue that does not exist, answered as an RFC 9457 problem", answer: issueNotFoundProblem,
 			fails: refused(http.StatusNotFound, IssueNotFound), missing: true},
-		{name: "a router with no such route", answer: noRouteV2Problem, fails: refused(http.StatusNotFound, "NO_ROUTE"), missing: true},
+		{name: "a router with no such route", answer: noRouteV2Problem, fails: refused(http.StatusNotFound, "NO_ROUTE")},
 		{name: "a codeless 404 from a proxy",
 			answer: issueRowAnswer{status: http.StatusNotFound, contentType: "text/plain; charset=utf-8", body: "404 page not found\n"},
 			fails:  refused(http.StatusNotFound, ""), missing: true},
@@ -702,8 +700,8 @@ func TestAReportsReceiptTimeIsAbsentInTheSnapshotOfAnOlderDispatch(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/ACME-1/workflow" {
-					t.Errorf("the daemon called %s %s, want GET /api/v2/issues/ACME-1/workflow", r.Method, r.URL.Path)
+				if r.Method != http.MethodGet || r.URL.Path != "/api/internal/issues/ACME-1/workflow" {
+					t.Errorf("the daemon called %s %s, want GET /api/internal/issues/ACME-1/workflow", r.Method, r.URL.Path)
 					http.NotFound(w, r)
 					return
 				}
@@ -2176,7 +2174,7 @@ func clientWrites() []clientWrite {
 			body: `{"gated_steps":["criteria","spec"],"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PutProjectController", route: "PUT /api/v2/projects/OTHER/controller",
+			method: "PutProjectController", route: "PUT /api/internal/projects/OTHER/controller",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				record, err := client.PutProjectController(ctx, "OTHER", ProjectControllerPublication{
 					Session: new("ses-controller"), StatusSession: new("ses-controller"), Revision: 7,
@@ -2190,7 +2188,7 @@ func clientWrites() []clientWrite {
 			answer: `{"session":"ses-controller","status_session":"ses-controller","written_at":"2026-11-16T23:00:00Z","revision":7}`,
 		},
 		{
-			method: "PutProjectControllerWithoutP0", route: "PUT /api/v2/projects/OTHER/controller",
+			method: "PutProjectControllerWithoutP0", route: "PUT /api/internal/projects/OTHER/controller",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				_, err := client.PutProjectController(ctx, "OTHER", ProjectControllerPublication{
 					StatusSession: new("ses-controller"), Revision: 8,
@@ -2208,7 +2206,7 @@ func clientWrites() []clientWrite {
 			body: `{"gates":[{"step":"spec","artifact_id":"6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b","holds":null}],"open":true,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PutRoleHolders", route: "PUT /api/v2/issues/OTHER-7/role-holder-session-set",
+			method: "PutRoleHolders", route: "PUT /api/internal/issues/OTHER-7/role-holders",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				return client.PutRoleHolders(ctx, "OTHER-7", []RoleHolder{{Role: "implementer", Session: "ses-implementer"}})
 			},
@@ -2246,17 +2244,17 @@ func clientWrites() []clientWrite {
 			body: `{"task":"default","step":0,"kind":"retro","role":"implementer","type":"","agent":"legion-other-other-7-implementer","generation":2,"start_commit":"` + first + `","end_commit":"` + last + `","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PutPlan", route: "PUT /api/v2/issues/OTHER-7/plans/" + plan,
+			method: "PutPlan", route: "PUT /api/internal/issues/OTHER-7/plan",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				return client.PutPlan(ctx, "OTHER-7", plan, report.PlanWrite{Generation: new(int64(2)), Source: new("owner"),
 					ArtifactID: new("6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"), Version: new(4), Tasks: []report.PlanTaskInput{
 						{ID: "ui", Steps: []string{"tester", "implementer:ui"}, Needs: &[]string{}, Attesters: &[]report.PlanAttester{{Task: "api", Place: 1}}},
 						{ID: "api", Steps: []string{"implementer"}}}})
 			},
-			body: `{"generation":2,"source":"owner","artifact_id":"6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b","version":4,"tasks":[{"id":"ui","steps":["tester","implementer:ui"],"needs":[],"attesters":[{"task":"api","place":1}]},{"id":"api","steps":["implementer"]}],"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+			body: `{"generation":2,"source":"owner","artifact_id":"6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b","version":4,"tasks":[{"id":"ui","steps":["tester","implementer:ui"],"needs":[],"attesters":[{"task":"api","place":1}]},{"id":"api","steps":["implementer"]}],"id":"` + plan + `","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PutAttestation", route: "PUT /api/v2/issues/OTHER-7/attestations/2/a/c/1",
+			method: "PutAttestation", route: "PUT /api/internal/issues/OTHER-7/attestations/2/a/c/1",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				return client.PutAttestation(ctx, "OTHER-7", AttestationKey{Generation: 2, Task: "a", Attester: "c", Place: 1},
 					report.AttestationWrite{Step: new(step), Entry: new(int64(3)), Attempt: new(int64(1)), SourceHead: new(first),

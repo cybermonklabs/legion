@@ -158,7 +158,7 @@ func TestOpenChildOnlyReleasesAParentSlotUnderPositionalAdmission(t *testing.T) 
 		{name: "positional plan on the supported route", plan: &dispatch.WorkflowPlan{
 			ID: "positional", Source: "owner", Tasks: []dispatch.WorkflowTask{{ID: "work"}},
 		}},
-		{name: "Dispatch without the workflow route", err: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"}},
+		{name: "Dispatch without the workflow route", keeps: true, err: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)

@@ -551,8 +551,6 @@ type DeliveryRankAnswer struct {
 	Unread   *issues.RankUnread
 }
 
-var ErrNoDeliveryRankRoute = errors.New("dispatch has no delivery-rank route")
-
 var ErrEventBeyondHorizon = errors.New("Dispatch's event log answered no event at or above the requested id within its safe horizon")
 
 var ErrNoChangesRoute = errors.New("dispatch has no changes route")

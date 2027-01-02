@@ -444,9 +444,6 @@ func (w *workflowRuntime) readRankOrder(ctx context.Context) error {
 		return nil
 	}
 	order, err := reader.RankOrder(ctx, w.dispatchProject)
-	if dispatch.NoRouteAtV2(err) {
-		return nil
-	}
 	fact := intake.RankOrder{Project: order.Project, Revision: order.Revision, Keys: order.Keys}
 	var unread *dispatch.RankOrderUnread
 	switch {

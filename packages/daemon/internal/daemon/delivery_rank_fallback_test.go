@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -12,12 +13,10 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -77,23 +76,6 @@ func rankLineUnread(t *testing.T, w *workflowRuntime, reason string) []string {
 	return slotHolders(t, w.pool)
 }
 
-func rankLineWaiting(t *testing.T, w *workflowRuntime) []string {
-	t.Helper()
-	waiting, err := store.ReadOnly(t.Context(), w.pool, "judge the line", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
-		records := record.NewStore()
-		slots, err := records.Slots(ctx, tx)
-		if err != nil {
-			return nil, err
-		}
-		judged, err := blockers.JudgeAdmission(ctx, tx, records, rankLineProject, nil, slots, 1, time.Now())
-		return judged.Block.Waiting, err
-	})
-	if err != nil {
-		t.Fatalf("judge the line: %v", err)
-	}
-	return waiting
-}
-
 func TestADeliveryRankDecisionOrdersTheLine(t *testing.T) {
 	t.Parallel()
 	w := rankLineAtBoot(t, quietLogger())
@@ -126,43 +108,7 @@ func TestADeliveryRankDecisionOrdersTheLine(t *testing.T) {
 	})
 }
 
-func TestADispatchWithNoDeliveryRankRouteStartsTheLineInTheOrderBeforeTheReaderRelease(t *testing.T) {
-	t.Parallel()
-	logs := &syncBuffer{}
-	w := rankLineAtBoot(t, slog.New(slog.NewJSONHandler(logs, nil)))
-	w.dispatch = rankReaderDispatch{read: func(context.Context, string, []string, []string, []string, []string) (dispatch.DeliveryRankAnswer, error) {
-		return dispatch.DeliveryRankAnswer{}, dispatch.ErrNoDeliveryRankRoute
-	}}
-	startFixtureRankReader(t, w)
-	holders := rankLineUnread(t, w, "Dispatch has no delivery-rank route: it runs a release before the reader release")
-	if !slices.Equal(holders, []string{"RANK-3"}) {
-		t.Fatalf("slot holders after the no-route read = %v, want [RANK-3], the first issue of the order before the reader release", holders)
-	}
-	if got, want := rankLineWaiting(t, w), []string{"RANK-2", "RANK-1"}; !slices.Equal(got, want) {
-		t.Fatalf("waiting line = %v, want %v: priority first, then board rank", got, want)
-	}
-	reason, err := store.ReadOnly(t.Context(), w.pool, "project the state", func(ctx context.Context, tx pgx.Tx) (string, error) {
-		state, err := projection.Project(ctx, projection.Inputs{Tx: tx, Store: record.NewStore(), Project: rankLineProject, Cap: 1, Now: time.Now().UTC()})
-		if err != nil || state.Issues["RANK-2"].WaitingLine == nil {
-			return "", err
-		}
-		return state.Issues["RANK-2"].WaitingLine.Reason, nil
-	})
-	if want := "Dispatch serves no delivery-rank route, so the line takes the order before the reader release: priority first, then the work that came back, then new starts by board rank."; err != nil || reason != want {
-		t.Fatalf("RANK-2's waiting reason = %q, %v, want %q", reason, err, want)
-	}
-	lines := loggedLines(t, logs.String(), "delivery rank fallback: Dispatch serves no delivery-rank route, so the waiting line takes the order before the reader release")
-	if len(lines) == 0 {
-		t.Fatalf("no fallback line in the daemon's log:\n%s", logs.String())
-	}
-	for _, line := range lines {
-		if line["project"] != rankLineProject {
-			t.Fatalf("fallback line %v names project %v, want %s", line, line["project"], rankLineProject)
-		}
-	}
-}
-
-func TestADeliveryRankReadThatFailsOtherwiseStartsNothing(t *testing.T) {
+func TestADeliveryRankReadThatFailsStartsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -172,22 +118,20 @@ func TestADeliveryRankReadThatFailsOtherwiseStartsNothing(t *testing.T) {
 	}{
 		{name: "no answer", err: errors.New("test: Dispatch did not answer in time"),
 			reason: "Dispatch did not answer the read: test: Dispatch did not answer in time"},
+		{name: "a Dispatch that lacks the route", err: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE", Message: "no route for GET /api/internal/projects/RANK/work"},
+			reason: "Dispatch did not answer the read: NO_ROUTE"},
 		{name: "unread answer", answer: dispatch.DeliveryRankAnswer{Unread: &issues.RankUnread{Code: "RANK_TEST_UNREAD", Reason: "the test's board hides an input"}},
 			reason: "Dispatch could not read the decision: RANK_TEST_UNREAD: the test's board hides an input"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			logs := &syncBuffer{}
-			w := rankLineAtBoot(t, slog.New(slog.NewJSONHandler(logs, nil)))
+			w := rankLineAtBoot(t, quietLogger())
 			w.dispatch = rankReaderDispatch{read: func(context.Context, string, []string, []string, []string, []string) (dispatch.DeliveryRankAnswer, error) {
 				return tc.answer, tc.err
 			}}
 			startFixtureRankReader(t, w)
 			if holders := rankLineUnread(t, w, tc.reason); len(holders) != 0 {
 				t.Fatalf("slot holders after the unread read = %v, want none", holders)
-			}
-			if lines := loggedLines(t, logs.String(), "delivery rank fallback"); len(lines) != 0 {
-				t.Fatalf("the daemon logged the no-route fallback for another failure: %v", lines)
 			}
 		})
 	}

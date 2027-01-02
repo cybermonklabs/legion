@@ -32,14 +32,18 @@ var captureRoots = []struct{ key, rank string }{{"CAPTURE-1", "B"}, {"CAPTURE-2"
 
 func captureRuntime(t *testing.T, serveRanks func(http.ResponseWriter, *http.Request)) *workflowRuntime {
 	t.Helper()
+	return captureRuntimeAt(t, captureDispatch(t, serveRanks))
+}
+
+func captureDispatch(t *testing.T, serveRanks func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
+	t.Helper()
 	listing := make([]map[string]any, 0, len(captureRoots))
 	for _, root := range captureRoots {
 		listing = append(listing, map[string]any{"key": root.key, "title": root.key, "status": "todo", "rank": root.rank,
 			"labels": []string{"legion"}, "parent": nil, "unmet_blockers": []string{}, "eligible": true, "last_seq": 2, "claim": nil,
 			"resolved_repo": "acme/widgets"})
 	}
-	pool := isolatedOutboxPool(t)
-	w := bootRuntimeOn(t, pool, func(rw http.ResponseWriter, r *http.Request) {
+	return func(rw http.ResponseWriter, r *http.Request) {
 		if asksForRanks(r, "CAPTURE") {
 			serveRanks(rw, r)
 			return
@@ -68,7 +72,13 @@ func captureRuntime(t *testing.T, serveRanks func(http.ResponseWriter, *http.Req
 		if err := json.NewEncoder(rw).Encode(body); err != nil {
 			t.Errorf("write %s: %v", r.URL.Path, err)
 		}
-	})
+	}
+}
+
+func captureRuntimeAt(t *testing.T, serve http.HandlerFunc) *workflowRuntime {
+	t.Helper()
+	pool := isolatedOutboxPool(t)
+	w := bootRuntimeOn(t, pool, serve)
 	for _, root := range captureRoots {
 		seedWaitingRoot(t, pool, root.key, root.rank)
 	}

@@ -440,7 +440,7 @@ func (r *statusRecorder) WebhookAppInstalled(context.Context, string) (bool, err
 	return true, nil
 }
 func (r *statusRecorder) DeliveryRank(context.Context, string, []string, []string, []string, []string) (dispatch.DeliveryRankAnswer, error) {
-	return dispatch.DeliveryRankAnswer{}, dispatch.ErrNoDeliveryRankRoute
+	return dispatch.DeliveryRankAnswer{}, errors.New("this fake ranks no issue")
 }
 func (r *statusRecorder) ArtifactChanges(context.Context, string, int, int) (documents.ArtifactChanges, error) {
 	return documents.ArtifactChanges{}, nil

@@ -22,6 +22,7 @@ func TestRegisterTaskPlanRelaysTheRedeemedArchitectSession(t *testing.T) {
 	const attempt = "86e7a510-52ae-4016-aef3-9779bbbf02b6"
 	const blockID = "54471dd0-900d-47c9-8d1b-ce4b9233a9cc"
 	type write struct {
+		ID               string                  `json:"id"`
 		ArchitectSession string                  `json:"architect_session"`
 		PlanAttempt      string                  `json:"plan_attempt"`
 		Actor            struct{ ID string }     `json:"actor"`
@@ -31,7 +32,7 @@ func TestRegisterTaskPlanRelaysTheRedeemedArchitectSession(t *testing.T) {
 	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
-			if r.URL.Path != "/api/v2/issues/"+issue+"/workflow" {
+			if r.URL.Path != "/api/internal/issues/"+issue+"/workflow" {
 				t.Errorf("unexpected snapshot path %s", r.URL.Path)
 				http.NotFound(w, r)
 				return
@@ -43,7 +44,7 @@ func TestRegisterTaskPlanRelaysTheRedeemedArchitectSession(t *testing.T) {
 				Attempts: []dispatch.WorkflowAttempt{{ID: attempt, Task: "@plan", TaskKey: "@plan", Current: true, TeamIssue: issue}},
 			})
 		case http.MethodPut:
-			if r.URL.Path != "/api/v2/issues/"+issue+"/plans/authored" {
+			if r.URL.Path != "/api/internal/issues/"+issue+"/plan" {
 				t.Errorf("unexpected plan path %s", r.URL.Path)
 				http.NotFound(w, r)
 				return
@@ -53,6 +54,9 @@ func TestRegisterTaskPlanRelaysTheRedeemedArchitectSession(t *testing.T) {
 				t.Errorf("decode the plan relay: %v", err)
 				w.WriteHeader(http.StatusBadRequest)
 				return
+			}
+			if got.ID != "authored" {
+				t.Errorf("the relay names plan %q, want authored", got.ID)
 			}
 			writes <- got
 			id, version := planDoc, 1
@@ -258,8 +262,8 @@ func TestRegisterTaskPlanOnOriginalIssueRequiresHeldOutsidePlan(t *testing.T) {
 				return
 			}
 			got := requireTaskPlanWrite(t, writes)
-			if path := "/api/v2/issues/" + tc.issue + "/plans/" + tc.planID; got.path != path {
-				t.Errorf("Dispatch got path %q, want %q", got.path, path)
+			if path := "/api/internal/issues/" + tc.issue + "/plan"; got.path != path || got.ID != tc.planID {
+				t.Errorf("Dispatch got plan %q at %q, want %q at %q", got.ID, got.path, tc.planID, path)
 			}
 			if got.Generation != tc.generation || got.Group != tc.group || got.Source != "owner" ||
 				got.PlanDocument == nil || got.ArtifactID != planDoc || got.Version != 1 {
@@ -364,9 +368,9 @@ func TestAnArchitectChangesNoTaskOfAnIssueThatRunsItsOwnArchitect(t *testing.T) 
 			if attempts[tc.issue] != "" {
 				session = architect.session
 			}
-			if got.path != "/api/v2/issues/"+tc.issue+"/plans/"+selected || got.PlanAttempt != attempts[tc.issue] || got.ArchitectSession != session {
-				t.Fatalf("Dispatch got %s with plan attempt %q and session %q, want the issue's own plan attempt %q and session %q",
-					got.path, got.PlanAttempt, got.ArchitectSession, attempts[tc.issue], session)
+			if got.path != "/api/internal/issues/"+tc.issue+"/plan" || got.ID != selected || got.PlanAttempt != attempts[tc.issue] || got.ArchitectSession != session {
+				t.Fatalf("Dispatch got plan %s at %s with plan attempt %q and session %q, want the issue's own plan attempt %q and session %q",
+					got.ID, got.path, got.PlanAttempt, got.ArchitectSession, attempts[tc.issue], session)
 			}
 		})
 	}
@@ -414,7 +418,7 @@ func TestRegisterPlanRelaysDispositionOnlyForTaskForm(t *testing.T) {
 				t.Fatalf("register task-form disposition: HTTP %d %s", answer.Code, answer.Body)
 			}
 			got := requireTaskPlanWrite(t, writes)
-			if got.path != "/api/v2/issues/"+issue+"/plans/"+selected ||
+			if got.path != "/api/internal/issues/"+issue+"/plan" || got.ID != selected ||
 				got.PlanDocument == nil || got.ArtifactID != planDoc || got.Version != 2 || got.Generation != 1 {
 				t.Fatalf("Dispatch got the wrong selected plan or document version: %s %s", got.path, got.body)
 			}
@@ -460,7 +464,7 @@ func TestRegisterPlanRelaysDispositionOnlyForTaskForm(t *testing.T) {
 }
 
 type taskPlanWireWrite struct {
-	dispatch.TaskPlanWrite
+	taskPlanSent
 	Actor struct{ ID string } `json:"actor"`
 	path  string
 	body  json.RawMessage
@@ -505,17 +509,16 @@ func newPlanWireHarnessFailing(t *testing.T, snapshots map[string]dispatch.Workf
 	t.Helper()
 	writes := make(chan taskPlanWireWrite, 1)
 	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path, _ := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
+		path, _ := strings.CutPrefix(r.URL.Path, "/api/internal/issues/")
 		issue, tail, _ := strings.Cut(path, "/")
 		snapshot, found := snapshots[issue]
-		id, planPath := strings.CutPrefix(tail, "plans/")
 		switch {
 		case found && r.Method == http.MethodGet && tail == "workflow" && faults.take(issue):
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_ = json.NewEncoder(w).Encode(Failure{Code: "DISPATCH_UNAVAILABLE", Error: "Dispatch is unavailable"})
 		case found && r.Method == http.MethodGet && tail == "workflow":
 			_ = json.NewEncoder(w).Encode(snapshot)
-		case found && r.Method == http.MethodPut && planPath:
+		case found && r.Method == http.MethodPut && tail == "plan":
 			var got taskPlanWireWrite
 			got.path = r.URL.Path
 			if err := json.NewDecoder(r.Body).Decode(&got.body); err != nil {
@@ -543,7 +546,7 @@ func newPlanWireHarnessFailing(t *testing.T, snapshots map[string]dispatch.Workf
 				return
 			}
 			_ = json.NewEncoder(w).Encode(dispatch.WorkflowPlan{
-				ID: id, Generation: int64(got.Generation), Group: got.Group, ArtifactID: &got.ArtifactID, Version: &got.Version, Tasks: got.Tasks,
+				ID: got.ID, Generation: int64(got.Generation), Group: got.Group, ArtifactID: &got.ArtifactID, Version: &got.Version, Tasks: got.Tasks,
 			})
 		default:
 			t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)

@@ -34,7 +34,7 @@
 # For the other two cases, AGENT_RESTART_FAULT is an absolute executable of the staging environment. It is called as
 #   FAULT on|off CASE ISSUE     starts or ends the fault: the store refuses each write of a conversation of ISSUE's
 #                               agents, and every other request works
-#   FAULT work CASE ISSUE       prints the answer of the staging Dispatch to GET /api/internal/issues/ISSUE/workflow
+#   FAULT work CASE ISSUE       prints the answer of the staging Dispatch to GET /api/v2/issues/ISSUE/workflow
 #   FAULT refused CASE ISSUE    prints {"agent": CLAIM, "error": TEXT, "at": [SECONDS...]}: the implementer's agent, and
 #                               the store's word and the Unix time of each write that it refused since the last "on"
 #   FAULT told CASE ISSUE       prints {"architect": [{"at": SECONDS, "text": TEXT}...], "others": [TEXT...]}: each

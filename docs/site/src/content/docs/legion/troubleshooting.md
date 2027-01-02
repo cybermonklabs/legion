@@ -484,8 +484,7 @@ Check, in order:
    While Dispatch's decision is not current, the daemon asks Dispatch for a new decision.
    It still starts the issues that the last decision ranks, in that decision's order.
    It starts no issue that the last decision does not rank.
-   Where `admission.rank.unread` says `Dispatch has no delivery-rank route: it runs a release before the reader release`, the daemon still starts the line, in the order it used before the reader release, priority first.
-   It logs `delivery rank fallback` at each such read.
+   Where `admission.rank.unread` says `Dispatch did not answer the read: NO_ROUTE`, Dispatch runs a release before the daemon's calls: deploy a newer Dispatch.
 
 5. **Someone else holds it.** A root's architect's first act is to claim the root in Dispatch.
    When a person or another session already holds that claim, the root's architect starts nothing
@@ -538,8 +537,6 @@ If the last decision does not rank the root, such as when it was answered after 
 and the root's `reason` says that Dispatch's last delivery rank decision does not rank it, so it waits behind the issues that decision ranks.
 If no decision ranks the line, the daemon lists the waiting issues but starts none of them from the line, this resume included,
 and the root's `reason` says that the daemon starts no issue from the line until it reads Dispatch's delivery rank decision.
-Where Dispatch serves no delivery-rank route, the daemon resumes the root in the order it used before the reader release,
-and the `reason` says that Dispatch serves no delivery-rank route, so the line takes the order before the reader release.
 Nothing is sent to its architect about
 the wait, and the daemon resumes the root by itself on that pass, so neither the
 place nor the wait is anything to act on.

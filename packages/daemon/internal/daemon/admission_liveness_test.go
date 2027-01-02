@@ -341,7 +341,6 @@ type livenessBoard struct {
 	issues         map[string]*livenessIssue
 	latency        func() time.Duration
 	silent         bool
-	noRoute        bool
 	reads, answers int
 	inRead         bool
 	answered       context.Context
@@ -393,10 +392,6 @@ func (b *livenessBoard) DeliveryRank(ctx context.Context, project string, return
 	b.mu.Lock()
 	b.reads++
 	answer := dispatch.DeliveryRankAnswer{Decision: b.decide(project, returned, starting, holding, waiting)}
-	var err error
-	if b.noRoute {
-		answer, err = dispatch.DeliveryRankAnswer{}, fmt.Errorf("%w: 404 page not found", dispatch.ErrNoDeliveryRankRoute)
-	}
 	latency := b.latency()
 	b.inRead, b.answered = true, context.Background()
 	if !b.silent {
@@ -418,7 +413,7 @@ func (b *livenessBoard) DeliveryRank(ctx context.Context, project string, return
 	b.mu.Lock()
 	b.answers++
 	b.mu.Unlock()
-	return answer, err
+	return answer, nil
 }
 
 func (b *livenessBoard) decide(project string, returned, starting, holding, waiting []string) *issues.DeliveryRankDecision {
@@ -497,46 +492,31 @@ func TestAdmissionRefillsFreedSlotsFromItsDecisionWhenDispatchStopsAnswering(t *
 
 func TestARootTheDecisionDoesNotCoverWaitsForDispatch(t *testing.T) {
 	t.Parallel()
-	for _, noRoute := range []bool{false, true} {
-		name := map[bool]string{false: "Dispatch stops answering", true: "Dispatch serves no delivery-rank route"}[noRoute]
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			const latency = 5 * time.Second
-			r := newLivenessRig(t, 2, latency, latency, func(b *livenessBoard) { b.noRoute = noRoute })
-			for n := 1; n <= 4; n++ {
-				r.arrive(livenessKey(n), fmt.Sprintf("r%02d", n))
-			}
-			r.runFor(30 * time.Second)
-			if holders := r.holders(); !slices.Equal(holders, []string{livenessKey(1), livenessKey(2)}) {
-				r.fail("holders after the first reads = %v, want %s and %s", holders, livenessKey(1), livenessKey(2))
-			}
-			if !noRoute {
-				r.board.silence()
-				r.logf("Dispatch stops answering")
-				r.bound = 0
-			}
-			r.arrive(livenessKey(9), "r00")
-			r.runFor(10 * time.Second)
-			r.finish(livenessKey(1))
-			r.runFor(time.Minute)
-			if noRoute {
-				if holders := r.holders(); !slices.Equal(holders, []string{livenessKey(9), livenessKey(2)}) {
-					r.fail("holders a minute after %s finished = %v, want %s first in the order before the reader release, and %s",
-						livenessKey(1), holders, livenessKey(9), livenessKey(2))
-				}
-				return
-			}
-			if holders := r.holders(); !slices.Equal(holders, []string{livenessKey(2), livenessKey(3)}) {
-				r.fail("holders a minute after %s finished = %v, want %s and %s, which the decision ranks", livenessKey(1), holders, livenessKey(2), livenessKey(3))
-			}
-			r.finish(livenessKey(2))
-			r.finish(livenessKey(3))
-			r.runFor(10 * time.Minute)
-			if holders, waiting := r.holders(), r.waiting(); !slices.Equal(holders, []string{livenessKey(4)}) || !slices.Equal(waiting, []string{livenessKey(9)}) {
-				r.fail("holders ten minutes after the last ranked root started = %v and waiting %v, want %s holding and %s waiting for the read",
-					holders, waiting, livenessKey(4), livenessKey(9))
-			}
-		})
+	const latency = 5 * time.Second
+	r := newLivenessRig(t, 2, latency, latency)
+	for n := 1; n <= 4; n++ {
+		r.arrive(livenessKey(n), fmt.Sprintf("r%02d", n))
+	}
+	r.runFor(30 * time.Second)
+	if holders := r.holders(); !slices.Equal(holders, []string{livenessKey(1), livenessKey(2)}) {
+		r.fail("holders after the first reads = %v, want %s and %s", holders, livenessKey(1), livenessKey(2))
+	}
+	r.board.silence()
+	r.logf("Dispatch stops answering")
+	r.bound = 0
+	r.arrive(livenessKey(9), "r00")
+	r.runFor(10 * time.Second)
+	r.finish(livenessKey(1))
+	r.runFor(time.Minute)
+	if holders := r.holders(); !slices.Equal(holders, []string{livenessKey(2), livenessKey(3)}) {
+		r.fail("holders a minute after %s finished = %v, want %s and %s, which the decision ranks", livenessKey(1), holders, livenessKey(2), livenessKey(3))
+	}
+	r.finish(livenessKey(2))
+	r.finish(livenessKey(3))
+	r.runFor(10 * time.Minute)
+	if holders, waiting := r.holders(), r.waiting(); !slices.Equal(holders, []string{livenessKey(4)}) || !slices.Equal(waiting, []string{livenessKey(9)}) {
+		r.fail("holders ten minutes after the last ranked root started = %v and waiting %v, want %s holding and %s waiting for the read",
+			holders, waiting, livenessKey(4), livenessKey(9))
 	}
 }
 

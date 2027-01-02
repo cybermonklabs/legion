@@ -110,13 +110,18 @@ func (r *statusRecorder) dispatchTaskPlans() *dispatch.HTTPClient {
 
 type taskPlanRoutes struct{ recorder *statusRecorder }
 
+type taskPlanSent struct {
+	dispatch.TaskPlanWrite
+	ID string `json:"id"`
+}
+
 func (d taskPlanRoutes) RoundTrip(r *http.Request) (*http.Response, error) {
-	path, routed := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
+	_, called, _ := strings.Cut(r.URL.Path, "/api/")
+	version, path, _ := strings.Cut(called, "/issues/")
 	issue, operation, _ := strings.Cut(path, "/")
-	id, writes := strings.CutPrefix(operation, "plans/")
-	reads := r.Method == http.MethodGet && operation == "workflow"
-	lists := r.Method == http.MethodGet && operation == "pull-requests"
-	if !routed || !reads && !lists && (!writes || r.Method != http.MethodPut) {
+	act := r.Method + " " + version + " " + operation
+	reads, lists := act == "GET internal workflow", act == "GET v2 pull-requests"
+	if !reads && !lists && act != "PUT internal plan" {
 		return nil, fmt.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
 	}
 	var answer any
@@ -132,12 +137,12 @@ func (d taskPlanRoutes) RoundTrip(r *http.Request) (*http.Response, error) {
 	case lists:
 		answer = dispatchtest.Page(r.URL.Query(), d.recorder.creditedPulls(issue))
 	default:
-		var write dispatch.TaskPlanWrite
+		var sent taskPlanSent
 		defer r.Body.Close()
-		if err := json.NewDecoder(r.Body).Decode(&write); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
 			return nil, err
 		}
-		answer, err = d.recorder.selectDispatchTaskPlan(issue, id, write)
+		answer, err = d.recorder.selectDispatchTaskPlan(issue, sent.ID, sent.TaskPlanWrite)
 	}
 	response := httptest.NewRecorder()
 	response.Header().Set("Content-Type", "application/json")
@@ -484,7 +489,7 @@ func (d *authoredPlanDispatch) PutTaskPlan(ctx context.Context, issue, id string
 }
 
 func (d *authoredPlanDispatch) RoundTrip(r *http.Request) (*http.Response, error) {
-	path, ok := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
+	path, ok := strings.CutPrefix(r.URL.Path, "/api/internal/issues/")
 	issue, operation, found := strings.Cut(path, "/")
 	if !ok || !found {
 		return nil, fmt.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
@@ -500,13 +505,13 @@ func (d *authoredPlanDispatch) RoundTrip(r *http.Request) (*http.Response, error
 		snapshot.Plan = d.snapshots[issue]
 		answer = snapshot
 		err = d.snapshotErr
-	case r.Method == http.MethodPut && strings.HasPrefix(operation, "plans/"):
-		var write dispatch.TaskPlanWrite
+	case r.Method == http.MethodPut && operation == "plan":
+		var sent taskPlanSent
 		defer r.Body.Close()
-		if err := json.NewDecoder(r.Body).Decode(&write); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
 			return nil, err
 		}
-		selected, putErr := d.selectTaskPlan(issue, strings.TrimPrefix(operation, "plans/"), write)
+		selected, putErr := d.selectTaskPlan(issue, sent.ID, sent.TaskPlanWrite)
 		if putErr == nil && d.replyPlan != nil {
 			selected = d.replyPlan(selected)
 		}
@@ -760,7 +765,7 @@ func TestARegistrationWhoseReadOfThePlanInForceFailsRecordsNothing(t *testing.T)
 	d.giveAuthoredPlan(planDoc, 1, authoredPlanBlock("a", "implementer"))
 	d.snapshotErr = errors.New("the workflow read failed")
 	refusedSaying(t, registerPlan(h, grant, typedPlanIssue, planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED",
-		"Dispatch read of "+typedPlanIssue+" failed (GET /api/v2/issues/"+typedPlanIssue+"/workflow: no further detail is available); retry register_plan")
+		"Dispatch read of "+typedPlanIssue+" failed (GET /api/internal/issues/"+typedPlanIssue+"/workflow: no further detail is available); retry register_plan")
 	if len(d.requests) != 0 || d.snapshots[typedPlanIssue] != nil {
 		t.Fatalf("a failed workflow read reached selection: %+v", d.requests)
 	}

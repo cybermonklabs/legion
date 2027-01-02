@@ -390,7 +390,7 @@ func (a *operation) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 		}
 		a.rankedStarting = ask.Starting
 	}
-	a.rankNeedsTaskRead = ask.RecheckTaskAdmission && (answer != nil && stale == "" || refused == record.RankReasonNoRoute)
+	a.rankNeedsTaskRead = ask.RecheckTaskAdmission && answer != nil && stale == ""
 	serial := r.serial()
 	afterCommit(ctx, func() {
 		r.mu.Lock()

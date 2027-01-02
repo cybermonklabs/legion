@@ -28,11 +28,12 @@ func TestRegisterTaskPlanRelaysTheExactAuthoredCancellation(t *testing.T) {
 	var recorded *cancellation
 	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+issue+"/workflow":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/internal/issues/"+issue+"/workflow":
 			_ = json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true,
 				Plan: &dispatch.WorkflowPlan{ID: planID, Generation: 1, Group: "owner"}})
-		case r.Method == http.MethodPut && r.URL.Path == "/api/v2/issues/"+issue+"/plans/"+planID:
+		case r.Method == http.MethodPut && r.URL.Path == "/api/internal/issues/"+issue+"/plan":
 			var got struct {
+				ID            string                  `json:"id"`
 				ArtifactID    string                  `json:"artifact_id"`
 				Version       int                     `json:"version"`
 				Tasks         []dispatch.WorkflowTask `json:"tasks"`
@@ -42,6 +43,9 @@ func TestRegisterTaskPlanRelaysTheExactAuthoredCancellation(t *testing.T) {
 				t.Error(err)
 				w.WriteHeader(http.StatusBadRequest)
 				return
+			}
+			if got.ID != planID {
+				t.Errorf("the relay names plan %q, want %q", got.ID, planID)
 			}
 			mu.Lock()
 			defer mu.Unlock()

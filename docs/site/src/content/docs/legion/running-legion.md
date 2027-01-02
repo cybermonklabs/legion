@@ -2197,9 +2197,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   The daemon starts the issues of the line in the order of the last decision it read, current or not, and reads Dispatch again where a fresh read is due.
   An issue that the last decision does not rank waits behind the issues it ranks until the next decision, and its reason says so: an issue new to the line, or one that moved from one part to the other.
   The daemon starts no issue from a line that no decision ranks, such as before its first read of Dispatch.
-  The one exception is a Dispatch with no delivery-rank route, a release before the reader release.
-  There the `rank:` line gives `Dispatch has no delivery-rank route: it runs a release before the reader release`, and the daemon starts the line in the order it used before the reader release, priority first.
-  Each such read logs `delivery rank fallback` with the project, and each issue's reason says that Dispatch serves no delivery-rank route, so the line takes the order before the reader release.
+  The same holds at a Dispatch that lacks the daemon's calls, a release before them: the `rank:` line then gives `Dispatch did not answer the read: NO_ROUTE`, and the daemon asks again.
+  A Dispatch that can read no order of the project orders nothing itself: the daemon then takes the line from the board ranks in the same answer, and adds `; Dispatch can read no order:` with Dispatch's code and reason to the `rank:` line (`admission.rank.noOrder`).
   Each line gives the issue's key, place in the list, part and reason.
   The block names ten issues at most and then `and <N> more`, because a busy deployment
   queues hundreds of them; `--json` carries the sentence of every waiting issue. It reads

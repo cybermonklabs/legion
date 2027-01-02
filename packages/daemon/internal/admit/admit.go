@@ -158,7 +158,7 @@ type taskAdmissionRead struct {
 }
 
 func (r taskAdmissionRead) fromOlderWire() bool {
-	return dispatch.NoRouteAtV2(r.err) || r.err == nil && r.positionalPlan
+	return r.err == nil && r.positionalPlan
 }
 
 // ReadTaskAdmission gets Dispatch's answers before the admission transaction takes its lock.
@@ -2766,13 +2766,10 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					break
 				}
 				current := read.facts
-				if read.err == nil || dispatch.Missing(read.err) || dispatch.NoRouteAtV2(read.err) {
+				if read.err == nil || dispatch.Missing(read.err) {
 					a.answeredReadServed(issue.Key)
 				}
 				switch {
-				case dispatch.NoRouteAtV2(read.err):
-					current.BlockedBy = blockers.LineWaitsOn(rows, candidate)
-					current.Eligible = len(current.BlockedBy) == 0
 				case read.err != nil:
 					current = dispatch.WorkflowAdmission{}
 					if !dispatch.Missing(read.err) {

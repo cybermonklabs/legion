@@ -3,7 +3,6 @@ package dispatch
 import (
 	"context"
 	"net/http"
-	"net/url"
 
 	"github.com/sjawhar/envoy/dispatchbody"
 )

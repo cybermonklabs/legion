@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The daemon makes the calls that only Dispatch's own programs make at their addresses under `/api/internal`: the
+  workflow, the plan, the launches, the takes and releases, the waits, the reports, the attestations, the notices, the
+  role holders, the outages, the fence and the work of a project. It needs a Dispatch that serves them: at an older one
+  the daemon starts nothing new and asks again, where it used to fall back to its own copy and its own order.
+  A daemon now also starts while Dispatch can read no order of its project: it orders the line by the board ranks that
+  Dispatch gives in the same answer, and `legion state` shows Dispatch's reason.
+time: 2027-01-01T22:15:00Z
+custom:
+  Issue: INFRA-10463

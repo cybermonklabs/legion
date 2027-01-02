@@ -353,10 +353,9 @@ The last decision Dispatch answered orders the line whether or not it is current
 A decision stays current while it ranks every waiting issue and no rank input changed since Dispatch read it: an issue that leaves the line, one the daemon starts among them, and a slot an issue gives back change no order, so they leave it current.
 An issue new to the line, or one that moved from one part to the other, waits behind the ranked issues until Dispatch's next decision ranks it.
 A change of a rank input, an issue's board rank among them, leaves the line in the last decision's order until that next decision, which the daemon asks for at once; so does a priority change of an issue the decision read, whose revision Dispatch still advances for the release before the one board order.
-Where Dispatch serves no delivery-rank route, a release before the reader release, the daemon instead starts the line in the order it used before that release.
-That order puts priority first: the priority Dispatch resolves, else the issue's own, else its tree root's, then no priority.
-Within each priority, the issues whose work came back stand first, oldest first, then the new starts by the board rank of their tree root and then their own.
-The daemon goes on asking Dispatch for a decision, and once Dispatch serves the route, its decision orders the line again.
+A Dispatch that lacks the daemon's calls, a release before them, gives no order and no rank: the daemon starts nothing that its last decision does not rank, and asks again.
+Where Dispatch can read no order of the project, it answers with the code and the reason, and with the board rank of each issue.
+The daemon then starts the line by these ranks, also right after its own start, until Dispatch gives an order again.
 A P0 start needs no free regular slot.
 Delivery rank takes no slot back from work that runs.
 The daemon passes over an issue while it waits on another issue.
