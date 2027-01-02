@@ -16,6 +16,7 @@ export interface ColumnFilterProps<TData> {
   readonly onOpenChange: (open: boolean) => void;
   readonly size?: ControlSize;
   readonly unloaded: readonly string[];
+  readonly loading?: string;
   readonly waits?: string;
 }
 
@@ -23,6 +24,7 @@ export function ColumnFilter<TData>({
   column,
   counted = true,
   counts,
+  loading,
   noun,
   open,
   onOpenChange,
@@ -105,6 +107,7 @@ export function ColumnFilter<TData>({
       control={CONTROL.columnFilter}
       emptyMessage="No matching value."
       label={name}
+      loadingMessage={loading}
       onChange={(next) => column.setFilterValue(next.length === 0 ? undefined : next)}
       onOpenChange={onOpenChange}
       open={open}

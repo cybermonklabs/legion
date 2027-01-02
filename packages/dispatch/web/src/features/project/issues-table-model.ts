@@ -229,7 +229,22 @@ const groupable: readonly string[] = COLUMNS.filter(
   (column) => column.filter?.kind === "picks" && column.filter.group !== undefined
 ).map((column) => column.id);
 export const canGroupBy = (id: string) => groupable.includes(id);
-const agentColumns: readonly string[] = ["author", "claim"] satisfies ColumnId[];
+const AGENT_COLUMNS: Readonly<Record<string, (issue: IssueSummary) => Actor | null>> = {
+  author: createdBy,
+  claim: (issue) => issue.claim?.actor ?? null,
+} satisfies Partial<Record<ColumnId, (issue: IssueSummary) => Actor | null>>;
+export const namesAgents = (column: string | undefined) =>
+  column !== undefined && Object.hasOwn(AGENT_COLUMNS, column);
+export const agentsOf = (issues: readonly IssueSummary[]): readonly string[] => [
+  ...new Set(
+    Object.values(AGENT_COLUMNS).flatMap((actorOf) =>
+      issues.flatMap((issue) => {
+        const actor = actorOf(issue);
+        return actor?.kind === "session" ? [actor.id] : [];
+      })
+    )
+  ),
+];
 export const COLUMN_MIN: Readonly<Partial<Record<string, number>>> = Object.fromEntries(
   COLUMNS.map((column) => [column.id, column.min])
 );
@@ -274,17 +289,10 @@ export const defaultView: View = {
 };
 export const SERVER_ORDER: SortingState = [];
 
-export function usesAgentNames(
-  { filters, grouping, search, sorting }: View,
-  openFilter: string | undefined
-): boolean {
+export function usesAgentNames({ filters, grouping, search, sorting }: View): boolean {
   return (
     search.trim() !== "" ||
-    [
-      ...[...filters, ...sorting].map(({ id }) => id),
-      ...grouping,
-      ...(openFilter === undefined ? [] : [openFilter]),
-    ].some((id) => agentColumns.includes(id))
+    [...[...filters, ...sorting].map(({ id }) => id), ...grouping].some(namesAgents)
   );
 }
 

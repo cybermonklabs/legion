@@ -7,15 +7,7 @@ import { actorLabelText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { openIssueStatuses } from "./board-model";
 import { claimHolders } from "./issue-filters";
-import { buildItems, createdBy } from "./issues-table-model";
-
-const agentsOf = (issues: readonly IssueSummary[]): readonly string[] => [
-  ...issues.flatMap((issue) => {
-    const creator = createdBy(issue);
-    return creator?.kind === "session" ? [creator.id] : [];
-  }),
-  ...claimHolders(issues),
-];
+import { agentsOf, buildItems } from "./issues-table-model";
 
 export type IssueListing = { readonly project: string } | AdvancesListing;
 
@@ -129,7 +121,7 @@ export function useIssueTableItems(
   );
   return {
     allItems,
-    awaitsNames: !names.settled,
+    awaitsNames: readsNames && !names.settled,
     doneLoaded,
     everyIssue,
     issues,

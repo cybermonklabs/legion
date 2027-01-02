@@ -89,6 +89,7 @@ import {
   type Item,
   matchesSearch,
   NOBODY_FACET,
+  namesAgents,
   narrowsNothing,
   PAGE_SIZES,
   pageStartsIn,
@@ -114,6 +115,7 @@ const DONE_UNLOADED: ReadonlyMap<string, readonly string[]> = new Map([["status"
 /** The rows a table read in pages draws while the view asks for more than its read answers: none,
  *  since a sort or a filter over the first page alone would answer over part of the listing. */
 const NO_ITEMS: Item[] = [];
+const READING_NAMES = "Reading the agents' names…";
 /** The one layout key of every table scoped to a priority that names no layout of its own: the
  *  work advancing a priority is one table wherever it is drawn, so the columns a reader drags
  *  there are dragged once rather than once per priority. A priority's own page names its own
@@ -370,10 +372,11 @@ export function IssuesTable({
     openFilter,
     view,
   });
+  const namesDecide = usesAgentNames(view);
   const { allItems, awaitsNames, doneLoaded, everyIssue, issues, listingError, registry } =
     useIssueTableItems(listing, {
       openRead: done.read ?? openRead,
-      readsNames: usesAgentNames(view, openFilter),
+      readsNames: namesDecide || namesAgents(openFilter),
       readsRegistry,
       wantsDone,
     });
@@ -414,8 +417,13 @@ export function IssuesTable({
       ),
     [allItems, flags.needsYou, flags.unread, picked, userState.data]
   );
+  const readingRows = namesDecide && awaitsNames;
   const counted =
-    loaded && listingError === undefined && (!wantsDone || doneLoaded) && issues.allIn;
+    loaded &&
+    listingError === undefined &&
+    (!wantsDone || doneLoaded) &&
+    issues.allIn &&
+    !readingRows;
   const pickedField: RemoveField | undefined =
     picked === null
       ? undefined
@@ -673,6 +681,7 @@ export function IssuesTable({
   const count =
     done.serverPage?.rowCount ?? (counted ? table.getFilteredRowModel().rows.length : undefined);
   useEffect(() => onCount?.(count, loaded), [count, loaded, onCount]);
+  const readingMenu = awaitsNames && namesAgents(openFilter);
   const openFacets = useMemo(
     () => (openFilter ? facetCounts(items, openFilter, filters, search, closed) : EMPTY_FACETS),
     [items, openFilter, filters, search, closed]
@@ -833,12 +842,13 @@ export function IssuesTable({
                         !flags.needsYou &&
                         !flags.unread
                       ? empty
-                      : awaitsNames
-                        ? "Reading the agents' names…"
+                      : readingRows
+                        ? READING_NAMES
                         : "No issues match these filters."
                 }
                 filterCounted={filterCounted}
-                filterCounts={openFacets}
+                filterCounts={readingMenu ? EMPTY_FACETS : openFacets}
+                filterLoading={readingMenu ? READING_NAMES : undefined}
                 filterUnloaded={doneLoaded || whole ? undefined : DONE_UNLOADED}
                 label={`${name} table`}
                 leaving={leaving}
@@ -847,6 +857,7 @@ export function IssuesTable({
                 onOpenFilterChange={setOpenFilter}
                 openFilter={openFilter}
                 pager={onCount === undefined ? drawn.pager : { ...drawn.pager, total: false }}
+                reading={readingRows ? READING_NAMES : undefined}
                 scrollTestId="issues-table-scroll"
                 size="compact"
                 stackColumns={drawn.stackColumns}

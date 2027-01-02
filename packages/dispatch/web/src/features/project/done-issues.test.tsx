@@ -307,6 +307,43 @@ test("a search for the name of an agent says that the names are still being read
   expect(await screen.findByText("No issues match these filters.")).toBeVisible();
 });
 
+test("a search that lists issues before the last name is read says so, and counts none of them", async () => {
+  const answer = Promise.withResolvers<void>();
+  const { issues } = byAgents(120, { held: answer.promise });
+  answerDoneReads({ issues });
+  openProject("/projects/CORE/issues?view=done&q=work");
+  await rowShown("CORE-120");
+  expect(screen.getByText("Reading the agents' names…")).toBeVisible();
+  expect(screen.getByRole("tab", { name: "Done" })).toBeVisible();
+
+  answer.resolve();
+  expect(await screen.findByRole("tab", { name: "Done 120" })).toBeVisible();
+  expect(screen.queryByText("Reading the agents' names…")).toBeNull();
+});
+
+test("a list of agents to filter by waits for the last name, and the table under it does not", async () => {
+  const answer = Promise.withResolvers<void>();
+  const { issues } = byAgents(120, { held: answer.promise });
+  answerDoneReads({ issues });
+  openProject("/projects/CORE/issues?view=done&label=nobody-has-it");
+  const user = userEvent.setup();
+  expect(await screen.findByText("No issues match these filters.")).toBeVisible();
+
+  await user.click(screen.getByRole("button", { name: /Created by/, expanded: false }));
+  const list = await screen.findByRole("listbox", { name: "Created by options" });
+  expect(within(list).getByText("Reading the agents' names…")).toBeVisible();
+  expect(within(list).queryAllByRole("option")).toEqual([]);
+  expect(screen.getByText("No issues match these filters.")).toBeVisible();
+
+  await user.keyboard("{Escape}");
+  act(() => goTo("/projects/CORE/issues?view=done"));
+  await rowShown("CORE-120");
+  await user.click(screen.getByRole("button", { name: /Created by/, expanded: false }));
+  answer.resolve();
+  expect(await screen.findByRole("option", { name: /Aardvark/ })).toBeVisible();
+  expect(screen.queryByText("Reading the agents' names…")).toBeNull();
+});
+
 test("once a search by a name is gone, the page asks only for the agents that its rows drew", async () => {
   await inABrowser(() =>
     onFakeClock(async () => {
