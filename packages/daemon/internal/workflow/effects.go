@@ -225,7 +225,7 @@ func (e *Engine) enqueueAt(ctx context.Context, tx pgx.Tx, issue string, payload
 			return err
 		}
 		if recorded != nil {
-			if err := endWaitForStart(ctx, tx, e.store, *recorded, start, e.now()); err != nil {
+			if err := endWaitForStart(ctx, tx, e.log, e.store, *recorded, start, e.now()); err != nil {
 				return err
 			}
 		}

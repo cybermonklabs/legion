@@ -29,7 +29,7 @@ func StandingWait(ctx context.Context, records record.Store, tx pgx.Tx, issue re
 	return run, cause == "" && err == nil, err
 }
 
-func endRunWait(ctx context.Context, tx pgx.Tx, records record.Store, run record.Run, cause, by string, at time.Time) (bool, error) {
+func endRunWait(ctx context.Context, tx pgx.Tx, log *slog.Logger, records record.Store, run record.Run, cause, by string, at time.Time) (bool, error) {
 	if run.Wait == nil || run.Wait.EndedAt != nil {
 		return false, nil
 	}
@@ -38,7 +38,7 @@ func endRunWait(ctx context.Context, tx pgx.Tx, records record.Store, run record
 		return ended, err
 	}
 	pg.OnCommit(ctx, func() {
-		slog.Info("wait: ended", "issue", run.Ref.Issue(), "task", run.Ref.Task().String(),
+		log.Info("wait: ended", "issue", run.Ref.Issue(), "task", run.Ref.Task().String(),
 			"attempt", run.Ref.Starts(), "claim", run.Claim, "wait", run.Wait.ID, "cause", cause, "ended_by", by)
 	})
 	return true, nil
@@ -85,7 +85,7 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 	} else if cause != "" && cause != "fresh session" {
 		return refused("WAIT_NOT_OPEN_PHASE", cause)
 	}
-	if _, err := endRunWait(ctx, tx, e.store, run, "replaced", "declaration:"+fact.ID, fact.At); err != nil {
+	if _, err := endRunWait(ctx, tx, e.log, e.store, run, "replaced", "declaration:"+fact.ID, fact.At); err != nil {
 		return intake.Result{}, err
 	}
 	wait := record.RunWait{ID: fact.ID, WaitingOn: strings.TrimSpace(fact.WaitingOn), WakeAt: fact.WakeAt,
@@ -122,7 +122,7 @@ func (e *Engine) waitNews(ctx context.Context, tx pgx.Tx, fact intake.WaitNews) 
 	if run.Wait == nil || run.Wait.Session != fact.Session {
 		return intake.Result{}, nil
 	}
-	ended, err := endRunWait(ctx, tx, e.store, run, "news reached the session", "news:"+fact.ID, e.now())
+	ended, err := endRunWait(ctx, tx, e.log, e.store, run, "news reached the session", "news:"+fact.ID, e.now())
 	return intake.Result{WaitEnded: ended}, err
 }
 
@@ -140,7 +140,7 @@ func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (i
 		return intake.Result{}, err
 	}
 	if cause != "" {
-		_, err := endRunWait(ctx, tx, e.store, run, cause, "wait-due:"+fact.ID, e.now())
+		_, err := endRunWait(ctx, tx, e.log, e.store, run, cause, "wait-due:"+fact.ID, e.now())
 		return intake.Result{}, err
 	}
 	if e.now().Before(run.Wait.WakeAt) {
@@ -157,7 +157,7 @@ func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (i
 }
 
 func (e *Engine) endDueWait(ctx context.Context, tx pgx.Tx, issue *record.Issue, run record.Run) error {
-	ended, err := endRunWait(ctx, tx, e.store, run, record.WaitTimeCame, "wait-due:"+run.Wait.ID, e.now())
+	ended, err := endRunWait(ctx, tx, e.log, e.store, run, record.WaitTimeCame, "wait-due:"+run.Wait.ID, e.now())
 	if err != nil || !ended {
 		return err
 	}
@@ -242,7 +242,7 @@ func (e *Engine) endFinishedBlockerWaits(ctx context.Context, tx pgx.Tx, waits [
 			// The wait stands. The fact that queues a start after the stop comes here again (SettleFact).
 			continue
 		}
-		ended, err := endRunWait(ctx, tx, e.store, wait.run, record.WaitBlockersFinished, "blockers:"+wait.run.Wait.ID, e.now())
+		ended, err := endRunWait(ctx, tx, e.log, e.store, wait.run, record.WaitBlockersFinished, "blockers:"+wait.run.Wait.ID, e.now())
 		if err != nil {
 			return err
 		}
@@ -279,7 +279,7 @@ func (r WaitReconciler) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	var blocked []blockedWait
 	for _, run := range runs {
 		if cause := causes[run.Ref]; cause != "" {
-			if _, err := endRunWait(ctx, tx, r.Engine.store, run, cause, "fact settlement", r.Engine.now()); err != nil {
+			if _, err := endRunWait(ctx, tx, r.Engine.log, r.Engine.store, run, cause, "fact settlement", r.Engine.now()); err != nil {
 				return err
 			}
 		} else if ended, err := r.Engine.endDueWaitBeforeStart(ctx, tx, issues[run.Ref.Issue()], run); err != nil {
@@ -313,7 +313,7 @@ func (e *Engine) EndWaitAtSend(ctx context.Context, tx pgx.Tx, c supervise.Claim
 	if err != nil || !found || run.Claim != c.Token {
 		return err
 	}
-	_, err = endRunWait(ctx, tx, e.store, run, "new work: delivery "+d.ID, "send:"+d.ID, e.now())
+	_, err = endRunWait(ctx, tx, e.log, e.store, run, "new work: delivery "+d.ID, "send:"+d.ID, e.now())
 	return err
 }
 
@@ -330,7 +330,7 @@ func (e *Engine) WaitTaskCurrent(ctx context.Context, tx pgx.Tx, c supervise.Cla
 	return cause == "" && err == nil, err
 }
 
-func endWaitForStart(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, start record.SuperviseRequest, at time.Time) error {
+func endWaitForStart(ctx context.Context, tx pgx.Tx, log *slog.Logger, records record.Store, issue record.Issue, start record.SuperviseRequest, at time.Time) error {
 	if start.Op != "start" || start.Task == "" || start.Role == claim.RoleArchitect || start.WaitID != "" {
 		return nil
 	}
@@ -352,6 +352,6 @@ func endWaitForStart(ctx context.Context, tx pgx.Tx, records record.Store, issue
 	if !start.News && HandsNoNewWork(*run.Wait, start.Entry, start.ResumeTask, false) {
 		return nil
 	}
-	_, err = endRunWait(ctx, tx, records, run, "new work queued", "start", at)
+	_, err = endRunWait(ctx, tx, log, records, run, "new work queued", "start", at)
 	return err
 }
