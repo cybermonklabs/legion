@@ -491,6 +491,7 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		"create table side.anvil (id bigint generated always as identity (sequence name public.anvil_ids));\n" +
 		"drop table kiosk;\n" +
 		"drop table side.booth;\n" +
+		"create schema archive;\n" +
 		"alter table side.forge set schema archive;\n" +
 		"alter table side.anvil rename to anvil_new;\n" +
 		"create table lathe (id bigint generated always as identity (sequence name lathe_ids));\n" +
