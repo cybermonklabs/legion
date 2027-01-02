@@ -162,6 +162,7 @@ go_library(
         "//packages/envoy/cipherwire",
         "//packages/envoy/clock",
         "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/access",
         "//packages/envoy/dispatchwire/events",
         "//packages/envoy/dispatchwire/live",
         "//packages/envoy/dispatchwire/projects",

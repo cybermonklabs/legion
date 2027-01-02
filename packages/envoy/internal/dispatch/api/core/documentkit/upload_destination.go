@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -80,7 +81,7 @@ func (s *Server) LockUploadDestination(ctx context.Context, tx pgx.Tx, target co
 func (destination UploadDestination) Uploaded(target core.ArtifactTarget, kind string) model.Artifact {
 	artifact := destination.Artifact
 	if destination.Created {
-		artifact = model.Artifact{IssueKey: target.IssueKey, Slug: destination.Slug, Project: core.LegionProjectOf(target.RefPrefix())}
+		artifact = model.Artifact{IssueKey: target.IssueKey, ArtifactLookup: documentwire.ArtifactLookup{Slug: destination.Slug}, Project: core.LegionProjectOf(target.RefPrefix())}
 	}
 	artifact.Kind = kind
 	if destination.Role != nil {

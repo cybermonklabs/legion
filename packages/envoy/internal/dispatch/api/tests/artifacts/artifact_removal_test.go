@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -143,7 +144,7 @@ func TestTheTextReadsAnswerTheDocumentsCountOfDeletes(t *testing.T) {
 func TestADeletedDocumentsRefusalNamesWhoAndWhen(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 30, 14, 23, 32, 0, time.UTC)
-	document := model.Artifact{ID: "0193b4c2-7d1e-7a00-8000-000000000001", Slug: "design-md", Name: "design.md", Kind: "doc"}
+	document := model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{ID: "0193b4c2-7d1e-7a00-8000-000000000001", Slug: "design-md", Name: "design.md"}, Kind: "doc"}
 	if refusal := core.ArtifactDeletedErrorForTest(document); refusal != nil {
 		t.Fatalf("the refusal of a live document = %v, want none", refusal)
 	}

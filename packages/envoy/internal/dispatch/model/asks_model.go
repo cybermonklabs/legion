@@ -1,6 +1,7 @@
 package model
 
 import (
+	wiresearch "github.com/sjawhar/envoy/dispatchwire/search"
 	"time"
 )
 
@@ -14,9 +15,7 @@ func AskRowOpenOf(ask string) string { return ask + `.state = '` + AskStateOpen 
 // AskRowNotOpenOf is the opposite test.
 func AskRowNotOpenOf(ask string) string { return ask + `.state <> '` + AskStateOpen + `'` }
 
-type RelatedAsk struct {
-	State string `json:"state" closedset:"ask_state,v1"`
-}
+type RelatedAsk = wiresearch.RelatedAsk
 
 // RelatedChecksReport is GET /api/v1/related-checks, and the report GET /api/v2/related-check-stats
 // answers as asks.relatedCheckStatsV2: how the related-item checks recorded in related_checks within

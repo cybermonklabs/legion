@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -536,7 +537,7 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		checked <- api.ServerDecisionBlockChecksForTest(srv, core.WithRequestViewerForTest(t.Context(), model.BrowserActor("alice")), model.Artifact{ID: document.ID, Project: "FANO"}, blocks,
+		checked <- api.ServerDecisionBlockChecksForTest(srv, core.WithRequestViewerForTest(t.Context(), model.BrowserActor("alice")), model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{ID: document.ID}, Project: "FANO"}, blocks,
 			model.Actor{Kind: "user", ID: "alice"}, api.ServerClockForTest(srv).Now(), func(ctx context.Context) (model.Viewer, error) {
 				return api.ServerViewerOfForTest(srv, ctx, model.BrowserActor("alice"))
 			})

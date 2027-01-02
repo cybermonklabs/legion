@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "recipients",
+    srcs = ["line.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatchcli/recipients",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/runnerlog"],
+)
+
+go_test(
+    name = "recipients_test",
+    size = "small",  # keep
+    srcs = ["line_test.go"],
+    deadline = 60,  # keep
+    tags = ["x86_64"],
+    deps = [":recipients"],
+)

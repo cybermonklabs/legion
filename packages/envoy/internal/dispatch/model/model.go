@@ -2,8 +2,7 @@
 package model
 
 import (
-	"encoding/json"
-	"time"
+	eventwire "github.com/sjawhar/envoy/dispatchwire/events"
 )
 
 // AccessGroupEventPayload is `access_group.changed`: one group was made, had its members or owner
@@ -77,19 +76,4 @@ type PlanRecordedEventPayload struct {
 }
 
 // Event is the immutable event-log record for a Dispatch mutation.
-type Event struct {
-	ID             int64                      `json:"id"`
-	IssueKey       *string                    `json:"issue_key"`
-	ArtifactID     *string                    `json:"artifact_id"`
-	ProjectKey     *string                    `json:"-"`
-	Project        string                     `json:"project"`
-	Seq            int                        `json:"seq"`
-	Type           string                     `json:"type"`
-	Actor          Actor                      `json:"actor"`
-	Notify         bool                       `json:"notify"`
-	CreatedAt      time.Time                  `json:"created_at"`
-	Payload        any                        `json:"payload"`
-	Trees          map[string]json.RawMessage `json:"trees,omitempty"`
-	Scope          TextScope                  `json:"-"`
-	QuotedAskScope TextScope                  `json:"-"`
-}
+type Event = eventwire.Event[Actor, any, TextScope]

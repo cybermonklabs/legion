@@ -56,6 +56,7 @@ type catalogueContract struct {
 	Program   string            `json:"program"`
 	Commands  []commandContract `json:"commands"`
 	Migration []MigrationRow    `json:"migration"`
+	Tools     any               `json:"tools,omitempty"`
 }
 
 func (p *Program) helpCommand() *cobra.Command {
@@ -235,6 +236,9 @@ func arr[T any](items []T) []T {
 
 func (p *Program) contract(path []string) catalogueContract {
 	contract := catalogueContract{Schema: CatalogueSchema, Program: p.Root.Name(), Commands: []commandContract{}, Migration: []MigrationRow{}}
+	if len(path) == 0 {
+		contract.Tools = p.Tools
+	}
 	for _, row := range p.Migration {
 		row.New = arr(row.New)
 		contract.Migration = append(contract.Migration, row)

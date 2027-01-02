@@ -33,6 +33,7 @@ paths:
   - packages/envoy/internal/stacktest
   - packages/envoy/internal/testbaseline
   - packages/envoy/dispatchwire
+  - packages/envoy/dispatchwire/access
   - packages/envoy/dispatchwire/events
   - packages/envoy/dispatchwire/report
   - packages/envoy/dispatchwire/tools

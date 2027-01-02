@@ -10,6 +10,7 @@ import (
 
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchwire/tools"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
@@ -19,32 +20,30 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
-var GoingToolsLeftOut = []struct{ Tool, Reason string }{
-	{"dispatch_review", "a review records an approval or a changes request in a person's name"},
-	{"dispatch_parent_approve", "a parent approval records the parent architect's own decision"},
-	{"dispatch_answer", "an answer records a person's answer to an ask in their name"},
-	{"dispatch_config", "dispatch_config changes project and deployment settings"},
-	{"dispatch_artifact_rename", "dispatch_artifact_rename renames a document"},
-	{"dispatch_accept_suggestion", "dispatch_accept_suggestion accepts a suggestion"},
-	{"dispatch_reject_suggestion", "dispatch_reject_suggestion rejects a suggestion"},
-	{"dispatch_reopen_comment", "dispatch_reopen_comment reopens a thread"},
-	{"dispatch_api", "dispatch_api sends a request of any route of the table under /api/v1 and /api/v2, the writes the catalogue leaves out among them"},
-	{"dispatch_issue_blocker_add", "dispatch_issue_blocker_add would send its blocked_by list as the body member of that name, since the catalogue's caller sends each argument as the member of its own name (GoingCaller.Do), and that member replaces the issue's whole list of blocked-by links"},
-	{"dispatch_issue_blocker_remove", "dispatch_issue_blocker_remove would send its list the same way, so the catalogue has no action that changes an issue's blocked-by links"},
+func goingToolsLeftOut() []tools.Declaration {
+	var left []tools.Declaration
+	for _, decl := range tools.All() {
+		if decl.Going.Excluded != "" {
+			left = append(left, decl)
+		}
+	}
+	return left
 }
 
 func goingToolsLeftOutNames() string {
-	tools := make([]string, len(GoingToolsLeftOut))
-	for index, left := range GoingToolsLeftOut {
-		tools[index] = left.Tool
+	left := goingToolsLeftOut()
+	names := make([]string, len(left))
+	for index, decl := range left {
+		names[index] = decl.Tool
 	}
-	return checkkit.JoinAnd(tools)
+	return checkkit.JoinAnd(names)
 }
 
 func goingToolsLeftOutReasons() string {
-	reasons := make([]string, len(GoingToolsLeftOut))
-	for index, left := range GoingToolsLeftOut {
-		reasons[index] = left.Reason
+	left := goingToolsLeftOut()
+	reasons := make([]string, len(left))
+	for index, decl := range left {
+		reasons[index] = decl.Going.Excluded
 	}
 	return strings.Join(reasons, ", ") + ", and the loop that proposes operations must never propose any of them"
 }

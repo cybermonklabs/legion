@@ -161,7 +161,7 @@ func signInRoleSender(lookup func(string) (string, bool)) (*roleSender, error) {
 	case len(urls) == 0:
 		return nil, fmt.Errorf("%s is required: the hub's NATS URLs, comma separated", probe.NATSURLsSetting)
 	}
-	identity, err := cipherclient.MachineIdentity(getenv)
+	identity, err := cipherclient.OwnKeyIdentity(getenv, "envoy-probe")
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +176,7 @@ func signInRoleSender(lookup func(string) (string, bool)) (*roleSender, error) {
 	if err != nil {
 		return nil, err
 	}
-	key, err := cipherclient.MachineKey(getenv)
+	key, err := cipherclient.OwnKeyMachineKey(getenv, "envoy-probe")
 	if err != nil {
 		return nil, err
 	}

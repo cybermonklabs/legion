@@ -3,11 +3,13 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "report",
     srcs = [
+        "agent_task.go",
         "report.go",
         "run_writes.go",
         "task_workflow.go",
         "wait.go",
         "workflow_records.go",
+        "workflow_wait.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchwire/report",
     visibility = ["//visibility:public"],

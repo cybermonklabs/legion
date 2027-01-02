@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -134,8 +135,8 @@ func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (mod
 		return model.Artifact{}, graphstore.Uncaused{}, fmt.Errorf("encode JSON: %w", err)
 	}
 	artifact := model.Artifact{
-		ID: row.ID, IssueKey: row.IssueKey, Project: stringOf(row.Project), SessionID: row.Session,
-		RefKey: row.RefPrefix + "/" + row.Slug, Slug: row.Slug, Name: row.Name, Kind: row.Kind, Role: stringOf(row.Role),
+		ArtifactLookup: documentwire.ArtifactLookup{ID: row.ID, Slug: row.Slug, Name: row.Name}, IssueKey: row.IssueKey, Project: stringOf(row.Project), SessionID: row.Session,
+		RefKey: row.RefPrefix + "/" + row.Slug, Kind: row.Kind, Role: stringOf(row.Role),
 	}
 	if err := json.Unmarshal(createdBy, &artifact.CreatedBy); err != nil {
 		return model.Artifact{}, graphstore.Uncaused{}, fmt.Errorf("decode artifact author: %w", err)

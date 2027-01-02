@@ -1,30 +1,15 @@
 package model
 
-import "github.com/sjawhar/envoy/listenerwire/native"
+import (
+	"github.com/sjawhar/envoy/dispatchwire/recipients"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
 
-type WriteRecipients struct {
-	Known    bool             `json:"known"`
-	Items    []WriteRecipient `json:"items"`
-	EventIDs []int64          `json:"event_ids"`
-}
+type WriteRecipients = recipients.WriteRecipients
 
-type WriteRecipient struct {
-	Kind      string                  `json:"kind"`
-	ID        string                  `json:"id"`
-	State     string                  `json:"state"`
-	SessionID *string                 `json:"session_id,omitempty"`
-	Attempts  []WriteRecipientAttempt `json:"attempts,omitempty" nullable:"false"`
-}
+type WriteRecipient = recipients.WriteRecipient
 
-type WriteRecipientAttempt struct {
-	ItemID    string  `json:"item_id"`
-	Target    string  `json:"target"`
-	SessionID *string `json:"session_id,omitempty"`
-	State     string  `json:"state"`
-	Kept      bool    `json:"kept"`
-	Attempt   int     `json:"attempt"`
-	Delivery  string  `json:"delivery"`
-}
+type WriteRecipientAttempt = recipients.WriteRecipientAttempt
 
 type WriteEventDestinations struct {
 	Event    Event

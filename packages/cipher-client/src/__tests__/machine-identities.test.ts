@@ -22,9 +22,9 @@ const CORPUS = JSON.parse(
 
 const KINDS = CORPUS.identities.filter((identity) => identity.clients.includes("typescript"));
 
-// If this test fails because it is brittle, delete it.
 test("every machine identity reads the corpus's variables in order", () => {
   expect(KINDS.length).toBeGreaterThan(0);
+  expect(KINDS.length).toBe(CORPUS.identities.length);
   for (const { kind, variables } of KINDS) {
     const env: Record<string, string> = { HOME: "/home/example", [IDENTITY_VAR]: kind };
     for (const { name, example } of variables) {

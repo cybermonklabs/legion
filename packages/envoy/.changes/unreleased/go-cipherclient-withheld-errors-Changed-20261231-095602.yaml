@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Go programs that trade at the secrets broker through `cipherclient`, `agent-secrets` and the
+  Legion daemon among them, print a broker refusal's description only when it matches a refusal
+  the broker writes and names the session and person the request sent; any other description
+  prints as withheld, as in the TypeScript client. A failed request to the broker or to the
+  origin prints only its class, such as "timed out", and still matches `errors.Is`, `net.Error`'s
+  `Timeout` and `tlstimeout.IsTimeout`. A sign-in issuer that `AGENT_SECRETS_SIGNIN_ISSUER` names
+  with a `#fragment` or a trailing `?` is read as the issuer without them, and the issuer's
+  discovery document is read by its exact member names, so a member spelled in other letter cases
+  cannot choose where a sign-in or its refresh sends the client's secret.
+time: 2026-12-31T09:56:02Z

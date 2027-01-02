@@ -2,23 +2,8 @@
 // How a route states its shape is in core's routes_shapes.go.
 package search
 
-type searchRouteQuery struct {
-	Q       string `query:"q"`
-	Project string `query:"project"`
-	Limit   int    `query:"limit"`
-	Offset  int    `query:"offset"`
-}
+import wiresearch "github.com/sjawhar/envoy/dispatchwire/search"
 
-type searchResultsRouteQuery struct {
-	Q             string   `query:"q"`
-	Project       string   `query:"project"`
-	NumberProject string   `query:"number_project"`
-	Status        string   `query:"status"`
-	Author        string   `query:"author"`
-	UpdatedSince  string   `query:"updated_since"`
-	KeywordsOnly  bool     `query:"keywords_only"`
-	Limit         int      `query:"limit"`
-	Offset        int      `query:"offset"`
-	Kind          []string `query:"kind" enum:"issue,document,comment,ask,message"`
-	AsOf          string   `query:"as_of"`
-}
+type searchRouteQuery = wiresearch.SearchQuery
+
+type searchResultsRouteQuery = wiresearch.HistoricalSearchQuery

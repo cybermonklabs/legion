@@ -1,0 +1,4 @@
+[
+  "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. ada@example.com revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`.",
+  "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. The session name 'ses_corpus' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last 90 days. Ask under a name of your own."
+]

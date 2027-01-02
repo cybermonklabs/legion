@@ -3,11 +3,10 @@
 package going_test
 
 import (
-	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire/tools"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
@@ -23,7 +22,7 @@ func TestNoBoundGoingWriteIsUnservedOrLeftOut(t *testing.T) {
 		exemptions[route.Key()] = core.RouteRouteForTest(&route.Route).GoingExempt
 	}
 	for tool, rows := range goingtools.WritesV2() {
-		if slices.ContainsFunc(going.GoingToolsLeftOutForTest, func(left struct{ Tool, Reason string }) bool { return left.Tool == tool }) {
+		if decl, ok := tools.Lookup(tool); ok && decl.Going.Excluded != "" {
 			t.Errorf("the table holds %s, and the catalogue leaves the tool out", tool)
 		}
 		for _, row := range rows {

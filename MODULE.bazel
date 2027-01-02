@@ -517,10 +517,6 @@ deb_package(
     lock = "//bazel/deb:wget.lock.json",
 )
 
-biome_scope = use_repo_rule("//bazel/sh:biome_tree.bzl", "biome_scope")
-
-biome_scope(name = "biome_scope")
-
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(

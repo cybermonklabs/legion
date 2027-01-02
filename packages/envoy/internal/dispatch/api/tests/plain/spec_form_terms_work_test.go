@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -76,7 +77,7 @@ func TestTheWalksOfTheListOfTermsEndAtALargeSize(t *testing.T) {
 		{"the unread list of a judgment", 200_000, func(t *testing.T, n int) (int, int) {
 			issue, rooted := "ACME-2", root
 			document := *core.NewSpecFormDocumentForTest(core.SpecFormDocumentFieldsForTest{
-				Artifact: model.Artifact{ID: "judged", Name: "spec.md", IssueKey: &issue}, Version: 1,
+				Artifact: model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{ID: "judged", Name: "spec.md"}, IssueKey: &issue}, Version: 1,
 				SpecScope: *core.NewSpecScopeForTest(core.SpecScopeFieldsForTest{Scope: core.SpecScopeCoveredForTest, Root: &rooted}),
 				Findings: []core.SpecFormFindingForTest{{Document: "spec.md", ArtifactID: "judged", Version: 1,
 					Finding: specform.Finding{Node: "s", Kind: specform.KindStatement, Where: "spec.md version 1", Rule: "sentences"}}},

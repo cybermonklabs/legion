@@ -1,0 +1,10 @@
+dispatch-exit 0 task start
+fixture-sized report 983041 too-large.json
+dispatch-exit 1 task report --body-file too-large.json
+stderr '983041.*983040'
+fixture-counts 2 0 1 0 0
+fixture-saved 0
+fixture-sized report 983040 exact.json
+dispatch-exit 0 task report --body-file exact.json
+fixture-counts 3 0 2 0 0
+fixture-saved 1

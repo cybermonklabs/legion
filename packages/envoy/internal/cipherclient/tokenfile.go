@@ -4,13 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/redact"
 )
 
 var tokenFileCut = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$`)
@@ -59,9 +56,9 @@ func NewTokenFileClient(getenv func(string) string, read bool, asOf string) (*Cl
 }
 
 func (f *tokenFile) token(session string, now func() time.Time) (*Token, error) {
-	data, err := os.ReadFile(f.path)
+	data, err := readDispatchFile(f.path)
 	if err != nil {
-		return nil, fmt.Errorf("read token file %s: %w", f.name, redact.File(err))
+		return nil, fmt.Errorf("read token file %s: %w", f.name, credentialFileError(err))
 	}
 	var file struct {
 		AccessToken string    `json:"access_token"`

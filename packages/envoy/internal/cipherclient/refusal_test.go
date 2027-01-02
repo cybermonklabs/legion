@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/redact"
+
+	"golang.org/x/oauth2"
 )
 
 var _ redact.Printable = (*RefusedError)(nil)
@@ -18,13 +21,14 @@ type tradeID string
 func TestARefusalPrintsItsSentenceAndNoneOfACallersWrapper(t *testing.T) {
 	t.Parallel()
 	const (
-		base = "http://127.0.0.1:1"
-		id   = tradeID("trade-5d1e8b-demo-not-a-secret")
+		base     = "http://127.0.0.1:1"
+		id       = tradeID("trade-5d1e8b-demo-not-a-secret")
+		identity = "the fixture identity 7f3a"
 	)
-	refused := newRefusedError(refusedIdentity(projectedStub()), 400, "invalid_request", refusalBody)
-	sentence := "the secrets broker refused this machine's identity: HTTP 400 invalid_request: " + refusalBody
-	if refused.Error() != sentence || refused.PrintableText() != sentence {
-		t.Fatalf("the refusal reads %q and %q, want %q", refused.Error(), refused.PrintableText(), sentence)
+	refused := newRefusedError(identity, 400, "invalid_request", refusalBody)
+	sentence := refused.Error()
+	if refused.PrintableText() != sentence || !strings.Contains(sentence, identity) || !strings.Contains(sentence, "400 invalid_request") || !strings.HasSuffix(sentence, ": "+refusalBody) || strings.ContainsAny(sentence, "\r\n") {
+		t.Fatalf("the refusal reads %q and %q, want one line naming %q, the status and code, and ending with the broker's words", sentence, refused.PrintableText(), identity)
 	}
 	inCall := &url.Error{Op: "Post", URL: base + "/v1/oauth/token", Err: refused}
 	for name, row := range map[string]struct {
@@ -63,26 +67,35 @@ func TestARefusalWhoseDescriptionHoldsALineBreakForgesNoLine(t *testing.T) {
 		"no entry lists this account\r\nagent-secrets: FORGED",
 		"no entry lists this account\x1b[2Kagent-secrets: FORGED",
 	} {
-		refused := newRefusedError(refusedIdentity(projectedStub()), 400, "invalid_grant", description)
-		const want = `oauth2: "invalid_grant" (description not printed: it may hold a credential)`
-		inCall := &url.Error{Op: "Post", URL: base + "/v1/oauth/token", Err: refused}
-		for what, got := range map[string]string{
-			"redact.Error":           redact.Error(refused, base).Error(),
-			"redact.Cause":           redact.Cause(refused, base).Error(),
-			"redact.Error in a call": redact.Error(inCall, base).Error(),
-			"redact.Cause of a call": redact.Cause(inCall, base).Error(),
+		const identity = "the fixture identity 7f3a"
+		refused := newRefusedError(identity, 400, "invalid_grant", description)
+		unknown := newRefusedError(identity, 400, "invalid_grant", "a description no broker sends")
+		withheld := redact.Description(description)
+		if withheld == description || strings.Contains(withheld, "FORGED") {
+			t.Fatalf("redact.Description(%q) = %q; want the description withheld", description, withheld)
+		}
+		for what, render := range map[string]func(*RefusedError) string{
+			"redact.Error": func(e *RefusedError) string { return redact.Error(e, base).Error() },
+			"redact.Cause": func(e *RefusedError) string { return redact.Cause(e, base).Error() },
+			"redact.Error in a call": func(e *RefusedError) string {
+				return redact.Error(&url.Error{Op: "Post", URL: base + "/v1/oauth/token", Err: e}, base).Error()
+			},
+			"redact.Cause of a call": func(e *RefusedError) string {
+				return redact.Cause(&url.Error{Op: "Post", URL: base + "/v1/oauth/token", Err: e}, base).Error()
+			},
 		} {
-			if strings.ContainsAny(got, "\r\n\x1b") {
-				t.Errorf("%s of a description %q = %q, which holds a control character", what, description, got)
+			got, plain := render(refused), render(unknown)
+			if strings.ContainsAny(got, "\r\n\x1b") || strings.Contains(got, "FORGED") {
+				t.Errorf("%s of a description %q = %q, which holds a control character or the description's words", what, description, got)
 			}
-			if !strings.HasSuffix(got, want) {
-				t.Errorf("%s of a description %q = %q, want it to end with %q", what, description, got, want)
+			if got != plain || !strings.Contains(got, identity) || !strings.Contains(got, "400 invalid_grant") {
+				t.Errorf("%s of a description %q = %q; want it printed as a description no broker sends is, %q, naming the identity, status and code", what, description, got, plain)
 			}
 		}
 	}
 }
 
-const refusalBody = "the fleet example-fleet is listed with no session of its own, so the request names one"
+const refusalBody = "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the request names no session and the entry fixes none: system:serviceaccount:legion:worker is listed with no session of its own, so the request names one."
 
 func TestARefusalCarriesTheBrokersWordsThroughTheRedaction(t *testing.T) {
 	t.Parallel()
@@ -114,8 +127,12 @@ func TestARefusalBesideABrokerURLThatCarriesACredentialNamesTheStatus(t *testing
 	})
 	const carriesACredential = "https://" + "machine:hunter2pw@secrets.example"
 	printed := redact.Error(err, carriesACredential).Error()
-	if printed != "the broker answered HTTP 403" {
-		t.Errorf("the redacted refusal is %q, want the status alone: no text of a URL this one may not print", printed)
+	statusAlone := redact.Error(&oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusForbidden}}, "").Error()
+	if !strings.Contains(statusAlone, "403") || strings.Contains(statusAlone, "access_denied") {
+		t.Fatalf("the class of a bare 403 from the broker is %q; want the status alone", statusAlone)
+	}
+	if printed != statusAlone {
+		t.Errorf("the redacted refusal is %q, want %q, the status alone: no text of a URL this one may not print", printed, statusAlone)
 	}
 	if strings.Contains(printed, "hunter2pw") || strings.Contains(printed, "projected.service.account.token") {
 		t.Errorf("the redacted refusal is %q, which carries a credential", printed)

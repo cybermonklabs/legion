@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -67,7 +68,7 @@ func TestAWriteRacingItsDocumentsRetirementIsRefusedUnderTheOwnersLock(t *testin
 		what: "an edit of the issue's decisions document by its slug",
 		document: func(t *testing.T) model.Artifact {
 			id := apitest.SeedDecisionsDocument(t, database, deps.Docs.(*docs.Service), issue.Key, "# Decisions\n\n## Transport\n\nHTTP it is.\n")
-			return model.Artifact{ID: id, Name: "decisions.md", Slug: "decisions-md"}
+			return model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{ID: id, Name: "decisions.md", Slug: "decisions-md"}}
 		},
 		write: func(document model.Artifact) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/"+document.Slug+"/edits", ops, "alice")

@@ -24,17 +24,6 @@ var (
 	launchName           = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}:[1-9][0-9]*$`)
 )
 
-type agentTaskQuery struct {
-	Reported []string `query:"reported"`
-}
-
-type taskLaunchTaken struct {
-	Code    string `json:"code"`
-	Error   string `json:"error"`
-	Attempt string `json:"attempt"`
-	Launch  int64  `json:"launch"`
-}
-
 func (s *Server) readAgentTask(w http.ResponseWriter, r *http.Request) {
 	if !core.DecodedWriteSchema(r) {
 		s.UnderDecodedWriteSchema(w, r, s.readAgentTask)
@@ -51,7 +40,7 @@ func (s *Server) readAgentTask(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 	case taken != nil:
 		core.WriteBody(w, r, apicode.TaskLaunchTaken, 0, func(name string) any {
-			return taskLaunchTaken{Code: name, Error: whyTaken(taken), Attempt: taken.Attempt, Launch: taken.Number}
+			return report.TaskLaunchTaken{Code: name, Error: whyTaken(taken), Attempt: taken.Attempt, Launch: taken.Number}
 		})
 	default:
 		routing.WriteJSON(w, http.StatusOK, task)
@@ -63,7 +52,7 @@ func (s *Server) agentTask(r *http.Request, writer core.IssueWriter) (task repor
 	if writer.Caller.ID != session {
 		return task, nil, errOtherSessionsTask
 	}
-	reported := core.V2Query[agentTaskQuery](r).Reported
+	reported := core.V2Query[report.AgentTaskQuery](r).Reported
 	if slices.ContainsFunc(reported, func(launch string) bool { return !launchName.MatchString(launch) }) {
 		return task, nil, errNoLaunchName
 	}
