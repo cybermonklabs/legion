@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
@@ -116,7 +118,9 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 	}
 	tint := wantedOperation{"/api/v2/projects/{key}/scratch-tints", "post", "postApiV2ProjectsByKeyScratchTints", "application/json", false,
 		[]string{"key", "Idempotency-Key", "Dispatch-Invocation-Id", "Dispatch-Invocation-Digest", "session"}, []string{"201", "400"}, "ProblemWithInvocationSteps"}
-	documents[1] = append(documents[1], tint)
+	decal := tint
+	decal.path, decal.id = "/api/v2/projects/{key}/scratch-decals", "postApiV2ProjectsByKeyScratchDecals"
+	documents[1] = append(documents[1], tint, decal)
 	if everyRouteDeps.TestHooks.On() {
 		documents = append(documents, []wantedOperation{
 			{"/api/v1/scratch/_test/strip", "post", "postApiV1ScratchTestStrip", "application/json", true, nil, []string{"200"}, "ErrorBody"},
@@ -161,6 +165,9 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 				t.Errorf("%s %s states its default refusal as %s, want %s", want.method, want.path, got.Responses["default"], want.refusal)
 			}
 		}
+		if index == 1 {
+			holdsTheFieldsOfADecal(t, after.Paths[decal.path][decal.method])
+		}
 		for path, methods := range before.Paths {
 			for method, raw := range methods {
 				if !bytes.Equal(after.Paths[path][method], raw) {
@@ -176,6 +183,39 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 			if differences := routing.ClientShapeDiff(schema, after.Components.Schemas[name]); len(differences) > 0 {
 				t.Errorf("the schema %s differs in the joined document: %v", name, differences)
 			}
+		}
+	}
+}
+
+// holdsTheFieldsOfADecal reads the form that the document states of an upload whose fields Huma reads: the
+// members of its JSON body, with the file beside them.
+func holdsTheFieldsOfADecal(t *testing.T, operation json.RawMessage) {
+	t.Helper()
+	var stated struct {
+		RequestBody struct {
+			Content map[string]struct {
+				Schema struct {
+					Required   []string
+					Properties map[string]json.RawMessage
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(operation, &stated); err != nil {
+		t.Fatal(err)
+	}
+	form := stated.RequestBody.Content["multipart/form-data"].Schema
+	fields := slices.Sorted(maps.Keys(form.Properties))
+	if want := []string{"content", "file", "finish", "name", contracts.DispatchUploadSourceField}; !slices.Equal(fields, want) || !slices.Equal(form.Required, []string{"name"}) {
+		t.Fatalf("the form of a decal has the fields %v and requires %v, want %v and the name: %s", fields, form.Required, want, operation)
+	}
+	for field, want := range map[string]string{
+		"name":    `{"type":"string","minLength":1,"maxLength":20}`,
+		"content": `{"type":"string"}`,
+		"finish":  `{"type":"string","description":"Send its JSON, as the JSON body holds it."}`,
+	} {
+		if !sameJSON(t, form.Properties[field], json.RawMessage(want)) {
+			t.Errorf("the form of a decal states %s as %s, want %s", field, form.Properties[field], want)
 		}
 	}
 }

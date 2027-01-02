@@ -977,7 +977,7 @@ func (s *Server) UploadArtifactV2(w http.ResponseWriter, r *http.Request, target
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.storeUpload(w, r, input, target, s.answerUploadV2(r), recovery)
+	s.answerUpload(w, r, input, target, s.answerUploadV2(r), recovery)
 }
 
 func (s *Server) answerUploadV2(r *http.Request) uploadAnswer {
@@ -1015,10 +1015,7 @@ func (s *Server) uploadRowV2(ctx context.Context, q core.Queryer, r *http.Reques
 	return ArtifactUploadV2{Artifact: row, Version: version}, nil
 }
 
-type ArtifactUploadV2 struct {
-	Artifact documentkit.ArtifactV2 `json:"artifact"`
-	Version  model.Version          `json:"version"`
-}
+type ArtifactUploadV2 = displaymodel.ArtifactUploadV2
 
 func FormUploadInput(body documentkit.JsonArtifactUpload, file *routing.UploadFile) (documentkit.ArtifactUploadInput, error) {
 	switch {

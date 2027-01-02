@@ -282,7 +282,18 @@ func (b *builder) requestBody(facts routing.OperationFacts) (map[string]any, err
 			content["application/json"] = map[string]any{"schema": facts.Policy.Owner.OneOf(schema)}
 		}
 		if body.Kind == routing.BodyUpload {
-			content["multipart/form-data"] = map[string]any{"schema": routing.MultipartSchema(body.WritesContent)}
+			form := routing.MultipartSchema(body.WritesContent)
+			if facts.Reader == routing.ReadByHuma {
+				schema, err := b.schema(body.Type)
+				if err != nil {
+					return nil, err
+				}
+				if name, named := routing.ComponentName(schema); named {
+					schema = b.components[name]
+				}
+				form = routing.FormSchema(schema)
+			}
+			content["multipart/form-data"] = map[string]any{"schema": form}
 		}
 	}
 	stated := map[string]any{"content": content}

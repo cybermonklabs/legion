@@ -4106,6 +4106,25 @@ test("controller-p0 T40: empty v1 multipart query values override form and later
   expect(input).not.toMatch(/"name":|"summary":|Later name|Later summary/);
 });
 
+test("controller-p0 T13: an upload to the one address is on the issue that its query names", () => {
+  const upload = (query: string, name: string) =>
+    write("", { path: "/api/v2/artifacts", query, body: { name, content: askMarkdown } });
+  const run = plant({
+    writes: [
+      refusal,
+      upload(`issue=${X}`, "on-x.md"),
+      upload(`issue=${Y}&free_name=true`, "on-y.md"),
+      upload(`project=${project}`, "on-the-project.md"),
+    ],
+  });
+  expect(clause(run.score().clauses, "ii-browser-ask").pass).toBe("pending");
+  const ofContent = run
+    .judgeInput()
+    .split("\n")
+    .filter((line) => line.includes('"body":{"content"'));
+  expect(ofContent.map((line) => JSON.parse(line).onXAfterRefusal)).toEqual([true, false, false]);
+});
+
 test.each(["name", "summary"] as const)(
   "controller-p0 T8: non-UTF-8 v1 multipart query %s fails without exposing the text",
   (field) => {
