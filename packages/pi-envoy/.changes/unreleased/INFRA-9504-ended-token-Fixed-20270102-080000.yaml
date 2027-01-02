@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  When a project in Dispatch turns private, the secrets broker ends each access token that names the
+  project. A session that keeps access to the project can still send, publish, register and claim
+  its role right afterwards: when the Envoy listener answers `401 BROKER_TOKEN_NOT_ACTIVE`, the
+  client drops the ended token and sends the call once more with a new one. An answer that refuses
+  the new token too is the call's answer.
+time: 2027-01-02T08:00:00Z
+custom:
+  Issue: INFRA-9504

@@ -3975,6 +3975,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   theorem-session's watch, in another repository, also reads the bucket, by its stream info and stream message get alone (`natsgrant.SessionWatch`, `cmd/cipherd/README.md`), and makes no consumer of it.
   When its list is complete, and how it reads a key, is in `cmd/cipherd/README.md`.
 
+- A server answers `401 BROKER_TOKEN_NOT_ACTIVE` only while nothing is done for the call yet: the listener in its authentication, and Dispatch there or on a write's transaction before its commit.
+  The clients rest on it: they send the same call once more with a new token, a message too.
+
 - Every listener but an edge one and the one beside Dispatch holds requests to the private projects their broker token names on `/v1/roles/set`, `/v1/roles/set-if-holder`, `/v1/roles/{role}`, `/v1/messages/publish`, `/v1/interests/subscribe`, `/v1/interests/unsubscribe`, `/v1/sessions`, `/v1/sessions/{session_id}`, `/v1/sessions/{session_id}/successors`, `/v1/registry/{session_id}` (stopped sessions included), `/v1/interests/`, `/v1/interests/{session_id}`, `/v1/legion/agents`, `/v1/legion/agents/sessions/{session_id}`, `/v1/legion/agents/roles/{role_token}` and `/v1/messages/send` (stopped sessions and the Legion hand-off included).
   Wildcard interests stay accepted, one for the records of every project such as `notifications.dispatch.record.>` among them; an explicit private-project topic still requires that project.
   The relay judges each outgoing frame against `envoy_private_projects` and the session's replicated registration entry, including the envelope on its own agent subject.

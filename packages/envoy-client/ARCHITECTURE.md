@@ -220,6 +220,13 @@ This package has no `AGENTS.md`.
   An unpresented renewal survives its planned reconnect; callers without that option can still redial with a live token while the broker is away.
   The credential tells its token functions each token that a connection stood with, since another sign-in has a credential of its own and cannot know it.
 
+- The secrets broker ends each token that names a project when the project turns private, and the Envoy listener answers a call with such a token `401 BROKER_TOKEN_NOT_ACTIVE` before it does anything for the call.
+  The listener client then tells the credential to drop that token and sends the same call once more with a new one, so an agent that keeps access sees no refusal.
+  It does so at most once for each call, also for a call with `retry: false` and for a role claim that asks in rounds, inside the same try and the time that the try has left.
+  It sends nothing where the credential gives the same token again or no token, or where the stop refuses the call.
+  Once a token was refused, no later try of the call goes out without one either, though a call without a credential can otherwise go out unsigned.
+  `src/token-not-live.ts` reads this answer for the listener client, for the Dispatch client and for `dispatch proxy`.
+
 - The Envoy tools' descriptions, one wording for every host; the Envoy skill (`skills/envoy/` at the repository root) supplies the working guidance they leave out.
 
 It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host package.

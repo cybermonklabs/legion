@@ -3,6 +3,7 @@
 package losshttp_test
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"net/http"
 	"net/url"
@@ -13,7 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/oauth2"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -33,7 +38,8 @@ const (
 	lossOwner = "owner@example.com"
 	lossPod   = "3c0a4f2e-5b7d-4e1a-9f63-2d8b6a71c045"
 
-	listenerReady = `"msg":"envoy-listener ready (NATS connected)"`
+	listenerReady        = `"msg":"envoy-listener ready (NATS connected)"`
+	listenerListsPrivate = `"msg":"listener found the bucket of private projects`
 )
 
 type lossHTTP struct {
@@ -118,19 +124,37 @@ func (s *lossHTTP) tellBroker(t *testing.T) {
 	s.dispatch.StopSending(t)
 }
 
+func (s *lossHTTP) tellListener(t *testing.T, private string) {
+	t.Helper()
+	stream, err := testnats.Connect(t, testnats.URL(t)).JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bustest.ProvisionPrivateProjects(stream, 1); err != nil {
+		t.Fatal(err)
+	}
+	list, err := bus.ConnectPrivateProjects([]string{testnats.URL(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer list.Close()
+	if !list.AwaitConnected(testwait.Context(t)) {
+		t.Fatal("the writer of the private projects did not connect")
+	}
+	says := map[string]bus.ProjectPrivacy{private: {Explained: true, Newest: 1, NewestState: "committed"}}
+	if _, err := list.Sync(testwait.Context(t), func(context.Context, map[string]int64) (map[string]bus.ProjectPrivacy, error) { return says, nil }); err != nil {
+		t.Fatalf("list %s as private: %v", private, err)
+	}
+	s.listener.WaitForOutput(t, listenerListsPrivate)
+}
+
 func (s *lossHTTP) signsIn(t *testing.T, person, project string, others ...string) lossCaller {
 	t.Helper()
-	key, box := ciphertest.NewSigningKey(t), strings.TrimSuffix(person, "@example.com")
-	login := s.logins.DeviceLogin(t, key, person, box)
-	s.logins.ApproveMachineLogin(t, person, login.UserCode)
-	machine, err := s.logins.DeviceToken(t, key, login)
-	if err != nil {
-		t.Fatalf("log %s's machine in: %v", person, err)
-	}
-	return s.caller(t, key, project, url.Values{
+	machine := s.logsIn(t, person)
+	return s.caller(t, machine.key, project, url.Values{
 		"grant_type": {"urn:ietf:params:oauth:grant-type:token-exchange"}, "client_id": {oauthwire.ExchangeClientID},
-		"subject_token": {machine.AccessToken}, "subject_token_type": {oauthwire.SubjectTokenTypeAccessToken},
-		"session": {"ses_" + box}, oauthwire.FormProjects: {strings.Join(append([]string{project}, others...), " ")},
+		"subject_token": {machine.token.AccessToken}, "subject_token_type": {oauthwire.SubjectTokenTypeAccessToken},
+		"session": {"ses_" + machine.box}, oauthwire.FormProjects: {strings.Join(append([]string{project}, others...), " ")},
 	})
 }
 
@@ -156,6 +180,25 @@ func (c lossCaller) renewed(t *testing.T) lossCaller {
 	}
 	c.token = traded.AccessToken
 	return c
+}
+
+type machineLogin struct {
+	box        string
+	key        *ecdsa.PrivateKey
+	credential string
+	token      *oauth2.Token
+}
+
+func (s *lossHTTP) logsIn(t *testing.T, person string) machineLogin {
+	t.Helper()
+	machine := machineLogin{box: strings.TrimSuffix(person, "@example.com"), key: ciphertest.NewSigningKey(t)}
+	login := s.logins.DeviceLogin(t, machine.key, person, machine.box)
+	machine.credential = s.logins.ApproveMachineLogin(t, person, login.UserCode)
+	var err error
+	if machine.token, err = s.logins.DeviceToken(t, machine.key, login); err != nil {
+		t.Fatalf("log %s's machine in: %v", person, err)
+	}
+	return machine
 }
 
 func (s *lossHTTP) advance(t *testing.T, d time.Duration) {

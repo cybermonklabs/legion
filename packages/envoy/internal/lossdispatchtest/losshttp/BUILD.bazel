@@ -1,19 +1,41 @@
+load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:defs.bzl", "go_test")
+
+# keep
+bun_build(
+    name = "client_bundle",
+    srcs = ["//packages/envoy-client:srcs"],
+    command = [
+        "bun",
+        "build",
+        "packages/envoy-client/src/transport.ts",
+        "packages/envoy-client/src/broker-credential.ts",
+        "--target=bun",
+        "--format=esm",
+        "--splitting",
+        "--outdir=bundle",
+    ],
+    directory = ".",
+    out_dir = "bundle",
+)
 
 go_test(
     name = "losshttp_test",
     size = "small",
     timeout = "short",  # keep
     srcs = [
+        "ended_token_client_test.go",
         "loss_http_test.go",
         "main_test.go",
     ],
     data = [
+        ":client_bundle",
         "//packages/envoy/cmd/dispatch-loss-test",
         "//packages/envoy/cmd/listener:listener_test_loss_http",
     ],  # keep
     deadline = 60,  # keep
     env = {
+        "ENVOY_CLIENT_BUNDLE": "$(rlocationpath :client_bundle)",
         "ENVOY_TEST_BINARIES": json.encode([
             {
                 "command": "envoy-listener",
@@ -40,8 +62,12 @@ go_test(
         ]),
     },  # keep
     services = ["postgres_dispatch"],  # keep
+    tools = ["bun"],  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/hosttool",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipherclient",
@@ -52,5 +78,7 @@ go_test(
         "//packages/envoy/internal/lossdispatchtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
+        "@org_golang_x_oauth2//:oauth2",
     ],
 )

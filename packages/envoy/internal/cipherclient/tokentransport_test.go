@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,20 +47,175 @@ func TestAnInactiveTokenIsDroppedAndTradedAgain(t *testing.T) {
 	}
 	caller := &http.Client{Transport: NewTokenTransport(client, ownTransport(t))}
 
-	if status, body := presentTo(t, caller, server+"/api/v1/whoami"); status != http.StatusUnauthorized || body != refusal {
-		t.Fatalf("the first request was answered %d %q, want the server's 401 %q as it wrote it", status, body, refusal)
-	}
-	if status, body := presentTo(t, caller, server+"/api/v1/whoami"); status != http.StatusOK || body != `{"kind":"agent"}` {
-		t.Fatalf("the second request was answered %d %q, want 200", status, body)
+	for n := range 2 {
+		if status, body := presentTo(t, caller, server+"/api/v1/whoami"); status != http.StatusOK || body != `{"kind":"agent"}` {
+			t.Fatalf("request %d was answered %d %q, want 200", n, status, body)
+		}
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(presented) != 2 || presented[0] != "DPoP token-0" || presented[1] != "DPoP token-1" {
-		t.Fatalf("the server was presented %q, want DPoP token-0 and then the token traded after its refusal, DPoP token-1", presented)
+	if want := []string{"DPoP token-0", "DPoP token-1", "DPoP token-1"}; !slices.Equal(presented, want) {
+		t.Fatalf("the server was presented %q, want %q: the refused request once more with the token traded after its refusal, and then the next request", presented, want)
 	}
 	if trades := len(broker.Requests()); trades != 2 {
 		t.Fatalf("the client traded %d times, want 2: once for each token", trades)
 	}
+}
+
+type deadTokenServer struct {
+	url  string
+	mu   sync.Mutex
+	dead map[string]bool
+	seen []string
+}
+
+const notActive = `{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"unauthorized"}`
+
+func newDeadTokenServer(t *testing.T, dead ...string) *deadTokenServer {
+	t.Helper()
+	s := &deadTokenServer{dead: map[string]bool{}}
+	for _, token := range dead {
+		s.dead[token] = true
+	}
+	s.url = newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "DPoP ")
+		s.mu.Lock()
+		s.seen = append(s.seen, strings.TrimSpace(r.Method+" "+token+" "+string(body)))
+		refused := s.dead[token]
+		s.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if refused {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, notActive)
+			return
+		}
+		_, _ = io.WriteString(w, `{"stored":true}`)
+	})
+	return s
+}
+
+func (s *deadTokenServer) checkSeen(t *testing.T, want ...string) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !slices.Equal(s.seen, want) {
+		t.Errorf("the server received %q, want %q", s.seen, want)
+	}
+}
+
+func answerOf(t *testing.T, caller *http.Client, method, target string, body io.Reader) (int, string) {
+	t.Helper()
+	request, err := http.NewRequestWithContext(t.Context(), method, target, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := caller.Do(request)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, target, err)
+	}
+	defer response.Body.Close()
+	answered, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read the answer of %s %s: %v", method, target, err)
+	}
+	return response.StatusCode, string(answered)
+}
+
+type hidesGetBodyFromNetHTTP struct{ base http.RoundTripper }
+
+func (h hidesGetBodyFromNetHTTP) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.GetBody = nil
+	return h.base.RoundTrip(r)
+}
+
+func TestARequestWithAnInactiveTokenGoesOnceMoreAsItWas(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		method string
+		body   io.Reader
+		sent   string
+	}{
+		"no body":                       {method: http.MethodDelete},
+		"http.NoBody":                   {method: http.MethodPost, body: http.NoBody},
+		"a body that can be read again": {method: http.MethodPost, body: strings.NewReader(`{"role":"a"}`), sent: ` {"role":"a"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server := newDeadTokenServer(t, "token-0")
+			caller := &http.Client{Transport: NewTokenTransport(refusalClient(t, newCountingBroker(t)), hidesGetBodyFromNetHTTP{ownTransport(t)})}
+			if status, body := answerOf(t, caller, tc.method, server.url+"/v1/roles/set", tc.body); status != http.StatusOK || body != `{"stored":true}` {
+				t.Errorf("the request was answered %d %q, want 200", status, body)
+			}
+			server.checkSeen(t, tc.method+" token-0"+tc.sent, tc.method+" token-1"+tc.sent)
+		})
+	}
+}
+
+func TestARequestWhoseBodyCannotBeReadAgainIsNotRepeated(t *testing.T) {
+	t.Parallel()
+	server := newDeadTokenServer(t, "token-0")
+	caller := &http.Client{Transport: NewTokenTransport(refusalClient(t, newCountingBroker(t)), ownTransport(t))}
+	if status, body := answerOf(t, caller, http.MethodPost, server.url+"/v1/send", io.NopCloser(strings.NewReader("one"))); status != http.StatusUnauthorized || body != notActive {
+		t.Errorf("the request was answered %d %q, want the server's 401 %q", status, body, notActive)
+	}
+	if status, _ := answerOf(t, caller, http.MethodPost, server.url+"/v1/send", io.NopCloser(strings.NewReader("two"))); status != http.StatusOK {
+		t.Errorf("the next request was answered %d, want 200", status)
+	}
+	server.checkSeen(t, "POST token-0 one", "POST token-1 two")
+}
+
+func TestASecondInactiveTokenIsTheRequestsAnswer(t *testing.T) {
+	t.Parallel()
+	server := newDeadTokenServer(t, "token-0", "token-1")
+	client := refusalClient(t, newCountingBroker(t))
+	caller := &http.Client{Transport: NewTokenTransport(client, ownTransport(t))}
+	if status, body := answerOf(t, caller, http.MethodGet, server.url+"/v1/whoami", nil); status != http.StatusUnauthorized || body != notActive {
+		t.Errorf("the request was answered %d %q, want the server's 401 %q", status, body, notActive)
+	}
+	server.checkSeen(t, "GET token-0", "GET token-1")
+	if token := client.live(); token != nil {
+		t.Errorf("the client still holds %q, want the second refused token dropped too", token.AccessToken)
+	}
+}
+
+func TestARefusedTradeLeavesTheServersRefusal(t *testing.T) {
+	t.Parallel()
+	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
+		if n == 0 {
+			return 200, map[string]any{"access_token": "token-0", "token_type": "DPoP", "expires_in": 3600}
+		}
+		return 400, map[string]any{"error": "invalid_grant", "error_description": "no entry lists this account"}
+	})
+	server := newDeadTokenServer(t, "token-0")
+	caller := &http.Client{Transport: NewTokenTransport(refusalClient(t, broker), ownTransport(t))}
+	if status, body := answerOf(t, caller, http.MethodGet, server.url+"/v1/whoami", nil); status != http.StatusUnauthorized || body != notActive {
+		t.Errorf("the request was answered %d %q, want the server's 401 %q", status, body, notActive)
+	}
+	server.checkSeen(t, "GET token-0")
+	if trades := len(broker.Requests()); trades != 2 {
+		t.Errorf("the client traded %d times, want 2: once for the first token, and once after its refusal", trades)
+	}
+}
+
+func TestAnInactiveTokenFromAFileIsNotPresentedTwice(t *testing.T) {
+	t.Parallel()
+	env := tokenFileEnv(t)
+	replaceTokenFile(t, env["CIPHER_TOKEN_FILE"], "file-token", env[SessionVar], time.Now().Add(time.Hour))
+	server := newDeadTokenServer(t, "file-token")
+	caller := &http.Client{Transport: NewTokenTransport(tokenFileClient(t, env, false, ""), ownTransport(t))}
+	if status, body := answerOf(t, caller, http.MethodGet, server.url+"/v1/whoami", nil); status != http.StatusUnauthorized || body != notActive {
+		t.Errorf("the request was answered %d %q, want the server's 401 %q", status, body, notActive)
+	}
+	server.checkSeen(t, "GET file-token")
+}
+
+func newCountingBroker(t *testing.T) *stubBroker {
+	t.Helper()
+	return newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
+		return 200, map[string]any{"access_token": "token-" + strconv.Itoa(n), "token_type": "DPoP", "expires_in": 3600}
+	})
 }
 
 func TestARefusalWithAnotherCodeKeepsTheToken(t *testing.T) {
