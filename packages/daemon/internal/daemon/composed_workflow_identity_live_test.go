@@ -300,10 +300,10 @@ func (s *boundChild) integrate() {
 }
 
 type boundChildCloseState struct {
-	Issue       string                   `json:"issue"`
-	Revision    int64                    `json:"revision"`
-	State       string                   `json:"state"`
-	Disposition *string                  `json:"disposition"`
+	Issue          string                   `json:"issue"`
+	Revision       int64                    `json:"revision"`
+	State          string                   `json:"state"`
+	Disposition    *string                  `json:"disposition"`
 	Blockers       []boundChildCloseBlocker `json:"blockers"`
 	CloseRequestID string                   `json:"close_request_id"`
 	Request        *composedCloseRecord     `json:"request"`
