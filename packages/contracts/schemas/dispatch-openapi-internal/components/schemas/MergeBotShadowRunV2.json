@@ -3,21 +3,21 @@
   "properties": {
     "attempt": {
       "type": [
-        "null",
-        "integer"
+        "integer",
+        "null"
       ]
     },
     "bot_group": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "bot_group_at": {
       "format": "date-time",
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "bot_members": {
@@ -52,8 +52,8 @@
     },
     "conclusion": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "created_at": {
@@ -88,8 +88,8 @@
     "members_read_at": {
       "format": "date-time",
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "started_at": {
@@ -104,6 +104,14 @@
     }
   },
   "required": [
+    "members",
+    "members_read_at",
+    "bot_group",
+    "cause",
+    "bot_group_at",
+    "bot_members",
+    "bot_verdict",
+    "differences",
     "id",
     "attempt",
     "head_sha",
@@ -112,15 +120,7 @@
     "started_at",
     "status",
     "conclusion",
-    "url",
-    "members",
-    "members_read_at",
-    "bot_group",
-    "cause",
-    "bot_group_at",
-    "bot_members",
-    "bot_verdict",
-    "differences"
+    "url"
   ],
   "type": "object"
 }

@@ -10,8 +10,8 @@
     "ended_at": {
       "format": "date-time",
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "name": {

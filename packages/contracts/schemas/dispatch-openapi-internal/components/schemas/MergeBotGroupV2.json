@@ -39,8 +39,8 @@
         null
       ],
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     }
   },

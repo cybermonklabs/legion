@@ -75,6 +75,9 @@ var Shadow = routing.Declare(Operations, routing.Operation[DayInput, ShadowAnswe
 			{Condition: apicode.MergeBotRepositoryUnserved, Code: apicode.NotFound},
 		},
 	},
+	Answers: routing.AnswerForm{Also: []routing.StatusBody{
+		{Status: http.StatusNotFound}, {Status: http.StatusGone}, {Status: http.StatusBadGateway}, {Status: http.StatusServiceUnavailable},
+	}},
 })
 
 var (

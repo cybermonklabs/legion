@@ -7,14 +7,14 @@
     },
     "group_id": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "group_sha": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "head": {
@@ -33,14 +33,14 @@
     },
     "run": {
       "type": [
-        "null",
-        "integer"
+        "integer",
+        "null"
       ]
     },
     "test": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     }
   },
