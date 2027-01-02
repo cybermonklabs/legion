@@ -280,7 +280,7 @@ func readSourceUnderOwner(ctx context.Context, tx pgx.Tx, kind, id, read string,
 	}
 	if owner != nil {
 		err = store.LockOwnerAndRead(ctx, tx, *owner, read, args, dest...)
-	} else if err = LockCommentOwners(ctx, tx, []string{id}); err == nil {
+	} else {
 		err = tx.QueryRow(ctx, read, args...).Scan(dest...)
 	}
 	switch {
