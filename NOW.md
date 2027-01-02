@@ -1,28 +1,22 @@
-# Where things stand at 10:25Z on 2027-01-02
+# Where things stand at 11:15Z on 2027-01-02
 
-Read this first. `README.md` has the commits and the tools. #20252 is no longer mine: `implementer` joins it with the train's group.
+Read this first. `README.md` has the commits and the tools. #20252 is no longer mine.
 
-## 1. The repair of the journal's lock (#20257)
+## 1. #20257 has no lock any more: both builds take an attempt's rows in the older build's order
 
-- **Decision:** dispatch://INFRA-10507/comment/6280855c-8d93-4762-a128-8773f0365491, and the architect's message of 10:12Z: the second text of `check_run_journal_lock()` (`notes/lock.sql`) is the form, no third one. If one of the four points below fails, write the numbers to the architect first.
-- **The commits:** `2100a4b8` (repair, parent `4c1ec4f8`), `0eaea3ca` (App id change on top; branch `scratch/INFRA-10507-lock`), `7d5b59ea` (three other forms as controls; branch `scratch/INFRA-10507-lock-control`).
-- **Push `0eaea3ca` to `legion/INFRA-10507.check-journal`** once tester-4's job shows all four, without asking again:
-  1. The late write behind a receipt that waits for its row ends within 3 s, also the second and third of one installation.
-  2. The receipt whose row comes free after 1.3 s is stored.
-  3. `TestHeldRecoveryMeetsTheReceipt` with a recovery that is slow for 2.5 s gives the same as at `4c1ec4f8`.
-  4. The deadlock test in SQL is green, and the control is red at `4c1ec4f8` for point 1.
-- **My runs:** the lock's tests and controls at `7d5b59ea` first. They have to be red for `WithoutABound` and `WithABoundForEachStatement` in `...NoWriteWaitsThreeSeconds...`, and for `PassesASlowHolder` in `...NoWritePasses...`. Then the six labels at `0eaea3ca`.
-- **The text:** `tools/body7.py` makes it from `notes/body.m6.md`. `notes/body.m7.md` shows the result with its open places. Then tell tester-4, reviewer-4 and the architect.
-- `0eaea3ca` has no conflict with `main` at `eeefd052`. It conflicts with the train's groups 4 (2 files) and 5 (5 files), and so does `4c1ec4f8`. Group 5 holds the members of group 4.
-- **The join with group 5** is `aadf93b4` on `scratch/INFRA-10507-join-g5` (`tools/join_g5.py`, and `running_holder_test.go` goes). Not compiled yet. Group 5 also brings two statements on `merge_window_verdicts` in `check_writes_test.go`; Git shows one of them.
-- The architect knows (10:26Z). Unless they say otherwise: push `0eaea3ca` once the four points hold, and after group 5 has landed merge `main` and give tester-4 and reviewer-4 the difference to `aadf93b4` alone.
-- The run of the lock's tests and controls is `20270102T101601Z-7d5b59ea82b7-1d42`, Job `legion-rt-7tsh4`.
+- **Decision:** dispatch://INFRA-10507/comment/28f121d7-663c-4552-b553-a32f1543cec5 (architect). The three texts of `check_run_journal_lock()` are history (`notes/lock.sql`, `lock.v2.sql`, `lock.v3.sql`). tester-4, reviewer-4 and I each looked in the source for a pair of writes that breaks the order, and found none.
+- **The commit:** `c4de7292ce3666eeb23ded743794513fe44aea5d` on `scratch/INFRA-10507-turn`, parent `0eaea3ca` (App id), parent `2100a4b8` (second text of the lock), parent `4c1ec4f8` (the pull request's head). Made by `tools/in_turn.py`, `tools/in_turn_tests.py`, `tools/in_turn_rest.py`. Sent to tester-4, reviewer-4 and the architect at 11:13Z. Not compiled yet.
+- **Form:** SQL function `check_run_attempts_in_turn(ids bigint[])` locks the old rows in order of id and returns the ids. `inTurn(condition)` in `mergewindow/publisher.go`, 14 places. The window's test harness has a trigger that refuses a write out of turn.
+- **Controls:** `k1.message` (locks nothing; branch `scratch/INFRA-10507-turn-k1`) and `k2.message` (locks the first row alone and brings back the limit of one idle second; `-k2`). k1 has to fail `TestTwoBuildsWriteOneAttemptInTurn` and most window tests (by the harness's trigger). k2 has to fail its deferral, its last check, and the stalled recovery in `TestAStallWhileTheWindowStoresAnAnswerPostsNothingTwice`.
+- **Next:** run the six labels at `c4de7292`, then the controls. Ask implementer-9 and implementer-8 for the launch slot first. Use `LEGION_REMOTE_TEST_SRC_BUNDLE=off`, and `--request-limits --cpus 32` against the 45 s limits of the store targets.
+- **The train:** g0102-5 does not compile and never lands. g0102-5b replaces it, final commit at about 11:20Z. Commands at the top of dispatch://INFRA-10507/comment/90888498-3bc2-487d-bd6a-b6ad5e24059b. Join `c4de7292` with that group on a scratch branch (`tools/join_g5.py` needs no `advisorystore` part now, and `running_holder_test.go` goes), run it, and send its id to tester-4 (their long list runs on it) and reviewer-4.
+- **Push** to `legion/INFRA-10507.check-journal` once, when that group is on `main`: merge `main` with the same solution. Then the description from `notes/body.m8.md` (places `@@...@@`), and tell the architect, tester-4 and reviewer-4.
 
-## 2. The deletion
+## 2. The deletion (plan task `second-wave`)
 
-- `6c3cc161` does NOT pass: its run `20270102T084128Z-6c3cc16191bf-d20b` stops on an unused import (`time`) in `check_run_journal_mirror_migration_test.go`. 14 targets passed, 53 did not build. `tools/resolve5.py` is repaired, and `tools/imports.py` finds such an import without compiling.
-- Build it again with `tools/w5.sh` on the head that #20257 then has, merged with `main`, and run the six labels. Then fill in `notes/w5.comment.md`.
+- `6c3cc161` did not pass and is of the old form. Rebuild it once #20257 has its new head. New in it: the migration gives `check_run_attempts_in_turn` a body that only returns ids, `inTurn` and the harness's trigger go from Go, and there is no lock to take out. `tools/w5.sh` and `tools/resolve5.py` are for the old form.
+- Post the result with `notes/w5.comment.md` under dispatch://INFRA-10507/comment/3750fafb-d556-45d3-b27e-d976043b1c7d.
 
-## 3. The App id change
+## 3. The older lock's controls
 
-- It is in `0eaea3ca`. If the repair is dropped, it gets a pull request of its own, from `5b5ab250` (`notes/app.body.md`).
+- Run `20270102T101601Z-7d5b59ea82b7-1d42` (`notes/lkc.count`): both new tests of that form passed 49 of 49, the three broken forms failed. `store_test_shard_7` ran 1,765 s because one broken form hung. All of this is history now.

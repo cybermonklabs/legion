@@ -4,6 +4,7 @@ import subprocess
 import sys
 
 repo, edits, parent, message_file, out = sys.argv[1:6]
+gone = sys.argv[6:]
 env = dict(os.environ, GIT_INDEX_FILE=out + ".index", GIT_CONFIG_COUNT="2",
            GIT_CONFIG_KEY_0="pack.threads", GIT_CONFIG_VALUE_0="1",
            GIT_CONFIG_KEY_1="index.threads", GIT_CONFIG_VALUE_1="1")
@@ -31,6 +32,8 @@ for folder, _, files in os.walk(edits):
         blob = git("hash-object", "-w", "--no-filters", full)
         lines.append(f"100644 {blob}\t{path}")
 git("update-index", "--add", "--index-info", input="\n".join(sorted(lines)) + "\n")
+for path in gone:
+    git("update-index", "--force-remove", "--", path)
 tree = git("write-tree")
 commit = git("commit-tree", tree, "-p", parent, "-F", message_file)
 with open(out, "w") as handle:

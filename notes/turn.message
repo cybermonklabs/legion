@@ -1,0 +1,20 @@
+fix(envoy): two builds write a check run's attempt in one order, with no lock (INFRA-10507)
+
+An attempt of the merge window has a row in two tables while the release before
+runs beside this one. That release locks the row in merge_window_post_attempts
+first, and this one locked the row in check_run_post_attempts first. One advisory
+lock for every installation kept the two apart, so a process that stopped while it
+held the lock held up every other write, and a rule that let writes pass it could
+end a recovery as a deadlock. The window then posted a failure again.
+
+Each write that changes or deletes an attempt now locks the old row first, through
+the SQL function check_run_attempts_in_turn, in the same statement. So no write
+waits for anything but the rows of its own attempts, and the lock goes. The release
+that drops the old tables gives the function an empty body, because this release
+still calls it then.
+
+The merge bot now reports a check as not sent where it could not reserve the write,
+and not as one whose end is unknown.
+
+Omp-Session: 01a2cf79-b492-77da-a492-6697e57b59c7
+Legion-Role: implementer

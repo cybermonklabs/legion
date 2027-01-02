@@ -1,0 +1,48 @@
+  49 PASS TestAStoppedProcessHoldsUpAnotherInstallationForUnderThreeSeconds 4.37-13.31 s
+  49 PASS TestAStoppedProcessHoldsUpAnotherInstallationForUnderThreeSeconds/the_release_before 2.01-2.11 s
+  49 PASS TestAStoppedProcessHoldsUpAnotherInstallationForUnderThreeSeconds/this_release 2.01-2.07 s
+  49 PASS TestAWriteOfAnAttemptWaitsForAnyOther 0.47-9.95 s
+  49 PASS TestAnAttemptCountsOnceInTheTwoJournalsTogether 0.33-6.75 s
+  49 FAIL TestControlPassesASlowHolderNoWritePassesAHolderThatIsOnlySlow 3.42-11.34 s
+  49 PASS TestControlPassesASlowHolderNoWriteWaitsThreeSecondsBehindAReceiptThatWaitsForItsRow 4.49-12.64 s
+  49 PASS TestControlPassesASlowHolderNoWriteWaitsThreeSecondsBehindAReceiptThatWaitsForItsRow/the_release_before 2.07-2.22 s
+  49 PASS TestControlPassesASlowHolderNoWriteWaitsThreeSecondsBehindAReceiptThatWaitsForItsRow/this_release 2.04-2.18 s
+  49 PASS TestControlWithABoundForEachStatementNoWritePassesAHolderThatIsOnlySlow 2.88-10.67 s
+  49 FAIL TestControlWithABoundForEachStatementNoWriteWaitsThreeSecondsBehindAReceiptThatWaitsForItsRow 4.42-32.19 s
+  49 FAIL TestControlWithABoundForEachStatementNoWriteWaitsThreeSecondsBehindAReceiptThatWaitsForItsRow/the_release_before 3.01-3.11 s
+  49 FAIL TestControlWithABoundForEachStatementNoWriteWaitsThreeSecondsBehindAReceiptThatWaitsForItsRow/this_release 1.0-4.02 s
+  49 PASS TestControlWithoutABoundNoWritePassesAHolderThatIsOnlySlow 2.84-10.72 s
+  49 FAIL TestControlWithoutABoundNoWriteWaitsThreeSecondsBehindAReceiptThatWaitsForItsRow 6.74-39.74 s
+  49 FAIL TestControlWithoutABoundNoWriteWaitsThreeSecondsBehindAReceiptThatWaitsForItsRow/the_release_before 3.01-3.14 s
+  49 FAIL TestControlWithoutABoundNoWriteWaitsThreeSecondsBehindAReceiptThatWaitsForItsRow/this_release 1.0-4.02 s
+  49 PASS TestControllerFeedTriggersOnlyReadPriorityRelationsForFanout 0.24-11.15 s
+  49 PASS TestControllerFeedTriggersOnlyReadPriorityRelationsForFanout/no_published_controllers 0.0-0.02 s
+  49 PASS TestControllerFeedTriggersOnlyReadPriorityRelationsForFanout/published_child 0.01-0.05 s
+  49 PASS TestControllerFeedTriggersOnlyReadPriorityRelationsForFanout/published_close 0.0-0.02 s
+  49 PASS TestControllerFeedTriggersOnlyReadPriorityRelationsForFanout/published_create 0.02-0.06 s
+  49 PASS TestControllerFeedTriggersOnlyReadPriorityRelationsForFanout/unpublished_close 0.0-0.02 s
+  49 PASS TestControllerFeedTriggersOnlyReadPriorityRelationsForFanout/unpublished_create 0.0-0.02 s
+  49 PASS TestControllerFeedTriggersOnlyReadPriorityRelationsForFanout/unpublished_own_priority 0.0-0.02 s
+  49 PASS TestEachJournalHoldsWhatABuildWritesToTheOther 0.35-8.49 s
+  49 PASS TestNoWritePassesAHolderThatIsOnlySlow 2.85-11.79 s
+  49 PASS TestNoWriteWaitsThreeSecondsBehindAReceiptThatWaitsForItsRow 4.5-13.52 s
+  49 PASS TestNoWriteWaitsThreeSecondsBehindAReceiptThatWaitsForItsRow/the_release_before 2.07-2.21 s
+  49 PASS TestNoWriteWaitsThreeSecondsBehindAReceiptThatWaitsForItsRow/this_release 2.05-2.2 s
+  49 PASS TestTheAnswerToAPostWaitsForNoLockAndOutlastsAStall 5.58-13.68 s
+  49 PASS TestTheCheckRunJournalDownMigrationKeepsBothBuildsRows 0.54-9.83 s
+  49 PASS TestTheCheckRunJournalMigrationKeepsEachRowAndItsNumber 0.63-9.48 s
+  49 PASS TestTheCheckRunJournalMigrationRefusesARowItDidNotCopy 0.22-8.34 s
+-- messages
+   7 line 580: ERROR: deadlock detected (SQLSTATE 40P01)
+  42 line 602: a reservation behind the receipt: delete from check_run_post_attempts where installation in ('installation:1', 'mirrored:installation:1') and attempted_at <= '2027-01-01T01:00:00Z' and not unresolved: FATAL: terminating connection
+  49 line 602: a reservation behind the receipt: delete from merge_window_post_attempts where installation = 'installation:1' and attempted_at <= '2027-01-01T01:00:00Z' and not unresolved: FATAL: terminating connection due to transaction timeout
+   2 line 634: the receipt and the number of new attempts are 0 0, want the last receipt and 6
+  16 line 634: the receipt and the number of new attempts are 61 0, want the last receipt and 6
+  31 line 634: the receipt and the number of new attempts are 62 0, want the last receipt and 6
+   7 line 749: ERROR: deadlock detected (SQLSTATE 40P01)
+  49 line 771: a reservation behind the receipt: delete from check_run_post_attempts where installation = 'installation:1' and attempted_at <= '2027-01-01T01:00:00Z' and not unresolved: FATAL: terminating connection due to transaction timeout (S
+  42 line 771: a reservation behind the receipt: insert into check_run_post_attempts (installation, attempted_at, check_name) values ('installation:1', now(), 'merge-window'): FATAL: terminating connection due to transaction timeout (SQLSTATE 25
+   2 line 803: the receipt and the number of new attempts are 0 0, want the last receipt and 6
+  14 line 803: the receipt and the number of new attempts are 61 0, want the last receipt and 6
+  33 line 803: the receipt and the number of new attempts are 62 0, want the last receipt and 6
+  49 line 1040: the receipt behind it: ERROR: deadlock detected (SQLSTATE 40P01)

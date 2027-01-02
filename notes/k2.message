@@ -1,0 +1,6 @@
+Control: the function locks the first row alone, and ends an idle transaction after a second (INFRA-10507)
+
+Not meant to merge. The write of two attempts and the stalled recovery have to fail here.
+
+Omp-Session: 01a2cf79-b492-77da-a492-6697e57b59c7
+Legion-Role: implementer

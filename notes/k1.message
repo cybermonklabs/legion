@@ -1,0 +1,6 @@
+Control: the function locks no row (INFRA-10507)
+
+Not meant to merge. The tests of the order of two writes have to fail here.
+
+Omp-Session: 01a2cf79-b492-77da-a492-6697e57b59c7
+Legion-Role: implementer
