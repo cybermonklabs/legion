@@ -36,18 +36,6 @@ func storedOf(markdown string) (*pmdoc.RenderedDocument, bool) {
 	return &pmdoc.RenderedDocument{Tree: tree, Markdown: text, Offsets: offsets, Layout: layout}, true
 }
 
-func repeatsID(tree *pmdoc.Node) bool {
-	seen, repeats := map[string]bool{}, false
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if pmdoc.IsTypedBlock(node.Type) {
-			repeats = repeats || seen[node.ID()]
-			seen[node.ID()] = true
-		}
-		return true
-	})
-	return repeats
-}
-
 var listMarker = regexp.MustCompile(`(?m)^([> ]*(?:(?:[-*+]|[0-9]+[.)]) +)*)[*+](\s)`)
 
 func oneMarker(text string) string {
@@ -261,26 +249,49 @@ func compared(t *testing.T, codec doctext.Codec, stored *pmdoc.RenderedDocument,
 	if err != nil {
 		t.Fatal(err)
 	}
-	whole := readings[0]
-	if whole.Refused != nil {
-		return kind, fmt.Sprintf("the whole text is refused: %v", whole.Refused)
+	whole := docupload.Reading{Whole: &readings[0]}
+	wantTree, want, refused := (*pmdoc.Node)(nil), "", refusalOf(whole)
+	if refused == "" {
+		if wantTree, want, err = made(t, codec, stored, whole); err != nil {
+			refused = err.Error()
+		}
 	}
-	tree, parts := assemble(t, codec, stored, got)
-	if repeatsID(tree) {
-		return "a repeated id", ""
+	tree, parts, err := made(t, codec, stored, got)
+	if refused != "" {
+		if err != nil {
+			return "refused by both", ""
+		}
+		return kind, "the whole text is refused: " + refused
 	}
-	settled(t, codec, stored, docupload.Reading{Whole: &whole})
-	if wanted := withoutEmpty(strings.TrimRight(whole.Written.Markdown, "\n") + "\n"); oneMarker(wanted) == oneMarker(withoutEmpty(parts)) {
-		if wanted != withoutEmpty(parts) {
+	if err != nil {
+		return kind, fmt.Sprintf("the parts are refused: %v", err)
+	}
+	want, parts = withoutEmpty(strings.TrimRight(withNames(want, text, wantTree), "\n")+"\n"), withoutEmpty(withNames(parts, text, tree))
+	if oneMarker(want) == oneMarker(parts) {
+		if want != parts {
 			kind += ", with another list marker"
 		}
 	} else {
-		return kind, fmt.Sprintf("the whole text stores\n%q\nthe parts store\n%q", whole.Written.Markdown, parts)
+		return kind, fmt.Sprintf("the whole text stores\n%q\nthe parts store\n%q", want, parts)
 	}
-	if !(&pmdoc.Node{Type: "doc", Children: filled(whole.Blocks)}).Equal(&pmdoc.Node{Type: "doc", Children: filled(tree.Children)}) {
+	if !(&pmdoc.Node{Type: "doc", Children: filled(wantTree.Children)}).Equal(&pmdoc.Node{Type: "doc", Children: filled(tree.Children)}) {
 		return kind, "the blocks differ"
 	}
 	return kind, ""
+}
+
+func withNames(markdown, uploaded string, tree *pmdoc.Node) string {
+	named := 0
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if id := node.ID(); pmdoc.IsTypedBlock(node.Type) && !strings.Contains(uploaded, "#"+id) {
+			named++
+			name := fmt.Sprintf("given-%d", named)
+			markdown = strings.ReplaceAll(markdown, "{#"+id, "{#"+name)
+			node.SetID(name)
+		}
+		return true
+	})
+	return markdown
 }
 
 var largeWords = strings.Fields("the page shows each open question with its *own* answer and **two** links to `code` or [a place](https://example.com/p) while nobody waits for caf\u00e9 \U0001f600 numbers 12 and 7, so it ends here. Then a new sentence begins_here with snake_case words (in brackets) or \\* stars; \"quotes\" too")

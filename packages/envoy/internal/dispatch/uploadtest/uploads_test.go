@@ -68,14 +68,32 @@ func linesOf(text string) []string {
 
 func readWhole(live *pmdoc.Node, uploaded string) (*pmdoc.Node, string, error) {
 	tree, _, _, err := pmdoc.ParseWritten(uploaded, live)
-	if err == nil && pmdoc.AskContentError(live) == nil {
-		err = pmdoc.AskWrittenContentError(tree)
+	if err == nil {
+		err = changedAskError(live, tree)
 	}
 	if err != nil {
 		return nil, "", err
 	}
 	document, err := pmdoc.Render(tree)
 	return tree, document, err
+}
+
+func changedAskError(live, tree *pmdoc.Node) error {
+	held := map[string]*pmdoc.Node{}
+	pmdoc.Walk(live, func(node *pmdoc.Node) bool {
+		if pmdoc.TypeWaitsOnPerson(node.Type) {
+			held[node.ID()] = node
+		}
+		return true
+	})
+	var broken error
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if ask := held[node.ID()]; broken == nil && pmdoc.TypeWaitsOnPerson(node.Type) && (ask == nil || !ask.Equal(node)) {
+			broken = pmdoc.AskWrittenContentError(node)
+		}
+		return broken == nil
+	})
+	return broken
 }
 
 func refusalOf(err error) string {

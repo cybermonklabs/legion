@@ -1,6 +1,7 @@
 package docupload
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/textparts"
@@ -33,7 +34,7 @@ func (r reader) blocksInside(s *stretch) []*stretch {
 		at += s.top()
 	}
 	places, ok := placesOf(block.Children, r.stored.Offsets, stored, at)
-	if !ok {
+	if !ok || slices.ContainsFunc(places, func(place textparts.Block) bool { return place.Start == place.End }) {
 		return nil
 	}
 	next := strings.Trim(s.text, "\n")

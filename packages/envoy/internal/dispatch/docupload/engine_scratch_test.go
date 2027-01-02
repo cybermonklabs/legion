@@ -211,11 +211,22 @@ func (c *bunCodec) Read(_ context.Context, pieces []doctext.Piece) ([]doctext.Re
 	}
 	for index, got := range answer.Parts {
 		r := &readings[index]
+		if pieces[index].Source == doctext.Sent {
+			if other, err := doctext.Go().Read(context.Background(), pieces[index:index+1]); err == nil {
+				r.Broken = other[0].Broken
+				if other[0].Refused != nil && strings.Contains(other[0].Refused.Error(), "typed block") {
+					r.Refused = other[0].Refused
+				}
+			}
+		}
 		if r.Open = got.Open; r.Open {
 			continue
 		}
 		if !got.Same {
 			r.Refused = pmdoc.ErrMisreadRendering
+			continue
+		}
+		if r.Refused != nil {
 			continue
 		}
 		if len(got.Content) > 0 {

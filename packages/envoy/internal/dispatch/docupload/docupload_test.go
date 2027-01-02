@@ -39,84 +39,58 @@ func blockText(stored *pmdoc.RenderedDocument, block *pmdoc.Node) string {
 	return ""
 }
 
-func settled(t testing.TB, codec doctext.Codec, stored *pmdoc.RenderedDocument, reading docupload.Reading) docupload.Reading {
+func made(t testing.TB, codec doctext.Codec, stored *pmdoc.RenderedDocument, reading docupload.Reading) (*pmdoc.Node, string, error) {
 	t.Helper()
-	given := 0
-	write := func(run doctext.Run) doctext.Writing {
-		for _, block := range run.Blocks {
-			pmdoc.Walk(block, func(node *pmdoc.Node) bool {
-				if pmdoc.IsTypedBlock(node.Type) && node.ID() == "" {
-					given++
-					node.SetID(fmt.Sprintf("given-%d", given))
-				}
-				return true
-			})
-		}
-		writings, err := codec.Write(t.Context(), []doctext.Run{run})
-		if err != nil || writings[0].Refused != nil {
-			t.Fatalf("write the blocks with their new ids: %v %v", err, writings)
-		}
-		return writings[0]
+	document, err := reading.Document(stored, stored.Tree)
+	if err != nil {
+		return nil, "", err
 	}
-	if whole := reading.Whole; whole != nil {
-		if whole.Written == nil {
-			written := write(doctext.Run{Blocks: whole.Blocks, Place: doctext.Whole})
-			whole.Written = &written
-		}
-		return reading
-	}
-	for index := range reading.Changes {
-		change := &reading.Changes[index]
-		if change.Written.Same {
-			continue
-		}
-		run := doctext.Run{Blocks: change.Blocks, Place: doctext.Inside, Footnotes: pmdoc.FootnoteDefinitionLabels(stored.Tree)}
-		if change.From == 0 {
-			run.Place = doctext.Opening
-		}
-		change.Written = write(run)
-	}
-	return reading
-}
-
-func assemble(t testing.TB, codec doctext.Codec, stored *pmdoc.RenderedDocument, reading docupload.Reading) (*pmdoc.Node, string) {
-	t.Helper()
-	reading = settled(t, codec, stored, reading)
-	if reading.Whole != nil {
-		return &pmdoc.Node{Type: "doc", Children: reading.Whole.Blocks}, strings.TrimRight(reading.Whole.Written.Markdown, "\n") + "\n"
-	}
-	tree := &pmdoc.Node{Type: "doc"}
 	var texts []string
 	at := 0
 	keep := func(to int) {
 		for ; at < to; at++ {
-			tree.Children = append(tree.Children, stored.Tree.Children[at])
-			texts = append(texts, blockText(stored, stored.Tree.Children[at]))
+			if text := blockText(stored, stored.Tree.Children[at]); text != "" {
+				texts = append(texts, text)
+			}
 		}
 	}
-	for index := 0; index < len(reading.Changes); {
-		change := reading.Changes[index]
+	changes := document.Changes
+	for len(changes) > 0 {
+		change := changes[0]
 		keep(change.From)
-		tree.Children = append(tree.Children, change.Blocks...)
-		if change.Inside == nil {
-			if len(change.Blocks) > 0 {
-				texts = append(texts, strings.TrimRight(change.Written.Markdown, "\n"))
+		text := strings.TrimRight(change.Written.Markdown, "\n")
+		changes = changes[1:]
+		switch {
+		case change.Inside != nil:
+			old := blockText(stored, stored.Tree.Children[change.From])
+			text = old[:change.Inside.From] + change.Written.Markdown
+			from := change.Inside.To
+			for len(changes) > 0 && changes[0].Inside != nil && changes[0].From == change.From {
+				text += old[from:changes[0].Inside.From] + changes[0].Written.Markdown
+				from, changes = changes[0].Inside.To, changes[1:]
 			}
-			index++
-		} else {
-			old, next, from := blockText(stored, stored.Tree.Children[at]), "", 0
-			for index < len(reading.Changes) && reading.Changes[index].From == change.From && reading.Changes[index].Inside != nil {
-				one := reading.Changes[index]
-				next += old[from:one.Inside.From] + one.Written.Markdown
-				from = one.Inside.To
-				index++
+			text += old[from:]
+		case !change.Written.Same && len(change.Blocks) > 0:
+			run := doctext.Run{Blocks: change.Blocks, Place: doctext.Inside, Footnotes: pmdoc.FootnoteDefinitionLabels(document.Tree)}
+			if change.From == 0 {
+				run.Place = doctext.Opening
 			}
-			texts = append(texts, next+old[from:])
+			if reading.Whole != nil {
+				run.Place, run.Footnotes = doctext.Whole, nil
+			}
+			writings, err := codec.Write(t.Context(), []doctext.Run{run})
+			if err != nil || writings[0].Refused != nil {
+				t.Fatalf("write the blocks with their ids: %v %v", err, writings)
+			}
+			text = strings.TrimRight(writings[0].Markdown, "\n")
+		}
+		if text != "" {
+			texts = append(texts, text)
 		}
 		at = change.To
 	}
 	keep(len(stored.Tree.Children))
-	return tree, strings.Join(texts, "\n\n") + "\n"
+	return document.Tree, strings.Join(texts, "\n\n") + "\n", nil
 }
 
 type counted struct {
@@ -159,20 +133,25 @@ func TestAnUploadStoresTheDocumentOfItsWholeText(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if upload.Needs != uploadtest.More && reading.Whole != nil {
+			if upload.Needs != uploadtest.More && reading.Why == "a changed part does not read as it does in the document" {
 				t.Errorf("the whole text was read, since %s; the upload needs %s", reading.Why, upload.Needs)
 			}
-			if got := refusalOf(reading); got != upload.Refusal {
-				t.Errorf("refused with %q, want %q", got, upload.Refusal)
+			refusal := refusalOf(reading)
+			var tree *pmdoc.Node
+			var text string
+			if refusal == "" {
+				if tree, text, err = made(t, doctext.Go(), stored, reading); err != nil {
+					refusal = err.Error()
+				}
 			}
-			if upload.Refusal != "" {
+			if refusal != upload.Refusal || text != upload.Document {
+				t.Fatalf("stores %q and refuses with %q, want %q and %q", text, refusal, upload.Document, upload.Refusal)
+			}
+			if refusal != "" {
 				return
 			}
-			tree, text := assemble(t, doctext.Go(), stored, reading)
-			if text != upload.Document {
-				t.Errorf("stores %q, want %q", text, upload.Document)
-			}
-			if want, err := pmdoc.Parse(upload.Uploaded); err != nil || !want.Equal(tree) {
+			want, _, _, err := pmdoc.ParseWritten(upload.Uploaded, stored.Tree)
+			if err != nil || !want.Equal(tree) {
 				t.Errorf("the blocks are not those of the whole text (%v)", err)
 			}
 		})
@@ -200,8 +179,8 @@ func TestAChangeInsideATypedBlockReadsTheBlocksBesideItAlone(t *testing.T) {
 	if got := codec.bytes(); len(codec.pieces) != 4 || got > 1200 {
 		t.Errorf("read %d pieces with %d bytes for two changed places, each before and after (the whole text: %q)", len(codec.pieces), got, reading.Why)
 	}
-	if _, got := assemble(t, codec, stored, reading); got != text {
-		t.Error("the text put together is not the uploaded text")
+	if _, got, err := made(t, codec, stored, reading); err != nil || got != text {
+		t.Errorf("the text put together is not the uploaded text (%v)", err)
 	}
 }
 
@@ -302,9 +281,9 @@ func TestChangedWordsInALargeBlockAreReadWithTheWordsAroundThem(t *testing.T) {
 					t.Errorf("a change grew by %+v, want %+v", change.Grew, want)
 				}
 			}
-			tree, got := assemble(t, codec, stored, reading)
-			if got != text {
-				t.Errorf("stores %q, want %q", got, text)
+			tree, got, err := made(t, codec, stored, reading)
+			if err != nil || got != text {
+				t.Fatalf("stores %q (%v), want %q", got, err, text)
 			}
 			if want, err := pmdoc.Parse(text); err != nil || !want.Equal(tree) {
 				t.Errorf("the blocks are not those of the whole text (%v)", err)

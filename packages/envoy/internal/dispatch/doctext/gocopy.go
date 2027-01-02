@@ -45,6 +45,9 @@ func readPiece(piece Piece) Reading {
 		Blocks: read.Blocks, Starts: read.Starts, Open: read.Open, Links: read.Links, Refused: read.Refused,
 		Counts: Counts{Elements: read.Elements, Nodes: read.Nodes, Cells: read.Cells}, Source: read.Source,
 	}
+	if err := pmdoc.AskWrittenContentError(&pmdoc.Node{Type: "doc", Children: read.Blocks}); err != nil {
+		reading.Broken = []BrokenBlock{{Type: "ask", Broke: err.Error()}}
+	}
 	if piece.WriteBack && read.Refused == nil && !lacksTypedID(read.Blocks) {
 		written := writeRun(Run{Blocks: read.Blocks, Place: piece.Place, Parent: piece.Parent, Footnotes: piece.Footnotes})
 		reading.Written = &written

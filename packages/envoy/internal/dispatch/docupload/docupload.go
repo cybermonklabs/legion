@@ -26,10 +26,13 @@ type Reading struct {
 	Changes []doctext.Change
 	Whole   *doctext.Reading
 	Why     string
+	kept    []*pmdoc.Node
 }
 
 const (
 	wholeUnplaced = "a stored block has no place in the stored text"
+	wholeUnread   = "a stored block whose Markdown alone says how it reads"
+	wholeEmpty    = "the upload leaves no block"
 	wholePart     = "a changed part does not read as it does in the document"
 )
 
@@ -40,6 +43,10 @@ func Read(ctx context.Context, codec doctext.Codec, stored *pmdoc.RenderedDocume
 	top, ok := r.document()
 	if !ok {
 		return r.whole(ctx, text, wholeUnplaced)
+	}
+	kept, ok := pmdoc.BlocksAsRead(stored.Tree)
+	if !ok {
+		return r.whole(ctx, text, wholeUnread)
 	}
 	parts, why := textparts.Changed(top.text, top.places, text)
 	if why != "" {
@@ -80,9 +87,18 @@ func Read(ctx context.Context, codec doctext.Codec, stored *pmdoc.RenderedDocume
 			s.outer.inner = nil
 		}
 	}
-	out := Reading{}
+	out := Reading{kept: kept}
+	left := len(kept)
 	for _, s := range stretches {
-		out.Changes = append(out.Changes, s.changes()...)
+		changes := s.changes()
+		if changes[0].Inside != nil && pmdoc.UploadContentError(changes[0].Blocks) != nil {
+			return r.whole(ctx, text, wholePart)
+		}
+		out.Changes = append(out.Changes, changes...)
+		left += len(changes[0].Blocks) - (s.to - s.from)
+	}
+	if left == 0 {
+		return r.whole(ctx, text, wholeEmpty)
 	}
 	return out, nil
 }

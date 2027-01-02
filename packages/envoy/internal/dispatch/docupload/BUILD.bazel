@@ -4,6 +4,7 @@ go_library(
     name = "docupload",
     srcs = [
         "asks.go",
+        "document.go",
         "docupload.go",
         "inside.go",
         "rows.go",

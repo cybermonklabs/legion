@@ -7,7 +7,7 @@ import (
 
 func TestWithInlineReplacesTheWordsOfOneTextblock(t *testing.T) {
 	t.Parallel()
-	stored := "* one\n* two **bold** words\n* three\n"
+	stored := "- one\n- two **bold** words\n- three\n"
 	tree, err := Parse(stored)
 	if err != nil {
 		t.Fatal(err)
@@ -22,7 +22,7 @@ func TestWithInlineReplacesTheWordsOfOneTextblock(t *testing.T) {
 		name, want string
 		block      *Node
 	}{
-		{"the changed list", "* one\n* two plain words\n* three\n", changed},
+		{"the changed list", "- one\n- two plain words\n- three\n", changed},
 		{"the stored list", stored, list},
 	} {
 		if got, err := Render(&Node{Type: "doc", Children: []*Node{test.block}}); err != nil || got != test.want {
