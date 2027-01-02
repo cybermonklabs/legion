@@ -142,16 +142,56 @@ test("a commit mark that one engine's withdrawal wrote leaves another engine's i
   assert.deepEqual(await w.pass([first, second]), { made: [], events: ["withdrawn", "withdrawn"] });
 });
 
-test("a generation withdrawal is done in a bucket that holds no index of the engine", async (t) => {
+for (const [label, item, on, marked, tombstone] of [
+  [
+    "commit",
+    commitItem(),
+    (attempt) => onC(E1, attempt),
+    (w, bucket) => commitWithdrawn(w.backend, bucket, LEGION.repo, LEGION.repositoryId, C),
+    (index) => index.withdrawnCommits.includes(C),
+  ],
+  [
+    "generation",
+    generationItem(G1),
+    onG1,
+    (w, bucket) => generationRecorded(w.backend, bucket, LEGION.repo, LEGION.repositoryId, E1, G1),
+    (index) => index.withdrawn.includes(G1),
+  ],
+])
+  test(`a ${label} withdrawal that wrote both marks and no west index, whose west index write failed, is tried again`, async (t) => {
+    const w = await world(t);
+    const name = indexName(LEGION.repo, LEGION.repositoryId, E1);
+    assert.deepEqual((await w.pass([item])).made, [on(1)], "no mark and no index: not done");
+    const obstruction = path.join(w.buckets, BUCKETS.west, "objects", name);
+    fs.mkdirSync(path.dirname(obstruction), { recursive: true });
+    fs.writeFileSync(obstruction, "not an object\n");
+    assert.deepEqual(await w.run(), ["Failed"]);
+    fs.rmSync(obstruction);
+    for (const bucket of REGIONS)
+      assert.equal(await marked(w, bucket), true, `${bucket} holds the mark`);
+    assert.equal(await readJson(w.backend, BUCKETS.west, name), null, "west has no index");
+    assert.ok(
+      tombstone((await readJson(w.backend, BUCKETS.central, name)).value),
+      "central's index holds the tombstone"
+    );
+    assert.deepEqual(await w.pass([item]), { made: [on(2)], events: ["withdrawal-created"] });
+    assert.deepEqual(await w.run(), ["Complete"]);
+    assert.ok(tombstone((await readJson(w.backend, BUCKETS.west, name)).value), "west's index too");
+    assert.deepEqual(await w.pass([item]), { made: [], events: ["withdrawn"] });
+  });
+
+test("a generation withdrawal writes its tombstone into a bucket that had no index of the engine, and is then done", async (t) => {
   const w = await world(t);
   await publishEntry(w.backend, BUCKETS.west, LEGION, E1, C, 1, G1);
   const item = generationItem(G1);
   assert.deepEqual((await w.pass([item])).made, [onG1(1)]);
-  assert.deepEqual(
-    await w.run(),
-    ["Complete"],
-    "withdraw exits 0: west marked, central has no index"
+  assert.deepEqual(await w.run(), ["Complete"]);
+  const central = await readJson(
+    w.backend,
+    BUCKETS.central,
+    indexName(LEGION.repo, LEGION.repositoryId, E1)
   );
+  assert.deepEqual(central.value.withdrawn, [G1], "central's new index holds the tombstone");
   assert.deepEqual(await w.pass([item]), { made: [], events: ["withdrawn"] });
   assert.deepEqual(await w.pass([item]), { made: [], events: ["withdrawn"] });
 });

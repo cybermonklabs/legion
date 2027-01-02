@@ -9,7 +9,8 @@
 // Job of (repository, engine, commit) unless one is active; the next attempt of that commit when none is. Each
 // withdrawal item that is not yet done in both buckets gets a Job that runs `codegraph-base withdraw` as the builder
 // (R20), by the same rules: an item is done in a bucket when the bucket holds its mark (the generation's withdrawal
-// record, or the commit's mark) and its index of (repository, engine) lists no usable entry of the item. Job names
+// record, or the commit's mark) and its index of (repository, engine), which must exist, holds the item's tombstone
+// (the generation in withdrawn, or the commit in withdrawnCommits) and lists no usable entry of the item. Job names
 // are a function of what they do and the attempt, and the pass keeps no state, so a restart or a rerun over the same
 // state creates nothing (R17). Every engine named keeps its builds: the pass never drops one (R32).
 //
@@ -377,7 +378,7 @@ function bounded(read, ms) {
 // unreadable bucket counts one error and reads as one that lacks the tip, since the builder publishes to each bucket
 // on its own. withdrawn.commit(bucket, source, commit) reads whether a bucket holds a commit's mark,
 // withdrawn.generation(bucket, source, engine, generation) whether it holds a generation's withdrawal record, and
-// withdrawn.usable(bucket, source, engine) the usable entries of its index of (repository, engine), each within
+// withdrawn.index(bucket, source, engine) its index of (repository, engine), null when it has none, each within
 // readDeadlineMs: an unreadable commit mark creates no builder Job, and an unreadable read of an item leaves the item
 // not done there, since withdraw is idempotent.
 export function createTrigger({
@@ -435,11 +436,13 @@ export function createTrigger({
   }
 
   // Whether item is done in bucket: the bucket holds the item's mark (the generation's withdrawal record, or the
-  // commit's mark), and its index of the item's repository and engine lists no usable entry of the item. A read error
-  // throws.
+  // commit's mark), and its index of the item's repository and engine exists, holds the item's tombstone (the
+  // generation in withdrawn, or the commit in withdrawnCommits) and lists no usable entry of the item. The tombstone is
+  // what makes a builder's conditional index write fail; a withdraw whose index write failed leaves the mark without
+  // it. A read error throws.
   async function doneIn(bucket, source, item) {
-    const [entries, marked] = await Promise.all([
-      bounded(() => withdrawn.usable(bucket, source, item.engine), readDeadlineMs),
+    const [index, marked] = await Promise.all([
+      bounded(() => withdrawn.index(bucket, source, item.engine), readDeadlineMs),
       bounded(
         () =>
           item.generation
@@ -448,10 +451,14 @@ export function createTrigger({
         readDeadlineMs
       ),
     ]);
+    if (!marked || index === null) return false;
+    const tombstoned = item.generation
+      ? (index.withdrawn ?? []).includes(item.generation)
+      : (index.withdrawnCommits ?? []).includes(item.commit);
     const listed = item.generation
       ? (entry) => entry.generation === item.generation
       : (entry) => entry.commit === item.commit;
-    return Boolean(marked) && !entries.some(listed);
+    return tombstoned && !usableEntries(index).some(listed);
   }
 
   async function forWithdrawal(item) {
@@ -792,10 +799,12 @@ export function createIndexReader({ backend, readJson }) {
 }
 
 // Whether a stored index has the shape the trigger reads: an object whose entries are objects that name a generation
-// (a generation UUID) and a commit (40 lowercase hex), with a Boolean withdrawn field when they have one, and whose
-// withdrawn list, when it has one, lists generation UUIDs.
+// (a generation UUID) and a commit (40 lowercase hex), with a Boolean withdrawn field when they have one, whose
+// withdrawn list, when it has one, lists generation UUIDs, and whose withdrawnCommits list, when it has one, lists
+// commits (40 lowercase hex).
 function isIndex(value) {
   const generation = (field) => typeof field === "string" && validGeneration(field);
+  const commit = (field) => typeof field === "string" && COMMIT.test(field);
   return (
     value !== null &&
     typeof value === "object" &&
@@ -806,33 +815,34 @@ function isIndex(value) {
         entry !== null &&
         typeof entry === "object" &&
         generation(entry.generation) &&
-        typeof entry.commit === "string" &&
-        COMMIT.test(entry.commit) &&
+        commit(entry.commit) &&
         (entry.withdrawn === undefined || typeof entry.withdrawn === "boolean")
     ) &&
     (value.withdrawn === undefined ||
-      (Array.isArray(value.withdrawn) && value.withdrawn.every(generation)))
+      (Array.isArray(value.withdrawn) && value.withdrawn.every(generation))) &&
+    (value.withdrawnCommits === undefined ||
+      (Array.isArray(value.withdrawnCommits) && value.withdrawnCommits.every(commit)))
   );
 }
 
 // The withdrawal state of the buckets, as createTrigger reads it: whether a bucket holds a commit's mark or a
-// generation's withdrawal record, and the usable entries (usableEntries of lib/model.mjs) of a bucket's index of
-// (repository, engine): none without an index, and a read error for a stored index that is not an index.
+// generation's withdrawal record, and a bucket's index of (repository, engine): null without one, and a read error for
+// a stored index that is not an index.
 export function createWithdrawnReader({ backend }) {
   return {
     commit: (bucket, source, commit) =>
       commitWithdrawn(backend, bucket, source.repo, source.repositoryId, commit),
     generation: (bucket, source, engine, generation) =>
       generationRecorded(backend, bucket, source.repo, source.repositoryId, engine, generation),
-    usable: async (bucket, source, engine) => {
+    index: async (bucket, source, engine) => {
       const got = await readJson(
         backend,
         bucket,
         indexName(source.repo, source.repositoryId, engine)
       );
-      if (!got) return [];
+      if (!got) return null;
       if (!isIndex(got.value)) throw new Error("the stored index is not an index");
-      return usableEntries(got.value);
+      return got.value;
     },
   };
 }

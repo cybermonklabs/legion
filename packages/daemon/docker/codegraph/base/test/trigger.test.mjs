@@ -6,7 +6,7 @@ import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import http from "node:http";
 import { after, before, describe, test } from "node:test";
-import { indexName, SOURCES_NAME } from "../lib/model.mjs";
+import { indexName, SOURCES_NAME, usableEntries } from "../lib/model.mjs";
 import { openBackend, readJson } from "../lib/store.mjs";
 import { withdrawnCommitName } from "../lib/withdraw.mjs";
 import {
@@ -132,8 +132,8 @@ const HANGS = new Promise(() => {});
 // marks[bucket][repo] lists the commits marked withdrawn there, or is an Error every mark read throws, or HANGS.
 // records[bucket][repo] lists the generation withdrawal records there as "<engine>:<generation>", or is an Error every
 // record read throws, or HANGS.
-// indexes[bucket][repo][engine] lists the usable entries ({ commit, generation }) of that index, none when absent, or
-// is an Error its read throws, or HANGS. reads, when given, gets [bucket, repo, commit] of each commit mark read.
+// indexes[bucket][repo][engine] is that index ({ entries, withdrawn?, withdrawnCommits? }), absent when not given, or
+// an Error its read throws, or HANGS. reads, when given, gets [bucket, repo, commit] of each commit mark read.
 function trigger({
   tips,
   newest = {},
@@ -166,8 +166,8 @@ function trigger({
         const held = read(records[bucket]?.[source.repo]);
         return held === HANGS ? HANGS : (held ?? []).includes(`${engine}:${generation}`);
       },
-      usable: async (bucket, source, engine) =>
-        read(indexes[bucket]?.[source.repo]?.[engine]) ?? [],
+      index: async (bucket, source, engine) =>
+        read(indexes[bucket]?.[source.repo]?.[engine]) ?? null,
     },
     readDeadlineMs,
     withdrawals,
@@ -201,7 +201,7 @@ function published(legion, infra, engines = [E1]) {
 
 // west's index of legion and E1 lists G1 usable: genItem() is not done there.
 const G1_USABLE = {
-  [PAIR.west]: { [LEGION.repo]: { [E1.hash]: [{ commit: A, generation: G1 }] } },
+  [PAIR.west]: { [LEGION.repo]: { [E1.hash]: { entries: [{ commit: A, generation: G1 }] } } },
 };
 
 describe("one pass", () => {
@@ -583,15 +583,22 @@ describe("withdrawals", () => {
       tips: { [LEGION.repo]: A, [INFRA.repo]: B },
       newest: published(A, B),
       withdrawals: [genItem()],
-      // Both buckets hold G1's withdrawal record; another generation stays usable in west; central has no index.
+      // Both buckets hold G1's withdrawal record and an index with G1's tombstone; another generation stays usable in
+      // west.
       records: {
         [PAIR.west]: { [LEGION.repo]: [`${E1.hash}:${G1}`] },
         [PAIR.central]: { [LEGION.repo]: [`${E1.hash}:${G1}`] },
       },
       indexes: {
         [PAIR.west]: {
-          [LEGION.repo]: { [E1.hash]: [{ commit: B, generation: crypto.randomUUID() }] },
+          [LEGION.repo]: {
+            [E1.hash]: {
+              entries: [{ commit: B, generation: crypto.randomUUID() }],
+              withdrawn: [G1],
+            },
+          },
         },
+        [PAIR.central]: { [LEGION.repo]: { [E1.hash]: { entries: [], withdrawn: [G1] } } },
       },
       kube: done,
       log: (r) => records.push(r),
@@ -643,6 +650,68 @@ describe("withdrawals", () => {
     }).tick();
     assert.deepEqual(result, { created: 0, errors: 0 });
     assert.equal(conflict[0].event, "withdrawal-exists");
+  });
+
+  test("an item is done in a bucket only where the bucket holds its mark and an index with its tombstone and no usable entry of it", async () => {
+    const other = "11111111-2222-4333-8444-555555555555";
+    const generation = {
+      "CONTROL: the record and G1's tombstone": [true, { entries: [], withdrawn: [G1] }, 0],
+      "the record and no index": [true, undefined, 1],
+      "the record and an index without G1's tombstone": [true, { entries: [], withdrawn: [] }, 1],
+      "the record and G1's entry withdrawn, with no tombstone": [
+        true,
+        { entries: [{ commit: A, generation: G1, withdrawn: true }] },
+        1,
+      ],
+      "G1's tombstone and no record": [false, { entries: [], withdrawn: [G1] }, 1],
+    };
+    const commit = {
+      "CONTROL: the mark and C's tombstone": [true, { entries: [], withdrawnCommits: [C] }, 0],
+      "the mark and no index": [true, undefined, 1],
+      "the mark and an index without C's tombstone": [true, { entries: [] }, 1],
+      "the mark and C's entries withdrawn, with no tombstone": [
+        true,
+        { entries: [{ commit: C, generation: other, withdrawn: true }], withdrawn: [other] },
+        1,
+      ],
+      "the mark and C's tombstone, with a usable entry of C": [
+        true,
+        { entries: [{ commit: C, generation: other }], withdrawnCommits: [C] },
+        1,
+      ],
+      "C's tombstone and no mark": [false, { entries: [], withdrawnCommits: [C] }, 1],
+    };
+    const got = {};
+    const want = {};
+    for (const [item, repo, engine, cases] of [
+      [genItem(), LEGION.repo, E1.hash, generation],
+      [commitItem(), INFRA.repo, E2.hash, commit],
+    ])
+      for (const [label, [marked, index, created]] of Object.entries(cases)) {
+        const mark = item.generation ? `${engine}:${G1}` : C;
+        const tombstone = item.generation
+          ? { entries: [], withdrawn: [G1] }
+          : { entries: [], withdrawnCommits: [C] };
+        const held = {
+          [PAIR.west]: { [repo]: marked ? [mark] : [] },
+          [PAIR.central]: { [repo]: [mark] },
+        };
+        const result = await trigger({
+          tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+          newest: published(A, B, [E1, E2]),
+          engines: [E1, E2],
+          withdrawals: [item],
+          [item.generation ? "records" : "marks"]: held,
+          indexes: {
+            [PAIR.central]: { [repo]: { [engine]: tombstone } },
+            ...(index ? { [PAIR.west]: { [repo]: { [engine]: index } } } : {}),
+          },
+          kube: fakeKube(),
+        }).tick();
+        got[label] = result.created;
+        want[label] = created;
+      }
+    assert.deepEqual(got, want);
   });
 
   test("counts only the scheduler's withdrawal Jobs of the item: not a builder Job, nor another name, account or engine", async () => {
@@ -1430,15 +1499,17 @@ describe("tips", () => {
 });
 
 describe("the withdrawn reader", () => {
-  test("reads no index as no usable entry, and a stored index that is not an index as a read error", async () => {
+  test("reads no index as null, and a stored index that is not an index as a read error", async () => {
     const backend = openBackend(`file://${tmpdir("cgb-buckets.")}`, {});
     const reader = createWithdrawnReader({ backend });
-    assert.deepEqual(await reader.usable("west", LEGION, E1.hash), [], "no index lists none");
+    assert.equal(await reader.index("west", LEGION, E1.hash), null, "no index reads as null");
     await publishEntry(backend, "central", LEGION, E1.hash, A, 1, G1);
     assert.deepEqual(
-      (await reader.usable("central", LEGION, E1.hash)).map((entry) => entry.generation),
+      usableEntries(await reader.index("central", LEGION, E1.hash)).map(
+        (entry) => entry.generation
+      ),
       [G1],
-      "CONTROL: a real index lists its usable entries"
+      "CONTROL: a real index reads whole"
     );
     const shapes = [
       '{"unexpected":true}',
@@ -1449,6 +1520,10 @@ describe("the withdrawn reader", () => {
       `{"entries":[{"commit":"${A}"}]}`,
       `{"entries":[{"generation":"${G1}"}]}`,
       '{"entries":[],"withdrawn":"x"}',
+      `{"entries":[],"withdrawnCommits":"${A}"}`,
+      '{"entries":[],"withdrawnCommits":["HEAD"]}',
+      `{"entries":[],"withdrawnCommits":["${A.toUpperCase()}"]}`,
+      `{"entries":[],"withdrawnCommits":[null]}`,
     ];
     const name = indexName(LEGION.repo, LEGION.repositoryId, E1.hash);
     const read = [];
@@ -1460,7 +1535,7 @@ describe("the withdrawn reader", () => {
         { ifGenerationMatch: 0 }
       );
       try {
-        await reader.usable(`shape${i}`, LEGION, E1.hash);
+        await reader.index(`shape${i}`, LEGION, E1.hash);
         read.push(text);
       } catch {}
     }
@@ -1469,7 +1544,7 @@ describe("the withdrawn reader", () => {
 
   test("a pass reads an index entry as usable or withdrawn only when its fields have their forms; any other entry is a read error", async () => {
     const backend = openBackend(`file://${tmpdir("cgb-buckets.")}`, {});
-    // Both buckets hold G1's withdrawal record; west holds the case's index, central none.
+    // Both buckets hold G1's withdrawal record; central holds G1's tombstone, west the case's index.
     const withdrawn = { ...createWithdrawnReader({ backend }), generation: async () => true };
     const entry = (extra = {}) => ({ commit: A, generation: G1, withdrawn: false, ...extra });
     const cases = {
@@ -1478,8 +1553,8 @@ describe("the withdrawn reader", () => {
         { entries: [{ commit: A, generation: G1 }] },
         { created: 1, errors: 0 },
       ],
-      "CONTROL: withdrawn true": [
-        { entries: [entry({ withdrawn: true })] },
+      "CONTROL: withdrawn true, G1 in the withdrawn list": [
+        { entries: [entry({ withdrawn: true })], withdrawn: [G1] },
         { created: 0, errors: 0 },
       ],
       "CONTROL: G1 in the withdrawn list": [
@@ -1522,12 +1597,16 @@ describe("the withdrawn reader", () => {
     const want = {};
     for (const [i, [label, [index, expected]]] of Object.entries(cases).entries()) {
       const pair = { west: `w${i}`, central: `c${i}` };
-      await backend.upload(
-        pair.west,
-        name,
-        { data: Buffer.from(JSON.stringify(index)) },
-        { ifGenerationMatch: 0 }
-      );
+      for (const [bucket, value] of [
+        [pair.west, index],
+        [pair.central, { entries: [], withdrawn: [G1] }],
+      ])
+        await backend.upload(
+          bucket,
+          name,
+          { data: Buffer.from(JSON.stringify(value)) },
+          { ifGenerationMatch: 0 }
+        );
       got[label] = await createTrigger({
         sources: [LEGION],
         engines: [],
