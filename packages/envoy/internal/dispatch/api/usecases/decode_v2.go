@@ -451,7 +451,7 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		}
 		return d.formFault(malformedUpload)
 	}
-	if err := d.readFields(form.Value, decoded); err != nil {
+	if err := d.readFields(r, form.Value, decoded); err != nil {
 		return err
 	}
 	declared := core.MembersDeclaredBy(d.BodyType)
@@ -494,7 +494,7 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	return nil
 }
 
-func (d *V2Decoder) readFields(values map[string][]string, decoded *core.V2Request) error {
+func (d *V2Decoder) readFields(path core.PathValues, values map[string][]string, decoded *core.V2Request) error {
 	if !d.HumaReads {
 		body, err := requestkit.DecodeUploadForm(d.BodyType, values)
 		decoded.Body = body
@@ -504,7 +504,7 @@ func (d *V2Decoder) readFields(values map[string][]string, decoded *core.V2Reque
 	if err != nil {
 		return err
 	}
-	read, err := d.keepBody(fields)
+	read, err := d.keepBody(path, fields)
 	if err != nil {
 		return err
 	}

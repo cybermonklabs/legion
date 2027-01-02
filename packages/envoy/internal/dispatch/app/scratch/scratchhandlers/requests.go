@@ -138,9 +138,7 @@ func swatchOf(callers routing.Callers, body scratchops.NewSwatch, file routing.U
 }
 
 func addDecal(_ context.Context, in *scratchops.AddDecalInput) (*scratchops.DecalOutput, error) {
-	swatch, err := swatchOf(&scratchops.AddSwatchInput{
-		Chain: in.Chain, Body: scratchops.NewSwatch{Name: in.Body.Name, Content: in.Body.Content}, File: in.File,
-	})
+	swatch, err := swatchOf(in.Callers(), scratchops.NewSwatch{Name: in.Body.Name, Content: in.Body.Content}, in.File)
 	if err != nil {
 		return nil, err
 	}
