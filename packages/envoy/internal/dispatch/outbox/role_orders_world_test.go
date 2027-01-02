@@ -558,6 +558,9 @@ func (w *orderWorld) begin(t *testing.T, o order) {
 		if o.reader == aFollows {
 			follows = append(follows, storetest.ThreadFollow{Root: root, Session: w.a, Follows: true})
 		}
+		if o == (order{reader: aFollows, copies: copiesLast, read: readsHolder, try: tryLost, then: thenStays, next: nextTry}) {
+			follows = follows[1:]
+		}
 		storetest.FollowThreads(t, w.database, follows...)
 		path, body = "/comments", map[string]any{"body": "For the role.", "reply_to": root, "mentions": []map[string]any{{"target": "role:" + w.role}}}
 	}
