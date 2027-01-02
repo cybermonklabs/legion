@@ -394,11 +394,12 @@ a slow first read delays neither the read nor the next read of another
 repository, and a slow second read does not hold the sweep. At start, while a
 repository fails its read and
 holds no completed read, the read at start tries again after waits that double
-up to five minutes, and it tries again sooner when a repository whose last read
-renewed its coverage is due again.
-One Dispatch process at a time holds the sweep's lease, and a process that the
-lease refuses tries again at the start of the next five-minute period. Each
-process keeps its own due times, so a process's sweep reads at once each
+from one second up to five minutes, and it tries again sooner when a repository
+whose last read renewed its coverage is due again.
+One Dispatch process at a time holds the sweep's lease. After the read at start, a process
+that the lease refuses tries again at the start of the next five-minute period; at start,
+while a repository holds no completed read, it tries again after the same doubling waits.
+Each process keeps its own due times, so a process's sweep reads at once each
 repository that the process has not read itself. Repositories of one owner
 share one GitHub App installation, which has one bulk GraphQL request in flight
 at a time for the sweeps of all Dispatch processes, so their reads take turns
@@ -407,10 +408,11 @@ comes to about 18 seconds in each minute; two repositories of one owner that
 read at the same time aim at about 36 seconds of each minute of that
 installation's bulk GraphQL time, and a long request can take more in one minute.
 A request waits at most 20 seconds for its turn, and a request that did not go to GitHub is not tried
-again: that read of the repository ends with the error `wait for installation <id>'s GraphQL slot`,
-and the repository is read again five minutes after that read began. Where three or more repositories
-of one owner read at the same time, or other bulk reads of that installation hold their turns long,
-a request can reach that limit.
+again: that read of the repository ends with the error `wait for installation <id>'s GraphQL slot`.
+The sweep then reads the repository again five minutes after that read began. At start, where the
+repository holds no completed read, the read at start tries again as after any other failed read,
+first after one second. Where three or more repositories of one owner read at the same time, or other
+bulk reads of that installation hold their turns long, a request can reach that limit.
 A read of one repository may run for 6m30s and 0.5 s more for each open pull
 request Dispatch holds of it. The count of those pull requests has its own
 limit of 10 seconds; where Dispatch cannot count them in that time, the read
