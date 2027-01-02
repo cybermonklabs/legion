@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -202,20 +203,37 @@ func readAttempts(path string) (map[uuid.UUID]*attempt, error) {
 
 // repinLeaves pins again the call leaf of every attempt that cloned, for a reaper that restarted:
 // a leaf that still exists may hold a call's processes, and only a pinned leaf is killed and read
-// by the drain. A leaf that is gone was retired empty, so there is nothing to pin.
+// by the drain. Only the leaf the cloned line named is pinned: the directory at the leaf's path
+// must carry that line's kernel id. A leaf that is gone, or replaced by a cgroup of another id,
+// was removed while unpopulated (attempt.leafGone says why that covers it), and nothing at its
+// name is pinned, so the drain never kills or reads a cgroup that is not this attempt's. A leaf
+// that cannot be read keeps why on the attempt, and callsEnded refuses to answer while it does.
 func repinLeaves(instance *Instance, held map[uuid.UUID]*attempt) {
 	if instance == nil {
 		return
 	}
 	for id, at := range held {
-		if !at.cloned {
+		if !at.cloned || at.leafID == 0 {
 			continue
 		}
 		path := filepath.Join(instance.Path(), callLeafPrefix+id.String())
-		if _, err := os.Stat(path); err != nil {
+		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+			at.leafGone = true
+			continue
+		} else if err != nil {
+			at.leafUnread = fmt.Errorf("reaper: read the leaf %s of attempt %s: %w", path, id, err)
 			continue
 		}
-		if leaf, err := Pin(path); err == nil {
+		leaf, err := Pin(path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			at.leafGone = true
+		case err != nil:
+			at.leafUnread = fmt.Errorf("reaper: pin the leaf %s of attempt %s: %w", path, id, err)
+		case leaf.KernelID != at.leafID:
+			_ = leaf.Close()
+			at.leafGone = true
+		default:
 			at.leaf = leaf
 		}
 	}

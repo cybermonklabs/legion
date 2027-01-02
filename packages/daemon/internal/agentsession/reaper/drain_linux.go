@@ -94,6 +94,12 @@ func (s *Supervisor) Sealed() bool {
 	return s.sealed
 }
 
+// errCallUnobservable is a drain that cannot read some call this generation cloned: a leaf a
+// restarted reaper could not read again, or a clone whose child was never named and whose leaf
+// is not held. Neither is an answer that the calls ended, and neither is a reading that they did
+// not: callsEnded says it could not see, and no observation is kept for it.
+var errCallUnobservable = errors.New("reaper: a call of this generation cannot be observed")
+
 // callsEnded is the normal path's evidence: admission is sealed, no launch is in flight, no child
 // this reaper started is still alive, no descendant of one remains, and every call leaf this
 // reaper holds reads empty. It says nothing about the instance as a whole, which still holds the
@@ -102,7 +108,9 @@ func (s *Supervisor) Sealed() bool {
 // It reads every leaf the reaper holds, whatever the attempt's state: a started call's, a failed
 // exec's that could not be retired, and one a restarted reaper pinned again from its journal. A
 // child is checked by pid only where one is recorded: a failed exec or an attempt whose started
-// line was lost names none, and its leaf is what covers it.
+// line was lost names none, and its leaf is what covers it. A clone covered by none of these —
+// no child named, no leaf held, no leaf the kernel removed, not a failed exec — and a leaf that
+// could not be read are errCallUnobservable, never an empty answer.
 func (s *Supervisor) callsEnded() (bool, error) {
 	s.leaves.RLock()
 	defer s.leaves.RUnlock()
@@ -113,7 +121,8 @@ func (s *Supervisor) callsEnded() (bool, error) {
 	}
 	var children []Child
 	var leaves []*Instance
-	for _, at := range s.attempts {
+	var unobservable []error
+	for id, at := range s.attempts {
 		// A launch past its durable clone mark whose Start has not returned may clone at any
 		// moment, into a leaf a kill already passed over, so nothing read now can cover it. The
 		// drain asks again once Start has returned and the child, if any, is in a leaf it kills.
@@ -121,6 +130,15 @@ func (s *Supervisor) callsEnded() (bool, error) {
 		if at.inFlight {
 			s.mu.Unlock()
 			return false, nil
+		}
+		if at.leafUnread != nil {
+			unobservable = append(unobservable, at.leafUnread)
+		}
+		// A failed exec's clone was reaped by Start before its exec could run anything, so it
+		// made no process that outlives it. Any other clone is covered only by its child, named
+		// so it can be checked, or by its leaf, held to be read or removed by the kernel.
+		if at.cloned && at.state != StateFailed && at.child.PID <= 0 && at.leaf == nil && at.flightLeaf == nil && !at.leafGone {
+			unobservable = append(unobservable, fmt.Errorf("attempt %s (%s) cloned, names no child, and holds no leaf to read", id, at.state))
 		}
 		if at.child.PID > 0 {
 			children = append(children, at.child)
@@ -132,6 +150,9 @@ func (s *Supervisor) callsEnded() (bool, error) {
 		}
 	}
 	s.mu.Unlock()
+	if len(unobservable) > 0 {
+		return false, fmt.Errorf("%w: %w", errCallUnobservable, errors.Join(unobservable...))
+	}
 
 	for _, child := range children {
 		// The child itself, by pid and start time, so a reused pid cannot read as this child.

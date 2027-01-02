@@ -1,6 +1,7 @@
 package reaper
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -119,13 +120,16 @@ func TestRecoveredAttemptsKeepTheirRules(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = second.Close() })
 	mark := filepath.Join(dir, "ran")
-	if _, err := second.Start(aborted, []string{"/bin/touch", mark}, dir); err == nil {
-		t.Fatal("a reconnecting executor started an aborted attempt")
+	// Each refusal must be the rule's own, not any failure: a start that failed for another reason
+	// (a program it could not open, a broken stream) would pass an err != nil check while the rule
+	// it checks was gone.
+	if _, err := second.Start(aborted, []string{"/bin/touch", mark}, dir); !errors.Is(err, ErrAborted) {
+		t.Fatalf("a reconnecting executor's start of an aborted attempt answered %v; want ErrAborted", err)
 	}
 	if _, err := os.Stat(mark); err == nil {
 		t.Fatal("an aborted attempt ran after a reconnect")
 	}
-	if _, err := second.Start(started, []string{"/bin/true"}, dir); err == nil {
-		t.Fatal("a reconnecting executor started a second child for one attempt")
+	if _, err := second.Start(started, []string{"/bin/true"}, dir); !errors.Is(err, ErrStarted) {
+		t.Fatalf("a reconnecting executor's second start of one attempt answered %v; want ErrStarted", err)
 	}
 }

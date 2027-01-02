@@ -184,6 +184,15 @@ type attempt struct {
 	// leaf is this call's own cgroup, which the tool was cloned into. The reaper is never in it,
 	// so ending it cannot end the reaper.
 	leaf *Instance
+	// leafGone says a restarted reaper found the leaf this attempt cloned into removed: nothing
+	// is at the leaf's path, or a cgroup with another kernel id is. Cgroup v2 removes a cgroup
+	// only while it is unpopulated, and it has no rename, so the leaf held no process when it
+	// went, and a cgroup later made at its name is another one, never read or killed as this
+	// attempt's. A leaf read empty is the same cover; this is that cover kept by the kernel.
+	leafGone bool
+	// leafUnread is why a restarted reaper could not read the leaf this attempt cloned into. An
+	// attempt whose leaf cannot be read is never covered: it may still hold the clone.
+	leafUnread error
 	// inFlight says the cloned mark is on disk and Start has not yet returned: the clone may be
 	// made at any moment, and no reading of the attempt can yet cover the process it makes. It is
 	// held in memory only. An attempt read back from the journal is never in flight, because the
