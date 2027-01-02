@@ -107,12 +107,14 @@ func exactReviewPull(head workflowstore.TaskPullHead, repositoryID, pullID int64
 		*head.InRepository && head.RepositoryID == repositoryID && head.PullRequestID == pullID
 }
 
+func queueReviewPending(batch *store.WriteBatch, repo string, number int, pending *bool) {
+	batch.Queue("read whether a GitHub review waits for its issue event", `select exists (select from github_review_intake
+		where repo = lower($1) and number = $2 and event_id is null)`, repo, number).QueryRow(func(row pgx.Row) error {
+		return row.Scan(pending)
+	})
+}
+
 func appendReadyReviews(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, lockedHead *workflowstore.TaskPullHead) ([]model.Event, error) {
-	var pending bool
-	if err := tx.QueryRow(ctx, `select exists (select from github_review_intake
-		where repo = lower($1) and number = $2 and event_id is null)`, repo, number).Scan(&pending); err != nil || !pending {
-		return nil, err
-	}
 	var head workflowstore.TaskPullHead
 	if lockedHead != nil {
 		head = *lockedHead
