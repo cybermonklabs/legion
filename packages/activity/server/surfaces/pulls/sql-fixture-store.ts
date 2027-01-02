@@ -280,7 +280,6 @@ function relations(rows: StoreRows): Record<string, string> {
 
 const emitted = new Set<string>([
   queries.credits,
-  queries.newest,
   queries.newestListed,
   queries.changed,
   ...Object.values(queries.partition),

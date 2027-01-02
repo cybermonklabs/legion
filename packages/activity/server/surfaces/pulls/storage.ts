@@ -501,48 +501,35 @@ export function pullsStep(
   ) {
     const newest = new Map<string, number | null>();
     const params = { observedAt: scope.observedAt, from: scope.from };
-    if (!update) {
-      for await (const row of read("newest", queries.newest, params, decode.newest, signal)) {
+    const stale: string[] = [];
+    for (const key of credited.keys()) {
+      const value = update?.kept.get(key);
+      if (value === undefined || update?.changed.has(key)) stale.push(key);
+      else newest.set(key, value);
+    }
+    for (let start = 0; start < stale.length; start += pullsPerRead) {
+      const batch = stale.slice(start, start + pullsPerRead);
+      const part = batch.map(keyParts);
+      const remaining = new Set(batch);
+      const bindings = {
+        ...params,
+        repos: part.map(({ repo }) => repo),
+        numbers: part.map(({ number }) => number),
+      };
+      for await (const row of read(
+        "newest",
+        queries.newestListed,
+        bindings,
+        decode.newest,
+        signal
+      )) {
         const key = pullKey(row.repo, row.number);
-        if (newest.has(key))
-          throw new Error("The activity store returned a duplicate Pulls newest receipt.");
+        if (!remaining.delete(key))
+          throw new Error("The activity store returned an unexpected keyed Pulls newest receipt.");
         newest.set(key, row.newest);
       }
-    } else {
-      const stale: string[] = [];
-      for (const key of credited.keys()) {
-        const value = update.kept.get(key);
-        if (value === undefined || update.changed.has(key)) stale.push(key);
-        else newest.set(key, value);
-      }
-      for (let start = 0; start < stale.length; start += pullsPerRead) {
-        const batch = stale.slice(start, start + pullsPerRead);
-        const part = batch.map(keyParts);
-        const remaining = new Set(batch);
-        const bindings = {
-          ...params,
-          repos: part.map(({ repo }) => repo),
-          numbers: part.map(({ number }) => number),
-        };
-        for await (const row of read(
-          "newest",
-          queries.newestListed,
-          bindings,
-          decode.newest,
-          signal
-        )) {
-          const key = pullKey(row.repo, row.number);
-          if (!remaining.delete(key))
-            throw new Error(
-              "The activity store returned an unexpected keyed Pulls newest receipt."
-            );
-          newest.set(key, row.newest);
-        }
-        if (remaining.size > 0)
-          throw new Error(
-            "The activity store returned an incomplete keyed Pulls newest receipt map."
-          );
-      }
+      if (remaining.size > 0)
+        throw new Error("The activity store returned an incomplete keyed Pulls newest receipt map.");
     }
     requireNewestKeys(newest, credited);
     return newest;

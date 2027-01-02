@@ -715,11 +715,10 @@ describe("the surface step contract", () => {
       return states(state)(sql, params);
     };
     await publishSteps(logged, storageSequences["a failed refresh"], () => undefined);
-    expect(reads).toContain("history: pulls:newest");
+    expect(reads).toContain("history: pulls:newest-listed");
     const after = reads.filter((read) => read.startsWith("new receipt: "));
     expect(after).toContain("new receipt: selected GitHub repository names");
     expect(after).toContain("new receipt: pulls:newest-listed");
-    expect(after).not.toContain("new receipt: pulls:newest");
   });
 
   test("a refresh re-reads the day loaded longest ago, so a receipt the store showed too late for its refresh is repaired", async () => {
@@ -1352,7 +1351,7 @@ describe("a history part's write", () => {
           terminal: null,
           terminalAt: null,
         })),
-        [queries.newest]: credited.map((number) => ({ repo, number, newest: received })),
+        [queries.newestListed]: credited.map((number) => ({ repo, number, newest: received })),
         [queries.listed.github]: github,
         [queries.listed.runs]: runs,
         [queries.listed.checks]: [],
