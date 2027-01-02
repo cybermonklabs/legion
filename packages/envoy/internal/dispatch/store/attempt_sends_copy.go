@@ -44,7 +44,7 @@ var (
 					and ((d.send_ended_envelopes -> k.envelope_id -> 'forward_unconfirmed') is null
 						or k.forward_unconfirmed and not (d.send_ended_envelopes -> k.envelope_id ->> 'forward_unconfirmed')::boolean))`,
 		write: `update public.comment_deliveries d
-			set send_ended_envelopes = coalesce(d.send_ended_envelopes, '{}') || ended.copies
+			set send_ended_envelopes = ended.copies
 			from (
 				select own.comment_id, own.target, own.attempt, jsonb_object_agg(notice.envelope_id,
 					coalesce(own.send_ended_envelopes -> notice.envelope_id, '{}') || jsonb_build_object('forward_unconfirmed', notice.unconfirmed
