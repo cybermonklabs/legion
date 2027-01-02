@@ -175,6 +175,49 @@ test("an external claim plan write refreshes an open Plan tab", async () => {
   });
 });
 
+test("a claim step event updates the live Plan with its saved state and time", async () => {
+  await onFakeClock(async () => {
+    const ended = "2027-01-02T04:58:45Z";
+    const task = {
+      claim_plan: { id: "d1143036-08ea-4c92-9882-94cc688fda8f", version: 1 },
+      document: null,
+      needs: [],
+      planned: [{ name: "tester", state: "not started" as const, step: 1 }],
+      steps: [],
+      task: "prepare",
+    };
+    const step = {
+      step: 1,
+      name: "tester",
+      state: "done" as const,
+      started_at: null,
+      ended_at: ended,
+    };
+    let answer: IssueSteps = { issue: "CORE-1", tasks: [task] };
+    const tab = renderLiveTab(() => answer);
+    try {
+      await tick(301_000, 1_000);
+      const plan = () => within(screen.getByRole("region", { name: "Claim plan" }));
+      expect(plan().getByText("not started")).toBeInTheDocument();
+      answer = { issue: "CORE-1", tasks: [{ ...task, claim_steps: [step] }] };
+      tab.deliver({
+        ...released,
+        actor: { id: "ordinary-holder", kind: "session" },
+        payload: { task: "prepare", step, unfinished_needs: [] },
+        type: "issue.claim_step_changed",
+      });
+      await tick(0);
+      expect(plan().getByText("done")).toBeInTheDocument();
+      expect(plan().queryByText("not started")).toBeNull();
+      expect(plan().queryByText(/Started/u)).toBeNull();
+      const times = screen.getByRole("region", { name: "Claim plan" }).querySelectorAll("time");
+      expect([...times].map((time) => time.dateTime)).toEqual([ended]);
+    } finally {
+      tab.restore();
+    }
+  });
+});
+
 test("the Plan shows claim dependencies beside the outline and keeps earlier runs in history", async () => {
   await onFakeClock(async () => {
     const claim_plan = { id: "d1143036-08ea-4c92-9882-94cc688fda8f", version: 1 };
