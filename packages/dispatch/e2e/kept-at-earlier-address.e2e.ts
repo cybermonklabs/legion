@@ -21,7 +21,8 @@ import {
   resolveComment,
 } from "./api";
 import { barAction, composer, documentEditor, selectEditorText } from "./editor";
-import { keptAgentSend, keptWrites, plantKept } from "./keyed-writes";
+import { keptAgentSend, plantKept } from "./kept-sends";
+import { keptWrites } from "./keyed-writes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, type Request, test } from "./test";
