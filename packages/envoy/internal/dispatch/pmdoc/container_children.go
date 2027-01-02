@@ -3,7 +3,6 @@ package pmdoc
 import (
 	"slices"
 	"sort"
-	"strings"
 )
 
 func childrenToRead(before, after *Node) (old, next []int, ok bool) {
@@ -13,18 +12,19 @@ func childrenToRead(before, after *Node) (old, next []int, ok bool) {
 	if _, typed := typedBlock(after.Type); !typed {
 		return nil, nil, false
 	}
-	if opensWithAParagraph(after.Type) && (leavesOutItsFirst(before.Children) || leavesOutItsFirst(after.Children)) {
+	if opensWithAParagraph(after.Type) && (leavesOutItsFirst(before) || leavesOutItsFirst(after)) {
 		return nil, nil, false
 	}
-	changed := changedStretches(keptInOrder(before.Children, after.Children))
-	for _, window := range withNeighbours(changed, len(after.Children), func(child int) bool { return writtenClass(after.Children[child]) == 0 }) {
+	last := changedWindow{blockSpan{len(before.Children), len(before.Children)}, blockSpan{len(after.Children), len(after.Children)}}
+	changed := append(changedStretches(keptInOrder(before.Children, after.Children, (*Node).EqualWithBlockIDs)), last)
+	windows := withNeighbours(changed, len(after.Children), func(child int) bool { return writtenClass(after.Children[child]) == 0 })
+	if windows[0].next.first > 0 {
+		old, next = []int{0}, []int{0}
+	}
+	for _, window := range windows {
 		old, next = appendSpan(old, window.old), appendSpan(next, window.next)
 	}
-	return withEnds(old, before.Children), withEnds(next, after.Children), true
-}
-
-func leavesOutItsFirst(children []*Node) bool {
-	return len(children) > 1 && writtenClass(children[0]) == blockEmptyParagraph
+	return old, next, true
 }
 
 func changedStretches(was, now []bool) (changed []changedWindow) {
@@ -54,77 +54,60 @@ func appendSpan(children []int, span blockSpan) []int {
 	return children
 }
 
-func withEnds(read []int, children []*Node) []int {
-	if len(read) == 0 || read[0] > 0 {
-		read = slices.Insert(read, 0, 0)
+func (r *NodeReads) changedChildren(before, after *Node) (was, now *Node, ok bool) {
+	old, next, ok := childrenToRead(before, after)
+	if !ok || len(next) == len(after.Children) {
+		return nil, nil, false
 	}
-	first, unread := len(children)-1, read[len(read)-1]+1
-	for first > unread && writtenClass(children[first]) != 0 {
-		first--
+	for child, read := 0, next; child < len(after.Children); child++ {
+		if len(read) > 0 && read[0] == child {
+			read = read[1:]
+		} else if r.holdsAny(after.Children[child], holdsPadding, r.padsOrRefuses) {
+			return nil, nil, false
+		}
 	}
-	return appendSpan(read, blockSpan{max(first, unread), len(children)})
+	was, now = blockOfParts(before, old), blockOfParts(after, next)
+	return was, now, r.sharesFence(after, before, was, now)
 }
 
-func containerOfChildren(container *Node, children []int) *Node {
-	small := *container
-	small.Children = make([]*Node, len(children))
-	for index, child := range children {
-		small.Children[index] = container.Children[child]
-	}
-	return &small
+func (r *NodeReads) padsOrRefuses(node *Node) bool {
+	return node.Type == "frontmatter" || node.Type == "table" && !plainTable(node, r)
 }
 
-func sharesFence(blocks ...*Node) bool {
+func (r *NodeReads) sharesFence(blocks ...*Node) bool {
 	if blocks[0].Type == "table" {
 		return true
 	}
-	fence := typedFence(blocks[0], 0)
-	return !slices.ContainsFunc(blocks[1:], func(block *Node) bool { return typedFence(block, 0) != fence })
+	fence := r.fence(blocks[0])
+	return !slices.ContainsFunc(blocks[1:], func(block *Node) bool { return r.fence(block) != fence })
 }
 
-type textSpan struct{ from, to int }
+func (r *NodeReads) fence(container *Node) int {
+	colons := 0
+	for _, child := range container.Children {
+		colons = max(colons, r.of(child, readColons, func(kept *nodeRead) {
+			countTreeWork(1)
+			kept.colons = closingColonsIn(child, 0)
+		}).colons)
+	}
+	return fenceAbove(colons)
+}
 
-func (d laidOut) childSpans(block int) []textSpan {
-	from, to := d.layout.start(block), int(d.layout.ends[block])
-	children := d.tree.Children[block].Children
-	spans := make([]textSpan, 0, len(children))
-	end := from
+func (d laidOut) childEnds(from, to int, children []*Node) []int {
+	ends := make([]int, 0, len(children))
 	for at := 1 + sort.Search(len(d.offsets), func(index int) bool { return d.offsets[index].From >= from }); at < len(d.offsets) && d.offsets[at].From < to; at++ {
 		offset := d.offsets[at]
-		if len(spans) > 0 && offset.From <= end {
+		if last := len(ends) - 1; last >= 0 && offset.From <= ends[last] {
 			continue
 		}
-		if len(spans) == len(children) || offset.ID != children[len(spans)].ID() {
+		if len(ends) == len(children) || offset.ID != children[len(ends)].ID() {
 			return nil
 		}
-		spans, end = append(spans, textSpan{offset.From, offset.To}), offset.To
+		ends = append(ends, offset.To)
 	}
-	if len(spans) != len(children) {
+	if len(ends) == 0 || len(ends) != len(children) {
 		return nil
 	}
-	return spans
-}
-
-func (d laidOut) ofChildren(block int, children []int) (part cutBlock, same []string, ok bool) {
-	spans := d.childSpans(block)
-	if spans == nil {
-		return cutBlock{}, nil, false
-	}
-	opening := d.markdown[d.layout.start(block):spans[0].from]
-	end := d.markdown[spans[len(spans)-1].to:d.layout.ends[block]]
-	same = []string{opening[:len(opening)-len(strings.TrimLeft(opening, ":"))], end}
-	part = cutBlock{doc: containerOfChildren(d.tree.Children[block], children), pieces: []string{opening}}
-	for index, child := range children {
-		if index > 0 {
-			previous := children[index-1]
-			between := d.markdown[spans[previous].to:spans[child].from]
-			if child > previous+1 {
-				same, between = append(same, between), "\n\n"
-			}
-			part.pieces = append(part.pieces, between)
-		}
-		part.pieces = append(part.pieces, d.markdown[spans[child].from:spans[child].to])
-	}
-	part.pieces = append(part.pieces, end)
-	return part, same, true
+	ends[len(ends)-1] = to
+	return ends
 }

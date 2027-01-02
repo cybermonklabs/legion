@@ -25,7 +25,7 @@ func (s storedReading) misread() misread {
 // says nothing where the text does not read back as doc.
 func ReadWhole(doc *Node, markdown string) TextReading {
 	read, err := readKept(doc, markdown, nil)
-	if err != nil || readDifference(asWritten(doc), read.Tree, skip{}) != "" {
+	if err != nil || !readsAlike(asWritten(doc), read.Tree, skip{}) {
 		return TextReading{}
 	}
 	return read.reading

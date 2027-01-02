@@ -26,10 +26,10 @@ type PieceForm struct {
 
 // PieceReading is what ReadPiece reads in a piece. Starts holds the byte of the given Markdown where
 // each of Blocks starts, or -1 for a block that no byte stands for. Open says that the last construct
-// is not closed in the piece, and Links that the piece held a link definition. Open is false for a text
-// that is nested too deep to read. Elements, Nodes and Cells are what the size limits count. Broken
-// lists each typed block whose content breaks the rule of its type, also where the piece is refused for
-// it.
+// is not closed in the piece, and Links that the piece held a link definition. In a text that is nested
+// too deep to read, only front matter is Open. Elements, Nodes and Cells are what the size limits count.
+// Broken lists each typed block whose content breaks the rule of its type, also where the piece is
+// refused for it.
 //
 // A refused piece that Dispatch stored keeps the blocks that can be read without the refused ones,
 // so that a caller can count the tasks of a document that the schema refuses. Each link that names a

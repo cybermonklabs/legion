@@ -62,14 +62,6 @@ func BrokenContentError(name, id, rule, broke string) error {
 	return contentRuleError(name, BlockContentRule(rule))
 }
 
-func isWritten(node *Node, index int) bool {
-	child := node.Children[index]
-	if len(node.Children) == 1 || child.Type != "paragraph" || len(child.Children) != 0 {
-		return true
-	}
-	return index == 0 && node.Children[1].Type != "paragraph" && (node.Type == "list_item" || opensWithAParagraph(node.Type))
-}
-
 // ReadBackOf is what ParseWritten answers of an upload that d renders, where who wrote d has proved
 // that its text reads back. No node of d stands in it.
 func (d *RenderedDocument) ReadBackOf() WrittenReadBack {
