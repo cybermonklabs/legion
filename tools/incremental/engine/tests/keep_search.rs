@@ -369,6 +369,24 @@ impl State {
         self.spec(unit).is_some_and(|spec| spec.words.iter().any(is_one))
     }
 
+    /// Whether a unit that this one needs or reads, at any depth, reads what was left ([`State::reads_what_was_left`]).
+    fn reads_from_left(&self, root: &Path, unit: &str) -> bool {
+        let (mut todo, mut seen) = (vec![unit.to_owned()], BTreeSet::new());
+        while let Some(name) = todo.pop() {
+            let Some(spec) = self.spec(&name).filter(|_| seen.insert(name.clone())) else { continue };
+            if name != unit && self.reads_what_was_left(root, &name) {
+                return true;
+            }
+            let read = |word: &String| word.split_once(":out:").map(|(_, of)| of.to_owned());
+            todo.extend(
+                spec.words
+                    .iter()
+                    .filter_map(|word| word.strip_prefix("needs:").map(str::to_owned).or_else(|| read(word))),
+            );
+        }
+        false
+    }
+
     /// Whether a unit reads the output of another.
     fn reads_output(&self, unit: &str, of: &str) -> bool {
         self.spec(unit).is_some_and(|spec| spec.words.iter().any(|word| word.ends_with(&format!(":out:{of}"))))
@@ -1063,15 +1081,17 @@ impl Search {
         Ok(())
     }
 
-    /// Whether the unit is as running it now gives (`pipeline-plugin expect`), where a build from nothing gives otherwise as
-    /// it reads an old output: that of a unit that it does not need ([`State::reads_unneeded`]), and that this run or status
-    /// says nothing good of, as nobody asked for it. Where all units are settled no output is an old one. Counts each such
-    /// unit.
+    /// Whether the unit is as running it now gives (`pipeline-plugin expect`), where a build from nothing gives otherwise: as
+    /// it reads an old output, that of a unit that it does not need ([`State::reads_unneeded`]), and that this run or status
+    /// says nothing good of, as nobody asked for it, where all units are settled no output is an old one; or as it reads the
+    /// output of a unit that read what was left ([`State::reads_from_left`]), which runs in each run and is the same then.
+    /// Counts each such unit.
     fn as_now(&mut self, said: &Said, unit: &str, now: &String) -> Result<bool, String> {
         let is_settled = |of: &String| {
             said.units.get(of).is_some_and(|word| ["ran", "kept", "restored", "holds"].contains(&word.as_str()))
         };
-        if self.state.reads_unneeded(unit).iter().all(is_settled) {
+        let reads_from_left = self.state.reads_from_left(&self.root(), unit);
+        if self.state.reads_unneeded(unit).iter().all(is_settled) && !reads_from_left {
             return Ok(false);
         }
         let same = self.state.expect(&self.root())?.get(unit) == Some(now);
@@ -1252,8 +1272,10 @@ impl Search {
             let missed: Vec<String> = missed.map(|unit| format!("{unit} {}", said(unit))).collect();
             if !missed.is_empty() {
                 return Err(format!(
-                    "LATER: a run that ended well said that the next run starts {first:?}, and that run says {}\n{}",
+                    "LATER: a run that ended well said that the next run starts {first:?}, and that run says {}\nthe first \
+                     said on standard error:\n{}\nand the next:\n{}",
                     missed.join(", "),
+                    ran.errors,
                     next.errors
                 ));
             }
