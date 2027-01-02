@@ -42,7 +42,7 @@ func IssueStepsByWriter(ctx context.Context, q store.Queryer, issue string, visi
 		}
 	}
 	return withAttempts(slices.DeleteFunc(steps, func(step Step) bool {
-		return !visible(step.MadeBy)
+		return !visible(step.MadeBy) || step.Result == ResultFailed
 	})), nil
 }
 
