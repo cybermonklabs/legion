@@ -70,5 +70,5 @@ var ServerStoreBodyDisplayTreesForTest = func(s *server, ctx context.Context, su
 var ServerStoreEventDisplayTreesForTest = (*server).StoreEventDisplayTrees
 
 var ServerVerificationDocumentOfReadForTest = func(s *server, ctx context.Context, issueKey string) (model.Artifact, bool, core.RepositoryAnswer, error) {
-	return checkkit.Of(s.Server).VerificationDocumentOfRead(ctx, issueKey)
+	return checkkit.Of(s.Server).VerificationDocumentOfRead(ctx, s.Deps.Store.Pool, issueKey)
 }

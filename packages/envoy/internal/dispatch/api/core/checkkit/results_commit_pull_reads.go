@@ -19,6 +19,7 @@ func (c *ComparisonReader) discover(ctx context.Context, repo, sha, issue string
 	if c.answeredElsewhereHolds(repo, sha) {
 		return commitDiscovery{}
 	}
+	c.storedHeads = nil
 	now := Of(c.server).ResultsNow()
 	if !c.ReadOnly && c.server.CommitPulls.Claim(repo, sha, now) {
 		c.server.Hooks.AfterResultsClaim(ctx, repo, sha)

@@ -359,7 +359,9 @@ func CheckBlocksOf(ctx context.Context, q core.Queryer, documents docs.API, arti
 func CheckBlocksAt(ctx context.Context, q core.Queryer, documents docs.API, artifact model.Artifact, approved int, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
 	var checks []displaymodel.CheckBlock
 	var err error
-	if approved == 0 {
+	if approved == 0 && documents == nil {
+		err = errVerificationMoved
+	} else if approved == 0 {
 		checks, err = LiveCheckBlocks(ctx, q, documents, artifact.ID, trees)
 	} else {
 		checks, err = ApprovedCheckBlocks(ctx, q, artifact.ID, approved, "", trees)

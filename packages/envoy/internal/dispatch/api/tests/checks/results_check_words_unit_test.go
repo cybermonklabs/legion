@@ -8,9 +8,11 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestCheckBlockIgnoresOnlyTheBranchesAttribute(t *testing.T) {
@@ -52,36 +54,50 @@ func TestAHistoricalCheckTextReadErrorDoesNotBecomeAComparison(t *testing.T) {
 }
 
 type checkWordsQueryer struct {
+	store.Queryer
 	historicalError error
 }
 
-func (*checkWordsQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
-	return nil, errors.New("unexpected row-set query")
-}
-
-func (q *checkWordsQueryer) QueryRow(_ context.Context, _ string, args ...any) pgx.Row {
-	version := args[2].(int)
-	return checkWordsRow(func(dest ...any) error {
-		const body = "\nThe server builds.\n:::"
-		var text string
-		switch version {
-		case 1:
-			if q.historicalError != nil {
-				return q.historicalError
-			}
-			text = `:::check{#k1 run="go test ./..."}` + body
-		case 2:
-			text = `:::check{#k1 run="go test ./..." branches="work"}` + body
-		default:
-			return errors.New("unexpected check version")
+func (q *checkWordsQueryer) Query(_ context.Context, _ string, args ...any) (pgx.Rows, error) {
+	const body = "\nThe server builds.\n:::"
+	blocks, versions := args[1].([]string), args[2].([]int32)
+	if len(blocks) != 1 || len(versions) != 1 {
+		return nil, errors.New("unexpected number of check versions")
+	}
+	rows := &checkWordsRows{block: blocks[0], version: int(versions[0])}
+	switch rows.version {
+	case 1:
+		if q.historicalError != nil {
+			return nil, q.historicalError
 		}
-		*dest[0].(*string) = text
-		return nil
-	})
+		rows.text = `:::check{#k1 run="go test ./..."}` + body
+	case 2:
+		rows.text = `:::check{#k1 run="go test ./..." branches="work"}` + body
+	default:
+		return nil, errors.New("unexpected check version")
+	}
+	return rows, nil
 }
 
-type checkWordsRow func(...any) error
+type checkWordsRows struct {
+	pgx.Rows
+	block   string
+	version int
+	text    string
+	read    bool
+}
 
-func (r checkWordsRow) Scan(dest ...any) error {
-	return r(dest...)
+func (*checkWordsRows) Close()                        {}
+func (*checkWordsRows) Err() error                    { return nil }
+func (*checkWordsRows) CommandTag() pgconn.CommandTag { return pgconn.CommandTag{} }
+
+func (r *checkWordsRows) Next() bool {
+	first := !r.read
+	r.read = true
+	return first
+}
+
+func (r *checkWordsRows) Scan(into ...any) error {
+	*into[0].(*string), *into[1].(*int), *into[2].(*string) = r.block, r.version, r.text
+	return nil
 }

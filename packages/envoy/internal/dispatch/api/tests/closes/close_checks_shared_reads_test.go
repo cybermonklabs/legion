@@ -38,7 +38,7 @@ type branchCommitConfirmations struct {
 func (c *branchCommitConfirmations) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if conn.PgConn().TxStatus() == 'T' && strings.Contains(data.SQL, "select on_branch, checked_at from branch_commits") {
 		c.mu.Lock()
-		c.confirmed = append(c.confirmed, data.Args[2].(string))
+		c.confirmed = append(c.confirmed, data.Args[2].([]string)...)
 		c.mu.Unlock()
 	}
 	return ctx
