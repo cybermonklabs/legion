@@ -124,6 +124,7 @@ const sockets = new Set<WebSocket>()
 let model: Server<undefined> | undefined
 let envoy: EnvoyStack | undefined
 let dispatch: DispatchStack | undefined
+let dispatchStart: Promise<DispatchStack> | undefined
 let bus: NatsConnection | undefined
 let client: ReturnType<typeof createEnvoyClient>
 let market = ""
@@ -371,9 +372,7 @@ interface Home {
 }
 
 async function makeHome(label: string, binary: string, trustProject: boolean): Promise<Home> {
-  if (envoy === undefined || dispatch === undefined || model === undefined) {
-    throw new Error("verification stacks have not started")
-  }
+  if (model === undefined) throw new Error("the model server has not started")
   const base = join(work, label)
   const home = join(base, "home")
   const codexHome = codexHomeIn(base)
@@ -406,14 +405,6 @@ async function makeHome(label: string, binary: string, trustProject: boolean): P
       "",
     ].join("\n"),
   )
-  writeFileSync(
-    join(config, "envoy.json"),
-    JSON.stringify({
-      envoy: { enabled: true, url: envoy.envoyUrl, natsUrls: [envoy.natsUrl] },
-      dispatch: { enabled: true, serverUrl: dispatch.url, token: dispatch.token },
-    }),
-    { mode: 0o600 },
-  )
   const fixtures: Home = {
     codex: binary,
     cwd,
@@ -437,6 +428,20 @@ async function makeHome(label: string, binary: string, trustProject: boolean): P
   await checked([binary, "plugin", "marketplace", "add", market], fixtures)
   await checked([binary, "plugin", "add", "codex-envoy@legion-test"], fixtures)
   return fixtures
+}
+
+async function connectHome(home: Home) {
+  dispatch = await dispatchStart
+  if (envoy === undefined || dispatch === undefined)
+    throw new Error("verification stacks have not started")
+  writeFileSync(
+    join(home.env["XDG_CONFIG_HOME"] ?? "", "legion", "envoy.json"),
+    JSON.stringify({
+      envoy: { enabled: true, url: envoy.envoyUrl, natsUrls: [envoy.natsUrl] },
+      dispatch: { enabled: true, serverUrl: dispatch.url, token: dispatch.token },
+    }),
+    { mode: 0o600 },
+  )
 }
 
 interface RpcMessage {
@@ -1222,7 +1227,8 @@ async function resumeFromCli(home: Home, id: string, prompt: string) {
 async function viaDaemon<T>(body: (home: Home) => Promise<T>, label = "daemon") {
   if (codex === undefined) throw new Error("set LEGION_TEST_CODEX_SHARED_BINARY")
   const home = await makeHome(label, codex, true)
-  await daemon(home)
+  const starts = await Promise.allSettled([daemon(home), connectHome(home)])
+  for (const start of starts) if (start.status === "rejected") throw start.reason
   return body(home)
 }
 
@@ -1233,13 +1239,16 @@ async function setup() {
   if (oldCodex) oldCodexVersion = (await checked([oldCodex, "--version"])).trim()
   sharedMcp = ["codex-cli 0.172.0", "codex-cli 0.173.0", "codex-cli 0.174.0"].includes(codexVersion)
   legacyCli = codexVersion === "codex-cli 0.164.0"
-  try {
-    envoy = await startEnvoyStack({ work: envoyWork })
-    dispatch = await startDispatchStack({ work: dispatchWork, env: { ENVOY_URL: envoy.envoyUrl } })
-  } catch (error) {
+  const setupFailed = (error: unknown) => {
     console.error("CODEX_SHARED_SETUP_FAILED")
     throw error
   }
+  envoy = await startEnvoyStack({ work: envoyWork }).catch(setupFailed)
+  dispatchStart = startDispatchStack({
+    work: dispatchWork,
+    env: { ENVOY_URL: envoy.envoyUrl },
+  }).catch(setupFailed)
+  void dispatchStart.catch(() => undefined)
   client = createEnvoyClient({ baseUrl: envoy.envoyUrl, fetch })
   const nats = await connect({ servers: [envoy.natsUrl], name: peer })
   bus = nats
@@ -2391,6 +2400,7 @@ async function openedAndReached(
 scenario("terminals", async () => {
   if (codex === undefined) throw new Error("set LEGION_TEST_CODEX_SHARED_BINARY")
   const home = await makeHome("terminal", codex, false)
+  await connectHome(home)
   const rows = [
     { label: "plain-a", args: [], agents: false },
     { label: "plain-b", args: [], agents: false },
@@ -2410,6 +2420,7 @@ scenario("terminals", async () => {
 scenario("terminals-embedded", async () => {
   if (codex === undefined) throw new Error("set LEGION_TEST_CODEX_SHARED_BINARY")
   const home = await makeHome("embedded", codex, false)
+  await connectHome(home)
   const args = ["agents", "--no-daemon"]
   if (legacyCli) {
     const result = await command([home.codex, ...args], home)
@@ -2449,6 +2460,7 @@ scenario("own-process", async () => {
     console.log(`${label} runs ${version}`)
     const exec = label === "exec"
     const home = await makeHome(label, binary, true)
+    await connectHome(home)
     const prompt = marker(label)
     const started = toolStarted(home, prompt, 4, true)
     const before = launches().length
@@ -2588,7 +2600,9 @@ describe("the Envoy plugin on a real Codex app server", () => {
       )
       await step("the model server's stop", () => model?.stop(true))
       await step("the verification peer's NATS close", () => bus?.close())
-      await step("the Dispatch stack's stop", () => dispatch?.stop())
+      await step("the Dispatch stack's stop", async () =>
+        (await dispatchStart?.catch(() => undefined))?.stop(),
+      )
       await step("the Envoy stack's stop", () => envoy?.stop())
       if (failures.length > 0) throw new AggregateError(failures, "native process cleanup failed")
     }, 60_000)
