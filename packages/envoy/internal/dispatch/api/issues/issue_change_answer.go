@@ -59,7 +59,7 @@ func (s *Server) withClosePart(ctx context.Context, key string, answer []byte, b
 		return nil, err
 	}
 	end := bytes.LastIndexByte(answer, '}')
-	return slices.Concat(answer[:end], []byte(`,"`+closeMember+`":`), encoded, answer[end:]), nil
+	return slices.Concat(answer[:end], []byte(`,"`+closeMember+`":`), encoded, []byte("}")), nil
 }
 
 func (s *Server) statusChangeAnswer(ctx context.Context, answer core.StatusChangeAnswer, body any) StatusChangeAnswer {
