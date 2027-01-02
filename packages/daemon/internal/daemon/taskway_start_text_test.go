@@ -871,7 +871,7 @@ func (r *commandArchitect) taskLeavesAcceptance() {
 	r.t.Helper()
 	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.MoveTask(ctx, tx, storedTaskID(r.t, tx, r.records, r.root.Key, r.root.Generation, "a"),
-			record.TaskPlace{Kind: record.PlaceStep, Position: 4}, record.TaskRunning)
+			record.TaskPlace{Kind: record.PlaceStep, Position: 3}, record.TaskRunning)
 	})
 }
 

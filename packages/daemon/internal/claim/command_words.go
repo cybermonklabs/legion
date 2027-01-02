@@ -42,7 +42,7 @@ var commandWords = []commandWord{
 	matching("sign (\\S+) off with `sign_off`; its task has no step before the acceptance to move it back to",
 		acceptanceReport+"; its task has no step before the acceptance to move it back to"),
 	matching("sign (\\S+) off with `sign_off`, or call `request_backward_move` to move it back to [^.]*?(, with a reason|\\.)",
-		acceptanceReport+": `pass`, or `fail` with the input tasks that need repair in `failed_tasks`${2}"),
+		"sign ${1} off with `sign_off`, or `request_backward_move` to move it back to planning: `pass`, or `fail` with the input tasks that need repair in `failed_tasks`${2}"),
 	same("if your work is stale, call `request_backward_move` with a reason",
 		"if your work is stale, tell the architect's role with Envoy, with a reason"),
 	same("request_backward_move and sign_off on it are refused", "a move back and an acceptance of it are refused"),
