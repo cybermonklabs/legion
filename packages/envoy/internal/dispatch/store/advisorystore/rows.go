@@ -156,7 +156,7 @@ var Rows = []*Row{
 	&SessionMoves, &CILaneControls, &CILoss, &GitHubSendAllowances, &MergeWindowBase, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &MigrationRun, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
 	&IssueCreateExternal, &RecipientsCatchUp,
-	&KeyFillBatchTurn, &SessionFirstUse, &SearchUpkeepRecount, &LegionFenceActivation, &LegionFenceGate,
+	&KeyFillBatchTurn, &SessionFirstUse, &SearchUpkeepRecount, &LegionFenceGate,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.
@@ -171,7 +171,6 @@ var SQLFunctions = map[string][]*Row{
 	"finish_qualified_need_activation":         {&DeploymentIssueDependencies},
 	"going_copies_lock":                        {&CommandBarItem},
 	"going_request_sources_row_security_stamp": {&SessionFirstUse},
-	"legion_fence_activation":                  {&LegionFenceActivation},
 	"meaning_vectors_delete_copies":            {&MeaningVectorsOwner},
 	"meaning_vectors_embedding_clear_stmt":     {&MeaningVectorsOwner},
 	"meaning_vectors_embedding_delete_stmt":    {&MeaningVectorsOwner},

@@ -181,7 +181,6 @@ var Order = []string{
 	BuildAnnounce.Name,
 	MeaningVectorsOwner.Name,
 	SearchCoverageIssue.Name,
-	LegionFenceActivation.Name,
 	LegionFenceGate.Name,
 	PriorityMembers.Name,
 	CommandBarItem.Name,
