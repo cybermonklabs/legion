@@ -1208,6 +1208,12 @@ under `/assets/` for a file that this build does not have writes one, under the 
 when Dispatch looks for the file among those of other builds.
 A read of a script's source map writes one under the route `/assets/{chunk}.js.map`.
 
+`envoy_dispatch_http_server_errors_total` counts the answers that this histogram holds under `5xx`, with the same `method` and `route`.
+Read this counter to see which routes answer with a server error.
+Each route starts at 0 when the server opens its routes, before its first error.
+A monitoring system does not show the first value of a series that did not start at 0, so a series that appears only at its first event reads at least one too low.
+It also misses an error that a server answers between the moment it opens its routes and the next reading of its metrics, so after a release look in the server's log for the errors of that time.
+
 `envoy_dispatch_priorities_request_duration_seconds` times each priorities read in the same way,
 labelled `api` (`v1` or `v2`), `form` (`summary` or `full`, the read that the handler chose) and
 `code`. A read that fails counts under the form that it tried, and one refused before a form was

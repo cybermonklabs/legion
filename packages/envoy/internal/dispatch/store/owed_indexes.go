@@ -277,7 +277,7 @@ var owedIndexOnTable = `left join pg_namespace n on n.nspname = w.schema
 				  and p.relid = t.oid and p.index_relid = i.indexrelid) as building
 		from pg_index i join pg_class c on c.oid = i.indexrelid
 		where i.indrelid = t.oid and c.relname = w.index_name) x on true
-	where not coalesce(x.built, false)`
+	where not coalesce(x.built, false) and t.relkind is distinct from 'v'`
 
 var owedIndexesSQL = `select w.place, m.applied_at, (extract(epoch from now() - m.applied_at) * 1000000)::bigint,
 		coalesce(x.building, false)
