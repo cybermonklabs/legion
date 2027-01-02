@@ -1,0 +1,5 @@
+//packages/envoy/cmd/dispatch:dispatch_event_lines_twin_test
+//packages/envoy/cmd/dispatch:dispatch_multiprocess_test
+//packages/envoy/cmd/dispatch:dispatch_nats_down_start_test
+//packages/envoy/cmd/dispatch:dispatch_signalled_stop_test
+//packages/envoy/cmd/dispatch:results_rules_ambiguous_event_test
