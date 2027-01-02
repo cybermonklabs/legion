@@ -68,8 +68,9 @@ harness_test(
 
 # The command that a stale Go row's error prints, run with the built Go census on repositories of
 # fixtures: what it removes, and each case in which it refuses and changes nothing. It reads the table
-# with the inventory's parser.
-harness_test(
+# with the inventory's parser. The pinned go test lists the cases of each fixture whose parameter
+# only the package's types make testing's, with the standard library it finds compiled.
+tool_harness_test(
     name = "prune_stale_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
@@ -87,6 +88,11 @@ harness_test(
         "//bazel/casecap/census:main.go",
     ],
     env = {"LEGION_CASECAP_CENSUS": "$(rootpath //bazel/casecap/census)"},
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "go_stdlib",
+    ],
 )
 
 # The export resolver, held to Bun's own: every generated manifest is resolved by Bun here.

@@ -38,17 +38,18 @@ NEW = '["TestNew"]'
 INNER = "$(rootpath :test_inner)"
 
 
-def wrapped(*args, gotags=(), srcs=("//a:a_test.go",)):
+def wrapped(*args, gotags=(), srcs=("//a:a_test.go",), data=()):
     """The graph of a test, A, that gives args to a wrapper of one Go test binary, INNER, whose
-    gotags a flattened query prints as given, and which compiles srcs."""
+    gotags a flattened query prints as given, which compiles srcs and reads data."""
     inner = json.dumps({
         "type": "RULE",
         "rule": {
             "name": "//a:test_inner",
             "ruleClass": "go_test",
-            "ruleInput": list(srcs),
+            "ruleInput": [*srcs, *data],
             "attribute": [
                 {"name": "srcs", "stringListValue": list(srcs)},
+                {"name": "data", "stringListValue": list(data)},
                 {"name": "tags", "stringListValue": ["ci-inner", "manual"]},
                 {"name": "gotags", "stringListValue": list(gotags)},
                 {"name": "args", "stringListValue": []},
@@ -624,6 +625,78 @@ class CaseGraphTests(unittest.TestCase):
                     [problem.partition(";")[0] for problem in problems],
                     [f"{rig} go {json.dumps([case])}: no case at the change base for cap 300" for case in want],
                 )
+
+    def test_a_custom_rigs_unchanged_cap_is_not_held_to_a_case_of_another_package(self):
+        # The rig builds package a alone, and only package b declares TestReused, at both revisions.
+        # A rig selects its cases when it runs, so no census says which of its capped cases ran at
+        # the change base: a declaration elsewhere is no evidence about the rig.
+        rig = "//r:rig"
+        rules = [
+            json.dumps({"type": "RULE", "rule": {
+                "name": rig,
+                "ruleClass": "sh_test",
+                "ruleInput": ["//r:rig.sh", "//a:test_go_srcs"],
+                "attribute": [
+                    {"name": "srcs", "stringListValue": ["//r:rig.sh"]},
+                    {"name": "data", "stringListValue": ["//a:test_go_srcs"]},
+                    {"name": "tags", "stringListValue": []},
+                    {"name": "args", "stringListValue": []},
+                ],
+            }}),
+            json.dumps({"type": "RULE", "rule": {
+                "name": "//a:test_go_srcs",
+                "ruleClass": "filegroup",
+                "ruleInput": ["//a:a_test.go"],
+                "attribute": [{"name": "srcs", "stringListValue": ["//a:a_test.go"]}],
+            }}),
+        ]
+        retained = rows(row(rig, '["TestKept"]', 300), row(rig, '["TestReused"]', 300))
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            base = commit_base(root, {
+                "a/a_test.go": go_file(["TestKept"]),
+                "b/b_test.go": go_file(["TestReused"]).replace("package a", "package b"),
+            })
+            with_census(root)
+            # The change adds another case to package a.
+            (root / "a/a_test.go").write_text(go_file(["TestKept", "TestNew"]))
+            problems, warnings = [], []
+            stale.check_go(
+                RuleGraph(rules), root, retained, {"a/a_test.go": "M"}, {rig}, {}, problems, warnings,
+                base=base, before=retained, base_graph=RuleGraph(rules),
+            )
+        self.assertEqual((problems, warnings), ([], []))
+
+    def test_a_case_that_only_a_data_file_declared_at_the_base_keeps_no_cap(self):
+        # At the change base //a:test compiled a generated source, which the base commit lacks, and
+        # read b/b_test.go as data. Only b/b_test.go declared TestReused, so no case of the target ran
+        # under the row's cap. The change adds TestReused to a/a_test.go under that row.
+        retained = rows(row(case='["TestKept"]', limit=300), row(case='["TestReused"]', limit=300))
+        graph = wrapped(INNER, srcs=("//a:a_test.go", "//a:gen.go"), data=("//b:b_test.go",))
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            base = commit_base(root, {
+                "a/a_test.go": go_file(["TestKept"]),
+                "b/b_test.go": go_file(["TestReused"]).replace("package a", "package b"),
+            })
+            with_census(root)
+            (root / "a/a_test.go").write_text(go_file(["TestKept", "TestReused"]))
+            (root / "a/gen.go").write_text("package a\n")
+            problems, warnings = [], []
+            with mock.patch.object(
+                stale.subprocess, "check_output",
+                lambda argv, *, input, **kwargs: (
+                    json.dumps({"Label": A, "Names": ["TestKept", "TestReused"]}) + "\n"
+                ) * len(input.splitlines()),
+            ):
+                stale.check_go(
+                    graph, root, retained, {"a/a_test.go": "M"}, {A}, {}, problems, warnings,
+                    base=base, before=retained, base_graph=graph,
+                )
+        self.assertEqual(warnings, [])
+        self.assertEqual(problems, [
+            f'{A} go ["TestReused"]: no case at the change base for cap 300; use at most {stale.DEFAULT} seconds',
+        ])
 
     def test_a_check_without_the_base_graph_keeps_no_cap(self):
         # Which cases ran at the change base is UNKNOWN without its rule graph: never pass blind.
