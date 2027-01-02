@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `legion claims retry` of a stopped worker that reads its task with a command of its own now ends the
+  wait that the worker declared before the stop, so its next launch starts at once. Before, the retry
+  answered that it was taken, and the next launch started only at the time of that wait. A worker that
+  gets its task in a prompt had this already.
+time: 2027-01-02T13:22:50Z
+custom:
+  Issue: INFRA-8609
