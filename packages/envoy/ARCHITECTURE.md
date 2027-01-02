@@ -6107,7 +6107,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `OpenToJudge` waits for them too, over pools that only read, and its service has no function that sends an answer.
   A judge asks for a path and a list by `sessionpath.Store.WouldAdmit` and `sessionlist.Store.WouldHold`.
   Each has the rules of the function that stores, so a new rule belongs where both read it.
-  Before it joins, the program makes two looks: whether it, its setting and the broker mean one database, and whether the hub's file has the keys whose seeds it reads.
+  Before it joins, the program makes two looks: `database`, whether it, its setting and the broker mean one database, and `keys`, whether the hub's file has the keys whose seeds it reads.
+  For the first it asks the broker about a token that is none, since each answer names the broker's database.
+  While an issuer of the services' tokens does not answer, the program asks again and does not end: a new start would only wait for the same issuer.
 
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects, the key of the connections' labels and the ended records) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   Five more tables stand with them.

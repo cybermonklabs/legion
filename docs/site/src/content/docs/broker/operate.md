@@ -6116,15 +6116,15 @@ with one line that says what it waits for:
 
 | It waits for | What to do |
 | --- | --- |
-| look 2: the login's database | The line says which of these it is. `the id of the login's database is not read yet`: the judge has not reached its database, or the broker has not made the tables there. The judge's own database has another id than `ENVOY_LOGIN_DATABASE_ID`. The broker names another id. Or the broker names none yet, because it has not read it. A broker that is older than the route of the login, or that takes the judge for another account, is named too |
-| look 3: the keys in the hub's file | One of the three seed files does not belong to the key in `ENVOY_LOGIN_HUB_KEYS`. The line names the file's setting |
+| look `database` | The program, its setting and the broker do not mean one database for the login. The line says which of these it is. `the id of the login's database is not read yet`: the judge has not reached its database, or the broker has not made the tables there. The judge's own database has another id than `ENVOY_LOGIN_DATABASE_ID`. The broker names another id. Or the broker names none yet, because it has not read it. A broker that is older than the route of the login, or that takes the judge for another account, is named too |
+| look `keys` | The hub's file has other keys than the program. One of the three seed files does not belong to the key in `ENVOY_LOGIN_HUB_KEYS`. The line names the file's setting |
 | the keys of the platforms | An issuer of the services' tokens does not answer. The judge tries again every ten seconds |
 | `the hub has not answered the judge, or is away` | Nothing, if it goes away within seconds. Else look whether today's servers run and whether the judge reaches them |
 | `the hub refused the service's key` | The hub's file does not have the key of `BROKER_NATS_SEED_FILE`. Give the judge the seed that belongs to the file |
 | `the hub's file names no second queue` | Give the hub the queue. The judge asks again after the server has restarted |
 
 The judge repeats both looks every ten seconds until they pass. `envoy_login_look_failed` is 1 for the
-`look` that has not passed.
+look that has not passed, which its label `look` names: `database` or `keys`.
 
 Once it is in the queue, its log says `the judge listens in the hub's second queue, and answers nobody`
 with `servers`, once for each set of servers.
@@ -6178,7 +6178,7 @@ These have the names and the values that they have at the broker, and the same c
 | `ENVOY_LOGIN_CIPHER_URL` | The address of the broker, which the program asks about each session's token |
 | `ENVOY_LOGIN_CIPHER_TOKEN_FILE` | The file with the program's own token for the broker. Its audience is one of the broker's `BROKER_K8S_OIDC_AUDIENCE` |
 | `ENVOY_LOGIN_DATABASE_ID` | The id that the login's database has to have, as the broker logs it |
-| `ENVOY_LOGIN_HUB_KEYS` | The public keys of the login in the hub's file, `user=U...,issuer=A...,xkey=X...`. Take them from that file and not from the seeds: look 3 compares the two |
+| `ENVOY_LOGIN_HUB_KEYS` | The public keys of the login in the hub's file, `user=U...,issuer=A...,xkey=X...`. Take them from that file and not from the seeds: the look `keys` compares the two |
 | `ENVOY_LOGIN_METRICS_LISTEN_ADDR` | Where `/metrics`, `/livez` and `/readyz` are. The default is `127.0.0.1:13392`, which reaches nobody outside the pod. In a pod set `0.0.0.0:13392` |
 
 **Not for the program:** `BROKER_EXCHANGE_INTROSPECTORS`, `BROKER_NATS_LOGIN_ACCOUNT`,

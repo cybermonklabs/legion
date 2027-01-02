@@ -37,7 +37,6 @@ func namingDatabase(member string) brokerAnswer {
 	return brokerAnswer{http.StatusOK, `{"active": false, "login": {"path": {}, "records": {}` + member + `}}`}
 }
 
-// surroundings are what the looks look at, all of them right until a test changes one.
 type surroundings struct {
 	database atomic.Pointer[string]
 	broker   atomic.Pointer[brokerAnswer]
@@ -75,26 +74,26 @@ func newSeedFile(t *testing.T, kind nkeys.PrefixByte) seedFile {
 func TestAFailedLookKeepsTheProgramOutUntilItsCauseIsGone(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]struct {
-		look  int
+		look  string
 		fault func(*testing.T, *surroundings)
 		cause error
 	}{
-		"its own database is not read yet": {2, func(_ *testing.T, s *surroundings) { s.setDatabase("") }, errDatabaseUnread},
-		"its own database is another one":  {2, func(_ *testing.T, s *surroundings) { s.setDatabase(anotherDatabase) }, errOtherDatabase},
-		"the broker has another database": {2, func(_ *testing.T, s *surroundings) {
+		"its own database is not read yet": {lookDatabase, func(_ *testing.T, s *surroundings) { s.setDatabase("") }, errDatabaseUnread},
+		"its own database is another one":  {lookDatabase, func(_ *testing.T, s *surroundings) { s.setDatabase(anotherDatabase) }, errOtherDatabase},
+		"the broker has another database": {lookDatabase, func(_ *testing.T, s *surroundings) {
 			s.answer(namingDatabase(`, "database": "` + anotherDatabase + `"`))
 		}, errBrokersOtherDatabase},
-		"the broker names no database": {2, func(_ *testing.T, s *surroundings) { s.answer(namingDatabase("")) }, errBrokerNamesNone},
-		"the broker is older": {2, func(_ *testing.T, s *surroundings) {
+		"the broker names no database": {lookDatabase, func(_ *testing.T, s *surroundings) { s.answer(namingDatabase("")) }, errBrokerNamesNone},
+		"the broker is older": {lookDatabase, func(_ *testing.T, s *surroundings) {
 			s.answer(brokerAnswer{http.StatusNotFound, "404 page not found"})
 		}, ciphertoken.ErrNoLoginRoute},
-		"the broker takes it for another account": {2, func(_ *testing.T, s *surroundings) {
+		"the broker takes it for another account": {lookDatabase, func(_ *testing.T, s *surroundings) {
 			s.answer(brokerAnswer{http.StatusForbidden, `{"code": "ACCOUNT_NOT_LISTED", "error": "no"}`})
 		}, ciphertoken.ErrNotTheLoginsAccount},
-		"the broker is away": {2, func(_ *testing.T, s *surroundings) {
+		"the broker is away": {lookDatabase, func(_ *testing.T, s *surroundings) {
 			s.answer(brokerAnswer{http.StatusServiceUnavailable, "{}"})
 		}, ciphertoken.ErrBrokerUnreachable},
-		"the hub has another issuer": {3, func(t *testing.T, s *surroundings) {
+		"the hub has another issuer": {lookKeys, func(t *testing.T, s *surroundings) {
 			require.NoError(t, os.WriteFile(s.seeds[nkeys.PrefixByteAccount].path, []byte(newSeedFile(t, nkeys.PrefixByteAccount).seed), 0o600))
 		}, errOtherKeys},
 	} {
@@ -137,9 +136,9 @@ func TestAFailedLookKeepsTheProgramOutUntilItsCauseIsGone(t *testing.T) {
 			var failed *lookFailed
 			require.ErrorIs(t, health.ready(), row.cause)
 			require.ErrorAs(t, health.ready(), &failed)
-			require.Equal(t, row.look, failed.number)
+			require.Equal(t, row.look, failed.name)
 			require.Equal(t, http.StatusServiceUnavailable, get("/readyz").Code)
-			series := fmt.Sprintf("envoy_login_look_failed{look=\"%d\"} ", row.look)
+			series := fmt.Sprintf("envoy_login_look_failed{look=%q} ", row.look)
 			require.Contains(t, get("/metrics").Body.String(), series+"1\n")
 
 			around.mend(t)

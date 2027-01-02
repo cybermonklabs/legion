@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/envoylogin/settingnames"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 func exampleSettings(t *testing.T) map[string]string {
@@ -53,13 +54,11 @@ func TestLoadReadsTheProgramsSettings(t *testing.T) {
 	require.Equal(t, given["BROKER_NATS_LOGIN_DATABASE_URL"], settings.Login.NATS.LoginDatabaseURL)
 }
 
-// retiredSetting is one that the broker reads only to log that it does nothing any more.
 const retiredSetting = "BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"
 
-// The guide's tables are what whoever deploys the program takes its settings from.
 func TestTheGuideListsEachSettingOfTheProgram(t *testing.T) {
 	t.Parallel()
-	guide, err := os.ReadFile(filepath.Join(os.Getenv("TEST_SRCDIR"), filepath.FromSlash(os.Getenv("ENVOY_LOGIN_GUIDE"))))
+	guide, err := os.ReadFile(filepath.Join(testcheckout.RepositoryRoot(t), "docs", "site", "src", "content", "docs", "broker", "operate.md"))
 	require.NoError(t, err)
 	_, chapter, found := strings.Cut(string(guide), "\n### The settings that it shares with the broker\n")
 	require.True(t, found, "the guide has lost the tables of the program's settings")
@@ -99,7 +98,7 @@ func TestTheGuideListsEachSettingOfTheProgram(t *testing.T) {
 	}
 	require.Empty(t, without(asked, listed), "the program reads these settings, and the guide's tables do not list them")
 	require.Empty(t, without(listed, asked), "the guide's tables list these settings, and the program reads none of them")
-	require.Empty(t, without(asked, settingNames()), "the program reads these settings, and settingnames does not list them")
+	require.Equal(t, slices.Sorted(maps.Keys(asked)), settingnames.All(), "the settings that the program reads, and those that settingnames lists")
 	for name := range brokers {
 		if name == retiredSetting || !strings.HasPrefix(name, "BROKER_NATS_") && !strings.HasPrefix(name, "BROKER_NATIVE_NATS_") && !strings.HasPrefix(name, "BROKER_EXCHANGE_") {
 			delete(brokers, name)
@@ -107,14 +106,6 @@ func TestTheGuideListsEachSettingOfTheProgram(t *testing.T) {
 	}
 	require.Empty(t, without(brokers, asked, others), "the broker reads these settings of the login and the program does not: say in the guide which list each belongs to")
 	require.Empty(t, without(others, brokers), "the guide says that these are not for the program, and the broker does not read them either")
-}
-
-func settingNames() map[string]bool {
-	names := map[string]bool{}
-	for _, name := range settingnames.All() {
-		names[name] = true
-	}
-	return names
 }
 
 func recording(given map[string]string, asked map[string]bool) func(string) string {
@@ -134,7 +125,6 @@ func without(names map[string]bool, lists ...map[string]bool) []string {
 	return left
 }
 
-// exampleEnvironments together have the code read each setting that it reads at all.
 func exampleEnvironments(t *testing.T) map[string]map[string]string {
 	t.Helper()
 	secret := filepath.Join(t.TempDir(), "client-secret")

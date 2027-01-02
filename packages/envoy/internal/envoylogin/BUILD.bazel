@@ -32,11 +32,11 @@ go_test(
     srcs = [
         "looks_test.go",
         "migrate_test.go",
+        "program_test.go",
         "settings_test.go",
     ],
     data = ["//docs/site:src/content/docs/broker/operate.md"],  # keep
     embed = [":envoylogin"],
-    env = {"ENVOY_LOGIN_GUIDE": "$(rlocationpath //docs/site:src/content/docs/broker/operate.md)"},  # keep
     services = ["postgres"],
     deps = [
         "//packages/envoy/clock/clocktest",
@@ -51,6 +51,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",

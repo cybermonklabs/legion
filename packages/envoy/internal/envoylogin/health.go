@@ -14,7 +14,6 @@ import (
 
 var errStarting = errors.New("the program is starting")
 
-// health is why the program is not ready: what its start waits for, or why the judge sees no sign-in.
 type health struct {
 	sets  *natslogin.Sets
 	waits atomic.Pointer[error]
@@ -26,7 +25,6 @@ func newHealth(sets *natslogin.Sets) *health {
 	return h
 }
 
-// waitFor is what the start waits for from now on, nil once it waits for nothing.
 func (h *health) waitFor(err error) { h.waits.Store(&err) }
 
 func (h *health) ready() error {
@@ -36,8 +34,6 @@ func (h *health) ready() error {
 	return h.sets.JudgeReady()
 }
 
-// routes are GET /metrics, GET /livez (natscallout.Livez) and GET /readyz, which is 200 while the program is ready and
-// else 503 with why not, in one line.
 func routes(registry *metrics.Registry, health *health) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", registry.Handler())

@@ -80,12 +80,10 @@ func loginOptions(settings Settings, registry *metrics.Registry, log *slog.Logge
 	return natslogin.Options{NATS: settings.Login.NATS, Registry: registry, Log: log, Program: programName}
 }
 
-// openIdentities asks for the keys of the platforms until it has them: their outage ends no program, which would only
-// start again. Its error is the end of ctx.
 func openIdentities(ctx context.Context, settings identityboot.Settings, health *health, clock clock.Clock, log *slog.Logger) (identityboot.Boot, error) {
 	said := ""
 	for {
-		identities, err := identityboot.Open(ctx, settings, identityboot.KeysOf(nil))
+		identities, err := tryIdentities(ctx, settings)
 		if err == nil {
 			return identities, nil
 		}
@@ -98,6 +96,16 @@ func openIdentities(ctx context.Context, settings identityboot.Settings, health 
 			return identityboot.Boot{}, err
 		}
 	}
+}
+
+func tryIdentities(ctx context.Context, settings identityboot.Settings) (identities identityboot.Boot, err error) {
+	trying, end := context.WithCancel(ctx)
+	defer func() {
+		if err != nil {
+			end()
+		}
+	}()
+	return identityboot.Open(trying, settings, identityboot.KeysOf(nil))
 }
 
 func serve(address string, routes http.Handler, failed func(error)) (*http.Server, error) {

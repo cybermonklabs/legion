@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -19,9 +18,10 @@ import (
 )
 
 const (
-	lookLimit = 5 * time.Second
-	// noToken is what look 2 asks the broker about: no token is this word, and the answer names the database all the same.
-	noToken = "envoy-login"
+	lookLimit    = 5 * time.Second
+	noToken      = "envoy-login"
+	lookDatabase = "database"
+	lookKeys     = "keys"
 )
 
 var (
@@ -32,26 +32,23 @@ var (
 	errOtherKeys            = errors.New("the hub's file has other keys than this program")
 )
 
-// look is one check that has to pass before the program joins the hub's login.
 type look struct {
-	number int
+	name   string
 	check  func(context.Context) error
 	passed atomic.Bool
 }
 
-// lookFailed is why a look did not pass.
 type lookFailed struct {
-	number int
-	cause  error
+	name  string
+	cause error
 }
 
-func (f *lookFailed) Error() string { return fmt.Sprintf("look %d: %v", f.number, f.cause) }
+func (f *lookFailed) Error() string { return fmt.Sprintf("look %s: %v", f.name, f.cause) }
 
 func (f *lookFailed) Unwrap() error { return f.cause }
 
-// databaseLook finds out whether the program, its setting and the broker mean one database.
 func databaseLook(want string, own func() string, broker *ciphertoken.LoginReader, clock clock.Clock) *look {
-	return &look{number: 2, check: func(ctx context.Context) error {
+	return &look{name: lookDatabase, check: func(ctx context.Context) error {
 		switch id := own(); id {
 		case want:
 		case "":
@@ -73,9 +70,8 @@ func databaseLook(want string, own func() string, broker *ciphertoken.LoginReade
 	}}
 }
 
-// keysLook finds out whether the hub's file has the keys whose seeds the program reads.
 func keysLook(want HubKeys, files config.NATSCallout) *look {
-	return &look{number: 3, check: func(context.Context) error {
+	return &look{name: lookKeys, check: func(context.Context) error {
 		var others []string
 		for _, key := range []struct {
 			setting, file string
@@ -109,7 +105,7 @@ func watchLooks(registry *metrics.Registry, looks []*look) {
 	registry.NewGaugeSetFunc("envoy_login_look_failed", "1 while a look of envoy-login before it joins the hub's login has not passed, and 0 once it has, by look.", func() []metrics.GaugeSample {
 		var samples []metrics.GaugeSample
 		for _, look := range looks {
-			sample := metrics.GaugeSample{Labels: [][2]string{{"look", strconv.Itoa(look.number)}}, Value: 1}
+			sample := metrics.GaugeSample{Labels: [][2]string{{"look", look.name}}, Value: 1}
 			if look.passed.Load() {
 				sample.Value = 0
 			}
@@ -119,9 +115,8 @@ func watchLooks(registry *metrics.Registry, looks []*look) {
 	})
 }
 
-// pass makes looks until all pass at one time, and tells health why they do not. Its error is the end of ctx.
 func pass(ctx context.Context, looks []*look, health *health, clock clock.Clock, log *slog.Logger) error {
-	said := make(map[int]string)
+	said := make(map[string]string)
 	for {
 		var failed []error
 		for _, look := range looks {
@@ -130,10 +125,10 @@ func pass(ctx context.Context, looks []*look, health *health, clock clock.Clock,
 			if cause == nil {
 				continue
 			}
-			failed = append(failed, &lookFailed{look.number, cause})
-			if why := cause.Error(); why != said[look.number] && ctx.Err() == nil {
-				log.Error("envoy-login: a look failed, and the program stays out of the hub's login until it passes", "look", look.number, "error", why)
-				said[look.number] = why
+			failed = append(failed, &lookFailed{look.name, cause})
+			if why := cause.Error(); why != said[look.name] && ctx.Err() == nil {
+				log.Error("envoy-login: a look failed, and the program stays out of the hub's login until it passes", "look", look.name, "error", why)
+				said[look.name] = why
 			}
 		}
 		health.waitFor(errors.Join(failed...))
