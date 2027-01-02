@@ -23,7 +23,7 @@ The picture shows the page of this branch with the answers of the repository's t
 - **The reads that each page makes, counted in the browser:** READS
 - **The page itself:** the picture command of the repository finds both texts at 1440 and 390 wide, and each answer keeps to the API contract (`20270102T061643Z-4609386a5ab1-c341`).
 
-The runs at `4609386a5ab1` hold the same tree as this head, apart from the five recordings.
+The runs at `4ef2423d4a99` used the same files as this head, apart from the five recordings. The picture was taken at `4609386a5ab1`, before the last join with `main`. What changed on the Agents page since then does not show in it.
 
 **Not proven:**
 - A running stack: none sets `DISPATCH_NATIVE_FOLLOWERS`, and none runs the read service yet.
@@ -39,4 +39,4 @@ The runs at `4609386a5ab1` hold the same tree as this head, apart from the five 
 - **The holder of a claim:** `web/src/components/list/holder.test.tsx`.
 - **The recordings:** five browser rows were recorded again with `e2e:stub:record`, since each of them now makes the new read. They are in `inbox-drawer.stub`, `inbox-search.stub`, `inbox-threads.stub` and `keyboard.stub`. For this run alone the recorder waited for 5 quiet seconds (`QUIET_MS` in `e2e/stub/recording.ts`). With its 1.5 seconds, one of the rows lacked a read that its last key starts.
 
-Checks: `dispatch results --issue INFRA-9354`, at `HEADSHA`.
+Checks: `dispatch results --issue INFRA-9354`, at `92f60707e9b0`.
