@@ -33,7 +33,7 @@ type held struct {
 	GapUnknown bool
 }
 
-// records are the tests that hold, and how each target was built and started in the run that recorded it.
+// records are the tests that hold, and how each target was built and started when Bazel last saw it pass.
 type records struct {
 	Tests map[string]held
 	Built map[string]string
@@ -135,9 +135,9 @@ func whyItRuns(label string, of target, recorded records) string {
 	case of.Built == "":
 		return "nobody knows how Bazel builds and starts it"
 	case !known:
-		return "no run recorded how Bazel builds and starts it"
+		return "nobody noted how Bazel built and started it when it last passed"
 	case was != of.Built:
-		return "Bazel builds or starts it in another way than in the recorded run"
+		return "Bazel builds or starts it in another way than when it last passed"
 	}
 	var missing []string
 	for _, test := range of.Tests {
@@ -197,7 +197,11 @@ func (d *decision) report() string {
 }
 
 // files are the names of what the command reads and writes. Says and report can be missing.
-type files struct{ list, targets, built, status, says, report string }
+type files struct {
+	list, targets, built, report string
+	// status and says can be several, one of each for every start of the engine.
+	status, says []string
+}
 
 func run(f files) error {
 	text, err := os.ReadFile(f.list)
@@ -217,16 +221,21 @@ func run(f files) error {
 	if err := readJSON(f.built, &recorded.Built); err != nil {
 		return err
 	}
-	if f.says != "" {
-		if err := readJSON(f.says, &units); err != nil {
+	for _, name := range f.says {
+		// Each file adds its units to those of the files before it.
+		if err := readJSON(name, &units); err != nil {
 			return err
 		}
 	}
-	status, err := os.ReadFile(f.status)
-	if err != nil {
-		return err
+	var status strings.Builder
+	for _, name := range f.status {
+		text, err := os.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		status.Write(append(text, '\n'))
 	}
-	recorded.Tests = heldIn(string(status), units)
+	recorded.Tests = heldIn(status.String(), units)
 	d := decide(list, targets, recorded)
 	told := d.report()
 	fmt.Print(told)
@@ -269,12 +278,12 @@ func main() {
 	var f files
 	flag.StringVar(&f.list, "list", "", "the file with the labels that Bazel would test")
 	flag.StringVar(&f.targets, "targets", "", "what the command targets wrote: for each target its tests, and what stands for how Bazel builds and starts it")
-	flag.StringVar(&f.built, "built", "", "a JSON file: for each target what stood for that in the recorded run")
-	flag.StringVar(&f.status, "status", "", "what the engine's status printed")
-	flag.StringVar(&f.says, "says", "", "what the plug-in wrote with -says: the tests of each unit, and what changed behind it")
+	flag.StringVar(&f.built, "built", "", "what the command passed wrote: for each target what stood for that when Bazel last saw it pass")
+	flag.Func("status", "what the engine's status printed. It can be given several times", func(name string) error { f.status = append(f.status, name); return nil })
+	flag.Func("says", "what the plug-in wrote with -says: the tests of each unit, and what changed behind it. It can be given several times", func(name string) error { f.says = append(f.says, name); return nil })
 	flag.StringVar(&f.report, "report", "", "a file for the report, which also goes to the output")
 	flag.Parse()
-	if f.list == "" || f.targets == "" || f.built == "" || f.status == "" || flag.NArg() > 0 {
+	if f.list == "" || f.targets == "" || f.built == "" || len(f.status) == 0 || flag.NArg() > 0 {
 		flag.Usage()
 		os.Exit(2)
 	}

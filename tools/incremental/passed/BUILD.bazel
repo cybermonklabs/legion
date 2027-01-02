@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "passed_lib",
+    srcs = ["passed.go"],
+    importpath = "github.com/sjawhar/legion/tools/incremental/passed",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "passed",
+    embed = [":passed_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "passed_test",
+    srcs = ["passed_test.go"],
+    embed = [":passed_lib"],
+)

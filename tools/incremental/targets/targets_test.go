@@ -68,6 +68,21 @@ func TestATargetThatNobodyCanReadSaysWhy(t *testing.T) {
 	}
 }
 
+func TestThePackagesToListStandWithTheirOptions(t *testing.T) {
+	got := programs(map[string]*steps.Answer{
+		"//a:one":   {Lists: []string{"-tags", "testhooks", "-pkgname", "m/a"}},
+		"//a:two":   {Lists: []string{"-tags", "testhooks", "-pkgname", "m/a"}},
+		"//a:three": {Lists: []string{"-tags", "testhooks,race", "-pkgname", "m/a"}},
+		"//b:one":   {Lists: []string{"-tags", "testhooks", "-pkgname", "m/b"}},
+		"//c:one":   {Lists: []string{"-pkgname", "m/c"}},
+		"//d:one":   {Lists: []string{"gentestmain"}},
+	})
+	want := map[string][]string{"-tags=testhooks": {"m/a", "m/b"}, "-race -tags=testhooks": {"m/a"}, "": {"m/c"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the packages are %q, want %q", got, want)
+	}
+}
+
 func TestBuiltIsAnotherOneWhereAnythingIsThatNoRecordShows(t *testing.T) {
 	tests := map[string][]string{"app": {"TestA"}}
 	is := func(a steps.Answer, environment string, settings ...string) string {

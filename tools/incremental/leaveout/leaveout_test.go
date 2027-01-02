@@ -34,7 +34,7 @@ func TestATargetIsLeftOutOnlyWhereAllThatItRestsOnHolds(t *testing.T) {
 		{"no record of a test of one of them", func(_ map[string]target, r records) { delete(r.Tests, "app TestC") }, []string{one}, "no record holds of app TestC"},
 		{"no record of a test of both", func(_ map[string]target, r records) { delete(r.Tests, "app TestB") }, nil, "no record holds of app TestB"},
 		{"another way to build or start it", func(m map[string]target, _ records) { m[two] = target{Tests: m[two].Tests, Built: "other"} }, []string{one}, "Bazel builds or starts it in another way"},
-		{"nobody recorded how it was built", func(_ map[string]target, r records) { delete(r.Built, two) }, []string{one}, "no run recorded how Bazel builds and starts it"},
+		{"nobody recorded how it was built", func(_ map[string]target, r records) { delete(r.Built, two) }, []string{one}, "nobody noted how Bazel built and started it"},
 		{"nobody knows how it is built now", func(m map[string]target, r records) {
 			m[two] = target{Tests: m[two].Tests}
 			r.Built[two] = ""
@@ -102,20 +102,20 @@ open      src/holds.ts: it changed
 func TestTheListIsWrittenAnewOnlyWhereAllCouldBeRead(t *testing.T) {
 	dir := t.TempDir()
 	at := func(name string) string { return filepath.Join(dir, name) }
-	f := files{list: at("list"), targets: at("targets"), built: at("built"), status: at("status"), says: at("says"), report: at("report")}
+	f := files{list: at("list"), targets: at("targets"), built: at("built"), status: []string{at("status")}, says: []string{at("says")}, report: at("report")}
 	whole := one + "\n" + other + "\n" + two + "\n"
 	texts := map[string]string{
-		f.targets: `{"` + one + `": {"tests": ["app TestA"], "built": "b"}, "` + two + `": {"tests": ["app TestB"], "built": "b"}}`,
-		f.built:   `{"` + one + `": "b", "` + two + `": "b"}`,
-		f.status:  "holds app TestA: as it was\nruns app TestB: app.go changed\n",
-		f.says:    `{"app TestA": {"tests": ["TestA"], "commit": "c1"}, "app TestB": {"tests": ["TestB"], "commit": "c1"}}`,
+		f.targets:   `{"` + one + `": {"tests": ["app TestA"], "built": "b"}, "` + two + `": {"tests": ["app TestB"], "built": "b"}}`,
+		f.built:     `{"` + one + `": "b", "` + two + `": "b"}`,
+		f.status[0]: "holds app TestA: as it was\nruns app TestB: app.go changed\n",
+		f.says[0]:   `{"app TestA": {"tests": ["TestA"], "commit": "c1"}, "app TestB": {"tests": ["TestB"], "commit": "c1"}}`,
 	}
-	for _, without := range []string{"", f.targets, f.built, f.status, f.says} {
+	for _, without := range []string{"", f.targets, f.built, f.status[0], f.says[0]} {
 		for name, text := range texts {
 			if name == without {
 				text = "{"
 			}
-			if name == without && name == f.status {
+			if name == without && name == f.status[0] {
 				if err := os.Remove(name); err != nil {
 					t.Fatal(err)
 				}
