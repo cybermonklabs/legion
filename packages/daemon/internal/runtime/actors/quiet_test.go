@@ -318,19 +318,23 @@ func TestAQuietActorSuspendsAndResumesWithTheSameProcesses(t *testing.T) {
 // v-no-restart-release, run 2, on the actor runtime: a wake that comes during the release, before SuspendActor,
 // calls the suspend off, and the actor keeps running with its gate open again. Each of the two signs of the wake
 // calls it off alone: the decision's (it marks the transition), and the record's (the wake's write changes the
-// revision that the suspend read at its close).
+// revision that the suspend read at its close). The suspend reads the record again right after the release, so the
+// record's sign calls it off before any slot is asked for its status.
 //
 // Controls (run first): a decision that does not check the mark of a wake suspends the actor in the decision's
-// case; a suspend that does not read the record again after the release suspends it in the record's case; an
-// abort that sends no open leaves the gate closed in both.
+// case; a suspend that does not read the record again after the release asks the tester for its status in the
+// record's case, and only its write at the old revision calls it off; an abort that sends no open leaves the gate
+// closed in both.
 func TestAWakeDuringTheReleaseKeepsTheActorRunning(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name string
 		wake func(q *quietRig)
+		// early says that the suspend is called off right after the release, before it asks for a status.
+		early bool
 	}{
-		{"the decision's wake", func(q *quietRig) { q.d.Wake(testIssue, false) }},
-		{"the record's wake", func(q *quietRig) { q.sleeps.oweResume(q.actor.UID) }},
+		{"the decision's wake", func(q *quietRig) { q.d.Wake(testIssue, false) }, false},
+		{"the record's wake", func(q *quietRig) { q.sleeps.oweResume(q.actor.UID) }, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -355,6 +359,10 @@ func TestAWakeDuringTheReleaseKeepsTheActorRunning(t *testing.T) {
 			}
 			if got := q.d.Phase(testIssue); got != "awake" {
 				t.Errorf("the decision holds the issue %s, want awake", got)
+			}
+			status := func(o quiettest.Order) bool { return o.Op == shimwire.AdmissionOpStatus }
+			if orders := q.launchers.Orders(); c.early && slices.ContainsFunc(orders, status) {
+				t.Errorf("the launchers got %q, want the suspend called off right after the release, before any status", orderNames(orders))
 			}
 		})
 	}
@@ -549,7 +557,8 @@ func TestAFailedResumeKeepsTheActorRecordedSuspended(t *testing.T) {
 // off: the record of the suspend is written at the revision that the close read, which the wake changed, so
 // SuspendActor is never sent.
 //
-// Control (run first): a record of the suspend at the revision read anew sends SuspendActor, and the wake is lost.
+// Control (run first): a record of the suspend that is written again at the revision read anew, once the store
+// answers that the record changed, sends SuspendActor, and the wake is lost.
 func TestAWakeRecordedBeforeTheSuspendsRecordCallsItOff(t *testing.T) {
 	t.Parallel()
 	q := newQuietRig(t)
