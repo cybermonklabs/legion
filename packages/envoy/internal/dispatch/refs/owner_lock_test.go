@@ -320,4 +320,4 @@ func TestADrainOfADirectPostWaitsForItsRow(t *testing.T) {
 	}
 }
 
-const ownerLockCall = "public.owner_lock("
+var ownerLockCall = store.OwnerLockStatement

@@ -58,6 +58,9 @@ func (r *LargeArguments) read(sql string, args []any) {
 	held, counted := 0, 0
 	var uncounted []string
 	for index, arg := range args {
+		if _, rewrites := arg.(pgx.QueryRewriter); rewrites {
+			continue
+		}
 		bytes := heldBytes(reflect.ValueOf(arg), map[uintptr]struct{}{})
 		counts := store.CountedArgumentBytesForTest(arg)
 		held += bytes

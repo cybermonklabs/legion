@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch's writers take owner locks through the advisory lock registry: a wait for owners, a write batch's owner lock and a write in its turn send the registry's wait over owner keys, and a turn's opening tries them with the registry's try. The keys, their modes and their order stay those of `owner_lock`, which a server of the release before still calls, so the two releases wait for each other's owner locks without a deadlock. A wait for several owners that its turn's limit ends names the owner that was busy, and a wait with no limit still waits past the role's default `statement_timeout`.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-7303

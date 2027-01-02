@@ -868,7 +868,7 @@ func TestADrainedItemKeepsAConcurrentEdit(t *testing.T) {
 		tick, err = service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, liveAheadDocuments{})
 		ticked <- err
 	}()
-	waitForLockWait(t, ctx, database, "%owner_lock%", ticked)
+	waitForLockWait(t, ctx, database, store.OwnerLockStatement, ticked)
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatalf("commit the edit: %v", err)
 	}

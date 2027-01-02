@@ -200,7 +200,7 @@ func TestARequestQueuedBehindAFailedCommitFindsItsRoomFailed(t *testing.T) {
 						return err
 					})
 				}()
-				waitForLockWait(t, ctx, service.store, "%owner_lock%", answered)
+				waitForLockWait(t, ctx, service.store, store.OwnerLockStatement, answered)
 				ended := make(chan error, 1)
 				go func() { ended <- commit() }()
 				testwait.Receive(t, "the failed commit to let go of the room's state", letGo)

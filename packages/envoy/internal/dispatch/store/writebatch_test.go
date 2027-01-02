@@ -68,8 +68,8 @@ func TestPartsKeepEveryStatementInOrderWithinTheBound(t *testing.T) {
 			bound: 16, ends: []int{2, 4},
 		},
 		{
-			name:  "reviewed owner lock functions share one part",
-			sql:   []string{SaveStatementTimeout, LiftDefaultStatementTimeout, ownersLock, RestoreStatementTimeout},
+			name:  "the registry's wait over owner keys shares one part with its lift",
+			sql:   []string{SaveStatementTimeout, LiftDefaultStatementTimeout, ownerKeysWait, RestoreStatementTimeout},
 			bound: 16, ends: []int{4},
 		},
 		{
@@ -105,17 +105,17 @@ func TestPartsKeepEveryStatementInOrderWithinTheBound(t *testing.T) {
 			bound: 16, ends: []int{6, 8},
 		},
 		{
-			name: "metadata and primary owners precede the first legacy retake cut",
+			name: "metadata, primary owners and their retakes share one part",
 			sql: []string{
 				"update head_metadata set digest = null", "insert into applied_effects values (1)",
-				SaveStatementTimeout, LiftDefaultStatementTimeout, ownersLock, RestoreStatementTimeout,
-				SaveStatementTimeout, LiftDefaultStatementTimeout, ownerLock, RestoreStatementTimeout,
+				SaveStatementTimeout, LiftDefaultStatementTimeout, ownerKeysWait, RestoreStatementTimeout,
+				SaveStatementTimeout, LiftDefaultStatementTimeout, ownerKeysWait, RestoreStatementTimeout,
 				"select 1 from owner_rows for no key update", "insert into owner_events values (1)",
-				SaveStatementTimeout, LiftDefaultStatementTimeout, ownerLock, RestoreStatementTimeout,
+				SaveStatementTimeout, LiftDefaultStatementTimeout, ownerKeysWait, RestoreStatementTimeout,
 				"select 1 from owner_rows for no key update", "insert into owner_events values (2)",
 				"update linked_reads set due = true",
 			},
-			bound: 32, ends: []int{8, 19},
+			bound: 32, ends: []int{19},
 		},
 		{
 			name:  "one statement may exceed the size bound",

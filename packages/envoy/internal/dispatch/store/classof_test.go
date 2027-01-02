@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlparse"
 )
@@ -74,8 +75,9 @@ var statementClassesCorpus = []classRow{
 	{"select loread(1, 2), lowrite(1, ''::bytea)", Write},
 	{`select pg_catalog."lo_get"(12)`, Write},
 	{"select * from public.owner_lock('exclusive', 1, array['owner'], 2.0, 3.0)", Lock},
-	{lineOfOwners, Lock},
-	{fmt.Sprintf(lineOfAdvisories, "wanted.key", "hashtextextended(listed.arg, 0)"), Lock},
+	{ownerKeysWait, Lock},
+	{ownerKeysTry, Lock},
+	{fmt.Sprintf(advisorystore.AdvisoryLine, "wanted.key", "hashtextextended(listed.arg, 0)"), Lock},
 	{"select $1::text where pg_try_advisory_xact_lock(hashtext('turn'), 0)", Lock},
 	{"select * from t for update nowait", Lock},
 	{"select * from t for no key update", Lock},

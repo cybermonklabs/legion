@@ -496,7 +496,7 @@ func TestAWriterWaitingForTheSlotFinishesWhenTheRoomFails(t *testing.T) {
 		_, err := service.ReplaceText(secondJoined, artifactID, "second", model.Actor{Kind: "user", ID: "bob"}, secondBase)
 		returned <- err
 	}()
-	waitForLockWait(t, ctx, database, "%as owner_lock%", returned)
+	waitForLockWait(t, ctx, database, store.OwnerLockStatement, returned)
 	if err := firstLedger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit first transaction: %v", err)
 	}

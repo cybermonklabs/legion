@@ -1264,7 +1264,7 @@ func (l *statementLog) under(hold storetest.AdvisoryHold) []statementTime {
 		if entry.backend != hold.PID {
 			continue
 		}
-		if strings.Contains(entry.sql, "owner_lock(") {
+		if strings.Contains(entry.sql, store.OwnerLockStatement) || strings.Contains(entry.sql, store.OwnerLockTryStatement) {
 			locked = true
 			continue
 		}

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -647,6 +648,9 @@ func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) 
 	if limited && left <= 0 {
 		return turnLock{}, errTurnBusy
 	}
+	if wants[0].lock.ofOwner() {
+		return w.standForOwners(ctx, tx, wants, left, limited)
+	}
 	statement, args := turnStatement([]turnLock{wants[0].lock}, wants[0].mode)
 	if len(wants) > 1 {
 		statement, args = lineStatement(wants)
@@ -692,6 +696,85 @@ func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) 
 	return stoodAt(wants, names), errTurnBusy
 }
 
+func (w *turnWriter) standForOwners(ctx context.Context, tx pgx.Tx, wants []turnWant, left time.Duration, limited bool) (turnLock, error) {
+	locks := make([]turnLock, len(wants))
+	for i, want := range wants {
+		locks[i] = want.lock
+	}
+	keys, of := ownerLockKeys(locks)
+	modes := make([]advisorystore.Mode, len(keys))
+	for i, want := range wants {
+		if modes[of[i]] == 0 || want.mode != turnShared {
+			modes[of[i]] = want.mode.registry()
+		}
+	}
+	batch := &LockBatch{}
+	batch.Queue(saveLineClientCheck)
+	batch.Queue(setLineClientCheck)
+	var restore func()
+	if limited {
+		restore = QueueStatementTimeout(&batch.batch, left)
+	} else {
+		restore = queueLiftDefaultStatementTimeout(&batch.batch)
+	}
+	answer := batch.QueueKeys(advisorystore.WaitKeys(keys, modes))
+	restore()
+	batch.Queue(restoreLineClientCheck)
+	err := SendBatch(ctx, tx, batch)
+	canceled := ReadSQLState(err).Is(pgerrcode.QueryCanceled)
+	name := wants[0].lock.name()
+	switch {
+	case err == nil:
+		w.noteHeld()
+		return turnLock{}, nil
+	case errors.Is(answer.Err(), advisorystore.ErrNotRead):
+		return turnLock{}, fmt.Errorf("wait in line for %s: %w: %w", name, advisorystore.ErrNotRead, err)
+	case canceled && ctx.Err() != nil:
+		return turnLock{}, fmt.Errorf("wait in line for %s: %w: %w", name, ctx.Err(), err)
+	case !canceled:
+		return turnLock{}, fmt.Errorf("wait in line for %s: %w", name, err)
+	}
+	return busyOwnerAt(wants, of, answer.Listed(), answer.Granted()), errTurnBusy
+}
+
+func busyOwnerAt(wants []turnWant, of, listed, granted []int) turnLock {
+	if len(listed) > len(granted) {
+		return wants[slices.Index(of, listed[len(granted)])].lock
+	}
+	return wants[0].lock
+}
+
+func ownerLockKeys(locks []turnLock) (keys []advisorystore.TakeKey, of []int) {
+	owners := make([]string, 0, len(locks))
+	of = make([]int, len(locks))
+	index := make(map[Owner]int, len(locks))
+	for i, lock := range locks {
+		j, seen := index[lock.owner]
+		if !seen {
+			j = len(owners)
+			index[lock.owner] = j
+			owners = append(owners, lock.owner.LockKey())
+		}
+		of[i] = j
+	}
+	return advisorystore.OwnerLocks(advisorystore.Exclusive, owners).Keys(), of
+}
+
+func (m turnMode) registry() advisorystore.Mode {
+	if m == turnShared {
+		return advisorystore.Shared
+	}
+	return advisorystore.Exclusive
+}
+
+func (m turnMode) each(n int) []advisorystore.Mode {
+	modes := make([]advisorystore.Mode, n)
+	for i := range modes {
+		modes[i] = m.registry()
+	}
+	return modes
+}
+
 func stoodAt(wants []turnWant, inOrderThenGot []string) turnLock {
 	got := len(inOrderThenGot) - len(wants)
 	if got < 0 || got >= len(wants) {
@@ -712,6 +795,72 @@ func byMode(wants []turnWant) (alone, shared []turnLock) {
 }
 
 //carry:part turn_locks.go
+
+func (t *turnTx) tryAndRead(ctx context.Context, q pgx.Tx, locks []turnLock, mode turnMode, read *guardedRead) error {
+	if !locks[0].ofOwner() {
+		return t.tryAdvisoriesAndRead(ctx, q, locks, mode, read)
+	}
+	keys, of := ownerLockKeys(locks)
+	batch := &LockBatch{}
+	answer := batch.QueueKeys(advisorystore.TryKeys(mode.registry(), keys...))
+	var readErr error
+	if read != nil {
+		batch.Queue(read.sql, read.args...).Query(func(rows pgx.Rows) error {
+			if answer.Err() != nil || len(answer.Granted()) < len(keys) {
+				return nil
+			}
+			readErr = (batchRow{rows: rows}).Scan(read.dest...)
+			if readErr == pgx.ErrNoRows {
+				return nil
+			}
+			return readErr
+		})
+	}
+	var inLine []string
+	if mode == turnShared && len(keys) > 1 {
+		owners := make([]string, len(keys))
+		for i, lock := range locks {
+			owners[of[i]] = lock.owner.LockKey()
+		}
+		batch.Queue(ownersInLine, owners).QueryRow(func(row pgx.Row) error { return row.Scan(&inLine) })
+	}
+	err := SendBatch(ctx, q, batch)
+	if answerErr := answer.Err(); answerErr != nil {
+		if err != nil && !errors.Is(err, answerErr) {
+			answerErr = fmt.Errorf("%w: %w", answerErr, err)
+		}
+		return fmt.Errorf("try %s: %w", locks[0].name(), answerErr)
+	}
+	granted := make([]bool, len(keys))
+	for _, i := range answer.Granted() {
+		granted[i] = true
+	}
+	var missing []turnLock
+	for i, lock := range locks {
+		if !granted[of[i]] {
+			missing = append(missing, lock)
+		}
+	}
+	if len(missing) > 0 {
+		if inLine != nil {
+			slices.SortStableFunc(missing, func(a, b turnLock) int {
+				return cmp.Compare(slices.Index(inLine, a.owner.LockKey()), slices.Index(inLine, b.owner.LockKey()))
+			})
+		}
+		t.busy, t.elsewhere = true, missing[0]
+		t.writer.queue.noteFound(t.writer.turn, missing...)
+		return errTurnBusy
+	}
+	t.writer.noteHeld()
+	if err != nil {
+		return err
+	}
+	return readErr
+}
+
+// ownersInLine orders owner keys as a wait over them takes them, by their hashes, so that a shared
+// try names first the busy owner at which the writer's wait stands.
+const ownersInLine = `select pg_catalog.array_agg(listed.lock_key order by pg_catalog.hashtext(listed.lock_key)) from pg_catalog.unnest($1::pg_catalog.text[]) as listed(lock_key)`
 
 type turnTx struct {
 	pgx.Tx
@@ -848,7 +997,7 @@ func (t *turnTx) tryKnown(ctx context.Context, tx pgx.Tx, wants []turnWant) erro
 	return nil
 }
 
-func (t *turnTx) tryAndRead(ctx context.Context, q pgx.Tx, locks []turnLock, mode turnMode, read *guardedRead) error {
+func (t *turnTx) tryAdvisoriesAndRead(ctx context.Context, q pgx.Tx, locks []turnLock, mode turnMode, read *guardedRead) error {
 	statement, args := turnTryStatement(locks, mode)
 	batch := &pgx.Batch{}
 	batch.Queue(statement, args...)
