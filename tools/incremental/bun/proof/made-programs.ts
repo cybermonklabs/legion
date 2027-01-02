@@ -509,6 +509,21 @@ function program(r: Chance): Program {
   return modules.reverse();
 }
 
+/** Whether the module `from` is `to` or loads it: with an `await` of `from` in the text of `to`, each would wait for the other. */
+function leadsTo(modules: Program, from: string, to: string, seen = new Set<string>()): boolean {
+  if (from === to) return true;
+  const module = modules.find(({ path }) => path === from);
+  if (!module || seen.has(from)) return false;
+  seen.add(from);
+  const asked = [
+    ...[...module.imports, ...module.again].map((one) => one.from),
+    ...module.stars,
+    ...module.only,
+    ...module.items.flatMap(({ text }) => text.match(/m\d\.ts/g) ?? []),
+  ];
+  return asked.some((path) => leadsTo(modules, path, to, seen));
+}
+
 /** The modules that another one can ask for: a program that waits for an import of itself never ends. */
 function canBeAsked(modules: Program): Program {
   return modules.filter(
@@ -789,7 +804,7 @@ function edit(r: Chance, modules: Program): string | null {
         return true;
       case "a copy of a module":
         module.items.push({
-          text: `log((await import("./${r.of(canBeAsked(modules).filter(({ path }) => path !== module.path && path !== "m0.ts"))?.path ?? "m9.ts"}${r.of(["", "", "", "", "?first"])}")).${r.of(NAMES)});`,
+          text: `log((await import("./${r.of(canBeAsked(modules).filter(({ path }) => path !== "m0.ts" && !leadsTo(modules, path, module.path)))?.path ?? "m9.ts"}${r.of(["", "", "", "", "?first"])}")).${r.of(NAMES)});`,
           name: null,
           kind: "nothing",
         });
@@ -918,6 +933,8 @@ Bun.plugin({
   },
 });
 type Ran = { text: string; ran: Map<string, string[]>; places: Places };
+/** A program that waits for itself never ends, and says so after this time. */
+const NEVER_MS = 20_000;
 /** The modules that are loaded, one after the other: in a third of the programs one or two others come before the first module, as preloads do. */
 function entriesOf(seed: number, modules: Program): string[] {
   const r = new Chance(seed * 7 + 3);
@@ -962,7 +979,13 @@ async function run(
   places = [];
   asked.clear();
   try {
-    for (const entry of entries) await import(join(at, entry));
+    for (const entry of entries) {
+      const waits = Promise.withResolvers<never>();
+      const timer = setTimeout(() => waits.reject(new Error("never ends")), NEVER_MS);
+      await Promise.race([import(join(at, entry)), waits.promise]).finally(() =>
+        clearTimeout(timer)
+      );
+    }
   } catch (error) {
     said.push(
       `ends with ${error instanceof Error ? `${error.name}: ${error.message}` : show(error)}`
