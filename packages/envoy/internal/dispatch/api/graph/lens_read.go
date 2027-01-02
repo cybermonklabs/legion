@@ -527,10 +527,21 @@ func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address s
 	ctx = refs.WithResultNodes(ctx)
 	notFound := core.Errorf(apicode.NotFound, "no node %q", address)
 	kind, id, ok := graphkit.DecodeNodeAddress(address)
-	if !ok || !slices.Contains(lensStandsOnKinds, kind) || (wholeChain && kind != graphstore.KindLens) {
+	conversationKind, conversationID, conversation := graphkit.ConversationNodeAddress(address)
+	if conversation {
+		kind, id, ok = conversationKind, conversationID, true
+	}
+	if !ok || !conversation && !slices.Contains(lensStandsOnKinds, kind) || (wholeChain && kind != graphstore.KindLens) {
 		return nodeLenses{}, notFound
 	}
-	node, found, err := lensReadNode(ctx, q, who, kind, id, address)
+	var node model.GraphNode
+	var found bool
+	var err error
+	if conversation {
+		node, found, err = graphkit.ConversationNode(ctx, q, who, kind, id)
+	} else {
+		node, found, err = lensReadNode(ctx, q, who, kind, id, address)
+	}
 	if err != nil {
 		return nodeLenses{}, err
 	}
