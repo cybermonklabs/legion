@@ -735,7 +735,6 @@ async function seedTitled(
       : [
           {
             ...ask("a question's thread", asked.id),
-            card: "article",
             dismisses: true,
             row: replyRowId(asked.id),
           },
@@ -858,7 +857,7 @@ function headSpace(card: Locator): Promise<number> {
     while (node !== null && !getComputedStyle(node).containerName.includes("askhead")) {
       node = node.parentElement;
     }
-    if (node === null) throw new Error("the head stands in no askhead container");
+    if (node === null) throw new Error(`the head stands in no askhead container: card ${frame.isConnected ? "connected" : "detached"}, controls ${frame.querySelector("[data-ask-head-controls]") === null ? "absent" : "present"}, text ${frame.textContent?.slice(0, 80)}`);
     const style = getComputedStyle(node);
     return (
       node.getBoundingClientRect().width -
@@ -1583,10 +1582,10 @@ for (const pointer of ["mouse", "finger"] as const) {
     }
   });
 
-  for (const target of [MUTE_ROOM - 1, MUTE_ROOM + 1]) {
+  for (let round = 0; round < 15; round += 1) for (const target of [MUTE_ROOM - 1, MUTE_ROOM + 1]) {
     const mute = target >= MUTE_ROOM ? "in words before Dismiss" : "as a row of More";
     // SLOW(>=2s): a Blocking question the reader replied to and a comment thread seeded on an unowned P1 issue, each opened in the reading pane narrowed to one head width with one pointer.
-    test(`in the reading pane narrowed to a head of ${target} px Mute stands ${mute} on a comment thread and as a row of More on a Blocking question the reader replied to, and the key and title keep at least 30% of the head, with a ${pointer}${presses}`, async ({
+    test(`in the reading pane narrowed to a head of ${target} px Mute stands ${mute} on a comment thread and as a row of More on a Blocking question the reader replied to, and the key and title keep at least 30% of the head, with a ${pointer}${presses}, round ${round}`, async ({
       browser,
     }, testInfo) => {
       await createProject({ default_assignee: "alice", key: "INFRA", name: "Infra" });
@@ -1600,6 +1599,8 @@ for (const pointer of ["mouse", "finger"] as const) {
       const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
       try {
         const page = await context.newPage();
+        const cpu = await context.newCDPSession(page);
+        await cpu.send("Emulation.setCPUThrottlingRate", { rate: 6 });
         await page.setViewportSize({ height: 900, width: 1920 });
         const fullest = { ...replied, at: "a question the reader replied to, Blocking" };
         for (const item of [fullest, { ...thread, at: "a comment thread" }]) {
