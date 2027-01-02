@@ -112,6 +112,26 @@ func TestARecordedDeployWakesEachOpenIssueThatHoldsALiveResult(t *testing.T) {
 	}
 }
 
+func TestARecordedDeployWakesTheIssueWhoseDocumentNamesItsProgramBeforeAnyResult(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewAfterMergeRig(t)
+	waiting := rig.Issue(t, "A first live result", ":::check{#live program=\"renderer\" when=\"after_merge\" subject=\"production\"}\nThe renderer answers.\n:::\n")
+	unmerged := rig.Issue(t, "No merge yet", ":::check{#live program=\"renderer\" when=\"after_merge\" subject=\"production\"}\nThe renderer answers.\n:::\n")
+	apitest.WriteKnownMergeOnBase(t, rig.Database, "acme/widgets", 400, apitest.HeadCommit, waiting, "main", apitest.AfterMergeC1)
+	apitest.PostDeploy(t, rig.Handler, apitest.DeployBody("renderer", apitest.AfterMergeC1), http.StatusCreated)
+	if _, err := delivery.FanOutDeploys(context.Background(), rig.Database.Pool, events.NewBroker()); err != nil {
+		t.Fatalf("fan the deploy out: %v", err)
+	}
+	var recipients []string
+	if err := rig.Database.Pool.QueryRow(context.Background(),
+		`select coalesce(array_agg(issue_key order by issue_key), '{}') from events where type = 'deploy.recorded'`).Scan(&recipients); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(recipients, []string{waiting}) {
+		t.Fatalf("deploy recipients = %v, want %s alone: %s has no merged pull request", recipients, waiting, unmerged)
+	}
+}
+
 func TestADeployWriteRefusesAProjectScopedTokenBeforeItsBody(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)

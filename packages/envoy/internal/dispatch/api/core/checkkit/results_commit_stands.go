@@ -36,7 +36,7 @@ func (c *ComparisonReader) runningCommits(ctx context.Context, checks []displaym
 	var running []checkCommits
 	for index := range checks {
 		check := &checks[index]
-		if !ReadsTheLiveDeploy(*check) {
+		if !docs.ReadsTheLiveDeploy(*check) {
 			continue
 		}
 		if build := c.runningBuildOf(ctx, *check); build.deploy != nil {

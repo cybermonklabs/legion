@@ -40,7 +40,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"that row after the write; it notifies nobody. After the commit, a new deploy that became its program's " +
 			"current one appends one deploy.recorded, {repo, program, commit, deployed_at, source}, on each open issue " +
 			"of the repository that recorded, or whose check has, an unretracted result of a production or graph check " +
-			"that names this program or none, and publishes it on the issue's topic. A 200 appends neither. A deploy is a " +
+			"that names this program or none, and publishes it on the issue's topic. An open issue of the repository " +
+			"with no such result waits for its first one where the newest version of its Verification document holds a " +
+			"production or graph check, of when after_merge or default_branch, that names this program. It gets one " +
+			"deploy.recorded of the program for each newest merge of its own in the repository, from the next deploy " +
+			"whose commit is the merge commit of a stored pull request that merged into the same branch, and no " +
+			"earlier than that merge. The issues that wait hear a deploy after the issues with a result, a few at a " +
+			"time over the next minutes. A 200 appends neither. A deploy is a " +
 			"deployment-wide fact, so a credential scoped to one project is refused it." +
 			"\n\n" +
 			"apply_receipt records the Apply a verifier proved: origin_repository_id, run_id and run_attempt of the " +

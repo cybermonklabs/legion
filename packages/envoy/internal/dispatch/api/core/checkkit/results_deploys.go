@@ -28,11 +28,6 @@ func programOf(check displaymodel.CheckBlock, deploys []model.Deploy) (string, s
 	}
 }
 
-func ReadsTheLiveDeploy(check displaymodel.CheckBlock) bool {
-	return (check.Subject == "production" || check.Subject == "graph") &&
-		(check.When == CheckWhenAfterMerge || check.When == CheckWhenDefaultBranch)
-}
-
 type runningBuild struct {
 	program    string
 	deploy     *displaymodel.CheckDeploy

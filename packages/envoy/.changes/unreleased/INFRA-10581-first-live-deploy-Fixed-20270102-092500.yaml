@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  Dispatch now tells an open issue that waits for its first live result about a deploy of the
+  program that its check names, with a `deploy.recorded` event on the issue. Before, only an issue
+  that already had a live result heard of a deploy. The issue waits where the newest version of its
+  Verification document holds a `production` or `graph` check, with `when` of `after_merge` or
+  `default_branch`, whose `program` is the deployed program. It hears one deploy of that program for
+  each newest merge of its own in the repository: the first one whose commit holds that merge. A
+  check that names no `program` sends nothing before its first result, and so does an issue with no
+  merged pull request of its own. An issue with a live result hears what it heard before.
+  The waiting issues hear a deploy after the issues with a live result, at most 5 in each pass of the
+  fan-out. Each `dispatch-worker` process makes a pass every minute and when a deploy is recorded.
+  Dispatch finds whether a deploy holds the merge from the merged pull requests that it stores. So
+  a deploy at a commit that is no stored merge tells no waiting issue, and the server writes one
+  log line for it, with its `repo`, `program` and `commit`.
+time: 2027-01-02T09:25:00Z
+custom:
+    Issue: INFRA-10581

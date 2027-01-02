@@ -348,7 +348,7 @@ func (c *ComparisonReader) chosenFor(ctx context.Context, check displaymodel.Che
 			continue
 		}
 		c.bases[key] = compared
-		compared.live = ReadsTheLiveDeploy(check)
+		compared.live = docs.ReadsTheLiveDeploy(check)
 		return compared
 	}
 }
