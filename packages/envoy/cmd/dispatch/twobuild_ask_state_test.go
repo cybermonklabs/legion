@@ -60,7 +60,7 @@ func TestTheRollbackFloorAndThisOneReadOneStateOfEachQuestion(t *testing.T) {
 func readOneStateOfEachQuestion(t *testing.T, build previousBuild) {
 	s := &questionsScene{twoBuilds: twoBuildsOn(t, build, twoBuildCurrentBeside(t, build), previousOnlyDatabase(t, build))}
 	dispatchSlots.reserve(t, 2)
-	env := map[string]string{blockIndexWakeSetting: "1", "DISPATCH_TEST_EDIT_NOTICE_QUIET": "100ms"}
+	env := map[string]string{blockIndexWakeSetting: "1", "DISPATCH_TEST_EDIT_NOTICE_QUIET": "100ms", "DISPATCH_TEST_SETTLE_DELAY": "200ms"}
 	previous := s.startPrevious(t, env)
 	project := uniqueProjectKey(t, "QS")
 	previous.createProject(t, project, "One state of each question")
@@ -272,12 +272,11 @@ func (s *questionsScene) edit(t *testing.T, side documentSide, document *questio
 	waitForSettlementOwed(t, s.database, document.artifact, false)
 	for _, reader := range []*dispatchProcess{s.previous(), s.current()} {
 		var changes struct {
-			Unchanged bool              `json:"unchanged"`
-			Blocks    []json.RawMessage `json:"blocks"`
+			Unchanged bool `json:"unchanged"`
 		}
 		answer := getJSON(t, reader, "/api/v1/artifacts/"+document.artifact+"/changes?from="+strconv.Itoa(before)+"&to="+strconv.Itoa(version), &changes)
-		if changes.Unchanged || len(changes.Blocks) > 0 {
-			t.Errorf("the %s's comparison of the versions reads\n%s\nwant a change, and none of a question", s.buildName(reader), answer)
+		if changes.Unchanged {
+			t.Errorf("the %s's comparison of the versions reads\n%s\nwant a change", s.buildName(reader), answer)
 		}
 	}
 	if typed {

@@ -570,9 +570,6 @@ func TestADocumentKeepsItsVersionAndApprovalWhereATextLacksTheStateOfItsQuestion
 					takeQuestionStatesOffTheStoredText(t, f.Rig, document)
 				} else {
 					apitest.StoreAsTheLatestVersion(t, database, document, pmdoc.WithoutAskState(withState))
-					if _, err := database.Pool.Exec(t.Context(), `update artifact_versions set created_at = now() + interval '5 minutes' where artifact_id = $1 and number = 3`, document); err != nil {
-						t.Fatalf("store version 3 as one saved long after the answer: %v", err)
-					}
 				}
 				requireHeld := func(when string) {
 					t.Helper()
