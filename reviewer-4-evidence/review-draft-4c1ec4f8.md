@@ -13,15 +13,23 @@ Applied from the base at 7d673cb7486be17e5f5c2b1422fa38d57c8835c2: AGENTS.md, ST
 - **Cluster run 20270102T061252Z-4c1ec4f8028b-beb9, read from its own pod.log and run-record.json:** commit 4c1ec4f8, 67 targets, 63 PASSED, 4 FAILED: store_down_files_3, _5, _10 and store_generated_sql_test. Each of the four ran out of its own time. No failed range contains 20270101063132 or 20270101063133. store_generated_sql_test compared nothing, so it has to pass in the rerun: this change edits sqlfunctions_generated.go.
 - **GitHub at 06:57Z:** MERGEABLE, no review thread, `ci` in progress. `git merge-tree` with main 18b283ff099c: no conflict.
 
-## State at 07:10Z
+## Decision of the architect, 07:07Z
 
-- Both audits of `ed48b3d2..4c1ec4f8` are in. Open: the App id (PR comment 8301428924). Not blocking: the exception for an ended recovery. Smaller: PR comment 8301429280.
-- The control passed its purpose: run 20270102T065248Z-5419d0b336f9-001d fails both stall tests with the old triggers (implementer-4's message of 07:05Z, not read by me in the log).
-- Asked of the architect: dispatch://INFRA-10507/comment/d6af9faa-1134-4ebe-84d0-81404c8c1df1
+dispatch://INFRA-10507/comment/cacae1bf-73e2-4fdb-9836-5e4edb2dee9a
 
-## Open before a verdict
+- The head stays at 4c1ec4f8. The App id's repair comes in a small pull request of its own by implementer-4, which I review. INFRA-10507 does not close before it is on `main`. Spec v12 stays as written.
+- The lock's rule stays.
+- The review must name the App id as OPEN and carried by that pull request, with both cases (PR comment 8301428924).
 
-- The architect's answer, and a head with the fix (or a version 13 of the spec).
-- mergewindow tests, go_vet_linux and `ci` at that head; the rerun of store_generated_sql_test and store_down_files_3, _5, _10.
-- tester-4's c-values-kept at that head beside v102.3.0 and v102.0.0.
-- A corrected PR text.
+## Results so far at 4c1ec4f8
+
+- Both audits are done. Smaller findings: PR comment 8301429280.
+- Control: run 20270102T065248Z-5419d0b336f9-001d fails both stall tests with the old triggers (implementer-4's message of 07:05Z; I have not read its log).
+- tester-4's message of 07:08Z, before its report: recovery against a late receipt 18 of 18 right beside v102.3.0 and v102.0.0; three writes stopped for 1.3 s, 30 of 30 as the older build alone. No verdict yet.
+
+## Open before the approval
+
+- `ci` green at 4c1ec4f8 (in progress at 07:08Z).
+- tester-4's report with its three launches, and the result of c-values-kept at 4c1ec4f8.
+- implementer-4's rerun of store_generated_sql_test and store_down_files_3, _5, _10.
+- The corrected PR text: the ended recovery, and the two open cases of the App id.
