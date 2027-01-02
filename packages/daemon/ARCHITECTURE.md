@@ -40,7 +40,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A hook context reaches wait news only after the installed synchronous hook succeeds in the parent turn and the lifecycle matches the reserved inbox receipt by digest.
 
 - Envoy's own program (`envoy-agent`) runs beside an Oh My Pi or Codex agent that the launcher runs through ACP: it registers the session, holds the role and delivers the messages.
-  The daemon orders it, and turns the receiving of the plugin inside the agent off, only when the role has its own login at Envoy, its environment names no server of Envoy's native path, and the launcher's hello says `envoyProgram`.
+  The daemon orders it, and turns the receiving of the plugin inside the agent off, only when the role has its own login at Envoy and the launcher's hello says `envoyProgram`, also where the environment names servers of Envoy's native path (`ENVOY_NATIVE_NATS_URL`).
   Otherwise the plugin of Oh My Pi receives: exactly one of the two does, so that no message is lost or comes twice.
   Codex has no plugin that receives, so the daemon refuses its start there, or waits for a pod of the newest worker image.
   The plugin finds the program at `ENVOY_AGENT_SOCKET`, and asks it for the topics, the role and the inbox of the agent.
