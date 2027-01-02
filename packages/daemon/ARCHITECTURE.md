@@ -82,11 +82,16 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, or an answer of Dispatch that can still change, and later ends wait behind it.
   A report without an answer goes to Dispatch in the middle of the turn too, one to two minutes after it was saved.
-  A saved wait holds an end back in the same way until it is over.
-  It is over when the agent has another launch or none, when its time has come, when a later wait or report of the same launch is saved, or, for a job of the agent's own, when the program of the agent has ended, and then nobody sends it any more.
-  One function says that (`whyOver`), from the files and the time at the moment of each use, and nothing keeps its answer.
+
+- A saved wait holds the end of its turn back in the same way until it is over.
+  It is over when the agent has another launch or none, when its time has come, when a later wait or report of the same launch is saved, when a later turn of the agent has asked the model, or, for a job of the agent's own, when the program of the agent has ended, and then nobody sends it any more.
+  A compaction and a command that the program answers itself end no wait, as in the daemon.
+  Dispatch can still take such a wait late, from a request that was on its way when the later turn began.
+  So the launcher then gives the daemon the end of the turn that saved the wait, and the daemon ends exactly that wait as interrupted.
+  One function says that a wait is over (`whyOver`), from the files, the journal and the time at the moment of each use, and nothing keeps its answer.
   The number in each file gives the order of the saves, and the clock only the order of two files without a number or with the same one.
-  When no agent runs, the launcher goes on with the saved reports and waits and with the ends that the daemon has not taken, and it tells the daemon how many reports have no answer.
+
+- When no agent runs, the launcher goes on with the saved reports and waits and with the ends that the daemon has not taken, and it tells the daemon how many reports have no answer.
   When a report has no final answer 30 minutes after its save, the launcher names it in its state with the reason of the last try, and the daemon tells the architect of the issue once for each key.
   In a tmux pane the launcher uses the login of the pane, the file that `DISPATCH_TOKEN_FILE` names, which the agent's own `dispatch` command uses too.
   That login lasts longer than a run, and the launcher ends with its pane, so a report that is left then goes at the next start of the role.
@@ -199,6 +204,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.
   The launcher reaches the files of a Claude Code or Codex conversation, the journal, the lines for the clients, the saved requests and answers, the text of the role and the enrolment file only through `rolefile.Walk`, and refuses a transcript path outside the config directory.
+  Codex and Oh My Pi read the text of the role themselves, at each start.
   What lies below `/var/run/legion` it takes from the real path of the directory that the image and the pod give, resolved once, because `/var/run` is a symlink in the image.
   Each file of a run is read in the pod's image before the run begins, and the error names the file, the sandbox and the pod, because the launcher knows no name of its image.
   The keeper takes a fence for each conversation of the run, and it reads that its generation still holds the claim before it turns to another conversation, a new one or one it left; a launcher whose claim a later generation took then saves nothing more.
@@ -276,6 +282,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - An issue that goes to `todo` while the owed pass waits for the order loses no slot to that pass.
   The listing that records the issue is a pass of its own, and it gives or reserves a free slot; the owed pass is then out of date and gives nothing.
   Where no other pass ran meanwhile, the owed pass stops at the first issue in the line that it has not read, gives nothing below it, and wakes a listing of that issue.
+  So does the owed pass that reads every issue again because Dispatch asked for it, also where another pass ran meanwhile.
 
 - Four kinds of event are held back until the daemon has read the order: `workflow.task.dependency_changed`, `plan.recorded`, `pull_request.finalized` and `issue.pull_request_attribution_changed`.
 
@@ -550,6 +557,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Under the main admission rule, P0 issues hold slots outside `admission_cap`, under a bound of their own where `admission_p0_bound` sets one.
   Dispatch's typed answer alone decides whether a native issue takes a slot.
   Its visible unfinished blockers and their source revision are kept separately for display; no admission decision reads that copy.
+  A project that may turn private needs a database of its own: in a database that the daemons of two projects share, the row of a hidden child stays for its own project's daemon, so a parent in the other project still waits for that child.
 
 - The design gate is the tree root's, and decisions are nodes of the spec.
   A closed gate holds a merger's start; closing it over a merger already running sends a notice and moves no phase.
@@ -583,6 +591,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The same import can be retried after an interruption.
   Existing sessions keep their work, reports, waits and evidence.
   An issue starts no new work until its import and retained reports have settled.
+  A wait that a worker declared before the import can end after it, at its time or when the issues that it waited for finish.
+  The daemon then tells only the session that declared the wait, while Dispatch still holds that launch, and it starts no process: a worker that is gone goes on with the next launch that Dispatch gives.
 
 - Dispatch groups a failure with reports from checks whose launches it had already confirmed and that attest one of the same task attempts.
   It sends the findings together and returns each named unmerged task once.
@@ -1062,6 +1072,15 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Any other difference between a pod and what the daemon would make now opens none: a round interrupts running work and can take commits that no role had pushed, and a pod keeps working with what it was made with.
   A role that its pod cannot run has no other way to a new pod, and a pod of the repository that the issue left can never run its next step.
 
+- An issue pod is built with sixteen free places, `place-1` and up (`claim.PodPlace`, `freePodPlaces` in `internal/daemon/task_pod_place.go`), beside the slots of the agents that are known then.
+  An agent of the plan that the live pod has no slot for, as after a change of the plan, starts at once in the first place that no agent has had.
+  The place's name becomes the name of the agent's claim, for its later tasks and in each later pod of the issue, and a later pod gets sixteen free places again.
+  So the start waits for no update round: a round waits for each begun task, and such a task can wait for the task that starts.
+  While a launch builds the pod, its slots are read from the Sandbox that the launch wrote, and a start waits a few seconds for that Sandbox (`IssuePodSlots` in `internal/runtime/sandbox/drift.go`): the launch may have read the agents before the plan was there, as with the default plan of a new issue.
+  When each place has had an agent, the start takes the place of an agent whose tasks are all over, first of one that the plan has no open task for, and the place then gets a new session.
+  When the tasks of all those agents are open, the start waits until one of them ends, and reserves no launch before that.
+  A pod from before the places has none, so there such an agent keeps its own name and waits for the update round.
+
 - An open round replaces its pod once nothing holds the pod, and no hold has a time limit.
   A replacement that uses a repository cache also waits, once nothing holds the pod, if that cache is not ready.
   The round asks no agent anything and reads no workspace.
@@ -1073,6 +1092,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The launcher also sends the end when Dispatch gave a report an answer that can still change.
   That report then holds the pod by the count of the reports on its disk.
   While the round is open, a task that its agent has not begun waits for the new pod, and the daemon binds no new task to a session in the round's pod.
+  That is not so while an agent of the pod waits in a begun task, by a wait that it declared for something other than a job of its own (`taskEnds.waitsForOthers`): it can wait for such a task, so the tasks begin in the round's pod until the wait is over.
   A round that ends with no replacement wakes that task at once.
   For a role that uses the plugin, the task is the one its claim's delivery carries and that the daemon has sent.
   For a role that the launcher runs, it is the launch that the end of the agent's last turn named, and a launch whose declared wait is open.
@@ -1289,6 +1309,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The role service repeats a recorded answer for 72 hours, so a repeated answer can name a former holder after a newer one has been seen, also after a restart.
   The daemon takes no epoch from the listener's own answers, so without `role_service` the table stays empty and this check refuses nothing.
   The epoch of a clear travels with the claim to the one write that carries the clear and leaves the claim there, so a newer holder never stops a later write of the claim.
+  A retry in a new session of a worker that a task holds makes that write before it starts the worker past its stop, so a refused clear leaves the worker stopped and with its session.
 
 - Each attempt of a role send has one key: a send takes a new key after a refusal of the side that serves the roles, and once after a take by another session; every other retry keeps the key.
   The role service answers one publication id with the outcome it recorded for 72 hours, a refusal and a take included, so a refused or taken send sent again under its key would meet that outcome again.
