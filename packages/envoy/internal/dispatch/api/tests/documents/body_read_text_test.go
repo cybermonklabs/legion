@@ -145,9 +145,8 @@ func TestAKeyedProblemFormWriteRefusesAnUnreadableBodyInFixedWords(t *testing.T)
 	holdUnreadableBody(t, logged, handler, request, canary, "POST /api/v2/issues")
 }
 
-// A write of the delivery settings or of a project's Legion daemon, and a Rewrite without a key, read
-// their body in their handler. Each refuses one whose read fails in the same fixed words, whatever
-// came before the failure. A write on /api/v1 keeps INVALID_JSON with the read's own words.
+// A write of the delivery settings or of a project's Legion daemon reads its body in its handler.
+// Each refuses one whose read fails in the same fixed words, whatever came before the failure. A write on /api/v1 keeps INVALID_JSON with the read's own words.
 //
 //nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestAHandlersOwnReadRefusesAnUnreadableBodyInFixedWords(t *testing.T) {
@@ -159,7 +158,6 @@ func TestAHandlersOwnReadRefusesAnUnreadableBodyInFixedWords(t *testing.T) {
 	}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", created.Code, created.Body.String())
 	}
-	ask := apitest.CreateIssueAsk(t, handler, testserver.CreateTestIssue(t, handler, "TEST", "An issue with a question"), "Which store keeps the records?")
 	cut := errors.New("read tcp 10.0.0.7:443->10.0.0.9:51234: connection reset by peer " + canary)
 	const daemon = "/api/v2/projects/{key}/legion/daemon"
 	for _, write := range []struct {
@@ -169,11 +167,10 @@ func TestAHandlersOwnReadRefusesAnUnreadableBodyInFixedWords(t *testing.T) {
 		{http.MethodPut, "/api/v2/settings/delivery", apitest.AsUser("alice")},
 		{http.MethodPut, daemon, apitest.AsUser("alice")},
 		{http.MethodDelete, daemon, apitest.WithBearer(testserver.PersonalTokenHolding(t, database, model.ScopeSettings))},
-		{http.MethodPost, "/api/v2/asks/{id}/rewrites", apitest.AsUser("alice")},
 	} {
 		for place, start := range map[string]string{"inside its JSON": `{"actor":`, "after its JSON": `{} `, "behind a syntax error": `{] `} {
 			t.Run(write.method+" "+write.route+" "+place, func(t *testing.T) {
-				request := httptest.NewRequest(write.method, strings.NewReplacer("{key}", "CUTS", "{id}", ask).Replace(write.route), &bodyCutMidway{start: start, cause: cut})
+				request := httptest.NewRequest(write.method, strings.Replace(write.route, "{key}", "CUTS", 1), &bodyCutMidway{start: start, cause: cut})
 				request.Header = write.caller.Clone()
 				request.Header.Set("Content-Type", "application/json")
 				holdUnreadableBody(t, logged, handler, request, canary, write.method+" "+write.route)

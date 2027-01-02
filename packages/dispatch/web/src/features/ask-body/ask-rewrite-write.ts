@@ -1,24 +1,26 @@
 import { shape } from "../writes/tab-storage";
 import { defineWriteKind } from "../writes/write-kind";
-import type { KeptWrite } from "../writes/write-storage";
+import { type KeptWrite, refusedOutright } from "../writes/write-storage";
 
-const EARLIER_PATH = /^\/api\/v1(\/asks\/[^/]+\/instructed-rewrites)$/u;
+const EARLIER_PATH = /^\/api\/v[12](\/asks\/[^/]+)\/(?:instructed-)?rewrites$/u;
 
 const instructed = shape.record({ instructions: shape.string });
 
 function adoptEarlierWrite(kept: KeptWrite): KeptWrite | undefined {
   const { request } = kept;
-  if (request?.method !== "POST" || !("body" in request) || !instructed(request.body)) {
-    return undefined;
-  }
-  const [, path] = EARLIER_PATH.exec(request.path) ?? [];
-  if (path === undefined) return undefined;
+  if (request?.method !== "POST" || "form" in request) return undefined;
+  const [, ask] = EARLIER_PATH.exec(request.path) ?? [];
+  if (ask === undefined) return undefined;
+  const { body } = request;
+  if (body !== undefined && !instructed(body)) return undefined;
+  const decided = kept.unseen === undefined && refusedOutright(kept.state);
   return {
     ...kept,
-    detail: request.body.instructions,
+    carried: kept.carried === null ? null : "PUT",
+    detail: body?.instructions ?? null,
     kind: askRewriteWrite.name,
-    request: { ...request, path: `/api/v2${path}` },
-    ...(kept.sent ? { unseen: "elsewhere" } : {}),
+    request: { ...request, method: "PUT", path: `/api/v2${ask}/rewrite` },
+    ...(kept.sent && !decided ? { unseen: "elsewhere" } : {}),
   };
 }
 

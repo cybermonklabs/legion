@@ -75,9 +75,9 @@ func tokenForResults(t *testing.T, rig *switchRig) repeatSender {
 	t.Helper()
 	caller, token := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
 	rig.Broker.Says(token, apitest.ResultsOnlyToken(caller.Jkt, repeatsOpen))
-	return repeatSender{"a token for results", func(t *testing.T, path string, body map[string]any, _ string) *httptest.ResponseRecorder {
+	return repeatSender{"a token for results", func(t *testing.T, method, path string, body map[string]any, _ string) *httptest.ResponseRecorder {
 		t.Helper()
-		return rig.Serve(caller.Presenting(t, http.MethodPost, path, token, body))
+		return rig.Serve(caller.Presenting(t, method, path, token, body))
 	}}
 }
 

@@ -235,13 +235,6 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 			rig.requireTimedAtItsFirstByte(t, route, "2xx", prefix+run.ID+"/stream", "alice")
 		}
 	}
-	rewriteDraft := func(prefix string) streamingCase {
-		return func(t *testing.T, rig durationRig, route string) {
-			ask := apitest.CreateAnswerListAsk(t, rig.handler, testserver.FileIssue(t, rig.handler), "Ship it?")
-			rig.requireTimedAtItsLastWrite(t, route, "4xx", prefix+"00000000-0000-4000-8000-000000000000/rewrites/stream", "alice")
-			rig.requireTimedAtItsFirstByte(t, route, "2xx", prefix+ask.ID+"/rewrites/stream", "alice")
-		}
-	}
 	jsonOrStream := func(target func(t *testing.T, rig durationRig, ask string) string) streamingCase {
 		return func(t *testing.T, rig durationRig, route string) {
 			address := target(t, rig, apitest.CreateAnswerListAsk(t, rig.handler, testserver.FileIssue(t, rig.handler), "Ship it?").ID)
@@ -285,7 +278,6 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 			rig.requireTimedAtItsFirstByte(t, route, "2xx", bySlug(owner, file), "alice")
 		},
 		"GET /api/v2/going-requests/{id}/stream": going("/api/v2/going-requests/"),
-		"GET /api/v2/asks/{id}/rewrites/stream":  rewriteDraft("/api/v2/asks/"),
 		"GET /api/v2/asks/{id}/rewrite":          jsonOrStream(func(_ *testing.T, _ durationRig, ask string) string { return "/api/v2/asks/" + ask + "/rewrite" }),
 		"GET /api/v2/definitions/{id}": jsonOrStream(func(t *testing.T, rig durationRig, ask string) string {
 			var id string

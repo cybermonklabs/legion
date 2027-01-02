@@ -7,9 +7,13 @@ import { answerRoute } from "../../__tests__/send-answers";
 import { ApiError, type WriteBounds, type WriteRequest } from "../../api/client";
 import "../writes/kinds";
 
+interface Instructions {
+  readonly instructions: string;
+}
+
 type RewriteRoute = (
   id: string,
-  body: { readonly instructions: string },
+  body: Instructions | undefined,
   bounds: WriteBounds
 ) => Promise<AskRewriteAnswer>;
 
@@ -20,121 +24,175 @@ const PRESS = {
   subject: "rewrite:ask-1",
 } as const;
 
-const EARLIER_REQUEST: WriteRequest = {
-  body: { instructions: INSTRUCTIONS },
-  method: "POST",
-  path: "/api/v1/asks/ask-1/instructed-rewrites",
-};
+interface EarlierPress {
+  readonly body?: Instructions;
+  readonly keptAs: Readonly<Record<string, unknown>>;
+  readonly path: string;
+}
+
+const EARLIER_PRESSES: readonly EarlierPress[] = [
+  {
+    body: { instructions: INSTRUCTIONS },
+    keptAs: { detail: null, kind: "write" },
+    path: "/api/v1/asks/ask-1/instructed-rewrites",
+  },
+  { keptAs: { detail: null, kind: "write" }, path: "/api/v1/asks/ask-1/rewrites" },
+  {
+    body: { instructions: INSTRUCTIONS },
+    keptAs: { detail: INSTRUCTIONS, kind: "ask-rewrite" },
+    path: "/api/v2/asks/ask-1/instructed-rewrites",
+  },
+  { keptAs: { detail: null, kind: "ask-rewrite" }, path: "/api/v2/asks/ask-1/rewrites" },
+];
 
 const STARTED: AskRewriteAnswer = {
   ask_id: "ask-1",
   rewrite: {
     at: "2026-12-31T05:00:00Z",
     by: "person",
-    instructions: INSTRUCTIONS,
     original: { body: "Which port?" },
     state: "rewriting",
   },
   started: true,
 };
 
+const NOT_CONFIRMED = `Not confirmed: ${PRESS.label} — it may have been saved.`;
+
+const CLOSED = "only an open question is rewritten";
+const NOT_SAVED = `Not saved: ${PRESS.label} — ${CLOSED}`;
+
 const never = () => new Promise<never>(() => {});
 
 const keyReused = () =>
   Promise.reject(new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" }));
 
+const closed = () => Promise.reject(new ApiError(409, { code: "ASK_NOT_OPEN", error: CLOSED }));
+
 afterEach(closePage);
 
-async function keptByTheEarlierPage() {
-  const before = answerRoute<RewriteRoute>("POST", EARLIER_REQUEST.path).mockImplementation(never);
-  const { key, kept } = await keptBeforeReload({ ...PRESS, request: EARLIER_REQUEST });
+async function keptByTheEarlierPage({ keptAs, ...sent }: EarlierPress) {
+  const request: WriteRequest = { ...sent, method: "POST" };
+  const before = answerRoute<RewriteRoute>("POST", request.path).mockImplementation(never);
+  const { key, kept } = await keptBeforeReload({ ...PRESS, request });
   before.mockClear();
-  return { before, key, kept };
+  return { before, key, kept: { ...kept, ...keptAs } };
 }
 
-const now = () => answerRoute<RewriteRoute>("POST", "/api/v2/asks/*/instructed-rewrites");
+const now = () => answerRoute<RewriteRoute>("PUT", "/api/v2/asks/*/rewrite");
 
-test("a rewrite's instructions that the earlier page kept, and that never arrived, go once to the new address under their key", async () => {
-  const { before, key, kept } = await keptByTheEarlierPage();
-  const landed = Promise.withResolvers<AskRewriteAnswer>();
-  const after = now().mockImplementation(() => landed.promise);
+function expectWords({ body }: EarlierPress, row: HTMLElement): void {
+  const words = within(row).queryByRole("note", { name: "Your text:" });
+  if (body === undefined) expect(words).toBeNull();
+  else expect(words).toHaveTextContent(INSTRUCTIONS, { normalizeWhitespace: false });
+}
 
-  reload(key, kept, 1_000);
-  await waitFor(() => expect(after).toHaveBeenCalledTimes(1));
-  const [id, body, bounds] = after.mock.calls[0] ?? [];
-  expect({ body, id, key: bounds?.key }).toEqual({
-    body: { instructions: INSTRUCTIONS },
-    id: "ask-1",
-    key,
+for (const press of EARLIER_PRESSES) {
+  test(`${press.path}: a rewrite that an earlier page sent, and that never arrived, goes once to the final address under its key`, async () => {
+    const { before, key, kept } = await keptByTheEarlierPage(press);
+    const landed = Promise.withResolvers<AskRewriteAnswer>();
+    const after = now().mockImplementation(() => landed.promise);
+
+    reload(key, kept, 1_000);
+    await waitFor(() => expect(after).toHaveBeenCalledTimes(1));
+    const [id, body, bounds] = after.mock.calls[0] ?? [];
+    expect({ body, id, key: bounds?.key }).toEqual({ body: press.body, id: "ask-1", key });
+    await act(async () => landed.resolve(STARTED));
+
+    await waitFor(() => expect(screen.queryByTestId("pending-writes")).toBeNull());
+    expect(after).toHaveBeenCalledTimes(1);
+    expect(before).not.toHaveBeenCalled();
   });
-  await act(async () => landed.resolve(STARTED));
 
-  await waitFor(() => expect(screen.queryByTestId("pending-writes")).toBeNull());
-  expect(after).toHaveBeenCalledTimes(1);
-  expect(before).not.toHaveBeenCalled();
-});
+  test(`${press.path}: a rewrite that an earlier page kept and never sent goes once to the final address under its key, and a refusal says that it is not saved`, async () => {
+    const { before, key, kept } = await keptByTheEarlierPage(press);
+    const after = now().mockImplementation(closed);
 
-test("a rewrite's instructions that arrived without their answer are not sent as new ones: the page says that they may have been saved and shows them, also after a second reload", async () => {
-  const { before, key, kept } = await keptByTheEarlierPage();
-  const after = now().mockImplementation(keyReused);
-
-  reload(key, kept, 1_000);
-  const row = await screen.findByRole("listitem");
-  await waitFor(() =>
-    expect(row.textContent).toContain(`Not confirmed: ${PRESS.label} — it may have been saved.`)
-  );
-  expect(within(row).getByRole("note", { name: "Your text:" })).toHaveTextContent(INSTRUCTIONS, {
-    normalizeWhitespace: false,
+    reload(key, { ...kept, carried: null, sent: false, state: { status: "queued" } }, 1_000);
+    const row = await screen.findByRole("listitem");
+    await waitFor(() => expect(row.textContent).toContain(NOT_SAVED));
+    expectWords(press, row);
+    expect(after).toHaveBeenCalledTimes(1);
+    const [id, body, bounds] = after.mock.calls[0] ?? [];
+    expect({ body, id, key: bounds?.key }).toEqual({ body: press.body, id: "ask-1", key });
+    expect(before).not.toHaveBeenCalled();
   });
-  expect(after.mock.calls.map(([, , bounds]) => bounds.key)).toEqual([key]);
 
-  reload(key, keptWriteOf(key), 1_000);
-  const again = await screen.findByRole("listitem");
-  expect(again.textContent).toContain(`Not confirmed: ${PRESS.label} — it may have been saved.`);
-  expect(within(again).getByRole("note", { name: "Your text:" })).toBeVisible();
-  expect(after).toHaveBeenCalledTimes(1);
+  test(`${press.path}: a rewrite that arrived without its answer is not sent as a new one: the page says that it may have been saved, also after a second reload`, async () => {
+    const { before, key, kept } = await keptByTheEarlierPage(press);
+    const after = now().mockImplementation(keyReused);
 
-  after.mockImplementation(async () => STARTED);
-  await userEvent.setup().click(within(again).getByRole("button", { name: "Retry" }));
-  await waitFor(() => expect(screen.queryByTestId("pending-writes")).toBeNull());
-  expect(after).toHaveBeenCalledTimes(2);
-  expect(after.mock.calls[1]?.[2].key).not.toBe(key);
-  expect(after.mock.calls[1]?.[1]).toEqual({ instructions: INSTRUCTIONS });
-  expect(before).not.toHaveBeenCalled();
-});
+    reload(key, kept, 1_000);
+    const row = await screen.findByRole("listitem");
+    await waitFor(() => expect(row.textContent).toContain(NOT_CONFIRMED));
+    expectWords(press, row);
+    expect(after.mock.calls.map(([, , bounds]) => bounds.key)).toEqual([key]);
 
-test("the Retry of a rewrite that the earlier page kept too long ago to resend asks the new address under its key first", async () => {
-  const { before, key, kept } = await keptByTheEarlierPage();
-  const after = now().mockImplementation(keyReused);
+    reload(key, keptWriteOf(key), 1_000);
+    const again = await screen.findByRole("listitem");
+    expect(again.textContent).toContain(NOT_CONFIRMED);
+    expectWords(press, again);
+    expect(after).toHaveBeenCalledTimes(1);
 
-  reload(key, kept);
-  const row = await screen.findByRole("listitem");
-  expect(row.textContent).toContain(`Not confirmed: ${PRESS.label} — it may have been saved.`);
-  expect(within(row).getByRole("note", { name: "Your text:" })).toBeVisible();
-  expect(after).not.toHaveBeenCalled();
+    after.mockImplementation(async () => STARTED);
+    await userEvent.setup().click(within(again).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByTestId("pending-writes")).toBeNull());
+    expect(after).toHaveBeenCalledTimes(2);
+    expect(after.mock.calls[1]?.[2].key).not.toBe(key);
+    expect(after.mock.calls[1]?.[1]).toEqual(press.body);
+    expect(before).not.toHaveBeenCalled();
+  });
 
-  await userEvent.setup().click(within(row).getByRole("button", { name: "Retry" }));
-  await waitFor(() => expect(after).toHaveBeenCalledTimes(1));
-  expect(after.mock.calls[0]?.[2].key).toBe(key);
-  expect(before).not.toHaveBeenCalled();
-});
+  test(`${press.path}: the Retry of a rewrite that an earlier page sent too long ago to resend asks the final address under its key first`, async () => {
+    const { before, key, kept } = await keptByTheEarlierPage(press);
+    const after = now().mockImplementation(keyReused);
 
-test("a rewrite that the page kept at its replaced address goes there once, under its key", async () => {
-  const request = { ...EARLIER_REQUEST, path: "/api/v2/asks/ask-1/instructed-rewrites" };
-  const sent = now().mockImplementation(never);
-  const { key, kept } = await keptBeforeReload({ ...PRESS, request });
-  sent.mockClear();
-  const final = answerRoute<RewriteRoute>("PUT", "/api/v2/asks/*/rewrite");
-  const landed = Promise.withResolvers<AskRewriteAnswer>();
-  sent.mockImplementation(() => landed.promise);
+    reload(key, kept);
+    const row = await screen.findByRole("listitem");
+    expect(row.textContent).toContain(NOT_CONFIRMED);
+    expectWords(press, row);
+    expect(after).not.toHaveBeenCalled();
+
+    await userEvent.setup().click(within(row).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(after).toHaveBeenCalledTimes(1));
+    expect(after.mock.calls[0]?.[2].key).toBe(key);
+    expect(before).not.toHaveBeenCalled();
+  });
+
+  test(`${press.path}: a rewrite that Dispatch refused there stays not saved, and its Retry is a new write at the final address`, async () => {
+    const { before, key, kept } = await keptByTheEarlierPage(press);
+    const after = now().mockImplementation(async () => STARTED);
+    const refusal = { code: "ASK_NOT_OPEN", kind: "api", message: CLOSED, status: 409 };
+
+    reload(key, { ...kept, state: { refusal, status: "refused" } }, 1_000);
+    const row = await screen.findByRole("listitem");
+    expect(row.textContent).toContain(NOT_SAVED);
+    expectWords(press, row);
+    expect(after).not.toHaveBeenCalled();
+
+    await userEvent.setup().click(within(row).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByTestId("pending-writes")).toBeNull());
+    expect(after).toHaveBeenCalledTimes(1);
+    expect(after.mock.calls[0]?.[1]).toEqual(press.body);
+    expect(after.mock.calls[0]?.[2].key).not.toBe(key);
+    expect(before).not.toHaveBeenCalled();
+  });
+}
+
+test("a rewrite that the page kept at the final address stays its own: a refusal of its second send is the verdict", async () => {
+  const after = now().mockImplementation(never);
+  const { key, kept } = await keptBeforeReload({
+    ...PRESS,
+    request: {
+      body: { instructions: INSTRUCTIONS },
+      method: "PUT",
+      path: "/api/v2/asks/ask-1/rewrite",
+    },
+  });
+  after.mockClear();
+  after.mockImplementation(closed);
 
   reload(key, { ...kept, detail: INSTRUCTIONS, kind: "ask-rewrite" }, 1_000);
-  await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
-  expect(sent.mock.calls[0]?.[1]).toEqual({ instructions: INSTRUCTIONS });
-  expect(sent.mock.calls[0]?.[2].key).toBe(key);
-  await act(async () => landed.resolve(STARTED));
-
-  await waitFor(() => expect(screen.queryByTestId("pending-writes")).toBeNull());
-  expect(sent).toHaveBeenCalledTimes(1);
-  expect(final).not.toHaveBeenCalled();
+  const row = await screen.findByRole("listitem");
+  await waitFor(() => expect(row.textContent).toContain(NOT_SAVED));
+  expect(after.mock.calls.map(([, , bounds]) => bounds.key)).toEqual([key]);
 });

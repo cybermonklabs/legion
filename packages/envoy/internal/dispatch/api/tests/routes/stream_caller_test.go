@@ -18,8 +18,8 @@ import (
 
 func everyEventStreamIsAsked(t *testing.T, routes []core.ApiRouteForTest) {
 	t.Helper()
-	onlyACase := testserver.OnlyACaseOf(t, &api.ServerForTest{Server: &core.Server{}}, http.MethodGet, "/asks/{id}/rewrites/stream")
-	if streams := eventStreamsOf(requestkit.MountRowForTest(onlyACase)); !slices.Equal(streams, []string{"/_test/asks/{id}/rewrites/stream"}) {
+	onlyACase := testserver.OnlyACaseOf(t, &api.ServerForTest{Server: &core.Server{}}, http.MethodGet, "/asks/{id}/rewrite")
+	if streams := eventStreamsOf(requestkit.MountRowForTest(onlyACase)); !slices.Equal(streams, []string{"/_test/asks/{id}/rewrite"}) {
 		t.Errorf("an event stream that only a case serves is found as %q", streams)
 	}
 	asked := slices.Sorted(maps.Values(apitest.EventStreamsAsked))

@@ -132,7 +132,7 @@ var stepsKeepingTheirAnswer = map[string]string{
 	"DELETE /api/v2/artifacts/{id}": "the write removed the row of its own path; the kept 204 holds no word, and goes only to who removed it",
 }
 
-var patternsThatRefuseARepeat = []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrite", "/api/v2/asks/{id}/rewrites",
+var patternsThatRefuseARepeat = []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrite",
 	"/api/v2/issues/{key}/tasks/{task}/release/open"}
 
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden1(t *testing.T) {
@@ -353,14 +353,19 @@ func membersThatDiffer(t *testing.T, first, again []byte) (differing []string) {
 }
 
 type repeatSender struct {
-	name string
-	send func(t *testing.T, path string, body map[string]any, key string) *httptest.ResponseRecorder
+	name    string
+	request func(t *testing.T, method, path string, body map[string]any, key string) *httptest.ResponseRecorder
+}
+
+func (sender repeatSender) send(t *testing.T, path string, body map[string]any, key string) *httptest.ResponseRecorder {
+	t.Helper()
+	return sender.request(t, http.MethodPost, path, body, key)
 }
 
 func personAtSignIn(handler http.Handler) repeatSender {
-	return repeatSender{"the person at the sign-in", func(t *testing.T, path string, body map[string]any, key string) *httptest.ResponseRecorder {
+	return repeatSender{"the person at the sign-in", func(t *testing.T, method, path string, body map[string]any, key string) *httptest.ResponseRecorder {
 		t.Helper()
-		return apitest.KeyedRequest(t, handler, http.MethodPost, path, body, apitest.BrokerTestPerson, key)
+		return apitest.KeyedRequest(t, handler, method, path, body, apitest.BrokerTestPerson, key)
 	}}
 }
 
@@ -376,9 +381,9 @@ func agentHolding(t *testing.T, rig *testserver.BrokerTokenRig, name string, sha
 	says.Session = "ses-" + uuid.NewString()
 	shape(&says)
 	rig.Broker.Says(token, says)
-	return repeatSender{name, func(t *testing.T, path string, body map[string]any, key string) *httptest.ResponseRecorder {
+	return repeatSender{name, func(t *testing.T, method, path string, body map[string]any, key string) *httptest.ResponseRecorder {
 		t.Helper()
-		request := caller.Presenting(t, http.MethodPost, path, token, body)
+		request := caller.Presenting(t, method, path, token, body)
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 		return rig.Serve(request)
 	}}
@@ -498,9 +503,9 @@ func TestAKeptAnswerGoesOnlyToWhoSeesWhatItNames(t *testing.T) {
 func holderOfAPersonalToken(t *testing.T, rig *testserver.BrokerTokenRig, name string) repeatSender {
 	t.Helper()
 	token := testserver.PersonalTokenOwnedBy(t, rig.Database, apitest.BrokerTestPerson, model.ScopePerson)
-	return repeatSender{name, func(t *testing.T, path string, body map[string]any, key string) *httptest.ResponseRecorder {
+	return repeatSender{name, func(t *testing.T, method, path string, body map[string]any, key string) *httptest.ResponseRecorder {
 		t.Helper()
-		request := apitest.NewDispatchRequest(t, http.MethodPost, path, body, "")
+		request := apitest.NewDispatchRequest(t, method, path, body, "")
 		request.Header.Set("Authorization", "Bearer "+token)
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 		return rig.Serve(request)
@@ -692,25 +697,25 @@ func TestAKeptRefusalOfAHiddenItemAnswersAsForAMissingOne(t *testing.T) {
 	person, other := personAtSignIn(rig.Handler), agentOfThePerson(t, rig, "an agent with a token for another project", repeatsOpen)
 	reply := map[string]any{"body": "Words.", "reply_to": open.Comment}
 	for _, write := range []struct {
-		name, path string
-		body       map[string]any
+		name, method, path string
+		body               map[string]any
 	}{
-		{"a rewrite of a closed question", "/api/v2/asks/" + hidden.Ask + "/instructed-rewrites", map[string]any{"instructions": "Shorter."}},
-		{"a reply to a comment of another issue on v1", "/api/v1/issues/" + hidden.Issue + "/comments", reply},
-		{"a reply to a comment of another issue on v2", "/api/v2/issues/" + hidden.Issue + "/comments", reply},
+		{"a rewrite of a closed question", http.MethodPut, "/api/v2/asks/" + hidden.Ask + "/rewrite", map[string]any{"instructions": "Shorter."}},
+		{"a reply to a comment of another issue on v1", http.MethodPost, "/api/v1/issues/" + hidden.Issue + "/comments", reply},
+		{"a reply to a comment of another issue on v2", http.MethodPost, "/api/v2/issues/" + hidden.Issue + "/comments", reply},
 	} {
 		t.Run(write.name, func(t *testing.T) {
 			key := uuid.NewString()
-			refusal := person.send(t, write.path, write.body, key)
+			refusal := person.request(t, write.method, write.path, write.body, key)
 			if refusal.Code < http.StatusBadRequest || refusal.Code >= http.StatusInternalServerError || apitest.Replayed(refusal) {
 				t.Fatalf("the first send: %d %s, want a refusal that is kept", refusal.Code, refusal.Body.String())
 			}
-			if again := person.send(t, write.path, write.body, key); !isKeptAnswer(again, refusal.Code) || again.Body.String() != refusal.Body.String() {
+			if again := person.request(t, write.method, write.path, write.body, key); !isKeptAnswer(again, refusal.Code) || again.Body.String() != refusal.Body.String() {
 				t.Errorf("a member repeats: %d %s, want the kept refusal %s", again.Code, again.Body.String(), refusal.Body.String())
 			}
 			asForMissing := func(asker repeatSender) {
 				t.Helper()
-				again, fresh := asker.send(t, write.path, write.body, key), asker.send(t, write.path, write.body, uuid.NewString())
+				again, fresh := asker.request(t, write.method, write.path, write.body, key), asker.request(t, write.method, write.path, write.body, uuid.NewString())
 				if again.Code != http.StatusNotFound || again.Code != fresh.Code || again.Body.String() != fresh.Body.String() || again.Body.String() == refusal.Body.String() {
 					t.Errorf("%s repeats: %d %s, want what a fresh write answers: %d %s", asker.name, again.Code, strings.TrimSpace(again.Body.String()), fresh.Code, fresh.Body.String())
 				}
@@ -719,7 +724,7 @@ func TestAKeptRefusalOfAHiddenItemAnswersAsForAMissingOne(t *testing.T) {
 			apitest.SeedExec(t, rig.Database, "the person loses the project", `update projects set owner = 'stranger@example.com' where key = $1`, repeatsHidden)
 			asForMissing(person)
 			apitest.SeedExec(t, rig.Database, "the person has the project again", `update projects set owner = $2 where key = $1`, repeatsHidden, apitest.BrokerTestPerson)
-			if again := person.send(t, write.path, write.body, key); !isKeptAnswer(again, refusal.Code) || again.Body.String() != refusal.Body.String() {
+			if again := person.request(t, write.method, write.path, write.body, key); !isKeptAnswer(again, refusal.Code) || again.Body.String() != refusal.Body.String() {
 				t.Errorf("a member repeats once more: %d %s, want the kept refusal %s", again.Code, again.Body.String(), refusal.Body.String())
 			}
 		})
