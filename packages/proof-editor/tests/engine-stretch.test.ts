@@ -361,6 +361,27 @@ describe("a stretch of a paragraph", () => {
   });
 
   test.each([
+    ["the same place", " early ~", "**", " a ~**b** ", true],
+    ["another place", " early (", "**", " a ~**b** ", false],
+    ["another mark", " early ~", "**", " a ~*b* ", false],
+    ["another sign", " early ~", "__", " a ~**b** ", false],
+  ])("may hold a mark that could close one outside, if it did before: %s", (...given) => {
+    const [, text, sign, markdown, is] = given;
+    const content = [
+      { type: "text", text },
+      { type: "text", text: "road", marks: [{ type: "strong" }] },
+      { type: "text", text: " " },
+    ];
+    const block = { type: "paragraph", content } as DocumentJSON;
+    const own = inside({
+      markdown: `${text.replace("~", "\\~")}${sign}road${sign} `,
+      block,
+      signs: { " *a": 1 },
+    });
+    expect(answer({ op: "upload", parts: [{ markdown, inside: own }] }).same).toBe(is);
+  });
+
+  test.each([
     ["in a bold run", "strong", " one two ", " one road two "],
     ["in a struck run", "strike_through", " one two ", " one road two "],
     ["in an italic run", "emphasis", " one \\*two ", " one road \\*two "],
@@ -411,16 +432,57 @@ describe("a stretch of a paragraph", () => {
   });
 
   test.each([
+    ["begin", [" one ", "two "]],
+    ["end", [" one", " two "]],
+  ])(
+    "may not %s where two marks overlap, which the text outside can nest otherwise",
+    (at, texts) => {
+      const both = [{ type: "strong" }, { type: "emphasis" }];
+      const content = texts.map((text, index) => ({
+        type: "text",
+        text,
+        marks: (at === "begin") === (index === 0) ? both : [{ type: "strong" }],
+      }));
+      const block = { type: "paragraph", content } as DocumentJSON;
+      const markdown = at === "begin" ? " one* two " : " one *two ";
+      const own = inside({ markdown, block, marks: ["strong", "emphasis"] });
+      const changes = [{ from: 3, to: 3, with: "a" }];
+      expect(answer({ op: "upload", parts: [{ markdown, inside: own }] }).same).toBe(false);
+      expect(answer({ op: "edit blocks", blocks: [{ block, changes, inside: own }] }).same).toBe(
+        false
+      );
+    }
+  );
+
+  test("keeps a list under an item to whose text an upload adds a blank in front", () => {
+    const text = "- one road\n  - the gate";
+    const whole = stored(text);
+    const changes = [{ from: 2, to: 2, with: " " }];
+    expect(changeWhole("upload", whole, changes)?.markdown).toBe("- one road\n- the gate");
+    const own = (nested: boolean) =>
+      inside({ starts: true, nested, markdown: "one ", block: paragraphOf("one ") });
+    const taken = (nested: boolean) =>
+      answer({ op: "upload", parts: [{ markdown: " one ", inside: own(nested) }] }).same;
+    expect([taken(true), taken(false)]).toEqual([false, true]);
+  });
+
+  test.each([
     [{ starts: true, ends: false }, "one ", "1. one ", true],
     [{ starts: true, ends: false }, "one ", "# one ", true],
-    [{ starts: true, ends: false }, "one ", " one ", false],
+    [{ starts: true, ends: false }, "one ", " one ", true],
+    [{ starts: true, ends: false }, "one ", ":one ", true],
     [{ starts: false, ends: true }, " one", " one **two**", true],
-    [{ starts: false, ends: true }, " one", " one ", false],
-    [{ starts: true, ends: true }, "one", "", false],
+    [{ starts: false, ends: true }, " one", " one ", true],
+    [{ starts: false, ends: true }, " one", " one\\\\", true],
+    [{ starts: false, ends: true }, " one", " one \\| `a\\|b`", true],
+    [{ starts: false, ends: true }, " one", " one | two", false],
+    [{ starts: false, ends: false }, " one ", " one | two ", false],
+    [{ starts: true, ends: true }, "one", "", true],
   ])("may begin or end where its cell does: %p, %p to %p", (open, old, markdown, same) => {
     const own = inside({ ...open, cell: true, markdown: old, block: paragraphOf(old) });
     const got = answer({ op: "upload", parts: [{ markdown, inside: own }] });
-    expect(got).toMatchObject(same ? { same, markdown } : { same });
+    const text = `${open.starts ? "" : " "}${markdown.trim()}${open.ends ? "" : " "}`;
+    expect(got).toMatchObject(same ? { same, markdown: text } : { same });
   });
 
   test("may hold an upright line in a list", () => {

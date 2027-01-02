@@ -11,9 +11,10 @@ import (
 )
 
 // kind is one kind of place at which a stretch may end: how a block that holds it is made, and where
-// its changes stand. Without places, they stand anywhere.
+// its changes stand, which is anywhere without places. Where names the stretches that are counted.
 type kind struct {
 	name   string
+	where  string
 	make   func(w *writer) string
 	places func(w *writer, op string, block *pmdoc.Node, text string) []oneChange
 }
@@ -28,14 +29,14 @@ const (
 var loneSigns = []string{"*", "_", "~", "["}
 
 var kinds = []kind{
-	{"a cell with an upright line", tableOf(func(w *writer) string {
+	{"a cell with an upright line", atCellsEnd, tableWith(func(w *writer) string {
 		return w.around([]string{`\|`, w.word() + `\|` + w.word(), `\| ` + w.word()}[w.random.IntN(3)])
 	}), cellEnds(false)},
-	{"a cell with an upright line in code", tableOf(func(w *writer) string {
+	{"a cell with an upright line in code", atCellsEnd, tableWith(func(w *writer) string {
 		return w.around([]string{"`" + w.word() + ` \| ` + w.word() + "`", "`" + w.word() + `\|` + "`"}[w.random.IntN(2)])
 	}), cellEnds(false)},
-	{"the last cell of a row", tableOf(func(w *writer) string { return w.cell() }), cellEnds(true)},
-	{"an empty cell beside it", func(w *writer) string {
+	{"the last cell of a row", atCellsEnd, tableWith(func(w *writer) string { return w.cell() }), cellEnds(true)},
+	{"an empty cell beside it", atCellsEnd, func(w *writer) string {
 		return w.table(func() (string, string) {
 			if w.random.IntN(2) == 0 {
 				return "", w.cell()
@@ -43,17 +44,17 @@ var kinds = []kind{
 			return w.cell(), ""
 		})
 	}, cellEnds(false)},
-	{"a cell that begins or ends in bold", tableOf(func(w *writer) string { return w.withMarkedEnd("**", "**") }), cellEnds(false)},
-	{"a cell that begins or ends in a link", tableOf(func(w *writer) string {
+	{"a cell that begins or ends in bold", atCellsEnd, tableWith(func(w *writer) string { return w.withMarkedEnd("**", "**") }), cellEnds(false)},
+	{"a cell that begins or ends in a link", atCellsEnd, tableWith(func(w *writer) string {
 		return w.withMarkedEnd("[", "](https://example.com/"+w.word()+")")
 	}), cellEnds(false)},
-	{"a cell whose last words stand in it several times", tableOf(func(w *writer) string {
+	{"a cell whose last words stand in it several times", atCellsEnd, tableWith(func(w *writer) string {
 		last := w.words(1 + w.random.IntN(6))
 		return strings.Join([]string{last, w.words(3), last, w.words(2), last}, " ")
 	}), cellEnds(false)},
-	{"a cell of a table in a list", nested("- ", "  "), cellEnds(false)},
-	{"a cell of a table in a quotation", nested("> ", "> "), cellEnds(false)},
-	{"a marked run with a lone sign", func(w *writer) string {
+	{"a cell of a table in a list", atCellsEnd, nested("- ", "  "), cellEnds(false)},
+	{"a cell of a table in a quotation", atCellsEnd, nested("> ", "> "), cellEnds(false)},
+	{"a marked run with a lone sign", besideASign, func(w *writer) string {
 		marks := [][2]string{{"**", "**"}, {"*", "*"}, {"~~", "~~"}, {"[", "](https://example.com/" + w.word() + ")"}}[w.random.IntN(4)]
 		words := strings.Fields(w.words(24 + w.random.IntN(16)))
 		for range 1 + w.random.IntN(3) {
@@ -62,6 +63,17 @@ var kinds = []kind{
 			words[at] = []string{sign + words[at], words[at] + sign, `\` + sign + words[at], words[at] + `\` + sign, sign, `\` + sign}[w.random.IntN(6)]
 		}
 		return w.words(4) + " " + marks[0] + strings.Join(words, " ") + marks[1] + " " + w.words(4)
+	}, nil},
+	{"words that stand again beside the same sign, once as text and once as a mark", "pieces", func(w *writer) string {
+		marks := [][3]string{{`\*`, "*", "*"}, {`\_`, "_", "_"}, {`\~\~`, "~~", "~~"}, {`\[`, "[", "](https://example.com/" + w.word() + ")"}, {`\*\*`, "**", "**"}}[w.random.IntN(5)]
+		phrase := w.words(1 + w.random.IntN(5))
+		twice := []string{marks[0] + phrase, marks[1] + phrase + marks[2], "[" + w.word() + "](https://example.com/a \"" + phrase + "\")"}
+		w.random.Shuffle(len(twice), func(i, j int) { twice[i], twice[j] = twice[j], twice[i] })
+		text := w.words(w.random.IntN(8) + 1)
+		for _, one := range twice {
+			text += " " + one + " " + w.words(w.random.IntN(8)+1)
+		}
+		return []string{text, "- " + strings.Join(strings.SplitAfterN(text, " ", 9), "") + "\n- " + w.words(3), "| a |\n| --- |\n| " + text + " |"}[w.random.IntN(3)]
 	}, nil},
 }
 
@@ -95,7 +107,7 @@ func (w *writer) table(row func() (string, string)) string {
 	return strings.Join(rows, "\n")
 }
 
-func tableOf(cell func(w *writer) string) func(w *writer) string {
+func tableWith(cell func(w *writer) string) func(w *writer) string {
 	return func(w *writer) string {
 		return w.table(func() (string, string) { return cell(w), cell(w) })
 	}
@@ -103,7 +115,7 @@ func tableOf(cell func(w *writer) string) func(w *writer) string {
 
 func nested(first, rest string) func(w *writer) string {
 	return func(w *writer) string {
-		return first + strings.ReplaceAll(tableOf((*writer).cell)(w), "\n", "\n"+rest)
+		return first + strings.ReplaceAll(tableWith((*writer).cell)(w), "\n", "\n"+rest)
 	}
 }
 
@@ -164,13 +176,9 @@ func cellEnds(last bool) func(w *writer, op string, block *pmdoc.Node, text stri
 // the borders where the search puts them and where they do not belong.
 func compareKinds(engine *mdengine.Engine, count int, seed uint64, show int) {
 	for index, one := range kinds {
-		where := atCellsEnd
-		if one.places == nil {
-			where = besideASign
-		}
 		for _, moved := range []bool{false, true} {
 			sum := map[string]int{}
-			for round := uint64(0); sum[where] < stretchesEach && round < 20; round++ {
+			for round := uint64(0); sum[one.where] < stretchesEach && round < 20; round++ {
 				found := compareBlocks(engine, count, seed+uint64(index)*100+round, show, moved, &one)
 				for name, value := range found {
 					sum[name] += value

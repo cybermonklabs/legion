@@ -32,7 +32,7 @@ const (
 )
 
 // V8Flags are the flags of V8 in this process. The first instance sets them.
-var V8Flags = []string{"--no-turboshaft-loop-unrolling", "--no-turbo-inline-array-builtins", "--no-maglev-inlining"}
+var V8Flags = []string{"--no-turbofan", "--no-maglev-inlining"}
 
 // Config sets up an Engine. A zero field takes its default.
 type Config struct {

@@ -166,7 +166,7 @@ func (p *paragraphAt) byteAt(unit int) int {
 	return p.runs[at.Run].at.from + at.Byte
 }
 
-// holdsBorder are the marks in whose runs a window may begin or end.
+// holdsBorder are the marks in whose runs a window may begin or end, where no other mark stands too.
 var holdsBorder = []string{"strong", "emphasis", "strike_through", "link"}
 
 // wordsAt is the run that holds the byte, if a window may begin or end in it.
@@ -175,7 +175,7 @@ func (p *paragraphAt) wordsAt(at int) (span, bool) {
 	if !found {
 		index--
 	}
-	if index < 0 || at >= p.runs[index].at.to || p.runs[index].node.Type != "text" ||
+	if index < 0 || at >= p.runs[index].at.to || p.runs[index].node.Type != "text" || len(p.runs[index].node.Marks) > 1 ||
 		slices.ContainsFunc(p.runs[index].node.Marks, func(mark pmdoc.Mark) bool { return !slices.Contains(holdsBorder, mark.Type) }) {
 		return span{}, false
 	}
@@ -625,6 +625,12 @@ func windowsOf(given blockGiven, op string) ([]*window, string) {
 			w, out = out[last], out[:last]
 		}
 		out = append(out, w)
+	}
+	letters := lettersOf(given.block)
+	for _, w := range out {
+		if !letters.holdOnce(w.p.flat[w.inner.from:w.inner.to]) {
+			return nil, "the_letters_stand_twice"
+		}
 	}
 	brought := signs{}
 	for _, w := range out {

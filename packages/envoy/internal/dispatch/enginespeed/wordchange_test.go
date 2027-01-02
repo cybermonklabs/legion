@@ -93,3 +93,26 @@ func TestTheCellsOfATableAreFoundBetweenItsUprightLines(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+func TestLettersThatStandTwiceWhateverSignsStandAroundThemHoldNoStretch(t *testing.T) {
+	for _, one := range []struct {
+		text, stretch string
+		want          bool
+	}{
+		{"the \\*seven gates by a river", "*seven gates", true},
+		{"the \\*seven gates by *seven gates* now", "*seven gates", false},
+		{"the \\*seven gates by [seven `gates`](https://example.com) now", "*seven gates", false},
+		{"the \\*seven gates by [a road](https://example.com/a \"on seven gates now\")", "*seven gates", false},
+		{"the \\*seven gates <b title=\"seven gates\"> now", "*seven gates", false},
+		{"- the \\*seven gates\n- seven **gates**", "*seven gates", false},
+		{"the gate, *", "*", false},
+	} {
+		got, err := pmdoc.Parse(one.text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if is := lettersOf(got.Children[0]).holdOnce(one.stretch); is != one.want {
+			t.Errorf("%q in %q: %t, want %t", one.stretch, one.text, is, one.want)
+		}
+	}
+}

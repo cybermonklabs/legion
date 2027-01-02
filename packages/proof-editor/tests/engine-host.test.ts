@@ -212,6 +212,7 @@ describe("upload", () => {
       "[root@my_host.internal](mailto\\:root@my_host.internal)",
     ],
     ["see someone@example.com or https://example.com/a_b", "<https://example.com/a_b>"],
+    ["see http://example.com/a\\ now", "(http://example.com/a\\\\)"],
     ["one\\\n <kbd>two</kbd>", "one\\\n <kbd>two</kbd>"],
   ])("writes %p so that it reads as the same again", (given, part) => {
     const written = upload({ markdown: given, opens: false });
