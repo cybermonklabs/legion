@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -328,4 +329,23 @@ func withBearer(doer Doer, token string) Doer {
 		r.Header.Set("Authorization", "Bearer "+token)
 		return doer.Do(r)
 	})
+}
+
+func TestErrorMembersAreTheRefusalMembersBeyondTheProblem(t *testing.T) {
+	t.Parallel()
+	refusal := &Error{Body: []byte(`{"type":"urn:example","title":"Conflict","status":409,"detail":"possible duplicate of DSP-9",` +
+		`"code":"POSSIBLE_DUPLICATE","error":"possible duplicate of DSP-9","hint":"Read it.","applied":"no","problems":["p"],` +
+		`"steps":[],"candidates":[{"key":"DSP-9"},{"key":"DSP-12"}],"retryable":false}`)}
+	got := map[string]string{}
+	for name, value := range refusal.Members() {
+		got[name] = string(value)
+	}
+	if want := map[string]string{"candidates": `[{"key":"DSP-9"},{"key":"DSP-12"}]`, "retryable": "false"}; !maps.Equal(got, want) {
+		t.Errorf("refusal members = %v, want %v", got, want)
+	}
+	for _, body := range []string{"", "<html>busy</html>", `["candidates"]`, `{"code":"BUSY","error":"busy"}`} {
+		if members := (&Error{Body: []byte(body)}).Members(); members != nil {
+			t.Errorf("members of %q = %v, want none", body, members)
+		}
+	}
 }

@@ -2,6 +2,7 @@ load("//bazel/go:defs.bzl", "go_test")
 
 go_test(
     name = "tooldecl_test",
+    size = "small",  # keep
     srcs = [
         "routes_test.go",
         "specs_test.go",

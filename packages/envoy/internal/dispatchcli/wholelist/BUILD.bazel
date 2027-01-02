@@ -5,7 +5,10 @@ go_library(
     srcs = ["wholelist.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatchcli/wholelist",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/clikit"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/dispatchwire",
+    ],
 )
 
 go_test(

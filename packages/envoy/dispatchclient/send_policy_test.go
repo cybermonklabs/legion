@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -168,13 +167,11 @@ func TestSendStopsRetryingInsideDeadlineMargin(t *testing.T) {
 			}))
 			defer server.Close()
 			clock := &overshootRetryClock{retryClock: retryClock{now: time.Now()}, overshoot: tc.overshoot}
-			ctx, cancel := context.WithDeadline(t.Context(), clock.now.Add(time.Minute))
+			ctx, cancel := context.WithDeadline(t.Context(), clock.now.Add(ResultRecordBound))
 			defer cancel()
 			req := issueRequest()
 			req.Route.Document = tools.Unlisted
-			if margin := reflect.ValueOf(&req).Elem().FieldByName("RetryDeadlineMargin"); margin.IsValid() {
-				margin.SetInt(int64(14 * time.Second))
-			}
+			req.RetryDeadlineMargin = ResultRecordReserve
 			answer, err := New(Options{BaseURL: server.URL, Doer: server.Client(), Clock: clock}).Send(ctx, req, nil)
 			if tc.wantStatus == http.StatusServiceUnavailable {
 				requireClientError(t, err, "TEMPORARY_OUTAGE", Unknown, true)
@@ -196,6 +193,34 @@ type overshootRetryClock struct {
 func (c *overshootRetryClock) After(d time.Duration) <-chan time.Time {
 	c.now = c.now.Add(c.overshoot)
 	return c.retryClock.After(d)
+}
+
+func TestSendStartsNoTokenRetryInsideDeadlineMargin(t *testing.T) {
+	t.Parallel()
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) == 1 {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.Header().Set("Retry-After", "47")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"code":"BROKER_UNAVAILABLE"}`)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	clock := &retryClock{now: time.Now()}
+	ctx, cancel := context.WithDeadline(t.Context(), clock.now.Add(ResultRecordBound))
+	defer cancel()
+	req := issueRequest()
+	req.Route.Document = tools.Unlisted
+	req.RetryTokenNotChecked = true
+	req.RetryDeadlineMargin = ResultRecordReserve
+	answer, err := New(Options{BaseURL: server.URL, Doer: server.Client(), Clock: clock}).Send(ctx, req, nil)
+	requireClientError(t, err, "BROKER_UNAVAILABLE", NotApplied, true)
+	if answer.Status != http.StatusServiceUnavailable || attempts.Load() != 1 || len(clock.pauses) != 0 {
+		t.Errorf("token refusal with 47 s asked and 46 s left before the reserve = %d after %d attempts and waits %v, want the refusal and no wait", answer.Status, attempts.Load(), clock.pauses)
+	}
 }
 
 func TestSendAirlockRefusal(t *testing.T) {

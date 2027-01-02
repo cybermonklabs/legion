@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 )
 
-type chainIssue = issues.IssueReadFields[json.RawMessage, json.RawMessage]
-
 // Post is a post whose cadence line depends on whether Legion runs its issue: the tool that
 // posted, the issue it posted on (empty for none) and whether it replied to an ask.
 type Post struct {
@@ -18,6 +16,8 @@ type Post struct {
 	Issue    string
 	AskReply bool
 }
+
+type chainIssue = issues.IssueReadFields[json.RawMessage, json.RawMessage]
 
 // LegionRunsPostedIssue says whether Legion runs the issue of post, so its cadence line is left
 // out. It reads nothing when the advice holds no cadence line for the post. It takes the server's

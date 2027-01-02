@@ -24,7 +24,7 @@ func TestBrokerDeviceLoginKeepsOnlyApprovedScopes(t *testing.T) {
 		requested, approved        []string
 		wantError                  string
 	}{
-		{name: "subset", scope: "dispatch", requested: []string{"person", "settings"}, approved: []string{"person"}, responseScope: "dispatch"},
+		{name: "subset", scope: "dispatch", requested: []string{"issue-create", "p0", "person"}, approved: []string{"person"}, responseScope: "dispatch"},
 		{name: "no scopes", scope: "dispatch", requested: []string{}, approved: []string{}, responseScope: "dispatch"},
 		{name: "machine", scope: "machine", responseScope: "machine"},
 		{name: "extra scope", scope: "dispatch", requested: []string{"person"}, approved: []string{"settings"}, responseScope: "dispatch", wantError: "scopes"},

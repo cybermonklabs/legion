@@ -1,0 +1,403 @@
+{
+ "source": "storedUpload of packages/envoy-client/src/dispatch-commands/stored-spelling.ts and uploadTypeFrom of packages/contracts/src/dispatch-tools-constants.ts at origin/main",
+ "spelling": [
+  {
+   "name": "final line feed only",
+   "given": "# Title\n\nBody text",
+   "stored": "# Title\n\nBody text\n",
+   "upload": "notes.md",
+   "result": {
+    "sent": "# Title\n\nBody text",
+    "reordered": []
+   }
+  },
+  {
+   "name": "same text",
+   "given": "# Title\n",
+   "stored": "# Title\n",
+   "upload": "notes.md",
+   "result": {
+    "sent": "# Title\n",
+    "reordered": []
+   }
+  },
+  {
+   "name": "attribute order",
+   "given": "# Plan\n\n:::check{#c1 run=\"make test\" title=\"Tests pass\"}\nBody\n:::\n",
+   "stored": "# Plan\n\n:::check{#c1 title=\"Tests pass\" run=\"make test\"}\nBody\n:::\n",
+   "upload": "notes.md",
+   "result": {
+    "sent": "# Plan\n\n:::check{#c1 title=\"Tests pass\" run=\"make test\"}\nBody\n:::\n",
+    "reordered": [
+     "This upload put the attributes of check block c1 (line 3) in the order Dispatch stores: id, title, run."
+    ]
+   }
+  },
+  {
+   "name": "attribute order two blocks",
+   "given": ":::check{#c1 run=\"a\" title=\"b\"}\nx\n:::\n\n::::ask{state=\"open\" #q2}\nWhy?\n::::\n",
+   "stored": ":::check{#c1 title=\"b\" run=\"a\"}\nx\n:::\n\n::::ask{#q2 state=\"open\"}\nWhy?\n::::\n",
+   "upload": "notes.md",
+   "result": {
+    "sent": ":::check{#c1 title=\"b\" run=\"a\"}\nx\n:::\n\n::::ask{#q2 state=\"open\"}\nWhy?\n::::\n",
+    "reordered": [
+     "This upload put the attributes of check block c1 (line 1) in the order Dispatch stores: id, title, run.",
+     "This upload put the attributes of ask block q2 (line 5) in the order Dispatch stores: id, state."
+    ]
+   }
+  },
+  {
+   "name": "attribute escaped and reordered",
+   "given": ":::check{run=\"true && true\" #c1}\nx\n:::\n",
+   "stored": ":::check{#c1 run=\"true &amp;&amp; true\"}\nx\n:::\n",
+   "upload": "notes.md",
+   "result": {
+    "sent": ":::check{#c1 run=\"true &amp;&amp; true\"}\nx\n:::\n",
+    "reordered": [
+     "This upload put the attributes of check block c1 (line 1) in the order Dispatch stores: id, run."
+    ]
+   }
+  },
+  {
+   "name": "attribute escaped only",
+   "given": ":::check{#c1 run=\"true && true\"}\nx\n:::\n",
+   "stored": ":::check{#c1 run=\"true &amp;&amp; true\"}\nx\n:::\n",
+   "upload": "notes.md",
+   "result": {
+    "sent": ":::check{#c1 run=\"true &amp;&amp; true\"}\nx\n:::\n",
+    "reordered": []
+   }
+  },
+  {
+   "name": "attribute order without id",
+   "given": ":::note{b=\"2\" a=\"1\"}\nx\n:::\n",
+   "stored": ":::note{a=\"1\" b=\"2\"}\nx\n:::\n",
+   "upload": "notes.md",
+   "result": {
+    "sent": ":::note{a=\"1\" b=\"2\"}\nx\n:::\n",
+    "reordered": [
+     "This upload put the attributes of note block (line 1) in the order Dispatch stores: a, b."
+    ]
+   }
+  },
+  {
+   "name": "word differs",
+   "given": "# Title\n\nHello world, again.\n",
+   "stored": "# Title\n\nHello  world, again.\n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: line 3 reads the space \" \" at character 6, where Dispatch stores the space \"  \". Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 3: \"Hello world, again.\"\nstored line 3: \"Hello  world, again.\"\n--- the text Dispatch stores ---\n# Title\n\nHello  world, again.\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "word differs name keeps bytes",
+   "given": "# Title\n\nHello world\n",
+   "stored": "# Title\n\nHello World\n",
+   "upload": "notes.txt",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: line 3 reads the word \"world\" at character 7, where Dispatch stores the word \"World\". Send the text Dispatch stores, which is between the two marker lines below. To keep the text as you wrote it, send it as a file with --path <file> in the CLI, under a name with a non-Markdown extension. If the name has no extension, use a path that does not end in .md or .markdown. A .md or .markdown name always imports as Markdown. Ignore trailing numeric extensions: rows.jsonl.1 uses .jsonl and Plan v1.2 has no extension.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 3: \"Hello world\"\nstored line 3: \"Hello World\"\n--- the text Dispatch stores ---\n# Title\n\nHello World\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "word differs name without extension",
+   "given": "# Title\n\nHello world\n",
+   "stored": "# Title\n\nHello World\n",
+   "upload": "notes",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: line 3 reads the word \"world\" at character 7, where Dispatch stores the word \"World\". Send the text Dispatch stores, which is between the two marker lines below. To keep the text as you wrote it, send it as a file with --path <file> in the CLI, under a name with a non-Markdown extension. If the name has no extension, use a path that does not end in .md or .markdown. A .md or .markdown name always imports as Markdown. Ignore trailing numeric extensions: rows.jsonl.1 uses .jsonl and Plan v1.2 has no extension.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 3: \"Hello world\"\nstored line 3: \"Hello World\"\n--- the text Dispatch stores ---\n# Title\n\nHello World\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "stored drops line",
+   "given": "a\n\n<!-- c -->\nb\n",
+   "stored": "a\n\nb\n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: the store drops line 3, \"<!-- c -->\". Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 3: \"<!-- c -->\"\nstored: no line\n--- the text Dispatch stores ---\na\n\nb\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "stored writes line",
+   "given": "a\nb\n",
+   "stored": "a\n\n---\nb\n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: the store writes a line 2, \"\". Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven: no line\nstored line 2: \"\"\ngiven: no line\nstored line 3: \"---\"\n--- the text Dispatch stores ---\na\n\n---\nb\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "line ends shorter",
+   "given": "alpha beta gamma\n",
+   "stored": "alpha beta\n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: line 1 reads the space \" \" at character 11, where Dispatch ends the line. Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 1: \"alpha beta gamma\"\nstored line 1: \"alpha beta\"\n--- the text Dispatch stores ---\nalpha beta\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "line goes on",
+   "given": "alpha beta\n",
+   "stored": "alpha beta gamma\n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: line 1 ends after character 10, where Dispatch goes on with the space \" \". Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 1: \"alpha beta\"\nstored line 1: \"alpha beta gamma\"\n--- the text Dispatch stores ---\nalpha beta gamma\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "crlf line ends",
+   "given": "a\r\nb\r\n",
+   "stored": "a\nb\n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: line 1 reads the space \"\\r\" at character 2, where Dispatch ends the line. Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 1: \"a\\r\"\nstored line 1: \"a\"\ngiven line 2: \"b\\r\"\nstored line 2: \"b\"\n--- the text Dispatch stores ---\na\nb\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "lone carriage return",
+   "given": "a\rb\n",
+   "stored": "a\nb\n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: line 1 reads the space \"\\r\" at character 2, where Dispatch ends the line. Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 1: \"a\\r\"\nstored line 1: \"a\"\n--- the text Dispatch stores ---\na\nb\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "attribute value changes",
+   "given": ":::check{#c1 run=\"a\"}\nx\n:::\n",
+   "stored": ":::check{#c1 run=\"b\"}\nx\n:::\n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: line 1 holds the attribute run=\"a\", which Dispatch stores as run=\"b\". Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 1: \":::check{#c1 run=\\\"a\\\"}\"\nstored line 1: \":::check{#c1 run=\\\"b\\\"}\"\n--- the text Dispatch stores ---\n:::check{#c1 run=\"b\"}\nx\n:::\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "attribute added",
+   "given": ":::check{#c1}\nx\n:::\n",
+   "stored": ":::check{#c1 state=\"open\"}\nx\n:::\n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: Dispatch adds the attribute state=\"open\" to line 1. Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 1: \":::check{#c1}\"\nstored line 1: \":::check{#c1 state=\\\"open\\\"}\"\n--- the text Dispatch stores ---\n:::check{#c1 state=\"open\"}\nx\n:::\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "attribute dropped",
+   "given": ":::check{#c1 junk=\"1\"}\nx\n:::\n",
+   "stored": ":::check{#c1}\nx\n:::\n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: line 1 holds the attribute junk=\"1\", which Dispatch drops. Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 1: \":::check{#c1 junk=\\\"1\\\"}\"\nstored line 1: \":::check{#c1}\"\n--- the text Dispatch stores ---\n:::check{#c1}\nx\n:::\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "reordered and word differs",
+   "given": ":::check{run=\"a\" #c1}\nHello world\n:::\n",
+   "stored": ":::check{#c1 run=\"a\"}\nHello  world\n:::\n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: line 2 reads the space \" \" at character 6, where Dispatch stores the space \"  \". Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 2: \"Hello world\"\nstored line 2: \"Hello  world\"\n--- the text Dispatch stores ---\n:::check{#c1 run=\"a\"}\nHello  world\n:::\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "long line word differs",
+   "given": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word tail more more more more more more more more more more\n",
+   "stored": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word TAIL more more more more more more more more more more\n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: line 1 reads the word \"tail\" at character 301, where Dispatch stores the word \"TAIL\". Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 1: \"word word word word word word word word word word word word word word word word word word word word tail more more more more more more more more more more\" (characters 201 to 354 of 354)\nstored line 1: \"word word word word word word word word word word word word word word word word word word word word TAIL more more more more more more more more more more\" (characters 201 to 354 of 354)\n--- the text Dispatch stores ---\nword word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word TAIL more more more more more more more more more more\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "long single word",
+   "given": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n",
+   "stored": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxyyyyyyyyyy\n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: line 1 reads the word \"xxxxxxxxxx\" (cut before the last 10 of its 250 characters) at character 241, where Dispatch stores the word \"yyyyyyyyyy\" (cut before the last 10 of its 250 characters). Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 1: \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" (characters 141 to 250 of 250)\nstored line 1: \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxyyyyyyyyyy\" (characters 141 to 250 of 250)\n--- the text Dispatch stores ---\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxyyyyyyyyyy\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "long word prefix ends",
+   "given": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n",
+   "stored": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: line 1 ends the word \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" (cut before the last 200 of its 250 characters) after character 250, where Dispatch goes on with the word \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" (cut before the last 50 of its 300 characters). Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 1: \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" (characters 151 to 250 of 250)\nstored line 1: \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" (characters 151 to 300 of 300)\n--- the text Dispatch stores ---\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "long word stored ends",
+   "given": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n",
+   "stored": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: line 1 reads the word \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" (cut before the last 50 of its 300 characters) at character 251, where Dispatch ends the word \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" (cut before the last 200 of its 250 characters). Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 1: \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" (characters 151 to 300 of 300)\nstored line 1: \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" (characters 151 to 250 of 250)\n--- the text Dispatch stores ---\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "non bmp word",
+   "given": "Emoji 😀 here and 😁\n",
+   "stored": "Emoji 😀 here and 😂\n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: line 1 reads the word \"😁\" at character 18, where Dispatch stores the word \"😂\". Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 1: \"Emoji 😀 here and 😁\"\nstored line 1: \"Emoji 😀 here and 😂\"\n--- the text Dispatch stores ---\nEmoji 😀 here and 😂\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "stored text over two thousand",
+   "given": "Line number 0 with some words\nLine number 1 with some words\nLine number 2 with some words\nLine number 3 with some words\nLine number 4 with some words\nLine  number 5 with some words\nLine number 6 with some words\nLine number 7 with some words\nLine number 8 with some words\nLine number 9 with some words\nLine number 10 with some words\nLine number 11 with some words\nLine number 12 with some words\nLine number 13 with some words\nLine number 14 with some words\nLine number 15 with some words\nLine number 16 with some words\nLine number 17 with some words\nLine number 18 with some words\nLine number 19 with some words\nLine number 20 with some words\nLine number 21 with some words\nLine number 22 with some words\nLine number 23 with some words\nLine number 24 with some words\nLine number 25 with some words\nLine number 26 with some words\nLine number 27 with some words\nLine number 28 with some words\nLine number 29 with some words\nLine number 30 with some words\nLine number 31 with some words\nLine number 32 with some words\nLine number 33 with some words\nLine number 34 with some words\nLine number 35 with some words\nLine number 36 with some words\nLine number 37 with some words\nLine number 38 with some words\nLine number 39 with some words\nLine number 40 with some words\nLine number 41 with some words\nLine number 42 with some words\nLine number 43 with some words\nLine number 44 with some words\nLine number 45 with some words\nLine number 46 with some words\nLine number 47 with some words\nLine number 48 with some words\nLine number 49 with some words\nLine number 50 with some words\nLine number 51 with some words\nLine number 52 with some words\nLine number 53 with some words\nLine number 54 with some words\nLine number 55 with some words\nLine number 56 with some words\nLine number 57 with some words\nLine number 58 with some words\nLine number 59 with some words\nLine number 60 with some words\nLine number 61 with some words\nLine number 62 with some words\nLine number 63 with some words\nLine number 64 with some words\nLine number 65 with some words\nLine number 66 with some words\nLine number 67 with some words\nLine number 68 with some words\nLine number 69 with some words\nLine number 70 with some words\nLine number 71 with some words\nLine number 72 with some words\nLine number 73 with some words\nLine number 74 with some words\nLine number 75 with some words\nLine number 76 with some words\nLine number 77 with some words\nLine number 78 with some words\nLine number 79 with some words\nLine number 80 with some words\nLine number 81 with some words\nLine number 82 with some words\nLine number 83 with some words\nLine number 84 with some words\nLine number 85 with some words\nLine number 86 with some words\nLine number 87 with some words\nLine number 88 with some words\nLine number 89 with some words\nLine number 90 with some words\nLine number 91 with some words\nLine number 92 with some words\nLine number 93 with some words\nLine number 94 with some words\nLine number 95 with some words\nLine number 96 with some words\nLine number 97 with some words\nLine number 98 with some words\nLine number 99 with some words\nLine number 100 with some words\nLine number 101 with some words\nLine number 102 with some words\nLine number 103 with some words\nLine number 104 with some words\nLine number 105 with some words\nLine number 106 with some words\nLine number 107 with some words\nLine number 108 with some words\nLine number 109 with some words\nLine number 110 with some words\nLine number 111 with some words\nLine number 112 with some words\nLine number 113 with some words\nLine number 114 with some words\nLine number 115 with some words\nLine number 116 with some words\nLine number 117 with some words\nLine number 118 with some words\nLine number 119 with some words\n",
+   "stored": "Line number 0 with some words\nLine number 1 with some words\nLine number 2 with some words\nLine number 3 with some words\nLine number 4 with some words\nLine number 5 with some words\nLine number 6 with some words\nLine number 7 with some words\nLine number 8 with some words\nLine number 9 with some words\nLine number 10 with some words\nLine number 11 with some words\nLine number 12 with some words\nLine number 13 with some words\nLine number 14 with some words\nLine number 15 with some words\nLine number 16 with some words\nLine number 17 with some words\nLine number 18 with some words\nLine number 19 with some words\nLine number 20 with some words\nLine number 21 with some words\nLine number 22 with some words\nLine number 23 with some words\nLine number 24 with some words\nLine number 25 with some words\nLine number 26 with some words\nLine number 27 with some words\nLine number 28 with some words\nLine number 29 with some words\nLine number 30 with some words\nLine number 31 with some words\nLine number 32 with some words\nLine number 33 with some words\nLine number 34 with some words\nLine number 35 with some words\nLine number 36 with some words\nLine number 37 with some words\nLine number 38 with some words\nLine number 39 with some words\nLine number 40 with some words\nLine number 41 with some words\nLine number 42 with some words\nLine number 43 with some words\nLine number 44 with some words\nLine number 45 with some words\nLine number 46 with some words\nLine number 47 with some words\nLine number 48 with some words\nLine number 49 with some words\nLine number 50 with some words\nLine number 51 with some words\nLine number 52 with some words\nLine number 53 with some words\nLine number 54 with some words\nLine number 55 with some words\nLine number 56 with some words\nLine number 57 with some words\nLine number 58 with some words\nLine number 59 with some words\nLine number 60 with some words\nLine number 61 with some words\nLine number 62 with some words\nLine number 63 with some words\nLine number 64 with some words\nLine number 65 with some words\nLine number 66 with some words\nLine number 67 with some words\nLine number 68 with some words\nLine number 69 with some words\nLine number 70 with some words\nLine number 71 with some words\nLine number 72 with some words\nLine number 73 with some words\nLine number 74 with some words\nLine number 75 with some words\nLine number 76 with some words\nLine number 77 with some words\nLine number 78 with some words\nLine number 79 with some words\nLine number 80 with some words\nLine number 81 with some words\nLine number 82 with some words\nLine number 83 with some words\nLine number 84 with some words\nLine number 85 with some words\nLine number 86 with some words\nLine number 87 with some words\nLine number 88 with some words\nLine number 89 with some words\nLine number 90 with some words\nLine number 91 with some words\nLine number 92 with some words\nLine number 93 with some words\nLine number 94 with some words\nLine number 95 with some words\nLine number 96 with some words\nLine number 97 with some words\nLine number 98 with some words\nLine number 99 with some words\nLine number 100 with some words\nLine number 101 with some words\nLine number 102 with some words\nLine number 103 with some words\nLine number 104 with some words\nLine number 105 with some words\nLine number 106 with some words\nLine number 107 with some words\nLine number 108 with some words\nLine number 109 with some words\nLine number 110 with some words\nLine number 111 with some words\nLine number 112 with some words\nLine number 113 with some words\nLine number 114 with some words\nLine number 115 with some words\nLine number 116 with some words\nLine number 117 with some words\nLine number 118 with some words\nLine number 119 with some words\n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: line 6 reads the space \"  \" at character 5, where Dispatch stores the space \" \". Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 6: \"Line  number 5 with some words\"\nstored line 6: \"Line number 5 with some words\"\nThe text below is cut after 1974 of its 3730 characters: change the lines named above and send the text again.\n--- the text Dispatch stores ---\nLine number 0 with some words\nLine number 1 with some words\nLine number 2 with some words\nLine number 3 with some words\nLine number 4 with some words\nLine number 5 with some words\nLine number 6 with some words\nLine number 7 with some words\nLine number 8 with some words\nLine number 9 with some words\nLine number 10 with some words\nLine number 11 with some words\nLine number 12 with some words\nLine number 13 with some words\nLine number 14 with some words\nLine number 15 with some words\nLine number 16 with some words\nLine number 17 with some words\nLine number 18 with some words\nLine number 19 with some words\nLine number 20 with some words\nLine number 21 with some words\nLine number 22 with some words\nLine number 23 with some words\nLine number 24 with some words\nLine number 25 with some words\nLine number 26 with some words\nLine number 27 with some words\nLine number 28 with some words\nLine number 29 with some words\nLine number 30 with some words\nLine number 31 with some words\nLine number 32 with some words\nLine number 33 with some words\nLine number 34 with some words\nLine number 35 with some words\nLine number 36 with some words\nLine number 37 with some words\nLine number 38 with some words\nLine number 39 with some words\nLine number 40 with some words\nLine number 41 with some words\nLine number 42 with some words\nLine number 43 with some words\nLine number 44 with some words\nLine number 45 with some words\nLine number 46 with some words\nLine number 47 with some words\nLine number 48 with some words\nLine number 49 with some words\nLine number 50 with some words\nLine number 51 with some words\nLine number 52 with some words\nLine number 53 with some words\nLine number 54 with some words\nLine number 55 with some words\nLine number 56 with some words\nLine number 57 with some words\nLine number 58 with some words\nLine number 59 with some words\nLine number 60 with some words\nLine number 61 with some words\nLine number 62 with some words\nLine number 63 with some words\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "joined lines",
+   "given": "First part of a sentence\nsecond part of it\nnext\n",
+   "stored": "First part of a sentence second part of it\nnext\n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: line 1 ends after character 24, where Dispatch goes on with the space \" \". Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 1: \"First part of a sentence\"\ngiven line 2: \"second part of it\"\nstored line 1: \"First part of a sentence second part of it\"\n--- the text Dispatch stores ---\nFirst part of a sentence second part of it\nnext\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "setext underline",
+   "given": "Title\n-----\n\nText\n",
+   "stored": "## Title\n\nText\n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: line 1 reads the word \"Title\" at character 1, where Dispatch stores the word \"##\". Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 1: \"Title\"\nstored line 1: \"## Title\"\ngiven line 2: \"-----\"\nstored: no line\n--- the text Dispatch stores ---\n## Title\n\nText\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "window of many lines",
+   "given": "Paragraph 0 has words alpha beta.\nParagraph 1 has words alpha beta.\nParagraph 2 has words alpha beta.\nParagraph 3 has words alpha beta.\nParagraph 4 has words alpha beta.\nParagraph 5 has words alpha beta.\nParagraph 6 has words alpha beta.\nParagraph 7 has words alpha beta.\nParagraph 8 has words alpha beta.\nParagraph 9 has words alpha beta.\nParagraph 10 has words alpha beta.\nParagraph 11 has words alpha beta.\nParagraph 12 has words alpha beta.\nParagraph 13 has words alpha beta.\nParagraph 14 has words alpha beta.\nParagraph 15 has words alpha beta.\nParagraph 16 has words alpha beta.\nParagraph 17 has words alpha beta.\nParagraph 18 has words alpha beta.\nParagraph 19 has words alpha beta.\nParagraph 20 has words alpha beta.\nParagraph 21 has words alpha beta.\nParagraph 22 has words alpha beta.\nParagraph 23 has words alpha beta.\nParagraph 24 has words alpha beta.\nParagraph 25 has words alpha beta.\nParagraph 26 has words alpha beta.\nParagraph 27 has words alpha beta.\nParagraph 28 has words alpha beta.\nParagraph 29 has words alpha beta.\nParagraph 30 has words alpha beta.\nParagraph 31 has words alpha beta.\nParagraph 32 has words alpha beta.\nParagraph 33 has words alpha beta.\nParagraph 34 has words alpha beta.\nParagraph 35 has words alpha beta.\nParagraph 36 has words alpha beta.\nParagraph 37 has words alpha beta.\nParagraph 38 has words alpha beta.\nParagraph 39 has words alpha beta.\nParagraph 40 has words alpha beta.\nParagraph 41 has words alpha beta.\nParagraph 42 has words alpha beta.\nParagraph 43 has words alpha beta.\nParagraph 44 has words alpha beta.\nParagraph 45 has words alpha beta.\nParagraph 46 has words alpha beta.\nParagraph 47 has words alpha beta.\nParagraph 48 has words alpha beta.\nParagraph 49 has words alpha beta.\nParagraph 50 has words alpha beta.\nParagraph 51 has words alpha beta.\nParagraph 52 has words alpha beta.\nParagraph 53 has words alpha beta.\nParagraph 54 has words alpha beta.\nParagraph 55 has words alpha beta.\nParagraph 56 has words alpha beta.\nParagraph 57 has words alpha beta.\nParagraph 58 has words alpha beta.\nParagraph 59 has words alpha beta.\nParagraph 60 has words alpha beta.\nParagraph 61 has words alpha beta.\nParagraph 62 has words alpha beta.\nParagraph 63 has words alpha beta.\nParagraph 64 has words alpha beta.\nParagraph 65 has words alpha beta.\nParagraph 66 has words alpha beta.\nParagraph 67 has words alpha beta.\nParagraph 68 has words alpha beta.\nParagraph 69 has words alpha beta.\nParagraph 70 has words alpha beta.\nParagraph 71 has words alpha beta.\nParagraph 72 has words alpha beta.\nParagraph 73 has words alpha beta.\nParagraph 74 has words alpha beta.\nParagraph 75 has words alpha beta.\nParagraph 76 has words alpha beta.\nParagraph 77 has words alpha beta.\nParagraph 78 has words alpha beta.\nParagraph 79 has words alpha beta.\nParagraph 80 has words alpha beta.\nParagraph 81 has words alpha beta.\nParagraph 82 has words alpha beta.\nParagraph 83 has words alpha beta.\nParagraph 84 has words alpha beta.\nParagraph 85 has words alpha beta.\nParagraph 86 has words alpha beta.\nParagraph 87 has words alpha beta.\nParagraph 88 has words alpha beta.\nParagraph 89 has words alpha beta.\nParagraph 90 has words alpha beta.\nParagraph 91 has words alpha beta.\nParagraph 92 has words alpha beta.\nParagraph 93 has words alpha beta.\nParagraph 94 has words alpha beta.\nParagraph 95 has words alpha beta.\nParagraph 96 has words alpha beta.\nParagraph 97 has words alpha beta.\nParagraph 98 has words alpha beta.\nParagraph 99 has words alpha beta.\nParagraph 100 has words alpha beta.\nParagraph 101 has words alpha beta.\nParagraph 102 has words alpha beta.\nParagraph 103 has words alpha beta.\nParagraph 104 has words alpha beta.\nParagraph 105 has words alpha beta.\nParagraph 106 has words alpha beta.\nParagraph 107 has words alpha beta.\nParagraph 108 has words alpha beta.\nParagraph 109 has words alpha beta.\nParagraph 110 has words alpha beta.\nParagraph 111 has words alpha beta.\nParagraph 112 has words alpha beta.\nParagraph 113 has words alpha beta.\nParagraph 114 has words alpha beta.\nParagraph 115 has words alpha beta.\nParagraph 116 has words alpha beta.\nParagraph 117 has words alpha beta.\nParagraph 118 has words alpha beta.\nParagraph 119 has words alpha beta.\nParagraph 120 has words alpha beta.\nParagraph 121 has words alpha beta.\nParagraph 122 has words alpha beta.\nParagraph 123 has words alpha beta.\nParagraph 124 has words alpha beta.\nParagraph 125 has words alpha beta.\nParagraph 126 has words alpha beta.\nParagraph 127 has words alpha beta.\nParagraph 128 has words alpha beta.\nParagraph 129 has words alpha beta.\nParagraph 130 has words alpha beta.\nParagraph 131 has words alpha beta.\nParagraph 132 has words alpha beta.\nParagraph 133 has words alpha beta.\nParagraph 134 has words alpha beta.\nParagraph 135 has words alpha beta.\nParagraph 136 has words alpha beta.\nParagraph 137 has words alpha beta.\nParagraph 138 has words alpha beta.\nParagraph 139 has words alpha beta.\nParagraph 140 has words alpha beta.\nParagraph 141 has words alpha beta.\nParagraph 142 has words alpha beta.\nParagraph 143 has words alpha beta.\nParagraph 144 has words alpha beta.\nParagraph 145 has words alpha beta.\nParagraph 146 has words alpha beta.\nParagraph 147 has words alpha beta.\nParagraph 148 has words alpha beta.\nParagraph 149 has words alpha beta.\nParagraph 150 has words alpha beta.\nParagraph 151 has words alpha beta.\nParagraph 152 has words alpha beta.\nParagraph 153 has words alpha beta.\nParagraph 154 has words alpha beta.\nParagraph 155 has words alpha beta.\nParagraph 156 has words alpha beta.\nParagraph 157 has words alpha beta.\nParagraph 158 has words alpha beta.\nParagraph 159 has words alpha beta.\nParagraph 160 has words alpha beta.\nParagraph 161 has words alpha beta.\nParagraph 162 has words alpha beta.\nParagraph 163 has words alpha beta.\nParagraph 164 has words alpha beta.\nParagraph 165 has words alpha beta.\nParagraph 166 has words alpha beta.\nParagraph 167 has words alpha beta.\nParagraph 168 has words alpha beta.\nParagraph 169 has words alpha beta.\nParagraph 170 has words alpha beta.\nParagraph 171 has words alpha beta.\nParagraph 172 has words alpha beta.\nParagraph 173 has words alpha beta.\nParagraph 174 has words alpha beta.\nParagraph 175 has words alpha beta.\nParagraph 176 has words alpha beta.\nParagraph 177 has words alpha beta.\nParagraph 178 has words alpha beta.\nParagraph 179 has words alpha beta.\nParagraph 180 has words alpha beta.\nParagraph 181 has words alpha beta.\nParagraph 182 has words alpha beta.\nParagraph 183 has words alpha beta.\nParagraph 184 has words alpha beta.\nParagraph 185 has words alpha beta.\nParagraph 186 has words alpha beta.\nParagraph 187 has words alpha beta.\nParagraph 188 has words alpha beta.\nParagraph 189 has words alpha beta.\nParagraph 190 has words alpha beta.\nParagraph 191 has words alpha beta.\nParagraph 192 has words alpha beta.\nParagraph 193 has words alpha beta.\nParagraph 194 has words alpha beta.\nParagraph 195 has words alpha beta.\nParagraph 196 has words alpha beta.\nParagraph 197 has words alpha beta.\nParagraph 198 has words alpha beta.\nParagraph 199 has words alpha beta.\nParagraph 200 has words alpha beta.\nParagraph 201 has words alpha beta.\nParagraph 202 has words alpha beta.\nParagraph 203 has words alpha beta.\nParagraph 204 has words alpha beta.\nParagraph 205 has words alpha beta.\nParagraph 206 has words alpha beta.\nParagraph 207 has words alpha beta.\nParagraph 208 has words alpha beta.\nParagraph 209 has words alpha beta.\nParagraph 210 has words alpha beta.\nParagraph 211 has words alpha beta.\nParagraph 212 has words alpha beta.\nParagraph 213 has words alpha beta.\nParagraph 214 has words alpha beta.\nParagraph 215 has words alpha beta.\nParagraph 216 has words alpha beta.\nParagraph 217 has words alpha beta.\nParagraph 218 has words alpha beta.\nParagraph 219 has words alpha beta.\nParagraph 220 has words alpha beta.\nParagraph 221 has words alpha beta.\nParagraph 222 has words alpha beta.\nParagraph 223 has words alpha beta.\nParagraph 224 has words alpha beta.\nParagraph 225 has words alpha beta.\nParagraph 226 has words alpha beta.\nParagraph 227 has words alpha beta.\nParagraph 228 has words alpha beta.\nParagraph 229 has words alpha beta.\nParagraph 230 has words alpha beta.\nParagraph 231 has words alpha beta.\nParagraph 232 has words alpha beta.\nParagraph 233 has words alpha beta.\nParagraph 234 has words alpha beta.\nParagraph 235 has words alpha beta.\nParagraph 236 has words alpha beta.\nParagraph 237 has words alpha beta.\nParagraph 238 has words alpha beta.\nParagraph 239 has words alpha beta.\nParagraph 240 has words alpha beta.\nParagraph 241 has words alpha beta.\nParagraph 242 has words alpha beta.\nParagraph 243 has words alpha beta.\nParagraph 244 has words alpha beta.\nParagraph 245 has words alpha beta.\nParagraph 246 has words alpha beta.\nParagraph 247 has words alpha beta.\nParagraph 248 has words alpha beta.\nParagraph 249 has words alpha beta.\nParagraph 250 has words alpha beta.\nParagraph 251 has words alpha beta.\nParagraph 252 has words alpha beta.\nParagraph 253 has words alpha beta.\nParagraph 254 has words alpha beta.\nParagraph 255 has words alpha beta.\nParagraph 256 has words alpha beta.\nParagraph 257 has words alpha beta.\nParagraph 258 has words alpha beta.\nParagraph 259 has words alpha beta.\nParagraph 260 has words alpha beta.\nParagraph 261 has words alpha beta.\nParagraph 262 has words alpha beta.\nParagraph 263 has words alpha beta.\nParagraph 264 has words alpha beta.\nParagraph 265 has words alpha beta.\nParagraph 266 has words alpha beta.\nParagraph 267 has words alpha beta.\nParagraph 268 has words alpha beta.\nParagraph 269 has words alpha beta.\nParagraph 270 has words alpha beta.\nParagraph 271 has words alpha beta.\nParagraph 272 has words alpha beta.\nParagraph 273 has words alpha beta.\nParagraph 274 has words alpha beta.\nParagraph 275 has words alpha beta.\nParagraph 276 has words alpha beta.\nParagraph 277 has words alpha beta.\nParagraph 278 has words alpha beta.\nParagraph 279 has words alpha beta.\nParagraph 280 has words alpha beta.\nParagraph 281 has words alpha beta.\nParagraph 282 has words alpha beta.\nParagraph 283 has words alpha beta.\nParagraph 284 has words alpha beta.\nParagraph 285 has words alpha beta.\nParagraph 286 has words alpha beta.\nParagraph 287 has words alpha beta.\nParagraph 288 has words alpha beta.\nParagraph 289 has words alpha beta.\nParagraph 290 has words alpha beta.\nParagraph 291 has words alpha beta.\nParagraph 292 has words alpha beta.\nParagraph 293 has words alpha beta.\nParagraph 294 has words alpha beta.\nParagraph 295 has words alpha beta.\nParagraph 296 has words alpha beta.\nParagraph 297 has words alpha beta.\nParagraph 298 has words alpha beta.\nParagraph 299 has words alpha beta.\n",
+   "stored": "Paragraph 0 has words alpha beta.\nParagraph 1 has words alpha beta.\nParagraph 2 has words alpha beta.\nParagraph 3 has words alpha beta.\nParagraph 4 has words alpha beta.\nParagraph 5 has words alpha beta.\nParagraph 6 has words alpha beta.\nParagraph 7 has words alpha beta.\nParagraph 8 has words alpha beta.\nParagraph 9 has words alpha beta.\nParagraph 10 has words alpha  beta.\nParagraph 11 has words alpha beta.\nParagraph 12 has words alpha beta.\nParagraph 13 has words alpha beta.\nParagraph 14 has words alpha beta.\nParagraph 15 has words alpha beta.\nParagraph 16 has words alpha beta.\nParagraph 17 has words alpha beta.\nParagraph 18 has words alpha beta.\nParagraph 19 has words alpha beta.\nParagraph 20 has words alpha beta.\nParagraph 21 has words alpha beta.\nParagraph 22 has words alpha beta.\nParagraph 23 has words alpha beta.\nParagraph 24 has words alpha beta.\nParagraph 25 has words alpha beta.\nParagraph 26 has words alpha beta.\nParagraph 27 has words alpha beta.\nParagraph 28 has words alpha beta.\nParagraph 29 has words alpha beta.\nParagraph 30 has words alpha beta.\nParagraph 31 has words alpha beta.\nParagraph 32 has words alpha beta.\nParagraph 33 has words alpha beta.\nParagraph 34 has words alpha beta.\nParagraph 35 has words alpha beta.\nParagraph 36 has words alpha beta.\nParagraph 37 has words alpha beta.\nParagraph 38 has words alpha beta.\nParagraph 39 has words alpha beta.\nParagraph 40 has words alpha beta.\nParagraph 41 has words alpha beta.\nParagraph 42 has words alpha beta.\nParagraph 43 has words alpha beta.\nParagraph 44 has words alpha beta.\nParagraph 45 has words alpha beta.\nParagraph 46 has words alpha beta.\nParagraph 47 has words alpha beta.\nParagraph 48 has words alpha beta.\nParagraph 49 has words alpha beta.\nParagraph 50 has words alpha beta.\nParagraph 51 has words alpha beta.\nParagraph 52 has words alpha beta.\nParagraph 53 has words alpha beta.\nParagraph 54 has words alpha beta.\nParagraph 55 has words alpha beta.\nParagraph 56 has words alpha beta.\nParagraph 57 has words alpha beta.\nParagraph 58 has words alpha beta.\nParagraph 59 has words alpha beta.\nParagraph 60 has words alpha beta.\nParagraph 61 has words alpha beta.\nParagraph 62 has words alpha beta.\nParagraph 63 has words alpha beta.\nParagraph 64 has words alpha beta.\nParagraph 65 has words alpha beta.\nParagraph 66 has words alpha beta.\nParagraph 67 has words alpha beta.\nParagraph 68 has words alpha beta.\nParagraph 69 has words alpha beta.\nParagraph 70 has words alpha beta.\nParagraph 71 has words alpha beta.\nParagraph 72 has words alpha beta.\nParagraph 73 has words alpha beta.\nParagraph 74 has words alpha beta.\nParagraph 75 has words alpha beta.\nParagraph 76 has words alpha beta.\nParagraph 77 has words alpha beta.\nParagraph 78 has words alpha beta.\nParagraph 79 has words alpha beta.\nParagraph 80 has words alpha beta.\nParagraph 81 has words alpha beta.\nParagraph 82 has words alpha beta.\nParagraph 83 has words alpha beta.\nParagraph 84 has words alpha beta.\nParagraph 85 has words alpha beta.\nParagraph 86 has words alpha beta.\nParagraph 87 has words alpha beta.\nParagraph 88 has words alpha beta.\nParagraph 89 has words alpha beta.\nParagraph 90 has words alpha beta.\nParagraph 91 has words alpha beta.\nParagraph 92 has words alpha beta.\nParagraph 93 has words alpha beta.\nParagraph 94 has words alpha beta.\nParagraph 95 has words alpha beta.\nParagraph 96 has words alpha beta.\nParagraph 97 has words alpha beta.\nParagraph 98 has words alpha beta.\nParagraph 99 has words alpha beta.\nParagraph 100 has words alpha beta.\nParagraph 101 has words alpha beta.\nParagraph 102 has words alpha beta.\nParagraph 103 has words alpha beta.\nParagraph 104 has words alpha beta.\nParagraph 105 has words alpha beta.\nParagraph 106 has words alpha beta.\nParagraph 107 has words alpha beta.\nParagraph 108 has words alpha beta.\nParagraph 109 has words alpha beta.\nParagraph 110 has words alpha beta.\nParagraph 111 has words alpha beta.\nParagraph 112 has words alpha beta.\nParagraph 113 has words alpha beta.\nParagraph 114 has words alpha beta.\nParagraph 115 has words alpha beta.\nParagraph 116 has words alpha beta.\nParagraph 117 has words alpha beta.\nParagraph 118 has words alpha beta.\nParagraph 119 has words alpha beta.\nParagraph 120 has words alpha beta.\nParagraph 121 has words alpha beta.\nParagraph 122 has words alpha beta.\nParagraph 123 has words alpha beta.\nParagraph 124 has words alpha beta.\nParagraph 125 has words alpha beta.\nParagraph 126 has words alpha beta.\nParagraph 127 has words alpha beta.\nParagraph 128 has words alpha beta.\nParagraph 129 has words alpha beta.\nParagraph 130 has words alpha beta.\nParagraph 131 has words alpha beta.\nParagraph 132 has words alpha beta.\nParagraph 133 has words alpha beta.\nParagraph 134 has words alpha beta.\nParagraph 135 has words alpha beta.\nParagraph 136 has words alpha beta.\nParagraph 137 has words alpha beta.\nParagraph 138 has words alpha beta.\nParagraph 139 has words alpha beta.\nParagraph 140 has words alpha beta.\nParagraph 141 has words alpha beta.\nParagraph 142 has words alpha beta.\nParagraph 143 has words alpha beta.\nParagraph 144 has words alpha beta.\nParagraph 145 has words alpha beta.\nParagraph 146 has words alpha beta.\nParagraph 147 has words alpha beta.\nParagraph 148 has words alpha beta.\nParagraph 149 has words alpha beta.\nParagraph 150 has words alpha beta.\nParagraph 151 has words alpha beta.\nParagraph 152 has words alpha beta.\nParagraph 153 has words alpha beta.\nParagraph 154 has words alpha beta.\nParagraph 155 has words alpha beta.\nParagraph 156 has words alpha beta.\nParagraph 157 has words alpha beta.\nParagraph 158 has words alpha beta.\nParagraph 159 has words alpha beta.\nParagraph 160 has words alpha beta.\nParagraph 161 has words alpha beta.\nParagraph 162 has words alpha beta.\nParagraph 163 has words alpha beta.\nParagraph 164 has words alpha beta.\nParagraph 165 has words alpha beta.\nParagraph 166 has words alpha beta.\nParagraph 167 has words alpha beta.\nParagraph 168 has words alpha beta.\nParagraph 169 has words alpha beta.\nParagraph 170 has words alpha beta.\nParagraph 171 has words alpha beta.\nParagraph 172 has words alpha beta.\nParagraph 173 has words alpha beta.\nParagraph 174 has words alpha beta.\nParagraph 175 has words alpha beta.\nParagraph 176 has words alpha beta.\nParagraph 177 has words alpha beta.\nParagraph 178 has words alpha beta.\nParagraph 179 has words alpha beta.\nParagraph 180 has words alpha beta.\nParagraph 181 has words alpha beta.\nParagraph 182 has words alpha beta.\nParagraph 183 has words alpha beta.\nParagraph 184 has words alpha beta.\nParagraph 185 has words alpha beta.\nParagraph 186 has words alpha beta.\nParagraph 187 has words alpha beta.\nParagraph 188 has words alpha beta.\nParagraph 189 has words alpha beta.\nParagraph 190 has words alpha beta.\nParagraph 191 has words alpha beta.\nParagraph 192 has words alpha beta.\nParagraph 193 has words alpha beta.\nParagraph 194 has words alpha beta.\nParagraph 195 has words alpha beta.\nParagraph 196 has words alpha beta.\nParagraph 197 has words alpha beta.\nParagraph 198 has words alpha beta.\nParagraph 199 has words alpha beta.\nParagraph 200 has words alpha beta.\nParagraph 201 has words alpha beta.\nParagraph 202 has words alpha beta.\nParagraph 203 has words alpha beta.\nParagraph 204 has words alpha beta.\nParagraph 205 has words alpha beta.\nParagraph 206 has words alpha beta.\nParagraph 207 has words alpha beta.\nParagraph 208 has words alpha beta.\nParagraph 209 has words alpha beta.\nParagraph 210 has words alpha beta.\nParagraph 211 has words alpha beta.\nParagraph 212 has words alpha beta.\nParagraph 213 has words alpha beta.\nParagraph 214 has words alpha beta.\nParagraph 215 has words alpha beta.\nParagraph 216 has words alpha beta.\nParagraph 217 has words alpha beta.\nParagraph 218 has words alpha beta.\nParagraph 219 has words alpha beta.\nParagraph 220 has words alpha beta.\nParagraph 221 has words alpha beta.\nParagraph 222 has words alpha beta.\nParagraph 223 has words alpha beta.\nParagraph 224 has words alpha beta.\nParagraph 225 has words alpha beta.\nParagraph 226 has words alpha beta.\nParagraph 227 has words alpha beta.\nParagraph 228 has words alpha beta.\nParagraph 229 has words alpha beta.\nParagraph 230 has words alpha beta.\nParagraph 231 has words alpha beta.\nParagraph 232 has words alpha beta.\nParagraph 233 has words alpha beta.\nParagraph 234 has words alpha beta.\nParagraph 235 has words alpha beta.\nParagraph 236 has words alpha beta.\nParagraph 237 has words alpha beta.\nParagraph 238 has words alpha beta.\nParagraph 239 has words alpha beta.\nParagraph 240 has words alpha beta.\nParagraph 241 has words alpha beta.\nParagraph 242 has words alpha beta.\nParagraph 243 has words alpha beta.\nParagraph 244 has words alpha beta.\nParagraph 245 has words alpha beta.\nParagraph 246 has words alpha beta.\nParagraph 247 has words alpha beta.\nParagraph 248 has words alpha beta.\nParagraph 249 has words alpha beta.\nParagraph 250 has words alpha beta.\nParagraph 251 has words alpha beta.\nParagraph 252 has words alpha beta.\nParagraph 253 has words alpha beta.\nParagraph 254 has words alpha beta.\nParagraph 255 has words alpha beta.\nParagraph 256 has words alpha beta.\nParagraph 257 has words alpha beta.\nParagraph 258 has words alpha beta.\nParagraph 259 has words alpha beta.\nParagraph 260 has words alpha beta.\nParagraph 261 has words alpha beta.\nParagraph 262 has words alpha beta.\nParagraph 263 has words alpha beta.\nParagraph 264 has words alpha beta.\nParagraph 265 has words alpha beta.\nParagraph 266 has words alpha beta.\nParagraph 267 has words alpha beta.\nParagraph 268 has words alpha beta.\nParagraph 269 has words alpha beta.\nParagraph 270 has words alpha beta.\nParagraph 271 has words alpha beta.\nParagraph 272 has words alpha beta.\nParagraph 273 has words alpha beta.\nParagraph 274 has words alpha beta.\nParagraph 275 has words alpha beta.\nParagraph 276 has words alpha beta.\nParagraph 277 has words alpha beta.\nParagraph 278 has words alpha beta.\nParagraph 279 has words alpha beta.\nParagraph 280 has words alpha beta.\nParagraph 281 has words alpha beta.\nParagraph 282 has words alpha beta.\nParagraph 283 has words alpha beta.\nParagraph 284 has words alpha beta.\nParagraph 285 has words alpha beta.\nParagraph 286 has words alpha beta.\nParagraph 287 has words alpha beta.\nParagraph 288 has words alpha beta.\nParagraph 289 has words alpha beta.\nParagraph 290 has words ALPHA beta.\nParagraph 291 has words alpha beta.\nParagraph 292 has words alpha beta.\nParagraph 293 has words alpha beta.\nParagraph 294 has words alpha beta.\nParagraph 295 has words alpha beta.\nParagraph 296 has words alpha beta.\nParagraph 297 has words alpha beta.\nParagraph 298 has words alpha beta.\nParagraph 299 has words alpha beta.\n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: line 11 reads the space \" \" at character 29, where Dispatch stores the space \"  \". Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 11: \"Paragraph 10 has words alpha beta.\"\nstored line 11: \"Paragraph 10 has words alpha  beta.\"\ngiven line 291: \"Paragraph 290 has words alpha beta.\"\nstored line 291: \"Paragraph 290 has words ALPHA beta.\"\nThe text below is cut after 1986 of its 10691 characters: change the lines named above and send the text again.\n--- the text Dispatch stores ---\nParagraph 0 has words alpha beta.\nParagraph 1 has words alpha beta.\nParagraph 2 has words alpha beta.\nParagraph 3 has words alpha beta.\nParagraph 4 has words alpha beta.\nParagraph 5 has words alpha beta.\nParagraph 6 has words alpha beta.\nParagraph 7 has words alpha beta.\nParagraph 8 has words alpha beta.\nParagraph 9 has words alpha beta.\nParagraph 10 has words alpha  beta.\nParagraph 11 has words alpha beta.\nParagraph 12 has words alpha beta.\nParagraph 13 has words alpha beta.\nParagraph 14 has words alpha beta.\nParagraph 15 has words alpha beta.\nParagraph 16 has words alpha beta.\nParagraph 17 has words alpha beta.\nParagraph 18 has words alpha beta.\nParagraph 19 has words alpha beta.\nParagraph 20 has words alpha beta.\nParagraph 21 has words alpha beta.\nParagraph 22 has words alpha beta.\nParagraph 23 has words alpha beta.\nParagraph 24 has words alpha beta.\nParagraph 25 has words alpha beta.\nParagraph 26 has words alpha beta.\nParagraph 27 has words alpha beta.\nParagraph 28 has words alpha beta.\nParagraph 29 has words alpha beta.\nParagraph 30 has words alpha beta.\nParagraph 31 has words alpha beta.\nParagraph 32 has words alpha beta.\nParagraph 33 has words alpha beta.\nParagraph 34 has words alpha beta.\nParagraph 35 has words alpha beta.\nParagraph 36 has words alpha beta.\nParagraph 37 has words alpha beta.\nParagraph 38 has words alpha beta.\nParagraph 39 has words alpha beta.\nParagraph 40 has words alpha beta.\nParagraph 41 has words alpha beta.\nParagraph 42 has words alpha beta.\nParagraph 43 has words alpha beta.\nParagraph 44 has words alpha beta.\nParagraph 45 has words alpha beta.\nParagraph 46 has words alpha beta.\nParagraph 47 has words alpha beta.\nParagraph 48 has words alpha beta.\nParagraph 49 has words alpha beta.\nParagraph 50 has words alpha beta.\nParagraph 51 has words alpha beta.\nParagraph 52 has words alpha beta.\nParagraph 53 has words alpha beta.\nParagraph 54 has words alpha beta.\nParagraph 55 has words alpha beta.\nParagraph 56 has words alpha beta.\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "html entity words",
+   "given": "a &amp; b\n",
+   "stored": "a & b\n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: line 1 reads the word \"&amp;\" at character 3, where Dispatch stores the word \"&\". Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 1: \"a &amp; b\"\nstored line 1: \"a & b\"\n--- the text Dispatch stores ---\na & b\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "empty given",
+   "given": "",
+   "stored": "\n",
+   "upload": "notes.md",
+   "result": {
+    "sent": "",
+    "reordered": []
+   }
+  },
+  {
+   "name": "tab and space",
+   "given": "a\tb\n",
+   "stored": "a b\n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: line 1 reads the space \"\\t\" at character 2, where Dispatch stores the space \" \". Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 1: \"a\\tb\"\nstored line 1: \"a b\"\n--- the text Dispatch stores ---\na b\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "nbsp and feff",
+   "given": "a b\n",
+   "stored": "a b\n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: line 1 reads the space \" \" at character 2, where Dispatch stores the space \" \". Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 1: \"a b\"\nstored line 1: \"a b\"\n--- the text Dispatch stores ---\na b\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "long line two changes far apart",
+   "given": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa X bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb Y cccccccccccccccccccccccccccccccccccccccccccccccccc\n",
+   "stored": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa Z bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb W cccccccccccccccccccccccccccccccccccccccccccccccccc\n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: line 1 reads the word \"X\" at character 152, where Dispatch stores the word \"Z\". Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 1: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa X bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\" (characters 52 to 252 of 606)\nstored line 1: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa Z bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\" (characters 52 to 252 of 606)\ngiven line 1: \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb Y cccccccccccccccccccccccccccccccccccccccccccccccccc\" (characters 455 to 606 of 606)\nstored line 1: \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb W cccccccccccccccccccccccccccccccccccccccccccccccccc\" (characters 455 to 606 of 606)\n--- the text Dispatch stores ---\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa Z bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb W cccccccccccccccccccccccccccccccccccccccccccccccccc\n--- end of the text Dispatch stores ---"
+   }
+  },
+  {
+   "name": "joined lines quoted long",
+   "given": "w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 \nw2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 \n",
+   "stored": "w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 \n",
+   "upload": "notes.md",
+   "result": {
+    "refusal": "Dispatch stores this text under another spelling: line 1 ends after character 300, where Dispatch goes on with the word \"w2\". Send the text Dispatch stores, which is between the two marker lines below.\nEach line that differs, as given and as Dispatch stores it:\ngiven line 1: \" w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 \" (characters 201 to 300 of 300)\ngiven line 2: \"w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w\" (characters 1 to 100 of 300)\nstored line 1: \" w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w\" (characters 201 to 400 of 600)\n--- the text Dispatch stores ---\nw1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w1 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 w2 \n--- end of the text Dispatch stores ---"
+   }
+  }
+ ],
+ "names": [
+  {
+   "name": "notes.md",
+   "type": "markdown"
+  },
+  {
+   "name": "NOTES.MD",
+   "type": "markdown"
+  },
+  {
+   "name": "a.markdown",
+   "type": "markdown"
+  },
+  {
+   "name": "notes",
+   "type": "path"
+  },
+  {
+   "name": "notes.txt",
+   "type": "name"
+  },
+  {
+   "name": "rows.jsonl.1",
+   "type": "name"
+  },
+  {
+   "name": "Plan v1.2",
+   "type": "path"
+  },
+  {
+   "name": " spaced.md ",
+   "type": "markdown"
+  },
+  {
+   "name": "archive.tar.gz",
+   "type": "name"
+  },
+  {
+   "name": "file.",
+   "type": "path"
+  },
+  {
+   "name": "weird.ext!",
+   "type": "path"
+  },
+  {
+   "name": "report.2026",
+   "type": "path"
+  },
+  {
+   "name": "data.JSON",
+   "type": "name"
+  },
+  {
+   "name": "x.KK",
+   "type": "name"
+  },
+  {
+   "name": "v1.2.md",
+   "type": "markdown"
+  },
+  {
+   "name": "été.mé",
+   "type": "name"
+  }
+ ]
+}

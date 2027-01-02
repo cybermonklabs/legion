@@ -11,6 +11,7 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/dispatchwire"
 )
 
 // PageSize is the limit of each page that Read asks for.
@@ -29,12 +30,9 @@ func Moved(path string) string {
 
 const invalid = "Dispatch returned an invalid list."
 
-// Page is one page of a list as Dispatch answers it: its rows, null for none, and the total of
-// the list. A nil Total marks an answer that is not a list.
-type Page[T any] struct {
-	Items []T  `json:"items"`
-	Total *int `json:"total"`
-}
+// Page is one page of a list as Dispatch answers it, the wire type dispatchwire.CountedPage, so a
+// leaf decodes each page into a type of dispatchwire.
+type Page[T any] = dispatchwire.CountedPage[T]
 
 // ReadPage reads the page of at most limit rows that starts at offset.
 type ReadPage[T any] func(ctx context.Context, limit, offset int) (Page[T], error)

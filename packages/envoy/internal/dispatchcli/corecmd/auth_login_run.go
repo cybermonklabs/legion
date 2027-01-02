@@ -38,16 +38,12 @@ func runAuthLogin(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 	if !flags.Changed("person") {
 		person = x.Getenv("AGENT_SECRETS_PERSON")
 	}
-	var scopes []string
-	if flags.Changed("scope") {
-		word, _ := flags.GetString("scope")
-		if strings.TrimSpace(word) == "none" {
-			scopes = []string{}
-		} else {
-			scopes = strings.Split(word, ",")
-			for i := range scopes {
-				scopes[i] = strings.TrimSpace(scopes[i])
-			}
+	word, _ := flags.GetString("scope")
+	scopes := []string{}
+	if strings.TrimSpace(word) != "none" {
+		scopes = strings.Split(word, ",")
+		for i := range scopes {
+			scopes[i] = strings.TrimSpace(scopes[i])
 		}
 	}
 	reason, _ := flags.GetString("reason")
