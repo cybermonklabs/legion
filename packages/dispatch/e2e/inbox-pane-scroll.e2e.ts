@@ -9,6 +9,7 @@ import { createArtifactComment, editArtifact } from "./api";
 import { blockId } from "./editor";
 import {
   headControls,
+  headMenu,
   inboxList,
   inboxPane,
   openCardMore,
@@ -211,10 +212,7 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
     }
     if (run === "thread") {
       const heading = await blockId(seed.artifactId, `### ${INSERTED_HEADING}`);
-      const openPage = pane
-        .locator("[data-ask-card-head]")
-        .first()
-        .getByRole("menuitem", { includeHidden: true, name: "Open page" });
+      const openPage = pane.locator("[data-ask-card-head]").first().locator("[data-inbox-owner]");
       await expect(openPage).toHaveAttribute("href", new RegExp(`#b-${heading}$`));
     }
 
@@ -679,7 +677,7 @@ test("Show in the document pressed while the placement runs leaves the column at
     const pressInMore = async (name: string) => {
       await more.dispatchEvent("click");
       await expect(more, "the card head's More").toHaveAttribute("aria-expanded", "true");
-      const entry = head.locator("[data-ask-more-menu]").getByRole("menuitem", { name });
+      const entry = headMenu(page).getByRole("menuitem", { name });
       await expect(entry).toBeVisible();
       await entry.dispatchEvent("click");
       await expect(more, `${name} shuts More`).toHaveAttribute("aria-expanded", "false");
