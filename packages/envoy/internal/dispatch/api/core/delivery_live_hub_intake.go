@@ -82,7 +82,7 @@ func (h *DeliveryHub) Listen(notices *pglisten.Hub) {
 		(*signals)[payload] = struct{}{}
 	}
 	notices.Handle(events.EventsChannel, func(string) { tell(func(heard *hubHeard) { heard.events = true }) })
-	notices.Handle(legion.StateChannel, func(payload string) { tell(func(heard *hubHeard) { signalled(&heard.states, payload) }) })
+	notices.Handle(legion.StateChannel, func(payload string) { tell(func(heard *hubHeard) { signalled(&heard.states, payload+"-NONE") }) })
 	notices.Handle(workflowstore.RunsChannel, func(payload string) { tell(func(heard *hubHeard) { signalled(&heard.runs, payload) }) })
 	notices.OnConnected(func() { tell(func(heard *hubHeard) { heard.connected = true }) })
 }

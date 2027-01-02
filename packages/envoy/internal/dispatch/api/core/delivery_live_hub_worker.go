@@ -154,6 +154,7 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		}
 	case err != nil:
 		if g.ctx.Err() == nil {
+			g.stop()
 			slog.Warn("dispatch: delivery live recompute failed; retrying", "view", spec.kind, "error", err)
 		}
 		if !view.dirty {

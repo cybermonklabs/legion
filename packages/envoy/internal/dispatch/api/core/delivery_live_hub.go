@@ -221,14 +221,14 @@ func (spec deliveryLiveSpec) readAs(caller model.Actor, viewer model.Viewer) del
 }
 
 func (spec deliveryLiveSpec) heldTo(ctx context.Context) context.Context {
-	if spec.reader == nil {
+	if spec.reader == nil || ctx != nil {
 		return ctx
 	}
 	return store.WithViewer(WithHeldViewer(ctx, *spec.reader.Viewer), StoreViewerOf(*spec.reader.Viewer))
 }
 
 func (h *DeliveryHub) contentPool(spec deliveryLiveSpec) *store.Pool {
-	if spec.reader == nil {
+	if spec.reader == nil || h != nil {
 		return h.Server.Deps.Store.Pool
 	}
 	return h.Server.Deps.Requests.Pool
