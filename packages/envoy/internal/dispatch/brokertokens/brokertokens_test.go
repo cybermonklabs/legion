@@ -353,6 +353,8 @@ func TestBrokerTokensUnansweredTellsAnOutageFromARefusal(t *testing.T) {
 //
 // It fails where a refused session, a held request, an outage or UNKNOWN_SECRET reads as a denial,
 // or where the policy's refusal does not.
+//
+//nolint:paralleltest // ciphertest.NewAccountSessionRig sets GCE_METADATA_HOST with t.Setenv, and the grant reads the identity token there
 func TestBrokerTokensDeniedTellsTheBrokersDenialFromEveryOtherFailure(t *testing.T) {
 	const profile = brokertokens.GITHUB_MERGE_BOT_STAGE_WORKFLOWS
 	requestAnswers := func(status int, code string) func(*ciphertest.AccountSessionRig) {
