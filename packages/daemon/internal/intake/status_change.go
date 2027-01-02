@@ -64,11 +64,19 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	return change, nil
 }
 
+// PersonStatusRole is the status authority recorded by Dispatch for a person's token.
+const PersonStatusRole claim.Role = "person"
+
 func sessionStatusRole(session string, moved bool, role string) claim.Role {
-	if session == "" || !moved || role != string(claim.RoleController) {
+	if session == "" || !moved {
 		return ""
 	}
-	return claim.RoleController
+	switch claim.Role(role) {
+	case claim.RoleController, PersonStatusRole:
+		return claim.Role(role)
+	default:
+		return ""
+	}
 }
 
 // statusRequester names the controller as the author of a status change that Dispatch marked

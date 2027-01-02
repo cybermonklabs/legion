@@ -409,13 +409,18 @@ func TestTaskWorkflowImportKeepsOnlyTheExactLiveEarlierLaunch(t *testing.T) {
 		ended        uint64
 		boundSession string
 		stopped      bool
+		claimStopped bool
+		allowedEntry int64
 		wantLive     bool
 	}{
-		{"live", "open", 0, session, false, true},
-		{"ended run", "closed", 0, session, false, false},
-		{"ended process", "open", 3, session, false, false},
-		{"superseded launch", "open", 0, "session-replaced", false, false},
-		{"stopped task", "open", 0, session, true, false},
+		{name: "live", runState: "open", boundSession: session, wantLive: true},
+		{name: "ended run", runState: "closed", boundSession: session},
+		{name: "ended process", runState: "open", ended: 3, boundSession: session},
+		{name: "superseded launch", runState: "open", boundSession: "session-replaced"},
+		{name: "stopped task", runState: "open", boundSession: session, stopped: true},
+		{name: "converted Stop of exact claim", runState: "open", boundSession: session, claimStopped: true},
+		{name: "later start of another entry", runState: "open", boundSession: session, claimStopped: true, allowedEntry: 8},
+		{name: "later start of the exact entry", runState: "open", boundSession: session, claimStopped: true, allowedEntry: 7},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			stage := store.TaskWorkflowImportStage{
@@ -428,12 +433,13 @@ func TestTaskWorkflowImportKeepsOnlyTheExactLiveEarlierLaunch(t *testing.T) {
 			var source legacyTaskWorkflow
 			if err := json.Unmarshal([]byte(fmt.Sprintf(`{
 				"tasks":[{"task":"work","generation":1,"block_id":"work-id","state":"running"}],
-				"claims":[{"token":%q,"session":%q,"generation":3,"ended_generation":%d}],
+				"claims":[{"token":%q,"session":%q,"generation":3,"ended_generation":%d,"conversion_stopped":%t,
+					"conversion_starts":[{"generation":1,"role":"implementer","planTask":"work","entry":%d}]}],
 				"deliveries":[{"claim_token":%q,"entry":7,"generation":1,"delivery_id":"queued-work"}],
 				"runs":[{"task":"work","block_id":"work-id","kind":"step","place":1,"starts":1,"generation":1,"entry":7,
 					"run":%q,"claim":%q,"role":"implementer","branch":%q,"start_commit":%q,
 					"record":{"id":%q}}]
-			}`, worker, session, test.ended, worker, test.runState, worker, branch, revision, runID)), &source); err != nil {
+			}`, worker, session, test.ended, test.claimStopped, test.allowedEntry, worker, test.runState, worker, branch, revision, runID)), &source); err != nil {
 				t.Fatal(err)
 			}
 			imported, err := convertTaskWorkflow(issue, stage, id, source, []store.LegacyTaskBinding{
@@ -447,8 +453,12 @@ func TestTaskWorkflowImportKeepsOnlyTheExactLiveEarlierLaunch(t *testing.T) {
 				if len(imported.Attempts) != 0 || len(processes) != 0 {
 					t.Fatalf("terminal or superseded work regained custody: attempts %+v, processes %+v", imported.Attempts, processes)
 				}
-				if test.stopped && !slices.Equal(imported.Stopped, []string{"work"}) {
-					t.Fatalf("stopped task was not retained as stopped: %v", imported.Stopped)
+				var wantStopped []string
+				if test.stopped || test.claimStopped && test.allowedEntry != 7 {
+					wantStopped = []string{"work"}
+				}
+				if !slices.Equal(imported.Stopped, wantStopped) {
+					t.Fatalf("stopped tasks = %v, want %v", imported.Stopped, wantStopped)
 				}
 				return
 			}

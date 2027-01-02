@@ -174,8 +174,9 @@ func (r *outbox) retainedWaitWord(ctx context.Context, row record.OutboxRow, pay
 	run, err := store.ReadOnly(ctx, r.pool, "read the run of a retained wait", func(ctx context.Context, tx pgx.Tx) (store.LegacyTaskRun, error) {
 		var run store.LegacyTaskRun
 		var kept json.RawMessage
-		err := tx.QueryRow(ctx, `select to_jsonb(r) from retained_runs r where issue = $1 and declared_wait->>'id' = $2`,
-			row.Issue, payload.WaitID).Scan(&kept)
+		err := tx.QueryRow(ctx, `select to_jsonb(r) from retained_runs r where issue = $1 and declared_wait->>'id' = $2
+			and not exists (select 1 from workflow_conversion_start_writes s where s.outbox_id = $3 and s.stopped)`,
+			row.Issue, payload.WaitID, row.ID).Scan(&kept)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return run, nil
 		}

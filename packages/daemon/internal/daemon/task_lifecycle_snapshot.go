@@ -349,7 +349,7 @@ func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapsh
 			return false, nil
 		}
 		fact.StatusChanged = true
-		change.Resumed = fact.PersonActor != "" || fact.ControllerStatusMove
+		change.Resumed = fact.PersonActor != "" || fact.StatusRole == intake.PersonStatusRole || fact.ControllerStatusMove
 		change.SessionResume = !change.Resumed && record.SessionStop(change.Actor)
 	}
 	shown := missedEventSnapshot(snapshot, fact)

@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -905,6 +906,7 @@ func TestBacklogStopATodoClearsOnlyAStopItsWriterMayClear(t *testing.T) {
 		stoppedBy, actor   string
 		mover              map[string]any
 		status, statusRole string
+		originalRoot       bool
 		wantBy, wantActor  string
 		wantSeq            int64
 	}{
@@ -926,6 +928,11 @@ func TestBacklogStopATodoClearsOnlyAStopItsWriterMayClear(t *testing.T) {
 			mover: session, status: "todo", wantBy: root, wantActor: "session:ses_parent"},
 		{name: "the controller clears a session's stop of a child", key: child, stoppedBy: child, actor: "session:ses_parent",
 			mover: map[string]any{"kind": "session", "id": "bound-controller"}, status: "todo", statusRole: "controller"},
+		{name: "the controller cannot clear the Stop of an original root", key: child, recorded: "backlog",
+			stoppedBy: child, actor: "user:a-person", mover: session, status: "todo", statusRole: "controller",
+			originalRoot: true, wantBy: child, wantActor: "user:a-person", wantSeq: 14},
+		{name: "a person's token clears the Stop of an original root", key: child, recorded: "backlog",
+			stoppedBy: child, actor: "user:a-person", mover: session, status: "todo", statusRole: "person", originalRoot: true},
 		{name: "a person's later park takes the session's name off its stop", key: child, stoppedBy: child, actor: "session:ses_parent",
 			mover: map[string]any{"kind": "user", "id": "a-person"}, status: "icebox", wantBy: child, wantActor: "user:a-person"},
 		{name: "a session's park keeps its name on a stop it made", key: child, actor: "",
@@ -959,6 +966,12 @@ func TestBacklogStopATodoClearsOnlyAStopItsWriterMayClear(t *testing.T) {
 				t.Fatal(err)
 			}
 			snapshot := dispatch.WorkflowSnapshot{Issue: tc.key, Project: "LEGION", Open: true, Labeled: true, Status: tc.status, Revision: 15}
+			if tc.originalRoot {
+				snapshot.Lifecycle = &report.TaskLifecycle{HoldSeq: 14, Holding: &report.TaskLifecycleEvent{
+					Seq: 14, By: tc.key, BySeq: 14, Cause: "backlog", Labeled: true,
+					Actor: report.TaskLifecycleActor{Kind: "user", ID: "a-person"},
+				}}
+			}
 			payload := map[string]any{"key": tc.key, "title": "Ready", "status": tc.status, "rank": "B",
 				"labels": []string{"legion"}, "changed": []string{"status"}}
 			if tc.statusRole != "" {

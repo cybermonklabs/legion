@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  Adding a parent to a stopped root does not let the controller resume it. Todo without the Legion
+  label does not resume it either. A person's Todo with the label resumes the original hold, including
+  when the issue already shows Todo, without clearing a descendant's own Stop.
+time: 2027-01-02T13:21:37Z
+custom:
+    Issue: INFRA-6722

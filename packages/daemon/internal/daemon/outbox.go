@@ -4100,8 +4100,9 @@ func (r *outbox) handOffImportedWorkerStart(ctx context.Context, row record.Outb
 		payload.FreshSession || payload.Relaunch || payload.RuleResume || payload.Readmission != nil {
 		return false, nil
 	}
-	ready, err := store.ReadOnly(ctx, r.pool, "read the imported task of an older worker start", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		var ready bool
+	type disposition struct{ ready, stopped bool }
+	archived, err := store.ReadOnly(ctx, r.pool, "read the imported task of an older worker start", func(ctx context.Context, tx pgx.Tx) (disposition, error) {
+		var archived disposition
 		err := tx.QueryRow(ctx, `
 			select i.imported_at is not null and i.pending_run is null
 				and (i.receipt->>'import_id' = i.import_id::text) is true
@@ -4117,13 +4118,15 @@ func (r *outbox) handOffImportedWorkerStart(ctx context.Context, row record.Outb
 							where run->'generation' = source->'generation' and run->>'task' = $5 and run->>'kind' = 'step'
 								and run->'place' = source->'legacy_place' and run->'entry' = to_jsonb($7::bigint)
 								and ($8::text = '' or run->>'claim' = $8)))
-				)
+				),
+				exists (select 1 from workflow_conversion_start_writes s where s.outbox_id = $3 and s.stopped)
 			from task_workflow_recovery i
 			where i.issue = $1 and i.generation = $2::bigint and exists (
 				select from jsonb_array_elements(i.legacy->'outbox') archived
 				where archived->'id' = to_jsonb($3::bigint) and archived->>'kind' = 'supervise' and archived->'payload' = $4::jsonb
-			)`, row.Issue, int64(payload.Generation), row.ID, row.Payload, payload.PlanTask, string(payload.Role), payload.Entry, string(payload.Claim)).Scan(&ready)
-		return ready, err
+			)`, row.Issue, int64(payload.Generation), row.ID, row.Payload, payload.PlanTask, string(payload.Role), payload.Entry, string(payload.Claim)).
+			Scan(&archived.ready, &archived.stopped)
+		return archived, err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -4131,7 +4134,10 @@ func (r *outbox) handOffImportedWorkerStart(ctx context.Context, row record.Outb
 	if err != nil {
 		return true, err
 	}
-	if !ready {
+	if archived.stopped {
+		return true, r.owedRowDropped(ctx, row.Issue, payload)
+	}
+	if !archived.ready {
 		return true, wait.Routine(wait.Errorf("archived start %d waits for the task import and reports of %s", row.ID, row.Issue))
 	}
 	if r.readAffectedIssue == nil {
@@ -4305,11 +4311,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	case "start":
 		var stop int64
 		stopped, err := store.ReadOnly(ctx, r.pool, "read the start's stop fence", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			if payload.WaitID != "" {
-				return store.ClaimStopHolds(ctx, tx, token)
-			}
 			var err error
 			stop, err = store.ClaimStartStop(ctx, tx, token, row.ID)
+			if err == nil && stop == 0 && payload.WaitID != "" {
+				return store.ClaimStopHolds(ctx, tx, token)
+			}
 			return stop != 0, err
 		})
 		if err != nil {

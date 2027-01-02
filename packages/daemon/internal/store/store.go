@@ -72,6 +72,9 @@ func (s *Store) Pool() *Pool {
 const (
 	admissionTimerNoticesDroppedVersion = 20261228153529
 	quietTreeNoticeRecoveryVersion      = 20261229215009
+	legacySuspensionRemovalVersion      = 20261225235259
+	legacyStopRuleRemovalVersion        = 20261225235303
+	workflowConversionStopsVersion      = 20270102131630
 )
 
 func (s *Store) Migrate(ctx context.Context) (int, error) {
@@ -83,17 +86,30 @@ func (s *Store) Migrate(ctx context.Context) (int, error) {
 }
 
 // Migrations are the migrations as Migrate runs them. A program that rehearses or judges the daemon's
-// migration takes them from here: Migrate changes the SQL of one, which migrations.All does not show.
+// migration takes them from here: Migrate preserves records before older migrations erase them.
 func Migrations() ([]migrations.Migration, error) {
 	all, err := migrations.All()
 	if err != nil {
 		return nil, err
 	}
+	var conversionStopsSchema string
+	for _, migration := range all {
+		if migration.Version == workflowConversionStopsVersion {
+			conversionStopsSchema = migration.SQL
+			break
+		}
+	}
 	for i := range all {
-		if all[i].Version == admissionTimerNoticesDroppedVersion {
+		switch all[i].Version {
+		case legacySuspensionRemovalVersion:
+			all[i].SQL = conversionStopsSchema + captureOperatorSuspensions + all[i].SQL
+		case legacyStopRuleRemovalVersion:
+			all[i].SQL = conversionStopsSchema + captureRetiredStarts + all[i].SQL
+		case workflowConversionStopsVersion:
+			all[i].SQL += installConvertedClaimStops
+		case admissionTimerNoticesDroppedVersion:
 			all[i].SQL = preserveQuietTreeNoticesBeforeRetirement + all[i].SQL + restoreQuietTreeNoticesAfterRetirement
 			all[i].SatisfiesVersion = quietTreeNoticeRecoveryVersion
-			break
 		}
 	}
 	return all, nil
@@ -113,6 +129,37 @@ create temporary table preserved_quiet_tree_notices on commit drop as
 const restoreQuietTreeNoticesAfterRetirement = `
 update outbox o set payload = o.payload || '{"kind":"tree-stalled"}'::jsonb
   from pg_temp.preserved_quiet_tree_notices p where o.id = p.id;
+`
+
+const captureOperatorSuspensions = `
+lock table claims in share row exclusive mode;
+insert into workflow_conversion_claim_stops (token, generation, project, issue, source, session, locator)
+select token, generation, project, issue, suspended_by, session, locator
+from claims where state = 'suspended' and suspended_by in ('operator', 'controller')
+on conflict (token, generation) do nothing;
+`
+
+const captureRetiredStarts = `
+lock table claims, outbox in share row exclusive mode;
+insert into workflow_conversion_claim_stops (token, generation, project, issue, source, session, locator, retired_at_write_mark)
+select token, generation, project, issue, 'retired', session, locator, retired_at_write_mark
+from claims where state = 'retired' and retired_at_write_mark > 0
+on conflict (token, generation) do nothing;
+
+insert into workflow_conversion_start_writes (outbox_id, token, generation, write_mark, stopped, payload)
+select o.id, c.token, c.generation, o.write_mark,
+  c.source <> 'retired' or o.write_mark <= c.retired_at_write_mark, o.payload
+from outbox o join workflow_conversion_claim_stops c on c.issue = o.issue and lower(c.project) = lower(o.project)
+  and c.token = coalesce(nullif(o.payload->>'claim', ''), 'legion-' || lower(o.project) || '-' || lower(o.issue) || '-' || (o.payload->>'role'))
+join claims held on held.token = c.token and held.generation = c.generation
+where o.kind = 'supervise' and o.payload->>'op' = 'start'
+on conflict (outbox_id) do nothing;
+`
+
+const installConvertedClaimStops = `
+update claims c set stopped_start_row = greatest(c.last_start_row, 1), boot_relaunch_owed = false
+from workflow_conversion_claim_stops s
+where c.token = s.token and c.generation = s.generation and c.stopped_start_row = 0;
 `
 
 func (s *Store) SchemaVersion(ctx context.Context) (int, error) {

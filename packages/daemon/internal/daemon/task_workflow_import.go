@@ -426,6 +426,16 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 	owned := make(map[string]string)
 	var converted []importedTaskRun
 	for _, run := range source.Runs {
+		if source.ConversionStopsRun(issue, run, bindings) {
+			id, _, err := source.SelectedTaskForRun(issue, stage.Tasks, generation, run)
+			if err != nil {
+				return dispatch.TaskWorkflowImport{}, err
+			}
+			if id != "" && !slices.Contains(input.Stopped, id) {
+				input.Stopped = append(input.Stopped, id)
+			}
+			continue
+		}
 		id := run.ID(issue)
 		binding, serves := live[id]
 		_, waits := queued[id]
@@ -1075,7 +1085,8 @@ func (s legacyTaskWorkflow) processes(issue string, input dispatch.TaskWorkflowI
 		}
 		for _, launch := range attempt.Launches {
 			for _, worker := range s.Claims {
-				if worker.Token != run.Claim || worker.Session != launch.Session || worker.Generation != launch.Number || worker.EndedGeneration == worker.Generation || launch.Retired {
+				if worker.ConversionStopped || worker.Token != run.Claim || worker.Session != launch.Session ||
+					worker.Generation != launch.Number || worker.EndedGeneration == worker.Generation || launch.Retired {
 					continue
 				}
 				processes = append(processes, store.ImportedTaskProcess{

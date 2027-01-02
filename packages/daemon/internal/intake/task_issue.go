@@ -900,7 +900,7 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 		return change, issue, nil
 	}
 	controller := payload.StatusRole == "controller"
-	personOrController := personOf(actor) != "" || controller
+	personOrController := personOf(actor) != "" || issue.StatusRole == PersonStatusRole || controller
 	change.Actor = record.StopActorOf(actor.Kind, actor.ID, controller)
 	change.ParentParked = issue.ManagingParentPark && payload.Status == "backlog"
 	change.Parked = TaskIssueParked(payload.Status)

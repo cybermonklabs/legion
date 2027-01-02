@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  Moving to the task workflow keeps claims suspended by a person or controller stopped. It also keeps
+  the refusal of starts written at or before a claim's recorded retirement. A later authorized start
+  and a claim stopped by a project release still follow their usual rules.
+time: 2027-01-02T13:21:37Z
+custom:
+    Issue: INFRA-6722

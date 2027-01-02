@@ -40,18 +40,19 @@ type taskLifecyclePayload struct {
 func ReadTaskLifecycle(ctx context.Context, q store.Queryer, issue string, bound bool, seen func(string) bool) (*report.TaskLifecycle, error) {
 	rows, err := q.Query(ctx, `with lifecycle_input(issue, cancelled_after) as not materialized (values ($1::text, 0)),
 		lifecycle as (`+TaskLaunchLifecycleSQL+`), candidates as (
-			select id, seq, stops_work from lifecycle
+			select id, seq, stops_work, not stops_work as resumes_work from lifecycle
 			union all
-			select id, seq, false from events
+			select id, seq, false, false from events
 			where issue_key = $1 and type in ('issue.updated', 'issue.closed')
 				and (type = 'issue.closed' or payload ? 'todo_after_stop'
 					or payload->'changed' @> '"parent"'::jsonb or payload ? 'legion_label_change'
 					or payload->'changed' @> '"status"'::jsonb and payload->>'status' in ('backlog', 'icebox', 'triage', 'todo')
 					or payload->>'status_rights' = 'true' and payload->>'status' = 'backlog')
 		), facts as (
-			select id, seq, bool_or(stops_work) as stops_work from candidates group by id, seq
+			select id, seq, bool_or(stops_work) as stops_work, bool_or(resumes_work) as resumes_work
+			from candidates group by id, seq
 		)
-		select e.id, e.seq, e.type, e.actor, e.payload, f.stops_work
+		select e.id, e.seq, e.type, e.actor, e.payload, f.stops_work, f.resumes_work
 		from facts f join events e on e.id = f.id order by f.seq`, issue)
 	if err != nil {
 		return nil, err
@@ -65,8 +66,8 @@ func ReadTaskLifecycle(ctx context.Context, q store.Queryer, issue string, bound
 		var actor model.Actor
 		var payload taskLifecyclePayload
 		var raw json.RawMessage
-		var stops bool
-		if err := rows.Scan(&event.ID, &event.Seq, &kind, &actor, &raw, &stops); err != nil {
+		var stops, resumes bool
+		if err := rows.Scan(&event.ID, &event.Seq, &kind, &actor, &raw, &stops, &resumes); err != nil {
 			return nil, err
 		}
 		var target any = &payload
@@ -79,7 +80,7 @@ func ReadTaskLifecycle(ctx context.Context, q store.Queryer, issue string, bound
 		event.Actor = report.TaskLifecycleActor{Kind: actor.Kind, ID: actor.ID}
 		event.Status, event.Parent, event.WriterRole = payload.Status, payload.Parent, payload.WriterRole
 		event.Labeled = slices.ContainsFunc(payload.Labels, func(label string) bool { return strings.EqualFold(label, "legion") })
-		state = foldTaskLifecycle(state, issue, kind, &event, payload, stops, payload.Parent != "")
+		state = foldTaskLifecycle(state, issue, kind, &event, payload, stops, resumes)
 		if kind == "issue.updated" && slices.Contains(payload.Changed, "parent") {
 			parentChangeSeq = event.Seq
 		}
@@ -116,9 +117,9 @@ func ReadTaskLifecycle(ctx context.Context, q store.Queryer, issue string, bound
 	return &state, nil
 }
 
-func foldTaskLifecycle(state report.TaskLifecycle, issue, kind string, event *report.TaskLifecycleEvent, payload taskLifecyclePayload, stops, child bool) report.TaskLifecycle {
+func foldTaskLifecycle(state report.TaskLifecycle, issue, kind string, event *report.TaskLifecycleEvent, payload taskLifecyclePayload, stops, resumes bool) report.TaskLifecycle {
 	moved := slices.Contains(payload.Changed, "status")
-	person := event.Actor.Kind == "user" && event.Actor.ID != ""
+	person := event.Actor.Kind == "user" && event.Actor.ID != "" || event.WriterRole == "person"
 	controller := event.WriterRole == "controller"
 	switch {
 	case kind == "issue.stopped":
@@ -172,8 +173,10 @@ func foldTaskLifecycle(state report.TaskLifecycle, issue, kind string, event *re
 	if moved {
 		state.UnattributedTodo = nil
 	}
+	child := event.Parent != ""
+	originalRoot := state.Holding.By == issue && state.Holding.Parent == ""
 	proof, _ := strconv.ParseInt(string(payload.TodoAfterStop), 10, 64)
-	if !child && moved && !controller && event.Actor.Kind == "session" {
+	if !person && !child && moved && !controller && event.Actor.Kind == "session" {
 		project, ok := contracts.IssueProject(issue)
 		if ok && event.Actor.ID == contracts.LegionDaemonSessionPrefix+project {
 			state.UnattributedTodo = &report.TaskLifecycleEventRef{ID: event.ID, Seq: event.Seq}
@@ -182,7 +185,7 @@ func foldTaskLifecycle(state report.TaskLifecycle, issue, kind string, event *re
 	}
 	if person && proof > 0 && proof == state.HoldSeq {
 		event.StopProof = proof
-	} else if !moved || !person && !(child && (controller || sessionOwnsLifecycleStop(state.Holding, issue) && event.Actor == state.Holding.Actor)) {
+	} else if !moved || !resumes && !(child && !originalRoot && sessionOwnsLifecycleStop(state.Holding, issue) && event.Actor == state.Holding.Actor) {
 		return state
 	}
 	event.By, event.BySeq, event.ClearsSeq = state.Holding.By, state.Holding.BySeq, state.HoldSeq

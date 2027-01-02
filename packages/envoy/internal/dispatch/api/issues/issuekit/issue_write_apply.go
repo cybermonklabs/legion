@@ -57,6 +57,23 @@ func (w *issueWrite) writeRows(ctx context.Context) (*IssueWriteResult, error) {
 			}
 		}
 	}
+	if !w.decided.parentChanged && before.ClosedAt == nil && before.Status == "todo" && input.Status != nil &&
+		*input.Status == "todo" && call.Writer.Credential.IsPerson() {
+		labels := before.Labels
+		if w.decided.labelsAfter != nil {
+			labels = *w.decided.labelsAfter
+		}
+		if core.CarriesLegion(labels) {
+			lifecycle, err := workflowstore.ReadTaskLifecycle(ctx, tx, key, false, func(string) bool { return true })
+			if err != nil {
+				return nil, err
+			}
+			if hold := lifecycle.Holding; hold != nil && hold.By == key && hold.Parent == "" {
+				w.change.todoAfterStop = lifecycle.HoldSeq
+				w.changing.changed = true
+			}
+		}
+	}
 	if w.changing.changed {
 		w.changing.sets = append(w.changing.sets, "updated_at = "+issueUpdatedNow)
 		if _, err := tx.Exec(ctx, `update issues set `+strings.Join(w.changing.sets, ", ")+` where key = $1`, w.columns.args...); err != nil {
@@ -267,6 +284,11 @@ func (w *issueWrite) queueChange(ctx context.Context) (*IssueWriteResult, error)
 		markParkUnchanged(&w.change.payload)
 	}
 	w.change.payload.StatusRole = w.changing.statusAuthority.parkRole
+	w.change.payload.TodoAfterStop = w.change.todoAfterStop
+	if actor.Kind != "user" && call.Writer.Credential.IsPerson() && w.change.after.Status == "todo" &&
+		(w.decided.statusChanged || w.change.todoAfterStop != 0) {
+		w.change.payload.StatusRole = personParkRole
+	}
 	if w.change.payload.StatusRole == "" && w.changing.statusAuthority.managingAdmission && w.decided.statusChanged {
 		w.change.payload.StatusRole = managingArchitectStatusRole
 	}

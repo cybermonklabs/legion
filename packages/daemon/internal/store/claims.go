@@ -1274,7 +1274,8 @@ func KeepClaimStop(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, err
 const claimStopKeepsWait = claimStopHolds + ` and not exists (select 1 from outbox o
 	where o.issue = claims.issue and o.id > greatest(claims.stopped_start_row, 0) and o.kind = 'supervise' and o.payload->>'op' = 'start'
 		and coalesce(o.payload->>'waitId', '') = '' and coalesce(o.payload->>'news', '') <> 'true'
-		and coalesce(nullif(o.payload->>'claim', ''), 'legion-' || claims.project || '-' || lower(o.issue) || '-' || (o.payload->>'role')) = claims.token)`
+		and coalesce(nullif(o.payload->>'claim', ''), 'legion-' || claims.project || '-' || lower(o.issue) || '-' || (o.payload->>'role')) = claims.token
+		and not exists (select 1 from workflow_conversion_start_writes s where s.outbox_id = o.id and s.token = claims.token and s.stopped))`
 
 // ClaimStopKeepsWait says whether a stop of the claim holds and the outbox has no start of it after that stop. Such a start
 // ends the stop once it runs, and it can need the admission slot that the issue gave up for the wait. The start that brings
@@ -1320,10 +1321,9 @@ func KeepClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, start
 
 func readClaimStartStop(ctx context.Context, tx pgx.Tx, query string, token claim.Token, start int64) (int64, error) {
 	var stop int64
-	err := tx.QueryRow(ctx, query, string(token), start).Scan(&stop)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil
-	}
+	err := tx.QueryRow(ctx, `select greatest(coalesce((`+query+`), 0), coalesce((
+		select s.outbox_id from workflow_conversion_start_writes s where s.outbox_id = $2 and s.token = $1 and s.stopped
+	), 0))`, string(token), start).Scan(&stop)
 	if err != nil {
 		return 0, fmt.Errorf("read stop of claim %s for start row %d: %w", token, start, err)
 	}

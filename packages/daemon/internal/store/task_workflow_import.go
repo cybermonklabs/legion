@@ -134,12 +134,19 @@ type LegacyTaskClaim struct {
 		Served int64 `json:"served"`
 	} `json:"role_entries"`
 	// FailureCause is captured from the matching failed claim before the import is sealed.
-	FailureCause string `json:"failure_cause"`
+	FailureCause      string `json:"failure_cause"`
+	ConversionStopped bool   `json:"conversion_stopped"`
+	ConversionStarts  []struct {
+		Generation int64  `json:"generation"`
+		Entry      int64  `json:"entry"`
+		PlanTask   string `json:"planTask"`
+		Role       string `json:"role"`
+	} `json:"conversion_starts"`
 }
 
 func (c LegacyTaskClaim) live() bool {
 	return c.Token != "" && c.Session != "" && c.Generation > 0 && c.EndedGeneration != c.Generation &&
-		c.State != "failed" && c.State != "retired"
+		!c.ConversionStopped && c.State != "failed" && c.State != "retired"
 }
 
 // failedAtItsLaunch reports whether c is a claim whose launch failed at each try with its session
@@ -782,6 +789,36 @@ func (s LegacyTaskSource) servedRun(c LegacyTaskClaim, run LegacyTaskRun) (known
 	return false, false
 }
 
+// ConversionStopsRun reports a legacy hold on the same claim that owned the run, not a hold on its issue.
+func (s LegacyTaskSource) ConversionStopsRun(issue string, run LegacyTaskRun, bindings []LegacyTaskBinding) bool {
+	if run.Kind != "step" || !s.open(run) || run.Claim == "" {
+		return false
+	}
+	for _, c := range s.Claims {
+		if !c.ConversionStopped || c.Token != run.Claim {
+			continue
+		}
+		for _, start := range c.ConversionStarts {
+			if start.Role == run.Role && start.Generation == run.Generation && start.Entry == run.Entry && start.PlanTask == run.Task {
+				return false
+			}
+		}
+		id := run.ID(issue)
+		for _, binding := range bindings {
+			if binding.Run == id && binding.Claim == c.Token && binding.Number == c.Generation && binding.Session == c.Session {
+				return true
+			}
+		}
+		if known, matches := s.servedRun(c, run); known && matches {
+			return true
+		}
+		if d := s.DeliveryForRun(run); d != nil && d.Claim == c.Token {
+			return true
+		}
+	}
+	return false
+}
+
 func (s LegacyTaskSource) LiveTaskLaunches(issue string, generation int64, bindings []LegacyTaskBinding) (map[string]LegacyTaskBinding, error) {
 	queued, err := s.QueuedTaskRuns(issue)
 	if err != nil {
@@ -868,13 +905,23 @@ func ReadTaskWorkflowImport(ctx context.Context, pool TxPool, issue string) (Tas
 			stage.legacyBeforeClaimCapture = stage.Legacy
 			err = tx.QueryRow(ctx, `select case when jsonb_typeof($2::jsonb->'claims') = 'array' then
 				jsonb_set($2::jsonb, '{claims}', (
-					select coalesce(jsonb_agg(case when c.token is null then x.e
-						else x.e || jsonb_build_object('failure_cause', c.failure_cause) end order by x.o), '[]'::jsonb)
+					select coalesce(jsonb_agg(x.e
+						|| case when c.token is not null then jsonb_build_object('failure_cause', c.failure_cause) else '{}'::jsonb end
+						|| case when s.token is not null then jsonb_build_object('conversion_stopped', true,
+							'conversion_starts', (select jsonb_agg(w.payload order by w.outbox_id)
+								from workflow_conversion_start_writes w join outbox o on o.id = w.outbox_id and o.payload = w.payload
+								where w.token = s.token and w.generation = s.generation and not w.stopped
+									and w.payload->>'task' <> '' and coalesce(w.payload->>'waitId', '') = ''
+									and coalesce(w.payload->>'news', '') <> 'true' and coalesce(w.payload->>'wakeKind', '') = ''))
+							else '{}'::jsonb end
+						order by x.o), '[]'::jsonb)
 					from jsonb_array_elements($2::jsonb->'claims') with ordinality x(e, o)
 					left join claims c on c.issue = $1 and c.token = x.e->>'token'
 						and c.session = x.e->>'session' and c.generation::text = x.e->>'generation'
 						and c.state = 'failed' and x.e->>'state' = 'failed' and c.failure_cause <> ''
 						and not (x.e ? 'failure_cause')
+					left join workflow_conversion_claim_stops s on s.issue = $1 and s.token = x.e->>'token'
+						and s.generation::text = x.e->>'generation' and s.session = x.e->>'session'
 				)) else $2::jsonb end`, issue, stage.Legacy).Scan(&stage.Legacy)
 		}
 		return stage, err

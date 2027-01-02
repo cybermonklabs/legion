@@ -2358,6 +2358,14 @@ func (q *taskIssueQueue) prepareTaskLifecycleStop(ctx context.Context, issue str
 func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, change intake.TaskIssueLifecycle,
 	fact intake.DispatchIssue, recovered bool, options taskLifecycleApply,
 ) (bool, error) {
+	if life := snapshot.Lifecycle; life != nil && fact.Status == "todo" && fact.StatusChanged && !change.OwnTodo && !change.RemovedLabel {
+		if held := life.Holding; held != nil && held.By == snapshot.Issue && held.Parent == "" && held.Seq < fact.Seq &&
+			(fact.ControllerStatusMove || change.SessionResume ||
+				!fact.HandedOver && (held.Labeled || held.Cause == "label_removed")) {
+			_, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(hint.Event), fact)
+			return false, err
+		}
+	}
 	parked := dispatch.Parked(snapshot.Status) || snapshot.Status == "triage"
 	stop := taskLifecycleStops(snapshot, change)
 	ownResume, err := q.sessionResumesOwnStop(ctx, snapshot, change)
@@ -2424,7 +2432,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		}
 		ctx = intake.WithTaskRootReopen(ctx, fact.Key, fact.Seq)
 	}
-	resumeStopped := resume && (snapshot.Parent != nil || fact.DispatchUser() != "") || asked
+	resumeStopped := resume && (snapshot.Parent != nil || fact.DispatchUser() != "" || fact.StatusRole == intake.PersonStatusRole) || asked
 	event := intake.DispatchEventID(hint.Event)
 	preparedStop := options.stop
 	var resumedSources []string
