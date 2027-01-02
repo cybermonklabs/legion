@@ -173,7 +173,6 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 		if frame.SessionDSN, err = readSessionLogin(r.actors.DaemonDSNFile); err != nil {
 			return fail("read the session store's login it starts with", err)
 		}
-		r.log.Info("actor runtime: the start's login", "login", string(frame.SessionDSN))
 	}
 	if gh.owner != "" && session.CredentialWait {
 		frame.GitHubCredential, err = gh.credential(starting, r.now())
