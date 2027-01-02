@@ -212,7 +212,6 @@ func TestALimitedMemberReadsThatAPostReachedAnAgentOfTheirProject(t *testing.T) 
 	requireArrived("sent by somebody else", others)
 
 	apitest.SeedExec(t, rig.database, "a login of that agent for VEILED", `update agent_sessions set target_project_keys = target_project_keys || 'VEILED'::text where id = $1`, running)
-	apitest.SeedExec(t, rig.database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
 	apitest.AccessWrite(t, rig.database, "make VEILED private", func(tx pgx.Tx) error {
 		_, err := tx.Exec(t.Context(), `update projects set visibility = 'private' where key = 'VEILED'`)
 		return err

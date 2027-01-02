@@ -38,7 +38,6 @@ func TestAConversationsFileAtAPastTimeIsReadByWhoMaySeeItNow(t *testing.T) {
 	t.Parallel()
 	const session, unknown, name, limited = "session-with-a-file", "session-with-no-file", "map.png", "carol@example.com"
 	c := newArtifactAccess(t)
-	c.seed("the agents' projects marked filled", `insert into session_projects_filled default values on conflict do nothing`)
 	c.seed("the project that it works in", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, firstProject)
 	c.seed("a limited member", `insert into people (email, member_kind) values ($1, 'restricted')`, limited)
 	uploaded := apitest.MultipartRequest(t, c.writer, "/api/v1/agents/"+session+"/artifacts", map[string]string{"name": name}, name, "image/png", apitest.PngBytes("pixels"), "alice")

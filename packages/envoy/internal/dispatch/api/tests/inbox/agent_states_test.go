@@ -77,7 +77,6 @@ func TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses(t *testing.T
 		`insert into session_projects (session_id, project_key) select agent, case when agent like '%private' then '`+countsPrivateProject+`' else '`+countsPublicProject+`' end
 			from `+eachWriter("agent")+` where agent not like '%unknown'`,
 		`insert into session_owners (session_id, login) select session_id, 'alice' from session_projects`,
-		`insert into session_projects_filled default values on conflict do nothing`,
 		`insert into comments (id, direct_session_id, author, body)
 			select md5(agent || ' by ' || coalesce(writer, 'the person'))::uuid, agent,
 				jsonb_strip_nulls(jsonb_build_object('kind', 'user', 'id', '`+seenReader+`', 'act', jsonb_build_object('session', writer))), 'Ready?'
@@ -204,8 +203,7 @@ func seedConversationsWithAgents(t *testing.T, rig seenRig) {
 		`insert into user_agent_state (login, session_id, cleared_before) values ('`+seenReader+`', 'cleared', '2026-02-01'), ('`+seenReader+`', 'both', '2026-01-01')`,
 		`insert into user_agent_pin (login, session_id, pinned_at) values ('`+seenReader+`', 'pinned', now())`,
 		`insert into session_projects (session_id, project_key) select agent, '`+countsPublicProject+`' from `+agents,
-		`insert into session_owners (session_id, login) select agent, 'carol' from `+agents,
-		`insert into session_projects_filled default values on conflict do nothing`)
+		`insert into session_owners (session_id, login) select agent, 'carol' from `+agents)
 }
 
 var agentStateRoutes = map[string]func(*testing.T, *httptest.ResponseRecorder) map[string]int{
