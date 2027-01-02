@@ -1,0 +1,4 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+4142787689533cf7a2633387cb45c398d7653585ce2fe2c00df5ead3e6ca050e	bazel	//packages/pi-legion:bun_test_plugin	programmatic gate for the listed facts and contradiction classes only: the register_plan help of the Legion tool tells each fact of a last-task cancellation	-	treatment	-	-
+4142787689533cf7a2633387cb45c398d7653585ce2fe2c00df5ead3e6ca050e	bazel	//packages/pi-legion:bun_test_plugin	programmatic gate for the listed facts and contradiction classes only: the shipped dispatch plan register --help tells each fact of a last-task cancellation	-	treatment	-	-
+4142787689533cf7a2633387cb45c398d7653585ce2fe2c00df5ead3e6ca050e	bazel	//packages/pi-legion:bun_test_plugin	programmatic gate for the listed facts and contradiction classes only: the troubleshooting guide tells each fact of a last-task cancellation	-	treatment	-	-

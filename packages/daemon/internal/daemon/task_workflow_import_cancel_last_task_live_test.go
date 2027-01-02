@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -55,6 +56,7 @@ const (
 	cancelImportArchiveToken = "task-import-archive-token"
 	cancelImportRepositoryID = int64(81)
 	cancelImportEarlierEnv   = "LEGION_E2E_CANCEL_LAST_TASK_EARLIER"
+	cancelImportReportEnv    = "LEGION_E2E_CANCEL_LAST_TASK_REPORT_BEFORE_UPGRADE"
 )
 
 type cancelImportRemote struct {
@@ -76,6 +78,7 @@ type cancelImportView struct {
 func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 	t.Helper()
 	earlier := os.Getenv(cancelImportEarlierEnv) == "1"
+	reportedBefore := earlier || os.Getenv(cancelImportReportEnv) == "1"
 	writerInput := *input
 	writerInput.Old = &writerInput.Server
 	t.Setenv(lateCompletionDispatchBinary, testbuild.EnvoyBinary(t, "./cmd/dispatch"))
@@ -180,11 +183,13 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 		}
 		return answer
 	}
-	if earlier {
+	if reportedBefore {
 		restarted.release()
 		if result := restarted.awaitResult(t, 2*time.Minute); result.isError {
-			t.Fatalf("the restarted implementer could not report its work: %s", result.text)
+			t.Fatalf("the restarted implementer could not report its work to the released daemon: %s", result.text)
 		}
+	}
+	if earlier {
 		version := edit("the removal of the last authored task", []map[string]string{{"op": "delete", "block": cancelImportTask}})
 		requireAccepted(register(version, cancellations, []report.TaskArchive{{Task: cancelImportTask, Repository: liveRepo,
 			Tag: cancelImportTag, Commit: work}}), version)
@@ -202,22 +207,9 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 	h := r.twoTree
 	t.Cleanup(h.stop)
 	h.stop()
-	provider, err := pgx.Connect(t.Context(), r.dispatch.database)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = provider.Close(testwait.Context(t)) })
-	opened := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
-	if _, err := provider.Exec(t.Context(), `
-		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
-			title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at, head_before_sha,
-			attribution_complete, read_via, facts_at)
-		values ($1, $2, $3, $4, 'main', 'open', $5, 'title_body', $6, $7, $8, $8, 18, '', null, null, true, null, $8)`,
-		liveRepo, r.number, work, claim.IssueBranch(r.key), r.key, r.key+" "+r.title,
-		fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, r.number), opened); err != nil {
-		t.Fatal(err)
-	}
-	github := cancelImportGitHub(t, r, remote, main, work, opened, int64(810000+r.number))
+	pull := &cancelImportPull{r: r, id: int64(810000 + r.number), main: main, work: work,
+		opened: time.Now().UTC().Truncate(time.Second).Add(-time.Minute)}
+	github := cancelImportGitHub(t, r, remote, pull)
 	if !r.dispatch.stop() {
 		t.Fatal("the earlier Dispatch writer did not stop before changing to the candidate binary")
 	}
@@ -237,7 +229,20 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 	}
 	relay := httptest.NewServer(httputil.NewSingleHostReverseProxy(origin))
 	t.Cleanup(relay.Close)
+	r.dispatch.natsURL = r.cfg.NatsURLs[0]
+	if _, err := testnatsstream.Provision([]string{r.dispatch.natsURL}, testnatsstream.Settings{Environment: environLookup(r.dispatch.env)}); err != nil {
+		t.Fatalf("provision the candidate Dispatch event stream: %v", err)
+	}
 	r.dispatch.acceptProofsAt(relay.URL)
+	listener := startStatesListener(t, r.dispatch.natsURL, out)
+	pull.post(listener, "opened")
+	r.await("Dispatch to bind the opened pull request through the signed listener route", 2*time.Minute, func() bool {
+		var view cancelImportView
+		r.dispatch.user(http.MethodGet, "/api/v2/issues/"+r.key+"/workflow", nil, http.StatusOK, &view)
+		return slices.ContainsFunc(view.PullRequests, func(bound dispatch.WorkflowPull) bool {
+			return bound.Repository == liveRepo && bound.Number == r.number && bound.State == "open" && bound.Head == work
+		})
+	})
 	h.cfg.DispatchURL = relay.URL
 	r.d = h.boot(input.Client, input.Client, nil)
 	r.await("the candidate to import the running plan", 2*time.Minute, func() bool {
@@ -293,17 +298,27 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 		}
 		return state
 	}
-	restarted.release()
-	if result := restarted.awaitResult(t, 2*time.Minute); result.isError {
-		t.Fatalf("the restarted implementer could not report its work: %s", result.text)
+	if !reportedBefore {
+		restarted.release()
+		if result := restarted.awaitResult(t, 2*time.Minute); result.isError {
+			t.Fatalf("the restarted implementer could not report its work: %s", result.text)
+		}
 	}
 	var before cancelImportView
 	var slot cancelImportSlot
-	r.await("Dispatch to keep the report of the imported attempt", 2*time.Minute, func() bool {
+	if !testwait.Holds(2*time.Minute, 250*time.Millisecond, func() bool {
 		before, slot = read()
 		attempt, found := taskAttemptOf(before.WorkflowSnapshot, slot.Attempt)
 		return found && attempt.Report != nil
-	})
+	}) {
+		shown, _ := json.Marshal(map[string]any{"slot": slot, "attempts": before.Attempts, "pulls": before.PullRequests})
+		if reportedBefore {
+			t.Fatalf("the upgrade did not keep the launch and report that the released daemon recorded for the imported attempt "+
+				"(packages/daemon/internal/daemon/task_workflow_import.go:748 launches and :1016 legacyResult keep a launch and "+
+				"a report only for a run whose result is passed or failed): %s", shown)
+		}
+		t.Fatalf("Dispatch did not keep the report of the imported attempt within 2m: %s", shown)
+	}
 	reported, _ := taskAttemptOf(before.WorkflowSnapshot, slot.Attempt)
 	if before.Plan.Version == nil || *before.Plan.Version != 1 || before.Plan.ArtifactID == nil || *before.Plan.ArtifactID != doc ||
 		len(before.Plan.Tasks) != 1 || before.Plan.Tasks[0].ID != cancelImportTask || reported.Report.Commit != work ||
@@ -323,6 +338,24 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 		return launched
 	}
 	startsBefore := starts()
+	approvedCheck := func() json.RawMessage {
+		t.Helper()
+		var results struct {
+			Checks []json.RawMessage `json:"checks"`
+		}
+		r.dispatch.user(http.MethodGet, "/api/v1/issues/"+r.key+"/results", nil, http.StatusOK, &results)
+		for _, check := range results.Checks {
+			var named struct {
+				BlockID string `json:"block_id"`
+			}
+			if json.Unmarshal(check, &named) == nil && named.BlockID == cancelImportCheck {
+				return check
+			}
+		}
+		t.Fatalf("the results of %s hold no approved check %s: %s", r.key, cancelImportCheck, results.Checks)
+		return nil
+	}
+	checkBefore := approvedCheck()
 	if startsBefore[implementer] != original.Claim.Generation || startsBefore[tester] != 0 {
 		t.Fatalf("before any write the implementer must hold its imported launch %d and no tester may run: %v", original.Claim.Generation, startsBefore)
 	}
@@ -331,6 +364,9 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 		if now := starts(); !reflect.DeepEqual(now, startsBefore) || !reflect.DeepEqual(cancelImportCheckResults(after), cancelImportCheckResults(before)) {
 			t.Fatalf("%s changed the starts or the check results: starts %v, then %v; checks %+v, then %+v",
 				label, startsBefore, now, before.Checks, after.Checks)
+		}
+		if check := approvedCheck(); !bytes.Equal(check, checkBefore) {
+			t.Fatalf("%s changed the approved check %s: before %s, after %s", label, cancelImportCheck, checkBefore, check)
 		}
 		requireCheckOwed(label)
 	}
@@ -356,6 +392,16 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 	if direct != 2 {
 		t.Fatalf("the removal of the imported task saved plan version %d, want version 2", direct)
 	}
+	nonholder, body := cancelImportSessionPut(t, r, "/api/v2/issues/"+r.key+"/plans/"+before.Plan.ID, original.Session, map[string]any{
+		"source": "owner", "generation": before.Plan.Generation, "artifact_id": doc, "version": direct,
+		"tasks": []any{}, "cancellations": cancellations, "archives": archives,
+		"plan_attempt": reported.ID, "architect_session": original.Session,
+	})
+	if nonholder != http.StatusForbidden || remote.tagReads.Load() != 0 {
+		t.Fatalf("Dispatch took the cancellation from the implementer's own session %s, which does not hold the plan: HTTP %d %s (%d tag reads)",
+			original.Session, nonholder, body, remote.tagReads.Load())
+	}
+	requireUnchanged("the nonholder's cancellation", before)
 	if result := register(direct, nil, nil); !refused(result, http.StatusConflict, "PLAN_REFUSED") ||
 		!strings.Contains(result.text, "This version removes the task. Give its ID and reason in cancellations.") {
 		t.Fatalf("the removal without a disposition answered (error %t) %s", result.isError, result.text)
@@ -418,6 +464,7 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 			t.Fatalf("%s: main moved to %s, want %s", stage, head, main)
 		}
 	}
+	retainedLaunches := reported.Launches
 	readCancelled := func(label string) cancelImportView {
 		t.Helper()
 		cancelled, got := read()
@@ -432,7 +479,7 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 			t.Fatalf("%s: the empty selection did not keep the cancelled slot with its reason and exact tag: %+v, plan %+v", label, got, cancelled.Plan)
 		}
 		if !found || historical.Delivered || historical.PassStands && !markedAttempt.PassStands || len(cancelled.Attempts) != len(before.Attempts) ||
-			!reflect.DeepEqual(historical.Report, reported.Report) || !reflect.DeepEqual(historical.Launches, reported.Launches) {
+			!reflect.DeepEqual(historical.Report, reported.Report) || !reflect.DeepEqual(historical.Launches, retainedLaunches) {
 			was, _ := json.Marshal(markedAttempt)
 			now, _ := json.Marshal(historical)
 			t.Fatalf("%s: the cancelled task lost the launch or report from before the upgrade (found %t, %d attempts, %d before):\nbefore %s\nafter %s",
@@ -473,15 +520,32 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 	}); unwanted {
 		t.Fatalf("the empty selection started another task: %v, before %v", starts(), startsBefore)
 	}
-	if _, err := provider.Exec(t.Context(), `update pull_request_heads set state = 'closed' where repo = $1 and number = $2`,
-		liveRepo, r.number); err != nil {
-		t.Fatal(err)
-	}
+	closedAt := time.Now().UTC().Truncate(time.Second)
+	pull.closedAt.Store(&closedAt)
+	pull.post(listener, "closed")
 	var pullClosed cancelImportView
-	r.await("the closed pull request to leave the issue's check sets", 30*time.Second, func() bool {
+	r.await("the closed pull request to leave the issue's check sets and its effects to settle", time.Minute, func() bool {
+		first, _ := read()
+		time.Sleep(2 * time.Second)
 		pullClosed, _ = read()
-		return len(pullClosed.Checks) == 0
+		closedPull := slices.ContainsFunc(pullClosed.PullRequests, func(bound dispatch.WorkflowPull) bool {
+			return bound.Number == r.number && bound.State == "closed"
+		})
+		return closedPull && len(pullClosed.Checks) == 0 && reflect.DeepEqual(first.Attempts, pullClosed.Attempts) &&
+			reflect.DeepEqual(cancelImportSlots(first), cancelImportSlots(pullClosed))
 	})
+	closedAttempt, found := taskAttemptOf(pullClosed.WorkflowSnapshot, reported.ID)
+	if !found || !reflect.DeepEqual(cancelImportLaunchIdentity(closedAttempt.Launches), cancelImportLaunchIdentity(retainedLaunches)) {
+		t.Fatalf("closing the pull request changed more than the end of the original launch: before %+v, after %+v", retainedLaunches, closedAttempt.Launches)
+	}
+	retainedLaunches = closedAttempt.Launches
+	closedStarts := starts()
+	for token, generation := range closedStarts {
+		if startsBefore[token] != generation {
+			t.Fatalf("closing the pull request started %s at generation %d: starts %v, before %v", token, generation, closedStarts, startsBefore)
+		}
+	}
+	startsBefore = closedStarts
 	var closing int
 	var closed []byte
 	var refusal composedCloseRecord
@@ -525,6 +589,14 @@ func cancelImportSlots(view cancelImportView) []cancelImportSlot {
 		slots[i].ReadinessRevision = 0
 	}
 	return slots
+}
+
+func cancelImportLaunchIdentity(launches []dispatch.WorkflowLaunch) []dispatch.WorkflowLaunch {
+	identity := slices.Clone(launches)
+	for i := range identity {
+		identity[i].EndedAt, identity[i].ScopeEndedAt, identity[i].EndResult = nil, nil, ""
+	}
+	return identity
 }
 
 func cancelImportCoveredRelease(t *testing.T, d *scratchDispatch) {
@@ -613,6 +685,22 @@ func cancelImportRevisions(t *testing.T, r *lateCompletionLive) (string, string)
 	return work, sibling
 }
 
+func cancelImportSessionPut(t *testing.T, r *lateCompletionLive, path, session string, body map[string]any) (int, []byte) {
+	t.Helper()
+	body["actor"] = map[string]string{"kind": "session", "id": session}
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequest(http.MethodPut, r.dispatch.base+path, bytes.NewReader(encoded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer "+r.dispatch.token)
+	return r.dispatch.do(request)
+}
+
 func cancelImportPersonPost(t *testing.T, r *lateCompletionLive, path string, body any) (int, []byte) {
 	t.Helper()
 	encoded, err := json.Marshal(body)
@@ -628,25 +716,53 @@ func cancelImportPersonPost(t *testing.T, r *lateCompletionLive, path string, bo
 	return r.dispatch.do(request)
 }
 
-func cancelImportGitHub(t *testing.T, r *lateCompletionLive, remote *cancelImportRemote, main, work string, opened time.Time, pullID int64) string {
+type cancelImportPull struct {
+	r        *lateCompletionLive
+	id       int64
+	main     string
+	work     string
+	opened   time.Time
+	closedAt atomic.Pointer[time.Time]
+}
+
+func cancelImportRepository() map[string]any {
+	owner, name, _ := strings.Cut(liveRepo, "/")
+	return map[string]any{"id": cancelImportRepositoryID, "full_name": liveRepo, "name": name,
+		"owner": map[string]any{"login": owner}, "default_branch": "main"}
+}
+
+func (p *cancelImportPull) object() map[string]any {
+	pull := rigGitHubPull{number: p.r.number, branch: claim.IssueBranch(p.r.key), head: p.work, base: "main",
+		openedAt: p.opened, updatedAt: p.opened, repository: liveRepo}
+	if closed := p.closedAt.Load(); closed != nil {
+		pull.closed, pull.updatedAt = true, *closed
+	}
+	answer := pull.answer(p.r.key+" "+p.r.title, nil)
+	answer["id"] = p.id
+	answer["base"] = map[string]any{"ref": "main", "sha": p.main, "repo": cancelImportRepository()}
+	answer["head"] = map[string]any{"ref": claim.IssueBranch(p.r.key), "sha": p.work, "repo": cancelImportRepository()}
+	return answer
+}
+
+func (p *cancelImportPull) post(listener *statesListener, action string) {
+	listener.post("pull_request", map[string]any{
+		"action": action, "number": p.r.number, "pull_request": p.object(), "repository": cancelImportRepository(),
+		"installation": map[string]int{"id": 1}, "sender": map[string]string{"login": stepRecordsPerson, "type": "User"},
+	})
+}
+
+func cancelImportGitHub(t *testing.T, r *lateCompletionLive, remote *cancelImportRemote, pull *cancelImportPull) string {
 	t.Helper()
 	repoPath := "/repos/" + liveRepo
 	pullPath := fmt.Sprintf("%s/pulls/%d", repoPath, r.number)
 	routes := http.NewServeMux()
-	github := newRigGitHubCore(t, work)
+	github := newRigGitHubCore(t, pull.work)
 	github.registerRoutes(routes, repoPath)
-	repository := map[string]any{"id": cancelImportRepositoryID, "full_name": liveRepo, "default_branch": "main"}
 	routes.HandleFunc("GET "+repoPath, func(w http.ResponseWriter, _ *http.Request) {
-		github.write(w, http.StatusOK, repository)
+		github.write(w, http.StatusOK, cancelImportRepository())
 	})
 	routes.HandleFunc("GET "+pullPath, func(w http.ResponseWriter, _ *http.Request) {
-		pull := rigGitHubPull{number: r.number, branch: claim.IssueBranch(r.key), head: work, base: "main",
-			openedAt: opened, updatedAt: opened, repository: liveRepo}
-		answer := pull.answer(r.key+" "+r.title, nil)
-		answer["id"] = pullID
-		answer["base"] = map[string]any{"ref": "main", "sha": main, "repo": repository}
-		answer["head"] = map[string]any{"ref": claim.IssueBranch(r.key), "sha": work, "repo": repository}
-		github.write(w, http.StatusOK, answer)
+		github.write(w, http.StatusOK, pull.object())
 	})
 	routes.HandleFunc("GET "+pullPath+"/commits", func(w http.ResponseWriter, _ *http.Request) {
 		github.write(w, http.StatusOK, []any{})

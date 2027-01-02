@@ -189,6 +189,25 @@ elif [[ -n "$readers_case$upgrade_case" ]]; then
   export LEGION_E2E_COVERED_MIGRATIONS_DISPATCH=$scratch/covered-dispatch
 fi
 
+cancel_upgrade_envoy() {
+  local writer=$1 tools=$2 entry
+  mkdir -p "$tools"
+  for entry in "$writer"/*; do
+    ln -sfn "$entry" "$tools/${entry##*/}"
+  done
+  if [[ -n "${LEGION_TEST_BUILD_LISTENER:-}" && -n "${LEGION_TEST_BUILD_FIXTUREBUCKETS:-}" ]]; then
+    ln -sfn "$(upgrade_runfile "$LEGION_TEST_BUILD_LISTENER")" "$tools/listener"
+    ln -sfn "$(upgrade_runfile "$LEGION_TEST_BUILD_FIXTUREBUCKETS")" "$tools/fixturebuckets"
+  else
+    rm -f "$tools/listener" "$tools/fixturebuckets"
+    go -C "$root/packages/envoy" build -o "$tools/listener" ./cmd/listener
+    local -a stamp=()
+    [[ ! -f "$root/packages/envoy/scripts/nats-server-stamp.sh" ]] || mapfile -t stamp < <(bash "$root/packages/envoy/scripts/nats-server-stamp.sh")
+    go -C "$root/packages/envoy" build "${stamp[@]}" -o "$tools/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+  fi
+  export LEGION_E2E_PREBUILT_ENVOY=$tools
+}
+
 upgrade_built_client() {
   local proof_evidence=$1 release=$2 built identity client_root files commit tree
   built=$(dirname "$(upgrade_runfile "$LEGION_E2E_UPGRADE_CLIENT")")
@@ -230,6 +249,7 @@ upgrade_built_writer() {
     "server-ref:$release:omp" omp false "$proof_evidence"
   export LEGION_E2E_TWO_TREE_INPUT=$proof_evidence/two-tree-input.json
   export LEGION_E2E_PREBUILT_ENVOY=$writer
+  [[ -z "$cancel_upgrade" ]] || cancel_upgrade_envoy "$writer" "$scratch/$release-envoy"
   LEGION_E2E_TASK_UPGRADE_DISPATCH=$(upgrade_runfile "$LEGION_TEST_BUILD_DISPATCH")
   export LEGION_E2E_TASK_UPGRADE_DISPATCH LEGION_OMP_PATH=${LEGION_OMP_PATH:-${LEGION_TEST_OMP:-}}
   unset LEGION_TEST_BUILD_BAZEL LEGION_TEST_BUILD_DISPATCH
@@ -278,6 +298,7 @@ if [[ -n "$upgrade_case" ]]; then
         go -C "$root/packages/envoy" build -tags testhooks -o "$candidate_bin/dispatch" ./cmd/dispatch
         sha256sum "$writer_bin/dispatch" "$candidate_bin/dispatch" >"$proof_evidence/dispatch-binaries.sha256"
         export LEGION_E2E_PREBUILT_ENVOY="$writer_bin" LEGION_E2E_TASK_UPGRADE_DISPATCH="$candidate_bin/dispatch"
+        [[ -z "$cancel_upgrade" ]] || cancel_upgrade_envoy "$writer_bin" "$scratch/$release-envoy"
       fi
       # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
       . "$root/scripts/e2e/lib/live-daemon-proof.sh"

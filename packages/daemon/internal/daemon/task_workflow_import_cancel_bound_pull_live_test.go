@@ -34,6 +34,8 @@ import (
 // TestTaskWorkflowImportCancelsTheBoundPullTaskLive cancels the only authored task of a running plan
 // that the legion-v35.2.2 writer selected before the upgrade while its issue was still admitted, after
 // the plan holder bound an open pull with an unmerged head to that task before the task had an attempt or report.
+// With LEGION_E2E_CANCEL_BOUND_PULL_EARLIER=1 it skips the upgrade and requires the legion-v35.2.2 daemon
+// to accept the same cancellation.
 func TestTaskWorkflowImportCancelsTheBoundPullTaskLive(t *testing.T) {
 	boundPullCancelRun(t, taskWorkflowImportInput(t, "legion-v35.2.2"))
 }
@@ -45,6 +47,8 @@ const (
 	boundPullCancelSiblingTag = "legion-cancelled/bound-sibling"
 	boundPullCancelReason     = "Retire the unstarted implementation and keep the head of its open pull."
 	boundPullCancelPullBase   = int64(820000)
+	boundPullCancelCheck      = "bound-still-required"
+	boundPullCancelEarlierEnv = "LEGION_E2E_CANCEL_BOUND_PULL_EARLIER"
 )
 
 type boundPullCancelLegacy struct {
@@ -64,6 +68,7 @@ type boundPullCancelLegacy struct {
 
 func boundPullCancelRun(t *testing.T, input *twoTreeInputs) {
 	t.Helper()
+	earlier := os.Getenv(boundPullCancelEarlierEnv) == "1"
 	writerInput := *input
 	writerInput.Old = &writerInput.Server
 	t.Setenv(lateCompletionDispatchBinary, testbuild.EnvoyBinary(t, "./cmd/dispatch"))
@@ -171,6 +176,39 @@ func boundPullCancelRun(t *testing.T, input *twoTreeInputs) {
 		t.Fatalf("the premise: the released writer must select version 1 of %s and stop task %s before any run, held from admitted, got %+v",
 			key, boundPullCancelTask, stoppedRows)
 	}
+	edit := func(label string, ops []map[string]string) int {
+		t.Helper()
+		var saved struct {
+			Version struct {
+				Number int `json:"number"`
+			} `json:"version"`
+		}
+		r.dispatch.user(http.MethodPost, "/api/v1/artifacts/"+doc+"/edits", map[string]any{"ops": ops}, http.StatusOK, &saved)
+		r.note("%s saved plan %s version %d", label, doc, saved.Version.Number)
+		return saved.Version.Number
+	}
+	register := func(version int, cancellations []report.PlanTaskCancellation, archives []report.TaskArchive) toolResult {
+		t.Helper()
+		call := map[string]any{"op": "register_plan", "issue": key, "artifactId": doc, "version": version}
+		if cancellations != nil {
+			call["cancellations"] = cancellations
+		}
+		if archives != nil {
+			call["archives"] = archives
+		}
+		return act(call)
+	}
+	requireAccepted := func(result toolResult, version int) api.PlanRegisterResponse {
+		t.Helper()
+		var answer api.PlanRegisterResponse
+		if result.isError || json.Unmarshal([]byte(result.text), &answer) != nil || answer.Plan.Version != version ||
+			answer.Plan.Tasks == nil || len(answer.Plan.Tasks) != 0 {
+			t.Fatalf("the holder's cancellation of the bound-pull task at version %d answered (error %t) %s, want version %d with no tasks",
+				version, result.isError, result.text, version)
+		}
+		return answer
+	}
+	cancellations := []report.PlanTaskCancellation{{Task: boundPullCancelTask, Reason: boundPullCancelReason}}
 	main := r.head
 	work, sibling := boundPullCancelRevisions(t, r, key, main)
 	writeTaskImportEvidence(t, out, "task-import-released-plan.json", map[string]any{
@@ -190,6 +228,12 @@ func boundPullCancelRun(t *testing.T, input *twoTreeInputs) {
 	}
 	if retained == work {
 		t.Fatalf("the archived revision %s must stand above the pull head %s", retained, work)
+	}
+	if earlier {
+		version := edit("the removal of the bound task", []map[string]string{{"op": "delete", "block": boundPullCancelTask}})
+		requireAccepted(register(version, cancellations, []report.TaskArchive{{Task: boundPullCancelTask, Repository: liveRepo,
+			Tag: boundPullCancelTag, Commit: work}}), version)
+		return
 	}
 	h.stop()
 	provider, err := pgx.Connect(t.Context(), r.dispatch.database)
@@ -295,6 +339,29 @@ func boundPullCancelRun(t *testing.T, input *twoTreeInputs) {
 		current, _, found := r.listedClaim(architect)
 		return found && current.Session != "" && current.PluginContract == input.Client.Contract && freeForAnOperatorTask(current)
 	})
+	var verification struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	r.dispatch.user(http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]any{"name": "verification.md",
+		"content": ":::check{#" + boundPullCancelCheck + " when=\"default_branch\"}\nThe retained head still passes on the default branch.\n:::\n"},
+		http.StatusCreated, &verification)
+	r.dispatch.user(http.MethodPost, "/api/v1/artifacts/"+verification.Artifact.ID+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	requireCheckOwed := func(label string) composedCloseState {
+		t.Helper()
+		var state composedCloseState
+		r.dispatch.user(http.MethodGet, "/api/v2/issues/"+key+"/close", nil, http.StatusOK, &state)
+		owed := slices.ContainsFunc(state.Blockers, func(blocker composedCloseBlocker) bool {
+			return blocker.Rule == "CLOSE_CHECK_PENDING" && slices.Equal(blocker.Keys, []string{boundPullCancelCheck})
+		})
+		if state.State != "open" || state.Disposition != nil || !owed {
+			t.Fatalf("%s: %s must stay open and owe the approved check %s: %+v", label, key, boundPullCancelCheck, state)
+		}
+		return state
+	}
+	r.note("the close state of %s before any write: %+v", key, requireCheckOwed("the approved check before any write"))
+	before, _ := mustRead("the approved check before any write")
 	starts := func() map[claim.Token]uint64 {
 		launches := map[claim.Token]uint64{}
 		for _, c := range r.d.claims() {
@@ -305,6 +372,9 @@ func boundPullCancelRun(t *testing.T, input *twoTreeInputs) {
 		return launches
 	}
 	startsBefore := starts()
+	if len(startsBefore) != 1 || startsBefore[architect] == 0 {
+		t.Fatalf("before any write only the relaunched plan holder of %s may run: %v", key, startsBefore)
+	}
 	requireNoStart := func(label string) {
 		t.Helper()
 		if unwanted := testwait.Holds(2*time.Second, 25*time.Millisecond, func() bool {
@@ -312,6 +382,14 @@ func boundPullCancelRun(t *testing.T, input *twoTreeInputs) {
 		}); unwanted {
 			t.Fatalf("%s started work: %v, before %v", label, starts(), startsBefore)
 		}
+	}
+	requireStartsAndChecks := func(label string, after cancelImportView) {
+		t.Helper()
+		if now := starts(); !reflect.DeepEqual(now, startsBefore) || !reflect.DeepEqual(cancelImportCheckResults(after), cancelImportCheckResults(before)) {
+			t.Fatalf("%s changed the starts or the check sets: starts %v, then %v; checks %+v, then %+v",
+				label, startsBefore, now, before.Checks, after.Checks)
+		}
+		requireCheckOwed(label)
 	}
 	requireUnchanged := func(label string, want cancelImportView) {
 		t.Helper()
@@ -324,31 +402,7 @@ func boundPullCancelRun(t *testing.T, input *twoTreeInputs) {
 				t.Fatalf("%s changed the %s: before %s\nafter %s", label, part, was, now)
 			}
 		}
-		if now := starts(); !reflect.DeepEqual(now, startsBefore) {
-			t.Fatalf("%s changed the starts: %v, then %v", label, startsBefore, now)
-		}
-	}
-	edit := func(label string, ops []map[string]string) int {
-		t.Helper()
-		var saved struct {
-			Version struct {
-				Number int `json:"number"`
-			} `json:"version"`
-		}
-		r.dispatch.user(http.MethodPost, "/api/v1/artifacts/"+doc+"/edits", map[string]any{"ops": ops}, http.StatusOK, &saved)
-		r.note("%s saved plan %s version %d", label, doc, saved.Version.Number)
-		return saved.Version.Number
-	}
-	register := func(version int, cancellations []report.PlanTaskCancellation, archives []report.TaskArchive) toolResult {
-		t.Helper()
-		call := map[string]any{"op": "register_plan", "issue": key, "artifactId": doc, "version": version}
-		if cancellations != nil {
-			call["cancellations"] = cancellations
-		}
-		if archives != nil {
-			call["archives"] = archives
-		}
-		return act(call)
+		requireStartsAndChecks(label, after)
 	}
 	refused := func(result toolResult, status int, code, refusal string) bool {
 		return result.isError && result.text == fmt.Sprintf("POST /legion/v1/plans/register failed with %d %s: Legion refused this plan and recorded nothing: %s", status, code, refusal)
@@ -405,68 +459,93 @@ func boundPullCancelRun(t *testing.T, input *twoTreeInputs) {
 			pullURL, headSHA, headState, headIssue, headRepositoryID, headPullID, err, work, key, cancelImportRepositoryID, pullID)
 	}
 	requireNoStart("the binding of the open pull")
+	requireStartsAndChecks("the binding of the open pull", bound)
+	before = bound
 	writeTaskImportEvidence(t, out, "task-import-bound-pull.json", map[string]any{
 		"taskFormVersion": marked, "pull": pull, "binding": map[string]any{"task": boundTask, "repositoryID": boundRepositoryID, "pullID": boundPullID},
 		"importedSlot": slot, "slot": boundSlot, "attempts": bound.Attempts, "starts": startsBefore,
 	})
 
 	version := edit("the removal of the bound task", []map[string]string{{"op": "delete", "block": boundPullCancelTask}})
-	cancellations := []report.PlanTaskCancellation{{Task: boundPullCancelTask, Reason: boundPullCancelReason}}
 	unarchived := register(version, cancellations, nil)
 	if !refused(unarchived, http.StatusConflict, "PLAN_REFUSED", "task "+boundPullCancelTask+" still holds unmerged work at "+work+" and needs its verified remote archive") {
 		t.Fatalf("the cancellation of the bound-pull task without an archive answered (error %t) %s", unarchived.isError, unarchived.text)
 	}
+	if reads := remote.tagReads.Load(); reads != 0 {
+		t.Fatalf("the cancellation without an archive read the remote tags %d times, want none", reads)
+	}
 	requireUnchanged("the cancellation without an archive", bound)
 	wrongTag := report.TaskArchive{Task: boundSlot.Key, Repository: liveRepo, Tag: boundPullCancelSiblingTag, Commit: work}
+	readsBefore := remote.tagReads.Load()
 	siblingTag := register(version, cancellations, []report.TaskArchive{wrongTag})
-	if !refused(siblingTag, http.StatusConflict, "PLAN_REFUSED", "the remote tag "+boundPullCancelSiblingTag+" does not reach task "+boundSlot.Key+"'s retained revision "+work) {
-		t.Fatalf("the sibling tag named for the pull head answered (error %t) %s", siblingTag.isError, siblingTag.text)
+	if !refused(siblingTag, http.StatusConflict, "PLAN_REFUSED", "the remote tag "+boundPullCancelSiblingTag+" does not reach task "+boundSlot.Key+"'s retained revision "+work) ||
+		remote.tagReads.Load() <= readsBefore {
+		t.Fatalf("the sibling tag named for the pull head answered (error %t) %s (%d tag reads, %d before)", siblingTag.isError, siblingTag.text, remote.tagReads.Load(), readsBefore)
 	}
 	requireUnchanged("the cancellation with the sibling tag for the pull head", bound)
 	siblingArchive := report.TaskArchive{Task: boundSlot.Key, Repository: liveRepo, Tag: boundPullCancelSiblingTag, Commit: sibling}
+	readsBefore = remote.tagReads.Load()
 	siblingRevision := register(version, cancellations, []report.TaskArchive{siblingArchive})
-	if !refused(siblingRevision, http.StatusConflict, "PLAN_REFUSED", "task "+boundPullCancelTask+" still holds unmerged work at "+work+" and needs its verified remote archive") {
-		t.Fatalf("the sibling tag of the sibling revision answered (error %t) %s", siblingRevision.isError, siblingRevision.text)
+	if !refused(siblingRevision, http.StatusConflict, "PLAN_REFUSED", "task "+boundPullCancelTask+" still holds unmerged work at "+work+" and needs its verified remote archive") ||
+		remote.tagReads.Load() <= readsBefore {
+		t.Fatalf("the sibling tag of the sibling revision answered (error %t) %s (%d tag reads, %d before)", siblingRevision.isError, siblingRevision.text, remote.tagReads.Load(), readsBefore)
 	}
 	requireUnchanged("the cancellation with the sibling tag of its own revision", bound)
 
 	archive := report.TaskArchive{Task: boundSlot.Key, Repository: liveRepo, Tag: boundPullCancelTag, Commit: work}
+	readsBefore = remote.tagReads.Load()
 	accepted := register(version, cancellations, []report.TaskArchive{archive})
-	var answer api.PlanRegisterResponse
-	if accepted.isError || json.Unmarshal([]byte(accepted.text), &answer) != nil || answer.Plan.Version != version ||
-		answer.Plan.Tasks == nil || len(answer.Plan.Tasks) != 0 {
-		t.Fatalf("the holder's cancellation of the bound-pull task at version %d answered (error %t) %s, want version %d with no tasks",
-			version, accepted.isError, accepted.text, version)
+	requireAccepted(accepted, version)
+	if remote.tagReads.Load() <= readsBefore {
+		t.Fatalf("the accepted cancellation did not read the remote tag %s (%d tag reads, %d before)", boundPullCancelTag, remote.tagReads.Load(), readsBefore)
 	}
-	cancelled, got := mustRead("the cancellation")
-	if cancelled.Plan.ID != bound.Plan.ID || cancelled.Plan.Version == nil || *cancelled.Plan.Version != version ||
-		cancelled.Plan.Tasks == nil || len(cancelled.Plan.Tasks) != 0 || got.Key != boundSlot.Key || !got.Cancelled ||
-		got.CancelReason == nil || *got.CancelReason != boundPullCancelReason || got.Ready || got.LaunchReady ||
-		got.Archive == nil || *got.Archive != archive {
-		t.Fatalf("the empty selection did not keep the cancelled slot with its reason and exact archive: %+v, plan %+v", got, cancelled.Plan)
+	requireCancelled := func(label string) (cancelImportView, cancelImportSlot) {
+		t.Helper()
+		cancelled, got := mustRead(label)
+		if cancelled.Plan.ID != bound.Plan.ID || cancelled.Plan.Version == nil || *cancelled.Plan.Version != version ||
+			cancelled.Plan.Tasks == nil || len(cancelled.Plan.Tasks) != 0 || got.Key != boundSlot.Key || !got.Cancelled ||
+			got.CancelReason == nil || *got.CancelReason != boundPullCancelReason || got.Ready || got.LaunchReady ||
+			got.Archive == nil || *got.Archive != archive || len(cancelImportSlots(cancelled)) != 1 {
+			t.Fatalf("%s: the empty selection did not keep the cancelled slot with its reason and exact archive: %+v, plan %+v", label, got, cancelled.Plan)
+		}
+		if !unstarted(cancelled, got) || !reflect.DeepEqual(cancelled.Attempts, bound.Attempts) {
+			t.Fatalf("%s: task %s has an attempt: slot %+v, attempts %+v, before %+v", label, boundPullCancelTask, got, cancelled.Attempts, bound.Attempts)
+		}
+		if after, still := pullOf(cancelled); !still || after.RepositoryID != cancelImportRepositoryID || after.PullID != pullID || after.Head != work || after.State != "open" ||
+			!reflect.DeepEqual(cancelled.PullRequests, bound.PullRequests) {
+			was, _ := json.Marshal(bound.PullRequests)
+			now, _ := json.Marshal(cancelled.PullRequests)
+			t.Fatalf("%s: the pulls of %s changed, want pull %s open at %s:\nbefore %s\nafter %s", label, key, pullURL, work, was, now)
+		}
+		ref := "refs/tags/" + boundPullCancelTag
+		tip, named, ok := strings.Cut(r.run.Run(remote.git, "git", "ls-remote", "--exit-code", remote.git, ref), "\t")
+		if !ok || named != ref || tip != retained {
+			t.Fatalf("%s: the remote tag %s holds %q, want the archived revision %s", label, ref, tip, retained)
+		}
+		if _, err := r.run.Try(remote.git, "git", "merge-base", "--is-ancestor", work, tip); err != nil {
+			t.Fatalf("%s: the remote tag %s at %s does not reach the pull head %s: %v", label, ref, tip, work, err)
+		}
+		if head := r.run.Run(remote.git, "git", "rev-parse", "refs/heads/main"); head != main {
+			t.Fatalf("%s: main moved to %s, want %s", label, head, main)
+		}
+		requireNoStart(label)
+		requireStartsAndChecks(label, cancelled)
+		return cancelled, got
 	}
-	if !unstarted(cancelled, got) || !reflect.DeepEqual(cancelled.Attempts, bound.Attempts) {
-		t.Fatalf("the cancellation gave task %s an attempt: slot %+v, attempts %+v, before %+v", boundPullCancelTask, got, cancelled.Attempts, bound.Attempts)
+	cancelled, got := requireCancelled("the cancellation")
+	reads := remote.tagReads.Load()
+	replay := register(version, cancellations, []report.TaskArchive{archive})
+	if replay.isError || replay.text != accepted.text || remote.tagReads.Load() != reads {
+		t.Fatalf("the exact replay answered (error %t) %s, want %s without another tag read (%d, then %d)",
+			replay.isError, replay.text, accepted.text, reads, remote.tagReads.Load())
 	}
-	if after, still := pullOf(cancelled); !still || after.RepositoryID != cancelImportRepositoryID || after.PullID != pullID || after.Head != work || after.State != "open" {
-		t.Fatalf("the cancellation changed pull %s: %+v (listed %t)", pullURL, after, still)
-	}
-	ref := "refs/tags/" + boundPullCancelTag
-	tip, named, ok := strings.Cut(r.run.Run(remote.git, "git", "ls-remote", "--exit-code", remote.git, ref), "\t")
-	if !ok || named != ref || tip != retained {
-		t.Fatalf("the remote tag %s holds %q, want the archived revision %s", ref, tip, retained)
-	}
-	if _, err := r.run.Try(remote.git, "git", "merge-base", "--is-ancestor", work, tip); err != nil {
-		t.Fatalf("the remote tag %s at %s does not reach the pull head %s: %v", ref, tip, work, err)
-	}
-	if head := r.run.Run(remote.git, "git", "rev-parse", "refs/heads/main"); head != main {
-		t.Fatalf("main moved to %s, want %s", head, main)
-	}
-	requireNoStart("the empty selection")
+	requireUnchanged("the exact replay", cancelled)
+	requireCancelled("the exact replay")
 	evidence := map[string]any{"writer": input.Server.Commit, "candidate": input.Client.Commit, "issue": key, "artifact": doc,
 		"taskFormVersion": marked, "cancelledVersion": version, "main": main, "head": work, "sibling": sibling, "archived": retained,
 		"tag": boundPullCancelTag, "pull": pull, "withoutArchive": unarchived.text, "siblingTag": siblingTag.text,
-		"siblingRevision": siblingRevision.text, "answer": json.RawMessage(accepted.text), "plan": cancelled.Plan, "slot": got,
+		"siblingRevision": siblingRevision.text, "answer": json.RawMessage(accepted.text), "replay": json.RawMessage(replay.text),
+		"plan": cancelled.Plan, "slot": got, "checks": cancelled.Checks, "pulls": cancelled.PullRequests,
 		"tagReads": remote.tagReads.Load(), "comparisons": remote.comparisons.Load(), "starts": startsBefore}
 	writeTaskImportEvidence(t, out, "task-import-cancelled.json", evidence)
 	evidence["complete"] = true
