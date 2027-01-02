@@ -186,6 +186,8 @@ type ClusteredNatsHubArgs struct {
 	StaticPublishDeny []string `pulumi:"staticPublishDeny,optional"`
 	LoginLevel        *int     `pulumi:"loginLevel,optional"`
 	LoginJudge        bool     `pulumi:"loginJudge,optional"`
+
+	HubLink *ClusteredHubLinkArgs `pulumi:"hubLink,optional"`
 }
 
 type ClusteredHubWebsocketArgs struct {
@@ -291,6 +293,7 @@ type clusteredHubSettings struct {
 	privateProjects              bool
 	websocket                    *ClusteredHubWebsocketArgs
 	route                        *clusteredHubRoute
+	link                         *ClusteredHubLinkArgs
 	tailnet                      *clusteredHubTailnet
 	listener                     *clusteredHubListener
 	listenerAlarms               *ListenerAlarmsArgs
@@ -341,6 +344,9 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 		for i, value := range values {
 			fields = append(fields, field{fmt.Sprintf("%s[%d]", input, i), value})
 		}
+	}
+	for _, f := range hubLinkSeedFields(args.HubLink) {
+		fields = append(fields, field(f))
 	}
 	opt("storageClassName", args.StorageClassName)
 	opt("natsCpu", args.NatsCpu)
@@ -537,6 +543,10 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if s.route, err = newClusteredHubRoute(args.RouteAuthorization, s.namespace); err != nil {
 		return clusteredHubSettings{}, err
 	}
+	if err := args.HubLink.check(s.name, s.namespace); err != nil {
+		return clusteredHubSettings{}, err
+	}
+	s.link = args.HubLink
 	listenerArgs, listenerPath, err := clusteredHubListenerArgs(args)
 	if err != nil {
 		return clusteredHubSettings{}, err
@@ -578,6 +588,7 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	auth.PrivateProjectsDaemon = args.PrivateProjectsDaemon
 	auth.StaticUsersTCPOnly = s.websocket != nil
 	auth.LoginJudge = args.LoginJudge
+	auth.Link = s.link.side()
 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
 	}

@@ -71,6 +71,10 @@ func judgedLayout(a Authorization, l natslayout.Layout, judge func(verify.Input)
 		return "", InputErrorf(layoutInput, "accountLayout %q: the verifier refuses the layout: %w", l.Step, errors.Join(errs...))
 	}
 	a.Layout = l.Step
+	l, err := a.linked(l)
+	if err != nil {
+		return "", err
+	}
 	text := a.layoutText(l)
 	if err := deliveryRefusal(text, deliveryInputs(in)); err != nil {
 		return "", InputErrorf(layoutInput, "accountLayout %q: the render's check refuses its text: %w", l.Step, err)

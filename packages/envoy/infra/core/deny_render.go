@@ -73,7 +73,7 @@ type renderedConf struct {
 }
 
 func readConf(authConf []byte) (renderedConf, error) {
-	prepared, err := natslayout.PrepareConf(authConf, natslayout.ConfAllowance{})
+	prepared, err := natslayout.PrepareConf(authConf, natslayout.ConfAllowance{Variables: linkVariables()})
 	if err != nil {
 		return renderedConf{}, fmt.Errorf("auth.conf: %w", err)
 	}
@@ -85,7 +85,7 @@ func readConf(authConf []byte) (renderedConf, error) {
 }
 
 func parsedConf(parsed map[string]any, lines []string) (renderedConf, error) {
-	top, err := confBlock(parsed, "its top level", "authorization", "accounts", "no_auth_user", "ping_interval", "ping_max", "server_tags", "server_metadata")
+	top, err := confBlock(parsed, "its top level", "authorization", "accounts", "no_auth_user", "ping_interval", "ping_max", "server_tags", "server_metadata", "mappings", "leafnodes")
 	if err != nil {
 		return renderedConf{}, err
 	}

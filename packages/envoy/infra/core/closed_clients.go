@@ -36,12 +36,15 @@ var hubConfigVariables = map[string]natslayout.ConfVariable{
 }
 
 // HubConfigAllowance is what the closed-limit check resolves in memory in generated hub text: the
-// top-level includes it is given, and the bundled chart's three environment references, $SERVER_NAME
+// top-level includes it is given, the bundled chart's three environment references, $SERVER_NAME
 // at server_name, $NATS_ROUTE_URLS at cluster.routes and $NATS_ROUTE_PASSWORD at
-// cluster.authorization.password, each bound to a validation-only literal and never read from the
+// cluster.authorization.password, and the seed of the link to other servers
+// (natslayout.HubLinkSeedVariable), each bound to a validation-only literal and never read from the
 // process.
 func HubConfigAllowance(includes map[string]string) natslayout.ConfAllowance {
-	return natslayout.ConfAllowance{Includes: includes, Variables: maps.Clone(hubConfigVariables)}
+	variables := linkVariables()
+	maps.Copy(variables, hubConfigVariables)
+	return natslayout.ConfAllowance{Includes: includes, Variables: variables}
 }
 
 // RenderedHubConfigRefusal checks that generated text keeps max_closed_clients at 10000. It reads

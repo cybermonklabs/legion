@@ -118,6 +118,8 @@ type Rules struct {
 // left for that, so an auth service that subscribes in another queue, or in none, is locked out, and then
 // nobody gets in. Look on the running servers at its queue first (infra/docs/nats-hub.md, "The judge's queue").
 //
+// Link is one side of the link to another set of servers, over which the message log moves.
+//
 // PrivateProjectsDaemon names the optional static daemon login alongside the callout service.
 // It retains its daemon permissions and reads all projects, including private projects.
 type Authorization struct {
@@ -134,6 +136,7 @@ type Authorization struct {
 	StaticPublishDeny     []string        `json:"-"`
 	LoginLevel            *int            `json:"-"`
 	LoginJudge            bool            `json:"-"`
+	Link                  *HubLink        `json:"-"`
 }
 
 var userName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`)
@@ -399,11 +402,14 @@ func (a Authorization) renderUsing(header []string, inputs func([]string) (natsl
 	if err := checkHeader(header); err != nil {
 		return "", err
 	}
+	if err := granted.refuseLink(); err != nil {
+		return "", err
+	}
 	if granted.Layout == natslayout.StepNone {
 		if len(granted.EdgeMachines) > 0 {
 			return "", InputErrorf("accountLayoutEdgeMachines", "accountLayoutEdgeMachines names edge machines with no accountLayout: only a layout step's exports name them")
 		}
-		text := flat(granted, header)
+		text := flat(granted, header) + granted.linkText()
 		if err := RenderedHubConfigRefusal(text, nil); err != nil {
 			return "", err
 		}
@@ -422,7 +428,7 @@ func (a Authorization) renderUsing(header []string, inputs func([]string) (natsl
 	if err != nil {
 		return "", err
 	}
-	text = granted.headerText(header) + text
+	text = granted.headerText(header) + text + granted.linkText()
 	if err := RenderedHubConfigRefusal(text, nil); err != nil {
 		return "", err
 	}
