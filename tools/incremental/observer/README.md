@@ -170,7 +170,7 @@ without the right to write there: `{"may":["data.txt","write"]}`.
 
 - `write`: a file that was opened to write in any way, cut, or given an attribute, and a directory in which a name was made,
   taken away or moved.
-- `run`: a program that was started, and a directory that a process went into.
+- `run`: a program that was started, and a directory that a process went into, or that refused a look at what is in it.
 - `read`: a directory that was opened and not listed, or watched. What is read or listed is a question already.
 - `access` and its like, for the right that was asked for. They have the same answer where the right was missing and is given. They
   tell nothing of what a file holds, so what it holds is no question for them. Whether anything is there is a question of its own (`link`),

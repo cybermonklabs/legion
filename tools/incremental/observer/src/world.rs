@@ -1167,7 +1167,7 @@ impl World {
     /// ([`World::moved`]). One that came since then did not find this answer, so then that look says nothing. Nor does it where one was on
     /// its way.
     fn look_with(&self, tid: i32, path: &[u8], there: Option<(Option<usize>, stat64)>) {
-        let (is_refused, is_dir) = (Cell::new(false), Cell::new(false));
+        let (is_shut, is_to_nobody, is_dir) = (Cell::new(false), Cell::new(false), Cell::new(false));
         self.ask(tid, path, FILE, &|_, had| {
             if had.file.is_some() || had.stamp.is_some() {
                 if matches!(&had.file, Some(Got::Found(what)) if what == answer::kind(S_IFDIR)) {
@@ -1179,10 +1179,8 @@ impl World {
                 Some((Some(moved), there)) if *moved == self.moved.load(SeqCst) => (Vec::new(), Ok(*there)),
                 _ => (self.moves_now(), answer::stat(&had.path, true)),
             };
-            is_refused.set(match &there {
-                Ok(there) => is_file_to_nobody(&had.path, there),
-                Err(error) => *error == EACCES,
-            });
+            is_shut.set(there.as_ref().is_err_and(|error| *error == EACCES));
+            is_to_nobody.set(there.as_ref().is_ok_and(|there| is_file_to_nobody(&had.path, there)));
             is_dir.set(there.as_ref().is_ok_and(|there| there.st_mode & S_IFMT == S_IFDIR));
             match &there {
                 // Another stamp can come from that call then, so what it holds says whether it is the same, and not the stamp.
@@ -1225,7 +1223,10 @@ impl World {
             by_way_of_proc(had.is_by_way_of_proc)
         });
         // A file that may not be read has the same answer as one that nobody gets to, and only the first one is there for a look.
-        if is_refused.get() {
+        if is_shut.get() {
+            self.right(tid, split(path).0, RUN);
+        }
+        if is_shut.get() || is_to_nobody.get() {
             self.end_of(tid, path, true);
         }
         if is_dir.get() {
