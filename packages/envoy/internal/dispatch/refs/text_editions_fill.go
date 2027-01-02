@@ -45,6 +45,7 @@ type TextEditions struct {
 	compared    *comparedAhead
 	compareSize int
 
+	log            *slog.Logger
 	fillTime, hold time.Duration
 	slice          int
 }
@@ -61,12 +62,13 @@ type textEditionsFillPlace struct {
 
 // Fill copies the next batch of texts after place. It walks the issues, then the documents of no issue,
 // each under the lock that a save of their texts takes. It copies one text after another and ends its
-// step once that has taken textEditionsFillTime. Last it walks the texts that have no row yet.
+// step once that has taken textEditionsFillTime. It stops a text that takes longer than textCopyAtMost, and
+// leaves it to Again, so that no text can stop the whole fill. Last it walks the texts that have no row yet.
 // There it copies those that have no owner, and leaves to Again each one that moved meanwhile from an
 // owner still to come to one already done. Few texts are left by then, so it looks for them in slices of
 // the index. No lock of an owner orders the writes of a text that has none. So it locks the text itself,
 // for which each new row of a part, a wording or an index has to wait, and the row of its index. A step
-// ends before a text that it cannot hold, and the next one marks that text and nothing else, as
+// ends at a text that it leaves to Again, and the next one marks that text and nothing else, as
 // store.MarkTableCopyOpen asks.
 func (c *TextEditions) Fill(ctx context.Context, tx pgx.Tx, place json.RawMessage) (next json.RawMessage, texts int, done bool, err error) {
 	at := textEditionsFillPlace{Walk: walkIssues}
@@ -75,9 +77,16 @@ func (c *TextEditions) Fill(ctx context.Context, tx pgx.Tx, place json.RawMessag
 			return nil, 0, false, fmt.Errorf("read the place of the fill of text_editions: %w", err)
 		}
 	}
-	if at.Walk == walkTexts {
+	switch left := at.Left; {
+	case left != nil:
+		if left.Detail == leftSlow {
+			store.LogSlowTableCopyItem(cmp.Or(c.log, slog.Default()), TextEditionsCopy, *left)
+		}
+		at.Left = nil
+		err = store.MarkTableCopyOpen(ctx, tx, TextEditionsCopy, []store.OpenTableCopyItem{*left})
+	case at.Walk == walkTexts:
 		texts, done, err = c.fillUnowned(ctx, tx, &at)
-	} else {
+	default:
 		texts, err = c.fillOwner(ctx, tx, &at)
 	}
 	if err != nil {
@@ -124,10 +133,15 @@ func (c *TextEditions) fillOwner(ctx context.Context, tx pgx.Tx, at *textEdition
 		return 0, err
 	}
 	for index, text := range found {
-		if err := followText(ctx, tx, text); err != nil {
+		stopped, err := c.followInTime(ctx, tx, text)
+		if err != nil {
 			return 0, err
 		}
 		at.Kind, at.ID = text.Kind, text.ID
+		if stopped != "" {
+			at.leave(text, stopped)
+			return index, nil
+		}
 		if c.filledLongEnough(started) {
 			return index + 1, nil
 		}
@@ -145,6 +159,14 @@ func (c *TextEditions) fillOwner(ctx context.Context, tx pgx.Tx, at *textEdition
 	return len(found), nil
 }
 
+func (at *textEditionsFillPlace) leave(text editedText, detail string) {
+	at.Left = &store.OpenTableCopyItem{Kind: text.Kind, ID: text.ID, Why: store.TableCopyToBuild, Detail: detail}
+}
+
+func (c *TextEditions) followInTime(ctx context.Context, tx pgx.Tx, text editedText) (stopped string, err error) {
+	return copyInTime(ctx, tx, cmp.Or(c.hold, textCopyAtMost), func(tx pgx.Tx) error { return followText(ctx, tx, text) })
+}
+
 func (c *TextEditions) filledLongEnough(started time.Time) bool {
 	return clock.Real().Now().Sub(started) >= cmp.Or(c.fillTime, textEditionsFillTime)
 }
@@ -156,10 +178,6 @@ func (c *TextEditions) fillUnowned(ctx context.Context, tx pgx.Tx, at *textEditi
 	tables, err := ItemKind(at.Kind).tables()
 	if err != nil {
 		return 0, false, err
-	}
-	if left := at.Left; left != nil {
-		at.ID, at.Left = left.ID, nil
-		return 0, false, store.MarkTableCopyOpen(ctx, tx, TextEditionsCopy, []store.OpenTableCopyItem{*left})
 	}
 	from, end := uuidAfter(at.ID), everyIDUpTo
 	if err := tx.QueryRow(ctx, `select s.`+tables.item+`::text from `+tables.state+` s where s.`+tables.item+` > $1::uuid order by s.`+tables.item+` offset $2 limit 1`,
@@ -184,15 +202,16 @@ func (c *TextEditions) fillUnowned(ctx context.Context, tx pgx.Tx, at *textEditi
 	}
 	started := clock.Real().Now()
 	for index, id := range missing {
-		left, err := copyUnowned(ctx, tx, tables, editedText{Kind: at.Kind, ID: id})
+		text := editedText{Kind: at.Kind, ID: id}
+		left, err := c.copyUnowned(ctx, tx, tables, text)
 		if err != nil {
 			return 0, false, err
 		}
+		at.ID = id
 		if left != "" {
-			at.Left = &store.OpenTableCopyItem{Kind: at.Kind, ID: id, Why: store.TableCopyToBuild, Detail: left}
+			at.leave(text, left)
 			return index, false, nil
 		}
-		at.ID = id
 		if c.filledLongEnough(started) {
 			return index + 1, false, nil
 		}
@@ -209,7 +228,7 @@ func (c *TextEditions) fillUnowned(ctx context.Context, tx pgx.Tx, at *textEditi
 	return texts, false, nil
 }
 
-func copyUnowned(ctx context.Context, tx pgx.Tx, tables itemTables, text editedText) (left string, err error) {
+func (c *TextEditions) copyUnowned(ctx context.Context, tx pgx.Tx, tables itemTables, text editedText) (left string, err error) {
 	owner, _, err := sourceOwner(ctx, tx, text.Kind, text.ID)
 	if err != nil {
 		return "", err
@@ -220,12 +239,12 @@ func copyUnowned(ctx context.Context, tx pgx.Tx, tables itemTables, text editedT
 	if held, err := holdUnownedEditions(ctx, tx, tables, text.ID); err != nil {
 		return "", err
 	} else if !held {
-		return "locked", nil
+		return leftLocked, nil
 	}
 	if err := holdEditedTexts(ctx, tx, text); err != nil {
 		return "", err
 	}
-	return "", followText(ctx, tx, text)
+	return c.followInTime(ctx, tx, text)
 }
 
 func holdUnownedEditions(ctx context.Context, tx pgx.Tx, tables itemTables, id string) (bool, error) {

@@ -1,9 +1,12 @@
 package refs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +16,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -222,6 +226,51 @@ func TestAStepOfTheFillOfTextEditionsEndsWhenItsTimeIsOver(t *testing.T) {
 		}
 		w.requireEqual("after the steps of " + fill.time.String())
 	}
+}
+
+// TestTheJobOfTextEditionsGoesOnWithoutATextThatIsTooSlow has a question of an issue and a comment without
+// an owner that take 20 seconds to copy. The fill and the later tries stop them and do every other text.
+func TestTheJobOfTextEditionsGoesOnWithoutATextThatIsTooSlow(t *testing.T) {
+	t.Parallel()
+	w := newEditionsWorld(t)
+	var quick, slow []string
+	w.before(func() {
+		w.save(func(s *editionsSave) {
+			for range 2 {
+				owned := s.post("A")
+				s.index(owned)
+				quick = append(quick, owned, s.open("Q", "a").ID, s.direct("B"))
+			}
+			slow = []string{s.open("Slow?", "a").ID, s.direct("slow")}
+		})
+	})
+	w.exec(`create function slow_edition() returns trigger language plpgsql as $$ begin perform pg_sleep(20); return new; end $$`)
+	w.exec(`create trigger slow_edition before insert on text_editions for each row when (new.ask_id = '` + slow[0] + `' or new.comment_id = '` + slow[1] + `') execute function slow_edition()`)
+	var logged bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logged, nil))
+	job := w.database.NewTableCopyJob(TextEditionsCopy, &TextEditions{log: log, hold: time.Second}, log, clock.Real(), 0)
+	for more := true; more; {
+		var err error
+		if more, err = job.Step(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range append(quick, slow...) {
+		mark := ""
+		if slices.Contains(slow, id) {
+			mark = "to_build slow"
+		}
+		named := regexp.MustCompile(`took too long for a text" copy=text_editions text="\w+ ` + id).MatchString(logged.String())
+		if got := w.marks(id); got != mark || named != (mark != "") {
+			t.Errorf("the text %s has the mark %q, and the log names it: %t, want the mark %q\n%s", id, got, named, mark, logged.String())
+		}
+	}
+	if copied := w.read(`select coalesce(ask_id, comment_id)::text from text_editions`); len(copied) != len(quick) {
+		t.Errorf("text_editions has the texts %q, want one edition of each of %q", copied, quick)
+	}
+	w.exec(`drop trigger slow_edition on text_editions`)
+	w.again()
+	w.requireEqual("once both texts are fast")
 }
 
 // TestTextEditionsComparesATextAgainBeforeItHoldsIt: to compare a large text takes longer than a save may

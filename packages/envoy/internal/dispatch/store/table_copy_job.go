@@ -287,7 +287,7 @@ func (j *TableCopyJob) tryOpenText(ctx context.Context) (bool, error) {
 		if err != nil {
 			failure = tableCopyError(err)
 		}
-		if ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		if ReadSQLState(err).Is(pgerrcode.QueryCanceled) || tableCopyHeldTooLong(err) {
 			LogSlowTableCopyItem(j.log, j.name, *item)
 		}
 		if failure != "" {
@@ -438,5 +438,13 @@ func tableCopyError(err error) string {
 	if errors.As(err, &refused) {
 		return strings.Join(strings.Fields(refused.Code+" "+refused.ColumnName+" "+refused.ConstraintName), " ")
 	}
+	if tableCopyHeldTooLong(err) {
+		return "held too long"
+	}
 	return err.Error()
+}
+
+func tableCopyHeldTooLong(err error) bool {
+	var ended *HoldEndedError
+	return errors.As(err, &ended) || errors.Is(err, ErrTableCopyHeldTooLong)
 }

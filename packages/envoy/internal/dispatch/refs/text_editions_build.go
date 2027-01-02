@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type storedEditionPart struct {
@@ -463,8 +464,6 @@ func (c *storedComment) inexact(rows []textEditionRow, times []editionTime) bool
 	return false
 }
 
-var errHeldTooLong = errors.New("the rows of the comment took longer than a save may wait")
-
 const stopStatementsAt = `select set_config('statement_timeout',
 	greatest(1, ceil(1000 * extract(epoch from $1::timestamptz - clock_timestamp())))::integer::text, true)`
 
@@ -485,7 +484,7 @@ func (b *builtComment) write(ctx context.Context, tx pgx.Tx, deadline time.Time)
 					$10::bigint, $11::jsonb, $12::timestamptz, $13::text[], $14::text[], $15::integer[], $16::integer[], $17::integer[], $18::integer[]
 				where clock_timestamp() < $1::timestamptz`, append([]any{deadline, b.id}, rows[0].values...)...).Exec(func(written pgconn.CommandTag) error {
 				if written.RowsAffected() == 0 {
-					return errHeldTooLong
+					return store.ErrTableCopyHeldTooLong
 				}
 				return nil
 			})

@@ -1108,6 +1108,7 @@ The six share one module, which pins their dependency versions, and one image; t
   All texts of one commit together get half a second, whatever their number, and each further one is only left to the copy's job.
   For the same reason they do only the plain step, from the edition that stands here to the few that follow it, and leave each text to the copy's job where that step could take long: one with very many parts, wordings, editions or events, and one where a part comes back.
   The fill of the copy holds that lock too, so it calls the same function for one text after another, for half a second in each step, and each comment with earlier editions goes to the job.
+  It stops a text after two seconds and leaves it to the job too, so no single text can keep the fill from its end.
   The job builds a comment before it asks for the lock, and under the lock it writes only what it built, if the comment is still the same.
   The function never guesses: where it cannot tell which words an edition had, it changes no row and leaves the text to the job (`table_copy_open`), and a fault in it refuses no save either.
   Once the copy is compared and equal, each text that lacks an edition of the old tables stands in `table_copy_open`, so a reader asks that table first.

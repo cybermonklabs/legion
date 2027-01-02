@@ -321,7 +321,9 @@ To read where a copy stands, here `text_links`:
   The job copies the text again each 30 seconds.
 
 - `to_build`: the job still has to copy the text, and `detail` says why.
-  `commit` is a text of any size whose commit had used the half second for other texts, and the next two parts name the other reasons.
+  For both tables, `locked` is a text that another transaction held during the fill, `moved` one that moved to another issue during the fill, and `slow` one that the fill stopped after 2 seconds, so that no save waits longer for it.
+  `commit` is a text of any size whose commit had used the half second for other texts.
+  The next two parts name the reasons that only one table has.
   The job tries it again each 30 seconds.
 
 - `differs`: the comparison found a difference, and `detail` names the columns, or `missing` for a row that only the old tables have and `left over` for one that only the new table has.
@@ -336,22 +338,21 @@ These lines report a failure, with the code of a database error and never its me
 - `dispatch: a table copy took too long for a text`: `text` names the text, which stays in `table_copy_open`.
 
 - `dispatch: a table copy could not do texts again`: how many texts one round left for each reason, and the last one of them.
-  The reason `57014`, or that the rows took longer than a save may wait, means a text that takes longer to write than the job may hold its lock.
-  It stays `to_build`.
+  The reasons `57014` and `held too long` mean a text that takes longer to copy than a save may wait for its lock.
+  It stays `to_build`, and the job goes on with the next text.
 
 - `dispatch: a table copy could not compare a text again`: `text` names a text that stands as `differs` and keeps its mark.
 
 #### What stands open in `text_links`, and its counts
 
-A text is `to_build` where another transaction held it during the fill (`locked`), where it moved to another issue during the fill (`moved`), where it has more than 2,000 links (`large`), or where its copy took longer than a save may wait (`slow`).
-The job copies a large text in parts of 5,000 rows.
+A text with more than 2,000 links is `to_build` with the detail `large`, and the job copies it in parts of 5,000 rows.
 
 The counts also name what the old tables hold and no reader sees: `block_gone` for links whose block is gone, `node_gone` for those whose node is gone, `fact_taken_back` and `fact_missing` for those whose fact in `graph_tuples` is taken back or missing, and `unknown_text` for rows of `refs` that start at no text.
 
 #### What stands open in `text_editions`, and its counts
 
 The job builds a comment with earlier wordings before it takes the lock, and writes it under the lock.
-A text is `to_build` for one of these reasons:
+A text is also `to_build` for one of these reasons:
 
 - `revision`: a comment that had more than one edition before the triggers or got two in one save, or a question that lacks more than 20 editions.
 

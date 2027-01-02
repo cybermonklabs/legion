@@ -9,7 +9,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
@@ -21,10 +20,7 @@ const (
 	// TextLinksCopy is the name of the copy of the five tables of links into text_links.
 	TextLinksCopy = "text_links"
 
-	textLinksHoldAtMost = "2s"
 	unownedTextLockWait = "200ms"
-
-	leftLocked, leftLarge, leftSlow = "locked", "large", "slow"
 
 	textLinksMostTexts   = 500
 	textLinksBatchTarget = 200 * time.Millisecond
@@ -96,7 +92,7 @@ type textLinksFillPlace struct {
 // waits for them meanwhile. Then they leave the text to a later try.
 //
 // A save waits for the whole step that holds its text. So a step stops a statement that runs for longer
-// than textLinksHoldAtMost. Fill then takes a single text, and leaves one that is still too slow to Again.
+// than textCopyAtMost. Fill then takes a single text, and leaves one that is still too slow to Again.
 // It copies no large text at all (text_links_large): Again does, a part in each step.
 //
 // A document whose links name a block that it has no more goes into refs_forms_owed, because only
@@ -187,7 +183,7 @@ func (c *TextLinks) fillOwner(ctx context.Context, tx pgx.Tx, at textLinksFillPl
 			return at, 0, err
 		}
 	}
-	stopped, err := inTextLinksLimits(ctx, tx, func(tx pgx.Tx) error {
+	stopped, err := copyInTime(ctx, tx, textCopyAtMost, func(tx pgx.Tx) error {
 		_, err := followTextLinks(ctx, tx, batch, false)
 		return err
 	})
@@ -222,37 +218,6 @@ func (c *TextLinks) fillOwner(ctx context.Context, tx pgx.Tx, at textLinksFillPl
 
 func leftToAgain(text linkedText, detail string) store.OpenTableCopyItem {
 	return store.OpenTableCopyItem{Kind: text.Kind, ID: text.ID, Why: store.TableCopyToBuild, Detail: detail}
-}
-
-func inTextLinksLimits(ctx context.Context, tx pgx.Tx, copyTexts func(tx pgx.Tx) error) (stopped string, err error) {
-	savepoint, err := tx.Begin(ctx)
-	if err != nil {
-		return "", fmt.Errorf("set the savepoint of a batch of text_links: %w", err)
-	}
-	defer func() { _ = savepoint.Rollback(ctx) }()
-	if err := limitTextLinksHold(ctx, savepoint); err != nil {
-		return "", err
-	}
-	err = copyTexts(savepoint)
-	switch state := store.ReadSQLState(err); {
-	case state.Is(pgerrcode.LockNotAvailable):
-		return leftLocked, nil
-	case state.Is(pgerrcode.QueryCanceled) && ctx.Err() == nil:
-		return leftSlow, nil
-	case err != nil:
-		return "", err
-	}
-	if err := savepoint.Commit(ctx); err != nil {
-		return "", fmt.Errorf("release the savepoint of a batch of text_links: %w", err)
-	}
-	return "", nil
-}
-
-func limitTextLinksHold(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', $1, true)`, textLinksHoldAtMost); err != nil {
-		return fmt.Errorf("limit how long a step of text_links holds a text: %w", err)
-	}
-	return nil
 }
 
 func oweGoneBlocks(ctx context.Context, tx pgx.Tx, artifactID string) error {
@@ -318,7 +283,7 @@ func (c *TextLinks) fillTexts(ctx context.Context, tx pgx.Tx, at textLinksFillPl
 		}
 	}
 	var left map[string]string
-	stopped, err := inTextLinksLimits(ctx, tx, func(tx pgx.Tx) (err error) {
+	stopped, err := copyInTime(ctx, tx, textCopyAtMost, func(tx pgx.Tx) (err error) {
 		left, err = source.followUnowned(ctx, tx, unowned)
 		return err
 	})
@@ -474,7 +439,7 @@ func holdLinkedText(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem
 	if err != nil {
 		return source, false, err
 	}
-	if err := limitTextLinksHold(ctx, tx); err != nil {
+	if err := limitEachStatement(ctx, tx, textCopyAtMost); err != nil {
 		return source, false, err
 	}
 	owner, _, err := sourceOwner(ctx, tx, item.Kind, item.ID)

@@ -268,10 +268,17 @@ func TestATableCopyTriesItsOpenTextsAgainBetweenItsBatches(t *testing.T) {
 			_, err := tx.Exec(ctx, `update table_copy_open set why = 'failed', detail = '23514 to_id' where id = $1`, item.ID)
 			return false, err
 		}
-		if item.ID == "c6" || item.ID == "c7" {
+		if item.ID == "c6" {
 			_, err := tx.Exec(ctx, `select set_config('statement_timeout', '10ms', true)`)
 			if err == nil {
 				_, err = tx.Exec(ctx, `select pg_sleep(10)`)
+			}
+			return false, fmt.Errorf("copy the text: %w", err)
+		}
+		if item.ID == "c7" {
+			_, err := HoldOwner(ctx, tx, IssueOwner("PROBE-1"))
+			for err == nil {
+				_, err = tx.Exec(ctx, `select pg_sleep(0.01)`)
 			}
 			return false, fmt.Errorf("copy the text: %w", err)
 		}
@@ -287,7 +294,7 @@ func TestATableCopyTriesItsOpenTextsAgainBetweenItsBatches(t *testing.T) {
 		probe.now.Advance(tableCopyIdleWait / 2)
 		return `1`, 1, batches == 3, nil
 	}
-	probe.job.budget = time.Hour
+	probe.job.budget, probe.job.longest = time.Hour, 200*time.Millisecond
 	probe.compare = func(string) (TableCopyCompared, error) {
 		return TableCopyCompared{Done: true, Waits: true}, nil
 	}
@@ -295,7 +302,7 @@ func TestATableCopyTriesItsOpenTextsAgainBetweenItsBatches(t *testing.T) {
 		"again c1", "again c2", "again c4", "again c4", "again c4", "again c5", "again c6", "again c7",
 		"fill ", "fill 1", "again c1", "again c5", "again c6", "again c7", "fill 1", "compare ", "equal c3")
 	logged := probe.logged.String()
-	for _, want := range []string{"22P02:1", "23514 to_id:1", "57014:2", "last=\"comment c7\"",
+	for _, want := range []string{"22P02:1", "23514 to_id:1", "57014:1", "held too long:1", "last=\"comment c7\"",
 		`took too long for a text" copy=probe text="comment c6"`, `took too long for a text" copy=probe text="comment c7"`} {
 		if !strings.Contains(logged, want) {
 			t.Errorf("the log has to name a text and the code of each error, and lacks %q:\n%s", want, logged)

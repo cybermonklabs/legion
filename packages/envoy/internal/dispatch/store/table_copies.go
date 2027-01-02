@@ -30,6 +30,8 @@ var (
 	ErrTableCopyGone = errors.New("table_copies holds no row of that copy")
 	// ErrTableCopyHeld says that another transaction holds the row of a copy.
 	ErrTableCopyHeld = errors.New("another process runs a step of that copy")
+	// ErrTableCopyHeldTooLong says that the copy of one text took longer than a save may wait for it.
+	ErrTableCopyHeldTooLong = errors.New("the copy of the text took longer than a save may wait")
 )
 
 // HoldTableCopy locks the row of the copy name until tx ends, so that one process at a time runs a
