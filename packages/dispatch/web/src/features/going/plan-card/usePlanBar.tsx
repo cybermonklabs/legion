@@ -367,6 +367,9 @@ const PLAN_GONE_WITH_THE_STOP =
 const STOP_NOT_CONFIRMED =
   "Dispatch did not confirm the stop. If the run goes on to a plan, nothing changes until you approve it.";
 
+const STOP_NOT_CONFIRMED_AUTO =
+  "Dispatch did not confirm the stop. If the run goes on, Auto-review makes the changes that pass review without asking you.";
+
 const QUOTED_AT_MOST = 60;
 
 const CLOSED_BEFORE_SENT = "The bar closed before the request was sent.";
@@ -1988,7 +1991,9 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         own: true,
         text:
           ticket.stopLost === true
-            ? STOP_NOT_CONFIRMED
+            ? ticket.mode === "auto_review"
+              ? STOP_NOT_CONFIRMED_AUTO
+              : STOP_NOT_CONFIRMED
             : ticket.stopAnswered !== true
               ? shown.lostPlan
                 ? `${STOPPING_LABEL} ${PLAN_GONE}`

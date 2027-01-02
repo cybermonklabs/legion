@@ -2761,6 +2761,31 @@ test("a stop before the run has its number whose stop Dispatch did not confirm s
   }
 });
 
+test("a stop before the run has its number that Dispatch did not confirm says, in Auto-review, that changes which pass review may be made", async () => {
+  const bar = openBar({ approvalMode: () => Promise.resolve({ mode: "auto_review" }) });
+  const starts = bar.answers.get("POST /api/v2/going-runs");
+  if (starts === undefined) throw new Error("nothing starts a run in the fixture");
+  bar.answers.set(`PUT ${stateOf("run-1")}`, () => {
+    throw new TypeError("Failed to fetch");
+  });
+  try {
+    await flush();
+    const release = await stopBeforeTheNumber(bar, async () =>
+      starts({ mode: "auto_review", words: ASKED })
+    );
+    await act(async () => release());
+    await flush();
+    await tick(300, 50);
+    const end = runView().querySelector<HTMLElement>("[data-plan-end]");
+    expect(end?.textContent).toContain(
+      "Dispatch did not confirm the stop. If the run goes on, Auto-review makes the changes that pass review without asking you."
+    );
+    expect(end?.textContent).not.toContain("until you approve it");
+  } finally {
+    bar.restore();
+  }
+});
+
 test("a stop before the run has its number whose start answer was lost does not say Stopped", async () => {
   const bar = openBar();
   try {
