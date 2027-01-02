@@ -44,6 +44,18 @@ func (r *unsavedRig) decide() {
 	r.runs.tellsUnsaved(unsaved.tell, unsaved.recovered)
 }
 
+func (r *unsavedRig) decideAt(now time.Time) (waits chan time.Duration, settled chan time.Time) {
+	waits, settled = make(chan time.Duration, 6), make(chan time.Time)
+	unsaved := (&workflowRuntime{life: r.t.Context(), log: quietLogger()}).unsavedConversations(r.st)
+	unsaved.now = func() time.Time { return now }
+	unsaved.after = func(wait time.Duration) <-chan time.Time {
+		waits <- wait
+		return settled
+	}
+	r.runs.tellsUnsaved(unsaved.tell, unsaved.recovered)
+	return waits, settled
+}
+
 func (r *unsavedRig) agent(issue string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue, role)
@@ -216,7 +228,7 @@ func TestNoArchitectHearsOfSixConversationsWhoseSavesFailTogether(t *testing.T) 
 	t.Parallel()
 	const other = "LEGION-977"
 	rig := newUnsavedRig(t, taskCustodyTestStore(t))
-	rig.decide()
+	waits, settled := rig.decideAt(rig.since.Add(time.Minute))
 	var agents []claim.Token
 	for _, issue := range []string{custodyTestIssue, other} {
 		for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
@@ -226,6 +238,15 @@ func TestNoArchitectHearsOfSixConversationsWhoseSavesFailTogether(t *testing.T) 
 	for _, token := range agents {
 		rig.says(token, unsavedPod, 8, rig.unsaved())
 	}
+	for range agents {
+		if wait := testwait.Receive(t, "a failure to be counted", waits); wait != 40*time.Second {
+			t.Errorf("a failure of a minute ago waits %s, want 40s", wait)
+		}
+	}
+	if marks := rig.marks(); marks != 0 {
+		t.Errorf("%d failures are told before the 100 seconds end, want none", marks)
+	}
+	close(settled)
 	testwait.Eventually(t, "the six failures to be handled", func() bool { return rig.marks() == len(agents) })
 	rig.heard(custodyTestIssue, 0)
 	rig.heard(other, 0)
@@ -241,6 +262,25 @@ func TestNoArchitectHearsOfSixConversationsWhoseSavesFailTogether(t *testing.T) 
 			t.Errorf("the controller hears %q, want it to name %s", reason, token)
 		}
 	}
+}
+
+func TestNobodyHearsOfAConversationThatIsSavedInTime(t *testing.T) {
+	t.Parallel()
+	rig := newUnsavedRig(t, taskCustodyTestStore(t))
+	waits, settled := rig.decideAt(rig.since.Add(-time.Hour))
+	token := rig.agent(custodyTestIssue, claim.RoleImplementer)
+	rig.says(token, unsavedPod, 8, rig.unsaved())
+	if wait := testwait.Receive(t, "the failure to be counted", waits); wait != 100*time.Second {
+		t.Errorf("a failure of a pod whose clock is an hour ahead waits %s, want 100s", wait)
+	}
+	rig.says(token, unsavedPod, 8, nil)
+	close(settled)
+	rig.decide()
+	rig.says(token, unsavedPod, 8, rig.unsaved())
+	later := rig.agent("LEGION-977", claim.RoleTester)
+	rig.says(later, unsavedPod, 8, rig.unsaved())
+	rig.heard("LEGION-977", 1)
+	rig.heard(custodyTestIssue, 0)
 }
 
 func TestASecondGroupOfUnsavedConversationsWaitsAnHourForTheController(t *testing.T) {

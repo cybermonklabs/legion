@@ -35,6 +35,8 @@ const (
 	unsavedArchitectsHear = 5
 )
 
+const unsavedCounted = 100 * time.Second
+
 type unsavedOfRun struct {
 	run        taskway.Run
 	connection uint64
@@ -116,6 +118,7 @@ type unsavedConversations struct {
 	pool    *store.Pool
 	records record.Store
 	now     func() time.Time
+	after   func(time.Duration) <-chan time.Time
 	wake    func(issue string, kind record.OutboxKind)
 	log     *slog.Logger
 
@@ -127,7 +130,7 @@ type unsavedConversations struct {
 }
 
 func (w *workflowRuntime) unsavedConversations(st *store.Store) *unsavedConversations {
-	return &unsavedConversations{life: w.lifetime(), pool: st.Pool(), records: record.NewStore(), now: w.clockNow,
+	return &unsavedConversations{life: w.lifetime(), pool: st.Pool(), records: record.NewStore(), now: w.clockNow, after: time.After,
 		wake: w.wakeOutbox, log: w.log, told: map[claim.Token]string{}, recovering: map[string]bool{}}
 }
 
@@ -145,17 +148,29 @@ func (u *unsavedConversations) tell(token claim.Token, run taskway.Run, unsaved 
 	if taken {
 		return
 	}
-	go retryUntilApplied(u.life, u.log, alertRetryFirst, alertRetryMost, "tell the architect of a conversation that is not saved", func(ctx context.Context) error {
-		held, err := u.keep(ctx, issue, token, run, unsaved)
-		if err == nil && held {
-			u.mu.Lock()
-			if u.told[token] == event {
-				delete(u.told, token)
+	go func() {
+		if wait := min(unsavedCounted-u.now().Sub(unsaved.Since), unsavedCounted); wait > 0 {
+			retryUntilApplied(u.life, u.log, alertRetryFirst, alertRetryMost, "count a conversation that is not saved", func(ctx context.Context) error {
+				return u.count(ctx, token, run, unsaved)
+			})
+			select {
+			case <-u.life.Done():
+				return
+			case <-u.after(wait):
 			}
-			u.mu.Unlock()
 		}
-		return err
-	})
+		retryUntilApplied(u.life, u.log, alertRetryFirst, alertRetryMost, "tell the architect of a conversation that is not saved", func(ctx context.Context) error {
+			held, err := u.keep(ctx, issue, token, run, unsaved)
+			if err == nil && held {
+				u.mu.Lock()
+				if u.told[token] == event {
+					delete(u.told, token)
+				}
+				u.mu.Unlock()
+			}
+			return err
+		})
+	}()
 }
 
 func unsavedRunPrefix(token claim.Token, run taskway.Run) string {
@@ -221,6 +236,30 @@ func (u *unsavedConversations) clearSaved(ctx context.Context, prefix string) er
 	return nil
 }
 
+func (u *unsavedConversations) count(ctx context.Context, token claim.Token, run taskway.Run, unsaved shimwire.LauncherUnsaved) error {
+	u.keeping.Lock()
+	defer u.keeping.Unlock()
+	prefix := unsavedRunPrefix(token, run)
+	if err := u.clearSaved(ctx, prefix); err != nil {
+		return err
+	}
+	return store.Transact(ctx, u.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, _, err := u.failingStill(ctx, tx, unsavedEvent(prefix, unsaved.Since), unsaved.Since)
+		return err
+	})
+}
+
+func (u *unsavedConversations) failingStill(ctx context.Context, tx pgx.Tx, event string, since time.Time) (together []string, saved bool, err error) {
+	if saved, err = u.records.Processed(ctx, tx, unsavedRecoveredSource, event); err != nil || saved {
+		return nil, saved, err
+	}
+	if together, saved, err = u.failingTogether(ctx, tx, event, since); err != nil || !saved {
+		return together, false, err
+	}
+	_, err = tx.Exec(ctx, `delete from processed_events where source = $1 and event_id = $2`, unsavedBeganSource, event)
+	return nil, true, err
+}
+
 func (u *unsavedConversations) keep(ctx context.Context, issue string, token claim.Token, run taskway.Run, unsaved shimwire.LauncherUnsaved) (held bool, err error) {
 	slot, _ := token.Slot()
 	since := unsaved.Since.UTC()
@@ -246,16 +285,8 @@ func (u *unsavedConversations) keep(ctx context.Context, issue string, token cla
 		if err != nil {
 			return err
 		}
-		recovered, err := u.records.Processed(ctx, tx, unsavedRecoveredSource, event)
-		if err != nil || recovered {
-			return err
-		}
-		together, recovering, err := u.failingTogether(ctx, tx, event, since)
-		if err != nil {
-			return err
-		}
-		if recovering {
-			_, err := tx.Exec(ctx, `delete from processed_events where source = $1 and event_id = $2`, unsavedBeganSource, event)
+		together, saved, err := u.failingStill(ctx, tx, event, since)
+		if err != nil || saved {
 			return err
 		}
 		if len(together) > unsavedArchitectsHear {
