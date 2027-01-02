@@ -197,7 +197,7 @@ func startTaskBranch(ctx context.Context, git func(args ...string) (string, erro
 	started := StartedAt{From: old, At: at, Base: base}
 	switch {
 	case old == "":
-		return started, prepare()
+		return started, nil
 	case prepare != nil:
 		started.Moved = true
 		return started, prepare()
