@@ -24,14 +24,16 @@ files private to it, and an internal package private to that module, but Bazel c
 on direct dependencies alone, so a dep that imports the package reaches its files.
 """
 
+load("@rules_go//go/private:context.bzl", "go_deps")
+load("@rules_go//go/private/rules:transition.bzl", "control_deps_transition")
 load(":inner_archive.bzl", "go_archive", "inner_archive")
 
 def _go_srcs_impl(ctx):
     external = {importpath: True for importpath in ctx.attr.external_importpaths}
     found = {}
     files = []
-    for dep in ctx.attr.deps:
-        for package in go_archive("go_srcs", dep).transitive.to_list():
+    for archive in go_deps(ctx, lambda dep: go_archive("go_srcs", dep)):
+        for package in archive.transitive.to_list():
             if package.label.workspace_name:
                 if package.importpath not in external:
                     continue
@@ -49,12 +51,14 @@ go_srcs = rule(
     attrs = {
         "deps": attr.label_list(
             aspects = [inner_archive],
+            cfg = control_deps_transition,
             mandatory = True,
             doc = "The Go targets whose sources are read, including wrapped go_test public labels.",
         ),
         "external_importpaths": attr.string_list(
             doc = "The import paths of packages of other modules that deps build with, whose sources are also read.",
         ),
+        "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
     },
     doc = "The repository's Go sources a host go build of deps reads, and those of the packages of " +
           "other modules external_importpaths names, compiling nothing.",
