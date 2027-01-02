@@ -198,7 +198,6 @@ func (t *taskReads) JoinedTree(context.Context, string, string, []workflowstore.
 	return "", nil
 }
 
-func (t *taskReads) EachItem() {}
 
 func (t *taskReads) carries(commit string) bool {
 	if t.record {
