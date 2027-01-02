@@ -505,6 +505,16 @@ test("a choice of page made in another tab of the browser leaves the line being 
     element.scrollIntoView({ block: "center" });
   });
   const before = await topOf(field);
+  page.on("console", (message) => {
+    if (message.text().startsWith("PROBE")) console.log(message.text().slice(0, 600));
+  });
+  const where = () =>
+    page.evaluate(() => {
+      const f = document.querySelector<HTMLElement>("[data-same-field]");
+      if (f === null) return "no field";
+      return `top=${f.getBoundingClientRect().top} sy=${window.scrollY} dh=${document.documentElement.scrollHeight} focused=${document.activeElement === f}`;
+    });
+  console.log("PROBE-492 before", await where());
 
   const settings = await page.context().newPage();
   await settings.goto("/settings");
@@ -516,6 +526,9 @@ test("a choice of page made in another tab of the browser leaves the line being 
   const kept = treeTab(page).locator("[data-same-field]");
   await expect(kept).toHaveValue("Half a line");
   await expect(kept).toBeFocused();
+  console.log("PROBE-492 after", await where());
+  await page.waitForTimeout(1000);
+  console.log("PROBE-492 later", await where());
   expect(Math.abs((await topOf(kept)) - before)).toBeLessThanOrEqual(1);
 
   await choice.click();
