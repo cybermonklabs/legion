@@ -573,7 +573,7 @@ func (p *Provider) listing(account string) (podListing, error) {
 // registrar's (the API's registerPodSession), so a pod whose roles fix its session is refused
 // there.
 func (p *Provider) Registration(account, podUID, session string) error {
-	if p.config.RegistrarsDecide {
+	if p.config.RolesDecide || p.config.RegistrarsDecide {
 		if err := podBound(account, podUID); err != nil {
 			return err
 		}
