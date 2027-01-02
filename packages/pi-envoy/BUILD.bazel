@@ -78,6 +78,7 @@ _OMP_NATS = [
     "extensions/card-subagent-replies-worker-thread-omp.test.ts",
     "extensions/live-stop-long-session-omp.test.ts",
     "extensions/live-stop-omp.test.ts",
+    "extensions/process-env-omp.test.ts",
     "extensions/session-surface-context-omp.test.ts",
     "extensions/session-surface-omp.test.ts",
     "extensions/tmux-place-omp.test.ts",
