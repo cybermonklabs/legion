@@ -112,27 +112,27 @@ f.cut('const (\n	inboxDismissMarkAgentThreads = `','type inboxDismissRows struct
 f.rep('''	replyThreads     string
 	agentThreads     string
 	agentByID        string
-	markThreads      string
+	markThreads      inboxThreadMarks
 	markAgentThreads string
 	through          *string
 	restore          bool
 ''','''	replyThreads string
 	agentThreads string
 	agentByID    string
-	markThreads  string
+	markThreads  inboxThreadMarks
 	through      *string
 	restore      bool
 ''')
 f.rep('''		replyThreads:     inboxDismissReplyThreads,
 		agentThreads:     inboxDismissAgentThreads,
 		agentByID:        inboxDismissAgentByID,
-		markThreads:      inboxDismissMarkThreads,
+		markThreads:      dismissFoundThreads,
 		markAgentThreads: inboxDismissMarkAgentThreads,
 		through:          input.DismissThrough,
 ''','''		replyThreads: inboxDismissReplyThreads,
 		agentThreads: inboxDismissAgentThreads,
 		agentByID:    inboxDismissAgentByID,
-		markThreads:  inboxDismissMarkThreads,
+		markThreads:  dismissFoundThreads,
 		through:      input.DismissThrough,
 ''')
 f.rep('''		plan.markAgentThreads = inboxRestoreAgentThreadRows
@@ -184,10 +184,6 @@ f.s=f.s[:i]+'''func dismissInboxAgentThreads(
 	return slices.Sorted(maps.Keys(sessions)), len(changed), dismissed, nil
 }
 '''
-f.rep('''	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
-''','''	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
-	"github.com/sjawhar/envoy/internal/dispatch/marks"
-''')
 f.save()
 
 # --- mark-all
@@ -260,10 +256,6 @@ f.rep('''	slices.Sort(read.replies)
 ''')
 i=f.s.index('func (s *Server) markInboxReadAgentReplies(')
 f.s=f.s[:i].rstrip('\n')+'\n'
-f.rep('''	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
-''','''	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
-	"github.com/sjawhar/envoy/internal/dispatch/marks"
-''')
 f.save()
 f=F('api/inbox/inbox_dismiss.go')
 f.rep('s.beginInboxMarks(ctx, login, plan.through, &plan, func','s.beginInboxMarks(ctx, login, plan.through, func')
