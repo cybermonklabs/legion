@@ -19,19 +19,20 @@ import (
 // carries no close disposition. So a consumer gap (a stale NATS connection) or a worker's give-up read
 // used to erase the verified close: the person's later todo then readmitted the root as a new issue
 // instead of starting its next change, and the daemon could ask Dispatch to close the reopened root
-// before its architect's turn. A newer close that the record missed, such as a person's close after a
-// reopen, is still taken as the ordinary close it is. A read before the daemon takes the close event
+// before its architect's turn. A newer close that the record missed, a person's close or a verified
+// close after a reopen, is still taken as an ordinary close. A read before the daemon takes the close event
 // still takes only the closed status. In each case the automatic close of the reopened root waits for
 // its architect, judged on the snapshot the issue worker applies, in progress and after needs_review.
 func TestAReadOfAVerifiedClosedRootKeepsItsCloseVerified(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, cause                           string
-		missedClose, listingFirst, controller bool
+		name, cause                                        string
+		missedClose, secondClose, listingFirst, controller bool
 	}{
 		{name: "a consumer gap after a comment", cause: issueReconcileOnGap},
 		{name: "a give-up read after a comment", cause: issueReconcileOnGiveUp},
 		{name: "a give-up read after a missed reopen and close by a person", cause: issueReconcileOnGiveUp, missedClose: true},
+		{name: "a consumer gap after a missed reopen and a second verified close", cause: issueReconcileOnGap, secondClose: true},
 		{name: "a consumer gap after a comment, before the close event", cause: issueReconcileOnGap, listingFirst: true},
 		{name: "a consumer gap after a comment, then the controller's todo", cause: issueReconcileOnGap, controller: true},
 	} {
@@ -72,6 +73,13 @@ func TestAReadOfAVerifiedClosedRootKeepsItsCloseVerified(t *testing.T) {
 			if tc.missedClose {
 				movedByPerson(t, board.base, issue, "todo")
 				movedByPerson(t, board.base, issue, record.DoneStatus)
+			} else if tc.secondClose {
+				movedByPerson(t, board.base, issue, "todo")
+				moved := movedByPerson(t, board.base, issue, "in_progress")
+				again, err := client.RequestClose(ctx, issue, dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: moved.LastSeq})
+				if err != nil || again.Outcome != closedOutcome {
+					t.Fatalf("Dispatch's second close = %+v, %v", again, err)
+				}
 			} else {
 				dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 					map[string]string{"body": "The end of a task, posted on its issue."}, nil)
@@ -91,7 +99,7 @@ func TestAReadOfAVerifiedClosedRootKeepsItsCloseVerified(t *testing.T) {
 			if read.LastDispatchSeq != row.LastSeq || read.Status != record.DoneStatus {
 				t.Fatalf("the %s read did not take the closed root at revision %d: %+v", tc.cause, row.LastSeq, read)
 			}
-			if tc.missedClose || tc.listingFirst {
+			if tc.missedClose || tc.secondClose || tc.listingFirst {
 				if read.ClosedOnChecksAt != nil {
 					t.Fatalf("the %s read took a verified close from a listing at revision %d: %v", tc.cause, row.LastSeq, read.ClosedOnChecksAt)
 				}
@@ -124,7 +132,7 @@ func TestAReadOfAVerifiedClosedRootKeepsItsCloseVerified(t *testing.T) {
 			if reopened.Generation != 2 || reopened.ReadmittedSeq != reopen {
 				t.Fatalf("the todo at revision %d did not readmit the root: %+v", reopen, reopened)
 			}
-			if !tc.listingFirst && !tc.missedClose && (!record.OnNextChange(reopened) || reopened.ClosedOnChecksAt == nil ||
+			if !tc.listingFirst && !tc.missedClose && !tc.secondClose && (!record.OnNextChange(reopened) || reopened.ClosedOnChecksAt == nil ||
 				!reopened.ClosedOnChecksAt.Equal(*took.ClosedOnChecksAt)) {
 				t.Fatalf("the todo at revision %d did not start the root's next change: %+v", reopen, reopened)
 			}
