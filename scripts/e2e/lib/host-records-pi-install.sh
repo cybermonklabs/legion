@@ -34,13 +34,32 @@ pack() {
   sha256sum "$tarball" >"$dest/plugin.sha256"
 }
 pack "$root" "$work/head"
-base_plugin=
+base_plugin= base_omp= base_version=
 if [ -n "$base_tree" ]; then
   [ -d "$base_tree/node_modules" ] || fail "the base tree $base_tree is not installed"
   pack "$base_tree" "$work/base"
   base_plugin=$work/base/plugin/dist/envoy.js
 fi
+case "${HOST_RECORDS_BASE_OMP:-}" in '' | own) ;; *) fail "HOST_RECORDS_BASE_OMP is neither empty nor own" ;; esac
+if [ "${HOST_RECORDS_BASE_OMP:-}" = own ]; then
+  [ -n "$base_tree" ] || fail 'HOST_RECORDS_BASE_OMP=own needs a base tree'
+  base_pin=$(<"$base_tree/.omp-pin")
+  [[ $base_pin =~ ^github:([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)@([A-Za-z0-9._-]+)$ ]] || fail "the base's .omp-pin is no pin: $base_pin"
+  base_repository=${base_pin#github:}
+  base_repository=${base_repository%@*} base_version=${base_pin##*@}
+  base_digest=$(sed -n 's/^ARG OMP_SHA256=\([0-9a-f]\{64\}\)$/\1/p' "$base_tree/packages/daemon/docker/worker.Dockerfile")
+  [ -n "$base_digest" ] || fail "the base's worker.Dockerfile pins no OMP_SHA256"
+  mkdir -p "$work/omp-base" "$work/omp-base-home" "$work/natives-base"
+  curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$work/omp-base.tar.gz" "https://github.com/$base_repository/releases/download/v$base_version/omp-v$base_version-linux-x64.tar.gz" ||
+    fail "the base's Oh My Pi v$base_version did not download"
+  printf '%s  %s\n' "$base_digest" "$work/omp-base.tar.gz" | sha256sum --check --strict --status || fail "the base's archive is not the pinned release v$base_version"
+  tar -xzf "$work/omp-base.tar.gz" -C "$work/omp-base" --strip-components=1 --no-same-owner
+  base_omp=$work/omp-base/bin/omp
+  env -i PATH="$PATH" HOME="$work/omp-base-home" PI_NATIVES_DIR="$work/natives-base" "$base_omp" --version >"$work/omp-base-version.txt" 2>"$work/logs/omp-base-version.log" ||
+    fail "the base's Oh My Pi did not run; see $work/logs/omp-base-version.log"
+fi
 jq -n --arg omp "$omp" --arg natives "$work/natives" --arg pin "$version" --arg digest "$digest" \
   --arg plugin "$work/head/plugin/dist/envoy.js" --arg basePlugin "$base_plugin" \
-  '{omp:$omp,natives:$natives,ompPin:$pin,ompArchiveSHA256:$digest,plugin:$plugin,basePlugin:$basePlugin}' >"$work/pi-rig.json.tmp"
+  --arg baseOmp "$base_omp" --arg baseNatives "$work/natives-base" --arg basePin "$base_version" \
+  '{omp:$omp,natives:$natives,ompPin:$pin,ompArchiveSHA256:$digest,plugin:$plugin,basePlugin:$basePlugin} + (if $baseOmp == "" then {} else {baseOmp:$baseOmp,baseNatives:$baseNatives,baseOmpPin:$basePin} end)' >"$work/pi-rig.json.tmp"
 mv "$work/pi-rig.json.tmp" "$work/pi-rig.json"
