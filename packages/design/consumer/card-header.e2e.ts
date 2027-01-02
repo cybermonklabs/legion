@@ -589,8 +589,29 @@ test.describe("the head's press areas with a finger", () => {
     expect(line.bottom - (await box(place(card, "controls"))).bottom).toBe(0);
   });
 
+  for (const [width, line, controls] of [
+    [1280, 44, 28],
+    [1024, 44, 28],
+    [820, 44, 28],
+    [390, 80, 36],
+  ] as const) {
+    test(`at ${width} px by finger the head is ${line} px high and its controls ${controls} px`, async ({
+      page,
+    }) => {
+      const card = await open(page, width);
+      expect((await box(headOf(card))).height).toBe(line);
+      for (const name of ["priority", "assign", "snooze", "pin", "more"]) {
+        for (const button of await place(card, name).getByRole("button").all())
+          await expect(button, name).toHaveCSS("height", `${controls}px`);
+      }
+      await expect(place(card, "issue").getByRole("link")).toHaveCSS("height", `${controls}px`);
+    });
+  }
+
   for (const [width, query] of [
+    [1280, ""],
     [1024, ""],
+    [820, ""],
     [390, ""],
     [1024, IN_PANE],
     [390, IN_PANE],

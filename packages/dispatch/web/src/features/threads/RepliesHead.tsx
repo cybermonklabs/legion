@@ -20,7 +20,7 @@ export function RepliesHead({
         {count} {count === 1 ? "reply" : "replies"}
       </span>
       {count < 2 ? null : (
-        // biome-ignore lint/plugin/native-control: the thread order toggle, the card's ghost control (dsGhostControl: 8 px inset, 28 px tall, 36 px on touch) with its icon beside the word; the design Button takes only a string child and no className
+        // biome-ignore lint/plugin/native-control: the thread order toggle, the card's ghost control (dsGhostControl: 8 px inset, 36 px tall on a phone and 28 px from 768 px) with its icon beside the word; the design Button takes only a string child and no className
         <button
           aria-label={`Thread order: ${THREAD_ORDER_LABELS[order]}`}
           className={`${dsGhostControl} ${pageQuietText}`}

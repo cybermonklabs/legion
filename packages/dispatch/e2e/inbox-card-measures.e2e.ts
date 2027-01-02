@@ -500,7 +500,11 @@ async function countTaps(page: Page): Promise<void> {
 for (const { where, windows } of [
   {
     where: "from 768 px",
-    windows: [...STILL_WIDTHS.slice(0, 2), { height: 900, width: 800 }],
+    windows: [
+      ...STILL_WIDTHS.slice(0, 2),
+      { height: 800, width: 1280 },
+      { height: 1180, width: 820 },
+    ],
   },
   { where: "on a phone", windows: [390, 360].map((width) => ({ height: 844, width })) },
 ]) {
@@ -1677,10 +1681,7 @@ test("beside Dismiss in the narrowest pane, and beside Pin in an issue's Threads
   const [question, , , asked] = items;
   if (question === undefined || asked === undefined) throw new Error("a question was not seeded");
   for (const { thread } of [question, asked]) await snoozeAsk(thread, "9999-12-31T00:00:00.000Z");
-  for (const [pointer, height] of [
-    ["mouse", 44],
-    ["finger", 52],
-  ] as const) {
+  for (const pointer of ["mouse", "finger"] as const) {
     const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
     try {
       const page = await context.newPage();
@@ -1717,7 +1718,7 @@ test("beside Dismiss in the narrowest pane, and beside Pin in an issue's Threads
           .toEqual({
             assign: [space >= ASSIGN_ROOM ? "head" : "More"],
             clear: [],
-            lines: [height, 0],
+            lines: [44, 0],
             rows: 1,
           });
         expect

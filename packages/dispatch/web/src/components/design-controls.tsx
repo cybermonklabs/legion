@@ -1,11 +1,10 @@
-import { CARD_HEAD_LOOK } from "@legion/design/ui";
+import { CARD_HEAD_LOOK, CONTROL_FACE } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import { dsGhostHoverOnHead, dsGhostRefused } from "../theme/classes";
 import { focusVisibleRing } from "../theme/shell-classes";
 
-export const dsHeight = "h-7 pointer-coarse:h-9";
-export const dsMinHeight = "min-h-7 pointer-coarse:min-h-9";
+export const dsMinHeight = "min-h-9 md:min-h-7";
 
 const ghostControlBox = `ds-control ${CARD_HEAD_LOOK} outline-none focus-visible:ring-2 ${focusVisibleRing} ${dsGhostHoverOnHead}`;
 
@@ -14,7 +13,7 @@ export const dsPageGhostControl = `${ghostControlBox} refused:cursor-not-allowed
 
 export const dsGhostControlStart = `${dsGhostControl} -ml-2`;
 
-export const dsControlBox = `ds-control inline-flex ${dsHeight} items-center rounded-md px-3 text-sm`;
+export const dsControlBox = `ds-control inline-flex ${CONTROL_FACE} items-center rounded-md px-3 text-sm`;
 
 function StrokeIcon({ children, className }: { children: ReactNode; className?: string }) {
   return (

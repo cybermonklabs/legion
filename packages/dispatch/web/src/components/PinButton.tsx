@@ -41,7 +41,7 @@ export function PinButton({
     );
   }
   return (
-    // biome-ignore lint/plugin/native-control: in a card's head the pin has the height and the bare face of the head's other ghost controls (design-controls.tsx), 28 px with a mouse and 36 px by touch; the shared ToggleIconButton is a 32 px button with a filled face
+    // biome-ignore lint/plugin/native-control: in a card's head the pin has the height and the bare face of the head's other ghost controls (design-controls.tsx), 36 px on a phone and 28 px from 768 px; the shared ToggleIconButton is a 32 px button with a filled face
     <button
       aria-description={busy}
       aria-label={label}

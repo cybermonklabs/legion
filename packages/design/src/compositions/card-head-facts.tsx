@@ -1,10 +1,11 @@
 import { IssueStatus } from "../forms/IssueStatus";
 import { PriorityMark, Urgency } from "../forms/Priority";
+import { CONTROL_FACE } from "../ui/control-size";
 import { Icon } from "../ui/Icon";
 import { Sign } from "../ui/Sign";
 import { useTooltipsOn } from "../ui/TooltipsOff";
 import type { CardHeaderMarks, CardHeaderPriority, Palette } from "./card-head-data";
-import { type Drawn, HEIGHT, ListButton, MUTED } from "./card-head-drawn";
+import { type Drawn, ListButton, MUTED } from "./card-head-drawn";
 
 const AFTER_MARK =
   "md:@max-card-head-tight/cardhead:-ml-1 md:any-pointer-coarse:[&_button]:before:left-0 md:any-pointer-coarse:[&_button]:before:translate-x-0";
@@ -93,7 +94,7 @@ export function PriorityPlace({
 export function UrgencyPlace({ marks, urgency }: Pick<Drawn, "marks" | "urgency">) {
   return urgency === undefined ? null : (
     <Urgency
-      className={`inline-flex ${HEIGHT} items-center`}
+      className={`inline-flex ${CONTROL_FACE} items-center`}
       dataAttributes={{ ...marks.urgency, "data-place": "urgency" }}
       named
       palette="page"
@@ -156,7 +157,7 @@ export function KindPlace({ compactKind, kind, marks, phone, place }: Drawn) {
     <span className="-col-start-2 row-start-1 flex self-center justify-self-end">
       <span
         {...marks.kind}
-        className={`inline-flex ${HEIGHT} shrink-0 items-center gap-2 text-xs font-normal whitespace-nowrap @max-card-head-tight/cardhead:gap-1 ${MUTED}`}
+        className={`inline-flex ${CONTROL_FACE} shrink-0 items-center gap-2 text-xs font-normal whitespace-nowrap @max-card-head-tight/cardhead:gap-1 ${MUTED}`}
         data-place="kind"
         title={tooltips && (compactKind || !phone) ? kind.word : undefined}
       >

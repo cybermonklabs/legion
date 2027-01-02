@@ -10,6 +10,7 @@ import type {
 } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import { CONTROL_FACE } from "@legion/design/ui";
 import {
   type QueryClient,
   type UseQueryResult,
@@ -36,7 +37,7 @@ import { agentCommentsQuery, issueQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import type { AgentComment, AgentCommentRow } from "../../api/read-shapes";
 import { afterComponents } from "../../components/after-components";
-import { dsHeight, dsMinHeight } from "../../components/design-controls";
+import { dsMinHeight } from "../../components/design-controls";
 import { ownStopOf } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
@@ -512,7 +513,7 @@ function ReplyBoxRoom(): ReactNode {
   return (
     <div aria-hidden="true" className="flex flex-col gap-2 pt-1" data-reply-box-room="">
       <div className="h-11" />
-      <div className={dsHeight} />
+      <div className={CONTROL_FACE} />
     </div>
   );
 }
