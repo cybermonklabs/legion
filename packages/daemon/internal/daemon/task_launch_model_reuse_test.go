@@ -859,6 +859,43 @@ func TestTaskSessionReuseKeepsTheActualRepositoryRoleType(t *testing.T) {
 	}
 }
 
+func TestASessionServesATaskOnlyOnTheModelItRanOn(t *testing.T) {
+	t.Parallel()
+	const role = claim.RoleImplementer
+	for _, tc := range []struct {
+		name              string
+		backend           runtime.Backend
+		requested, record string
+		serves            bool
+	}{
+		{"the same name on Codex", runtime.BackendCodex, "openai/gpt-5", "openai/gpt-5", true},
+		{"Codex recorded it without its provider", runtime.BackendCodex, "openai/gpt-5", "gpt-5", true},
+		{"another provider's model of that name", runtime.BackendCodex, "other/gpt-5", "gpt-5", false},
+		{"Claude Code recorded it without its provider", runtime.BackendClaude, "anthropic/claude-opus", "claude-opus", true},
+		{"another provider's model of a Claude Code name", runtime.BackendClaude, "other/claude-opus", "claude-opus", false},
+		{"the task names no provider", runtime.BackendCodex, "gpt-5", "openai/gpt-5", true},
+		{"two providers", runtime.BackendOmp, "openai/gpt-5", "other/gpt-5", false},
+		{"another model", runtime.BackendCodex, "openai/gpt-5", "gpt-5-mini", false},
+		{"no record", runtime.BackendOmp, "vendor/", "", false},
+		{"the default recorded", runtime.BackendOmp, "vendor/" + runtime.OhMyPiDefaultModel, runtime.OhMyPiDefaultModel, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			launch := taskLaunchSpec{Definition: dispatch.WorkflowTask{Role: string(role), Model: tc.requested}}
+			worker := supervise.Claim{Issue: custodyTestIssue, Role: role,
+				SessionRun: supervise.SessionRun{Backend: tc.backend, WorkerModel: tc.record}}
+			reason, _, err := taskSessionMismatch(t.Context(), struct{ supervise.Specs }{}, worker, role, launch, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := reason == ""; got != tc.serves {
+				t.Fatalf("a session on %s recorded with model %q serves a task that asks for %q: %v (%s); want %v",
+					tc.backend, tc.record, tc.requested, got, reason, tc.serves)
+			}
+		})
+	}
+}
+
 type reuseModelSpecs struct{ specs }
 
 func (s reuseModelSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
