@@ -46,6 +46,8 @@ interface RecordedRequest {
   path: string;
 }
 
+const EMPTY_PAGE = { items: [], limit: 250, next: null, offset: 0, total: 0 };
+
 function stubFetch(
   handler: (request: RecordedRequest) => Response | Promise<Response> = () => Response.json({})
 ): { fetch: FetchImplementation; requests: RecordedRequest[] } {
@@ -1790,6 +1792,30 @@ test("API client reads the default assignee of every project, page by page", asy
   ]);
 });
 
+test("API client reads every project, page by page, and asks for no default assignee", async () => {
+  const projects = Array.from({ length: 201 }, (_, index) => ({
+    key: `P${index}`,
+    open_asks: index,
+  }));
+  const stub = stubFetch(({ path }) => {
+    const query = new URL(path, "http://dispatch.test").searchParams;
+    const offset = Number(query.get("offset"));
+    const limit = Number(query.get("limit"));
+    return Response.json({
+      items: projects.slice(offset, offset + limit),
+      limit,
+      offset,
+      total: projects.length,
+    });
+  });
+
+  expect(await createApiClient(stub.fetch).listProjects()).toEqual(projects as never);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/projects?limit=200&offset=0",
+    "/api/v2/projects?limit=200&offset=199",
+  ]);
+});
+
 test("API client reads every agent token of the reader, page by page", async () => {
   const tokens = Array.from({ length: 201 }, (_, index) => ({ id: `token-${index}` }));
   const stub = stubFetch(({ path }) => {
@@ -2041,7 +2067,9 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
 });
 
 test("API client encodes list filters and artifact version query parameters", async () => {
-  const stub = stubFetch();
+  const stub = stubFetch(({ path }) =>
+    Response.json(path.startsWith("/api/v2/") ? EMPTY_PAGE : {})
+  );
   const api = createApiClient(stub.fetch);
 
   await api.listIssues({
@@ -2050,7 +2078,7 @@ test("API client encodes list filters and artifact version query parameters", as
     project: "CORE",
     status: ["in progress"],
     parent: "CORE-1",
-    updated_since: "2026-09-10T12:00:00Z",
+    updated_from: "2026-09-10T12:00:00Z",
     label: ["frontend", "docs"],
   });
   await api.getIssueEvents("CORE-1", { after: 3, limit: 20 });
@@ -2059,7 +2087,7 @@ test("API client encodes list filters and artifact version query parameters", as
   await api.listComments("CORE-1", "spec");
 
   expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v1/issues?pinned=true&open=true&project=CORE&status=in+progress&parent=CORE-1&updated_since=2026-09-10T12%3A00%3A00Z&label=frontend&label=docs",
+    "/api/v2/issues?pinned=true&open=true&project=CORE&status=in+progress&parent=CORE-1&updated_from=2026-09-10T12%3A00%3A00Z&label=frontend&label=docs&limit=250&offset=0",
     "/api/v1/issues/CORE-1/events?after=3&limit=20",
     "/api/v1/issues/CORE-1/events?before=40&order=desc",
     "/api/v1/issues/CORE-1/events?ids=42%2C10",
@@ -2612,7 +2640,7 @@ test("API client reaches every remaining documented endpoint", async () => {
         replies: [],
       });
     }
-    return Response.json({});
+    return Response.json(/^\/api\/v2\/(?:issues|projects)\?/u.test(request.path) ? EMPTY_PAGE : {});
   });
   const api = createApiClient(stub.fetch);
 
@@ -2695,8 +2723,8 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.githubRest("repos/acme/dispatch");
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["GET", "/api/v1/projects"],
-    ["GET", "/api/v1/issues"],
+    ["GET", "/api/v2/projects?limit=200&offset=0"],
+    ["GET", "/api/v2/issues?limit=250&offset=0"],
     ["GET", "/api/v2/search-results?q=astrolabe"],
     ["POST", "/api/v1/issues"],
     ["GET", "/api/v1/issues/CORE-1"],

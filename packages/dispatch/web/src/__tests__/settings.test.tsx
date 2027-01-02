@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { CreatedProject, Project } from "@legion/contracts";
+import type { CreatedProject } from "@legion/contracts";
 import { PROJECT_NAME_MAX } from "@legion/contracts/dispatch-api-constants";
 import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -23,7 +23,7 @@ beforeAll(async () => {
 // If this test fails because it is brittle, delete it.
 test("a human creates a project from Settings and it appears in the project pickers", async () => {
   const user = userEvent.setup();
-  const core: Project = {
+  const core: ProjectV2 = {
     created_at: "2026-09-01T00:00:00Z",
     key: "CORE",
     name: "Core",
@@ -31,7 +31,7 @@ test("a human creates a project from Settings and it appears in the project pick
     gated_steps: [],
     proven_sessions: false,
   };
-  const listed: Project = {
+  const listed: ProjectV2 = {
     created_at: "2026-09-10T00:00:00Z",
     key: "QA",
     name: "Quality",
@@ -131,7 +131,7 @@ test("a human creates a project from Settings and it appears in the project pick
 // If this test fails because it is brittle, delete it.
 test("creating a project with a taken key shows the server's error inline", async () => {
   const user = userEvent.setup();
-  const core: Project = {
+  const core: ProjectV2 = {
     created_at: "2026-09-01T00:00:00Z",
     key: "CORE",
     name: "Core",

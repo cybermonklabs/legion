@@ -1,6 +1,13 @@
 import type { AuthenticatedUser } from "@legion/contracts";
 import type { Result } from "../../../web/src/api/paths";
-import { answers, type Endpoint, getEndpoint, singleQuery, UnmodelledQuery } from "../endpoint";
+import {
+  answers,
+  type Endpoint,
+  getEndpoint,
+  onePage,
+  singleQuery,
+  UnmodelledQuery,
+} from "../endpoint";
 import { pinnedIssues } from "./issues";
 import { myInbox, myReplies } from "./threads";
 
@@ -26,24 +33,29 @@ export const shellEndpoints: readonly Endpoint[] = [
     ["approver"]
   ),
   getEndpoint("/api/v1/me/agents/state", () => ({})),
-  getEndpoint("/api/v1/projects", (world) =>
-    world.projects.map(({ key, name }): Result<"/api/v1/projects", "get">[number] => ({
-      created_at: world.at,
-      gated_steps: [],
-      key,
-      name,
-      open_asks: 0,
-      proven_sessions: false,
-      rank_revision: 0,
-    }))
+  getEndpoint(
+    "/api/v2/projects",
+    (world, ask) =>
+      onePage(
+        ask,
+        world.projects.map(({ key, name }) => ({
+          created_at: world.at,
+          gated_steps: [],
+          key,
+          name,
+          open_asks: 0,
+          proven_sessions: false,
+        }))
+      ),
+    ["limit", "offset"]
   ),
   getEndpoint(
-    "/api/v1/issues",
+    "/api/v2/issues",
     (world, ask) => {
       if (singleQuery(ask, "pinned") !== "true") throw new UnmodelledQuery("expected pinned=true");
-      return pinnedIssues(world);
+      return { ...onePage(ask, pinnedIssues(world)), next: null };
     },
-    ["pinned"]
+    ["limit", "offset", "pinned"]
   ),
   getEndpoint(
     "/api/v2/priorities",

@@ -1530,7 +1530,9 @@ test("Done lists a done issue from either Dispatch build while both serve", asyn
         newParts.push(request.url());
     });
     const doneList = (url: URL) =>
-      url.pathname === "/api/v1/issues" && url.searchParams.get("status") === "done";
+      url.pathname === "/api/v2/issues" &&
+      url.searchParams.get("status") === "done" &&
+      url.searchParams.get("limit") !== "1";
     const attribution = responseAttributionHeader.toLowerCase();
     for (const process of ["a", "b"] as const) {
       await page.route(doneList, (route) =>

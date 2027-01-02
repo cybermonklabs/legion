@@ -1,9 +1,10 @@
 import type { IssueSummary } from "@legion/contracts";
+import { MAX_ISSUE_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 import type { PlanFacts } from "@legion/contracts/dispatch-api-v2";
 import { http } from "msw";
 import { issueStatuses } from "../lib/issue-status";
 import { issueSummary } from "./issue-picks";
-import { answerRequests } from "./network";
+import { answerRequests, projectsAnswer } from "./network";
 
 const HOUR_MS = 3_600_000;
 const NEWEST_CLOSE = Date.parse("2026-12-01T12:00:00Z");
@@ -135,11 +136,11 @@ export function answerDoneReads(
         );
   };
   answerRequests(
-    http.get("/api/v1/projects", async () => {
+    http.get("/api/v2/projects", async () => {
       server.projectReads.push(Date.now());
       await server.hold.projects;
       if (server.failingProjects) return broken();
-      return Response.json(server.access === "hidden" ? [OPS] : [CORE, OPS]);
+      return projectsAnswer(server.access === "hidden" ? [OPS] : [CORE, OPS]);
     }),
     http.get("/api/v1/projects/:key/architecture-sources", () => Response.json([])),
     http.get("/api/v1/me/state", () => Response.json({})),
@@ -151,26 +152,16 @@ export function answerDoneReads(
         total: server.builds.length,
       });
     }),
-    http.get("/api/v1/issues", async ({ request }) => {
-      const params = new URL(request.url).searchParams;
-      server.wholes.push(params);
-      await server.hold.wholes;
-      return (
-        refusal(params) ??
-        Response.json(
-          readable(params)
-            .filter(({ closed_at: at }) =>
-              inWindow(at, params.get("closed_since"), params.get("closed_before"))
-            )
-            .sort(statusThenRank)
-        )
-      );
-    }),
     http.get("/api/v2/issues", async ({ request }) => {
       const params = new URL(request.url).searchParams;
-      server.pages.push(params);
-      server.trees.push(request.headers.get("Dispatch-Trees"));
-      if (params.has("include")) await server.hold.pages;
+      if (params.get("limit") === String(MAX_ISSUE_PAGE_LIMIT)) {
+        server.wholes.push(params);
+        await server.hold.wholes;
+      } else {
+        server.pages.push(params);
+        server.trees.push(request.headers.get("Dispatch-Trees"));
+        if (params.has("include")) await server.hold.pages;
+      }
       if (server.older && (params.has("include") || params.get("sort") === "-closed_at")) {
         return Response.json({ code: "INVALID_QUERY", error: "unknown value" }, { status: 400 });
       }

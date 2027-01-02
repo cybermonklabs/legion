@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The web page reads the projects and all its lists of issues from `/api/v2`, so a limited member gets the projects and the issues that they see. A long list arrives in pages. If its issues change during each of three readings, the page says "The issues kept changing while they were read. Try again."
+time: 2027-01-02T04:05:00Z
+custom:
+  Issue: INFRA-10018
