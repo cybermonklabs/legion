@@ -106,27 +106,35 @@ function deps(over: Partial<PacketDeps> = {}): PacketDeps & { calls: string[] } 
     },
     dispatchGet: async (path) => {
       calls.push(`GET ${path}`);
-      const match = /^\/api\/v1\/asks\/open\?project=([A-Z]+)$/.exec(path);
-      if (match === null) return { status: 404, body: {} };
+      const url = new URL(path, "https://dispatch.example");
+      if (
+        url.pathname !== "/api/v2/asks" ||
+        url.searchParams.get("state") !== "open" ||
+        !url.searchParams.has("project")
+      )
+        return { status: 404, body: {} };
       return {
         status: 200,
         body: {
-          asks: [
+          items: [
             {
               id: "a1",
               question: "Review acme/app#4?",
               waiting_on_person: "ada@example.org",
               created_at: "2026-12-01T00:00:00Z",
-              owner: { issue: { key: "ACME-5" } },
+              ref: "dispatch://ACME-5/ask/a1",
             },
             {
               id: "a2",
               question: "Someone else's",
               waiting_on_person: "grace@example.org",
               created_at: "2026-12-01T00:00:00Z",
-              owner: { issue: { key: "ACME-6" } },
+              ref: "dispatch://ACME-6/ask/a2",
             },
           ],
+          total: 2,
+          limit: 200,
+          offset: 0,
         },
       };
     },
@@ -298,10 +306,35 @@ test("a malformed open ask row makes the packet unreadable instead of disappeari
   await expect(
     buildPacket(
       work(),
-      deps({ dispatchGet: async () => ({ status: 200, body: { asks: [null] } }) }),
+      deps({
+        dispatchGet: async () => ({
+          status: 200,
+          body: { items: [null], total: 1, limit: 200, offset: 0 },
+        }),
+      }),
       root
     )
   ).rejects.toThrow(PacketUnreadable);
+});
+
+test("an open ask without a person is accepted and omitted from the owner's packet", async () => {
+  const row = {
+    id: "a3",
+    question: "No person is assigned",
+    created_at: "2026-12-01T00:00:00Z",
+    ref: "dispatch://ACME-5/ask/a3",
+  };
+  const packet = await buildPacket(
+    work(),
+    deps({
+      dispatchGet: async () => ({
+        status: 200,
+        body: { items: [row], total: 1, limit: 200, offset: 0 },
+      }),
+    }),
+    root
+  );
+  expect(JSON.parse(readFileSync(join(packet.dir, "asks-open.json"), "utf8"))).toEqual([]);
 });
 
 test("an empty resolve result says unreadable rather than presenting a blank source", async () => {
@@ -405,7 +438,10 @@ test("an owner ask without a usable reference makes the packet unreadable", asyn
         dispatchGet: async () => ({
           status: 200,
           body: {
-            asks: [{ id: "a1", question: "Review?", waiting_on_person: "ada@example.org" }],
+            items: [{ id: "a1", question: "Review?", waiting_on_person: "ada@example.org" }],
+            total: 1,
+            limit: 200,
+            offset: 0,
           },
         }),
       }),
@@ -471,16 +507,14 @@ test("a GitHub item and a Dispatch ask the record names only in its text are rea
         return { status: 404, body: {} };
       },
       dispatchGet: async (path) => {
-        if (path === "/api/v1/asks/01930000-0000-7000-8000-0000000000a1") {
+        if (path === "/api/v2/asks/01930000-0000-7000-8000-0000000000a1") {
           return {
             status: 200,
             body: {
-              ask: {
-                id: "01930000-0000-7000-8000-0000000000a1",
-                state: "answered",
-                question: "Keep the web change?",
-                answer: { selected: ["Drop"], text: null },
-              },
+              id: "01930000-0000-7000-8000-0000000000a1",
+              state: "answered",
+              question: "Keep the web change?",
+              answer: { selected: ["Drop"], text: null },
             },
           };
         }
@@ -518,16 +552,14 @@ test("a cited ask whose answer carries another id is skipped and named, never wr
     deps({
       run: showing(NAMED_RECORD, base),
       dispatchGet: async (path) =>
-        path === `/api/v1/asks/${cited}`
+        path === `/api/v2/asks/${cited}`
           ? {
               status: 200,
               body: {
-                ask: {
-                  id,
-                  state: "answered",
-                  question: "Keep it?",
-                  answer: { selected: ["Drop"] },
-                },
+                id,
+                state: "answered",
+                question: "Keep it?",
+                answer: { selected: ["Drop"] },
               },
             }
           : base.dispatchGet(path),

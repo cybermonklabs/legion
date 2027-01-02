@@ -220,9 +220,7 @@ func TestTheReviewersTextUsesNoFormOfApproveAndNoRequestChanges(t *testing.T) {
 		mode := string(options.Review)
 		backends := []string{"claude-mechanics.md", "codex-mechanics.md"}
 		if options.TaskByCommand {
-			// The composer of a task by command writes the Claude Code part alone.
 			mode += " by command"
-			backends = backends[:1]
 		}
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
