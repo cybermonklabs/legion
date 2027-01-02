@@ -40,8 +40,10 @@
     },
     "state": {
       "enum": [
+        "live",
         "proposed",
-        "settled"
+        "settled",
+        "overtaken"
       ],
       "type": "string"
     },
