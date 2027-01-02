@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -153,6 +154,9 @@ func takeTheLine(t *testing.T, id, store, name, restart string) {
 			}
 			k.note("BY HAND what a deployment holds already, %d rows: %.110s", tag.RowsAffected(), statement)
 		}
+		if k.stands == "stopped" {
+			k.preStop()
+		}
 		if slices.Contains([]string{"twotasks", "stoppedbeside", "returnwaits", "passedwaits", "inputreturned", "linger"}, k.stands) || restart == "unknownpull" {
 			return
 		}
@@ -247,6 +251,9 @@ func takeTheLine(t *testing.T, id, store, name, restart string) {
 		k.watch(40*time.Second, never)
 		k.show("40 seconds after the import, with every agent silent")
 		k.carried("40 seconds after the import")
+		if k.stands == "stopped" {
+			k.readBack()
+		}
 		if k.stands == "step" {
 			k.oldKinds(restart == "oldkinds")
 		}
@@ -620,4 +627,118 @@ func (k *retroRun) ask(when string) string {
 	}
 	k.note("CLOSE ASKED with the daemon's own client %s: %.700s", when, answer)
 	return answer
+}
+
+func (k *lineTake) rawRows(ctx context.Context, conn *pgx.Conn, label, query string, args ...any) {
+	rows, err := conn.Query(ctx, query, args...)
+	if err != nil {
+		k.note("%s unread: %v", label, err)
+		return
+	}
+	texts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		k.note("%s unread: %v", label, err)
+		return
+	}
+	for _, text := range texts {
+		k.note("%s %s", label, text)
+	}
+	if len(texts) == 0 {
+		k.note("%s none", label)
+	}
+}
+
+func (k *lineTake) dispatchReads(when string) {
+	key := k.r.key
+	for _, path := range []string{"/api/v2/issues/" + key + "/handoffs?include=body", "/api/v1/issues/" + key + "/steps", "/api/v2/issues/" + key + "/pull-requests"} {
+		status, body := k.r.agent(http.MethodGet, path, nil)
+		k.note("READBACK %s: GET %s = %d %s", when, path, status, body)
+	}
+}
+
+func (k *lineTake) preStop() {
+	ctx := context.Background()
+	old, err := pgx.Connect(ctx, withoutPool(k.t, k.r.cfg.PostgresDSN))
+	if err != nil {
+		k.note("PRE-STOP the old daemon's database is unread: %v", err)
+	} else {
+		defer func() { _ = old.Close(ctx) }()
+		k.rawRows(ctx, old, "PRE-STOP old daemon phase row:", `select (to_jsonb(p) - 'handoff_report')::text from phases p where issue = $1 order by step_place`, k.r.key)
+		k.rawRows(ctx, old, "PRE-STOP old daemon accepted handoff report:", `select role || ' record ' || coalesce(handoff_record::text, '') || ': ' || coalesce(handoff_report::text, '') from phases where issue = $1 and coalesce(handoff_record::text, '') <> '' order by step_place`, k.r.key)
+		k.rawRows(ctx, old, "PRE-STOP old daemon step start:", `select (to_jsonb(s))::text from step_starts s where issue = $1 order by started_at`, k.r.key)
+		k.rawRows(ctx, old, "PRE-STOP old daemon plan task:", `select (to_jsonb(p))::text from plan_tasks p where issue = $1`, k.r.key)
+	}
+	k.dispatchReads("before the import, as ac7fa22f left Dispatch")
+}
+
+func (k *lineTake) readBack() {
+	ctx := context.Background()
+	key := k.r.key
+	k.dispatchReads("after the import")
+	text, err := json.Marshal(k.view())
+	k.note("READBACK after the import: Dispatch's workflow snapshot of %s: %s %v", key, text, err)
+	pulls, err := k.client.IssuePullRequests(ctx, key)
+	k.note("READBACK after the import: the daemon's client reads the pull requests of %s as %+v, %v", key, pulls, err)
+	board, err := pgx.Connect(ctx, withoutPool(k.t, k.r.dispatch.database))
+	if err != nil {
+		k.note("READBACK Dispatch's database is unread: %v", err)
+	} else {
+		rows, err := board.Query(ctx, `select distinct table_name::text from information_schema.columns where table_schema = 'public' and (column_name like '%pull%' or column_name like '%github%') order by 1`)
+		var tables []string
+		if err == nil {
+			tables, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		}
+		k.note("READBACK Dispatch tables with a column that names a pull request or GitHub: %q, %v", tables, err)
+		for _, table := range tables {
+			k.rawRows(ctx, board, "READBACK Dispatch row of "+table+":", `select left(to_jsonb(x)::text, 4000) from `+pgx.Identifier{table}.Sanitize()+` x where to_jsonb(x)::text like '%' || $1 || '%' or to_jsonb(x)::text like '%' || $2 || '%' limit 20`, key, fmt.Sprint(k.r.number))
+		}
+		_ = board.Close(ctx)
+	}
+	for _, path := range []string{"/repos/" + liveRepo + "/branches/main/protection", "/repos/" + liveRepo + "/rulesets", "/repos/" + liveRepo + "/branches/main", fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, k.r.number)} {
+		request, err := http.NewRequest(http.MethodGet, k.r.github.url+path, nil)
+		if err != nil {
+			k.t.Fatal(err)
+		}
+		status, body := k.r.send(request)
+		k.note("GITHUB GET %s = %d %.3000s", path, status, body)
+	}
+	k.r.github.mu.Lock()
+	k.note("GITHUB the fake GitHub's own model of %s: protectedMain %q, pull request %+v", liveRepo, k.r.github.protectedMain, k.r.github.find(k.r.number))
+	k.r.github.mu.Unlock()
+	if answer := k.ask("after the readback"); strings.HasPrefix(answer, "200 ") {
+		return
+	}
+	signed := k.r.cfg
+	signed.DispatchTokenFile = ""
+	signed.DispatchTokenBroker = true
+	identity := sharedScratchBroker().withDaemonIdentity(nil)
+	transport, err := settledDispatch(k.t.Context(), signed, func(name string) string {
+		value, _ := envValue(identity, name)
+		return value
+	}, quietLogger())
+	if err != nil {
+		k.note("CLOSE RAW the daemon's transport is unbuilt: %v", err)
+		return
+	}
+	id := uuid.NewString()
+	body, err := json.Marshal(dispatch.CloseRequest{RequestID: id, ExpectedRevision: k.view().Revision})
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	request, err := http.NewRequest(http.MethodPost, k.r.dispatch.base+"/api/v2/issues/"+key+"/close", bytes.NewReader(body))
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set(dispatch.DaemonContractHeader, fmt.Sprint(api.DaemonAPIVersion()))
+	request.Header.Set(dispatch.IdempotencyKeyHeader, id)
+	response, err := (&http.Client{Transport: transport, Timeout: 30 * time.Second}).Do(request)
+	if err != nil {
+		k.note("CLOSE RAW POST /api/v2/issues/%s/close as the daemon: %v", key, err)
+		return
+	}
+	answer, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	k.note("CLOSE RAW POST /api/v2/issues/%s/close as the daemon, body %s: %d %s %v", key, body, response.StatusCode, answer, err)
 }
