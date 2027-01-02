@@ -321,6 +321,7 @@ shape_later_plans_check() (
 )
 
 headroom_mix_take() {
+  EDIT_ANY_HOUR=$(headroom_hour "$1")
   OPT[mix]=${HEADROOM_MIX[$1]}
   OPT[rate-multiple]=$(jq -er '.agents.multiple' "${OPT[mix]}") || die "shape: reading the multiple of --headroom-mix $1='${OPT[mix]}' failed"
   OPT[session-multiple]=${OPT[rate-multiple]}
@@ -1368,7 +1369,7 @@ shape_headroom() {
     replay_mix_run "headroom-$f" "${OPT[mix]}" "${OPT[rate-multiple]}" "${OPT[session-multiple]}" "${OPT[mix-hour]}" "$SHAPE_HEADROOM_DURATION" "${OPT[probe]:-}"
     [ -z "$REPLAY_VOID$REPLAY_LATE" ] || break
   done
-  OPT[rate-multiple]=$rate OPT[session-multiple]=$sess OPT[duration]=$duration OPT[mix]=$mix
+  OPT[rate-multiple]=$rate OPT[session-multiple]=$sess OPT[duration]=$duration OPT[mix]=$mix EDIT_ANY_HOUR=""
   [ -z "$merges" ] || OPT[merges-per-day]=$merges
 }
 

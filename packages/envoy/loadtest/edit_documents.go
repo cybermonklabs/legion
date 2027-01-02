@@ -237,14 +237,15 @@ func readEditDocuments(path string) (*editDocumentsInput, error) {
 	return &editDocumentsInput{Name: filepath.Base(path), SHA256: sha256Hex(b), File: f}, nil
 }
 
-func (in *editDocumentsInput) checkMix(doc mixDocument, hour int) error {
+// checkMix holds the file to the mix's day, and to the replayed hour unless anyHour says that another hour of that day will do.
+func (in *editDocumentsInput) checkMix(doc mixDocument, hour int, anyHour bool) error {
 	at := in.File.Hour.UTC()
 	switch {
-	case doc.Agents != nil && !at.Equal(doc.Agents.Hour):
+	case !anyHour && doc.Agents != nil && !at.Equal(doc.Agents.Hour):
 		return fmt.Errorf("-%s %s is of the hour %s, and -mix holds a load by agents of the hour %s", editDocumentsFlag, in.Name, at.Format(time.RFC3339), doc.Agents.Hour.UTC().Format(time.RFC3339))
 	case at.Before(doc.Source.From) || !at.Before(doc.Source.To):
 		return fmt.Errorf("-%s %s: its hour %s is outside the mix's day, %s to %s", editDocumentsFlag, in.Name, at.Format(time.RFC3339), doc.Source.From.UTC().Format(time.RFC3339), doc.Source.To.UTC().Format(time.RFC3339))
-	case hour >= 0 && hour != at.Hour():
+	case !anyHour && hour >= 0 && hour != at.Hour():
 		return fmt.Errorf("-%s %s is of the hour %s, and the replay is of hour %02d", editDocumentsFlag, in.Name, at.Format(time.RFC3339), hour)
 	}
 	return nil

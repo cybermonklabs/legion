@@ -14420,6 +14420,16 @@ got=$(
   shape_headroom_opts && printf '%s\n' "${HEADROOM_LIST[@]}"
 ) || fail "a step with the load of 21:00Z on the day of --mix was refused: $got"
 [ "$got" = $'1.2\n1-21' ] || fail "the steps after the hour are not those of --headroom: $got"
+printf '#!/bin/sh\necho "$*" >>%q\n' "$tmp/step-plans" >"$tmp/step-plan" && chmod +x "$tmp/step-plan"
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  CMD=shape OPT[mix]=$agents_mix_file OPT[schedule]=$replay_schedule_file OPT[mix-hour]=peak OPT[edit-documents]=edits.json OPT[rate-multiple]=12.5 OPT[session-multiple]=12.5
+  HEADROOM_LIST=(1.2 1-21) HEADROOM_MIX=([1.2]=$step_mix [1-21]=$hour_mix) SHAPE_HEADROOM_DURATION=1m PREWARM_LIST=()
+  shape_later_plans_check "$tmp/step-plan" copy.json
+) || fail "the plans of the steps after the hour were not checked"
+[ "$(grep -c -- '-edit-documents edits.json' "$tmp/step-plans")" = 3 ] && [ "$(grep -- '-edit-documents-any-hour' "$tmp/step-plans" | grep -cF -- "-mix $hour_mix ")" = 1 ] &&
+  [ "$(grep -c -- '-edit-documents-any-hour' "$tmp/step-plans")" = 1 ] || fail "the step of another hour alone does not take the edited documents of the measured hour: $(cat "$tmp/step-plans")"
 got=$(
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
   source "$cluster"

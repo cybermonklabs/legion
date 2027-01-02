@@ -2904,7 +2904,7 @@ REPLAY_GRAPHS_WARM="" REPLAY_VOID=""
 REPLAY_LATE="" SHAPE_LATE='{"late": false}' SHAPE_DUMP_SNAPSHOT="" SHAPE_DUMP_DEADLINE_S=0 SHAPE_PREWARM_RATES='{}' PREWARM_STREAM_PIDS=()
 SHAPE_LATE_NOTE="the shape's own prewarm wait would have started the run after the dump turned 24 hours old: the run is late, and the campaign's late-run rule decides whether its shape stops or the run moves to the next dump"
 SEED_MANIFEST="" SHAPE_COPY_BUILD_START="" SHAPE_COPY_READY_AT="" SHAPE_COPY_SOURCE_KIND="" SHAPE_START_BY="" SHAPE_START_BY_S=0 SHAPE_OWN_LATE="" SHAPE_OWN_LATE_EXIT=75
-GRAPH_BOUNDS=() SHAPE_PREWARM_LOG_PATTERN=""
+GRAPH_BOUNDS=() SHAPE_PREWARM_LOG_PATTERN="" EDIT_ANY_HOUR=""
 SHAPE_WARMUP_S=0 SHAPE_CACHE_PLANNED="" SHAPE_CACHE_ON="" REPLAY_WARMUP_MIN="" REPLAY_WARMUP_END_FILE="" REPLAY_WARMUP_FROM="" SCRATCH_SETTINGS=null SCRATCH_FLAGS=null SCRATCH_TRACK_IO=null
 REPLAY_BASE_BUILD=""
 SHAPE_BASE_BUILD_NOTE="the base's build has no meaning-vector reach, prewarm or degraded mark"
@@ -9694,7 +9694,7 @@ replay_mix_schedule_check() {
   [ -z "${OPT[mix-change]:-}" ] || args+=(-mix-change "${OPT[mix-change]}")
   [ -z "${OPT[mix-top-up]:-}" ] || args+=(-mix-top-up "${OPT[mix-top-up]}")
   [ -z "${OPT[search-profile]:-}" ] || args+=(-search-profile "${OPT[search-profile]}")
-  [ -z "${OPT[edit-documents]:-}" ] || args+=(-edit-documents "${OPT[edit-documents]}")
+  [ -z "${OPT[edit-documents]:-}" ] || args+=(-edit-documents "${OPT[edit-documents]}" ${EDIT_ANY_HOUR:+-edit-documents-any-hour})
   [ -z "${OPT[search-replace-missing]+set}" ] || args+=(-search-replace-missing)
   [ -z "${OPT[create-project]:-}" ] || args+=(-mix-create-project "${OPT[create-project]}")
   out=$("$loadgen" replay-plan -source mix "${args[@]}" -copy "$copy" \
@@ -11047,7 +11047,7 @@ replay_mix_run() {
   [ -z "${OPT[mix-top-up]:-}" ] || probe_args+=(-mix-top-up "/work/steps/$name/mix-top-up-${OPT[mix-top-up]##*/}")
   [ -z "${OPT[search-profile]:-}" ] || probe_args+=(-search-profile "/work/steps/$name/search-profile-${OPT[search-profile]##*/}")
   [ -z "${OPT[search-profile]:-}" ] || probe_args+=(-search-pools /work/search-pools.json)
-  [ -z "${OPT[edit-documents]:-}" ] || probe_args+=(-edit-documents "/work/steps/$name/edit-documents-${OPT[edit-documents]##*/}")
+  [ -z "${OPT[edit-documents]:-}" ] || probe_args+=(-edit-documents "/work/steps/$name/edit-documents-${OPT[edit-documents]##*/}" ${EDIT_ANY_HOUR:+-edit-documents-any-hour})
   [ -z "${OPT[search-replace-missing]+set}" ] || probe_args+=(-search-replace-missing)
   [ -z "${OPT[create-project]:-}" ] || probe_args+=(-mix-create-project "${OPT[create-project]}")
   [ -z "$REPLAY_MEAN_RATE" ] || probe_args+=(-mean-rate)

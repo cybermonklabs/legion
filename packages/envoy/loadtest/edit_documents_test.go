@@ -799,15 +799,26 @@ func TestAnEditDocumentsFileOfAnotherHourIsRefused(t *testing.T) {
 	hour := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
 	doc := mixDocument{Source: mixSource{From: hour, To: hour.Add(24 * time.Hour)}}
 	in := &editDocumentsInput{File: editDocumentsFile{Hour: hour}}
-	if err := in.checkMix(doc, 0); err != nil {
+	if err := in.checkMix(doc, 0, false); err != nil {
 		t.Errorf("the mix's own hour is refused: %v", err)
 	}
-	if err := in.checkMix(doc, 1); err == nil {
+	if err := in.checkMix(doc, 1, false); err == nil {
 		t.Error("the file of hour 00 is taken for a replay of hour 01")
 	}
+	later := doc
+	later.Agents = &mixAgents{Hour: hour.Add(21 * time.Hour)}
+	if err := in.checkMix(later, 21, false); err == nil {
+		t.Error("the file of hour 00 is taken for a load of hour 21")
+	}
+	if err := in.checkMix(later, 21, true); err != nil {
+		t.Errorf("a step of another hour refuses the file of its day: %v", err)
+	}
 	in.File.Hour = hour.Add(-time.Hour)
-	if err := in.checkMix(doc, -1); err == nil {
+	if err := in.checkMix(doc, -1, false); err == nil {
 		t.Error("the file of the day before the mix's is taken")
+	}
+	if err := in.checkMix(later, 21, true); err == nil {
+		t.Error("a step of another hour takes the file of another day")
 	}
 	path := filepath.Join(t.TempDir(), "edit-documents.json")
 	for name, change := range map[string]func(f *editDocumentsFile){
