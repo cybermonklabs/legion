@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // TestASearchFindsTheNearestQuestionsThatANarrowWalkMisses holds a search that walks the graph of
@@ -28,9 +31,12 @@ import (
 // The two nearest questions lie apart from the 450 pieces that come next, four to a question. Every
 // link from those pieces to the two runs over pieces that are farther from the query than all 450.
 // A walk that looks for no more copies than the 400 it takes fills up before it follows them, and
-// so does one that looks for 150. The two are written before the 450, so that the graph's build
-// links none of the 450 to them. The 100 questions, all that a search lists of a kind, also show that
-// the 400 pieces hold as many.
+// so does one that looks for 150. The two are written before the 450, and all into the project's own
+// partition, so that the graph's build takes them in this order and links none of the 450 to them.
+// A build draws its levels at random and can still leave the two without a link that leads to them,
+// so the test builds the graph again until a scan of all its copies reaches both.
+//
+// The 100 questions, all that a search lists of a kind, also show that the 400 pieces hold as many.
 func TestASearchFindsTheNearestQuestionsThatANarrowWalkMisses(t *testing.T) {
 	t.Parallel()
 	const project, query, pieces, perQuestion, steps = "HOME", "brontalwick", 450, 4, 150
@@ -70,6 +76,9 @@ func TestASearchFindsTheNearestQuestionsThatANarrowWalkMisses(t *testing.T) {
 	for n := range pieces {
 		add(next[n/perQuestion], 0.5+float64(n)/2048, 0)
 	}
+	if err := database.EnsureMeaningVectorPartitions(t.Context()); err != nil {
+		t.Fatalf("make %s's partition of meaning_vectors: %v", project, err)
+	}
 	setTableTriggers(t, t.Context(), database, "embeddings", "disable", "meaning_vectors_insert")
 	apitest.SeedExec(t, database, "the questions' pieces", `insert into embeddings
 		  (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
@@ -83,6 +92,40 @@ func TestASearchFindsTheNearestQuestionsThatANarrowWalkMisses(t *testing.T) {
 		  join embeddings e on e.kind = 'ask_part' and e.id = 'ask/' || p.ask || '#w' || p.n
 		 order by p.n`, project, owners)
 	buildWalkTwinGraphs(t, database, project)
+	reached := func() bool {
+		t.Helper()
+		tx, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatalf("begin the scan of the graph: %v", err)
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+		for _, setting := range []string{"hnsw.ef_search = 1000", "enable_sort = off", "enable_seqscan = off", "enable_bitmapscan = off"} {
+			if _, err := tx.Exec(t.Context(), "set local "+setting); err != nil {
+				t.Fatalf("set %s for the scan of the graph: %v", setting, err)
+			}
+		}
+		rows, err := tx.Query(t.Context(), `select owner_id from meaning_vectors where project_key = $1 and kind = 'ask_part'
+			order by embedding_prefix <=> $2::halfvec(1024) limit 1000`, project, embed.Literal(apitest.QueryVector()[:1024]))
+		if err != nil {
+			t.Fatalf("scan the graph: %v", err)
+		}
+		found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the scan of the graph: %v", err)
+		}
+		return slices.Contains(found, nearest[0]) && slices.Contains(found, nearest[1])
+	}
+	builds := 1
+	for ; !reached(); builds++ {
+		if builds == 5 {
+			t.Fatalf("none of %d builds of %s's graph of questions links to both of the nearest, so no walk can find them", builds, project)
+		}
+		apitest.SeedExec(t, database, "another build of the graph of questions", `do $$ begin
+			execute format('reindex index public.%I', public.meaning_vectors_partition_name('`+project+`') || '`+store.MeaningGraphName("", "ask")+`');
+		end $$`)
+		markMeaningVectorGraphsResident(t, database)
+	}
+	t.Logf("build %d of the graph links to both of the nearest questions", builds)
 
 	walking, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store: database, Embedder: embedder, ForceMeaningVectorWalk: true, Clock: clocktest.Held(),
@@ -90,10 +133,13 @@ func TestASearchFindsTheNearestQuestionsThatANarrowWalkMisses(t *testing.T) {
 	exact, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store: database, Embedder: embedder, MeaningVectorExactWindows: 1 << 30, Clock: clocktest.Held(),
 	})
-	var walks atomic.Int32
+	var walks, exactReads atomic.Int32
 	served.Hooks.BeforeMeaningItem = func(_ context.Context, item core.MeaningItemSeen) []string {
-		if core.MeaningItemSeenKindForTest(&item) == searchkit.MeaningWalkItemForTest {
+		switch kind := core.MeaningItemSeenKindForTest(&item); {
+		case kind == searchkit.MeaningWalkItemForTest:
 			walks.Add(1)
+		case kind == searchkit.MeaningExactItemForTest && slices.Contains(core.MeaningItemSeenProjectsForTest(&item), project):
+			exactReads.Add(1)
 		}
 		return nil
 	}
@@ -121,9 +167,10 @@ func TestASearchFindsTheNearestQuestionsThatANarrowWalkMisses(t *testing.T) {
 			t.Fatalf("with %q the exact read lists the %d questions %v, want 100 with %s and %s first", scope, len(want), want, nearest[1], nearest[0])
 		}
 		walks.Store(0)
+		exactReads.Store(0)
 		got := list(walking, scope)
-		if n := walks.Load(); n != 2 {
-			t.Errorf("with %q the two pages walked %d graphs, want the one of questions for each", scope, n)
+		if walked, read := walks.Load(), exactReads.Load(); walked != 2 || read != 0 {
+			t.Errorf("with %q the two pages walked %d graphs and read %s exactly %d times, want the graph of questions for each and no exact read", scope, walked, project, read)
 		}
 		if !slices.Equal(got, want) {
 			t.Errorf("with %q the walk lists %d questions, the two nearest among them: %t and %t; want the 100 of the exact read in their order\ngot  %v\nwant %v",
