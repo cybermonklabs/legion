@@ -131,7 +131,7 @@ export async function resolveMessageArgument(
     .getMessageThread(id, session === "" ? undefined : session, read)
     .catch(async (error: unknown) => {
       throw await refuseMissingOfRef(error, "message", id, ref.owner, issueKey, () =>
-        client.getIssue(issueKey, read)
+        client.getIssue(issueKey, [], read)
       );
     });
   await refuseItemOffRef(
@@ -262,7 +262,7 @@ async function setFollow(context: CommandContext, follow: boolean): Promise<Disp
     const answer = await client.unfollowCommentThread(id, sessionId, actor).catch(missing);
     return withWriteRecipients(
       {
-        text: `Left the thread of comment ${id}: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim keeps getting every reply until it releases the claim (dispatch claim --release), and a session the issue is routed to keeps getting them while the route names it.`,
+        text: `Left the thread of comment ${id}: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim still gets every reply (dispatch claim --release ends that for later replies), and so does a session the issue is routed to.`,
         details: { comment: id },
       },
       answer

@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
-import { credentialWaitingCountQuery } from "../../api/credential-pending";
+import { credentialPendingQuery } from "../../api/credential-pending";
 import { meQuery } from "../../api/queries";
 import { PageTitle } from "../../components/PageHeader";
+import { settingsSectionGap } from "../../theme/settings-classes";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { GrantsSection } from "../credentials/GrantsSection";
 import { SignInsSection } from "../credentials/SignInsSection";
@@ -15,7 +16,6 @@ import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { AgentTokensSection } from "./AgentTokensSection";
 import { AnswerCardPreference } from "./AnswerCardPreference";
 import { ArchitectureSourcesSection } from "./ArchitectureSourcesSection";
-import { settingsSectionGap } from "./classes";
 import { GitHubAccountSection } from "./GitHubAccountSection";
 import { LegionDaemonsSection } from "./LegionDaemonsSection";
 import { ProjectsSection } from "./ProjectsSection";
@@ -44,7 +44,7 @@ function fragmentId(hash: string): string | undefined {
 
 export function SettingsPage(): ReactNode {
   useDocumentTitle("Settings · Dispatch");
-  const credentialsAvailable = useQuery(credentialWaitingCountQuery());
+  const credentialsAvailable = useQuery(credentialPendingQuery());
   const me = useQuery(meQuery());
   const { hash } = useLocation();
   const brokerSettled = !credentialsAvailable.isPending;

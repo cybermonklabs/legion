@@ -18,28 +18,6 @@ const AgentStreamWatchIntervalForTest = agentStreamWatchInterval
 
 const AgentTokenPrefixLengthForTest = agentTokenPrefixLength
 
-var BrokerDecisionCallForTest = brokerDecisionCall
-
-var BrokerDismissalCallForTest = brokerDismissalCall
-
-var BrokerGrantsCallForTest = brokerGrantsCall
-
-var BrokerMachineLoginsCallForTest = brokerMachineLoginsCall
-
-var BrokerPendingCallForTest = brokerPendingCall
-
-var BrokerPendingCountCallForTest = brokerPendingCountCall
-
-var BrokerWholePendingCallForTest = brokerWholePendingCall
-
-var BrokerRevokeGrantCallForTest = brokerRevokeGrantCall
-
-var BrokerRevokeMachineLoginCallForTest = brokerRevokeMachineLoginCall
-
-var BrokerRevokeSignInCallForTest = brokerRevokeSignInCall
-
-var BrokerSignInsCallForTest = brokerSignInsCall
-
 var ErrSocketEventLogChangedForTest = errSocketEventLogChanged
 
 var HoldListedProjectForTest = HoldListedProject
@@ -84,18 +62,6 @@ func ReplayThroughForTest(s *Server, ctx context.Context, from, published int64,
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
-
-var BrokerAccountRefusalsForTest = brokerAccountRefusals
-
-type BrokerCallForTest = BrokerCall
-
-var BrokerFixedMessagesForTest = BrokerFixedMessages
-
-var BrokerLookupCallForTest = BrokerLookupCall
-
-var BrokerNameForTest = brokerName
-
-type BrokerRefusalV2ForTest = BrokerRefusalV2
 
 type KnownSessionForTest = KnownSession
 

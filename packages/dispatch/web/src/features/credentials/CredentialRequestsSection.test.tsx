@@ -1,7 +1,8 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { CredentialPendingResponse, CredentialPendingRow } from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -12,21 +13,14 @@ import { lateEndings } from "../../__tests__/late-endings";
 import { statesOf } from "../../__tests__/registry-states";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, REQUEST_DEADLINE_MS } from "../../api/client";
-import {
-  type CredentialRequests,
-  credentialPendingQuery,
-  credentialWaitingCountQuery,
-  useCredentialRequests,
-} from "../../api/credential-pending";
+import { type CredentialRequests, useCredentialRequests } from "../../api/credential-pending";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { CredentialPendingRow, CredentialRequestsPageV2 } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/useWrites";
 import { runningAgent } from "./agent-fixture";
 import { CredentialRequestsSection } from "./CredentialRequestsSection";
-import { credentialPage } from "./pending-fixture";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -281,7 +275,7 @@ test("an expired row with no deadline says only that its deadline passed", () =>
   expect(line.querySelector("time")).toBeNull();
 });
 
-test("Dismiss on an expired row sends that record's dismissal and asks for the list and the count again", async () => {
+test("Dismiss on an expired row sends that record's dismissal and reads the list again", async () => {
   const user = userEvent.setup();
   const dismiss = spyOn(api, "dismissCredentialRequest").mockResolvedValue(undefined);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -293,10 +287,7 @@ test("Dismiss on an expired row sends that record's dismissal and asks for the l
     );
     await waitFor(() => expect(dismiss.mock.calls).toEqual([["req-9", keyedAttempt]]));
     await waitFor(() =>
-      expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([
-        credentialWaitingCountQuery().queryKey,
-        credentialPendingQuery().queryKey,
-      ])
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["credential-pending"] })
     );
   } finally {
     dismiss.mockRestore();
@@ -324,9 +315,9 @@ test("Dismiss keeps the focus while the dismissal runs", async () => {
 test("Dismiss hands the focus on once its write lands", async () => {
   const user = userEvent.setup();
   const write = Promise.withResolvers<void>();
-  const read = Promise.withResolvers<CredentialRequestsPageV2>();
+  const read = Promise.withResolvers<CredentialPendingResponse>();
   const list = spyOn(api, "getCredentialPending")
-    .mockResolvedValueOnce(credentialPage([expiredSecretRow()]))
+    .mockResolvedValueOnce({ pending: [expiredSecretRow()] })
     .mockReturnValue(read.promise);
   const dismiss = spyOn(api, "dismissCredentialRequest").mockReturnValue(write.promise);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -355,7 +346,7 @@ test("Dismiss hands the focus on once its write lands", async () => {
     await act(async () => write.resolve());
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
     await afterFrameAndTasks();
-    await act(async () => read.resolve(credentialPage([])));
+    await act(async () => read.resolve({ pending: [] }));
     await waitFor(() => expect(pressed).not.toBeInTheDocument());
     await afterFrameAndTasks();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Inbox filters" }));
@@ -381,7 +372,7 @@ test("Dismiss stays held and keeps the focus after its dismissal lands, until th
     });
     await user.click(button);
     await waitFor(() =>
-      expect(invalidate).toHaveBeenCalledWith({ queryKey: credentialPendingQuery().queryKey })
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["credential-pending"] })
     );
     expect(dismiss.mock.calls).toEqual([["req-9", keyedAttempt]]);
     expect(button).toHaveAttribute("aria-disabled", "true");
@@ -397,7 +388,7 @@ test("Dismiss stays held and keeps the focus after its dismissal lands, until th
   }
 });
 
-test("a refused dismissal shows the broker's message and reads the list and the count again", async () => {
+test("a refused dismissal shows the broker's message and reads the list again", async () => {
   const user = userEvent.setup();
   const refusal = "only an approver of this request may dismiss it";
   const dismiss = spyOn(api, "dismissCredentialRequest").mockRejectedValue(
@@ -457,12 +448,12 @@ function ListedSection(): ReactNode {
 
 test("offline, Dismiss whose dismissal landed is let go at the request deadline, and the row says why", async () => {
   const online = onlineManager.isOnline();
-  const getPending = spyOn(api, "getCredentialPending").mockResolvedValue(
-    credentialPage([expiredSecretRow()])
-  );
+  const getPending = spyOn(api, "getCredentialPending").mockResolvedValue({
+    pending: [expiredSecretRow()],
+  });
   const dismissal = Promise.withResolvers<void>();
   const dismiss = spyOn(api, "dismissCredentialRequest").mockImplementation(() => {
-    getPending.mockResolvedValue(credentialPage([]));
+    getPending.mockResolvedValue({ pending: [] });
     return dismissal.promise;
   });
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -484,7 +475,7 @@ test("offline, Dismiss whose dismissal landed is let go at the request deadline,
     expect(dismiss).toHaveBeenCalledTimes(1);
     dismissal.resolve();
     await tick(1_000);
-    expect(client.getQueryState(credentialPendingQuery().queryKey)?.fetchStatus).toBe("paused");
+    expect(client.getQueryState(["credential-pending"])?.fetchStatus).toBe("paused");
     expect(button).toHaveAttribute("aria-disabled", "true");
 
     await tick(REQUEST_DEADLINE_MS - 2_000);
@@ -521,115 +512,6 @@ test("renders nothing while the list loads or when it lists none, a broker-less 
 test("surfaces a failure to load the list instead of hiding the section", () => {
   renderSection({ requests: [], status: "failed" });
   expect(screen.getByText("Couldn't load credential requests.")).toBeDefined();
-});
-
-const MORE = "Show more credential requests";
-const NEXT = "/api/v2/me/credential-requests?limit=50&page_token=1";
-
-async function withFirstPage(
-  rows: CredentialPendingRow[],
-  use: (page: {
-    readonly list: Mock<typeof api.getCredentialPending>;
-    readonly more: HTMLElement;
-    readonly client: QueryClient;
-    readonly user: UserEvent;
-  }) => Promise<void>
-): Promise<void> {
-  const user = userEvent.setup();
-  const list = spyOn(api, "getCredentialPending").mockResolvedValueOnce(credentialPage(rows, NEXT));
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
-    <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <main>
-          <button type="button">Inbox filters</button>
-          <ListedSection />
-        </main>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  try {
-    await use({ client, list, more: await screen.findByRole("button", { name: MORE }), user });
-  } finally {
-    view.unmount();
-    client.clear();
-    list.mockRestore();
-  }
-}
-
-const names = () =>
-  screen.getAllByRole("listitem").map((row) => row.textContent?.match(/[A-Z_]+_KEY/)?.[0]);
-
-test("Show more reads the page after the first, draws its rows below the first's, and hands the focus to its first row once no page is left", async () => {
-  const first = pendingSecretRow({ approve_url: "https://secrets.example.com/approve/req-1" });
-  const second = pendingSecretRow({
-    approve_url: "https://secrets.example.com/approve/req-2",
-    identifiers: ["DEMO_API_KEY"],
-    record_id: "req-2",
-  });
-  await withFirstPage([first], async ({ list, more, user }) => {
-    const next = Promise.withResolvers<CredentialRequestsPageV2>();
-    list.mockReturnValue(next.promise);
-    await pressHeld(user, more, { name: MORE, sent: () => list.mock.calls.length - 1 });
-    expect(list.mock.calls).toEqual([[undefined], [NEXT]]);
-    expect(names()).toEqual(["ANTHROPIC_API_KEY"]);
-
-    await act(async () => next.resolve(credentialPage([second, expiredSecretRow()])));
-    await waitFor(() => expect(more).not.toBeInTheDocument());
-    expect(names()).toEqual(["ANTHROPIC_API_KEY", "DEMO_API_KEY", "DEEL_API_KEY"]);
-    await afterFrameAndTasks();
-    expect(document.activeElement).toBe(screen.getByRole("link", { name: /DEMO_API_KEY/ }));
-  });
-});
-
-test("a request that awaits a decision on the next page is drawn above the expired ones of the first, and takes the focus", async () => {
-  const waiting = pendingSecretRow({
-    approve_url: "https://secrets.example.com/approve/req-2",
-    identifiers: ["DEMO_API_KEY"],
-    record_id: "req-2",
-  });
-  await withFirstPage([expiredSecretRow(), pendingSecretRow()], async ({ list, more, user }) => {
-    expect(names()).toEqual(["ANTHROPIC_API_KEY", "DEEL_API_KEY"]);
-    list.mockResolvedValueOnce(credentialPage([waiting]));
-    act(() => more.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(more).not.toBeInTheDocument());
-    expect(names()).toEqual(["ANTHROPIC_API_KEY", "DEMO_API_KEY", "DEEL_API_KEY"]);
-    await afterFrameAndTasks();
-    expect(document.activeElement).toBe(screen.getByRole("link", { name: /DEMO_API_KEY/ }));
-  });
-});
-
-test("a next page that is refused says so and keeps the rows, and Retry asks for that page again", async () => {
-  await withFirstPage([pendingSecretRow()], async ({ list, more, user }) => {
-    list.mockRejectedValueOnce(new ApiError(400, { code: "PAGE_TOKEN_INVALID" }));
-    act(() => more.focus());
-    await user.keyboard("{Enter}");
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Couldn't load more credential requests."
-    );
-    expect(names()).toEqual(["ANTHROPIC_API_KEY"]);
-    const retry = screen.getByRole("button", { name: "Retry" });
-    expect(retry).toHaveFocus();
-
-    list.mockResolvedValueOnce(credentialPage([expiredSecretRow()]));
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(names()).toEqual(["ANTHROPIC_API_KEY", "DEEL_API_KEY"]));
-    expect(list.mock.calls).toEqual([[undefined], [NEXT], [NEXT]]);
-    expect(screen.queryByRole("alert")).toBeNull();
-  });
-});
-
-test("a poll that leaves no next page hands the focus from Show more to the row above it", async () => {
-  const row = pendingSecretRow({ approve_url: "https://secrets.example.com/approve/req-1" });
-  await withFirstPage([row], async ({ client, list, more }) => {
-    act(() => more.focus());
-    list.mockResolvedValueOnce(credentialPage([row]));
-    await act(() => client.refetchQueries({ queryKey: credentialPendingQuery().queryKey }));
-    await waitFor(() => expect(more).not.toBeInTheDocument());
-    await afterFrameAndTasks();
-    expect(document.activeElement).toBe(screen.getByRole("link", { name: /ANTHROPIC_API_KEY/ }));
-  });
 });
 
 test("a row's session reads as a running session's title, linked to its live conversation", async () => {

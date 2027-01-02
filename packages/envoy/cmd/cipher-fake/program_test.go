@@ -752,30 +752,39 @@ func TestADaemonLogsInAndEnrollsItsPods(t *testing.T) {
 		"another pod":                {c.asLauncher(t, id, launcherKey, http.MethodPost, "/v1/enrollments", strings.Replace(enrolling, `"runtime_id":"pod-1"`, `"runtime_id":"pod-2"`, 1)), "403 POD_IDENTITY_MISMATCH"},
 		"a pod it does not launch": {c.asLauncher(t, id, launcherKey, http.MethodPost, "/v1/enrollments",
 			strings.Replace(enrolling, pod, tokenOf(t, fixed, podAudience, "pod-1", nil), 1)), "403 POD_NOT_LAUNCHED"},
-		"a kind there is none of":  {c.asLauncher(t, id, launcherKey, http.MethodPost, "/v1/enrollments", `{"kind":"box","runtime_id":"r","thumbprint":"t"}`), "400 INVALID_KIND"},
-		"a session's slot":         {c.asLauncher(t, id, launcherKey, http.MethodPost, "/v1/enrollments", `{"kind":"session","runtime_id":"r","thumbprint":"t","slot":"main"}`), "400 INVALID_SLOT"},
-		"a session's claim":        {c.asLauncher(t, id, launcherKey, http.MethodPost, "/v1/enrollments", `{"kind":"session","runtime_id":"r","thumbprint":"t","claim":"acme-1"}`), "400 INVALID_CLAIM"},
-		"a person's session":       {c.asLauncher(t, id, launcherKey, http.MethodPost, "/v1/enrollments", `{"kind":"session","runtime_id":"r","thumbprint":"t","operator":"ada"}`), "403 OPERATOR_MISMATCH"},
-		"another launcher's key":   {c.asLauncher(t, id, podKey, http.MethodPost, "/v1/enrollments", enrolling), "401 LAUNCHER_INVALID"},
-		"a session's proof":        {c.asEnrolled(t, enrollment, podKey, http.MethodPost, "/v1/enrollments", enrolling), "401 LAUNCHER_INVALID"},
-		"no sessions":              {c.asLauncher(t, id, launcherKey, http.MethodPost, "/v1/enrollments/carried", `{"session_ids":[]}`), "400 INVALID_SESSION_IDS"},
-		"a launcher's proof":       {c.asLauncher(t, id, launcherKey, http.MethodGet, "/v1/enrollments/self", ""), "401 PROOF_INVALID"},
-		"another's renewal":        {c.asEnrolled(t, enrollment, podKey, http.MethodPost, "/v1/enrollments/"+uuid.NewString()+"/renew", ""), "401 PROOF_INVALID"},
-		"an id that is none":       {c.asLauncher(t, id, launcherKey, http.MethodDelete, "/v1/enrollments/none", ""), "400 ENROLLMENT_ID_INPUT"},
-		"an enrollment that ended": {c.endThenRead(t, id, launcherKey, enrollment, podKey), "401 PROOF_INVALID"},
+		"a kind there is none of":    {c.asLauncher(t, id, launcherKey, http.MethodPost, "/v1/enrollments", `{"kind":"box","runtime_id":"r","thumbprint":"t"}`), "400 INVALID_KIND"},
+		"a session's slot":           {c.asLauncher(t, id, launcherKey, http.MethodPost, "/v1/enrollments", `{"kind":"session","runtime_id":"r","thumbprint":"t","slot":"main"}`), "400 INVALID_SLOT"},
+		"a session's claim":          {c.asLauncher(t, id, launcherKey, http.MethodPost, "/v1/enrollments", `{"kind":"session","runtime_id":"r","thumbprint":"t","claim":"acme-1"}`), "400 INVALID_CLAIM"},
+		"a person's session":         {c.asLauncher(t, id, launcherKey, http.MethodPost, "/v1/enrollments", `{"kind":"session","runtime_id":"r","thumbprint":"t","operator":"ada"}`), "403 OPERATOR_MISMATCH"},
+		"another launcher's key":     {c.asLauncher(t, id, podKey, http.MethodPost, "/v1/enrollments", enrolling), "401 LAUNCHER_INVALID"},
+		"a session's proof":          {c.asEnrolled(t, enrollment, podKey, http.MethodPost, "/v1/enrollments", enrolling), "401 LAUNCHER_INVALID"},
+		"no sessions":                {c.asLauncher(t, id, launcherKey, http.MethodPost, "/v1/enrollments/carried", `{"session_ids":[]}`), "400 INVALID_SESSION_IDS"},
+		"a launcher's proof":         {c.asLauncher(t, id, launcherKey, http.MethodGet, "/v1/enrollments/self", ""), "401 PROOF_INVALID"},
+		"another's renewal":          {c.asEnrolled(t, enrollment, podKey, http.MethodPost, "/v1/enrollments/"+uuid.NewString()+"/renew", ""), "403 NOT_YOURS"},
+		"a renewal of no id":         {c.asEnrolled(t, enrollment, podKey, http.MethodPost, "/v1/enrollments/none/renew", ""), "400 ENROLLMENT_ID_INPUT"},
+		"a renewal that is no JSON":  {c.asEnrolled(t, enrollment, podKey, http.MethodPost, "/v1/enrollments/"+enrollment+"/renew", "{"), "400 INVALID_RENEWAL"},
+		"a renewal's unknown field":  {c.asEnrolled(t, enrollment, podKey, http.MethodPost, "/v1/enrollments/"+enrollment+"/renew", `{"lease":1}`), "400 INVALID_RENEWAL"},
+		"a renewal with another key": {c.asEnrolled(t, enrollment, launcherKey, http.MethodPost, "/v1/enrollments/"+enrollment+"/renew", ""), "401 PROOF_INVALID"},
+		"a launcher's renewal":       {c.asLauncher(t, id, launcherKey, http.MethodPost, "/v1/enrollments/"+enrollment+"/renew", ""), "401 PROOF_INVALID"},
+		"an id that is none":         {c.asLauncher(t, id, launcherKey, http.MethodDelete, "/v1/enrollments/none", ""), "400 ENROLLMENT_ID_INPUT"},
 	} {
 		if got := row.got.said(); got != row.want {
 			t.Errorf("%s was answered %s, want %s", name, got, row.want)
 		}
 	}
-}
 
-func (c client) endThenRead(t *testing.T, launcher string, launcherKey *ecdsa.PrivateKey, enrollment string, key *ecdsa.PrivateKey) answer {
-	t.Helper()
-	if ended := c.asLauncher(t, launcher, launcherKey, http.MethodDelete, "/v1/enrollments/"+enrollment, ""); ended.status != http.StatusNoContent {
+	if ended := c.asLauncher(t, id, launcherKey, http.MethodDelete, "/v1/enrollments/"+enrollment, ""); ended.status != http.StatusNoContent {
 		t.Errorf("ending the enrollment answered %s, want 204", ended.said())
 	}
-	return c.asEnrolled(t, enrollment, key, http.MethodGet, "/v1/enrollments/self", "")
+	for name, row := range map[string]struct{ method, path, want string }{
+		"a renewal of an enrollment that ended": {http.MethodPost, "/v1/enrollments/" + enrollment + "/renew", "401 ENROLLMENT_NOT_LIVE"},
+		"a read of an enrollment that ended":    {http.MethodGet, "/v1/enrollments/self", "401 PROOF_INVALID"},
+	} {
+		// The helper enrolls again only where the words say "not live".
+		if got := c.asEnrolled(t, enrollment, podKey, row.method, row.path, ""); got.said() != row.want || !strings.Contains(got.text("error"), "not live") {
+			t.Errorf("%s was answered %s %q, want %s and that it is not live", name, got.said(), got.text("error"), row.want)
+		}
+	}
 }
 
 func TestAProofIsTakenOnce(t *testing.T) {

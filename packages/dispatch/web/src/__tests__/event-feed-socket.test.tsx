@@ -1,4 +1,10 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import type {
+  AuthenticatedUser,
+  DispatchEvent,
+  LegionIssueResponse,
+  LiveServerFrame,
+} from "@legion/contracts";
 import {
   focusManager,
   QueryClient,
@@ -16,10 +22,9 @@ import {
   within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
-
 import { checkInThreadsKey, issueCheckInQuery, threadRemindersQuery } from "../api/check-ins";
 import { api } from "../api/client";
-import { credentialPendingQuery, credentialWaitingCountQuery } from "../api/credential-pending";
+import { credentialPendingQuery } from "../api/credential-pending";
 import { doneIssuesKey } from "../api/done-issues";
 import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { legionIssueQuery } from "../api/legion-issue";
@@ -29,12 +34,6 @@ import * as queryClientModule from "../api/query-client";
 import { DispatchQueryClient } from "../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS } from "../api/query-refresh";
 import { issueReferenceCountsQuery } from "../api/reference-reads";
-import type {
-  AuthenticatedUser,
-  DispatchEvent,
-  LegionIssueResponse,
-  LiveServerFrame,
-} from "../api/types";
 import planningBody from "../features/dashboard/fixtures/legion-issue/planning.json";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { referencesOfKindQuery, referencesQuery } from "../features/refs/reference-queries";
@@ -53,6 +52,7 @@ import {
   RESTART_RECONNECT_MS,
   snapshotFrame,
 } from "./live-socket-harness";
+import { asInboxAnswers } from "./network";
 
 let sockets: FakeLiveSockets;
 const clients: QueryClient[] = [];
@@ -687,6 +687,19 @@ for (const [branch, event] of [
   });
 }
 
+test("a milestone record refreshes its issue without changing the issue log or offering Reload", async () => {
+  const event = {
+    type: "milestone.recorded",
+    notify: false,
+    payload: { issue: "CORE-1", id: "first-eval", removed: false },
+  };
+  expect(await deliverToFeed(event)).toEqual({
+    logKept: true,
+    refreshed: [["issue", "CORE-1"]],
+    reload: false,
+  });
+});
+
 test("an unknown type a complete replay delivers refreshes only the reads its ids name", async () => {
   const event = { type: "future.event", issue_key: "CORE-1", project: "CORE", payload: {} };
   expect(await deliverToFeed(event, { completeReplay: true })).toEqual({
@@ -794,38 +807,29 @@ test("repeated gaps cost one refresh plus a trailing one", async () => {
   }
 });
 
-test("after a gap a credential count held null is asked again, and a list held null that nothing draws is left to its next reader", async () => {
+test("the credential list held null is asked again after a gap", async () => {
   jest.useFakeTimers();
   const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
-  const getCredentialWaitingCount = spyOn(api, "getCredentialWaitingCount").mockResolvedValue(null);
   const queryClient = newClient();
-  const list = credentialPendingQuery();
-  const count = credentialWaitingCountQuery();
   let hook: { unmount: () => void } | undefined;
   try {
-    await queryClient.prefetchInfiniteQuery(list);
-    await queryClient.prefetchQuery(count);
-    expect(queryClient.getQueryData(list.queryKey)?.pages).toEqual([null]);
-    expect(queryClient.getQueryData(count.queryKey)).toBeNull();
+    await queryClient.prefetchQuery(credentialPendingQuery());
+    expect(queryClient.getQueryData(credentialPendingQuery().queryKey)).toBeNull();
     hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
     openFeed();
 
     rotate();
     await advance(150);
-    expect(getCredentialWaitingCount).toHaveBeenCalledTimes(1);
-    expect(queryClient.getQueryData(list.queryKey)?.pages).toEqual([null]);
+    expect(getCredentialPending).toHaveBeenCalledTimes(1);
 
     const before = sockets.sockets.length;
     act(() => sockets.latest().restart());
     await waitFor(() => expect(sockets.sockets).toHaveLength(before + 1));
     openFeed("0", true);
-    await waitFor(() => expect(getCredentialWaitingCount).toHaveBeenCalledTimes(2));
-    expect(getCredentialPending).toHaveBeenCalledTimes(1);
-    expect(queryClient.getQueryState(list.queryKey)).toBeUndefined();
+    await waitFor(() => expect(getCredentialPending).toHaveBeenCalledTimes(2));
   } finally {
     hook?.unmount();
     getCredentialPending.mockRestore();
-    getCredentialWaitingCount.mockRestore();
     realClock();
   }
 });
@@ -1148,6 +1152,278 @@ test("a child's status move refreshes its parent's detail and no other issue's",
   }
 });
 
+test("a child's status move reads again each open timeline that lists its issue as a child, and no other", async () => {
+  jest.useFakeTimers();
+  const queryClient = newClient();
+  const reads: Record<string, number> = { "OTHER-1": 0, "ROOT-1": 0 };
+  const unsubscribes = Object.keys(reads).map((key) =>
+    new QueryObserver(queryClient, {
+      queryFn: async () => {
+        reads[key] += 1;
+        return { child_issues: [{ key: key === "ROOT-1" ? "CORE-1" : "CORE-9" }] };
+      },
+      queryKey: ["issue", key, "timeline"],
+    }).subscribe(() => {})
+  );
+  let hook: { unmount: () => void } | undefined;
+
+  try {
+    await waitFor(() => expect(reads).toEqual({ "OTHER-1": 1, "ROOT-1": 1 }));
+    await advance(1_200);
+    hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
+    const { socket, sub } = openFeed();
+    receive(
+      socket,
+      eventFrame(sub, {
+        actor: { id: "s", kind: "session" },
+        created_at: "2026-01-01T00:00:00Z",
+        id: 1,
+        issue_key: "CORE-1",
+        notify: false,
+        payload: { child_key: "CORE-2", from: "todo", to: "in_progress" },
+        project: "CORE",
+        seq: 4,
+        type: "child.status",
+      } as unknown as DispatchEvent)
+    );
+    await waitFor(() => expect(reads["ROOT-1"]).toBe(2));
+    await advance(1_200);
+    expect(reads).toEqual({ "OTHER-1": 1, "ROOT-1": 2 });
+  } finally {
+    realClock();
+    hook?.unmount();
+    for (const unsubscribe of unsubscribes) {
+      unsubscribe();
+    }
+  }
+});
+
+function stepRecorded(id: number): DispatchEvent {
+  return {
+    actor: { id: "legion", kind: "session" },
+    created_at: "2026-09-23T00:00:00Z",
+    id,
+    issue_key: null,
+    notify: false,
+    payload: { changed: ["ended_at"], id: `run-${id}`, issue: "CORE-1" },
+    project: "",
+    seq: 0,
+    type: "step.recorded",
+  } as unknown as DispatchEvent;
+}
+
+test("ten run records in one second on an open timeline read it twice, not ten times", async () => {
+  jest.useFakeTimers();
+  const queryClient = newClient();
+  let reads = 0;
+  const unsubscribe = new QueryObserver(queryClient, {
+    queryFn: async () => {
+      reads += 1;
+      return { reads };
+    },
+    queryKey: ["issue", "CORE-1", "timeline"],
+  }).subscribe(() => {});
+  let hook: { unmount: () => void } | undefined;
+
+  try {
+    await waitFor(() => expect(reads).toBe(1));
+    await advance(1_200);
+    hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
+    const { socket, sub } = openFeed();
+    for (let index = 1; index <= 10; index += 1) {
+      receive(socket, eventFrame(sub, stepRecorded(index)));
+      await advance(100);
+    }
+    await advance(2_000);
+    expect(reads).toBe(3);
+  } finally {
+    realClock();
+    hook?.unmount();
+    unsubscribe();
+  }
+});
+
+function underTimeline(
+  type: DispatchEvent["type"],
+  payload: Record<string, unknown>,
+  extra: Partial<DispatchEvent> = {}
+): DispatchEvent {
+  return {
+    actor: { id: "legion", kind: "session" },
+    created_at: "2026-09-23T00:00:00Z",
+    id: 7,
+    issue_key: "CORE-1",
+    notify: false,
+    payload,
+    project: "CORE",
+    seq: 7,
+    type,
+    ...extra,
+  } as unknown as DispatchEvent;
+}
+
+async function timelineReadsAfter(events: readonly DispatchEvent[]) {
+  jest.useFakeTimers();
+  const queryClient = newClient();
+  const reads: Record<string, number> = { "CORE-1": 0, "OTHER-1": 0, "ROOT-1": 0 };
+  const listed: Record<string, readonly string[]> = {
+    "CORE-1": [],
+    "OTHER-1": ["CORE-9"],
+    "ROOT-1": ["CORE-5", "CORE-1"],
+  };
+  const unsubscribes = Object.keys(reads).map((key) =>
+    new QueryObserver(queryClient, {
+      queryFn: async () => {
+        reads[key] = (reads[key] ?? 0) + 1;
+        return { child_issues: (listed[key] ?? []).map((child) => ({ key: child })) };
+      },
+      queryKey: ["issue", key, "timeline"],
+    }).subscribe(() => {})
+  );
+  let hook: { unmount: () => void } | undefined;
+  try {
+    await waitFor(() => expect(reads).toEqual({ "CORE-1": 1, "OTHER-1": 1, "ROOT-1": 1 }));
+    await advance(1_200);
+    hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
+    const { socket, sub } = openFeed();
+    for (const event of events) {
+      receive(socket, eventFrame(sub, event));
+      await advance(100);
+    }
+    await advance(2_400);
+    return { ...reads };
+  } finally {
+    realClock();
+    hook?.unmount();
+    for (const unsubscribe of unsubscribes) unsubscribe();
+  }
+}
+
+test("a run, a plan, a title or status change, a close or a document change of an issue reads again each open timeline that lists it at any depth, and no other", async () => {
+  const cases: [string, DispatchEvent][] = [
+    [
+      "run",
+      underTimeline(
+        "step.recorded",
+        { changed: ["ended_at"], id: "run-1", issue: "CORE-1" },
+        { issue_key: null, project: "" }
+      ),
+    ],
+    ["plan", underTimeline("plan.recorded", { issue: "CORE-1" }, { issue_key: null })],
+    [
+      "title",
+      underTimeline("issue.updated", {
+        ancestors: ["ROOT-1"],
+        changed: ["title"],
+        key: "CORE-1",
+        title: "New",
+      }),
+    ],
+    [
+      "status",
+      underTimeline("issue.updated", { ancestors: ["ROOT-1"], changed: ["status"], key: "CORE-1" }),
+    ],
+    [
+      "close",
+      underTimeline("issue.closed", { ancestors: ["ROOT-1"], changed: ["status"], key: "CORE-1" }),
+    ],
+    [
+      "document",
+      underTimeline(
+        "artifact.version",
+        {
+          artifact_id: "plan-doc",
+          name: "plan.md",
+          version: {
+            authors: [{ id: "legion", kind: "session" }],
+            created_at: "2026-09-23T00:00:00Z",
+            named: false,
+            number: 2,
+            summary: null,
+          },
+        },
+        { artifact_id: "plan-doc" } as Partial<DispatchEvent>
+      ),
+    ],
+  ];
+  const seen: Record<string, Record<string, number>> = {};
+  for (const [name, event] of cases) seen[name] = await timelineReadsAfter([event]);
+  expect(seen).toEqual(
+    Object.fromEntries(cases.map(([name]) => [name, { "CORE-1": 2, "OTHER-1": 1, "ROOT-1": 2 }]))
+  );
+  expect(
+    await timelineReadsAfter([
+      underTimeline("issue.updated", {
+        ancestors: ["ROOT-1"],
+        changed: ["priority"],
+        key: "CORE-1",
+      }),
+    ])
+  ).toMatchObject({ "OTHER-1": 1, "ROOT-1": 1 });
+});
+
+test("ten run records of an issue in one second read the timeline above it at most three times, as its own timeline", async () => {
+  const runs = Array.from({ length: 10 }, (_, index) =>
+    underTimeline(
+      "step.recorded",
+      { changed: ["ended_at"], id: `run-${index}`, issue: "CORE-1" },
+      { id: index + 1, issue_key: null, project: "", seq: 0 }
+    )
+  );
+  const reads = await timelineReadsAfter(runs);
+  expect(reads["ROOT-1"]).toBeLessThanOrEqual(3);
+  expect(reads["ROOT-1"]).toBeGreaterThan(1);
+  expect(reads["OTHER-1"]).toBe(1);
+});
+
+test("a change of a task's GitHub readiness reads the issue's own timeline again, where a first review that approves clears the waiting mark", async () => {
+  expect(
+    await timelineReadsAfter([
+      underTimeline("workflow.task.github_readiness.changed", {
+        head: "abc",
+        number: 7,
+        repository: "owner/name",
+      }),
+    ])
+  ).toMatchObject({ "CORE-1": 2, "OTHER-1": 1 });
+});
+
+test("a native run's end and its result read again each open timeline that lists its issue, a stop by a repository correction reads every timeline, and a handoff reads none above it", async () => {
+  const cases: [string, DispatchEvent][] = [
+    ["end", underTimeline("workflow.task.changed", { task: "work" })],
+    ["result", underTimeline("workflow.report.accepted", { receipt: "receipt-1", run: "run-1" })],
+  ];
+  const seen: Record<string, Record<string, number>> = {};
+  for (const [name, event] of cases) seen[name] = await timelineReadsAfter([event]);
+  expect(seen).toEqual(
+    Object.fromEntries(cases.map(([name]) => [name, { "CORE-1": 2, "OTHER-1": 1, "ROOT-1": 2 }]))
+  );
+  expect(
+    await timelineReadsAfter([
+      underTimeline("issue.updated", { ancestors: ["ROOT-1"], changed: ["repo"], key: "CORE-1" }),
+    ])
+  ).toEqual({ "CORE-1": 2, "OTHER-1": 2, "ROOT-1": 2 });
+  expect(
+    await timelineReadsAfter([
+      underTimeline("handoff.recorded", { handoff_id: "handoff-1", phase: "test", version: 1 }),
+    ])
+  ).toEqual({ "CORE-1": 2, "OTHER-1": 1, "ROOT-1": 1 });
+});
+
+test("ten native run changes of an issue in one second read the timeline above it at most three times", async () => {
+  const changes = Array.from({ length: 10 }, (_, index) =>
+    underTimeline(
+      "workflow.task.changed",
+      { task: `work-${index}` },
+      { id: index + 1, seq: index + 1 }
+    )
+  );
+  const reads = await timelineReadsAfter(changes);
+  expect(reads["ROOT-1"]).toBeLessThanOrEqual(3);
+  expect(reads["ROOT-1"]).toBeGreaterThan(1);
+  expect(reads["OTHER-1"]).toBe(1);
+});
+
 test("a steady event trickle on a slow first load gives that load and one more after it settles", async () => {
   jest.useFakeTimers();
   const queryClient = newClient({ staleTime: 30_000 }, DispatchQueryClient);
@@ -1358,7 +1634,7 @@ test("returning to an aged Inbox reads rows whose project access changed while h
     changeFocus(true);
     await advance(500);
     expect(read).toHaveBeenCalledTimes(1);
-    expect(observer.getCurrentResult().data).toEqual([row]);
+    expect(observer.getCurrentResult().data).toEqual(asInboxAnswers([row]));
   } finally {
     stop();
     read.mockRestore();
@@ -1428,7 +1704,7 @@ test("an event during the Inbox GET gets one trailing read after the quiet windo
     expect(observer.getCurrentResult().data).toEqual([]);
     await advance(100);
     expect(read).toHaveBeenCalledTimes(2);
-    expect(observer.getCurrentResult().data).toEqual([row]);
+    expect(observer.getCurrentResult().data).toEqual(asInboxAnswers([row]));
     await advance(MIN_REFETCH_INTERVAL_MS * 2);
     expect(read).toHaveBeenCalledTimes(2);
   } finally {

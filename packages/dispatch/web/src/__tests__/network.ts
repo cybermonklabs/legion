@@ -6,6 +6,7 @@ import { XMLHttpRequestInterceptor } from "@mswjs/interceptors/XMLHttpRequest/we
 import { http, type RequestHandler } from "msw";
 import { defineNetwork, InterceptorSource } from "msw/experimental";
 import { ApiError, api, type MyInboxRead } from "../api/client";
+import { rowLabelsOf } from "../api/inbox-one-read";
 import type { ReadMember } from "../features/refs/reference-reads-together";
 import { prioritiesAnswer } from "./priorities-answer";
 import { TEST_ORIGIN } from "./register-dom";
@@ -46,10 +47,10 @@ const shellHandlers: RequestHandler[] = [
     Response.json({ code: "ADMIN_REQUIRED", error: "Administrator required" }, { status: 403 })
   ),
   http.get("/api/v1/agents", () => Response.json([])),
-  http.get("/api/v1/agents/states", () =>
+  http.get("/api/v2/agents/states", () =>
     Response.json({ items: [], limit: 100, offset: 0, total: 0 })
   ),
-  http.get("/api/v1/agents/pods", () =>
+  http.get("/api/v2/agents/pods", () =>
     Response.json({ items: [], limit: 100, offset: 0, total: 0 })
   ),
   http.get("/api/v1/projects", () => Response.json([])),
@@ -60,12 +61,9 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/me/agreements", () =>
     Response.json({ rows: [], total: 0, limit: 200, offset: 0 })
   ),
-  http.get("/api/v2/me/credential-requests", ({ request }) => {
-    const counts = new URL(request.url).searchParams.get("limit") === "0";
-    return Response.json({ items: [], next: null, total: counts ? 0 : null });
-  }),
+  http.get("/api/v1/credential-requests", () => Response.json({ pending: [] })),
   http.get("/api/v1/projects/:key/asks/waiting-count", () => Response.json({ count: 0 })),
-  http.get("/api/v1/me/asks/by-session", () => Response.json({ sessions: [] })),
+  http.get("/api/v2/me/asks/by-session", () => Response.json({ sessions: [] })),
   http.get("/api/v1/me/agents/state", () => Response.json({})),
   http.get("/api/v2/issues/:key", ({ request, params }) => {
     const url = new URL(request.url);
@@ -222,6 +220,10 @@ function sendReads(reads: readonly string[]) {
 
 api.getReferenceReads = sendReads;
 
+export function asInboxAnswers<Row extends object>(rows: readonly Row[]): Row[] {
+  return rows.map((row) => ({ ...row, labels: [...(rowLabelsOf(row) ?? [])] }));
+}
+
 export async function answerMyInbox(
   query: Parameters<typeof api.getMyInbox>[0] = {},
   asksWaiting = 0
@@ -249,6 +251,7 @@ export async function answerMyInbox(
         ask: ask as unknown as MeInboxEntry["ask"],
         at: ask.created_at,
         kind: "ask",
+        labels: [...(rowLabelsOf(ask) ?? [])],
         type: ask.kind === "approval" ? "approval" : ask.block_id == null ? "question" : "decision",
       })
     ),
@@ -256,6 +259,7 @@ export async function answerMyInbox(
       (thread): MeInboxEntry => ({
         at: threads.as_of,
         kind: "thread",
+        labels: [...(rowLabelsOf(thread) ?? [])],
         thread: thread as unknown as MeInboxEntry["thread"],
         type: "thread",
       })

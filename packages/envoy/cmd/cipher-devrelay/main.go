@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/ciphercontrol"
 	"github.com/sjawhar/envoy/cipherwire"
-	"github.com/sjawhar/envoy/internal/redirects"
 )
 
 const exitUsageError = 2
@@ -106,7 +106,7 @@ func (c *commonFlags) client() (*ciphercontrol.Approver, error) {
 		return nil, fmt.Errorf("the account token file %s is empty", c.tokenFile)
 	}
 	return ciphercontrol.NewApprover(c.broker.Raw(), func() (string, error) { return token, nil },
-		redirects.Refused(&http.Client{Timeout: 30 * time.Second})), nil
+		&http.Client{Timeout: 30 * time.Second}), nil
 }
 
 // failure says why a call failed and prints no credential of the broker's address, which the
@@ -116,7 +116,10 @@ func (c *commonFlags) failure(err error) error {
 	if !ok {
 		return c.broker.Error(err)
 	}
-	return fmt.Errorf("%s (HTTP %d)", c.broker.Words(refused.Refusal.Code+": "+refused.Refusal.Error), refused.Status)
+	// A proxy's refusal can have words and no code, and Refusal is then empty.
+	var said struct{ Code, Error string }
+	_ = json.Unmarshal(refused.Body, &said)
+	return fmt.Errorf("%s (HTTP %d)", c.broker.Words(said.Code+": "+said.Error), refused.Status)
 }
 
 func writeVerbatim(w io.Writer, raw []byte) {

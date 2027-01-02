@@ -31,7 +31,7 @@ import { asUser } from "./users";
 
 const bob = { actor: { id: "bob", kind: "session" as const }, as: "agent" as const };
 
-const TIMED_POLLS: readonly string[] = ["/api/v2/me/credential-requests", "/api/v1/agents/states"];
+const TIMED_POLLS: readonly string[] = ["/api/v1/credential-requests", "/api/v2/agents/states"];
 
 const POLL_INTERVALS_MS: readonly number[] = [CREDENTIAL_POLL_INTERVAL_MS, AGENT_REGISTRY_POLL_MS];
 
@@ -272,7 +272,7 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
     await eventBarrier(page, traffic, source.key, source.title);
     await drainRefreshWindow(page, traffic);
     expect(
-      traffic.gets.filter((get) => get.startsWith("/api/v1/agents/known")),
+      traffic.gets.filter((get) => get.startsWith("/api/v2/known-sessions")),
       "batched session reads at the mount"
     ).toHaveLength(1);
     traffic.reset();
@@ -376,10 +376,12 @@ test("first load: a page citing 50 issues reads one summary per citation and one
       targets.map(({ key }) => `/api/v1/issues/${key}/summary`).sort()
     );
     const checkInRead = `/api/v2/issues/${source.key}?include=check_in&exclude=artifacts`;
-    const checkInReads = firstLoad.filter((get) => get === checkInRead);
-    expect(checkInReads, "check-in reads of the open issue").toEqual([checkInRead]);
+    const issueDetailReads = firstLoad.filter((get) =>
+      /^\/api\/v2\/issues\/[^/?]+(?:\?|$)/.test(get)
+    );
+    expect(issueDetailReads, "v2 issue-detail reads at the first load").toEqual([checkInRead]);
     expect(
-      firstLoad.length - checkInReads.length,
+      firstLoad.length - issueDetailReads.length,
       `GETs at the first load, by path:\n${byPath(firstLoad)}`
     ).toBe(FIRST_LOAD_GETS_BEFORE_CHECK_INS);
   } finally {

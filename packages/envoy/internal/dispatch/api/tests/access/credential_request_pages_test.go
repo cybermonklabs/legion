@@ -17,10 +17,10 @@ import (
 
 	"github.com/sjawhar/envoy/cipherfake"
 	"github.com/sjawhar/envoy/cipherwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/brokercall"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -40,7 +40,6 @@ func (page myCredentialRequests) ids() []string {
 	return ids
 }
 
-// pendingRequests is one request of approver's for each state, newest first.
 func pendingRequests(approver string, states ...string) []cipherfake.PendingRow {
 	made := time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC)
 	rows := make([]cipherfake.PendingRow, 0, len(states))
@@ -52,7 +51,6 @@ func pendingRequests(approver string, states ...string) []cipherfake.PendingRow 
 	return rows
 }
 
-// countedBroker is a broker with the calls that it was sent.
 type countedBroker struct {
 	*cipherfake.Broker
 	mu   sync.Mutex
@@ -66,7 +64,6 @@ func (b *countedBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b.Broker.ServeHTTP(w, r)
 }
 
-// calls is the calls since it was last asked.
 func (b *countedBroker) calls() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -98,7 +95,6 @@ func readMyCredentialRequests(t *testing.T, handler http.Handler, target, login 
 	return apitest.DecodeBody[myCredentialRequests](t, response)
 }
 
-// walkMyCredentialRequests follows next from the first page that query asks for to the last one.
 func walkMyCredentialRequests(t *testing.T, broker *countedBroker, handler http.Handler, query, login string) [][]string {
 	t.Helper()
 	asked, err := url.ParseQuery(query)
@@ -189,7 +185,7 @@ func TestAPageTokenThatNoPageAnsweredIsRefused(t *testing.T) {
 		target := myCredentialRequestsPath + "?page_token=" + token
 		refused := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 		apitest.RequireRefused(t, refused, http.StatusBadRequest, apicode.PageTokenInvalid.Name())
-		require.Equal(t, access.BrokerFixedMessagesForTest[apicode.PageTokenInvalid], apitest.DecodeBody[apitest.RefusalAnswer](t, refused).Error)
+		require.Equal(t, brokercall.FixedMessages[apicode.PageTokenInvalid], apitest.DecodeBody[apitest.RefusalAnswer](t, refused).Error)
 		require.Equal(t, calls, broker.calls(), "page_token=%q", token)
 	}
 }
@@ -198,11 +194,9 @@ func TestAMisspeltPageOfMyCredentialRequestsReachesNoBroker(t *testing.T) {
 	t.Parallel()
 	broker, handler := credentialRequestRig(t)
 	broker.calls()
-	for query, code := range map[string]apicode.Code{
-		"limit=201": apicode.InvalidLimit, "limit=-1": apicode.InvalidLimit,
-		"state=approved": apicode.InvalidQuery, "sort=record_id": apicode.InvalidQuery,
-	} {
-		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, myCredentialRequestsPath+"?"+query, nil, "alice"), http.StatusBadRequest, code.Name())
+	for _, query := range []string{"limit=201", "limit=-1", "state=approved", "sort=record_id"} {
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, myCredentialRequestsPath+"?"+query, nil, "alice"),
+			http.StatusBadRequest, apicode.InvalidInput.Name())
 	}
 	require.Empty(t, broker.calls())
 }
@@ -221,18 +215,45 @@ func TestMyCredentialRequestsAreAskedForInTheCallersCanonicalLogin(t *testing.T)
 	}
 }
 
-// A broker from before pages answers every read with the whole list.
+func TestAMemberThatTheBrokerAddsReachesNoCaller(t *testing.T) {
+	t.Parallel()
+	handler := credentialRequestHandler(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"pending": [{"record_id": "r1", "state": "pending", "requested_at": "2026-12-01T12:00:00Z", "added": "private"}], "added": "private"}`))
+	}))
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, myCredentialRequestsPath, nil, "alice")
+	page := apitest.DecodeBody[myCredentialRequests](t, apitest.WantStatus(t, "the list", listed, http.StatusOK))
+	require.Equal(t, []string{"r1"}, page.ids())
+	require.NotContains(t, listed.Body.String(), "added")
+}
+
+// A release of the broker from before the pages ignores a page's limit and its order, and has no count.
 func TestABrokerThatKnowsNoPagesAnswersItsWholeList(t *testing.T) {
 	t.Parallel()
 	fake := cipherfake.New()
-	fake.SetPending(pendingRequests("alice", "pending", "pending", "pending")...)
+	fake.SetPending(pendingRequests("alice", "pending", "expired", "pending")...)
 	handler := credentialRequestHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/pending/count" {
+			http.NotFound(w, r)
+			return
+		}
 		query := r.URL.Query()
 		query.Del("limit")
+		query.Del("sort")
 		r.URL.RawQuery = query.Encode()
 		fake.ServeHTTP(w, r)
 	}))
-	page := readMyCredentialRequests(t, handler, myCredentialRequestsPath+"?limit=2", "alice")
-	require.Len(t, page.Items, 3)
-	require.Nil(t, page.Next)
+	for query, want := range map[string][]string{
+		"limit=2":                   {"alice-0", "alice-1", "alice-2"},
+		"limit=2&sort=requested_at": {"alice-2", "alice-1", "alice-0"},
+		"limit=2&state=pending":     {"alice-0", "alice-2"},
+	} {
+		page := readMyCredentialRequests(t, handler, myCredentialRequestsPath+"?"+query, "alice")
+		require.Equal(t, want, page.ids(), query)
+		require.Nil(t, page.Next, query)
+	}
+	for query, want := range map[string]int{"limit=0": 3, "limit=0&state=pending": 2, "limit=0&state=expired": 1} {
+		page := readMyCredentialRequests(t, handler, myCredentialRequestsPath+"?"+query, "alice")
+		require.Equal(t, &want, page.Total, query)
+		require.Empty(t, page.Items, query)
+	}
 }

@@ -1,16 +1,12 @@
 import { type CDPSession, expect, type Page } from "@playwright/test";
 
 export const AGENTS = "/api/v1/agents";
-export const STATES = "/api/v1/agents/states";
+export const STATES = "/api/v2/agents/states";
 export const INBOX = "/api/v2/me/inbox";
-export const CREDENTIALS = "/api/v2/me/credential-requests";
-export const CREDENTIAL_COUNT = "/api/v2/me/credential-requests?state=pending&limit=0";
+export const CREDENTIALS = "/api/v1/credential-requests";
 export const INBOX_COUNT = "/api/v2/me/inbox?shape=counts";
 
 export function routeOf(url: URL): string {
-  if (url.pathname === CREDENTIALS && url.searchParams.has("state")) {
-    return `${CREDENTIALS}${url.search}`;
-  }
   const shape = url.searchParams.get("shape");
   return shape === null ? url.pathname : `${url.pathname}?shape=${shape}`;
 }

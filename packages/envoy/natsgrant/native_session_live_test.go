@@ -90,13 +90,27 @@ func TestANativeSessionReachesItsOwnSubjectsAloneOnAServer(t *testing.T) {
 		"agentstream.ses_a.frames", "agentstream.ses_b.control",
 		"envoy.acp.ses_b.open", "envoy.acp.ses_b.down.*", "envoy.acp.ses_a.up.*",
 	}
+	requireReach(t, grant, reach{
+		own: own, calls: ownCalls, publishes: ownPublishes, subscribes: ownSubscribes,
+		foreignPublishes: foreignPublishes, foreignSubscribes: foreignSubscribes,
+	})
+}
+
+type reach struct {
+	own                                 string
+	calls, publishes, subscribes        []string
+	foreignPublishes, foreignSubscribes []string
+}
+
+func requireReach(t *testing.T, grant natsgrant.Permissions, r reach) {
+	t.Helper()
 	for _, row := range []struct {
 		name               string
 		publish, subscribe []string
 		reaches            bool
 	}{
 		{"as granted", grant.Publish, grant.Subscribe, false},
-		{"control: a wider grant", slices.Concat(grant.Publish, foreignPublishes), slices.Concat(grant.Subscribe, foreignSubscribes), true},
+		{"control: a wider grant", slices.Concat(grant.Publish, r.foreignPublishes), slices.Concat(grant.Subscribe, r.foreignSubscribes), true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			sessionSeed, sessionKey := testnats.User(t)
@@ -107,26 +121,26 @@ func TestANativeSessionReachesItsOwnSubjectsAloneOnAServer(t *testing.T) {
 			), nil, false)
 			session, _ := grantedConnection(t, uri, sessionSeed)
 			service, _ := grantedConnection(t, uri, serviceSeed)
-			for _, subject := range ownPublishes {
+			for _, subject := range r.publishes {
 				require.True(t, arrives(t, session, service, subject), subject)
 			}
-			for _, subject := range foreignPublishes {
+			for _, subject := range r.foreignPublishes {
 				require.Equal(t, row.reaches, arrives(t, session, service, subject), subject)
 			}
-			for _, pattern := range ownSubscribes {
+			for _, pattern := range r.subscribes {
 				require.True(t, hears(t, session, service, pattern), pattern)
 			}
-			for _, pattern := range foreignSubscribes {
+			for _, pattern := range r.foreignSubscribes {
 				require.Equal(t, row.reaches, hears(t, session, service, pattern), pattern)
 			}
 
-			answers, err := session.SubscribeSync("_INBOX_envoy" + own + ".catchup.>")
+			answers, err := session.SubscribeSync("_INBOX_envoy" + r.own + ".catchup.>")
 			require.NoError(t, err)
 			_, err = service.Subscribe("envoy.catchup.v1.*.session.*.*", func(msg *natsgo.Msg) { _ = msg.Respond([]byte("answer to " + msg.Subject)) })
 			require.NoError(t, err)
 			require.NoError(t, service.FlushWithContext(testnats.Context(t)))
-			for _, call := range ownCalls {
-				require.NoError(t, session.PublishRequest(call, "_INBOX_envoy"+own+".catchup.1", nil))
+			for _, call := range r.calls {
+				require.NoError(t, session.PublishRequest(call, "_INBOX_envoy"+r.own+".catchup.1", nil))
 				require.Equal(t, "answer to "+call, string(nextMsg(t, answers, "the answer to "+call).Data))
 			}
 		})

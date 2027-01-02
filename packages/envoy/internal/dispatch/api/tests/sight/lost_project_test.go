@@ -15,11 +15,11 @@ import (
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -141,11 +141,15 @@ type gateWalk struct {
 
 func newGateWalk(t *testing.T, version core.ApiVersionForTest) *gateWalk {
 	t.Helper()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-	walk := &gateWalk{rig: rig, table: append(api.ServerRoutesForTest(rig.Served), testserver.MadeUpRoutes()...)}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	walk := &gateWalk{rig: rig, table: append(testserver.ServedRoutes(rig.Served), testserver.MadeUpRoutes()...)}
+	visits := apptest.VisitsOfEntries(t, false, func(route core.ApiRouteForTest) bool { return route.Version == version })
 	for _, route := range core.RoutesAndEntries(walk.table) {
 		switch route.Version {
 		case version:
+			if !testserver.MadeUp(route) {
+				visits.Add(route)
+			}
 			walk.routes = append(walk.routes, route)
 		case core.ApiV1, core.ApiV2:
 		default:

@@ -1,35 +1,15 @@
+import type { RecordResponse } from "@legion/contracts";
 import { test } from "@playwright/test";
-
 import type {
-  ApproverGrantResp,
-  CredentialPendingRow,
-  LauncherCredentialResp,
-  PersonSignInResp,
-  RecordResponse,
-} from "../web/src/api/types";
+  FakeDecision,
+  FakeGrant,
+  FakeLauncherCredential,
+  FakeMachineLogin,
+  FakePendingRequest,
+  FakeSignIn,
+} from "./fake-broker";
 import { usesFakeBroker } from "./harness-broker";
 import { harnessPorts } from "./harness-ports";
-
-export type FakePendingRequest = CredentialPendingRow & { readonly approver: string };
-
-export interface FakeMachineLogin {
-  readonly code: string;
-  readonly record: RecordResponse;
-  readonly signInId?: string;
-}
-
-export type FakeSignIn = PersonSignInResp & { readonly person: string };
-
-export type FakeGrant = ApproverGrantResp & { readonly listedFor: string };
-
-export type FakeLauncherCredential = LauncherCredentialResp & { readonly listedFor: string };
-
-interface FakeDecision {
-  readonly action: "approve" | "deny";
-  readonly browserHeader: string | null;
-  readonly recordId: string;
-  readonly scopes: readonly string[] | null;
-}
 
 async function fixtureRequest(path: string, body?: unknown): Promise<Response> {
   const response = await fetch(

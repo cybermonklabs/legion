@@ -15,7 +15,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -23,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/brokercall"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -41,7 +42,7 @@ type fixedMessageTable struct {
 
 func fixedMessageTables() []fixedMessageTable {
 	return []fixedMessageTable{
-		{brokerFixedRows, access.BrokerFixedMessagesForTest, brokerFixedWords, brokerFixedVariants, brokerFixedAnswer},
+		{brokerFixedRows, brokercall.FixedMessages, brokerFixedWords, brokerFixedVariants, brokerFixedAnswer},
 		{keptUpstreamRows, access.UpstreamRefusalMessagesForTest, keptUpstreamWords, nil, keptUpstreamAnswer},
 	}
 }
@@ -59,10 +60,6 @@ type fixedMessageCase struct {
 	variant string
 	want    string
 	name    string
-}
-
-func fixedMessageRoutes() []core.ApiRouteForTest {
-	return core.RoutesAndEntries(api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{})))
 }
 
 func fixedMessageCodeName(code apicode.Code) string { return cmp.Or(code.Name(), code.V1Name()) }
@@ -97,14 +94,14 @@ func declaresCode(route core.ApiRouteForTest, code apicode.Code) bool {
 	return slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code == code })
 }
 
-func brokerAnswerOf(call access.BrokerCallForTest, code apicode.Code) (status int, name string, declared bool) {
+func brokerAnswerOf(call brokercall.Call, code apicode.Code) (status int, name string, declared bool) {
 	if call.Missing.Code == code {
 		return http.StatusNotFound, apicode.NotFound.Name(), true
 	}
 	if slices.ContainsFunc(call.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code == code }) {
-		return code.Status(), access.BrokerNameForTest(code), true
+		return code.Status(), code.Name(), true
 	}
-	for _, account := range access.BrokerAccountRefusalsForTest {
+	for _, account := range brokercall.AccountRefusals {
 		if account.Refusal.Code == code {
 			return account.BrokerStatus, code.Name(), true
 		}
@@ -204,7 +201,7 @@ func TestEachFixedMessageHasARefusalRow(t *testing.T) {
 	if err := json.Unmarshal(data, &rows); err != nil {
 		t.Fatal(err)
 	}
-	routes := fixedMessageRoutes()
+	routes := core.RoutesAndEntries(apptest.Table(false))
 	mismatches, unanswered := fixedMessageCensus(rows, routes, fixedMessageTables())
 	for _, line := range unanswered {
 		t.Log(line)
@@ -254,28 +251,31 @@ type brokerRelayRequest struct {
 	route  string
 	target string
 	body   any
-	call   access.BrokerCallForTest
+	call   brokercall.Call
 }
 
 var brokerRelayRequests = []brokerRelayRequest{
-	{"GET /api/v1/credential-grants", "/api/v1/credential-grants?approver=me", nil, access.BrokerGrantsCallForTest},
-	{"POST /api/v1/credential-grants/{id}/revoke", "/api/v1/credential-grants/" + brokerFixedGrant + "/revoke", nil, access.BrokerRevokeGrantCallForTest},
-	{"GET /api/v1/credential-requests", "/api/v1/credential-requests?approver=me", nil, access.BrokerWholePendingCallForTest},
-	{"POST /api/v1/credential-requests/machine-lookup", "/api/v1/credential-requests/machine-lookup", map[string]any{"code": brokerFixedMachineCode}, access.BrokerLookupCallForTest},
-	{"POST /api/v1/credential-requests/{id}/approve", "/api/v1/credential-requests/" + brokerFixedRecord + "/approve", nil, access.BrokerDecisionCallForTest},
-	{"POST /api/v1/credential-requests/{id}/deny", "/api/v1/credential-requests/" + brokerFixedRecord + "/deny", nil, access.BrokerDecisionCallForTest},
-	{"POST /api/v1/credential-requests/{id}/dismiss", "/api/v1/credential-requests/" + brokerFixedRecord + "/dismiss", nil, access.BrokerDismissalCallForTest},
-	{"GET /api/v2/credential-grants", "/api/v2/credential-grants", nil, access.BrokerGrantsCallForTest},
-	{"DELETE /api/v2/credential-grants/{id}", "/api/v2/credential-grants/" + brokerFixedGrant, nil, access.BrokerRevokeGrantCallForTest},
-	{"GET /api/v2/credential-requests", "/api/v2/credential-requests", nil, access.BrokerWholePendingCallForTest},
-	{"PUT /api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/" + brokerFixedRecord + "/state", map[string]any{"state": "approved"}, access.BrokerDecisionCallForTest},
-	{"PUT /api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/" + brokerFixedRecord + "/state", map[string]any{"state": "dismissed"}, access.BrokerDismissalCallForTest},
-	{"POST /api/v2/machine-login-lookups", "/api/v2/machine-login-lookups", map[string]any{"code": brokerFixedMachineCode}, access.BrokerLookupCallForTest},
-	{"GET /api/v2/machine-logins", "/api/v2/machine-logins", nil, access.BrokerMachineLoginsCallForTest},
-	{"DELETE /api/v2/machine-logins/{id}", "/api/v2/machine-logins/" + brokerFixedLogin, nil, access.BrokerRevokeMachineLoginCallForTest},
-	{"GET /api/v2/me/credential-requests", "/api/v2/me/credential-requests", nil, access.BrokerPendingCallForTest},
-	{"GET /api/v2/me/signins", "/api/v2/me/signins", nil, access.BrokerSignInsCallForTest},
-	{"DELETE /api/v2/me/signins/{id}", "/api/v2/me/signins/" + brokerFixedSignIn, nil, access.BrokerRevokeSignInCallForTest},
+	{"GET /api/v1/credential-grants", "/api/v1/credential-grants?approver=me", nil, brokercall.Grants},
+	{"POST /api/v1/credential-grants/{id}/revoke", "/api/v1/credential-grants/" + brokerFixedGrant + "/revoke", nil, brokercall.RevokeGrant},
+	{"GET /api/v1/credential-requests", "/api/v1/credential-requests?approver=me", nil, brokercall.Pending},
+	{"POST /api/v1/credential-requests/machine-lookup", "/api/v1/credential-requests/machine-lookup", map[string]any{"code": brokerFixedMachineCode}, brokercall.MachineLookup},
+	{"POST /api/v1/credential-requests/{id}/approve", "/api/v1/credential-requests/" + brokerFixedRecord + "/approve", nil, brokercall.Decision},
+	{"POST /api/v1/credential-requests/{id}/deny", "/api/v1/credential-requests/" + brokerFixedRecord + "/deny", nil, brokercall.Decision},
+	{"POST /api/v1/credential-requests/{id}/dismiss", "/api/v1/credential-requests/" + brokerFixedRecord + "/dismiss", nil, brokercall.Dismissal},
+	{"GET /api/v2/credential-grants", "/api/v2/credential-grants", nil, brokercall.Grants},
+	{"DELETE /api/v2/credential-grants/{id}", "/api/v2/credential-grants/" + brokerFixedGrant, nil, brokercall.RevokeGrant},
+	{"GET /api/v2/credential-requests", "/api/v2/credential-requests", nil, brokercall.Pending},
+	{"PUT /api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/" + brokerFixedRecord + "/state", map[string]any{"state": "approved"}, brokercall.Decision},
+	{"PATCH /api/v2/me/credential-requests/{id}", "/api/v2/me/credential-requests/" + brokerFixedRecord, map[string]any{"state": "approved"}, brokercall.Decision},
+	{"PUT /api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/" + brokerFixedRecord + "/state", map[string]any{"state": "dismissed"}, brokercall.Dismissal},
+	{"PATCH /api/v2/me/credential-requests/{id}", "/api/v2/me/credential-requests/" + brokerFixedRecord, map[string]any{"state": "dismissed"}, brokercall.Dismissal},
+	{"POST /api/v2/machine-login-lookups", "/api/v2/machine-login-lookups", map[string]any{"code": brokerFixedMachineCode}, brokercall.MachineLookup},
+	{"GET /api/v2/machine-logins", "/api/v2/machine-logins", nil, brokercall.MachineLogins},
+	{"DELETE /api/v2/machine-logins/{id}", "/api/v2/machine-logins/" + brokerFixedLogin, nil, brokercall.RevokeMachineLogin},
+	{"GET /api/v2/me/credential-requests", "/api/v2/me/credential-requests", nil, brokercall.PendingPage},
+	{"GET /api/v2/me/credential-requests", "/api/v2/me/credential-requests?limit=0", nil, brokercall.PendingCount},
+	{"GET /api/v2/me/signins", "/api/v2/me/signins", nil, brokercall.SignIns},
+	{"DELETE /api/v2/me/signins/{id}", "/api/v2/me/signins/" + brokerFixedSignIn, nil, brokercall.RevokeSignIn},
 }
 
 var brokerFixedWords = map[apicode.Code]string{
@@ -311,7 +311,6 @@ var brokerFixedWords = map[apicode.Code]string{
 	apicode.MemberKindUncheckable:     "whether Dispatch calls alice a restricted member cannot be read: the broker could not ask Dispatch",
 	apicode.NoSuchCode:                "no pending machine login has this code",
 	apicode.NotApprover:               "only the grant's approver or the person its session acts for may revoke it",
-	apicode.PageTokenInvalid:          "after is not the next_after of a page this broker answered",
 	apicode.PersonRequired:            "person is required",
 	apicode.ProjectAccessUnavailable:  "the broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released; ask again once Dispatch answers",
 	apicode.RecordIDInput:             "record ids are lowercase-hex sha256 hashes",
@@ -323,6 +322,7 @@ var brokerFixedWords = map[apicode.Code]string{
 	apicode.ScopeNotConsentable:       `the scope "settings" is not consentable; a Dispatch sign-in may approve only person, p0, issue-create`,
 	apicode.ScopesOnDenial:            "a denial takes no scopes",
 	apicode.ScopesRequired:            "a Dispatch sign-in approval requires scopes",
+	apicode.ServiceEnded:              "the operator has ended the pod or the account of this caller's token",
 	apicode.ServiceLogsInWithToken:    "a service logs in with its own projected Kubernetes ServiceAccount token at POST /v1/launcher-credentials/token, never through a code a person approves",
 	apicode.SigninIDInput:             "sign-in ids are UUIDs",
 	apicode.StateInput:                `state is "pending" or "expired", and is repeated to list both`,
@@ -354,7 +354,7 @@ func brokerRefusalBody(status int, name, words string) string {
 	return "{" + strings.Join(members, ",") + "}\n"
 }
 
-func brokerFixedRequest(routes []core.ApiRouteForTest, version core.ApiVersionForTest, code apicode.Code, call *access.BrokerCallForTest) (brokerRelayRequest, bool) {
+func brokerFixedRequest(routes []core.ApiRouteForTest, version core.ApiVersionForTest, code apicode.Code, call *brokercall.Call) (brokerRelayRequest, bool) {
 	for _, route := range routes {
 		if route.Version != version || !relaysTheBroker(route) || (version == core.ApiV2ForTest && !declaresCode(route, code)) {
 			continue
@@ -381,7 +381,7 @@ func calledRoute(patterns []string, called string) bool {
 
 func apiBrokerFixedMessageRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
-	routes := fixedMessageRoutes()
+	routes := core.RoutesAndEntries(apptest.Table(false))
 	for _, route := range routes {
 		if relaysTheBroker(route) && !slices.ContainsFunc(brokerRelayRequests, func(request brokerRelayRequest) bool { return request.route == route.Method+" "+route.Pattern }) {
 			t.Errorf("brokerRelayRequests holds no request of %s %s, which relays the secrets broker", route.Method, route.Pattern)
@@ -390,10 +390,11 @@ func apiBrokerFixedMessageRows(t *testing.T, rows apiRefusalRows, database *stor
 	broker := apitest.NewRefusingBroker(t)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
 		IdentityTestOptions: testserver.IdentityTestOptions{AgentSecretsURL: broker.Server.URL}, Clock: clocktest.New(refusalFixtureTime), Store: database,
+		Register: apptest.RegisterModules,
 	})
 	table := fixedMessageTables()[0]
 	cases, _ := fixedMessageCases(routes, table)
-	reached := map[apicode.Code]*access.BrokerCallForTest{}
+	reached := map[apicode.Code]*brokercall.Call{}
 	for _, c := range cases {
 		words := table.upstream(c)
 		if words == "" {
@@ -446,8 +447,8 @@ var keptUpstreamWords = map[apicode.Code]string{
 
 func apiKeptUpstreamRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.New(refusalFixtureTime), Store: database})
-	cases, _ := fixedMessageCases(fixedMessageRoutes(), fixedMessageTables()[1])
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.New(refusalFixtureTime), Store: database, Register: apptest.RegisterModules})
+	cases, _ := fixedMessageCases(core.RoutesAndEntries(apptest.Table(false)), fixedMessageTables()[1])
 	for _, c := range cases {
 		words, request := keptUpstreamWords[c.code], keptUpstreamRequests[c.version]
 		if words == "" {

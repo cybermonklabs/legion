@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -45,7 +46,7 @@ func NewContractRig(t *testing.T) *apitest.ContractRig {
 		t.Fatalf("new dispatch API dependencies: %v", err)
 	}
 	dispatchMux := http.NewServeMux()
-	served := api.RegisterForTest(dispatchMux, t.Context(), deps)
+	served := app.MountForTest(dispatchMux, t.Context(), deps)
 	testcleanup.Add(t, func() { WaitBackgroundOf(t, served) })
 
 	return &apitest.ContractRig{Dispatch: dispatchMux, Broker: broker, BrokerURL: brokerServer.URL, DispatchStore: dispatchDB}

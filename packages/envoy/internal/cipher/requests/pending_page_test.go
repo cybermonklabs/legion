@@ -30,6 +30,11 @@ func pendingPage(t *testing.T, m *Machine, login string, states PendingStates, p
 	if len(rows) == 0 && next != nil {
 		t.Fatalf("PendingPageForApprover(%s, %+v, %+v) holds no row and names a next page", login, states, page)
 	}
+	if next != nil {
+		if end := rows[len(rows)-1]; next.RecordID != end.RecordID || !next.RequestedAt.Equal(end.RequestedAt) {
+			t.Errorf("PendingPageForApprover(%s, %+v, %+v) names %+v to go on from, want the last row that it shows, %s", login, states, page, *next, end.RecordID)
+		}
+	}
 	return rows, next
 }
 

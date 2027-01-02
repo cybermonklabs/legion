@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/brokercall"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -43,25 +44,25 @@ func (s *Server) RelayBrokerResponse(w http.ResponseWriter, r *http.Request, bod
 }
 
 func BrokerRefusalOnV1(brokerErr *ciphercontrol.RefusedError) (apicode.Code, brokerRefusalV1) {
-	name := brokerErr.Refusal.Code
-	message := brokerUnreadableMessage
+	name := brokercall.CodeName(brokerErr.Refusal.Code)
+	message := brokercall.UnreadableMessage
 	if !apicode.IsValidCodeShape(name) {
 		name = apicode.AgentSecretsUnavailable.V1Name()
 	} else {
 		var declared bool
-		message, declared = BrokerMessageOnWire(brokerErr.Status, name)
+		message, declared = brokercall.MessageOnWire(brokerErr.Status, name)
 		if !declared {
-			message = BrokerUndeclaredMessage(brokerErr.Status, name)
+			message = brokercall.UndeclaredMessage(brokerErr.Status, name)
 		}
 	}
-	kept := KeptBrokerMembers(brokerErr.Body)
+	kept := brokercall.KeptMembers(brokerErr.Body)
 	return apicode.Relayed(name, brokerErr.Status), brokerRefusalV1{
 		refusal: kept.Refusal(name, message), order: brokerMemberNames(brokerErr.Body),
 	}
 }
 
 type brokerRefusalV1 struct {
-	refusal BrokerRefusalV2
+	refusal brokercall.BrokerRefusalV2
 	order   []string
 }
 
@@ -181,7 +182,6 @@ func (s *Server) denyCredentialRecord(w http.ResponseWriter, r *http.Request) {
 	s.RelayBrokerResponse(w, r, answer.Body, err)
 }
 
-// machineLookup refuses a body that the broker would refuse, under the broker's own code.
 func (s *Server) machineLookup(w http.ResponseWriter, r *http.Request) (cipherwire.MachineLookupRequest, bool) {
 	var lookup cipherwire.MachineLookupRequest
 	body, ok := s.readRelayBody(w, r)
@@ -190,11 +190,10 @@ func (s *Server) machineLookup(w http.ResponseWriter, r *http.Request) (cipherwi
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
-	// Decode stops after the first value, and the broker refuses a body that goes on.
 	if err := decoder.Decode(&lookup); err != nil || !json.Valid(body) {
 		code := apicode.InvalidLookup
 		apirefusal.WriteBody(w, r, refusalform.V1, apicode.Relayed(code.Name(), code.Status()), 0, func(string) any {
-			return BrokerRefusalV2{Code: code.Name(), Error: BrokerFixedMessages[code]}
+			return brokercall.BrokerRefusalV2{Code: code.Name(), Error: brokercall.FixedMessages[code]}
 		})
 		return lookup, false
 	}
@@ -245,9 +244,11 @@ func (s *Server) revokeCredentialGrant(w http.ResponseWriter, r *http.Request) {
 	s.RelayBrokerResponse(w, r, answer.Body, err)
 }
 
+const brokerOffMessage = "agent-secrets is not configured on this Dispatch"
+
 func (s *Server) requireAgentSecrets(w http.ResponseWriter, r *http.Request) (*ciphercontrol.Approver, bool) {
 	if s.Deps.AgentSecrets == nil {
-		core.WriteError(w, r, apicode.FeatureOff, "agent-secrets is not configured on this Dispatch")
+		core.WriteError(w, r, apicode.FeatureOff, brokerOffMessage)
 		return nil, false
 	}
 	return s.Deps.AgentSecrets, true
@@ -280,7 +281,7 @@ func (s *Server) WriteBrokerUnanswered(w http.ResponseWriter, r *http.Request, e
 		name, status, _ := apirefusal.VersionPair(core.RequestRefusalForm(r), apicode.AgentSecretsUnavailable)
 		s.Log().WarnContext(r.Context(), "dispatch: the secrets broker did not answer", core.RefusalConversionFields(r, err, name, status)...)
 	}
-	core.WriteError(w, r, apicode.AgentSecretsUnavailable, BrokerUnreachableMessage)
+	core.WriteError(w, r, apicode.AgentSecretsUnavailable, brokercall.UnreachableMessage)
 }
 
 func BrokerApproverAtBrowser(r *http.Request) bool {

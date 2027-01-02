@@ -20,8 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipherfake"
 	"github.com/sjawhar/envoy/cipherfake/accountsession"
-	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -1020,14 +1020,11 @@ func TestMergeBotProfilesSetting(t *testing.T) {
 		}
 	})
 	t.Run("a prefix passes where the broker holds the profile names it makes", func(t *testing.T) {
-		for _, prefix := range []string{
-			"A", "GITHUB_MERGE_BOT_SCRATCH", "X9_Y2", strings.Repeat("LONG_", 20) + "PREFIX",
-			"GITHUB__X", "GITHUB_", "_GITHUB", "9X", "github_merge_bot", "github.scratch", "GITHUB-X", "GITHUB X",
-		} {
-			refused := ciphertest.ProfileNameRefused(prefix + "_STAGE")
+		for name, held := range cipherfake.ProfileNames() {
+			prefix := strings.TrimSuffix(name, "_STAGE")
 			_, err := parseMergeBotProfiles("acme/widgets="+prefix, []string{"acme/widgets"}, true)
-			if (err == nil) != (refused == nil) {
-				t.Errorf("the setting answers %v for the prefix %q; the broker answers %v for its profile %s_STAGE", err, prefix, refused, prefix)
+			if (err == nil) != held {
+				t.Errorf("the setting answers %v for the prefix %q; the broker can hold its profile %s: %t", err, prefix, name, held)
 			}
 		}
 	})

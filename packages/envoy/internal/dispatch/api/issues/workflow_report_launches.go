@@ -22,7 +22,7 @@ import (
 )
 
 type runLaunchBindingQuery struct {
-	ReportWriteRoute *string `query:"report_write_route" enum:"reports"`
+	ReportWriteRoute *string `query:"report_write_route" enum:"reports,reports-worker-key"`
 }
 
 type runLaunchRetirementQuery struct {
@@ -57,6 +57,9 @@ func (s *Server) bindReportLaunch(write *runReportWrite) (any, error) {
 	}
 	if input.TeamRun != "" {
 		return s.bindTaskLaunch(write, input, number, id)
+	}
+	if route := core.V2Query[runLaunchBindingQuery](r).ReportWriteRoute; route != nil && *route == report.WorkerKeyWriteRoute {
+		return nil, core.Errorf(apicode.RunReportInput, "only task launches can require a worker key")
 	}
 	if !write.writer.ProvesProjectDaemon(write.project) {
 		return nil, legionkit.ErrReportDaemon
@@ -221,7 +224,8 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 		if launch.Placement != nil {
-			events, err := s.settleEndedMergerCI(ctx, write.tx, write.Issue, write.Run, write.writer.CallerProject, write.writer.Actor)
+			end := report.LaunchEnd{Attempt: write.Run, Number: number}
+			events, err := s.settleEndedMergerCI(ctx, write.tx, write.Issue, end, write.writer.CallerProject, write.writer.Actor)
 			if err != nil {
 				return nil, err
 			}
@@ -234,17 +238,17 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 // settleEndedMergerCI settles the held CI of the issue when the launch of run ends: the retirement
 // or the recorded end of a merger's launch, or of a generated retrospective's, can release the
 // work that it held from a separate CI fix.
-func (s *Server) settleEndedMergerCI(ctx context.Context, tx pgx.Tx, issue, run string, callerProject core.ProjectTie, actor model.Actor) ([]model.Event, error) {
+func (s *Server) settleEndedMergerCI(ctx context.Context, tx pgx.Tx, issue string, end report.LaunchEnd, callerProject core.ProjectTie, actor model.Actor) ([]model.Event, error) {
 	var key, role string
 	err := tx.QueryRow(ctx, `select task_key, coalesce(task->>'role', '') from workflow_task_attempts
-		where issue_key = $1 and id = $2::uuid`, issue, run).Scan(&key, &role)
+		where issue_key = $1 and id = $2::uuid`, issue, end.Attempt).Scan(&key, &role)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !workflowstore.GeneratedMerger(key) && !workflowstore.GeneratedRetro(key) && role != "merger" {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return legionkit.Of(s.Server).SettleHeldCI(ctx, tx, issue, callerProject, actor, "")
+	return legionkit.Of(s.Server).SettleHeldCI(ctx, tx, issue, callerProject, actor, "", end)
 }
 
 func (write *runReportWrite) returnObsoleteReport(launch workflowstore.RunLaunch, id string) error {

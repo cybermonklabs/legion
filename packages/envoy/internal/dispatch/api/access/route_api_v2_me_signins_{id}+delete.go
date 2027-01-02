@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/brokercall"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -18,14 +19,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"revoked already. Needs the person and approve scopes; a credential scoped to one project is refused. " +
 			"400 SIGNIN_ID_INPUT for an id that is no UUID, 404 SIGNIN_NOT_FOUND for a UUID that is no sign-in of the " +
 			"caller's, anyone else's among them, and " +
-			BrokerRelayText + ".",
+			brokercall.RelayText + ".",
 		Handler:  (&Server{Server: s}).revokeSignInV2,
 		Resource: "signins", Kind: routing.KindItem, Key: "{id}",
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: signInRevokedV2{}, Refusals: BrokerRefusalAnswers(brokerRevokeSignInCall)},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: signInRevokedV2{}, Refusals: brokercall.RefusalAnswers(brokercall.RevokeSignIn)},
 		ApproveOnly: true,
 		Scope:       routing.ScopeDeployment,
 		IDs:         &routing.IDRoute{Reason: "a sign-in id at the secrets broker"},
-		Refusals:    BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeSignInCall),
-		RefusalForm: routing.RefusalProblem,
+		Refusals:    brokercall.Refusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokercall.RevokeSignIn),
 	}
 })

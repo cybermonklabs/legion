@@ -95,6 +95,8 @@ _INBOX_SEND_TESTS = [
 
 _SIGN_OUT_TEST = "web/src/app-sign-out.test.tsx"
 
+_TREE_LINES_PERSON_TEST = "web/src/features/conversation-tree/tree-lines-person.test.tsx"
+
 _TREE_ROW_EDITS_TEST = "web/src/features/conversation-tree/tree-row-edits.test.tsx"
 
 _TREE_ROW_EDITS_2_TEST = "web/src/features/conversation-tree/tree-row-edits-2.test.tsx"
@@ -165,6 +167,7 @@ web_test_shards(
         _WEB_TEST_PATTERNS,
         exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [
             _SIGN_OUT_TEST,
+            _TREE_LINES_PERSON_TEST,
             _TREE_ROW_EDITS_TEST,
             _TREE_ROW_EDITS_2_TEST,
             _TREE_FIRST_PAINT_TEST,
@@ -176,6 +179,7 @@ web_test_shards(
         "web/src/features/conversation-tree",
         "web/src/features/conversation-tree/views",
         "web/src/features/inbox/check-ins",
+        "web/src/features/issue-page/timeline",
         "web/src/features/issue-threads",
         "web/src/features/push",
         "web/src/features/refs/model-access-change",
@@ -261,6 +265,7 @@ test_suite(
         ":bun_test_web_inbox_send",
         ":bun_test_web_main",
         ":bun_test_web_tree_first_paint",
+        ":bun_test_web_tree_lines_person",
         ":bun_test_web_tree_row_edits",
         ":bun_test_web_tree_row_edits_2",
     ],
@@ -271,6 +276,17 @@ web_test_shard(
     size = "small",
     srcs = [":web_unit_closure_srcs"],
     files = [_TREE_FIRST_PAINT_TEST],
+    tags = [
+        "cpu:2",
+        "resources:memory:2800",
+    ],
+)
+
+web_test_shard(
+    name = "bun_test_web_tree_lines_person",
+    size = "small",
+    srcs = [":web_unit_closure_srcs"],
+    files = [_TREE_LINES_PERSON_TEST],
     tags = [
         "cpu:2",
         "resources:memory:2800",
@@ -499,6 +515,16 @@ bun_test(
         "e2e/stub/origin.ts",
     ],
     install = False,
+    script = None,
+)
+
+bun_test(
+    name = "fake_broker_pane_sessions_test",
+    size = "small",
+    srcs = ["e2e/fake-broker-pane-sessions.test.ts"],
+    bun_args = ["e2e/fake-broker-pane-sessions.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
     script = None,
 )
 
@@ -852,6 +878,7 @@ bun_script_test(
 
 bun_script_test(
     name = "typecheck_test",
+    size = "small",
     before = _WITH_DECLARATIONS,
     command = [
         "bun",
@@ -870,6 +897,7 @@ bun_script_test(
 
 bun_script_test(
     name = "typecheck_e2e",
+    size = "small",
     before = _WITH_DECLARATIONS,
     command = [
         "bun",
@@ -1143,8 +1171,13 @@ filegroup(
         "e2e/cross-build-channel.ts",
         "e2e/disk-stall.ts",
         "e2e/expect-timeout.ts",
+        "e2e/fake-broker.ts",
         "e2e/fake-broker-account-token",
+        "e2e/fake-broker-exchange.ts",
         "e2e/fake-broker-helpers.ts",
+        "e2e/fake-broker-launcher.ts",
+        "e2e/fake-broker-pane.ts",
+        "e2e/fake-broker-token.ts",
         "e2e/fake-embedder-helpers.ts",
         "e2e/fake-envoy.ts",
         "e2e/fake-envoy-publish.ts",
@@ -1185,7 +1218,6 @@ filegroup(
         "e2e/process-control.ts",
         "e2e/psql.ts",
         "e2e/reset.ts",
-        "e2e/run-fake-broker.sh",
         "e2e/run-server.sh",
         "e2e/seed.ts",
         "e2e/session-ids.ts",
@@ -1589,7 +1621,6 @@ _REAL_SERVER_DATA = [
     "e2e/fake-broker-account-token",
     "e2e/fake-listener-account-token",
     "e2e/migrate-database.sh",
-    "e2e/run-fake-broker.sh",
     "e2e/run-server.sh",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
     "//packages/envoy/internal/dispatch/store/kepttriggers:drop.sql",
@@ -1770,7 +1801,10 @@ test_suite(
 
 _STUB_ENGINE_SPECS = {
     "stub-firefox": [_STUB_ENGINE_SPEC],
-    "stub-webkit": [_STUB_ENGINE_SPEC],
+    "stub-webkit": [
+        _STUB_ENGINE_SPEC,
+        "e2e/done-issues.stub.e2e.ts",
+    ],
     "stub-webkit-iphone": [
         _STUB_ENGINE_SPEC,
         "e2e/nav.stub.e2e.ts",
@@ -1810,13 +1844,16 @@ filegroup(
             ":cross-build-chromium-netlink.so",
             ":e2e_stub_command",
             ":web_dist",
-        ] + specs + glob([
-            "e2e/__recordings__/%s/%s/**" % (
-                project,
-                spec[4:-len(".stub.e2e.ts")],
-            )
-            for spec in specs
-        ]),
+        ] + specs + glob(
+            [
+                "e2e/__recordings__/%s/%s/**" % (
+                    project,
+                    spec[4:-len(".stub.e2e.ts")],
+                )
+                for spec in specs
+            ],
+            allow_empty = True,
+        ),
         directory = "packages/dispatch",
         env = _UTF8_LOCALE | _CHROMIUM_NETLINK_RUNFILE | {
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
@@ -2400,7 +2437,7 @@ _CROSS_BUILD_ROLLBACK = "a rollback:|safe delete: unknown event type\\b"
 
 _CROSS_BUILD_COMPATIBILITY = "an already-loaded page|a comment edit |sends a comment naming a session and a role|reads its references as their targets' names"
 
-# The cases that need a page of a release before the document-delete capability.
+# The cases that need a page of a release before the document-delete capability (INFRA-9179 R7).
 _CROSS_BUILD_EARLIER_FLAGS = "(?:returning tab|deleted on return|count 0):"
 
 _CROSS_BUILD_SAFE_DELETE = "safe delete: flag and capability: (?!%s)" % _CROSS_BUILD_EARLIER_FLAGS
@@ -2754,6 +2791,10 @@ e2e_import_closure(
         "e2e/configurations.ts",
         "e2e/conversation-option.ts",
         "e2e/fake-broker-account-token",
+        "e2e/fake-broker-exchange.ts",
+        "e2e/fake-broker-launcher.ts",
+        "e2e/fake-broker-pane.ts",
+        "e2e/fake-broker-token.ts",
         "e2e/fake-github-helpers.ts",
         "e2e/fake-listener-account-token",
         "e2e/hand-written-rows.ts",
@@ -2785,6 +2826,7 @@ e2e_import_closure(
     },
     specs = [
         "e2e/api.ts",
+        "e2e/fake-broker.ts",
         "e2e/pg-url.ts",
     ],
     stack = "runtime",

@@ -1,3 +1,5 @@
+import type { CredentialPendingRow } from "@legion/contracts";
+import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
 import type { MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
 import {
   hashKey,
@@ -8,7 +10,11 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useContext, useSyncExternalStore } from "react";
 import { UNSAFE_LocationContext } from "react-router-dom";
-import { credentialWaitingCountQuery } from "../../api/credential-pending";
+import {
+  type CredentialRequests,
+  credentialPendingQuery,
+  credentialRequestsOf,
+} from "../../api/credential-pending";
 import { INBOX_WAITING_ON_ANYONE } from "../../api/inbox-one-read";
 import {
   inboxKey,
@@ -27,16 +33,19 @@ export function useSessionAskCounts(notifyOnChangeProps?: NotifyOnChangeProps) {
   return useQuery({ ...sessionAskCountsQuery(), enabled: useIsHuman(), notifyOnChangeProps });
 }
 
-export function inboxNumber(needsYou: number, credentialsWaiting: number | null): number {
-  return needsYou + (credentialsWaiting ?? 0);
+export function inboxNumber(
+  needsYou: number,
+  credentialRequests: readonly Pick<CredentialPendingRow, "state">[]
+): number {
+  return needsYou + credentialRequests.filter(awaitsDecision).length;
 }
 
 function inboxCountOf(
   counts: MeInboxCounts | undefined,
-  credentialsWaiting: number | null | undefined
+  credentials: CredentialRequests
 ): number | undefined {
-  if (counts === undefined || credentialsWaiting === undefined) return undefined;
-  return inboxNumber(counts.needs_you, credentialsWaiting);
+  if (counts === undefined || credentials.status !== "listed") return undefined;
+  return inboxNumber(counts.needs_you, credentials.requests);
 }
 
 function useInboxListDrawn(): boolean {
@@ -93,7 +102,7 @@ function useInboxReads(reader: Partial<typeof READER_ONLY> = {}) {
     enabled: human && !listDrawn,
     ...reader,
   });
-  const credentials = useQuery({ ...credentialWaitingCountQuery(), ...reader });
+  const credentials = useQuery({ ...credentialPendingQuery(), ...reader });
   return { counts, credentials, viewer };
 }
 
@@ -103,13 +112,13 @@ export function useInboxCountReads(): void {
 
 export function useInboxCount(): number | undefined {
   const { counts, credentials } = useInboxReads(READER_ONLY);
-  return inboxCountOf(counts.data, credentials.data);
+  return inboxCountOf(counts.data, credentialRequestsOf(credentials));
 }
 
 export function useDrawnInboxCount(): { count: number | undefined; pending: boolean } {
   const { viewer, counts, credentials } = useInboxReads(READER_ONLY);
   const listFetching = useIsFetching({ queryKey: inboxKey }) > 0;
-  const count = inboxCountOf(counts.data, credentials.data);
+  const count = inboxCountOf(counts.data, credentialRequestsOf(credentials));
   const pending = viewer.isFetching || counts.isFetching || credentials.isFetching || listFetching;
   return { count, pending };
 }

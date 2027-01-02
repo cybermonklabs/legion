@@ -22,7 +22,7 @@ const (
 type PendingRow struct {
 	// Approver is the login that the request waits on, or Anyone.
 	Approver string `json:"approver"`
-	// Operator is the person whose Inbox a request that waits on Anyone is in.
+	// Operator is the person whose Inbox a request that waits on Anyone is in. With none, it is in everyone's.
 	Operator string `json:"operator,omitempty"`
 	// PendingEntry is the row as it is listed. With no State, a row that has a deadline is pending
 	// until then and expired after it, and a row that has none is pending and is listed with no State.

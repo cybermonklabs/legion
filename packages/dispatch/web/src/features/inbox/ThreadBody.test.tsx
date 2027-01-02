@@ -37,7 +37,6 @@ import {
 } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
-import { credentialPage } from "../credentials/pending-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -1336,7 +1335,7 @@ for (const state of ["open", "answered"] as const) {
 }
 
 for (const state of ["open", "answered"] as const) {
-  test(`an ${state} ask's thread card keeps the ask's ${state === "open" ? "urgency" : "state"} and its session in its one head`, async () => {
+  test(`an ${state} ask's thread card keeps ${state === "open" ? "the ask's urgency" : "no end word, since its band shows the answer,"} and its session in its one head`, async () => {
     const author = { id: "planner", kind: "session" } as const;
     const ask =
       state === "open"
@@ -1352,6 +1351,9 @@ for (const state of ["open", "answered"] as const) {
       if (card?.querySelector(`[data-ask-card="${ask.id}"]`) == null) {
         throw new Error("the card drew no ask");
       }
+      if (state === "answered" && card.querySelector("[data-ask-result-headline]") === null) {
+        throw new Error("the card drew no answer yet");
+      }
       const heads = card.querySelectorAll<HTMLElement>("[data-ask-card-head]");
       if (heads.length !== 1) throw new Error(`the card drew ${heads.length} heads`);
       return heads[0] as HTMLElement;
@@ -1359,9 +1361,10 @@ for (const state of ["open", "answered"] as const) {
     expect(
       state === "open"
         ? head.querySelector("[data-ask-head-urgency]")?.textContent
-        : head.querySelector("[data-ask-state]")?.textContent
-    ).toBe(state === "open" ? "High" : "Answered");
-    expect(head.querySelector('[aria-label="Copy session ID planner"]')).not.toBeNull();
+        : (head.querySelector("[data-ask-state]")?.textContent ?? null)
+    ).toBe(state === "open" ? "High" : null);
+    await userEvent.setup().click(within(head).getByRole("button", { name: /^More/u }));
+    expect(screen.getByRole("menuitem", { name: "Copy session ID planner" })).toBeInTheDocument();
   });
 }
 
@@ -1383,8 +1386,12 @@ for (const [state, chevron] of [
         throw new Error("the card drew no ask");
       }
       const head = card.querySelector<HTMLElement>("[data-ask-card-head]");
-      if (state !== "open" && head?.querySelector("[data-ask-state]") == null) {
-        throw new Error("the head drew no settled state yet");
+      if (
+        state !== "open" &&
+        card.querySelector("[data-ask-result-headline], [data-ask-card-head] [data-ask-state]") ===
+          null
+      ) {
+        throw new Error("the card drew no settled record yet");
       }
       const control = head?.querySelector<HTMLElement>("[data-ask-head-priority]");
       if (control == null) throw new Error("the head drew no priority");
@@ -1547,7 +1554,8 @@ test("the thread card of an open approval request offers its Reviews, as the rea
   renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
 
   const head = await waitFor(() => threadCardHead(ask.id));
-  expect(head.querySelectorAll("[data-ask-reviews]")).toHaveLength(1);
+  await userEvent.setup().click(within(head).getByRole("button", { name: /^More/u }));
+  expect(screen.getAllByRole("menuitem", { name: "Reviews" })).toHaveLength(1);
 });
 
 test("a comment thread's card and an agent message's card offer no Snooze and no Assign to me", async () => {
@@ -1684,8 +1692,12 @@ for (const state of SETTLED) {
           if (drawn?.querySelector(`[data-ask-record="${ask.id}"]`) == null) {
             throw new Error(`the ${surface} drew no record`);
           }
-          if (drawn.querySelector("[data-ask-card-head] [data-ask-state]") === null) {
-            throw new Error(`the ${surface} drew no state in its head`);
+          if (
+            drawn.querySelector(
+              "[data-ask-result-headline], [data-ask-card-head] [data-ask-state]"
+            ) === null
+          ) {
+            throw new Error(`the ${surface} drew no settled record yet`);
           }
           return drawn;
         });
@@ -2077,8 +2089,7 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
   });
   let served = [first, next];
   spy("whoAmI", { event_head: "0", kind: "user", login: "alice" });
-  spy("getCredentialPending", credentialPage([]));
-  spy("getCredentialWaitingCount", 0);
+  spy("getCredentialPending", { pending: [] });
   listed([session]);
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue([
     { message: message("message-1", "Question one"), replies: [] },
@@ -2107,7 +2118,7 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
     expect(inboxThreadReads()).toBe(1);
     await user.click(shortRow("agent:message-1"));
     const view = within(await screen.findByTestId("inbox-reading-view"));
-    const box = await view.findByRole("textbox", { name: "Comment" });
+    const box = await view.findByRole("textbox", { name: "Reply" });
     await user.click(box);
     await user.paste("Another thought");
     const send = view.getByRole("button", { name: "Send" });

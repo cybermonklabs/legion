@@ -1,13 +1,15 @@
-import type { CommentEventPayload, CommentThreadPage, IssueEventPayload } from "@legion/contracts";
-import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
-
-import type { Body, Result } from "../../../web/src/api/paths";
 import type {
   Actor,
   ArtifactWithTrees,
+  CommentEventPayload,
+  CommentThreadPage,
   CommentWithTrees,
   IssueDetails,
-} from "../../../web/src/api/types";
+  IssueEventPayload,
+} from "@legion/contracts";
+import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
+
+import type { Body, Result } from "../../../web/src/api/paths";
 import { keepTodaysConversation } from "../../conversation-option";
 import {
   type Ask,
@@ -368,36 +370,29 @@ function layoutEndpoints(given: LayoutInput, issueKey: string): Endpoint[] {
 }
 
 const layoutShellPaths: Record<string, true> = {
+  "/api/v1/credential-requests": true,
   "/api/v1/issues": true,
   "/api/v1/me/agents/state": true,
   "/api/v1/me/replies": true,
   "/api/v1/projects": true,
-  "/api/v2/me/credential-requests": true,
   "/api/v2/me/inbox": true,
   "/api/v2/priorities": true,
   "/auth/whoami": true,
 };
 
-const layoutCountQueries: Record<string, Record<string, string>> = {
-  "/api/v1/me/replies": { kind: "reply,agent", limit: "1" },
-  "/api/v2/me/credential-requests": { limit: "0", state: "pending" },
-};
-
 const layoutShellEndpoints = shellEndpoints
   .filter(({ method, path }) => method === "GET" && Object.hasOwn(layoutShellPaths, path))
   .map((endpoint): Endpoint => {
-    const query = layoutCountQueries[endpoint.path];
-    if (query === undefined) return endpoint;
+    if (endpoint.path !== "/api/v1/me/replies") return endpoint;
     return {
       ...endpoint,
       answer: (world, ask) => {
-        if (!matchesQuery(ask, query)) {
-          const expected = Object.entries(query).map(([key, value]) => `${key}=${value}`);
-          throw new UnmodelledQuery(`expected ${expected.join(" and ")} for the shell count`);
+        if (!matchesQuery(ask, { kind: "reply,agent", limit: "1" })) {
+          throw new UnmodelledQuery("expected kind=reply,agent and limit=1 for the shell count");
         }
         return endpoint.answer(world, ask);
       },
-      queries: Object.keys(query),
+      queries: ["kind", "limit"],
     };
   });
 

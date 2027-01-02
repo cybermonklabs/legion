@@ -110,7 +110,7 @@ for (const noList of [false, true]) {
         mail: { ...known(), log_id: "l2", list_seq: noList ? null : 3n },
       })
       .run();
-    rig.advance(5000);
+    rig.advance(10_000);
     expect(rig.last("list").request).toMatchObject({
       request: { start: true, base: null, whole: false, add: [] },
     });
@@ -266,7 +266,7 @@ for (const heartbeat of [false, true]) {
     rig.event({ kind: "changes", changes: [{ id: "x", topic: "X", kind: "follow" }] }).run();
     const old = rig.last("list");
     const fence = heartbeatFence(rig.state, rig.now);
-    if (!heartbeat) rig.advance(5000);
+    if (!heartbeat) expect(rig.advance(10_000).last("list").call).toBeGreaterThan(old.call);
     rig.answer("list", {
       status: "stored",
       list: { ...list, list_seq: heartbeat ? 9n : 0n },
@@ -338,7 +338,7 @@ test("FO27 v34: changed rights preserve a nonempty whole recovery through its re
   rig.event({ kind: "rights" }).event({ kind: "up" }).run();
   expect(rig.last("list").request).toEqual(before);
   const lists = rig.calls("list").length;
-  rig.advance(5_000);
+  rig.advance(10_000);
   expect(rig.calls("list")).toHaveLength(lists + 1);
   expect(rig.last("list").request).toEqual(before);
   expect(rig.acts.filter(({ kind }) => kind === "whole")).toEqual([]);

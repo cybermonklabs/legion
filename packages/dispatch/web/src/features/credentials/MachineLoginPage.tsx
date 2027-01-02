@@ -1,21 +1,19 @@
+import type { DecisionResponse, RecordResponse } from "@legion/contracts";
 import { signInScopes } from "@legion/contracts/dispatch-api-constants";
 import { Button, Field, Input } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
-
 import { api, apiErrorMessage, credentialDenialRequest } from "../../api/client";
-import { credentialPendingKey } from "../../api/credential-pending";
-import type { DecisionResponse, RecordResponse } from "../../api/types";
 import { armHeldClick, refusedFor } from "../../components/held-press";
 import { PageTitle } from "../../components/PageHeader";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { textMutedOnCanvas } from "../../theme/classes";
-import { dangerText, pressClearance, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import {
   BOX_SIGN_IN_APPROVE,
   signInScopeStartsTicked,
   signInScopesText,
-} from "../settings/dispatch-scope-choices";
+} from "../../lib/dispatch-scope-choices";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { dangerText, pressClearance, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -135,7 +133,7 @@ export function MachineLoginPage(): ReactNode {
       if (boxApprove) {
         void queryClient.invalidateQueries({ queryKey: signInsQuery().queryKey });
       } else {
-        void queryClient.invalidateQueries({ queryKey: credentialPendingKey });
+        void queryClient.invalidateQueries({ queryKey: ["credential-pending"] });
         void queryClient.invalidateQueries({ queryKey: machineLoginsQuery().queryKey });
       }
       if (decided === null) lookup.mutate(press.code);
@@ -168,7 +166,7 @@ export function MachineLoginPage(): ReactNode {
     onSettled: () => submitGuard.release(),
     onSuccess: (decided, press) => {
       if (!boxApprove) {
-        void queryClient.invalidateQueries({ queryKey: credentialPendingKey });
+        void queryClient.invalidateQueries({ queryKey: ["credential-pending"] });
       }
       if (decided === null) lookup.mutate(press.code);
     },

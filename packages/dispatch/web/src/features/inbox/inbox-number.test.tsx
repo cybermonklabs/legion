@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect } from "bun:test";
+import type { CredentialPendingResponse } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -44,6 +45,10 @@ function setViewport(width: number): void {
     }) as MediaQueryList) as typeof window.matchMedia;
 }
 
+const ONE_CREDENTIAL_REQUEST = {
+  pending: [{ id: "req-1", state: "pending" }],
+} as unknown as CredentialPendingResponse;
+
 function renderShellAt(width: number): void {
   setViewport(width);
   api.whoAmI = async () => ({ event_head: "0", kind: "user", login: "alice" });
@@ -60,7 +65,7 @@ function renderShellAt(width: number): void {
     },
     asOf: "2026-12-20T00:00:00Z",
   });
-  api.getCredentialWaitingCount = async () => 1;
+  api.getCredentialPending = async () => ONE_CREDENTIAL_REQUEST;
   api.listMyReplies = async (query) => ({
     as_of: "2026-12-20T00:00:00Z",
     limit: query.limit ?? 0,

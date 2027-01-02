@@ -2,6 +2,7 @@ package cipherfake_test
 
 import (
 	"crypto/ecdsa"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,6 +50,9 @@ type half interface {
 	base() server
 	// secret is a request for a secret that waits on owner, past its deadline where overdue.
 	secret(t *testing.T, overdue bool) (recordID string)
+	// everybodys is a request for a shared secret that waits on anyone, from an agent that nobody is
+	// responsible for.
+	everybodys(t *testing.T) (recordID string)
 	// login is a machine's login that waits on person, or a Dispatch sign-in that asks for scopes.
 	login(t *testing.T, person string, scopes ...string) login
 	// overdueLogin is a machine's login that waited on owner and was not decided by its deadline.
@@ -432,6 +436,9 @@ func readPages(t *testing.T, b half, approver string, page ciphercontrol.Pending
 		if page.After = answered.member("next_after"); page.After == "" {
 			return ids, sizes
 		}
+		if from, err := base64.RawURLEncoding.DecodeString(page.After); err != nil || !strings.Contains(string(from), listed[len(listed)-1]) {
+			t.Errorf("the page %v goes on from %s, want its last request", listed, from)
+		}
 	}
 	t.Fatal("the pages never end")
 	return nil, nil
@@ -474,6 +481,10 @@ var conformance = []struct {
 	}},
 	{"pending: a secret request past its deadline", "200 {pending:[" + fmt.Sprintf(secretRow, "expired") + "]}", func(t *testing.T, b half) reply {
 		return inboxRow(t, b, b.secret(t, true))
+	}},
+	{"pending: a request that nobody is responsible for is in everyone's Inbox", "200 {pending:[" + fmt.Sprintf(secretRow, "pending") + "]}", func(t *testing.T, b half) reply {
+		recordID := b.everybodys(t)
+		return inbox(t, b, "eve@example.com").only(recordID)
 	}},
 	{"pending: only the state that is asked for", "200 {listed:[0 1] pages:[1 0]}", func(t *testing.T, b half) reply {
 		live, late := b.secret(t, false), b.secret(t, true)
@@ -549,6 +560,9 @@ var conformance = []struct {
 	}},
 	{"pending: a limit that is no number", "400 PAGE_INVALID", func(t *testing.T, b half) reply {
 		return b.base().get(t, "/v1/pending?approver=ada@example.com&state=pending&limit=two")
+	}},
+	{"pending: a limit that cannot be read", "400 PAGE_INVALID", func(t *testing.T, b half) reply {
+		return b.base().get(t, "/v1/pending?approver=ada@example.com&state=pending&limit=%ZZ")
 	}},
 	{"pending: a place with no limit", "400 PAGE_INVALID", func(t *testing.T, b half) reply {
 		return b.base().get(t, "/v1/pending?approver=ada@example.com&state=pending&after=e30")

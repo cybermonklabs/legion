@@ -23,11 +23,11 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/brokercall"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -74,6 +74,9 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "approved"}, ""},
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "dismissed"}, ""},
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "denied"}, ""},
+		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", map[string]any{"state": "approved"}, ""},
+		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", map[string]any{"state": "dismissed"}, ""},
+		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", map[string]any{"state": "denied"}, ""},
 		{http.MethodPost, "/api/v2/machine-login-lookups", code, ""},
 		{http.MethodGet, "/api/v2/credential-grants", nil, ""},
 		{http.MethodDelete, "/api/v2/credential-grants/grant1", nil, ""},
@@ -265,7 +268,7 @@ func TestACredentialRouteRelaysTheBrokersRetryAfter(t *testing.T) {
 
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/credential-requests", nil, "alice")
 			answered := apitest.DecodeBody[map[string]any](t, response)
-			fixed := access.BrokerFixedMessagesForTest[apicode.IssuerUnavailable]
+			fixed := brokercall.FixedMessages[apicode.IssuerUnavailable]
 			want := map[string]any{
 				"type": dispatchwire.ProblemType(apicode.IssuerUnavailable.Name()), "title": apicode.IssuerUnavailable.Title(), "status": float64(http.StatusServiceUnavailable),
 				"detail": fixed, "code": apicode.IssuerUnavailable.Name(), "error": fixed,
@@ -301,10 +304,10 @@ func TestALookupThatTheBrokerWouldRefuseGetsItsCodeAndAsksItNothing(t *testing.T
 		status int
 		sent   string
 	}{
-		`{"code":"ABCD-1234"}`:                         {http.StatusOK, `{"code":"ABCD-1234"}`},
-		``:                                             {http.StatusBadRequest, ""},
-		`{"code":`:                                     {http.StatusBadRequest, ""},
-		`{"machine_code":"ABCD-1234"}`:                 {http.StatusBadRequest, ""},
+		`{"code":"ABCD-1234"}`:         {http.StatusOK, `{"code":"ABCD-1234"}`},
+		``:                             {http.StatusBadRequest, ""},
+		`{"code":`:                     {http.StatusBadRequest, ""},
+		`{"machine_code":"ABCD-1234"}`: {http.StatusBadRequest, ""},
 		`{"code":"ABCD-1234"} {"code":"WXYZ-5678"}`:    {http.StatusBadRequest, ""},
 		`{"code":"ABCD-1234"} and what comes after it`: {http.StatusBadRequest, ""},
 	} {
@@ -328,7 +331,7 @@ func TestALookupThatTheBrokerWouldRefuseGetsItsCodeAndAsksItNothing(t *testing.T
 
 func TestEachBrokerCallOfTheCredentialRoutesCarriesTheBrowserHeaderForTheBrowserAlone(t *testing.T) {
 	t.Parallel()
-	broker, rig := testserver.NewCredentialRelayRig(t)
+	broker, rig := testserver.NewCredentialRelayRig(t, nil)
 	id := strings.Repeat("a", 64)
 	broker.BodyByRoute["POST /v1/machine-logins/lookup"] = `{"record_id":"` + id + `","state":"pending"}`
 	personal := testserver.PersonalTokenOwnedBy(t, rig.Database, apitest.BrokerTestPerson, model.ScopePerson, model.ScopeApprove)
@@ -380,7 +383,7 @@ func TestEachBrokerCallOfTheCredentialRoutesCarriesTheBrowserHeaderForTheBrowser
 func TestALimitedMemberApprovesNoMachineLoginWithAnyCredential(t *testing.T) {
 	t.Parallel()
 	const guest, project = "guest@outside.example", "OPEN"
-	broker, rig := testserver.NewCredentialRelayRig(t)
+	broker, rig := testserver.NewCredentialRelayRig(t, nil)
 	id := strings.Repeat("a", 64)
 	broker.BodyByRoute["POST /v1/machine-logins/lookup"] = `{"record_id":"` + id + `","state":"pending"}`
 	apitest.RequireTaken(t, "create "+project, rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
@@ -560,6 +563,12 @@ func TestDecisionsNameTheCallerNeverTheBrowsersApprover(t *testing.T) {
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "approved"}, decision("approve"), `{"approver":"alice"}`},
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", deciding("dismissed", browserBody), decision("dismiss"), `{"approver":"alice"}`},
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "dismissed"}, decision("dismiss"), `{"approver":"alice"}`},
+		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", deciding("approved", browserBody), decision("approve"), `{"approver":"alice","code":"ABCD-1234"}`},
+		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", deciding("approved", browserScopes), decision("approve"), `{"approver":"alice","code":"ABCD-1234","scopes":["person"]}`},
+		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", deciding("denied", browserBody), decision("deny"), `{"approver":"alice","code":"ABCD-1234"}`},
+		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", map[string]any{"state": "approved"}, decision("approve"), `{"approver":"alice"}`},
+		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", deciding("dismissed", browserBody), decision("dismiss"), `{"approver":"alice"}`},
+		{http.MethodPatch, "/api/v2/me/credential-requests/rec1", map[string]any{"state": "dismissed"}, decision("dismiss"), `{"approver":"alice"}`},
 		{http.MethodDelete, "/api/v2/credential-grants/grant1", browserBody, grantRevoke, `{"approver":"alice"}`},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
@@ -598,18 +607,23 @@ func TestAV2DecisionSendsTheBrokerScopesForAnApprovalAlone(t *testing.T) {
 		{"a dismissal that names scopes", `{"state":"dismissed","scopes":["person"]}`, "", http.StatusBadRequest},
 		{"an approval whose scopes are no list", `{"state":"approved","scopes":"person"}`, "", http.StatusBadRequest},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rig := apitest.NewFakeBrokerRig(t)
-			handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
-			response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/credential-requests/rec1/state", json.RawMessage(tc.body), "Alice")
-			if response.Code != tc.wantStatus || rig.LastBody != tc.wantBody {
-				t.Fatalf("PUT %s answered %d %s and sent the broker %q, want %d and %q",
-					tc.body, response.Code, response.Body.String(), rig.LastBody, tc.wantStatus, tc.wantBody)
-			}
-			if tc.wantBody == "" && rig.Calls != 0 {
-				t.Fatalf("PUT %s was refused after %d broker calls, want none", tc.body, rig.Calls)
-			}
-		})
+		for _, address := range []struct{ method, path string }{
+			{http.MethodPut, "/api/v2/credential-requests/rec1/state"},
+			{http.MethodPatch, "/api/v2/me/credential-requests/rec1"},
+		} {
+			t.Run(address.method+" "+tc.name, func(t *testing.T) {
+				rig := apitest.NewFakeBrokerRig(t)
+				handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
+				response := apitest.DispatchRequest(t, handler, address.method, address.path, json.RawMessage(tc.body), "Alice")
+				if response.Code != tc.wantStatus || rig.LastBody != tc.wantBody {
+					t.Fatalf("%s %s answered %d %s and sent the broker %q, want %d and %q",
+						address.method, tc.body, response.Code, response.Body.String(), rig.LastBody, tc.wantStatus, tc.wantBody)
+				}
+				if tc.wantBody == "" && rig.Calls != 0 {
+					t.Fatalf("%s %s was refused after %d broker calls, want none", address.method, tc.body, rig.Calls)
+				}
+			})
+		}
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -140,7 +141,7 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request, re
 		core.WriteError(w, r, apicode.StreamUnavailable, "no agent stream relay is configured")
 		return
 	}
-	seen, err := s.SeesAgent(r.Context(), w, sessionID)
+	_, seen, err := s.SeesAgent(r.Context(), w, sessionID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -185,7 +186,7 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request, re
 	switch {
 	case errors.Is(err, agentstream.ErrNoResponder):
 		cause = "no_responder"
-		writeAgentInterruptNoAnswer(w, r, noStopResponder, cause)
+		s.answerStop(ctx, w, r, sessionID, func() { writeAgentInterruptNoAnswer(w, r, noStopResponder, cause) })
 		return
 	case errors.Is(err, agentstream.ErrNoAnswer), errors.Is(err, context.DeadlineExceeded):
 		cause = "timeout"
@@ -196,7 +197,9 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request, re
 		return
 	case err != nil:
 		cause = "transport"
-		core.WriteError(w, r, apicode.StreamUnavailable, "the agent stream relay could not request a stop")
+		s.answerStop(ctx, w, r, sessionID, func() {
+			core.WriteError(w, r, apicode.StreamUnavailable, "the agent stream relay could not request a stop")
+		})
 		return
 	}
 	answer, valid := agentstream.ParseInterruptAnswer(frame)
@@ -217,7 +220,7 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request, re
 		write, cancelWrite := clock.WithTimeout(store.WithoutTurnRequest(ctx), (&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
 		defer cancelWrite()
 		if err := s.keepWithdrawals(write, recovery, core.InterruptRecovery{Actor: actor, SessionID: sessionID, TurnID: input.TurnID, Withdrawn: ids}, press); err != nil {
-			s.Log().Warn("dispatch: a stop's withdrawals were not kept for a retry", "session", sessionID, "error", err)
+			s.Log().Warn("dispatch: a stop's withdrawals were not kept for a retry", "session", sessionID, "error", docs.LoggedFault(err))
 		}
 		var withdrawn []string
 		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, ids, press, false)
@@ -233,11 +236,15 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request, re
 }
 
 func (s *Server) answerStop(ctx context.Context, w http.ResponseWriter, r *http.Request, sessionID string, answer func()) {
-	seen, err := s.SeesAgentsAfterWait(ctx, w, sessionID)
+	ctx, _, err := s.ViewerAfterWait(ctx)
+	var seen bool
+	if err == nil {
+		_, seen, err = s.SeesAgent(ctx, w, sessionID)
+	}
 	switch {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
-	case !seen[sessionID]:
+	case !seen:
 		writeAgentInterruptNoAnswer(w, r, noStopResponder, "no_responder")
 	default:
 		answer()
@@ -250,6 +257,13 @@ func writeAgentInterruptNoAnswer(w http.ResponseWriter, r *http.Request, message
 	core.WriteBody(w, r, apicode.AgentNoAnswer, 0, func(name string) any {
 		return agentInterruptNoAnswerResponse{Code: name, Error: message, Cause: cause}
 	})
+}
+
+func agentWriter(actor model.Actor) string {
+	if actor.Act != nil {
+		return "agent:" + actor.Act.Session
+	}
+	return "person:" + actor.ID
 }
 
 func (s *Server) WaitForAgentStop(ctx context.Context, actor model.Actor, sessionID, turnID string, started, deadline time.Time, press *PressTime) (agentstream.Frame, error) {
@@ -309,7 +323,7 @@ func (s *Server) WaitForAgentStop(ctx context.Context, actor model.Actor, sessio
 		}
 	})
 	interrupting.Go(func() {
-		frame, err := s.Deps.AgentStream.Interrupt(wait, reply, sessionID, turnID)
+		frame, err := s.Deps.AgentStream.Interrupt(wait, reply, sessionID, turnID, agentWriter(actor))
 		transport <- result{frame, err}
 	})
 	select {

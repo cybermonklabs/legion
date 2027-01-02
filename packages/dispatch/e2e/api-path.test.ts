@@ -178,7 +178,7 @@ test("the Inbox number waits for each read that feeds it", async () => {
   const asked = [
     ...VERSIONS.flatMap((version) => [
       `/api/${version}/me/threads`,
-      `/api/${version}/me/credential-requests`,
+      `/api/${version}/credential-requests`,
     ]),
     "/auth/whoami",
   ].map((path) => `${origin}${path}`);

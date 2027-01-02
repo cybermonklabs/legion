@@ -16,7 +16,7 @@ Usage: DATABASE_URL=postgres://user@127.0.0.1:5433/db FAKE_ENVOY_PORT=9023 \
        without one the publisher writes no delivered_to tuple and the delivery checks here
        wait out their poll. The fake Envoy must hold that same bus, which the harness gives it
        from the same variable, to claim a role there, and the server must read the harness's
-       fake broker, e2e/run-fake-broker.sh, to take the token of a session it proves a person's.)
+       fake broker, e2e/fake-broker.ts, to take the token of a session it proves a person's.)
 USAGE
 }
 

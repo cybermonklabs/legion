@@ -32,9 +32,15 @@ const SearchIndexStepBusyLineForTest = searchIndexStepBusyLine
 
 const SearchIndexStepCutLineForTest = searchIndexStepCutLine
 
+const SearchIndexStepEndedLineForTest = searchIndexStepEndedLine
+
 const SearchIndexStepFailedLineForTest = searchIndexStepFailedLine
 
+const SearchIndexStepGaveWayLineForTest = searchIndexStepGaveWayLine
+
 const SearchIndexStepLineForTest = searchIndexStepLine
+
+const SearchIndexStepLookLineForTest = searchIndexStepLookLine
 
 const SearchIndexVacuumLongForTest = searchIndexVacuumLong
 
@@ -53,6 +59,10 @@ var NewSearchIndexWriteOutForTest = newSearchIndexWriteOut
 var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 
 var RunSearchIndexWriteOutOnForTest = runSearchIndexWriteOutOn
+
+type SearchIndexRoundForTest = searchIndexRound
+
+var RunSearchIndexReportOnForTest = runSearchIndexReportOn
 
 var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
 
@@ -140,3 +150,7 @@ const SearchTermModeStepForTest = searchTermModeStep
 var RunSearchCountsOnForTest = runSearchCountsOn
 
 var RunKeyFillOnForTest = runKeyFillOn
+
+var SearchRecordSeenSQLForTest = searchRecordSeenSQL
+
+var SearchRecordOfItsMakerSeenSQLForTest = searchRecordOfItsMakerSeenSQL

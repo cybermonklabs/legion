@@ -21,8 +21,10 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -351,37 +353,44 @@ func (s *Server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 	}
 	caller, _, admitted := core.AdmittedCallerOf(r)
 	if admitted && core.RouteScopeRefusal(caller.Credential, routing.Scopes{model.ScopePerson}) == nil {
-		read.ConversationSessions, err = s.stepConversationSessions(r.Context(), w, key, read.Tasks)
+		after, sessions, err := s.stepConversationSessions(r.Context(), w, key, read.Tasks)
+		if err == nil && after != r.Context() {
+			if !(&apiaccess.Server{Server: s.Server}).RequireSeenRow(w, r.WithContext(after), routing.ProjectPathIssue) {
+				return
+			}
+			read, err = s.ReadIssueSteps(after, key)
+		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+		read.ConversationSessions = sessions
 	}
 	routing.WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *Server) stepConversationSessions(ctx context.Context, w http.ResponseWriter, key string, tasks []model.StepTask) ([]string, error) {
-	viewer, err := s.RequestViewer(ctx)
-	if err != nil || viewer.Restricted {
-		return nil, err
+func (s *Server) stepConversationSessions(ctx context.Context, w http.ResponseWriter, key string, tasks []model.StepTask) (after context.Context, open []string, err error) {
+	if named, err := s.namesConversations(ctx); err != nil || !named {
+		return ctx, nil, err
 	}
 	handoffs, err := s.readHandoffSummaries(ctx, key)
 	if err != nil {
-		return nil, err
+		return ctx, nil, err
 	}
-	recorded, err := recordedStepConversations(ctx, s.Deps.Store.Pool, viewer, StepRecordsOf(tasks), handoffs)
+	recorded, err := s.recordedStepConversations(ctx, s.Deps.Store.Pool, stepSessions(StepRecordsOf(tasks), handoffs))
 	if err != nil {
-		return nil, err
+		return ctx, nil, err
 	}
-	return s.openStepConversations(ctx, w, viewer, recorded)
+	return s.openStepConversations(ctx, w, recorded)
 }
 
 type stepConversations struct {
+	sessions []string
 	rooted   []string
 	rootless map[string]struct{}
 }
 
-func recordedStepConversations(ctx context.Context, q store.Queryer, viewer model.Viewer, runs []model.StepRecord, handoffs []model.HandoffSummary) (stepConversations, error) {
+func stepSessions(runs []model.StepRecord, handoffs []model.HandoffSummary) []string {
 	var sessions []string
 	for _, run := range runs {
 		if run.Session != "" {
@@ -393,16 +402,24 @@ func recordedStepConversations(ctx context.Context, q store.Queryer, viewer mode
 			sessions = append(sessions, *handoff.StepSession)
 		}
 	}
-	recorded := stepConversations{rootless: make(map[string]struct{})}
+	return sessions
+}
+
+func (s *Server) namesConversations(ctx context.Context) (bool, error) {
+	viewer, err := s.RequestViewer(ctx)
+	return err == nil && !viewer.Restricted, err
+}
+
+func (s *Server) recordedStepConversations(ctx context.Context, q store.Queryer, sessions []string) (stepConversations, error) {
+	recorded := stepConversations{sessions: sessions, rootless: make(map[string]struct{})}
 	if len(sessions) == 0 {
 		return recorded, nil
 	}
-
-	roots := seenStepConversationRoots
-	if access.SeesEveryRow(viewer) {
-		roots = everyStepConversationRoots
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return stepConversations{}, err
 	}
-	rows, err := q.Query(ctx, roots, sessions, access.VisibilityArgument(viewer))
+	rows, err := q.Query(ctx, stepConversationRootsFor[sightkit.ConversationReaderOf(viewer)], sessions, access.VisibilityArgument(viewer))
 	if err != nil {
 		return stepConversations{}, fmt.Errorf("read recorded conversations: %w", err)
 	}
@@ -423,14 +440,13 @@ func recordedStepConversations(ctx context.Context, q store.Queryer, viewer mode
 	return recorded, nil
 }
 
-func (s *Server) openStepConversations(ctx context.Context, w http.ResponseWriter, viewer model.Viewer, recorded stepConversations) ([]string, error) {
-	open := recorded.rooted
+func (s *Server) openStepConversations(ctx context.Context, w http.ResponseWriter, recorded stepConversations) (after context.Context, open []string, err error) {
 	if len(recorded.rootless) == 0 {
-		slices.Sort(open)
-		return open, nil
+		slices.Sort(recorded.rooted)
+		return ctx, recorded.rooted, nil
 	}
 
-	roster := s.RouteRosterOrUnknown(ctx)
+	roster := s.RouteRosterOrUnknown(ctx, nil)
 	var listed []string
 	if roster.Answered {
 		for _, session := range roster.Sessions {
@@ -439,23 +455,40 @@ func (s *Server) openStepConversations(ctx context.Context, w http.ResponseWrite
 			}
 		}
 	}
-	visible, err := s.AgentRosterVisibility(ctx, w, listed, nil)
+	after, visible, err := s.AgentRosterVisibility(ctx, w, listed, nil)
 	if err != nil {
-		return nil, err
+		return after, nil, err
 	}
-	readable, err := s.sessionsWithReadableContent(ctx, viewer, slices.Collect(maps.Keys(visible.Seen)))
+	if after != ctx {
+		if named, err := s.namesConversations(after); err != nil || !named {
+			return after, nil, err
+		}
+		if recorded, err = s.recordedStepConversations(after, s.Deps.Store.Pool, recorded.sessions); err != nil {
+			return after, nil, err
+		}
+	}
+	readable, err := s.sessionsWithReadableContent(after, slices.Collect(maps.Keys(visible.Seen)))
 	if err != nil {
-		return nil, err
+		return after, nil, err
 	}
-	open = append(open, s.sessionsWithLiveReplay(ctx, readable)...)
+	live, waited := s.sessionsWithLiveReplay(after, readable)
+	if waited {
+		if after, err = s.CallerAfterWait(after); err != nil {
+			return after, nil, err
+		}
+		if named, err := s.namesConversations(after); err != nil || !named {
+			return after, nil, err
+		}
+	}
+	open = append(recorded.rooted, live...)
 	slices.Sort(open)
-	return open, nil
+	return after, slices.Compact(open), nil
 }
 
-func (s *Server) sessionsWithLiveReplay(ctx context.Context, ids []string) []string {
+func (s *Server) sessionsWithLiveReplay(ctx context.Context, ids []string) (live []string, waited bool) {
 	source := s.Deps.AgentStream
 	if source == nil || len(ids) == 0 {
-		return nil
+		return nil, false
 	}
 	ctx, cancel := s.Clock().WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -465,26 +498,27 @@ func (s *Server) sessionsWithLiveReplay(ctx context.Context, ids []string) []str
 		if _, invalid := core.AgentStreamSessionID(id); invalid != "" {
 			continue
 		}
+		waited = true
 		probes.Go(func() {
 			_, err := source.Replay(ctx, id)
 			answers[i] = err == nil
 		})
 	}
 	probes.Wait()
-	var live []string
 	for i, id := range ids {
 		if answers[i] {
 			live = append(live, id)
 		}
 	}
-	return live
+	return live, waited
 }
 
 // sessionsWithReadableContent keeps the sessions whose live view the viewer may open, by the rule
 // readsSessionContent applies, so Steps links no session whose page would show nothing.
-func (s *Server) sessionsWithReadableContent(ctx context.Context, viewer model.Viewer, ids []string) ([]string, error) {
-	if len(ids) == 0 || access.SeesEveryRow(viewer) {
-		return ids, nil
+func (s *Server) sessionsWithReadableContent(ctx context.Context, ids []string) ([]string, error) {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil || len(ids) == 0 || access.SeesEveryRow(viewer) {
+		return ids, err
 	}
 	rows, err := s.Deps.Store.Pool.Query(ctx,
 		`select listed.id from unnest($1::text[]) as listed (id) where `+access.SessionContentClause("listed.id", "$2"),
@@ -502,15 +536,16 @@ func (s *Server) sessionsWithReadableContent(ctx context.Context, viewer model.V
 // The roots that Steps counts are the roots that the conversation page lists
 // (agentConversationRoots in api/conversations): the same two sources, the roots targeted at the
 // session and the roots that one of its deliveries names, each passed by
-// core.AgentConversationRootClause for the same kind of viewer. So a session with a root is named
+// sightkit.AgentConversationRootClause for the same kind of viewer. So a session with a root is named
 // with no further check, and the page shows the reader that root.
-var (
-	everyStepConversationRoots = stepConversationRoots(true)
-	seenStepConversationRoots  = stepConversationRoots(false)
-)
+var stepConversationRootsFor = [...]string{
+	sightkit.EveryRowReader: stepConversationRoots(sightkit.EveryRowReader),
+	sightkit.OpenReader:     stepConversationRoots(sightkit.OpenReader),
+	sightkit.LimitedReader:  stepConversationRoots(sightkit.LimitedReader),
+}
 
-func stepConversationRoots(seesEveryRow bool) string {
-	readable := core.AgentConversationRootClause(seesEveryRow, "m", "session.id", "$2")
+func stepConversationRoots(reader sightkit.ConversationReader) string {
+	readable := sightkit.AgentConversationRootClause(reader, "m", "session.id", "$2")
 	return `
 	select session.id, exists (
 		select from messages m
@@ -631,6 +666,7 @@ func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDon
 	if err != nil {
 		return issueStepsFacts{}, err
 	}
+	steps, _ = workflowstore.WithNativeEnds(steps, native)
 	read := IssueStepTasks(key, versions, steps)
 	if includeDoneAt {
 		facts.passes = make(map[string]workflowstore.RecordedStepPass)
@@ -729,6 +765,9 @@ func FirstStepRecordsOf(ctx context.Context, q store.Queryer, keys []string, pla
 	}
 	runs, err := workflowstore.IssuesFirstStepReads(ctx, q, keys, planned, limit, counts, visibleProjects)
 	if err != nil {
+		return nil, err
+	}
+	if err := nativeReader.WithEnds(ctx, q, runs); err != nil {
 		return nil, err
 	}
 	tasksByIssue := make(map[string][]model.StepTask, len(keys))

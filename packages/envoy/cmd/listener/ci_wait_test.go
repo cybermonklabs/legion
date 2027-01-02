@@ -482,6 +482,22 @@ func TestCIWaitMergesRetainedCheckRuns(t *testing.T) {
 	mux := ciWaitReplayHandler(client)
 	const head = "1234567890abcdef1234567890abcdef12345678"
 	const first = `"generation":8,"snapshot":"first","check_runs":[{"name":"build","id":20,"conclusion":"failure"},{"name":"test","id":10,"conclusion":"success"}],"failed":{"count":1,"checks":["build"]},"passed":{"count":1,"checks":["test"]},"failing_checks":[{"name":"build","url":"https://example.com/build/20"}]`
+	detail := func(name string, id int, conclusion, group string) string {
+		return fmt.Sprintf(`{"name":%q,"id":%d,"status":"completed","conclusion":%q,"group":%q,"disposition":"current"}`, name, id, conclusion, group)
+	}
+	runReport := func(passed, failed int, superseded string, details ...string) string {
+		report := fmt.Sprintf(`,"check_run_details":[%s],"run_counts":{"passed":%d,"failed":%d,"cancelled":0,"skipped":0,"running":0,"queued":0,"unresolved":0}`,
+			strings.Join(details, ","), passed, failed)
+		return report + `,"superseded_run_ids":` + superseded
+	}
+	firstRuns := runReport(1, 1, "[9]", detail("build", 20, "failure", "failed"), detail("test", 10, "success", "passed"))
+	firstStatuses := map[string]string{"status": `,"statuses":[{"context":"review","state":"success","created_at":"2026-01-01T12:00:00Z"}]`}
+	nextRuns := map[string]string{
+		"omitted": runReport(1, 0, "[10]", detail("test", 11, "success", "passed")),
+		"older":   runReport(2, 0, "[10]", detail("build", 19, "success", "passed"), detail("test", 11, "success", "passed")),
+		"newer":   runReport(2, 0, "[10,20]", detail("build", 21, "success", "passed"), detail("test", 11, "success", "passed")),
+		"status":  runReport(1, 1, "[10]", detail("build", 20, "failure", "failed"), detail("test", 11, "success", "passed")),
+	}
 	for i, tc := range []struct {
 		name    string
 		next    string
@@ -491,11 +507,12 @@ func TestCIWaitMergesRetainedCheckRuns(t *testing.T) {
 		{"omitted", `"generation":1,"snapshot":"sparse","check_runs":[{"name":"test","id":11,"conclusion":"success"}],"failed":{"count":0,"checks":[]},"passed":{"count":1,"checks":["test"]}`, 20, 1},
 		{"older", `"generation":9,"check_runs":[{"name":"build","id":19,"conclusion":"success"},{"name":"test","id":11,"conclusion":"success"}],"failed":{"count":0,"checks":[]},"passed":{"count":2,"checks":["build","test"]}`, 20, 1},
 		{"newer", `"generation":1,"check_runs":[{"name":"build","id":21,"conclusion":"success"},{"name":"test","id":11,"conclusion":"success"}],"failed":{"count":0,"checks":[]},"passed":{"count":2,"checks":["build","test"]}`, 21, 0},
+		{"status", `"generation":9,"check_runs":[{"name":"build","id":20,"conclusion":"failure"},{"name":"test","id":11,"conclusion":"success"}],"failed":{"count":1,"checks":["build"]},"passed":{"count":1,"checks":["test"]},"failing_checks":[{"name":"build","url":"https://example.com/build/20"}]`, 20, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pr := 62 + i
 			subject := fmt.Sprintf("notifications.github.example.repo.pr.%d.checks", pr)
-			for _, observation := range []string{first, tc.next} {
+			for _, observation := range []string{first + firstRuns + firstStatuses[tc.name], tc.next + nextRuns[tc.name]} {
 				payload := fmt.Sprintf(`{"kind":"checks","repo":"example/repo","number":"%d","sha":%q,%s}`, pr, head, observation)
 				publish(t, client, newEnvelope("github", subject, payload))
 			}
@@ -542,6 +559,25 @@ func TestCIWaitMergesRetainedCheckRuns(t *testing.T) {
 				if result.Merged || result.BaseSettlement != nil || result.Generation == nil || *result.Generation != 1 {
 					t.Errorf("unmerged settlement %s, want the original record version", reply.Body)
 				}
+			case "status":
+				if !result.Merged {
+					t.Errorf("settlement %s, want the held commit status merged into it", reply.Body)
+				}
+			}
+			var runs struct {
+				Details    json.RawMessage `json:"check_run_details"`
+				Counts     json.RawMessage `json:"run_counts"`
+				Superseded json.RawMessage `json:"superseded_run_ids"`
+			}
+			if err := json.Unmarshal(reply.Body.Bytes(), &runs); err != nil {
+				t.Fatalf("settlement %s: %v", reply.Body, err)
+			}
+			if tc.name == "newer" {
+				if got := fmt.Sprintf(`,"check_run_details":%s,"run_counts":%s,"superseded_run_ids":%s`, runs.Details, runs.Counts, runs.Superseded); got != nextRuns[tc.name] {
+					t.Errorf("unmerged settlement %s, want its own runs %s", reply.Body, nextRuns[tc.name])
+				}
+			} else if runs.Details != nil || runs.Counts != nil || runs.Superseded != nil {
+				t.Errorf("merged settlement %s, want no check_run_details, run_counts or superseded_run_ids", reply.Body)
 			}
 		})
 	}
@@ -1195,6 +1231,8 @@ func TestCIWaitRechecksTheBrokerGrantBeforeReleasingASettlement(t *testing.T) {
 		{"held membership", func(grant *ciphertoken.Introspection) { grant.Held = true }, http.StatusUnauthorized},
 		{"changed projects", func(grant *ciphertoken.Introspection) { grant.Projects = []string{"OTHER", "PRIV"} }, http.StatusUnauthorized},
 		{"changed proof key", func(grant *ciphertoken.Introspection) { grant.Thumbprint += "-changed" }, http.StatusUnauthorized},
+		{"a path stored during the wait", func(grant *ciphertoken.Introspection) { grant.StoredPath = "legacy" }, http.StatusOK},
+		{"a later check of the same projects", func(grant *ciphertoken.Introspection) { grant.ProjectsCheckedAt += 31_000 }, http.StatusOK},
 		{"unavailable broker", nil, http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1202,6 +1240,7 @@ func TestCIWaitRechecksTheBrokerGrantBeforeReleasingASettlement(t *testing.T) {
 			token := "token-" + session
 			grant := sessionAnswer(session, "outside@example.com", rig.caller.JKT())
 			grant.Projects = []string{"PRIV"}
+			grant.StoredPath, grant.IssuedProjects, grant.ProjectsCheckedAt = "none", grant.Projects, time.Now().UnixMilli()
 			grant.ExpiresAt = time.Now().Add(time.Minute).Unix()
 			rig.broker.Says(token, grant)
 			const repo = "acme/private_repo"
@@ -1224,7 +1263,7 @@ func TestCIWaitRechecksTheBrokerGrantBeforeReleasingASettlement(t *testing.T) {
 				t.Fatalf("HTTP %d %s, want %d after %s", reply.Code, reply.Body, tc.want, tc.name)
 			}
 			if tc.want == http.StatusOK && strings.TrimSpace(reply.Body.String()) != payload {
-				t.Fatalf("unchanged grant received %s, want %s", reply.Body, payload)
+				t.Fatalf("%s: received %s, want %s", tc.name, reply.Body, payload)
 			}
 			if tc.want != http.StatusOK && strings.Contains(reply.Body.String(), `"check_runs"`) {
 				t.Fatalf("the refused request received settlement data: %s", reply.Body)

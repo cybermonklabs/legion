@@ -16,12 +16,12 @@ import (
 	"github.com/sjawhar/envoy/ciphercontrol"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/brokercall"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -31,7 +31,7 @@ import (
 func TestEveryDeclaredBrokerCodeHasAFixedMessage(t *testing.T) {
 	t.Parallel()
 	declared := make(map[apicode.Code]bool)
-	for _, call := range access.BrokerCallsForTest {
+	for _, call := range brokercall.Calls {
 		type answered struct {
 			status int
 			name   string
@@ -39,9 +39,9 @@ func TestEveryDeclaredBrokerCodeHasAFixedMessage(t *testing.T) {
 		}
 		var answers []answered
 		for _, refusal := range call.Refusals {
-			answers = append(answers, answered{refusal.Code.Status(), access.BrokerNameForTest(refusal.Code), refusal.Code})
+			answers = append(answers, answered{refusal.Code.Status(), refusal.Code.Name(), refusal.Code})
 		}
-		for _, account := range access.BrokerAccountRefusalsForTest {
+		for _, account := range brokercall.AccountRefusals {
 			answers = append(answers, answered{account.BrokerStatus, account.Refusal.Code.Name(), account.Refusal.Code})
 		}
 		if !call.Missing.Code.IsZero() {
@@ -56,14 +56,14 @@ func TestEveryDeclaredBrokerCodeHasAFixedMessage(t *testing.T) {
 			}
 		}
 	}
-	for code := range access.BrokerFixedMessagesForTest {
+	for code := range brokercall.FixedMessages {
 		if !declared[code] {
 			t.Errorf("brokerFixedMessages holds %s, which no brokerCall declares", code)
 		}
 	}
 	for _, calls := range testserver.V2BrokerCalls {
 		for _, call := range calls {
-			if !slices.ContainsFunc(access.BrokerCallsForTest, func(listed access.BrokerCallForTest) bool { return slices.Equal(listed.Routes, call.Routes) }) {
+			if !slices.ContainsFunc(brokercall.Calls, func(listed brokercall.Call) bool { return slices.Equal(listed.Routes, call.Routes) }) {
 				t.Errorf("brokerCalls does not hold the call of %q", call.Routes)
 			}
 		}
@@ -86,7 +86,7 @@ func brokerClientRefusal(t *testing.T, status int, body []byte) *ciphercontrol.R
 	return refusal
 }
 
-func relayedBrokerMessage(t *testing.T, call access.BrokerCallForTest, version core.ApiVersionForTest, brokerStatus int, brokerName string, status int, name string) string {
+func relayedBrokerMessage(t *testing.T, call brokercall.Call, version core.ApiVersionForTest, brokerStatus int, brokerName string, status int, name string) string {
 	t.Helper()
 	logs := new(logtest.Recorder)
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Logger: slog.New(logs)}})
@@ -174,14 +174,14 @@ func TestAMalformedBrokerCodeKeepsItsRichMembersAndLogsItsConversion(t *testing.
 			if version == core.ApiV1ForTest {
 				api.ServerRelayBrokerResponseForTest(served, w, r, nil, refusal)
 			} else {
-				api.ServerRelayBrokerRefusalV2ForTest(served, w, r, refusal, access.BrokerRevokeGrantCallForTest)
+				api.ServerRelayBrokerRefusalV2ForTest(served, w, r, refusal, brokercall.RevokeGrant)
 			}
 		})(response, request)
 		wantCode, wantStatus, wantMessage := "AGENT_SECRETS_UNAVAILABLE", http.StatusConflict, "the secrets broker returned an unreadable error"
 		if version == core.ApiV2ForTest {
 			wantCode, wantStatus, wantMessage = "AGENT_SECRETS_REFUSAL_UNDECLARED", http.StatusBadGateway, "the secrets broker answered 409 naming no code"
 		}
-		body := apitest.DecodeBody[access.BrokerRefusalV2ForTest](t, response)
+		body := apitest.DecodeBody[brokercall.BrokerRefusalV2](t, response)
 		if response.Code != wantStatus || body.Code != wantCode || body.Error != wantMessage || body.AnswerID != "answer-malformed" ||
 			body.ApproveURL != "https://secrets.example.com/approve/answer-malformed" || strings.Contains(response.Body.String(), canary) {
 			t.Fatalf("v%d malformed broker refusal = %d %s, want its rich members and safe status/code", version, response.Code, response.Body)

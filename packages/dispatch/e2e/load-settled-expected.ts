@@ -4,6 +4,7 @@ import type { RouteCount } from "./traffic";
  *  reads its Inbox number with one `shape=counts` request to `/api/v2/me/inbox`. */
 const PAGE_LOAD: readonly RouteCount[] = [
   { count: 2, route: "/api/v1/issues/:id/asks" },
+  { count: 1, route: "/api/v1/credential-requests" },
   { count: 1, route: "/api/v1/issues/:id" },
   { count: 1, route: "/api/v1/issues/:id/comments" },
   { count: 1, route: "/api/v1/issues/:id/coverage" },
@@ -18,7 +19,6 @@ const PAGE_LOAD: readonly RouteCount[] = [
   { count: 1, route: "/api/v1/reference-targets" },
   { count: 1, route: "/api/v2/artifacts/:id" },
   { count: 1, route: "/api/v2/issues/:id/subscribers" },
-  { count: 1, route: "/api/v2/me/credential-requests" },
   { count: 1, route: "/api/v2/me/inbox" },
 ];
 

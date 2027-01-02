@@ -37,7 +37,6 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { compareTimestamps } from "../../lib/timestamps";
-import { credentialPage } from "../credentials/pending-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { commentQuery, messageQuery } from "../refs/reference-target";
@@ -156,8 +155,7 @@ function newestTurn(id: string): Element {
 
 function mockCommentReads(): void {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("getCredentialPending", credentialPage([]));
-  spy("getCredentialWaitingCount", 0);
+  spy("getCredentialPending", { pending: [] });
   restores.push(
     mockCommentThreadReads([
       {
@@ -214,10 +212,18 @@ test("a row read in the column stays in the list after the selection moves off i
   renderInbox(client);
   try {
     await screen.findByTestId("inbox-pane");
-    await waitFor(() => {
+    const line = await waitFor(() => {
       expect(document.querySelector('[data-inbox-pane-body="issue"]')).not.toBeNull();
-      expect(document.querySelector('[data-inbox-thread-turn="comment-2"]')).not.toBeNull();
+      const drawn = document.querySelector<HTMLElement>(
+        '[data-foot-conversation="line"] [data-foot-line]'
+      );
+      if (drawn === null) throw new Error("the thread draws no closed conversation line");
+      return drawn;
     });
+    await user.click(line);
+    await waitFor(() =>
+      expect(document.querySelector('[data-inbox-thread-turn="comment-2"]')).not.toBeNull()
+    );
 
     await onFakeClock(() => dwellOn(viewport, newestTurn("comment-2")));
     expect(mark.mock.calls).toEqual([["comment-1", { read_through: NEWEST }, keyedAttempt]]);
@@ -488,6 +494,34 @@ function bobs<T extends Comment | Message>(
   return [reply("reply-2", "Agreed.", NEWEST), reply("reply-3", LATER_WORDS, LATER)];
 }
 
+const REPLY_WORDS: Readonly<Record<string, string>> = {
+  "reply-2": "Agreed.",
+  "reply-3": LATER_WORDS,
+};
+
+async function footLine(pane: HTMLElement): Promise<HTMLElement> {
+  return await waitFor(() => {
+    const line = pane.querySelector<HTMLElement>("[data-foot-line]");
+    if (line === null) throw new Error("the conversation's line is not drawn");
+    return line;
+  });
+}
+
+async function openFoot(pane: HTMLElement): Promise<void> {
+  const line = await footLine(pane);
+  if (line.getAttribute("aria-expanded") !== "true") await act(async () => line.click());
+  await waitFor(() => expect(line).toHaveAttribute("aria-expanded", "true"));
+}
+
+function askReply(pane: HTMLElement, id: string): Element {
+  const words = REPLY_WORDS[id] ?? id;
+  const reply = [...pane.querySelectorAll("[data-reply]")].find((one) =>
+    one.textContent?.includes(words)
+  );
+  if (reply === undefined) throw new Error(`${id} is not drawn`);
+  return reply;
+}
+
 function threadReads(kind: "comment" | "message" | "ask") {
   if (kind === "comment") {
     const [seen, later] = bobs<Comment>(comment, { reply_to: "thread-1" });
@@ -542,13 +576,12 @@ function threadReads(kind: "comment" | "message" | "ask") {
 }
 
 test.each(["comment", "message", "ask"] as const)(
-  "a %s thread whose read fails marks only the reply on screen, and the new reply once it dwells",
+  "a %s thread whose read fails marks only the reply on screen once its conversation is open, and the new reply once it dwells",
   async (kind) => {
     const narrow = widenToReadingPane();
     const viewport = installIntersectionObserver();
     spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-    spy("getCredentialPending", credentialPage([]));
-    spy("getCredentialWaitingCount", 0);
+    spy("getCredentialPending", { pending: [] });
     spy("getIssueSubscribers", { rows: [] });
     const reads = threadReads(kind);
     restores.push(reads.read);
@@ -583,16 +616,12 @@ test.each(["comment", "message", "ask"] as const)(
     restores.push(unreadSet);
     const client = seeded([row(reads.seen, 1)]);
     renderInbox(client);
-    const watched = (id: string) =>
-      kind === "ask"
-        ? ([...document.querySelectorAll("[data-reply]")].find((reply) =>
-            reply.textContent?.includes(id === "reply-2" ? "Agreed." : LATER_WORDS)
-          ) as Element)
-        : newestTurn(id);
     const marks = () => mark.mock.calls.map((call) => call.slice(0, 2));
     try {
       const pane = await screen.findByTestId("inbox-pane");
+      const watched = (id: string) => (kind === "ask" ? askReply(pane, id) : newestTurn(id));
       await waitFor(() => expect(pane).toHaveTextContent("Agreed."));
+      await openFoot(pane);
       reads.read.mockRejectedValue(new Error("503 from the thread read"));
       await act(async () => {
         client.setQueryData(inboxThreadsQuery().queryKey, threadsRead([newer]));
@@ -631,12 +660,11 @@ test.each(["comment", "message", "ask"] as const)(
   }
 );
 
-test("a question's thread is not read while its newest reply is below the fold, and is read once that reply dwells", async () => {
+test("a question's thread is not read while its newest reply is below the fold once its conversation is open, and is read once that reply dwells", async () => {
   const narrow = widenToReadingPane();
   const viewport = installIntersectionObserver();
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("getCredentialPending", credentialPage([]));
-  spy("getCredentialWaitingCount", 0);
+  spy("getCredentialPending", { pending: [] });
   spy("getIssueSubscribers", { rows: [] });
   const reads = threadReads("ask");
   restores.push(reads.read);
@@ -661,6 +689,7 @@ test("a question's thread is not read while its newest reply is below the fold, 
   try {
     const pane = await screen.findByTestId("inbox-pane");
     await waitFor(() => expect(pane).toHaveTextContent(LATER_WORDS));
+    await openFoot(pane);
     const card = pane.querySelector('[data-inbox-thread="thread-1"]') as Element;
     const newest = [...pane.querySelectorAll("[data-reply]")].find((reply) =>
       reply.textContent?.includes(LATER_WORDS)
@@ -683,8 +712,7 @@ test("a question's thread with neither a reply nor an answer is read once the qu
   const narrow = widenToReadingPane();
   const viewport = installIntersectionObserver();
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("getCredentialPending", credentialPage([]));
-  spy("getCredentialWaitingCount", 0);
+  spy("getCredentialPending", { pending: [] });
   spy("getIssueSubscribers", { rows: [] });
   const read = spyOn(api, "getAsk").mockResolvedValue({
     ...askRead(openAsk({ created_at: LATER, id: "thread-1", issue_key: "CORE-1" })),

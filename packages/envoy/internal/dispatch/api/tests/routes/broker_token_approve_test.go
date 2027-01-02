@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -30,10 +31,11 @@ var credentialCreationRows = map[string][]string{
 	"POST /api/v1/credential-requests/{id}/deny":      nil,
 	"POST /api/v2/machine-login-lookups":              nil,
 	"PUT /api/v2/credential-requests/{id}/state":      {"approved", "denied"},
+	"PATCH /api/v2/me/credential-requests/{id}":       {"approved", "denied"},
 }
 
 func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *testing.T, routes []core.ApiRouteForTest) {
-	broker, rig := testserver.NewCredentialRelayRig(t)
+	broker, rig := testserver.NewCredentialRelayRig(t, apptest.RegisterModules)
 	caller := testserver.NewBrokerCaller(t)
 	const token = "confirmed-box-with-approve"
 	rig.Broker.Says(token, apitest.SignInApproveAnswer(caller.Jkt))

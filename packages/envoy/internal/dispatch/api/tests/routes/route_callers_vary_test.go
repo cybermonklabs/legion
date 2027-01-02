@@ -333,6 +333,17 @@ var callerValueChecks = []callerValueCheck{
 				body["state"] = "dismissed"
 			}), v.built.Target)
 		}),
+	callerAuthority("PATCH /api/v2/me/credential-requests/{id}", "the body's state: approved or denied, which needs person and approve, or dismissed, which needs person",
+		func(t *testing.T, v callerVary) callerfixture.CallerReply {
+			record := v.mount.PathValue(v.built.Send.Target, "{id}")
+			v.w.Tour.Secrets.Answer(http.MethodPost, "/v1/credential-requests/"+record+"/dismiss", http.StatusOK, map[string]any{
+				"record_id": record, "dismissed_by": "alice", "dismissed_at": "2026-11-19T00:00:00Z",
+			})
+			return v.Send(t, callerBodyEdited(t, v.built.Send, func(body map[string]any) {
+				clear(body)
+				body["state"] = "dismissed"
+			}), v.built.Target)
+		}),
 }
 
 func callerAuthority(mount, value string, vary func(t *testing.T, v callerVary) callerfixture.CallerReply) callerValueCheck {
@@ -400,6 +411,11 @@ var callerHandlerChecks = []callerHandlerCheck{
 		why:     "the route's signed-in rule admits other identities and the import handler checks the writer against the stored issue's project",
 		mounts:  []string{"PUT /api/v2/issues/{key}/workflow/import", "PUT /api/v2/issues/{key}/workflow/import/continuation"},
 		witness: callerMounted{mount: "PUT /api/v2/issues/{key}/workflow/import"},
+		admit:   admitAsIssueDaemon},
+	{code: apicode.StepWriter, check: "the gates' writer check for the issue's proven project daemon (refuseDesignGateWriter)",
+		why:     "the route's signed-in rule admits other identities, and the handler checks the writer against the stored issue's project",
+		mounts:  []string{"PUT /api/v1/issues/{key}/design-gates"},
+		witness: callerMounted{mount: "PUT /api/v1/issues/{key}/design-gates"},
 		admit:   admitAsIssueDaemon},
 	{code: apicode.ParentApproverRequired, check: "the parent approval's hold of the caller to a session that holds the architect claim of the child's parent (lockParentApprover)",
 		why:     "the proven-session rule admits every proven session's broker token, and only the approval's transaction reads, under the locks of the child and its parent, which sessions the Legion daemon published as the parent's architect",

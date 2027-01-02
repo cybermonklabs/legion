@@ -65,6 +65,11 @@ func (b *brokerHalf) trades() server {
 func (b *brokerHalf) request(t *testing.T, name string) (requestID, recordID, grantID string) {
 	t.Helper()
 	enrollment, key := b.broker.NewSessionEnrollment(t, owner)
+	return b.requestAs(t, enrollment, key, name)
+}
+
+func (b *brokerHalf) requestAs(t *testing.T, enrollment string, key *ecdsa.PrivateKey, name string) (requestID, recordID, grantID string) {
+	t.Helper()
 	signed, err := ciphertest.SignRequest(key, b.broker.URL,
 		[]ciphertest.AuthorizationDetail{{Type: "agent_secret", Identifier: name, Actions: []string{"inject"}}}, "to deploy", "", nil, time.Now())
 	if err != nil {
@@ -91,6 +96,15 @@ func (b *brokerHalf) secret(t *testing.T, overdue bool) string {
 	if overdue {
 		b.broker.Overdue(t, requestID)
 	}
+	return recordID
+}
+
+func (b *brokerHalf) everybodys(t *testing.T) string {
+	t.Helper()
+	enrollment, key := b.broker.NewPodEnrollment(t, "example-pod")
+	_, recordID, _ := b.requestAs(t, enrollment, key, "SHARED_KEY")
+	// It is in the Inbox of each later row, so the next row gets another broker.
+	b.opened = loginsBeforeANewBroker
 	return recordID
 }
 
@@ -232,9 +246,17 @@ func newRecordID() string {
 }
 
 func (b *fakeHalf) secret(_ *testing.T, overdue bool) string {
+	return b.ask(owner, "DEEL_API_KEY", overdue)
+}
+
+func (b *fakeHalf) everybodys(*testing.T) string {
+	return b.ask(cipherfake.Anyone, "SHARED_KEY", false)
+}
+
+func (b *fakeHalf) ask(approver, name string, overdue bool) string {
 	now := time.Now()
-	row := cipherfake.PendingRow{Approver: owner, PendingEntry: cipherwire.PendingEntry{
-		RecordID: newRecordID(), Kind: "agent_secret", Identifiers: []string{"DEEL_API_KEY"}, RequestedAt: now, ExpiresAt: now.Add(time.Hour),
+	row := cipherfake.PendingRow{Approver: approver, PendingEntry: cipherwire.PendingEntry{
+		RecordID: newRecordID(), Kind: "agent_secret", Identifiers: []string{name}, RequestedAt: now, ExpiresAt: now.Add(time.Hour),
 		Reason: "to deploy",
 	}}
 	row.ApproveURL = b.at.url + "/approve/" + row.RecordID

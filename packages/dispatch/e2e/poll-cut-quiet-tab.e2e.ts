@@ -21,7 +21,7 @@ import { expect, test } from "./test";
 import { asUser } from "./users";
 import {
   AGENTS,
-  CREDENTIAL_COUNT,
+  CREDENTIALS,
   describeReads,
   INBOX,
   INBOX_COUNT,
@@ -32,7 +32,7 @@ import {
   type WireReads,
 } from "./wire-reads";
 
-const RECORDED = [AGENTS, STATES, INBOX, CREDENTIAL_COUNT, INBOX_COUNT];
+const RECORDED = [AGENTS, STATES, INBOX, CREDENTIALS, INBOX_COUNT];
 const POLL_MS = 15_000;
 const WAIT_MS = 60_000;
 const HIDDEN_MS = 31_000;
@@ -136,7 +136,7 @@ test("a quiet issue page receives no body: every agents, credential and count re
     const from = await pageNow(page);
     for (
       let round = 1;
-      agentsAnswers(reads, loaded).length < 3 || reads.answers(CREDENTIAL_COUNT, loaded).length < 3;
+      agentsAnswers(reads, loaded).length < 3 || reads.answers(CREDENTIALS, loaded).length < 3;
       round += 1
     ) {
       if ((await pageNow(page)) - from >= WAIT_MS) break;
@@ -187,12 +187,12 @@ test("a quiet issue page receives no body: every agents, credential and count re
       "the answers of the agents reads after the first load"
     ).toBeGreaterThanOrEqual(2);
     const credentials = someAnswers(
-      reads.answers(CREDENTIAL_COUNT, loaded),
-      "the credential count after the first load"
+      reads.answers(CREDENTIALS, loaded),
+      "the credential list after the first load"
     );
     expect(
       credentials.length,
-      "the answers of the credential count after the first load"
+      "the answers of the credential list after the first load"
     ).toBeGreaterThanOrEqual(2);
     expect(
       describeReads(recorded.filter((read) => read.status !== 304 || (read.bytes ?? 0) >= 1024)),

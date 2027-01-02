@@ -1,16 +1,16 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { Comment, IssueDetails } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
-
 import { api } from "../api/client";
-import type { Comment, IssueDetails } from "../api/types";
-import { AuthGate, DASHBOARD_ROUTES } from "../app";
+import { AuthGate } from "../app";
 import { readComment } from "../features/issue-page/outline-fixtures";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { ROUTES } from "../route-data";
 import { preloadableLazy, ROUTE_LOADERS } from "../route-loaders";
+import { DASHBOARD_ROUTES } from "../route-table";
 import { nextFrame } from "./frames";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
@@ -122,7 +122,7 @@ function drawnAgainStubs(
       rows: [],
       total: 0,
     }),
-    spyOn(api, "getCredentialWaitingCount").mockResolvedValue(null),
+    spyOn(api, "getCredentialPending").mockResolvedValue(null),
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
     spyOn(api, "listAgents").mockResolvedValue([]),

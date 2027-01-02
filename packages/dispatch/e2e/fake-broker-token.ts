@@ -1,4 +1,4 @@
-interface FakeIntrospection {
+export interface FakeIntrospection {
   readonly active: boolean;
   readonly session?: string;
   readonly person?: string;
@@ -12,12 +12,27 @@ interface FakeIntrospection {
   readonly jkt?: string;
 }
 
+export const fakeBrokerTokenPrefix = "fake-broker-token.";
+
 export function fakeBrokerToken(answer: FakeIntrospection): string {
-  return `fake-broker-token.${Buffer.from(JSON.stringify(answer)).toString("base64url")}`;
+  return fakeBrokerTokenPrefix + Buffer.from(JSON.stringify(answer)).toString("base64url");
 }
 
 export async function jwkThumbprint(jwk: JsonWebKey): Promise<string> {
   const members = JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y });
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(members));
   return Buffer.from(new Uint8Array(digest)).toString("base64url");
+}
+
+export function fakeBrokerAnswer(token: string): FakeIntrospection {
+  if (!token.startsWith(fakeBrokerTokenPrefix)) return { active: false };
+  try {
+    const answer: unknown = JSON.parse(
+      Buffer.from(token.slice(fakeBrokerTokenPrefix.length), "base64url").toString("utf8")
+    );
+    if (typeof answer === "object" && answer !== null && !Array.isArray(answer)) {
+      return answer as FakeIntrospection;
+    }
+  } catch {}
+  return { active: false };
 }

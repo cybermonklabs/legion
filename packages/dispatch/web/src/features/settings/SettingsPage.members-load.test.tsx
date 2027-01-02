@@ -14,7 +14,7 @@ const code = Promise.withResolvers<never>();
 const spies = [
   spyOn(resilience, "importWhenOnline").mockImplementation(() => code.promise),
   quietConsoleError(),
-  spyOn(api, "getCredentialWaitingCount").mockResolvedValue(null),
+  spyOn(api, "getCredentialPending").mockResolvedValue(null),
   ...Object.values(stubUnrelatedQueries(true)),
 ];
 

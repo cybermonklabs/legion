@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-  Dispatch's own Go tests, its browser suite and the end-to-end scripts use the stand-in for the secrets
-  broker (`packages/envoy/cipherfake`, `cipher-fake`) in place of the broker's implementation.
+  Dispatch's own Go tests and the end-to-end scripts use the stand-in for the secrets broker
+  (`packages/envoy/cipherfake`, `cipher-fake`) in place of the broker's implementation.
 time: 2027-01-01T20:23:00Z
 custom:
   Issue: dispatch-on-cipher-fake

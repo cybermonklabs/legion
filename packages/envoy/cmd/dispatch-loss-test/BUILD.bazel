@@ -1,0 +1,54 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "dispatch-loss-test_lib",
+    srcs = [
+        "dispatch.go",
+        "main.go",
+        "standin.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/dispatch-loss-test",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/ciphertoken",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/access/lossnotes",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/access",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/app",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/cipher",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/docs/docstest",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/dpopreplay",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_binary(
+    name = "dispatch-loss-test",
+    embed = [":dispatch-loss-test_lib"],
+    gotags = ["testhooks"],  # keep
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "dispatch-loss-test_test",
+    size = "small",
+    srcs = ["standin_test.go"],
+    embed = [":dispatch-loss-test_lib"],
+    deps = ["//packages/envoy/testwait"],
+)

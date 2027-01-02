@@ -8,7 +8,7 @@ import {
   markPendingAskThreadsOnIssue,
 } from "./ask-thread-freshness";
 import { markCorrectedPost } from "./corrected-post";
-import { reaskHeldCredentialReads } from "./credential-pending";
+import { reaskHeldCredentialList } from "./credential-pending";
 import { requireEventReload } from "./event-compatibility";
 import {
   accessChangeReads,
@@ -216,7 +216,7 @@ export function useEventFeed({
           );
         }
         if (!afterGap && !missedReplay) return;
-        reaskHeldCredentialReads(queryClient);
+        reaskHeldCredentialList(queryClient);
       },
       onEvent: (id, raw) => {
         const position = eventPosition(id);
