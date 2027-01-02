@@ -950,6 +950,79 @@ func TestTheFillAddsEachDeliveryOfThePastThatLeftNoLink(t *testing.T) {
 	requirePersonNodesKept(t, s, "after the fill", 2)
 }
 
+func TestTheFillTakesABatchAgainThatADeadlockWithADeletionEnded(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := openTestStore(t)
+	seedPersonNodeOwners(t, s)
+	execFixture(t, ctx, s, "the mark's trigger off", `alter table comment_deliveries disable trigger comment_deliveries_reached`)
+	execFixture(t, ctx, s, "an attempt from before the mark", attemptReaches(nodeOnIssue, "ses_a"))
+	execFixture(t, ctx, s, "the mark's trigger on", `alter table comment_deliveries enable trigger comment_deliveries_reached`)
+	for _, table := range []string{"comments", "comment_deliveries"} {
+		execFixture(t, ctx, s, "the rows of "+table+" that the key fill has not reached", `
+			alter table `+table+` disable trigger user;
+			update `+table+` set project_key = null, target_project_keys = null;
+			alter table `+table+` enable trigger user`)
+	}
+	beginFillsOf(t, s, "comments", "comment_deliveries")
+	execFixture(t, ctx, s, "a gate between the two locks of a batch", `
+		create function wait_at_the_gate() returns trigger language plpgsql as $$
+			begin perform pg_advisory_xact_lock_shared(10517); return new; end $$;
+		create trigger wait_at_the_gate before update of reached_at on comment_deliveries for each row execute function wait_at_the_gate()`)
+	gate, gatePID := beginTitlesWrite(t, s, "the gate")
+	if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock(10517)`); err != nil {
+		t.Fatalf("close the gate: %v", err)
+	}
+	var filled PersonNodesFilled
+	ended := make(chan error, 1)
+	go func() {
+		var err error
+		filled, err = FillPersonNodes(ctx, s.Pool)
+		ended <- err
+	}()
+	var fillPID int32
+	testwait.Eventually(t, "the fill to hold the attempt and to wait at the gate", func() bool {
+		if err := s.Pool.QueryRow(ctx, `select coalesce(min(pid), 0) from pg_stat_activity
+			where datname = current_database() and $1::int = any(pg_blocking_pids(pid))`, gatePID).Scan(&fillPID); err != nil {
+			t.Fatalf("read who waits at the gate: %v", err)
+		}
+		return fillPID != 0
+	})
+
+	deletion, deletionPID := beginTitlesWrite(t, s, "the deletion")
+	for _, step := range []struct{ what, sql string }{
+		{"leave the circle to the fill to find", `set local deadlock_timeout = '1min'`},
+		{"delete the comment, which gives it its keys", `update comments set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = '` + nodeOnIssue + `'`},
+	} {
+		if _, err := deletion.Exec(ctx, step.sql); err != nil {
+			t.Fatalf("%s: %v", step.what, err)
+		}
+	}
+	deleted := make(chan error, 1)
+	go func() {
+		_, err := deletion.Exec(ctx, `select 1 from comment_deliveries where comment_id = $1 for update`, nodeOnIssue)
+		deleted <- err
+	}()
+	if err, early := awaitBlockedBy(t, s, uint32(fillPID), uint32(deletionPID), deleted); early {
+		t.Fatalf("the deletion did not wait for the batch: %v", err)
+	}
+	if err := gate.Commit(ctx); err != nil {
+		t.Fatalf("open the gate: %v", err)
+	}
+	if err := testwait.Receive(t, "the deletion to get the attempt that the batch held", deleted); err != nil {
+		t.Fatalf("the deletion: %v", err)
+	}
+	if err := deletion.Commit(ctx); err != nil {
+		t.Fatalf("commit the deletion: %v", err)
+	}
+	if err := testwait.Receive(t, "the fill", ended); err != nil {
+		t.Fatalf("FillPersonNodes: %v", err)
+	}
+	if filled.Attempts != 1 {
+		t.Errorf("the fill marked %d attempts, want 1", filled.Attempts)
+	}
+}
+
 func TestThePersonNodesFillPutsEachRowThatDiffersRightAndCountsIt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

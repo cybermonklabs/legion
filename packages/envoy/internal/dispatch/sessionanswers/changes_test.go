@@ -1320,12 +1320,20 @@ func TestAnAfterReadDecidesAMessageByReceiptsThatNameNoTarget(t *testing.T) {
 		return written
 	}
 	bare, intended := message("Look at the pool."), message("Look at the queue.")
-	f.intent(model.IntentPostMessage, intended.ID, target, answersReader, model.IntentReasonDirect, "steer", model.IntentPending, at, nil)
 	messages := []*writtenMessage{bare, intended}
 	for _, written := range messages {
 		f.messageDelivery(written, answersReader, "steer", model.DeliveryStateSent, at.Add(time.Second))
 	}
+	f.intent(model.IntentPostMessage, intended.ID, target, answersReader, model.IntentReasonDirect, "steer", model.IntentPending, at, nil)
 	f.send()
+	var placed []string
+	if err := f.database.Pool.QueryRow(t.Context(), `select array_agg(comment_id::text) from comment_deliveries
+		where comment_id = any($1::uuid[]) and send_key is not null`, []string{bare.ID, intended.ID}).Scan(&placed); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(placed, []string{intended.ID}) {
+		t.Fatalf("the attempts with a place in the queue are of the posts %v, want %s alone", placed, intended.ID)
+	}
 	cursor, floor := f.position(t), time.Now().Add(-7*24*time.Hour)
 	for _, written := range messages {
 		f.exec(`update comment_deliveries set state = 'failed', error = 'The host refused the frame.' where comment_id = $1`, written.ID)

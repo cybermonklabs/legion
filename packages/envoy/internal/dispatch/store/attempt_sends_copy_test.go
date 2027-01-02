@@ -793,7 +793,7 @@ func TestARunThatStopsAtTheFirstStepOfTheOneRowChangesNothing(t *testing.T) {
 	}
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, migrationBefore(t, version))
-	database := storeWithPool(t, copyOfTemplate(t, admin, template), func(*pgxpool.Config) {})
+	database := storeWithPool(t, isolatedDatabase(t, admin, template), func(*pgxpool.Config) {})
 	changed := `select (select count(*) from schema_migrations where version >= ` + digits + `), to_regprocedure('public.delivery_intents_to_attempt()')`
 
 	oneRowExec(t, database.Pool, "open the copy of the messages again", `update moved_posts_copy set done = false`)
