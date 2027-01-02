@@ -15,11 +15,11 @@ func TestDecodeReadsTheListenersAuthorityEnvelopes(t *testing.T) {
 		want    Event
 	}{
 		{"a removal", `{"kind":"installation_repositories","action":"removed","installation_id":"2","account":"acme","repository_ids":"3130,7"}`,
-			Event{Kind: "installation_repositories", Action: "removed", Delivery: "delivery-1", InstallationID: 2, RepositoryIDs: []int64{3130, 7}}},
+			Event{Kind: "installation_repositories", Action: "removed", Delivery: "delivery-1", InstallationID: 2, Account: "acme", RepositoryIDs: []int64{3130, 7}}},
 		{"an added list past the field bound", `{"kind":"installation_repositories","action":"added","installation_id":"2","account":"acme","repositories_truncated":"true"}`,
-			Event{Kind: "installation_repositories", Action: "added", Delivery: "delivery-1", InstallationID: 2, EveryRepository: true}},
+			Event{Kind: "installation_repositories", Action: "added", Delivery: "delivery-1", InstallationID: 2, Account: "acme", EveryRepository: true}},
 		{"an unsuspension", `{"kind":"installation","action":"unsuspend","installation_id":"2","account":"acme","repository_ids":""}`,
-			Event{Kind: "installation", Action: "unsuspend", Delivery: "delivery-1", InstallationID: 2}},
+			Event{Kind: "installation", Action: "unsuspend", Delivery: "delivery-1", InstallationID: 2, Account: "acme"}},
 		{"a repository", `{"kind":"repository","action":"privatized","repo":"acme/widgets","repository_id":"3130"}`,
 			Event{Kind: "repository", Action: "privatized", Delivery: "delivery-1", RepositoryIDs: []int64{3130}}},
 	} {
