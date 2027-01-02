@@ -41,9 +41,10 @@ while IFS= read -r line || [[ -n "$line" ]]; do
       drops+=("-dropuse=$path")
     done
   else
+    retried='retry [0-9]+ "go mod download" (go mod download.*)$'
+    if [[ "$line" =~ $retried ]]; then read -r -a words <<< "RUN ${BASH_REMATCH[1]}"; fi
     index=1
     while [[ "${words[index]:-}" == --mount=* ]]; do ((index += 1)); done
-    if [[ "${words[*]:index:2}" == 'sh /tmp/retry-fetch.sh' ]]; then ((index += 2)); fi
     [[ "${words[*]:index:3}" == 'go mod download' ]] || refuse "unsupported RUN before download: $line"
     next=${words[index+3]:-}
     [[ -z "$next" || "$next" == '&&' || "$next" == all ]] || refuse "unsupported go mod download argument: $next"

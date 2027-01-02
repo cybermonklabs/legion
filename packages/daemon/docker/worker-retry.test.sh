@@ -73,6 +73,22 @@ samples = {
     "apk-404": "ERROR: git-2.49.1-r0: HTTP 404: Not Found",
     "apk-410": "ERROR: git-2.49.1-r0: HTTP 410: Gone",
     "apk-503": "WARNING: fetching https://x/main/APKINDEX.tar.gz: HTTP 503: Service Unavailable",
+    "bun-404": "error: GET https://registry.npmjs.org/x/-/x-1.0.0.tgz - 404",
+    "bun-503": "error: GET https://registry.npmjs.org/x/-/x-1.0.0.tgz - 503",
+    "go-404": "go: golang.org/x/tools/gopls@v0.1.0: reading https://proxy.golang.org/golang.org/x/tools/gopls/@v/v0.1.0.info: 404 Not Found",
+    "go-503": "go: golang.org/x/tools/gopls@v0.1.0: reading https://proxy.golang.org/golang.org/x/tools/gopls/@v/v0.1.0.info: 503 Service Unavailable",
+    "npm-404": "npm error code E404",
+    "npm-503": "npm error code E503",
+    "gcloud-404": 'DEBUG: https://dl.google.com:443 "GET /dl/cloudsdk/channels/rapid/components-2.json HTTP/1.1" 404 1234',
+    "gcloud-503": 'DEBUG: https://dl.google.com:443 "GET /dl/cloudsdk/channels/rapid/components-2.json HTTP/1.1" 503 1234',
+    "uv-404": "  cause: HTTP status client error (404 Not Found) for url (https://files.pythonhosted.org/x.whl)",
+    "uv-503": "  cause: HTTP status server error (503 Service Unavailable) for url (https://files.pythonhosted.org/x.whl)",
+    "git-404": "fatal: unable to access 'https://github.com/x/y.git/': The requested URL returned error: 404",
+    "git-503": "fatal: unable to access 'https://github.com/x/y.git/': The requested URL returned error: 503",
+    "webkit-404": "Error: Download failed: server returned code 404 body 'gone'. URL: https://playwright.download.prss.microsoft.com/x.zip",
+    "webkit-503": "Error: Download failed: server returned code 503 body 'busy'. URL: https://playwright.download.prss.microsoft.com/x.zip",
+    "corepack-404": "Error: Server answered with HTTP 404 when performing the request to https://registry.npmjs.org/pnpm; for troubleshooting help, see https://github.com/nodejs/corepack#troubleshooting",
+    "corepack-503": "Error: Server answered with HTTP 503 when performing the request to https://registry.npmjs.org/pnpm; for troubleshooting help, see https://github.com/nodejs/corepack#troubleshooting",
 }
 for name, lines in samples.items():
     (scratch / name).write_text(lines + "\n")
@@ -86,6 +102,16 @@ def shell(prelude, command):
     return done.returncode, attempts, (scratch / "sleeps").read_text().split(), done.stderr
 
 
+tool_verbs = {
+    "bun": re.compile(r"\bbun install --frozen-lockfile --ignore-scripts(?! --lockfile-only)"),
+    "go": re.compile(r"\bgo (?:mod download|install)\b|\bgo-third-party-notices\.sh --install\b"),
+    "npm": re.compile(r"\bnpm ci\b"),
+    "gcloud": re.compile(r"/google-cloud-sdk/install\.sh\b"),
+    "uv": re.compile(r"\buv (?:venv|pip install)\b"),
+    "git": re.compile(r"\bgit fetch\b"),
+    "webkit": re.compile(r"\bcli\.js install webkit\b"),
+    "corepack": re.compile(r"(?<![\w-])(?:pnpm|yarn) --version\b"),
+}
 behaved = {}
 
 
@@ -94,7 +120,8 @@ def behave(number, text, body):
                    re.search(r"fetch_url='[^']*'; export fetch_url;", text), re.search(r"sweep='[^']*';", text),
                    re.search(r'fetch\(\) \{ dest=\$1; name=\$2; shift 2; retry \d+ "\$name" sh -c "\$sweep" sh "\$dest" "\$name" "\$@"; \}', text)]
     prelude = "\n".join(m.group(0) for m in definitions if m)
-    kinds = (bool(definitions[2]) and "sweep='" not in text, bool(re.search(r"\bapt-get\b", body)),
+    tools = tuple(sorted({name for name, pattern in tool_verbs.items() if pattern.search(body)}))
+    kinds = (tools, bool(definitions[2]) and "sweep='" not in text, bool(re.search(r"\bapt-get\b", body)),
              bool(re.search(r"\bapk\s+add\b", body)), bool(definitions[3] and definitions[4]))
     if (prelude, kinds) in behaved:
         report(True, f"line {number}: its definitions behave as line {behaved[(prelude, kinds)]}'s, which ran")
@@ -115,6 +142,10 @@ def behave(number, text, body):
         for sample, want in (("apt-404", 1), ("apt-503", 5), ("apt-403-rate", 5)):
             status, attempts, _, _ = tried(None, sample)
             report(status == 100 and attempts == want, f"line {number}: its retry() gives apt's {sample[4:]} {want} attempt(s) (got {attempts})")
+    for name in tools:
+        for sample, want in ((f"{name}-404", 1), (f"{name}-503", 5)):
+            status, attempts, _, _ = tried(None, sample)
+            report(status == 100 and attempts == want, f"line {number}: its retry() gives {name}'s {sample.split('-')[1]} {want} attempt(s) (got {attempts})")
     if re.search(r"\bapk\s+add\b", body):
         for sample, want in (("apk-404", 1), ("apk-410", 1), ("apk-503", 5)):
             status, attempts, _, _ = tried(None, sample)
@@ -164,8 +195,9 @@ while i < len(lines):
     i += 1
 
 wrapper_text = wrapper[:-1]
-verb = re.compile(r'\bsh -c "\$fetch_url"|\bapt-get(?:\s+-o\s+\S+)*\s+(?:update|install|source)\b|\bapk\s+add\b')
-wrapped = re.compile(r'\bretry (\d+) "" $')
+verb = re.compile(r'\bsh -c "\$fetch_url"|\bapt-get(?:\s+-o\s+\S+)*\s+(?:update|install|source)\b|\bapk\s+add\b|'
+                  + "|".join(pattern.pattern for pattern in tool_verbs.values()))
+wrapped = re.compile(r'\bretry (\d+) "" [^;&|()]*$')
 sites = 0
 for number, text in runs:
     body = text.replace(wrapper_text, "fetch_url=''; export fetch_url; ")
@@ -182,7 +214,7 @@ for number, text in runs:
     found = list(verb.finditer(body))
     for match in found:
         sites += 1
-        word = "fetch_url" if match.group(0).startswith("sh") else match.group(0).split()[0]
+        word = "fetch_url" if match.group(0).startswith("sh") else match.group(0).split()[0].lstrip("/")
         before = wrapped.search(body[:match.start()])
         report(before is not None, f"line {number}: {word} runs through retry <bound> \"<what>\"")
         segment = re.split(r";|&&|\|\|", body[match.start():], maxsplit=1)[0]
