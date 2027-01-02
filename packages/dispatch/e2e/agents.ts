@@ -18,12 +18,15 @@ import { CONTROL } from "../web/src/components/control-names";
 import type { AgentGroup } from "../web/src/features/agents/agent-groups";
 import { issueProject } from "../web/src/lib/issue-key";
 import {
+  ApiError,
+  type ApiOptions,
   createAgentMessage,
   createAsk,
   createComment,
   createIssue,
   createMessage,
   createProject,
+  listAgents,
   patchIssue,
   publishAgentStreamFrame,
   putIssueRoleHolders,
@@ -179,6 +182,19 @@ export async function setSessionLastSeen(sessionID: string, lastSeen: number): P
   await fixtureRequest(`/__fixture/sessions/${encodeURIComponent(sessionID)}`, "PATCH", {
     last_seen: lastSeen,
   });
+}
+
+const listenerTries = 5;
+
+export async function listAgentsOnceEnvoyAnswers(options: ApiOptions) {
+  for (let tried = 1; ; tried++) {
+    try {
+      return await listAgents(options);
+    } catch (error) {
+      const silent = error instanceof ApiError && error.code === "ENVOY_UNAVAILABLE";
+      if (!silent || tried === listenerTries) throw error;
+    }
+  }
 }
 
 export type ListsState = "ok" | "refilling" | "down";
