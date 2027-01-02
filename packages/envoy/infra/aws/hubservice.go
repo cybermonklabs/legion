@@ -23,6 +23,8 @@ const (
 	writeProgramRecords = `umask 022; printf '%s' "$PROGRAM_RECORDS" > ` + programRecordsFile
 	hubServiceTaskRole  = "-task-role"
 	hubServiceExecution = "-execution-role"
+
+	hubServiceStartSeconds = 300
 )
 
 type hubService struct {
@@ -44,6 +46,7 @@ type hubService struct {
 	alarms         func(physical string, logGroup pulumi.StringOutput) []hubServiceAlarm
 
 	clusterArn, securityGroupId, alarmTopicArn, boundary pulumi.StringInput
+	routesTargetGroupArn                                 pulumi.StringInput
 	subnetIds                                            pulumi.StringArrayInput
 	region, iamPath, namePrefix                          string
 	baseTags                                             map[string]string
@@ -198,7 +201,7 @@ func (s hubService) run(ctx *pulumi.Context, name string, comp pulumi.Resource) 
 	if err != nil {
 		return none, err
 	}
-	service, err := ecs.NewService(ctx, name+"-service", &ecs.ServiceArgs{
+	serviceArgs := &ecs.ServiceArgs{
 		Cluster: s.clusterArn, TaskDefinition: task.Arn, DesiredCount: pulumi.Int(s.tasks), LaunchType: pulumi.String("FARGATE"),
 		AvailabilityZoneRebalancing: pulumi.String("DISABLED"),
 		DeploymentMaximumPercent:    pulumi.Int(cmp.Or(s.maximumPercent, oneMoreTask(s.tasks))), DeploymentMinimumHealthyPercent: pulumi.Int(100),
@@ -208,7 +211,14 @@ func (s hubService) run(ctx *pulumi.Context, name string, comp pulumi.Resource) 
 			Subnets: s.subnetIds, SecurityGroups: pulumi.StringArray{s.securityGroupId}, AssignPublicIp: pulumi.Bool(false),
 		},
 		Tags: tags,
-	}, withOpts(child, pulumi.Timeouts(&pulumi.CustomTimeouts{Create: "15m", Update: "15m"}))...)
+	}
+	if s.routesTargetGroupArn != nil {
+		serviceArgs.LoadBalancers = ecs.ServiceLoadBalancerArray{ecs.ServiceLoadBalancerArgs{
+			TargetGroupArn: s.routesTargetGroupArn, ContainerName: pulumi.String(s.container), ContainerPort: pulumi.Int(s.routesPort),
+		}}
+		serviceArgs.HealthCheckGracePeriodSeconds = pulumi.Int(hubServiceStartSeconds)
+	}
+	service, err := ecs.NewService(ctx, name+"-service", serviceArgs, withOpts(child, pulumi.Timeouts(&pulumi.CustomTimeouts{Create: "15m", Update: "15m"}))...)
 	if err != nil {
 		return none, err
 	}
@@ -316,12 +326,15 @@ func (s hubService) containers(parts hubServiceParts, logGroup, region string) s
 		{Key: "dependsOn", Value: needs},
 		{Key: "healthCheck", Value: core.Object{
 			{Key: "command", Value: []string{"CMD-SHELL", s.health()}},
-			{Key: "interval", Value: 30}, {Key: "timeout", Value: 5}, {Key: "retries", Value: 3}, {Key: "startPeriod", Value: 300},
+			{Key: "interval", Value: 30}, {Key: "timeout", Value: 5}, {Key: "retries", Value: 3}, {Key: "startPeriod", Value: hubServiceStartSeconds},
 		}},
 		{Key: "logConfiguration", Value: awslogs(logGroup, region, s.container)},
 	}
 	if s.stopSeconds != 0 {
 		service = append(service, core.Field{Key: "stopTimeout", Value: s.stopSeconds})
+	}
+	if s.routesTargetGroupArn != nil {
+		service = append(service, core.Field{Key: "portMappings", Value: []core.Object{{{Key: "containerPort", Value: s.routesPort}, {Key: "protocol", Value: "tcp"}}}})
 	}
 	if s.user != "" {
 		service = append(service, core.Field{Key: "user", Value: s.user})

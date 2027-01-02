@@ -57,32 +57,36 @@ var (
 //
 // DatabaseUrl is the address of the login's database on Amazon RDS, without a password, and DatabaseResourceId
 // the resource id of its cluster or instance. DatabaseId is the id that the program gives the database.
+//
+// RoutesTargetGroupArn is a target group of a load balancer with a certificate, through which an operator's
+// command reaches the program's routes. Without it nothing outside a task reaches them.
 type EnvoyLoginArgs struct {
-	Image               string                        `pulumi:"image"`
-	NatsUrls            pulumi.StringArrayInput       `pulumi:"natsUrls"`
-	NativeNatsUrls      pulumi.StringArrayInput       `pulumi:"nativeNatsUrls,optional"`
-	NatsAudience        string                        `pulumi:"natsAudience"`
-	AwsOidcIssuer       string                        `pulumi:"awsOidcIssuer"`
-	AuthCallout         nats.AuthCalloutArgs          `pulumi:"authCallout"`
-	LoginUser           UserArgs                      `pulumi:"loginUser"`
-	SignInService       EnvoyLoginSignInServiceArgs   `pulumi:"signInService"`
-	DatabaseUrl         pulumi.StringInput            `pulumi:"databaseUrl"`
-	DatabaseResourceId  pulumi.StringInput            `pulumi:"databaseResourceId"`
-	DatabaseId          string                        `pulumi:"databaseId,optional"`
-	SeedSecretArn       pulumi.StringInput            `pulumi:"seedSecretArn"`
-	IssuerSeedSecretArn pulumi.StringInput            `pulumi:"issuerSeedSecretArn"`
-	XkeySeedSecretArn   pulumi.StringInput            `pulumi:"xkeySeedSecretArn"`
-	SecretKmsKeyArns    pulumi.StringArrayInput       `pulumi:"secretKmsKeyArns,optional"`
-	Settings            map[string]pulumi.StringInput `pulumi:"settings"`
-	ProgramRecords      string                        `pulumi:"programRecords,optional"`
-	Replicas            *int                          `pulumi:"replicas,optional"`
-	Cpu                 string                        `pulumi:"cpu,optional"`
-	Memory              string                        `pulumi:"memory,optional"`
-	ClusterArn          pulumi.StringInput            `pulumi:"clusterArn"`
-	SubnetIds           pulumi.StringArrayInput       `pulumi:"subnetIds"`
-	SecurityGroupId     pulumi.StringInput            `pulumi:"securityGroupId"`
-	Region              string                        `pulumi:"region,optional"`
-	AlarmTopicArn       pulumi.StringInput            `pulumi:"alarmTopicArn,optional"`
+	Image                string                        `pulumi:"image"`
+	NatsUrls             pulumi.StringArrayInput       `pulumi:"natsUrls"`
+	NativeNatsUrls       pulumi.StringArrayInput       `pulumi:"nativeNatsUrls,optional"`
+	NatsAudience         string                        `pulumi:"natsAudience"`
+	AwsOidcIssuer        string                        `pulumi:"awsOidcIssuer"`
+	AuthCallout          nats.AuthCalloutArgs          `pulumi:"authCallout"`
+	LoginUser            UserArgs                      `pulumi:"loginUser"`
+	SignInService        EnvoyLoginSignInServiceArgs   `pulumi:"signInService"`
+	DatabaseUrl          pulumi.StringInput            `pulumi:"databaseUrl"`
+	DatabaseResourceId   pulumi.StringInput            `pulumi:"databaseResourceId"`
+	DatabaseId           string                        `pulumi:"databaseId,optional"`
+	SeedSecretArn        pulumi.StringInput            `pulumi:"seedSecretArn"`
+	IssuerSeedSecretArn  pulumi.StringInput            `pulumi:"issuerSeedSecretArn"`
+	XkeySeedSecretArn    pulumi.StringInput            `pulumi:"xkeySeedSecretArn"`
+	SecretKmsKeyArns     pulumi.StringArrayInput       `pulumi:"secretKmsKeyArns,optional"`
+	Settings             map[string]pulumi.StringInput `pulumi:"settings"`
+	ProgramRecords       string                        `pulumi:"programRecords,optional"`
+	RoutesTargetGroupArn pulumi.StringInput            `pulumi:"routesTargetGroupArn,optional"`
+	Replicas             *int                          `pulumi:"replicas,optional"`
+	Cpu                  string                        `pulumi:"cpu,optional"`
+	Memory               string                        `pulumi:"memory,optional"`
+	ClusterArn           pulumi.StringInput            `pulumi:"clusterArn"`
+	SubnetIds            pulumi.StringArrayInput       `pulumi:"subnetIds"`
+	SecurityGroupId      pulumi.StringInput            `pulumi:"securityGroupId"`
+	Region               string                        `pulumi:"region,optional"`
+	AlarmTopicArn        pulumi.StringInput            `pulumi:"alarmTopicArn,optional"`
 
 	PermissionsBoundaryArn pulumi.StringInput `pulumi:"permissionsBoundaryArn,optional"`
 	IamPath                string             `pulumi:"iamPath,optional"`
@@ -172,9 +176,10 @@ func (args EnvoyLoginArgs) service() (hubService, error) {
 		settleSeconds: workload.SettleSeconds, stopSeconds: workload.GraceSeconds,
 		natsUrls: args.NatsUrls, programRecords: args.ProgramRecords, maximumPercent: envoyLoginMaximumPercent,
 		user: "envoy:" + envoyLoginSeedGroup, livePath: "/livez",
-		moreTokens: []hubServiceToken{{"signInService.audience", envoyLoginSignInToken, envoyLoginSignInDir, args.SignInService.Audience}},
-		volumes:    []string{envoyLoginSeeds},
-		parts:      args.parts, policies: args.policies, alarms: envoyLoginAlarms,
+		moreTokens:           []hubServiceToken{{"signInService.audience", envoyLoginSignInToken, envoyLoginSignInDir, args.SignInService.Audience}},
+		volumes:              []string{envoyLoginSeeds},
+		routesTargetGroupArn: args.RoutesTargetGroupArn,
+		parts:                args.parts, policies: args.policies, alarms: envoyLoginAlarms,
 		clusterArn: args.ClusterArn, securityGroupId: args.SecurityGroupId, subnetIds: args.SubnetIds,
 		alarmTopicArn: args.AlarmTopicArn, boundary: args.PermissionsBoundaryArn,
 		region: args.Region, iamPath: args.IamPath, namePrefix: args.NamePrefix, baseTags: args.BaseTags, logRetentionDays: args.LogRetentionDays,

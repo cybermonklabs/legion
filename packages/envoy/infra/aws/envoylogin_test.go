@@ -342,6 +342,19 @@ func TestTheLoginNamesThePortOfItsRoutesAndOpensNone(t *testing.T) {
 	require.NotContains(t, inputsOf(t, children, "login-service"), "loadBalancers")
 }
 
+func TestTheLoginsRoutesAnswerBehindTheTargetGroupThatTheOperatorNames(t *testing.T) {
+	const targets = "arn:aws:elasticloadbalancing:example-region-9:000000000000:targetgroup/example-login/0123456789abcdef"
+	args := loginArgs()
+	args.RoutesTargetGroupArn = pulumi.String(targets)
+	m, _, err := construct(t, loginType, "login", inputs(t, args, fromUpstream), false)
+	require.NoError(t, err)
+	children := childrenOf(t, m)
+	require.Equal(t, []any{map[string]any{"containerPort": 13390.0, "protocol": "tcp"}}, containerDefinitions(t, children, "login-task")[0]["portMappings"])
+	service := inputsOf(t, children, "login-service")
+	require.Equal(t, []any{map[string]any{"targetGroupArn": targets, "containerName": "login", "containerPort": 13390.0}}, service["loadBalancers"])
+	require.InDelta(t, 300, service["healthCheckGracePeriodSeconds"], 0, "the load balancer waits as long as the task's own check")
+}
+
 func TestTheLoginRefusesAnInputItCannotRunWith(t *testing.T) {
 	type in = map[string]property.Value
 	with := func(object property.Value, name string, value property.Value) property.Value {
