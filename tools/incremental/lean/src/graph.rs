@@ -28,6 +28,19 @@ pub struct Edge {
     pub meta: bool,
 }
 
+/// Why no compile of a module can begin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stops {
+    /// Its header can not be read, and why.
+    Header(String),
+    /// It imports modules that a library takes for its own, and that have no file.
+    Lost(Vec<String>),
+    /// It imports a module that is nowhere.
+    Nobody(String),
+    /// It imports itself by way of these modules, the first one at the end again.
+    Circle(Vec<String>),
+}
+
 /// A module.
 #[derive(Clone, Debug, Default)]
 pub struct Node {
@@ -47,6 +60,8 @@ pub struct Node {
     pub size: u64,
     /// Why it can not be compiled, such as an import that is not there.
     pub problem: Option<String>,
+    /// The same for who says it as Lake does ([`crate::front`]).
+    pub stops: Option<Stops>,
 }
 
 /// The modules that a build needs.
@@ -164,7 +179,8 @@ impl<'p> Names<'p> {
                 let others = start.iter().flat_map(|start| &start.imports).filter_map(Leads::of_project);
                 open.extend(others.filter(|other| !std::mem::replace(&mut is_met[*other], true)));
                 let name = project.modules[module].name.clone();
-                nodes.push(Node { name, module: Some(module), problem, ..Node::default() });
+                let stops = problem.clone().map(Stops::Header);
+                nodes.push(Node { name, module: Some(module), problem, stops, ..Node::default() });
                 starts.push(start);
             }
             if open.is_empty() {
@@ -202,7 +218,7 @@ impl<'p> Names<'p> {
             let Some(start) = start else { continue };
             (node.is_module, node.sha256, node.size) = (start.is_module, start.sha256, start.size);
             // Lake looks for a module that a library takes for its own there alone.
-            let lost = start.imports.iter().find_map(|import| match &import.to {
+            let lost = start.imports.iter().filter_map(|import| match &import.to {
                 To::Project(_) => None,
                 To::Toolchain(at) => {
                     let name = &project.toolchain[*at].name;
@@ -210,8 +226,10 @@ impl<'p> Names<'p> {
                 }
                 To::Nobody(name) => is_claimed(name).then_some(name),
             });
-            if let Some(name) = lost {
+            let lost: Vec<String> = lost.cloned().collect();
+            if let Some(name) = lost.first() {
                 node.problem = Some(format!("a library has the module {name}, and its file is not there"));
+                node.stops = Some(Stops::Lost(lost));
                 continue;
             }
             let edge = |import: &Leads| match &import.to {
@@ -230,7 +248,13 @@ impl<'p> Names<'p> {
                         format!("could not disambiguate the module `{name}`; {why}")
                     });
                 }
-                Err(problem) => node.problem = Some(problem),
+                Err(problem) => {
+                    let nobody = start.imports.iter().find_map(|import| match &import.to {
+                        To::Nobody(name) => Some(name.clone()),
+                        _ => None,
+                    });
+                    (node.problem, node.stops) = (Some(problem), nobody.map(Stops::Nobody));
+                }
             }
             let module = node.module.expect("only such a node has a source");
             node.is_strict = names_strict[project.modules[module].lib] || has_strict(module, &node.sha256);
@@ -357,6 +381,15 @@ impl Graph {
     /// Finds all modules that the targets of the project need. What the starts of the sources say is kept below `cache`, once
     /// somebody calls [`Graph::keep_headers`].
     pub fn find(project: &Project, cache: &Path) -> Result<Self> {
+        Self::find_as(project, cache, false)
+    }
+
+    /// The same, where modules that import each other are no reason to build none: one of them can not compile then.
+    pub fn find_beside_circles(project: &Project, cache: &Path) -> Result<Self> {
+        Self::find_as(project, cache, true)
+    }
+
+    fn find_as(project: &Project, cache: &Path, goes_on: bool) -> Result<Self> {
         let look = |at: usize| {
             let bytes = std::fs::read(&project.modules[at].source).ok()?;
             Some((sha256(&bytes), memmem::find(&bytes, STRICT.as_bytes()).is_some()))
@@ -391,7 +424,20 @@ impl Graph {
         }
         let mut graph = Self::named(nodes, places);
         graph.unwritten = unwritten;
-        graph.order = graph.in_order()?;
+        graph.order = loop {
+            let circle = match graph.in_order() {
+                Ok(order) => break order,
+                Err(circle) => circle,
+            };
+            let names: Vec<String> = circle.iter().map(|at| graph.nodes[*at].name.clone()).collect();
+            let why = format!("these modules import each other: {}", names.join(", "));
+            if !goes_on {
+                return Err(Error::new(why));
+            }
+            let first = &mut graph.nodes[circle[0]];
+            (first.problem, first.stops) = (Some(why), Some(Stops::Circle(names)));
+            first.imports.clear();
+        };
         Ok(graph)
     }
 
@@ -409,7 +455,8 @@ impl Graph {
         graph
     }
 
-    fn in_order(&self) -> Result<Vec<usize>> {
+    /// Each module after those that it imports, or modules that import each other, the first one at the end again.
+    fn in_order(&self) -> std::result::Result<Vec<usize>, Vec<usize>> {
         const DONE: usize = usize::MAX;
         // How many imports of each were followed.
         let (mut next, mut order) = (vec![0; self.nodes.len()], Vec::with_capacity(self.nodes.len()));
@@ -424,9 +471,7 @@ impl Graph {
                 };
                 next[at] += 1;
                 if let Some(from) = way.iter().rposition(|one| *one == edge.node).filter(|_| next[edge.node] != DONE) {
-                    let names = way[from..].iter().chain([&edge.node]).map(|one| self.nodes[*one].name.as_str());
-                    let names: Vec<&str> = names.collect();
-                    return Err(Error::new(format!("these modules import each other: {}", names.join(", "))));
+                    return Err(way[from..].iter().chain([&edge.node]).copied().collect());
                 }
                 if next[edge.node] != DONE {
                     way.push(edge.node);

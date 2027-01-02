@@ -33,6 +33,8 @@ use std::time::{Duration, Instant};
 pub struct Compiled {
     /// Why it failed: Lean's errors, joined by `; `.
     pub failed: Option<String>,
+    /// What `lean` said, as Lake logs it: the level of each entry and its text. None where no `lean` ran to its end.
+    pub log: Option<Vec<(&'static str, String)>>,
     /// Its files by part (`olean`, `ilean`, `c`, `olean.server`, `olean.private`, `ir.sig`, `ir`, `qcontrib`, `log`), each
     /// as the engine names it. With the full record of the compile (`qtrace`) its key record (`qkeys`) is one too. Where files of
     /// it stayed on a build service, `there` says which ([`away`]).
@@ -241,8 +243,8 @@ impl<'a> Ready<'a> {
 
     /// Why `lean` failed, where it did.
     pub(crate) fn failed(&self, ran: &Ran) -> Option<Compiled> {
-        let errors = Log::of(ran, &self.module.source_name).failed()?;
-        Some(Compiled::failed(errors, self.start))
+        let log = Log::of(ran, &self.module.source_name);
+        Some(Compiled { log: Some(log.entries.clone()), ..Compiled::failed(log.failed()?, self.start) })
     }
 
     /// What `lean` left at each file that it wrote, by part: the digest of its bytes in the compile's directory
@@ -506,7 +508,8 @@ impl<'a> Ready<'a> {
         incremental::clock::settle(&placed);
         self.setup.shared.forget(self.node);
         let took_ms = millis(self.start);
-        Ok(Compiled { failed: None, outputs, left, asked, touched, wrote_unsaid, keys, missing, took_ms, again: None })
+        let (failed, log, again) = (None, Some(log.entries), None);
+        Ok(Compiled { failed, log, outputs, left, asked, touched, wrote_unsaid, keys, missing, took_ms, again })
     }
 }
 

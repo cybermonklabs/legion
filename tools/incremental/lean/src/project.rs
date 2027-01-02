@@ -160,7 +160,7 @@ impl Module {
 #[derive(Clone, Debug, Deserialize)]
 pub struct Claim {
     /// The directory of its sources.
-    dir: PathBuf,
+    pub(crate) dir: PathBuf,
     roots: Vec<String>,
     globs: Vec<(String, String)>,
 }
@@ -210,6 +210,10 @@ struct Loaded {
     places: Vec<(String, String)>,
     targets: Vec<String>,
     others: Vec<String>,
+    #[serde(default)]
+    named: Vec<String>,
+    #[serde(default)]
+    named_others: Vec<String>,
     programs: Vec<String>,
     claims: Vec<Claim>,
     libs: Vec<Lib>,
@@ -258,6 +262,10 @@ pub struct Project {
     pub targets: Vec<String>,
     /// What such a build makes beside modules.
     pub others: Vec<String>,
+    /// The modules of the targets of a command line ([`Project::load_for`]).
+    pub named: Vec<String>,
+    /// Those of these targets that are neither a module nor a library.
+    pub named_others: Vec<String>,
     /// The roots of programs that are in no library.
     pub programs: Vec<String>,
     /// Which names the libraries take for their own.
@@ -396,12 +404,17 @@ impl Project {
 
     /// Loads the project at `root` with the program `lakeside`, which may keep files below `cache`.
     pub fn load(program: &Path, root: &Path, cache: &Path) -> Result<Self> {
-        Self::load_as(&json!("short"), program, root, cache)
+        Self::load_as(&json!({"load": "short"}), program, root, cache)
+    }
+
+    /// The same, and it says what `lake build` builds for these targets ([`Project::named`]).
+    pub fn load_for(targets: &[String], program: &Path, root: &Path, cache: &Path) -> Result<Self> {
+        Self::load_as(&json!({"load": "short", "build": targets}), program, root, cache)
     }
 
     /// The same, where Lake's own values of each module come whole. A check compares the two.
     pub fn load_whole(program: &Path, root: &Path, cache: &Path) -> Result<Self> {
-        Self::load_as(&Value::Null, program, root, cache)
+        Self::load_as(&json!({ "load": null }), program, root, cache)
     }
 
     fn load_as(what: &Value, program: &Path, root: &Path, cache: &Path) -> Result<Self> {
@@ -416,7 +429,7 @@ impl Project {
         let mut child = command.spawn().on(program.display())?;
         let (to, from) = (child.stdin.take(), child.stdout.take().expect("it is a pipe"));
         let mut side = Side { child, to, from: BufReader::with_capacity(1 << 20, from) };
-        let mut of: Loaded = side.ask(&json!({"load": what}))?;
+        let mut of: Loaded = side.ask(what)?;
         for (name, size) in std::mem::take(&mut of.behind) {
             let text = side.text(size)?;
             match name.as_str() {
@@ -454,6 +467,8 @@ impl Project {
             places: of.places,
             targets: of.targets,
             others: of.others,
+            named: of.named,
+            named_others: of.named_others,
             programs: of.programs,
             claims: of.claims,
             libs: of.libs,

@@ -16,6 +16,8 @@ input ends. Three requests:
 - `{"load": "short"}`: the same for a reader that forms most values of the modules itself. Two long texts stand behind the line
   of JSON, and it says how many bytes each has (`behind`): the list of the toolchain's files, and the modules, each on a line of
   its own (`linesOf`). A check compares the two.
+- Either of them with `"build": [target, …]` also says what `lake build` builds for these targets (`named`), which a person gives
+  on the command line, and which of them are neither a module nor a library (`named_others`).
 - `{"headers": [path, …]}`: the header of each source, by Lean's own reader (`Lean.parseImports'`), with the SHA-256 and
   size of the text that it read.
 
@@ -80,6 +82,45 @@ def defaults (ws : Workspace) : IO (Array Lake.Module × Array String) := do
       mods := mods.push m
     else
       throw <| IO.userError s!"package '{root.baseName}' has no target '{t}', which it names as a default target"
+  return (mods, others)
+
+/-- What `lake build` builds for the targets `specs` of a command line, where each names a module, by its name or its source, or
+a library: Lake asks for a target first, then for a package, then for a module (`resolveTargetInWorkspace`). The others are
+given back as they came. Lake itself builds those, or says what is wrong with them. -/
+def named (ws : Workspace) (specs : Array String) : IO (Array Lake.Module × Array String) := do
+  let mut mods := #[]
+  let mut others := #[]
+  for spec in specs do
+    let isModule := spec.startsWith "+"
+    let word := if isModule then (spec.drop 1).toString else spec
+    if word.isEmpty || word.any (fun c => c == ':' || c == '@' || c == '+') then
+      others := others.push spec
+      continue
+    if !isModule then
+      if let some path ← resolvePath? word then
+        unless ← path.isDir do
+          match ws.findModuleBySrc? path with
+          | some m => mods := mods.push m
+          | none => others := others.push spec
+          continue
+    if word.contains '/' then
+      others := others.push spec
+      continue
+    let name := if isModule then word.toName else stringToLegalOrSimpleName word
+    if !isModule then
+      if let some ⟨pkg, _⟩ := ws.findTargetDecl? name then
+        match pkg.findLeanLib? name with
+        | some lib =>
+          mods := mods ++ (← lib.getModuleArray)
+          others := others ++ (lib.defaultFacets.filter (· != LeanLib.leanArtsFacet)).map fun f => s!"{f} of {spec}"
+        | none => others := others.push spec
+        continue
+      if (ws.findPackageByName? name).isSome then
+        others := others.push spec
+        continue
+    match ws.findTargetModule? name with
+    | some m => mods := mods.push m
+    | none => others := others.push spec
   return (mods, others)
 
 /-- Why the plug-in does not compile a module of this library as Lake does, as far as the configuration says. -/
@@ -419,7 +460,7 @@ def toolchainFacts (cache root : FilePath) : IO ToolchainFacts := do
   return {compilerDigest, coreContribDigest, digest := digest.hex, files, graph, graphSha}
 
 /-- The reply to `load`. -/
-def load (cache : FilePath) (isWhole : Bool) : IO (Json × Array String) := do
+def load (cache : FilePath) (isWhole : Bool) (specs : Array String) : IO (Json × Array String) := do
   let dir ← IO.currentDir
   let lakeEnv ← envOf
   let lean := lakeEnv.lean
@@ -435,8 +476,9 @@ def load (cache : FilePath) (isWhole : Bool) : IO (Json × Array String) := do
   let stamps := ws.root.buildDir / "leanplug" / "runtime.stamps"
   IO.FS.createDirAll (ws.root.buildDir / "leanplug")
   let runtime ← BaseIO.asTask (prio := .dedicated) (measureRuntime lean.lean env stamps)
-  let (named, others) ← defaults ws
-  let modules ← modulesOf ws named
+  let (targets, others) ← defaults ws
+  let (named, namedOthers) ← named ws specs
+  let modules ← modulesOf ws (targets ++ named)
   let toolchain ← IO.ofExcept (← IO.wait toolchain)
   let runtimeDigest := (← IO.wait runtime).bind Sha256.ofHex?
   let facts : Facts := {
@@ -509,7 +551,8 @@ def load (cache : FilePath) (isWhole : Bool) : IO (Json × Array String) := do
     ("toolchain_digest", toJson toolchain.digest), ("toolchain_files", toJson (if isWhole then toolchain.files else none)),
     ("toolchain_graph", toJson toolchain.graph.toString), ("toolchain_graph_sha256", toJson toolchain.graphSha),
     ("places", Json.arr places),
-    ("targets", toJson (named.map (·.name.toString))), ("others", toJson others), ("programs", Json.arr programs),
+    ("targets", toJson (targets.map (·.name.toString))), ("others", toJson others),
+    ("named", toJson (named.map (·.name.toString))), ("named_others", toJson namedOthers), ("programs", Json.arr programs),
     ("claims", Json.arr claims), ("libs", Json.arr libs), ("modules", Json.arr mods), ("native", ← toolsOf lean),
     ("loaded", toJson loaded)]
   return (reply, behind.map (·.2))
@@ -539,7 +582,8 @@ def main (args : List String) : IO UInt32 := do
     if line.isEmpty then break
     let (reply, behind) ← try
         let j ← IO.ofExcept (Json.parse line)
-        if let .ok what := j.getObjVal? "load" then LakeSide.load cache (isWhole := what != .str "short")
+        if let .ok what := j.getObjVal? "load" then
+          LakeSide.load cache (isWhole := what != .str "short") ((j.getObjValAs? (Array String) "build").toOption.getD #[])
         else if let .ok paths := j.getObjValAs? (Array String) "headers" then pure (← LakeSide.headers paths, #[])
         else pure (Json.mkObj [("error", toJson s!"no such request: {line.trimAscii}")], #[])
       catch e => pure (Json.mkObj [("error", toJson (toString e))], #[])

@@ -6,6 +6,7 @@
 #[allow(dead_code)]
 mod refused_threads;
 
+pub mod bring;
 pub mod check;
 pub mod compile;
 pub mod contrib;
@@ -13,6 +14,7 @@ pub mod dec;
 pub mod decisions;
 mod digests;
 pub mod ended;
+pub mod front;
 pub mod graph;
 pub mod heads;
 pub mod hold;

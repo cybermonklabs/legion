@@ -59,6 +59,7 @@ impl Compiler for Taken {
         incremental::clock::settle(&placed);
         Ok(Compiled {
             failed,
+            log: None,
             outputs,
             left,
             asked: Vec::new(),

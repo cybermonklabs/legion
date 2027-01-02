@@ -51,6 +51,21 @@ LAKESIDE="$PWD/.lake/build/bin/lakeside" PATH="$TOOLCHAIN/bin:$PATH" \
 - A line such as `4 modules compile again whenever something below them changes` counts modules that compiled in this run and for which the two records are not enough. They compile again also after an edit below them that changes no more than a proof. The reason stands at its end: the module has the `module` header, its library has `precompileModules`, or its compile ran out of heartbeats somewhere, for example.
 - It ends with 0 if every module has a result, with 1 if one has none, and with 2 if it could not do its work.
 
+## In place of `lake`
+
+The program `target/release/lake` takes Lake's own commands, so that people and scripts go on to type `lake build`.
+Put it with `leanplug`, `lakeside` and, for a build service, `farside` into one directory, and that directory first in `PATH`.
+`LAKE_PACK_LAKE` holds the path of Lake itself, such as `$TOOLCHAIN/bin/lake`.
+
+- **`lake build`**, with modules, source files, libraries or no target, goes to `leanplug`. It prints the lines that Lake prints, among them the warnings of modules that were kept, and ends with Lake's exit status.
+- **Every other command goes to Lake**, with the same arguments: `lake exe`, `lake clean`, `lake lean`, a target such as `+Garden.Num:olean`, or a build with an option that `src/bin/lake.rs` does not list. So does a build that `leanplug` can not do or in which it fails itself. Lake compiles again what `leanplug` compiled, or takes it from its own cache.
+- **`lake env lean FILE`** goes to Lake too. Where the files of an import stayed on the build service, they are brought here before.
+- One line on standard error says which of the two did a build: `lake: this build runs with the pack (leanplug ...)`, or `lake: Lake itself runs this build: ` with the reason.
+- Why each module compiled or was kept is in `.lake/leanplug-last-build.txt` after the build.
+- The results are in `$LAKE_CACHE_DIR/leanplug`, or else in `~/.cache/leanplug`.
+
+These lines differ from Lake's: after an error there is no `trace:` line with the command, the second number in `[3/12]` is another one, and of modules that import each other only the circle is named.
+
 ## After a build: `lake build`, programs and the editor
 
 The `.olean`, `.ilean` and `.c` files and the shared libraries that `leanplug` leaves have the same bytes as after `lake build`, but Lake finds no trace of its own work there.
