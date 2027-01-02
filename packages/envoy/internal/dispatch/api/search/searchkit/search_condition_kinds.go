@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var searchConditionKindsRead = [...]int{searchIssueKind, searchAskKind, searchMessageKind, searchCommentKind, searchDocumentKind}
+var searchConditionKindsRead = [...]int{searchIssueKind, searchAskKind, SearchCommentKind, searchDocumentKind}
 
 func searchConditionOfKindSQL(projects searchProjectScope, p searchBM25Params, kind int) string {
 	name, most := SearchIndexedKinds[kind], "$"+strconv.Itoa(p.viewer+1)+"::bigint"
@@ -20,7 +20,7 @@ func searchConditionOfKindSQL(projects searchProjectScope, p searchBM25Params, k
 		written = searchBM25WrittenIn(p, "s.written_at")
 	}
 	filters := searchBM25FiltersOf(projects, p, "", name)
-	if kind == searchCommentKind {
+	if kind == SearchCommentKind {
 		filters += "\n     and not " + searchBM25StatusItem(p)
 	}
 	return fmt.Sprintf(`select s.item
@@ -82,7 +82,7 @@ func (p SearchParameters) readableRowsOfKind(ctx context.Context, tx pgx.Tx, eng
 	if err != nil {
 		return nil, 0, err
 	}
-	if items, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || kind != searchCommentKind {
+	if items, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || kind != SearchCommentKind {
 		return items, 0, err
 	}
 	if err := setSearchRemainingBound(ctx, tx, p, deadline, 0); err != nil {

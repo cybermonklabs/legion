@@ -1,0 +1,6 @@
+component: dispatch
+kind: Fixed
+body: Words typed in a row of the Conversation tree stay when the storage of the browser is almost full, and words of a crashed tab of the release before are saved by the next tab
+time: 2027-01-02T05:15:00Z
+custom:
+  Issue: INFRA-1253
