@@ -119,6 +119,7 @@ var removedSettings = []removedSetting{
 	{"DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE", "the task progress reconciliation runs when its owed table's notification wakes it, so there is no tick to shorten; a test waits on its worker's owed round instead"},
 	{"DISPATCH_MAX_LIVE_ROOMS", "the limit on open documents is in bytes, a share of the process's memory limit, and no Dispatch setting changes it"},
 	{"DISPATCH_PARENT_STATUS_RULE", "the parent-status rule holds in the projects that DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, separated by commas"},
+	{"DISPATCH_PRIVATE_SWITCH", "any project's owner can make it private"},
 }
 
 var retiredSettings = []struct{ Name, Replacement string }{

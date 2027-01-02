@@ -94,8 +94,8 @@ func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	private := input.Visibility != nil && *input.Visibility == model.ProjectPrivate
-	if private && (s.Deps.PrivateSwitchUnavailable || !slices.Contains(s.Deps.PrivateSwitch, r.PathValue("key"))) {
-		core.WriteError(w, r, apicode.PrivateSwitchUnavailable, "this Dispatch does not let the project be made private")
+	if private && s.Deps.PrivateSwitchUnavailable {
+		core.WriteError(w, r, apicode.PrivateSwitchUnavailable, "this Dispatch cannot tell Envoy which projects are private")
 		return
 	}
 	var addable string

@@ -17,7 +17,6 @@ type projectsBootConfig struct {
 	Admins                         []string
 	AccessAccounts                 []core.ServiceSubject
 	PrivacyStores                  core.PrivacyStores
-	PrivateSwitch                  []string
 	SwitchWaitsForSessionDatabases bool
 	ProjectRepositoryReaders       []core.ServiceSubject
 	SessionMoveConsumers           []core.ServiceSubject
@@ -74,8 +73,6 @@ func collectBootProjectsFeatures(env settingValues, boot bootConfig, issuersJudg
 	boot.PrivacyStores, err = privacyStores(env.get(privacyStoresSetting), boot.OIDCIssuers, issuersJudged)
 	problems.invalid(privacyStoresSetting, err)
 	boot.SessionMoveLegacy = sessionMoveLegacySettings(env, boot, issuersJudged, problems)
-	boot.PrivateSwitch, err = projectKeyList(env, "DISPATCH_PRIVATE_SWITCH")
-	problems.invalid("DISPATCH_PRIVATE_SWITCH", err)
 	boot.SwitchWaitsForSessionDatabases, err = switchWaitsForSessionDatabases(env.get(switchConfirmedBySetting), boot.PrivacyStores)
 	problems.invalid(switchConfirmedBySetting, err)
 	boot.ExclusionRosterReaders, err = exclusionRosterReaders(env.get("DISPATCH_EXCLUSION_ROSTER_READERS"))
