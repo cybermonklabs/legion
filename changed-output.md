@@ -123,5 +123,26 @@ The server writes "statement" for the kind `requirement` and "accepted" for the 
 | an issue whose needs changed during a write | "the issues that wait for {KEY} changed" | "the issues that need {KEY} changed" |
 | a child that is parked | "Another session parked this child." | "Another agent parked this child." |
 | a rewrite that stopped | "could not read the question" | "could not read the ask" |
+| what a page or the command shows for a delivery that failed: each cause that Envoy or Dispatch stored | "the session is stopped", "no session took it in time (`expired`)", "session {id} ({title}) does not advertise {mode}", "This session could not save in time …" | the same sentence with "agent" for "session". The stored cause stays as it was |
+| a role that the listener gives to another agent, `ENVOY_UNAVAILABLE` | "the listener does not name this session as the current role holder" | "the listener does not name this agent as the current holder of the role" |
+| the agents that a broadcast leaves out | "{name} no live session" | "{name} no live agent" |
 
 The description of each code in the list of problem types, and the reference pages of the API, use the same words. No field, code, parameter or stored value in them changed.
+
+## Replies of an agent's program
+
+These are the answers that the plugins for Claude Code, Codex and Oh My Pi give to a message, a command, a side question or a stop.
+
+| Old words | New words |
+| --- | --- |
+| "This session already holds {n} queued messages."; "This session already holds {n} pending Dispatch messages." | "This agent already holds {n} …" |
+| "this session has no link to Claude Code"; "this session has no reachable Claude Code mod"; "this session has no current turn state …"; "this session has no verified tmux pane" | the same sentence with "this agent" |
+| "Another Claude Code hook changed the words of this message, so the session did not get it as you wrote it." | "… so the agent did not get it as you wrote it." |
+| "its result is not known. The session stopped before it recorded one, …" | "its result is not known. The agent stopped before it recorded one, …" |
+| "The models this session offers: {list}."; "This session lists no model to pick." | "The models this agent offers: {list}."; "This agent lists no model to pick." |
+| "a Codex session runs only the commands typed at its own terminal; nothing was sent" | "a Codex agent runs only …" |
+| "sender not recorded: a person, another session, Dispatch or a notice" | "sender not recorded: a person, another agent, Dispatch or a notice" |
+| "{command} was not run: this session's host cannot run typed input from Dispatch; nothing was sent."; "… this session's agent, version {v}, cannot run commands …" | "… this agent's program cannot run typed input …"; "… this agent's program, version {v}, cannot run commands …" |
+| "The command was not run: this session could not start it within 60 seconds." | "The command was not run: the agent could not start it within 60 seconds." |
+| "This session cannot tell whether the command ran before, … Ask the session first, …" | "This agent cannot tell whether the command ran before, … Ask the agent first, …" |
+| what Oh My Pi asks an agent that stops: "waiting on a human" | "waiting on a person" |
