@@ -697,6 +697,8 @@ type VolumeReported func(ctx context.Context, issue, podUID string, report shimw
 
 type RoundPodEnds func(ctx context.Context, token claim.Token, podUID string, repo ghrepo.Repository) (bool, error)
 
+type RoundPodLastWord func(ctx context.Context, token claim.Token, podUID string) error
+
 func RegistrationDeadline(boot time.Duration, intervals int, grace time.Duration) time.Duration {
 	return boot*time.Duration(intervals) + grace
 }

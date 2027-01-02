@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -235,6 +236,24 @@ const (
 
 func PodRound(pod string) string { return PodRoundPrefix + pod }
 
+// PodRoundAfter names a new round on the same pod after the recorded withdrawals.
+func PodRoundAfter(pod string, withdrawals int) string {
+	if withdrawals == 0 {
+		return PodRound(pod)
+	}
+	return PodRound(pod) + "/" + strconv.Itoa(withdrawals+1)
+}
+
+// PodOfRound returns the pod UID of an update round, including a round reopened on that pod.
+func PodOfRound(round string) string {
+	id, ok := strings.CutPrefix(round, PodRoundPrefix)
+	if !ok {
+		return ""
+	}
+	pod, _, _ := strings.Cut(id, "/")
+	return pod
+}
+
 func (c Claim) InPodRound() bool { return IsPodRound(c.UpdateRound) }
 
 func (c Claim) InPluginRound() bool { return IsPluginRound(c.UpdateRound) }
@@ -452,6 +471,7 @@ type Deps struct {
 	// sweep: a start of the claim waits for that round, the round opened on the claim, or the claim answered it.
 	// It runs after the write of that ask lands and the machine's lock is free. Nil leaves rounds to the sweep.
 	PodRoundWanted          func(issue string)
+	PodUpdateWithdrawn      func(context.Context, string, string, string) (bool, error)
 	RetireBoundReports      func(context.Context, Claim) (ReportRetirement, error)
 	ReadReportRetryStart    func(context.Context, Claim) (StartWork, error)
 	WorkingCopy             func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
@@ -1467,7 +1487,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
 		starting = context.WithoutCancel(starting)
 	}
 	podFailed := errors.Is(err, runtime.ErrPodFailed)
-	if podFailed {
+	if podFailed || launchWaitsForHeldPod(err) {
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 	}
 	held := podFailed || errors.Is(err, ErrLaunchWaits) || preparationRefused || errors.Is(err, runtime.ErrTaskPodHeld) ||
@@ -1807,6 +1827,11 @@ func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, publish fu
 	m.repair(ctx)
 	if m.refusal != nil {
 		return 0, fmt.Errorf("%w: %w", ErrMachineBusy, writesHeldUntil(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe)))
+	}
+	if withdrawn, err := m.podUpdateWithdrawn(ctx, round); err != nil {
+		return 0, err
+	} else if withdrawn {
+		return UpdateAskOutOfRound, nil
 	}
 	switch {
 	case m.claim.UpdateRound != round:
@@ -2808,6 +2833,10 @@ type launchTry struct {
 
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
 
+func launchWaitsForHeldPod(err error) bool {
+	return errors.Is(err, ErrLaunchWaits) && errors.Is(err, runtime.ErrTaskPodHeld)
+}
+
 // ErrTaskStartPaced says the wake pacing holds the task process start: the claim keeps its place as a waiting
 // launch wake, and at its turn the wake asks the roster (Deps.TaskStartDue) to start it.
 var ErrTaskStartPaced = wait.New("the task process start waits for its turn in the wake pacing")
@@ -2936,7 +2965,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			}
 			return err
 		}
-		m.podStartFailed(hold)
+		m.podStartFailed(hold, err)
 		if starting.Err() != nil {
 			if !stopAsked {
 				m.stopUnconfirmed = true
@@ -3412,7 +3441,7 @@ func (m *Machine) leftPodRoundAt(loc runtime.Locator) {
 	if !m.claim.InPodRound() || m.claim.LeftPodRound(m.claim.UpdateRound) {
 		return
 	}
-	if loc.Sandbox == nil || PodRound(loc.Sandbox.PodUID) == m.claim.UpdateRound {
+	if loc.Sandbox == nil || loc.Sandbox.PodUID == PodOfRound(m.claim.UpdateRound) {
 		return
 	}
 	m.claim.UpdateLeftRound = m.claim.UpdateRound

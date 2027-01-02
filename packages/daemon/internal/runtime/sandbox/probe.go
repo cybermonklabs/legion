@@ -509,27 +509,19 @@ func (r *Runtime) stuck(ctx context.Context, pod *corev1.Pod, name, digest, imag
 	if pod.Status.Phase != corev1.PodPending {
 		return nil
 	}
-	if scheduled := podCondition(pod, corev1.PodScheduled); scheduled != nil &&
-		scheduled.Status == corev1.ConditionFalse && scheduled.Reason == corev1.PodReasonUnschedulable {
-		if claim, message := r.missingClaim(scheduled.Message); claim != "" {
-			return r.volumeRefusal(name, claim, message)
-		}
-		if strings.Contains(scheduled.Message, unboundClaims) && slices.ContainsFunc(r.pod.Volumes, func(v corev1.Volume) bool { return v.PersistentVolumeClaim != nil }) {
-			return nil
-		}
-		if strings.Contains(scheduled.Message, readWriteOncePodInUse) {
-			if claims := r.blockClaims(); len(claims) != 0 {
-				refused := bootprobe.Outcome{Refusal: fmt.Errorf("the probe pod %s cannot be placed: a ReadWriteOncePod claim it mounts is held by another pod, and every Legion pod mounts the claims runtime.kubernetes.pod.volumes gives volumes %s from, so they must be ReadWriteMany: %s",
-					name, strings.Join(claims, ", "), scheduled.Message)}
-				return &refused
-			}
-		}
-		since := scheduled.LastTransitionTime.Time
-		if since.IsZero() {
-			since = pod.CreationTimestamp.Time
-		}
-		if r.now().Sub(since) > r.bootTimeout {
-			waiting := bootprobe.Outcome{Waiting: fmt.Sprintf("probe pod %s is Unschedulable: %s", name, scheduled.Message)}
+	scheduling := schedulingBlockOf(pod, r.pod.Volumes)
+	switch scheduling.kind {
+	case schedulingMissingClaim:
+		return r.volumeRefusal(name, scheduling.volume, scheduling.message)
+	case schedulingUnboundClaims:
+		return nil
+	case schedulingClaimInUse:
+		refused := bootprobe.Outcome{Refusal: fmt.Errorf("the probe pod %s cannot be placed: a ReadWriteOncePod claim it mounts is held by another pod, and every Legion pod mounts the claims runtime.kubernetes.pod.volumes gives volumes %s from, so they must be ReadWriteMany: %s",
+			name, strings.Join(r.blockClaims(), ", "), scheduling.message)}
+		return &refused
+	case schedulingCapacity:
+		if scheduling.waitingForRoom(r.now(), r.bootTimeout) {
+			waiting := bootprobe.Outcome{Waiting: fmt.Sprintf("probe pod %s is Unschedulable: %s", name, scheduling.message)}
 			return &waiting
 		}
 	}
@@ -619,24 +611,91 @@ func missingObject(message string) bool {
 		strings.Contains(message, "references non-existent secret key: ")
 }
 
+type schedulingBlockKind uint8
+
+const (
+	schedulingNone schedulingBlockKind = iota
+	schedulingCapacity
+	schedulingMissingClaim
+	schedulingUnboundClaims
+	schedulingClaimInUse
+)
+
+type schedulingBlock struct {
+	kind            schedulingBlockKind
+	since           time.Time
+	message, volume string
+}
+
+func (r *Runtime) schedulingBlock(pod *corev1.Pod) schedulingBlock {
+	if pod == nil {
+		return schedulingBlock{}
+	}
+	return schedulingBlockOf(pod, pod.Spec.Volumes)
+}
+
+func schedulingBlockOf(pod *corev1.Pod, volumes []corev1.Volume) schedulingBlock {
+	if pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodPending || pod.Spec.NodeName != "" {
+		return schedulingBlock{}
+	}
+	c := podCondition(pod, corev1.PodScheduled)
+	if c == nil || c.Status != corev1.ConditionFalse || c.Reason != corev1.PodReasonUnschedulable {
+		return schedulingBlock{}
+	}
+	block := schedulingBlock{message: c.Message}
+	switch volume := missingClaim(pod.Name, volumes, c.Message); {
+	case volume != "":
+		block.kind, block.volume = schedulingMissingClaim, volume
+	case strings.Contains(c.Message, unboundClaims) && mountsBlockClaim(volumes):
+		block.kind = schedulingUnboundClaims
+	case strings.Contains(c.Message, readWriteOncePodInUse) && mountsBlockClaim(volumes):
+		block.kind = schedulingClaimInUse
+	default:
+		block.kind, block.since = schedulingCapacity, scheduledSince(pod, c)
+	}
+	return block
+}
+
+func scheduledSince(pod *corev1.Pod, condition *corev1.PodCondition) time.Time {
+	if condition.LastTransitionTime.IsZero() {
+		return pod.CreationTimestamp.Time
+	}
+	return condition.LastTransitionTime.Time
+}
+
+func (s schedulingBlock) waitingForRoom(now time.Time, boot time.Duration) bool {
+	return s.kind == schedulingCapacity && now.Sub(s.since) > boot
+}
+
+func (s schedulingBlock) roomDetail(pod *corev1.Pod) string {
+	return fmt.Sprintf("pod %s (uid %s) is waiting for room in the cluster (PodScheduled=False Unschedulable: %s)", pod.Name, pod.UID, s.message)
+}
+
 var missingClaimForm = regexp.MustCompile(`persistentvolumeclaim "([^"]+)" (not found|is being deleted|bound to non-existent persistentvolume)`)
 
-func (r *Runtime) missingClaim(message string) (volume, quoted string) {
+func missingClaim(pod string, volumes []corev1.Volume, message string) string {
 	named := missingClaimForm.FindStringSubmatch(message)
 	if named == nil {
-		return "", ""
+		return ""
 	}
-	for _, v := range r.pod.Volumes {
-		if v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == named[1] {
-			return v.Name, message
+	for _, v := range volumes {
+		switch {
+		case v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == named[1]:
+			return v.Name
+		case v.Ephemeral != nil && pod+"-"+v.Name == named[1]:
+			return v.Name
 		}
 	}
-	return "", ""
+	return ""
 }
 
 const unboundClaims = "pod has unbound immediate PersistentVolumeClaims"
 
 const readWriteOncePodInUse = "PersistentVolumeClaim with ReadWriteOncePod access mode already in-use by another pod"
+
+func mountsBlockClaim(volumes []corev1.Volume) bool {
+	return slices.ContainsFunc(volumes, func(v corev1.Volume) bool { return v.PersistentVolumeClaim != nil || v.Ephemeral != nil })
+}
 
 func (r *Runtime) blockClaims() []string {
 	var claims []string

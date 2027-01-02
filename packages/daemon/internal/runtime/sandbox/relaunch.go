@@ -529,6 +529,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		switch {
 		case live:
 			if kind == roundReplacement {
+				if r.roundPodLastWord != nil {
+					if err := r.roundPodLastWord(bounded, spec.Claim, string(pod.UID)); err != nil {
+						return fail("confirm the update round still replaces its pod", err)
+					}
+				}
 				if err := r.evictRoundPod(bounded, s.Name, pod.UID); err != nil {
 					return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
 						Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
@@ -621,6 +626,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, s, spec.Role, nativeTaskStart)
 	if err != nil {
+		var waiting clusterRoomWait
+		if errors.As(err, &waiting) {
+			return fail("wait for its role launcher", err)
+		}
 		if !podServes(r.storedPod(s.Name)) {
 			err = r.podFailed(ctx, s, spec.Claim, loc.Sandbox.PodUID, err)
 		}
@@ -1258,6 +1267,12 @@ func (r *Runtime) startBoundFor(keptVolume bool) time.Duration {
 	return r.bootTimeout
 }
 
+type clusterRoomWait string
+
+func (w clusterRoomWait) Error() string      { return string(w) }
+func (clusterRoomWait) Is(target error) bool { return target == runtime.ErrTaskPodHeld }
+func (clusterRoomWait) Unwrap() error        { return supervise.ErrLaunchWaits }
+
 func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s *sandbox, role claim.Role, diagnoseInit bool) (bool, time.Time, error) {
 	start := r.startBound(s)
 	provisionBound := r.ProvisionBound() + workDiskSeedAllowance(&s.Spec.PodTemplate.Spec)
@@ -1266,7 +1281,7 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 	began := r.clock.Now()
 	deadline := began.Add(start)
 	var first time.Time
-	ended := false
+	ended, waitingToSchedule := false, false
 	unserved := ""
 	backstop := launcherBackstop(start, r.bootTimeout, provisionBound)
 	err := r.awaitChange(ctx, backstop, what, true, func(ctx context.Context) (bool, error) {
@@ -1296,10 +1311,29 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 		if frozen(view.pod) {
 			return false, fmt.Errorf("the launcher of its pod %s on node %s no longer answers", view.pod.Name, view.pod.Spec.NodeName)
 		}
+		now := r.clock.Now()
+		if r.currentIssuePod(view.sandbox, view.pod) {
+			block := r.schedulingBlock(view.pod)
+			if block.kind == schedulingCapacity {
+				if block.waitingForRoom(r.now(), r.bootTimeout) {
+					return false, clusterRoomWait(block.roomDetail(view.pod))
+				}
+				waitingToSchedule = true
+				return false, nil
+			}
+			if waitingToSchedule {
+				if scheduled := podCondition(view.pod, corev1.PodScheduled); view.pod.Spec.NodeName != "" ||
+					scheduled != nil && scheduled.Status == corev1.ConditionTrue {
+					if later := now.Add(start); later.After(deadline) {
+						deadline = later
+					}
+				}
+				waitingToSchedule = false
+			}
+		}
 		if _, ready := r.launchers.State(loc.Claim, loc.Sandbox.PodUID); ready {
 			return true, nil
 		}
-		now := r.clock.Now()
 		if !now.Before(deadline) {
 			fetching := r.stillFetching(r.sinceGuestBoot(view.pod))
 			if fetching != "" && unserved != "" {

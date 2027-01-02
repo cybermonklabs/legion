@@ -674,6 +674,38 @@ func TestATaskStartThatItsPodFailedChargesNoAgentAndStaysQueued(t *testing.T) {
 	}
 }
 
+func TestATaskStartWaitingForClusterRoomStaysQueuedWithoutCharging(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	c := queuedClaim()
+	h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == c.Token, nil }
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	const schedulerReason = "192 Insufficient cpu, 192 Insufficient memory"
+	h.rt.OnSpawn = func(context.Context) error {
+		return fmt.Errorf("pod is waiting for room in the cluster (%s): %w: %w", schedulerReason, ErrLaunchWaits, runtime.ErrTaskPodHeld)
+	}
+
+	for range h.deps.Limits.LaunchFailures + 1 {
+		if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); !errors.Is(err, runtime.ErrTaskPodHeld) {
+			t.Fatalf("task start = %v, want a held pod recheck", err)
+		}
+		h.wantState(StateQueued)
+		h.wantBudgets(Budgets{})
+	}
+	if c := h.claim(); !strings.Contains(c.LastStartFailure, schedulerReason) {
+		t.Fatalf("the claim records %q, want the scheduler's capacity wait", c.LastStartFailure)
+	}
+
+	h.rt.OnSpawn = nil
+	if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err != nil || h.claim().Locator == nil {
+		t.Fatalf("task start after the pod schedules = %v with locator %v, want a launched process", err, h.claim().Locator)
+	}
+	h.wantBudgets(Budgets{})
+}
+
 func TestATaskProcessThatEndsWithItsFrozenPodBeforeItsAgentIsReadyIsChargedNothing(t *testing.T) {
 	t.Parallel()
 	h, dies, told := taskProcessHarness(t)

@@ -205,6 +205,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		Runtime: swept, Conns: conns, Store: st, Specs: recordSpecs{read: w.recordedIssue}, Clock: clock, Log: quietLogger(),
 		StepStands:         w.stepStands,
 		ClaimActivity:      st.ClaimActivity,
+		PodUpdateWithdrawn: st.PodUpdateWithdrawn,
 		Limits:             supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:           supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract:     api.DaemonAPIVersion(),
@@ -1367,6 +1368,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	sup.beforeDecision = r.sup.beforeDecision
 	sup.deps = r.sup.deps
 	sup.deps.Runtime, sup.deps.Conns, sup.deps.Store, sup.deps.PodRoundWanted = swept, conns, st, sup.wantPodRound
+	sup.deps.PodUpdateWithdrawn = st.PodUpdateWithdrawn
 	if r.wakePace != nil {
 		sup.deps.WakePace = r.wakePace(r.clock)
 	}
@@ -1388,7 +1390,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 		if c.UpdateRound == "" || c.Issue != podUpdateIssue || controllerAskedRound(c.UpdateReasons) {
 			continue
 		}
-		if pod := podOf(c.Locator); pod != "" && supervise.PodRound(pod) != c.UpdateRound {
+		if pod := podOf(c.Locator); pod != "" && pod != supervise.PodOfRound(c.UpdateRound) {
 			continue
 		}
 		seeded := breaking(cmp.Or(c.UpdateReasons, podUpdateDrift))

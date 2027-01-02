@@ -29,6 +29,7 @@ const (
 	podFailedLaunch podHoldEnd = "failed launch"
 	podProcessEnded podHoldEnd = "process end"
 	podEnded        podHoldEnd = "end"
+	podRoomWait     podHoldEnd = "waiting for cluster room"
 	podBound        podHoldEnd = "bound"
 )
 
@@ -433,13 +434,16 @@ func (m *Machine) podStarted(hold *podHold, loc runtime.Locator) {
 	m.log.Info(podStartedLine, fields...)
 }
 
-func (m *Machine) podStartFailed(hold *podHold) {
+func (m *Machine) podStartFailed(hold *podHold, err error) {
 	if hold == nil {
 		return
 	}
 	why := podFailedLaunch
-	if m.startCutShort() {
+	switch {
+	case m.startCutShort():
 		why = podEnded
+	case launchWaitsForHeldPod(err):
+		why = podRoomWait
 	}
 	m.deps.PodStarts.end(hold, why)
 }

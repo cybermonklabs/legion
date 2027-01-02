@@ -42,12 +42,15 @@ func (a *podUpdateAllowance) take() {
 }
 
 type podUpdateSweep struct {
-	slots    podUpdateAllowance
-	budget   podUpdateAllowance
-	inFlight map[string]podUpdateOpening
-	ended    map[string]string
-	waiting  []podUpdateHeld
-	inRound  []string
+	slots        podUpdateAllowance
+	budget       podUpdateAllowance
+	inFlight     map[string]podUpdateOpening
+	ended        map[string]string
+	waiting      []podUpdateHeld
+	inRound      []string
+	roomWaits    int
+	roomErr      error
+	roomRequests map[string]bool
 }
 
 type podUpdateOpening struct {
@@ -203,7 +206,7 @@ func holdsOpenRound(group []supervise.Claim) bool {
 	if split {
 		return openPodRound(group) != ""
 	}
-	return pod != "" && recordsRound(group, supervise.PodRound(pod))
+	return pod != "" && pod == supervise.PodOfRound(openPodRound(group))
 }
 
 func recordsRound(group []supervise.Claim, round string) bool {

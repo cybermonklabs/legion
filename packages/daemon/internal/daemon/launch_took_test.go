@@ -17,7 +17,7 @@ func TestALaunchRecordsItsReplacementBeforeActingAndSettlesItAfterward(t *testin
 		t.Run(name, func(t *testing.T) {
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 			holder := &launchRounds{}
-			holder.bind(rig.s.roundPodEndsAtLaunch, rig.s.recordLaunchTakes, rig.s.tellLaunchTook)
+			holder.bind(rig.s.roundPodEndsAtLaunch, rig.s.roundPodLastWordAtLaunch, rig.s.recordLaunchTakes, rig.s.tellLaunchTook)
 			taken := movedFacetTaken(rig, "launch-op-"+name)
 			if withPod {
 				taken.Act, taken.WithPod = runtime.VolumeAct(keptSandboxUID), true

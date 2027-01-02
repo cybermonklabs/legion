@@ -438,6 +438,23 @@ func TestARelaunchReplacesACoveredPodWhoseRoundEndsAndKeepsItOtherwise(t *testin
 		}
 		startSent(t, g, 2)
 	})
+	t.Run("a last-word refusal does not evict the old pod", func(t *testing.T) {
+		refused := errors.New("the cluster has no room")
+		var asked []roundAsk
+		g := newRig(t, nil, withRoundPodEnds(true, nil, &asked), withOptions(func(o *Options) {
+			o.RoundPodLastWord = func(context.Context, claim.Token, string) error { return refused }
+		}))
+		loc := g.spawn(workerSpec(t))
+		g.clearActions()
+		_, err := resume(t, g, loc)
+		if !errors.Is(err, refused) {
+			t.Fatalf("Resume = %v, want the update round's last-word refusal", err)
+		}
+		expectSteps(t, steps(t, g.writes(), loc.Sandbox.Name))
+		if p := g.pod(loc.Sandbox.Name); p == nil || string(p.UID) != loc.Sandbox.PodUID {
+			t.Fatalf("the pod after the last-word refusal is %+v, want %s kept", p, loc.Sandbox.PodUID)
+		}
+	})
 	t.Run("a refused eviction keeps the pod and waits for its round", func(t *testing.T) {
 		var asked []roundAsk
 		g := newRig(t, nil, withRoundPodEnds(true, nil, &asked))

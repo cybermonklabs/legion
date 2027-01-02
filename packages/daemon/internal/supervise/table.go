@@ -2503,6 +2503,9 @@ func (m *Machine) forgetUnproductiveExits() {
 
 func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	open := ev.(PodUpdateOpen)
+	if withdrawn, err := m.podUpdateWithdrawn(ctx, open.Round); withdrawn || err != nil {
+		return err
+	}
 	if open.Restate {
 		if m.claim.UpdateRound != open.Round || m.claim.UpdateReasons == open.Reasons {
 			return nil
@@ -2666,6 +2669,11 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 			"answered", signal.Round, "round", m.claim.UpdateRound, "head", signal.Head)
 		return foreignRoundRefusal(m.claim, signal.Round)
 	}
+	if withdrawn, err := m.podUpdateWithdrawn(ctx, signal.Round); err != nil {
+		return err
+	} else if withdrawn {
+		return &RefusedError{State: m.claim.State, Request: "ready_for_update", Err: fmt.Errorf("%w: update round %q was withdrawn for cluster room", ErrForeignUpdateRound, signal.Round)}
+	}
 	if m.claim.LeftPodRound(m.claim.UpdateRound) {
 		m.log.Warn("supervise: this claim left its update round when the daemon started it again in another pod; the answer is refused",
 			"round", m.claim.UpdateRound, "answeredWhenItLeft", m.claim.UpdateSignalledAt != nil, "head", signal.Head)
@@ -2681,6 +2689,13 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 	}
 	m.wantPodRound()
 	return m.persist(ctx)
+}
+
+func (m *Machine) podUpdateWithdrawn(ctx context.Context, round string) (bool, error) {
+	if withdrawn := m.deps.PodUpdateWithdrawn; withdrawn != nil && IsPodRound(round) {
+		return withdrawn(ctx, m.claim.Project, m.claim.Issue, round)
+	}
+	return false, nil
 }
 
 func foreignRoundRefusal(c Claim, answered string) error {
