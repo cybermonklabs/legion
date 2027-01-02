@@ -44,6 +44,71 @@ func TestTheMigrationNamesAnEventThatWaitsWithNoRecordedRecipientsAndGoesOn(t *t
 	}
 }
 
+func TestTheMigrationGivesEachWaitingFeedItsMarkAndItsControllersRole(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openMigratedTestStore(t, migrationBefore(t, 20270102054500))
+	execFixture(t, ctx, database, "seed a project", `insert into projects (key, name, default_assignee) values ('A1B', 'Controller', 'alice')`)
+	role := contracts.ControllerRoleToken("a1b")
+	feeds := []struct {
+		name, state string
+		marks       int
+		rows        []string
+		id          int64
+	}{
+		{name: "never tried", marks: 1, rows: []string{"role " + role + " controller 1 f f t f f"}},
+		{
+			name: "a try counted", state: `update event_delivery_state set attempt_count = 1 where id = $1`,
+			marks: 1, rows: []string{"role " + role + " controller 1 f f t t f"},
+		},
+		{
+			name: "a destination reached", state: `update event_delivery_state set published_destinations = '{notifications.role.x}' where id = $1`,
+			marks: 1, rows: []string{"role " + role + " controller 1 f f t t f"},
+		},
+		{
+			name: "a destination refused", state: `update event_delivery_state set refused_destinations = '{"notifications.role.x": "gone"}' where id = $1`,
+			marks: 1, rows: []string{"role " + role + " controller 1 f f t t f"},
+		},
+		{
+			name: "the row of an earlier try stands", state: `
+				with tried as (update event_delivery_state set attempt_count = 1 where id = $1 returning id)
+				insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, first_try_unknown, first_tried_at)
+				select e.id, 'role', 'legion-a1b-controller', 'controller', 1, false, false, e.created_at, false, now() from events e join tried using (id)`,
+			marks: 1, rows: []string{"role " + role + " controller 1 f f t f t"},
+		},
+		{name: "already sent", state: `update event_delivery_state set published_at = now() where id = $1`, rows: []string{}},
+	}
+	for index := range feeds {
+		feed := &feeds[index]
+		if err := database.Pool.QueryRow(ctx, `
+			insert into events (project_key, seq, type, actor, payload, notify)
+			values ('A1B', $1, 'controller.feed', '{"kind": "system", "id": "controller-feed"}', '{}', true) returning id`, index+1).Scan(&feed.id); err != nil {
+			t.Fatalf("append the feed %q as a server that records no recipients does: %v", feed.name, err)
+		}
+		if feed.state != "" {
+			execFixture(t, ctx, database, feed.name, feed.state, feed.id)
+		}
+	}
+
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("migrate while the feeds wait: %v", err)
+	}
+	for _, feed := range feeds {
+		var marks int
+		var rows []string
+		if err := database.Pool.QueryRow(ctx, `
+			select (select count(*) from event_recipients_written w where w.event_id = e.id),
+				array(select concat_ws(' ', r.addressee_kind, r.addressee, r.reason, r.place, r.person_words, r.at_commit, r.event_at = e.created_at, r.first_try_unknown, r.first_tried_at is not null)
+					from event_recipients r where r.event_id = e.id)
+			from events e where e.id = $1`, feed.id).Scan(&marks, &rows); err != nil {
+			t.Fatalf("read the feed %q: %v", feed.name, err)
+		}
+		if marks != feed.marks || !slices.Equal(rows, feed.rows) {
+			t.Errorf("the feed %q has %d marks and the rows %q after the migration, want %d and %q", feed.name, marks, rows, feed.marks, feed.rows)
+		}
+	}
+}
+
 func TestAControllerFeedRecordsItsControllersRoleAlsoWhereItsCauseHasNoMark(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
