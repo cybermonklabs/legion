@@ -3721,6 +3721,31 @@ test("Pin, Resolve and New thread each stand once on the screen in the Threads t
     const page = await alice.newPage();
     await watchParts(page, ACT_PARTS);
     const panel = page.locator("#issue-threads-panel");
+    const recordRoute = async (
+      name: string,
+      times: { started: number; loaded: number; ready: number; settled?: number },
+      firstControl?: number
+    ) => {
+      const timing = await page.evaluate(() => {
+        const entries = performance.getEntriesByType("resource") as PerformanceResourceTiming[];
+        return {
+          origin: performance.timeOrigin,
+          navigation: performance.getEntriesByType("navigation")[0]?.toJSON(),
+          quiet: Reflect.get(window, "pinCutQuietSamples"),
+          resources: entries.map((entry) => ({
+            path: new URL(entry.name).pathname,
+            type: entry.initiatorType,
+            start: entry.startTime,
+            end: entry.responseEnd,
+            size: entry.transferSize,
+          })),
+        };
+      });
+      await testInfo.attach(`pin route clock: ${name}`, {
+        body: JSON.stringify({ name, times, firstControl, ...timing }),
+        contentType: "application/json",
+      });
+    };
     for (const [width, height] of [
       [1440, 900],
       [390, 844],
@@ -3728,7 +3753,9 @@ test("Pin, Resolve and New thread each stand once on the screen in the Threads t
       await page.setViewportSize({ height, width });
       for (const item of items) {
         const at = `${item.name} at ${width} px`;
+        const started = Date.now();
         await page.goto(`${threadsAt(item.key, item.record)}&section=all`);
+        const loaded = Date.now();
         const inMenu =
           item.name === "ask" && (width === 390 || (await tightHead(pane(page), item.record)));
         const pin = (name: "Pin" | "Unpin") =>
@@ -3740,7 +3767,14 @@ test("Pin, Resolve and New thread each stand once on the screen in the Threads t
           if (inMenu) await pane(page).locator("[data-ask-more]").click();
         };
         await expect(inMenu ? pane(page).locator("[data-ask-more]") : pin("Pin")).toBeVisible();
+        const ready = Date.now();
         const drawn = await settledParts(page, at);
+        const settled = Date.now();
+        await recordRoute(
+          at,
+          { started, loaded, ready, settled },
+          drawn[inMenu ? "button More" : "button Pin"]?.at[0]
+        );
         await picture(page, testInfo, `threads-acts-${item.name}-${width}.png`);
         expectOnePlaceEach(drawn, at);
         for (const act of inMenu ? [] : item.acts) {
@@ -3780,8 +3814,11 @@ test("Pin, Resolve and New thread each stand once on the screen in the Threads t
         await openMenu();
         await expect(pin("Pin")).toBeVisible();
       }
+      const started = Date.now();
       await page.goto(threadsAt(seeded.key));
+      const loaded = Date.now();
       await expect(list(page)).toBeVisible();
+      await recordRoute(`list at ${width} px`, { started, loaded, ready: Date.now() });
       await expectOnScreenOnce(
         panel.getByRole("button", { exact: true, name: "New thread" }),
         `New thread over the list at ${width} px`

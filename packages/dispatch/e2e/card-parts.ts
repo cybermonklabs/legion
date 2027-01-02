@@ -78,6 +78,10 @@ export async function settledParts(page: Page, what: string): Promise<Drawn> {
         page.evaluate(() => {
           const read = Reflect.get(window, "cardParts") as () => { changed: number; now: number };
           const { changed, now } = read();
+          const previous = Reflect.get(window, "pinCutQuietSamples") as
+            | { changed: number; now: number }[]
+            | undefined;
+          Reflect.set(window, "pinCutQuietSamples", [...(previous ?? []), { changed, now }]);
           return now - changed;
         }),
       { message: `${what}: a second with nothing redrawn`, timeout: 20_000 }
