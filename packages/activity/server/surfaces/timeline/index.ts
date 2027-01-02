@@ -23,6 +23,7 @@ import {
   rolesSchema,
   sessionRowSchema,
   sessionsSchema,
+  subagentsSchema,
   summarySchema,
   timelineCompactionsParam,
   timelineFinishedParam,
@@ -55,6 +56,7 @@ import {
   withSkillReplica,
 } from "./skills";
 import { timelineSurface } from "./storage";
+import { readSubagents } from "./subagents";
 
 export { migrations, refresh } from "./storage";
 
@@ -1023,6 +1025,16 @@ export function routes({
           skillsRoute(model, store),
           skillsRoute(model, store, true),
           workflowSkillsRoute(model, store),
+          defineRoute({
+            path: "/api/timeline/subagents",
+            experiments: true,
+            readsStore: true,
+            schema: subagentsSchema,
+            summary:
+              "Count the selected session's direct subagents in each bucket of the Timeline's density grid, and in the window. `buckets` and `sessions` are null, with `reason`, when Activity cannot prove the subagents or their spans at the generation's cutoff.",
+            parameters: sessionParameters,
+            handle: (context) => readSubagents(model, store, context, sessionTarget(context)),
+          }),
         ]
       : []),
   ];

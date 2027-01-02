@@ -121,8 +121,8 @@ const skillSubagentsQuery = subagentPage(
   "1"
 );
 
-export const transcriptSubagentsQuery = subagentPage(
-  `committed AS (${committedHostLoads(onHost)}),
+export function transcriptChildEvidence(fields: readonly string[]) {
+  return `committed AS (${committedHostLoads(onHost)}),
   session_candidates AS (
     SELECT host, session_id FROM transcripts.sessions
     WHERE ${onHost} AND (
@@ -135,22 +135,28 @@ export const transcriptSubagentsQuery = subagentPage(
   child_evidence AS (
     SELECT *, kept IS NOT NULL AND NOT replaced AS verified, 0 AS is_deleted
     FROM (${sessionRowsAtCut(
-      ["role", "parent_session", "started_at"],
+      fields,
       `${onHost} AND (host, session_id) IN (SELECT host, session_id FROM session_candidates)`
     )})
-  )`,
+  )`;
+}
+
+export const transcriptChildrenLoading = `(SELECT count() FROM transcripts.sessions
+    WHERE ${onHost} AND ${childrenOfParent} AND (${childSelection})
+      AND NOT (${committedHostBatch})
+      AND session_id NOT IN (
+        SELECT session_id FROM child_evidence WHERE kept IS NOT NULL OR named IS NOT NULL
+      )) > 0`;
+
+export const transcriptSubagentsQuery = subagentPage(
+  transcriptChildEvidence(["role", "parent_session", "started_at"]),
   "session_id != {session:String}",
   `multiIf((SELECT count() FROM (${transcriptChanges})) > 0, 'changed',
     (SELECT count() FROM child_evidence WHERE session_id = {session:String} AND verified) > 0,
       'present',
     (SELECT count() FROM child_evidence WHERE session_id = {session:String} AND newer > 0) > 0,
       'loading', 'absent')`,
-  `(SELECT count() FROM transcripts.sessions
-    WHERE ${onHost} AND ${childrenOfParent} AND (${childSelection})
-      AND NOT (${committedHostBatch})
-      AND session_id NOT IN (
-        SELECT session_id FROM child_evidence WHERE kept IS NOT NULL OR named IS NOT NULL
-      )) > 0`
+  transcriptChildrenLoading
 );
 
 const issueSkillParentQuery = `

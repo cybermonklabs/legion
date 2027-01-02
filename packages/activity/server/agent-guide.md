@@ -60,6 +60,10 @@ Each event has an `author`:
 Send `visibilityRevision=1` to receive the issue's opaque marker visibility revision.
 If a later page has a different revision, discard the earlier pages and start over at the same generation.
 
+Send the same issue key (or `experimentId`), generation and window with a session's `host` and `session` to `GET /api/timeline/subagents` to count that session's direct subagents: the transcript sessions on the same host whose parent is that session.
+`buckets[i]` counts those whose recorded span overlaps bucket i of the first Timeline page's `density`, with the same `bucketMs`, and `sessions` counts those whose span overlaps the window.
+When Activity cannot prove the subagents or their spans at the generation's cutoff (a batch still loading, a replaced or reset row, a load in progress, a subagent with no recorded start or end, host transcripts not complete through the window, a replica change or a store error), `buckets` and `sessions` are `null` and `reason` says why: report them as unknown, not as zero.
+
 A row's `status` is the status in the issue's latest snapshot before the generation's data cut. It is not the status at the end of the selected window.
 
 All durations are in milliseconds. `timeByState` splits a session's time by the classifier's states:
