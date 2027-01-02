@@ -51,7 +51,7 @@ import (
 // newer than the recorded base_sha: GitHub's branch head is ahead of the record, so nothing is
 // decided, the return names the repository as a wait, and the settler's mark waits for the next
 // write of the record; while it waits, the return reads nothing for that repository's pull
-// requests on the default branch.
+// requests on the default branch and names the repository as a wait again, held back.
 //
 // Red controls (approval-commit dir): rc0 returnUncarriedTaskHeads does nothing (the stale rows
 // and case 9b fail); rc0w the settler does not call it (the stale rows fail before the direct
@@ -188,8 +188,9 @@ func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T)
 				t.Fatalf("the held return at %s left no mark that waits for the base of %s", moved, r.f.Issue.Key)
 			}
 			retry, waits, err := delivery.GateReaderReturnUncarriedTaskHeadsForTest((*delivery.CheckStatesSettlerTaskGateForTest(r.settler)), t.Context(), r.f.Issue.Key)
-			if err != nil || retry || len(waits) != 0 {
-				t.Fatalf("the direct return at %s answered retry=%t waits=%v, %v; want neither", moved, retry, waits, err)
+			held := len(waits) == 1 && delivery.CheckStateBaseWaitWaitingForTest(waits[0])
+			if err != nil || retry || held != unknown || !held && len(waits) != 0 {
+				t.Fatalf("the direct return at %s answered retry=%t waits=%v, %v; want no retry, and one wait held back by the waiting mark: %t", moved, retry, waits, err, unknown)
 			}
 			r.requireStanding(t, moved, false)
 		})
