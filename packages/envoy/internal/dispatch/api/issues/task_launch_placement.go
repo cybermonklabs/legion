@@ -161,9 +161,6 @@ func joinedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflo
 				return nil, basis, core.ErrReportStale
 			}
 			place = latest.Placement
-			if !turn.Next {
-				return place, basis, nil
-			}
 		} else if latest.Retired && turn.Next && a.Report == nil {
 			var err error
 			place, basis, err = workflow.LegacyJoinedSuccessor(ctx, tx, a, latest)
@@ -173,7 +170,10 @@ func joinedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflo
 			if err != nil || place == nil {
 				return nil, basis, err
 			}
-			if !joinedCheckoutMatches(input, place) {
+			original := latest.Placement
+			earlierRequest := latest.EndResult == "" && input.PullRequest == 0 && input.Revision == original.Revision &&
+				strings.EqualFold(input.Repository, original.Repository)
+			if !earlierRequest && !joinedCheckoutMatches(input, place) {
 				return nil, basis, core.ErrReportStale
 			}
 		} else {
@@ -210,7 +210,6 @@ func joinedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflo
 			return nil, basis, core.ErrReportStale
 		}
 		if input.PullRequest == 0 {
-			// The older daemon may request one component before it reads the selected join.
 			inputAtJoin := input
 			inputAtJoin.Revision = ""
 			if !joinedCheckoutMatches(inputAtJoin, place) {
@@ -228,10 +227,15 @@ func joinedTaskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflo
 
 func confirmJoinedPlacement(workflow *workflowstore.TaskWorkflow, place *report.Placement, basis workflowstore.JoinedLaunchBasis,
 	pullHead taskPullHeadReader) (*report.Placement, workflowstore.JoinedLaunchBasis, error) {
-	if !commitid.Valid(place.Revision) || commitid.Zero(place.Revision) {
+	if !commitid.Valid(place.Revision) || commitid.Zero(place.Revision) || (basis.Pull == nil) != (place.PullRequest == 0) {
 		return nil, basis, core.ErrReportStale
 	}
 	if basis.Pull != nil {
+		if basis.Pull.RepositoryID <= 0 || basis.Pull.PullID <= 0 || basis.Pull.Number != place.PullRequest ||
+			basis.Pull.RepositoryID != place.RepositoryID || basis.Pull.PullID != place.PullID ||
+			!strings.EqualFold(basis.Pull.Repository, place.Repository) {
+			return nil, basis, core.ErrReportStale
+		}
 		current, err := pullHead(*basis.Pull)
 		if err != nil {
 			return nil, basis, err
@@ -240,15 +244,10 @@ func confirmJoinedPlacement(workflow *workflowstore.TaskWorkflow, place *report.
 		if observed == nil || observed.Head != place.Revision || !strings.EqualFold(observed.HeadRepository, place.Repository) ||
 			current.Ambiguous || current.InRepository == nil || !*current.InRepository || current.Head != place.Revision ||
 			current.State != observed.State || current.State != "open" && current.State != "merged" ||
-			!strings.EqualFold(current.Repository, place.Repository) || current.RepositoryID <= 0 || current.PullRequestID <= 0 ||
-			!basis.Pull.MatchesIdentity(current.RepositoryID, current.PullRequestID) {
+			!strings.EqualFold(current.Repository, place.Repository) ||
+			current.RepositoryID != basis.Pull.RepositoryID || current.PullRequestID != basis.Pull.PullID {
 			return nil, basis, core.ErrReportStale
 		}
-		pull := *basis.Pull
-		pull.RepositoryID, pull.PullID = current.RepositoryID, current.PullRequestID
-		resolved := *place
-		resolved.RepositoryID, resolved.PullID = pull.RepositoryID, pull.PullID
-		place, basis.Pull = &resolved, &pull
 	}
 	return place, basis, nil
 }

@@ -97,6 +97,16 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 	if err != nil {
 		return nil, err
 	}
+	if latest := a.LatestLaunch(); joined.Pull != nil && task.ReviewsWork() &&
+		(turn.Next || latest != nil && latest.Number == number && latest.Session == "") {
+		pending, err := workflow.ReviewChecksPending(ctx, write.tx, a, placement, placement.Revision, joined, core.ReadReviewCIEvidence)
+		if err != nil {
+			return nil, err
+		}
+		if pending {
+			return nil, core.Errorf(apicode.RunReportConflict, "wait for the selected pull request's checks before confirming this review")
+		}
+	}
 	if workflowstore.GeneratedMerger(a.TaskKey) && mayTakeNewTaskPlace(a, turn) {
 		identity, ok := workflow.MergerLaunchPullIdentity(a, placement)
 		if !ok {
@@ -152,14 +162,6 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 	}
 	if err := workflow.RecordTaskRoleType(ctx, write.tx, a, number, input.RoleType); err != nil {
 		return nil, legionkit.TaskWriteError(err)
-	}
-	if comparison := confirmation.ReviewComparison; comparison != nil && comparison.PreviousReceipt != "" {
-		receipt, err := workflowstore.ReadRunReport(ctx, write.tx, workflow.Issue, a.Previous, comparison.PreviousReceipt)
-		if err == nil {
-			confirmation.PrecedingReview = &receipt
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
-		}
 	}
 	confirmation.TaskText, err = bindTaskText(ctx, write.tx, workflow, a.ID, number, input.TaskText, confirmation)
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -136,6 +137,36 @@ func TestFreshJoinedTesterRefusesMovedPullWhenNumberIsOmitted(t *testing.T) {
 	}
 }
 
+func TestReviewSelectsTheCoveringJoinNamedInNeeds(t *testing.T) {
+	r := newJoinedInputRig(t)
+	const inputPull, joinedPull = 70, 71
+	left := r.Commit(t, r.base, "First input", map[string]string{"left.txt": "left\n"})
+	right := r.Commit(t, left, "Second input takes the first", map[string]string{"right.txt": "right\n"})
+	joined := r.Commit(t, right, "Join the two inputs", map[string]string{"join.txt": "joined\n"})
+	r.Open(t, inputPull, "right", right)
+	r.Open(t, joinedPull, "joined", joined)
+	tasks := attestationPlan(map[string]any{"id": "review", "role": "reviewer", "attests": []string{"left", "right"}, "needs": []string{"join"}})
+	tasks[1]["needs"] = []string{"left"}
+	r.SetPlan(t, tasks...)
+	r.Run(t, "left", "session-covers-left", left, 0, "{}")
+	r.Run(t, "right", "session-covers-right", right, inputPull, "{}")
+	join := r.Run(t, "join", "session-covers-join", joined, joinedPull, "{}")
+	attempt := r.Take(t, "review", r.Team)
+	if view := readJoinedAttestationAttempt(t, r, attempt, r.Daemon); view.JoinedInputAttempt != join.Run {
+		t.Fatalf("review selected input %q, want join %q named in needs", view.JoinedInputAttempt, join.Run)
+	}
+	ci := cieventstest.New(t, r.Database.Pool)
+	ci.Suite(cieventstest.Suite{Repo: mergewindowtest.Repo, SHA: joined, ID: 9300, Count: 0})
+	worker := r.Worker(t, "session-covers-review")
+	binding := report.Binding{Session: worker.Token, AgentKey: worker.Token, TeamRun: r.Team, BindingID: uuid.NewString(),
+		ReadinessRevision: r.LaunchRevision(t, attempt), Repository: mergewindowtest.Repo, Revision: joined, PullRequest: joinedPull}
+	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the review on the explicit join",
+		r.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, r.Daemon, binding), http.StatusOK))
+	if p := confirmed.Placement; p == nil || p.PullRequest != joinedPull || p.Revision != joined {
+		t.Fatalf("review placement = %+v, want join pull %d at %s", p, joinedPull, joined)
+	}
+}
+
 func TestReviewWaitsForChecksOnTheJoinListedInNeeds(t *testing.T) {
 	t.Run("only the selected joining pull", func(t *testing.T) { checkReviewOnJoiningPull(t, false) })
 	t.Run("another pull merges one input", func(t *testing.T) { checkReviewOnJoiningPull(t, true) })
@@ -145,7 +176,7 @@ func checkReviewOnJoiningPull(t *testing.T, partialMerge bool) {
 	t.Helper()
 	r := newJoinedInputRig(t)
 	const joinedPull, partialPull = 70, 71
-	const ciRun, ciSuite = int64(9201), int64(9200)
+	const ciRun, ciSuite = int64(9401), int64(9400)
 	left, right, joined := attestationCommits(t, r)
 	r.Open(t, joinedPull, "joined", joined)
 	tasks := attestationPlan(map[string]any{"id": "review", "role": "reviewer", "attests": []string{"left", "right"}, "needs": []string{"join"}})
@@ -167,7 +198,7 @@ func checkReviewOnJoiningPull(t *testing.T, partialMerge bool) {
 		}
 	}
 	ci := cieventstest.New(t, r.Database.Pool)
-	ci.Runs(cieventstest.Run{Repo: mergewindowtest.Repo, SHA: joined, Name: "ci-ok", ID: ciRun, SuiteID: ciSuite, Status: "in_progress"})
+	ci.Suite(cieventstest.Suite{Repo: mergewindowtest.Repo, SHA: joined, ID: 9300, Count: 0})
 	attempt := r.Take(t, "review", r.Team)
 	before := readJoinedAttestationAttempt(t, r, attempt, r.Daemon)
 	wantInputs := []report.AttemptInput{{Attempt: leftReceipt.Run, Attests: true}, {Attempt: rightReceipt.Run, Attests: true}, {Attempt: join.Run}}
@@ -188,6 +219,7 @@ func checkReviewOnJoiningPull(t *testing.T, partialMerge bool) {
 		p.RepositoryID != mergewindowtest.RepositoryID || p.PullID != mergewindowtest.PullRequestID(joinedPull) {
 		t.Fatalf("review placement = %+v, want the selected joining pull %d at %s", p, joinedPull, joined)
 	}
+	ci.Runs(cieventstest.Run{Repo: mergewindowtest.Repo, SHA: joined, Name: "ci-ok", ID: ciRun, SuiteID: ciSuite, Status: "in_progress"})
 	receipt := r.ReportFor(t, attempt, binding.BindingID, worker,
 		report.Facts{Summary: "Reviewed the original tasks on their join", Commit: joined, Verdict: "pass", Body: "{}"})
 	after := apitest.TaskAttemptIn(t, r.Workflow(t), attempt)
@@ -224,8 +256,14 @@ func TestLegacyBoundCheckTakesItsJoinedPullAfterOrdinaryRetirement(t *testing.T)
 	for _, invalid := range []string{"moved", "closed", "unproven"} {
 		t.Run(invalid+" joining pull", func(t *testing.T) { testLegacyBoundCheckSucceedsAtJoin(t, pull, invalid, false, "") })
 		t.Run("report before "+invalid+" joining pull", func(t *testing.T) { testLegacyBoundCheckSucceedsAtJoin(t, pull, invalid, true, "") })
+		t.Run("prepared before "+invalid+" joining pull", func(t *testing.T) {
+			testLegacyBoundCheckSucceedsAtJoin(t, pull, "", false, "prepared "+invalid)
+		})
 	}
 	t.Run("report before retirement", func(t *testing.T) { testLegacyBoundCheckSucceedsAtJoin(t, pull, "", true, "") })
+	t.Run("earlier daemon after retirement", func(t *testing.T) {
+		testLegacyBoundCheckSucceedsAtJoin(t, pull, "", false, "earlier daemon")
+	})
 	for _, fence := range []string{"failure round", "released team", "applied waiting receipt"} {
 		t.Run(fence, func(t *testing.T) { testLegacyBoundCheckSucceedsAtJoin(t, pull, "", true, fence) })
 	}
@@ -297,7 +335,6 @@ func testLegacyBoundCheckSucceedsAtJoin(t *testing.T, pull int, invalidPull stri
 		first.Session = ""
 	}
 
-	// Bind under the one-revision view, then restore both input reports so the receiver sees the join.
 	setEarlierInputCommit := func(commit string) {
 		t.Helper()
 		apitest.SeedExec(t, r.Database, "set the earlier component report's commit",
@@ -581,9 +618,15 @@ func testLegacyBoundCheckSucceedsAtJoin(t *testing.T, pull int, invalidPull stri
 		requireOldHistory()
 		return
 	}
-	apitest.RequireRefused(t, r.Call(t, http.MethodPut, next, r.Daemon, stale), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	wrongComponent := stale
+	wrongComponent.Revision = firstHead
+	apitest.RequireRefused(t, r.Call(t, http.MethodPut, next, r.Daemon, wrongComponent), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	prepare := second
+	if fence == "earlier daemon" {
+		prepare = stale
+	}
 	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "prepare the successor at the joined revision without a session",
-		r.Call(t, http.MethodPut, next, r.Daemon, second), http.StatusOK))
+		r.Call(t, http.MethodPut, next, r.Daemon, prepare), http.StatusOK))
 	repositoryID, pullID := confirmation.Placement.RepositoryID, int64(0)
 	if pull != 0 {
 		repositoryID, pullID = mergewindowtest.RepositoryID, mergewindowtest.PullRequestID(pull)
@@ -600,7 +643,21 @@ func testLegacyBoundCheckSucceedsAtJoin(t *testing.T, pull int, invalidPull stri
 		t.Fatalf("successor preparation did not keep the joined placement with no worker: %+v", launch)
 	}
 	replacement := r.Worker(t, "session-joined-successor")
+	second = prepare
 	second.Session = replacement.Token
+	if state, afterPrepare := strings.CutPrefix(fence, "prepared "); afterPrepare {
+		invalidPull = state
+		invalidatePull()
+		second.ReadinessRevision = r.LaunchRevision(t, attempt)
+		response := r.Call(t, http.MethodPut, next, r.Daemon, second)
+		readback := apitest.TaskAttemptIn(t, r.Workflow(t), attempt)
+		latest := readback.LatestLaunch()
+		if latest == nil || !reflect.DeepEqual(latest, prepared.LatestLaunch()) {
+			t.Fatalf("confirmation HTTP %d changed the prepared launch after the pull became %s: %+v", response.Code, state, latest)
+		}
+		apitest.RequireRefused(t, response, http.StatusConflict, "RUN_REPORT_CONFLICT")
+		return
+	}
 	second.ReadinessRevision = r.LaunchRevision(t, attempt)
 	bound := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "bind the replacement worker on the prepared join",
 		r.Call(t, http.MethodPut, next, r.Daemon, second), http.StatusOK))

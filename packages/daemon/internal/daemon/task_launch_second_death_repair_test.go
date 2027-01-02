@@ -319,7 +319,6 @@ func TestJoinedCheckRelaunchUsesTheRecordedPullInBothReportOrders(t *testing.T) 
 			f.snapshot.Tasks = []dispatch.WorkflowTaskSlot{f.slot}
 			original := f.client.placement
 			check := &f.snapshot.Attempts[0]
-			// A local workflow read shows the placement and session, not the binding ID used to write reports.
 			check.Launches[0] = dispatch.WorkflowLaunch{Number: first.Launch, Session: first.Session, Placement: &original}
 			check.Definition.Needs = []string{"join"}
 			check.Definition.Attests = []string{"component-a", "component-b"}

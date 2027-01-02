@@ -107,7 +107,13 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 		if joined.Attempt == "" && !workflow.CheckInputRevisionMatches(a, placement, task) {
 			return nil
 		}
-		comparison = workflow.ReviewComparisonSubject(a, placement)
+		if placement == nil || placement.PullRequest <= 0 {
+			return nil
+		}
+		comparison, _, err = workflow.ReviewComparisonForLaunch(ctx, tx, a, placement)
+		if err != nil {
+			return err
+		}
 		if comparison != nil {
 			reviewPlacement = placement
 			identity, err = workflow.ReviewLaunchPullIdentity(ctx, tx, a, placement, opening, joined)

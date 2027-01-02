@@ -383,6 +383,13 @@ func writePrecedingTaskReview(text *strings.Builder, snapshot dispatch.WorkflowS
 		}
 		return
 	}
+	if r := confirmed.PrecedingReview; r != nil {
+		if r.Issue == snapshot.Issue && r.Run == attempt.ID && r.ID != "" && r.Launch != 0 && r.Session != "" &&
+			r.Status == report.Historical && commitid.Valid(r.Commit) && !commitid.Zero(r.Commit) {
+			writeTaskReviewReport(text, *r, r.Commit)
+		}
+		return
+	}
 	previous, found := taskAttemptOf(snapshot, attempt.Previous)
 	if !found || previous.TaskKey != attempt.TaskKey || !taskUsesReviewRange(previous.Definition) {
 		return

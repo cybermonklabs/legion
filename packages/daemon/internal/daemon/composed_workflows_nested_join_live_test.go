@@ -109,6 +109,20 @@ func composedNestedJoin(t *testing.T) {
 	joiner := f.worker(f.home, child.Key, claim.RoleImplementer, one.start.Claim, two.start.Claim)
 	f.assertStart(joiner, child.Key, f.workflow("child-join-start", child.Key).slot(t, "f3"))
 	receipts = append(receipts, f.report(joiner, report.Facts{Summary: "Joined f1 and f2", Commit: joined, PullRequest: pull.result(), Body: `{}`}))
+	activateCILaneLongAgo(t, f.board.database)
+	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
+	const suiteDelivery = "nested-join-completed-zero-run-suite"
+	listener.postAs("check_suite", suiteDelivery, map[string]any{
+		"action": "completed",
+		"check_suite": map[string]any{
+			"id": 9300, "head_sha": joined, "head_branch": pull.branch, "status": "completed",
+			"conclusion": "success", "latest_check_runs_count": 0, "created_at": observedAt, "updated_at": observedAt,
+			"app": map[string]any{"id": 42, "slug": "fixture-ci"}, "pull_requests": []map[string]int{{"number": pull.number}},
+		},
+		"repository":   map[string]any{"id": 81, "full_name": composedSourceRepo, "name": "source", "default_branch": "main", "owner": map[string]string{"login": "example-org"}},
+		"installation": map[string]int{"id": 1}, "sender": map[string]string{"login": "fixture-ci[bot]", "type": "Bot"},
+	})
+	awaitCIApplied(t, f.board.database, []string{suiteDelivery})
 	reviewer := f.worker(f.home, child.Key, claim.RoleReviewer)
 	reviewing := f.workflow("child-inputs-review-start", child.Key)
 	f.assertStart(reviewer, child.Key, reviewing.slot(t, "inputs-review"))

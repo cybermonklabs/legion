@@ -116,7 +116,7 @@ func (g *DependencyGraph) joinedAttestationTask(ctx context.Context, plan *Plan,
 }
 
 func selectAttestationJoin(attested, needed []string, reach func(string) (map[string]bool, error)) (string, error) {
-	for _, group := range [][]string{attested, needed} {
+	for _, group := range [][]string{needed, attested} {
 		covering := make(map[string]map[string]bool)
 		for _, candidate := range group {
 			reached, err := reach(candidate)
@@ -141,7 +141,6 @@ func selectAttestationJoin(attested, needed []string, reach func(string) (map[st
 }
 
 func (g *DependencyGraph) visitAttestationNeeds(ctx context.Context, root, plan *Plan, task PlanTask, seen map[DependencyNode]bool) error {
-	// A child contributes a delivery result, so it leaves no attempt edge to follow.
 	if task.ChildIssue != "" {
 		return nil
 	}
@@ -275,24 +274,34 @@ func (w *TaskWorkflow) JoinedReportPull(join *TaskAttempt, repository string) *r
 	if named == nil || !strings.EqualFold(named.Repository, repository) {
 		return nil
 	}
-	pull := *named
-	state := w.byAttempt[join.ID]
-	pull.RepositoryID = cmp.Or(pull.RepositoryID, state.pullRepositoryID)
-	pull.PullID = cmp.Or(pull.PullID, state.pullRequestID)
-	if launch := reportLaunch(join, repository); launch != nil && launch.Placement.PullRequest == pull.Number {
-		pull.RepositoryID = cmp.Or(pull.RepositoryID, launch.Placement.RepositoryID)
-		pull.PullID = cmp.Or(pull.PullID, launch.Placement.PullID)
+	resolve := func(repositoryID, pullID int64) *report.ResultPullRequest {
+		if repositoryID <= 0 || pullID <= 0 || !named.MatchesIdentity(repositoryID, pullID) {
+			return nil
+		}
+		pull := *named
+		pull.RepositoryID, pull.PullID = repositoryID, pullID
+		return &pull
 	}
-	return &pull
+	if pull := resolve(named.RepositoryID, named.PullID); pull != nil {
+		return pull
+	}
+	state := w.byAttempt[join.ID]
+	if pull := resolve(state.pullRepositoryID, state.pullRequestID); pull != nil {
+		return pull
+	}
+	if launch := reportLaunch(join, repository); launch != nil && launch.Placement.PullRequest == named.Number {
+		return resolve(launch.Placement.RepositoryID, launch.Placement.PullID)
+	}
+	return nil
 }
 
 func (w *TaskWorkflow) ObservedJoinedPull(named *report.ResultPullRequest) *TaskPull {
-	if named == nil {
+	if named == nil || named.RepositoryID <= 0 || named.PullID <= 0 {
 		return nil
 	}
 	pull := w.Pull(named.Repository, named.Number)
 	facts := w.pullFacts(pull)
-	if !named.MatchesIdentity(facts.repositoryID, facts.pullRequestID) {
+	if named.RepositoryID != facts.repositoryID || named.PullID != facts.pullRequestID {
 		return nil
 	}
 	return pull
@@ -436,13 +445,12 @@ func (w *TaskWorkflow) LegacyJoinedSuccessor(ctx context.Context, q store.Querye
 	}
 	named := w.JoinedReportPull(joined, old.Repository)
 	pull := w.ObservedJoinedReportPull(joined, old.Repository, named)
-	if pull == nil || pull.RepositoryID == 0 || pull.PullID == 0 ||
+	if pull == nil ||
 		old.RepositoryID != 0 && old.RepositoryID != pull.RepositoryID {
 		return nil, basis, ErrTaskStale
 	}
 	place.Repository, place.Revision, place.PullRequest = strings.ToLower(pull.Repository), pull.Head, pull.Number
-	place.RepositoryID, place.PullID = pull.RepositoryID, pull.PullID
-	named.RepositoryID, named.PullID = pull.RepositoryID, pull.PullID
+	place.RepositoryID, place.PullID = named.RepositoryID, named.PullID
 	return &place, JoinedLaunchBasis{Attempt: joined.ID, Pull: named}, nil
 }
 
@@ -503,7 +511,11 @@ func (w *TaskWorkflow) joinedAttestationInput(ctx context.Context, reader *attes
 			attested = append(attested, input.ID)
 			commits[strings.ToLower(input.Report.Commit)] = true
 			names = append(names, input.Definition.ID)
-		} else {
+		}
+		if !edge.Attests || slices.Contains(taskNeeds(definition), input.Definition.ID) ||
+			slices.ContainsFunc(definition.QualifiedNeeds, func(need TaskNeed) bool {
+				return need.Issue == w.Issue && need.TaskKey == input.TaskKey
+			}) {
 			needed = append(needed, input.ID)
 		}
 	}
@@ -561,8 +573,6 @@ func (r *attestationAttempts) visitNeeds(ctx context.Context, root string, workf
 	seen[key] = true
 	if workflow.Issue == root {
 		reached[attempt.ID] = true
-		// A passing CI fix at the same commit can stand for the input this attempt took.
-		// Keep walking the recorded inputs, since the fix may have taken other work.
 		if result := workflow.TaskResultAttempt(workflow.Slot(attempt.TaskKey)); result != nil &&
 			workflow.inputStillStands(attempt, false) {
 			reached[result.ID] = true

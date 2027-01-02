@@ -97,6 +97,8 @@ go_test(
     name = "workflowstore_test",
     timeout = "long",  # keep
     srcs = [
+        "attestation_join_identity_test.go",
+        "attestation_join_selection_test.go",
         "attestation_pending_test.go",
         "attestations_test.go",
         "commit_id_forms_test.go",
@@ -125,6 +127,7 @@ go_test(
         "task_merge_evidence_test.go",
         "task_next_change_hold_test.go",
         "task_plan_test.go",
+        "task_review_predecessor_test.go",
         "task_texts_plan_test.go",
         "workflowstore_test.go",
     ],

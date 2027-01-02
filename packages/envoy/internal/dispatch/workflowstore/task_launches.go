@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -109,10 +110,7 @@ func RecordTaskLaunchIdentity(ctx context.Context, tx pgx.Tx, issue, attempt str
 
 // ReviewComparisonSubject selects a review's frozen pull base and preceding report from the snapshot.
 func (w *TaskWorkflow) ReviewComparisonSubject(a *TaskAttempt, placement *report.Placement) *report.ReviewComparison {
-	if placement == nil || placement.PullRequest <= 0 || !report.IsReviewTaskRole(a.Definition.Role, a.Definition.Type) {
-		return nil
-	}
-	if _, production := w.ProductionSource(a); production {
+	if placement == nil || placement.PullRequest <= 0 || !w.isOrdinaryReview(a) {
 		return nil
 	}
 	subject := &report.ReviewComparison{Repository: placement.Repository, PullRequest: placement.PullRequest,
@@ -142,6 +140,67 @@ func (w *TaskWorkflow) ReviewComparisonSubject(a *TaskAttempt, placement *report
 		}
 	}
 	return subject
+}
+
+func (w *TaskWorkflow) isOrdinaryReview(a *TaskAttempt) bool {
+	_, production := w.ProductionSource(a)
+	return !production && report.IsReviewTaskRole(a.Definition.Role, a.Definition.Type)
+}
+
+// ReviewComparisonForLaunch selects the report and checkout to use when preparing a new review.
+func (w *TaskWorkflow) ReviewComparisonForLaunch(ctx context.Context, q store.Queryer, a *TaskAttempt, placement *report.Placement) (*report.ReviewComparison, *report.Receipt, error) {
+	comparison := w.ReviewComparisonSubject(a, placement)
+	prior := a.LatestLaunch()
+	if !retiredReviewComponent(prior, placement) || !w.isOrdinaryReview(a) {
+		return comparison, nil, nil
+	}
+	receipt, err := w.readPrecedingReview(ctx, q, a, prior, placement, nil)
+	if comparison != nil {
+		comparison.PreviousReceipt, comparison.Previous = "", ""
+		if receipt != nil {
+			comparison.PreviousReceipt, comparison.Previous = receipt.ID, receipt.Commit
+		}
+	}
+	return comparison, receipt, err
+}
+
+func retiredReviewComponent(prior *AttemptLaunch, placement *report.Placement) bool {
+	return prior != nil && prior.Retired && prior.EndResult == "" && prior.Session != "" &&
+		prior.Placement != nil && prior.Placement.PullRequest == 0 && placement != nil && prior.Placement.Revision != placement.Revision
+}
+
+func (w *TaskWorkflow) readPrecedingReview(ctx context.Context, q store.Queryer, a *TaskAttempt, prior *AttemptLaunch,
+	placement *report.Placement, comparison *report.ReviewComparison) (*report.Receipt, error) {
+	var id string
+	if comparison != nil {
+		id = comparison.PreviousReceipt
+	}
+	var receipt report.Receipt
+	var err error
+	if retiredReviewComponent(prior, placement) {
+		p := prior.Placement
+		if !strings.EqualFold(p.Repository, placement.Repository) ||
+			p.RepositoryID != 0 && p.RepositoryID != placement.RepositoryID ||
+			len(p.Revision) != len(placement.Revision) || !commitid.Valid(p.Revision) || commitid.Zero(p.Revision) {
+			return nil, nil
+		}
+		receipt, err = scanRunReport(q.QueryRow(ctx, runReportRows+`
+			and r.launch = $3 and l.session = $4 and r.commit_id = $5
+			and r.state = 'historical' and r.task_decision = 'waiting'
+			and r.id = coalesce(nullif($6::text, '')::uuid, r.id)`,
+			w.Issue, a.ID, prior.Number, prior.Session, p.Revision, id))
+	} else if id != "" {
+		receipt, err = ReadRunReport(ctx, q, w.Issue, a.Previous, id)
+	} else {
+		return nil, nil
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &receipt, nil
 }
 
 // LaunchTurn is where a launch number stands among the launches of a task attempt. A seal consumes its
@@ -198,7 +257,10 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 			return report.Confirmation{}, ErrTaskStale
 		}
 		var pullBase *string
-		comparison := w.ReviewComparisonSubject(a, launch.Placement)
+		comparison, preceding, err := w.ReviewComparisonForLaunch(ctx, tx, a, launch.Placement)
+		if err != nil {
+			return report.Confirmation{}, err
+		}
 		if comparison != nil {
 			pullBase = &comparison.Base
 			switch {
@@ -209,7 +271,14 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 				comparison = evidence
 			}
 		}
-		err := tx.QueryRow(ctx, `insert into workflow_run_launches
+		if preceding == nil {
+			preceding, err = w.readPrecedingReview(ctx, tx, a, nil, launch.Placement, comparison)
+			if err != nil {
+				return report.Confirmation{}, err
+			}
+		}
+		confirmation.PrecedingReview = preceding
+		err = tx.QueryRow(ctx, `insert into workflow_run_launches
 			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, readiness_revision, review_base, review_comparison, durable_reports, worker_key_thumbprint)
 			values ($1, $2::uuid, $3, $2::uuid::text, 'task', 0, 1, $4, $5, $6, $7, $8,
 				case when exists (select from merge_window_repositories where repo = lower($7::jsonb->>'repository'))
@@ -243,6 +312,20 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 			where issue_key = $1 and run_id = $2 and launch = $3`, w.Issue, a.ID, launch.Number, launch.Session, launch.AgentKey, launch.WorkerKey)
 	}
 	confirmation.ReviewBase, confirmation.ReviewComparison = latest.ReviewBase, latest.ReviewComparison
+	if err != nil {
+		return confirmation, err
+	}
+	if comparison := latest.ReviewComparison; comparison != nil && comparison.PreviousReceipt == "" {
+		return confirmation, nil
+	}
+	if !w.isOrdinaryReview(a) {
+		return confirmation, nil
+	}
+	var prior *AttemptLaunch
+	if n := len(a.Launches); n > 1 {
+		prior = &a.Launches[n-2]
+	}
+	confirmation.PrecedingReview, err = w.readPrecedingReview(ctx, tx, a, prior, launch.Placement, latest.ReviewComparison)
 	return confirmation, err
 }
 

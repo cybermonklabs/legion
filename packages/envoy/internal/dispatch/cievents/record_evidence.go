@@ -11,11 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Evidence is what a decision that waits for a head's checks reads of its record: Known, Runs and Statuses, each as Head holds it.
+// Evidence holds a head's observed runs and statuses and whether its recorded suites all completed with zero runs.
 type Evidence struct {
-	Known    bool
-	Runs     []cievidence.CheckRun
-	Statuses []cievidence.Status
+	Known       bool
+	EmptySuites bool
+	Runs        []cievidence.CheckRun
+	Statuses    []cievidence.Status
 }
 
 const (
@@ -30,6 +31,11 @@ const evidenceRows = `with ` + askedRepositories + `
 			select 1 from ci_check_suites suite where lower(suite.repo) = lower(asked.repo) and suite.head_sha = asked.sha
 				and (not suite.stub or exists (
 					select 1 from ci_workflow_runs attempt where attempt.check_suite_id = suite.check_suite_id and not attempt.stub))),
+		part.name = '` + evidenceOfHead + `' and coalesce((
+			select bool_and(not suite.stub and not suite.body_omitted and suite.status = 'completed'
+				and suite.latest_check_runs_count is not distinct from 0
+				and ci_suite_current(suite.check_suite_id, suite.updated_at, suite.completed_attempt))
+			from ci_check_suites suite where lower(suite.repo) = lower(asked.repo) and suite.head_sha = asked.sha), false),
 		coalesce(status.context, '') <> '' and exists (select 1 from ` + uncoveredReceipts + ` and context = status.context),
 		run.*, status.*
 	from asked join named on named.repo = asked.repo
@@ -42,14 +48,14 @@ const evidenceRows = `with ` + askedRepositories + `
 	order by part.name, run.check_run_id, status.context`
 
 type evidenceRow struct {
-	part              string
-	suites, uncovered bool
-	run               runRow
-	status            statusRow
+	part                           string
+	suites, emptySuites, uncovered bool
+	run                            runRow
+	status                         statusRow
 }
 
 func (r *evidenceRow) scan(rows pgx.Rows) error {
-	facts, run, status := []any{&r.part, &r.suites, &r.uncovered}, r.run.scanTargets(), r.status.scanTargets()
+	facts, run, status := []any{&r.part, &r.suites, &r.emptySuites, &r.uncovered}, r.run.scanTargets(), r.status.scanTargets()
 	noFacts, noRun, noStatus := make([]any, len(facts)), make([]any, len(run)), make([]any, len(status))
 	if err := rows.Scan(slices.Concat(facts, noRun, noStatus)...); err != nil {
 		return err
@@ -67,6 +73,7 @@ func (e *Evidence) add(row *evidenceRow) {
 	switch row.part {
 	case evidenceOfHead:
 		e.Known = e.Known || row.suites
+		e.EmptySuites = row.emptySuites
 	case evidenceOfRuns:
 		if row.run.Stub {
 			return
