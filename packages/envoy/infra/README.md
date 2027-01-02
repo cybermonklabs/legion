@@ -398,8 +398,8 @@ Four things are different from a hub in Kubernetes:
   The note goes when this server shows the right messages, or shows that they ended by age.
   Where it shows a wrong message, [no server holds the messages](#no-server-holds-the-messages).
 - The command writes no entry, so the parts below on entries do not apply.
-  Where a server that showed everything right leads at the end of the run, and a line says `repair its store` of another one, give that other server an empty store, wait until it has the same messages as the others, and run the command again.
-  In every other case each server keeps its store, also one that showed a wrong message, since one of them can hold the last copy.
+  Where a line says `repair its store` of a server, give that server an empty store, wait until it has the same messages as the others, and run the command again.
+  Without such a line every server keeps its store, also one that showed a wrong message, since one of them can hold the last copy.
 - Each run asks every server again, also one that showed a wrong message before.
   At the end of a run a server that showed everything right leads.
   Where none did, or the run ended early, restart no server, and run the command again.
