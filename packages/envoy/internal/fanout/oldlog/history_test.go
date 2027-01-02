@@ -101,6 +101,16 @@ func told(entries []route.ListEntry) []string {
 	return got
 }
 
+// The session left its old path at message 50, and its first list stands at 52.
+func TestAnEntryKeepsItsOwnNumberBesideTheOneFromWhichItCounts(t *testing.T) {
+	const s = "session-a"
+	moved := listed(s, 52, 0, "T").with(func(e *Listed) { e.From = look.Known{LogID: present, Seq: 50} })
+	entries, err := NewWalker(newListStores(moved)).At(t.Context(), s, native.FanoutBehind{LogID: present, LogSeq: 51})
+	if err != nil || len(entries) != 1 || entries[0].Seq != 51 || entries[0].OwnSeq != 52 {
+		t.Errorf("the list of a session that moved at message 50 is %+v (%v), want it to count from 51 and to stand at 52", entries, err)
+	}
+}
+
 func TestTheListAtAnOldNumberIsTheOneThatCountedThere(t *testing.T) {
 	const s = "session-a"
 	five := func() []Listed {
