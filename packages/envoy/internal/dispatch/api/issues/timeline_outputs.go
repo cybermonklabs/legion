@@ -121,8 +121,8 @@ const timelinePulls = `
 		select repo from unnest($4::text[]) with ordinality as configured(repo, position)
 		where lower(repo) = w.repo order by position limit 1
 	) config on true
-	left join lateral pull_request_window_state(w.repo, w.number) f on h.repo is not null
-	left join lateral pull_request_window_state(config.repo, w.number) cf on config.repo <> w.repo and h.repo is not null
+	left join lateral pull_request_window_state(w.repo, w.number) f on h.repo is not null or d.repo is not null
+	left join lateral pull_request_window_state(config.repo, w.number) cf on config.repo <> w.repo and (h.repo is not null or d.repo is not null)
 	where h.repo is not null or d.repo is not null
 	order by w.repo, w.number`
 
