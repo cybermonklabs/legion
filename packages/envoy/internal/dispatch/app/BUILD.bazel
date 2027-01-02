@@ -16,6 +16,7 @@ go_library(
         "people.go",
         "sets.go",
         "table_testhooks.go",
+        "tokens.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app",
     visibility = ["//packages/envoy:__subpackages__"],
