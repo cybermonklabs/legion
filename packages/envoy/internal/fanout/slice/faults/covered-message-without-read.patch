@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
 --- a/packages/envoy/internal/fanout/slice/session.go
 +++ b/packages/envoy/internal/fanout/slice/session.go
-@@ -166,6 +166,11 @@
+@@ -170,6 +170,11 @@
  	c.tellStood(s)
  	for s.sent == nil && len(s.open) > 0 && c.maySend(s) {
  		o := s.open[0]
@@ -10,6 +10,6 @@ diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/in
 +			c.served(s, s.row.Copy, due{work: o.work, owed: o.owed})
 +			continue
 +		}
- 		if o.unjudged || s.starting() != nil && !o.own && !o.stood || !c.ready(s) {
+ 		if o.unjudged || !s.starting().mayPass(o) || !c.ready(s) {
  			return
  		}

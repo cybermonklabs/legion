@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A session that comes back after more than three days gets the direct mail that waited for it.
+  Fan-out took its start for done, so that mail stayed in the log. A new session also gets its new
+  mail at once, where direct mail from long before waits for it. Fan-out read the whole log from the
+  first waiting message on, and new mail came up to a minute late. Now it finds and reads only the
+  messages on the session's own names up to its first list, while everything else goes on. Mail on
+  the session's topics counts from that list on. Before, the session also got topic mail, and mail
+  to its subagents, from before the list where a direct message waited. The gap
+  `subagent_mail_before_list` still tells it of the latter. A list that had already ended no longer
+  gives the word `project_removed`. The alert `envoy_fanout_lag` still fires once mail has waited for
+  48 hours, and no longer where that old mail is on its way within an hour.
+time: 2027-01-02T09:30:00Z
+custom:
+  Issue: INFRA-8633
