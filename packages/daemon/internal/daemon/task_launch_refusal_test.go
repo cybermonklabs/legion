@@ -587,8 +587,9 @@ func TestAnUnreadPullNoticeUsesTheAssignedPullIdentity(t *testing.T) {
 			readable := dispatch.WorkflowPull{Repository: c.repository, Number: number, RepositoryID: c.repoID,
 				PullID: c.pullID, Head: pacedLaunchHead}
 			snapshot := dispatch.WorkflowSnapshot{PullRequests: []dispatch.WorkflowPull{unread, readable}}
-			if got := missing.stillUnread(snapshot); got != c.want {
-				t.Fatalf("unread notice for %s#%d with readable pull %+v: got %t, want %t", repository, number, readable, got, c.want)
+			got := missing.unreadPull(snapshot)
+			if (got != nil) != c.want || (got != nil && *got != unread) {
+				t.Fatalf("unread notice for %s#%d with readable pull %+v: got %+v, want assigned pull = %t", repository, number, readable, got, c.want)
 			}
 		})
 	}
@@ -596,7 +597,7 @@ func TestAnUnreadPullNoticeUsesTheAssignedPullIdentity(t *testing.T) {
 		held := missing
 		held.source.RepositoryID, held.source.PullID = repositoryID, pullID
 		replacement := dispatch.WorkflowPull{Repository: repository, Number: number, RepositoryID: 82, PullID: 82070}
-		if held.stillUnread(dispatch.WorkflowSnapshot{PullRequests: []dispatch.WorkflowPull{replacement}}) {
+		if held.unreadPull(dispatch.WorkflowSnapshot{PullRequests: []dispatch.WorkflowPull{replacement}}) != nil {
 			t.Fatal("an unread replacement produced a notice for the assigned pull")
 		}
 	})
@@ -606,7 +607,7 @@ func TestAnUnreadPullNoticeUsesTheAssignedPullIdentity(t *testing.T) {
 		renamed := unread
 		renamed.Repository = "acme/renamed"
 		replacement := dispatch.WorkflowPull{Repository: repository, Number: number, RepositoryID: 82, PullID: 82070, Head: pacedLaunchHead}
-		if !held.stillUnread(dispatch.WorkflowSnapshot{PullRequests: []dispatch.WorkflowPull{replacement, renamed}}) {
+		if got := held.unreadPull(dispatch.WorkflowSnapshot{PullRequests: []dispatch.WorkflowPull{replacement, renamed}}); got == nil || *got != renamed {
 			t.Fatal("the unread renamed pull did not produce a notice for the assigned pull")
 		}
 	})
@@ -617,7 +618,7 @@ func TestAnUnreadPullNoticeUsesTheAssignedPullIdentity(t *testing.T) {
 		for _, ids := range [][2]int64{{0, 0}, {repositoryID, 0}, {0, pullID}} {
 			held := missing
 			held.source.RepositoryID, held.source.PullID = ids[0], ids[1]
-			if held.stillUnread(snapshot) {
+			if held.unreadPull(snapshot) != nil {
 				t.Errorf("provider IDs %v matched the unread renamed pull", ids)
 			}
 		}
@@ -646,6 +647,11 @@ func TestAnotherUnreadEpisodeOfTheAssignedPullGetsItsOwnNotice(t *testing.T) {
 	p.waiting(2, "names no commit of acme/widgets#41")
 	wantNotices(1)
 
+	p.dispatch.change(func() { p.dispatch.snapshot.Tasks[0].ReadinessRevision++ })
+	p.nextPacedRead(0)
+	p.waiting(3, "names no commit of acme/widgets#41")
+	wantNotices(1)
+
 	p.dispatch.change(func() {
 		readable := unread
 		readable.Head = pacedLaunchHead
@@ -653,18 +659,17 @@ func TestAnotherUnreadEpisodeOfTheAssignedPullGetsItsOwnNotice(t *testing.T) {
 		p.dispatch.refuse = func(report.Binding) error { return staleLaunch }
 	})
 	p.nextPacedRead(0)
-	p.waiting(3, staleLaunch.Code)
+	p.waiting(4, staleLaunch.Code)
 	wantNotices(1)
 
 	p.dispatch.change(func() {
 		p.dispatch.snapshot.PullRequests = []dispatch.WorkflowPull{unread}
-		p.dispatch.snapshot.Tasks[0].ReadinessRevision++
 	})
 	p.nextPacedRead(1)
-	p.waiting(4, "names no commit of acme/widgets#41")
+	p.waiting(5, "names no commit of acme/widgets#41")
 	wantNotices(2)
 	p.nextPacedRead(1)
-	p.waiting(5, "names no commit of acme/widgets#41")
+	p.waiting(6, "names no commit of acme/widgets#41")
 	wantNotices(2)
 }
 
