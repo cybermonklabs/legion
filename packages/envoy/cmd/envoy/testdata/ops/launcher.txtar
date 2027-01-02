@@ -25,7 +25,7 @@ cmp stdout followed.json
 # On the socket, a refusal shows in its own words, and the role change goes once (spec 366: a
 # role change is an unkeyed write, with no second attempt).
 envoy-exit 1 role claim other
-! stdout .
+! stdout '(?s).'
 stderr 'not now'
 
 # Spec 310: the command reads GET /session before each write, so each call starts with it: the
@@ -50,7 +50,7 @@ exec $CLI_BINARY topic publish notifications.role.infra-tester --message-file - 
 cmp stdout published.json
 fake-mark listener
 envoy-exit 2 topic publish notifications.role.infra-tester --message-file question.txt --keep false --idempotency-key k1
-! stdout .
+! stdout '(?s).'
 stderr .
 fake-idle listener
 
@@ -59,10 +59,10 @@ fake-idle listener
 # listener's words as a sentence, so the words match without their case.
 fake-route listener POST /v1/messages/send not-now.route
 envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file question.txt --idempotency-key k2
-! stdout .
+! stdout '(?s).'
 stderr '(?i)not now'
 envoy-exit 1 role view nobody
-! stdout .
+! stdout '(?s).'
 stderr '(?i)not now'
 
 # session list with --title and --limit: the query holds title, limit and subagents=false
@@ -134,49 +134,49 @@ stdout '--json'
 envoy-exit 0 session
 stdout 'send'
 envoy-exit 2 session drop
-! stdout .
+! stdout '(?s).'
 stderr .
 envoy-exit 2 session send
-! stdout .
+! stdout '(?s).'
 stderr .
 envoy-exit 2 session send a
-! stdout .
+! stdout '(?s).'
 stderr .
 envoy-exit 2 session send a b --message-file -
-! stdout .
+! stdout '(?s).'
 stderr .
 envoy-exit 2 session send a --message-file /there/is/none
-! stdout .
+! stdout '(?s).'
 stderr .
 envoy-exit 2 session send a --message-file - --urgency now
-! stdout .
+! stdout '(?s).'
 stderr .
 envoy-exit 2 session list more
-! stdout .
+! stdout '(?s).'
 stderr .
 envoy-exit 2 session list --limit 0
-! stdout .
+! stdout '(?s).'
 stderr .
 envoy-exit 2 session view
-! stdout .
+! stdout '(?s).'
 stderr .
 envoy-exit 2 topic follow
-! stdout .
+! stdout '(?s).'
 stderr .
 envoy-exit 2 topic unfollow
-! stdout .
+! stdout '(?s).'
 stderr .
 envoy-exit 2 topic publish
-! stdout .
+! stdout '(?s).'
 stderr .
 envoy-exit 2 role claim
-! stdout .
+! stdout '(?s).'
 stderr .
 envoy-exit 2 inbox view --limit 51
-! stdout .
+! stdout '(?s).'
 stderr .
 envoy-exit 2 topic list --what
-! stdout .
+! stdout '(?s).'
 stderr .
 fake-idle socket
 fake-idle listener
@@ -194,7 +194,7 @@ subst redirect.in redirect.route
 fake-route here GET /v1/roles/lead redirect.route
 fake-mark elsewhere
 envoy-exit 1 role view lead
-! stdout .
+! stdout '(?s).'
 fake-idle elsewhere
 fake-expect here here-expect.json
 

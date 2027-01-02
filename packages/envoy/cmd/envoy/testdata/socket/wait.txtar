@@ -9,7 +9,7 @@ fake-start listener ENVOY_URL
 fake-refuse socket 1000000
 
 envoy-timed 10000 12000 1 topic follow notifications.team.example --json
-! stdout .
+! stdout '(?s).'
 stderr '"code":"not_connected"'
 stderr '"applied":"no"'
 fake-contacts socket 50 400

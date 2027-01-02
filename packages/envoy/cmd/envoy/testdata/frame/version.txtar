@@ -3,7 +3,7 @@
 exec $CLI_BINARY --version --json
 stdout '^\{"name":"envoy","version":"devel","build":\{'
 stdout '"mcp":\{"go_sdk":"[^"]*","protocol_versions":\["'
-! stderr .
+! stderr '(?s).'
 
 exec $CLI_BINARY --version
 stdout '^envoy devel$'

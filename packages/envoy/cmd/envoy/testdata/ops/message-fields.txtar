@@ -20,14 +20,14 @@ envoy-exit 0 topic publish notifications.team.example --message hello --idempote
 
 fake-mark listener
 envoy-exit 2 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --urgency urgent
-! stdout .
+! stdout '(?s).'
 stderr 'urgency must be one of low, med, high, blocking'
 envoy-exit 2 topic publish notifications.team.example --message hello --expects-reply maybe --json
-! stdout .
+! stdout '(?s).'
 stderr '"code":"USAGE"'
 stderr 'expects-reply must be one of false, optional, required'
 envoy-exit 2 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --expires-at soon
-! stdout .
+! stdout '(?s).'
 stderr 'expires-at'
 fake-idle listener
 
