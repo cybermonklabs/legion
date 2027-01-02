@@ -1,8 +1,8 @@
 package apicode
 
 var (
-	// GitHubReadFailed is a read of GitHub that did not answer: a rate limit, a 5xx, a transport
-	// failure.
+	// GitHubReadFailed is a read of GitHub that gave no usable answer: a rate limit, a 5xx or a 408,
+	// a transport failure, or an answer cut short or too large.
 	GitHubReadFailed = Condition{"github read failed"}
 )
 

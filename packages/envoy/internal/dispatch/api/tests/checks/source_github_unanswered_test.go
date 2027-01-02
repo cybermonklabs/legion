@@ -44,6 +44,21 @@ func TestASourceWriteThatGitHubDidNotAnswerSaysSo(t *testing.T) {
 				w.WriteHeader(http.StatusForbidden)
 				fmt.Fprintf(w, `{"message":"API rate limit exceeded for %s."}`, canary)
 			}},
+			{"a 408", false, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusRequestTimeout)
+				fmt.Fprintf(w, `{"message":%q}`, canary)
+			}},
+			{"an answer past the client's limit", false, func(w http.ResponseWriter, r *http.Request) {
+				status, limit := granted(r)
+				w.WriteHeader(status)
+				fmt.Fprintf(w, `{"message":"%s%s"}`, canary, strings.Repeat(" ", limit))
+			}},
+			{"an answer cut short", false, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Length", "4096")
+				status, _ := granted(r)
+				w.WriteHeader(status)
+				fmt.Fprintf(w, `{"message":%q`, canary)
+			}},
 			{"a closed connection", false, func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }},
 		} {
 			t.Run(read.name+" met "+failure.name, func(t *testing.T) {
@@ -93,6 +108,15 @@ func TestASourceWriteThatGitHubDidNotAnswerSaysSo(t *testing.T) {
 			})
 		}
 	}
+}
+
+// granted is GitHub's status for a read that it grants, a token being created, and the size in bytes
+// past which Dispatch's client takes no more of that answer.
+func granted(r *http.Request) (status, limit int) {
+	if r.Method == http.MethodPost {
+		return http.StatusCreated, 16 << 20
+	}
+	return http.StatusOK, 1 << 20
 }
 
 func TestASourceWriteWhoseCallerLeftBlamesNoGitHub(t *testing.T) {
