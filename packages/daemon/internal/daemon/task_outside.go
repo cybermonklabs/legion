@@ -399,6 +399,17 @@ func (w *workflowRuntime) applyOutsideTasks(ctx context.Context, source dispatch
 	return errors.Join(failures...)
 }
 
+func outsideTaskGraphSlot(source dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) taskgraph.Slot {
+	definition := attempt.Definition
+	_, waitingAttempts := taskWaitStanding(source, attempt.TeamRun)
+	unselectedPlan := slot.Key == "@plan" && source.Plan == nil &&
+		definition.Role != "implementer" && definition.Type != "implementation"
+	return taskgraph.Slot{
+		Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: definition.Role,
+		LaunchReady: !waitingAttempts[slot.Attempt] && attempt.Report == nil && (slot.LaunchReady || unselectedPlan),
+	}
+}
+
 func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, snapshots dispatch.TaskPlanClient, starts *pausedTaskStarts) error {
 	client, ok := w.dispatch.(dispatch.TaskWorkflowClient)
 	if !ok {
@@ -428,21 +439,13 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 	if err != nil {
 		return err
 	}
-	definition := attempt.Definition
-	_, waitingAttempts := taskWaitStanding(source, attempt.TeamRun)
-	unselectedPlan := slot.Key == "@plan" && source.Plan == nil &&
-		definition.Role != "implementer" && definition.Type != "implementation"
 	facts := taskgraph.Issue{
 		Runnable: source.Open,
 		Stopped:  local.StoppedBy != "" || dispatch.Parked(local.Status) || dispatch.Parked(team.Status) || !team.Open || !team.Labeled,
 		Admitted: local.Admitted && holdsOwnPlan(team, w.dispatchProject, attempt.TeamRun),
 		Selected: true,
 		TeamRun:  attempt.TeamRun,
-		Slots: []taskgraph.Slot{{
-			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: definition.Role,
-			LaunchReady: !waitingAttempts[slot.Attempt] &&
-				(attempt.Report == nil && (slot.LaunchReady || unselectedPlan) || needsJoinedCheckRetirement(attempt)),
-		}},
+		Slots:    []taskgraph.Slot{outsideTaskGraphSlot(source, slot, attempt)},
 	}
 	fillTaskReturnFacts(source, &facts)
 	for _, action := range taskgraph.Decide(facts) {

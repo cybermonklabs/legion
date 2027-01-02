@@ -64,7 +64,7 @@ func (g *DependencyGraph) AttestationPlanProblem(ctx context.Context, plan *Plan
 		}
 		for _, repo := range slices.Sorted(maps.Keys(groups)) {
 			inputs := groups[repo]
-			if len(inputs) < 2 {
+			if repo == "" || len(inputs) < 2 {
 				continue
 			}
 			var candidates []string

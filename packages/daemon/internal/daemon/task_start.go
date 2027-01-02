@@ -580,7 +580,8 @@ func (missing taskPullRevisionMissing) stillUnread(snapshot dispatch.WorkflowSna
 		return false
 	}
 	source := missing.source
-	pull := taskLaunchPull(snapshot, source.Repository, source.Number, &source, false)
+	followRename := source.RepositoryID > 0 && source.PullID > 0
+	pull := taskLaunchPull(snapshot, source.Repository, source.Number, &source, followRename)
 	if pull == nil || pull.Head != "" || pull.RepositoryID <= 0 || pull.PullID <= 0 {
 		return false
 	}

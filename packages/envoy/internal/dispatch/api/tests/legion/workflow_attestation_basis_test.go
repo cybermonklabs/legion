@@ -251,25 +251,52 @@ func checkReviewOnJoiningPull(t *testing.T, partialMerge bool) {
 }
 
 func TestLegacyBoundCheckTakesItsJoinedPullAfterOrdinaryRetirement(t *testing.T) {
+	t.Parallel()
 	const pull = 70
-	t.Run("recorded join", func(t *testing.T) { testLegacyBoundCheckSucceedsAtJoin(t, pull, "", false, "") })
+	t.Run("recorded join", func(t *testing.T) {
+		t.Parallel()
+		testLegacyBoundCheckSucceedsAtJoin(t, pull, "", false, "")
+	})
 	for _, invalid := range []string{"moved", "closed", "unproven"} {
-		t.Run(invalid+" joining pull", func(t *testing.T) { testLegacyBoundCheckSucceedsAtJoin(t, pull, invalid, false, "") })
-		t.Run("report before "+invalid+" joining pull", func(t *testing.T) { testLegacyBoundCheckSucceedsAtJoin(t, pull, invalid, true, "") })
+		t.Run(invalid+" joining pull", func(t *testing.T) {
+			t.Parallel()
+			testLegacyBoundCheckSucceedsAtJoin(t, pull, invalid, false, "")
+		})
+		t.Run("report before "+invalid+" joining pull", func(t *testing.T) {
+			t.Parallel()
+			testLegacyBoundCheckSucceedsAtJoin(t, pull, invalid, true, "")
+		})
 		t.Run("prepared before "+invalid+" joining pull", func(t *testing.T) {
+			t.Parallel()
 			testLegacyBoundCheckSucceedsAtJoin(t, pull, "", false, "prepared "+invalid)
 		})
 	}
-	t.Run("report before retirement", func(t *testing.T) { testLegacyBoundCheckSucceedsAtJoin(t, pull, "", true, "") })
+	t.Run("report before retirement", func(t *testing.T) {
+		t.Parallel()
+		testLegacyBoundCheckSucceedsAtJoin(t, pull, "", true, "")
+	})
 	t.Run("earlier daemon after retirement", func(t *testing.T) {
+		t.Parallel()
 		testLegacyBoundCheckSucceedsAtJoin(t, pull, "", false, "earlier daemon")
 	})
 	for _, fence := range []string{"failure round", "released team", "applied waiting receipt"} {
-		t.Run(fence, func(t *testing.T) { testLegacyBoundCheckSucceedsAtJoin(t, pull, "", true, fence) })
+		t.Run(fence, func(t *testing.T) {
+			t.Parallel()
+			testLegacyBoundCheckSucceedsAtJoin(t, pull, "", true, fence)
+		})
 	}
-	t.Run("join without a pull", func(t *testing.T) { testLegacyBoundCheckSucceedsAtJoin(t, 0, "", false, "") })
-	t.Run("report before retirement without a pull", func(t *testing.T) { testLegacyBoundCheckSucceedsAtJoin(t, 0, "", true, "") })
-	t.Run("unstarted launch", func(t *testing.T) { testLegacyBoundCheckSucceedsAtJoin(t, pull, "", false, "unstarted launch") })
+	t.Run("join without a pull", func(t *testing.T) {
+		t.Parallel()
+		testLegacyBoundCheckSucceedsAtJoin(t, 0, "", false, "")
+	})
+	t.Run("report before retirement without a pull", func(t *testing.T) {
+		t.Parallel()
+		testLegacyBoundCheckSucceedsAtJoin(t, 0, "", true, "")
+	})
+	t.Run("unstarted launch", func(t *testing.T) {
+		t.Parallel()
+		testLegacyBoundCheckSucceedsAtJoin(t, pull, "", false, "unstarted launch")
+	})
 }
 
 func testLegacyBoundCheckSucceedsAtJoin(t *testing.T, pull int, invalidPull string, reportFirst bool, fence string) {

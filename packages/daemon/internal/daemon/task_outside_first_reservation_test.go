@@ -89,6 +89,28 @@ func outsideBeforeReservationSnapshot(take store.SavedTaskTake, held bool) dispa
 		Attempts: []dispatch.WorkflowAttempt{attempt}}
 }
 
+func TestJoinedInputMakesOnlyTheLocalReportedCheckerLaunchReady(t *testing.T) {
+	t.Parallel()
+	check := dispatch.WorkflowTask{ID: "check", Role: "tester", Needs: []string{"join"}, Attests: []string{"a", "b"}}
+	slot := dispatch.WorkflowTaskSlot{ID: check.ID, Key: check.ID, Role: check.Role, Attempt: custodyTestAttempt, TeamRun: "team"}
+	attempt := dispatch.WorkflowAttempt{
+		ID: slot.Attempt, Task: check.ID, TaskKey: slot.Key, Definition: check, Current: true,
+		TeamIssue: custodyTestIssue, TeamProject: "LEGION", TeamRun: slot.TeamRun, JoinedInputAttempt: "join",
+		Report: &report.Receipt{ID: "original", Run: slot.Attempt, Launch: 1, Status: report.Accepted},
+	}
+	source := dispatch.WorkflowSnapshot{Issue: firstReservationSource, Project: "SOURCE", Open: true, Labeled: true, Status: "testing",
+		Plan:  &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{check}},
+		Tasks: []dispatch.WorkflowTaskSlot{slot}, Attempts: []dispatch.WorkflowAttempt{attempt}}
+	if outsideTaskGraphSlot(source, slot, attempt).LaunchReady {
+		t.Error("the reported outside checker became launch-ready for the joined input")
+	}
+	source.Issue, source.Project = attempt.TeamIssue, attempt.TeamProject
+	local, _, _ := taskGraphInputs(source, taskIssueFacts{admitted: true}, slot.TeamRun, time.Now())
+	if len(local.Slots) != 1 || !local.Slots[0].LaunchReady {
+		t.Fatalf("the local checker must be ready to retire its previous launch, got %+v", local.Slots)
+	}
+}
+
 func TestOutsideTaskTransferKeepsHeldGrant(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

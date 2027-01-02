@@ -104,12 +104,20 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 	}
 	if latest := a.LatestLaunch(); joined.Pull != nil && task.ReviewsWork() &&
 		(turn.Next || latest != nil && latest.Number == number && latest.Session == "") {
-		pending, err := workflow.ReviewChecksPending(ctx, write.tx, a, placement, placement.Revision, joined, core.ReadReviewCIEvidence)
+		pending, err := workflow.PendingReviewCheckReadiness(ctx, write.tx, a, placement, placement.Revision, joined, core.ReadReviewCIEvidence)
 		if err != nil {
 			return nil, err
 		}
-		if pending {
-			return nil, core.Errorf(apicode.RunReportReviewChecksPending, "wait for the selected pull request's checks before confirming this review")
+		if pending != nil {
+			pull := fmt.Sprintf("%s#%d", pending.Repository, pending.Number)
+			switch {
+			case pending.Reason == "pull_not_current":
+				return nil, core.Errorf(apicode.RunReportReviewChecksPending, "Pull request %s no longer has the revision selected for review.", pull)
+			case len(pending.Checks) > 0:
+				return nil, core.Errorf(apicode.RunReportReviewChecksPending, "Pull request %s is waiting for checks %s.", pull, strings.Join(pending.Checks, ", "))
+			default:
+				return nil, core.Errorf(apicode.RunReportReviewChecksPending, "Checks for pull request %s have not been observed.", pull)
+			}
 		}
 	}
 	if workflowstore.GeneratedMerger(a.TaskKey) && mayTakeNewTaskPlace(a, turn) {

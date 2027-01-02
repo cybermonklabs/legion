@@ -3,6 +3,7 @@
 package legion_test
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -63,7 +64,8 @@ func TestJoinedReviewConfirmationWaitsForChecks(t *testing.T) {
 	if held := readJoinedAttestationAttempt(t, r, attempt, r.Daemon); len(held.Launches) != 0 {
 		t.Fatalf("confirm returned HTTP %d and committed %d launch(es) while ci-ok was in progress", response.Code, len(held.Launches))
 	}
-	apitest.RequireRefused(t, response, http.StatusConflict, "RUN_REPORT_REVIEW_CHECKS_PENDING")
+	apitest.RequireRefused(t, response, http.StatusConflict, "RUN_REPORT_REVIEW_CHECKS_PENDING",
+		fmt.Sprintf("%s#%d", binding.Repository, joinedReviewPullNumber), check.Name)
 	t.Logf("pending ci-ok: confirm HTTP %d, zero committed launches", response.Code)
 
 	check.Status, check.Conclusion = "completed", "success"
@@ -94,7 +96,8 @@ func TestJoinedReviewFirstReportWaitsForCheckObservation(t *testing.T) {
 		t.Fatalf("readiness before its first observation = %+v, want unknown without a head", readiness)
 	}
 	path := "/runs/" + attempt + "/launches/1" + apitest.DurableReportBind
-	apitest.RequireRefused(t, r.Call(t, http.MethodPut, path, r.Daemon, binding), http.StatusConflict, "RUN_REPORT_REVIEW_CHECKS_PENDING")
+	apitest.RequireRefused(t, r.Call(t, http.MethodPut, path, r.Daemon, binding), http.StatusConflict, "RUN_REPORT_REVIEW_CHECKS_PENDING",
+		fmt.Sprintf("%s#%d", binding.Repository, joinedReviewPullNumber), "not been observed")
 	if held := readJoinedAttestationAttempt(t, r, attempt, r.Daemon); len(held.Launches) != 0 {
 		t.Fatalf("the configured window without an observation committed %d launch(es), want zero", len(held.Launches))
 	}

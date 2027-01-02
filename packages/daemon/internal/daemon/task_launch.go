@@ -395,7 +395,8 @@ func (w *workflowRuntime) settleRefusedLaunch(ctx context.Context, client dispat
 	w.deferTaskLaunch(refused, revision, cause, errors.Join(refusal, err))
 	custodyErr := w.custodyRefusals.refused(ctx, launch.Claim, waiting, refusal)
 	if missing, ok := refusal.(taskPullRevisionMissing); ok && err == nil && !moved && missing.stillUnread(snapshot) {
-		key := fmt.Sprintf("%s/%s#%d", launch.Attempt, strings.ToLower(missing.source.Repository), missing.source.Number)
+		key := fmt.Sprintf("%s/%d/%d/%s#%d", launch.Attempt, launch.Launch, sent.ReadinessRevision,
+			strings.ToLower(missing.source.Repository), missing.source.Number)
 		return errors.Join(custodyErr, w.noticeTaskLaunchOnce(ctx, missing.architectIssue, "task-pull-revision-missing", key,
 			record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
 				"Task %s is waiting because %s. Restore the pull request's repository proof or edit the plan.", launch.Task, missing)}))
