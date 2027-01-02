@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchhandlers"
@@ -115,7 +114,10 @@ func TestTheScratchModuleIsServedOnHuma(t *testing.T) {
 // server it does not mount can run its handler, whether package api or a module declares the route.
 func TestAnUnmountedServerHoldsAnOperationAsItHoldsARow(t *testing.T) {
 	t.Parallel()
-	table := api.ServerRoutesForTest(app.UnmountedForTest([]app.Module{scratchModule()}, core.Deps{}, testserver.DirectServer))
+	build := func(deps core.Deps) *api.ServerForTest {
+		return api.NewServerForTest(core.ServerFieldsForTest{Deps: deps, Lifetime: t.Context()})
+	}
+	table := api.ServerRoutesForTest(app.UnmountedForTest([]app.Module{scratchModule()}, core.Deps{}, build))
 	for _, version := range []int{1, 2} {
 		name := fmt.Sprintf("GET /api/v%d/scratch/paints/{name}", version)
 		at := slices.IndexFunc(table, func(route core.ApiRoute) bool { return route.Method+" "+route.Pattern == name })

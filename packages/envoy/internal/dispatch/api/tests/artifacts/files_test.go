@@ -20,19 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func registerAnotherProcess(t *testing.T, mux *http.ServeMux, deps core.Deps) {
-	t.Helper()
-	served := app.MountForTest(mux, t.Context(), deps)
-	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
-}
 
 func versionRow(t *testing.T, database *store.Store, artifactID string, number int) []byte {
 	t.Helper()
@@ -158,7 +151,7 @@ func TestARowStillHoldingItsBytesIsServedFromTheRow(t *testing.T) {
 		t.Fatalf("new deps with a store: %v", err)
 	}
 	withStore := http.NewServeMux()
-	registerAnotherProcess(t, withStore, deps)
+	testserver.RegisterJoined(t, withStore, deps)
 	served := apitest.DispatchRequest(t, withStore, http.MethodGet, "/api/v2/artifacts/"+version.Artifact.ID+"/versions/1", nil, "alice")
 	if served.Code != http.StatusOK || served.Body.String() != "legacy bytes" {
 		t.Fatalf("serve a row-held version with a store configured: status=%d body=%q", served.Code, served.Body.String())
@@ -210,7 +203,7 @@ func TestAClearedRowIsAnsweredByWhatTheStoreSays(t *testing.T) {
 		t.Fatalf("new deps without a store: %v", err)
 	}
 	withoutStore := http.NewServeMux()
-	registerAnotherProcess(t, withoutStore, noStore)
+	testserver.RegisterJoined(t, withoutStore, noStore)
 	unconfigured := apitest.DispatchRequest(t, withoutStore, http.MethodGet, "/api/v2/artifacts/"+version.Artifact.ID+"/versions/1", nil, "alice")
 	if unconfigured.Code != http.StatusServiceUnavailable || apitest.ResponseCode(t, unconfigured) != "FILE_STORE_UNCONFIGURED" {
 		t.Fatalf("serve a cleared row with no store: status=%d body=%s, want 503 FILE_STORE_UNCONFIGURED", unconfigured.Code, unconfigured.Body.String())
@@ -277,7 +270,7 @@ func TestAnUploadBesideABucketlessProcessKeepsItsBytesInTheRow(t *testing.T) {
 				t.Fatalf("new deps without a store: %v", err)
 			}
 			withoutStore := http.NewServeMux()
-			registerAnotherProcess(t, withoutStore, bucketless)
+			testserver.RegisterJoined(t, withoutStore, bucketless)
 			served := apitest.DispatchRequest(t, withoutStore, http.MethodGet, "/api/v2/artifacts/"+version.Artifact.ID+"/versions/1", nil, "alice")
 			if served.Code != http.StatusOK || !bytes.Equal(served.Body.Bytes(), image) {
 				t.Fatalf("the bucketless process serves the upload: status=%d, %d body bytes, want 200 with the image", served.Code, served.Body.Len())
