@@ -31,7 +31,7 @@ type projectAccessRefusedBody struct {
 	Person string `json:"person,omitempty" description:"With DAEMON_PERSON_NOT_LISTED: the email of the person for whom the project's Legion daemon signs in, which add_daemon_person takes."`
 }
 
-const sessionDatabaseWait = 20 * time.Second
+const privateSwitchWait = 20 * time.Second
 
 func (s *Server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 	_, viewer, ok := s.ActingViewer(w, r)
@@ -83,7 +83,7 @@ func limitedAccessRecord(record model.ProjectAccess, person string) model.Projec
 }
 
 func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
-	heldUntil := time.Now().Add(sessionDatabaseWait)
+	until := time.Now().Add(privateSwitchWait)
 	by, ok := s.projectAccessWriter(w, r)
 	if !ok {
 		return
@@ -150,7 +150,7 @@ func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if private {
-		visibility, unlisted, unheld := s.awaitPrivate(r.Context(), answer.Project, heldUntil)
+		visibility, unlisted, unheld := s.awaitPrivate(r.Context(), answer.Project, until)
 		if unlisted != nil || unheld != nil {
 			slog.WarnContext(r.Context(), "dispatch: a person made a project private, and Envoy's list or its session database does not hold it yet",
 				"project", answer.Project, "envoy", unlisted, "session_database", unheld)
@@ -163,11 +163,11 @@ func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *Server) awaitPrivate(ctx context.Context, project string, heldUntil time.Time) (visibility string, unlisted, unheld error) {
+func (s *Server) awaitPrivate(ctx context.Context, project string, until time.Time) (visibility string, unlisted, unheld error) {
 	listed, held := model.ProjectPrivate, model.ProjectPrivate
 	var listedSwitch, heldSwitch int64
-	awaitListed := func() { listed, listedSwitch, unlisted = s.Deps.AwaitPrivateListed(ctx, project) }
-	awaitHeld := func() { held, heldSwitch, unheld = s.Deps.AwaitPrivateHeld(ctx, project, heldUntil) }
+	awaitListed := func() { listed, listedSwitch, unlisted = s.Deps.AwaitPrivateListed(ctx, project, until) }
+	awaitHeld := func() { held, heldSwitch, unheld = s.Deps.AwaitPrivateHeld(ctx, project, until) }
 	var waits sync.WaitGroup
 	if s.Deps.AwaitPrivateListed != nil {
 		waits.Go(awaitListed)

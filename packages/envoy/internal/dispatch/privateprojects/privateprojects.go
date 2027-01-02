@@ -222,17 +222,21 @@ func (w *Writer) logKeys(result envoybus.PrivateProjectsSync) {
 
 // AwaitListed waits until every listener has had 3 seconds to read project's newest switch to
 // private from the bucket (cmd/listener reads it again every 2 seconds), and says what the project is
-// then: model.ProjectPrivate with the revision of that switch, or model.ProjectPublic at once where
-// the database says so. Its error is that of a project that is still private and whose newest switch
-// the bucket does not hold: 10 seconds have passed, or the database does not answer. It reads the
-// database again each second and after each pass, also through those 3 seconds, so that a switch by
-// somebody else ends the wait or starts the 3 seconds again. The passes alone would not do: none ends
-// while NATS is out of reach. The wait takes 14 seconds at most.
-func (w *Writer) AwaitListed(ctx context.Context, project string) (visibility string, revision int64, err error) {
+// then: model.ProjectPrivate, or model.ProjectPublic at once where the database says so. Its revision
+// is that of the newest switch that it read, also beside an error, and 0 where the database gave none.
+// Its error is that of a project that is still private and whose newest switch the bucket does not
+// hold: 10 seconds have passed, or until has, or the database does not answer. It reads the database
+// again each second and after each pass, also through those 3 seconds, so that a switch by somebody
+// else ends the wait or starts the 3 seconds again. The passes alone would not do: none ends while
+// NATS is out of reach. The wait takes 14 seconds at most, and 4 from until on.
+func (w *Writer) AwaitListed(ctx context.Context, project string, until time.Time) (visibility string, revision int64, err error) {
 	wait, read := cmp.Or(w.listWait, listWait), cmp.Or(w.listenersRead, listenersRead)
 	ctx, cancel := context.WithTimeout(ctx, wait+read+readAgain)
 	defer cancel()
 	giveUp := time.Now().Add(wait)
+	if until.Before(giveUp) {
+		giveUp = until
+	}
 	var held int64
 	var readBy time.Time
 	for {
@@ -243,7 +247,7 @@ func (w *Writer) AwaitListed(ctx context.Context, project string) (visibility st
 		}
 		says, now := privacy[project], time.Now()
 		if !says.Private {
-			return model.ProjectPublic, 0, nil
+			return model.ProjectPublic, says.Newest, nil
 		}
 		stands, end := says.Newest != 0 && listed[project] == says.Newest, giveUp
 		switch {
@@ -258,15 +262,15 @@ func (w *Writer) AwaitListed(ctx context.Context, project string) (visibility st
 		switch {
 		case now.Before(end):
 		case stands:
-			return model.ProjectPrivate, held, nil
+			return model.ProjectPrivate, says.Newest, nil
 		default:
-			return model.ProjectPrivate, 0, errNotListed
+			return model.ProjectPrivate, says.Newest, errNotListed
 		}
 		select {
 		case <-passed:
 		case <-clock.Real().After(min(readAgain, end.Sub(now))):
 		case <-ctx.Done():
-			return model.ProjectPrivate, 0, ctx.Err()
+			return model.ProjectPrivate, says.Newest, ctx.Err()
 		}
 	}
 }

@@ -5,7 +5,6 @@ package privateprojects
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"math"
 	"slices"
@@ -344,26 +343,30 @@ type wait struct {
 	err        error
 }
 
-func (w wait) confirms(revision int64) wait {
+func (w wait) reads(revision int64) wait {
 	w.revision = revision
 	return w
 }
 
 func await(t *testing.T, writer *Writer, project string) <-chan wait {
+	return awaitUntil(t, writer, project, time.Now().Add(time.Hour))
+}
+
+func awaitUntil(t *testing.T, writer *Writer, project string, until time.Time) <-chan wait {
 	ended := make(chan wait, 1)
 	go func() {
-		visibility, revision, err := writer.AwaitListed(t.Context(), project)
+		visibility, revision, err := writer.AwaitListed(t.Context(), project, until)
 		ended <- wait{visibility, revision, err}
 	}()
 	return ended
 }
 
-func (r *rig) newestConfirmed(t *testing.T, project string) wait {
+func (r *rig) atNewest(t *testing.T, ended wait, project string) wait {
 	t.Helper()
 	var revision int64
-	_, err := fmt.Sscan(r.newestRow(t, project), &revision)
-	require.NoError(t, err)
-	return listedPrivate.confirms(revision)
+	require.NoError(t, r.database.Pool.QueryRow(t.Context(),
+		`select coalesce(max(revision), 0) from project_privacy_preparations where project_key = $1`, project).Scan(&revision))
+	return ended.reads(revision)
 }
 
 func awaitGoingOn(t *testing.T, what string, listed <-chan wait) {
@@ -399,28 +402,30 @@ func TestASwitchIsAwaitedUntilItsKeyStands(t *testing.T) {
 
 	require.NoError(t, switchTo(t.Context(), r.database, "PRIV", "public", "private"))
 	writer.listWait = 200 * time.Millisecond
-	require.Equal(t, notListed, testwait.Receive(t, "the wait whose key is the switch before's", await(t, writer, "PRIV")))
+	require.Equal(t, r.atNewest(t, notListed, "PRIV"), testwait.Receive(t, "the wait whose key is the switch before's", await(t, writer, "PRIV")))
 
 	first := r.newestRow(t, "PRIV")
 	r.setVisibility(t, "PRIV", "private")
 	require.Equal(t, first, r.newestRow(t, "PRIV"), "the newest switch after the same one was sent again")
 	writer.listWait = time.Minute
+	require.Equal(t, r.atNewest(t, notListed, "PRIV"), testwait.Receive(t, "the wait whose time is over as it starts", awaitUntil(t, writer, "PRIV", time.Now())))
 	listed := await(t, writer, "PRIV")
 	awaitGoingOn(t, "the wait to go on with no pass to write the key", listed)
 	wake <- struct{}{}
-	require.Equal(t, r.newestConfirmed(t, "PRIV"), testwait.Receive(t, "the wait to end once the key stands", listed))
+	require.Equal(t, r.atNewest(t, listedPrivate, "PRIV"), testwait.Receive(t, "the wait to end once the key stands", listed))
 	require.Equal(t, first, r.value(t, "PRIV"))
+	require.Equal(t, r.atNewest(t, listedPrivate, "PRIV"), testwait.Receive(t, "the wait for a key that stands, whose time is over as it starts", awaitUntil(t, writer, "PRIV", time.Now())))
 
 	require.NoError(t, r.admin.DeleteKeyValue(topology.PrivateProjectsBucket))
 	r.setVisibility(t, "PUB", "private")
 	wake <- struct{}{}
 	writer.listWait = 200 * time.Millisecond
-	require.Equal(t, notListed, testwait.Receive(t, "the wait with no bucket", await(t, writer, "PUB")))
+	require.Equal(t, r.atNewest(t, notListed, "PUB"), testwait.Receive(t, "the wait with no bucket", await(t, writer, "PUB")))
 	writer.listWait = time.Minute
 	listed = await(t, writer, "PUB")
 	awaitGoingOn(t, "the wait to go on with no bucket and the project private", listed)
 	r.setVisibility(t, "PUB", "public")
-	require.Equal(t, foundPublic, testwait.Receive(t, "the wait to end with no pass, once the project is public", listed))
+	require.Equal(t, r.atNewest(t, foundPublic, "PUB"), testwait.Receive(t, "the wait to end with no pass, once the project is public", listed))
 }
 
 // While the listeners' time to read the key runs, a switch by somebody else still counts: one to
@@ -452,7 +457,7 @@ func TestASwitchDuringTheListenersReadIsAwaitedToo(t *testing.T) {
 	listed := await(t, writer, "PRIV")
 	awaitGoingOn(t, "the wait to give the listeners their time", listed)
 	r.setVisibility(t, "PRIV", "public")
-	require.Equal(t, foundPublic, testwait.Receive(t, "the wait to end once the project is public", listed))
+	require.Equal(t, r.atNewest(t, foundPublic, "PRIV"), testwait.Receive(t, "the wait to end once the project is public", listed))
 
 	const read = 2 * time.Second
 	pass("the pass after the switch to private", "private")
@@ -468,7 +473,7 @@ func TestASwitchDuringTheListenersReadIsAwaitedToo(t *testing.T) {
 	awaitGoingOn(t, "the wait to go on past the time of the key before the newest", listed)
 	woken := time.Now()
 	wake <- struct{}{}
-	require.Equal(t, r.newestConfirmed(t, "PRIV"), testwait.Receive(t, "the wait to end once the newest key has stood", listed))
+	require.Equal(t, r.atNewest(t, listedPrivate, "PRIV"), testwait.Receive(t, "the wait to end once the newest key has stood", listed))
 	require.GreaterOrEqual(t, time.Since(woken), read, "the time that the listeners have to read the newest key")
 	require.Equal(t, r.newestRow(t, "PRIV"), r.value(t, "PRIV"))
 }
@@ -485,7 +490,7 @@ func TestAPassThatAnotherProcessOvertookRunsAgainAtOnce(t *testing.T) {
 	r.writer(time.Hour, nil).pass(t.Context())
 	r.awaitKeys(t, "PRIV")
 	held.Release()
-	require.Equal(t, r.newestConfirmed(t, "PRIV"), testwait.Receive(t, "the wait to end", await(t, writer, "PRIV")))
+	require.Equal(t, r.atNewest(t, listedPrivate, "PRIV"), testwait.Receive(t, "the wait to end", await(t, writer, "PRIV")))
 }
 
 // A pass that another process overtook does not mark the bucket synced, and a listener holds nobody
@@ -535,7 +540,7 @@ func TestAPrivateProjectWhoseKeySomebodyDeletedEndsNoWait(t *testing.T) {
 	require.True(t, synced.Marked, "control: the comparison told the waits what the bucket holds")
 	require.Equal(t, []envoybus.UnexplainedProject{{Project: "PUB"}}, synced.Unexplained)
 	writer.listWait, writer.listenersRead = 200*time.Millisecond, time.Millisecond
-	require.Equal(t, notListed, testwait.Receive(t, "the wait for a project without its key", await(t, writer, "PUB")))
+	require.Equal(t, r.atNewest(t, notListed, "PUB"), testwait.Receive(t, "the wait for a project without its key", await(t, writer, "PUB")))
 }
 
 func TestAKeyThatAPassLostEndsNoWait(t *testing.T) {
@@ -567,7 +572,7 @@ func TestAKeyThatAPassLostEndsNoWait(t *testing.T) {
 	require.NoError(t, got.err)
 	require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Overtaken: true, Marked: true, Lost: []string{"PRIV"}}, got.synced)
 	writer.listWait, writer.listenersRead = 200*time.Millisecond, time.Millisecond
-	require.Equal(t, notListed, testwait.Receive(t, "the wait for a key that somebody deleted", await(t, writer, "PRIV")))
+	require.Equal(t, r.atNewest(t, notListed, "PRIV"), testwait.Receive(t, "the wait for a key that somebody deleted", await(t, writer, "PRIV")))
 }
 
 func TestARewriteWithoutAnAnswerHoldsUpNoWait(t *testing.T) {
@@ -585,7 +590,7 @@ func TestARewriteWithoutAnAnswerHoldsUpNoWait(t *testing.T) {
 	testwait.Receive(t, "the write of the deletion", held.Held())
 	require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Marked: true, RewritesFailed: true, Put: []string{"PRIV"}}, synced)
 	writer.listWait, writer.listenersRead = 200*time.Millisecond, time.Millisecond
-	require.Equal(t, r.newestConfirmed(t, "PRIV"), testwait.Receive(t, "the wait for the key that the pass wrote", await(t, writer, "PRIV")))
+	require.Equal(t, r.atNewest(t, listedPrivate, "PRIV"), testwait.Receive(t, "the wait for the key that the pass wrote", await(t, writer, "PRIV")))
 }
 
 func (r *rig) withheldWriter(t *testing.T, key string) (*Writer, *testnats.Withheld) {

@@ -25,7 +25,7 @@ func (e *DaemonPersonNotListed) Error() string {
 // AddDaemonPerson puts the newest person for whom the Legion daemon of the private project key signed in on its list,
 // where that person is neither its owner nor on that list: the secrets broker gives the daemon no new token while they do
 // not see the project. It adds consented alone, the person whom the caller agreed to add, and answers DaemonPersonNotListed
-// for anybody else. Where nobody is left out it changes nothing, and its event is the zero one.
+// for anybody else. Where nobody is left out it changes nothing, and answers the zero record and the zero event.
 func AddDaemonPerson(ctx context.Context, tx pgx.Tx, broker *events.Broker, key, consented string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	person, err := readDaemonPersonLeftOut(ctx, tx, key)
 	if err != nil || person == "" {

@@ -42,11 +42,11 @@ func (state *startupState) cannotListPrivateProjects() bool {
 	return state.natsClient != nil && state.boot.NATSCredential.StaticUser()
 }
 
-func (state *startupState) awaitPrivateListed(ctx context.Context, project string) (visibility string, revision int64, err error) {
+func (state *startupState) awaitPrivateListed(ctx context.Context, project string, until time.Time) (visibility string, revision int64, err error) {
 	if state.natsClient == nil {
 		return model.ProjectPrivate, 0, nil
 	}
-	return state.privateProjects.AwaitListed(ctx, project)
+	return state.privateProjects.AwaitListed(ctx, project, until)
 }
 
 func (state *startupState) awaitPrivateHeld() func(ctx context.Context, project string, until time.Time) (visibility string, revision int64, err error) {
