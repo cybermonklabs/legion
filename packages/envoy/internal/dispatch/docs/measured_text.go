@@ -1,10 +1,9 @@
 package docs
 
 import (
-	"unicode/utf16"
-
 	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func (r *roomRendering) textAfter(view *crdt.ApplyView, gone map[crdt.SharedType]struct{}) int {
@@ -101,14 +100,14 @@ func (r *roomRendering) shownItemBytes(scratch *noteScratch, parent crdt.SharedT
 	return shownBytes(parent, key, content, kind)
 }
 
-func utf16Bytes(text string, offset, length uint64) int {
-	if offset == 0 && length >= uint64(len(text)) {
-		return len(text)
+func utf16Bytes(content string, offset, length uint64) int {
+	if offset == 0 && length >= uint64(len(content)) {
+		return len(content)
 	}
-	clocks := utf16.Encode([]rune(text))
+	clocks := text.Encode16(content)
 	start := min(offset, uint64(len(clocks)))
 	end := min(start+length, uint64(len(clocks)))
-	return len(string(utf16.Decode(clocks[start:end])))
+	return len(text.Decode16(clocks[start:end]))
 }
 
 type measuredText struct {
