@@ -1,0 +1,27 @@
+kind: Changed
+body: |-
+  Dispatch reaches sessions in one way, over NATS alone: it reads the presence records, asks the endpoints
+  that a listener serves for it, and stores each message to a session itself. `DISPATCH_SESSION_DELIVERY`
+  takes `envoy` alone and changes nothing. At any other value Dispatch, its `config check` and its
+  `migrate` stop and name the setting. Dispatch no longer reads `ENVOY_URL`, `ENVOY_TOKEN`,
+  `ENVOY_ACCOUNT_TOKEN_FILE`, `ENVOY_ACCOUNT_GOOGLE_AUDIENCE`, `ENVOY_SESSION_LIVE_WINDOW` and
+  `ENVOY_SESSION_GONE_HORIZON`. With `DISPATCH_NATS_DISABLED=1` Dispatch starts and reaches no agent: a
+  request that asks about a session gets `503` and says why. `/healthz` and `/readyz` no longer have
+  `role_delivery` and `session_delivery`.
+
+  What a deployment needs before it takes this release:
+
+  - The listener beside Dispatch at 95.0.0 or later, with `ENVOY_DISPATCH_ENDPOINTS=on` and Dispatch's own
+    `ENVOY_MACHINE_ID`. Wait until `dispatch_endpoints` on its `/healthz` says that it serves them. While
+    nobody serves them, messages to sessions wait.
+  - Every other listener at 70.0.0 or later, which writes presence records. A session whose listener writes
+    none is missing from every page and mention.
+  - For `gcp:Dispatch`, `natsAudience`, and at the NATS auth service the entries of both service accounts,
+    before the update. The component always serves the endpoints on its own listener. It no longer has the
+    inputs `dispatchEndpoints`, `natsSeedSecret`, `natsSeedGrantsByUid` and `sessionDelivery`, nor the
+    output `listenerServiceAccountUid`. Take them out of the stack in the same update.
+
+  To go back, put back the image and the component together.
+time: 2027-01-02T12:15:00Z
+custom:
+  Issue: INFRA-8593
