@@ -701,12 +701,12 @@ function answerInboxAndSettings(): void {
 }
 
 const GO_TO = [
-  { at: "/", keys: "gi", page: "Inbox", stays: true },
-  { at: "/settings", keys: "gs", page: "Settings", stays: true },
-  { at: "/", keys: "gs", page: "Inbox", stays: false },
+  { at: "/", keys: "gi", page: "Inbox", stays: true, to: "Inbox" },
+  { at: "/settings", keys: "gs", page: "Settings", stays: true, to: "Settings" },
+  { at: "/", keys: "gs", page: "Inbox", stays: false, to: "Settings" },
 ] as const;
 
-for (const { at, keys, page, stays } of GO_TO) {
+for (const { at, keys, page, stays, to } of GO_TO) {
   test(`${keys} at ${at}, pressed while a write is out, ${stays ? "leaves the focus to be handed on when the landing takes its control away" : "ends the press before the next page is drawn"}`, async () => {
     const user = userEvent.setup();
     answerInboxAndSettings();
@@ -730,6 +730,7 @@ for (const { at, keys, page, stays } of GO_TO) {
 
       await user.keyboard(keys);
       expect(pressArmed()).toBe(stays);
+      await screen.findByRole("heading", { level: 1, name: to });
 
       await act(async () => {
         pressed.remove();

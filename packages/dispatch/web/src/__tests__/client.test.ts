@@ -1,4 +1,8 @@
 import { expect, jest, test } from "bun:test";
+import {
+  DISPATCH_ISSUE_COMPOSER_MESSAGE_SOURCE,
+  DISPATCH_MESSAGE_SOURCE_HEADER,
+} from "@legion/contracts/dispatch-api-limits";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
 
@@ -1952,6 +1956,28 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/github/rest/repos/acme/dispatch"],
     ["GET", "/api/v1/settings/delivery"],
     ["PUT", "/api/v1/settings/delivery"],
+  ]);
+});
+
+test("the issue composer marks deliberate messages and Search intake sends no message source", async () => {
+  const stub = stubFetch();
+  const api = createApiClient(stub.fetch);
+
+  await api.createMessage("CORE-1", { body: "Ready" }, keyed("composer"));
+  await api.createSearchIntakeMessage(
+    "CORE-1",
+    { body: "Ready", session: "planner-session" },
+    keyed("search")
+  );
+
+  expect(
+    stub.requests.map(({ init, path }) => [
+      path,
+      new Headers(init?.headers).get(DISPATCH_MESSAGE_SOURCE_HEADER),
+    ])
+  ).toEqual([
+    ["/api/v1/issues/CORE-1/messages", DISPATCH_ISSUE_COMPOSER_MESSAGE_SOURCE],
+    ["/api/v2/issues/CORE-1/search-intake", null],
   ]);
 });
 

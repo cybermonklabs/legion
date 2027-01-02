@@ -39,6 +39,7 @@ import { issuePageOf, pageRequests, readsWhole } from "../project/issue-page-fix
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { replayClock } from "../writes/replay-ledger";
 import { writesOf } from "../writes/write-store";
 import { SAVE_AFTER_MS } from "./InPlaceField";
 import { PriorityPage } from "./PriorityPage";
@@ -931,6 +932,7 @@ test("a description a reload took up and another person's change refused is kept
       login: "alice",
       presentation: "indicator",
       pressedAt: Date.now(),
+      replaySince: replayClock(),
       request,
       sent: true,
       state: { status: "sending" },

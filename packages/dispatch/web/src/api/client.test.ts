@@ -188,6 +188,28 @@ test("a POST answered with no route is sent again with the same body", async () 
   expect(second?.init?.body).toBe(first?.init?.body);
 });
 
+test("a one-attempt write stops after a no-route response", async () => {
+  const path = "/api/v1/agents/search-session/messages";
+  const stub = scriptedFetch([
+    () => noRoute("POST", path),
+    () => Response.json({ id: "should-not-send-again" }, { status: 201 }),
+  ]);
+  const wait = recordedSleep();
+  const api = createApiClient(stub.fetch, undefined, wait.sleep);
+  await expect(
+    api.createAgentMessage(
+      "search-session",
+      { body: "Exact Search words", delivery: "aside" },
+      {
+        key: "same-search-key",
+        once: true,
+      }
+    )
+  ).rejects.toMatchObject({ status: 404, message: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
+  expect(stub.requests).toHaveLength(1);
+  expect(wait.waits).toHaveLength(0);
+});
+
 test("a rebuild of supplied markdown carries its count of deletes, and one from the latest version none", async () => {
   const stub = scriptedFetch([() => Response.json({}), () => Response.json({})]);
   const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
@@ -459,6 +481,33 @@ test("a page with no build names none, and still names its capabilities", async 
   const headers = new Headers(stub.requests[0]?.init?.headers);
   expect(headers.get("Dispatch-Web-Build")).toBeNull();
   expect(headers.get("Dispatch-Web-Capabilities")).toBe(CAPABILITIES);
+});
+
+test("a development issue composer sends its source and key without a build timestamp", async () => {
+  const script = runningPage("/src/main.tsx");
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "__DISPATCH_BUILD__");
+  Object.defineProperty(globalThis, "__DISPATCH_BUILD__", {
+    configurable: true,
+    value: String(Date.now()),
+  });
+  const stub = scriptedFetch([() => Response.json({ id: "message-1" }, { status: 201 })]);
+  try {
+    await createApiClient(stub.fetch).createMessage(
+      "CORE-1",
+      { body: "Ready for review" },
+      { key: "message-write" }
+    );
+    expect(stub.requests).toHaveLength(1);
+    expect(stub.requests[0]?.path).toBe("/api/v1/issues/CORE-1/messages");
+    const headers = new Headers(stub.requests[0]?.init?.headers);
+    expect(headers.get("Dispatch-Web-Build")).toBeNull();
+    expect(headers.get("Dispatch-Message-Source")).toBe("issue-composer");
+    expect(headers.get("Idempotency-Key")).toBe("message-write");
+  } finally {
+    script.remove();
+    if (previous === undefined) Reflect.deleteProperty(globalThis, "__DISPATCH_BUILD__");
+    else Object.defineProperty(globalThis, "__DISPATCH_BUILD__", previous);
+  }
 });
 
 for (const kind of ["comment", "message"] as const) {

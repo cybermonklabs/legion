@@ -1,20 +1,15 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -31,31 +26,10 @@ func newIssueSettingsFrom(label, session string) (core.NewIssueSettings, string)
 	return set, ""
 }
 
-func lockNewIssueSettings(ctx context.Context, tx pgx.Tx) error {
-	return store.ExecLockWait(ctx, tx, `lock table new_issue_settings in share mode`)
-}
-
-func (s *server) configuredNewIssue(ctx context.Context, db core.Queryer) (core.NewIssueSettings, error) {
-	if set := s.NewIssueOverride.Load(); set != nil {
-		return *set, nil
-	}
-	if db == nil {
-		pool, err := s.ReadyPool()
-		if err != nil {
-			return core.NewIssueSettings{}, err
-		}
-		db = pool
-	}
-	var set core.NewIssueSettings
-	err := db.QueryRow(ctx, `select label, session from new_issue_settings where singleton`).Scan(&set.Label, &set.Session)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return core.NewIssueSettings{Label: s.Deps.NewIssueLabel, Session: s.Deps.NewIssueSession}, nil
-	}
-	return set, err
-}
+var lockNewIssueSettings = core.LockNewIssueSettings
 
 func (s *server) getNewIssueSettings(w http.ResponseWriter, r *http.Request) {
-	set, err := s.configuredNewIssue(r.Context(), nil)
+	set, err := s.ConfiguredNewIssue(r.Context(), nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

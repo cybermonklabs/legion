@@ -238,14 +238,15 @@ type RouteRow struct {
 	IDs                     *IdRoute
 	Read                    ReadEntry
 	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
-	CallerIntrospection bool
-	DelegationRead      bool
-	Judge               *JudgeAdmission
-	PublisherReads      bool
-	DeploysScope        bool
-	TargetsPathIssue    bool
-	SendsOnLaterPost    bool
-	OutsideTeam         OutsideTeam
+	CallerIntrospection  bool
+	DelegationRead       bool
+	Judge                *JudgeAdmission
+	PublisherReads       bool
+	DeploysScope         bool
+	TargetsPathIssue     bool
+	SendsOnLaterPost     bool
+	OutsideTeam          OutsideTeam
+	AllowRetiredComposer bool
 
 	CLI        []CliBinding
 	NoCommand  string

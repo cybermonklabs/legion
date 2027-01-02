@@ -199,7 +199,11 @@ export class AskRetryRefusals {
       draw: this.#draw,
       refusalOf: this.#refusalOf,
       retried: (id, subject, refusal, surface) => {
-        this.#retried.set(id, { ask, refusal, subject, surface });
+        const retry = { ask, refusal, subject, surface };
+        this.#retried.set(id, retry);
+        return () => {
+          if (this.#retried.get(id) === retry) this.#retried.delete(id);
+        };
       },
       subscribe: this.subscribe,
     };

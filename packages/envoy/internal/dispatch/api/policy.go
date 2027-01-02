@@ -14,6 +14,7 @@ var operationOnlyFields = []string{
 	"DeploysScope", "Judge", "PublisherReads",
 	"ApproveOnly", "ApproveState", "ApproveApprovalAsks", "NoRequestKey", "RequiresRequestKey", "NoWriteRecipients",
 	"Delegation", "DelegationState", "DelegationRead", "TargetsPathIssue", "SendsOnLaterPost", "OutsideTeam", "HidesRow",
+	"AllowRetiredComposer",
 }
 
 func defaultRefusals(module string, defaults core.Policy) []string {
@@ -45,6 +46,7 @@ func routeFromPolicy(method, pattern string, p core.Policy, query any, body core
 		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields, DelegationRead: p.DelegationRead,
 		Judge: p.Judge, PublisherReads: p.PublisherReads, DeploysScope: p.DeploysScope,
 		TargetsPathIssue: p.TargetsPathIssue, SendsOnLaterPost: p.SendsOnLaterPost, OutsideTeam: p.OutsideTeam, OwnProjectOnly: p.OwnProjectOnly, CacheControl: p.CacheControl,
+		AllowRetiredComposer: p.AllowRetiredComposer,
 	}
 	if out != nil {
 		row.Shape.Response = reflect.New(out).Elem().Interface()

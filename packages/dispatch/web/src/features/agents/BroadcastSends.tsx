@@ -23,7 +23,7 @@ import { SendExpiredError, SendInterruptedError, SendStoppedError } from "../wri
 import { StopTrying } from "../writes/StopTrying";
 import { EVERY_WRITE } from "../writes/write-groups";
 import { useWriteSelection, useWrites } from "../writes/write-store";
-import { DISCARD_LABEL } from "../writes/write-words";
+import { DISCARD_LABEL, EARLIER_TRY_KEPT_TEXT } from "../writes/write-words";
 import {
   type BroadcastSend,
   type BroadcastSendRow,
@@ -34,7 +34,7 @@ import {
 export function useBroadcastQueue(composing: boolean): {
   enqueue: (send: BroadcastSend) => void;
   dismiss: (row: BroadcastSendRow) => void;
-  retry: (row: BroadcastSendRow) => void;
+  retry: (row: BroadcastSendRow) => boolean;
   stop: (row: BroadcastSendRow) => void;
   rows: readonly BroadcastSendRow[];
 } {
@@ -78,7 +78,13 @@ export function useBroadcastQueue(composing: boolean): {
   return {
     dismiss: (row) => void writes.discard(row.id),
     enqueue: (send) => guarded(() => enqueueBroadcast(writes, send)),
-    retry: (row) => guarded(() => writes.retry(row.id)),
+    retry: (row) => {
+      let retried = true;
+      guarded(() => {
+        retried = writes.retry(row.id);
+      });
+      return retried;
+    },
     rows,
     stop: (row) => void writes.stop(row.id),
   };
@@ -124,12 +130,13 @@ export function BroadcastSends({
   className?: string;
   onDiscard: (row: BroadcastSendRow) => void;
   onRestore: (row: BroadcastSendRow) => void;
-  onRetry: (row: BroadcastSendRow) => void;
+  onRetry: (row: BroadcastSendRow) => boolean;
   onStop: (row: BroadcastSendRow) => void;
   restoreRefusal: string | null;
   rows: readonly BroadcastSendRow[];
 }): ReactNode {
   const reasonId = useId();
+  const [kept, setKept] = useState<{ readonly id: number; readonly error: unknown }>();
   return (
     <section
       aria-label="Sends"
@@ -155,7 +162,11 @@ export function BroadcastSends({
                 ) : row.status === "late" ? (
                   `Still sending to ${count} — Dispatch has not confirmed it yet. It keeps trying, and the broadcast is made once.`
                 ) : row.status === "failed" ? (
-                  endedReason(row.error, count)
+                  kept?.id === row.id && kept.error === row.error ? (
+                    EARLIER_TRY_KEPT_TEXT
+                  ) : (
+                    endedReason(row.error, count)
+                  )
                 ) : (
                   <SentBroadcast created={row.created} />
                 )}
@@ -202,7 +213,7 @@ export function BroadcastSends({
                   <Button
                     onClick={(event) => {
                       armHeldClick(event);
-                      onRetry(row);
+                      setKept(onRetry(row) ? undefined : { error: row.error, id: row.id });
                     }}
                     variant="secondary-compact"
                   >

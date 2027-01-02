@@ -712,6 +712,7 @@ type RouteFacts struct {
 	Method            string
 	V2                bool
 	Decoded           bool
+	ChecksRetirement  bool
 	TestHook          bool
 	ApproveStates     []string
 	List              *core.RouteIndexList
@@ -802,7 +803,11 @@ func CallerCodes() []apicode.Code {
 }
 
 func RefusalCodes(p core.Policy, facts RouteFacts) map[string]any {
-	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.InternalError}
+	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8,
+		apicode.DatabaseUnavailable, apicode.InternalError}
+	if facts.ChecksRetirement {
+		codes = append(codes, apicode.BuildRetired)
+	}
 	for _, refusal := range p.Refusals {
 		codes = append(codes, refusal.Code)
 	}
@@ -934,7 +939,8 @@ func mountedPolicy(route core.ApiRoute) core.Policy {
 func routeFactsOf(route core.ApiRoute, hook bool) RouteFacts {
 	facts := RouteFacts{
 		Method: route.Method, V2: route.Version == core.ApiV2, Decoded: route.Decoded(), TestHook: hook,
-		ApproveStates: route.ApproveStates, List: core.RouteIndexListOf(route), Position: core.RouteIndexPositionOf(route),
+		ChecksRetirement: checksPageRetirement(route),
+		ApproveStates:    route.ApproveStates, List: core.RouteIndexListOf(route), Position: core.RouteIndexPositionOf(route),
 		Body: route.Body.Kind, BodyNamesWriter: bodyNamesWriter(route.Body),
 		AddressesSessions: core.AddressesOneSession(route) || core.AddressesSessions(route.Body),
 		ActsAsPerson:      slices.Contains(callerRuleScopes(route.Caller), model.ScopePerson), Keyed: core.KeyedMethod(route),

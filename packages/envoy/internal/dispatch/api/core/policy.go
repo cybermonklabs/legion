@@ -41,6 +41,7 @@ type Policy struct {
 	TargetsPathIssue        bool
 	SendsOnLaterPost        bool
 	OutsideTeam             OutsideTeam
+	AllowRetiredComposer    bool
 	CallerIntrospection     bool
 	CreatesCredential       bool
 	CreatesCredentialStates []string
@@ -120,6 +121,7 @@ func (row RouteRow) policy() Policy {
 		AbsentFields: row.AbsentFields, DelegationRead: row.DelegationRead,
 		Judge: row.Judge, PublisherReads: row.PublisherReads, DeploysScope: row.DeploysScope,
 		TargetsPathIssue: row.TargetsPathIssue, SendsOnLaterPost: row.SendsOnLaterPost, OutsideTeam: row.OutsideTeam, OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
+		AllowRetiredComposer: row.AllowRetiredComposer,
 	}
 }
 

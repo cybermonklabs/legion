@@ -32,6 +32,7 @@ import {
 } from "../../__tests__/input-method-keys";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { installRefusingCloses } from "../../__tests__/refusing-closes-storage";
 import { answerRegistry, statesOf } from "../../__tests__/registry-states";
 import {
   architectureTree,
@@ -79,7 +80,7 @@ import {
   SendStoppedError,
 } from "../writes/keyed-write";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
-import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
+import { EARLIER_TRY_KEPT_TEXT, KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import { prefillMentions, replyPrefill } from "./composer-draft";
 import type {
   ComposerOwner,
@@ -4022,6 +4023,36 @@ test("a send to one session carries a key", async () => {
     expect(second).toMatch(SEND_KEY);
     expect(second).not.toBe(first);
   } finally {
+    view.unmount();
+    createAgentMessage.mockRestore();
+  }
+});
+
+test("an edited Retry that cannot retire the refused message keeps the new text in the field, says the earlier try is kept, and sends nothing new", async () => {
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(messageRefused);
+  const user = userEvent.setup();
+  const { view } = renderComposer({ owner: { kind: "session", sessionId: "A" } });
+  let restore = () => {};
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.keyboard("{Control>}a{/Control}");
+    await user.paste("Status please");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText("Couldn't send — Dispatch refused the message");
+    await user.click(field);
+    await user.keyboard("{Control>}a{/Control}");
+    await user.paste("New text");
+    restore = installRefusingCloses();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText(EARLIER_TRY_KEPT_TEXT);
+    await settle();
+    expect({
+      bodies: createAgentMessage.mock.calls.map(([, input]) => input.body),
+      field: field.value,
+    }).toEqual({ bodies: ["Status please"], field: "New text" });
+  } finally {
+    restore();
     view.unmount();
     createAgentMessage.mockRestore();
   }

@@ -7,6 +7,7 @@ import {
   ApiError,
   busyRetryAfterMs,
   goesUnderKey,
+  isBuildRetired,
   isKeyCommitted,
   isKeyInFlight,
   isNotOfferedYet,
@@ -15,6 +16,7 @@ import {
   RequestTimeoutError,
   requestTimeoutMessage,
   type SentRequest,
+  ShownError,
   UnreadableAnswerError,
   type WriteBounds,
   type WriteMethod,
@@ -23,9 +25,13 @@ import {
 import { onReachable, type Reachable, routeOf } from "../../api/reachability";
 import { keyMintedAt } from "../../lib/send-key";
 import {
+  EARLIER_TRY_KEPT_TEXT,
   expiredRetryNote,
   notConfirmedRowText,
   notConfirmedText,
+  notDiscardedRowText,
+  notDiscardedSendNote,
+  notDiscardedText,
   notSentRowText,
   notSentSendNote,
   notSentText,
@@ -53,6 +59,8 @@ export function keySpent(carried: SentRequest | null, key: string, now: number):
   return carried !== null && goesUnderKey(carried) && keyExpired(key, now);
 }
 
+export const KEPT_SEND_RESUME_MS = 5 * 60_000;
+
 export class SendStoppedError extends Error {
   constructor(
     message = `${STOPPED_SEND_WORDS.unconfirmed} ${sameKeyRetryNote(STOPPED_SEND_WORDS.made)}`
@@ -77,6 +85,21 @@ export class SendInterruptedError extends SendStoppedError {
   constructor() {
     super(notSentSendNote(SEND_KIND_WORDS.message));
     this.name = "SendInterruptedError";
+  }
+}
+
+export class DiscardRefusedError extends SendInterruptedError {
+  constructor() {
+    super();
+    this.message = notDiscardedSendNote(SEND_KIND_WORDS.message);
+    this.name = "DiscardRefusedError";
+  }
+}
+
+export class EarlierTryKeptError extends ShownError {
+  constructor() {
+    super(EARLIER_TRY_KEPT_TEXT);
+    this.name = "EarlierTryKeptError";
   }
 }
 
@@ -112,7 +135,12 @@ export class WriteDiscardedError extends Error {
 }
 
 export function retriesUnderItsKey(refusal: Error | undefined): boolean {
-  return refusal instanceof SendStoppedError && !(refusal instanceof SendAnewError);
+  return (
+    (refusal !== undefined &&
+      isBuildRetired(refusal) &&
+      unseenBefore.get(refusal) === "under-key") ||
+    (refusal instanceof SendStoppedError && !(refusal instanceof SendAnewError))
+  );
 }
 
 export type Unseen = "elsewhere" | "under-key";
@@ -185,9 +213,11 @@ export type StoppedControl =
 
 export function stoppedWriteNote(what: string, made: string, control: StoppedControl): string {
   const lead =
-    control.stopped instanceof SendInterruptedError
-      ? notSentText(what)
-      : notConfirmedText(what, made);
+    control.stopped instanceof DiscardRefusedError
+      ? notDiscardedText(what)
+      : control.stopped instanceof SendInterruptedError
+        ? notSentText(what)
+        : notConfirmedText(what, made);
   if ("anew" in control) {
     return `${lead} ${control.anew}`;
   }
@@ -216,7 +246,9 @@ export function notSentRowNote(
   { keyed, label, made }: RowWrite,
   interrupted: SendInterruptedError
 ): string {
-  return `${notSentRowText(label)} ${retryNote(keyed, interrupted, made)}`;
+  const lead =
+    interrupted instanceof DiscardRefusedError ? notDiscardedRowText(label) : notSentRowText(label);
+  return `${lead} ${retryNote(keyed, interrupted, made)}`;
 }
 
 function retryAfter(
@@ -279,6 +311,7 @@ export interface KeyedWriteOptions {
   readonly goneIsDone?: boolean;
   readonly leftOpen?: (unseen: Unseen) => void;
   readonly login?: string;
+  readonly once?: boolean;
   readonly planned?: WriteRequest;
   readonly refused?: () => void;
   readonly sent?: (request: WriteRequest) => void;
@@ -344,6 +377,7 @@ export async function writeUnderKey<T>(
           deadlineMs: KEYED_SEND_ATTEMPT_MS,
           key,
           login,
+          once: options.once,
           progress: options.uploading,
           sent: told,
         });
@@ -378,8 +412,8 @@ export async function writeUnderKey<T>(
         } else {
           unauthorizedWhileSignedIn = false;
         }
-        failed?.();
-        if (!(await pause(wait.ms, wait.wakes, signal, ownRoute))) {
+        if (options.once !== true) failed?.();
+        if (options.once === true || !(await pause(wait.ms, wait.wakes, signal, ownRoute))) {
           const stopped = new SendStoppedError();
           if (answered && unseen === undefined) stopped.cause = error;
           throw endingOf(stopped, unseen);
