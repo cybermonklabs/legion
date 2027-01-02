@@ -1,0 +1,103 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+func TestRetroLeave(t *testing.T) {
+	ctx := context.Background()
+	const name = "retrodone"
+	proof := newLiveProofOn(t, workflowNATS(t))
+	proof.cfg.Models = []string{planProberModel}
+	r := newOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{binary: os.Getenv("UPGRADE_DISPATCH")}), 1, config.Project{})
+	artifact := r.document("plan.md", deploymentPlanOf("implementer", "tester"))
+	if status, body := r.registerPlan(artifact, 1); status != 200 {
+		t.Fatalf("register_plan = %d %s", status, body)
+	}
+	if first := r.firstStep(); first != phase.Implementing {
+		t.Fatalf("first step %s", first)
+	}
+	r.runStep("implementer", answerPass, phase.Testing)
+	r.runStep("tester", answerPass, r.lastStepInto())
+	c := r.worker(claim.RoleImplementer)
+	c.take()
+	rating := record.PlanRating{Rating: 2, Reason: "The first retro, on the old release, rated this plan."}
+	if status, body := r.complete(c, r.retroCompletion(&rating)); status != 200 {
+		t.Fatalf("the completion of the first retro = %d %s", status, body)
+	}
+	c.endTurn()
+	m := r.worker(claim.RoleMerger)
+	m.take()
+	m.endTurn()
+	texts := func(query string, args ...any) []string {
+		rows, err := r.st.Pool().Query(ctx, query, args...)
+		if err != nil {
+			t.Fatalf("run %q: %v", query, err)
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read %q: %v", query, err)
+		}
+		return lines
+	}
+	testwait.WithinPolling(t, 45*time.Second, 100*time.Millisecond, "the first retro to end and the merge to stay open", func() bool {
+		return len(texts(`select kind from step_starts where issue = $1 and kind = 'retro' and run = 'ended'`, r.key)) == 1 &&
+			len(texts(`select kind from step_starts where issue = $1 and kind = 'merge' and run = 'open'`, r.key)) == 1
+	})
+	time.Sleep(2 * time.Second)
+	var live []*stepClaimant
+	for _, token := range slices.Sorted(maps.Keys(r.claims)) {
+		worker, held := r.claims[token], r.d.claim(token)
+		fmt.Printf("OLD %s %s is %s at generation %d with a process %t, its stand-in ended %t\n", name, token, held.State, held.Generation, held.Locator != nil, worker.exited.Load())
+		if held.Locator != nil && !worker.exited.Load() {
+			live = append(live, worker)
+		}
+	}
+	r.d.stop()
+	facts := upgradeFacts{Project: r.cfg.Project, Issue: r.key, Title: r.title(), Role: string(claim.RoleMerger), Token: string(m.token), Session: m.session, Number: r.number, Artifact: artifact}
+	for _, worker := range live {
+		worker.mu.Lock()
+		facts.Live = append(facts.Live, liveWorker{Token: string(worker.token), Role: string(worker.role), Tree: worker.tree, Session: worker.session,
+			Secret: worker.secret, BootToken: worker.bootToken, Model: worker.model, SetModel: worker.setModel, Open: slices.Clone(worker.open), Counts: maps.Clone(worker.counts),
+			Read: worker.read, OutsideForm: worker.outsideForm, Overflowed: worker.overflowed})
+		worker.mu.Unlock()
+	}
+	for _, query := range []string{
+		`select 'issue ' || (jsonb_strip_nulls(to_jsonb(i)))::text from issues i`,
+		`select 'start ' || (jsonb_strip_nulls(to_jsonb(s)))::text from step_starts s order by started_at`,
+		`select 'outbox ' || id || ' ' || kind || ' ' || payload::text from outbox order by id`,
+	} {
+		for _, line := range texts(query) {
+			fmt.Printf("OLD %s ROW %.1500s\n", name, line)
+		}
+	}
+	facts.Tokens = texts(`select token from claims order by token`)
+	r.dispatch.stop()
+	r.st.Close()
+	keepDatabase(t, r.cfg.PostgresDSN, "upg_"+name+"_daemon")
+	keepDatabase(t, r.dispatch.database, "upg_"+name+"_dispatch")
+	text, err := json.Marshal(facts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("UPGRADE_OUT"), name+".json"), text, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("OLD %s LEFT %s\n", name, text)
+}
