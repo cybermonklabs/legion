@@ -283,6 +283,7 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"HiddenProjectsCTE":            HiddenProjectsCTE,
 		"ProtectedProjectsSQL":         ProtectedProjectsSQL("e.subject_project", "e.owner", "e.target_project_keys", "e.copied_project_keys"),
 		"LimitedPeopleCTE":             LimitedPeopleCTE,
+		"Restrictions":                 restrictionsSQL,
 		"AnyLimitedMemberSQL":          AnyLimitedMemberSQL,
 		"WriterLoginsSQL":              WriterLoginsSQL("e.actor", "e.caused_by"),
 		"LoginProjectsSQL":             LoginProjectsSQL("e.caused_by", "e.project_key"),

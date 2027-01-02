@@ -40,8 +40,10 @@ import {
 } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { AgentCommentRow } from "../../api/read-shapes";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { useKeymapScope } from "../../hooks/keymap";
+import { thePageLeftItThere } from "../../lib/readers-place";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
-import { thePageLeftItThere } from "../doc/readers-place";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { useReferenceQuery } from "../refs/reference-queries";
@@ -53,8 +55,6 @@ import {
 } from "../refs/reference-reads-together";
 import { commentQuery } from "../refs/reference-target";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymapScope } from "../shell/keymap";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { agentRow, plannerAgentRow, replyRow } from "../threads/replies-fixture";

@@ -1,21 +1,13 @@
 import { Component, type ReactNode, type RefObject } from "react";
-
-import { CONTROL, controlIn } from "../../components/control-names";
-import {
-  focusedControlFor,
-  pressArmed,
-  pressMadeIn,
-  scrollToNearest,
-} from "../../components/focus-place";
-import { AnchoringHold } from "../../lib/native-anchoring";
+import { AnchoringHold } from "../lib/native-anchoring";
 import {
   moveTheBox,
   scrollportHeight,
   thePageShowedPartOf,
   thePagesOwnScrollCount,
   whereTheReaderIs,
-} from "../doc/readers-place";
-import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
+} from "../lib/readers-place";
+import { refPreviewCardContains, refPreviewOpenedIn } from "../lib/ref-preview-card";
 import {
   type AnchorRow,
   beside,
@@ -34,7 +26,7 @@ import {
   rowWithin,
   type Snapshot,
   spaceTaken,
-} from "./viewport-anchor-place";
+} from "../lib/viewport-anchor-place";
 import {
   claimedBoxes,
   claimHearers,
@@ -43,7 +35,9 @@ import {
   rewatch,
   type View,
   watchedIn,
-} from "./viewport-watch";
+} from "../lib/viewport-watch";
+import { CONTROL, controlIn } from "./control-names";
+import { focusedControlFor, pressArmed, pressMadeIn, scrollToNearest } from "./focus-place";
 
 export interface ViewportAnchorProps {
   arriving?: (id: string) => boolean;
