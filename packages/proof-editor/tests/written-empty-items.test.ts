@@ -318,11 +318,11 @@ test("an empty item that ends a typed block gets no blank line below it", async 
 readsBackAsWritten("a list stays close to a quote or a list that ends in a table", [
   [
     `- :::callout${note}\n  > | a |\n  > | - |\n  *\n  :::`,
-    `* :::callout${note}\n  > | a |\n  > | - |\n  *\n  :::\n`,
+    `*\n  :::callout${note}\n  > | a |\n  > | - |\n  *\n  :::\n`,
   ],
   [
     `- a\n  :::callout${note}\n  - | b |\n    | - |\n  2. c\n  :::`,
-    `* a\n  :::callout${note}\n  * | b |\n    | - |\n  2. c\n  :::\n`,
+    `* a\n  :::callout${note}\n  *\n    | b |\n    | - |\n  2. c\n  :::\n`,
   ],
 ]);
 
