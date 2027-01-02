@@ -1,0 +1,51 @@
+diff --git a/packages/daemon/internal/daemon/localruntime_live_test.go b/packages/daemon/internal/daemon/localruntime_live_test.go
+index 50efe021677ab..fe394fe8219e4 100644
+--- a/packages/daemon/internal/daemon/localruntime_live_test.go
++++ b/packages/daemon/internal/daemon/localruntime_live_test.go
+@@ -35,14 +35,16 @@ const localStopGrace = 15 * time.Second
+ const localObserveInterval = 2 * time.Second
+ 
+ type localPane struct {
+-	taskScope runtime.TaskScopeConn
+-	spec      runtime.SpawnSpec
+-	cmd       *exec.Cmd
+-	locator   runtime.Locator
+-	pid       int
+-	log       string
+-	standIn   bool
+-	done      chan struct{}
++	taskScope   runtime.TaskScopeConn
++	spec        runtime.SpawnSpec
++	cmd         *exec.Cmd
++	locator     runtime.Locator
++	pid         int
++	startCallAt time.Time
++	startedAt   time.Time
++	log         string
++	standIn     bool
++	done        chan struct{}
+ }
+ 
+ func (p *localPane) running() bool {
+@@ -341,10 +343,12 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
+ 	}
+ 	cmd.Stdout, cmd.Stderr = logFile, logFile
+ 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
++	startCallAt := time.Now()
+ 	if err := cmd.Start(); err != nil {
+ 		logFile.Close()
+ 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+ 	}
++	startedAt := time.Now()
+ 	pid := cmd.Process.Pid
+ 	ticks, _, err := startTicks(pid)
+ 	if err != nil {
+@@ -354,7 +358,7 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
+ 		return runtime.Locator{}, fmt.Errorf("spawn %s: read pid %d's start ticks: %w", spec.Claim, pid, err)
+ 	}
+ 	pane := &localPane{
+-		spec: spec, cmd: cmd, pid: pid, log: logPath, standIn: standIn, done: make(chan struct{}),
++		spec: spec, cmd: cmd, pid: pid, log: logPath, startCallAt: startCallAt, startedAt: startedAt, standIn: standIn, done: make(chan struct{}),
+ 		locator: runtime.Locator{
+ 			Runtime:     runtime.RuntimeTmux,
+ 			Claim:       spec.Claim,
