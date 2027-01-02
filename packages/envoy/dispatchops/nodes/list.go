@@ -1,0 +1,37 @@
+package nodes
+
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+)
+
+// Paging is the order of the list: the newest node first, and behind all others an address that names
+// nothing. The last column is a node's place among the addresses of ids, since two of them can name one
+// node. It is 0 in every other form of the list.
+var Paging = resource.PagedBy(keyset.Order{
+	Name:  "created",
+	Fixed: true,
+	Columns: []keyset.Column{
+		{SQL: "created_at", Type: keyset.Time, Descending: true, Empty: keyset.EmptyAlwaysLast},
+		{SQL: "kind", Type: keyset.Text},
+		{SQL: "id", Type: keyset.Text, Descending: true},
+		{SQL: "0::bigint", Type: keyset.Integer},
+	},
+})
+
+// ListInput asks for nodes in one of four ways: by ids, by issue, by on or by person. The handler refuses
+// a request that names none of them or more than one.
+type ListInput struct {
+	routing.Chain
+	resource.TokenPage
+	IDs     []string `query:"ids,explode" doc:"The dispatch:// address of each node to read, at most 256. An address that names nothing is listed with the state gone. A decision comes with its name and its state alone."`
+	Issue   string   `query:"issue" doc:"The key of an issue: lists its nodes of the one kind, or the one state, that the request names beside it."`
+	Kind    string   `query:"kind" enum:"constraint,decision,risk,finding,lens" doc:"With issue alone."`
+	State   string   `query:"state" enum:"proposed" doc:"With issue alone: its nodes of every kind that wait to be settled."`
+	View    string   `query:"view" enum:"spec-marks" doc:"With kind=decision alone: the decisions that shaped a block of the issue's spec."`
+	On      string   `query:"on" doc:"The dispatch:// address of a node: lists the lenses that stand on it."`
+	Person  string   `query:"person" doc:"The login of a person: lists what they wrote, and what reached a session of theirs. Needs the person scope."`
+	Project []string `query:"project,explode" doc:"With person alone: keeps the nodes of these projects."`
+	Offset  int      `query:"offset" minimum:"0" doc:"With person alone, and without page_token: how many nodes to pass over. Send the address in next instead."`
+}

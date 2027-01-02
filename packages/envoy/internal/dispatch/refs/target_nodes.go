@@ -81,7 +81,10 @@ func ExcerptedNodes(ctx context.Context, q store.Queryer, who model.Actor, targe
 //
 // Piece is that Name starts inside the target's text rather than at its start, so a U+FEFF it
 // starts with is its first character and no byte order mark.
+//
+// Node is the target's whole graph node, as Nodes answers it, and the zero value on a Gone entry.
 type TargetName struct {
+	Node         model.GraphNode
 	Name         string
 	Piece        bool
 	Gone         bool
@@ -135,6 +138,7 @@ func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets 
 		name := TargetName{
 			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
 			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status, Piece: node.piece,
+			Node: node.GraphNode,
 		}
 		if itemTarget(key[0]) && len(node.MadeBy) > 0 {
 			name.Author = &node.MadeBy[0]
