@@ -22,6 +22,7 @@ import { expectView, openView, viewPanel } from "./issue-views";
 import { sql } from "./psql";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, type Response, test } from "./test";
+import { nextFrames } from "./frames";
 import { asUser } from "./users";
 
 const runDay = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
@@ -532,6 +533,7 @@ async function putFinishedRecord(path: string, body: object): Promise<void> {
 test("the address of Finished opens Done, which shows an issue's plans, failure and rating, and its tasks and the reason at a press", async ({
   browser,
 }) => {
+  test.setTimeout(400_000);
   await createProject({ key: "HISTORY", name: "Finished work" });
   await createProject({ key: "HIDDEN", name: "Hidden work" });
   const hidden = await createIssue({ project: "HIDDEN", title: "A private finished issue" });
@@ -611,8 +613,8 @@ test("the address of Finished opens Done, which shows an issue's plans, failure 
   };
   const pastItsEdge = (panel: Locator) =>
     panel.evaluate(({ clientWidth, scrollWidth }) => scrollWidth - clientWidth);
-  for (const width of [1440, 390]) {
-    const reader = await asUser(browser, "bob", { viewport: { height: 900, width } });
+  for (const [width, hasTouch] of [[1440, false], [1440, true], [1024, false], [1024, true], [390, true]] as const) {
+    const reader = await asUser(browser, "bob", { hasTouch, viewport: { height: 900, width } });
     try {
       const page = await reader.newPage();
       const read = page.waitForResponse(reading);
@@ -646,6 +648,69 @@ test("the address of Finished opens Done, which shows an issue's plans, failure 
       await expect(await cell("plan")).toContainText("Owner, 1 task, 2 runs");
       await expect(await cell("retro")).toContainText("4/5");
 
+
+      const out: Record<string, Record<string, unknown>> = {};
+      const rowHeight = await row.evaluate((n) => n.getBoundingClientRect().height);
+      for (const name of ["plan", "rating"]) {
+        const b = row.getByRole("button", { name: `The ${name} of ${earlier.key}` });
+        const look = () =>
+          b.evaluate((n) => {
+            const words = n.querySelector(".truncate") ?? n;
+            const t = getComputedStyle(words);
+            const c = getComputedStyle(n);
+            const td = n.closest("td");
+            if (td === null) throw new Error("no cell");
+            const o = td.getBoundingClientRect();
+            const box = (e: Element) => {
+              const q = e.getBoundingClientRect();
+              return [q.x - o.x, q.y - o.y, q.width, q.height].map((v) => Math.round(v * 10) / 10);
+            };
+            const strong = words.querySelector("strong");
+            return {
+              button: box(n),
+              cell: [o.width, o.height],
+              color: t.color,
+              cursor: c.cursor,
+              font: `${t.fontSize} ${t.fontWeight} ${t.lineHeight}`,
+              line: `${t.textDecorationLine} ${t.textDecorationStyle} ${t.textUnderlineOffset}`,
+              outline: `${c.outlineStyle} ${c.outlineWidth} ${c.outlineColor} ${c.outlineOffset}`,
+              shadow: c.boxShadow,
+              strong: strong === null ? null : getComputedStyle(strong).color,
+              title: n.getAttribute("title") ?? n.querySelector("[title]")?.getAttribute("title"),
+              words: box(words),
+            };
+          });
+        await b.scrollIntoViewIfNeeded();
+        const rest = await look();
+        await b.hover();
+        for (let n = 0; n < 15; n += 1) await nextFrames(page);
+        const hover = (await look()).color;
+        await page.mouse.move(2, 2);
+        await b.focus();
+        await page.keyboard.press("Shift+Tab");
+        await page.keyboard.press("Tab");
+        const held = await look();
+        const press = await b.evaluate((n) => {
+          const q = n.getBoundingClientRect();
+          const own = (x: number, y: number) => {
+            const e = document.elementFromPoint(x, y);
+            return e !== null && n.contains(e);
+          };
+          const midX = q.x + Math.min(20, q.width / 2);
+          const midY = q.y + q.height / 2;
+          let up = 0;
+          let down = 0;
+          let right = 0;
+          while (up < 40 && own(midX, midY - up)) up += 1;
+          while (down < 40 && own(midX, midY + down)) down += 1;
+          while (right < 600 && own(q.x + 1 + right, midY)) right += 1;
+          return { high: up + down - 1, wide: right };
+        });
+        out[name] = { focus: [held.outline, held.shadow], hover, press, rest };
+      }
+      console.log(
+        `DONECELL before ${width} touch=${hasTouch} row=${rowHeight} ${JSON.stringify(out)}`
+      );
       await row.getByRole("button", { name: `The plan of ${earlier.key}` }).click();
       const plan = page.getByRole("dialog", { name: `The plan of ${earlier.key}` });
       await expect(plan).toContainText("Owner plan · run 2 · version 1");
