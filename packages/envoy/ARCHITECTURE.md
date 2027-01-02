@@ -4155,6 +4155,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Of a `check.state_changed` that does not say where its results were recorded (`result_sources`) it then keeps no result, and a `role.undelivered` without `event_projects` is withheld; an edge listener passes both whole.
   An event that says what became of a delivery to a role goes by the projects that the role's name gives in the way of a `role.undelivered` (`frameprojects.Text.UndeliveredProjects`).
   An edge listener passes it by the project of its event alone, and leaves each delivery in an event as it stands, since it does not know which projects its reader sees beyond those of the frame.
+  The role service asks for the projects of a `role.undelivered` and of such a delivery through the record of a copy (`mentionsOf` in `internal/roleservice`), since its push and its wake read no text.
+  So there a public project needs no name in the token, and the session that a delivery reached needs the projects of the role as well.
+  A role message that even a reader of every project could not read gets no push, no wake and no page there.
   A panic of the code that cuts an event costs that event and not the listener: the session does not get it, and the listener logs its id and type at ERROR.
 
 - The copy of an item for one session or one role names in `protected_projects` the private projects, and those being prepared, that protect the item.

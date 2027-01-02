@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -56,7 +58,7 @@ func newMessage(by rolelease.Caller, role rolelease.Role, public rolelease.Publi
 	}
 	m.record, err = rolelease.NewCopy(rolelease.Message{
 		To: role, Public: public, From: from,
-		ID: ask.ID, Origin: ask.Origin, Mentions: mentionsOf(ask.Origin, body),
+		ID: ask.ID, Origin: ask.Origin, Mentions: mentionsOf(role, ask.Origin, body),
 		NoticeID: id.New(), NoticeEventID: id.New(), DaemonLane: lane,
 	})
 	if err != nil {
@@ -122,13 +124,29 @@ func deliveryOf(payload string) rolelease.Delivery {
 	return rolelease.Delivery{Asked: mode != "" || err != nil, Mode: mode}
 }
 
-func mentionsOf(origin string, text []byte) rolelease.Mentions {
+func mentionsOf(role rolelease.Role, origin string, text []byte) rolelease.Mentions {
 	read := frameprojects.Read(text)
 	named, err := read.Projects()
-	for _, project := range read.Undelivered {
-		if projectKey.MatchString(project) {
-			named = append(named, project)
+	for _, project := range read.UndeliveredProjects(frameprojects.Reader{}) {
+		if !projectKey.MatchString(project) {
+			err = frameprojects.ErrDispatchProjectUnread
+			continue
 		}
+		named = append(named, project)
+	}
+	if err == nil {
+		err = hiddenFromAll(role, named, text)
 	}
 	return rolelease.Mentions{Projects: append(named, contracts.SubjectProjects(origin)...), Placed: err == nil, Login: read.Login}
+}
+
+func hiddenFromAll(role rolelease.Role, named []string, text []byte) error {
+	copied, err := storedCopy(role, text)
+	if err != nil {
+		return err
+	}
+	copied.Login = ""
+	every := append(slices.Clone(named), role.Project)
+	reader := visible.Reader{Projects: every, RightsKnown: true, Member: visible.FullMember, ScopeOpensMail: true, NoToken: true}
+	return visible.Judge(reader, visible.PrivateList{State: visible.ListWhole, Projects: every}, copied).Err
 }

@@ -3,6 +3,7 @@ package roleservice_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -47,38 +48,93 @@ func TestThePushNamesTheRoleAndTheEpoch(t *testing.T) {
 	}
 }
 
-// The pages hide an undelivered message of a private project from a holder without that project, so nothing
-// tells that holder of it.
-func TestAnUndeliveredMessageNudgesNoHolderThatMayNotReadIt(t *testing.T) {
-	const undelivered = `{"event_id":7,"event_projects":["SECRET"],"role":"reviewer"}`
+// What the pages hide from a holder, no push and no wake tells it of, or they would call it every minute for nothing.
+func TestAHolderIsToldOnlyOfWhatItReads(t *testing.T) {
+	both, own := []string{"ACME", "SECRET"}, []string{"ACME"}
+	nobody := [][]string{}
 	for _, row := range []struct {
-		what  string
-		sees  []string
-		told  int
-		woken int
+		what, kind, payload string
+		readers             [][]string
 	}{
-		{"with the project", []string{"ACME", "SECRET"}, 2, 1},
-		{"without it", []string{"ACME"}, 0, 0},
+		{"an undelivered event of a private project", "role.undelivered", `{"event_projects":["SECRET"]}`, [][]string{both}},
+		{"an undelivered event of a public project", "role.undelivered", `{"event_projects":["OPEN"]}`, [][]string{both, own}},
+		{"an undelivered event of the notice's own project", "role.undelivered", `{"event_projects":["ACME"]}`, [][]string{both, own}},
+		{"an undelivered event of a project that it does not tell", "role.undelivered", `{"event_projects":["ACME",""]}`, nobody},
+		{"an undelivered event of what is no project", "role.undelivered", `{"event_projects":["no project"]}`, nobody},
+		{"an undelivered event without its projects", "role.undelivered", `{"event_id":7}`, nobody},
+		{"a delivery to a role of a private project", "comment.delivery", `{"target":"role:SECRET.reviewer","state":"stored"}`, [][]string{both}},
+		{"a delivery to a role of a private project that reached the holder", "comment.delivery", `{"target":"role:SECRET.reviewer","session_id":"` + sessionA + `"}`, [][]string{both}},
+		{"a delivery to a role of a public project", "comment.delivery", `{"target":"role:OPEN.reviewer","state":"stored"}`, [][]string{both, own}},
+		{"a delivery to a role of the notice's own project", "comment.delivery", `{"target":"role:ACME.reviewer","state":"stored"}`, [][]string{both, own}},
+		{"a delivery that cannot be read", "comment.delivery", `7`, nobody},
+		{"a comment whose deliveries cannot be read", "comment.created", `{"deliveries":7}`, nobody},
+		{"a comment", "comment.created", `{}`, [][]string{both, own}},
 	} {
-		t.Run(row.what, func(t *testing.T) {
+		for _, sees := range [][]string{both, own} {
+			t.Run(row.what+", to a holder with "+strings.Join(sees, " and "), func(t *testing.T) {
+				pushes, wakes, copies := 0, 0, 0
+				if slices.ContainsFunc(row.readers, func(reader []string) bool { return slices.Equal(reader, sees) }) {
+					pushes, wakes, copies = 2, 1, 1
+				}
+				s, by := plainScene(t), agent(sessionA)
+				by.Projects = sees
+				s.holds(by)
+				s.world.Private("SECRET", rolelease.No)
+				s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-1", row.kind, row.payload))
+				if err := s.engine.Pass(t.Context()); err != nil {
+					t.Errorf("Pass = %v", err)
+				}
+				if got := len(s.world.Pushes()); got != pushes {
+					t.Errorf("the holder that runs is told %d times, want %d", got, pushes)
+				}
+				if s.read(by); len(s.copies) != copies {
+					t.Errorf("the holder reads %d copies, want %d", len(s.copies), copies)
+				}
+				s.world.Pass(5 * time.Minute)
+				s.world.Gone(by.Session, "p")
+				if err := s.engine.Pass(t.Context()); err != nil {
+					t.Errorf("Pass = %v", err)
+				}
+				if got := len(s.world.Notices()); got != wakes {
+					t.Errorf("%d wakes of the role are stored, want %d", got, wakes)
+				}
+			})
+		}
+	}
+}
+
+// The page cuts each event for its reader, and hides one that it cannot cut. One message is left out here: a check.state_changed
+// whose roles cannot be read, beside a result that its reader may not see. Only such a reader cannot read it, and the push goes out.
+func TestEachEventIsPushedToWhomeverReadsIt(t *testing.T) {
+	payloads := []string{`{}`, `null`, `"x"`, `[]`, `7`}
+	for _, member := range []string{
+		"approval_followers", "ask_sessions", "author", "body", "deliveries", "holders", "mentions", "previous_holders", "references_changed",
+		"references_changed_truncated_projects", "requested_by", "result_sources", "results", "roles", "session_id", "suppressed_authors", "target",
+	} {
+		for _, value := range []string{`7`, `"x"`, `["x"]`, `[{"target":"role:SECRET.reviewer","session_id":7}]`, `{"kind":7,"id":7}`} {
+			payloads = append(payloads, `{"`+member+`":`+value+`}`)
+		}
+	}
+	for _, kind := range contracts.DispatchEventTypes {
+		t.Run(kind, func(t *testing.T) {
 			s, by := plainScene(t), agent(sessionA)
-			by.Projects = row.sees
 			s.holds(by)
 			s.world.Private("SECRET", rolelease.No)
-			s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-1", "role.undelivered", undelivered))
-			if err := s.engine.Pass(t.Context()); err != nil {
-				t.Errorf("Pass = %v", err)
+			pushed := map[string]bool{}
+			for i, payload := range payloads {
+				id, before := fmt.Sprintf("m-%d", i), len(s.world.Pushes())
+				s.send(dispatch, id, eventIn(t, id, "ACME-1", kind, payload))
+				pushed["event-of-"+id] = len(s.world.Pushes()) > before
 			}
-			if told := len(s.world.Pushes()); told != row.told {
-				t.Errorf("the holder that runs is told %d times, want %d", told, row.told)
+			s.read(by)
+			read := map[string]bool{}
+			for _, c := range s.copies {
+				read[eventOf(t, c.Body)] = true
 			}
-			s.world.Pass(5 * time.Minute)
-			s.world.Gone(by.Session, "p")
-			if err := s.engine.Pass(t.Context()); err != nil {
-				t.Errorf("Pass = %v", err)
-			}
-			if woken := len(s.world.Notices()); woken != row.woken {
-				t.Errorf("%d wakes of the role are stored, want %d", woken, row.woken)
+			for i, payload := range payloads {
+				if event := fmt.Sprintf("event-of-m-%d", i); pushed[event] != read[event] {
+					t.Errorf("with the payload %s: pushed %t, read %t", payload, pushed[event], read[event])
+				}
 			}
 		})
 	}

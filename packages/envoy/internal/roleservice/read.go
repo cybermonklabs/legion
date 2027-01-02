@@ -65,7 +65,7 @@ func (r *reader) MaySee(ctx context.Context, c rolemailbox.Copy) rolemailbox.Ans
 	if _, err := native.ParsePublicationDigest(string(c.ID)); err != nil {
 		return r.passOver(ctx, c, err)
 	}
-	verdict := r.judge(ctx, c.Body)
+	verdict := r.judge(ctx, record.Projects, c.Body)
 	switch {
 	case verdict.Answer == visible.NotNow:
 		return rolemailbox.Unknown
@@ -95,17 +95,25 @@ func (r *reader) passOver(ctx context.Context, c rolemailbox.Copy, why error) ro
 	return rolemailbox.No
 }
 
-func (r *reader) judge(ctx context.Context, body []byte) visible.Verdict {
+func storedCopy(role rolelease.Role, body []byte) (visible.Copy, error) {
 	if !utf8.Valid(body) {
-		return visible.Verdict{Answer: visible.Withheld, Err: errors.New("its text is no UTF-8")}
+		return visible.Copy{}, errors.New("its text is no UTF-8")
 	}
-	frame, refusal := copyrules.ReadStoredFrame(r.facts.Lease.Role.Mailbox(), body)
+	frame, refusal := copyrules.ReadStoredFrame(role.Mailbox(), body)
 	if refusal != "" {
-		return visible.Verdict{Answer: visible.Withheld, Err: visible.Refusal(refusal)}
+		return visible.Copy{}, visible.Refusal(refusal)
 	}
 	copied := visible.CopyOf(frame, frame.Subject())
 	copied.ProjectsKnown = true
-	by := visible.Reader{Session: r.by.Session, Projects: r.by.Projects, RightsKnown: true, ScopeOpensMail: true, Member: visible.FullMember}
+	return copied, nil
+}
+
+func (r *reader) judge(ctx context.Context, named []string, body []byte) visible.Verdict {
+	copied, err := storedCopy(r.facts.Lease.Role, body)
+	if err != nil {
+		return visible.Verdict{Answer: visible.Withheld, Err: err}
+	}
+	by := visible.Reader{Session: r.by.Session, Projects: r.by.Projects, TokenProjects: named, RightsKnown: true, ScopeOpensMail: true, Member: visible.FullMember}
 	if r.by.Limited || r.by.Ceiling.Known {
 		by.Member = visible.LimitedMember
 	}
