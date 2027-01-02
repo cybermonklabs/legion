@@ -123,11 +123,12 @@ func TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached(t *testing.T) {
 
 	command := f.message(fixtureMessage{author: alice, body: "/compact", target: &toReader, at: at.Add(8 * time.Second)})
 	f.messageCreated(command)
+	f.mentionTarget(command, "steer")
 	f.exec(`
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, error, accepted_at, accepted_as,
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, accepted_at, accepted_as,
 		                                requested_by, created_at)
-		values ($1, 1, 'steer', $2, 'failed', $3, $4, 'user_turn', $5, $6)
-	`, command.ID, answersReader, stoppedBeforeCommand, at.Add(9*time.Second), f.encode(alice), command.CreatedAt)
+		values ($1, $2, 1, 'steer', $3, 'failed', $4, $5, 'user_turn', $6, $7)
+	`, command.ID, toReader, answersReader, stoppedBeforeCommand, at.Add(9*time.Second), f.encode(alice), command.CreatedAt)
 	f.event(eventOwner{}, "message.delivery", reader, model.MessageDeliveryEventPayload{
 		MessageID: command.ID, Attempt: 1, Delivery: "steer", SessionID: answersReader,
 		Target: toReader, State: "failed", Error: stoppedBeforeCommand,

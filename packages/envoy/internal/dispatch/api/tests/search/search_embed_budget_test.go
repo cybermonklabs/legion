@@ -216,7 +216,7 @@ func TestASearchWhoseEmbeddingOutlastsItsBudgetAnswersByKeywordsMarked(t *testin
 func heldReadBudgetSearch(t *testing.T, f budgetFixture, trace *apitest.StatementTrace, delay time.Duration) (time.Time, <-chan *httptest.ResponseRecorder, func()) {
 	t.Helper()
 	apitest.DrainSearchItems(t, t.Context(), f.database)
-	api.ServerDepsForTest(f.served).SearchItemsWorkerRuns = true
+	api.ServerDepsForTest(f.served).TestHooks.SearchItemsWorkerRuns = true
 	release := apitest.HoldLock(t, f.database, "lock table search_items in access exclusive mode")
 	mark := len(trace.Recorded())
 	began, answered := f.search(t, delay)

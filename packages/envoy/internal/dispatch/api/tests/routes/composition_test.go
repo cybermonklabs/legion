@@ -185,16 +185,6 @@ func TestTheServerRefusesAnOperationItCannotServe(t *testing.T) {
 			operation.Huma.Path = "/paints"
 			operation.Policy.Versions, operation.Policy.SharedKeysOf = routing.OnlyV2, "POST /api/v2/issues"
 		}), testserver.Paints, routing.Hooks{})), "scratch: POST /api/v2/paints shares the Idempotency-Keys of POST /api/v2/issues, and only one of the two judges who still gets a kept answer (AuthorizeStoredSuccess)"},
-		{"the keys of an address whose cases hold them", app.Module{Name: "scratch", Build: func(core.Deps) app.Built {
-			built := app.Built{Operations: []routing.Binding{routing.Bind(testserver.PaintOperationOf(func(operation *routing.Operation[struct{ Body testserver.Paint }, testserver.PaintOutput]) {
-				operation.Huma.Path = "/paints"
-				operation.Policy.Versions, operation.Policy.SharedKeysOf = routing.OnlyV2, "POST /api/v2/_test/made-up-writings"
-			}), testserver.Paints, routing.Hooks{})}}
-			for _, route := range testserver.MadeUpRoutes() {
-				built.Rows = append(built.Rows, core.Route{Route: route, ModuleForAPI: "scratch"})
-			}
-			return built
-		}}, "scratch: POST /api/v2/paints shares the Idempotency-Keys of POST /api/v2/_test/made-up-writings, which is no write of /api/v2 that holds keys of its own or has ended"},
 		{"a test hook under /api/internal alone", apptest.Serving("scratch", routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
 			operation.Policy.Versions, operation.Policy.TestHook = routing.OnlyInternal, true
 			operation.Policy.Programs = []routing.Program{routing.WebPage}
@@ -540,6 +530,24 @@ func served(t *testing.T, deps core.Deps, bindings ...routing.Binding) http.Hand
 	return mux
 }
 
+func servedBesideARow(t *testing.T, deps core.Deps, typed routing.Binding, written func(server *core.Server, w http.ResponseWriter, r *http.Request)) http.Handler {
+	t.Helper()
+	varnishes := routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+		operation.Huma.Path = "/projects/{key}/varnishes"
+	}), testserver.Paints, typed.Hooks())
+	operations, mux := http.NewServeMux(), http.NewServeMux()
+	server := app.Build(append(app.Modules(), apptest.Serving("scratch", typed, varnishes)), deps).MountForTest(operations, t.Context())
+	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, server) })
+	mux.Handle("/", operations)
+	for _, route := range api.ServerRoutesForTest(server) {
+		if route.Ref == core.OperationRouteRef(varnishes.Facts()) {
+			route.Handler = func(w http.ResponseWriter, r *http.Request) { written(server.Server, w, r) }
+			mux.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(server, route))
+		}
+	}
+	return mux
+}
+
 // TestAnOperationsChainRefusesAPrivateProjectItsHookNames: a session whose credential names BRK
 // reaches a public project through an operation's chain and is refused a private one, and the
 // binding's Project hook alone says which the path names. The same project, named public by the
@@ -735,10 +743,9 @@ func TestATypedWriteNamesItsRecipientsAsARowDoes(t *testing.T) {
 	typed := routing.Bind(testserver.PaintOperation(nil), func(context.Context, *testserver.PaintInput) (*testserver.PaintOutput, error) {
 		return &testserver.PaintOutput{Status: http.StatusCreated, Body: answer}, nil
 	}, hooks)
-	written := routing.BindHandler(routing.Generated(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
-		operation.Huma.Path = "/projects/{key}/varnishes"
-	})), func(w http.ResponseWriter, _ *http.Request) { routing.WriteJSON(w, http.StatusCreated, answer) }, hooks).AtServedAddress()
-	server := served(t, rig.Deps(), typed, written)
+	server := servedBesideARow(t, rig.Deps(), typed, func(_ *core.Server, w http.ResponseWriter, _ *http.Request) {
+		routing.WriteJSON(w, http.StatusCreated, answer)
+	})
 	for _, sent := range []struct{ why, key string }{{"alone", ""}, {"with a key", "a-key"}, {"replayed", "a-key"}} {
 		answers := map[string]*httptest.ResponseRecorder{}
 		for _, noun := range []string{"paints", "varnishes"} {

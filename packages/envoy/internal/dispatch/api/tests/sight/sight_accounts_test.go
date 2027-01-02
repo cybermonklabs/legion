@@ -45,18 +45,12 @@ func (w *sightWalk) accounts(route core.ApiRouteForTest) {
 	name := sightRouteName(route)
 	path := w.f.Path(route, w.f.Hidden, false)
 	ask := func(bearer string, listed sightListedRoute) (apitest.SightCall, *httptest.ResponseRecorder) {
-		target, body := path, listed.body
+		write := sightWrite{step: "a service account", method: route.Method, path: path, body: listed.body}
 		if listed.query != "" {
-			target += listed.query + apitest.SightControl
+			write.path += listed.query + apitest.SightControl
 		}
-		if body == nil && route.Method != http.MethodGet {
-			body = map[string]any{}
-		}
-		write := sightWrite{step: "a service account", method: route.Method, path: target, body: body}
-		if route.Ref.Entry {
-			asked := w.f.At(route, target, body)
-			write.method, write.path = asked.Method, asked.Target
-			write.body, _ = asked.Body.(map[string]any)
+		if write.body == nil && route.Method != http.MethodGet {
+			write.body = map[string]any{}
 		}
 		call := apitest.SightCall{Target: write.path}
 		for _, value := range write.body {

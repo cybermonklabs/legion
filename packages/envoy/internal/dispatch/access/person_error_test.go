@@ -134,7 +134,7 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 			return err
 		}},
 		{"ReadGroup", func(tx pgx.Tx) error { _, err := ReadGroup(ctx, tx, "crew"); return err }},
-		{"LockForAccessWrite", func(tx pgx.Tx) error { _, err := LockForAccessWrite(ctx, tx, "PRIV", "crew", ""); return err }},
+		{"LockForAccessWrite", func(tx pgx.Tx) error { _, err := LockForAccessWrite(ctx, tx, "PRIV", ""); return err }},
 		{"SetOwner", func(tx pgx.Tx) error { _, _, err := SetOwner(ctx, tx, broker, "PRIV", hiddenEmail, by); return err }},
 		{"SetVisibility", func(tx pgx.Tx) error {
 			_, _, err := SetVisibility(ctx, tx, broker, "PRIV", model.ProjectPublic, by)
@@ -225,7 +225,7 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 					t.Fatalf("make the person a restricted member PRIV lists: %v", err)
 				}
 			}
-			_, err := LockForAccessWrite(ctx, tx, "PRIV", "", hiddenEmail)
+			_, err := LockForAccessWrite(ctx, tx, "PRIV", hiddenEmail)
 			return err
 		}},
 	}

@@ -50,6 +50,11 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 			untouched: `{"number":42,"from":null,"to":"PUB-1","source":"title","reason":"PUB-1 mentioned in the title"}`,
 		},
 		{
+			name: "pull request that moved to a hidden issue", kind: "issue.pull_request_attribution_changed",
+			hidden:    `{"number":42,"from":"PUB-1","to":"PRIV-1","source":"title","reason":"PRIV-1 mentioned in the title"}`,
+			untouched: `{"number":42,"from":"PUB-1","to":null,"source":"title"}`,
+		},
+		{
 			name: "pull request whose text names a third issue", kind: "issue.pull_request_attribution_changed",
 			hidden:    `{"number":42,"from":null,"to":"PUB-1","source":"title","reason":"PRIV-1 mentioned in the title"}`,
 			untouched: `{"number":42,"from":null,"to":"PUB-1","source":"title"}`,
@@ -101,6 +106,70 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 				t.Errorf("the payload with nothing hidden became %s, want no replacement", got)
 			}
 		})
+	}
+}
+
+func TestAnEventMemberThatDoesNotDecodeIsWithheldFromALimitedReader(t *testing.T) {
+	t.Parallel()
+	for name, event := range map[string]struct{ kind, stored, shown string }{
+		"an issue of a list":         {"issue.updated", `{"title":"Work","blocked_by":[{"key":"PRIV-1"},"PUB-2"]}`, `{"title":"Work","blocked_by":["PUB-2"]}`},
+		"issues that are no list":    {"issue.updated", `{"title":"Work","blocked_by":"PRIV-1"}`, `{"title":"Work","blocked_by":[]}`},
+		"the parent":                 {"issue.updated", `{"title":"Work","parent":{"key":"PRIV-1"}}`, `{"title":"Work","parent":null}`},
+		"the cause":                  {"issue.updated", `{"title":"Work","cause":"PRIV-1","reason":"PRIV-1 closed"}`, `{"title":"Work"}`},
+		"the forced close":           {"issue.closed", `{"title":"Work","forced":"past PRIV-1"}`, `{"title":"Work"}`},
+		"what a forced close passed": {"issue.closed", `{"title":"Work","forced":{"by":"alice","past":"PRIV-1"}}`, `{"title":"Work","forced":{"by":"alice","past":[]}}`},
+	} {
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(event.stored), &payload); err != nil {
+			t.Fatal(err)
+		}
+		shown, err := ProjectableDispatchEvent(event.kind).Apply(json.RawMessage(event.stored), payload, func(project string) bool { return project == "PUB" }, nil, nil, nil)
+		if err != nil || string(shown) != event.shown {
+			t.Errorf("%s of %s is shown as %s, %v, want %s", name, event.stored, shown, err, event.shown)
+		}
+	}
+}
+
+func TestAResultOfAHiddenIssueIsShownAsItsCheckAlone(t *testing.T) {
+	t.Parallel()
+	for name, event := range map[string]struct{ kind, stored, shown string }{
+		"a result": {"result.recorded",
+			`{"result_id":"r","issue":"PRIV-1","check_issue":"PUB-1","check_artifact_id":"d","check_block_id":"unit","check_version":3,"when":"before_merge","verdict":"fail","role":"tester","commit_sha":"c","request_id":"step/s","attempt_id":"step/s/PUB-1/unit/1","ran":false}`,
+			`{"result_id":"r","check_issue":"PUB-1","check_artifact_id":"d","check_block_id":"unit","check_version":3,"when":"before_merge"}`},
+		"a member that no reader's rule names": {"result.recorded",
+			`{"result_id":"r","issue":"PRIV-1","check_block_id":"unit","later_member":"Private words"}`, `{"result_id":"r","check_block_id":"unit"}`},
+		"a result taken back": {"result.retracted",
+			`{"result_id":"r","issue":"PRIV-1","check_block_id":"unit","commit_sha":"c","reason":"Private words"}`, `{"result_id":"r","check_block_id":"unit"}`},
+		"an issue that does not decode":        {"result.recorded", `{"result_id":"r","issue":["PRIV-1"]}`, `{"result_id":"r"}`},
+		"a result of an issue the reader sees": {"result.recorded", `{"result_id":"r","issue":"PUB-1","verdict":"pass"}`, ""},
+	} {
+		for reader, sees := range map[string]func(string) bool{
+			"who sees PUB alone": func(project string) bool { return project == "PUB" },
+			"who sees both":      func(string) bool { return true },
+		} {
+			if name == "an issue that does not decode" && reader == "who sees both" {
+				continue
+			}
+			var payload map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(event.stored), &payload); err != nil {
+				t.Fatal(err)
+			}
+			want := event.shown
+			if reader == "who sees both" {
+				want = ""
+			}
+			shown := ""
+			if HideDispatchResultOfHiddenIssue(event.kind, payload, sees) {
+				encoded, err := EncodeInStoredOrder([]byte(event.stored), payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				shown = string(encoded)
+			}
+			if shown != want {
+				t.Errorf("%s is shown to a reader %s as %q, want %q", name, reader, shown, want)
+			}
+		}
 	}
 }
 
