@@ -35,7 +35,8 @@ func (s *boundariesRun) bindAdmitAndPark(t *testing.T) {
 	unfiled := s.project + "-9999"
 	filed := bindIssueCount(t, db, s.project)
 	held := bindJSON(t, readTypedPlan(t, s.client, s.root).Plan)
-	status, answer := s.bindRegister(t, s.architect, s.root, s.bindUpload(t, s.root, "plan-unfiled.md", bindRootPlan(unfiled)))
+	document, version := s.bindRootVersion(t, "plan-unfiled.md", bindRootPlan(unfiled))
+	status, answer := s.bindRegister(t, s.architect, s.root, document, version)
 	if status == http.StatusOK || !strings.Contains(answer, unfiled) {
 		t.Fatalf("%s's architect selects a plan whose task names %s, an issue Dispatch does not hold: wanted plan refusal naming %q, got %d %s",
 			s.root, unfiled, unfiled, status, answer)
@@ -51,8 +52,8 @@ func (s *boundariesRun) bindAdmitAndPark(t *testing.T) {
 	}
 
 	before := bindRowOf(t, db, s.child)
-	s.rootPlan = s.bindUpload(t, s.root, "plan.md", bindRootPlan(s.child))
-	status, answer = s.bindRegister(t, s.architect, s.root, s.rootPlan)
+	s.rootPlan, version = s.bindRootVersion(t, "plan.md", bindRootPlan(s.child))
+	status, answer = s.bindRegister(t, s.architect, s.root, s.rootPlan, version)
 	if status != http.StatusOK {
 		t.Fatalf("the same architect binds the existing child: status=%d %s", status, answer)
 	}
@@ -83,7 +84,7 @@ func (s *boundariesRun) bindAdmitAndPark(t *testing.T) {
 	childArchitect := r.workerOf(s.child, claim.RoleArchitect)
 	if !slices.ContainsFunc(readTypedPlan(t, s.client, s.child).Tasks, bindFreeTask) {
 		childPlan := s.bindUpload(t, s.child, "child-plan.md", ":::plan_task{#a role=\"implementer\" merges=\"false\"}\nMake the change the child asks for.\n:::\n")
-		if status, answer := s.bindRegister(t, childArchitect, s.child, childPlan); status != http.StatusOK {
+		if status, answer := s.bindRegister(t, childArchitect, s.child, childPlan, 1); status != http.StatusOK {
 			t.Fatalf("%s's own architect registers its plan: %d %s, want 200", s.child, status, answer)
 		}
 	}
@@ -240,10 +241,41 @@ func (s *boundariesRun) bindUpload(t *testing.T, issue, name, markdown string) s
 	return created.Artifact.ID
 }
 
-func (s *boundariesRun) bindRegister(t *testing.T, architect *stepClaimant, issue, artifact string) (int, string) {
+func (s *boundariesRun) bindRootVersion(t *testing.T, name, markdown string) (string, int) {
+	t.Helper()
+	held := readTypedPlan(t, s.client, s.root).Plan
+	if held == nil || held.ArtifactID == nil || held.Version == nil {
+		return s.bindUpload(t, s.root, name, markdown), 1
+	}
+	var document struct {
+		Name string `json:"name"`
+	}
+	s.read(t, "/api/v1/artifacts/"+*held.ArtifactID, &document)
+	var text struct {
+		Token string `json:"token"`
+	}
+	s.read(t, "/api/v1/artifacts/"+*held.ArtifactID+"/text?blocks=true", &text)
+	status, raw := s.person(t, http.MethodPost, "/api/v1/issues/"+s.root+"/artifacts", map[string]any{"name": document.Name,
+		"content": markdown, "precondition": map[string]string{"document": text.Token}})
+	var created struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+		Version struct {
+			Number int `json:"number"`
+		} `json:"version"`
+	}
+	if status != http.StatusCreated || json.Unmarshal(raw, &created) != nil || created.Artifact.ID != *held.ArtifactID || created.Version.Number <= *held.Version {
+		t.Fatalf("the person's next version of %s's plan document %s (%q, held at version %d) = %d %s, want 201 with a later version of it",
+			s.root, *held.ArtifactID, document.Name, *held.Version, status, answerNote(raw))
+	}
+	return created.Artifact.ID, created.Version.Number
+}
+
+func (s *boundariesRun) bindRegister(t *testing.T, architect *stepClaimant, issue, artifact string, version int) (int, string) {
 	t.Helper()
 	status, raw := s.r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
-		GrantID: architect.grant(), Issue: issue, ArtifactID: artifact, Version: 1}, false)
+		GrantID: architect.grant(), Issue: issue, ArtifactID: artifact, Version: version}, false)
 	return status, string(raw)
 }
 
