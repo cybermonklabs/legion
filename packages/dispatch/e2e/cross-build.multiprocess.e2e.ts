@@ -752,15 +752,17 @@ for (const pageProcess of ["b", "a"] as const) {
       { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship it?" },
       { ...on, actor: seedAgent, as: "agent" }
     );
-    const path = `/api/v1/asks/${ask.id}/answer`;
+    const earlierPage = pageProcess === "b" && binaryB !== undefined;
+    const method = earlierPage ? "POST" : "PUT";
+    const path = earlierPage ? `/api/v1/asks/${ask.id}/answer` : `/api/v2/asks/${ask.id}/state`;
     const issueApi = `/issues/${issue.key}`;
 
     const context = await splitContext(browser, pageProcess, other);
     try {
       const page = await context.newPage();
       const entry = page.locator('head > script[type="module"][src^="/assets/"]');
-      const posts = watchWrites(page, "POST", path);
-      const answers = watchAnswers(page, "POST", path);
+      const posts = watchWrites(page, method, path);
+      const answers = watchAnswers(page, method, path);
       const prompts: string[] = [];
       page.on("dialog", (dialog) => {
         prompts.push(dialog.type());
@@ -773,7 +775,7 @@ for (const pageProcess of ["b", "a"] as const) {
         if (reloading && frame === page.mainFrame()) down = false;
       });
       await page.route(`**${path}`, (route) => {
-        if (!down || route.request().method() !== "POST") return route.fallback();
+        if (!down || route.request().method() !== method) return route.fallback();
         failed += 1;
         return route.abort("internetdisconnected");
       });
@@ -814,7 +816,7 @@ for (const pageProcess of ["b", "a"] as const) {
       expect(await keptEntry(page, keptName)).toMatchObject({
         key,
         login: "alice",
-        request: { body: expect.objectContaining({ selected: ["Ship"] }), method: "POST", path },
+        request: { body: expect.objectContaining({ selected: ["Ship"] }), method, path },
       });
       expect((await proxiedRequests()).filter((request) => request.path === path)).toEqual([]);
       for (const reader of dispatchProcesses) {

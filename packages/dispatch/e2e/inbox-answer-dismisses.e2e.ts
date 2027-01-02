@@ -118,11 +118,11 @@ function inboxReadAfter(page: Page, after: Promise<unknown>): Promise<void> {
   return read.promise;
 }
 
-async function holdCommittedPost(page: Page, path: string) {
+async function holdCommittedWrite(page: Page, method: "POST" | "PUT", path: string) {
   const committed = Promise.withResolvers<boolean>();
   const held = Promise.withResolvers<void>();
   await page.route(`**${path}`, async (route) => {
-    if (route.request().method() !== "POST") {
+    if (route.request().method() !== method) {
       await route.continue();
       return;
     }
@@ -217,8 +217,8 @@ for (const width of [SPLIT_WIDTH, 390] as const) {
       await pane.getByRole("radio", { name: "Ship" }).check();
       const answered = page.waitForResponse(
         (response) =>
-          response.request().method() === "POST" &&
-          new URL(response.url()).pathname === `/api/v1/asks/${ask}/answer`
+          response.request().method() === "PUT" &&
+          new URL(response.url()).pathname === `/api/v2/asks/${ask}/state`
       );
       const refreshed = inboxReadAfter(page, answered);
       await pane.getByRole("button", { exact: true, name: "Answer" }).click();
@@ -233,8 +233,8 @@ for (const width of [SPLIT_WIDTH, 390] as const) {
 
       const approved = page.waitForResponse(
         (response) =>
-          response.request().method() === "POST" &&
-          new URL(response.url()).pathname === `/api/v1/asks/${approval}/answer`
+          response.request().method() === "PUT" &&
+          new URL(response.url()).pathname === `/api/v2/asks/${approval}/state`
       );
       const afterApprove = inboxReadAfter(page, approved);
       await (await headControls(page))
@@ -456,8 +456,8 @@ test("the focus after an own Answer goes to the column's own stop, and after an 
     await page.locator("body").focus();
     const pane = inboxPane(page);
 
-    const answerPath = `/api/v1/asks/${first}/answer`;
-    const answer = await holdCommittedPost(page, answerPath);
+    const answerPath = `/api/v2/asks/${first}/state`;
+    const answer = await holdCommittedWrite(page, "PUT", answerPath);
 
     await selectWithKeys(page, first);
     await page.keyboard.press("l");
@@ -494,7 +494,7 @@ test("the focus after an own Answer goes to the column's own stop, and after an 
     await expectTheColumnStop(page, shows, first, scrollBefore);
 
     const replyPath = `/api/v1/issues/${issue.key}/comments`;
-    const reply = await holdCommittedPost(page, replyPath);
+    const reply = await holdCommittedWrite(page, "POST", replyPath);
     await selectWithKeys(page, replyRowId(thread));
     await page.keyboard.press("l");
     await expect(paneScroller(page)).toBeFocused();
@@ -553,8 +553,8 @@ test("an answer's Send keeps the focus in the column's foot while the Inbox is r
     const send = pane.getByRole("button", { exact: true, name: "Answer" });
     await expect(send).toBeEnabled();
 
-    const answerPath = `/api/v1/asks/${first}/answer`;
-    const answer = await holdCommittedPost(page, answerPath);
+    const answerPath = `/api/v2/asks/${first}/state`;
+    const answer = await holdCommittedWrite(page, "PUT", answerPath);
     const answeredRead = page.waitForResponse(
       async (response) =>
         response.request().method() === "GET" &&
@@ -586,7 +586,7 @@ test("an answer's Send keeps the focus in the column's foot while the Inbox is r
     });
     const landed = page.waitForResponse(
       (response) =>
-        response.request().method() === "POST" && new URL(response.url()).pathname === answerPath
+        response.request().method() === "PUT" && new URL(response.url()).pathname === answerPath
     );
     answer.release();
     await landed;
@@ -632,7 +632,7 @@ test("a reply keeps its row and its reading view on a phone while its response i
     const page = await inboxPage(alice, "/", 390);
     await expect(row(page, replyRowId(next))).toBeVisible();
     await selectRow(page, replyRowId(thread));
-    const post = await holdCommittedPost(page, `/api/v1/issues/${issue.key}/comments`);
+    const post = await holdCommittedWrite(page, "POST", `/api/v1/issues/${issue.key}/comments`);
     try {
       const pane = inboxPane(page);
       await pane.getByRole("textbox", { name: "Reply" }).fill("Then I take it from six.");

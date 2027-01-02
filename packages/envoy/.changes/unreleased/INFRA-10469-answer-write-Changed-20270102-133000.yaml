@@ -1,0 +1,9 @@
+kind: Changed
+body: >-
+  In the web app, an answer or an approval goes to `PUT /api/v2/asks/{id}/state`. An answer that a tab
+  kept for the old address `POST /api/v1/asks/{id}/answer` is sent to the new one. When Dispatch has not
+  confirmed an answer or an approval, the note beside Retry says that Dispatch makes the change only once
+  within 24 hours, and that after that you must check first that nobody has made a newer change.
+time: 2027-01-02T13:30:00Z
+custom:
+  Issue: INFRA-10469

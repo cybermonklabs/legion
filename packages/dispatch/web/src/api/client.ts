@@ -3,6 +3,7 @@ import type {
   Agent,
   AgentPodRow,
   AgentStateRow,
+  AnswerAskInput,
   ArtifactBlock,
   ArtifactText,
   ArtifactVersionBlob,
@@ -65,6 +66,7 @@ import {
   DISPATCH_MESSAGE_SOURCE_HEADER,
   DISPATCH_TIMING_GET_ROUTES,
   DISPATCH_TIMING_POST_ROUTES,
+  DISPATCH_TIMING_PUT_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_CAPABILITIES_HEADER,
   readGitHubSnippetMetadata,
@@ -692,8 +694,8 @@ export function interruptRequest(
   );
 }
 
-export function answerAskRequest(id: string, input: Body<"/api/v1/asks/{id}/answer", "post">) {
-  return writeRequest("post", "/api/v1/asks/{id}/answer", { id }, input);
+export function answerAskRequest(id: string, input: AnswerAskInput) {
+  return writeRequest("put", "/api/v2/asks/{id}/state", { id }, { ...input, state: "answered" });
 }
 
 export function declineAskRequest(id: string, input: DeclineAskInput) {
@@ -2136,8 +2138,8 @@ export class DispatchApiClient {
     return answer;
   }
 
-  answerAsk(id: string, input: Body<"/api/v1/asks/{id}/answer", "post">, bounds: WriteBounds) {
-    return this.send(answerAskRequest(id, input), bounds, DISPATCH_TIMING_POST_ROUTES.askAnswer);
+  answerAsk(id: string, input: AnswerAskInput, bounds: WriteBounds) {
+    return this.send(answerAskRequest(id, input), bounds, DISPATCH_TIMING_PUT_ROUTES.askState);
   }
 
   declineAsk(id: string, input: DeclineAskInput, bounds: WriteBounds) {

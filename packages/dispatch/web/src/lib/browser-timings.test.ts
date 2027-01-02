@@ -337,7 +337,7 @@ test.each([...ANSWER_PANELS])(
         "dispatch.issue.answer",
         expect.objectContaining({
           render_source: "frame_bound",
-          request_route: "/api/v1/asks/{id}/answer",
+          request_route: "/api/v2/asks/{id}/state",
         })
       );
     } finally {

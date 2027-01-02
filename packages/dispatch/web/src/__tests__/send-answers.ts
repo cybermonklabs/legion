@@ -80,6 +80,7 @@ interface Route {
   readonly path: RegExp;
   readonly accepts: (body: unknown) => boolean;
   readonly answer: RouteCall;
+  readonly handed: (body: unknown) => unknown;
 }
 
 const routes: Route[] = [];
@@ -88,7 +89,8 @@ let routing: { restore: () => void } | undefined;
 export function answerRoute<F extends RouteAnswer>(
   method: WriteMethod,
   path: string,
-  accepts: (body: unknown) => boolean = () => true
+  accepts: (body: unknown) => boolean = () => true,
+  handed: (body: unknown) => unknown = (body) => body
 ): Mock<F> {
   const pattern = new RegExp(
     `^${path
@@ -100,7 +102,7 @@ export function answerRoute<F extends RouteAnswer>(
   const unanswered = (async () => undefined) as unknown as F;
   const answer = mock<F>(unanswered);
   const call = answer as unknown as RouteCall;
-  const route: Route = { accepts, answer: call, method, path: pattern };
+  const route: Route = { accepts, answer: call, handed, method, path: pattern };
   routes.unshift(route);
   if (routing === undefined) {
     const real = api.send.bind(api);
@@ -109,11 +111,18 @@ export function answerRoute<F extends RouteAnswer>(
       bounds: WriteBounds,
       timingRoute?: Parameters<typeof api.send>[2]
     ) => {
-      for (const { accepts: takes, answer: answered, method: on, path: at } of routes) {
+      for (const {
+        accepts: takes,
+        answer: answered,
+        handed: fields,
+        method: on,
+        path: at,
+      } of routes) {
         const matched = request.method === on && takes(request.body) ? at.exec(request.path) : null;
         if (matched === null) continue;
         bounds.sent?.(request);
-        return answered(...matched.slice(1).map(decodeURIComponent), request.body, bounds);
+        const parts = matched.slice(1).map(decodeURIComponent);
+        return answered(...parts, fields(request.body), bounds);
       }
       return real(request, bounds, timingRoute);
     }) as typeof api.send);
@@ -191,10 +200,23 @@ export const answerInboxDismissesByType = () =>
     (body: InboxTypedDismissRequest, bounds: WriteBounds) => Promise<InboxDismissResponse>
   >("POST", "/api/v1/me/inbox/dismiss-by-type");
 
+function answerAskStates<F extends RouteAnswer>(state: "answered"): Mock<F> {
+  const stateOf = (body: unknown) => (body as { readonly state?: unknown }).state;
+  const besideState = (body: unknown) => {
+    const { state: _matched, ...fields } = body as { readonly state: unknown };
+    return fields;
+  };
+  return answerRoute<F>(
+    "PUT",
+    "/api/v2/asks/*/state",
+    (body) => stateOf(body) === state,
+    besideState
+  );
+}
+
 export const answerAskAnswers = () =>
-  answerRoute<(id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>>(
-    "POST",
-    "/api/v1/asks/*/answer"
+  answerAskStates<(id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>>(
+    "answered"
   );
 
 export const answerAskDeclines = () =>

@@ -159,7 +159,7 @@ interface HeldAnswer {
 }
 
 async function holdTheAnswer(page: Page, askId: string): Promise<HeldAnswer> {
-  const path = `**/api/v1/asks/${askId}/answer`;
+  const path = `**/api/v2/asks/${askId}/state`;
   let held: Route | undefined;
   let sent = 0;
   await page.route(path, (route) => {

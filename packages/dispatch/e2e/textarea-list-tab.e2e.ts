@@ -477,7 +477,7 @@ test("S1: Answer stores an answer that opens with indented code as written", asy
   const { field, scope } = await openBox(page, world, "ask answer");
   await scope.getByRole("radio", { name: "Other" }).check();
   await pasteOver(field, CODE);
-  const answered = answerTo(page, "POST", `/api/v1/asks/${world.ask}/answer`);
+  const answered = answerTo(page, "PUT", `/api/v2/asks/${world.ask}/state`);
   await scope.getByRole("button", { exact: true, name: "Answer" }).click();
   expect((await answered).ok()).toBe(true);
   const { answer } = (await getAsk(world.ask, TREES)).ask;
@@ -633,7 +633,7 @@ test("S11: Answer stores an answer that is an indented list as written, its item
   const { field, scope } = await openBox(page, world, "ask answer");
   await scope.getByRole("radio", { name: "Other" }).check();
   await pasteOver(field, LIST);
-  const answered = answerTo(page, "POST", `/api/v1/asks/${world.ask}/answer`);
+  const answered = answerTo(page, "PUT", `/api/v2/asks/${world.ask}/state`);
   await scope.getByRole("button", { exact: true, name: "Answer" }).click();
   expect((await answered).ok()).toBe(true);
   const { answer } = (await getAsk(world.ask, TREES)).ask;
@@ -759,24 +759,24 @@ test("W1: an answer with an option picked carries no text for whitespace alone, 
     { options: [{ label: "Ship" }, { label: "Hold" }], question: "Which way does it go next?" },
     AGENT
   );
-  const blankPath = `/api/v1/asks/${world.ask}/answer`;
-  const blank = watchWrites(page, "POST", blankPath);
+  const blankPath = `/api/v2/asks/${world.ask}/state`;
+  const blank = watchWrites(page, "PUT", blankPath);
   const { field, scope } = await openBox(page, world, "ask answer");
   await scope.getByRole("radio", { exact: true, name: "Ship" }).check();
   await pasteOver(field, BLANK);
-  const blankLanded = answerTo(page, "POST", blankPath);
+  const blankLanded = answerTo(page, "PUT", blankPath);
   await scope.getByRole("button", { exact: true, name: "Answer" }).click();
   expect((await blankLanded).ok()).toBe(true);
   expect(blank).toHaveLength(1);
   expect(blank[0]?.input).toHaveProperty("selected", ["Ship"]);
   expect(blank[0]?.input).not.toHaveProperty("text");
 
-  const wordPath = `/api/v1/asks/${second.id}/answer`;
-  const word = watchWrites(page, "POST", wordPath);
+  const wordPath = `/api/v2/asks/${second.id}/state`;
+  const word = watchWrites(page, "PUT", wordPath);
   const card = await askCard(page, second.id);
   await card.getByRole("radio", { exact: true, name: "Ship" }).check();
   await pasteOver(card.locator("[data-ask-answer]"), "word");
-  const wordLanded = answerTo(page, "POST", wordPath);
+  const wordLanded = answerTo(page, "PUT", wordPath);
   await card.getByRole("button", { exact: true, name: "Answer" }).click();
   expect((await wordLanded).ok()).toBe(true);
   expect(word).toHaveLength(1);

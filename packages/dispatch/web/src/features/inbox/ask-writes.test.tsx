@@ -230,12 +230,12 @@ test("a Retry in Pending changes that Dispatch refuses for good is what the Inbo
   const { result, unmount, writes } = await refusedKeptWrite(answered);
   try {
     answered.mockRejectedValueOnce(
-      new ApiError(409, { code: "ASK_CLOSED", error: "the question is closed" })
+      new ApiError(409, { code: "ASK_ANSWERED", error: "the question is closed" })
     );
     act(() => writes.retry(writes.rows()[0]?.id ?? 0));
     await tick(0);
-    expect(writes.rows()).toMatchObject([{ refusal: { code: "ASK_CLOSED" } }]);
-    expect(result.current.of(ASK.id).error).toMatchObject({ code: "ASK_CLOSED" });
+    expect(writes.rows()).toMatchObject([{ refusal: { code: "ASK_ANSWERED" } }]);
+    expect(result.current.of(ASK.id).error).toMatchObject({ code: "ASK_ANSWERED" });
   } finally {
     unmount();
     writes.clear();

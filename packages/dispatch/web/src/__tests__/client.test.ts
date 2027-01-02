@@ -1725,7 +1725,7 @@ test("API client sends the documented method and JSON body for mutations", async
   expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
     ["POST", "/api/v1/projects"],
     ["PATCH", "/api/v1/issues/CORE-1"],
-    ["POST", "/api/v1/asks/ask-1/answer"],
+    ["PUT", "/api/v2/asks/ask-1/state"],
   ]);
   expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
     actor: { id: "session-1", kind: "session" },
@@ -1736,7 +1736,29 @@ test("API client sends the documented method and JSON body for mutations", async
   expect(JSON.parse(stub.requests[2]?.body as string)).toEqual({
     expected_edited_at: "2026-09-12T12:00:00Z",
     selected: ["Ship"],
+    state: "answered",
     text: "Approved",
+  });
+});
+
+test("API client answers a question at /api/v2 under its key, and the page may close meanwhile", async () => {
+  const stub = stubFetch();
+  const api = createApiClient(stub.fetch);
+  const answer = { expected_edited_at: null, selected: ["Ship"], text: "Yes" };
+
+  await api.answerAsk("ask/1", answer, keyed("press-1"));
+
+  const [{ body, init, path } = {}] = stub.requests;
+  expect({
+    body: JSON.parse(body as string),
+    keepalive: init?.keepalive,
+    key: new Headers(init?.headers).get("Idempotency-Key"),
+    to: `${init?.method} ${path}`,
+  }).toEqual({
+    body: { ...answer, state: "answered" },
+    keepalive: true,
+    key: "press-1",
+    to: "PUT /api/v2/asks/ask%2F1/state",
   });
 });
 

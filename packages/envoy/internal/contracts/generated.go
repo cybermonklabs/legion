@@ -986,6 +986,11 @@ func AllowsDispatchTiming(method, route string) bool {
 		case "/api/v2/agents/{session_id}/comments", "/api/v1/asks/{id}/answer", "/api/v1/issues/{key}/comments":
 			return true
 		}
+	case "PUT":
+		switch route {
+		case "/api/v2/asks/{id}/state":
+			return true
+		}
 	}
 	return false
 }

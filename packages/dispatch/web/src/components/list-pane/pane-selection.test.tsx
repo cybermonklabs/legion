@@ -5,7 +5,7 @@ import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import { answerInboxDismisses } from "../../__tests__/send-answers";
+import { answerAskAnswers, answerInboxDismisses } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { inboxKey, inboxThreadsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -361,7 +361,7 @@ test("an own Answer held before the first thread read keeps its hand-off until a
   const getAsk = mockAskReads([first, next]);
   const getIssue = mockIssueReads();
   const response = Promise.withResolvers<typeof first>();
-  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(response.promise);
+  const answerAsk = answerAskAnswers().mockReturnValue(response.promise);
   const threads = holdThreadsRead();
   const { unmount } = renderInbox("/?assignee=everyone", { asksReadBefore: [first, next] });
   try {

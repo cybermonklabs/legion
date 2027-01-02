@@ -416,7 +416,7 @@ test("an answer sent against the old wording is refused, and the card says that 
   try {
     const page = await alice.newPage();
     const hand = await openSurface(page, "reading pane", seeded);
-    await page.route(`**/api/v1/asks/${seeded.askId}/answer`, async (route) => {
+    await page.route(`**/api/v2/asks/${seeded.askId}/state`, async (route) => {
       await expect
         .poll(async () => (await askNow(seeded.askId)).rewrite?.state, { timeout: 20_000 })
         .toBe("rewritten");
@@ -424,7 +424,7 @@ test("an answer sent against the old wording is refused, and the card says that 
     });
     await pressRewrite(page, hand, seeded.askId);
     const refused = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === `/api/v1/asks/${seeded.askId}/answer`
+      (response) => new URL(response.url()).pathname === `/api/v2/asks/${seeded.askId}/state`
     );
     await hand.card.locator("[data-ask-option]").first().check();
     await hand.card.locator("[data-ask-action]").click();
@@ -528,7 +528,7 @@ test("an answer typed to the first rewrite is refused once the refine lands, and
     const page = await alice.newPage();
     const sent: unknown[] = [];
     const firstSent = Promise.withResolvers<void>();
-    await page.route(`**/api/v1/asks/${seeded.askId}/answer`, async (route) => {
+    await page.route(`**/api/v2/asks/${seeded.askId}/state`, async (route) => {
       sent.push(route.request().postDataJSON());
       if (sent.length === 1) {
         firstSent.resolve();
@@ -540,7 +540,7 @@ test("an answer typed to the first rewrite is refused once the refine lands, and
     });
     const answerResponse = () =>
       page.waitForResponse(
-        (response) => new URL(response.url()).pathname === `/api/v1/asks/${seeded.askId}/answer`
+        (response) => new URL(response.url()).pathname === `/api/v2/asks/${seeded.askId}/state`
       );
     const hand = await openSurface(page, "reading pane", seeded);
     await pressRewrite(page, hand, seeded.askId);
@@ -666,7 +666,6 @@ async function observePartialRewrite(page: Page, hand: Hand, askId: string, befo
   }
 }
 
-// The stand-in sends the heading and holds the body until the card has drawn the preview.
 test("rewrite shows the model's words as it writes them, and the record keeps the agent's until it applies", async ({
   browser,
 }) => {

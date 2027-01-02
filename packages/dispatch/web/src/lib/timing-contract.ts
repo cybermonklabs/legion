@@ -1,4 +1,7 @@
-import { DISPATCH_TIMING_POST_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import {
+  DISPATCH_TIMING_POST_ROUTES,
+  DISPATCH_TIMING_PUT_ROUTES,
+} from "@legion/contracts/dispatch-api-limits";
 
 export const TIMING_MARK = {
   firstScreen: "dispatch.first-screen",
@@ -24,7 +27,7 @@ export type TimingMarkName = (typeof RUM_MARKS)[number];
 
 export const TIMED_WRITE_ROUTES = {
   [TIMING_MARK.liveSend]: DISPATCH_TIMING_POST_ROUTES.live,
-  [TIMING_MARK.askAnswer]: DISPATCH_TIMING_POST_ROUTES.askAnswer,
+  [TIMING_MARK.askAnswer]: DISPATCH_TIMING_PUT_ROUTES.askState,
   [TIMING_MARK.issueComment]: DISPATCH_TIMING_POST_ROUTES.issueComments,
 } as const;
 export type WritePressName = keyof typeof TIMED_WRITE_ROUTES;

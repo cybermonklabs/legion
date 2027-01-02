@@ -23,6 +23,7 @@ import { KeptWrites } from "../writes/KeptWrites";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
+import { SECOND_CHANGE_NOTE } from "../writes/write-words";
 import { AskCard } from "./AskCard";
 import {
   answerDraft,
@@ -48,14 +49,14 @@ beforeAll(async () => {
 installAskCardApiMocks();
 
 const dropped = () =>
-  new NetworkError("/api/v1/asks/ask-1/answer", new TypeError("Failed to fetch"));
+  new NetworkError("/api/v2/asks/ask-1/state", new TypeError("Failed to fetch"));
 
 const S2_ANSWER =
   "Still sending — Dispatch has not confirmed it yet. It keeps trying, and the answer is saved once.";
 const S3_ANSWER =
-  "Dispatch has not confirmed your answer: it may have been saved. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be saved twice.";
+  "Dispatch has not confirmed your answer: it may have been saved. Retry sends it again. If you retry within 24 hours of the first try, Dispatch makes this change only once. After 24 hours, a Retry is a new write, so check first that nobody has made a newer change.";
 const S4_ANSWER =
-  "Not sent: this page was closed before your answer went out. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be saved twice.";
+  "Not sent: this page was closed before your answer went out. Retry sends it again. If you retry within 24 hours of the first try, Dispatch makes this change only once. After 24 hours, a Retry is a new write, so check first that nobody has made a newer change.";
 
 test("unknown outcome: past SEND_DEADLINE_MS the answer card shows Still sending with Stop trying and no Retry, and shows the answer when it lands", async () => {
   jest.useFakeTimers();
@@ -183,7 +184,7 @@ test("unknown outcome: after a reload interrupted a sent answer, its card shows 
 
     kept = keptWriteOf(originalKey);
     expect(kept.subject).toBe(`answer:${open.id}`);
-    expect(kept.carried).toBe("POST");
+    expect(kept.carried).toBe("PUT");
   } finally {
     writesOf(beforeClient).clear();
     before.view.unmount();
@@ -376,7 +377,7 @@ test("unknown outcome: a kept answer whose Retry Dispatch refuses shows the refu
       within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
     );
     await act(async () => {
-      retried.reject(new ApiError(409, { code: "ASK_CLOSED", error: "ask is already answered" }));
+      retried.reject(new ApiError(409, { code: "ASK_ANSWERED", error: "ask is already answered" }));
     });
     await tick(0);
     await waitFor(() =>
@@ -841,7 +842,7 @@ test("a kept answer's Retry that Dispatch refuses is said once, by the card, bes
       .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     await act(async () => {
-      retried.reject(new ApiError(409, { code: "ASK_CLOSED", error: "ask is already answered" }));
+      retried.reject(new ApiError(409, { code: "ASK_ANSWERED", error: "ask is already answered" }));
     });
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
@@ -852,6 +853,42 @@ test("a kept answer's Retry that Dispatch refuses is said once, by the card, bes
     expect(screen.getByTestId("pending-writes").textContent).toContain("ask is already answered");
     expect(writes.rows()).toHaveLength(1);
     expect(screen.getByLabelText("Your answer")).toHaveValue("Ship it today.");
+  } finally {
+    page.unmount();
+    writes.clear();
+  }
+});
+
+test("an answer that the earlier page kept shows its pick and words on its card, which says that it may have been saved also where Dispatch has already taken its key", async () => {
+  const mayBeSaved = "Dispatch has not confirmed your answer: it may have been saved.";
+  const open = answeredAsk({ answer: null, state: "open" });
+  const { key, kept } = await sentAnswer(open, "Ship", "Ship it today.");
+  const { state: _state, ...body } = (kept.request as { body: Record<string, unknown> }).body;
+  const answerAsk = answerAskAnswers();
+  const { client, writes } = reloadWith(key, {
+    ...kept,
+    carried: "POST",
+    request: { body, method: "POST", path: `/api/v1/asks/${open.id}/answer` },
+  });
+  const page = render(answerPage(client, open));
+  try {
+    const note = await screen.findByText(mayBeSaved, { exact: false });
+    expect(screen.getByRole("radio", { name: "Ship" })).toBeChecked();
+    answerAsk.mockRejectedValue(
+      new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" })
+    );
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(answerAsk.mock.calls[0]?.[2].key).toBe(key);
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain(
+        `${mayBeSaved} Dispatch's last answer: "the key names another write". ${SECOND_CHANGE_NOTE}`
+      )
+    );
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.getByRole("textbox")).toHaveValue("Ship it today.");
   } finally {
     page.unmount();
     writes.clear();
@@ -1471,7 +1508,7 @@ test("a kept answer keeps its pick before its Retry and after Dispatch refuses i
     );
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     await act(async () => {
-      retried.reject(new ApiError(409, { code: "ASK_CLOSED", error: "ask is already answered" }));
+      retried.reject(new ApiError(409, { code: "ASK_ANSWERED", error: "ask is already answered" }));
     });
     await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
     expect(screen.getByRole("radio", { name: "Ship" })).toBeChecked();
@@ -2629,7 +2666,9 @@ test("a kept answer whose card is hidden while its Retry is out shows the outcom
 
       page.rerender(renderTab(true));
       await act(async () => {
-        retried.reject(new ApiError(409, { code: "ASK_CLOSED", error: "ask is already answered" }));
+        retried.reject(
+          new ApiError(409, { code: "ASK_ANSWERED", error: "ask is already answered" })
+        );
       });
       await waitFor(() => expect(writes.rows()[0]?.status).toBe("refused"));
 

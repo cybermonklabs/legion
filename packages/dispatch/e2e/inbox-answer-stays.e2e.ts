@@ -71,8 +71,8 @@ for (const width of [390]) {
       const posts: { selected?: string[] }[] = [];
       page.on("request", (request) => {
         if (
-          request.method() === "POST" &&
-          new URL(request.url()).pathname === `/api/v1/asks/${ask.id}/answer`
+          request.method() === "PUT" &&
+          new URL(request.url()).pathname === `/api/v2/asks/${ask.id}/state`
         ) {
           posts.push(request.postDataJSON() as { selected?: string[] });
         }
@@ -352,8 +352,8 @@ test("a reply preserves Answer after the question-changed warning appears", asyn
     await editAsk(ask.id, { question: "Ship the release tonight?" }, asSession());
     const refused = page.waitForResponse(
       (response) =>
-        response.request().method() === "POST" &&
-        new URL(response.url()).pathname === `/api/v1/asks/${ask.id}/answer`
+        response.request().method() === "PUT" &&
+        new URL(response.url()).pathname === `/api/v2/asks/${ask.id}/state`
     );
     const answer = card.getByRole("button", { name: "Answer", exact: true });
     await answer.click();

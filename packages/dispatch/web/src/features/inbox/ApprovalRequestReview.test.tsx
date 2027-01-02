@@ -42,12 +42,12 @@ pressEachControlAtItsOwnPlace();
 const S2_APPROVAL =
   "Still sending — Dispatch has not confirmed it yet. It keeps trying, and the approval is recorded once.";
 const S3_APPROVAL =
-  "Dispatch has not confirmed your approval: it may have been recorded. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be recorded twice.";
+  "Dispatch has not confirmed your approval: it may have been recorded. Retry sends it again. If you retry within 24 hours of the first try, Dispatch makes this change only once. After 24 hours, a Retry is a new write, so check first that nobody has made a newer change.";
 const S4_APPROVAL =
-  "Not sent: this page was closed before your approval went out. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be recorded twice.";
+  "Not sent: this page was closed before your approval went out. Retry sends it again. If you retry within 24 hours of the first try, Dispatch makes this change only once. After 24 hours, a Retry is a new write, so check first that nobody has made a newer change.";
 
 const droppedApproval = () =>
-  new NetworkError("/api/v1/asks/ask-a/answer", new TypeError("Failed to fetch"));
+  new NetworkError("/api/v2/asks/ask-a/state", new TypeError("Failed to fetch"));
 
 function leadDocument(): Artifact {
   return {
@@ -278,7 +278,7 @@ test.each([
     code: "ASK_EDITED",
     next: "A document of this request changed after it was drawn here. Read the versions it names now, then approve again.",
   },
-  { code: "ASK_CLOSED", next: "the ask is already answered" },
+  { code: "ASK_ANSWERED", next: "the ask is already answered" },
 ])(
   "an approval that may have been recorded, then refused with $code, says both and offers no Retry",
   async ({ code, next }) => {
@@ -349,7 +349,7 @@ test("unknown outcome: after a reload interrupted a sent approval, Inbox Approve
 
     kept = keptWriteOf(originalKey);
     expect(kept.subject).toBe(`approval:${ask.id}`);
-    expect(kept.carried).toBe("POST");
+    expect(kept.carried).toBe("PUT");
   } finally {
     writesOf(beforeClient).clear();
     before.unmount();

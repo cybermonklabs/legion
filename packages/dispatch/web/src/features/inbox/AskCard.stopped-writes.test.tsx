@@ -15,6 +15,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SAME_KEY_CHANGE_NOTE } from "../writes/write-words";
 import { AskCard } from "./AskCard";
 import { answerDraft, setAnswerDraft } from "./answer-drafts";
 import {
@@ -94,15 +95,12 @@ async function answerOpenQuestion(
 
 test("an answer the reader stopped says Retry asks again under its key, not that it failed", async () => {
   const { card, queryClient, view } = await answerOpenQuestion(() =>
-    Promise.reject(dropped("/api/v1/asks/ask-1/answer"))
+    Promise.reject(dropped("/api/v2/asks/ask-1/state"))
   );
   try {
     await stopTheLateWrite(queryClient);
     expect(card.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("your answer", "saved", {
-        method: "POST",
-        stopped: new SendStoppedError(),
-      })
+      `Dispatch has not confirmed your answer: it may have been saved. ${SAME_KEY_CHANGE_NOTE}`
     );
   } finally {
     realClock();
@@ -112,7 +110,7 @@ test("an answer the reader stopped says Retry asks again under its key, not that
 
 test("an answer stopped on a question that closed promises no Retry the card does not show", async () => {
   const { card, open, queryClient, view } = await answerOpenQuestion(() =>
-    Promise.reject(dropped("/api/v1/asks/ask-1/answer"))
+    Promise.reject(dropped("/api/v2/asks/ask-1/state"))
   );
   try {
     await stopTheLateWrite(queryClient);
@@ -308,7 +306,7 @@ test("a stopped hand-on's Retry after the card moves to another ask hands on the
 
 test("a stopped answer's Retry after the card moves to another ask answers the ask it was pressed on", async () => {
   const { answerAsk, open, queryClient, rerender, view } = await answerOpenQuestion(() =>
-    Promise.reject<Ask>(dropped("/api/v1/asks/ask-1/answer"))
+    Promise.reject<Ask>(dropped("/api/v2/asks/ask-1/state"))
   );
   try {
     await stopTheLateWrite(queryClient);

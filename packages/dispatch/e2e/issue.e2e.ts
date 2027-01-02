@@ -565,8 +565,8 @@ test("Back keeps a pending question visible while the previous document's ask re
     await answeredCard.getByRole("radio", { name: "Ship" }).check();
     const written = page.waitForResponse(
       (response) =>
-        response.request().method() === "POST" &&
-        new URL(response.url()).pathname === `/api/v1/asks/${answer.id}/answer`
+        response.request().method() === "PUT" &&
+        new URL(response.url()).pathname === `/api/v2/asks/${answer.id}/state`
     );
     const freshSpecRead = page.waitForResponse(
       (response) => response.ok() && isSpec(new URL(response.url()))
@@ -664,8 +664,8 @@ test("a later-started document read keeps the pending question that an earlier r
     await answeredCard.getByRole("radio", { name: "Ship" }).check();
     const written = page.waitForResponse(
       (response) =>
-        response.request().method() === "POST" &&
-        new URL(response.url()).pathname === `/api/v1/asks/${answer.id}/answer`
+        response.request().method() === "PUT" &&
+        new URL(response.url()).pathname === `/api/v2/asks/${answer.id}/state`
     );
     await answeredCard.getByRole("button", { exact: true, name: "Answer" }).click();
     expect((await written).ok()).toBe(true);
