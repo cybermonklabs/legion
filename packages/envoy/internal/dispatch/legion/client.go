@@ -186,7 +186,7 @@ func (r StateReaders) RetainedWaits(ctx context.Context, setting Settings, issue
 	if answer.Key != issue || answer.Waits == nil {
 		return RetainedRead{}, ErrUnavailable
 	}
-	return RetainedRead{Waits: answer.Waits, TaskLaunchClaims: answer.TaskLaunchClaims}, nil
+	return RetainedRead{Waits: answer.Waits}, nil
 }
 
 func readBounded(body io.Reader, length int64) ([]byte, int64, error) {
