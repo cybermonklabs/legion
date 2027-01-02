@@ -15,17 +15,17 @@
 
 - **Read each object once, then again only when an event names it.**
   In the first turn of your assignment and after a relaunch, make each read this file asks for once.
-  In that turn, subscribe to `github.cybermonklabs.legion.pr.<number>`, `github.cybermonklabs.legion.pr.<number>.checks`, `github.cybermonklabs.legion.pr.<number>.review` and `github.cybermonklabs.legion.pr.<number>.merge_state`.
+  In that turn, subscribe to `github.cybermonklabs.legion.pr.<number>`, `github.cybermonklabs.legion.pr.<number>.checks` and `github.cybermonklabs.legion.pr.<number>.review`.
   Unsubscribe from them when the pull request merges or closes.
   After that turn, a wake makes a GitHub read only where its event names the object, or where a route below says so.
-  The pull request’s event (a push, a base change, a merge or a close) and its conflict event (`merge_state`) name the pull request.
+  The pull request’s event (a push, a base change, a merge or a close) names the pull request.
   A checks-settled event whose `sha` is the current head names that head’s checks.
   A checks-settled event for another `sha` names the pull request: read it once, and if that `sha` is its head, read its checks.
   A review event names the head’s reviews.
   The deadline of a wait that no event ended names what the wait waits on.
   A message, or a comment that mentions your role, names the objects it refers to.
   Retry a GitHub read that failed at the next wake, whatever woke you.
-  Read the rules once before a decision that depends on them, at most once a wake: the route, whether a failed check is required, or whether a review is required.
+  Read the rules once before a decision that depends on them, at most once a wake: the route (in the first turn, after a relaunch, and before a `READY`, a repair message or a `hold #<number>` line), whether a failed check is required, or whether a review is required.
   On a wake that makes a write or a verdict, such as a `READY`, a `hold #<number>` line, a pushed base merge, a return or a notice to the architect, first read the pull request’s live head once, unless that wake already read it.
   If the live head is not the head you judged, make no verdict on the old head.
   Apart from those reads, read no GitHub object again that no event changed since you last read it, such as the reviews of a head that has had no review event.
