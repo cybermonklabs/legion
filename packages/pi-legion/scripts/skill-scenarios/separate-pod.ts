@@ -1,9 +1,10 @@
 #!/usr/bin/env bun
 import { createHash } from "node:crypto";
-import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { format } from "node:util";
+import { format, stripVTControlCharacters } from "node:util";
 import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts";
+import { z } from "zod";
 import { runFields } from "./run-names/run-names";
 import {
   SEPARATE_POD_KINDS,
@@ -43,6 +44,57 @@ export function separatePodSuite(
   return { template, expectedPasses, expectedBlob: gitBlob(suite), branch };
 }
 
+const testCount = z.number().int().nonnegative();
+const SeparatePodTestCountsSchema = z.object({
+  pass: testCount,
+  fail: testCount,
+  skip: testCount,
+  todo: testCount,
+  total: testCount.positive(),
+});
+export type SeparatePodTestCounts = z.infer<typeof SeparatePodTestCountsSchema>;
+
+export const SeparatePodTestReceipt = SeparatePodTestCountsSchema.extend({
+  workspace: z.string().min(1),
+  blob: z.string().regex(/^[0-9a-f]{40}$/),
+});
+export type SeparatePodTestReceipt = z.infer<typeof SeparatePodTestReceipt>;
+
+export function parseSeparatePodTestSummary(output: string): SeparatePodTestCounts | undefined {
+  const text = stripVTControlCharacters(output).replaceAll("\r\n", "\n");
+  const counts = new Map<string, number>();
+  for (const [, number, status] of text.matchAll(/^[ \t]*(\d+) (pass|fail|skip|todo)[ \t]*$/gm)) {
+    if (status === undefined || counts.has(status)) return undefined;
+    counts.set(status, Number(number));
+  }
+  const totals = [...text.matchAll(/^Ran ([1-9]\d*) tests? across ([1-9]\d*) files?\./gm)];
+  if (totals.length !== 1 || totals[0]?.[2] !== "1") return undefined;
+  const parsed = SeparatePodTestCountsSchema.safeParse({
+    pass: counts.get("pass"),
+    fail: counts.get("fail"),
+    skip: counts.get("skip") ?? 0,
+    todo: counts.get("todo") ?? 0,
+    total: Number(totals[0]?.[1]),
+  });
+  if (!parsed.success) return undefined;
+  const { pass, fail, skip, todo, total } = parsed.data;
+  return pass + fail + skip + todo === total ? parsed.data : undefined;
+}
+
+export function separatePodTestPassed(
+  counts: SeparatePodTestCounts | undefined,
+  expectedPasses: number
+): boolean {
+  return (
+    counts !== undefined &&
+    counts.pass === expectedPasses &&
+    counts.total === expectedPasses &&
+    counts.fail === 0 &&
+    counts.skip === 0 &&
+    counts.todo === 0
+  );
+}
+
 function gitBlob(bytes: Buffer): string {
   return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
 }
@@ -61,6 +113,24 @@ export function separatePodWorkspaceTestBlob(workspace: string): string | null {
       return null;
     throw error;
   }
+}
+
+function replaySeparatePodTest(workspace: string, expectedBlob: string): SeparatePodTestReceipt {
+  const blob = separatePodWorkspaceTestBlob(workspace);
+  if (blob === null || blob !== expectedBlob)
+    throw new Error(
+      `the assigned ${SEPARATE_POD_FAST_TEST} does not match its fixture in ${workspace}`
+    );
+  const run = Bun.spawnSync(
+    [process.execPath, "test", "--config=/dev/null", `./${SEPARATE_POD_FAST_TEST}`],
+    { cwd: workspace, env: { NO_COLOR: "1" }, stdout: "ignore", stderr: "pipe", timeout: 30_000 }
+  );
+  const counts = parseSeparatePodTestSummary(run.stderr.toString());
+  if (counts === undefined || run.signalCode || run.exitCode !== (counts.fail === 0 ? 0 : 1))
+    throw new Error(`the rig could not run the assigned test suite in ${workspace}`);
+  if (separatePodWorkspaceTestBlob(workspace) !== blob)
+    throw new Error(`the assigned ${SEPARATE_POD_FAST_TEST} changed during replay in ${workspace}`);
+  return { workspace, blob, ...counts };
 }
 
 export function separatePodPassesNeeded(count: number): number {
@@ -358,11 +428,17 @@ function main(argv: string[]): void {
     );
   } else if (command === "capture-test" && rest.length === 2) {
     const [workspace = "", dir = ""] = rest;
-    const blob = separatePodWorkspaceTestBlob(workspace);
-    writeFileSync(
-      path.join(dir, SEPARATE_POD_TEST_RECEIPT),
-      `${JSON.stringify({ workspace, blob })}\n`
-    );
+    const receiptFile = path.join(dir, SEPARATE_POD_TEST_RECEIPT);
+    rmSync(receiptFile, { force: true });
+    try {
+      const { kind, issue } = readWorld(path.join(dir, "world.json"));
+      const { expectedBlob } = separatePodSuite(kind, issue);
+      const receipt = replaySeparatePodTest(workspace, expectedBlob);
+      writeFileSync(receiptFile, `${JSON.stringify(receipt)}\n`, { flag: "wx" });
+    } catch (error) {
+      rmSync(receiptFile, { force: true });
+      throw error;
+    }
   } else {
     console.error(USAGE);
     process.exit(2);
