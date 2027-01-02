@@ -336,6 +336,7 @@ func TestWhatAReadSaysToATopic(t *testing.T) {
 		{"the merge states of another session", "notifications.github._._.merge_state.ses_b.>", "full", "private_lane", ""},
 		{"the own merge states", "notifications.github._._.merge_state.ses_r.>", "full", "", ""},
 		{"the own merge states for a limited member", "notifications.github._._.merge_state.ses_r.>", "limited", "limited_member", ""},
+		{"the CI events of a repository", "notifications.github.acme.widgets.ci.>", "full", "ci_not_yet", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

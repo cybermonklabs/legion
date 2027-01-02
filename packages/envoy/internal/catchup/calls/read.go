@@ -140,6 +140,9 @@ func reasonFor(verdict mailrules.TopicVerdict) string {
 	if strings.HasPrefix(verdict.Topic, envoyLanes) && mailrules.ClosedLane(verdict.Topic) {
 		return native.SessionTopicReasonPrivateLane
 	}
+	if verdict.Reason == "" && contracts.IsGithubCIKindSubject(verdict.Topic) {
+		return native.SessionTopicReasonCiNotYet
+	}
 	return verdict.Reason
 }
 

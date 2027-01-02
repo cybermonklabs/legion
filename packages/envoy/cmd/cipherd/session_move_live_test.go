@@ -37,7 +37,7 @@ import (
 const (
 	movesClientToken = "the-token-of-the-clients"
 	movesRecords     = "$KV." + native.TransfersBucket + "."
-	onlyOnTheOldPath = "notifications.github.example.app.ci.>"
+	roleOfTheSession = "notifications.role.reviewer"
 
 	movesWrites, movesRequests = 5, 7
 )
@@ -474,10 +474,10 @@ func (m *realMover) requireLegacy(t *testing.T, changes int) {
 	m.hears(t, "after the way back")
 }
 
-func (m *realMover) followsAnOldTopic(t *testing.T) {
+func (m *realMover) followsARole(t *testing.T) {
 	t.Helper()
 	hub := livetest.Hub{JS: m.js, ID: m.id, Follows: m.follows}
-	hub.FollowsToo(t, m.consumer(t), onlyOnTheOldPath)
+	hub.FollowsToo(t, m.consumer(t), roleOfTheSession)
 }
 
 func (m *realMover) ends(t *testing.T, code int, begins string, holds ...string) {
@@ -562,20 +562,20 @@ func TestACommandEndsOnTheOldPathWithTheRealSignIn(t *testing.T) {
 				m.isKilledAtRequest(t, 2, true)
 				m.atMostOneSide(t)
 				m.mail(t, "while nobody served")
-				m.followsAnOldTopic(t)
-				m.ends(t, sessionmove.ExitRefused, "went back: legacy serves "+m.id+", change 2\n", "only_old_path")
+				m.followsARole(t)
+				m.ends(t, sessionmove.ExitRefused, "went back: legacy serves "+m.id+", change 2\n", "holds_role")
 			}},
 			{"after a first request that was late", 2, func(t *testing.T, m *realMover) {
 				m.isKilledAtRequest(t, 2, false)
 				m.atMostOneSide(t)
 				m.mail(t, "while nobody served")
-				m.followsAnOldTopic(t)
-				m.ends(t, sessionmove.ExitRefused, "went back: legacy serves "+m.id+", change 2\n", "only_old_path")
+				m.followsARole(t)
+				m.ends(t, sessionmove.ExitRefused, "went back: legacy serves "+m.id+", change 2\n", "holds_role")
 			}},
 			{"killed before the request for the way back", 2, func(t *testing.T, m *realMover) {
 				m.isKilledAtRequest(t, 2, true)
 				m.mail(t, "while nobody served")
-				m.followsAnOldTopic(t)
+				m.followsARole(t)
 				m.isKilledAtRequest(t, 4, false)
 				m.atMostOneSide(t)
 				m.ends(t, sessionmove.ExitRefused, "went back: legacy serves "+m.id+", change 2\n")
@@ -583,7 +583,7 @@ func TestACommandEndsOnTheOldPathWithTheRealSignIn(t *testing.T) {
 			{"killed after the request for the way back", 2, func(t *testing.T, m *realMover) {
 				m.isKilledAtRequest(t, 2, true)
 				m.mail(t, "while nobody served")
-				m.followsAnOldTopic(t)
+				m.followsARole(t)
 				m.isKilledAtRequest(t, 4, true)
 				m.atMostOneSide(t)
 				m.ends(t, sessionmove.ExitRefused, "went back: legacy serves "+m.id+", change 2\n")

@@ -14,6 +14,8 @@ The sign-in service must offer the native path to the session, and the session's
 The records of moves (`KV_envoy_transfers`) must exist, and the listeners must be able to read them.
 Every running listener of the stack must have the release in which the listener heeds these records: without it nobody deletes the old consumer, and the move goes back or stays open.
 Before a session that follows `notifications.envoy.github_rate.…` moves, the stack must run a release whose mail service delivers that lane.
+Before a session that follows the CI events of a repository moves, three releases must run, in this order: on each listener that takes GitHub's webhooks the one that counts the followers on the native path too, then the read service that takes such a topic, then this command.
+A listener stores a CI event for sessions only where it knows of a follower, so without the first release the session gets no CI event on the native path, and nothing says so.
 Open no move while the alarm for a listener's scan of these records fires: a listener that has not seen the record of a session can make a consumer for it beside the new side.
 
 First run the command with `--check`.
@@ -198,7 +200,6 @@ A move to the native path turns back by itself where it cannot read the place an
 | `record_readable`, `no_record` | The record is not damaged. Run the command without `--rewrite-record`. |
 | `later_version` | Use the version of the command that wrote the record. |
 | `list_too_large` | Let the session follow fewer topics. |
-| `only_old_path` | Wait until the native path brings the topic, or let the session stop following it. |
 | `holds_role` | Name the role with `--served-roles` once the role service serves it. Where the line says that `--served-roles` cannot name a role, let the session stop following that topic. |
 | `controller_lane` | Upgrade the daemon that writes the lane, and wait until its messages have expired. |
 | `topics_unread` | The session's row of topics is missing or damaged, and its old path has ended, so the move stays open. Repair the row that the line names, and run the same command again. |

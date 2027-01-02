@@ -62,6 +62,7 @@ const (
 type realMail struct {
 	t         *testing.T
 	urls      []string
+	between   *testnats.Proxy
 	admin     *nats.Conn
 	adminSeed string
 	js        nats.JetStreamContext
@@ -88,7 +89,9 @@ func startRealMail(t *testing.T) *realMail {
 	users := []testnats.StaticUser{{NKey: admin, Publish: []string{">"}, Subscribe: []string{">"}}}
 	user := func(session string, projects ...string) *realMailUser {
 		seed, public := testnats.User(t)
-		rights, err := nativeclient.NewRights(session, realScope(projects...), testnats.SeedOption(t, seed), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+		scope := realScope(projects...)
+		scope.Member = native.TokenMemberFull
+		rights, err := nativeclient.NewRights(session, scope, testnats.SeedOption(t, seed), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
 			m.refused = append(m.refused, err)
@@ -115,6 +118,7 @@ func startRealMail(t *testing.T) *realMail {
 	m.createsStores()
 	m.fanout = startRealFanout(m)
 	admitsTheService(t, cluster.URL(), keys)
+	m.between = testnats.StartProxy(t, m.urls[0])
 	m.startsTheService()
 	return m
 }
@@ -136,13 +140,14 @@ func (m *realMail) createsStores() {
 	declared := map[string]string{
 		"KV_" + topology.SessionRecordsBucket: recordsID, "KV_" + native.FanoutBucket: "fanout-a",
 		"KV_" + topology.PrivateProjectsBucket: "private-a", "KV_" + topology.PresenceBucket: "presence-a",
+		topology.CICopiesStream: "ci-copies-a", topology.CIReceiptsStream: "ci-receipts-a",
 	}
 	for _, store := range topology.Declared() {
 		if id := declared[store.Name()]; id != "" {
 			all[id] = store.Config()
 		}
 	}
-	if len(all) != 7 {
+	if len(all) != 9 {
 		m.t.Fatalf("the topology declares %q, want each of %v", slices.Sorted(maps.Keys(all)), declared)
 	}
 	for id, config := range all {
@@ -245,7 +250,7 @@ func (m *realMail) startsTheService() {
 	if err := os.WriteFile(token, []byte("a-service-token"), 0o600); err != nil {
 		m.t.Fatal(err)
 	}
-	service := catchup.New(catchup.Values{NATSURLs: m.urls, TokenFile: token}, slog.New(slog.NewJSONHandler(m.service, nil)), clock.Real())
+	service := catchup.New(catchup.Values{NATSURLs: []string{m.between.URL()}, TokenFile: token}, slog.New(slog.NewJSONHandler(m.service, nil)), clock.Real())
 	ctx, cancel := context.WithCancel(context.Background())
 	over := make(chan struct{})
 	go func() {

@@ -279,6 +279,11 @@ A replica reads each call of `list` as it comes, and only then lets it wait for 
   it gets the answer of that one under its own `request_id`, also where it comes under another context.
   A try whose own rights cannot be read gets no such answer.
 
+A session gets the CI events of a repository only by a topic that names them, such as `notifications.github.<owner>.<repo>.ci.>`.
+Its mailbox then gets a reference to each event, and the call `read` gives [the event by its number](#stored-messages-of-a-topic).
+A wider topic brings none of them, and the answer says so with `ci_events` in `leaves_out`.
+A session that is moved here with such a topic needs [an order of the rollout](#order-of-the-rollout) of its own.
+
 Before each call and each mail part the replica asks whether the NATS server of each of its connections has a build that is known to be right (`natsversion`).
 If one of them has any other build, the call is `unavailable`, the mail is `unknown`, nothing is written but the presence, and `/readyz` answers 503.
 
@@ -338,6 +343,7 @@ A page brings a message only where the rights of the session reach it now, by th
 A message that a listener handed over without the name under which it first was comes only to a session that may see every project.
 In `leaves_out` it says which kinds of message its topic matches and `read` does not bring, whatever the log holds: the mail of others, CI events and events of GitHub or private projects outside the rights.
 Where the log stores nothing under any name that the topic matches, it says `not_stored` alone.
+For a topic that names CI events there is no page yet: the call is refused with `ci_not_yet`.
 A page goes out only on the connections on which it was judged, as [one of `mail`](#the-mail-of-a-session) does.
 
 By its number a session gets one CI event, where one of its copies names it or its list follows CI events of that repository. Where neither can be, the answer is `not_for_you` without a look into the log.
@@ -699,3 +705,11 @@ So the order is:
 2. Each auth service of the hub runs a release that has the rights of this call, and the hub stands at [login level](../../infra/docs/nats-hub.md#the-login-level) 4 or higher. With [two sets of NATS servers](#two-sets-of-nats-servers), these are the log's servers. The release gives `catchup-store` the right to make the readers `catchup-topic-1` to `catchup-topic-12`, and from level 4 on no other login may touch them. Where an auth service of an earlier release still answers, a login of `catchup-store` can lack that right. Then no search can begin with it, and each page of `read` is `unavailable`.
 3. A release of this service holds `catch-up` and `fan-out` together to those builds. From then on each call on any other build is `unavailable` and `/readyz` answers 503, so this release must not come before the first step.
 4. Only then is a library released that sends `mail` or `read`.
+
+A session that follows the CI events of a repository comes to this service only after these steps:
+
+1. Each listener that takes GitHub's webhooks runs the release that counts the followers on the new path too.
+2. Each replica of this service runs the release that takes such a topic.
+3. The [command that moves sessions](../../deploy/session-move.md#before-a-move) is of that release too.
+
+A listener stores the reference to a CI event only where it knows of a follower. With an earlier release of it a session here gets no CI event, and nothing says so.

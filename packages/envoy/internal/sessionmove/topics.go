@@ -68,7 +68,7 @@ type behind struct{ topic, code string }
 
 func (r Roles) sort(sessionID string, old OldState) topicList {
 	var list topicList
-	var roles, onlyOld, lanes []string
+	var roles, lanes []string
 	seen := map[string]bool{}
 	for _, topic := range old.Topics {
 		if seen[topic] {
@@ -101,19 +101,12 @@ func (r Roles) sort(sessionID string, old OldState) topicList {
 		switch native.FollowRefusal(sessionID, topic).Kind {
 		case native.Taken:
 			list.taken = append(list.taken, topic)
-		case native.OnlyOldPath:
-			onlyOld = append(onlyOld, topic)
-			list.behind = append(list.behind, behind{topic, "only_old_path"})
-			list.left = append(list.left, topic)
 		case native.NothingToday:
 			list.left = append(list.left, topic)
 		}
 	}
 	if size := native.ListedTopicsSize(list.taken); size > native.ListedTopicsMaxBytes {
 		list.against = append(list.against, Reason{"list_too_large", fmt.Sprintf("its topics take %d bytes, the limit is %d", size, native.ListedTopicsMaxBytes)})
-	}
-	if len(onlyOld) > 0 {
-		list.against = append(list.against, Reason{"only_old_path", fmt.Sprintf("the new path does not bring %s yet", shown(onlyOld...))})
 	}
 	if len(roles) > 0 {
 		list.against = append(list.against, r.held(roles))

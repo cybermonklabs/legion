@@ -37,7 +37,7 @@ func TestRefusedTopics(t *testing.T) {
 		{"unknown project access", "notifications.dispatch.project.ACME.>", func(f *TopicFacts) { f.ProjectAccess = "unknown" }, "", "", true, nil},
 		{"limited github", "notifications.github.owner.repo.>", func(f *TopicFacts) { f.Member = "limited" }, "limited_member", "", false, nil},
 		{"raw ci", "notifications.ci.>", nil, "raw_ci", "notifications.github.<owner>.<repo>.ci.>", false, nil},
-		{"ci", "notifications.github.owner.repo.ci.>", nil, "ci_not_yet", "", false, nil},
+		{"ci", "notifications.github.owner.repo.ci.>", nil, "", "", false, nil},
 		{"no right", "notifications.dispatch.>", func(f *TopicFacts) { f.Allowed = []string{"notifications.github.>"} }, "no_right", "", false, nil},
 		{"whole repository", "notifications.github.owner.repo.>", nil, "", "", false, []string{"ci_events"}},
 		{"all of github", "notifications.github.>", nil, "", "", false, []string{"ci_events", "direct_mail"}},

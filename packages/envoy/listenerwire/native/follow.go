@@ -57,9 +57,6 @@ const (
 	Direct
 	// NothingToday is a refused topic that the listener's consumer does not serve either.
 	NothingToday
-	// OnlyOldPath is a refused topic that the listener's consumer serves, so a session that follows
-	// it loses messages on the native path.
-	OnlyOldPath
 )
 
 // Refusal is why the native path does not take a topic. Reason is empty for a topic that is Taken or
@@ -83,13 +80,10 @@ func FollowRefusal(sessionID, topic string) Refusal {
 	if !ValidFollowedSubject(topic) {
 		return Refusal{NothingToday, SessionTopicReasonNotATopic}
 	}
-	tokens := strings.Split(topic, ".")
 	under := func(prefix string) bool { return strings.HasPrefix(topic, prefix) }
 	switch {
 	case under(rawCITopicPrefix):
 		return Refusal{NothingToday, SessionTopicReasonRawCi}
-	case under(githubTopicPrefix) && len(tokens) > 4 && tokens[4] == "ci":
-		return Refusal{OnlyOldPath, SessionTopicReasonCiNotYet}
 	case isDirectNameOf(sessionID, topic):
 		return Refusal{Kind: Direct}
 	case under(agentTopicPrefix) && !strings.ContainsAny(agentName(topic), ".*>"):

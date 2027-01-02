@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const ciOfAll = "notifications.github.example.app.ci.>"
+const ciOfARepository = "notifications.github.example.app.ci.>"
 
 func (w *world) damage(text string) {
 	w.raw, w.damaged = []byte(text), true
@@ -142,7 +142,6 @@ func TestARefusalWritesNothing(t *testing.T) {
 		{"its consumer is being changed", func(w *world) { w.changing = true }, sessionmove.Command{}, legacy + "  consumer_changes: the listener is changing its consumer at this moment. Run the command again\n"},
 		{"its topics cannot be read", func(w *world) { w.listErr = errors.New("a piece is missing") }, sessionmove.Command{}, legacy + "  old_side_unread: a piece is missing\n"},
 		{"its place may not be read", func(w *world) { w.placeErr = sessionmove.ErrDenied }, sessionmove.Command{}, legacy + "  no_right: the hub refused the call\n"},
-		{"only the old path serves a topic", func(w *world) { w.topics = append(w.topics, ciOfAll) }, sessionmove.Command{}, legacy + "  only_old_path: the new path does not bring " + ciOfAll + " yet\n"},
 		{"it holds a role", func(w *world) { w.topics = append(w.topics, "notifications.role.example-reviewer") }, sessionmove.Command{}, legacy + "  holds_role: example-reviewer. If the role service serves it, name it with --served-roles example-reviewer\n"},
 		{"it holds a role of a project", func(w *world) { w.topics = append(w.topics, "notifications.role.DEMO.reviewer") }, sessionmove.Command{}, legacy + "  holds_role: DEMO.reviewer. If the role service serves it, name it with --served-roles DEMO.reviewer\n"},
 		{"it holds a role that a shell would run", func(w *world) {
@@ -159,8 +158,8 @@ func TestARefusalWritesNothing(t *testing.T) {
 		}, sessionmove.Command{}, legacy + "  controller_lane: the log holds 3 messages on lane.b. Upgrade the daemon that writes them, and wait until they have expired\n  controller_lane: nobody can tell how many messages the log holds on lane.c: no answer\n"},
 		{"its topics are too large", func(w *world) { w.topics = topicsOf(native.ListedTopicsMaxBytes + 1) }, sessionmove.Command{}, legacy + "  list_too_large: its topics take 64001 bytes, the limit is 64000\n"},
 		{"everything stands against it", func(w *world) {
-			w.Offered, w.Programs, w.topics = false, nil, []string{ciOfAll}
-		}, sessionmove.Command{}, legacy + "  not_offered: the stack does not offer native to it\n  program_too_old: its program has not said that it can run native. Start or update the program\n  only_old_path: the new path does not bring " + ciOfAll + " yet\n"},
+			w.Offered, w.Programs, w.topics = false, nil, []string{"notifications.role.a"}
+		}, sessionmove.Command{}, legacy + "  not_offered: the stack does not offer native to it\n  program_too_old: its program has not said that it can run native. Start or update the program\n  holds_role: a. If the role service serves it, name it with --served-roles a\n"},
 	} {
 		for _, check := range []bool{false, true} {
 			w := newWorld(t)
@@ -434,12 +433,12 @@ func TestTheResultNamesWhatStaysBehind(t *testing.T) {
 	w.lanes = map[string]sessionmove.Lane{empty: {}}
 	listed := topicsOf(native.ListedTopicsMaxBytes)
 	w.on(w.step(native.TransferStepLogins), func() {
-		w.topics = append(listed, taken, malformed, role, "notifications.role.served", ciOfAll, full, empty)
+		w.topics = append(listed, taken, malformed, role, "notifications.role.served", full, empty)
 		w.lanes[full] = sessionmove.Lane{Held: 2}
 	})
 	out := w.run(context.Background(), sessionmove.Command{Served: roles(t, "served")})
 	requireText(t, "the result", out.Text, "handed over: native serves ses_moved after 480, change 1\n  left behind: "+
-		role+" (holds_role)\n  left behind: "+ciOfAll+" (only_old_path)\n  left behind: "+full+" (controller_lane)\n  left behind: "+taken+" (list_too_large)\n")
+		role+" (holds_role)\n  left behind: "+full+" (controller_lane)\n  left behind: "+taken+" (list_too_large)\n")
 	if topics := w.record().Change.Start.Topics; len(topics) != len(listed) {
 		t.Errorf("the record holds %d topics, want %d", len(topics), len(listed))
 	}

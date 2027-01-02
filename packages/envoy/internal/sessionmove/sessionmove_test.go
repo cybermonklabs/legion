@@ -27,6 +27,7 @@ type story struct {
 	unread bool
 	uncut  bool
 	again  bool
+	topics []string
 }
 
 func (w *world) failsFrom(when func() bool, long time.Duration, err error) {
@@ -252,15 +253,12 @@ func stories() []story {
 				w.on(w.step(native.TransferStepRead), func() { w.changing = true })
 				w.on(w.asks(legacy), func() { w.log, w.consumer = "log-two", false })
 			}},
-		{name: "a topic that only the old path serves comes in", side: legacy, says: []string{"went back: ", "only_old_path: the new path does not bring notifications.github.example.app.ci.> yet"},
-			set: func(w *world) {
-				w.on(w.step(native.TransferStepLogins), func() { w.topics = append(w.topics, "notifications.github.example.app.ci.>") })
-			}},
-		{name: "a topic that only the old path serves comes in, and is gone once the way back is asked for", side: legacy, says: []string{"went back: "},
+		{name: "a session that follows the CI events of a repository", side: toSide, topics: []string{ciOfARepository}, set: func(w *world) { w.topics = append(w.topics, ciOfARepository) }},
+		{name: "a role comes in, and is gone once the way back is asked for", side: legacy, says: []string{"went back: "},
 			set: func(w *world) {
 				w.on(w.step(native.TransferStepLogins), func() {
 					before := w.topics
-					w.topics = append(slices.Clone(before), "notifications.github.example.app.ci.>")
+					w.topics = append(slices.Clone(before), "notifications.role.reviewer")
 					w.before("ask for legacy", func() { w.topics = before })
 				})
 			}},
@@ -268,10 +266,11 @@ func stories() []story {
 			set: func(w *world) {
 				w.on(w.step(native.TransferStepLogins), func() { w.topics = append(w.topics, "notifications.role.reviewer") })
 			}},
-		{name: "a role and a topic that only the old path serves come in", side: legacy, says: []string{"went back: ", "  reason: only_old_path: ", "  reason: holds_role: reviewer"},
+		{name: "a role and a notice lane with mail come in", side: legacy, says: []string{"went back: ", "  reason: holds_role: reviewer", "  reason: controller_lane: "},
 			set: func(w *world) {
 				w.on(w.step(native.TransferStepLogins), func() {
-					w.topics = append(w.topics, "notifications.role.reviewer", "notifications.github.example.app.ci.>")
+					w.topics = append(w.topics, "notifications.role.reviewer", "lane.full")
+					w.lanes = map[string]sessionmove.Lane{"lane.full": {Held: 2}}
 				})
 			}},
 		{name: "the log is restored with the consumer", side: legacy, says: []string{"went back: ", "log_replaced"},
@@ -292,10 +291,10 @@ func stories() []story {
 				w.on(w.step(native.TransferStepRead), w.turnsBack)
 			},
 			check: startsAt(99, native.StartSourceNone, native.FloorUnknownUnreadable)},
-		{name: "the old path has ended, and only it serves a topic", side: toSide, says: []string{"handed over: native serves ses_moved after 480, change 1\n"},
+		{name: "the old path has ended, and a role comes in", side: toSide, says: []string{"handed over: native serves ses_moved after 480, change 1\n"},
 			set: func(w *world) {
 				w.OldEnded = true
-				w.on(w.step(native.TransferStepLogins), func() { w.topics = append(w.topics, "notifications.github.example.app.ci.>") })
+				w.on(w.step(native.TransferStepLogins), func() { w.topics = append(w.topics, "notifications.role.reviewer") })
 			}},
 		{name: "the old path has ended, and the topics cannot be read for 20 minutes", side: toSide, set: func(w *world) {
 			w.OldEnded = true
@@ -433,8 +432,8 @@ func (s story) requireOneSide(t testing.TB, w *world, out output) {
 		if w.consumer {
 			t.Error("the old consumer stands after the move")
 		}
-		if !slices.Equal(record.Change.Start.Topics, []string{taken}) {
-			t.Errorf("the record holds the topics %q", record.Change.Start.Topics)
+		if want := append([]string{taken}, s.topics...); !slices.Equal(record.Change.Start.Topics, want) {
+			t.Errorf("the record holds the topics %q, want %q", record.Change.Start.Topics, want)
 		}
 		if s.check == nil {
 			s.check = startsAt(480, native.StartSourceServer, "")

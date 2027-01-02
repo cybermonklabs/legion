@@ -122,7 +122,7 @@ func TestALimitedSessionFollowsOnlyWhatIsItsOwn(t *testing.T) {
 		name, topic, full string
 	}{
 		{"repository", "notifications.github.owner.repo.>", "followed"},
-		{"ci_of_a_repository", "notifications.github.owner.repo.ci.>", "ci_not_yet"},
+		{"ci_of_a_repository", "notifications.github.owner.repo.ci.>", "followed"},
 		{"own_merge_states", native.GithubMergeStatePrefix + own + ".>", "omitted"},
 		{"team", "notifications.team.standup", "followed"},
 		{"meeting", "notifications.ghostwispr.m1.*", "followed"},

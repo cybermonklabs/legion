@@ -206,6 +206,11 @@ The six share one module, which pins their dependency versions, and one image; t
 - `internal/cicopy` reads CI references for the read service and the listener's session relay, also where they are from before the repository got its present name.
   The read service checks the event through `Reference.Event`; the relay checks the event itself.
 
+- A session of the new path follows the CI events of a repository only by a topic that names them, such as `notifications.github.<owner>.<repo>.ci.>`.
+  The webhook stores a reference to each event in the log while somebody follows its topic, fan-out copies the reference into the mailbox, and the session's library asks for the event by the number of that copy.
+  A wider topic brings none of them, and the answer says so with `ci_events` in `leaves_out`.
+  A page of stored messages has no CI events yet, so the service refuses it for such a topic with `ci_not_yet`.
+
 - A page of stored messages is judged message by message, never by the topic that was asked for, so a wildcard brings nothing from the lanes of another session, a role or Envoy.
   Where a message has another first name, both names count, and a session that this one replaced is another one here.
   One that a listener handed over without its first name goes only to a session that may see every project, and its source is not checked, as in fan-out.
