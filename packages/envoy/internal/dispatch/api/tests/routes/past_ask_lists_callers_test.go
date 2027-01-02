@@ -30,21 +30,21 @@ type pastAsked struct {
 	asks  map[string]map[string][]string
 }
 
-func pastAskedIn(t *testing.T, w *callerfixture.CallerWorld, project string) (asked pastAsked, change func()) {
+func pastAskedIn(t *testing.T, w *callerfixture.CallerWorld, project, named string) (asked pastAsked, change func()) {
 	t.Helper()
 	asked = pastAsked{names: map[string]string{
-		"issue":    apitest.CreateSpecIssue(t, w.Handler, project, "# Spec\n\nAsked about.\n").Key,
-		"document": testserver.CreateProjectDocument(t, w.Handler, project, "asked.md", "# Plan\n").ID,
+		"issue":    apitest.AsOfIssue(t, w.Handler, map[string]any{"project": project, "title": named}).Key,
+		"document": testserver.CreateProjectDocument(t, w.Handler, project, named+".md", "# Plan\n").ID,
 	}, asks: map[string]map[string][]string{}}
 	owners := map[string]string{"issue": "/api/v1/issues/" + asked.names["issue"], "document": "/api/v1/artifacts/" + asked.names["document"]}
 	ask := func(of, question string) string {
 		t.Helper()
-		return apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, w.Handler, http.MethodPost, owners[of]+"/asks", map[string]any{"question": question})).ID
+		return apitest.DecodeBody[model.Ask](t, apitest.AsOfWrite(t, w.Handler, http.MethodPost, owners[of]+"/asks", map[string]any{"question": question}, "alice")).ID
 	}
 	for of := range owners {
 		open, answered, resolved := ask(of, "Is it open then?"), ask(of, "Is it answered then?"), ask(of, "Is it resolved then?")
 		apitest.AnswerAskV2(t, w.Handler, answered, "alice", map[string]any{"text": "Yes."})
-		apitest.ResolveAskAs("resolved")(t, w.Handler, "", resolved)
+		apitest.AsOfWrite(t, w.Handler, http.MethodPut, "/api/v2/asks/"+resolved+"/state", map[string]any{"state": "resolved", "reason": "Settled."}, "alice")
 		asked.asks[of] = map[string][]string{"all": {open, answered, resolved}, "open": {open}, "answered": {answered}, "resolved": {resolved}}
 	}
 	return asked, func() {
@@ -83,14 +83,14 @@ func TestEachCallerReadsTheAsksOfAPastTimeAsInTheOldLists(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			w := callerfixture.NewCallerReads(t, server, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
-			here, changeHere := pastAskedIn(t, w, apitest.DriveProject)
-			there, changeThere := pastAskedIn(t, w, callerfixture.CallerOtherProject)
+			here, changeHere := pastAskedIn(t, w, apitest.DriveProject, "asked-here")
+			there, changeThere := pastAskedIn(t, w, callerfixture.CallerOtherProject, "asked-there")
 			cut := apitest.DatabaseCut(t, w.Database)
 			w.Cut = cut.String()
 			apitest.AwaitDatabasePast(t, w.Database, cut.Time())
 			changeHere()
 			changeThere()
-			late, _ := pastAskedIn(t, w, apitest.DriveProject)
+			late, _ := pastAskedIn(t, w, apitest.DriveProject, "made-later")
 			w.Privatize(t)
 			missing := map[string]string{"issue": apitest.DriveProject + "-9999", "document": apitest.MissingDocument}
 			things := map[string]pastAsked{

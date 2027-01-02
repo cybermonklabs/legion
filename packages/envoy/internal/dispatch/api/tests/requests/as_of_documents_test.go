@@ -408,7 +408,7 @@ func TestAnAPIV2DocumentListRefusesAtACutWhatNoRecordAnswers(t *testing.T) {
 	rig.Settle(t)
 	cut := rig.Cut(t)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
-	reader, token := rig.Callers(t)[0], rig.CutCaller(t, cut)
+	readers, token := rig.Callers(t), rig.CutCaller(t, cut)
 	ofIssue, ofProject := "/api/v2/issues/"+issue+"/artifacts", "/api/v2/projects/ASDF/artifacts"
 	asks := "/api/v2/artifacts/" + handbook + "/asks"
 	for _, form := range []struct{ target, named string }{
@@ -418,10 +418,11 @@ func TestAnAPIV2DocumentListRefusesAtACutWhatNoRecordAnswers(t *testing.T) {
 		{ofProject + "?include=text", "include=text"},
 		{ofProject + "?issue=" + issue, "issue=<key>"},
 		{ofProject + "?reference=notes.md", "reference"},
-		{asks + "?include=mark", "include=mark"},
-		{asks + "?include=thread,mark", "include=mark"},
 	} {
-		refusalsAtCut(t, rig, reader, token, cut, form.target, form.named)
+		refusalsAtCut(t, rig, readers[0], token, cut, form.target, form.named)
+	}
+	for _, include := range []string{"mark", "thread,mark"} {
+		refusalsAtCut(t, rig, readers[1], token, cut, asks+"?include="+include, "include=mark")
 	}
 }
 
