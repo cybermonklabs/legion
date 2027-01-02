@@ -28,8 +28,7 @@ const checkScopeSeed = `
 		('d0000000-0000-4000-8000-000000000001', 'HIDDEN-1', 'HIDDEN', 'verification-md', 'verification.md', 'doc', 'verification', '{"kind":"user","id":"owner@example.com"}');
 	insert into artifact_versions (artifact_id, number, markdown) values ('d0000000-0000-4000-8000-000000000001', 1, 'One.');
 	insert into pull_request_heads (repo, number, head_sha, state, issue_key, base_ref, attribution_complete) values
-		('example/one', 7, repeat('a', 40), 'open', 'HIDDEN-1', 'main', true);
-	insert into pull_request_window_facts (repo, number, head_sha, cross_repository) values ('example/one', 7, repeat('a', 40), false)`
+		('example/one', 7, repeat('a', 40), 'open', 'HIDDEN-1', 'main', true)`
 
 // The writer is a role that every server of the tests has, with a login's rights on this database alone, but for EXECUTE
 // on the trigger functions: a trigger fires for a writer that may not execute its function. The policy that hides rows
@@ -80,19 +79,7 @@ func TestAWriteOwesTheChecksOfAnIssueItsWriterDoesNotSee(t *testing.T) {
 		},
 		{
 			function:  "check_scope_owe_applicability",
-			seed:      `update pull_request_heads set verified_head_repository = repo, verified_repository_head_sha = head_sha`,
-			statement: `update pull_request_window_facts set cross_repository = true where repo = 'example/one' and number = 7`,
-			want:      "HIDDEN-1",
-		},
-		{
-			function:  "check_scope_owe_applicability",
-			seed:      `delete from pull_request_window_facts`,
 			statement: `update pull_request_heads set verified_head_repository = 'stranger/one', verified_repository_head_sha = head_sha where repo = 'example/one' and number = 7`,
-			want:      "HIDDEN-1",
-		},
-		{
-			function:  "check_scope_owe_window_repository",
-			statement: mergeWindowOfOne,
 			want:      "HIDDEN-1",
 		},
 		{

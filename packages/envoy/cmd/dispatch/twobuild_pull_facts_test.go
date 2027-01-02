@@ -27,16 +27,6 @@ const pullFactsOnTheHeadRows = `
 		coalesce(left(closed_seen_head_sha, 4), 'no commit')), E'\n' order by number), '')
 	from pull_request_heads where repo = $1`
 
-const pullFactsApart = `
-	select coalesce(string_agg('#' || h.number, ', ' order by h.number), '')
-	from pull_request_heads h
-	left join merge_bot_pull_request_claims c on c.repo = h.repo and c.number = h.number
-	left join pull_request_window_facts f on f.repo = h.repo and f.number = h.number
-	where h.repo = $1 and ((h.named_issue_key, h.named_issue_head_sha, h.named_issue_event_at) is distinct from (c.body_issue_key, c.head_sha, c.updated_at)
-		or c.head_in_repo is distinct from (h.verified_head_repository = h.repo)
-		or f.cross_repository is distinct from (h.verified_head_repository <> h.repo)
-		or f.closed_head is distinct from h.closed_seen_head_sha)`
-
 type pullFactsRoll struct {
 	*twoBuilds
 	github    *pullFactsGitHub
@@ -212,18 +202,12 @@ func (r *pullFactsRoll) send(t *testing.T, action string, p sentPull) {
 
 func (r *pullFactsRoll) require(t *testing.T, when string, pulls ...string) {
 	t.Helper()
-	var rows, apart string
+	var rows string
 	if err := r.database.Pool.QueryRow(t.Context(), pullFactsOnTheHeadRows, windowOffRepo).Scan(&rows); err != nil {
 		t.Fatalf("once %s: read the head rows: %v", when, err)
 	}
 	if want := strings.Join(pulls, "\n"); rows != want {
 		t.Errorf("once %s, the head rows say\n%s\nwant\n%s", when, rows, want)
-	}
-	if err := r.database.Pool.QueryRow(t.Context(), pullFactsApart, windowOffRepo).Scan(&apart); err != nil {
-		t.Fatalf("once %s: compare the old places with the head rows: %v", when, err)
-	}
-	if apart != "" {
-		t.Errorf("once %s, the old places differ from the head rows of %s", when, apart)
 	}
 }
 

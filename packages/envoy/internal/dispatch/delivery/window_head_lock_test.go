@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const windowHeadTrigger = `alter table pull_request_window_facts disable trigger pull_request_window_facts_from_head`
-
 const storeWindowHead = `insert into pull_request_heads (repo, number, head_sha, base_ref, state) values ($1, $2, 'head-7', 'main', 'open')`
 
 func TestTheWindowWaitsForTheFirstWriteOfAHeadAlone(t *testing.T) {
@@ -40,9 +38,6 @@ func TestTheWindowWaitsForTheFirstWriteOfAHeadAlone(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, head stored before: %t", tc.name, stored), func(t *testing.T) {
 				t.Parallel()
 				pool, ctx := deliveryTestPool(t)
-				if _, err := pool.Exec(ctx, windowHeadTrigger); err != nil {
-					t.Fatal(err)
-				}
 				if stored {
 					if _, err := pool.Exec(ctx, storeWindowHead, repo, number); err != nil {
 						t.Fatal(err)

@@ -272,7 +272,6 @@ merge_bot_marks duty | the merge bot's place in each of its kinds of work on a r
 merge_bot_merges event | each merge that the merge bot made or tried
 merge_bot_outcome_claims duty | when the merge bot last worked out outcomes, in the older form | until its values are compared with merge_bot_marks, then INFRA-10022 deletes it | into merge_bot_marks
 merge_bot_outcomes judgement | how each pull request left GitHub's own merge queue: merged, out for its own failure, or out for another reason
-merge_bot_pull_request_claims observation | the issue that a pull request's body names, as the merge bot reads it | until no running release reads or writes it, then INFRA-10506 deletes it | into pull_request_heads
 merge_bot_queue_reads observation | each recent reading of GitHub's own merge queue, with its pull requests and groups
 merge_bot_run_causes judgement | why a CI run of a merge group failed, and which tests it names
 merge_bot_runner_event_failures duty | how often the merge bot's first runner failed on an event | until no running build names it, then INFRA-10507 deletes it

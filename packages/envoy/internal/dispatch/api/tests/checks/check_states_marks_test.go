@@ -118,6 +118,7 @@ var ciOnlyColumns = []struct{ column, value string }{
 	{"opened_at", `now()`},
 	{"head_before_sha", `'` + apitest.NewHeadCommit + `'`},
 	{"closed_seen_head_sha", `'` + apitest.HeadCommit + `'`},
+	{"named_issue_key", `'ACME-1'`},
 	{"named_issue_head_sha", `'` + apitest.HeadCommit + `'`},
 	{"named_issue_event_at", `now()`},
 }

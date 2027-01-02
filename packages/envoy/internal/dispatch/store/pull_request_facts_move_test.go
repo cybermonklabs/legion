@@ -14,6 +14,7 @@ import (
 const (
 	pullFactsMoveVersion   = 20270102050000
 	pullFactsSharedVersion = 20270102050012
+	pullFactsDropVersion   = 20270102070000
 )
 
 const (
@@ -181,7 +182,7 @@ func TestTheFactsOfAPullRequestMoveToItsRow(t *testing.T) {
 			}
 		}
 	}
-	migrateThrough(t, db, math.MaxInt)
+	migrateThrough(t, db, migrationBefore(t, pullFactsDropVersion))
 	for i, move := range moves {
 		for j, state := range states {
 			var got string
@@ -478,7 +479,7 @@ func TestBothBuildsShareTheFactsOfAPullRequest(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			share(pullOfTwoBuilds{T: t, db: openTestStore(t), number: 1})
+			share(pullOfTwoBuilds{T: t, db: openMigratedTestStore(t, migrationBefore(t, pullFactsDropVersion)), number: 1})
 		})
 	}
 }
@@ -504,7 +505,7 @@ func TestTheMoveTakesARowThatLeftItsFactsBehind(t *testing.T) {
 func TestAnInsertOfTheFactsHoldsTheLockOfTheirHead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	db := openTestStore(t)
+	db := openMigratedTestStore(t, migrationBefore(t, pullFactsDropVersion))
 	const queueInsert = `insert into pull_request_window_facts (repo, number, head_sha, queued) values ($1, $2, $3, true)`
 	for number, insert := range map[int]struct {
 		name, sql    string

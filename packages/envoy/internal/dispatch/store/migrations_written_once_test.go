@@ -107,6 +107,7 @@ var writtenAgain = map[string]string{
 	"function refuse_reclaim_of_run_report_key":                      "the first one refuses the keys of refused reports, beside a second trigger for accepted ones, and the later one refuses both from the table that holds both",
 	"function search_coverage_artifact_versions_refresh":             "the first one goes on writing the older counts once search upkeep has switched, and nothing reads those from then on",
 	"function search_document_text":                                  "the first one leaves part of an ask in the text that search indexes, and a stored item takes the later one when its text is next saved",
+	"function merge_bot_claim_candidates":                            "the later one reads the same issue from the row of the pull request, by an index that the release before builds in the background, and no row keeps what they answered",
 	"function merge_bot_claimed_issue":                               "the later one reads the same issue from the row of the pull request, which holds what the claims hold from its own file on",
 	"function pull_request_head_in_repo":                             "the later one reads the row of the pull request alone, and answers a fork only where the row knows it for the present commit and event, and no row keeps what they answered",
 	"function owe_workflow_task_readiness":                           "both owe the same rows, and the later one only reads fewer to find them",
