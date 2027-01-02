@@ -41,10 +41,10 @@ var WriteStep = routing.Declare(Operations, routing.Operation[StepInput, StepAns
 		"STEP_WRITER otherwise, or 403 ACTOR_SESSION_MISMATCH where the token proves another session). Before the "+
 		"airlock a bearer caller names its own session, so a caller whose credential proves no session and acts for no "+
 		"person, such as the shared token, can name the session of the issue's project's daemon. "+
-		stepAssigneeText+
+		StepAssigneeText+
 		"A broker token that proves the session of the issue's project's daemon writes only while it holds "+
 		"legion-status. "+
-		stepEventText+
+		StepEventText+
 		" Answers 200 the record as it stands after the write, "+
 		StepRecordText+
 		"; a body every field of which the record holds as sent answers the record and writes nothing. A value outside "+
@@ -75,7 +75,7 @@ var WriteStepExperiment = routing.Declare(Operations, routing.Operation[StepExpe
 		"ACTOR_SESSION_MISMATCH where an agent token without the scope person names a Legion daemon's session or another "+
 		"person's, and with 403 STEP_WRITER otherwise. A broker token that proves the session of the issue's project's "+
 		"daemon writes only while it holds legion-status. "+
-		stepEventText+
+		StepEventText+
 		" Answers 200 the record as it stands after the write, "+
 		StepRecordText+
 		"; a body every field of which the record holds as sent answers the record and writes nothing. A body naming "+
@@ -102,7 +102,7 @@ var WriteStepRating = routing.Declare(Operations, routing.Operation[StepRating, 
 		"whatever session it names, with 403 ACTOR_SESSION_MISMATCH where an agent token without the scope person "+
 		"names a Legion daemon's session or another person's, and with 403 STEP_WRITER otherwise. A broker token "+
 		"that proves the session of the issue's project's "+
-		"daemon writes only while it holds legion-status. "+stepEventText+" Answers 200 the record as it stands "+
+		"daemon writes only while it holds legion-status. "+StepEventText+" Answers 200 the record as it stands "+
 		"after the write, "+StepRecordText+"; a body every field of which the record holds as sent answers the "+
 		"record and writes nothing. A rating or reason outside its form, and a record that is not a retro's, "+
 		"are 400 STEP_INPUT naming the field, an id whose record is a run of another issue 409 "+
@@ -179,10 +179,10 @@ func StepCommitsText(nul string) string {
 		"ACTOR_SESSION_MISMATCH where the token proves another session). Before the airlock a bearer caller names its " +
 		"own session, so a caller whose credential proves no session and acts for no person, such as the shared token, " +
 		"can name the session of the issue's project's daemon. " +
-		stepAssigneeText +
+		StepAssigneeText +
 		"A broker token that proves the session of the issue's project's daemon writes only while it holds " +
 		"legion-status. " +
-		stepEventText +
+		StepEventText +
 		" Answers 200 the record as it stands after the write, " +
 		StepRecordText +
 		"; a body every field of which the record holds as sent answers the record and writes nothing. A commit outside " +
@@ -204,13 +204,13 @@ const StepMembersText = "rating and " +
 	"pull_request the pull request the run worked on, its repository as owner/name and its number, each null " +
 	"where the run holds none"
 
-const stepEventText = "A closed issue takes a write too, and a write that sets a field appends one step.recorded, " +
+const StepEventText = "A closed issue takes a write too, and a write that sets a field appends one step.recorded, " +
 	"carrying the record as this route answers it, but for attempt, which each read of the event counts for its own " +
 	"reader, and changed, the fields that write set; a write that sets no field appends none. The event is published on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded, " +
 	"with issue_key and project in the event: no issue owns it, so no issue event list holds it and the write never " +
 	"moves the issue's sequence. It is quiet and notifies nobody."
 
-const stepAssigneeText = "A credential that acts for a person, a sign-in, a personal agent token or a broker token " +
+const StepAssigneeText = "A credential that acts for a person, a sign-in, a personal agent token or a broker token " +
 	"that holds person, writes only a run of role acceptance and kind step, and only as the issue's assignee, on " +
 	"any issue, Legion's included: the run records that person as its maker, with the session the credential " +
 	"acted through, and the person writes only a run it made. Its id is a random (version 4) uuid, or its " +
