@@ -625,7 +625,6 @@ test.each([
 ] as const)(
   "$what says that it could not load where the read of the projects ends in $ends, until $how brings them",
   async ({ how, issues, params, says, status }) => {
-    await import("./IssuesTable");
     await inABrowser(() =>
       onFakeClock(async () => {
         const server = answerDoneReads({ failingProjects: status, issues });
@@ -633,11 +632,14 @@ test.each([
           before.setQueryData(projectsQuery().queryKey, [CORE])
         );
         const projects = () => client.getQueryState(projectsQuery().queryKey);
-        await tick(15_000);
         await onRealTurns(
-          () => screen.queryByRole("alert") !== null,
-          "Done says that it could not load"
+          () =>
+            client
+              .getQueriesData({ queryKey: doneIssuesKey("CORE") })
+              .some(([, answer]) => answer !== undefined),
+          "Done has answered"
         );
+        await tick(15_000);
         expect(projects()).toMatchObject({ fetchStatus: "idle", status: "error" });
         expect(screen.getByRole("alert")).toHaveTextContent("Could not load issues.");
         expect(screen.queryAllByRole("button", { name: "Retry loading issues" })).toHaveLength(
