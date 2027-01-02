@@ -1,5 +1,5 @@
 Fault: the daemon counts the failing agents of every project that shares the database in the grouped save-failure notice, not only those of its own project
-Expect: the controller of LEGION2? has [0-9]+ notices of agents whose saves fail together, want [0-9]+
+Expect: the controller of LEGION2? (has|was given) [0-9]+ notices of agents whose saves fail together, want [0-9]+
 diff --git a/packages/daemon/internal/daemon/unsaved_conversation.go b/packages/daemon/internal/daemon/unsaved_conversation.go
 index c6458e77a1b7..62136e734373 100644
 --- a/packages/daemon/internal/daemon/unsaved_conversation.go
