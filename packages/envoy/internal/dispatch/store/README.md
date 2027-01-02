@@ -1826,7 +1826,7 @@ The post comes before the attempt because a Stop of a session locks its posts fi
 
 - A write that takes several attempts locks them all first, and then writes each in a statement of its own.
   At the commit, each change of a column that a list of comments can show writes the issue's row of `comment_watermarks` (`comment_deliveries_watermark`), in an order that the order of the attempts does not decide.
-  So such a write also holds the lock of each issue, or it writes one attempt for each commit, as the renewal of claims does (`attempts.Renew`).
+  So a write that changes such columns of attempts of several issues also holds the lock of each issue, or it writes one attempt for each commit, as the renewal of claims does (`attempts.Renew`).
   A write of the `send_*` columns alone writes no such row.
 
 - The triggers that keep `delivery_intents` and `kept_delivery_expiries` right for a process of the build before run behind the lock of the attempt, and write their row after it.
