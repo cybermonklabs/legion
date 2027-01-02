@@ -400,7 +400,7 @@
     },
     "waits": {
       "must_not": "A call goes again before the wait that the service named, or without a step forward sooner than 5, 10, 20 and then 30 seconds. A `list` without any answer goes again sooner than 10, 20 and then 30 seconds. The `list` that ends the session for good is no such one.",
-      "has_to": "It goes again at the latest a quarter after that. After a new connection it goes once at once. After an answer the pauses begin at 5 seconds again, and after one to a `list` that the library cannot use at 5 or at 10. A named wait stands over a new connection, and one of 30 days is over after exactly one day. One that a `list` hears holds the sign-in that comes after it too. Only where an older try of that `list` hears it while the sign-in is owed already, it holds each repeat of that `list` alone. One that a page names is over once another mailbox has been the present one. One that only the mail part of a heartbeat names holds back no regular heartbeat, and not the first one of a new connection. After `bad_request` a call may go once at once on a new connection or wait for the regular heartbeat, and the pauses of a place that stays lower may begin anew or go on. Where a list goes for the rights alone and hears `changed`, a try without an answer may count for its pauses or not. One receipt may go before its own pause is over, once no more than 5 seconds are left before the end."
+      "has_to": "It goes again at the latest a quarter after that. After a new connection it goes once at once. After an answer the pauses begin at 5 seconds again, and after one to a `list` that the library cannot use at 5 or at 10. A named wait stands over a new connection, and one of 30 days is over after exactly one day. One that a `list` hears holds the sign-in that comes after it too. Only where an older try of that `list` hears it while the sign-in is owed already or has gone out, a library may let it hold the next try of the sign-in or not. One that a page names is over once another mailbox has been the present one. One that only the mail part of a heartbeat names holds back no regular heartbeat, and not the first one of a new connection. After `bad_request` a call may go once at once on a new connection or wait for the regular heartbeat, and the pauses of a place that stays lower may begin anew or go on. Where a list goes for the rights alone and hears `changed`, a try without an answer may count for its pauses or not. One receipt may go before its own pause is over, once no more than 5 seconds are left before the end."
     },
     "one at a time": {
       "must_not": "Two calls of `list`, `mail` or `receipt` are open together, or one goes in the wait of its own kind.",
@@ -918,7 +918,7 @@
       "why": "FO3: an answer that comes after its try was given up and cannot be read is no second failure",
       "steps": [
         { "at": 0, "do": "start" },
-        { "at": 2, "do": "slow", "within": 8, "for": 60 },
+        { "at": 2, "do": "slow", "within": 13, "for": 60 },
         { "at": 10, "do": "follow", "topic": "T3" },
         { "at": 20, "do": "store", "kinds": ["plain"] },
         { "at": 200, "do": "store", "kinds": ["plain"] }
@@ -2052,9 +2052,9 @@
         { "at": 4, "do": "follow", "topic": "T2" },
         { "at": 60, "do": "restore", "store": "lists", "to": "a", "identity": "unnoticed" },
         { "at": 60, "do": "restore", "store": "records", "to": "a", "identity": "same" },
-        { "at": 89.9, "do": "slow", "within": 7, "for": 0.08 },
+        { "at": 89.9, "do": "slow", "within": 14, "for": 0.08 },
         { "at": 89.95, "do": "follow", "topic": "T3" },
-        { "at": 95, "do": "away", "for": 45 }
+        { "at": 99.9, "do": "away", "for": 45 }
       ]
     },
     {
@@ -4441,6 +4441,31 @@
         { "at": 55, "do": "answers_late", "within": 34.9, "for": 1 },
         { "at": 55.5, "do": "follow", "topic": "T1" },
         { "at": 85, "do": "restore", "store": "log", "to": "none", "identity": "new" },
+        { "at": 300, "do": "store", "kinds": ["plain"], "topic": "T1" }
+      ]
+    },
+    {
+      "name": "a sign-in is owed, and then the newest try of a list hears of a wait",
+      "why": "rule 11: the sign-in has not gone out yet, and waits as long as its service has just asked for",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 89.5, "do": "list_waits", "within": 60, "for": 0.45 },
+        { "at": 89.5, "do": "answers_late", "within": 3, "for": 0.45 },
+        { "at": 89.6, "do": "follow", "topic": "T1" },
+        { "at": 89.8, "do": "restore", "store": "log", "to": "none", "identity": "new" },
+        { "at": 300, "do": "store", "kinds": ["plain"], "topic": "T1" }
+      ]
+    },
+    {
+      "name": "the connection breaks while a sign-in that replaced a list has no answer",
+      "why": "rule 13: over the new connection the sign-in goes at once, and its pauses begin anew",
+      "steps": [
+        { "at": 0, "do": "start" },
+        { "at": 81.9, "do": "away", "for": 8 },
+        { "at": 82, "do": "follow", "topic": "T1" },
+        { "at": 85, "do": "restore", "store": "log", "to": "none", "identity": "new" },
+        { "at": 92.9, "do": "away", "for": 19.1 },
+        { "at": 94, "do": "break" },
         { "at": 300, "do": "store", "kinds": ["plain"], "topic": "T1" }
       ]
     }

@@ -372,18 +372,25 @@ func TestFollows_FO21_AMalformedTryHasBroughtNothing(t *testing.T) {
 	r.brings("save l1:12 [d c], on c changed_elsewhere", "list remove c, on l1:12")
 }
 
-func TestFollows_FO14_TheWaitOfAReplacedCallHoldsTheNewOne(t *testing.T) {
+func TestFollows_FO14_TheWaitOfTheNewestCallHoldsTheSignInThatIsOwed(t *testing.T) {
 	t.Parallel()
-	r := signedInWith(t, topicC)
-	r.wishes(topicA, false)
-	r.brings("list add a, on l1:11")
-	replaced := r.f.call.number
-	r.beats("l1", 11, wantsNames)
-	r.now = r.now.Add(10 * time.Second)
-	r.brings("list start, on l1:11")
-	r.isRefusedOf(replaced, native.SessionCallRefusalUnavailable, 20*time.Second)
-	if after := r.waits(); after != 20*time.Second {
-		t.Fatalf("the sign-in goes again after %s, want 20s", after)
+	for owed, beats := range map[string]func(r *followRun){
+		"the service wants the names": func(r *followRun) { r.beats("l1", 11, wantsNames) },
+		"the log is another one":      func(r *followRun) { r.beats("l2", 5) },
+	} {
+		t.Run(owed, func(t *testing.T) {
+			t.Parallel()
+			r := signedInWith(t, topicC)
+			r.wishes(topicA, false)
+			r.brings("list add a, on l1:11")
+			beats(r)
+			r.now = r.now.Add(3 * time.Second)
+			r.brings()
+			r.isRefusedOf(r.f.call.number, native.SessionCallRefusalUnavailable, 30*time.Second)
+			if after := r.waits(); after != 30*time.Second {
+				t.Fatalf("the sign-in goes after %s, want 30s", after)
+			}
+		})
 	}
 }
 

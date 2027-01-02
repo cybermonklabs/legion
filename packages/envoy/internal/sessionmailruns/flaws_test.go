@@ -557,7 +557,7 @@ var flaws = []flaw{
 	{name: bringsBackWhatIsOff, statement: "save", says: "the host saves changes of the library for [later], want []", script: "a topic has to wait while the word that it is off waits"},
 	{name: silentBelowTheAnsweredPlace, statement: "handled", says: "no receipt names m", script: "another program confirms what is still open"},
 	{name: repairsInANamedWait, statement: "waits", says: "before its time", script: "the repair of a place has to wait", call: "receipt 3", fault: "answer_unavailable"},
-	{name: countsATryAsFailedTwice, statement: "wish", says: "no call carries change", script: "the first try of a list is answered after the sign-in is owed", call: "list 2", fault: "answer_unreadable"},
+	{name: countsATryAsFailedTwice, statement: "wish", says: "no call carries change", script: "the service is slow for a minute", call: "list 2", fault: "answer_unreadable"},
 	{name: looksForWhatIsGoneInOnePage, statement: "standstill", says: "the host hears that the mail stands still, and it has moved", script: "what is put off is hidden, and two pages pass it"},
 	{name: waitsForARefusalOfAnOldMailbox, statement: "standstill", says: "the host hears that the mail stands still, and it has moved", script: "a refusal goes away with its mailbox"},
 	{name: waitsForANotNowAfterARecovery, statement: "read", says: "no read goes out, though the sign-in of a recovery is stored", script: "a recovery meets a copy that is put off"},

@@ -696,7 +696,7 @@ func (f *follows) answered(number uint64, a *native.SessionCallAnswer[native.Ses
 			f.tries = others
 		}
 		return
-	case f.sent.stale:
+	case f.sent.stale && !(isNewest && a.Refusal.Code == native.SessionCallRefusalUnavailable):
 		return
 	case a.Refusal == nil:
 		f.answers++

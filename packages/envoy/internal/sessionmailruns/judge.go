@@ -502,7 +502,7 @@ func (w *world) judgeUp() {
 			p.free = true
 		}
 		if key != native.SessionCallVerbList || w.changedRow == 0 && w.context == w.rights {
-			p.tries, p.least, p.goes = 0, 0, 0
+			p.tries, p.before, p.least, p.goes = 0, 0, 0, 0
 		} else if w.changedRow < 2 {
 			p.least = 0
 		}

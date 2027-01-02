@@ -8,7 +8,11 @@ import (
 // Times are the periods and limits of a session. A zero field has its value of DefaultTimes.
 //
 // Repeat is the wait before a call without an answer goes again. It doubles, and RepeatMost is the longest one, the
-// random part of up to a quarter included; for a call about the session's own mail that part comes on top. PauseLeast is the shortest wait after an answer that names one.
+// random part of up to a quarter included; for a call about the session's own mail that part comes on top.
+// RepeatList stands in its place for a list that no answer has come to, but not for the one that ends the session. It
+// is longer than the 9 seconds for which the read service works on a call, so that the service does no list twice.
+// PauseLeast is the shortest wait after an answer that names one.
+//
 // ClaimMost is the longest wait between two claims of the session's own accord, before a random part of up to a
 // quarter, and ClaimQuiet how long after the last one the next goes at once. ClaimLate is how long a claim can still
 // be on its way, and a heartbeat's time. LookAgain is how old the last answered look at a role that the host no
