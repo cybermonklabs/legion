@@ -36,7 +36,15 @@ export async function openDetailsDrawer(page: Page): Promise<Locator> {
     page.getByTestId("issue-details-control"),
     "the head draws no Details control"
   ).toBeVisible();
-  if (!(await details.isVisible())) await page.keyboard.press("Shift+M");
+  if (!(await details.isVisible())) {
+    await page.evaluate(() => {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active.matches("textarea, input, [contenteditable]")) {
+        active.blur();
+      }
+    });
+    await page.keyboard.press("Shift+M");
+  }
   await expect(details, "Details is not open").toBeVisible();
   return details;
 }
