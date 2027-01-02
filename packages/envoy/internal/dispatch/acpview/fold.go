@@ -774,6 +774,7 @@ func (f *fold) subagentUpdate(l line) {
 	switch state.State {
 	case "":
 	case "running":
+		kid.reported = kid.reported && !kid.ended()
 		kid.set("running", l.at)
 	case "idle":
 		kid.set(map[string]string{"end_turn": "completed", "cancelled": "incomplete"}[state.StopReason], l.at)
@@ -854,8 +855,9 @@ func (f *fold) subagents(number int64) {
 	for _, kid := range kept {
 		shown := subagentRow{
 			ID: kid.id, Title: cmp.Or(kid.title, capText(kid.id, contracts.AgentStreamWorkTextChars)), State: kid.state,
-			Agent: kid.agent, Activity: kid.activity, ToolCount: kid.tools, ToolCallID: kid.call,
-			StartedAt: kid.startedAt, EndedAt: kid.endedAt,
+			Agent: kid.agent, Activity: kid.activity, ToolCount: kid.tools,
+			ToolCallID: capText(kid.call, contracts.AgentStreamWorkTextChars),
+			StartedAt:  kid.startedAt, EndedAt: kid.endedAt,
 		}
 		if kid.own {
 			shown.TranscriptCursor = place{log: f.log.name, picture: noPicture, session: kid.id}.cursor()

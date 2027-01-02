@@ -609,6 +609,23 @@ func TestASubagentOfOhMyPiIsTitledByItsTaskAndCountsItsTools(t *testing.T) {
 	shows("another tool's word of the end", "Sleep for 8 s | completed | 2 | c1 | <nil>")
 }
 
+// The page refuses a list of subagents in which one text is longer than its limit.
+func TestTheRowOfASubagentKeepsToTheLimitOfThePage(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	long := strings.Repeat("x", 2*contracts.AgentStreamWorkTextChars)
+	l.say(programSession, turnStarted("t1"),
+		`{"sessionUpdate":"tool_call","toolCallId":"`+long+`","name":"task","title":"One subagent","status":"pending","rawInput":{}}`,
+		`{"sessionUpdate":"tool_call_update","toolCallId":"`+long+`","status":"in_progress","rawOutput":{"content":[{"type":"text","text":"Spawned"}],"details":{"progress":[{"id":"Echo","agent":"task","assignment":"`+long+`","status":"running","toolCount":1,"currentTool":"`+long+`"}]}}}`)
+	v := watch(t, newSource(t, l, agentstream.NewMemory()))
+	kid := newScreen(t).apply(v.replay().Frames).state["subagents"]["subagents"].([]any)[0].(map[string]any)
+	for _, field := range []string{"title", "toolCallId", "activity"} {
+		if text, _ := kid[field].(string); text == "" || len(text) > contracts.AgentStreamWorkTextChars+len(contracts.AgentStreamTruncationSuffix) {
+			t.Errorf("the %s of the subagent has %d characters, want 1 to %d and the mark of a cut", field, len(text), contracts.AgentStreamWorkTextChars)
+		}
+	}
+}
+
 func TestASubagentWithItsOwnLinesKeepsTheToolsThatItsTaskCallCounts(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
@@ -647,6 +664,11 @@ assistant
 		task(`"status":"running","toolCount":2,"currentTool":"bash"`))
 	want := "1 | Say a word | completed | 2 | c1 | <nil>"
 	v.waitFor(want, main, func() bool { return row() == want })
+
+	l.say(programSession, `{"sessionUpdate":"subagent_update","sessionId":"Echo","state":{"state":"running"},"_meta":{"omp":{"toolCallId":"c1","toolCount":0}}}`)
+	l.say("Echo", `{"sessionUpdate":"tool_call","toolCallId":"k2","name":"bash","title":"echo it again","status":"pending","rawInput":{"command":"echo it again"}}`)
+	again := "1 | Say a word | running | 0 | c1 | echo it again"
+	v.waitFor(again, main, func() bool { return row() == again })
 
 	l.say(programSession, `{"sessionUpdate":"subagent_update","sessionId":"Echo.Deep","title":"Say it again","description":"task","state":{"state":"running"},"_meta":{"omp":{"toolCallId":"k2","toolCount":3}}}`)
 	l.say("Echo.Deep", `{"sessionUpdate":"tool_call","toolCallId":"d1","name":"read","title":"notes.md","status":"pending","rawInput":{"path":"notes.md"}}`)

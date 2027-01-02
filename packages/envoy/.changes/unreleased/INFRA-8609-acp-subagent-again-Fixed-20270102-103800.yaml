@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Dispatch's live view of an agent that answers over ACP names the running tool of an Oh My Pi subagent that works again after its end.
+  A very long tool name or call ID no longer stops the list of subagents from changing.
+time: 2027-01-02T10:38:00Z
+custom:
+  Issue: INFRA-8609

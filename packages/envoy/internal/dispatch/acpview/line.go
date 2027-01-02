@@ -232,11 +232,11 @@ type taskProgress struct {
 }
 
 func (p taskProgress) activity() string {
-	doing, _, _ := strings.Cut(strings.TrimSpace(cmp.Or(p.CurrentToolIntent, p.CurrentToolArgs)), "\n")
-	if p.CurrentTool == "" || doing == "" {
-		return p.CurrentTool
+	shown := p.CurrentTool
+	if doing, _, _ := strings.Cut(strings.TrimSpace(cmp.Or(p.CurrentToolIntent, p.CurrentToolArgs)), "\n"); shown != "" && doing != "" {
+		shown += ": " + doing
 	}
-	return capText(p.CurrentTool+": "+doing, contracts.AgentStreamWorkTextChars)
+	return capText(shown, contracts.AgentStreamWorkTextChars)
 }
 
 func readToolOutput(u update, ended bool) (output toolOutput, words string) {
