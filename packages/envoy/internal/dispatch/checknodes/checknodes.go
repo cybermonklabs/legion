@@ -490,11 +490,18 @@ func FilterOf(nodes []Node) Filter {
 }
 
 // ResultsSQL is the condition, on the check_results row table, that a result counts for one of the
-// filter's nodes, taking its three arguments at $n, $n+1 and $n+2 (Args).
-func ResultsSQL(table string, n int) string {
-	return fmt.Sprintf(`((%[1]s.check_artifact_id is null and %[1]s.check_block_id = any($%[2]d::text[]))
-		or (%[1]s.check_artifact_id, %[1]s.check_block_id) in (select * from unnest($%[3]d::uuid[], $%[4]d::text[])))`,
-		table, n, n+1, n+2)
+// filter's nodes, and the arguments it takes from $n on: each node's own results by its address, and
+// those of the blocks moved to the nodes, where any were. Each arm names the columns of the index
+// check_results_check, so a read finds these results by it, however many the table holds.
+func (f Filter) ResultsSQL(table string, n int) (string, []any) {
+	own := fmt.Sprintf(`%[1]s.check_artifact_id is null and %[1]s.check_block_id = any($%[2]d::text[])`, table, n)
+	if len(f.blocks) == 0 {
+		return "(" + own + ")", []any{f.addresses}
+	}
+	moved := fmt.Sprintf(`%[1]s.check_artifact_id = any($%[2]d::uuid[]) and %[1]s.check_block_id = any($%[3]d::text[])
+		and (%[1]s.check_artifact_id, %[1]s.check_block_id) in (select * from unnest($%[2]d::uuid[], $%[3]d::text[]))`,
+		table, n+1, n+2)
+	return "(" + own + " or " + moved + ")", []any{f.addresses, f.artifacts, f.blocks}
 }
 
 // Empty reports whether the filter names no node, so no result counts for one.
@@ -505,9 +512,6 @@ func (f Filter) Empty() bool { return len(f.addresses) == 0 }
 func DocumentIs(column, param string) string {
 	return fmt.Sprintf(`(%[1]s = nullif(%[2]s, '')::uuid or %[2]s = '' and %[1]s is null)`, column, param)
 }
-
-// Args are the three arguments ResultsSQL names.
-func (f Filter) Args() []any { return []any{f.addresses, f.artifacts, f.blocks} }
 
 // Owner is the address of the node a result of the document artifactID's block blockID counts for,
 // and false where it counts for none of the filter's nodes.

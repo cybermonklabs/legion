@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"net/http"
 
@@ -37,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -524,6 +526,15 @@ func (s *Server) recordResultUnderOwnerLocks(
 		return recordedCheckResult{}, err
 	}
 	defer tx.Rollback(ctx)
+	if check.IssueKey != issueKey {
+		ancestors, err := refs.IssueAncestors(ctx, tx, issueKey)
+		if err != nil {
+			return recordedCheckResult{}, err
+		}
+		if !slices.Contains(ancestors, check.IssueKey) {
+			return recordedCheckResult{}, unknownCheck(input.Check)
+		}
+	}
 	recordingOpen, checkOpen, err := IssuesOpenForResult(ctx, tx, issueKey, check.IssueKey)
 	if err != nil {
 		return recordedCheckResult{}, err

@@ -24,7 +24,8 @@ func loadCheckResultRetractions(
 ) (map[string]model.CheckResultRetracted, error) {
 	where, args := `result.check_artifact_id = nullif($1, '')::uuid`, []any{artifactID}
 	if !nodes.Empty() {
-		where, args = where+` or `+checknodes.ResultsSQL("result", 2), append(args, nodes.Args()...)
+		counted, values := nodes.ResultsSQL("result", 2)
+		where, args = where+` or `+counted, append(args, values...)
 	}
 	rows, err := q.Query(ctx, `
 		select retraction.result_id, retraction.reason, retraction.actor, retraction.created_at
