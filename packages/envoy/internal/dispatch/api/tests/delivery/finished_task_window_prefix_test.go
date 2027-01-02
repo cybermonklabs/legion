@@ -19,6 +19,42 @@ import (
 
 const finishedWindowStepsPerTask = 4
 
+const (
+	deepWindowProject               = "DEEP"
+	deepWindowIssues                = 1000
+	deepWindowTasksPerIssue         = 20
+	deepWindowOtherProjects         = 32
+	deepWindowOtherIssuesPerProject = 25
+)
+
+var deepFinishedWindowHistory = storetest.Filled{
+	Key:  "DEEP's 1000 finished issues and 25 of each of 32 other projects, 20 tasks of 4 steps each (TestFinishedTaskWindowStopsAfterEnoughPositionalTasks)",
+	Fill: fillDeepFinishedWindowHistory,
+}
+
+func fillDeepFinishedWindowHistory(ctx context.Context, database *store.Store) error {
+	q := database.Pool
+	closed := time.Now().Add(-24 * time.Hour)
+	deep := []string{deepWindowProject}
+	if err := insertFinishedWindowProjects(ctx, q, deep); err != nil {
+		return err
+	}
+	if err := insertFinishedWindowPositionalHistory(ctx, q, deep, 1, deepWindowIssues, deepWindowTasksPerIssue, closed); err != nil {
+		return err
+	}
+	others := make([]string, deepWindowOtherProjects)
+	for i := range others {
+		others[i] = fmt.Sprintf("OTHER%d", i+1)
+	}
+	if err := insertFinishedWindowProjects(ctx, q, others); err != nil {
+		return err
+	}
+	if err := insertFinishedWindowPositionalHistory(ctx, q, others, 1, deepWindowOtherIssuesPerProject, deepWindowTasksPerIssue, closed); err != nil {
+		return err
+	}
+	return finishedWindowPrefix(ctx, q, `analyze issues; analyze workflow_step_order; analyze workflow_nodes`)
+}
+
 func TestFinishedTaskWindowIncludesAllTasksFromOversizedIssue(t *testing.T) {
 	const largeIssueTasks = 60
 	q := storetest.Open(t).Pool
@@ -57,27 +93,18 @@ func TestFinishedTaskWindowIncludesAllTasksFromOversizedIssue(t *testing.T) {
 
 func TestFinishedTaskWindowStopsAfterEnoughPositionalTasks(t *testing.T) {
 	const (
-		project               = "DEEP"
-		issueCount            = 1000
-		tasksPerIssue         = 20
+		project               = deepWindowProject
+		issueCount            = deepWindowIssues
+		tasksPerIssue         = deepWindowTasksPerIssue
 		stepsPerIssue         = tasksPerIssue * finishedWindowStepsPerTask
-		otherProjectCount     = 32
-		otherIssuesPerProject = 25
+		otherProjectCount     = deepWindowOtherProjects
+		otherIssuesPerProject = deepWindowOtherIssuesPerProject
 		maxScanLoops          = 50
 		maxPositionalRows     = maxScanLoops * stepsPerIssue
 		maxBuffersPerLookup   = 128
 	)
-	q := storetest.Open(t).Pool
+	q := storetest.OpenFilled(t, deepFinishedWindowHistory).Pool
 	asOf := time.Now()
-	seedFinishedWindowProjects(t, q, []string{project})
-	seedFinishedWindowPositionalHistory(t, q, []string{project}, 1, issueCount, tasksPerIssue, asOf.Add(-24*time.Hour))
-
-	otherProjects := make([]string, otherProjectCount)
-	for i := range otherProjects {
-		otherProjects[i] = fmt.Sprintf("OTHER%d", i+1)
-	}
-	seedFinishedWindowProjects(t, q, otherProjects)
-	seedFinishedWindowPositionalHistory(t, q, otherProjects, 1, otherIssuesPerProject, tasksPerIssue, asOf.Add(-24*time.Hour))
 	execFinishedWindowPrefix(t, q, `analyze issues; analyze workflow_step_order; analyze workflow_nodes`)
 
 	var targetIssues, targetRows, otherProjectsWithRows, otherRows int
@@ -252,7 +279,13 @@ func TestFinishedTaskWindowBoundsNativeLookups(t *testing.T) {
 
 func seedFinishedWindowIssues(t *testing.T, q *store.Pool, projects []string, first, last int, newestClose time.Time) {
 	t.Helper()
-	execFinishedWindowPrefix(t, q, `insert into issues (key, project_key, number, title, status, closed_at, created_at, rank, created_by)
+	if err := insertFinishedWindowIssues(t.Context(), q, projects, first, last, newestClose); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func insertFinishedWindowIssues(ctx context.Context, q *store.Pool, projects []string, first, last int, newestClose time.Time) error {
+	return finishedWindowPrefix(ctx, q, `insert into issues (key, project_key, number, title, status, closed_at, created_at, rank, created_by)
 		select p.key || '-' || n, p.key, n, 'Finished', 'done', closed_at, closed_at - interval '2 days', 'Z' || n,
 			'{"kind":"user","id":"alice"}'
 		from projects p cross join generate_series($2::int, $3::int) n
@@ -262,14 +295,28 @@ func seedFinishedWindowIssues(t *testing.T, q *store.Pool, projects []string, fi
 
 func seedFinishedWindowProjects(t *testing.T, q *store.Pool, projects []string) {
 	t.Helper()
-	execFinishedWindowPrefix(t, q, `insert into projects (key, name, visibility, default_assignee)
+	if err := insertFinishedWindowProjects(t.Context(), q, projects); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func insertFinishedWindowProjects(ctx context.Context, q *store.Pool, projects []string) error {
+	return finishedWindowPrefix(ctx, q, `insert into projects (key, name, visibility, default_assignee)
 		select key, key, 'public', 'alice' from unnest($1::text[]) p(key)`, projects)
 }
 
 func seedFinishedWindowPositionalHistory(t *testing.T, q *store.Pool, projects []string, first, last, tasks int, newestClose time.Time) {
 	t.Helper()
-	seedFinishedWindowIssues(t, q, projects, first, last, newestClose)
-	execFinishedWindowPrefix(t, q, `insert into workflow_nodes (kind, id, supertag, state, visibility, attributes, made_at, made_by, source_event)
+	if err := insertFinishedWindowPositionalHistory(t.Context(), q, projects, first, last, tasks, newestClose); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func insertFinishedWindowPositionalHistory(ctx context.Context, q *store.Pool, projects []string, first, last, tasks int, newestClose time.Time) error {
+	if err := insertFinishedWindowIssues(ctx, q, projects, first, last, newestClose); err != nil {
+		return err
+	}
+	if err := finishedWindowPrefix(ctx, q, `insert into workflow_nodes (kind, id, supertag, state, visibility, attributes, made_at, made_by, source_event)
 		select 'step', gen_random_uuid()::text, 'step', 'live', 'project',
 			jsonb_build_object('issue', i.key, 'generation', 1, 'task', 't' || lpad(k::text, 3, '0'), 'kind', 'step', 'step', v,
 				'role', case when v % 2 = 1 then 'implementer' else 'tester' end,
@@ -277,9 +324,13 @@ func seedFinishedWindowPositionalHistory(t *testing.T, q *store.Pool, projects [
 				'ended_at', i.closed_at - (11 - v) * interval '1 hour', 'result', 'passed'),
 			i.closed_at, jsonb_build_object('kind', 'session', 'id', 'legion-daemon:' || i.project_key), 0
 		from issues i cross join generate_series(1, $4::int) k cross join generate_series(1, $5::int) v
-		where i.project_key = any($1::text[]) and i.number between $2 and $3`, projects, first, last, tasks, finishedWindowStepsPerTask)
-	execFinishedWindowPrefix(t, q, `analyze workflow_nodes`)
-	execFinishedWindowPrefix(t, q, `insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		where i.project_key = any($1::text[]) and i.number between $2 and $3`, projects, first, last, tasks, finishedWindowStepsPerTask); err != nil {
+		return err
+	}
+	if err := finishedWindowPrefix(ctx, q, `analyze workflow_nodes`); err != nil {
+		return err
+	}
+	return finishedWindowPrefix(ctx, q, `insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		select n.kind, n.id, 'part_of', 'issue', i.key, n.made_at, n.made_by, 0
 		from workflow_nodes n join issues i on i.key = n.attributes->>'issue'
 		where n.kind = 'step' and i.project_key = any($1::text[]) and i.number between $2 and $3`, projects, first, last)
@@ -287,7 +338,12 @@ func seedFinishedWindowPositionalHistory(t *testing.T, q *store.Pool, projects [
 
 func execFinishedWindowPrefix(t *testing.T, q *store.Pool, sql string, args ...any) {
 	t.Helper()
-	ctx := t.Context()
+	if err := finishedWindowPrefix(t.Context(), q, sql, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func finishedWindowPrefix(ctx context.Context, q *store.Pool, sql string, args ...any) error {
 	if err := pgx.BeginFunc(ctx, q, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `set local statement_timeout = 0; set local enable_seqscan = off`); err != nil {
 			return err
@@ -295,6 +351,7 @@ func execFinishedWindowPrefix(t *testing.T, q *store.Pool, sql string, args ...a
 		_, err := tx.Exec(ctx, sql, args...)
 		return err
 	}); err != nil {
-		t.Fatalf("%v\n%s", err, sql)
+		return fmt.Errorf("%w\n%s", err, sql)
 	}
+	return nil
 }
