@@ -30,7 +30,7 @@ func (route ApiRoute) CalledAddress() (method, pattern string) {
 // at one of them gets its first answer at the other. A route that shares the keys of another address
 // (SharedKeysOf) gives that one.
 func (route ApiRoute) KeyedAddress() (method, pattern string) {
-	if method, pattern, shared := strings.Cut(route.SharedKeysOf, " "); shared {
+	if method, pattern, shared := strings.Cut(route.SharedKeysOf, "\t"); shared {
 		return method, pattern
 	}
 	if route.AtSecondAddress() {
