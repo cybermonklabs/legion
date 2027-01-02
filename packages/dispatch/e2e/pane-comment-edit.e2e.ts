@@ -82,7 +82,9 @@ async function actLine(
         return box.left >= 0 && box.right <= innerWidth && seen !== null && button.contains(seen);
       }),
       lines: centres.size,
-      names: buttons.map((button) => button.textContent?.trim() ?? ""),
+      names: buttons.map(
+        (button) => button.getAttribute("aria-label") ?? button.textContent?.trim() ?? ""
+      ),
     };
   });
 }
