@@ -146,6 +146,7 @@ func (startup *startupState) startStoreLoops() {
 	}
 	startup.startVersionPass()
 	startup.startGraphCopy()
+	startup.startVersionFold()
 	runner.startJob(jobVersionWords, func() { search.RunVersionWords(ctx, database, wakes.versionWords) })
 	runner.startJob(jobHNSWFreeze, func() {
 		(&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,

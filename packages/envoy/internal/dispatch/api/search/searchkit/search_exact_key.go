@@ -22,7 +22,7 @@ var searchKeyProjectReadableSQL = `select exists (select from public.projects p
 	where p.key = any($1::text[]) and ` + access.ProjectClause("p.key", "$2") + `)`
 
 func searchAsOfIssueKeyQuery(versions store.TextVersions) string {
-	return searchQOpener(9, false) + "text_versions as not materialized " + versions.SQL() + `,
+	return searchQOpener(9, false) + "text_versions as not materialized " + versions.SQLForQuery(searchAsOfWordsRead) + `,
 text_matched as (
   select ''::text as kind, ''::text as id, 0::real as r where false
 ),

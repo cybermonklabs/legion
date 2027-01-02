@@ -48,6 +48,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		{checkInEventsMigration, RowSecurityCheckInEventsSQL, RowSecurityCheckInEventsDownSQL},
 		{"20270101125500_insert_pass", RowSecurityInsertPassSQL, RowSecurityInsertPassDownSQL},
 		{milestoneEventsMigration, RowSecurityMilestoneEventsSQL, RowSecurityMilestoneEventsDownSQL},
+		{foldedWordsKeysMigration, RowSecurityFoldedWordsKeysSQL, RowSecurityFoldedWordsKeysDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up
@@ -61,21 +62,22 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 			matchContentMigration(t, "migrations/"+stage.name+"."+direction+".sql", sql)
 		}
 	}
-	matchCheckInRowSecurity(t)
+	matchTableProtection(t, checkInTableMigration, checkInRowSecurityStart, checkInRowSecuritySQL, checkInKeyFillDone)
+	matchTableProtection(t, foldedWordsTableMigration, foldedWordsRowSecurityStart, foldedWordsRowSecuritySQL, foldedWordsKeyFillDone)
 }
 
-func matchCheckInRowSecurity(t *testing.T) {
+func matchTableProtection(t *testing.T, migration, start string, render func() (string, error), end string) {
 	t.Helper()
-	const path = "migrations/" + checkInTableMigration + ".up.sql"
-	written, _, found := strings.Cut(heldMigration(t, path), checkInRowSecurityStart)
+	path := "migrations/" + migration + ".up.sql"
+	written, _, found := strings.Cut(heldMigration(t, path), start)
 	if !found {
 		t.Fatalf("%s has no start of its generated project protection", path)
 	}
-	protection, err := checkInRowSecuritySQL()
+	protection, err := render()
 	if err != nil {
 		t.Fatal(err)
 	}
-	matchContentMigration(t, path, written+checkInRowSecurityStart+protection+checkInKeyFillDone)
+	matchContentMigration(t, path, written+start+protection+end)
 }
 
 func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {

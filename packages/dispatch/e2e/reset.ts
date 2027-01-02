@@ -102,6 +102,8 @@ const tables = [
   "doc_room_state",
   "artifact_versions",
   "artifact_version_forms",
+  "artifact_version_sections",
+  "artifact_version_folds",
   "artifact_version_pass_owed",
   "artifacts",
   "issue_external_links",

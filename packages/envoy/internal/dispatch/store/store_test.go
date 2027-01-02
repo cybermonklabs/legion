@@ -211,6 +211,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"artifacts",
 		"artifact_versions",
 		"artifact_version_forms",
+		"artifact_version_sections",
+		"artifact_version_folds",
 		"doc_updates",
 		"doc_snapshots",
 		"doc_checkpoints",

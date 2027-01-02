@@ -169,6 +169,7 @@ var RowSecurityClasses = RowSecurityList{
 	"artifact_reviews":               {Class: RowSecurityOwned, Unfound: heldByForeignKey, Parents: from{projectDocumentOf("artifact_id")}, Owner: actorOwner("actor"), Writer: true, WriterActor: "t.actor"},
 	"artifact_version_counts":        {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"artifact_version_forms":         {Class: RowSecurityOwned, Parents: from{lateOf(requiredRowOf("artifact_versions", `p.id = t.version_id`, "true"))}, Unkeyed: true, MeetsInOneRow: "a deadlock with the fill of the task run starts is accepted: the loser's whole transaction rolls back, the fill runs its batch again, and a document's move that lost can be sent again"},
+	"artifact_version_sections":      {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Surface: "content", Activated: true},
 	"artifact_versions":              {Class: RowSecurityOwned, Unfound: heldByForeignKey, Parents: from{projectDocumentOf("artifact_id")}, Owner: `(select 'session:' || file.session_id from public.artifacts file where file.id = t.artifact_id)`, Writer: true, WriterActor: "t.authors -> -1", KeyOrder: []string{"id"}, LockOrder: 200},
 	"artifacts":                      {Class: RowSecurityOwned, NarrowInsert: true, Unfound: "its versions are its own, and a foreign key holds its project", Key: "subject_project", Parents: from{rowOf("projects", `p.key = t.project_key`), lateRowOf("artifact_versions", `t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id)`)}, Owner: `'session:' || t.session_id`, Writer: true, WriterActor: "t.created_by", KeyOrder: []string{"id"}, LockOrder: 300},
 	"ask_block_state":                {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Unkeyed: true},
@@ -319,6 +320,7 @@ var RowSecurityClasses = RowSecurityList{
 
 	"access_losses":                        {Class: RowSecurityServer, Holds: "a person and a project that they no longer see, for the secrets broker", Requests: true},
 	"agent_tokens":                         {Class: RowSecurityServer, Holds: "the projects that a token is held to", Requests: true},
+	"artifact_version_folds":               {Class: RowSecurityServer, Holds: "a document, and how far the folding of its versions' search words has come"},
 	"artifact_version_pass_owed":           {Class: RowSecurityServer, Holds: "a document whose versions a worker owes a repack", Requests: true, Surface: "content"},
 	"artifact_version_pass_sweep":          {Class: RowSecurityServer, Holds: "the document that the version pass's sweep reached, with its progress and remaining row count", Surface: "content"},
 	"question_document_removals":           {Class: RowSecurityServer, Holds: "actual removed artifact identities and their removal transactions", Surface: "content", Activated: true},

@@ -126,8 +126,19 @@ func (p TextVersionParts) Whole() string {
 // a request carried. Its tables are named with their schema, so a common table expression of the
 // statement that joins it cannot stand in for them.
 func (v TextVersions) SQL() string {
+	return v.relation(versions.SearchOf("a"))
+}
+
+// SQLForQuery is SQL for a statement that only matches search against one query and ranks by it. Of an issue version whose
+// spec version is folded, search holds the whole head and of the spec the query's words alone (versions.WordsForQuery), at
+// the places they have in the whole vector.
+func (v TextVersions) SQLForQuery(query versions.Query) string {
+	return v.relation(versions.WordsForQuery("a", query))
+}
+
+func (v TextVersions) relation(specWords string) string {
 	cut := "'" + textVersionsTime(v.Cut) + "'::timestamptz"
-	whole := TextVersionPartsOf("v.search", `(select `+versions.SearchOf("a")+` from public.artifact_versions a
+	whole := TextVersionPartsOf("v.search", `(select `+specWords+` from public.artifact_versions a
                                             where a.artifact_id = v.spec_artifact_id and a.number = v.spec_version)`).Whole()
 	replaced, holds := " and v.spec_version is not null and v.ended_at < 'infinity'", "v.ended_at > "+cut
 	if v.EndsMissing {

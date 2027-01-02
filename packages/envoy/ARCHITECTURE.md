@@ -2601,6 +2601,35 @@ The six share one module, which pins their dependency versions, and one image; t
   A direct read of `artifact_versions.markdown` silently returns null for a delta, so Go readers of version text call `versions.Text` or `versions.TextOf` (`internal/dispatch/versions`), and SQL readers call `public.artifact_version_text`.
   That SQL function refuses a rebuilt text whose SHA-256 is not the stored one.
 
+- The search words of old versions stand in sections (`artifact_version_sections`), and `artifact_versions.search` of such a version holds only a marker.
+  So Go readers of a version's words call `versions.SearchOf`, SQL readers call `public.artifact_version_search`, and `checks/graph-kinds` lists each read of the column itself with its reason.
+  A statement that matches or ranks by one query uses `versions.SearchForQuery`, which reads only the query's words: a search at a past time would otherwise join a whole list for each document.
+  Where the words are only a part of what is matched, as the spec of an issue is, it uses `versions.WordsForQuery`, because the other words may stand in the rest.
+
+- A reader gets the words of a folded version through the version's row and the rows of its section, so row security has to let the same people read both.
+  A section has the keys of its document, and only documents of a project are folded: there each version has the document's keys too.
+  In a document that a session owns, each version has the keys of its writer's project, so `versions.Fold` leaves it alone.
+
+- `select public.artifact_version_unfold(<document id>, <first version of the section>)` gives the versions of a section their own words back and deletes the section.
+  Where the section is not whole, it makes the words from the texts at once.
+  It leaves no version waiting for its words: an issue version whose spec waits matches no phrase of it until the words are made (`store.TextVersions.SQL`).
+  Whoever replaces the text of an old version because nobody may read the old text has to run it too, or the section keeps the old words.
+
+- `public.artifact_version_search` has to stay one expression with no sub-select and no setting, or PostgreSQL calls it for each version instead of putting it in place, also for the versions that are not folded.
+  Its signature stays too, because a server of an earlier release calls it over versions that are already folded.
+
+- A row of a section is found by its first word: the words of a section are in byte order, and a word stands in the last row whose `word` is not after it.
+  So no word is ever split over two rows.
+  The first row's `word` is the empty string, and each row names the `word` of the next one in `ends`, so a read sees that a row is missing and raises `XX001`.
+  A read that took no row for "the version does not hold the word" would leave versions out of a search without a sign.
+  In `versions.WordsForQuery` and `versions.SearchForQuery` that check has to run before a word without places is dropped, and the `offset 0` keeps PostgreSQL from turning the two around.
+
+- The version fold (`versions.Fold`) never folds the newest version that has its words, also where a newer one still waits for its own.
+  The words of that version are the newest that the document has, and what copies them to the search of the present reads the column itself (`store.FillVersionWords`).
+
+- PostgreSQL gives each place past 16,383 the number 16,383, so in a long text one place can hold thousands of words.
+  The cutter cuts that place by its words, because one piece of it would be stored anew with each edit.
+
 - A table derived from other rows is kept in one of two ways.
   Row or statement triggers on the rows it derives from write it in the writing transaction.
   Otherwise it is kept from a change source that already carries each change - an owed table its writers' triggers fill in their own transactions, a NOTIFY, a cursor - by a loop that source wakes, which also runs a pass at boot and after each LISTEN of the process's listener hub, since Postgres replays no notification sent while nothing listened.

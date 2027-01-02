@@ -7,7 +7,7 @@ import (
 
 // versionTextReadFunctions are the functions the version-form migrations create or replace that a
 // read statement calls; the trigger functions they replace are left out.
-var versionTextReadFunctions = []string{"artifact_version_search", "artifact_version_text", "artifact_version_text_sha256"}
+var versionTextReadFunctions = []string{"artifact_version_folded_words", "artifact_version_search", "artifact_version_text", "artifact_version_text_sha256"}
 
 // TestTheVersionTextFunctionsAreParallelSafe: each function a read statement calls to read a
 // version is declared parallel safe (pg_proc.proparallel 's'). A statement that calls a function

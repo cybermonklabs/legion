@@ -1670,13 +1670,176 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore(t *testing.T) 
 	tools := storetest.RequireClients(t, builds.database)
 	builds.startPrevious(t, withBriefWaits(map[string]string{blockIndexWakeSetting: "1"}))
 	world := writePreviousWorld(t, builds)
-	startVersionReadBackUpgrade(t, builds, withBriefWaits(versionPassEvery200ms()))
+	world.writeLogbook(t, builds)
+	folding := withBriefWaits(versionPassEvery200ms())
+	folding["DISPATCH_VERSION_FOLD"] = "on"
+	startVersionReadBackUpgrade(t, builds, folding)
 	awaitVersionReadBackUpgrade(t, builds, world)
+	testwait.UntilPolling(t, 200*time.Millisecond, "the version fold to fold the 120 old versions of the logbook", func() (int, bool) {
+		folded := foldedVersions(t, builds.database)
+		return folded, folded == 120
+	})
+	search := atTheCut(t, "/api/v1/search?"+url.Values{"q": {readBackEarlierWord}, "keywords_only": {"true"}}.Encode(), world.cut)
+	if answer := builds.current().send(t, http.MethodGet, search, "", asUser(dispatchTestLogin)); answer.status != http.StatusOK || !strings.Contains(string(answer.body), "logbook") {
+		t.Errorf("once the logbook's versions are folded, GET %s does not find the one that held at the cut: %s", search, answer)
+	}
 	for _, approval := range world.approvals {
 		approveVersion(t, builds.current(), readBackReviewer, approval.document.id, approval.number)
 	}
 	written, _ := writeHeadVersions(t, builds, world)
 	checkTheRestore(t, builds, tools, world, world.reads(t), written)
+}
+
+func (w *previousWorld) writeLogbook(t *testing.T, builds *twoBuilds) {
+	t.Helper()
+	page := func(word string) string { return "# Logbook\n\nThe " + word + " stands on page 1.\n" }
+	opened := w.cut.Literal() + " - interval '1 hour'"
+	var id string
+	if err := builds.database.Pool.QueryRow(t.Context(), `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+		select key, project_key, 'logbook', 'logbook.md', 'doc', jsonb_build_object('kind', 'user', 'id', $2::text), `+opened+` from issues where key = $1
+		returning id::text`, w.issue, dispatchTestLogin).Scan(&id); err != nil {
+		t.Fatalf("store the logbook: %v", err)
+	}
+	execPastDeadlocks(t, builds.database, `
+		insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
+		select $1::uuid, page, replace(case when page <= 60 then $2 else $3 end, 'page 1', 'page ' || page), '[]',
+		       case when page <= 60 then `+opened+` + page * interval '1 second' else now() end
+		  from generate_series(1, 121) page`, id, page(readBackEarlierWord), page(readBackLaterWord))
+}
+
+func holdAsASave(t *testing.T, database *store.Store, statement string, args ...any) (release func()) {
+	t.Helper()
+	tx, err := database.Pool.Begin(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("begin a transaction that holds a lock: %v", err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if _, err := tx.Exec(testwait.Context(t), statement, args...); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+	return func() {
+		t.Helper()
+		if err := tx.Rollback(testwait.Context(t)); err != nil {
+			t.Fatalf("release the lock of %s: %v", statement, err)
+		}
+	}
+}
+
+func awaitAWaitFor(t *testing.T, database *store.Store, table string) {
+	t.Helper()
+	testwait.Until(t, "a migration to wait for "+table, func() (waits, held bool) {
+		if err := database.Pool.QueryRow(testwait.Context(t), `select exists (select from pg_locks l join pg_database d on d.oid = l.database
+			where d.datname = current_database() and l.relation = $1::regclass and not l.granted)`, table).Scan(&waits); err != nil {
+			t.Fatalf("read who waits for %s: %v", table, err)
+		}
+		return waits, waits
+	})
+}
+
+func (b *twoBuilds) migrateBehindSaves(t *testing.T) {
+	t.Helper()
+	page := lanePage(t)
+	releaseForms := holdAsASave(t, b.database, `lock table artifact_version_forms in row exclusive mode`)
+	step := startLaneMigrate(t, b.executable, b.databaseURL(t), page, nil)
+	awaitAWaitFor(t, b.database, "artifact_version_forms")
+	releaseDocuments := holdAsASave(t, b.database, `lock table artifacts in row exclusive mode`)
+	releaseForms()
+	awaitAWaitFor(t, b.database, "artifacts")
+	releaseDocuments()
+	requireLaneMigrate(t, b.database, page, step)
+}
+
+func TestTwoBuildsFindTheSameVersionsBeforeAndAfterOneFoldsThem(t *testing.T) {
+	t.Parallel()
+	builds := newTwoBuildsOnThePreviousSchema(t)
+	dispatchSlots.reserve(t, 2)
+	previousSettings := withBriefWaits(map[string]string{blockIndexWakeSetting: "1"})
+	builds.startPrevious(t, previousSettings)
+	world := writePreviousWorld(t, builds)
+	world.writeLogbook(t, builds)
+	awaitKeywordFillPast(t, builds.database, world.cut)
+	var logbook string
+	if err := builds.database.Pool.QueryRow(t.Context(), `select id::text from artifacts where slug = 'logbook'`).Scan(&logbook); err != nil {
+		t.Fatalf("read the logbook: %v", err)
+	}
+	ask := func(process *dispatchProcess) map[string][]string {
+		t.Helper()
+		found := map[string][]string{}
+		for _, words := range []string{
+			readBackEarlierWord, `"` + readBackEarlierWord + ` stands on page"`, "stands -" + readBackLaterWord, readBackEarlierWord + " stands -barnacle",
+		} {
+			target := atTheCut(t, "/api/v1/search/results?"+url.Values{"q": {words}, "keywords_only": {"true"}}.Encode(), world.cut)
+			answer := process.send(t, http.MethodGet, target, "", asUser(dispatchTestLogin))
+			var read struct {
+				Results []struct {
+					Kind string `json:"kind"`
+					ID   string `json:"id"`
+				} `json:"results"`
+			}
+			if err := json.Unmarshal(answer.body, &read); err != nil || answer.status != http.StatusOK {
+				t.Fatalf("the %s answers GET %s with %s, %v", builds.buildName(process), target, answer, err)
+			}
+			for _, result := range read.Results {
+				found[words] = append(found[words], result.Kind+" "+result.ID)
+			}
+		}
+		return found
+	}
+	before := ask(builds.previous())
+	for words, found := range before {
+		if !slices.Contains(found, "document "+logbook) {
+			t.Fatalf("before the migrations, the search at the cut for %s finds %q without the logbook, so it compares little", words, found)
+		}
+	}
+	requireSame := func(when string, processes ...*dispatchProcess) {
+		t.Helper()
+		for _, process := range processes {
+			for words, found := range ask(process) {
+				if !slices.Equal(found, before[words]) {
+					t.Errorf("%s, the %s finds for %s at the cut\n%q\nwant\n%q", when, builds.buildName(process), words, found, before[words])
+				}
+			}
+		}
+	}
+
+	first := !hasTable(t, builds.database, "artifact_version_sections")
+	if first {
+		builds.migrateBehindSaves(t)
+	} else {
+		builds.migrateLane(t, builds.executable)
+	}
+	release := holdAsASave(t, builds.database, `select from artifacts where id = $1::uuid for update`, logbook)
+	folding := withBriefWaits(versionPassEvery200ms())
+	folding["DISPATCH_VERSION_FOLD"], folding[blockIndexWakeSetting] = "on", "1"
+	builds.startCurrent(t, folding)
+	requireSame("before the fold", builds.previous(), builds.current())
+	if folded := foldedVersions(t, builds.database); folded != 0 {
+		t.Fatalf("%d versions are folded while the logbook is held, so nothing was asked before the fold", folded)
+	}
+	release()
+	testwait.UntilPolling(t, 200*time.Millisecond, "the version fold to fold the 120 old versions of the logbook", func() (int, bool) {
+		requireSame("while the versions are folded", builds.previous(), builds.current())
+		folded := foldedVersions(t, builds.database)
+		return folded, folded == 120
+	})
+	requireSame("after the fold", builds.previous(), builds.current())
+	stop(t, builds.previous())
+	stop(t, builds.current())
+	builds.startPrevious(t, previousSettings)
+	requireSame("after both stopped and the release before started again", builds.previous())
+	if !first || !builds.build.earlier {
+		return
+	}
+	if _, err := builds.database.Pool.Exec(t.Context(), `create or replace function public.artifact_version_search(p_search tsvector) returns tsvector
+		language sql immutable parallel safe as 'select $1'`); err != nil {
+		t.Fatalf("put the function of the release before back: %v", err)
+	}
+	for words, found := range ask(builds.previous()) {
+		if slices.Contains(found, "document "+logbook) {
+			t.Errorf("control: with its own artifact_version_search the %s still finds the logbook for %s, so the function did not give it the folded words", builds.previousName(), words)
+		}
+	}
 }
 
 func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, world *previousWorld, reads []versionRead, written []headVersion) {
@@ -1700,6 +1863,9 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 	began := time.Now()
 	restored := restoreReadBack(t, builds, tools)
 	restoredTaskRuns := world.storedPlanTaskRuns(t, restored)
+	if before, after := foldedVersions(t, builds.database), foldedVersions(t, restored); before == 0 || after != before {
+		t.Errorf("the restored database has %d folded versions, want the %d of the dumped one and at least one", after, before)
+	}
 	_, nats := multiprocessNATS(t)
 	options := builds.options(versionPassOff())
 	options.NATSURL = nats

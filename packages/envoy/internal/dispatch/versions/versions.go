@@ -161,6 +161,7 @@ func SearchOf(alias string) string {
 	return "artifact_version_search(" + colPrefix(alias) + "search)"
 }
 
+// SearchSizeOf is the size of the column itself, as it is stored. That of a folded version is its marker's.
 func SearchSizeOf(alias string) string {
 	return "pg_column_size(" + colPrefix(alias) + "search)"
 }

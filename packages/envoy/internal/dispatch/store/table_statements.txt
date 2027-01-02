@@ -44,9 +44,11 @@ artifact_deletions judgement | whether a document is deleted now, by whom and si
 artifact_retirements judgement | that a document was taken out of use, when, and the newest change and version that it had then
 artifact_reviews judgement | each review of a version of a document, approved or changes wanted, by a person, a plan review or the owner of the issue above
 artifact_version_counts view | how many versions a document has | from artifact_versions
+artifact_version_folds duty | how far the moving of the search words of a document's old versions into sections is, and which sections it could not write | nearest artifact_version_pass_owed: it holds a document until its texts are short, and words wait for 100 old versions and for 20 to come together
 artifact_version_forms text | for each version of a document: whether its text is stored whole or as its difference from the next version, and what the text was read to hold
 artifact_version_pass_owed duty | the documents whose older versions still have to be stored in the short form
 artifact_version_pass_sweep duty | how far the search for versions to be stored in the short form is
+artifact_version_sections view | the search words of 20 old versions of a document, each word once | from artifact_versions | nearest artifact_version_forms: it has one row for each version, and a word of a section belongs to several
 artifact_versions text | each saved version of a document or a file, with who wrote it
 artifacts node | the documents and files: name, kind, and the issue, project or session that they belong to
 ask_block_refs link | the links that each part of a question contains, and since when: its words, an option or its answer | until one index holds the links of every text, then INFRA-10504 deletes it

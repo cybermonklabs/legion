@@ -62,6 +62,9 @@ These tables hold content, and a read at a cut uses only the rows that the cut a
 - `artifact_version_forms`: the form rows of the versions that the `artifact_versions` shadow gives.
   A version's form row is written with the version, and a later change to a delta changes no text.
 
+- `artifact_version_sections`: the search words of the old versions that the `artifact_versions` shadow gives.
+  A section is written after its versions, and it holds the words that each of them had.
+
 - `ask_block_texts` and `comment_block_texts`: the texts that a meaning hit covers, of an ask or a comment whose text did not change after the cut.
 
 - `ask_blocks`: the node and the id of the part that a reply names, which the reply's own row names.

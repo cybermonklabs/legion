@@ -254,7 +254,7 @@ func searchAsOfNearestQuery(versions store.TextVersions, scope meaningProjectSco
 		lists[at] = `
          '` + kind + `', (select coalesce(json_agg(n), '[]') from (select * from meaning_` + kind + ` found(` + meaningArmColumnNames + `)) n)`
 	}
-	return searchQOpener(searchOwnKeysParam, true) + "text_versions as not materialized " + versions.SQL() + ",\n" +
+	return searchQOpener(searchOwnKeysParam, true) + "text_versions as not materialized " + versions.SQLForQuery(searchAsOfWordsRead) + ",\n" +
 		searchAsOfMeaningArms(searchAsOfLiteral(versions), scope, searchMeaningSeenParam, kinds.candidateKinds()) + `nearest as not materialized (
   select json_build_object(` + strings.Join(lists, ",") + `) as held
 )

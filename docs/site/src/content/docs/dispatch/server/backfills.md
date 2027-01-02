@@ -276,14 +276,15 @@ To read where it stands:
 `envoy-dispatch versions-repack-check --source-url-file <path> --pg-bin <dir> [--documents 100] [--min-versions 10000] [--max-text-bytes 32GiB] [--batch-bytes 16MiB] [--connect-for 30m] [--stop-after 2]` runs the pass over a copy of the documents of a database that hold the most versions, in a PostgreSQL cluster of its own that it makes from the binaries `--pg-bin` names and removes at its end, and compares what each version reads before and after.
 Of those documents it copies each one whose text fits within `--max-text-bytes` beside the ones before it, leaves out one whose text would pass it, and goes on to the next.
 It resolves `$TMPDIR` once to an absolute path, following symbolic links before each `..`, and uses that physical directory both to find earlier runs and to make its new cluster.
-The source's URL names the role that owns the tables or one with `BYPASSRLS`: the command refuses a login that a row policy holds, since a policy leaves rows out of an answer without an error.
+The source's URL names the role that owns `artifacts`, `artifact_versions`, `artifact_version_forms` and `artifact_version_sections`, or one with `BYPASSRLS` that may read all four, as a member of `dispatch_reader` may: the command refuses a login that a row policy holds, since a policy leaves rows out of an answer without an error.
 At its start it names on standard error directories that a killed run of the same user may have left: `versions-repack-check-` followed by one or more decimal digits under that directory, and `/tmp/vrc-` followed by the same digits where that run had its socket there.
 The first can hold document text; inspect each named directory before deleting anything.
 It leaves unnamed only an empty directory and one that a running command holds locked; where the server of a named directory may still run, the line says so and gives the reason.
 If it cannot search the temporary directory, list one of the same user's earlier-run directories, or look under `/tmp` for the socket of such a run, it refuses with that path and error before making its new cluster.
 It reads the source database's URL only from the file `--source-url-file` names, and prints how many documents it copied and how many it left out for size, counts, byte totals, the time to read the oldest version of the longest run of equal versions, and digests, never a version's text.
-It reads the source on one connection, in short `SELECT` statements outside any transaction, each read whole before the copy is written: the choice of documents, then each document's versions up to the highest the choice read, in batches of at most `--batch-bytes` of stored bytes.
+It reads the source on one connection, in short `SELECT` statements outside any transaction, each read whole before the copy is written: the choice of documents, then each document's versions up to the highest the choice read and the sections that hold the search words of its folded versions, both in batches of at most `--batch-bytes` of stored bytes.
 The stored-byte total includes every variable-size column of the copied version rows, including summaries, authors and task-run maps when the source schema holds them; a row larger than the batch limit is read alone.
+It includes each such column of a section's rows too, and a section larger than the limit is read alone.
 It sets nothing on the source's session, so the login's own statement and idle timeouts hold, and it prints how many statements it sent and the longest of them.
 On its own cluster it writes the copy and measures it on a session with no `statement_timeout`, `lock_timeout` or `idle_in_transaction_session_timeout`, so neither the copy nor either vacuum is cut at a limit that a setting of the role or the database gives the session there, such as the 30-second `statement_timeout` that the migrations give the role; the pass itself runs on sessions that keep that default, as the server's do.
 Before the pass it reads the byte totals after a plain `VACUUM` of `artifacts`, `artifact_versions` and `artifact_version_forms`, which hold only the rows the copy inserted, so that reading rewrites no table and needs no room for a second copy of one.
@@ -328,6 +329,55 @@ Where an old name is a view, as after the release that moves the reads, the job 
 `DISPATCH_TABLE_COPIES=off` starts no such job, and a process with the `worker` role logs `dispatch: table copy deferred`.
 The triggers go on.
 `DISPATCH_TEST_TABLE_COPY_INTERVAL`, a positive Go duration that only [`dispatchd-test`](/legion/dispatch/server/dispatchd-test/) takes, replaces each wait of the job.
+
+### The version fold
+
+With `DISPATCH_VERSION_FOLD=on`, each process with the `worker` role runs the version fold (`versions.Fold`, the job `version fold`, started by `startVersionFold` in `cmd/dispatch/startup_version_fold.go`), which moves the search words of old versions out of `artifact_versions.search`.
+It works on documents of a project with at least 100 old versions.
+There it writes the words of each 20 old versions, 1 to 20, 21 to 40 and so on, into one section (`artifact_version_sections`), which holds each word once.
+A document that a session owns is left alone, because each of its versions has the row security keys of its writer's project, and a section has one set of keys.
+The newest version, a version that waits for its words, a file and a version without words keep what they have.
+A folded version holds a short marker in `search`, and every search finds it as before.
+
+A call claims up to 16 documents for 5 minutes, the one that no call looked at for the longest time first, and folds at most 16 sections or 16 MiB of words.
+Each section has a transaction of its own, which waits at most 100 ms for a lock.
+It gives the section back where another transaction holds the document's room, the document's row, the cursor of the keyword table or a version, and where a version changed since the call read it.
+The fold tries such a section again later.
+Before it commits, it joins each version's words again and compares them with the stored ones.
+A section whose own words are at fault, because they do not come back as they were, keeps its versions as they were, and the fold does not try it again.
+After any other error, a time limit too, the fold leaves the document for 5 minutes and then tries the section again.
+
+Two settings drive it, each read once at boot:
+
+- `DISPATCH_VERSION_FOLD=on` starts the fold; unset or `off` starts none.
+  After a change back to `off`, what is folded stays so and is read as before, and it can be unfolded.
+
+- `DISPATCH_TEST_VERSION_PASS_INTERVAL`, which only [`dispatchd-test`](/legion/dispatch/server/dispatchd-test/) takes, replaces its waits together with those of the version pass: 30 seconds before the first call, 2 seconds after a call that folded versions and 30 seconds after any other.
+
+Set `DISPATCH_VERSION_FOLD=on` only once every server process, and the release that a rollback would bring back, holds the migration `20270102060002_version_words_folded`.
+An earlier release finds the same versions, because it reads them with the function `artifact_version_search`, which the database holds.
+But that function joins the whole list of each folded version that a search at a past time looks at, so such a search takes longer there.
+
+To read where it stands:
+
+- The log line `dispatch: version fold` of each call that folded or failed anything: `versions` counts what it folded, `skipped` the documents that it gave back, `failed` those with a section that it could not fold or an error, and `left` the old versions that it still has to look at.
+
+- `dispatch: version fold left a section as it was`, with `artifact`, `section` (its first version) and the error, for a section that the fold does not try again.
+
+- `dispatch: version fold could not fold a document`, with `artifact`, `section` (the one it had reached) and the error, for one that it tries again.
+
+- `select artifact_id, folded_to, failed from artifact_version_folds where failed <> '{}'`: the documents with such sections.
+
+To give the versions of a section their own words back, run `select artifact_version_unfold('<document id>', <first version of the section>)`.
+It deletes the section, and the fold does not write it again.
+Run it also after you replace the text of an old version because nobody may read the old text: its section still holds the old words.
+
+Where a row of a section or a version's pieces are missing, a search at a past time that needs them fails with `XX001`, and does not leave the version out.
+The error names the document and the section.
+Run the same statement for that section: it then makes the words of its versions from their texts, and the search answers as before.
+
+The down files of `20270102060003_artifact_version_sections_keys`, `20270102060002_version_words_folded`, `20270102060001_artifact_version_sections` and `20270102060000_version_word_pieces` each refuse while a version is folded, and their message gives the statement that unfolds every section.
+To go back past these migrations, run them in this order.
 
 ### The search words of document versions
 

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -117,6 +119,36 @@ func (s *sourceAtScratchWrites) TraceCopyFromStart(ctx context.Context, _ *pgx.C
 func (*sourceAtScratchWrites) TraceCopyFromEnd(context.Context, *pgx.Conn, pgx.TraceCopyFromEndData) {
 }
 
+func variableBytes(t *testing.T, db *store.Store, tables, rowsOfDocument, document string) string {
+	t.Helper()
+	rows, err := db.Pool.Query(t.Context(), `
+		select format('%s.%I', t.alias, a.attname),
+		       format('coalesce(%s(%s.%I)::bigint, 0)',
+		              case when format_type(a.atttypid, null) in ('text', 'bytea') then 'octet_length' else 'pg_column_size' end,
+		              t.alias, a.attname)
+		  from (values `+tables+`) as t(name, alias)
+		  join pg_attribute a on a.attrelid = t.name::regclass
+		 where a.attnum > 0 and not a.attisdropped and a.attlen = -1`)
+	if err != nil {
+		t.Fatalf("read the variable-size columns of the source's %s: %v", tables, err)
+	}
+	var column, bytes string
+	columns := map[string]string{}
+	if _, err := pgx.ForEachRow(rows, []any{&column, &bytes}, func() error { columns[column] = bytes; return nil }); err != nil {
+		t.Fatalf("read the variable-size columns of the source's %s: %v", tables, err)
+	}
+	for column := range columns {
+		var holding int
+		if err := db.Pool.QueryRow(t.Context(), `select count(`+column+`)`+rowsOfDocument, document).Scan(&holding); err != nil {
+			t.Fatalf("count the source rows that hold %s: %v", column, err)
+		}
+		if holding == 0 {
+			t.Fatalf("no source row holds %s, so no batch below shows whether the copy counts it", column)
+		}
+	}
+	return strings.Join(slices.Collect(maps.Values(columns)), " + ")
+}
+
 // TestTheRepackCheckNamesWhatAPassBreaks: RepackCheck copies the documents with the most versions
 // from a source, read on a connection of its own outside any transaction in batches of a few
 // versions, into a scratch database, records a manifest of every version, runs the pass it is
@@ -135,6 +167,7 @@ func (*sourceAtScratchWrites) TraceCopyFromEnd(context.Context, *pgx.Conn, pgx.T
 // RepackCheck leaves each at none. RepackCheck rewrites none of artifacts, artifact_versions and
 // artifact_version_forms before the pass, and rewrites each after it. A version row counts toward
 // its batch with every variable-size column it holds, and one larger than BatchBytes is read alone.
+// The sections that hold the words of folded versions are read in batches by the same rule.
 // At the start of each write of a copy to scratch, the source's connection runs no statement and
 // has no open transaction, so the source login's statement and idle-in-transaction timeouts bound
 // no write.
@@ -223,7 +256,8 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		return checkTraced(t, source, options, nil, pass)
 	}
 	options := versions.RepackCheckOptions{Documents: 10, MinVersions: 36, MaxTextBytes: 1 << 30, BatchBytes: 8 << 10, StopAfterCalls: 2}
-	copyWindows := func(t *testing.T, source *store.Store, batchBytes int64, facts map[string]map[int]versionFacts) map[string][][2]int {
+	const versionBatch, sectionBatch = "t.number between", "s.section between"
+	copyWindows := func(t *testing.T, source *store.Store, marker string, batchBytes int64, facts map[string]map[int]versionFacts) map[string][][2]int {
 		t.Helper()
 		bounded := options
 		bounded.MinVersions, bounded.BatchBytes = 0, batchBytes
@@ -231,9 +265,9 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 			bounded.MinVersions += len(numbers)
 		}
 		windows := map[string][][2]int{}
-		tracer := &beforeSourceRead{marker: "t.number between", observe: func(data pgx.TraceQueryStartData) {
+		tracer := &beforeSourceRead{marker: marker, observe: func(data pgx.TraceQueryStartData) {
 			if len(data.Args) != 3 {
-				t.Fatalf("source copy batch arguments = %v, want a document and two version bounds", data.Args)
+				t.Fatalf("source copy batch arguments = %v, want a document and two bounds", data.Args)
 			}
 			document, documentOK := data.Args[0].(string)
 			start, startOK := data.Args[1].(int)
@@ -362,48 +396,18 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 			}
 			_, err := tx.Exec(ctx, `
 				update artifact_version_forms f
-				   set project_key = 'MAP', owner = 'owner ' || v.number, parties = array['person:party ' || v.number]
+				   set project_key = 'MAP', owner = 'owner ' || v.number, parties = array['person:party ' || v.number],
+				       word_pieces = array[v.number]::smallint[], word_starts = array[v.number]::smallint[]
 				  from artifact_versions v where v.id = f.version_id and v.artifact_id = $1::uuid`, document)
 			return err
 		}); err != nil {
-			t.Fatalf("write whose row each version and its form is, past the triggers that compute it: %v", err)
+			t.Fatalf("write whose row each version and its form is and the form's pieces, past the triggers: %v", err)
 		}
 
 		const versionRows = `
 			  from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
 			 where v.artifact_id = $1::uuid`
-		type variableColumn struct{ name, bytes string }
-		rows, err := mapped.Pool.Query(ctx, `
-			select format('%s.%I', t.alias, a.attname),
-			       format('coalesce(%s(%s.%I)::bigint, 0)',
-			              case when format_type(a.atttypid, null) in ('text', 'bytea') then 'octet_length' else 'pg_column_size' end,
-			              t.alias, a.attname)
-			  from (values ('artifact_versions', 'v'), ('artifact_version_forms', 'f')) as t(name, alias)
-			  join pg_attribute a on a.attrelid = t.name::regclass
-			 where a.attnum > 0 and not a.attisdropped and a.attlen = -1`)
-		if err != nil {
-			t.Fatalf("read the variable-size columns of the source's version tables: %v", err)
-		}
-		columns, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (variableColumn, error) {
-			var column variableColumn
-			err := row.Scan(&column.name, &column.bytes)
-			return column, err
-		})
-		if err != nil {
-			t.Fatalf("read the variable-size columns of the source's version tables: %v", err)
-		}
-		sizes := make([]string, len(columns))
-		for i, column := range columns {
-			var holding int
-			if err := mapped.Pool.QueryRow(ctx, `select count(`+column.name+`)`+versionRows, document).Scan(&holding); err != nil {
-				t.Fatalf("count the source versions that hold %s: %v", column.name, err)
-			}
-			if holding == 0 {
-				t.Fatalf("no source version holds %s, so no batch below shows whether the copy counts it", column.name)
-			}
-			sizes[i] = column.bytes
-		}
-		stored := strings.Join(sizes, " + ")
+		stored := variableBytes(t, mapped, "('artifact_versions', 'v'), ('artifact_version_forms', 'f')", versionRows, document)
 		if _, err := mapped.Pool.Exec(ctx, `
 			with sized as (select v.id, `+stored+` as bytes`+versionRows+`)
 			update artifact_versions v
@@ -435,7 +439,7 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 			{"two rows fit exactly", 2 * rowBytes, [][2]int{{1, 2}, {3, 3}}},
 		} {
 			t.Run(batch.name, func(t *testing.T) {
-				windows := copyWindows(t, mapped, batch.bytes, map[string]map[int]versionFacts{document: facts})[document]
+				windows := copyWindows(t, mapped, versionBatch, batch.bytes, map[string]map[int]versionFacts{document: facts})[document]
 				if fmt.Sprint(windows) != fmt.Sprint(batch.want) {
 					t.Errorf("source copy windows with BatchBytes %d = %v, want %v for rows of %d stored bytes each", batch.bytes, windows, batch.want, rowBytes)
 				}
@@ -449,7 +453,7 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 				alter table artifact_version_forms drop column project_key cascade, drop column owner cascade, drop column parties cascade`); err != nil {
 				t.Fatalf("remove whose rows they are from the source schema: %v", err)
 			}
-			copyWindows(t, mapped, rowBytes, map[string]map[int]versionFacts{document: facts})
+			copyWindows(t, mapped, versionBatch, rowBytes, map[string]map[int]versionFacts{document: facts})
 		})
 		t.Run("a source without task run starts still copies", func(t *testing.T) {
 			if _, err := mapped.Pool.Exec(ctx, `alter table artifact_version_forms drop column task_run_starts`); err != nil {
@@ -460,8 +464,43 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 				fact.taskRunStarts = nil
 				legacyFacts[number] = fact
 			}
-			copyWindows(t, mapped, rowBytes, map[string]map[int]versionFacts{document: legacyFacts})
+			copyWindows(t, mapped, versionBatch, rowBytes, map[string]map[int]versionFacts{document: legacyFacts})
 		})
+	})
+
+	t.Run("a source with folded versions copies their sections in batches of the stored bytes", func(t *testing.T) {
+		t.Parallel()
+		sectioned := storetest.Open(t)
+		document := seedOldVersions(t, sectioned, "sections", 100)
+		facts := map[string]map[int]versionFacts{document: readFacts(t, sectioned.Pool, document)}
+		foldToTheEnd(t, sectioned)
+		if folded := foldedNumbers(t, sectioned, document); !slices.Equal(folded, upTo(100)) {
+			t.Fatalf("the source's versions %v are folded, want 1 to 100", folded)
+		}
+		storetest.PastTheTriggers(t, sectioned, "write whose row each section is", `update artifact_version_sections set owner = 'owner', parties = array['person:party']`)
+		const sectionRows = `
+			  from artifact_version_sections s
+			 where s.artifact_id = $1::uuid`
+		stored := variableBytes(t, sectioned, "('artifact_version_sections', 's')", sectionRows, document)
+		var twoSections int64
+		if err := sectioned.Pool.QueryRow(ctx, `select sum(`+stored+`)::bigint`+sectionRows+` and s.section in (1, 21)`, document).Scan(&twoSections); err != nil {
+			t.Fatalf("measure the stored bytes of the first two sections: %v", err)
+		}
+		for _, batch := range []struct {
+			name  string
+			bytes int64
+			first [2]int
+		}{
+			{"two sections fit exactly", twoSections, [2]int{1, 21}},
+			{"two sections are one byte too large", twoSections - 1, [2]int{1, 1}},
+		} {
+			t.Run(batch.name, func(t *testing.T) {
+				windows := copyWindows(t, sectioned, sectionBatch, batch.bytes, facts)[document]
+				if len(windows) == 0 || windows[0] != batch.first {
+					t.Errorf("source copy windows of the sections with BatchBytes %d = %v, want the first to be %v for two sections of %d stored bytes", batch.bytes, windows, batch.first, twoSections)
+				}
+			})
+		}
 	})
 
 	t.Run("large metadata splits a document into several source copy batches", func(t *testing.T) {
@@ -485,7 +524,7 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 			}
 			documents[column], facts[document] = document, readFacts(t, large.Pool, document)
 		}
-		windows := copyWindows(t, large, 4<<10, facts)
+		windows := copyWindows(t, large, versionBatch, 4<<10, facts)
 		for column, document := range documents {
 			t.Run(column, func(t *testing.T) {
 				if want := [][2]int{{1, 1}, {2, 2}, {3, 3}}; fmt.Sprint(windows[document]) != fmt.Sprint(want) {
@@ -782,8 +821,8 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 func TestTheRepackCheckRefusesASourceWhoseRowPoliciesHoldItsRole(t *testing.T) {
 	t.Parallel()
 	const rowVersions = 3
-	reads := "grant select on public.artifacts, public.artifact_versions, public.artifact_version_forms to %[1]s"
-	owns := "alter table public.artifacts owner to %[1]s; alter table public.artifact_versions owner to %[1]s; alter table public.artifact_version_forms owner to %[1]s"
+	reads := "grant select on public.artifacts, public.artifact_versions, public.artifact_version_forms, public.artifact_version_sections to %[1]s"
+	owns := "alter table public.artifacts owner to %[1]s; alter table public.artifact_versions owner to %[1]s; alter table public.artifact_version_forms owner to %[1]s; alter table public.artifact_version_sections owner to %[1]s"
 	const forceVersions = "alter table public.artifact_versions force row level security"
 	for _, source := range []struct{ name, attribute, setup, during, heldOn string }{
 		{name: "the tables' owner", attribute: "nobypassrls", setup: owns},

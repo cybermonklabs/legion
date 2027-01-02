@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,6 +28,17 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for _, value := range []string{"OFF", "Off", " off", "0", "false", "no", "yes", "1"} {
 			refusedWith(t, map[string]string{"DISPATCH_VERSION_PASS": value}, `DISPATCH_VERSION_PASS="`+value+`" (expected on or off)`)
 		}
+	},
+})
+
+var _ = declareSettingReaderCases(map[string]func(t *testing.T){
+	"DISPATCH_VERSION_FOLD": func(t *testing.T) {
+		for value, on := range map[string]bool{"": false, "on": true, "off": false} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_VERSION_FOLD": value}); boot.VersionFold != on {
+				t.Errorf("DISPATCH_VERSION_FOLD=%q: VersionFold = %v, want %v", value, boot.VersionFold, on)
+			}
+		}
+		refusedWith(t, map[string]string{"DISPATCH_VERSION_FOLD": "OFF"}, `DISPATCH_VERSION_FOLD="OFF" (expected on or off)`)
 	},
 })
 
@@ -223,6 +235,69 @@ func TestTheVersionPassSettingStartsOrDefersTheLoop(t *testing.T) {
 				len(lines), process.Output.String())
 		}
 	})
+}
+
+func foldedVersions(t *testing.T, database *store.Store) int {
+	t.Helper()
+	var folded int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from artifact_versions v where `+dispatchversions.IsFolded("v")).Scan(&folded); err != nil {
+		t.Fatalf("count the folded versions: %v", err)
+	}
+	return folded
+}
+
+func TestTheVersionFoldRunsOnlyWhereItsSettingIsOn(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedVersionPassDocument(t, database, "FOLD")
+	if _, err := database.Pool.Exec(t.Context(), `insert into artifact_versions (artifact_id, number, markdown)
+		select a.id, turn, 'Turn ' || turn || ' of the notes.' from artifacts a cross join generate_series(3, 101) turn where a.slug = 'notes'`); err != nil {
+		t.Fatalf("seed the old versions: %v", err)
+	}
+	words := func() (read string) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `select string_agg(v.number || ' ' || (`+dispatchversions.SearchOf("v")+`)::text, e'\n' order by v.number)
+			from artifact_versions v`).Scan(&read); err != nil {
+			t.Fatalf("read the words of each version: %v", err)
+		}
+		return read
+	}
+	serve := func(fold string, folded int) {
+		t.Helper()
+		process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{
+			"DISPATCH_VERSION_FOLD": fold, "DISPATCH_TEST_VERSION_PASS_INTERVAL": versionPassInterval.String(), "DISPATCH_PPROF_PORT": "0",
+		}})
+		process.waitHealthy(t)
+		awaitRegistryAdmission(t, database, process)
+		if fold == "on" {
+			testwait.Until(t, "the version fold to fold the old versions", func() (fmt.Stringer, bool) {
+				return process.Output, foldedVersions(t, database) == folded
+			})
+		}
+		runs := len(process.goroutinesIn(t, functionName(runVersionFold))) != 0
+		if started := slices.Contains(process.startedJobs(t), jobs[jobVersionFold].name); started != (fold == "on") || runs != started {
+			t.Errorf("with DISPATCH_VERSION_FOLD=%q the process names the fold among its jobs: %t, and runs it: %t", fold, started, runs)
+		}
+		process.Terminate(t)
+		process.WaitExit(t, "SIGTERM")
+		if count := foldedVersions(t, database); count != folded {
+			t.Errorf("with DISPATCH_VERSION_FOLD=%q %d versions are folded, want %d", fold, count, folded)
+		}
+	}
+	before := words()
+	serve("", 0)
+	serve("on", 100)
+	serve("off", 100)
+	if after := words(); after != before {
+		t.Errorf("the folded versions read the words %.300q, want %.300q", after, before)
+	}
+	var unfolded int
+	if err := database.Pool.QueryRow(t.Context(), `select artifact_version_unfold(id, 21) from artifacts where slug = 'notes'`).Scan(&unfolded); err != nil || unfolded != 20 {
+		t.Errorf("artifact_version_unfold gives %d versions their words back, %v; want 20", unfolded, err)
+	}
+	if after := words(); after != before {
+		t.Errorf("after the unfolding the versions read the words %.300q, want %.300q", after, before)
+	}
 }
 
 // The version pass that a server runs waits for the search upkeep slot of a document's issue past
