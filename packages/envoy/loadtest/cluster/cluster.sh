@@ -636,7 +636,7 @@
 #                 [--fleet SHAa:N,SHAb:N [--fleet-image SHAa=REF,SHAb=REF] [--drain-at OFFSET --drain SHA]]
 #                 [--rollback-after-ddl SHA [--to-image REF@sha256]]
 #                 [--mix-change 'move F <METHOD> <route> -> <METHOD> <route>' | 'add ...' | 'leave-out <METHOD> <route>' | 'redraw ...']...
-#                 [--mix-top-up FILE] [--mix-items FILE] [--agent-sessions FILE]
+#                 [--mix-top-up FILE] [--mix-items FILE] [--agent-sessions FILE] [--search-header NAME=VALUE]
 #                 --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D [--embed-query-delays FILE] [--production-answers FILE] [--production-tables FILE]
 #                 --stub-embed-documents-latency D [--webhook-rates FILE | --webhook-no-record WHY]
 #                 [--background-multiple M --phase-duration T --embed-pending N [--phase-mix FILE]
@@ -775,6 +775,7 @@
 #       search-prepare draws the window's texts from the copy to fit it before any load, and stops the
 #       run where the copy lacks a class of them. --search-replace-missing, for a trial on a seed
 #       alone, takes the nearest class there is and counts it.
+#       --search-header NAME=VALUE puts one more header on the replay's searches, to measure a way of searching that the server takes only on request.
 #       --create-project KEY passes -mix-create-project KEY to the measured mix runner.
 #       Only issue creates move to KEY. Provision that copy project and its memberships before
 #       the window. Empty keeps the original spread. The pre-window phase is unchanged.
@@ -9656,7 +9657,7 @@ UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample id
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume pg-log-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-cpu runner-memory runner-compute-class ${LISTENER_SIZE_FLAGS[*]} listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds outbox-lane-window migrate-deadline unindexed-documents file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched db-empty attribute-spend"
 REPLAY_MIX_VALUE_FLAGS="public-projects mix mix-top-up mix-items agent-sessions search-profile hot-set-relations graph-kinds rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record embed-query-delays production-answers production-tables stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note db-reading tree-fill-wait goroutine-interval"
-REPLAY_MIX_VALUE_FLAGS+=" pod-clocks phase-mix share plan warmup"
+REPLAY_MIX_VALUE_FLAGS+=" pod-clocks phase-mix share plan warmup search-header"
 
 layout_opts() {
   local memory=$1 cpu=${OPT[dispatch-cpu]:-$DISPATCH_CPU_DEFAULT} role f api worker
@@ -10575,6 +10576,8 @@ replay_mix_check_opts() {
   [ -z "${OPT[mix-items]:-}" ] || [ -f "${OPT[mix-items]}" ] || die "$cmd: --mix-items '${OPT[mix-items]}' is not a file"
   [ -z "${OPT[agent-sessions]:-}" ] || [ -f "${OPT[agent-sessions]}" ] || die "$cmd: --agent-sessions '${OPT[agent-sessions]}' is not a file"
   [ -z "${OPT[search-profile]:-}" ] || [ -f "${OPT[search-profile]}" ] || die "$cmd: --search-profile '${OPT[search-profile]}' is not a file"
+  [[ -z ${OPT[search-header]+set} || ${OPT[search-header]} =~ ^[^[:space:]=:]+=[^[:cntrl:]]+$ ]] ||
+    die "$cmd: --search-header is not NAME=VALUE on one line, a request header's name and its value; what was given is not printed"
   [ -n "$rate" ] || die "$cmd: --rate-multiple <r> is required: every route of the mix at its rate of --mix-hour times r"
   positive_number "$rate" || die "$cmd: --rate-multiple '$rate' is not a number above 0"
   [ -n "$sess" ] || die "$cmd: --session-multiple <s> is required: the live sessions and sockets times s"
@@ -10732,7 +10735,7 @@ replay_mix_load_check() {
     args=(-schedule "${OPT[schedule]}" -schedule-start-minute "${OPT[schedule-start-minute]-0}")
     checked="--schedule '${OPT[schedule]}'"
   fi
-  [ -n "$checked" ] || { [ -n "${OPT[plan]:-}" ] && [ -n "$copy" ]; } || return 0
+  [ -n "$checked" ] || { [ -n "${OPT[plan]:-}${OPT[search-header]:-}" ] && [ -n "$copy" ]; } || return 0
   args+=(-duration "${OPT[duration]}" -mix "${OPT[mix]}" -mix-hour "${OPT[mix-hour]}")
   if [ -z "$copy" ]; then
     out=$("$loadgen" schedule-check "${args[@]}" 2>&1 >/dev/null) ||
@@ -10742,6 +10745,10 @@ replay_mix_load_check() {
   if [ -n "${OPT[plan]:-}" ]; then
     args+=(-plan "${OPT[plan]}")
     checked+="${checked:+ and }--plan '${OPT[plan]}'"
+  fi
+  if [ -n "${OPT[search-header]:-}" ]; then
+    args+=(-search-header "${OPT[search-header]}")
+    checked+="${checked:+ and }--search-header ${OPT[search-header]%%=*}"
   fi
   for change in ${MIX_CHANGES[@]+"${MIX_CHANGES[@]}"}; do args+=(-mix-change "$change"); done
   [ -z "${OPT[mix-top-up]:-}" ] || args+=(-mix-top-up "${OPT[mix-top-up]}")
@@ -12567,7 +12574,7 @@ replay_mix_run() {
   fi
   ci_lane_run_check
   stub_embed_reuse_check "$name"
-  if [ -n "${OPT[schedule]:-}${OPT[plan]:-}$REPLAY_MEAN_RATE" ]; then
+  if [ -n "${OPT[schedule]:-}${OPT[plan]:-}${OPT[search-header]:-}$REPLAY_MEAN_RATE" ]; then
     local copy_record=$RUN_DIR/tmp/replay-mix-$name-copy.json
     kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" >"$copy_record" ||
       die "replay-mix: reading the copy's record $COPY_DIR/copy.json from the runner failed, so loadgen cannot check the replay's plan or --plan against it; nothing was started"
@@ -12735,6 +12742,7 @@ replay_mix_run() {
   [ -z "${OPT[search-profile]:-}" ] || probe_args+=(-search-pools /work/search-pools.json)
   [ -z "${OPT[search-replace-missing]+set}" ] || probe_args+=(-search-replace-missing)
   [ -z "${OPT[create-project]:-}" ] || probe_args+=(-mix-create-project "${OPT[create-project]}")
+  [ -z "${OPT[search-header]:-}" ] || probe_args+=(-search-header "${OPT[search-header]}")
   [ -z "${OPT[goroutine-interval]:-}" ] || probe_args+=(-goroutine-interval "${OPT[goroutine-interval]}")
   [ -z "$REPLAY_MEAN_RATE" ] || probe_args+=(-mean-rate)
   [ -z "$schedule_path" ] || probe_args+=(-schedule "$schedule_path" -schedule-start-minute "${OPT[schedule-start-minute]-0}")

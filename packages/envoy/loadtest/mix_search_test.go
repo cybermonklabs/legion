@@ -2,14 +2,23 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	cryptorand "crypto/rand"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -75,6 +84,133 @@ func fillSearchSeed(ctx context.Context, database *store.Store) error {
 	}
 	_, err := database.FillSearchWordCounts(ctx, map[string]int{})
 	return err
+}
+
+func headersSent(t *testing.T) (*api, chan http.Header) {
+	t.Helper()
+	sent := make(chan http.Header, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { sent <- r.Header }))
+	t.Cleanup(srv.Close)
+	a := newAPI(srv.URL, "", 1)
+	t.Cleanup(a.client.CloseIdleConnections)
+	return a, sent
+}
+
+func TestTheSearchHeaderIsOnTheWholeSearchesAlone(t *testing.T) {
+	t.Parallel()
+	a, sent := headersSent(t)
+	header := mixSearchHeader{Name: "Dispatch-Test-Arms", Value: "all"}
+	paths := map[string]string{
+		"GET /api/v1/search":          "/api/v1/search?q=word",
+		"GET /api/v1/search/results":  "/api/v1/search/results?q=word",
+		"GET /api/v2/search-results":  "/api/v2/search-results?q=word",
+		"GET /api/v1/search-records":  "/api/v1/search-records?from=2026-11-30T00:00:00Z",
+		"GET /api/v1/search/coverage": "/api/v1/search/coverage",
+		"GET /api/v1/issues/{key}":    "/api/v1/issues/FIXT-1",
+	}
+	searches := []string{"GET /api/v1/search", "GET /api/v1/search/results", "GET /api/v2/search-results"}
+	records := map[mixSearchHeader]*mixRecord{}
+	for name, served := range map[string]routeSet{
+		"with the old addresses": newRouteSet(sortedKeys(paths)...),
+		"with the new ones":      newRouteSet("GET /api/v2/search-results", "GET /api/v2/search-records", "GET /api/v2/search-coverage", "GET /api/v2/issues/{key}"),
+	} {
+		for _, given := range []mixSearchHeader{header, {}} {
+			s := mixTestSetup(t, mixReplayOptions{searchHeader: given})
+			s.entries = nil
+			var requests []mixRequest
+			for _, mount := range sortedKeys(paths) {
+				req := served.request(mount, paths[mount], nil)
+				req.entry.source, req.entry.Family = &mixRoute{}, classifyRoute(req.entry.Method, req.entry.Route).Family
+				s.entries, requests = append(s.entries, req.entry), append(requests, req)
+			}
+			mr := newMixRun(s, newLogger("test", io.Discard))
+			for _, req := range requests {
+				mr.send(t.Context(), a, req, true, &requestLoad{recs: newCollector[reqRec](1)})
+				var want []string
+				if given == header && slices.Contains(searches, req.entry.Name) {
+					want = []string{header.Value}
+				}
+				if got := (<-sent).Values(header.Name); !slices.Equal(got, want) {
+					t.Errorf("on a server %s, in a run with the header %q, %s carries %q, want %q", name, given, req.path, got, want)
+				}
+			}
+			records[given] = mr.record(nil, nil, nil, mixSocketCounts{})
+		}
+	}
+	for given, want := range map[mixSearchHeader][]string{header: {"each whole search with the request header `Dispatch-Test-Arms: all`"}, {}: nil} {
+		if got := records[given].SearchHeader; got != given {
+			t.Errorf("the run with the header %q records %q", given, got)
+		}
+		run := runIdentity(t.TempDir(), metaFile{}, summary{Mix: records[given]}, time.Time{}, time.Time{})
+		if got := run.loadVerdicts(); !slices.Equal(got, want) {
+			t.Errorf("the report of the run with the header %q says that it sent %q, want %q", given, got, want)
+		}
+		for what, part := range map[string]any{"record": records[given], "report": run} {
+			b, err := json.Marshal(part)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if named := strings.Contains(string(b), `"search_header"`); named != (given == header) {
+				t.Errorf("the %s of the run with the header %q names a search header: %t", what, given, named)
+			}
+		}
+	}
+}
+
+func TestTheSearchHeaderIsNoneThatTheReplaySets(t *testing.T) {
+	t.Parallel()
+	a, sent := headersSent(t)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), cryptorand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, opts := range []sendOptions{{ifNoneMatch: `"1"`, userAgent: mixReplayAgent, trees: true, asks: true}, {credential: &callerCredential{token: "token", key: key}}} {
+		person := who{person: "alice"}
+		if opts.credential != nil {
+			person = who{}
+		}
+		a.send(t.Context(), http.MethodPost, "/api/v1/issues", person, "application/json", []byte("{}"), "key", opts)
+		for _, name := range sortedKeys(<-sent) {
+			if _, err := parseMixSearchHeader(name + "=x"); err == nil {
+				t.Errorf("-search-header takes %s, which the replay sets", name)
+			}
+		}
+	}
+
+	const flagName = "-search-header"
+	args := []string{"-source", "mix", "-mix", mixFixtureFile, "-copy", copyFixtureFile, "-duration", "1m"}
+	plan := func(more ...string) (mixPlanCounts, error) { return mixReplayPlanOf(slices.Concat(args, more)) }
+	for name, c := range map[string]struct {
+		more []string
+		want string
+	}{
+		"no value":            {[]string{flagName, "Dispatch-Test-Arms"}, "the value of Dispatch-Test-Arms is not one line"},
+		"two lines":           {[]string{flagName, "Dispatch-Test-Arms=all\nX-Other: 1"}, "the value of Dispatch-Test-Arms is not one line"},
+		"no header's name":    {[]string{flagName, "Dispatch Test=all"}, "it is not NAME=VALUE"},
+		"a credential":        {[]string{flagName, "authorization=x"}, "the replay sets authorization itself"},
+		"two headers":         {[]string{flagName, "Dispatch-Test-Arms=all", flagName, "Dispatch-Test-Kinds=one"}, "-search-header is given twice"},
+		"in the phase before": {[]string{flagName, "Dispatch-Test-Arms=all", "-phase-copies", "1"}, "-search-header cannot be used with -phase-copies"},
+	} {
+		if _, err := plan(c.more...); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: the plan of %q gives the error %v, want %q", name, c.more, err, c.want)
+		}
+	}
+
+	without, err := plan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(without)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "plan.json")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan("-plan", path, flagName, "Dispatch-Test-Arms=all"); err == nil || !strings.Contains(err.Error(), `search_header is "" in the plan and "Dispatch-Test-Arms: all" in this run`) {
+		t.Errorf("a run with the header takes the plan of a run without it: %v", err)
+	}
 }
 
 func TestAScopedSearchNamesAProjectWhateverItRead(t *testing.T) {

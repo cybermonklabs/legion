@@ -456,7 +456,8 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, loa
 	if !mr.findItem(ctx, a, &req, in) {
 		return
 	}
-	opts := sendOptions{anonymous: req.anonymous, trees: req.trees, plain: req.plain, asks: req.asks, credential: mr.setup.credentials.of(req), userAgent: mixReplayAgent}
+	opts := sendOptions{anonymous: req.anonymous, trees: req.trees, plain: req.plain, asks: req.asks, search: mr.setup.searchHeader(req.entry),
+		credential: mr.setup.credentials.of(req), userAgent: mixReplayAgent}
 	opts.credential = mr.sessions.credential(req, opts.credential)
 	opts.unread = req.entry.Method == http.MethodGet && req.entry.Family != familySearch && !req.pages
 	var poller string
@@ -1192,6 +1193,7 @@ type mixRecord struct {
 	Changes           []mixChange           `json:"changes,omitempty"`
 	OneProject        *mixOneProject        `json:"one_project,omitempty"`
 	Only              string                `json:"only,omitempty"`
+	SearchHeader      mixSearchHeader       `json:"search_header,omitzero"`
 	Entries           []mixEntryRecord      `json:"entries"`
 	AnswerSizes       []routeAnswerSize     `json:"answer_sizes"`
 	NotServed         []addressNotServed    `json:"not_served"`
@@ -1323,7 +1325,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		live.MeanOpen, docs.MeanOpen = float64(mr.liveHeld.Load())/reads, float64(mr.docHeld.Load())/reads
 	}
 	out := &mixRecord{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, PlanSHA256: s.opt.planSHA256, MixHour: s.opt.hour, RateMultiple: s.opt.rate, Share: s.doc.recordedShare(s.opt.share), Tenfold: s.tenfold,
-		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, OneProject: s.oneProject, Only: s.opt.only,
+		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, OneProject: s.oneProject, Only: s.opt.only, SearchHeader: s.opt.searchHeader,
 		Sockets:  s.sockets,
 		Remapped: mr.remapped.Load(), Sessions: s.sessions, Registered: s.registered, PollsPerSecond: s.pollsPerSecond,
 		Uploads:     s.uploadCounts(mr.uploads.Load(), mr.uploadBytes.Load(), mr.uploadsRepeated.Load()),

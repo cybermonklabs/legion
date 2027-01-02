@@ -163,6 +163,7 @@ type reportRun struct {
 	CreatesByProject      map[string]int64           `json:"creates_by_project"`
 	MixChanges            []string                   `json:"mix_changes"`
 	OneProject            *mixOneProject             `json:"one_project,omitempty"`
+	SearchHeader          mixSearchHeader            `json:"search_header,omitzero"`
 	ListDraws             *reportListDraws           `json:"list_draws,omitempty"`
 	Callers               *mixCallers                `json:"callers,omitempty"`
 	Uploads               *mixUploadCounts           `json:"uploads,omitempty"`

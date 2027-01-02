@@ -468,6 +468,7 @@ held_window_options() {
     [[ ${words[i]} == --* && " $REPLAY_MIX_VALUE_FLAGS api-replicas worker-replicas " == *" $flag "* && $flag != db-reading ]] ||
       die "tenfold: window ${words[0]} takes no ${words[i]}: it takes replay-mix's flags, --api-replicas and --worker-replicas, each with its value"
     ((i + 1 < ${#words[@]})) || die "tenfold: window ${words[0]}: ${words[i]} needs a value"
+    [[ $flag != search-header || $given != *" $flag "* ]] || die "tenfold: window ${words[0]}: ${words[i]} is given twice"
     given+="$flag "
     case $flag in
       report-note) REPORT_NOTES+=("${words[i + 1]}") ;;

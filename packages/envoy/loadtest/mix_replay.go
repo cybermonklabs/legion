@@ -73,6 +73,7 @@ type mixReplayOptions struct {
 	searchReplaceMissing bool
 	searchPoolPath       string
 	agentSessionsPath    string
+	searchHeader         mixSearchHeader
 	served               routeSet
 }
 
@@ -98,6 +99,7 @@ type mixFlags struct {
 	searchReplaceMissing   *bool
 	searchPoolPath         *string
 	agentSessionsPath      *string
+	searchHeader           mixSearchHeader
 }
 
 func registerMixFlags(fs *flag.FlagSet) *mixFlags {
@@ -137,6 +139,14 @@ func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 	f.scheduleStart = fs.Int("schedule-start-minute", 0, "with -schedule: the source minute, 0 to 59, the measured window starts at (default 0); warm-up stays at the hour's mean rate")
 	f.meanRate = fs.Bool(mixMeanRateFlag, false, "for a step after the measured hour, which has no schedule: send the whole window at the mean rate of -mix-hour, "+
 		"also where -mix is a load by agents that names the measured hour's schedule. Refused with -schedule, -phase-copies and -mix-hour day; loadgen judge -floors "+floorsTenfold+" refuses the step")
+	fs.Func(mixSearchHeaderFlag, "one request header as `NAME=VALUE` that each whole search of the mix also carries, to measure a way of searching that the server takes only on request; "+
+		"the run's record and report name it. Refused for a header that the replay sets itself, such as Authorization", func(text string) (err error) {
+		if f.searchHeader.Name != "" {
+			return fmt.Errorf("the searches carry one header, and -%s is given twice", mixSearchHeaderFlag)
+		}
+		f.searchHeader, err = parseMixSearchHeader(text)
+		return err
+	})
 	f.fs = fs
 	return f
 }
@@ -151,6 +161,7 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 	o.searchReplaceMissing = *f.searchReplaceMissing
 	o.searchPoolPath = *f.searchPoolPath
 	o.agentSessionsPath = *f.agentSessionsPath
+	o.searchHeader = f.searchHeader
 	o.rosterSessionsPath = *f.rosterSessionsPath
 	for kind, path := range f.credentialFiles {
 		o.credentialFiles[kind] = *path
@@ -172,6 +183,8 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 		return o, fmt.Errorf("-%s cannot be used with -phase-copies: the pre-window phase is no step of an hour", mixMeanRateFlag)
 	case o.meanRate && o.hour == mixHourDay:
 		return o, fmt.Errorf("-%s cannot be used with -mix-hour day: it sends the mean rate of one hour", mixMeanRateFlag)
+	case o.searchHeader.Name != "" && o.phaseCopies > 0:
+		return o, fmt.Errorf("-%s cannot be used with -phase-copies: the pre-window phase sends no search", mixSearchHeaderFlag)
 	case o.topUpPath != "" && (o.phaseCopies > 0 || o.only != ""):
 		return o, fmt.Errorf("-mix-top-up cannot be combined with -phase-copies or -mix-only")
 	case o.itemsPath != "" && o.phaseCopies > 0:
@@ -189,7 +202,7 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 func mixFlagNames() []string {
 	names := []string{"mix", "copy", "mix-hour", "mix-only", "mix-create-project", "rate-multiple", "share", "session-multiple", "registered-session-multiple", "mix-change", "phase-copies", mixBrokerKeyFlag, mixDaemonTokensFlag}
 	names = append(names, "roster-sessions", mixAgentSessionsFlag)
-	names = append(names, "mix-top-up", mixMeanRateFlag, mixItemsFlag)
+	names = append(names, "mix-top-up", mixMeanRateFlag, mixItemsFlag, mixSearchHeaderFlag)
 	names = append(names, "search-profile", "search-replace-missing", "search-pools")
 	for _, c := range mixCredentialFiles {
 		names = append(names, c.flag)

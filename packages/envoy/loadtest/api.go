@@ -270,6 +270,7 @@ type sendOptions struct {
 	trees       bool
 	plain       bool
 	asks        bool
+	search      mixSearchHeader
 	form        *encodedForm
 	unread      bool
 	drawn       *drawnWrite
@@ -348,6 +349,9 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 	}
 	if opts.asks {
 		req.Header.Set(contracts.DispatchAsksHeader, "1")
+	}
+	if opts.search.Name != "" {
+		req.Header.Set(opts.search.Name, opts.search.Value)
 	}
 	client := a.client
 	if opts.form != nil {

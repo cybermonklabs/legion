@@ -69,8 +69,14 @@ held_repeated() {
 held_starts() { grep -c "^$1 " "$fake/runner-starts" || true; }
 held_started() { grep -E "^($1) " "$fake/runner-starts" || true; }
 
+search_header_in_argv() {
+  jq -se --arg name "$2" --arg header "$search_header" '[.[] | select(index($name))]
+    | length > 0 and all(index("-search-header") as $i | $i != null and .[$i + 1] == $header)' "$1" >/dev/null
+}
+
 part_tenfold_hold() {
 
+local search_header='Dispatch-Test-Arms=all of them'
 local HELD_FLAGS HELD_PID bad migrate_image mark load down back held_plan=$tmp/held-plan.json
 echo '{"share": 1}' >"$held_plan"
 reset_fake
@@ -107,13 +113,17 @@ wait_for "the repeated copy to end and the hold before the window" grep -qF 'HOL
   fail "tenfold --migrate-image did not keep that image for a migrate Job that meets its limit, or ran it with none that did: $(grep -E '^  name: migrate|image:' "$fake/jobs.yaml" | tr '\n' ' ')"
 [ "$(jq -c '[.steps.copy.tries, .steps.load.tries, (.steps.window == null)]' "$run_dir/state.json")" = "[2,1,true]" ] ||
   fail "state.json does not record each step's tries: $(jq -c .steps "$run_dir/state.json")"
-run_cluster next --namespace "$ns" -- window low --rate-multiple 1
+run_cluster next --namespace "$ns" -- window low --rate-multiple 1 --search-header "$search_header"
 ((RC == 0)) || fail "next -- window exited $RC: $(cat "$tmp/out")"
 wait_for "the window low to end" grep -qF 'HOLD: window low ended with status' "$tmp/held-out"
 grep -qF 'HOLD: window low ended with status 0' "$tmp/held-out" || fail "the window low failed: $(tail -n 5 "$tmp/held-out")"
 { grep '^replay-mix-low ' "$fake/runner-starts" | grep -qF -- '-rate-multiple 1 '; } || fail "the window low did not run at its own rate: $(grep '^replay-mix-low' "$fake/runner-starts")"
+search_header_in_argv "$fake/plan-argv.jsonl" "$run_dir/tmp/replay-mix-low-copy.json" ||
+  fail "the window low did not have loadgen replay-plan check its --search-header before the load: $(cat "$fake/plan-argv.jsonl")"
+search_header_in_argv "$fake/runner-argv.jsonl" replay-mix-low || fail "the window low did not give its --search-header to loadgen run as one argument: $(held_started replay-mix-low)"
 for bad in "--worker-replicas 100|--worker-replicas '100' is not a whole number from 1 to 99" "--api-replicas 0|--api-replicas '0' is not a whole number from 1 to 99" \
   "--worker-replicas 0 --kill-at 30s|--worker-replicas 0 goes with no --kill-at" "--worker-replicas 0 --background-multiple 2|--worker-replicas 0 goes with no --background-multiple" \
+  "--search-header Dispatch-Test-Arms|--search-header is not NAME=VALUE" "--search-header A=1 --search-header B=2|--search-header is given twice" \
   "--db-reading a|takes no --db-reading"; do
   # shellcheck disable=SC2086 # the command's words
   run_cluster next --namespace "$ns" -- window bad ${bad%%|*}
@@ -127,6 +137,7 @@ grep -qF 'HOLD: window one-pod ended with status 0' "$tmp/held-out" || fail "the
   fail "the window one-pod did not run with one pod of each role after one with two: $(jq -c .deployments "$run_dir/steps/one-pod/layout.json")"
 grep '^replay-mix-one-pod ' "$fake/runner-starts" | grep -qF -- " -plan /work/steps/one-pod/plan/${held_plan##*/} " ||
   fail "the window one-pod did not give its --plan to loadgen run: $(held_started replay-mix-one-pod)"
+[[ $(held_started replay-mix-one-pod) != *" -search-header "* ]] || fail "the window one-pod kept the search header of the window low: $(held_started replay-mix-one-pod)"
 jq -e '.report_notes | index("one pod of each role")' "$run_dir/state.json" >/dev/null || fail "the window one-pod's note is not kept: $(jq -c .report_notes "$run_dir/state.json")"
 mix_changes_in_argv "$fake/plan-argv.jsonl" "$run_dir/tmp/replay-mix-one-pod-copy.json" ||
   fail "next window did not give replay-plan both mix additions as two ordered arguments"

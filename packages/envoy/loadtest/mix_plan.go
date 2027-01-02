@@ -36,6 +36,7 @@ type mixPlanCounts struct {
 	Changes            []mixChange               `json:"changes,omitempty"`
 	OneProject         *mixOneProject            `json:"one_project,omitempty"`
 	Only               string                    `json:"only,omitempty"`
+	SearchHeader       mixSearchHeader           `json:"search_header,omitzero"`
 	DurationS          float64                   `json:"duration_s"`
 	Sessions           int                       `json:"sessions"`
 	Registered         int                       `json:"registered_sessions"`
@@ -107,7 +108,7 @@ func (s *mixSetup) totalPerSecond() float64 {
 
 func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 	out := mixPlanCounts{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.opt.hour, RateMultiple: s.opt.rate, Share: s.doc.recordedShare(s.opt.share), Tenfold: s.tenfold,
-		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, OneProject: s.oneProject, Only: s.opt.only,
+		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, OneProject: s.oneProject, Only: s.opt.only, SearchHeader: s.opt.searchHeader,
 		DurationS: duration.Seconds(), Sessions: s.sessions, Registered: s.registered, PollsPerSecond: s.pollsPerSecond,
 		LiveSockets: s.liveSockets, DocSockets: s.docSockets, LeftOut: s.leftOut, Targets: map[string]map[string]int{}, Presented: map[string]int{}, Differences: s.differences()}
 	out.TopUp = s.topUpRecord(s.plannedLoadSeconds(duration))
@@ -447,6 +448,7 @@ func (p mixPlanCounts) inputs() []mixPlanInput {
 		{"duration_s", p.DurationS},
 		{"changes", strings.Join(changes, "; ")},
 		{"only", p.Only},
+		{"search_header", p.SearchHeader.String()},
 		{"create_project", p.CreateProject},
 		{"schedule.sha256", schedule.SHA256},
 		{"schedule.start_minute", schedule.StartMinute},

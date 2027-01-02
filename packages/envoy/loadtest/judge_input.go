@@ -1403,7 +1403,7 @@ func runIdentity(step string, meta metaFile, sum summary, ws, we time.Time) repo
 		for _, c := range sum.Mix.Changes {
 			run.MixChanges = append(run.MixChanges, c.reportText())
 		}
-		run.OneProject = oneProjectSent(sum.Mix)
+		run.OneProject, run.SearchHeader = oneProjectSent(sum.Mix), sum.Mix.SearchHeader
 	}
 	return run
 }

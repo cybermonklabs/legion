@@ -12224,9 +12224,9 @@ jq -e '.version_pass == {value: "off", set: true}' "$fake/runner/work/steps/tf/l
   fail "tenfold's replay does not record that its servers run with DISPATCH_VERSION_PASS off: $(jq -c .version_pass "$fake/runner/work/steps/tf/layout.json")"
 grep -qF -- " -copy-id" "$fake/runner-starts" && grep -qF -- " -accept-dump $restore_snapshot -accept-dump-reason 'the first run'\\''s dump'" "$fake/runner-starts" ||
   fail "tenfold's multiply does not take the accepted dump: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
-[ "$(paste -sd' ' "$fake/max-wal-sizes")" = "1504MB 32GB 32GB 1504MB" ] ||
+[ "$(paste -sd' ' "$fake/max-wal-sizes")" = "8192MB 32GB 32GB 8192MB" ] ||
   fail "tenfold did not raise max_wal_size for the restore and the multiply alone: $(paste -sd' ' "$fake/max-wal-sizes")"
-awk '/alter system set max_wal_size = .32GB/ { raised = NR } /copy-multiply/ && !multiply { multiply = NR } /alter system set max_wal_size = .1504MB/ { lowered = NR }
+awk '/alter system set max_wal_size = .32GB/ { raised = NR } /copy-multiply/ && !multiply { multiply = NR } /alter system set max_wal_size = .8192MB/ { lowered = NR }
   /as tier\(name, want\)/ { checked = NR } lowered && checked > lowered && /scale deployment dispatch --replicas [1-9]/ { started = NR }
   END { exit !(raised < multiply && multiply < lowered && started) }' "$fake/kubectl.log" ||
   fail "tenfold did not set production's max_wal_size and check the tier's settings between the multiply and Dispatch's start: $(grep -nE 'max_wal_size|as tier|copy-multiply|scale deployment dispatch' "$fake/kubectl.log" | cut -c1-160)"
@@ -19858,9 +19858,9 @@ FAKE_OUTBOX_DB='7|5' run_cluster replay-mix --namespace "$ns" older --mix "$repl
 ((RC == 0)) || fail "replay-mix of a run given no --outbox-lane-window, on a build without the outbox's fields, exited $RC: $(tail -n 5 "$tmp/out")"
 jq -e '(.checked | not) and .lane_window == null and .problems == null and (.pods[0].healthz | has("outbox_one_at_a_time") | not)' \
   "$run_dir/steps/older/outbox-healthz.json" >/dev/null || fail "the unchecked run's outbox-healthz.json does not report the older build's answer unchecked: $(cat "$run_dir/steps/older/outbox-healthz.json" 2>/dev/null)"
-FAKE_TIER_DIFFERS="max_wal_size is 32GB, not 1504MB" run_cluster replay-mix --namespace "$ns" raised --mix "$replay_mix_file" "${embed_args[@]}" \
+FAKE_TIER_DIFFERS="max_wal_size is 32GB, not 8192MB" run_cluster replay-mix --namespace "$ns" raised --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
-{ ((RC != 0)) && grep -qF "the copy's Postgres does not have the settings of its tier, production's: max_wal_size is 32GB, not 1504MB" "$tmp/out" && ! grep -q '^replay-mix-raised ' "$fake/runner-starts"; } ||
+{ ((RC != 0)) && grep -qF "the copy's Postgres does not have the settings of its tier, production's: max_wal_size is 32GB, not 8192MB" "$tmp/out" && ! grep -q '^replay-mix-raised ' "$fake/runner-starts"; } ||
   fail "replay-mix opened a window on a Postgres whose settings are not its tier's (exit $RC): $(tail -n 3 "$tmp/out")"
 jq -se 'group_by(.at) | length >= 2 and all(any(.pod == "postgres-0" and .oldest_unsent_seconds == 7 and .events_updated == 5 and .sent == null))' "$run_dir/steps/older/outbox-watch.jsonl" >/dev/null ||
   fail "the outbox watch of a build that serves no age did not read it from the database each round: $(cat "$run_dir/steps/older/outbox-watch.jsonl" 2>/dev/null)"
