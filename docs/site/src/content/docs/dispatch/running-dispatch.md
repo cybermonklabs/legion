@@ -1355,18 +1355,14 @@ its first reading, and after GitHub no longer has the repository it read before.
   runs), `parent_pull_requests` (the delivery reconcile's hourly read of the pull requests of a
   fork's parent, with the fork's token), `merge_window` (the
   merge window's reconcile and its evaluator, including the reads that confirm the conflict
-  worker's token mints), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's reads, and in the metrics its writes too), `merge_state` (the merge-state reader: its queries of pull requests' `mergeable`, and
+  worker's token mints), `merge_bot` (the merge bot's reads, and in the metrics its writes too), `merge_state` (the merge-state reader: its queries of pull requests' `mergeable`, and
   for a topic record its reads of an installation's repositories), `webhook_intake` (the delivery
   intake), `results` (results reads, including check-run listings only in legacy serving),
   `proxy` (the GitHub proxy), `api` (every other route of the API) and `rate_reading` (the reading itself).
   `ci_compare` (the [comparison](/legion/dispatch/server/ci-backfill/#comparing-the-record-with-github) an operator runs) is 0 on a server.
   A call without an explicit caller is grouped under `source:<function>` when Dispatch can identify the initiating function, or `UNKNOWN` otherwise.
   `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token; today
-  it calls with the App's own credential alone. The merge-group cancel calls with the cancel
-  App's tokens, so its calls count under the cancel App's installations, which the reading never
-  prints, since it lists the primary App's installations alone; the cancel's `dispatch: merge
-  group cancel request` lines carry those calls and their rate headers instead.
-  Its calls with the cancel App's JWT appear in `app_jwt_own` under `merge_group_cancel`.
+  it calls with the App's own credential alone.
   The account link's calls (`githuboauth`) count in neither own count: GitHub charges none of them
   to an installation, since its `/user` read spends the person's own limit and its token requests
   and revocation the App's OAuth client's.
@@ -1523,11 +1519,10 @@ whole minute: one `github_rate` message for each scope of its set, also in a min
 The set is each live installation the rate reading last listed (none until its first list; a list
 GitHub refuses keeps the installations listed before it), any that a repository-scoped mint or a
 broker write grant of this process used within 7 days, the App (its numeric id, `DISPATCH_APP_ID`;
-a server without it publishes no App message), the merge-group cancel's App
-where the cancel runs, and the server's none scope, which holds the calls under no installation and
-no App. The last message of an installation that leaves the set carries `leaving` true. The
-messages make no call to GitHub: the windows and calls are the server's own count, from GitHub's
-answers.
+a server without it publishes no App message), and the server's none scope, which holds the calls
+under no installation and no App. The last message of an installation that leaves the set carries
+`leaving` true. The messages make no call to GitHub: the windows and calls are the server's own
+count, from GitHub's answers.
 
 The subjects are `notifications.envoy.github_rate.<account>._` for an installation,
 `notifications.envoy.github_rate._app.<app id>` for an App and
