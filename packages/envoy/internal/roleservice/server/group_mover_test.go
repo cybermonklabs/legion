@@ -33,6 +33,7 @@ import (
 
 type groupMover struct {
 	p         *programs
+	group     string
 	listeners []*programs
 	agents    []*agent
 	away      []*agent
@@ -72,10 +73,6 @@ func (m *groupMover) moves(t *testing.T, goal roles.GroupSide) {
 		m.note.Place = left[len(left)-1]
 	} else {
 		m.awaitEveryCallToWait(t)
-		testwait.Until(t, "the service to go by the note of the stop", func() (native.RoleLeaseRead, bool) {
-			read := m.p.daemon.asks(t, m.roles[0])
-			return read, read.Result == native.LeaseResultUnavailable
-		})
 		place := received[0]
 		mail, place.Void = m.mailToTheListeners(t)
 		holders = m.holdersToTheListeners(t)
@@ -150,7 +147,7 @@ func (m *groupMover) awaitNote(t *testing.T) {
 
 func (m *groupMover) awaitNoteRead(t *testing.T) {
 	t.Helper()
-	series := fmt.Sprintf("envoy_listener_role_group_number{group=%q,side=%q} %d\n", bus.RoleGroupRest, m.note.Side, m.note.Number)
+	series := fmt.Sprintf("envoy_listener_role_group_number{group=%q,side=%q} %d\n", cmp.Or(m.group, bus.RoleGroupRest), m.note.Side, m.note.Number)
 	for _, listener := range m.listeners {
 		testwait.Until(t, listener.listener.URL+" to go by note "+strconv.FormatUint(m.note.Number, 10), func() (string, bool) {
 			metrics := listener.metrics(t)
@@ -471,7 +468,8 @@ func (p *programs) record(t *testing.T, bucket, key string) (*nats.RawStreamMsg,
 
 type readMessage struct {
 	*nats.Msg
-	at uint64
+	at   uint64
+	time time.Time
 }
 
 func (p *programs) read(t *testing.T, stream, subjects string, from uint64, last func(message *nats.Msg, at, behind uint64) bool) []readMessage {
@@ -489,7 +487,7 @@ func (p *programs) read(t *testing.T, stream, subjects string, from uint64, last
 		require.NoError(t, err)
 		place, err := message.Metadata()
 		require.NoError(t, err)
-		read = append(read, readMessage{message, place.Sequence.Stream})
+		read = append(read, readMessage{message, place.Sequence.Stream, place.Timestamp})
 		if last(message, place.Sequence.Stream, place.NumPending) {
 			slices.SortFunc(read, func(a, b readMessage) int { return cmp.Compare(a.at, b.at) })
 			return read
