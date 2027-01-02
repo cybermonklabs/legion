@@ -26,6 +26,9 @@ func TestZZMoved(t *testing.T) {
 		want  string
 	}{
 		{"the keeper is recorded, mine moved", []crafted{both, {keeper: keeperText, moved: mineText}}, []crafted{{keeper: keeperText}}, "proven"},
+		{"later: the keeper and the moved file recorded", []crafted{both, {keeper: keeperText, moved: mineText}}, []crafted{{keeper: keeperText, moved: mineText}}, "proven"},
+		{"later: mine and the moved keeper recorded", []crafted{both, {mine: mineText, keeperMoved: keeperText}}, []crafted{{mine: mineText, keeperMoved: keeperText}}, "proven"},
+		{"later: only the second database ran the moved file", []crafted{both, {keeper: keeperText, moved: mineText}}, []crafted{{keeper: keeperText}, {keeper: keeperText, moved: mineText}}, "proven"},
 		{"mine is recorded, mine moved", []crafted{both, {keeper: keeperText, moved: mineText}}, []crafted{{mine: mineText}}, "stops"},
 		{"mine is recorded, the keeper moved", []crafted{both, {mine: mineText, keeperMoved: keeperText}}, []crafted{{mine: mineText}}, "proven"},
 		{"neither is recorded, mine moved", []crafted{both, {keeper: keeperText, moved: mineText}}, []crafted{{}}, "proven"},
