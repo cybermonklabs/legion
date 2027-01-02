@@ -562,6 +562,11 @@ func UndecodableRoutes(routes []core.ApiRoute) []string {
 			for _, fault := range decoder.authorityFaults(route) {
 				faults = append(faults, name+": "+fault)
 			}
+			if key := route.DelegationReadQuery.Key; key != "" {
+				if _, declared := decoder.query.Field(key); !declared {
+					faults = append(faults, fmt.Sprintf("%s: its delegation grant reads the query key %s, which the route's Query does not declare", name, key))
+				}
+			}
 		case len(route.Authorities) > 0:
 			faults = append(faults, name+": declares Authorities, which the authority gate holds only on a route the decoder reads, and it reads no row of the INFRA-979 tree, route of the v1 table or test hook")
 		}

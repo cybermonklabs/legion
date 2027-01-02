@@ -62,6 +62,7 @@ type RouteRow struct {
 	Delegation              routing.DelegationWrite
 	DelegationState         string
 	DelegationRead          bool
+	DelegationReadQuery     routing.QueryGrant
 	Judge                   *routing.JudgeAdmission
 	PublisherReads          bool
 	ResultsScope            bool
