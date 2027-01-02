@@ -148,8 +148,8 @@ func (read closeBranchWaitRead) judge(key string, branches *core.CloseBranchRead
 	if len(read.holding) == 0 {
 		return nil
 	}
-	if !branches.Read {
-		return &closeBranchesUnread{waits: read.holding}
+	if unasked := closeBranchesNotAsked(read.holding, branches); len(unasked) > 0 {
+		return &closeBranchesUnread{waits: unasked}
 	}
 	var reads []string
 	var askAfter, countedAt time.Time
@@ -182,9 +182,10 @@ func (read closeBranchWaitRead) judge(key string, branches *core.CloseBranchRead
 
 // closeBranchReadsOf is where a close without a reason keeps its own reads of default branches. Such a
 // close reads the branch that a needed merge waits for before it reads its checks (readWaitingBranches),
-// so it judges them once. Where a merge comes to wait after that read, the judgment refuses the close
-// for the read (closeBranchWaitRead.judge), and the close reads the branch and judges again. A repeat
-// that judges its refusal again reads in the same way; a close with a reason reads none.
+// so it judges them once. Where a merge comes to wait after that read, in a repository whose branch the
+// close has not asked for, the judgment refuses the close for that read (closeBranchWaitRead.judge),
+// and the close reads the branch and judges again. A repeat that judges its refusal again reads in the
+// same way; a close with a reason reads none.
 func closeBranchReadsOf(c *core.IssueCloseRequest) *core.CloseBranchReads {
 	if c.Reason != "" {
 		return nil
@@ -192,13 +193,27 @@ func closeBranchReadsOf(c *core.IssueCloseRequest) *core.CloseBranchReads {
 	return &c.Branches
 }
 
+// closeBranchesNotAsked are the waits among waits whose repository's default branch the close has not
+// asked GitHub for.
+func closeBranchesNotAsked(waits []delivery.BranchWait, branches *core.CloseBranchReads) []delivery.BranchWait {
+	var unasked []delivery.BranchWait
+	for _, wait := range waits {
+		if !branches.Asked[strings.ToLower(wait.Pull.Repo)] {
+			unasked = append(unasked, wait)
+		}
+	}
+	return unasked
+}
+
 // readWaitingBranches reads, before a close without a reason reads its checks, the default branches
-// that its needed merges wait for, so that the close judges its checks once. Each such merge already
-// owes its repository that read, and the close claims it under the owed read's rule
-// (delivery.ReadBranchForClose), so it adds no read of GitHub. It skips an issue that is done or whose
-// revision the close does not expect, as the judgment refuses those before it counts merges.
+// that its needed merges wait for and that it has not asked for, so that the close judges its checks
+// once. Each such merge already owes its repository that read, and the close claims it under the owed
+// read's rule (delivery.ReadBranchForClose), so it adds no read of GitHub. It skips an issue that is
+// done or whose revision the close does not expect, as the judgment refuses those before it counts
+// merges.
 func (s *Server) readWaitingBranches(ctx context.Context, pool *store.Pool, key string, c *core.IssueCloseRequest) error {
-	if closeBranchReadsOf(c) == nil || c.Branches.Read {
+	branches := closeBranchReadsOf(c)
+	if branches == nil {
 		return nil
 	}
 	var holding []delivery.BranchWait
@@ -225,8 +240,8 @@ func (s *Server) readWaitingBranches(ctx context.Context, pool *store.Pool, key 
 	if err != nil {
 		return fmt.Errorf("read the merges of %s that wait for reads of default branches: %w", key, err)
 	}
-	if len(holding) > 0 {
-		s.readCloseBranches(ctx, c, holding)
+	if unasked := closeBranchesNotAsked(holding, branches); len(unasked) > 0 {
+		s.readCloseBranches(ctx, c, unasked)
 	}
 	return nil
 }
@@ -244,10 +259,13 @@ func closeDeliveredPulls(workflow *workflowstore.TaskWorkflow) []closeDeliveredP
 }
 
 func (s *Server) readCloseBranches(ctx context.Context, c *core.IssueCloseRequest, waits []delivery.BranchWait) {
-	c.Branches.Read = true
+	if c.Branches.Asked == nil {
+		c.Branches.Asked = map[string]bool{}
+	}
 	merged := map[string]time.Time{}
 	for _, wait := range waits {
 		repo := strings.ToLower(wait.Pull.Repo)
+		c.Branches.Asked[repo] = true
 		if wait.MergedAt.After(merged[repo]) {
 			merged[repo] = wait.MergedAt
 		}

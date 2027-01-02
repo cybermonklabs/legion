@@ -193,10 +193,11 @@ type IssueCloseRequest struct {
 	RechecksRefusal bool `json:"-" dispatch:"private"`
 }
 
-// CloseBranchReads is what a verified close's own reads of default branches found: whether it read
-// them, the repositories whose read failed, and the note that the close's record gives as its reason.
+// CloseBranchReads is what a verified close's own reads of default branches found: the repositories
+// whose default branch it asked GitHub for, by lower-case name, those whose read failed, and the note
+// that the close's record gives as its reason.
 type CloseBranchReads struct {
-	Read     bool             `json:"-" dispatch:"private"`
+	Asked    map[string]bool  `json:"-" dispatch:"private"`
 	Failures map[string]error `json:"-" dispatch:"private"`
 	Note     string           `json:"-" dispatch:"private"`
 }
