@@ -124,7 +124,7 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 		{"listener role front", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.ListenerRoleFront, a.ListenerRoleGroup, a.ListenerRolePrincipalPrefix = "enforce", "access-listener-{role}@example.com", "wp-"
 			setListenerIDToken(a)
-		}), []string{"ENVOY_ACCOUNT_ID_TOKEN_ACCOUNT", "ENVOY_ACCOUNT_ID_TOKEN_AUDIENCE"}},
+		}), nil},
 		{"merge window lists", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
