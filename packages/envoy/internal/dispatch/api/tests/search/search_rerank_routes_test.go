@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -503,8 +504,14 @@ func (p *pageHeldPastItsContext) TraceQueryEnd(ctx context.Context, _ *pgx.Conn,
 	}
 }
 
+func searchPageStatement(sql string) bool {
+	return strings.Contains(sql, searchkit.SearchHeadlineSelectSQLForTest)
+}
+
 func rerankedSlowSearch(t *testing.T, options testserver.TestServerOptions, arm func(), fallback time.Duration) (answer, fused displaymodel.SearchResponse, calls int) {
 	t.Helper()
+	trace := &apitest.StatementTrace{}
+	options.Tracer = multitracer.New(options.Tracer, trace)
 	w := newSearchAtCutWorldWith(t, options, "SPENT", "Celestial navigation device maintenance", "Routine upkeep notes.")
 	for _, body := range []string{"The navigation lamp needs a new wick.", "The navigation lamp has a new wick.", "A new navigation table came."} {
 		w.Comment(t, body)
@@ -517,7 +524,7 @@ func rerankedSlowSearch(t *testing.T, options testserver.TestServerOptions, arm 
 		return reverseRerank(ctx, q, inputs)
 	})}
 	arm()
-	release := apitest.HoldMeaningStatements(t, w.database)
+	release := trace.HoldMeaningPage(t, w.database, searchPageStatement)
 	response := apitest.SearchBeforeTheBinaryDeadline(t, w.handler, apitest.AliceSearch(t.Context(), "/api/v1/search", "q=navigation&limit=2"))
 	release()
 	if response.Code != http.StatusOK {
@@ -572,7 +579,8 @@ func TestAMeaningSearchPastItsWordsLastHitTimesOutWithTheReranker(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			w := newSearchAtCutWorld(t, "SPENT", "Celestial navigation device maintenance", "Routine upkeep notes.")
+			trace := &apitest.StatementTrace{}
+			w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: trace}, "SPENT", "Celestial navigation device maintenance", "Routine upkeep notes.")
 			for _, body := range []string{"The navigation lamp needs a new wick.", "The navigation lamp has a new wick.", "A new navigation table came."} {
 				w.Comment(t, body)
 			}
@@ -589,7 +597,7 @@ func TestAMeaningSearchPastItsWordsLastHitTimesOutWithTheReranker(t *testing.T) 
 					return reverseRerank(ctx, q, inputs)
 				})}
 			}
-			release := apitest.HoldMeaningStatements(t, w.database)
+			release := trace.HoldMeaningPage(t, w.database, searchPageStatement)
 			query := fmt.Sprintf("q=navigation&limit=2&offset=%d", fused.Total)
 			response := apitest.SearchBeforeTheBinaryDeadline(t, w.handler, apitest.AliceSearch(t.Context(), "/api/v1/search", query))
 			release()

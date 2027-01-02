@@ -149,6 +149,14 @@ func newNumericSnapshotWorld(t *testing.T, filled storetest.Filled, arm numericS
 	return world
 }
 
+func (w *numericSnapshotWorld) holdMeaning(t *testing.T, arm numericSnapshotArm) (release func()) {
+	t.Helper()
+	if arm.historical {
+		return apitest.HoldMeaningStatements(t, w.Database)
+	}
+	return w.trace.HoldMeaningPage(t, w.Database, theStatement(w.meaning))
+}
+
 func (w *numericSnapshotWorld) Read(t *testing.T, arm numericSnapshotArm, route, login string, atGate func()) apitest.ProjectAccessAnswer {
 	t.Helper()
 	target := route + "?q=1&kind=issue"
@@ -175,7 +183,7 @@ func (w *numericSnapshotWorld) Read(t *testing.T, arm numericSnapshotArm, route,
 		answered := search()
 		testwait.Receive(t, "the gate viewer read to finish", gate.Reached())
 		atGate()
-		release = apitest.HoldMeaningStatements(t, w.Database)
+		release = w.holdMeaning(t, arm)
 		gate.Release()
 		response = testwait.Receive(t, "the search to answer", answered)
 	case atGate != nil:
@@ -184,7 +192,7 @@ func (w *numericSnapshotWorld) Read(t *testing.T, arm numericSnapshotArm, route,
 		w.hook.Armed.Store(true)
 		response = apitest.ServeSearch(w.Handler, apitest.SearchAs(target, login, ""))
 	case arm.timeout:
-		release = apitest.HoldMeaningStatements(t, w.Database)
+		release = w.holdMeaning(t, arm)
 		response = testwait.Receive(t, "the search to answer", search())
 	default:
 		response = apitest.ServeSearch(w.Handler, apitest.SearchAs(target, login, ""))
@@ -307,11 +315,11 @@ func TestNumericLeadKeysUseTheirAnsweringTransactionsGrants(t *testing.T) {
 	t.Parallel()
 	for _, arm := range []numericSnapshotArm{
 		{name: "captured keyword", keywords: true, shape: searchkit.SearchShapeKeywordForTest},
-		{name: "meaning answer", shape: searchkit.SearchShapeMeaningEveryForTest},
+		{name: "meaning answer", shape: searchkit.SearchShapeMeaningEveryForTest + searchkit.SearchShapeVectorsForTest},
 		{name: "embedder-error keyword in meaning transaction", embedderError: true,
 			shape: searchkit.SearchShapeKeywordDegradedForTest, degraded: contracts.SearchDegradedEmbedderUnavailable},
 		{name: "post-timeout keyword fallback", timeout: true,
-			shape: searchkit.SearchShapeMeaningEveryForTest, degraded: contracts.SearchDegradedMeaningTimeout},
+			shape: searchkit.SearchShapeMeaningEveryForTest + searchkit.SearchShapeVectorsForTest, degraded: contracts.SearchDegradedMeaningTimeout},
 		{name: "historical keyword", keywords: true, historical: true, shape: searchkit.SearchShapeKeywordForTest},
 		{name: "historical meaning", historical: true, shape: searchkit.SearchShapeMeaningAsOfForTest},
 		{name: "historical fallback", historical: true, timeout: true,

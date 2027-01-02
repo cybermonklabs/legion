@@ -45,7 +45,8 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// A hybrid search must keep keyword hits of kinds excluded only from its meaning arms.
+// A hybrid search of the present keeps the keyword hits of every kind it names beside the hits of its
+// meaning queue, comments and documents among them.
 func TestPresentHybridKeepsCommentAndDocumentKeywordHits(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{}}
@@ -66,7 +67,7 @@ func TestPresentHybridKeepsCommentAndDocumentKeywordHits(t *testing.T) {
 	}
 	api.ServerDetachedForTest(served).Wait()
 	record := oneSearchRecord(t, database, "id = $1::uuid", answer.record)
-	if record.Shape != searchkit.SearchShapeMeaningEveryForTest || !slices.Contains(searchStepNames(record.Steps), searchkit.SearchStepEmbedForTest) {
+	if record.Shape != searchkit.SearchShapeMeaningEveryForTest+searchkit.SearchShapeVectorsForTest || !slices.Contains(searchStepNames(record.Steps), searchkit.SearchStepEmbedForTest) {
 		t.Fatalf("search ran shape %q with steps %v, want the hybrid meaning shape with embedding", record.Shape, searchStepNames(record.Steps))
 	}
 }
@@ -1619,7 +1620,7 @@ func endHeldMeaningStatement(t *testing.T, database *store.Store, trace *apitest
 	t.Helper()
 	pid, early := statementWaitsOrSearchAnswers(t, database, trace, mark, meaning, answered)
 	if early != nil {
-		t.Fatalf("the search answered %d %s before its meaning statement waited on embeddings", early.Code, early.Body.String())
+		t.Fatalf("the search answered %d %s before its meaning statement waited on a lock", early.Code, early.Body.String())
 	}
 	var cancelled bool
 	if err := database.Pool.QueryRow(t.Context(), `select pg_cancel_backend($1)`, int64(pid)).Scan(&cancelled); err != nil || !cancelled {
@@ -1666,6 +1667,10 @@ func meaningAndKeywordStatements() (meaning, keyword string) {
 	return searchkit.SearchStatementsMeaningForTest(statements), searchkit.SearchStatementsKeywordForTest(statements)
 }
 
+func theStatement(text string) func(sql string) bool {
+	return func(sql string) bool { return sql == text }
+}
+
 func requireSearchAnswered(t *testing.T, answer *httptest.ResponseRecorder, degraded, issue string) {
 	t.Helper()
 	if answer.Code != http.StatusOK {
@@ -1698,7 +1703,7 @@ func TestASearchFallsBackToItsKeywordsAfterItsBound(t *testing.T) {
 			(*api.ServerSearchFallbackBudgetForTest(w.Served)) = apitest.PastTheRun
 			if row.ended == meaning {
 				w.Trace.BoundStart(meaning, bound)
-				apitest.HoldMeaningStatements(t, w.Database)
+				w.Trace.HoldMeaningPage(t, w.Database, theStatement(meaning))
 			} else {
 				w.Served.Hooks.MeaningArmsInline = true
 				w.Served.Hooks.BeforeMeaningItem = func(context.Context, core.MeaningItemSeen) []string {

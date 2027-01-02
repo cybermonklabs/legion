@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -23,9 +24,123 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// HoldMeaningStatements holds embeddings, which the meaning half of a search reads before its
+// keyword statement: at a past time its meaning statement, and in the present the lock phase of its
+// meaning queue, which reads embeddings and the tables of its meaning arms in the search's
+// transaction before the page statement. A meaning half held there ends where the search's bound
+// ends. StatementTrace.HoldMeaningPage holds the page statement of the present instead.
 func HoldMeaningStatements(t *testing.T, database *store.Store) (release func()) {
 	t.Helper()
 	return HoldLock(t, database, "lock table embeddings in access exclusive mode")
+}
+
+const meaningPageTable = "message_blocks"
+
+const meaningPageLockWait = 10 * time.Second
+
+type statementLockHold struct {
+	t       *testing.T
+	matches func(sql string) bool
+	begin   func(context.Context) (pgx.Tx, error)
+	fired   bool
+	mu      sync.Mutex
+	closed  bool
+	taken   pgx.Tx
+}
+
+type statementLockEnd struct {
+	hold *statementLockHold
+	pid  uint32
+	sql  string
+}
+
+// HoldMeaningPage makes the first statement that page matches, the page statement of a search of
+// the present, wait on a lock until its bound or a cancel ends it. As that statement starts, a
+// transaction of the hold takes message_blocks in access exclusive mode, and it ends as that
+// statement ends: the page's snippets read message_blocks, no statement of the search's
+// transaction reads it before the page, and the keyword fallback after the page reads it freely.
+// The hold fails the test where the search's transaction read message_blocks before the page, and
+// at its release where no statement that page matches started.
+func (s *StatementTrace) HoldMeaningPage(t *testing.T, database *store.Store, page func(sql string) bool) (release func()) {
+	t.Helper()
+	conn, err := database.Pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("acquire the connection that holds the meaning page: %v", err)
+	}
+	hold := &statementLockHold{t: t, matches: page, begin: conn.Begin}
+	s.Mu.Lock()
+	s.lockHold = hold
+	s.Mu.Unlock()
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			s.Mu.Lock()
+			if s.lockHold == hold {
+				s.lockHold = nil
+			}
+			fired := hold.fired
+			s.Mu.Unlock()
+			hold.mu.Lock()
+			hold.closed = true
+			hold.mu.Unlock()
+			hold.let()
+			conn.Release()
+			if !fired {
+				t.Errorf("no statement the meaning page hold matches started, so it held nothing")
+			}
+		})
+	}
+	testcleanup.Add(t, release)
+	return release
+}
+
+func (h *statementLockHold) claim(sql string) *statementLockHold {
+	if h == nil || h.fired || !h.matches(sql) {
+		return nil
+	}
+	h.fired = true
+	return h
+}
+
+func (h *statementLockHold) take(pid uint32) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return false
+	}
+	ctx := context.Background()
+	tx, err := h.begin(ctx)
+	if err != nil {
+		h.t.Errorf("begin the transaction that holds the meaning page: %v", err)
+		return false
+	}
+	var read bool
+	if _, err = tx.Exec(ctx, store.LocalSettingSQL, "lock_timeout", strconv.FormatInt(meaningPageLockWait.Milliseconds(), 10)); err == nil {
+		err = tx.QueryRow(ctx, `select exists (select from pg_locks where pid = $1 and locktype = 'relation' and relation = to_regclass($2))`,
+			int64(pid), meaningPageTable).Scan(&read)
+	}
+	if err == nil && read {
+		err = fmt.Errorf("backend %d read %s in its transaction before the page statement, so no other transaction can hold that statement on it", pid, meaningPageTable)
+	}
+	if err == nil {
+		_, err = tx.Exec(ctx, "lock table "+meaningPageTable+" in access exclusive mode")
+	}
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		h.t.Errorf("hold the meaning page on %s: %v", meaningPageTable, err)
+		return false
+	}
+	h.taken = tx
+	return true
+}
+
+func (h *statementLockHold) let() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.taken != nil {
+		_ = h.taken.Rollback(context.Background())
+		h.taken = nil
+	}
 }
 
 func AliceSearch(ctx context.Context, path, query string) *http.Request {
@@ -176,6 +291,8 @@ type StatementTrace struct {
 	bounds     map[string]time.Duration
 	rollbacks  map[string]*statementTraceHold
 	rollbackOf map[uint32]*statementTraceHold
+	lockHold   *statementLockHold
+	lockEnd    statementLockEnd
 }
 
 func (s *StatementTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -186,9 +303,15 @@ func (s *StatementTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 	if rollback := s.rollbacks[data.SQL]; rollback != nil {
 		s.rollbackOf[started.Pid] = rollback
 	}
+	lock := s.lockHold.claim(data.SQL)
 	s.Mu.Unlock()
 	if hold != nil {
 		hold.Wait()
+	}
+	if lock != nil && lock.take(started.Pid) {
+		s.Mu.Lock()
+		s.lockEnd = statementLockEnd{hold: lock, pid: started.Pid, sql: data.SQL}
+		s.Mu.Unlock()
 	}
 	if bounded {
 		_, _ = conn.Exec(ctx, store.StatementTimeoutSetting(bound))
@@ -210,6 +333,15 @@ func (s *StatementTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pg
 	}
 	if hold != nil {
 		hold.Wait()
+	}
+	s.Mu.Lock()
+	var lock *statementLockHold
+	if end := s.lockEnd; end.hold != nil && end.pid == started.Pid && end.sql == started.Sql {
+		lock, s.lockEnd = end.hold, statementLockEnd{}
+	}
+	s.Mu.Unlock()
+	if lock != nil {
+		lock.let()
 	}
 	s.Mu.Lock()
 	s.Events = append(s.Events, StatementTraceEvent{Ended: true, Pid: started.Pid, Sql: started.Sql, Err: data.Err})

@@ -1117,14 +1117,14 @@ func TestSearchFallbackReasonReadsTheContexts(t *testing.T) {
 // A search whose meaning statement Postgres ended falls back to one keyword read
 // (runMeaningSearchWithFallback), and its record says so whatever that read finds: the fifth
 // fallback reason, meaning_timeout, the word its answer's degraded uses; no vector set, since no
-// vector answered it; and the steps statement, the meaning statement, timed_out, then
-// keyword_fallback, the keyword read, with that read's own outcome. A read that finds hits answers
-// them, 200 and degraded meaning_timeout, and the record's status is ok; one that finds none
-// answers 503 SEARCH_TIMEOUT, and the record's status is timed_out. Each search runs while
-// embeddings is held (holdMeaningStatements), so its meaning statement waits rather than answers,
-// and once Postgres shows it waiting the test ends it with pg_cancel_backend, which Postgres answers
-// with SQLSTATE 57014, the error of a statement_timeout (SearchStatementEnded); the keyword read,
-// which reads no embedding, answers.
+// vector answered it; and the steps of its meaning queue, the page statement, timed_out, the
+// queue's helpers and the statement, timed_out, then keyword_fallback, the keyword read, with that
+// read's own outcome. A read that finds hits answers them, 200 and degraded meaning_timeout, and the
+// record's status is ok; one that finds none answers 503 SEARCH_TIMEOUT, and the record's status is
+// timed_out. Each search's page statement waits on a lock (StatementTrace.HoldMeaningPage) rather
+// than answers, and once Postgres shows it waiting the test ends it with pg_cancel_backend, which
+// Postgres answers with SQLSTATE 57014, the error of a statement_timeout (SearchStatementEnded);
+// the keyword read, which runs once the page statement has ended and its lock with it, answers.
 //
 // The bound (endSearchStatementsAt) is an hour, so it ends no statement of these searches. A bound
 // short enough to end the held meaning statement also bounds the bm25 read that runs before it in
@@ -1142,7 +1142,7 @@ func TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback(t *testin
 	issue := apitest.CreateInteractionIssue(t, handler, "TIMED", "Celestial navigation device maintenance", "Routine upkeep notes.")
 	search := func(t *testing.T, words, agent string) (*httptest.ResponseRecorder, testserver.StoredSearchRecord) {
 		t.Helper()
-		release := apitest.HoldMeaningStatements(t, database)
+		release := trace.HoldMeaningPage(t, database, theStatement(meaning))
 		request := apitest.AliceSearch(t.Context(), "/api/v1/search", url.Values{"q": {words}}.Encode())
 		request.Header.Set("User-Agent", agent)
 		mark := len(trace.Recorded())
@@ -1193,7 +1193,12 @@ func TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback(t *testin
 		{Name: searchkit.SearchStepEmbedForTest, Outcome: core.SearchOutcomeOK},
 		{Name: "bm25_read", Outcome: core.SearchOutcomeOK},
 		{Name: searchkit.SearchStepEmbedWait, Outcome: core.SearchOutcomeOK},
+		{Name: searchkit.SearchStepRound1ForTest, Outcome: core.SearchOutcomeOK},
+		{Name: searchkit.SearchStepSlowestWalkForTest, Outcome: core.SearchOutcomeOK},
+		{Name: searchkit.SearchStepSlowestExactForTest, Outcome: core.SearchOutcomeOK},
+		{Name: searchkit.SearchStepRound2ForTest, Outcome: core.SearchOutcomeOK},
 		{Name: searchkit.SearchStepPageForTest, Outcome: core.SearchOutcomeTimedOut},
+		{Name: searchkit.SearchStepHelpersForTest, Outcome: core.SearchOutcomeTimedOut},
 		{Name: searchkit.SearchStepStatementForTest, Outcome: core.SearchOutcomeTimedOut},
 		{Name: searchkit.SearchStepBM25ReadForTest, Outcome: core.SearchOutcomeOK},
 		{Name: searchkit.SearchStepPageForTest, Outcome: core.SearchOutcomeOK},
@@ -1389,10 +1394,10 @@ func TestBM25ReadTimeLeavesTheStatementStep(t *testing.T) {
 }
 
 // A search's record lists each step that ran, in order, each with its time and outcome: a full
-// search's embedding is a step, and its time is the record's embed_us; a keyword-only search has
-// no embedding; a search at a cut reads what it leaves out of its asks; and a query of no lexeme
-// runs the key and numnode reads alone, and nothing for display. In each, the steps take no more
-// than total_us.
+// search's embedding is a step, and its time is the record's embed_us, and so are the rounds of its
+// meaning queue and the queue's helpers; a keyword-only search has no embedding; a search at a cut
+// reads what it leaves out of its asks; and a query of no lexeme runs the key and numnode reads
+// alone, and nothing for display. In each, the steps take no more than total_us.
 func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: &apitest.FakeEmbedder{}})
@@ -1408,7 +1413,9 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 		steps       []string
 	}{
 		{"a full search", "dispatch/1.4.0 (steps-full)", url.Values{"q": {"lighthouse"}},
-			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepEmbedForTest, "bm25_read", searchkit.SearchStepEmbedWait, searchkit.SearchStepPageForTest, searchkit.SearchStepCountForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
+			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepEmbedForTest, "bm25_read", searchkit.SearchStepEmbedWait,
+				searchkit.SearchStepRound1ForTest, searchkit.SearchStepSlowestWalkForTest, searchkit.SearchStepSlowestExactForTest, searchkit.SearchStepRound2ForTest,
+				searchkit.SearchStepPageForTest, searchkit.SearchStepCountForTest, searchkit.SearchStepHelpersForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"a keyword-only search", "pi-envoy/1.4.0 (steps-keywords-only)", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}},
 			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, "bm25_read", searchkit.SearchStepPageForTest, searchkit.SearchStepCountForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, core.AsOfParameter: {cut.String()}},
