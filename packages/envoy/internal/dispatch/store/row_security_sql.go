@@ -140,13 +140,15 @@ func rowSecurityTargetPredicate(table RowSecurityTable, column func(string) stri
 // although that project stands in filter_project_keys. A person's search without a project filter is the reader's own only
 // where the reader names no session, as the server's rule (searchRecordSeenWhereSQL) lists it only at the person's own
 // sign-in; a limited reader's own searches stay its agents' too, as that rule has it. The policy gives more than that rule
-// in six cases alone: to a personal token that names no session, which it cannot tell from the person's own sign-in; the
+// in these cases alone: to a personal token that names no session, which it cannot tell from the person's own sign-in; the
 // search of an agent that has worked in a project the reader does not see, since the policy asks maker_project_key, the
 // project of the agent when the record was stamped, and the rule every project that the agent has worked in; to a reader
 // of every project, the search of an agent that was never recorded, whose maker_project_key marks every project; while
 // nothing is private, a search whose list of projects was cut off, since the reader's projects then hold every public one
 // (dispatch_viewer_projects adds them only for a full member, never for a limited one);
-// to a restricted member, their own key search; and a key search whose key names a project made after it.
+// to a restricted member, their own key search; a key search whose key names a project made after it; and to a restricted
+// reader, its own search without a project filter (its person's where it names no session, its session's, or one that its
+// session made for its person), which the rule of a hit it opened (searchRecordOfItsMakerSeenSQL) gives it.
 func searchRecordPredicate(name, alias string, viewer RowSecurityViewer) string {
 	if viewer.Anonymous {
 		return "false"
@@ -177,7 +179,7 @@ func searchRecordPredicate(name, alias string, viewer RowSecurityViewer) string 
 		unfiltered += " or " + viewer.NothingPrivate
 	}
 	return "case when " + filter + " is null or " + truncated + " is null or " + maker + " is null then (" + viewer.readsUnfinished() + ") else " +
-		"(" + viewer.seesProjects(filter) + ") and (cardinality(" + filter + ") > 0 or (" + viewer.Open + ")) and (" + unfiltered + ") and (not " + truncated + " or " + everyProject + ") and " +
+		"(" + viewer.seesProjects(filter) + ") and (cardinality(" + filter + ") > 0 or (" + viewer.Open + ") or " + ownUnfiltered + " or " + searchedFor + ") and (" + unfiltered + ") and (not " + truncated + " or " + everyProject + ") and " +
 		"(case when (" + viewer.Open + ") then " + maker + " not like 'session:%' or " + makerProject + " is null or " + viewer.seesProject(makerProject) +
 		" or " + maker + " = 'session:' || (" + session + ") or " + makerProject + " = '" + EveryProjectTarget + "' and " + everyProject + " else " +
 		own + " end) end"
@@ -279,7 +281,7 @@ var contentStampedLater = append(slices.Clone(retainedDocumentRevisionTables), "
 
 // RowSecurityContentSQL renders the functions and the triggers that fill the key columns.
 func RowSecurityContentSQL() (string, error) {
-	classes := contentSQLRegistry()
+	classes := contentFinalRegistry()
 	statements, err := rowSecuritySQL(classes, contentSQLTables(), contentStampedLater...)
 	if err != nil {
 		return "", err

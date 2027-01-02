@@ -101,7 +101,7 @@ func (l RowSecurityList) keyFills() []keyFill {
 			fills = append(fills, step)
 		}
 	}
-	for _, name := range []string{"artifact_versions", "artifacts", "asks", "comments", "messages", "broadcasts", "check_results", "check_result_retractions", "handoffs", "definitions", "going_requests", "going_runs", "going_plans", "going_plan_rows", "going_request_posts", "going_request_sources", "going_events", "going_run_steps", "going_run_events", "comment_deliveries", "message_deliveries", "events"} {
+	for _, name := range []string{"artifact_versions", "artifacts", "asks", "ask_followers", "comments", "messages", "broadcasts", "check_results", "check_result_retractions", "handoffs", "definitions", "going_requests", "going_runs", "going_plans", "going_plan_rows", "going_request_posts", "going_request_sources", "going_events", "going_run_steps", "going_run_events", "comment_deliveries", "message_deliveries", "events"} {
 		add(name)
 	}
 	for _, name := range slices.Sorted(maps.Keys(l)) {

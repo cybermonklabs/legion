@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
 const proofSourceProbeDeniedRepo = "theorem-labs/machcsl-riscv"
@@ -27,7 +27,7 @@ func runMergeProofsSourceCheck(ctx context.Context) error {
 		return mergeProofUsageError{message: mergeProofSourceModeSetting + " must be bound for the source check"}
 	}
 	endpoint := os.Getenv("EVENT_JOBS_CLICKHOUSE_URL")
-	login := telemetry.Login{User: os.Getenv("EVENT_JOBS_CLICKHOUSE_USER"), Password: os.Getenv("EVENT_JOBS_CLICKHOUSE_PASSWORD")}
+	login := eventstoreaccess.Login{User: os.Getenv("EVENT_JOBS_CLICKHOUSE_USER"), Password: os.Getenv("EVENT_JOBS_CLICKHOUSE_PASSWORD")}
 	sourceFile, tokenFile := os.Getenv(mergeProofSourcesSetting), os.Getenv("GITHUB_TOKEN_FILE")
 	if endpoint == "" || login.User == "" || login.Password == "" || sourceFile == "" {
 		return mergeProofUsageError{message: "the source check needs the read-only ClickHouse login and source selections"}
@@ -49,7 +49,7 @@ func runMergeProofsSourceCheck(ctx context.Context) error {
 	return checkBoundProofSources(ctx, store.client, git, "https://github.com", proofSourceProbeDeniedRepo, selected, tokenFile, time.Now)
 }
 
-func checkBoundProofSources(ctx context.Context, store *telemetry.Client, git gitFactsJob, gitBase, deniedRepo string,
+func checkBoundProofSources(ctx context.Context, store *eventstoreaccess.Client, git gitFactsJob, gitBase, deniedRepo string,
 	selected []proofSourceSelection, tokenFile string, now func() time.Time,
 ) error {
 	lsRemote := func(repository, ref, token string) ([]byte, error) {

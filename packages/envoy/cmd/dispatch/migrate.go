@@ -97,7 +97,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	if err != nil {
 		return err
 	}
-	broker := newBroker(boot)
+	broker := newBroker(boot.RecipientsByLookup)
 	env := releasePassEnv{
 		Database: database, Build: build,
 		ProjectOwnerFallback: boot.ProjectOwnerFallback,

@@ -462,6 +462,7 @@ type Deps struct {
 	NoPluginInstall         func(c Claim) bool
 	RefreshHeld             func(ctx context.Context, c Claim, contract int, since time.Time) error
 	ProjectReleaseHolds     func() bool
+	PodRoundYields          func(issue string) bool
 	PaneDataDirs            func(c Claim) []string
 	TaskConfirmed           func(c Claim)
 	RecordStartFailure      func(context.Context, claim.Token, StartObligation, uint64, string) (bool, error)
@@ -1078,16 +1079,17 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 			return err
 		}
 	}
-	if hello, ok := ev.(StreamHello); ok && hello.AgentSecrets != nil && m.claim.Locator != nil && m.deps.Secrets != nil {
+	hello, _ := ev.(StreamHello)
+	if hello.AgentSecrets != nil && m.claim.Locator != nil {
+		m.pinHelloKey(m.claim.Locator.Incarnation, hello.AgentSecrets.Thumbprint)
+	}
+	if hello.AgentSecrets != nil && m.claim.Locator != nil && m.deps.Secrets != nil {
 		identity := *hello.AgentSecrets
 		if e := m.claim.Enrollment; e != nil && e.Incarnation == m.claim.Locator.Incarnation {
 			identity.PodToken = ""
 		}
 		m.identity = &heldIdentity{incarnation: m.claim.Locator.Incarnation, AgentSecretsIdentity: identity}
 		m.enrollmentSent = false
-		if m.registers() {
-			m.pinHelloKey(m.claim.Locator.Incarnation, identity.Thumbprint)
-		}
 	}
 	dropped := m.dropWakeFor(ev)
 	if err := m.runParkedLaunchNow(ctx, ev); err != nil {
@@ -2122,7 +2124,7 @@ func StoredClaim(c Claim) Claim {
 
 func (m *Machine) publish() {
 	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping},
-		awaitsReports: m.awaitsPod != nil && m.awaitsPod.forReports, launchParked: m.launchMet()}
+		awaitsReports: m.awaitsPod != nil && m.awaitsPod.forReports, key: m.helloKey, launchParked: m.launchMet()}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {
@@ -2150,6 +2152,7 @@ type publishedView struct {
 	watching     bool
 
 	awaitsReports bool
+	key           helloKey
 	launchParked  bool
 }
 
@@ -3715,7 +3718,7 @@ func (m *Machine) spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 	m.sessionFrom = m.claim.Generation
 	loc, err := m.deps.Runtime.Spawn(ctx, spec)
 	if err == nil {
-		m.claim.SessionRun.RoleType = spec.RoleType
+		m.claim.SessionRun.RoleType, m.claim.SessionRun.ServesAs = spec.RoleType, spec.ServesAs
 	}
 	return loc, err
 }
@@ -3726,7 +3729,7 @@ func (m *Machine) resumeProcess(ctx context.Context, spec runtime.SpawnSpec) (ru
 	}
 	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
 	if err == nil {
-		m.claim.SessionRun.RoleType = spec.RoleType
+		m.claim.SessionRun.RoleType, m.claim.SessionRun.ServesAs = spec.RoleType, spec.ServesAs
 	}
 	return loc, err
 }
@@ -4038,6 +4041,7 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 	c.TurnOutcomes = nil
 	c.ProviderErrorRun = 0
 	c.SessionRun = SessionRun{
+		ServesAs:             c.SessionRun.ServesAs,
 		TurnFinishedAt:       c.SessionRun.TurnFinishedAt,
 		CodexFreshGeneration: c.SessionRun.CodexFreshGeneration,
 		CodexHomeGeneration:  c.SessionRun.CodexHomeGeneration,
