@@ -231,7 +231,7 @@ func TestRenderPrintsToStdout(t *testing.T) {
 }
 
 const calloutUsers = `"users": [
-    {"name": "example-hub", "nkey": "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", "publish": {"allow": ["notifications.>"], "deny": ["notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"]}, "subscribe": {"allow": ["_INBOX.>"]}, "hasSeed": true},
+    {"name": "example-hub", "nkey": "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", "publish": {"allow": ["notifications.>"], "deny": ["notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.role.*.hold.barrier"]}, "subscribe": {"allow": ["_INBOX.>"]}, "hasSeed": true},
     {"name": "example-sessions", "nkey": "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5", "publish": {"allow": ["notifications.agent.>"]}, "subscribe": {"allow": ["_INBOX.>"]}},
     {"name": "example-auth", "nkey": "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", "publish": {"allow": ["$SYS._INBOX.>"]}, "subscribe": {"allow": ["$SYS.REQ.USER.AUTH"]}, "hasSeed": true}
   ]`
@@ -242,7 +242,7 @@ const startScriptWithout = `set -eu; printf '%s' '# x
 authorization {
   users: [
     # example-hub
-    {"nkey": "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", "permissions": {"publish": {"allow": ["notifications.>"], "deny": ["notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"]}, "subscribe": {"allow": ["_INBOX.>"]}}}
+    {"nkey": "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", "permissions": {"publish": {"allow": ["notifications.>"], "deny": ["notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.role.*.hold.barrier"]}, "subscribe": {"allow": ["_INBOX.>"]}}}
     # example-sessions
     {"nkey": "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5", "permissions": {"publish": {"allow": ["notifications.agent.>"]}, "subscribe": {"allow": ["_INBOX.>"]}}}
     # example-auth
@@ -316,7 +316,7 @@ func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 			`privateProjects: users[1] "example-sessions" is noAuthUser: a client presenting no credential would become it while a project is private`)
 	})
 	t.Run("private projects beside a service user granted everything are refused, naming the entry", func(t *testing.T) {
-		refused(t, `{"users": [{"name": "example-auth", "nkey": "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", "publish": {"allow": [">"], "deny": ["notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "$JS.FC.KV_envoy_context_records.>", "$JS.FC._.*.KV_envoy_context_records.>"]}, "subscribe": {"allow": [">"]}, "hasSeed": true}], `+
+		refused(t, `{"users": [{"name": "example-auth", "nkey": "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", "publish": {"allow": [">"], "deny": ["notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.role.*.hold.barrier", "$JS.FC.KV_envoy_context_records.>", "$JS.FC._.*.KV_envoy_context_records.>"]}, "subscribe": {"allow": [">"]}, "hasSeed": true}], `+
 			calloutJSON+`, "privateProjects": true}`,
 			`privateProjects: callout.serviceUser "example-auth": publish.allow[0] ">" is wider than the auth service's grant, which subscribes $SYS.REQ.USER.AUTH and publishes only its replies under $SYS._INBOX.; with a wider grant the service user is a client that connects past the auth service`)
 	})
