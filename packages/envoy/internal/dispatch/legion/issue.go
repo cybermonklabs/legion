@@ -451,7 +451,7 @@ func controllerProjectSQL(part string) string {
 	return `(select p.key from projects p
 		left join legion_settings s on s.project = p.key
 		left join legion_current st on st.project = s.project and st.issue_key = '` + AdmissionKey + `' and st.field = '` + FieldSettings + `'
-		where case when s.project is null then p.key = ` + upperSQL(part) + ` else ` + daemonTokenSQL("st") + ` = ` + part + ` end
+		where s.project is not null and ` + daemonTokenSQL("st") + ` = ` + part + `
 		order by s.project is null, p.key
 		limit 1)`
 }
