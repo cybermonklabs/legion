@@ -1,7 +1,9 @@
 package contracts
 
 import (
+	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"strings"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -15,10 +17,22 @@ const (
 	CutoffRest  CutoffGroup = "rest"
 )
 
+// RoleCutoffs is how many cutoffs a group has in the notification stream, and in each stream of role mail. A
+// server lets one write at a time rest on a cutoff, so the roles of a group share several.
+const RoleCutoffs = 4
+
 const (
 	cutoffWord       = "cutoff."
 	keptCutoffPrefix = keptPrefix + cutoffWord
 )
+
+// RoleCutoffNumber is the cutoff on which the writes for a role rest in those streams. claimKey is the key of the
+// role's holder record. Each writer and each mover computes it alike, or a late write passes the cutoff.
+func RoleCutoffNumber(claimKey string) uint64 {
+	hash := fnv.New64a()
+	_, _ = hash.Write([]byte(claimKey))
+	return hash.Sum64() % RoleCutoffs
+}
 
 // KeptCutoffSubject is the subject of a cutoff in the notification stream: a message by which the stream
 // refuses the late writes of a group that has moved.
@@ -57,3 +71,30 @@ func CutoffKey(group CutoffGroup) string { return fmt.Sprintf("%s%s-0", cutoffWo
 
 // IsCutoffKey says whether a key of one of those two stores names a cutoff and not a role.
 func IsCutoffKey(key string) bool { return strings.HasPrefix(key, cutoffWord) }
+
+// CutoffRecord is what the value under the name of a cutoff says. One that is not Ours was written by no mover, and
+// counts as no cutoff. One that is Ours without a Number stands for the first move that no record of the group tells
+// of any more.
+type CutoffRecord struct {
+	Ours   bool
+	Number uint64
+}
+
+// CutoffValue is the value of the cutoff of the move with this number.
+func CutoffValue(number uint64) []byte { return fmt.Appendf(nil, `{"v":1,"number":%d}`, number) }
+
+// ReadCutoff reads the value under the name of a cutoff, in any of the four stores.
+func ReadCutoff(value []byte) CutoffRecord {
+	var fields map[string]json.RawMessage
+	var form int64
+	if json.Unmarshal(value, &fields) != nil || !wholeNumber(fields["v"], &form) {
+		return CutoffRecord{}
+	}
+	record := CutoffRecord{Ours: true}
+	wholeNumber(fields["number"], &record.Number)
+	return record
+}
+
+func wholeNumber[N int64 | uint64](value json.RawMessage, into *N) bool {
+	return len(value) > 0 && string(value) != "null" && json.Unmarshal(value, into) == nil
+}

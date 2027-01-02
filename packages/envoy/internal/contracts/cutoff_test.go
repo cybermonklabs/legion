@@ -49,7 +49,7 @@ func TestTheNamesOfTheCutoffs(t *testing.T) {
 
 func TestWhichCutoffARoleHas(t *testing.T) {
 	t.Parallel()
-	for role, want := range map[string]uint64{"ACME.reviewer": 0, "ACME.tester": 1, "_.reviewer": 2, "ACME.planner": 3} {
+	for role, want := range map[string]uint64{"ACME.reviewer": 0, "ACME.planner": 1, "ACME.architect": 2, "planner": 3} {
 		if got := RoleCutoffNumber(role); got != want {
 			t.Errorf("role %s has the cutoff %d, and the other writers and readers look at %d", role, got, want)
 		}
@@ -68,7 +68,7 @@ func TestWhichCutoffARoleHas(t *testing.T) {
 	}
 }
 
-func TestWhatACutoffSays(t *testing.T) {
+func TestWhatTheValueOfACutoffSays(t *testing.T) {
 	t.Parallel()
 	for text, want := range map[string]CutoffRecord{
 		`{"v":1,"number":1798387200}`:   {Ours: true, Number: 1798387200},
