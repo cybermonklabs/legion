@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -214,13 +215,13 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 	if input.Labels != nil {
 		own := ""
 		if slices.ContainsFunc(*input.Labels, func(value string) bool {
-			return strings.HasPrefix(strings.ToLower(strings.TrimSpace(value)), RepoLabelPrefix)
+			return strings.HasPrefix(strings.ToLower(strings.TrimSpace(value)), core.RepoLabelPrefix)
 		}) {
 			if own, err = heldOwnRepoLabel(ctx, q, call.Key); err != nil {
 				return core.IssueWriteRead{}, err
 			}
 		}
-		if read.Labels, err = NormalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
+		if read.Labels, err = core.NormalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
 			return core.IssueWriteRead{}, err
 		}
 	}
@@ -1180,12 +1181,12 @@ func (w *issueWrite) writeRows(ctx context.Context) (*IssueWriteResult, error) {
 		}
 	}
 	if read.Waits.Provided {
-		if err := writeBlockedBy(ctx, tx, w.locks.trees, key, before.Project, call.Writer.CallerProject, read.Targets, w.decided.blockersMoved.Removed); err != nil {
+		if err := writeBlockedBy(ctx, tx, w.locks.trees, key, before.Project, call.Writer.CallerProject, read.Targets, read.Targets.Targets, w.decided.blockersMoved.Removed); err != nil {
 			return nil, err
 		}
 	}
 	if w.decided.needsChange != nil {
-		if err := writeNeedsChange(ctx, tx, w.locks.trees, key, before.Project, call.Writer.CallerProject, read.Targets, *w.decided.needsChange); err != nil {
+		if err := writeBlockedBy(ctx, tx, w.locks.trees, key, before.Project, call.Writer.CallerProject, read.Targets, w.decided.needsChange.Added, w.decided.needsChange.Removed); err != nil {
 			return nil, err
 		}
 	}
@@ -1366,6 +1367,9 @@ func (w *issueWrite) queueChange(ctx context.Context) (*IssueWriteResult, error)
 		markParkUnchanged(&w.change.payload)
 	}
 	w.change.payload.StatusRole = w.changing.statusAuthority.parkRole
+	if w.change.payload.StatusRole == "" && w.changing.statusAuthority.managingAdmission && w.decided.statusChanged {
+		w.change.payload.StatusRole = managingArchitectStatusRole
+	}
 	if w.changing.statusAuthority.controller && w.decided.statusChanged || w.decided.labelController {
 		w.change.payload.StatusRole = controllerStatusRole
 	}
@@ -1754,12 +1758,10 @@ func (s *Server) settleReopenedTaskCI(ctx context.Context, tx pgx.Tx, issue stri
 
 var githubIssueLink = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/issues/[0-9]+$`)
 
-const RepoLabelPrefix = "repo:"
-
 func ownRepoLabel(labels []string, links []model.ExternalLink) string {
 	for _, label := range labels {
 		key := strings.ToLower(label)
-		repo, isRepoLabel := strings.CutPrefix(key, RepoLabelPrefix)
+		repo, isRepoLabel := strings.CutPrefix(key, core.RepoLabelPrefix)
 		if !isRepoLabel {
 			continue
 		}
@@ -1793,7 +1795,7 @@ func heldOwnRepoLabel(ctx context.Context, q core.Queryer, key string) (string, 
 	return ownRepoLabel(labels, links), nil
 }
 
-func replacementLabelLimit(own string) labelLimit {
+func replacementLabelLimit(own string) core.LabelLimit {
 	return func(key string) (int, bool) {
 		if own != "" && key == own {
 			return 0, false
@@ -1810,7 +1812,7 @@ func PatchLabelsOf(call core.IssueWriteCall, read core.IssueWriteRead, before mo
 		labels, merged = mergeIssueLabels(before.Labels, read.LabelsAdd, own)
 	}
 	if input.Labels != nil {
-		if labels, err = NormalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
+		if labels, err = core.NormalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
 			return nil, nil, nil, err
 		}
 	}
@@ -1831,10 +1833,10 @@ func mergeIssueLabels(existing, added []string, own string) ([]string, error) {
 	labels := append(make([]string, 0, len(existing)+len(added)), existing...)
 	seen := make(map[string]struct{}, len(existing)+len(added))
 	for _, label := range existing {
-		seen[LabelKey(label)] = struct{}{}
+		seen[labelfold.Key(label)] = struct{}{}
 	}
 	for _, label := range added {
-		key := LabelKey(label)
+		key := labelfold.Key(label)
 		if _, held := seen[key]; held {
 			continue
 		}

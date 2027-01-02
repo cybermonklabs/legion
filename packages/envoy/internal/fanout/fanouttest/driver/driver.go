@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 // Config is what a Driver holds and where it writes. Its sessions are those of Arrangement in the staged day Replay,
@@ -90,6 +91,16 @@ type Driver struct {
 func New(cfg Config) (*Driver, error) {
 	if cfg.Shares == 0 {
 		cfg.Shares = 1
+	}
+	for _, list := range []struct {
+		of      string
+		servers *[]string
+	}{{"servers", &cfg.Servers}, {"log's servers", &cfg.LogServers}} {
+		checked, position, reason := natsurl.Check(*list.servers)
+		if reason != "" {
+			return nil, fmt.Errorf("driver: entry %d of the %s: %s", position, list.of, reason)
+		}
+		*list.servers = natsurl.Named(checked)
 	}
 	if len(cfg.LogServers) == 0 {
 		cfg.LogServers = cfg.Servers
