@@ -37,6 +37,7 @@ _AT_INTERNAL_DISPATCH = [
         "--config",
         "checks/subject-order/depguard.yml",
     ] + arguments,
+    command_case = True,
     data = [
         "depguard.yml",
         "//:go_work",

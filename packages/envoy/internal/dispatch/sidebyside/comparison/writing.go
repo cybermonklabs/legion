@@ -80,11 +80,11 @@ func (r *writtenReader) value() written {
 	return of
 }
 
-func writing(prefix string, left, right []byte, named map[string]bool, differ func(where, l, r string)) {
+func (c *Context) writing(prefix string, left, right []byte, named map[string]bool, differ func(where, l, r string)) {
 	if bytes.Equal(left, right) {
 		return
 	}
-	of := writingOf{prefix: prefix, named: named, differ: differ}
+	of := writingOf{prefix: prefix, named: named, differ: differ, asHead: c.withHeadsPathValue}
 	l, r := readWritten(left), readWritten(right)
 	of.spaces("", l, r)
 	of.compare("", l.members[0], r.members[0])
@@ -94,6 +94,7 @@ type writingOf struct {
 	prefix string
 	named  map[string]bool
 	differ func(where, l, r string)
+	asHead func(left string) string
 }
 
 func (w writingOf) say(pointer, what, left, right string) {
@@ -126,7 +127,7 @@ func (w writingOf) compare(pointer string, left, right written) {
 			w.compare(pointer+"/"+strconv.Itoa(k), left.members[k], right.members[k])
 		}
 	case strings.HasPrefix(left.literal, `"`) && strings.HasPrefix(right.literal, `"`):
-		if !sameLiteral(left.literal, right.literal) {
+		if !sameLiteral(left.literal, right.literal) && !sameLiteral(w.asHead(left.literal), right.literal) {
 			w.say(pointer, "how its text is written", left.literal, right.literal)
 		}
 	}
