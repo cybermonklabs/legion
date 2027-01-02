@@ -888,7 +888,7 @@ func TestGitHubUnsubscribeRemovesOnlyTheTargetSessionsRegistryTopics(t *testing.
 			body := map[string]any{"topics": requested}
 			remove := func(id string) *httptest.ResponseRecorder {
 				request := apitest.NewDispatchRequest(t, http.MethodPost, place.removePath+"/"+id+"/github-unsubscribe", body, "alice")
-				request.Header.Set(contracts.IdempotencyKeyHeader, "github-registry-"+id)
+				request.Header.Set(contracts.IdempotencyKeyHeader, "github-registry-"+strings.ReplaceAll(id, "~", "-"))
 				response := httptest.NewRecorder()
 				rig.handler.ServeHTTP(response, request)
 				return response
