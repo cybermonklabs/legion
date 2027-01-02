@@ -26,6 +26,7 @@ import { z } from "zod";
 import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
+  TakeUnansweredError,
   type UserTurnAcceptFrame,
   type UserTurnAcceptOptions,
   type UserTurnRefusal,
@@ -281,6 +282,22 @@ export async function acceptUnlessStopped(
   }
   options.warn(refused);
   return undefined;
+}
+
+export async function acceptOnceAnswered(
+  options: StopAwareAcceptOptions
+): Promise<AcceptedUserTurnDelivery | StoppedUserTurn | undefined> {
+  let unanswered: TakeUnansweredError | undefined;
+  const accepted = await acceptUnlessStopped({
+    ...options,
+    warn: (refusal) => {
+      if (refusal.reason === "failed" && !refusedForGood(refusal.error))
+        unanswered = new TakeUnansweredError(refusal.error);
+      else options.warn(refusal);
+    },
+  });
+  if (accepted === undefined && unanswered !== undefined) throw unanswered;
+  return accepted;
 }
 
 export interface UntoldWithdrawalsHost {
