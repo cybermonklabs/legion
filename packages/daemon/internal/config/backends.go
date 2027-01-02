@@ -116,7 +116,7 @@ func (c Config) checkScopedCodex() error {
 		return fmt.Errorf("%s requires worker_backends.implementer to be omp", codexIssuesKey)
 	}
 	k := c.Runtime.Kubernetes
-	if k == nil && c.Runtime.Actors == nil {
+	if k == nil {
 		return fmt.Errorf("%s requires Kubernetes or actors to retain the selected issue's workspace", codexIssuesKey)
 	}
 	for index, issue := range c.CodexIssues {
