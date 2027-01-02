@@ -11,7 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 )
 
-type windowInput = In[struct{}, struct{}]
+type windowInput struct{ Chain }
 
 type windowOutput struct {
 	Body struct {
