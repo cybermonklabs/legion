@@ -1,0 +1,33 @@
+{
+  "report": {
+    "overall": "Yes, we can add verified reports to the portal’s Files tab on 2 Jan in about an hour and email them later. Email is stuck, with no forecast for the noon UTC deadline.",
+    "finished": "We loaded 12 months of usage and reconciled counts and totals for all 1,482 customers.",
+    "doing": "December invoice checks are running. The files go to review around 06:30 UTC today and the help page is due around 06:00 UTC.",
+    "blocked": [
+      {
+        "what": "mailer",
+        "cause": "None of 14 tests reached our inbox. We’ve asked Operations to check the sender’s domain records and may need a mail administrator to check quarantine."
+      },
+      {
+        "what": "test-send",
+        "cause": "Testing with five customers and then sending to all takes about four hours. It needs verified reports and working email by 08:00 UTC on 2 Jan."
+      }
+    ],
+    "from_you": "Please approve using the portal with a banner if email is still unproven at that cutoff.",
+    "tasks": [
+      {
+        "task": "export",
+        "line": "Rounding the total once matched all 1,482 invoices in the November test."
+      },
+      {
+        "task": "mailer",
+        "line": "At 05:00 UTC today we’ll try an outside inbox to narrow down where the messages stop."
+      },
+      {
+        "task": "docs",
+        "line": "The draft explains the columns, time zones and rounding, and tells customers where to get help."
+      }
+    ]
+  },
+  "stray": []
+}

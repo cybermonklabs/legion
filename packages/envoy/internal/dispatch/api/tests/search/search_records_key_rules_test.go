@@ -31,7 +31,8 @@ import (
 // a restricted member, are on SECRET's access list. gus searches SECRET-1, SECRET999 (SECRET, SECRET9 and SECRET99,
 // of which only SECRET is a project), NOPE-1 (no project, so no direct key read), SECRET-1 in OPEN, and SECRET-1 in
 // ten ROSTER projects and OPEN, a record that keeps only ten of them; frank searches SECRET-1 too, and erin, who does not
-// see SECRET, searches SECRET-1 without a direct key read. The records that the server's rule lists to each reader are the
+// see SECRET, searches SECRET-1 without a direct key read. gus also searches SECRET-1 in every kind, which lists the
+// issue and what references it. The records that the server's rule lists to each reader are the
 // ones that the row policy gives that reader on the request role: gus reads his own, iris the search beside OPEN, erin
 // her own, and alice, who sees every project, all.
 // frank is the difference that this test reads, and the docs of search name the others: the server's rule lists no
@@ -66,22 +67,26 @@ func TestTheRowPolicyReadsAKeySearchAsTheServersRuleDoes(t *testing.T) {
 	searches := []struct {
 		name, login, words string
 		projects           []string
-		direct             bool
+		shape              string
 		count              int
 	}{
-		{"gus's search for SECRET-1", gus, "SECRET-1", nil, true, 1},
-		{"gus's search for SECRET999", gus, "SECRET999", nil, true, 3},
-		{"gus's search for NOPE-1", gus, "NOPE-1", nil, false, 0},
-		{"gus's search for SECRET-1 in OPEN", gus, "SECRET-1", []string{"OPEN"}, true, 2},
-		{"gus's search for SECRET-1 in eleven projects", gus, "SECRET-1", append(slices.Clone(rosters), "OPEN"), true, 12},
-		{"frank's search for SECRET-1", frank, "SECRET-1", nil, true, 1},
-		{"erin's search for SECRET-1", erin, "SECRET-1", nil, false, 0},
+		{"gus's search for SECRET-1", gus, "SECRET-1", nil, searchkit.SearchShapeIssueKey, 1},
+		{"gus's search for SECRET999", gus, "SECRET999", nil, searchkit.SearchShapeIssueKey, 3},
+		{"gus's search for NOPE-1", gus, "NOPE-1", nil, "", 0},
+		{"gus's search for SECRET-1 in OPEN", gus, "SECRET-1", []string{"OPEN"}, searchkit.SearchShapeIssueKey, 2},
+		{"gus's search for SECRET-1 in eleven projects", gus, "SECRET-1", append(slices.Clone(rosters), "OPEN"), searchkit.SearchShapeIssueKey, 12},
+		{"frank's search for SECRET-1", frank, "SECRET-1", nil, searchkit.SearchShapeIssueKey, 1},
+		{"erin's search for SECRET-1", erin, "SECRET-1", nil, "", 0},
+		{"gus's search for SECRET-1 in every kind", gus, "SECRET-1", nil, searchkit.SearchShapeReferences, 1},
 	}
 	ids := make([]string, len(searches))
 	names := map[string]string{}
 	var found []displaymodel.SearchResult
 	for index, search := range searches {
-		query := url.Values{"q": {search.words}, "kind": {"issue"}, "project": search.projects}
+		query := url.Values{"q": {search.words}, "project": search.projects}
+		if search.shape != searchkit.SearchShapeReferences {
+			query.Set("kind", "issue")
+		}
 		response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v2/search-results?"+query.Encode(), search.login, ""))
 		ids[index] = apitest.SearchIDOf(t, search.name, response)
 		names[ids[index]] = search.name
@@ -95,8 +100,9 @@ func TestTheRowPolicyReadsAKeySearchAsTheServersRuleDoes(t *testing.T) {
 	api.ServerDetachedForTest(served).Wait()
 	for index, search := range searches {
 		record := oneSearchRecord(t, database, "id = $1::uuid", ids[index])
-		if (record.Shape == searchkit.SearchShapeIssueKey) != search.direct || record.Filters.ProjectCount != search.count {
-			t.Fatalf("%s is recorded with the shape %s and %d projects, want the direct key read: %t and %d", search.name, record.Shape, record.Filters.ProjectCount, search.direct, search.count)
+		ofKey := record.Shape == searchkit.SearchShapeIssueKey || record.Shape == searchkit.SearchShapeReferences
+		if ofKey != (search.shape != "") || ofKey && record.Shape != search.shape || record.Filters.ProjectCount != search.count {
+			t.Fatalf("%s is recorded with the shape %s and %d projects, want the shape of a read by its key %q and %d", search.name, record.Shape, record.Filters.ProjectCount, search.shape, search.count)
 		}
 	}
 
@@ -150,8 +156,8 @@ func TestTheRowPolicyReadsAKeySearchAsTheServersRuleDoes(t *testing.T) {
 		name, login    string
 		server, policy []string
 	}{
-		{"alice, who sees every project", "alice", named(0, 1, 2, 3, 4, 5, 6), named(0, 1, 2, 3, 4, 5, 6)},
-		{"gus, who searched", gus, named(0, 1, 2, 3), named(0, 1, 2, 3)},
+		{"alice, who sees every project", "alice", named(0, 1, 2, 3, 4, 5, 6, 7), named(0, 1, 2, 3, 4, 5, 6, 7)},
+		{"gus, who searched", gus, named(0, 1, 2, 3, 7), named(0, 1, 2, 3, 7)},
 		{"iris, a full member who sees SECRET", iris, named(3), named(3)},
 		{"erin, a full member who does not see SECRET", erin, named(6), named(6)},
 		{"frank, a restricted member who sees SECRET", frank, named(), named(5)},

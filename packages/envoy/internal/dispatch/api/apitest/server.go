@@ -152,6 +152,16 @@ func CountRows(t *testing.T, database *store.Store, statement string, args ...an
 	return count
 }
 
+// TableRowsRead is how many rows of table the store's connection has read. The store has one
+// connection alone, whose statistics this flushes first.
+func TableRowsRead(t *testing.T, single *store.Store, table string) int64 {
+	t.Helper()
+	if _, err := single.Pool.Exec(context.Background(), `select pg_stat_force_next_flush()`); err != nil {
+		t.Fatalf("flush connection statistics: %v", err)
+	}
+	return CountRows(t, single, `select seq_tup_read + coalesce(idx_tup_fetch, 0) from pg_stat_user_tables where relname = $1`, table)
+}
+
 func TestEnvoyAccountTokenFile(t testing.TB, envoyURL string) string {
 	t.Helper()
 	if envoyURL == "" {
@@ -515,6 +525,19 @@ func DecodeBody[T any](t testing.TB, response *httptest.ResponseRecorder) T {
 		t.Fatalf("decode response body %q: %v", response.Body.String(), err)
 	}
 	return value
+}
+
+// WithoutRecipients is the answer to a write without the event that the write appended. The repeat of a
+// write appends no event, so it names none.
+func WithoutRecipients(t testing.TB, response *httptest.ResponseRecorder) string {
+	t.Helper()
+	fields := DecodeBody[map[string]any](t, response)
+	delete(fields, "write_recipients")
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatalf("encode the answer without its recipients: %v", err)
+	}
+	return string(encoded)
 }
 
 func DecodeAnswer[T any](t *testing.T, body []byte) T {

@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -43,5 +44,42 @@ func CopyMovedPostsBatches(t testing.TB, database *store.Store, step store.Moved
 		StopAt:    store.MovedPostsCopyStop{Step: step, Batches: n},
 	}); err != nil {
 		t.Fatalf("copy the moved posts through %d batches of %s: %v", n, step, err)
+	}
+}
+
+var bridgeTriggers = []struct{ table, name string }{
+	{"messages", "write_comment_of_message"},
+	{"post_body_history", "write_comment_history_of_message"},
+	{"item_person_mentions", "write_comment_person_of_message"},
+	{"message_deliveries", "write_comment_attempt_of_message"},
+	{"user_agent_thread_dismissed", "write_comment_dismissal_of_message"},
+	{"message_send_request_keys", "write_comment_send_key_of_message"},
+	{"going_request_posts", "write_comment_source_of_message"},
+	{"ask_rewrites", "name_question_comment_of_message"},
+}
+
+// BeforeTheBridge lets t write to database, which has every migration, as the build before release 1
+// wrote before that release's migrations: until carry, the message bridge (20261230200104) writes no
+// comments row for a message. carry puts the bridge back and runs CopyMovedPosts over what t wrote.
+//
+// No migration after the bridge changes a message that is stored already, so these rows stand as if
+// t had written them on the base and migrated it (OpenThrough, MovedPostsBaseMigration). That way
+// runs each later migration in t and takes longer with every new one. It is for a test of the copy
+// or of the migrations themselves. Only messages and what hangs on them stand so: an ask that t
+// writes gets its node and person rows from today's triggers, and a migrated one lacks them.
+func BeforeTheBridge(t testing.TB, database *store.Store) (carry func()) {
+	t.Helper()
+	bridge := func(state string) {
+		t.Helper()
+		for _, trigger := range bridgeTriggers {
+			changeState(t, database, fmt.Sprintf("alter table %s %s trigger %s", trigger.table, state, trigger.name))
+		}
+	}
+	bridge("disable")
+	return func() {
+		t.Helper()
+		bridge("enable")
+		changeState(t, database, `update moved_posts_copy set step = '', cursor = null, done = false`)
+		CopyMovedPosts(t, database)
 	}
 }

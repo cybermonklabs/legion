@@ -35,8 +35,9 @@ const hiddenRunText = "A run that an agent of a private project recorded is left
 	"project, and attempt counts the runs that are left. "
 
 const continuedRunText = "A run of the older form that an import carried on as a taken run keeps its id, task, step, kind, generation and " +
-	"attempt. Once the taken run has ended or is retired, it has that run's end: ended_at, result, report, " +
-	"end_commit, rating and rating_reason, and its agent, session, model, start_commit, repo and pull_request where it names them. "
+	"attempt. Where that older record has an end of its own, the run keeps the record's values. Where it has none, the run has the taken " +
+	"run's end once that has ended or is retired: ended_at, result, report, " +
+	"end_commit, rating and rating_reason, and its agent, session, type, model, start_commit, repo and pull_request where it names them. "
 
 const DependencyConflictText = "A write that meets other writes of the same parents or dependencies at each of its attempts " +
 	"is 503 WRITE_CONFLICT with Retry-After: it changed nothing, so send the same request again. "
@@ -281,7 +282,7 @@ type issueStepTasksV2Query struct {
 }
 
 func (s *Server) createIssueV2(w http.ResponseWriter, r *http.Request) {
-	issuekit.Of(s.Server).CreateIssueFrom(w, r, core.V2Body[issuekit.CreateIssueInput](r), nil)
+	issuekit.Of(s.Server).AnswerIssueCreate(w, r, core.V2Body[issuekit.CreateIssueInput](r))
 }
 
 func (s *Server) patchIssueV2(statusChange, fields core.RecoveryRoute) (http.HandlerFunc, func(*http.Request) (core.KeyedRoute, bool)) {
@@ -624,7 +625,11 @@ func (s *Server) putIssuePlanV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	body := core.V2Body[core.PlanRecordInput](r)
+	body, err := s.readDocumentTasks(r.Context(), r.PathValue("key"), core.V2Body[core.PlanRecordInput](r))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	s.putIssuePlanFrom(w, r, body, func(stored workflowstore.Plan) bool {
 		if stored.Document != nil && stored.TaskForm() && slices.ContainsFunc(stored.Tasks, func(task workflowstore.PlanTask) bool {
 			return task.Text == ""

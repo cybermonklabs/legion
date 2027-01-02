@@ -171,7 +171,7 @@ func (reads taskPullReads) issuesToTell(ctx context.Context, tx pgx.Tx, key stri
 		pulls = append(pulls, *observed)
 	}
 	var waiting []string
-	err := store.AsOwnerIn(ctx, tx, store.OwnerAttributesTaskPulls, func(q store.Queryer) error {
+	err := store.AsOwnerIn(ctx, tx, store.OwnerAttributesPullRequests, func(q store.Queryer) error {
 		merged, err := delivery.IssuesMergedThrough(ctx, q, pulls)
 		if err != nil {
 			return err
@@ -191,6 +191,9 @@ func bindTaskPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker,
 		if repository == nil || refs.RepoKey(*repository) != reads.inherited {
 			return nil, core.ErrReportStale
 		}
+	}
+	if err := reads.lockItemSources(ctx, tx); err != nil {
+		return nil, err
 	}
 	tasks := slices.SortedFunc(slices.Values(plan.Tasks), func(a, b workflowstore.PlanTask) int {
 		return cmp.Or(strings.Compare(refs.RepoKey(a.Repository), refs.RepoKey(b.Repository)), cmp.Compare(a.PullRequest, b.PullRequest))
@@ -212,6 +215,19 @@ func bindTaskPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker,
 		appended = append(appended, bound...)
 	}
 	return appended, nil
+}
+
+func (reads taskPullReads) lockItemSources(ctx context.Context, tx pgx.Tx) error {
+	var storing []delivery.PullRequestHead
+	for _, head := range reads.observed {
+		if head != nil {
+			storing = append(storing, *head)
+		}
+	}
+	if len(storing) == 0 {
+		return nil
+	}
+	return delivery.LockTaskPullItemSources(ctx, tx, storing)
 }
 
 func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, task workflowstore.PlanTask, observed *delivery.PullRequestHead) ([]model.Event, error) {
@@ -272,15 +288,11 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 	if err := reads.checkTaskPullBinding(ctx, tx, issue, task, boundIssue, boundTask); err != nil {
 		return nil, err
 	}
-	err = store.AsOwner(ctx, tx, store.OwnerAttributesTaskPulls, func(tx pgx.Tx) error {
-		attributed, err := delivery.RecordTaskPullAttribution(ctx, tx, broker, current.Repository, task.PullRequest, issue, reads.locked)
-		if errors.Is(err, delivery.ErrIssueNotLocked) {
-			return core.ErrReportStale
-		}
-		appended = append(appended, attributed...)
-		return err
-	})
-	return appended, err
+	attributed, err := delivery.RecordTaskPullAttribution(ctx, tx, broker, current.Repository, task.PullRequest, issue, reads.locked)
+	if errors.Is(err, delivery.ErrIssueNotLocked) {
+		return nil, core.ErrReportStale
+	}
+	return append(appended, attributed...), err
 }
 
 func unknownTaskPull(task workflowstore.PlanTask, repository string) error {

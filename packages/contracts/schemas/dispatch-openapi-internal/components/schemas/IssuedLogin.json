@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "person": {
+      "type": "string"
+    },
+    "project_scope": {
+      "type": "string"
+    },
+    "projects": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "session": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

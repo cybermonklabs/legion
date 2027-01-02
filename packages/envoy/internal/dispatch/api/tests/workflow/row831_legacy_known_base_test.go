@@ -412,6 +412,9 @@ func checkLegacyKnownBaseRestoration(t *testing.T, failure string) {
 		t.Fatalf("legacy observation unexpectedly proves its repository: %+v", h)
 	}
 
+	if err := delivery.RecordReconcileProgress(ctx, rig.Database.Pool, "repository-identities", "~", time.Now()); err != nil {
+		t.Fatalf("leave the first pass no repository name to ask GitHub for: %v", err)
+	}
 	stage.Store(1)
 	const interval = 200 * time.Millisecond
 	runBackground(interval)
@@ -466,7 +469,7 @@ func checkLegacyKnownBaseRestoration(t *testing.T, failure string) {
 	recovery := apitest.WantStatus(t, "replay the original accepted report after proof recovery", submit(), http.StatusOK)
 	replayed := apitest.DecodeBody[report.Receipt](t, recovery)
 	acceptedKey := apitest.CountRows(t, rig.Database, `
-		select count(*) from workflow_run_report_acceptances a join workflow_run_reports r on r.id = a.receipt_id
+		select count(*) from workflow_run_report_answers a join workflow_run_reports r on r.id = a.receipt_id
 		where a.receipt_id = $1 and a.request_key = $2 and r.pull_repository_id = $3 and r.pull_request_id = $4`,
 		receipt.ID, key, repoID, pullID)
 	if !apitest.Replayed(recovery) || receipt.ID != replayed.ID || !replayed.Facts.SameAs(body.Facts) ||

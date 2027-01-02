@@ -156,7 +156,7 @@ func fenceReportRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWr
 }
 
 // TestAReportRefusedOnAClosedIssueKeepsNoRefusalAcrossARaise: a refusal that a keyed report's own
-// transaction decides is kept in workflow_run_report_refusals, and a repeat is answered from there
+// transaction decides is kept in workflow_run_report_answers, and a repeat is answered from there
 // before it claims the key. A report of FENCEA's daemon at FENCEA/2 on a closed issue, which its
 // transaction would refuse, answers 409 STALE_EPOCH once the fence is raised and keeps no refusal, so
 // the new leader's repeat under the same key, the issue open again, is accepted.

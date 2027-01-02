@@ -74,6 +74,28 @@ func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	}
 }
 
+func TestTheSkillsAndTaskAgentsOfARoleInASharedHomeStandInADirectoryOfItsOwn(t *testing.T) {
+	t.Parallel()
+	const own = "/state/agents/a-claim/legion"
+	program, err := ohmypi.Prepare(ohmypi.Settings{
+		Program:     []string{"/opt/omp/bin/omp", "acp"},
+		Environment: environment(t.TempDir(), "/tmp/a7/sessions-url"),
+		RoleText:    "/tmp/a7/role.md",
+		RoleFiles:   own,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host, got := program.Skills(); host != "omp" || got != own+"/skills" {
+		t.Errorf("the skills of %s go to %s, want %s/skills", host, got, own)
+	}
+	want := []string{"/opt/omp/bin/omp", "acp", "--approval-mode", "yolo", "--append-system-prompt", "/tmp/a7/role.md",
+		"--extension", own, "--skill", own + "/skills"}
+	if got := program.Command().Argv; !slices.Equal(got, want) {
+		t.Errorf("the command is %q, want %q", got, want)
+	}
+}
+
 // header is the first row of each conversation of Oh My Pi.
 const header = `{"type":"session","version":3,"id":"` + conversation + `","timestamp":"2026-12-30T05:36:54.907Z","cwd":"/work"}`
 
@@ -441,8 +463,9 @@ func TestATurnThatOhMyPiStartsItself(t *testing.T) {
 }
 
 // Without the first flag, Oh My Pi holds back each turn it starts itself until the next prompt. Without the second, it
-// does not say that a call to another agent runs, so the launcher takes its time for that of a call of the model.
-func TestOhMyPiIsAskedForItsOwnTurnsAndForItsCallsToOtherAgents(t *testing.T) {
+// does not say that a call to another agent runs, so the launcher takes its time for that of a call of the model. Without
+// the capability of subagents, nobody can read what a subagent said and did.
+func TestOhMyPiIsAskedForItsOwnTurnsItsCallsToOtherAgentsAndItsSubagents(t *testing.T) {
 	t.Parallel()
 	sent, err := json.Marshal(prepare(t).Capabilities())
 	if err != nil {
@@ -455,9 +478,10 @@ func TestOhMyPiIsAskedForItsOwnTurnsAndForItsCallsToOtherAgents(t *testing.T) {
 				AgentMessageCalls bool `json:"agentMessageCalls"`
 			} `json:"omp"`
 		} `json:"_meta"`
+		Subagents *struct{} `json:"subagents"`
 	}
-	if err := json.Unmarshal(sent, &asked); err != nil || !asked.Meta.Omp.AgentTurns || !asked.Meta.Omp.AgentMessageCalls {
-		t.Errorf("the capabilities %s do not ask for the turns that Oh My Pi starts itself and for its calls to other agents: %v", sent, err)
+	if err := json.Unmarshal(sent, &asked); err != nil || !asked.Meta.Omp.AgentTurns || !asked.Meta.Omp.AgentMessageCalls || asked.Subagents == nil {
+		t.Errorf("the capabilities %s do not ask for the turns that Oh My Pi starts itself, its calls to other agents and its subagents: %v", sent, err)
 	}
 }
 
@@ -1086,6 +1110,57 @@ func TestTheGateCountsAJobOfOhMyPi(t *testing.T) {
 	lists(agentrun.Admission{Closed: true})
 }
 
+// TestASubagentChangesNothingOfItsAgent lets a subagent speak, use tokens and call a tool in its own conversation, first
+// beside an idle agent and then during a turn. It begins no turn, is no input, and is no job beside the one that Oh My
+// Pi lists. The turn ends with the model and the cost of the agent's own rows.
+func TestASubagentChangesNothingOfItsAgent(t *testing.T) {
+	t.Parallel()
+	program, keep := inTheDatabase(t, nil)
+	keep(question, good)
+	agent := &agentruntest.Agent{ConfigDir: t.TempDir()}
+	agent.Put(conversation, "an old message")
+	runs, _ := launch(t, program, agent)
+	orders := testwait.Receive(t, "the orders of the agent", runs.orders)
+	if got, want := orders.CloseAdmission(), (agentrun.Admission{Closed: true}); got != want {
+		t.Fatalf("the close was answered %+v, want %+v", got, want)
+	}
+	works := func() {
+		agent.Send(map[string]any{"sessionUpdate": "subagent_update", "sessionId": "Reader", "title": "Read the file", "state": map[string]any{"state": "running"}})
+		for _, update := range []map[string]any{
+			{"sessionUpdate": "agent_message_chunk", "messageId": "k1", "content": map[string]any{"type": "text", "text": "I read."}},
+			{"sessionUpdate": "usage_update", "used": 900, "size": 1000, "cost": map[string]any{"amount": 99, "currency": "USD"}},
+			{"sessionUpdate": "tool_call", "toolCallId": "k2", "title": "sleep 300", "kind": "execute", "status": "in_progress"},
+		} {
+			agent.SendFrom("Reader", update)
+		}
+	}
+	lists := func(want agentrun.Admission, jobs ...map[string]any) {
+		t.Helper()
+		agent.Notify("_omp/jobs", map[string]any{"sessionId": conversation, "jobs": append([]map[string]any{}, jobs...)})
+		testwait.Until(t, fmt.Sprintf("the gate to say %+v after a list of %d jobs", want, len(jobs)), func() (agentrun.Admission, bool) {
+			got := orders.AdmissionStatus()
+			return got, got == want
+		})
+	}
+
+	works()
+	lists(agentrun.Admission{Closed: true, JobsRunning: true}, map[string]any{"id": "Reader", "type": "task", "label": "Read the file", "startedAt": 1767142800000})
+	if jobs := program.Background(); len(jobs) != 1 {
+		t.Errorf("the agent has the jobs %+v, want the one that Oh My Pi lists", jobs)
+	}
+
+	const turn = "b2f1b0e2-6d0a-4a1e-9c7a-0a2d9d3e4f5b"
+	agent.Notify("_omp/turn/start", map[string]any{"sessionId": conversation, "turnId": turn, "cause": "agent", "detail": "async-result"})
+	works()
+	keep(better)
+	agent.Notify("_omp/turn/end", map[string]any{"sessionId": conversation, "turnId": turn, "moreWorkOwed": false, "stopReason": acp.StopReasonEndTurn})
+	if end := testwait.Receive(t, "the end of the turn", runs.ended); end.Reason != launcherwire.EndReasonCompleted || end.Model != "openai/gpt-5.4-nano" || end.CostUSD != 0.25 {
+		t.Errorf("the turn ended as %+v, want it completed with the model and the cost of the agent's own rows", end)
+	}
+	works()
+	lists(agentrun.Admission{Closed: true, InputSinceClose: true})
+}
+
 func TestClientsGetNoPlanMode(t *testing.T) {
 	t.Parallel()
 	program := prepare(t)
@@ -1252,6 +1327,116 @@ func showsAMessage(t *testing.T, open func(*testing.T) (*ohmypi.OhMyPi, func(row
 	}
 }
 
+// If this regresses, a message that a person took back counts as in the conversation.
+func TestTheConversationEndsAtItsPresentRow(t *testing.T) {
+	t.Parallel()
+	message := func(row, parent string) string {
+		return fmt.Sprintf(`{"type":"message","id":%q,"parentId":%s,"message":{"role":"user","content":[{"type":"text","text":%q}],"tag":%q,"attribution":"user"}}`, row, parent, "Do "+row+".", "tag-"+row)
+	}
+	answer := func(row, parent string) string {
+		return fmt.Sprintf(`{"type":"message","id":%q,"parentId":%q,"message":{"role":"assistant","content":[],"stopReason":"stop"}}`, row, parent)
+	}
+	back := func(row, parent string) string {
+		return fmt.Sprintf(`{"type":"custom","id":%q,"parentId":%s,"customType":"session-rewind","data":{"entryId":"gone"}}`, row, parent)
+	}
+	late := func(row, parent, leaf string) string {
+		return fmt.Sprintf(`{"type":"custom","id":%q,"parentId":%q,"activeLeafId":%s,"customType":"late"}`, row, parent, leaf)
+	}
+	both := []string{message("u1", "null"), answer("g1", "u1"), message("u2", `"g1"`), answer("g2", "u2")}
+	for name, tc := range map[string]struct {
+		rows        []string
+		first, last string // what Shows and Place say of u1 and of u2
+	}{
+		"nothing was taken back":                         {nil, "read, 1 later", "read, 0 later"},
+		"the last message was taken back":                {[]string{back("r1", `"g1"`)}, "read, 0 later", "gone"},
+		"both were taken back":                           {[]string{back("r1", "null")}, "gone", "gone"},
+		"a new message came after that":                  {[]string{back("r1", `"g1"`), message("u3", `"r1"`), answer("g3", "u3")}, "read, 1 later", "gone"},
+		"a model was chosen after that":                  {[]string{back("r1", `"g1"`), `{"type":"model_change","id":"c1","parentId":"r1","model":"another"}`}, "read, 0 later", "gone"},
+		"a late row of what went names the present end":  {[]string{back("r1", `"g1"`), late("l1", "g2", `"r1"`)}, "read, 0 later", "gone"},
+		"a late row names the start":                     {[]string{late("l1", "g2", "null")}, "gone", "gone"},
+		"a late row names a row that nobody has":         {[]string{back("r1", `"g1"`), late("l1", "g2", `"lost"`)}, "read, 0 later", "gone"},
+		"a late row names the end that was there before": {[]string{late("l1", "u1", `"g2"`)}, "read, 1 later", "read, 0 later"},
+	} {
+		for way, open := range ways {
+			t.Run(name+" "+way, func(t *testing.T) {
+				t.Parallel()
+				program, keep := open(t)
+				keep(append(slices.Clone(both), tc.rows...)...)
+				for row, want := range map[string]string{"u1": tc.first, "u2": tc.last} {
+					shown, err := program.Shows(conversation, []string{"tag-" + row})
+					if err != nil {
+						t.Fatal(err)
+					}
+					place, err := program.Place(conversation, agentrun.Sought{ID: row})
+					if err != nil {
+						t.Fatal(err)
+					}
+					got := "gone"
+					if shown.ID != "" || place.Row != "" {
+						got = fmt.Sprintf("read, %d later", place.Later)
+					}
+					if got != want || shown.Read != (want != "gone") || (shown.ID == "") != (place.Row == "") {
+						t.Errorf("%s: %s, with %+v and %+v, want %s", row, got, shown, place, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestASideQuestionGoesToAnAside(t *testing.T) {
+	t.Parallel()
+	aside := map[string]any{"omp": map[string]any{"aside": true}}
+	for name, tc := range map[string]struct {
+		answer  map[string]any
+		methods []string
+	}{
+		"the program opens one":            {aside, []string{acp.AgentMethodSessionFork}},
+		"the program opens a second agent": {nil, []string{acp.AgentMethodSessionFork, acp.AgentMethodSessionClose}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, _ := inTheDatabase(t, nil)
+			agent := &agentruntest.Agent{ConfigDir: t.TempDir(), CopyMeta: aside, Copies: func(copied *agentruntest.Copy) { copied.Meta = tc.answer }}
+			session, err := program.Open(t.Context(), agentruntest.Connect(t, agent), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := len(agent.Requests())
+			copied, _, err := program.Fork(t.Context(), session)
+			asked := agent.Requests()[before:]
+			var methods []string
+			for _, request := range asked {
+				methods = append(methods, request.Method)
+			}
+			if !slices.Equal(methods, tc.methods) || (err == nil) != (tc.answer != nil) || (copied == nil) != (tc.answer == nil) {
+				t.Fatalf("got the copy %v (%v) after %q, want %q", copied, err, methods, tc.methods)
+			}
+			var got, want any
+			if err := errors.Join(json.Unmarshal(asked[0].Params, &got), json.Unmarshal(fmt.Appendf(nil, `{"_meta":{"omp":{"aside":true}},"cwd":"/work","sessionId":%q}`, session.ID()), &want)); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("the program got %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestOnlyAnOhMyPiThatSaysSoAnswersASideQuestion(t *testing.T) {
+	t.Parallel()
+	program := prepare(t)
+	for offered, want := range map[string]bool{"null": false, "{}": false, `{"_meta":{"omp":{}}}`: false, `{"_meta":{"omp":{"aside":false}}}`: false, `{"_meta":{"omp":{"aside":true}}}`: true} {
+		var capability *acp.SessionForkCapabilities
+		if err := json.Unmarshal([]byte(offered), &capability); err != nil {
+			t.Fatal(err)
+		}
+		if got := program.Forks(capability); got != want {
+			t.Errorf("for session/fork with %s: %t, want %t", offered, got, want)
+		}
+	}
+}
+
 // If this regresses, a message that the model never read counts as read and is lost, or one that it read comes again.
 func TestTheModelReadAMessageWhenAnAnswerFollowsIt(t *testing.T) {
 	t.Parallel()
@@ -1287,6 +1472,7 @@ func TestTheModelReadAMessageWhenAnAnswerFollowsIt(t *testing.T) {
 		{"a command of a skill, and an answer", []string{skill, answer("g5", "length")}, []string{"m-7"}, agentrun.Shown{ID: "m-7", Read: true}},
 	} {
 		keep(step.rows...)
+		step.want.Message = step.want.ID
 		if shown, err := program.Shows(conversation, step.sent); err != nil || !reflect.DeepEqual(shown, step.want) {
 			t.Errorf("%s: %+v (%v), want %+v", step.name, shown, err, step.want)
 		}

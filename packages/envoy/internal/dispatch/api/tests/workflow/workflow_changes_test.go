@@ -4,6 +4,7 @@ package workflow_test
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -76,12 +78,44 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 	apitest.SeedExec(t, database, "an acceptance run made by the private project's daemon",
 		`update workflow_nodes set made_by = '{"kind": "session", "id": "legion-daemon:PRIV"}' where kind = 'step' and id = $1`, privateAcceptance)
 
+	imported := apitest.StartRun(t, handler, "WF", issue, "a", "acceptance", 2, 1, apitest.At(30))
+	apitest.PutStepOK(t, handler, issue, imported, map[string]any{
+		"actor": apitest.DaemonSessionOf("WF"), "task": "a", "step": 2, "kind": "step", "role": "acceptance", "generation": 1,
+		"result": "passed", "ended_at": apitest.At(35),
+	})
+	open := apitest.StartRun(t, handler, "WF", issue, "a", "acceptance", 2, 1, apitest.At(40))
+
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	retimeWrites(t, database, "plan", plan, day.Add(9*time.Hour))
 	retimeWrites(t, database, "step", implementer, day.Add(9*time.Hour+30*time.Minute))
 	retimeWrites(t, database, "step", acceptance, day.Add(10*time.Hour), day.Add(24*time.Hour))
 	retimeWrites(t, database, "step", privateAcceptance, day.Add(11*time.Hour))
+	retimeWrites(t, database, "step", imported, day.Add(12*time.Hour), day.Add(12*time.Hour+10*time.Minute))
+	retimeWrites(t, database, "step", open, day.Add(13*time.Hour))
 	retimeWrites(t, database, "plan", privatePlan, day.Add(24*time.Hour-time.Microsecond))
+
+	session := []apitest.TaskRunStart{{Session: "worker"}}
+	reportAt := func(accepted time.Time) *apitest.TaskRunReport {
+		return &apitest.TaskRunReport{Launch: 1, Decision: report.TaskPass, Accepted: accepted}
+	}
+	seed := func(run apitest.TaskRun) string {
+		t.Helper()
+		run.Issue, run.TaskKey, run.Role = issue, "default/a", cmp.Or(run.Role, "acceptance")
+		return apitest.SeedTaskRun(t, database, run)
+	}
+	seed(apitest.TaskRun{ID: imported, Started: day.Add(12 * time.Hour), Starts: session, Report: reportAt(day.Add(12*time.Hour + 10*time.Minute))})
+	seed(apitest.TaskRun{ID: open, Role: "tester", Started: day.Add(13 * time.Hour), Starts: session, Report: reportAt(day.Add(13*time.Hour + 20*time.Minute))})
+	reported := seed(apitest.TaskRun{Started: day.Add(14 * time.Hour), Starts: session, Report: reportAt(day.Add(24 * time.Hour))})
+	lent := seed(apitest.TaskRun{Team: "PRIV", Started: day.Add(15 * time.Hour), Starts: session, Report: reportAt(day.Add(15*time.Hour + 20*time.Minute))})
+	silent := seed(apitest.TaskRun{Started: day.Add(16 * time.Hour), Starts: []apitest.TaskRunStart{{Session: "worker", Ended: new(day.Add(16*time.Hour + 10*time.Minute))}, {Ended: new(day.Add(25 * time.Hour)), Retired: true}}})
+	waiting := seed(apitest.TaskRun{Started: day.Add(16*time.Hour + 30*time.Minute), Starts: []apitest.TaskRunStart{{Session: "worker", Ended: new(day.Add(16*time.Hour + 40*time.Minute))}, {}}})
+	seed(apitest.TaskRun{Started: day.Add(17 * time.Hour), Starts: []apitest.TaskRunStart{{Ended: new(day.Add(17*time.Hour + 10*time.Minute))}}})
+	seed(apitest.TaskRun{Role: "tester", Started: day.Add(18 * time.Hour), Starts: session, Report: reportAt(day.Add(18*time.Hour + 10*time.Minute))})
+
+	elsewhere := testserver.CreateTestIssue(t, handler, "ELSE", "An issue with a step under the id of an acceptance of another")
+	apitest.PutStepOK(t, handler, elsewhere, silent, map[string]any{
+		"actor": apitest.DaemonSessionOf("ELSE"), "task": "a", "step": 1, "kind": "step", "role": "implementer", "generation": 1, "started_at": apitest.At(50),
+	})
 
 	read := func(login, query string) ([]workflowChangeRead, []byte) {
 		t.Helper()
@@ -106,17 +140,33 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 	acceptanceStart := workflowChangeRead{Node: acceptance, Kind: "acceptance", Issue: issue, ChangedAt: day.Add(10 * time.Hour)}
 	privateRun := workflowChangeRead{Node: privateAcceptance, Kind: "acceptance", Issue: issue, ChangedAt: day.Add(11 * time.Hour)}
 	privateWrite := workflowChangeRead{Node: privatePlan, Kind: "plan", Issue: hidden, ChangedAt: day.Add(24*time.Hour - time.Microsecond)}
+	acceptanceAt := func(run string, at time.Duration) workflowChangeRead {
+		return workflowChangeRead{Node: run, Kind: "acceptance", Issue: issue, ChangedAt: day.Add(at)}
+	}
+	importedStart, importedEnd := acceptanceAt(imported, 12*time.Hour), acceptanceAt(imported, 12*time.Hour+10*time.Minute)
+	openStart, openEnd := acceptanceAt(open, 13*time.Hour), acceptanceAt(open, 13*time.Hour+20*time.Minute)
+	reportedStart, reportedEnd := acceptanceAt(reported, 14*time.Hour), acceptanceAt(reported, 24*time.Hour)
+	lentStart, lentEnd := acceptanceAt(lent, 15*time.Hour), acceptanceAt(lent, 15*time.Hour+20*time.Minute)
+	silentStart, silentEnd := acceptanceAt(silent, 16*time.Hour), acceptanceAt(silent, 16*time.Hour+10*time.Minute)
+	waitingStart, waitingEnd := acceptanceAt(waiting, 16*time.Hour+30*time.Minute), acceptanceAt(waiting, 16*time.Hour+40*time.Minute)
 	acceptanceEnd := workflowChangeRead{Node: acceptance, Kind: "acceptance", Issue: issue, ChangedAt: day.Add(24 * time.Hour)}
 
-	if got, _ := read("alice", "day=2026-12-07"); !same(got, []workflowChangeRead{planWrite, acceptanceStart, privateRun, privateWrite}) {
-		t.Fatalf("alice's changes of 2026-12-07 = %+v, want the plan, the acceptance run's start, the private daemon's run and the private plan, in time order",
-			got)
+	wantAlice := []workflowChangeRead{planWrite, acceptanceStart, privateRun, importedStart, importedEnd, openStart, openEnd,
+		reportedStart, lentStart, lentEnd, silentStart, silentEnd, waitingStart, waitingEnd, privateWrite}
+	if got, _ := read("alice", "day=2026-12-07"); !same(got, wantAlice) {
+		t.Fatalf("alice's changes of 2026-12-07 = %+v, want each plan, and each acceptance with its start and its end once, in time order: %+v", got, wantAlice)
 	}
-	if got, _ := read("bob", "day=2026-12-07"); !same(got, []workflowChangeRead{planWrite, acceptanceStart}) {
+	wantBob := []workflowChangeRead{planWrite, acceptanceStart, importedStart, importedEnd, openStart, openEnd, reportedStart, silentStart, silentEnd, waitingStart, waitingEnd}
+	if got, _ := read("bob", "day=2026-12-07"); !same(got, wantBob) {
 		t.Fatalf("bob's changes of 2026-12-07 = %+v, want none of PRIV's and none that its daemon made, since he does not see that project", got)
 	}
-	if got, _ := read("alice", "day=2026-12-08"); !same(got, []workflowChangeRead{acceptanceEnd}) {
-		t.Fatalf("alice's changes of 2026-12-08 = %+v, want the acceptance run's end alone", got)
+	if got, _ := read("alice", "day=2026-12-08"); len(got) != 2 || !slices.ContainsFunc(got, func(one workflowChangeRead) bool {
+		return same([]workflowChangeRead{one}, []workflowChangeRead{acceptanceEnd})
+	}) ||
+		!slices.ContainsFunc(got, func(one workflowChangeRead) bool {
+			return same([]workflowChangeRead{one}, []workflowChangeRead{reportedEnd})
+		}) {
+		t.Fatalf("alice's changes of 2026-12-08 = %+v, want the two ends at its first moment and no end of a start without a session: %+v and %+v", got, acceptanceEnd, reportedEnd)
 	}
 	if _, body := read("alice", "day=2026-12-09"); !bytes.Equal(bytes.TrimSpace(body), []byte(`{"changes":[]}`)) {
 		t.Fatalf("a day with no change answered %s, want {\"changes\":[]}", body)
@@ -211,7 +261,7 @@ func TestWorkflowChangesAnswersEachWriteOnce(t *testing.T) {
 		where kind = 'result' and source_id = any($1) order by changed_at, id`); !slices.Equal(pending, written) {
 		t.Fatalf("the writes recorded the pending changes of %v, want one for each write of the plan and the acceptance run: %v", pending, written)
 	}
-	apitest.SeedExec(t, database, "the journal's pass over the pending changes", `select merge_window_journal_dispatch_changes()`)
+	apitest.SeedExec(t, database, "the journal's pass over the pending changes", `select merge_window_journal_claimed_dispatch_changes('{}'::text[])`)
 	var left int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from merge_window_dispatch_changes`).Scan(&left); err != nil || left != 0 {
 		t.Fatalf("%d pending changes are left after the journal's pass (%v), want none", left, err)

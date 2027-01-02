@@ -217,11 +217,7 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		stored  conversationkit.CommentStoreWrite
 	}, len(notices))
 	for index, notice := range notices {
-		mode := "aside"
-		if notice.sourceID != 0 {
-			mode = "btw"
-		}
-		mention := conversationkit.MentionForTarget("session:"+notice.Session, mode)
+		mention := conversationkit.MentionForTarget("session:"+notice.Session, taskNoticeDelivery)
 		comment := model.Comment{
 			ID: ids[index], IssueKey: issue, Author: actor, Body: notice.Body,
 			Mentions: []model.Mention{mention}, Deliveries: []model.CommentDelivery{},
@@ -299,11 +295,10 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	return core.AppendedEvents(emitted...), nil
 }
 
+const taskNoticeDelivery = "aside"
+
 func taskNoticeIntent(comment model.Comment, notice TaskNoticeMessage) conversationkit.DeliveryIntentInsert {
-	mode := "aside"
-	if notice.sourceID != 0 {
-		mode = "btw"
-	}
+	mode := taskNoticeDelivery
 	target := "session:" + notice.Session
 	key := notice.DedupeID
 	if key == "" {

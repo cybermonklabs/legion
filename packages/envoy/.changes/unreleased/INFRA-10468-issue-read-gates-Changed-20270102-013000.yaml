@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `GET /api/v2/issues/{key}` and `GET /api/v1/issues/{key}` list in `design_gates` the gates whose document the caller can see, and `start_wait` says `dependency` for an issue that the caller can see. `start_hold_reason` gives the daemon's reason where the caller can see the issue that the reason rests on.
+time: 2027-01-02T01:30:00Z
+custom:
+  Issue: INFRA-10468

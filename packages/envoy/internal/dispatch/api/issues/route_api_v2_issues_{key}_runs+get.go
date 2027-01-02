@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const incompleteRunText = "A run is in runs from the moment it is made, and what Dispatch does not know of it is empty or null: a taken run without " +
 	"a launch has no session, agent, model or start_commit, and its result is stopped once its task has let it go or has left the plan, with ended_at null. " +
-	"A run taken before its issue had a plan, or whose plan Dispatch no longer gives, has plan_document null, and generation 0 unless it is a merge, " +
+	"A run taken before its issue had a plan, or whose plan Dispatch no longer gives, has plan_document null, and generation null unless it is a merge, " +
 	"a retro or a production check, whose task keeps its generation. A run with several launches gives the members of the one it reported from, else of the newest that " +
 	"has a session, else of the newest: session, agent, type, model, start_commit, repo, pull_request, ended_at and the result stopped. " +
 	"A stored run that names no task or no role fails the request, and the server's log names the run. " +
@@ -55,7 +56,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"planned, each step the plan gives the task, its place from 1, its role or role:key, and its state among the runs of the plan's " +
 			"own generation: not started, running, or the result of its newest run. " +
 			"attestations holds the attestations as GET /api/v2/issues/{key}/attestations answers them. " +
-			"holders is each session that holds a role of the issue, as the Legion daemon last published them: " + seenIssueRoleHoldersText +
+			"holders is each session that holds a role of the issue, as the Legion daemon last published them: " + issuekit.SeenIssueRoleHoldersText +
 			", two sessions of one role among them, each {role, session, claim, works_step, recorded_at}, by role then session. A reader that " +
 			"wants one session of a role takes the one with works_step, then the newest recorded_at, then the greatest session. " +
 			"holders_revision is the revision that PUT /api/v2/issues/{key}/role-holder-set takes as expected_revision. " +

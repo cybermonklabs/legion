@@ -13,48 +13,16 @@ import (
 // A non-nil list names exactly the projects the reader can see.
 type ListedNativeStepRead struct {
 	plans           map[string]IssuePlans
-	generations     map[string]map[string]int64
 	visibleProjects []string
 }
 
 func NewListedNativeStepRead(plans map[string]IssuePlans, visibleProjects []string) ListedNativeStepRead {
-	generations := make(map[string]map[string]int64, len(plans))
-	for issue, held := range plans {
-		byPlan := make(map[string]int64, len(held.Versions))
-		for _, version := range held.Versions {
-			plan := version.Plan
-			if plan.Generation > 0 {
-				byPlan[plan.ID] = plan.Generation
-			} else {
-				delete(byPlan, plan.ID)
-			}
-		}
-		if len(byPlan) != 0 {
-			generations[issue] = byPlan
-		}
-	}
-	return ListedNativeStepRead{plans: plans, generations: generations, visibleProjects: visibleProjects}
+	return ListedNativeStepRead{plans: plans, visibleProjects: visibleProjects}
 }
 
-const listedNativeStepLaunch = `
-	left join lateral (
-		select r.launch from workflow_run_reports r
-		where r.issue_key = k.issue_key and r.run_id = k.id and r.state in ('accepted', 'applied')
-		limit 1
-	) standing on true
-	join lateral (
-		select l.launch from workflow_run_launches l
-		where l.issue_key = k.issue_key and l.run_id = k.id and l.session <> ''
-			and l.launch = coalesce(standing.launch, (
-				select latest.launch from workflow_run_launches latest
-				where latest.issue_key = k.issue_key and latest.run_id = k.id and latest.session <> ''
-				order by latest.launch desc limit 1
-			))
-		limit 1
-	) bound on true`
+const listedNativeStepVisible = `(k.team_project in ('', i.project_key) or $2::text[] is null or k.team_project = any($2))`
 
-const listedNativeStepVisible = `k.plan_id <> '' and ($2::jsonb->i.key) ? k.plan_id
-	and (k.team_project in ('', i.project_key) or $3::text[] is null or k.team_project = any($3))`
+var listedNativeStepRan = AttemptStarted("k.issue_key", "k.id")
 
 func listedStepWriterVisible(projects string) string {
 	return `coalesce(o.writer_projects, public.unfilled_step_writer_projects(o.id))
@@ -63,7 +31,7 @@ func listedStepWriterVisible(projects string) string {
 
 var listedNativeStepTwin = `exists (
 	select from workflow_step_order o where o.id = k.id::text collate "C" and o.issue = i.key
-		and ($3::text[] is null or ` + listedStepWriterVisible("$3") + `)
+		and ($2::text[] is null or ` + listedStepWriterVisible("$2") + `)
 )`
 
 // ListedNativeStepCounts holds exact nonduplicate counts and tasks ordered by
@@ -76,27 +44,24 @@ type ListedNativeStepCounts struct {
 }
 
 func (read ListedNativeStepRead) Counts(ctx context.Context, q store.Queryer, keys []string) (map[string]ListedNativeStepCounts, error) {
-	if len(read.generations) == 0 {
-		return nil, nil
-	}
 	rows, err := q.Query(ctx, `
 		select i.key, groups.task_id, groups.runs
 		from issues i
 		cross join lateral (
 			select k.task_id, count(*) as runs, min(k.started_at) as started_at
-			from workflow_task_attempt_keys k `+listedNativeStepLaunch+`
-			where k.issue_key = i.key and `+listedNativeStepVisible+` and not `+listedNativeStepTwin+`
+			from workflow_task_attempts k
+			where k.issue_key = i.key and `+listedNativeStepVisible+` and `+listedNativeStepRan+` and not `+listedNativeStepTwin+`
 			group by k.task_id
 		) groups
 		cross join lateral (
-			select k.id from workflow_task_attempt_keys k `+listedNativeStepLaunch+`
+			select k.id from workflow_task_attempts k
 			where k.issue_key = i.key and k.task_id = groups.task_id and k.started_at = groups.started_at
-				and `+listedNativeStepVisible+` and not `+listedNativeStepTwin+`
+				and `+listedNativeStepVisible+` and `+listedNativeStepRan+` and not `+listedNativeStepTwin+`
 			order by k.id limit 1
 		) first
-		where i.key = any($1) and $2::jsonb ? i.key
+		where i.key = any($1)
 		order by i.key, groups.started_at, first.id
-	`, keys, read.generations, read.visibleProjects)
+	`, keys, read.visibleProjects)
 	if err != nil {
 		return nil, fmt.Errorf("count native steps of %d issues: %w", len(keys), err)
 	}
@@ -135,14 +100,11 @@ type listedNativeCursor struct {
 }
 
 type listedNativeTwin struct {
-	task, key, id string
-	started       time.Time
-	generation    int64
+	run     nativeStepOrdinal
+	id      string
+	started time.Time
 }
 
-// A task-form projection assigns ordinals before dropping historical twins.
-// Read the keys of twins before each selected task's last attempt. No attempt or
-// launch payload is needed for a twin, and a positional plan skips this read.
 func (read ListedNativeStepRead) twins(ctx context.Context, q store.Queryer, cursors map[listedNativeTask]listedNativeCursor) (map[string][]listedNativeTwin, error) {
 	if len(cursors) == 0 {
 		return nil, nil
@@ -152,25 +114,34 @@ func (read ListedNativeStepRead) twins(ctx context.Context, q store.Queryer, cur
 		limits = append(limits, cursor)
 	}
 	rows, err := q.Query(ctx, `
-		select i.key, k.task_id, k.task_key, k.id::text, k.started_at, ($2::jsonb->i.key->>k.plan_id)::bigint
+		select i.key, twin.task_id, twin.task_key, twin.plan_id, twin.id::text, twin.started_at
 		from jsonb_to_recordset($1::jsonb) b(issue text, task text, started timestamptz, id uuid)
 		join issues i on i.key = b.issue
-		join workflow_task_attempt_keys k on k.issue_key = i.key and k.task_id = b.task
-		`+listedNativeStepLaunch+`
-		where (k.started_at, k.id) < (b.started, b.id) and `+listedNativeStepVisible+` and `+listedNativeStepTwin+`
-		order by i.key, k.started_at, k.id
-	`, limits, read.generations, read.visibleProjects)
+		cross join lateral (
+			select k.task_id, k.task_key, k.plan_id, k.id, k.started_at from workflow_task_attempts k
+			where k.issue_key = i.key and k.task_id = b.task and (k.started_at, k.id) < (b.started, b.id)
+				and `+listedNativeStepVisible+` and `+listedNativeStepRan+` and `+listedNativeStepTwin+`
+			offset 0
+		) twin
+		order by i.key, twin.started_at, twin.id
+	`, limits, read.visibleProjects)
 	if err != nil {
 		return nil, fmt.Errorf("read historical twins of listed native steps: %w", err)
 	}
 	defer rows.Close()
+	generations := map[string]map[string]int64{}
 	twins := map[string][]listedNativeTwin{}
 	for rows.Next() {
-		var issue string
+		var issue, task, key, plan string
 		var twin listedNativeTwin
-		if err := rows.Scan(&issue, &twin.task, &twin.key, &twin.id, &twin.started, &twin.generation); err != nil {
+		if err := rows.Scan(&issue, &task, &key, &plan, &twin.id, &twin.started); err != nil {
 			return nil, fmt.Errorf("read historical twins of listed native steps: %w", err)
 		}
+		if generations[issue] == nil {
+			generations[issue] = planGenerations(read.plans[issue].Versions)
+		}
+		kind, _ := nativeStepPlacement(key)
+		twin.run = nativeStepOrdinal{runGeneration(generations[issue][plan], key), task, kind}
 		twins[issue] = append(twins[issue], twin)
 	}
 	if err := rows.Err(); err != nil {
