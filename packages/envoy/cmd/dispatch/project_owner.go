@@ -38,11 +38,7 @@ func giveProject(ctx context.Context, args []string, env settingValues, stdout, 
 		return 2
 	}
 	key, owner := args[0], args[1]
-	broker, err := commandBroker(env)
-	if err != nil {
-		fmt.Fprintf(stderr, "project-owner: %v\n", err)
-		return 1
-	}
+	broker := events.NewBroker()
 	database, ok := openMigrated(ctx, "project-owner", env.get("DATABASE_URL"), stderr)
 	if !ok {
 		return 1

@@ -2,7 +2,7 @@
 // session: the read of GET /api/v1/agents/{session_id}/answers and of GET
 // /api/v2/agents/{session_id}/answers alike (List), which the outbox's tests read back through too.
 // It lists an item from the rows of event_recipients: those that a marked event's write records at
-// its commit, those that the outbox's lookup path records for an event with no mark once a copy
+// its commit, those that an older build's outbox records for an event with no mark once a copy
 // reached the session, and those that the catch-up pass records for an event that an older build
 // wrote or published. It lists it from the commit of its write by the delivery intents that a post's
 // own write commits to the session, until an attempt's receipt decides them, an older message's

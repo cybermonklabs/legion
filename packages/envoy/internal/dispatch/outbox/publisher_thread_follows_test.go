@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -194,71 +195,69 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 	}
 }
 
-// A writer of the issue's spec hears of a question while its newest link does not leave it, whether the recipients
-// are chosen at the publish or were recorded at the commit. The same holds for the resolution of its own comment there.
+func seedAskComment(t *testing.T, database *store.Store, issueKey, ask string, author model.Actor) string {
+	t.Helper()
+	writtenBy, err := json.Marshal(author)
+	if err != nil {
+		t.Fatalf("encode the comment's author: %v", err)
+	}
+	var id string
+	if err := database.Pool.QueryRow(t.Context(), `
+		insert into comments (issue_key, author, body, ask_id) values ($1, $2, 'In the ask.', $3) returning id::text
+	`, issueKey, writtenBy, ask).Scan(&id); err != nil {
+		t.Fatalf("create a comment in ask %s: %v", ask, err)
+	}
+	return id
+}
+
+// A writer of the issue's spec hears of a question while its newest link does not leave it. The same holds for the
+// resolution of its own comment there.
 func TestASessionThatLeftAQuestionIsLeftOutOfItsComments(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	writer := model.Actor{Kind: "session", ID: "session-writer"}
 	stayer := model.Actor{Kind: "session", ID: "session-stayer"}
-	for name, recorded := range map[string]bool{"chosen at the publish": false, "recorded at the commit": true} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			database := storetest.Open(t)
-			broker := events.NewBroker()
-			if !recorded {
-				broker.LeaveRecipients()
-			}
-			seedIssue(t, database, "T-1", nil)
-			makePrimary(t, database, seedDocument(t, database, new("T-1"), "spec", writer, []model.Actor{writer, stayer}))
-			left, again, other := seedAsk(t, database, "T-1", alice, "Ship it?"), seedAsk(t, database, "T-1", alice, "Ship it when?"), seedAsk(t, database, "T-1", alice, "Ship it where?")
-			for _, link := range []struct {
-				ask     string
-				follows bool
-			}{{left, true}, {left, false}, {again, false}, {again, true}} {
-				linkFollow(t, database, link.ask, writer.ID, link.follows)
-			}
-			var checks []recipientCheck
-			for _, eventType := range []string{"comment.created", "comment.edited", "comment.deleted"} {
-				for ask, want := range map[string][]string{left: {stayer.ID}, again: {writer.ID, stayer.ID}, other: {writer.ID, stayer.ID}} {
-					checks = append(checks, recipientCheck{event: appendCommentEvent(t, database, broker, eventType, alice, model.Comment{ID: uuid.NewString(), AskID: &ask}), want: want})
-				}
-			}
-			for ask, want := range map[string][]string{left: nil, again: {writer.ID}, other: {writer.ID}} {
-				own := seedAskComment(t, database, "T-1", ask, writer)
-				checks = append(checks, recipientCheck{event: appendCommentEvent(t, database, broker, "comment.resolved", alice, model.Comment{ID: own, AskID: &ask}), want: want})
-			}
-			checkSessionRecipients(t, database, checks)
-		})
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	makePrimary(t, database, seedDocument(t, database, new("T-1"), "spec", writer, []model.Actor{writer, stayer}))
+	left, again, other := seedAsk(t, database, "T-1", alice, "Ship it?"), seedAsk(t, database, "T-1", alice, "Ship it when?"), seedAsk(t, database, "T-1", alice, "Ship it where?")
+	for _, link := range []struct {
+		ask     string
+		follows bool
+	}{{left, true}, {left, false}, {again, false}, {again, true}} {
+		linkFollow(t, database, link.ask, writer.ID, link.follows)
 	}
+	var checks []recipientCheck
+	for _, eventType := range []string{"comment.created", "comment.edited", "comment.deleted"} {
+		for ask, want := range map[string][]string{left: {stayer.ID}, again: {writer.ID, stayer.ID}, other: {writer.ID, stayer.ID}} {
+			checks = append(checks, recipientCheck{event: appendCommentEvent(t, database, broker, eventType, alice, model.Comment{ID: uuid.NewString(), AskID: &ask}), want: want})
+		}
+	}
+	for ask, want := range map[string][]string{left: nil, again: {writer.ID}, other: {writer.ID}} {
+		own := seedAskComment(t, database, "T-1", ask, writer)
+		checks = append(checks, recipientCheck{event: appendCommentEvent(t, database, broker, "comment.resolved", alice, model.Comment{ID: own, AskID: &ask}), want: want})
+	}
+	checkSessionRecipients(t, database, checks)
 }
 
 func checkFollowersSay(t *testing.T, arrange func(t *testing.T, database *store.Store, broker *events.Broker), want map[string]bool) {
 	t.Helper()
-	for name, marked := range map[string]bool{"marked": true, "with no mark": false} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			database := storetest.Open(t)
-			broker := events.NewBroker()
-			if !marked {
-				broker.LeaveRecipients()
-			}
-			arrange(t, database, broker)
-			publisher := &recordingPublisher{}
-			deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
-			if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
-				t.Fatalf("scan batch: %v", err)
-			}
-			says := map[string]bool{}
-			for _, item := range publisher.all() {
-				says[item.Topic] = strings.Contains(item.Payload, `"follows_thread":true`)
-			}
-			for session, follows := range want {
-				if got, sent := says[contracts.LegacyAgentSubject(session)]; !sent || got != follows {
-					t.Errorf("the copy to %s: sent=%t follows_thread=%t, want sent with %t", session, sent, got, follows)
-				}
-			}
-		})
+	database := storetest.Open(t)
+	arrange(t, database, events.NewBroker())
+	publisher := &recordingPublisher{}
+	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
+	if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
+		t.Fatalf("scan batch: %v", err)
+	}
+	says := map[string]bool{}
+	for _, item := range publisher.all() {
+		says[item.Topic] = strings.Contains(item.Payload, `"follows_thread":true`)
+	}
+	for session, follows := range want {
+		if got, sent := says[contracts.LegacyAgentSubject(session)]; !sent || got != follows {
+			t.Errorf("the copy to %s: sent=%t follows_thread=%t, want sent with %t", session, sent, got, follows)
+		}
 	}
 }
 
