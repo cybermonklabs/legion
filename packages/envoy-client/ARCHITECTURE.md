@@ -645,7 +645,9 @@ Each host supplies the session identity, working directory and shell environment
   The sign-in counts the moves of a session, so an answer that puts it on the other path with a lower number comes from a sign-in that has lost moves, and so does the old path with the number 0 for a session that stood on the native one.
   Its mail stays on the path that it left, so the host tells the agent that messages may be missing (`src/host/path-loss.ts`), also for each replaced session whose mail Envoy has not answered for.
   The notice is saved in one write with the answer and shows on either path: a restart does not repeat it, and a second loss after a new stay on the native path is told again.
-  An answer without a number tells nothing. An answer without one that opens the native path begins a new stay there.
+  An answer without a number tells nothing.
+  An answer without one that opens the native path begins a new stay there.
+
 - A line on missing mail that begins at `recordLostAt` says "or earlier", since the host only noticed the loss then.
   So does one that begins at the first opening of the mail, except in a new session: Envoy names the last handled message only later, and until then the record can turn out to be incomplete.
   The write that saves that first time also saves that it is unsure (`connectedAtUnsure`), and nothing takes the mark away: a message handled later, a confirmed list or a restart says nothing about the time before, and a loss from then can still be open.
