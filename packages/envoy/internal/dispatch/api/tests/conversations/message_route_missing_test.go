@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -24,7 +25,8 @@ import (
 // on the /api/v1 routes that read, edit and delete a message, and MESSAGE_NOT_FOUND on every other.
 // A missing id is asked for twice, since another layer answers it once a project is private. There
 // each route that a session answers a delivery on names a message it hides in as many statements as
-// an id no message has, so the cost of an answer does not tell the two apart.
+// an id no message has, so the cost of an answer does not tell the two apart. No pointer among a
+// statement's arguments is read: one is a batch's own clock, which the batch writes while it is sent.
 func TestEachMessageRouteNamesAMessageItDoesNotShowAsItAlwaysHas(t *testing.T) {
 	t.Parallel()
 	statements := &storetest.StatementArgsRecorder{}
@@ -66,7 +68,9 @@ func TestEachMessageRouteNamesAMessageItDoesNotShowAsItAlwaysHas(t *testing.T) {
 	naming := func(id string) int {
 		count := 0
 		for _, statement := range statements.Matching() {
-			if slices.ContainsFunc(statement.Args, func(arg any) bool { return strings.Contains(fmt.Sprint(arg), id) }) {
+			if slices.ContainsFunc(statement.Args, func(arg any) bool {
+				return reflect.ValueOf(arg).Kind() != reflect.Pointer && strings.Contains(fmt.Sprint(arg), id)
+			}) {
 				count++
 			}
 		}
