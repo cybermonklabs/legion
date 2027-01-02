@@ -227,6 +227,18 @@ func (s *Store) EndedProjectReleaseIDs(ctx context.Context, project string) ([]i
 	})
 }
 
+// UnendedProjectReleaseIDs reads the project's releases that no boot has ended yet. Only a boot ends
+// a release (EndProjectReleasesAtBoot), so each of them joins EndedProjectReleaseIDs at the next boot.
+func (s *Store) UnendedProjectReleaseIDs(ctx context.Context, project string) ([]int64, error) {
+	return ReadOnly(ctx, s.pool, "read project releases no boot has ended", func(ctx context.Context, tx pgx.Tx) ([]int64, error) {
+		rows, err := tx.Query(ctx, `select id from project_releases where project = $1 and ended_at is null order by id desc`, project)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[int64])
+	})
+}
+
 func (s *Store) ReadProjectRelease(ctx context.Context, project string) (ProjectRelease, bool, error) {
 	var (
 		release ProjectRelease
