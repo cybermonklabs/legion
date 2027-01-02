@@ -43,7 +43,6 @@ var UnmarkedGates = []string{
 	"left join github_reader_proofs",
 	"where token_hash = $1",
 	"from agent_tokens where id = $1 and owner = $2",
-	"from agent_read_tokens where id = $1 and owner = $2",
 	"r.author_login = $2",
 	"from browser_principals b",
 	"select author, now() < ends_at from going_request_facts",

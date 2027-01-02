@@ -14,11 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// personalTokenActor resolves a personal token, and answers the zero actor for a token neither
-// agent_tokens nor agent_read_tokens holds. A row whose scopes hold read, in either table, is a
+// personalTokenActor resolves a personal token, and answers the zero actor for a token that
+// agent_tokens does not hold. A row whose scopes hold read is a
 // read-only credential (model.Credential.ReadOnly), which the read-only gate holds to the read
 // class: its scopes are the person scope where the row holds it, and never read, which marks the
-// credential and is no scope a route can require. Every other row of agent_tokens carries its list
+// credential and is no scope a route can require. Every other row carries its list
 // of projects (model.Credential.Projects), which decides what the token reads (access.Resolve); a
 // read-only token lists none. A revoked
 // token is 401 TOKEN_REVOKED, and one at or past its expires_at 401 TOKEN_EXPIRED, naming the
@@ -55,10 +55,10 @@ func (s *Server) personalTokenActor(ctx context.Context, plaintext string) (mode
 	return model.Actor{Kind: "session", Owner: &owner, Credential: PersonalTokenCredential(token)}, nil
 }
 
-// lookUpPersonalToken reads the token whose SHA-256 is hash from agent_tokens and
-// agent_read_tokens in one statement, and keeps the answer in the process's identity cache from
-// read, the moment its join began (identity.Cache.JoinToken); found is false for a token neither
-// table holds, which is not kept, so random bearers cannot fill the cache. The database judges the
+// lookUpPersonalToken reads the token whose SHA-256 is hash from agent_tokens in one statement, and
+// keeps the answer in the process's identity cache from
+// read, the moment its join began (identity.Cache.JoinToken); found is false for a token that the
+// table does not hold, which is not kept, so random bearers cannot fill the cache. The database judges the
 // expiry and answers the time left to it, so two processes on hosts whose clocks differ refuse a
 // token from the same moment, and a kept answer never outlives it: a live token's entry stands for
 // that time, cut to identity.IdentityCacheTTL. A revoked or expired token's stands
@@ -85,18 +85,13 @@ func (s *Server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 	sent := s.Deps.IdentityCache.Now()
 	var token identity.KeptToken
 	var left time.Duration
-	var useDue, inReadTable bool
+	var useDue bool
 	err = conn.QueryRow(ctx, `
 		select id::text, name, owner, scopes, projects, revoked_at is not null, expires_at, expires_at - now(),
-		       last_used_at is null or last_used_at < now() - interval '1 minute', false
+		       last_used_at is null or last_used_at < now() - interval '1 minute'
 		from agent_tokens
 		where token_hash = $1
-		union all
-		select id::text, name, owner, scopes, null::text[], revoked_at is not null, expires_at, expires_at - now(),
-		       last_used_at is null or last_used_at < now() - interval '1 minute', true
-		from agent_read_tokens
-		where token_hash = $1
-	`, hash[:]).Scan(&token.ID, &token.Name, &token.Owner, &token.Scopes, &token.Projects, &token.Revoked, &token.ExpiresAt, &left, &useDue, &inReadTable)
+	`, hash[:]).Scan(&token.ID, &token.Name, &token.Owner, &token.Scopes, &token.Projects, &token.Revoked, &token.ExpiresAt, &left, &useDue)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return identity.KeptToken{}, false, nil
 	}
@@ -111,14 +106,9 @@ func (s *Server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 	if !token.Revoked && !token.Expired {
 		stands = left
 		if useDue && s.Deps.IdentityCache.TakeTokenUse(hash) {
-			// Each statement names its table in its own text (agentTokenUse). It runs on the
-			// lookup's own connection: one more taken from the pool while this one is held could
-			// wait on a pool that such held connections fill.
-			recordUse := `update agent_tokens ` + agentTokenUse
-			if inReadTable {
-				recordUse = `update agent_read_tokens ` + agentTokenUse
-			}
-			if _, err := conn.Exec(ctx, recordUse, hash[:]); err != nil {
+			// The write runs on the lookup's own connection: one more taken from the pool while
+			// this one is held could wait on a pool that such held connections fill.
+			if _, err := conn.Exec(ctx, agentTokenUse, hash[:]); err != nil {
 				return identity.KeptToken{}, false, fmt.Errorf("record agent token use: %w", err)
 			}
 		}

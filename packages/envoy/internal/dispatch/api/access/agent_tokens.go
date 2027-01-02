@@ -31,51 +31,28 @@ const agentTokenPrefixLength = 8
 // PersonalAgentTokenPrefix identifies a personal agent token in its plaintext form.
 const PersonalAgentTokenPrefix = "dsp_"
 
-// A person's personal tokens are kept in two tables. agent_tokens holds every token that may
-// write. A mint keeps a read-only token, one that holds read (model.ScopeRead) alone or beside
-// person, in agent_read_tokens. Dispatch admits it on the read class and on caller-introspection
-// routes (refuseLimitedToken). Every read here takes a token's scopes, and not its table, for what
-// says it is read only (core.PersonalTokenCredential), so a row of agent_tokens that holds read
-// would be read only too. None does: agent_tokens_scopes_check refuses it, since the releases
-// before this one take each row of agent_tokens for a token that writes. Once the rollback floor
-// reads the scopes, that check can admit read, the mint can write agent_tokens alone, and
-// agent_read_tokens can go. Both tables carry the same columns but the token's list of projects,
-// which agent_tokens alone holds: a read-only token lists none
-// (tokenProjects). agentTokenColumns and agentReadTokenColumns are what every statement here
-// answers of a row of each, as scanAgentToken reads it.
-const (
-	agentTokenColumns     = `id::text, name, prefix, scopes, projects, created_at, last_used_at, revoked_at, revoked_by, expires_at`
-	agentReadTokenColumns = `id::text, name, prefix, scopes, '{}'::text[], created_at, last_used_at, revoked_at, revoked_by, expires_at`
-)
+// agent_tokens holds a person's personal tokens. A token whose scopes hold read (model.ScopeRead),
+// alone or beside person, is read only (core.PersonalTokenCredential): Dispatch admits it on the
+// read class and on caller-introspection routes (refuseLimitedToken), and it lists no projects
+// (tokenProjects, agent_tokens_scopes_check). agentTokenColumns is what every statement here
+// answers of a row, as scanAgentToken reads it.
+const agentTokenColumns = `id::text, name, prefix, scopes, projects, created_at, last_used_at, revoked_at, revoked_by, expires_at`
 
-// Each statement of the mint names its table in its own text and takes what follows the table from
-// one of these. A read-only token's mint takes no list, so each table has its own:
-//
-//   - agentTokenInsert and agentReadTokenInsert are the mint of a body that names no expires_at:
-//     its columns, their values and the row it answers (createAgentTokenFrom). They name no
-//     expires_at either, so the column's default, 90 days after the mint, decides it (migration
-//     20261222114300_agent_token_expiry).
-//   - agentTokenInsertNamingExpiry and agentReadTokenInsertNamingExpiry are the mint of a body that
-//     names one (the last parameter). The statement holds the bound itself: it inserts nothing,
-//     and answers no row, for a time that is not after the database's now() or that is more than
-//     366 days after it, so the database's one clock judges the time whichever process mints. 366
-//     days to the microsecond is inside the bound. Its values are a select, whose parameters take
-//     no type from the columns, so each is cast.
+// agentTokenInsert is the mint of a body that names no expires_at, and it names none either, so the
+// column's default, 90 days after the mint, decides it. agentTokenInsertNamingExpiry is the mint of
+// a body that names one (the last parameter). The statement holds the bound itself: it inserts
+// nothing, and answers no row, for a time that is not after the database's now() or that is more
+// than 366 days after it, so the database's one clock judges the time whichever process mints. 366
+// days to the microsecond is inside the bound. Its values are a select, whose parameters take no
+// type from the columns, so each is cast.
 const (
-	agentTokenInsert = `(owner, name, token_hash, prefix, scopes, projects)
+	agentTokenInsert = `insert into agent_tokens (owner, name, token_hash, prefix, scopes, projects)
 		values ($1, $2, $3, $4, $5, $6)
 		returning ` + agentTokenColumns
-	agentTokenInsertNamingExpiry = `(owner, name, token_hash, prefix, scopes, projects, expires_at)
+	agentTokenInsertNamingExpiry = `insert into agent_tokens (owner, name, token_hash, prefix, scopes, projects, expires_at)
 		select $1::text, $2::text, $3::bytea, $4::text, $5::text[], $6::text[], $7::timestamptz
 		where $7::timestamptz > now() and $7::timestamptz <= now() + interval '366 days'
 		returning ` + agentTokenColumns
-	agentReadTokenInsert = `(owner, name, token_hash, prefix, scopes)
-		values ($1, $2, $3, $4, $5)
-		returning ` + agentReadTokenColumns
-	agentReadTokenInsertNamingExpiry = `(owner, name, token_hash, prefix, scopes, expires_at)
-		select $1::text, $2::text, $3::bytea, $4::text, $5::text[], $6::timestamptz
-		where $6::timestamptz > now() and $6::timestamptz <= now() + interval '366 days'
-		returning ` + agentReadTokenColumns
 )
 
 type agentTokenReach struct {
@@ -109,8 +86,6 @@ func (s *Server) holdsAgentToken(ctx context.Context, id, owner string, reach ag
 	err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `select exists (
 			select 1 from agent_tokens where id = $1 and owner = $2 and `+agentTokenInReach("$3", "$4", "$5")+`
-			union all
-			select 1 from agent_read_tokens where id = $1 and owner = $2
 		)`, id, owner, reach.every, reach.own, reach.sees).Scan(&held)
 	})
 	if err != nil {
@@ -147,9 +122,9 @@ func (s *Server) authorizeStoredAgentTokenV1(w http.ResponseWriter, r *http.Requ
 	return stored, s.authorizeStoredAgentToken(w, r, core.Errorf(apicode.NotFound, "not found"))
 }
 
-// listAgentTokens is GET /api/v1/me/agent-tokens: the caller's tokens of both tables that the
-// request reaches (agentTokenReach), newest first, each with the scopes it holds, so a read-only
-// token is listed holding read.
+// listAgentTokens is GET /api/v1/me/agent-tokens: the caller's tokens that the request reaches
+// (agentTokenReach), newest first, each with the scopes it holds, so a read-only token is listed
+// holding read.
 func (s *Server) listAgentTokens(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.ActingPerson(w, r)
 	if !ok {
@@ -177,10 +152,6 @@ func (s *Server) agentTokensOf(r *http.Request, owner string) ([]model.AgentToke
 			select `+agentTokenColumns+`
 			from agent_tokens
 			where owner = $1 and `+agentTokenInReach("$2", "$3", "$4")+`
-			union all
-			select `+agentReadTokenColumns+`
-			from agent_read_tokens
-			where owner = $1
 			order by created_at desc
 		`, owner, reach.every, reach.own, reach.sees)
 		if err != nil {
@@ -219,7 +190,6 @@ type createAgentTokenInput struct {
 // plaintext is shown, so an Idempotency-Key never keeps it (keyedWrites, routeDecl.AnswerHoldsSecret): the
 // insert commits in a transaction of its own, which marks the key committed, and a repeat under the
 // key is 409 KEY_COMMITTED - the token was made and cannot be shown again - never a second token.
-// A token whose set holds read is kept in agent_read_tokens, and every other in agent_tokens.
 func (s *Server) createAgentToken(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.ActingPerson(w, r)
 	if !ok {
@@ -248,31 +218,16 @@ func (s *Server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 	if !ok {
 		return
 	}
-	readOnly := slices.Contains(scopes, model.ScopeRead)
-	projects, ok := s.tokenProjects(w, r, input.Projects, readOnly)
+	projects, ok := s.tokenProjects(w, r, input.Projects, slices.Contains(scopes, model.ScopeRead))
 	if !ok {
 		return
-	}
-	var insert string
-	switch {
-	case readOnly && input.ExpiresAt != nil:
-		insert = `insert into agent_read_tokens ` + agentReadTokenInsertNamingExpiry
-	case readOnly:
-		insert = `insert into agent_read_tokens ` + agentReadTokenInsert
-	case input.ExpiresAt != nil:
-		insert = `insert into agent_tokens ` + agentTokenInsertNamingExpiry
-	default:
-		insert = `insert into agent_tokens ` + agentTokenInsert
 	}
 
 	plaintext, hash := newAgentToken()
 	prefix := plaintext[len(PersonalAgentTokenPrefix) : len(PersonalAgentTokenPrefix)+agentTokenPrefixLength]
-	arguments := []any{actor.ID, input.Name, hash[:], prefix, scopes}
-	if !readOnly {
-		arguments = append(arguments, projects)
-	}
+	insert, arguments := agentTokenInsert, []any{actor.ID, input.Name, hash[:], prefix, scopes, projects}
 	if input.ExpiresAt != nil {
-		arguments = append(arguments, *input.ExpiresAt)
+		insert, arguments = agentTokenInsertNamingExpiry, append(arguments, *input.ExpiresAt)
 	}
 	tx, err := s.Begin(r.Context())
 	if err != nil {
@@ -384,8 +339,7 @@ func (s *Server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		stop := core.AuthTimeOf(r.Context()).Span()
 		err := store.AsOwnerIn(r.Context(), tx, store.OwnerManagesPersonalTokens, func(q store.Queryer) error {
 			return q.QueryRow(r.Context(), `
-				select exists (select 1 from agent_read_tokens where id = $1 and owner = $2)
-					or exists (select 1 from agent_tokens where id = $1 and owner = $2 and '`+model.ScopeRead+`' = any(scopes)),
+				select exists (select 1 from agent_tokens where id = $1 and owner = $2 and '`+model.ScopeRead+`' = any(scopes)),
 					exists (select 1 from agent_tokens where id = $1 and owner = $2 and `+agentTokenInReach("$3", "$4", "$5")+`
 						and $6::boolean and projects = '{}')
 			`, r.PathValue("id"), actor.ID, reach.every, reach.own, reach.sees, listsProjects).Scan(&readOnly, &widensUnlisted)
@@ -551,8 +505,8 @@ func credentialListsProjects(r *http.Request) bool {
 	return caller.Credential != nil && (len(caller.Credential.Projects) > 0 || len(caller.Credential.LostProjects) > 0)
 }
 
-// revokeAgentToken is DELETE /api/v1/me/agent-tokens/{id}: it revokes one of the caller's tokens,
-// whichever table keeps it, in one statement. A token already revoked keeps the time it was first
+// revokeAgentToken is DELETE /api/v1/me/agent-tokens/{id}: it revokes one of the caller's tokens
+// in one statement. A token already revoked keeps the time it was first
 // revoked, so a repeat answers 204 as the first did. Once the statement commits, this process
 // drops the token from its identity cache (identity.Cache.ForgetToken, in revokeAgentTokenOf), so
 // the token's next request here is refused 401 TOKEN_REVOKED. Every other process refuses the
@@ -593,20 +547,11 @@ func (s *Server) revokeAgentTokenOf(ctx context.Context, rule ownerrule.Rule, id
 	var revoked string
 	err = store.AsOwner(ctx, tx, rule, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
-			with writing as (
-				update agent_tokens
-				set revoked_at = coalesce(revoked_at, now()),
-				    revoked_by = case when revoked_at is null then $2 else revoked_by end
-				where id = $1 and ($3::boolean or owner = $2) and `+agentTokenInReach("$4", "$5", "$6")+`
-				returning id
-			), reading as (
-				update agent_read_tokens
-				set revoked_at = coalesce(revoked_at, now()),
-				    revoked_by = case when revoked_at is null then $2 else revoked_by end
-				where id = $1 and ($3::boolean or owner = $2)
-				returning id
-			)
-			select id::text from writing union all select id::text from reading
+			update agent_tokens
+			set revoked_at = coalesce(revoked_at, now()),
+			    revoked_by = case when revoked_at is null then $2 else revoked_by end
+			where id = $1 and ($3::boolean or owner = $2) and `+agentTokenInReach("$4", "$5", "$6")+`
+			returning id::text
 		`, id, by, rule == store.OwnerRevokesAnyPersonalToken, reach.every, reach.own, reach.sees).Scan(&revoked)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -626,8 +571,7 @@ func (s *Server) revokeAgentTokenOf(ctx context.Context, rule ownerrule.Rule, id
 
 func newAgentToken() (string, [sha256.Size]byte) {
 	// 32 bytes are 256 bits, and dsp_ with the 43 characters they encode to is the form every
-	// reader holds: the prefix slice of createAgentTokenFrom, the redaction patterns and the
-	// agent_read_tokens migration.
+	// reader holds: the prefix slice of createAgentTokenFrom and the redaction patterns.
 	plaintext := auth.RandomToken(PersonalAgentTokenPrefix, 32)
 	return plaintext, sha256.Sum256([]byte(plaintext))
 }

@@ -125,11 +125,11 @@ func WriteCredentialClassRows(ctx context.Context, database *store.Store) error 
 		return err
 	}
 	for _, token := range []struct {
-		table, plaintext string
-		scopes           []string
-	}{{"agent_read_tokens", readOnlyPersonalToken, []string{model.ScopeRead}}, {"agent_tokens", WritingPersonalToken, []string{model.ScopePerson}}} {
+		plaintext string
+		scopes    []string
+	}{{readOnlyPersonalToken, []string{model.ScopeRead}}, {WritingPersonalToken, []string{model.ScopePerson}}} {
 		hash := sha256.Sum256([]byte(token.plaintext))
-		if _, err := database.Pool.Exec(ctx, `insert into `+token.table+` (owner, name, token_hash, prefix, scopes) values ($1, $2, $3, $4, $5)`,
+		if _, err := database.Pool.Exec(ctx, `insert into agent_tokens (owner, name, token_hash, prefix, scopes) values ($1, $2, $3, $4, $5)`,
 			apitest.BrokerTestPerson, "credential class", hash[:], token.plaintext[len(apiaccess.PersonalAgentTokenPrefix):len(apiaccess.PersonalAgentTokenPrefix)+apiaccess.AgentTokenPrefixLengthForTest], token.scopes); err != nil {
 			return fmt.Errorf("write a personal token: %w", err)
 		}

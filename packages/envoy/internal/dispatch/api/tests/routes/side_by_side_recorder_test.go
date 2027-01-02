@@ -246,7 +246,7 @@ func TestTheRecorderHoldsATokensUseOnceARequestWroteIt(t *testing.T) {
 	lines := recordStep(t, `insert into agent_tokens (owner, name, token_hash, prefix, scopes) values ('alice', 'probe', '\x01', 'probeprb', '{}')`,
 		func(database *store.Store) http.HandlerFunc {
 			return func(w http.ResponseWriter, r *http.Request) {
-				if _, err := database.Pool.Exec(r.Context(), `update agent_tokens `+core.AgentTokenUseForTest, []byte{1}); err != nil {
+				if _, err := database.Pool.Exec(r.Context(), core.AgentTokenUseForTest, []byte{1}); err != nil {
 					http.Error(w, err.Error(), http.StatusInternalServerError)
 				}
 			}

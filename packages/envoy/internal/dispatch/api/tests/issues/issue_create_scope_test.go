@@ -336,8 +336,7 @@ func TestPersonalTokenAPIsRefuseReadBesideIssueCreateBeforeStorage(t *testing.T)
 			{http.MethodPatch, path + "/" + reader, []string{model.ScopeIssueCreate}},
 		} {
 			before := apitest.ListedTokenScopes(t, handler)
-			writers := apitest.CountRows(t, database, "select count(*) from agent_tokens")
-			readers := apitest.CountRows(t, database, "select count(*) from agent_read_tokens")
+			tokens := apitest.CountRows(t, database, "select count(*) from agent_tokens")
 			body := map[string]any{"scopes": attempt.scopes}
 			if attempt.method == http.MethodPost {
 				body["name"] = "invalid combination"
@@ -348,11 +347,8 @@ func TestPersonalTokenAPIsRefuseReadBesideIssueCreateBeforeStorage(t *testing.T)
 				t.Errorf("%s %s: status %d, want %d %s", attempt.method, attempt.route, response.Code, http.StatusBadRequest, apicode.TokenScopesInput.V1Name())
 			}
 			apitest.RequireTokensUnchanged(t, handler, before)
-			if got := apitest.CountRows(t, database, "select count(*) from agent_tokens"); got != writers {
-				t.Errorf("refused request left %d writing tokens, want %d", got, writers)
-			}
-			if got := apitest.CountRows(t, database, "select count(*) from agent_read_tokens"); got != readers {
-				t.Errorf("refused request left %d read-only tokens, want %d", got, readers)
+			if got := apitest.CountRows(t, database, "select count(*) from agent_tokens"); got != tokens {
+				t.Errorf("refused request left %d tokens, want %d", got, tokens)
 			}
 		}
 	}

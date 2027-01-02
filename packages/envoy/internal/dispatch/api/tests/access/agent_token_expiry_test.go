@@ -36,12 +36,11 @@ const tokenExpiryLogin = "alice"
 type tokenKind struct {
 	name   string
 	scopes []string
-	table  string
 }
 
 var tokenKinds = []tokenKind{
-	{name: "a token that writes", scopes: []string{model.ScopePerson}, table: "agent_tokens"},
-	{name: "a read-only token", scopes: []string{model.ScopeRead}, table: "agent_read_tokens"},
+	{name: "a token that writes", scopes: []string{model.ScopePerson}},
+	{name: "a read-only token", scopes: []string{model.ScopeRead}},
 }
 
 var tokenRouteVersions = []string{"/api/v1", "/api/v2"}
@@ -136,7 +135,7 @@ func databaseClockAt(t *testing.T, database *store.Store, at time.Time, configur
 
 func setTokenExpiry(t *testing.T, database *store.Store, kind tokenKind, id string, expiresAt time.Time) {
 	t.Helper()
-	moved, err := database.Pool.Exec(context.Background(), `update `+kind.table+` set expires_at = $2 where id = $1`, id, expiresAt)
+	moved, err := database.Pool.Exec(context.Background(), `update agent_tokens set expires_at = $2 where id = $1`, id, expiresAt)
 	if err != nil || moved.RowsAffected() != 1 {
 		t.Fatalf("move the expiry of %s %s to %s: %v (%d rows)", kind.name, id, apiform.Timestamp(expiresAt), err, moved.RowsAffected())
 	}
@@ -303,7 +302,7 @@ func TestARequestJoinedToALookupPastTheTokensExpiryIsRefused(t *testing.T) {
 		t.Fatalf("begin the row lock: %v", err)
 	}
 	defer func() { _ = lock.Rollback(context.Background()) }()
-	if _, err := lock.Exec(context.Background(), `select 1 from `+kind.table+` where id = $1 for update`, minted.ID); err != nil {
+	if _, err := lock.Exec(context.Background(), `select 1 from agent_tokens where id = $1 for update`, minted.ID); err != nil {
 		t.Fatalf("lock the token's row: %v", err)
 	}
 	whoami := func() <-chan *httptest.ResponseRecorder {
@@ -440,12 +439,12 @@ func TestARequestWhoseTwoLookupsOutliveTheTokensExpiryIsRefused401(t *testing.T)
 	kind := tokenKinds[0]
 	minted := mintTokenAt(t, handler, "/api/v2/me/agent-tokens", tokenExpiryLogin, "expires during two late lookups", kind.scopes, nil)
 
-	releaseRow := apitest.HoldLock(t, database, `select 1 from `+kind.table+` where id = $1 for update`, minted.ID)
+	releaseRow := apitest.HoldLock(t, database, `select 1 from agent_tokens where id = $1 for update`, minted.ID)
 	answer := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		answer <- apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, minted.Token)
 	}()
-	apitest.WaitForLockWait(t, database, "update "+kind.table+" set last_used_at%", answer)
+	apitest.WaitForLockWait(t, database, "update agent_tokens set last_used_at%", answer)
 	fake.Advance(identity.IdentityCacheTTL)
 
 	table, err := database.Pool.Begin(ctx)
@@ -455,17 +454,17 @@ func TestARequestWhoseTwoLookupsOutliveTheTokensExpiryIsRefused401(t *testing.T)
 	testcleanup.Add(t, func() { _ = table.Rollback(context.Background()) })
 	locked := make(chan error, 1)
 	go func() {
-		_, err := table.Exec(ctx, `lock table `+kind.table+` in access exclusive mode`)
+		_, err := table.Exec(ctx, `lock table agent_tokens in access exclusive mode`)
 		locked <- err
 	}()
-	apitest.WaitForLockWait(t, database, "lock table "+kind.table+"%", answer)
+	apitest.WaitForLockWait(t, database, "lock table agent_tokens%", answer)
 	releaseRow()
 	if err := testwait.Receive(t, "the lock of the whole table", locked); err != nil {
 		t.Fatalf("lock the whole table: %v", err)
 	}
-	apitest.WaitForLockWait(t, database, "%from "+kind.table+"%where token_hash%", answer)
+	apitest.WaitForLockWait(t, database, "%from agent_tokens%where token_hash%", answer)
 	expiry := at.Add(2 * time.Second)
-	if _, err := table.Exec(ctx, `update `+kind.table+` set expires_at = $2 where id = $1`, minted.ID, expiry); err != nil {
+	if _, err := table.Exec(ctx, `update agent_tokens set expires_at = $2 where id = $1`, minted.ID, expiry); err != nil {
 		t.Fatalf("move the token's expiry to %s: %v", apiform.Timestamp(expiry), err)
 	}
 	fake.Advance(identity.IdentityCacheTTL)
@@ -502,10 +501,10 @@ func TestADropBetweenTwoMissesOnATokenSendsItsUseOnce(t *testing.T) {
 	kind := tokenKinds[0]
 	minted := mintTokenAt(t, handler, "/api/v2/me/agent-tokens", tokenExpiryLogin, "dropped between two misses", kind.scopes, nil)
 	hash := sha256.Sum256([]byte(minted.Token))
-	useWrite := "update " + kind.table + " set last_used_at%"
+	useWrite := "update agent_tokens set last_used_at%"
 	since := statements.Mark()
 
-	releaseRow := apitest.HoldLock(t, database, `select 1 from `+kind.table+` where id = $1 for update`, minted.ID)
+	releaseRow := apitest.HoldLock(t, database, `select 1 from agent_tokens where id = $1 for update`, minted.ID)
 	whoami := func() <-chan *httptest.ResponseRecorder {
 		answer := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
@@ -577,10 +576,6 @@ func TestTheUseUpdateSkipsAnExpiredToken(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	ctx := context.Background()
 	for _, kind := range tokenKinds {
-		recordUse := `update agent_tokens ` + core.AgentTokenUseForTest
-		if kind.table == "agent_read_tokens" {
-			recordUse = `update agent_read_tokens ` + core.AgentTokenUseForTest
-		}
 		for _, row := range []struct {
 			name    string
 			expired bool
@@ -594,12 +589,12 @@ func TestTheUseUpdateSkipsAnExpiredToken(t *testing.T) {
 					setTokenExpiry(t, database, kind, minted.ID, testserver.DatabaseNow(t, database.Pool).Add(-time.Minute))
 				}
 				hash := sha256.Sum256([]byte(minted.Token))
-				written, err := database.Pool.Exec(ctx, recordUse, hash[:])
+				written, err := database.Pool.Exec(ctx, core.AgentTokenUseForTest, hash[:])
 				if err != nil {
 					t.Fatalf("run the use update: %v", err)
 				}
 				var lastUsed *time.Time
-				if err := database.Pool.QueryRow(ctx, `select last_used_at from `+kind.table+` where id = $1`, minted.ID).Scan(&lastUsed); err != nil {
+				if err := database.Pool.QueryRow(ctx, `select last_used_at from agent_tokens where id = $1`, minted.ID).Scan(&lastUsed); err != nil {
 					t.Fatalf("read the token's last use: %v", err)
 				}
 				if row.expired && (written.RowsAffected() != 0 || lastUsed != nil) {

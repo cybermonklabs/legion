@@ -499,7 +499,7 @@ func (rec *sideBySideRecording) served(t *testing.T, request sidebyside.Request)
 
 func (rec *sideBySideRecording) holdTokenUses(t *testing.T, rows []sidebyside.Change) {
 	for _, row := range rows {
-		if row.Op != "UPDATE" || row.Table != "agent_tokens" && row.Table != "agent_read_tokens" {
+		if row.Op != "UPDATE" || row.Table != "agent_tokens" {
 			continue
 		}
 		var before, after struct {

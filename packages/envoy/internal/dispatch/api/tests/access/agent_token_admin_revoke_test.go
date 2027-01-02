@@ -145,12 +145,11 @@ func TestATokenIsRevokedByItsOwnerAndByAnAdministrator(t *testing.T) {
 	}
 
 	kinds := []struct {
-		name          string
-		scopes        []string
-		earlierRevoke string
+		name   string
+		scopes []string
 	}{
-		{"a writing token", []string{model.ScopePerson}, `update agent_tokens set revoked_at = now() where id = $1`},
-		{"a read-only token", []string{model.ScopeRead, model.ScopePerson}, `update agent_read_tokens set revoked_at = now() where id = $1`},
+		{"a writing token", []string{model.ScopePerson}},
+		{"a read-only token", []string{model.ScopeRead, model.ScopePerson}},
 	}
 	atABrowser := browser(apitest.AccessAdmin)
 
@@ -320,7 +319,7 @@ func TestATokenIsRevokedByItsOwnerAndByAnAdministrator(t *testing.T) {
 
 		t.Run(kind.name+" that a build without the column revoked still names nobody", func(t *testing.T) {
 			token := mint(t, apitest.AccessFull, nil, kind.scopes...)
-			apitest.SeedExec(t, f.Database, "revoke "+kind.name+" as an earlier build does", kind.earlierRevoke, token.ID)
+			apitest.SeedExec(t, f.Database, "revoke "+kind.name+" as an earlier build does", `update agent_tokens set revoked_at = now() where id = $1`, token.ID)
 			first := listed(t, token.ID)
 			if first.RevokedAt == nil || first.RevokedBy != nil {
 				t.Fatalf("the owner's list after an earlier build's revoke: %+v, want it revoked by nobody named", first)

@@ -36,8 +36,8 @@ func NewPersonalTokenRig(t *testing.T) PersonalTokenRig {
 	for _, person := range []string{apitest.AccessOwner, apitest.AccessFull} {
 		SeedMember(t, database, deps, person, "full", "")
 	}
-	apitest.SeedExec(t, database, "close the token tables to requests",
-		`revoke all on agent_tokens, agent_read_tokens from dispatch_app`)
+	apitest.SeedExec(t, database, "close the token table to requests",
+		`revoke all on agent_tokens from dispatch_app`)
 	return PersonalTokenRig{AccessFixture: AccessFixture{Handler: handler, Database: database, Deps: deps}, Served: served}
 }
 
