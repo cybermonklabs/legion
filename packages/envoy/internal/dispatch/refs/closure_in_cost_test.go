@@ -60,7 +60,7 @@ func TestTheLinkStatementsJoinsKeepTheRowsTheyRead(t *testing.T) {
 				insert into ` + tables.blocks + ` (` + tables.item + `, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
 				select x.id, 'b1', '` + string(item) + `/' || x.id || '#b1', 0, 'paragraph', 'sha', 'Block', 1, now() from ` + tables.items + ` x`},
 			link(item.BlockKind(), `'`+string(item)+`/' || md5('join-' || n)::uuid`))
-		fences[item.BlockKind()] = "x.id = b." + tables.item + " offset 0)"
+		fences[item.BlockKind()] = tables.items + " x where x.id = b.item offset 0)"
 	}
 	steps = append(steps,
 		step{"link from each comment of JOIN-1", `
@@ -76,6 +76,7 @@ func TestTheLinkStatementsJoinsKeepTheRowsTheyRead(t *testing.T) {
 			insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
 			select b.ask_id, b.block_id, b.node_id, 'issue', 'JOIN-3', 'mentions' from ask_blocks b`})
 	seedInOneTransaction(t, ctx, database.Pool, "links into an issue of many documents and items", steps)
+	refstest.SeedEditions(t, database.Pool)
 	refstest.CopyTextLinks(t, ctx, database.Pool)
 	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze the fixture: %v", err)
