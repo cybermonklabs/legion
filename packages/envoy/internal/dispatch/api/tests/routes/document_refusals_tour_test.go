@@ -189,7 +189,7 @@ func walkWithTheDocumentServiceDown(t *testing.T) {
 
 func walkUnderADocumentFault(t *testing.T, tests []func(*testing.T), fault documentFault) {
 	t.Helper()
-	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(api.ComposedRoutesForTest(composed(t), nil))
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	steps, faulty, answered := testserver.TourSteps(), map[string]bool{}, 0
 	for index := partOfWalk(t, tests); index < len(steps); index += len(tests) {
 		step := steps[index]

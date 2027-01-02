@@ -250,26 +250,38 @@ func TestTheSenderEndsWhenACorrectedReportOfAnUnfinishedTurnCounts(t *testing.T)
 
 func TestAReportOfAnEarlierRunIsNotSentAndStaysForTheNextStart(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r := agentWithAReport(t)
-		if err := r.end(); err != nil {
-			t.Fatal(err)
-		}
-		tries := r.daemon.sent()
-		r.launch()
-		r.daemon.dispatchAway(false)
-		pass(time.Hour)
-		if again := r.daemon.sent() - tries; again != 0 {
-			t.Errorf("the next run sent the report of the run before %d times: it has another login, and the report counts only for the launch that made it", again)
-		}
-		if unsent, err := r.unsent(); unsent != 0 || err != nil || len(r.daemon.ends()) != 1 {
-			t.Errorf("%d reports hold the pod (%v), and the daemon heard of %d ends of a turn; want none and one", unsent, err, len(r.daemon.ends()))
-		}
-		files := r.savedFiles()
-		if len(files) != 1 {
-			t.Errorf("the disk has %q, want the one report without an answer: the next start of the task names it", files)
-		}
-	})
+	for _, name := range []string{"no answer", "not yet"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := agentWithAReport(t)
+				if name == "not yet" {
+					r.daemon.set(func(d *daemon) { d.away = fmt.Errorf("%w: 503", agentrun.ErrNotYet) })
+					pass(time.Hour)
+					if ends := len(r.daemon.ends()); ends != 1 {
+						t.Fatalf("after Dispatch answered not yet, the daemon got %d ends, want one before the next run", ends)
+					}
+				}
+				if err := r.end(); err != nil {
+					t.Fatal(err)
+				}
+				tries := r.daemon.sent()
+				r.launch()
+				r.daemon.dispatchAway(false)
+				pass(time.Hour)
+				if again := r.daemon.sent() - tries; again != 0 {
+					t.Errorf("the next run sent the report of the run before %d times: it has another login, and the report counts only for the launch that made it", again)
+				}
+				if unsent, err := r.unsent(); unsent != 0 || err != nil || len(r.daemon.ends()) != 1 {
+					t.Errorf("%d reports hold the pod (%v), and the daemon heard of %d ends of a turn; want none and one", unsent, err, len(r.daemon.ends()))
+				}
+				files := r.savedFiles()
+				if len(files) != 1 {
+					t.Errorf("the disk has %q, want the one report without an answer: the next start of the task names it", files)
+				}
+			})
+		})
+	}
 }
 
 func TestWhatHoldsTheEndOfATurnAndTheNextRunBack(t *testing.T) {

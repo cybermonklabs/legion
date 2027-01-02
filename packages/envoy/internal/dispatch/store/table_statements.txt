@@ -261,6 +261,7 @@ meaning_vectors_residency observation | which parts of the meaning search the da
 meaning_vectors_residency_epochs observation | the start of the database server to which the readings in meaning_vectors_residency belong
 meaning_vectors_stale_sweep duty | how far the deletion of meaning numbers that an older build left is | until that deletion is done in every database, then INFRA-10507 deletes it
 merge_bot_build_journal event | each step of a merge bot test on the build service: its jobs, their end, refusals and the result | nearest merge_bot_staging_pushes: it has one row for each push, and one push starts several jobs with many steps
+merge_bot_first_readiness judgement | when the merge bot first judged each pull request ready or could not read its readiness, its first delivery rank, and the group or test commit that showed each, kept after those rows expire | nearest merge_bot_groups: a group row expires after 30 days, and this first judgement must outlive it
 merge_bot_groups judgement | each group of pull requests that the merge bot put together to test, and why it left others out
 merge_bot_judgements duty | the merge bot's place in judging each repository, in the older form | until its values are compared with merge_bot_marks, then INFRA-10022 deletes it | into merge_bot_marks
 merge_bot_marks duty | the merge bot's place in each of its kinds of work on a repository
@@ -318,7 +319,7 @@ message_blocks text | the blocks into which a message's text divides, also those
 message_deliveries delivery | each sending of a message to a session or a role, and how it ended | until the messages are comments, then INFRA-187 deletes it
 message_send_request_keys link | the repeat key with which a message was sent | until the messages are comments, then INFRA-187 deletes it
 messages text | the messages to sessions and on issues, written before they become comments | until the messages are comments, then INFRA-187 deletes it | into comments
-near_copy_checks event | each answer to the question whether a new issue is nearly a copy of another one: refused, forced, warned, passed or not checked, with the issues that came closest
+near_copy_checks event | each answer to the question whether a new issue is nearly a copy of another one, or a new question repeats one that a person already answered: refused, forced, warned, passed or not checked, with the issues or the questions that came closest
 new_issue_settings setting | the label and the session that the search bar offers for a new issue
 outbox_kept_expiry_cursor duty | how far in Envoy's stream the kept messages that ran out are read
 outbox_role_copy_expiries delivery | each copy of an event that Envoy kept for a role until its time ran out, and what the outbox did then
@@ -461,7 +462,7 @@ user_threads mark | how far a person read a thread that they wrote in or are nam
 word_questions event | each time that a person asked what words mean, with those words, so that a model that writes for the person knows them
 workflow_launch_task_texts text | the task text that an agent was given at a start | until one run node and its report hold it, then INFRA-10506 deletes it
 workflow_merge_inclusions observation | GitHub's answer whether a merge contains the commit that an agent reported
-workflow_nodes node | the runs of workflow steps, the plans that they ran from, and the attestations, as things of the graph | until graph_nodes holds its rows, then INFRA-10503 deletes it | into graph_nodes
+workflow_nodes node | the runs of workflow steps, the plans that they ran from, the attestations, and the milestones of an issue, as things of the graph | until graph_nodes holds its rows, then INFRA-10503 deletes it | into graph_nodes
 workflow_people_waits event | each declaration of an agent that an issue waits for a person's answer to one revision of a question, and the receipt of that answer
 workflow_plan_cancellation_answers event | the answer that a repeated cancellation of a plan gets again
 workflow_run_launch_seals judgement | that a start number of a run was given up before an agent started, so that no start takes it
@@ -482,12 +483,14 @@ workflow_task_failure_rounds judgement | each round in which a step failed work,
 workflow_task_github_readiness_owed duty | the last facts about the readiness of each pull request of an issue, and whether the issue's checks have still to be worked out from them
 workflow_task_import_continuations event | each older start of an agent that went on after the taking over of its issue
 workflow_task_imports event | each taking over of an issue's work from the workflow before tasks, with its contents
+workflow_task_pending_ci_failures observation | the failed CI result on a task attempt while its holder has yet to request a fix | nearest workflow_task_ci_failures: it records which attempt fixes the failure, which is not known before the holder requests it
 workflow_task_pull_requests link | the pull requests that belong to a task
-workflow_task_readiness_base_tips observation | the newest commit that Dispatch knows of each branch in the repositories that it watches for readiness
+workflow_task_readiness_base_tips observation | the newest commit that Dispatch knows of each branch in the repositories that it watches for readiness, and of the default branch of each repository outside the merge window where it settles a joined delivery
 workflow_task_readiness_repositories setting | the repositories for which Dispatch works out the readiness of tasks itself
+workflow_task_return_refusals event | each refused request to return a task when no attempt can hold its saved answer | nearest workflow_task_take_requests: it requires an attempt to exist
 workflow_task_slots node | the place that a task of a plan holds on an issue, and its present attempt
 workflow_task_take_requests event | each request to take a task, and the grant that its repeat gets again | nearest request_keys: it forgets an answer after 24 hours unless the issue is in progress
 workflow_task_waits event | each statement of an agent about what it waits for and when it looks again, and when that wait ended
-workflow_tuples link | the links from a run or a plan to its issue and from a run to its handoff, and each value that they were given | until graph_tuples holds its rows, then INFRA-10503 deletes it | into graph_tuples
+workflow_tuples link | the links from a run, plan or milestone to its issue and from a run to its handoff, and each value that they were given | until graph_tuples holds its rows, then INFRA-10503 deletes it | into graph_tuples
 write_suggestions event | each similar item or earlier decision that Dispatch offered when somebody filed an issue or a question, and whether its author then acted on it
 writing_check_events event | each check of a text for plain writing, and how it ended

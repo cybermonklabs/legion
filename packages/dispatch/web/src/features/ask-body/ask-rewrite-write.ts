@@ -1,6 +1,6 @@
 import { shape } from "../writes/tab-storage";
+import { defineWriteKind } from "../writes/write-kind";
 import type { KeptWrite } from "../writes/write-storage";
-import { defineWriteKind } from "../writes/write-store";
 
 const EARLIER_PATH = /^\/api\/v1(\/asks\/[^/]+\/instructed-rewrites)$/u;
 

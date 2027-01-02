@@ -33,6 +33,7 @@ import { type TabDefinition, TabRow, tabButtonId } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { useUserPreference } from "../../hooks/userPreference";
 import { pressNow } from "../../lib/first-load";
+import { openIssueStatuses } from "../../lib/issue-status";
 import { AddressRedirect, useAddressParams, usePageAddress } from "../../lib/page-address";
 import {
   surfaceMutedStrongBg,
@@ -55,7 +56,6 @@ import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { openIssueStatuses } from "./board-model";
 import { DocumentList } from "./DocumentList";
 import type { OnNotReadable } from "./done-issues-data";
 import { IssueBoard } from "./IssueBoard";
@@ -399,7 +399,7 @@ function ProjectPageContent(): ReactNode {
               label="Issue view"
               onChange={pickView}
               parts={ISSUE_VIEWS}
-              size="compact"
+              size="page"
               value={shownView}
             />
             {shownView === "board" ? (

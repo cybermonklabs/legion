@@ -21,9 +21,9 @@ import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { type LayoutColumns, useTableLayout } from "../../components/table-layout";
+import { issueStatuses, statusText } from "../../lib/issue-status";
 import { issuePriority } from "../issue/issue-priority";
 import type { IssueListQuery } from "../refs/routes";
-import { issueStatuses, statusText } from "./board-model";
 import { useIssueTableColumns } from "./issues-table-columns";
 import {
   ALL_ROWS,
@@ -47,6 +47,7 @@ const layoutSpec: LayoutColumns = {
   rowAttribute: ISSUE_ROW_ATTRIBUTE,
   sizes: { status: 100, key: 136, title: 360, priority: 109, asks: 104 },
   minimums: { status: 88, key: 96, title: 160, priority: 96, asks: 92 },
+  fits: { key: {} },
   pins: {
     wide: { columns: ["status", "key", "title"], share: 0.72 },
     phone: { columns: ["status", "title"], share: 0.85, widths: {}, flexibleMin: 160 },
@@ -193,7 +194,9 @@ export function IssueQueryTable({
             ...listed,
             cell: (context) => (
               <div className="min-w-0 space-y-1">
-                {flexRender(keyCell, context)}
+                <div className="*:wrap-anywhere *:whitespace-normal">
+                  {flexRender(keyCell, context)}
+                </div>
                 {flexRender(column.cell, context)}
               </div>
             ),

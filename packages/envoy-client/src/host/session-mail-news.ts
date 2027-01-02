@@ -1,4 +1,9 @@
-import { AGENT_TOPIC_PREFIX, normalizeSubscriptionTopic, topicForms } from "@legion/contracts";
+import {
+  AGENT_TOPIC_PREFIX,
+  normalizeSubscriptionTopic,
+  topicForms,
+  uncapturedTopicWarning,
+} from "@legion/contracts";
 import type { SessionTopicGap } from "@legion/contracts/envoy-native";
 import type { LedgerState } from "../delivery-ledger";
 import type { ListAt, SessionGap, TopicChange } from "../native/session-news";
@@ -126,6 +131,12 @@ function step(native: NativeSessionPayload, follows: FollowPayload | undefined):
     : { kind: "follow-change", payload: { ...follows, native } };
 }
 
+const NOT_STORED = "not_stored";
+const gapOfTopic = (sessionId: string, gap: SessionTopicGap): string =>
+  gap.what.includes(NOT_STORED)
+    ? uncapturedTopicWarning(gap.topic, sessionId)
+    : leavesOutWords(gap);
+
 const saysTheSame = (left: SessionTopicGap, right: SessionTopicGap): boolean =>
   left.topic === right.topic &&
   left.what.length === right.what.length &&
@@ -213,7 +224,7 @@ function noticesOf(
   }
   for (const left of news.list?.leavesOut ?? [])
     if (native.list?.leavesOut?.some((known) => saysTheSame(known, left)) !== true)
-      add(leavesOutWords(left));
+      add(gapOfTopic(view.binding.sessionId, left));
   const takenOn = news.takenOn.filter(({ topic }) => next?.has(topic) === true);
   const known = new Set(saved?.topics);
   for (const topic of native.list?.at.untold ?? []) known.delete(topic);

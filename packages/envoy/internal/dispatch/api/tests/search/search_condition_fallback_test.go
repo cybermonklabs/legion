@@ -117,7 +117,7 @@ func (d *firstReadAhead) limitsBetweenReads() []int64 {
 	return slices.Clone(d.limits)
 }
 
-var shareLookups = []string{searchkit.SearchBM25ProjectSharesForTest, searchkit.SearchKeywordListRowsKeptForTest, searchkit.SearchKeywordListRowsReachedForTest}
+var shareLookups = []string{searchkit.SearchBM25ProjectSharesForTest, searchkit.SearchKeywordListRowsKept, searchkit.SearchKeywordListRowsReached}
 
 type shareLookupAhead struct {
 	*storetest.StatementRecorder
@@ -401,7 +401,7 @@ func TestABroadenedReadPastItsBoundFailsTheSearch(t *testing.T) {
 	ctx := t.Context()
 	apitest.CreateSearchIssue(t, w.handler, "FALL", "Keeper ledger", strings.Repeat("The lighthouse keeper logs the tide at dawn. ", 4000))
 	apitest.DrainSearchItems(t, ctx, w.database)
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: fallbackParagraph(fallbackAbsentPhrase), Limit: searchkit.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: fallbackParagraph(fallbackAbsentPhrase), Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer})
 	for _, row := range []struct {
 		name      string
 		cut       bool

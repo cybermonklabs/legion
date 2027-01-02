@@ -346,7 +346,7 @@ func currentRelations(toKind, toIDIs, narrow string) string {
 // "C"`), so that no index can key it and the read stays keyed on the far end whatever the
 // statistics say: it answers what the default collation answers, which is deterministic, and
 // every index of graph_tuples that the near end could key leads with from_kind under the default
-// collation (graph_tuples_as_of_out, graph_tuples_current, graph_tuples_once). Were it keyable, a
+// collation (graph_tuples_as_of_out, graph_tuples_current, graph_tuples_values). Were it keyable, a
 // plan under statistics taken before the store held a block, which read `from_kind = 'block'` as
 // about one row, would key graph_tuples_as_of_out on the kind alone and read and sort every block
 // tuple once for each current part an ask's count reads (blockTupleArm), where the far end reaches
@@ -442,13 +442,11 @@ type backlinkArm struct {
 	addressIs string
 	where     string
 	toID      string
-	// projected and tupleKind are how the arm reads an edge the node and tuple store now
-	// writes: projected is the node_kind column of the arm's own row, which the arm answers
-	// only while it is null, and tupleKind the kind the store states the edge under.
-	// projectedIn is the table that row is in, which the store's reading joins
-	// (projectionCarries). An arm that names none of them reads its own table alone.
+	// projected is the node_kind column of the arm's own row, which the arm answers only while it is
+	// null: the store answers the edges of kind whose row names a node. projectedIn is the table that
+	// row is in, which the store's reading joins (projectionCarries). An arm that names neither reads
+	// its own table alone.
 	projected   string
-	tupleKind   string
 	projectedIn string
 	// named is the node_kind column of an arm whose own row holds the edge whether or not it names
 	// its node, as the view's two arms over that table do. A row that names one counts only while
@@ -492,7 +490,7 @@ func (a backlinkArm) sql(target backlinkTarget) string {
 		visible = `case when ` + rowNamesNoNode(a.named) + ` then ` + visible + ` else ` + liveVisibleNode(a.fromKind, a.fromID) + ` end`
 	}
 	read := `select ` + counted + ` from ` + a.from + join + ` where ` + where + keyed + ` and ` + visible
-	if a.tupleKind == "" {
+	if a.projectedIn == "" {
 		return read
 	}
 	return read + ` union all ` + a.tupleSQL(target)
@@ -513,7 +511,7 @@ func (a backlinkArm) tupleSQL(target backlinkTarget) string {
 	where += ` and ` + projectionCarries(a.projectedIn, a.fromKind, "r") +
 		` and ` + liveVisibleNode(a.fromKind, `r.from_id`)
 	return target.readOnce(func(toIDIs string) string {
-		return currentRelationsFrom(target.kind, toIDIs, a.fromKind, `t.kind = '`+a.tupleKind+`'`)
+		return currentRelationsFrom(target.kind, toIDIs, a.fromKind, `t.kind = '`+a.kind+`'`)
 	}, where)
 }
 
@@ -612,18 +610,18 @@ var backlinkArms = map[string][]backlinkArm{
 		// joins no asks row, as the view's tuple arm does then.
 		// kept for one release: asks-arms
 		{kind: "anchored_to", from: `artifacts a join asks k on coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) = a.id`, alias: "k", toID: `a.ref_key`,
-			fromKind: "ask", fromID: `k.id::text`, projected: `k.node_kind`, tupleKind: graphstore.TupleAnchoredTo, projectedIn: "asks"},
+			fromKind: "ask", fromID: `k.id::text`, projected: `k.node_kind`, projectedIn: "asks"},
 		// comments_anchor_artifact, on the same cast the join makes; the store states the same
 		// fact as a comment's anchored_to, answered while the comment's row carries its node.
 		{kind: "anchored_to", from: `artifacts a join comments c on (c.anchor->>'artifact_id')::uuid = a.id`, alias: "c", toID: `a.ref_key`,
-			fromKind: graphstore.KindComment, fromID: `c.id::text`, projected: `c.node_kind`, tupleKind: graphstore.TupleAnchoredTo, projectedIn: "comments"},
+			fromKind: graphstore.KindComment, fromID: `c.id::text`, projected: `c.node_kind`, projectedIn: "comments"},
 		// asks_artifact_id, and the ask's owned_by in the store, which go as an ask's anchored_to does.
 		// kept for one release: asks-arms
 		{kind: "owned_by", from: `artifacts a join asks k on k.artifact_id = a.id`, alias: "k", toID: `a.ref_key`,
-			fromKind: "ask", fromID: `k.id::text`, projected: `k.node_kind`, tupleKind: graphstore.TupleOwnedBy, projectedIn: "asks"},
+			fromKind: "ask", fromID: `k.id::text`, projected: `k.node_kind`, projectedIn: "asks"},
 		// comments_artifact_id, and the comment's owned_by in the store.
 		{kind: "owned_by", from: `artifacts a join comments c on c.artifact_id = a.id`, alias: "c", toID: `a.ref_key`,
-			fromKind: graphstore.KindComment, fromID: `c.id::text`, projected: `c.node_kind`, tupleKind: graphstore.TupleOwnedBy, projectedIn: "comments"},
+			fromKind: graphstore.KindComment, fromID: `c.id::text`, projected: `c.node_kind`, projectedIn: "comments"},
 		// The document_blocks primary key (artifact_id, block_id). The row holds the block's
 		// membership of its document, also for a block that states no in_document.
 		{kind: "part_of", from: `artifacts a join document_blocks d on d.artifact_id = a.id`, alias: "d", toID: `a.ref_key`,
@@ -682,7 +680,7 @@ var backlinkArms = map[string][]backlinkArm{
 		// goes as the artifact's arms over asks do.
 		// kept for one release: asks-arms
 		{kind: "followed_by", from: `ask_followers f`, alias: "f", toID: `f.session_id`,
-			fromKind: "ask", fromID: `f.ask_id::text`, projected: `f.node_kind`, tupleKind: graphstore.TupleFollowedBy, projectedIn: "ask_followers"},
+			fromKind: "ask", fromID: `f.ask_id::text`, projected: `f.node_kind`, projectedIn: "ask_followers"},
 		// graph_tuples_as_of_in: what a session wrote of the kinds the view answers its
 		// authored_by from.
 		authoredByReasoning,

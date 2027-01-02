@@ -9,7 +9,6 @@ It answers Dispatch through `followers`, and gives the slices back when `ctx` en
 The shell itself reads no message of the log and writes no copy, row or place.
 `Service` knows a slice only as the interface `Slice`, and no other package of fan-out imports the shell.
 `Copying(values)` is the `take` of the real program: it makes each slice from `internal/fanout/slice` and the old-log pass beside it.
-It alone knows whether the log and the mailboxes stand on the same servers.
 `topology.ServersOf` says on which servers a store stands, the presences, the session records and Legion's agents included, and there is no second table.
 The series of the slices come from `internal/fanout/metrics`, one `Values` for the process, and nothing here decides by them.
 
@@ -18,7 +17,7 @@ The series of the slices come from `internal/fanout/metrics`, one `Values` for t
 The storing connections are opened together, two to each set of servers, and end together.
 They become the present ones only after each of these checks:
 
-1. The hub's rule passes the build of each connection's server, and lists that build with `fix-numbered-old-block-get`. The connection does nothing before this check.
+1. The hub's rule passes the build of each connection's server. The connection does nothing before this check. A build that the rule passes and doesn't list with `fix-numbered-old-block-get` stops nothing, but `envoy_fanout_hub_unlisted` is 1, since fan-out can be slow there when it reads old mail.
 2. The server says when the login of each connection ends. It is asked once, and the life counts from before the question, so a slow answer gives no extra life.
 3. The list of private projects is read at its leader (`privatelist.Reader`), which is then asked for a change every second. A list that cannot be read stops no connection, and the answers to Dispatch say so.
 4. The owner key of each slice that the process holds is read through the new connections. A claim that no longer stands there ends.
