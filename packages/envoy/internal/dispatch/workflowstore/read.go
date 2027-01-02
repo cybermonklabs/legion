@@ -345,13 +345,13 @@ const (
 )
 
 func readSteps(ctx context.Context, q store.Queryer, keys []string) (map[string][]Step, error) {
-	steps, _, err := scanSteps(ctx, q, `select false, `+stepColumns+` from `+stepNodes+` where `+stepsOfKeys, keys)
+	steps, _, err := scanSteps(ctx, q, `select `+stepColumns+`, false from `+stepNodes+` where `+stepsOfKeys, keys)
 	return steps, err
 }
 
 func readStepsBesideAttempts(ctx context.Context, q store.Queryer, keys []string) (steps map[string][]Step, attempted bool, err error) {
 	return scanSteps(ctx, q, `
-		select held.attempts, `+stepColumns+`
+		select `+stepColumns+`, held.attempts
 		from (select exists (select from workflow_task_attempts where issue_key = any($1)) as attempts) held
 		left join `+stepNodes+` on `+stepsOfKeys, keys)
 }
@@ -367,7 +367,7 @@ func scanSteps(ctx context.Context, q store.Queryer, statement string, keys []st
 		var issue, id *string
 		var attributes, madeBy []byte
 		var madeAt *time.Time
-		if err := rows.Scan(&attempted, &issue, &id, &attributes, &madeBy, &madeAt); err != nil {
+		if err := rows.Scan(&issue, &id, &attributes, &madeBy, &madeAt, &attempted); err != nil {
 			return nil, false, fmt.Errorf("read the steps of %d issues: %w", len(keys), err)
 		}
 		if id == nil {
