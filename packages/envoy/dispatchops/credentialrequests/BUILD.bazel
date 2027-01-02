@@ -6,6 +6,7 @@ go_library(
         "credentialrequests.go",
         "decide.go",
         "list.go",
+        "request.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchops/credentialrequests",
     visibility = ["//packages/envoy:__subpackages__"],

@@ -32,6 +32,7 @@ var credentialCreationRows = map[string][]string{
 	"POST /api/v2/machine-login-lookups":              nil,
 	"PUT /api/v2/credential-requests/{id}/state":      {"approved", "denied"},
 	"PATCH /api/v2/me/credential-requests/{id}":       {"approved", "denied"},
+	"GET /api/v2/me/credential-requests":              nil,
 }
 
 func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *testing.T, routes []core.ApiRouteForTest) {
@@ -84,11 +85,14 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 							body["name"] = "a token"
 						}
 					}
+					if route.Method == http.MethodGet {
+						body = nil
+					}
 					kind.record.RecordID, kind.record.State = kind.id, "pending"
 					broker.BodyByRoute["POST /v1/machine-logins/lookup"] = apitest.AsJSON(t, kind.record)
 					before, beforeTokens := broker.Calls, tokens(t)
 					asked := testserver.AtPublicAddress(t, routes, route, target, body)
-					request := caller.Presenting(t, asked.Method, asked.Target, token, asked.Body)
+					request := testserver.PresentApproveProbe(caller.Presenting(t, asked.Method, asked.Target, token, asked.Body), route)
 					request.Header.Set(contracts.IdempotencyKeyHeader, "refused-credential-write")
 					response := rig.Serve(request)
 					if response.Code != http.StatusForbidden || apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code != apicode.BrowserSignInRequired.Name() {
@@ -97,7 +101,7 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 					if broker.Calls != before || tokens(t) != beforeTokens {
 						t.Error("the refused request reached the broker or wrote a personal token")
 					}
-					browser := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, asked.Method, asked.Target, asked.Body, "", ""), apitest.BrokerTestPerson))
+					browser := rig.Serve(testserver.PresentApproveProbe(apitest.WithPerson(apitest.BrokerRequest(t, asked.Method, asked.Target, asked.Body, "", ""), apitest.BrokerTestPerson), route))
 					assertPastBoxApproveGate(t, route, browser)
 				})
 			}

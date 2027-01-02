@@ -4,6 +4,7 @@ package testserver
 
 import (
 	"encoding/json"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -42,6 +43,9 @@ func ApproveProbeBody(t *testing.T, route core.ApiRouteForTest) json.RawMessage 
 		if !slices.Contains(rule.Scopes, model.ScopeApprove) {
 			continue
 		}
+		if rule.Where.In == routing.PartHeader {
+			return nil
+		}
 		if route.Body.Kind == routing.BodyJSON && rule.Where.In == core.PartBodyForTest && rule.Value != "" {
 			encoded, err := json.Marshal(map[string]string{rule.Where.Name: rule.Value})
 			if err != nil {
@@ -58,6 +62,16 @@ func ApproveProbeBody(t *testing.T, route core.ApiRouteForTest) json.RawMessage 
 	}
 	t.Fatalf("%s %s names %s on no scope and no rule", route.Method, route.Pattern, model.ScopeApprove)
 	return nil
+}
+
+// PresentApproveProbe puts on request the headers that a rule of route on a header needs approve for.
+func PresentApproveProbe(request *http.Request, route core.ApiRouteForTest) *http.Request {
+	for _, rule := range route.Authorities {
+		if rule.Where.In == routing.PartHeader && !rule.Absent && slices.Contains(rule.Scopes, model.ScopeApprove) {
+			request.Header.Set(rule.Where.Name, "ABCD-2345")
+		}
+	}
+	return request
 }
 
 // StateBodies holds a body for each state that a request to route can name: an arm of its union, or a value
