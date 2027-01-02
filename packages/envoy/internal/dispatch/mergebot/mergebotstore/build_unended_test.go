@@ -129,11 +129,12 @@ func TestAnUnendedTestsLossRefusesWhatAnotherBotWroteAfterItsRead(t *testing.T) 
 }
 
 // A bot can start a Job of a push from a read made before another bot lost the push's run at its
-// test limit, replaced the push with a newer one, or ended the staging. The journal refuses the
-// Job's intent and its create for such a push (mergebot.ErrBuildRunEnded), so no Job of it runs
-// beside the next push's or after its staging ended. It writes them for the newest push of a
-// staging in flight, and for a main build, whose push comes after the staging's last, of a staging
-// that lands or landed.
+// test limit, replaced the push with a newer one, gave the staging its verdict, or ended the
+// staging. The journal refuses the Job's intent and its create for such a push
+// (mergebot.ErrBuildRunEnded), so no Job of it runs beside the next push's, after its staging's
+// verdict or after its staging ended. It writes them for the newest push of a staging in flight,
+// and for a main build, whose push comes after the staging's last, of a staging that lands or
+// landed.
 func TestTheJournalRefusesAJobOfAPushWhoseRunEnded(t *testing.T) {
 	t.Parallel()
 	sent := func(end func(*testing.T, *mergebotstore.Store, mergebot.Staging), push int) func(*testing.T) (*mergebotstore.Store, mergebot.Staging, int) {
@@ -195,6 +196,12 @@ func TestTheJournalRefusesAJobOfAPushWhoseRunEnded(t *testing.T) {
 				t.Fatalf("EndStaging = %v, %v", ok, err)
 			}
 		}, 2)},
+		{name: "the last push of a staging that lands", start: sent(func(t *testing.T, s *mergebotstore.Store, g mergebot.Staging) {
+			t.Helper()
+			if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 0, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
+				t.Fatalf("EndStaging = %v, %v", ok, err)
+			}
+		}, 1), refused: true},
 		{name: "the last push of a staging that landed", start: landed(false), refused: true},
 		{name: "the main build of a staging that landed", start: landed(true)},
 	} {
