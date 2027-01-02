@@ -8,8 +8,10 @@ body: |-
   of that time do not give. Before, these routes refused `as_of` with `400 QUERY_KEY_UNKNOWN` and such a
   token with `403 AS_OF_TOKEN_NOT_SERVED`.
 
-  One answer differs from the `/api/v1` list of an issue: an issue made after that time is
-  `404 ISSUE_NOT_FOUND`, where `/api/v1` answers an empty list. The list of a document's asks refuses
+  Two things differ from the `/api/v1` list of an issue. An issue made after that time, or one that does
+  not exist, is `404 ISSUE_NOT_FOUND`, where `/api/v1` answers an empty list. `document=` and
+  `include_issue_open=1` of `/api/v1` have no counterpart at a past time: read the list of the issue, in
+  which each ask that stands in a document names it. The list of a document's asks refuses
   `include=mark` at a past time with `400 AS_OF_NOT_SERVED`.
 time: 2027-01-02T03:45:00Z
 custom:
