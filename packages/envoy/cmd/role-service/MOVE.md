@@ -38,6 +38,7 @@ This page is for the person who starts it, and needs no other knowledge of Envoy
    Then it takes the note of the move out of the record.
 
 A move takes a little over ten minutes, nearly all of it for the last look.
+The way back takes about two minutes more, which the command waits before it copies anything.
 While a start copies messages, it says at most once a minute since when it has been copying and how many messages are left.
 If it has copied for ten minutes and the number does not fall, no role is stopped yet: you can break the call off and start it again at a quieter time.
 If the stop takes too long, or a write gets no answer, the command lets the old side go on and tries again a minute later.
@@ -164,14 +165,23 @@ Its log says each time why.
 A new Job is not needed for that, so `backoffLimit` is 0.
 
 A missing answer on the very first try ends it with code 4, since a wrong setting can be the cause.
+For two things it waits on the first try too, so read its first lines:
 
-It does so for 27 minutes at most, and then ends with code 1.
+- **A connection that it cannot make.**
+  The line names the setting with the servers' addresses and the one with the token.
+
+- **The store `envoy_role_groups`.**
+  If it is lost for good, go on with "When the first store of the records is lost".
+
+It starts anew for 27 minutes at most, and then ends with code 1.
 The half hour of `activeDeadlineSeconds` leaves it the time for its last line.
 
 ## The result
 
-The last line says how the command ended.
-A program can read it, and its form stays as it is:
+The line that begins with `result=` says how the command ended.
+It is the last one, unless a connection breaks at the very end: then a line about that can follow.
+A program can read it, and finds it by that word and not by its place.
+Its form stays as it is:
 
 ```text
 result=moved group=small side=service unfinished=no exit=0
@@ -258,8 +268,10 @@ What it finds ends the command with code 4, except for a missing answer after th
 | A listener with `role-keys=no` | It signs in without a credential of its own, and serves every role whatever the record says. Give it one, or stop it |
 | No connection of a listener at all | The settings name the servers of another stack |
 | A store that is on the servers of the notification log and belongs on the second set | A replica of the role service would give out roles from it. Find out who made it, move no group, and take the store away once nothing uses it |
-| A store that this login may not ask for | The auth service has no entry of the kind `role-move` for this identity, or an older release |
-| The store of the known sessions | Make it, or wait until its servers have a leader again |
+| A store that this login may not ask for, or may not write | The auth service has no entry of the kind `role-move` for this identity, or an older release |
+| The store of the known sessions, `KV_envoy_known_sessions` | Make it, or wait until its servers have a leader again. No group moves without it, also not back: only it says which person is behind a session that holds a role |
+| The list of the private projects, `KV_envoy_private_projects` | Make it, or wait until its servers have a leader again. Without it the notice that a message ended unread can miss its sender. On the way back this is only a warning |
+| A message of Dispatch, though `ENVOY_DISPATCH_IDENTITY` says that the stack has none | Put the name into that setting under which Dispatch signs in, and start the Job again. While a move is open, the command waits until its time is over: end that Job yourself |
 | A role of Legion | Take it out of the small group's list: `envoy-role-service change-group --group small --roles <all other roles of the list>` |
 | A role's record without an epoch or without the time of its claim | Let the holder claim the role again |
 | Unread messages that cannot be read, with a stream and two numbers | Bring back the server that has them, or restore the stream |
@@ -311,8 +323,9 @@ The group goes back to the listeners with the same Job and these arguments:
 ```
 
 It needs no confirmation.
-An old listener, an unknown build or a store that is missing does not hold it back, since one of them can be the reason to go back.
+An old listener, an unknown build or a missing list of the private projects does not hold it back, since one of them can be the reason to go back.
 It prints them as a warning.
+The store of the known sessions does hold it back: without it the command ends with code 4 and names it.
 
 Move the group back **before** you start an older release of the role service that does not know how a move notes the end of a message.
 Such a release cannot read those notes, and holds the messages back.
@@ -392,6 +405,7 @@ An agent that still believes it holds the role at the listener claims it again b
 
 The store `envoy_role_groups` decides during a move.
 If it is lost for good while a move is open, the command waits for it, and does not go by the other store alone.
+Look at the status first: it says that a store does not exist only if the servers say so, and a store that gives no answer can come back.
 Once you know that it does not come back, start the last call with `--first-store-gone`:
 
 ```yaml

@@ -378,6 +378,39 @@ func TestWithoutTheFirstStoreAMoveThatHasOpenedTheNewSideEnds(t *testing.T) {
 	})
 }
 
+func TestWhoGaveUpTheFirstStoreHearsTheStepOfTheEnd(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		arrange func(r *moveRig)
+		ends    moveResult
+	}{
+		"the first store is silent, and something else stands in the way": {func(r *moveRig) { r.listener = refusesHolders{r.world.Listener} }, resultBlocked},
+		"the first store comes back with the record of another mover": {func(r *moveRig) {
+			r.reading = func(n int) {
+				if n == 3 {
+					for store := range 2 {
+						r.world.Notes.Put(store, bus.RoleGroupRest, roles.Group{Side: roles.GroupService, Number: 99})
+					}
+				}
+			}
+		}, resultSuperseded},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			onStack(t, func(t *testing.T, r *moveRig) {
+				r.claim(r.world.Listener, 1)
+				require.Equal(t, standing{"service", "yes"}, r.untilTheServiceIsOpen().standing)
+				r.world.Notes.Answer(0, rolemove.ReadUnknown)
+				row.arrange(r)
+				end := r.call(byTheSecondStore...)
+				require.Equal(t, row.ends, moveResult{end.word, end.code}, end.out)
+				lines := strings.Split(strings.TrimSpace(end.out), "\n")
+				require.Contains(t, lines[len(lines)-2], nextStep[row.ends], end.out)
+			})
+		})
+	}
+}
+
 func TestACallThatIsWrongAsksNoServer(t *testing.T) {
 	t.Parallel()
 	onStack(t, func(t *testing.T, r *moveRig) {
@@ -599,12 +632,47 @@ func TestOnTheWayBackTheServersOnlyWarn(t *testing.T) {
 		require.Equal(t, "moved", r.call(toService...).word)
 		r.found.Connections = []natscensus.Connection{{Server: "log-2", ClientName: "envoy-listener old"}}
 		r.found.Builds[0].Err = errors.New("connection refused")
-		r.found.Sessions.State = movecheck.StoreAbsent
+		r.found.Sessions.State, r.found.Private.State = movecheck.StoreAbsent, movecheck.StoreAbsent
 		end := r.call(toListener...)
 		require.Equal(t, "moved", end.word, end.out)
-		for _, named := range []string{"old", "log-2", "connection refused"} {
+		for _, named := range []string{"old", "log-2", "connection refused", movecheck.PrivateStore} {
 			require.Contains(t, end.out, named)
 		}
+	})
+}
+
+func TestMessagesThatCameLateAreNoTrouble(t *testing.T) {
+	t.Parallel()
+	onStack(t, func(t *testing.T, r *moveRig) {
+		isLate := false
+		r.reading = func(int) {
+			if !isLate && r.world.Notes.Group(bus.RoleGroupRest).Side == roles.GroupService {
+				isLate = true
+				r.send(r.world.Listener, "late")
+			}
+		}
+		end := r.call(toService...)
+		require.Equal(t, "moved", end.word, end.out)
+		require.Equal(t, []string{"late"}, r.waiting(r.world.Service))
+		require.Contains(t, end.out, "It goes on, but look at this: messages still came to the side that the group has left")
+		require.NotContains(t, end.out, "cannot go on")
+	})
+}
+
+func TestAnEndFromOutsideIsNoTroubleOfAStore(t *testing.T) {
+	t.Parallel()
+	onStack(t, func(t *testing.T, r *moveRig) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		r.reading = func(n int) {
+			if n == 3 {
+				cancel()
+			}
+		}
+		end := r.callFor(ctx, toService...)
+		require.Equal(t, "unfinished", end.word, end.out)
+		require.Contains(t, end.out, errStopped.Error())
+		require.NotContains(t, end.out, "cannot go on")
 	})
 }
 
@@ -770,6 +838,7 @@ func TestThreeStopsThatAreGivenUpEndTheRun(t *testing.T) {
 		require.Equal(t, standing{"listener", "no"}, end.standing)
 		require.Equal(t, 3, stops)
 		require.Equal(t, 1, end.starts)
+		require.Equal(t, 3, strings.Count(end.out, "The stop is given up: the group is served by the listeners again"), end.out)
 	})
 }
 
@@ -848,14 +917,19 @@ func TestTwoDifferentRecordsOfEitherGroupAreMended(t *testing.T) {
 	}
 }
 
-func TestARoleThatTwoRecordsLeaveInDisputeIsNamedAtOnceAndAtTheEnd(t *testing.T) {
+func TestEachRoleThatTwoRecordsLeaveInDisputeIsNamedAtOnceAndAtTheEnd(t *testing.T) {
 	t.Parallel()
 	onStack(t, func(t *testing.T, r *moveRig) {
 		now := time.Now().UTC().Truncate(time.Millisecond)
 		r.world.Notes.Put(0, bus.RoleGroupRest, roles.Group{Side: roles.GroupListener, Number: 9})
 		r.world.Notes.Put(1, bus.RoleGroupRest, roles.Group{Side: roles.GroupService, Number: 9, StartedAt: now, Goal: roles.GroupService, Read: []uint64{1}})
-		r.claim(r.world.Service, 2)
-		require.True(t, r.world.Listener.SetHolder(rolemove.Holder{Lease: rolelease.Lease{Role: reviewer, Epoch: 1, ReleasedAt: now}}, 0))
+		var disputed []string
+		for _, role := range []rolelease.Role{reviewer, {Project: "ACME", Name: "tester"}} {
+			held := rolelease.Lease{Role: role, Epoch: 2, Holder: &rolelease.Holder{Session: "ses-" + role.Name, Process: "p", ClaimedAt: now}}
+			require.True(t, r.world.Service.SetHolder(rolemove.Holder{RenewedAt: now, Lease: held}, 0))
+			require.True(t, r.world.Listener.SetHolder(rolemove.Holder{Lease: rolelease.Lease{Role: role, Epoch: 1, ReleasedAt: now}}, 0))
+			disputed = append(disputed, rolemove.Disputed{Role: role, Session: held.Holder.Session, HeldAt: rolelease.SideService, ReleasedAt: now}.String())
+		}
 		var loses func(error)
 		r.meets = func(start int, lost func(error)) error {
 			loses = func(error) {}
@@ -873,11 +947,12 @@ func TestARoleThatTwoRecordsLeaveInDisputeIsNamedAtOnceAndAtTheEnd(t *testing.T)
 		end := r.call(toService...)
 		require.Equal(t, "moved", end.word, end.out)
 		require.Equal(t, 2, end.starts, "the second start finds both sides equal: %s", end.out)
-		disputed := rolemove.Disputed{Role: reviewer, Session: "ses-holder", HeldAt: rolelease.SideService, ReleasedAt: now}.String()
-		require.Equal(t, 2, strings.Count(end.out, disputed), end.out)
-		require.Less(t, strings.Index(end.out, disputed), strings.Index(end.out, errLost.Error()), end.out)
 		lines := strings.Split(strings.TrimSpace(end.out), "\n")
-		require.Contains(t, lines[len(lines)-2], disputed, end.out)
+		for _, role := range disputed {
+			require.Equal(t, 2, strings.Count(end.out, role), end.out)
+			require.Less(t, strings.Index(end.out, role), strings.Index(end.out, errLost.Error()), end.out)
+			require.Contains(t, strings.Join(lines[len(lines)-3:len(lines)-1], "\n"), role, end.out)
+		}
 	})
 }
 
@@ -995,6 +1070,11 @@ func TestTheStatusWritesNothingAndHidesNothing(t *testing.T) {
 		require.Contains(t, half.out, bus.RoleGroupsCopyBucket+" gives no answer")
 		require.Equal(t, unknownStanding, half.standing)
 		require.Equal(t, wrote, r.writes.Load())
+
+		r.world.Notes.Answer(1, rolemove.ReadMissing)
+		gone := r.call(showRest...)
+		require.Equal(t, 1, gone.code, gone.out)
+		require.Contains(t, gone.out, "The store "+bus.RoleGroupsCopyBucket+" does not exist")
 	})
 }
 

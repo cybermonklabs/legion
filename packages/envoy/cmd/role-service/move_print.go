@@ -144,19 +144,20 @@ func sideWord(side rolelease.Side) string {
 const copiesLong = 10 * time.Minute
 
 // movePrinter prints what a move does, each sentence once and with its time. Next is what a person does at the end, where
-// that is not the step of the result.
+// that is not the step of the result. HasConditions says that the conditions which nobody sees are printed.
 type movePrinter struct {
 	out io.Writer
 
-	hasWritten  bool
-	own         roles.Group
-	cause       string
-	unkept      string
-	disputed    []string
-	next        string
-	until       time.Time
-	copiesSince time.Time
-	copiesSaid  time.Time
+	hasConditions bool
+	hasWritten    bool
+	own           roles.Group
+	cause         string
+	unkept        string
+	disputed      []string
+	next          string
+	until         time.Time
+	copiesSince   time.Time
+	copiesSaid    time.Time
 }
 
 func (p *movePrinter) say(format string, words ...any) {
@@ -211,11 +212,14 @@ var saidWords = map[roles.GroupSaid]string{
 	roles.GroupNewer:   "holds a record that a later release wrote",
 }
 
-func (p *movePrinter) showStatus(s rolemove.Status) {
+func (p *movePrinter) showStatus(s rolemove.Status, records [2]rolemove.NoteRead) {
 	for i, bucket := range recordStores {
-		if store := s.Stores[i]; store.Said == roles.GroupGood {
+		switch store := s.Stores[i]; {
+		case store.Said == roles.GroupGood:
 			p.say("The store %s says: side %s, number %d.", bucket, store.Side, store.Number)
-		} else {
+		case records[i].State == rolemove.ReadMissing:
+			p.say("The store %s does not exist, by the word of its servers.", bucket)
+		default:
 			p.say("The store %s %s.", bucket, saidWords[store.Said])
 		}
 	}
@@ -258,7 +262,12 @@ func (p *movePrinter) report(d rolemove.Decision) {
 		}
 	}
 	if d.Cause != p.cause {
-		if p.cause = d.Cause; d.Cause != "" && d.Cause != d.State.Unkept && d.End == "" {
+		p.cause = d.Cause
+		switch {
+		case d.Cause == "" || d.Cause == d.State.Unkept || d.End != "":
+		case d.Alarm:
+			p.say("It goes on, but look at this: %s.", d.Cause)
+		default:
 			p.say("It cannot go on now: %s.", d.Cause)
 		}
 	}
@@ -309,7 +318,7 @@ func (p *movePrinter) reportRecord(was, own roles.Group) {
 	case own.Side == roles.GroupMoving:
 		p.say("The group is stopped: each call about its roles hears \"try again\".")
 	case was.Side == roles.GroupMoving && own.Side == was.From:
-		p.say("The stop is given up, and %s serve the group again.", sideWord(rolelease.Side(own.Side)))
+		p.say("The stop is given up: the group is served by %s again.", sideWord(rolelease.Side(own.Side)))
 	case was.Side == roles.GroupMoving:
 		p.say("The group is open: it is served by %s now.", sideWord(rolelease.Side(own.Side)))
 	case own.StartedAt.IsZero():
