@@ -100,7 +100,7 @@ func TestAnUnendedTestsLossRefusesWhatAnotherBotWroteAfterItsRead(t *testing.T) 
 			if !tc.github {
 				build = &mergebot.UnendedBuild{Result: mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: "none", Reason: "the build had no result within its test limit"}}
 			}
-			lost, err := s.ObserveUnendedTest(t.Context(), g.Repo, g.ID, 1, 0, mergebot.BuildServiceWork, mergebot.PushRunsAgain, build)
+			lost, err := s.ObserveUnendedTest(t.Context(), g.Repo, g.ID, 1, 0, mergebot.BuildServiceWork, mergebot.PushRunsAgain, build, mergebot.CheckWait)
 			if err != nil || lost != tc.lost {
 				t.Fatalf("ObserveUnendedTest = %v, %v; want %v", lost, err, tc.lost)
 			}
@@ -171,7 +171,7 @@ func TestTheJournalRefusesAJobOfAPushWhoseRunEnded(t *testing.T) {
 		{name: "a push whose run was lost at its test limit", start: sent(func(t *testing.T, s *mergebotstore.Store, g mergebot.Staging) {
 			t.Helper()
 			build := &mergebot.UnendedBuild{Result: mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: "none", Reason: "the build had no result within its test limit"}}
-			if lost, err := s.ObserveUnendedTest(t.Context(), g.Repo, g.ID, 1, 0, mergebot.BuildServiceWork, mergebot.PushRunsAgain, build); !lost || err != nil {
+			if lost, err := s.ObserveUnendedTest(t.Context(), g.Repo, g.ID, 1, 0, mergebot.BuildServiceWork, mergebot.PushRunsAgain, build, mergebot.CheckWait); !lost || err != nil {
 				t.Fatalf("ObserveUnendedTest = %v, %v", lost, err)
 			}
 		}, 1), refused: true},

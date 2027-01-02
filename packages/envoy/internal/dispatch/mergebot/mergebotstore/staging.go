@@ -359,24 +359,11 @@ func (s *Store) RecordStagingRun(ctx context.Context, repo string, id uuid.UUID,
 // its reason reads as an outside cancel's and its names as not known. Lost work that a later build
 // before this one stored has its reason and names but no wait. Either reads its wait as none, a nil
 // StagingPush.CancelCheckWait. A call that names no work, or whose wait is not above zero or rounds
-// up past the largest duration, is refused before it changes anything.
+// up past the largest duration, is refused and changes nothing (observeCancels).
 // A push with a stored timeout has a result, so a call for it stores nothing and answers false,
 // unless a pod of an earlier build, which reads no timeout, stored lost work for it: the caller then
 // goes on with that lost work, which a stop before the next push would otherwise leave standing.
 func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string, checkWait time.Duration) (map[string]int, bool, error) {
-	if checkWait <= 0 {
-		return nil, false, errors.New("lost work needs the check wait it was given up under")
-	}
-	if r := checkWait % time.Microsecond; r != 0 {
-		if checkWait > math.MaxInt64-(time.Microsecond-r) {
-			return nil, false, errors.New("the check wait rounds up past the largest duration")
-		}
-		checkWait += time.Microsecond - r
-	}
-	works = slices.Compact(slices.Sorted(slices.Values(works)))
-	if len(works) == 0 {
-		return nil, false, errors.New("lost work names no work")
-	}
 	var counts map[string]int
 	ok, err := s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
 		var ok bool
@@ -387,8 +374,35 @@ func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n
 	return counts, ok, err
 }
 
+// storedCheckWait is checkWait as the store keeps it with a push's first lost work: rounded up to a
+// whole microsecond, PostgreSQL's interval precision, so it is never shorter than the bot's wait. It
+// refuses a wait that is not above zero, which would read as a push given up at once, and one that
+// rounds up past the largest duration.
+func storedCheckWait(checkWait time.Duration) (time.Duration, error) {
+	if checkWait <= 0 {
+		return 0, errors.New("lost work needs the check wait it was given up under")
+	}
+	if r := checkWait % time.Microsecond; r != 0 {
+		if checkWait > math.MaxInt64-(time.Microsecond-r) {
+			return 0, errors.New("the check wait rounds up past the largest duration")
+		}
+		checkWait += time.Microsecond - r
+	}
+	return checkWait, nil
+}
+
+// observeCancels is the store of lost work that ObserveCancels and ObserveUnendedTest share, in tx.
+// It refuses, with an error that rolls tx back, lost work that names no work and a check wait that
+// storedCheckWait refuses, so each caller keeps the same rules.
 func observeCancels(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string, checkWait time.Duration) (map[string]int, bool, error) {
+	checkWait, err := storedCheckWait(checkWait)
+	if err != nil {
+		return nil, false, err
+	}
 	works = slices.Compact(slices.Sorted(slices.Values(works)))
+	if len(works) == 0 {
+		return nil, false, errors.New("lost work names no work")
+	}
 	var stored []string
 	var same, timedOut bool
 	if err := tx.QueryRow(ctx, `select coalesce((select array_agg(c.work) from merge_bot_staging_cancels c where c.repo=$1 and c.staging=$2 and c.n=$3),'{}'),

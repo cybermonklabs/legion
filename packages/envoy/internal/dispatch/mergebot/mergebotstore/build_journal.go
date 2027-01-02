@@ -92,7 +92,10 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 
 // ObserveUnendedTest stores work as the lost work of push n of staging id with run, the newest push,
 // with reason, the reason of the push after it, for a started test that has no result at its test
-// limit, as ObserveCancels does with no named pull requests, and answers whether it stored it.
+// limit, as ObserveCancels does with no named pull requests, and answers whether it stored it. As
+// ObserveCancels does, it keeps checkWait, the check wait configured then, with the push's first
+// lost work, and refuses a wait that is not above zero or rounds up past the largest duration, with
+// nothing changed (observeCancels).
 // Another bot can write after the caller judged the test due, so the store judges again from what
 // it holds under the staging's row: it stores nothing where the push's run completed
 // (completed_at), where the staging has a verdict, as a staging that lands keeps its row in flight,
@@ -102,7 +105,7 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 // start of a Job, a read stamp and a result of a staging in flight each take the staging's row
 // first (AppendBuildEvent, RecordBuildRead), so each is read here or comes after the lost work, and
 // the store then refuses the push's verdict (EndStaging).
-func (s *Store) ObserveUnendedTest(ctx context.Context, repo string, id uuid.UUID, n int, run int64, work, reason string, build *mergebot.UnendedBuild) (bool, error) {
+func (s *Store) ObserveUnendedTest(ctx context.Context, repo string, id uuid.UUID, n int, run int64, work, reason string, build *mergebot.UnendedBuild, checkWait time.Duration) (bool, error) {
 	return s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
 		var refused bool
 		var now time.Time
@@ -142,7 +145,7 @@ func (s *Store) ObserveUnendedTest(ctx context.Context, repo string, id uuid.UUI
 				}
 			}
 		}
-		_, ok, err := observeCancels(ctx, tx, repo, id, n, run, []string{work}, []int{}, reason, mergebot.CheckWait)
+		_, ok, err := observeCancels(ctx, tx, repo, id, n, run, []string{work}, []int{}, reason, checkWait)
 		return ok, err
 	})
 }

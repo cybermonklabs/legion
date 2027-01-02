@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -455,6 +456,68 @@ func TestObserveCancelsRefusesLostWorkThatNamesNoWork(t *testing.T) {
 				t.Fatalf("control: the push holds %s; want one lost work, reason %s, names [7] and check wait 1m0s", stored, mergebot.PushRunsAgain)
 			}
 		})
+	}
+}
+
+// A started test lost at its limit keeps its check wait as other lost work does, for a GitHub run
+// (no build) and for a build: rounded up to a whole microsecond, and refused, with nothing changed,
+// where it is not above zero or rounds up past the largest duration. The same loss under a wait is
+// then stored with that wait.
+func TestObserveUnendedTestKeepsTheCheckWaitAsObserveCancelsDoes(t *testing.T) {
+	t.Parallel()
+	for _, tester := range []struct {
+		name  string
+		build bool
+	}{{"github", false}, {"build", true}} {
+		unended := func() *mergebot.UnendedBuild {
+			if !tester.build {
+				return nil
+			}
+			return &mergebot.UnendedBuild{Result: mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: "none", Reason: "the build had no result within its test limit"}}
+		}
+		for _, row := range []struct{ wait, want time.Duration }{
+			{wait: 500 * time.Nanosecond, want: time.Microsecond},
+			{wait: 4 * time.Minute, want: 4 * time.Minute},
+		} {
+			t.Run(tester.name+"/kept_"+row.wait.String(), func(t *testing.T) {
+				t.Parallel()
+				s, p, g := sentBuildStaging(t)
+				if lost, err := s.ObserveUnendedTest(t.Context(), g.Repo, g.ID, 1, 0, mergebot.BuildServiceWork, mergebot.PushRunsAgain, unended(), row.wait); !lost || err != nil {
+					t.Fatalf("the loss under %s = %v, %v", row.wait, lost, err)
+				}
+				if stored := pushCancelOf(t, p, g); stored.rows != 1 || stored.wait == nil || *stored.wait != row.want {
+					t.Errorf("the push's row holds %s for a loss under %s; want one lost work and check wait %s", stored, row.wait, row.want)
+				}
+			})
+		}
+		for _, row := range []struct {
+			name string
+			wait time.Duration
+		}{
+			{name: "zero", wait: 0},
+			{name: "negative", wait: -time.Minute},
+			{name: "past_the_largest_whole_microsecond", wait: math.MaxInt64},
+		} {
+			t.Run(tester.name+"/refused_"+row.name, func(t *testing.T) {
+				t.Parallel()
+				s, p, g := sentBuildStaging(t)
+				if lost, err := s.ObserveUnendedTest(t.Context(), g.Repo, g.ID, 1, 0, mergebot.BuildServiceWork, mergebot.PushRunsAgain, unended(), row.wait); lost || err == nil {
+					t.Fatalf("the loss under check wait %s = %v, %v; want a refusal", row.wait, lost, err)
+				}
+				if stored := pushCancelOf(t, p, g); stored.rows != 0 || stored.reason != nil || stored.named != nil || stored.wait != nil {
+					t.Fatalf("after the refusal the push holds %s; want no lost work and a NULL recovery", stored)
+				}
+				if events, err := s.BuildEvents(t.Context(), g.Repo, g.ID, 1); err != nil || slices.ContainsFunc(events, func(e mergebot.BuildEvent) bool { return e.Kind == mergebot.BuildResult }) {
+					t.Fatalf("after the refusal the push's journal holds %+v, %v; want no result", events, err)
+				}
+				if lost, err := s.ObserveUnendedTest(t.Context(), g.Repo, g.ID, 1, 0, mergebot.BuildServiceWork, mergebot.PushRunsAgain, unended(), time.Minute); !lost || err != nil {
+					t.Fatalf("control: the same loss under a wait = %v, %v", lost, err)
+				}
+				if stored := pushCancelOf(t, p, g); stored.rows != 1 || stored.wait == nil || *stored.wait != time.Minute {
+					t.Fatalf("control: the push holds %s; want one lost work and check wait 1m0s", stored)
+				}
+			})
+		}
 	}
 }
 

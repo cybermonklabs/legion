@@ -205,7 +205,7 @@ func (b *Bot) loseUnendedTest(ctx context.Context, s Staging, dbNow time.Time) (
 			run, jobsRead = foldBuildEvents(events), true
 		}
 	}
-	ok, err := b.Stagings.ObserveUnendedTest(ctx, s.Repo, s.ID, push.N, push.Run, work, reason, build)
+	ok, err := b.Stagings.ObserveUnendedTest(ctx, s.Repo, s.ID, push.N, push.Run, work, reason, build, b.checkWait())
 	if err != nil || !ok {
 		return false, err
 	}

@@ -54,7 +54,7 @@ type lossCommitStagings struct {
 	beforeCommit func()
 }
 
-func (s *lossCommitStagings) ObserveUnendedTest(context.Context, string, uuid.UUID, int, int64, string, string, *UnendedBuild) (bool, error) {
+func (s *lossCommitStagings) ObserveUnendedTest(context.Context, string, uuid.UUID, int, int64, string, string, *UnendedBuild, time.Duration) (bool, error) {
 	s.beforeCommit()
 	return true, nil
 }
