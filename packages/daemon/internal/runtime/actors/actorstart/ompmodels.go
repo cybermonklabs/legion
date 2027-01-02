@@ -14,14 +14,33 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/legion/daemon/internal/launcher"
+	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/yamlerr"
 )
 
-// OMPAgentDir is Oh My Pi's agent directory in the worker image, whose HOME is /home/legion and
-// whose OMP_PROFILE is legion (docker/worker.Dockerfile): a pod mounts the operator's models.yml
-// there. Each role of an actor has a home of its own over the image's (launcher role-init).
-const OMPAgentDir = launcher.Home + "/.omp/profiles/legion/agent"
+const (
+	ompConfigDir = ".omp"
+	ompProfile   = "legion"
+)
+
+// OMPAgentDir is Oh My Pi's agent directory, $HOME/$PI_CONFIG_DIR/profiles/$OMP_PROFILE/agent, under
+// the variables each Oh My Pi start sets itself (ompPlacement), which are the worker image's
+// (docker/worker.Dockerfile): a pod mounts the operator's models.yml there. Each role of an actor has
+// a home of its own over the image's (launcher role-init).
+const OMPAgentDir = launcher.Home + "/" + ompConfigDir + "/profiles/" + ompProfile + "/agent"
+
+// ompPlacing are the variables that decide Oh My Pi's agent directory. An Oh My Pi start sets them
+// itself, whatever the image, the operator or the spec says, so that Oh My Pi reads its models.yml
+// where the start installs it (ompdirs.AgentDir): HOME, PI_CONFIG_DIR and OMP_PROFILE, which wins
+// over the legacy PI_PROFILE; the start drops PI_PROFILE and OMP_CONFIG_ROOT, which would move the
+// whole config root. A spec may set none of them.
+var ompPlacing = []string{"HOME", "PI_CONFIG_DIR", "OMP_PROFILE", "PI_PROFILE", ompdirs.ConfigRootVariable}
+
+// ompPlacement is what an Oh My Pi start sets of ompPlacing.
+func ompPlacement() []string {
+	return []string{"HOME=" + launcher.Home, "PI_CONFIG_DIR=" + ompConfigDir, "OMP_PROFILE=" + ompProfile}
+}
 
 // OMPModelsFile is where Oh My Pi reads its model routes: models.yml in its agent directory. No flag
 // or variable names another file for it.
@@ -116,6 +135,28 @@ func (m OMPModels) StartFile(key string, headers map[string]string) (string, err
 	}
 	return ompModelsHeader + string(encoded), nil
 }
+
+// withOMPModels writes the start's models.yml as a generation's file, with the model-gateway token
+// command as each provider's key and the start's own headers, and puts its install before agent,
+// Oh My Pi's argv.
+func (s *start) withOMPModels(agent []string) ([]string, error) {
+	key, err := ompModelKey(s.in.ModelToken)
+	if err != nil {
+		return nil, fmt.Errorf("its Oh My Pi model routes: %w", err)
+	}
+	models, err := s.in.OMPModels.StartFile(key, s.ompModelHeaders())
+	if err != nil {
+		return nil, fmt.Errorf("its Oh My Pi model routes: %w", err)
+	}
+	s.files[ompModelsStartFile] = models
+	s.ompExecutable = agent[0]
+	return ompModelsArgv(s.dir+"/"+ompModelsStartFile, agent), nil
+}
+
+// ompModelHeaders are the request headers of the start's own, which its models.yml sets over each
+// provider's headers and over the headers of each model that names some, replacing a header of the
+// same name in any case: none yet.
+func (s *start) ompModelHeaders() map[string]string { return nil }
 
 // ompModelKey is the Oh My Pi config value that runs the model-gateway token command: `!` and the
 // command, each word quoted for the shell Oh My Pi runs it with.

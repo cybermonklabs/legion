@@ -12,6 +12,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/actorstart"
 )
@@ -100,7 +101,30 @@ func TestAnActorsOhMyPiStartWritesTheModelRoutesOfItsActor(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			in := input(t, tc.spec)
+			in.Operator = append(in.Operator, "OMP_PROFILE=work", "PI_PROFILE=work", "HOME=/root", "PI_CONFIG_DIR=.config/omp",
+				"OMP_CONFIG_ROOT=/srv/omp")
 			frame := frameOf(t, in)
+			env := map[string]string{}
+			for _, pair := range frame.Env {
+				name, value, _ := strings.Cut(pair, "=")
+				if _, twice := env[name]; twice && (name == "HOME" || name == "OMP_PROFILE" || name == "PI_CONFIG_DIR") {
+					t.Errorf("the start's env names %s twice: %q", name, frame.Env)
+				}
+				env[name] = value
+			}
+			if env["HOME"] != "/home/legion" || env["OMP_PROFILE"] != "legion" || env["PI_CONFIG_DIR"] != ".omp" {
+				t.Errorf("the start's HOME, OMP_PROFILE, PI_CONFIG_DIR are %q, %q, %q; want /home/legion, legion, .omp over the operator's",
+					env["HOME"], env["OMP_PROFILE"], env["PI_CONFIG_DIR"])
+			}
+			for _, name := range []string{"PI_PROFILE", "OMP_CONFIG_ROOT"} {
+				if value, held := env[name]; held {
+					t.Errorf("the start's env sets %s=%s, which would move Oh My Pi's agent directory", name, value)
+				}
+			}
+			if dir, err := ompdirs.AgentDir(env, "/"); err != nil || dir != actorstart.OMPAgentDir || filepath.Dir(actorstart.OMPModelsFile) != dir {
+				t.Errorf("Oh My Pi's agent directory under the start's env is %q, %v; want %s, where the start installs models.yml (%s)",
+					dir, err, actorstart.OMPAgentDir, actorstart.OMPModelsFile)
+			}
 			body, held := frame.Files["omp-models.yml"]
 			if !held {
 				t.Fatalf("the start's files %v hold no omp-models.yml", slices.Sorted(maps.Keys(frame.Files)))

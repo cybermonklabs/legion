@@ -372,6 +372,8 @@ func TestAnActorStartRefusesAnInputNoActorCanRun(t *testing.T) {
 		}, "the architect reads no task of its own from Dispatch"},
 		{"a spec that sets GH_TOKEN", runtime.BackendOmp, func(in *actorstart.Input) { in.Spec.Env["GH_TOKEN"] = "ghs_x" }, "Env sets GH_TOKEN, which the runtime sets itself"},
 		{"a spec that sets POD_UID", runtime.BackendOmp, func(in *actorstart.Input) { in.Spec.Env["POD_UID"] = "x" }, "Env sets POD_UID, which the runtime sets itself"},
+		{"a spec that sets OMP_PROFILE", runtime.BackendOmp, func(in *actorstart.Input) { in.Spec.Env["OMP_PROFILE"] = "work" }, "Env sets OMP_PROFILE, which the runtime sets itself"},
+		{"a spec that sets HOME", runtime.BackendOmp, func(in *actorstart.Input) { in.Spec.Env["HOME"] = "/root" }, "Env sets HOME, which the runtime sets itself"},
 		{"a spec that sets LEGION_ROLE", runtime.BackendClaude, func(in *actorstart.Input) { in.Spec.Env["LEGION_ROLE"] = "architect" }, "Env sets LEGION_ROLE, which the runtime sets itself"},
 		{"a spec that names no role prompt", runtime.BackendOmp, func(in *actorstart.Input) { in.Spec.Prompt.RolePromptPaths = nil }, "no role prompt"},
 		{"a relative legion", runtime.BackendOmp, func(in *actorstart.Input) { in.Legion = "legion" }, `"legion" is not an absolute path`},
