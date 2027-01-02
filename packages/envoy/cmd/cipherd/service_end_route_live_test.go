@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -87,17 +88,33 @@ func TestTheEndCallAnswersOnlyWhenBothAreStored(t *testing.T) {
 			countRows(t, login, `select count(*) from nats_ended where record = $1`, pod),
 		}
 	}
-	acts := func(pod string) int {
-		return len(recordsWith(s.brokers[0].Log(), "login: an operator's act was stored", map[string]any{"act": "pod_ended", "pod_uid": pod}))
+	logged := func(pod string) (lines [][2]any) {
+		for _, line := range recordsWith(s.brokers[0].Log(), "login: an operator's act was stored", map[string]any{"act": "pod_ended", "pod_uid": pod}) {
+			lines = append(lines, [2]any{line["confirms"], line["at"]})
+		}
+		return lines
+	}
+	lineOf := func(t *testing.T, pod string, confirms []any) [2]any {
+		t.Helper()
+		conn, ends := broker, "service_ends"
+		if slices.Contains(confirms, any("hub")) {
+			conn, ends = login, "nats_ended"
+		}
+		var at time.Time
+		if err := conn.QueryRow(t.Context(), `select ended_at from `+ends+` where record = $1`, pod).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return [2]any{confirms, at.UTC().Format(time.RFC3339Nano)}
 	}
 	for name, row := range map[string]struct {
 		brokerStill, loginStill bool
 		told                    string
+		confirms                []any
 		stored                  [2]int
 	}{
-		"the-brokers-database-stands-still": {true, false, "The hub refuses it already. The routes are not confirmed. Send the call again.", [2]int{0, 1}},
-		"the-logins-database-stands-still":  {false, true, "The routes refuse it already. The hub is not confirmed. Send the call again.", [2]int{1, 0}},
-		"both-stand-still":                  {true, true, "Neither is confirmed. Send the call again.", [2]int{0, 0}},
+		"the-brokers-database-stands-still": {true, false, "The hub refuses it already. The routes are not confirmed. Send the call again.", []any{"hub"}, [2]int{0, 1}},
+		"the-logins-database-stands-still":  {false, true, "The routes refuse it already. The hub is not confirmed. Send the call again.", []any{"broker"}, [2]int{1, 0}},
+		"both-stand-still":                  {true, true, "Neither is confirmed. Send the call again.", []any{}, [2]int{0, 0}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			pod := uuid.NewString()
@@ -112,19 +129,24 @@ func TestTheEndCallAnswersOnlyWhenBothAreStored(t *testing.T) {
 			for _, release := range goOn {
 				release()
 			}
-			if status != http.StatusServiceUnavailable || answer["code"] != "DATABASE_UNAVAILABLE" || answer["error"] != row.told || took >= cutBound {
-				t.Errorf("the end = %d %v after %s, want 503 %q within %s", status, answer, took, row.told, cutBound)
+			if status != http.StatusServiceUnavailable || answer["code"] != "DATABASE_UNAVAILABLE" || answer["error"] != row.told || !reflect.DeepEqual(answer["confirms"], row.confirms) || took >= cutBound {
+				t.Errorf("the end = %d %v after %s, want 503 %q that confirms %q within %s", status, answer, took, row.told, row.confirms, cutBound)
 			}
 			if got := stored(pod); got != row.stored {
 				t.Errorf("the end is stored at the broker and at the login %v times, want %v", got, row.stored)
 			}
-			if got := acts(pod); got != 0 {
-				t.Errorf("the log has %d lines for an end that is not confirmed, want none", got)
+			both := []any{"broker", "hub"}
+			if status, answer, _ := s.endPod(t, pod); status != http.StatusOK || answer["pod_uid"] != pod || !reflect.DeepEqual(answer["confirms"], both) || stored(pod) != [2]int{1, 1} {
+				t.Errorf("the same end again = %d %v, stored %v times, want 200 that confirms both and once in each database", status, answer, stored(pod))
 			}
-			if status, answer, _ := s.endPod(t, pod); status != http.StatusOK || answer["pod_uid"] != pod || stored(pod) != [2]int{1, 1} {
-				t.Errorf("the same end again = %d %v, stored %v times, want 200 and once in each database", status, answer, stored(pod))
+			var want [][2]any
+			if len(row.confirms) > 0 {
+				want = append(want, lineOf(t, pod, row.confirms))
 			}
-			testwait.Eventually(t, fmt.Sprintf("the log's line for the end of %s", pod), func() bool { return acts(pod) == 1 })
+			want = append(want, lineOf(t, pod, both))
+			testwait.Eventually(t, fmt.Sprintf("the log to name the halves and the time of each end of %s that stands, %v", pod, want), func() bool {
+				return reflect.DeepEqual(logged(pod), want)
+			})
 		})
 	}
 	t.Run("a-caller-whom-one-database-cannot-judge", func(t *testing.T) {
