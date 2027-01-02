@@ -100,5 +100,9 @@
 20270102030626_drop_unused_window_repair_columns.up.sql
 20270102030627_drop_unused_pull_request_head_columns.up.sql
 20270102040756_search_write_tables_closed.up.sql
+<<<<<<< 22525e23fb325b87cfcd2f212fcbb461e2cc0444
 20270102085125_comments_check_in_report.up.sql
 20270102085126_comments_check_in_report_check_in.up.sql
+=======
+20270102101000_attempt_send_columns.up.sql
+>>>>>>> 5f7afceaa3d02a1d3a7d61fa4a2dee3478c84e62

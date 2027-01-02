@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -1273,6 +1274,9 @@ func TestAConversationThatCannotBeReadIsNoAnswer(t *testing.T) {
 		if found, err := program.Shows(conversation, []string{"m-1"}); err == nil {
 			t.Errorf("Shows without %s = %+v and no error: the launcher then gives the message again", without, found)
 		}
+		if sent, err := program.SentAt(conversation); err == nil {
+			t.Errorf("SentAt without %s = %v and no error: nobody hears why the writers are missing", without, sent)
+		}
 		if place, err := program.Place(conversation, agentrun.Sought{ID: "205cda59"}); err == nil {
 			t.Errorf("Place without %s = %+v and no error", without, place)
 		}
@@ -1371,6 +1375,16 @@ func TestTheConversationEndsAtItsPresentRow(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
+<<<<<<< 22525e23fb325b87cfcd2f212fcbb461e2cc0444
+=======
+					sent, err := program.SentAt(conversation)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if id := sent["before:"+row]; (id == "tag-"+row) != (want != "gone") || id != "" && want == "gone" {
+						t.Errorf("before %s stands %q, and the message is %s", row, id, want)
+					}
+>>>>>>> 5f7afceaa3d02a1d3a7d61fa4a2dee3478c84e62
 					got := "gone"
 					if shown.ID != "" || place.Row != "" {
 						got = fmt.Sprintf("read, %d later", place.Later)
@@ -1476,6 +1490,26 @@ func TestTheModelReadAMessageWhenAnAnswerFollowsIt(t *testing.T) {
 		if shown, err := program.Shows(conversation, step.sent); err != nil || !reflect.DeepEqual(shown, step.want) {
 			t.Errorf("%s: %+v (%v), want %+v", step.name, shown, err, step.want)
 		}
+	}
+}
+
+func TestEachMessageOfTheLauncherStandsBehindTheCursorOfItsRow(t *testing.T) {
+	t.Parallel()
+	for way, open := range ways {
+		t.Run(way, func(t *testing.T) {
+			t.Parallel()
+			program, keep := open(t)
+			if sent, err := program.SentAt(conversation); len(sent) > 0 || err != nil {
+				t.Errorf("a conversation that is not kept yet has %v (%v), want nothing", sent, err)
+			}
+			keep(question, good,
+				`{"type":"message","id":"u1","message":{"role":"user","content":[{"type":"text","text":"Go on."}],"tag":"m-1","attribution":"user"}}`, better,
+				`{"type":"custom_message","id":"u2","customType":"skill-prompt","content":"The skill.","display":true,"attribution":"user","tag":"m-2"}`, good)
+			want := map[string]string{"before:u1": "m-1", "before:u2": "m-2"}
+			if sent, err := program.SentAt(conversation); err != nil || !maps.Equal(sent, want) {
+				t.Errorf("the messages are %v (%v), want %v", sent, err, want)
+			}
+		})
 	}
 }
 

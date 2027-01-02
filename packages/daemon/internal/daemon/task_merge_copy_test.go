@@ -161,7 +161,12 @@ func TestALiveMergerInItsCopyKeepsItsProcessForItsNextTask(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+<<<<<<< 22525e23fb325b87cfcd2f212fcbb461e2cc0444
 			facts := taskgraph.StartFacts{Place: taskgraph.PlaceDiffers, Fit: taskgraph.SessionFit{Read: true}, Confirmed: true,
+=======
+			facts := taskgraph.StartFacts{Left: taskgraph.StartLeft{Settled: true}, Place: taskgraph.PlaceDiffers,
+				Fit: taskgraph.SessionFit{Read: true}, Confirmed: true,
+>>>>>>> 5f7afceaa3d02a1d3a7d61fa4a2dee3478c84e62
 				Worker: taskgraph.StartWorker{State: taskgraph.WorkerFree, Process: taskgraph.ProcessRuns, Session: "kept"}}
 			if tc.start.issuePlaceMatches(tc.live) {
 				facts.Place = taskgraph.PlaceMatches

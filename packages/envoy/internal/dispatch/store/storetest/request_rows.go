@@ -284,6 +284,17 @@ func seedRows(ctx context.Context, tx pgx.Tx, table *seedTable, rows int) error 
 var wholeNumber = regexp.MustCompile(`\b\d+\b`)
 
 var seedColumnValues = map[string]string{
+	"comment_deliveries.send_event_id":         "seed.n",
+	"comment_deliveries.send_event_owner":      "'issue:S-' || seed.n",
+	"comment_deliveries.send_event_seq":        "seed.n",
+	"comment_deliveries.send_first_tried_at":   "null",
+	"comment_deliveries.send_holder":           "null",
+	"comment_deliveries.send_holder_epoch":     "null",
+	"comment_deliveries.send_key":              "'S' || seed.n",
+	"comment_deliveries.send_last_error":       "null",
+	"comment_deliveries.send_next_try_at":      "null",
+	"comment_deliveries.send_receipt_event_id": "null",
+	"comment_deliveries.send_tries":            "0",
 	"github_repository_observations.action":              "''",
 	"github_repository_observations.previous_repository": "''",
 	"github_repository_observations.queried_repository":  "'s' || seed.n",

@@ -39,9 +39,12 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the native app server reports managed input in the parent turn, the bridge reads the role's published `wait-declaration-sequence` file and records the sequence in the consumption receipt before forwarding the input to the lifecycle.
   A hook context reaches wait news only after the installed synchronous hook succeeds in the parent turn and the lifecycle matches the reserved inbox receipt by digest.
 
-- Envoy's own program (`envoy-agent`) runs beside an Oh My Pi or Codex agent that the launcher runs through ACP: it registers the session, holds the role and delivers the messages.
+- Envoy's own program (`envoy-agent`) runs beside an Oh My Pi, Claude Code or Codex agent that the launcher runs through ACP: it registers the session, holds the role and delivers the messages.
   The daemon orders it, and turns the receiving of the plugin inside the agent off, only when the role has its own login at Envoy, its environment names no server of Envoy's native path, and the launcher's hello says `envoyProgram`.
-  Otherwise the plugin of Oh My Pi receives: exactly one of the two does, so that no message is lost or comes twice.
+  Otherwise the plugin of Oh My Pi or Claude Code receives: exactly one of the two does, so that no message is lost or comes twice.
+  For Claude Code the hello must also say `envoyCommand`: the image has the commands `envoy` and `dispatch`, with which the agent then sends.
+  Such a start gets no plugin of Envoy's (`claude-envoy`): no plugin directory and no `legion` tool server.
+  The worker image puts the plugin's skills beside the skills of each role for Claude Code and Codex, because an agent without the plugin gets them from nowhere else.
   Codex has no plugin that receives, so the daemon refuses its start there, or waits for a pod of the newest worker image.
   The plugin finds the program at `ENVOY_AGENT_SOCKET`, and asks it for the topics, the role and the inbox of the agent.
   Codex gets no tool server for Envoy: it runs the command `envoy` in its shell, which finds the program in the same way.
@@ -182,6 +185,12 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - Only a request to the model is work: the journal saves with the first request of a turn that the model was asked, and a turn that asked nothing, such as a command that Claude Code answers itself, lifts no stop, settles no debt and counts as no try.
   A program that cannot say when it asks the model, such as Codex or Oh My Pi, has each of its turns counted as asking it from its start.
 
+- After a model error that a new try can clear, the launcher tries again by itself, as many times in a row as its order says, and the end of the failed turn after that says that it was the last try (`lastTry`).
+  After an error that no new try clears, such as a bad request, a conversation that is too long or a refusal of the content by the model, the first failed turn is the last try.
+  The daemon decides the claim with that end, once, also when the launcher sends the end again.
+  An error that the next message would meet too fails the claim of each role with the cause `provider_error`, as it does for an agent that the launcher does not run.
+  New tries that ran out and a refusal of the content end a worker as exhausted, and an architect keeps its process, so its next message gets a new try.
+
 - When a message went into a turn that ran and the conversation has it, it is unread until the model answers a request that had it.
   No start or end of a turn, no failure, no compaction and no new launcher changes that: the journal keeps the mark, and only `readUnread` takes it away.
   Codex can write a message into the conversation at the very end of a turn and ask the model nothing more, so when no turn runs and nothing else starts one, the launcher starts one turn that points to all unread messages.
@@ -219,7 +228,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - When a person stops a turn and the conversation does not show a message that went into it, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes.
   A prompt with it before that is refused and starts nothing.
-  Its sender can still send it into a turn that runs and has asked the model, and when that turn fails without it, the stop holds it as before; a turn that has not asked the model yet, such as a command that the program answers itself, is no such turn.
+  Its sender can still send it into a turn that runs and has asked the model, and when that turn fails without it, the stop holds it as before.
+  Before the first request of a turn to the model, the message waits for that request, and is refused when the turn ends without one.
+  While the turn of a command has not asked the model, such as a command that the program answers itself, the message is refused at once.
   Oh My Pi keeps a message that the model did not read and gives it to the model with the next prompt, whoever sends that, so there the clients see that the message is waiting, the stop holds it until that prompt, and a repeat does not go in.
   When the program ends first, the message is gone, and it is dropped as above.
   A message whose own turn failed is dropped too, once that turn gets no new try and the conversation does not show the message.
@@ -228,6 +239,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The writer of each message is in the journal while the message is in flight, and then in a file beside it (`writers.jsonl`), under the ID by which the launcher knows the message again, because `session/load` sends the conversation again without the writer.
   For Claude Code and Codex that is the ID that the program gives the message.
   Oh My Pi gives each message a new ID each time it sends the conversation, and an Oh My Pi that can do so names beside it the ID under which the launcher sent the message, and gives each line its own time.
+<<<<<<< 22525e23fb325b87cfcd2f212fcbb461e2cc0444
+=======
+  Where it names only the cursor behind a message, the launcher finds its ID in the row that this cursor names, with one look into the conversation for each start, and a message without a cursor has no writer.
+>>>>>>> 5f7afceaa3d02a1d3a7d61fa4a2dee3478c84e62
   It also makes one text of a note of the launcher and the message that the note went with, and it can keep other words than it got, such as the text of a skill in the place of its command.
   So the launcher saves in that file, before each message goes to Oh My Pi, a digest of the text that Oh My Pi should keep, and the length of its own note in it.
   Only where Oh My Pi sends exactly that text again do the clients see its writer, and then they get the note and the message apart.
@@ -590,6 +605,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   An agent that was started for a task is given that task in its first turn too, because its first words order it to start the task.
   Every other task waits for the end of the turn: one in another checkout, for another model or role type, at a commit that only a new process checks out, or for an agent whose tasks are typed to it.
   No decision about an agent in its turn starts, stops or replaces a process.
+  A review task always waits for the end of the turn, because it starts a new process.
   After the task is bound, the daemon reads the issue once more, because nothing else in the turn tells the holds of the pod that the agent can have begun it.
 
 - When Dispatch shows an issue done, its task reconcile releases each task the issue's team holds, and so stops the process the task's launch runs.

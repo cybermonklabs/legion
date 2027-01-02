@@ -63,6 +63,12 @@ func (u update) sending() sending {
 	return sending{u.MessageID, u.Meta.DeliveryID, u.Meta.ActingFor}
 }
 
+type sending struct{ message, delivery, writer string }
+
+func (u update) sending() sending {
+	return sending{u.MessageID, u.Meta.DeliveryID, u.Meta.ActingFor}
+}
+
 type updateMeta struct {
 	ActingFor  string `json:"dev.theorem.legion/actingFor"`
 	DeliveryID string `json:"dev.theorem.legion/deliveryId"`

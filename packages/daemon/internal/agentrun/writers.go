@@ -1,11 +1,16 @@
 package agentrun
 
 import (
+<<<<<<< 22525e23fb325b87cfcd2f212fcbb461e2cc0444
+=======
+	"cmp"
+>>>>>>> 5f7afceaa3d02a1d3a7d61fa4a2dee3478c84e62
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -123,12 +128,80 @@ func (r *runner) findWriters(conversation string) {
 }
 
 func (r *runner) again(update acpclient.Update) bool {
-	if update.Typed == nil || update.Typed.Update.UserMessageChunk == nil || update.Typed.Update.UserMessageChunk.MessageId == nil {
-		return false
-	}
+	behind := r.sentBehind(update)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+<<<<<<< 22525e23fb325b87cfcd2f212fcbb461e2cc0444
 	if id := sentAs(*update.Typed); id == r.played.Message {
+=======
+	_, renames := r.program.(Renamer)
+	message := messageOf(update)
+	waits := renames && r.session == nil && message != "" && sentAs(*update.Typed, "") == message
+	if !waits || len(r.unnamed) > 0 && message != messageOf(r.unnamed[0]) {
+		r.playUnnamed(behind)
+	}
+	if waits {
+		r.unnamed = append(r.unnamed, update)
+		return true
+	}
+	return r.playAgain(update, "")
+}
+
+func (r *runner) sentBehind(update acpclient.Update) string {
+	program, renames := r.program.(Renamer)
+	if !renames || update.Kind != legionacp.UpdateCursor {
+		return ""
+	}
+	var line struct {
+		Update struct {
+			Cursor string `json:"cursorId"`
+			Anchor struct {
+				Message string `json:"messageId"`
+			} `json:"anchor"`
+		} `json:"update"`
+	}
+	if err := json.Unmarshal(update.Raw, &line); err != nil {
+		return ""
+	}
+	r.mu.Lock()
+	known := len(r.unnamed) > 0 && line.Update.Anchor.Message == messageOf(r.unnamed[0])
+	r.mu.Unlock()
+	if !known {
+		return ""
+	}
+	if r.sentAt == nil {
+		r.sentAt = map[string]string{}
+		if sentAt, err := program.SentAt(r.settings.Conversation); err != nil {
+			r.log.Error("the clients do not see who wrote the earlier messages", "error", err)
+		} else {
+			maps.Copy(r.sentAt, sentAt)
+		}
+	}
+	return r.sentAt[line.Update.Cursor]
+}
+
+func (r *runner) playUnnamed(behind string) {
+	for _, update := range r.unnamed {
+		if !r.playAgain(update, behind) {
+			r.hub.Update(update.Raw)
+		}
+	}
+	r.unnamed = nil
+}
+
+func messageOf(update acpclient.Update) string {
+	if update.Typed == nil || update.Typed.Update.UserMessageChunk == nil || update.Typed.Update.UserMessageChunk.MessageId == nil {
+		return ""
+	}
+	return string(*update.Typed.Update.UserMessageChunk.MessageId)
+}
+
+func (r *runner) playAgain(update acpclient.Update, behind string) bool {
+	if messageOf(update) == "" {
+		return false
+	}
+	if id := sentAs(*update.Typed, behind); id == r.played.Message {
+>>>>>>> 5f7afceaa3d02a1d3a7d61fa4a2dee3478c84e62
 		r.played.Block++
 	} else {
 		r.played = part{Message: id}
@@ -156,12 +229,20 @@ func (r *runner) again(update acpclient.Update) bool {
 	return true
 }
 
+<<<<<<< 22525e23fb325b87cfcd2f212fcbb461e2cc0444
 func sentAs(again acp.SessionNotification) string {
+=======
+func sentAs(again acp.SessionNotification, behind string) string {
+>>>>>>> 5f7afceaa3d02a1d3a7d61fa4a2dee3478c84e62
 	var id string
 	if again.Meta.Get(legionacp.KeyMessageID, &id) == nil && id != "" {
 		return id
 	}
+<<<<<<< 22525e23fb325b87cfcd2f212fcbb461e2cc0444
 	return string(*again.Update.UserMessageChunk.MessageId)
+=======
+	return cmp.Or(behind, string(*again.Update.UserMessageChunk.MessageId))
+>>>>>>> 5f7afceaa3d02a1d3a7d61fa4a2dee3478c84e62
 }
 
 func (r *runner) playText(again acp.SessionNotification, text string) {
