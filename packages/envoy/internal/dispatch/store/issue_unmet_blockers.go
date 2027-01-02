@@ -13,9 +13,9 @@ func IssueBlockerFact(target, delivery, dependent string) string {
 			'status', ` + target + `.status,
 			'close', ` + delivery + `.close_disposition,
 			'delegated', ` + target + `.parent_key = (` + dependent + `),
-			'integrations', ` + delivery + `.integrations,
+			'integrations', ` + delivery + `.qualified,
 			'qualified', ` + delivery + `.qualified,
-			'owed', ` + delivery + `.owed)`
+			'owed', (select count(*) from pull_request_heads blocker_open where blocker_open.issue_key = ` + target + `.key and blocker_open.state = 'open'))`
 }
 
 // IssueBlockerDecisionJoin joins the delivery and close evidence of the blocker whose issues row
