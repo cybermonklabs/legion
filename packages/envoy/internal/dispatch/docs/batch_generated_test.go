@@ -255,9 +255,9 @@ func requireBatchLikeOneOnDocumentsOfItsOwn(t *testing.T, seed uint64, done map[
 		t.Fatal(err)
 	}
 	whole := batch
-	whole.distinctIDs = false
+	whole.distinctIDs = nil
 	same("the read-back of", batch.readBack(batch.tree, markdown, offsets), whole.readBack(batch.tree, markdown, offsets))
-	if batch.distinctIDs {
+	if batch.distinctIDs != nil {
 		done["changed blocks read back"]++
 	}
 	for _, op := range ops {

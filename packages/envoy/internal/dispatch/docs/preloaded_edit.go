@@ -178,7 +178,7 @@ func (s *Service) copyOpen(ctx context.Context, edit *preloadedEdit, live *crdt.
 	}
 	context.AfterFunc(ctx, commits.stop)
 	edit.loaded, edit.room, edit.seq, edit.commits = loaded, room, seq, commits
-	read, err := s.readMarkedTree(loaded.Doc)
+	read, err := s.readForEdit(loaded.Doc)
 	if err != nil {
 		return true
 	}
@@ -197,9 +197,15 @@ func (s *Service) readMarkedTree(doc *crdt.Doc) (markedTree, error) {
 	return markedTree{tree: tree, schema: schema}, err
 }
 
+func (s *Service) readForEdit(doc *crdt.Doc) (markedTree, error) {
+	read, err := s.readMarkedTree(doc)
+	read.tree = read.tree.WithDistinctBlockIDs()
+	return read, err
+}
+
 func (s *Service) readPreloaded(edit *preloadedEdit) {
 	edit.read, edit.rendered = markedTree{}, nil
-	read, err := s.readMarkedTree(edit.loaded.Doc)
+	read, err := s.readForEdit(edit.loaded.Doc)
 	if err != nil {
 		return
 	}

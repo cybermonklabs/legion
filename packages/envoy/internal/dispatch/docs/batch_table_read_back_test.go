@@ -87,8 +87,12 @@ func giveMintedIDs(want, settled *pmdoc.Node) {
 func (b *comparedBatch) settle(t *testing.T) (want *pmdoc.Node, read bool) {
 	t.Helper()
 	want = copiedTree(pmdoc.SettleDerived(b.first, b.last, b.whole.of))
-	distinct := pmdoc.BlockIDRepairCount(b.first) == 0
-	paired := pmdoc.SettleDerived(b.first, b.last, b.backs.edited(b.first, b.last, distinct))
+	valid, err := pmdoc.ValidateDocument(b.first, "test")
+	if err != nil {
+		t.Fatalf("%s: the document before the batch: %v", b.name, err)
+	}
+	distinct := valid.DistinctBlockIDs()
+	paired := pmdoc.SettleDerived(b.first, b.last, b.backs.edited(b.first, b.last, distinct != nil))
 	read = !slices.ContainsFunc(b.last.Children, func(block *pmdoc.Node) bool {
 		return block.Type == "table" && b.whole.of(block).Block == nil
 	})

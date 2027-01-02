@@ -473,3 +473,56 @@ func TestAnEditWeighsTheDocumentAsItStandsUnderItsLock(t *testing.T) {
 		})
 	}
 }
+
+//nolint:paralleltest // it counts the nodes that the whole process visits (pmdoc.CountTreeWorkForTest).
+func TestAnEditReadsNoBlockAgainForItsIDs(t *testing.T) {
+	const paragraphs = 400
+	tree, err := pmdoc.Parse(strings.Repeat("A paragraph.\n\n", paragraphs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid, err := pmdoc.ValidateDocument(tree, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := *tree
+	edited.Children = slices.Clone(tree.Children)
+	edited.Children[7] = tree.Children[7].Clone()
+	edited.Children[7].Children[0].Text = "Another paragraph."
+	reads := func(work func() error) int {
+		t.Helper()
+		var read atomic.Int64
+		defer pmdoc.CountTreeWorkForTest(func(nodes int) { read.Add(int64(nodes)) })()
+		if err := work(); err != nil {
+			t.Fatal(err)
+		}
+		return int(read.Load())
+	}
+	starts := func(valid pmdoc.ValidDocument) (start *batchTree, read int) {
+		read = reads(func() (err error) {
+			start, err = editTree(valid, func() (*pmdoc.Node, error) { return nil, errors.New("the edit reads a tree of its own") })
+			return err
+		})
+		return start, read
+	}
+	_, counting := starts(valid)
+	start, started := starts(valid.WithDistinctBlockIDs())
+	stamps := reads(func() error {
+		if stamped := start.stampAskBlocks(); stamped != nil {
+			t.Errorf("the edit renames the asks %+v", stamped)
+		}
+		return nil
+	})
+	settles := func(ids *pmdoc.DistinctBlockIDs) int {
+		return reads(func() error {
+			_, err := settleBatchTree(editBatch{beforeTree: tree, tree: &edited, distinctIDs: ids})
+			return err
+		})
+	}
+	settled, walking := settles(start.distinctIDs), settles(nil)
+	t.Logf("an edit reads %d nodes at its start, %d for its ask blocks and %d at its end; where its ids are not known, %d at its start and %d at its end", started, stamps, settled, counting, walking)
+	if counting-started < paragraphs || stamps != 0 || walking-settled < paragraphs {
+		t.Errorf("an edit whose ids are known reads %d nodes at its start, %d for its ask blocks and %d at its end, want at least %d less than %d, 0, and as much less than %d",
+			started, stamps, settled, paragraphs, counting, walking)
+	}
+}

@@ -53,3 +53,48 @@ func TestParseWrittenAsReplacementMakesNoRefusalALiveDocumentRelaxes(t *testing.
 		})
 	}
 }
+
+//nolint:paralleltest // it counts the nodes that the whole process visits (CountTreeWorkForTest).
+func TestDistinctBlockIDsReadOnlyTheBlocksThatAnEditChanged(t *testing.T) {
+	tree, err := Parse(strings.Repeat("A paragraph.\n\n", 300) + "| a | b |\n| --- | --- |\n" + strings.Repeat("| c | d |\n", 100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := func(work func()) (nodes int) {
+		defer CountTreeWorkForTest(func(count int) { nodes += count })()
+		work()
+		return nodes
+	}
+	changedCell := func(change func(Attrs) Attrs) *Node {
+		out := shallowCopy(tree)
+		holder := out
+		for _, at := range []int{len(tree.Children) - 1, 50, 1} {
+			holder.Children[at] = shallowCopy(holder.Children[at])
+			holder = holder.Children[at]
+		}
+		holder.Attrs = change(holder.Attrs)
+		return out
+	}
+	all := reads(func() { BlockIDRepairCount(tree) })
+	for _, test := range []struct {
+		name   string
+		edited *Node
+		whole  bool
+	}{
+		{name: "a cell with its id", edited: changedCell(func(attrs Attrs) Attrs { return attrs })},
+		{name: "a cell with another id", edited: changedCell(func(attrs Attrs) Attrs { return attrs.withID("another") })},
+		{name: "a cell with the id of a paragraph", whole: true, edited: changedCell(func(attrs Attrs) Attrs { return attrs.withID(tree.Children[0].ID()) })},
+	} {
+		doc := ValidDocument{doc: tree}.WithDistinctBlockIDs()
+		if nodes := reads(func() { doc.DistinctBlockIDs() }); nodes != 0 {
+			t.Errorf("%s: the ids of a document that holds them are read from %d nodes again", test.name, nodes)
+		}
+		settles := reads(func() { doc.DistinctBlockIDs().WithBlockIDs(test.edited) })
+		if whole := settles >= all; whole != test.whole || !whole && settles > 20 {
+			t.Errorf("%s: the edit gets its ids from %d of %d nodes, want all of them: %t", test.name, settles, all, test.whole)
+		}
+		if follows := reads(func() { doc.heldIDs().movedTo(test.edited) }); follows > 20 {
+			t.Errorf("%s: the ids follow the edit through %d of %d nodes", test.name, follows, all)
+		}
+	}
+}

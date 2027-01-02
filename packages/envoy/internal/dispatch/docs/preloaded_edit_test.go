@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"math/rand/v2"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -1415,6 +1416,8 @@ func TestACopyBroughtUpToDateIsTheCopyMadeNow(t *testing.T) {
 						t.Errorf("%s: read a new copy: %v", at, err)
 					} else if kept := op.write.prepared.tree.Node(); !kept.EqualWithBlockIDs(want) {
 						t.Errorf("%s: the tree that the edit kept from before its lock differs from that of a new copy", at)
+					} else if valid, err := pmdoc.ValidateDocument(kept, "test"); err != nil || !reflect.DeepEqual(op.write.prepared.tree.DistinctBlockIDs(), valid.DistinctBlockIDs()) {
+						t.Errorf("%s: the block ids that the edit kept from before its lock are not those of its tree (%v)", at, err)
 					}
 					return nil
 				}); err != nil {
@@ -1500,6 +1503,9 @@ func TestAnEditBesideATypingPageKeepsItsCopyAndReadsOnlyTheTypedBlock(t *testing
 				prepared := op.write.prepared.tree.Node()
 				if got, err := treeOf(op.fork); err != nil || !prepared.EqualWithBlockIDs(got) {
 					t.Errorf("the tree that the edit kept from before its lock is not that of its copy (%v)", err)
+				}
+				if ids := op.write.prepared.tree.DistinctBlockIDs(); ids == nil || ids != op.write.prepared.tree.DistinctBlockIDs() {
+					t.Error("the edit counts the block ids of its copy again under the lock")
 				}
 				if prepared != nil {
 					for index, block := range prepared.Children {
@@ -1665,6 +1671,36 @@ func TestAnEditWhoseDocumentClosedLoadsItWithThePagesTextThatItStored(t *testing
 	}
 	if text := edit.loaded.Doc.GetText("typed").ToString(); text != "by a page" {
 		t.Errorf("the loaded document holds %q of the page's text that the edit's transaction stored, want all of it", text)
+	}
+}
+
+func TestAnEditCountsItsBlockIDsBeforeItsLock(t *testing.T) {
+	t.Parallel()
+	for _, open := range []bool{true, false} {
+		t.Run(fmt.Sprintf("open %t", open), func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newResidentReadService(t, preloadedText)
+			if !open {
+				closeDocumentRoom(t, service, artifactID)
+			}
+			loaded, err := loadEdit(testwait.Context(t), service, artifactID)
+			if err != nil {
+				t.Fatalf("copy the document before the lock: %v", err)
+			}
+			if err := joinedWriteContext(loaded, service, func(joined context.Context) error {
+				op, err := service.openLiveOperation(joined, artifactID)
+				if err != nil {
+					return err
+				}
+				defer op.abandon()
+				if ids := op.write.prepared.tree.DistinctBlockIDs(); ids == nil || ids != op.write.prepared.tree.DistinctBlockIDs() {
+					t.Error("the edit counts the block ids of its copy under the lock")
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("take the lock: %v", err)
+			}
+		})
 	}
 }
 
