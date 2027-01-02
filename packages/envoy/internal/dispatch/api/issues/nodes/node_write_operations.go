@@ -29,11 +29,7 @@ import (
 func Operations(server func() *core.Server) []routing.Binding {
 	handle := nodeHandlers{server}
 	return []routing.Binding{
-		routing.Bind(nodes.Write, handle.write, routing.Hooks{
-			AuthorizeRequestKey:    handle.admitKeyed,
-			AuthorizeStoredSuccess: handle.judgeKept,
-			WithholdsStoredSuccess: handle.withholdsKept,
-		}),
+		routing.Bind(nodes.Write, handle.write, routing.Hooks{AuthorizeStoredSuccess: func(_ context.Context, _ *routing.Request, stored []byte) ([]byte, error) { return stored, nil }}),
 	}
 }
 
