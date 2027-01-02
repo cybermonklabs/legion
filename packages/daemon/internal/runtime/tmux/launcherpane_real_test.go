@@ -759,13 +759,15 @@ func TestRealTmuxAStopOfALauncherEndsNoOtherProcessOfItsPane(t *testing.T) {
 
 func TestRealTmuxAnAgentThatEndedByItselfIsGone(t *testing.T) {
 	t.Parallel()
-	l := newLauncherPaneRig(t)
+	ledger := &paneScopeLedger{}
+	l := newLauncherPaneRig(t, func(o *Options) { o.ExecutionScopes = ledger })
 	ctx := testwait.Context(t)
 	spec := l.agentSpec("LEGION-24")
 	loc, err := l.rt.Spawn(ctx, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
+	ledger.scope = runtime.ExecutionScope{Claim: loc.Claim, Generation: spec.Generation, Locator: &loc}
 	job, lines := l.writer(t, spec)
 	conversation := testwait.Until(t, "the agent's conversation", func() (string, bool) { return l.runs.conversation(spec.Claim) })
 	self, err := os.Executable()
@@ -778,10 +780,24 @@ func TestRealTmuxAnAgentThatEndedByItselfIsGone(t *testing.T) {
 	if err := syscall.Kill(agent, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
+	testwait.Eventually(t, "the launcher to report the ended scope", func() bool {
+		return l.rt.launcherScopeEnded(loc, spec.Generation)
+	})
+	ledger.beforeSave = func() error { return errors.New("the scope store is unavailable") }
+	if obs := probe(t, l.rt, loc); obs.Kind != runtime.Uncertain || !strings.Contains(obs.Detail, "the scope store is unavailable") {
+		t.Fatalf("Probe after a failed proof write = %+v, want Uncertain", obs)
+	}
+	if _, connected := l.rt.paneLaunchers.State(loc.Claim, loc.LauncherID()); !connected {
+		t.Fatal("Probe tore down the launcher after a failed proof write")
+	}
+	ledger.beforeSave = nil
 	testwait.Until(t, "the ended agent to read gone", paced(costlyPace, func() (runtime.Observation, bool) {
 		obs := probe(t, l.rt, loc)
 		return obs, obs.Kind == runtime.Gone
 	}))
+	if ledger.scope.EndKind != runtime.ScopeLocalEnded || ledger.scope.EndedAt.IsZero() {
+		t.Fatalf("Probe removed the launcher without saving proof: %+v", ledger.scope)
+	}
 	l.wantNoWork(t, loc, job, lines)
 
 	next := l.agentSpec("LEGION-24")
@@ -794,6 +810,7 @@ func TestRealTmuxAnAgentThatEndedByItselfIsGone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resume the conversation %s: %v", conversation, err)
 	}
+	ledger.scope = runtime.ExecutionScope{Claim: resumed.Claim, Generation: next.Generation, Locator: &resumed}
 	got := testwait.Until(t, "the resumed conversation, or the end of its launcher", func() (string, bool) {
 		if id, told := l.runs.conversation(spec.Claim); told {
 			return id, true

@@ -381,7 +381,7 @@ func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Obser
 		}
 		if inc.launcher && r.agentEnded(loc) {
 			obs.Kind, obs.Detail = runtime.Gone, fmt.Sprintf("the agent of pane %s ended", pane)
-			if err := r.stop(ctx, loc); err != nil {
+			if err := r.Stop(ctx, loc); err != nil {
 				obs.Kind, obs.Detail = runtime.Uncertain, err.Error()
 			}
 		}
