@@ -11,6 +11,7 @@ import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { usePanelNesting } from "../../components/panel-nesting";
 import { pageMenu, pageMenuItem } from "../../theme/classes";
+import { LensMenu, type LensTarget } from "./analyses/LensMenu";
 import { TREE_WORDS } from "./tree-words";
 
 export type BulletAct =
@@ -35,12 +36,14 @@ export function TreeBulletMenu({
   children,
   items,
   label,
+  lens,
   onAct,
   onClose,
   row,
 }: {
   readonly children: ReactNode;
   readonly label: string;
+  readonly lens?: LensTarget;
   readonly items: readonly BulletItem[];
   readonly onAct: (act: BulletAct) => void;
   readonly onClose: () => void;
@@ -102,6 +105,7 @@ export function TreeBulletMenu({
                 {item.keys === undefined ? null : <Kbd>{item.keys}</Kbd>}
               </MenuItem>
             ))}
+            {lens === undefined ? null : <LensMenu onClose={onClose} target={lens} />}
           </MenuGroup>
         </MenuPopup>
       </PaletteScope>

@@ -4,6 +4,7 @@ import { useCallback } from "react";
 import { ApiError, isInvalidQuery } from "../../api/client";
 import { queryRetry, useFailedRead } from "../../api/query-client";
 import { sameRead } from "../../api/read-purpose";
+import { holdIssueLenses } from "./analyses/analysis-rows";
 import { conversationTreeKey } from "./conversation-tree-key";
 import {
   type ConversationNode,
@@ -77,7 +78,10 @@ function nodesOf(data: ConversationPages | undefined): readonly ConversationNode
   if (data === undefined) return NO_NODES;
   const known = NODES.get(data);
   if (known !== undefined) return known;
-  const nodes = data.pages.flatMap((page) => page.nodes);
+  const nodes = holdIssueLenses(
+    data.pages.flatMap((page) => page.nodes),
+    data.pages[0]?.lenses
+  );
   NODES.set(data, nodes);
   return nodes;
 }

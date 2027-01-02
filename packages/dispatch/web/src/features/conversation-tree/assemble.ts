@@ -7,6 +7,15 @@ import { chipWords } from "../issue-page/node-row-chip";
 import { parseDispatchReference } from "../refs/routes";
 import { firstWordedBlock, linkedWordsOf } from "../refs/tree-fragment";
 import {
+  type Analysis,
+  type AnalysisDraft,
+  type AnalysisKind,
+  issueLensesOf,
+  lensDrafts,
+  placeByTime,
+  readingDrafts,
+} from "./analyses/analysis-rows";
+import {
   type ConversationNode,
   type NodeResolution,
   type NodeState,
@@ -15,7 +24,14 @@ import {
 import { readNode } from "./read-node";
 import { rowIdOf } from "./row-id";
 
-export type RowKind = "question" | "answer" | "post" | "constraint" | "requirement" | "check";
+export type RowKind =
+  | "question"
+  | "answer"
+  | "post"
+  | "constraint"
+  | "requirement"
+  | "check"
+  | AnalysisKind;
 
 export interface TreeRow {
   readonly id: string;
@@ -33,6 +49,7 @@ export interface TreeRow {
   readonly chosenTrees: readonly DisplayTree[] | undefined;
   readonly state: NodeState;
   readonly address: string | undefined;
+  readonly analysis?: Analysis;
 }
 
 export function isRemoved(state: NodeState): boolean {
@@ -88,6 +105,8 @@ interface Draft {
   parent: string | null;
   children: string[];
   answer: boolean;
+  address?: string;
+  analysis?: Analysis;
 }
 
 function draftOf(node: ConversationNode): Draft {
@@ -125,7 +144,8 @@ function finish(draft: Draft, depth: number): TreeRow {
   }
   const by = node.author[0];
   return {
-    address: isProposalKind(draft.kind) ? nodeAddress(node) : undefined,
+    ...(draft.analysis === undefined ? {} : { analysis: draft.analysis }),
+    address: draft.address ?? (isProposalKind(draft.kind) ? nodeAddress(node) : undefined),
     at: node.made_at,
     by,
     children: draft.children,
@@ -149,7 +169,10 @@ function madeAfterAnswer(draft: Draft, answeredAt: string): boolean {
   return compareTimestamps(made, answeredAt) >= 0;
 }
 
-export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree {
+export function assembleTree(
+  nodes: readonly ConversationNode[],
+  issueLenses = issueLensesOf(nodes)
+): AssembledTree {
   const drafts = new Map<string, Draft>();
   const roots: string[] = [];
   const childrenOf = (parent: string | null): string[] =>
@@ -199,6 +222,24 @@ export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree 
       ...draft.children.filter((id) => !isCheck(id)),
     ];
   }
+  const grafted = (made: AnalysisDraft): boolean => {
+    if (drafts.has(made.id)) return false;
+    drafts.set(made.id, { ...made, answer: false, children: [] });
+    return true;
+  };
+  for (const host of read) {
+    const answer = drafts.get(answerRowId(host.id));
+    const readings = answer === undefined ? [] : readingDrafts(host.node.readings, answer.id);
+    answer?.children.unshift(...readings.filter(grafted).map((made) => made.id));
+    for (const made of lensDrafts(host.node.lenses, host.id)) {
+      if (grafted(made)) childrenOf(made.parent).push(made.id);
+    }
+  }
+  const top = lensDrafts(issueLenses, null).filter(grafted);
+  for (const made of top) if (made.parent !== null) childrenOf(made.parent).push(made.id);
+  const madeAt = (id: string) => drafts.get(id)?.node.made_at ?? null;
+  const atTop = top.filter((made) => made.parent === null);
+  roots.splice(0, roots.length, ...placeByTime(roots, madeAt, atTop));
   const rows = new Map<string, TreeRow>();
   const order: string[] = [];
   const byAddress = new Map<string, string>();

@@ -12,6 +12,10 @@ const DecidedContext = createContext<DecidedShape | null>(null);
 
 export const DecidedProvider = DecidedContext.Provider;
 
+export function useDecidedShape(): DecidedShape | null {
+  return useContext(DecidedContext);
+}
+
 export function TreeDecided({ row }: { readonly row: TreeRow }): ReactNode {
   const shape = useContext(DecidedContext);
   if (shape === null || row.kind !== "requirement") return null;
