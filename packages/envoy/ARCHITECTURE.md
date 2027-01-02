@@ -585,6 +585,14 @@ The six share one module, which pins their dependency versions, and one image; t
   Three programs contain it: the delivery probe (`cmd/envoy-probe`) and `envoy-follow`, each for a session with no role, and the load driver of the fan-out harness (`internal/fanout/fanouttest/cmd/driver`), for the sessions of a load run.
   The library's Bazel target names each package that may contain it.
 
+- `signinclient` asks a sign-in authority which tokens, registrations and other records it has ended.
+  It verifies compact JSON Web Signatures with `alg` set to `EdDSA` and `typ` set to `sign-in-ends.v1+jws`.
+  The authority must keep its source name after a restore and must never reuse an entry ID.
+  If the changes do not fit in one reply, the authority reports a gap and the service reads a snapshot in pages.
+  The client keeps no state and reads no clock.
+  The service must save each end it applies and keep each verified position until it verifies the entry ID and applies all entries through that number.
+  The package comment explains which saved positions the service must check and when the service can reopen access.
+
 - `envoy-follow` (`cmd/envoy-follow`) follows topics for a program that runs beside it, and hands the program each message by a POST on the same machine.
   To Envoy a program is a session with no role: its list of topics, its place in them and its mail lie with fan-out and the read service, and its name begins with `program_`.
   The command knows Envoy through `nativeclient` alone and holds no rule on topics, so what the read service answers says which topics count.
