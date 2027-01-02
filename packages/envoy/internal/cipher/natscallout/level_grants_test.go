@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -145,6 +146,11 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 					continue
 				}
 				require.False(t, denied[index][deny.Subject], "%s takes the deny of %s, which the level exempts it from: that adds a level", grant.builder, deny.Subject)
+				continue
+			}
+			if grant.builder == "LogMoveTarget" && slices.ContainsFunc([]string{"CREATE.", "RESET.", "DELETE."}, func(call string) bool {
+				return strings.HasPrefix(deny.Subject, "$JS.API.CONSUMER."+call+bus.Stream+".") || strings.HasPrefix(deny.Subject, "$JS.API.CONSUMER."+call+"ENVOY_CI_")
+			}) {
 				continue
 			}
 			if !denied[index][deny.Subject] {

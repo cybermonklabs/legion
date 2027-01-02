@@ -1398,6 +1398,8 @@ take nothing, and each sender sends again. Use it once every session is on the p
   With the first the command may do what `natsgrant.LogMoveSource` permits on the old servers, and what `natsgrant.LogMoveTarget` permits in each account on the new ones.
   That includes deleting the log, so add both entries for the move and take them out after it.
   The operator's login gets none of these rights.
+  The promise of [the login level](#the-login-level) does not cover this login: on the new servers it may make, place and delete the reader of each program.
+  So take no answer of `envoy-infra barrier-read` about such a call as proof while the entry stands.
 
   Before you add them:
 

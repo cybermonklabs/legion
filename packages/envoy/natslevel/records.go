@@ -31,7 +31,9 @@ type Rule struct {
 
 // Record is what a login service that answers at Level promises. A record on main never changes,
 // and each one holds every deny and rule of the one before it. Accounts is the account of each kind at
-// each layout step, by step and then by kind.
+// each layout step, by step and then by kind. No record covers the calls by which the login that moves the log
+// (natsgrant.KindLogMove) makes, places and deletes the readers on the servers that the log goes to. A deployment
+// lists that login for the time of the move alone.
 type Record struct {
 	Level    int                          `json:"level"`
 	Denies   []Deny                       `json:"denies"`
