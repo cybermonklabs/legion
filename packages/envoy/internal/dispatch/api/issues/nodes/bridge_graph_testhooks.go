@@ -43,3 +43,5 @@ func QueueNodeStateChangedForTest(v *core.Server, ctx context.Context, tx pgx.Tx
 }
 
 var SetStatementBudgetForTest = setStatementBudget
+
+var ServerAdmitKeptParentForTest = (*Server).admitKeptParent
