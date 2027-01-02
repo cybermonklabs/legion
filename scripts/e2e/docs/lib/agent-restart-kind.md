@@ -13,8 +13,8 @@ The script looks at the pod about every 5 seconds, and says UNKNOWN when it saw 
 | `sandbox` | The process of the gVisor sandbox gets SIGSTOP. |
 | `sandbox-paused` | `runsc pause` stops the sandbox. |
 | `launcher-lock` | The launcher takes the locks that the requests of the daemon need, and never lets them go. |
-| `silent-node` | The kubelet is stopped with SIGSTOP for 2 minutes. |
-| `silent-node-restart` | The kubelet is down for 2 minutes and then starts again. |
+| `silent-node` | The kubelet is stopped with SIGSTOP for 130 seconds. |
+| `silent-node-restart` | The kubelet is down for 130 seconds and then starts again. |
 | `create-refused` | Kubernetes refuses each new pod, and then the pod of the issue is deleted. |
 | `old-pod-stays` | The pod of the issue is deleted and does not go away. |
 
@@ -26,7 +26,10 @@ The new pod may not be there before the old one is gone, and nobody may write to
 The agent must go on with the same task in the same conversation, and its first request must say that a turn was interrupted.
 The daemon's record of the agent must say that the launcher of that pod on that node did not answer, so the daemon ended the pod.
 
-When the node cannot end the old pod, no new pod may come, and the controller must get one notice, as below.
+A kind node cannot end a pod whose sandbox is stopped: containerd gets no answer from it, so the pod stays after its delete.
+In `sandbox` and `sandbox-paused` no new pod may come then, and the controller must get one notice, as below, and nobody else any.
+After that notice, the script lets the sandbox go, waits until the old pod is gone, and gives the order `legion controller retry --issue` in the controller's pod.
+The new pod may come only after that order, and the agent must go on there as above.
 
 The agent works on after the launcher took its locks, so `launcher-lock` reads the first request after the daemon ended the pod.
 This run needs a launcher built with [`launcher-lock.patch`](../../controls/frozen-pod/launcher-lock.patch), and says UNKNOWN with any other.
@@ -39,12 +42,16 @@ The script reads the node's lease and its `Ready` condition during the fault.
 It says UNKNOWN when neither shows at least 120 seconds of silence.
 A pod that was replaced fails the run however long the node was silent.
 
+A kubelet that starts again after such a silence marks each container as not ready until it has asked it once, which takes some seconds.
+`silent-node-restart` shows that the daemon does not take that mark for a launcher that stopped answering.
+
 ## No new pod can come
 
 In `create-refused` and `old-pod-stays`, the controller must get one notice after `launch_failure_limit` failures in a row.
 The notice must name the issue, the pod, its node and the last error.
 In `create-refused` there is no pod on a node, so the notice only has to say something about the node.
-The script waits two more failures long for a second notice.
+The script holds the agent of the controller as soon as the notice is there, because it could otherwise act by itself.
+It then waits two more failures long for a second notice.
 The architect may get a word of its own, and the script does not judge it.
 
 ## Controls
