@@ -1,7 +1,7 @@
 import type { PlanFacts, PlanRecord } from "@legion/contracts/dispatch-api-v2";
 import { durationText } from "@legion/contracts/elapsed-text";
 import { LEGION_PLAN_RATING_MOST } from "@legion/contracts/legion-roles";
-import { Count } from "@legion/design/ui";
+import { APP_FLOOR_OFF, Count } from "@legion/design/ui";
 import type { ColumnDef } from "@tanstack/react-table";
 import { createContext, type ReactNode, useContext, useState } from "react";
 import { Link } from "react-router-dom";
@@ -210,7 +210,7 @@ export function TwoLineTitle({ issue }: { issue: Item["issue"] }): ReactNode {
               </span>
               {issue.parent === null ? null : (
                 <Link
-                  className={`ds-press min-h-0! min-w-0! shrink-0 whitespace-nowrap text-xs ${linkText} ${linkHoverText}`}
+                  className={`ds-press ${APP_FLOOR_OFF} shrink-0 whitespace-nowrap text-xs ${linkText} ${linkHoverText}`}
                   title={`Part of ${issue.parent}`}
                   to={buildIssuePath({ key: issue.parent, kind: "issue" })}
                   {...referenceTriggerProps({ key: issue.parent, kind: "issue" })}

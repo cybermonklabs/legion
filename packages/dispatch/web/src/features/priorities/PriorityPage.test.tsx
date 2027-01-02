@@ -670,12 +670,17 @@ test("the links out of the scope land in the line the page drew while the work's
   const line = linksLine(work);
   await waitFor(() => expect(drawnNumbers(work).length).toBeGreaterThan(0), { timeout: 5000 });
   expect(within(work).getByText(/Loading the rest of the issues… 200 of 450 in\./)).toBeDefined();
-  expect(line.textContent).toBe("");
+  expect(line.textContent).toBe("Open in CORE");
+  expect(line.className).toContain("invisible");
+  expect(line.getAttribute("aria-hidden")).toBe("true");
+  expect(within(line).queryByRole("link", { hidden: true })).toBeNull();
   expect(line.className).toContain("min-h-5");
   expect(line.className).toContain("any-pointer-coarse:min-h-11");
   await act(async () => release());
   expect(await within(line).findByRole("link", { name: "Open in CORE" })).toBeDefined();
   expect(linksLine(work)).toBe(line);
+  expect(line.className).not.toContain("invisible");
+  expect(line.hasAttribute("aria-hidden")).toBe(false);
   await description();
 });
 

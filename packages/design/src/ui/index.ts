@@ -24,6 +24,7 @@ export { CopyButton, type CopyButtonProps } from "./CopyButton";
 export { CopyWordsButton, type CopyWordsButtonProps } from "./CopyWordsButton";
 export { Count } from "./Count";
 export {
+  APP_FLOOR_OFF,
   type BarSize,
   CHOICE,
   CHOICE_ROW,

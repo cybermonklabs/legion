@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { PRIORITY_ID_MAX } from "@legion/contracts";
 
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
+import { ISSUE_PAGE_ROWS } from "../web/src/api/issue-pages";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 
 import {
@@ -1119,6 +1120,72 @@ test("a priority's page shows every link to a project whole, on more lines where
       if (what === "with a mouse") continue;
       for (const link of await links.all())
         expect.soft(await pressFaults(link, "main :is(a, button, input)"), what).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+declare global {
+  interface Window {
+    firstRowTops?: number[];
+  }
+}
+
+// SLOW(>=2s): seed more than one page of work in ten projects, then load it with a mouse and by touch.
+test("the first row of a priority's work in ten projects stays where it first stood while the rest of the work loads", async ({
+  browser,
+}) => {
+  const { id } = await createPriority({ owner: "alice", title: "Much work in many projects" });
+  const projects = Array.from({ length: 10 }, (_unused, at) => `LONGNAME${at}`);
+  for (const key of projects) await createProject({ key, name: key });
+  for (let at = 0; at <= ISSUE_PAGE_ROWS; at += 1) {
+    const project = projects[at % projects.length] ?? "LONGNAME0";
+    await createIssue({ advances: [id], force: true, project, title: `Work item ${at + 1}` });
+  }
+  for (const [what, options] of [
+    ["with a mouse", { viewport: DESKTOP }],
+    ["by touch", { hasTouch: true, isMobile: true, viewport: { height: 844, width: 390 } }],
+  ] as const) {
+    const context = await asUser(browser, "alice", options);
+    try {
+      const page = await context.newPage();
+      const whole = Promise.withResolvers<void>();
+      await page.route(
+        (url) =>
+          url.pathname === "/api/v1/issues" &&
+          url.searchParams.has("advances") &&
+          url.searchParams.get("limit") !== String(ISSUE_PAGE_ROWS),
+        async (route) => {
+          await whole.promise;
+          await route.fallback();
+        }
+      );
+      await page.addInitScript(() => {
+        const tops: number[] = [];
+        window.firstRowTops = tops;
+        const read = () => {
+          const top = document
+            .querySelector('[aria-label="Work advancing this priority"] [data-issue-row]')
+            ?.getBoundingClientRect().top;
+          if (top !== undefined && top !== tops.at(-1)) tops.push(top);
+          requestAnimationFrame(read);
+        };
+        requestAnimationFrame(read);
+      });
+      await page.goto(`/priorities/${id}`);
+      const work = page.getByRole("region", { name: "Work advancing this priority" });
+      await expect(work.locator("[data-issue-row]").first()).toBeVisible();
+      await expect(work.getByText(/Loading the rest of the issues…/)).toBeVisible();
+      const links = page.getByTestId("priority-work-links").getByRole("link");
+      await expect(links).toHaveCount(0);
+      whole.resolve();
+      await expect(links).toHaveText(projects.map((key) => `Open in ${key}`));
+      await expect(work.getByText(/Loading the rest of the issues…/)).toHaveCount(0);
+      expect(
+        await page.evaluate(() => window.firstRowTops ?? []),
+        `the first row's top in each frame ${what}`
+      ).toHaveLength(1);
     } finally {
       await context.close();
     }
