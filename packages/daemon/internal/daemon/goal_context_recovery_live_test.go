@@ -414,7 +414,18 @@ func (r *goalContextRecovery) registerChangedPlan() {
 
 func (r *goalContextRecovery) deliver(text string) {
 	r.t.Helper()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(r.token)+"/deliver", api.DeliverRequest{Task: text}, true)
+	// The daemon sends the architect tasks of its own, such as a design gate's news, and holds one
+	// while it compacts the session; the deliver route refuses while that task is pending. Wait, as
+	// the live proofs do before an operator task, and send again if the daemon's task came first.
+	var status int
+	var body []byte
+	r.await(fmt.Sprintf("the daemon to take the task %q", text), paneReady, func() bool {
+		if !freeForAnOperatorTask(r.claim(r.token)) {
+			return false
+		}
+		status, body = r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(r.token)+"/deliver", api.DeliverRequest{Task: text}, true)
+		return status != http.StatusConflict || !strings.Contains(string(body), "a delivery is already pending")
+	})
 	if status != http.StatusOK {
 		r.t.Fatalf("deliver to %s = %d %s", r.token, status, body)
 	}

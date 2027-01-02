@@ -32,7 +32,7 @@ export const CREDENTIAL_ROUTES = [
 ] as const;
 
 const BODY = ["body"];
-const ASK = ["question", "options"];
+const ASK = ["question", "authored_question", "options", "ref", "pictures.[].name"];
 const COMMENT = ["body", "suggestion.replace_with"];
 const REPLY = ["body", "error"];
 
@@ -109,7 +109,12 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
     "PATCH",
     "/api/v2/issues/{key}",
     "none",
-    [...ISSUE_PATCH_TEXT, "check_in.prompt", "milestones.map_key.name"],
+    [
+      ...ISSUE_PATCH_TEXT,
+      "check_in.prompt",
+      "milestones.map_key.name",
+      "milestones.map_key.status_note",
+    ],
   ],
   ["POST", "/api/v1/artifacts/{id}/rebuild", "none", ["markdown"]],
   ["POST", "/api/v1/artifacts/{id}/versions/{number}/reviews", "none", ["reason"]],
@@ -144,7 +149,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ["POST", "/api/v2/going-requests", "none", ["words"]],
   ["POST", "/api/v2/going-runs", "none", ["words"]],
   ["PUT", "/api/v2/going-runs/{id}/plan-review", "none", []],
-  ["POST", "/api/v2/issues/{key}/close", "none", ["reason"]],
+  ["POST", "/api/v2/issues/{key}/close", "none", ["comment", "reason"]],
   ["POST", "/api/v2/issues/{key}/notice-comments", "none", BODY],
   [
     "POST",

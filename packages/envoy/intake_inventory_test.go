@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -18,13 +17,8 @@ import (
 )
 
 const receiverEntrypoint = "/usr/local/bin/envoy-intake-receiver"
-const trialReaderEntrypoint = "/usr/local/bin/envoy-intake-trial-reader"
 
-var (
-	intakeImageArchive       = flag.String("intake-image-archive", "", "receiver image archive built by the release job")
-	intakeTrialReaderArchive = flag.String("intake-trial-reader-image-archive", "", "trial-reader image archive")
-	intakeImageArch          = flag.String("intake-image-arch", runtime.GOARCH, "architecture the image and its executable must have")
-)
+var intakeImageArchive = flag.String("intake-image-archive", "", "receiver image archive built by the release job")
 
 func TestIntakeImageInventoryExcludesTheListener(t *testing.T) {
 	const listener = "/usr/local/bin/envoy-listener"
@@ -52,16 +46,6 @@ func TestIntakeImageInventory(t *testing.T) {
 	testimage.AssertStatic(t, image.Path(t, receiverEntrypoint), *intakeImageArch)
 }
 
-func TestIntakeTrialReaderImageEntrypoint(t *testing.T) {
-	if *intakeTrialReaderArchive == "" {
-		t.Skip("provide -intake-trial-reader-image-archive to check a trial-reader archive")
-	}
-	image := testimage.Open(t, *intakeTrialReaderArchive)
-	assertIntakeImageConfig(t, image, trialReaderEntrypoint)
-	image.AssertExecutableEntrypoint(t)
-	testimage.AssertStatic(t, image.Path(t, trialReaderEntrypoint), *intakeImageArch)
-}
-
 func intakeImage(t *testing.T) *testimage.Image {
 	t.Helper()
 	archive := *intakeImageArchive
@@ -71,14 +55,6 @@ func intakeImage(t *testing.T) *testimage.Image {
 	image := testimage.Open(t, archive)
 	assertIntakeImageConfig(t, image, receiverEntrypoint)
 	return image
-}
-
-func assertIntakeImageConfig(t *testing.T, image *testimage.Image, entrypoint string) {
-	t.Helper()
-	cfg := image.Config
-	if !slices.Equal(cfg.Entrypoint, []string{entrypoint}) || cfg.User != "10001:10001" || cfg.Architecture != *intakeImageArch {
-		t.Fatalf("unexpected image entrypoint, user or architecture: %v %q %q", cfg.Entrypoint, cfg.User, cfg.Architecture)
-	}
 }
 
 func receiverOnly(programs []string) bool {

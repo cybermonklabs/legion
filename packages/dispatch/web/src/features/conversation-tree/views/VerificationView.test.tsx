@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { checkFields } from "../check-fields";
 import type { ConversationNode } from "../conversation-wire";
+import { TREE_WORDS } from "../tree-words";
 import {
   drawView,
   LONG_REQUIREMENT,
@@ -54,6 +55,36 @@ test("each requirement has its checks under it, and a check that serves two requ
     expect(checksOf(VIEW_ROWS.r4)).toEqual([VIEW_ROWS.c2]);
   } finally {
     view.unmount();
+  }
+});
+
+test("a proposed statement and a proposed check say they wait: for the reader who may settle them, and as Proposed for every other reader; accepted ones say neither", () => {
+  for (const [maySettle, said] of [
+    [true, TREE_WORDS.waits],
+    [false, "Proposed"],
+  ] as const) {
+    const view = drawView("verification", { maySettle });
+    try {
+      const statementMarks = (id: string) =>
+        [...view.part("data-view-requirement", id).querySelectorAll("[data-view-waits]")]
+          .filter((mark) => mark.closest("[data-view-check]") === null)
+          .map((mark) => mark.textContent);
+      const checkMarks = (requirement: string, check: string) =>
+        [
+          ...view
+            .part("data-view-requirement", requirement)
+            .querySelectorAll(`[data-view-check="${check}"] [data-view-waits]`),
+        ].map((mark) => mark.textContent);
+      expect(statementMarks(VIEW_ROWS.r1)).toEqual([said]);
+      expect(statementMarks(VIEW_ROWS.r4)).toEqual([]);
+      expect(checkMarks(VIEW_ROWS.r4, VIEW_ROWS.c2)).toEqual([said]);
+      expect(checkMarks(VIEW_ROWS.r1, VIEW_ROWS.c1)).toEqual([]);
+      for (const mark of view.container.querySelectorAll("[data-view-waits]")) {
+        expect(mark.querySelector(".text-page-waiting-text")).not.toBeNull();
+      }
+    } finally {
+      view.unmount();
+    }
   }
 });
 

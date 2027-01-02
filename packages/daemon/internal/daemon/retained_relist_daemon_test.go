@@ -238,7 +238,7 @@ func newRelistChildRig(t *testing.T) relistDaemonRig {
 	board.events[child] = []relistEvent{
 		relistIssueUpdated(project, child, unlabelled, 9201, 1, "todo", "B", root, "status"),
 		relistIssueUpdated(project, child, unlabelled, 9202, 2, record.DoneStatus, "B", root, "status"),
-		relistIssueUpdated(project, child, unlabelled, 9203, 3, "backlog", "B", root, "status"),
+		relistCommented(project, child, 9203, 3),
 		relistIssueUpdated(project, child, unlabelled, 9204, 4, "todo", "B", root, "status"),
 	}
 	parent := root
@@ -453,7 +453,7 @@ func TestADroppedListingWhoseIssueIsClosedAgainBeforeTheRelistTakesTheCloseAndNo
 }
 
 // TestAnUnlabelledChildIsAdmittedAgainAfterARelistWhoseReadFails: a done child in a live tree, with no legion label and
-// no task that names it, which Dispatch moved to backlog at 3 and to todo at 4. The test database refuses its
+// no task that names it, with a comment at 3 and a move to todo at 4. The test database refuses its
 // readmission until admission drops its retained listing. The relist 3 s after the drop reads the issue, and
 // Dispatch refuses that read of the child's event log once. The issue worker hands admission no such child, so only
 // admission's own read of the issue admits it again, on the daemon's paced read retry (30 s, shortened to 500 ms

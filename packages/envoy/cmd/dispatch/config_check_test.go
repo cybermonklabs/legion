@@ -190,10 +190,6 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_BROKER_URL":                        {"invalid-secret", map[string]string{"DISPATCH_BROKER_PROXY_URL": "https://proxy.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
 	"DISPATCH_BROKER_PROXY_URL":                  {"https://user:secret@proxy.example", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
 	"DISPATCH_BROKER_CA_FILE":                    {"/nonexistent/invalid-secret.pem", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_PROXY_URL": "https://proxy.example"}},
-	"DISPATCH_MERGE_GROUP_CANCELS":               {"invalid-secret", nil},
-	"DISPATCH_CANCEL_APP_CLIENT_ID":              {"", map[string]string{"DISPATCH_CANCEL_APP_ID": "4242", "DISPATCH_CANCEL_APP_PEM_B64": "invalid-secret"}},
-	"DISPATCH_CANCEL_APP_ID":                     {"invalid-secret", map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": "client", "DISPATCH_CANCEL_APP_PEM_B64": "invalid-secret"}},
-	"DISPATCH_CANCEL_APP_PEM_B64":                {"invalid-secret", map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": "client", "DISPATCH_CANCEL_APP_ID": "4242"}},
 	"ENVOY_URL":                                  {"https://user:secret@issuer.example", nil},
 	"ENVOY_ACCOUNT_TOKEN_FILE":                   {"unread-on-purpose", map[string]string{"ENVOY_ACCOUNT_GOOGLE_AUDIENCE": "audience"}},
 	"ENVOY_ACCOUNT_GOOGLE_AUDIENCE":              {"invalid-secret", map[string]string{"ENVOY_ACCOUNT_TOKEN_FILE": "unread-on-purpose"}},
@@ -276,8 +272,6 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_DEV_EMBEDDER":                      {"invalid-secret", nil},
 	"DISPATCH_CLOSE_PULL_REQUESTS":               {"invalid-secret", nil},
 	"DISPATCH_SESSION_COPY_FORM":                 {"invalid-secret", nil},
-
-	"DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS": {"invalid-secret", nil},
 
 	"DISPATCH_REVIEWER_RULES":                         {"invalid-secret", nil},
 	"DISPATCH_REWRITE_DEFINE_MODEL_KIND":              {"invalid-secret", nil},
@@ -902,12 +896,6 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 		set  map[string]string
 		want []string
 	}{
-		{"a cancel App set in part, with an ID and a key of no form",
-			map[string]string{"DISPATCH_CANCEL_APP_ID": "the-cancel-app", "DISPATCH_CANCEL_APP_PEM_B64": "not base64!"},
-			[]string{"DISPATCH_CANCEL_APP_CLIENT_ID: invalid", "DISPATCH_CANCEL_APP_ID: invalid", "DISPATCH_CANCEL_APP_PEM_B64: invalid"}},
-		{"a whole cancel App with an ID and a key of no form",
-			map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": "Iv1.cancel", "DISPATCH_CANCEL_APP_ID": "0", "DISPATCH_CANCEL_APP_PEM_B64": "not base64!"},
-			[]string{"DISPATCH_CANCEL_APP_ID: invalid", "DISPATCH_CANCEL_APP_PEM_B64: invalid"}},
 		{"a dev embedder flag and a place of no form beside the Azure embedder's settings", map[string]string{
 			"DISPATCH_DEV_EMBEDDER": "yes", "DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_ENDPOINT": "http://embed.example/models",
 			"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "many", "DISPATCH_AZURE_EMBED_DEPLOYMENT": "embed-v-4-0",
@@ -1568,8 +1556,6 @@ func TestConfigCheckMakesNoNetworkCall(t *testing.T) {
 		"HTTP_PROXY": proxy.URL, "HTTPS_PROXY": proxy.URL,
 		"GCE_METADATA_HOST": proxy.Listener.Addr().String(),
 	}
-	_, cancelPEM := githubtest.Key(t)
-	maps.Copy(env, cancelEnvironment(cancelPEM, map[string]string{"DISPATCH_MERGE_GROUP_CANCELS": "acme/widgets/ci.yaml"}))
 	maps.Copy(env, anthropicGroup(commandBarModel, map[string]string{commandBarModel + "ENDPOINT": peer.URL}))
 	requireConfigCheck(t, env, 0, "OK")
 	delete(env, "DISPATCH_SERVED_ORIGINS")
@@ -1609,12 +1595,11 @@ func TestConfigCheckPrintsNoValueAndNoPathOnEitherStream(t *testing.T) {
 		"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "hidden-embed-url",
 		"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "hidden-embed-quota",
 		"ENVOY_SESSION_LIVE_WINDOW":              "hidden-warning-duration", "DISPATCH_REVIEWER_APP_ID": "hidden-warning-id",
-		"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "hidden-window-cap", "DISPATCH_MERGE_GROUP_CANCELS": "hidden-cancel-list",
-		"DISPATCH_CANCEL_APP_CLIENT_ID": "Iv1.cancel", "DISPATCH_CANCEL_APP_ID": "hidden-cancel-id", "DISPATCH_CANCEL_APP_PEM_B64": "hidden-cancel-key",
+		"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "hidden-window-cap",
 	}, 1, "DISPATCH_FOO: unknown", "DISPATCH_PARENT_STATUS_RULE_PROJECTS: invalid", "DISPATCH_MAX_DOC_CONNECTIONS: invalid",
 		"DISPATCH_AZURE_EMBED_KEY_FILE: it does not exist", "NATS_NKEY_SEED_FILE: it does not exist", "NATS_NKEY_SEED: empty", "NATS_URLS:", "DISPATCH_SERVER_URL:", "DATABASE_URL: required",
 		"DISPATCH_AZURE_EMBED_ENDPOINT: invalid", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE: invalid", "ENVOY_MESSAGE_ID_KEY_FILE: invalid",
-		"DISPATCH_MERGE_WINDOW_QUEUE_CAPS: invalid", "DISPATCH_MERGE_GROUP_CANCELS: invalid", "DISPATCH_CANCEL_APP_ID: invalid")
+		"DISPATCH_MERGE_WINDOW_QUEUE_CAPS: invalid")
 	for _, forbidden := range []string{"secretvalue", "maybe", "fiftysecretrooms", "never-print-this-path", path, "hidden", "secret-path"} {
 		if strings.Contains(out, forbidden) || strings.Contains(errOut, forbidden) {
 			t.Errorf("config check printed a forbidden value on stdout or stderr: %q", forbidden)
@@ -1700,66 +1685,31 @@ func TestConfigCheckIgnoresAnEmptyRemovedSetting(t *testing.T) {
 	}
 }
 
-func TestConfigCheckReportsCancelAndPrimaryAppConflictsIndependently(t *testing.T) {
+func TestConfigCheckHoldsADevSignInsAppKeyToALoopbackHost(t *testing.T) {
 	t.Parallel()
 	_, pem := githubtest.Key(t)
-	for primary, credentials := range map[string]map[string]string{
-		"without primary": {},
-		"with primary":    {"DISPATCH_APP_CLIENT_ID": "Iv1.primary", "DISPATCH_APP_PEM_B64": pem},
-	} {
-		for mode, base := range map[string]string{"remote": "https://api.github.com", "loopback": "http://localhost:9022"} {
-			t.Run(primary+"/"+mode, func(t *testing.T) {
-				t.Parallel()
-				env := cancelEnvironment(pem, map[string]string{
-					"DISPATCH_MERGE_GROUP_CANCELS": "acme/widgets/ci.yaml",
-					"DISPATCH_DEV_SIGNIN":          "1", "DISPATCH_LISTEN_HOST": "127.0.0.1",
-					"DISPATCH_SERVER_URL": devSignInOrigin, "DISPATCH_GITHUB_API_BASE": base,
-				})
-				maps.Copy(env, credentials)
-				if mode == "loopback" {
-					out, errOut := requireConfigCheck(t, env, 0, "config check: OK\n")
-					if out != "config check: OK\n" || errOut != "" {
-						t.Errorf("loopback config check: stdout %q, stderr %q", out, errOut)
-					}
-					return
+	for mode, base := range map[string]string{"remote": "https://api.github.com", "loopback": "http://localhost:9022"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			env := map[string]string{
+				"DISPATCH_APP_CLIENT_ID": "Iv1.primary", "DISPATCH_APP_PEM_B64": pem,
+				"DISPATCH_DEV_SIGNIN": "1", "DISPATCH_LISTEN_HOST": "127.0.0.1",
+				"DISPATCH_SERVER_URL": devSignInOrigin, "DISPATCH_GITHUB_API_BASE": base,
+			}
+			if mode == "loopback" {
+				out, errOut := requireConfigCheck(t, env, 0, "config check: OK\n")
+				if out != "config check: OK\n" || errOut != "" {
+					t.Errorf("loopback config check: stdout %q, stderr %q", out, errOut)
 				}
-				want := []string{"DISPATCH_CANCEL_APP_PEM_B64: conflict"}
-				if len(credentials) > 0 {
-					want = append(want, "DISPATCH_GITHUB_API_BASE: conflict")
+				return
+			}
+			out, errOut := requireConfigCheck(t, env, 1, "DISPATCH_GITHUB_API_BASE: conflict")
+			for _, value := range []string{pem, strings.Split(pem, "\n")[1], base, "Iv1.primary"} {
+				if strings.Contains(out+errOut, value) {
+					t.Error("config check printed an App credential or API-base value")
 				}
-				out, errOut := requireConfigCheck(t, env, 1, want...)
-				for _, value := range []string{pem, strings.Split(pem, "\n")[1], base, "Iv1.cancel", "Iv1.primary"} {
-					if strings.Contains(out+errOut, value) {
-						t.Error("config check printed an App credential or API-base value")
-					}
-				}
-			})
-		}
-	}
-}
-
-func TestConfigCheckCancelRefusalsStopMigrateBeforeAnyConnection(t *testing.T) {
-	t.Parallel()
-	var calls atomic.Int64
-	peer := releaseNetworkRecorder(t, &calls, false)
-	for name, want := range map[string]string{
-		"DISPATCH_MERGE_GROUP_CANCELS":  "DISPATCH_MERGE_GROUP_CANCELS: invalid\n",
-		"DISPATCH_CANCEL_APP_CLIENT_ID": "DISPATCH_CANCEL_APP_CLIENT_ID: invalid\nDISPATCH_CANCEL_APP_PEM_B64: invalid\n",
-		"DISPATCH_CANCEL_APP_ID":        "DISPATCH_CANCEL_APP_ID: invalid\nDISPATCH_CANCEL_APP_PEM_B64: invalid\n",
-		"DISPATCH_CANCEL_APP_PEM_B64":   "DISPATCH_CANCEL_APP_PEM_B64: invalid\n",
-	} {
-		t.Run(name, func(t *testing.T) {
-			tc := configCheckCases[name]
-			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch", name: tc.value}
-			maps.Copy(env, tc.also)
-			code, out, errOut := runReleaseCommand(t, env, "migrate")
-			if code != 1 || out != "" || errOut != want {
-				t.Errorf("migrate: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", code, out, errOut, want)
 			}
 		})
-	}
-	if n := calls.Load(); n != 0 {
-		t.Errorf("migrate with invalid cancel settings made %d connections, want none", n)
 	}
 }
 

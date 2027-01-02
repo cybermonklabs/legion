@@ -4,6 +4,7 @@ package slice
 
 import (
 	"bytes"
+	"maps"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -92,5 +93,8 @@ func TestOnlyMailThatNeedsTheListOfPrivateProjectsWaitsForIt(t *testing.T) {
 		if !bytes.Contains(raw.Data, []byte("a plain reply")) || bytes.Contains(raw.Data, []byte("a quoted secret")) {
 			t.Fatalf("list state %d: the copy of the event that quotes is %s, want its text without the quote", unreadable, raw.Data)
 		}
+	}
+	if got, want := run.Counts().SetAside, map[string]int64{"rights_unreadable": int64(2 * len(waiting))}; !maps.Equal(got, want) {
+		t.Errorf("the slice counts %v sessions set aside, want %v", got, want)
 	}
 }

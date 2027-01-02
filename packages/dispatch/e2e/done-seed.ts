@@ -15,6 +15,7 @@ import {
   getInbox,
   handAskOn,
   listMyAnswers,
+  patchIssue,
   requestApproval,
   userHeaders,
   withOpenedAsk,
@@ -106,12 +107,12 @@ async function restate(askId: string, state: "open" | "resolved"): Promise<void>
 }
 
 export async function answerEvents(askId: string): Promise<number[]> {
-  const { rows } = await listMyAnswers({ limit: 200 });
-  return (rows ?? []).flatMap((row) => {
+  const { items } = await listMyAnswers({ limit: 200 });
+  return (items ?? []).flatMap((row) => {
     if (row.kind !== "answer" || row.ask_id !== askId) return [];
-    const eventId = row.event_id;
+    const eventId = row.answer_event_id;
     if (eventId === undefined)
-      throw new Error(`the answers read names no event_id on ${askId}'s answer`);
+      throw new Error(`the answers read names no answer_event_id on ${askId}'s answer`);
     return [eventId];
   });
 }
@@ -420,4 +421,29 @@ export async function seedCensus(): Promise<Census> {
     total: CENSUS_ANSWERS + 3 + CENSUS_THREADS + CENSUS_BULK,
     words,
   };
+}
+
+export interface LabeledAnswers {
+  readonly beyond: string;
+  readonly newest: string;
+}
+
+const UNLABELED_ANSWERS = 50;
+
+export async function seedLabeledAnswers(): Promise<LabeledAnswers> {
+  await setLiveSessions([ASKER]);
+  await createProject({ key: "LBL", name: "Labeled answers" });
+  const far = await createIssue({ project: "LBL", title: "The answer past Done's first page" });
+  await patchIssue(far.key, { labels: ["Frontend", "ops"] });
+  const plain = await createIssue({ project: "LBL", title: "Answers under no label" });
+  const near = await createIssue({ project: "LBL", title: "The newest answer" });
+  await patchIssue(near.key, { labels: ["ops"] });
+  const beyond = await question(far.key, "Ship the labeled build?");
+  await answerInBrowser(beyond, SHIP);
+  for (let index = 0; index < UNLABELED_ANSWERS; index += 1) {
+    await answerInBrowser(await question(plain.key, `Ship unlabeled build ${index + 1}?`), SHIP);
+  }
+  const newest = await question(near.key, "Ship the newest build?");
+  await answerInBrowser(newest, SHIP);
+  return { beyond, newest };
 }

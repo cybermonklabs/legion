@@ -13,6 +13,7 @@ import { renderInbound } from "@legion/envoy-client/delivery"
 import type { UnsubscribeRequest } from "@legion/envoy-client/dispatch-http"
 import { readEnvoyConfig } from "@legion/envoy-client/envoy-config"
 import { envoySettings, type PathServers, pathServers } from "@legion/envoy-client/envoy-settings"
+import { HELD_REPORT_AFTER_MS, HELD_REPORT_GAP_MS } from "@legion/envoy-client/host/held-messages"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { type PlacedWork, place } from "@legion/envoy-client/host/placed"
 import { systemClock } from "@legion/envoy-client/native/clock"
@@ -32,6 +33,7 @@ import { controlSubscription } from "../src/control-subscription"
 import { ModRequestLateError } from "../src/mod-link"
 import { nativeDial } from "../src/native-dial"
 import { NO_CONNECTION } from "../src/native-stream"
+import { sessionHandoffFile } from "../src/session-identity"
 import { noInterest, recordingClient, settled } from "./channel-session-harness"
 import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
 import { FakeNatsServer } from "./fake-nats-server"
@@ -1198,16 +1200,19 @@ test.each([
     })
     for (const run of [native, second])
       await tool(run, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
-    const asked = [...new Set([first, native])].flatMap(asksOf)
+    const asked = [...new Set([first, native])]
+      .flatMap(asksOf)
+      .filter((ask) => ask.includes(TEAM_TOPIC))
+    if (stays) expect(asked.length).toBeGreaterThan(1)
     expect({
-      asked: asked.filter((ask) => ask.includes(TEAM_TOPIC)),
+      asked: [...new Set(asked)],
       listed: [await isListedBy(native, TEAM_TOPIC), await isListedBy(second, TEAM_TOPIC)],
       told: [
         await first.machine.shown("This session no longer follows "),
         await first.machine.shown("This session does not follow "),
       ],
     }).toEqual({
-      asked: [`follow ${TEAM_TOPIC}`, ...(stays ? [`follow ${TEAM_TOPIC}`] : [])],
+      asked: [`follow ${TEAM_TOPIC}`],
       listed: [stays, stays],
       told: [0, stays ? 0 : 1],
     })
@@ -1569,7 +1574,8 @@ test.each([
 ])(
   "$mail names the session that it came for where the process already serves the next one",
   async ({ raw }) => {
-    const { envoy, process } = await startNative()
+    const { envoy, machine, process } = await startNative()
+    await rm(sessionHandoffFile(machine.stateDirectory, globalThis.process.pid))
     process.identity.set(ELSEWHERE)
     void envoy.library.give("message-late", raw())
     await until("Claude Code to get it", () => process.writtenFor.length > 0)
@@ -2158,6 +2164,10 @@ test.each(["the native path", "the relay"])(
       await relayOpens(envoy)
     }
     await process.change(ELSEWHERE, "clear")
+    if (path === "the native path") {
+      await until("the next session's path to open", () => envoy.library !== old)
+      envoy.library.listStored()
+    }
     line.letIn()
 
     const saved = async (session: string): Promise<readonly string[]> =>
@@ -2246,6 +2256,36 @@ test.each([
   expect(await next.envoy.library.give("m-1", raw)).toBe(word)
   expect(await machine.shown(wordsOf("card-1"))).toBe(isAnswered ? 1 : 2)
 })
+
+test.each([
+  { state: "has not read", isAnswered: false, lines: 1 },
+  { state: "has read", isAnswered: true, lines: 2 },
+])(
+  "one loss that Envoy tells twice is told $lines times to an agent that $state the first line",
+  async ({ isAnswered, lines }) => {
+    const { envoy, machine } = await startNative()
+    const since = Date.now() - 60 * 60_000
+    const tell = (gap_id: string) => {
+      const word = Promise.withResolvers<unknown>()
+      const gap = {
+        gap_id,
+        kind: "lost",
+        session: SESSION,
+        mailbox_id: "mailbox-a",
+        since,
+      } as const
+      envoy.library.options.host.give({ kind: "gap", gap, answer: word.resolve })
+      return word.promise
+    }
+    expect(await tell("a".repeat(32))).toBe("handled")
+    const rows = (await readFile(machine.transcript(SESSION), "utf8")).trimEnd().split("\n")
+    const { uuid } = JSON.parse(rows.at(-1) ?? "") as { readonly uuid: string }
+    if (isAnswered)
+      await appendRow(machine, { type: "assistant", uuid: "answer", parentUuid: uuid })
+    expect(await tell("b".repeat(32))).toBe(lines === 1 ? "handled-before" : "handled")
+    expect(await machine.shown("may be missing")).toBe(lines)
+  },
+)
 
 test("a repeat in a mode that this session does not take is refused and not shown", async () => {
   const envoy = new StandInEnvoy()
@@ -2834,3 +2874,47 @@ test("a killed process ends though a call of its store waits for the lock of the
   const next = await startNative({ machine })
   expect(await next.envoy.library.give("m-1", agentMail("card-1"))).toBe("handled")
 })
+
+test.each([{ end: "stops" }, { end: "is left" }])(
+  "a session that $end while a person's side questions wait for their records leaves Dispatch's count",
+  async ({ end }) => {
+    onTestFinished(() => setSystemTime())
+    const counts: number[] = []
+    const { fetch: passOn } = globalThis
+    const answer = async (...[input, init]: Parameters<typeof fetch>): Promise<Response> => {
+      const { pathname } = new URL(input instanceof Request ? input.url : input)
+      if (init?.method !== "PATCH" || pathname !== `/api/v2/agents/${SESSION}`) {
+        return await passOn(input, init)
+      }
+      counts.push(JSON.parse(String(init.body)).held_messages.count)
+      const key = new Headers(init.headers).get("Idempotency-Key") ?? ""
+      return Response.json({ outcome: "changed" }, { headers: { "Idempotency-Key": key } })
+    }
+    const reports = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(answer, { preconnect: passOn.preconnect }),
+    )
+    onTestFinished(() => reports.mockRestore())
+    const machine = await new Machine().create()
+    const first = personMail({ mode: "btw" })
+    const second = personMail({ mode: "btw", id: QUESTION })
+    machine.dispatch.stores(first)
+    machine.dispatch.stores(second)
+    const { envoy, process } = await startNative({ machine })
+    await until("the start's report", () => counts.length > 0)
+    const save = process.holdHandOverSave()
+    void envoy.library.give("m-1", first).catch(() => undefined)
+    await save.reached
+    setSystemTime(new Date(Date.now() + HELD_REPORT_AFTER_MS))
+    void envoy.library.give("m-2", second).catch(() => undefined)
+    await until("the report of the held questions", () => (counts.at(-1) ?? 0) > 0)
+    await settled()
+    const reported = [...counts]
+    setSystemTime(new Date(Date.now() + HELD_REPORT_GAP_MS))
+
+    if (end === "stops") await process.session.shutdown()
+    else await process.change(ELSEWHERE, "resume")
+    await settled()
+    expect(counts).toEqual(reported)
+    save.letIn()
+  },
+)

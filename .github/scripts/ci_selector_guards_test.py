@@ -14,13 +14,46 @@ from unittest import mock
 
 
 SCRIPT = Path(__file__).absolute().with_name('ci-required.py')
+# Bazel's answer to the query of the whole graph that a larger selection makes (dependent_packages), for the checkout in
+# the working directory: the BUILD file of each package of HEAD, and rules that read only their own package's files, so
+# that no package depends on another. rules holds [kind, name, tags] or [kind, name, tags, size] rows of some packages;
+# each other package has one filegroup.
+WHOLE_GRAPH = r'''
+def whole_graph(rules):
+    import json
+    import subprocess
+    import sys
+    tree = subprocess.check_output(['git', 'ls-tree', '-rz', '--full-tree', '--name-only', 'HEAD'], text=True)
+    paths = tree.split('\0')[:-1]
+    builds = {path.rpartition('/')[0]: path.rpartition('/')[2] for path in paths
+              if path.rpartition('/')[2] in ('BUILD', 'BUILD.bazel')}
+    files = {}
+    for path in paths:
+        parents, directory = [], path
+        while directory:
+            directory = directory.rpartition('/')[0]
+            parents.append(directory)
+        package = next((parent for parent in parents if parent in builds), None)
+        if package is not None and path != (f'{package}/' if package else '') + builds[package]:
+            files.setdefault(package, []).append(f'//{package}:{path.removeprefix(package + "/") if package else path}')
+    inputs = '--noproto:rule_inputs_and_outputs' not in sys.argv
+    for package, build in sorted(builds.items()):
+        print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:{build}'}}))
+        for kind, name, *_ in rules.get(package, [['filegroup', 'srcs', []]]):
+            rule = {'name': f'//{package}:{name}', 'ruleClass': kind}
+            if inputs and files.get(package):
+                rule['ruleInput'] = files[package]
+            print(json.dumps({'type': 'RULE', 'rule': rule}))
+'''
 QUERY_BAZEL = '#!' + sys.executable + r'''
 import json
 import re
 import sys
 from pathlib import Path
-
+''' + WHOLE_GRAPH + r'''
 rules = json.loads(Path(__file__).with_name('bazel-rules.fixture').read_text())
+if sys.argv[-1].startswith('//... '):
+    sys.exit(whole_graph(rules))
 Path('query').write_text('\n'.join(sys.argv[1:]) + '\n')
 with Path('queries').open('a') as log:
     log.write(json.dumps(sys.argv[1:]) + '\n')
@@ -106,8 +139,13 @@ class RequiredFixture(unittest.TestCase):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         self.root = Path(work.name)
+        tools = tempfile.TemporaryDirectory()
+        self.addCleanup(tools.cleanup)
+        graph = Path(tools.name, 'whole-graph')
+        graph.write_text('#!' + sys.executable + '\n' + WHOLE_GRAPH + '\nwhole_graph({})\n')
+        graph.chmod(0o755)
         self.env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
-                        BAZEL=str(self.root / 'bazel'))
+                        BAZEL=str(self.root / 'bazel'), WHOLE_GRAPH_BAZEL=str(graph))
         for name in ('GITHUB_WORKSPACE', 'GITHUB_ACTIONS', 'LEGION_TARGET_BAZEL', 'LEGION_VET_STATUS_FD',
                      'LEGION_BUILD_SERVICE', 'ACTIONS_ID_TOKEN_REQUEST_URL'):
             self.env.pop(name, None)
@@ -122,23 +160,10 @@ emit() {
     if [ -n "$rows" ]; then printf '%s\n' "$rows"; fi
 }
 case "$*" in
+    *'//... union '*) exec "$WHOLE_GRAPH_BAZEL" "$@" ;;
     *'let held = '*) ./rule-bazel "$@" ;;
     *'attr(size,'*)
         emit results
-        if [ -f biome_tests ]; then
-            case "$*" in
-                *'attr(size, "^small$"'*)
-                    pool=${*#*'set('}
-                    while IFS= read -r label; do
-                        case " ${pool%%')'*} " in
-                            *' //scripts:* '*|*" $label "*)
-                                printf '{"type":"RULE","rule":{"name":"%s","ruleClass":"sh_test"}}\n' "$label"
-                                ;;
-                        esac
-                    done < biome_tests
-                    ;;
-            esac
-        fi
         case "$*" in
             *'//bazel/go:check_go_'*)
                 pattern=${*#*'attr(size, "'}
@@ -246,130 +271,27 @@ exit "${STATUS:-0}"
 
 
 class BiomeSelectionTest(RequiredFixture):
-    parts = ('daemon', 'dispatch_server', 'dispatch_web', 'envoy', 'rest')
-    label_prefix = '//scripts:check_biome_tree_'
-
-    def test_required_biome_parts_follow_changed_files_and_configuration(self):
-        sources = {
-            'packages/daemon/sub/plant.tsx': 'daemon',
-            'packages/envoy/internal/dispatch/plant.ts': 'dispatch_server',
-            'dispatch/internal/plant.ts': 'dispatch_server',
-            'packages/dispatch/web/plant.css': 'dispatch_web',
-            'packages/envoy/sub/plant.json': 'envoy',
-            'scripts/plant.mjs': 'rest',
-            'scripts/unrelated.json': 'rest',
-        }
-        configs = {
-            'biome.json', 'packages/envoy/sub/biome.jsonc',
-            'config/biome-base.json', 'config/biome-leaf.json',
-            'packages/dispatch/web/tsconfig.base.json',
-        }
-        unrelated = ('scripts/plant.md', 'scripts/check-biome-tree.sh', 'scripts/BUILD.bazel')
-        self.write('.gitignore', '/base/\n/query\n/results\n')
-        (self.root / 'scripts/BUILD').unlink()
-        self.write('scripts/BUILD.bazel')
-        self.write('packages/envoy/internal/dispatch/BUILD.bazel')
-        self.write('dispatch/internal/BUILD.bazel')
-        self.write('packages/dispatch/web/BUILD.bazel')
-        self.write('config/BUILD.bazel')
-        self.write('biome.json', '{"extends": ["./config/biome-base.json"]}\n')
-        self.write('config/biome-base.json', '{"formatter": {"enabled": true}}\n')
-        self.write('packages/envoy/sub/biome.jsonc', '''{
-            // Resolve this relative to the nested configuration.
-            "root": false,
-            "extends": ["../../../config/biome-nested.jsonc",],
-        }\n''')
-        self.write('config/biome-nested.jsonc', '{"extends": ["./biome-leaf.json"]}\n')
-        self.write('config/biome-leaf.json', '{"formatter": {"enabled": true}}\n')
-        self.write('biome_tests', ''.join(f'{self.label_prefix}{part}\n' for part in self.parts))
-        self.results('source file //scripts:BUILD.bazel\nsh_test rule //scripts:broker_role_inputs_test',
-                     path='script_tests')
+    def test_a_docs_only_change_requires_all_five_biome_parts(self):
+        self.write('.github/scripts/ci-required.py', selector_text(always_required=True))
         self.base = self.commit()
-        workspace = self.comparison('')
-        cases = {path: (part,) for path, part in sources.items()}
-        cases.update((path, self.parts) for path in sorted(configs))
-        cases.update((path, ()) for path in unrelated)
-        for path, expected in cases.items():
-            with self.subTest(path=path):
-                self.git('checkout', '-q', '--detach', self.base)
-                self.write(path, '{}\n' if path.endswith(('.json', '.jsonc')) else 'changed\n')
-                head = self.commit()
-                package = path.rpartition('/')[0]
-                rows = f'source file //{package}:BUILD.bazel'
-                if path == 'biome.json':
-                    rows += ('\nsh_test rule //scripts:check_biome_design'
-                             '\nsh_test rule //scripts:check_biome_design_test')
-                self.results(rows, path=workspace / 'results')
-                actual = self.select(head, rows).stdout.splitlines()
-                self.assertCountEqual([f'{self.label_prefix}{part}' for part in expected],
-                                      [label for label in actual if label.startswith(self.label_prefix)])
+        self.write('docs/biome-control.md')
+        head = self.commit()
+        rows = 'source file //:BUILD.bazel\n'
+        self.comparison(rows)
+        actual = self.select(head, rows).stdout.splitlines()
+        self.assertEqual([
+            '//scripts:check_biome_tree_daemon',
+            '//scripts:check_biome_tree_dispatch_server',
+            '//scripts:check_biome_tree_dispatch_web',
+            '//scripts:check_biome_tree_envoy',
+            '//scripts:check_biome_tree_rest',
+        ], [label for label in actual if label.startswith('//scripts:check_biome_tree_')])
 
-    def scope(self, head):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        output = Path(directory.name)
-        result = subprocess.run([sys.executable, '-I', SCRIPT, 'biome-scope', self.base, head, output],
-                                env=self.env, cwd=self.root, capture_output=True, text=True)
-        self.assertEqual(0, result.returncode, result.stderr)
-        return output
-
-    def assert_changed_scope(self, head, expected_rest_paths):
-        output = self.scope(head)
-        self.assertEqual('changed\n', (output / 'mode').read_text())
-        for part in self.parts:
-            with self.subTest(part=part):
-                paths = (output / f'{part}.paths').read_bytes().split(b'\0')
-                self.assertEqual(b'', paths.pop())
-                self.assertCountEqual(expected_rest_paths if part == 'rest' else (), paths)
-
-    def merge_topic(self, topic):
-        self.git('checkout', '-q', '--detach', self.base)
-        self.git('merge', '-q', '--no-ff', '--no-edit', topic)
-        self.assertEqual([self.base, topic], self.git('rev-parse', 'HEAD^1', 'HEAD^2').splitlines())
-        return self.git('rev-parse', 'HEAD')
-
-    def test_biome_scope_includes_inherited_file_only_when_the_topic_changes_it(self):
-        clean = 'scripts/biome clean.json'
-        inherited = 'scripts/inherited.json'
-        common = self.base
-        self.write(clean, '{\n  "value": 1\n}\n')
-        clean_topic = self.commit()
-        self.git('checkout', '-q', '--detach', common)
-        self.write(inherited, '{ "value"    :    1 }\n')
-        self.base = self.commit()
-        self.write(inherited, '{ "value"    :    2 }\n')
-        touched_topic = self.commit()
-        for topic, expected in ((clean_topic, [clean.encode()]), (touched_topic, [inherited.encode()])):
-            with self.subTest(touched=topic == touched_topic):
-                self.assert_changed_scope(self.merge_topic(topic), expected)
-
-    def test_biome_scope_rejects_a_tree_as_its_comparison_base(self):
+    def test_the_selector_rejects_a_tree_as_its_comparison_base(self):
         head = self.base
-        tree = self.git('rev-parse', 'HEAD^{tree}')
-        with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory)
-            rejected = subprocess.run(
-                [sys.executable, '-I', SCRIPT, 'biome-scope', tree, head, output],
-                env=self.env, cwd=self.root, capture_output=True, text=True)
-            self.assertNotEqual(0, rejected.returncode, rejected.stdout)
-            self.assertFalse((output / 'mode').exists())
-        self.assert_changed_scope(head, [])
-
-    def test_biome_scope_has_no_path_for_a_deleted_file(self):
-        path = 'scripts/deleted.json'
-        self.write(path, '{}\n')
-        self.base = self.commit()
-        (self.root / path).unlink()
-        self.assert_changed_scope(self.commit(), [])
-
-    def test_biome_scope_is_full_when_configuration_changes(self):
-        self.write('scripts/inherited.json', '{ "value"    :    1 }\n')
-        self.write('biome.json', '{"formatter": {"enabled": true}}\n')
-        self.base = self.commit()
-        self.write('biome.json', '{"formatter": {"enabled": true, "lineWidth": 100}}\n')
-        topic = self.commit()
-        output = self.scope(self.merge_topic(topic))
-        self.assertEqual('full\n', (output / 'mode').read_text())
+        self.base = self.git('rev-parse', 'HEAD^{tree}')
+        result = self.select(head, fails=True)
+        self.assertIn('The comparison base is not a commit', result.stderr)
 
 
 class RequiredTest(RequiredFixture):
@@ -397,7 +319,7 @@ class RequiredTest(RequiredFixture):
                 with self.subTest(path=path):
                     self.write(path, 'changed')
                     head = self.commit()
-                    self.assertEqual(selects, 'proof_selection_test' in inputs(base, head)[-1])
+                    self.assertEqual(selects, 'proof_selection_test' in inputs(base, head)[-2])
                     base = head
 
     def test_broker_check_follows_the_dispatch_client_and_its_live_fixture(self):
@@ -579,13 +501,11 @@ class RequiredTest(RequiredFixture):
                 self.assertEqual(expected, changed(before, after))
                 before = after
 
-    def test_shared_model_config_selects_fence_and_biome_and_rejects_fence_demotion(self):
+    def test_shared_model_config_selects_fence_and_rejects_fence_demotion(self):
         fence = 'packages/envoy/internal/dispatch/legion/fencemodel'
         packages = ['tests/models', fence]
         for package in packages:
             self.write(package + '/BUILD.bazel')
-        biome = '//scripts:check_biome_tree_rest'
-        self.write('biome_tests', biome + '\n')
         self.base = self.commit()
         self.write('tests/models/manifest.json')
         head = self.commit()
@@ -593,7 +513,7 @@ class RequiredTest(RequiredFixture):
         rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in packages)
         rows += ''.join(f'sh_test rule {label}\n' for label in (target, f'//{fence}:other_test'))
         self.comparison(rows)
-        self.assertEqual(sorted((target, biome)), self.select(head, rows).stdout.splitlines())
+        self.assertEqual([target], self.select(head, rows).stdout.splitlines())
         self.results(f'source file //{fence}:BUILD.bazel\nsh_test rule {target}\n', path='present')
         result = self.select(head, rows, tags={target: ['manual']}, fails=True)
         self.assertIn('no longer small and nonmanual: ' + target, result.stderr)
@@ -626,7 +546,7 @@ class RequiredTest(RequiredFixture):
         self.base = self.commit()
         self.write(step + '/step.go')
         head = self.commit()
-        compared = [f'//{lean}:step_agentsession_fixed_seed_test', f'//{lean}:step_agentsession_test']
+        compared = [f'//{lean}:{name}' for name in ('modules_test', 'step_agentsession_fixed_seed_test', 'step_agentsession_test')]
         rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (step, lean))
         rows += ''.join(f'sh_test rule {label}\n' for label in (*compared, f'//{lean}:entry_test_test'))
         self.comparison(rows)
@@ -641,13 +561,47 @@ class RequiredTest(RequiredFixture):
     def test_the_lean_comparison_follows_each_package_of_the_agent_session_step(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
         step = 'packages/daemon/internal/core/agentsession'
-        lean = step + '/lean'
-        compared = {f'//{lean}:step_agentsession_fixed_seed_test', f'//{lean}:step_agentsession_test'}
+        lean, tools = step + '/lean', 'packages/daemon/internal/core/lean'
+        compared = {f'//{lean}:{name}' for name in ('modules_test', 'step_agentsession_fixed_seed_test', 'step_agentsession_test')}
         for package, expected in (
-            (step, compared), (lean, compared), (lean + '/leancores', compared), (step + '/leancopy', compared),
-            (step + '/leancopy/leancodec', compared), (step + '/leancopy/leanlink', compared),
+            (step, compared), (lean, compared), (step + '/leancopy', compared), (tools, compared),
+            (tools + '/leancores', compared), (tools + '/leancodec', compared), (tools + '/leanlink', compared),
             (step + '-old', set()), ('packages/daemon/internal/core', set()),
             ('packages/daemon/internal/agentsession/driver', set()),
+        ):
+            with self.subTest(package=package):
+                self.assertEqual(expected, related({package}, {lean: '100644'}, set(), False))
+
+    def test_a_change_of_the_task_graph_selects_its_lean_comparison_and_rejects_its_demotion(self):
+        graph = 'packages/daemon/internal/core/taskgraph'
+        lean = graph + '/lean'
+        for package in (graph, lean):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(graph + '/decide.go')
+        head = self.commit()
+        compared = [f'//{lean}:modules_test', f'//{lean}:step_taskgraph_test']
+        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (graph, lean))
+        rows += ''.join(f'sh_test rule {label}\n' for label in compared)
+        self.comparison(rows)
+        self.assertEqual(sorted(['//:gazelle_test', '//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e', *compared]),
+                         self.select(head, rows).stdout.splitlines())
+        self.results(''.join(row + '\n' for row in rows.splitlines() if f'//{lean}:' in row), path='present')
+        for label in compared:
+            with self.subTest(label=label):
+                result = self.select(head, rows, tags={label: ['manual']}, fails=True)
+                self.assertIn('no longer small and nonmanual: ' + label, result.stderr)
+
+    def test_the_lean_comparison_of_the_task_graph_follows_the_code_it_shares(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        graph = 'packages/daemon/internal/core/taskgraph'
+        step = 'packages/daemon/internal/core/agentsession'
+        lean, tools = graph + '/lean', 'packages/daemon/internal/core/lean'
+        compared = {f'//{lean}:modules_test', f'//{lean}:step_taskgraph_test'}
+        for package, expected in (
+            (graph, compared), (lean, compared), (graph + '/leancopy', compared), (tools, compared),
+            (tools + '/leancores', compared), (tools + '/leancodec', compared), (tools + '/leanlink', compared),
+            (step, set()), (step + '/lean', set()), (graph + '-old', set()), ('packages/daemon/internal/core', set()),
         ):
             with self.subTest(package=package):
                 self.assertEqual(expected, related({package}, {lean: '100644'}, set(), False))
@@ -701,19 +655,17 @@ class RequiredTest(RequiredFixture):
         self.assertEqual(set(), selector['related_targets'](order, definitions, set(), False))
         self.assertTrue(selector['changes_envoy_module'](order))
 
-    def test_a_change_of_a_release_list_selects_the_import_and_biome_checks(self):
+    def test_a_change_of_a_release_list_selects_the_import_check(self):
         order = 'packages/envoy/checks/subject-order'
         for package in ('packages/envoy/checks/dead-code', order, 'docs/site'):
             self.write(package + '/BUILD.bazel')
-        biome = '//scripts:check_biome_tree_rest'
-        self.write('biome_tests', biome + '\n')
         self.base = self.commit()
         self.write('.github/go-release-targets.json')
         head = self.commit()
         check = f'//{order}:subject_order_test'
         rows = f'source file //:BUILD.bazel\nsource file //{order}:BUILD.bazel\nsh_test rule {check}\n'
         self.comparison(rows)
-        self.assertEqual([check, biome], self.select(head, rows).stdout.splitlines())
+        self.assertEqual([check], self.select(head, rows).stdout.splitlines())
 
     def test_a_change_of_dispatchs_document_or_of_the_daemon_selects_the_document_test(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
@@ -771,7 +723,7 @@ class RequiredTest(RequiredFixture):
         self.write('bazel-rules.fixture', json.dumps({
             'reader/one': [['sh_test', 'typecheck', []]],
             'reader/two': [['sh_test', 'typecheck', []], ['sh_test', 'checks/typecheck', []]],
-            'scripts': [['sh_test', 'typecheck_readers_test', []], ['sh_test', 'check_biome_tree_rest', []]]}))
+            'scripts': [['sh_test', 'typecheck_readers_test', []]]}))
         self.base = self.commit()
         lists = {'added': '{"tree/lib": ["//reader/one:typecheck", "//reader/two:typecheck"]}',
                  'slash': '{"tree/lib": ["//reader/one:typecheck", "//reader/two:checks/typecheck"]}',
@@ -785,10 +737,10 @@ class RequiredTest(RequiredFixture):
             self.write('.github/typecheck-readers.json', text)
             heads[name] = self.commit()
         self.comparison('')
-        readers, biome = '//scripts:typecheck_readers_test', '//scripts:check_biome_tree_rest'
-        for name, expected in (('added', ['//reader/one:typecheck', '//reader/two:typecheck', biome, readers]),
-                               ('slash', ['//reader/one:typecheck', '//reader/two:checks/typecheck', biome, readers]),
-                               ('dropped', ['//reader/one:typecheck', biome, readers])):
+        readers = '//scripts:typecheck_readers_test'
+        for name, expected in (('added', ['//reader/one:typecheck', '//reader/two:typecheck', readers]),
+                               ('slash', ['//reader/one:typecheck', '//reader/two:checks/typecheck', readers]),
+                               ('dropped', ['//reader/one:typecheck', readers])):
             with self.subTest(name=name):
                 self.git('checkout', '-q', '--detach', heads[name])
                 self.assertEqual(expected, self.select(heads[name]).stdout.splitlines())
@@ -805,7 +757,7 @@ class RequiredTest(RequiredFixture):
         self.write('pkg/macros.bzl')
         self.write('bazel', QUERY_BAZEL)
         (self.root / 'bazel').chmod(0o755)
-        scripts = [['sh_test', 'typecheck_readers_test', []], ['sh_test', 'check_biome_tree_rest', []]]
+        scripts = [['sh_test', 'typecheck_readers_test', []]]
         other = [['sh_test', 'typecheck', []]]
         self.write('bazel-rules.fixture', json.dumps({'reader/one': [['sh_test', 'typecheck', []]], 'reader/two': other,
                                                    'scripts': scripts}))
@@ -823,11 +775,10 @@ class RequiredTest(RequiredFixture):
             self.write('pkg/macros.bzl', 'changed')
             heads[name] = self.commit()
         self.comparison('')
-        for name, biome in (('kept', []), ('renamed', ['//scripts:check_biome_tree_rest']),
-                            ('added', ['//scripts:check_biome_tree_rest'])):
+        for name in ('kept', 'renamed', 'added'):
             with self.subTest(name=name):
                 self.git('checkout', '-q', '--detach', heads[name])
-                self.assertEqual(['//:gazelle_test', *biome, '//scripts:typecheck_readers_test'],
+                self.assertEqual(['//:gazelle_test', '//scripts:typecheck_readers_test'],
                                  self.select(heads[name]).stdout.splitlines())
         listed = 'Removed or renamed a required test that .github/typecheck-readers.json names'
         for name, refusal in (('demoted', 'Required test is no longer small and nonmanual'), ('removed', listed)):
@@ -872,12 +823,12 @@ class RequiredTest(RequiredFixture):
                 with self.subTest(path=path):
                     self.write(path, '{"packages/one": []}' if path.endswith('readers.json') else 'changed')
                     head = self.commit()
-                    self.assertEqual(selects, 'typecheck_readers_test' in inputs(base, head)[-1])
+                    self.assertEqual(selects, 'typecheck_readers_test' in inputs(base, head)[-2])
                     base = head
             (self.root / '.github/typecheck-readers.json').unlink()
             base = self.commit()
             self.write('packages/one/src/a.ts', 'changed again')
-            self.assertNotIn('typecheck_readers_test', inputs(base, self.commit())[-1])
+            self.assertNotIn('typecheck_readers_test', inputs(base, self.commit())[-2])
 
     def test_a_macro_change_keeps_a_check_that_another_rule_selects_and_the_tested_list_names(self):
         kinds = 'packages/envoy/checks/graph-kinds'
@@ -892,7 +843,7 @@ class RequiredTest(RequiredFixture):
         self.write('bazel-rules.fixture', json.dumps({
             'reader/one': [['sh_test', 'typecheck', []]], kinds: [['sh_test', 'graph-kinds_test', []]],
             'packages/envoy/sub': [['sh_test', 'unit', []]],
-            'scripts': [['sh_test', 'typecheck_readers_test', []], ['sh_test', 'check_biome_tree_rest', []]]}))
+            'scripts': [['sh_test', 'typecheck_readers_test', []]]}))
         self.base = self.commit()
         self.write('pkg/macros.bzl', 'changed')
         self.write('packages/envoy/sub/notes.txt', 'changed')
@@ -949,7 +900,7 @@ class RequiredTest(RequiredFixture):
             self.write(package + '/BUILD.bazel')
         self.write('bazel', QUERY_BAZEL)
         (self.root / 'bazel').chmod(0o755)
-        scripts = [['sh_test', 'typecheck_readers_test', []], ['sh_test', 'check_biome_tree_rest', []]]
+        scripts = [['sh_test', 'typecheck_readers_test', []]]
         rules = {'reader/two': [['sh_test', 'typecheck_e2e', [], 'medium'], ['sh_test', 'held', ['manual']]],
                  'scripts': scripts}
         self.write('bazel-rules.fixture', json.dumps(rules))
@@ -978,8 +929,6 @@ class RequiredTest(RequiredFixture):
     def test_a_file_of_scripts_e2e_selects_the_check_one_package_below_that_reads_it(self):
         self.write('.git/info/exclude', '/base\n/query\n/results\n')
         self.write('scripts/e2e/lib/BUILD.bazel')
-        biome = '//scripts:check_biome_tree_rest'
-        self.write('biome_tests', biome + '\n')
         for name in ('program.ts', 'program.sh', 'testdata/program.ts', 'testdata/program.sh'):
             self.write('scripts/e2e/' + name)
         self.base = self.commit()
@@ -990,14 +939,14 @@ class RequiredTest(RequiredFixture):
         scan = ['//scripts/e2e/lib:bun_test_start_settings_checkout']
         workspace = self.comparison('')
         for name, text, rows, checks in (
-            ('program.ts', 'changed', compiled, ['//scripts/e2e/lib:typecheck', biome]),
-            ('program.ts', None, compiled, ['//scripts/e2e/lib:typecheck', biome]),
-            ('added.ts', 'new', compiled, ['//scripts/e2e/lib:typecheck', biome]),
+            ('program.ts', 'changed', compiled, ['//scripts/e2e/lib:typecheck']),
+            ('program.ts', None, compiled, ['//scripts/e2e/lib:typecheck']),
+            ('added.ts', 'new', compiled, ['//scripts/e2e/lib:typecheck']),
             ('program.sh', 'changed', compiled, scan),
             ('program.sh', None, compiled, scan),
             ('added.sh', 'new', compiled, scan),
             ('testdata/program.sh', 'changed', compiled, scan),
-            ('testdata/program.ts', 'changed', own, [biome]),
+            ('testdata/program.ts', 'changed', own, []),
         ):
             with self.subTest(name=name, text=text):
                 self.git('checkout', '-q', '--detach', self.base)
@@ -1027,6 +976,19 @@ class RequiredTest(RequiredFixture):
         self.assertEqual(['//:gazelle_test', *rendered, f'//{census}:issue_key_census_test',
                           '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
                          self.select(head, rows).stdout.splitlines())
+
+    def test_a_change_of_the_statements_selects_the_tests_that_compare_them(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        dispatch = 'packages/envoy/internal/dispatch'
+        names = {f'//{dispatch}/blockwire:blockwire_test', f'//{dispatch}/graphstore:graphstore_kinds_test',
+                 f'//{dispatch}/store:store_table_classes_test', f'//{dispatch}/store/storetest:storetest_kinds_test',
+                 f'//{dispatch}/toolspec:toolspec_test'}
+        definitions = {label[2:].partition(':')[0]: '100644' for label in names}
+        for package, expected in (
+            ('statements', names), ('statements/kindstest', names), ('statements-old', set()), ('store', set()), ('toolspec', set()),
+        ):
+            with self.subTest(package=package):
+                self.assertEqual(expected, related({f'{dispatch}/{package}'}, definitions, set(), False))
 
     def test_what_the_server_renders_the_documents_from_selects_the_two_tests_that_compare_them(self):
         readers = runpy.run_path(str(SCRIPT))['PATH_READERS']
@@ -1123,6 +1085,87 @@ class RequiredTest(RequiredFixture):
         self.results(f'source file //{scripts}:BUILD.bazel\nsh_test rule {parts[4]}\n', path='present')
         rejected = self.select(heads[0], own + related, tags={parts[4]: ['manual']}, fails=True)
         self.assertIn('no longer small and nonmanual: ' + parts[4], rejected.stderr)
+
+    def test_a_file_that_a_fault_patch_names_selects_the_control_of_that_patch(self):
+        rules, route = 'packages/envoy/internal/copyrules', 'packages/envoy/internal/fanout/route'
+        model = 'packages/envoy/internal/dispatch/legion/fencemodel'
+        for name in ('topic.go', 'line.go', 'unnamed.go', 'mode.sh', 'moved.go'):
+            self.write(f'{rules}/{name}', 'old\n')
+        self.write(rules + '/BUILD.bazel')
+        self.write(route + '/BUILD.bazel', 'control_run_inventory_test(\n    name = "control_run_inventory_test",\n)\n')
+        self.write(model + '/BUILD.bazel')
+        for path, name in ((route + '/faults/compare-every-subject', 'topic.go'), (route + '/faults/uncut_line', 'line.go'),
+                           (model + '/faults/no-epoch', 'topic.go')):
+            self.write(path + '.patch', f'--- a/{rules}/{name}\n+++ b/{rules}/{name}\n@@ -1 +1 @@\n-old\n+new\n')
+        self.write(route + '/faults/only-the-mode.patch',
+                   f'diff --git a/{rules}/mode.sh b/{rules}/mode.sh\nold mode 100644\nnew mode 100755\n')
+        self.write(route + '/faults/only-the-name.patch',
+                   f'diff --git a/{rules}/moved.go b/{rules}/target.go\nsimilarity index 100%\n'
+                   f'rename from {rules}/moved.go\nrename to {rules}/target.go\n')
+        self.base = self.commit()
+        controls = [f'//{route}:control_{name}' for name in ('compare_every_subject', 'uncut_line')]
+        mode, name = (f'//{route}:control_only_the_{part}' for part in ('mode', 'name'))
+        cases = (
+            ('a named file changed', {'topic.go': 'changed\n'}, controls[:1]),
+            ('a named file deleted', {'topic.go': None}, controls[:1]),
+            ('two named files changed', {'topic.go': 'changed\n', 'line.go': 'changed\n'}, controls),
+            ('an unnamed file changed', {'unnamed.go': 'changed\n'}, []),
+            ('the file of a mode change deleted', {'mode.sh': None}, [mode]),
+            ('the file that a patch renames deleted', {'moved.go': None}, [name]),
+            ('the new name of a renamed file added', {'target.go': 'other\n'}, [name]),
+        )
+        own = f'source file //{rules}:BUILD.bazel\ngo_test rule //{rules}:copyrules_test\n'
+        others = f'source file //{route}:BUILD.bazel\ngo_test rule //{route}:route_test\n'
+        rows = others + ''.join(f'go_control_run_test rule {label}\n' for label in (*controls, mode, name))
+        heads = []
+        for _, files, _ in cases:
+            self.git('checkout', '-q', '--detach', self.base)
+            for name, data in files.items():
+                if data is None:
+                    (self.root / rules / name).unlink()
+                else:
+                    self.write(f'{rules}/{name}', data)
+            heads.append(self.commit())
+        workspace = self.comparison(own)
+        for (change, _, expected), head in zip(cases, heads):
+            with self.subTest(change=change):
+                self.git('checkout', '-q', '--detach', head)
+                selected = self.select(head, own + rows * bool(expected)).stdout.splitlines()
+                self.assertEqual(expected, [label for label in selected if label.startswith(f'//{route}:')])
+                self.assertIn(f'//{rules}:copyrules_test', selected)
+                self.assertEqual([], [label for label in selected if label.startswith(f'//{model}:')])
+        self.git('checkout', '-q', '--detach', heads[0])
+        self.results(others, path=workspace / 'present')
+        rejected = self.select(heads[0], own + others, fails=True)
+        self.assertIn('Bazel lists no small nonmanual test at ' + controls[0], rejected.stderr)
+
+    def test_a_patch_whose_files_cannot_be_read(self):
+        package, scripts = 'packages/envoy/internal/copyrules', 'packages/envoy/scripts'
+        fault, mutant = package + '/faults/broken.patch', self.MUTATED + '/testdata/mutants/broken.patch'
+        quoted = f'"a/{package}/\\303\\244.sh" "b/{package}/\\303\\244.sh"'
+        self.write(package + '/topic.go', 'old\n')
+        for path in (package, scripts):
+            self.write(path + '/BUILD.bazel')
+        self.base = self.commit()
+        parts = [f'//{scripts}:airlock_mutants_apply_part_{part}_test' for part in range(1, 3)]
+        own = f'source file //{package}:BUILD.bazel\ngo_test rule //{package}:copyrules_test\n'
+        related = f'source file //{scripts}:BUILD.bazel\n' + ''.join(f'sh_test rule {label}\n' for label in parts)
+        base = self.base
+        for path in (fault, mutant):
+            for data in ('index 1111111..2222222 100644\n', f'diff --git {quoted}\nold mode 100644\nnew mode 100755\n'):
+                with self.subTest(path=path, data=data):
+                    self.git('checkout', '-q', '--detach', base)
+                    self.write(path, data)
+                    self.base = self.commit()
+                    self.write(package + '/topic.go', 'changed\n')
+                    head = self.commit()
+                    workspace = self.comparison(own + related)
+                    selected = self.select(head, own + related, fails=path == fault)
+                    if path == fault:
+                        self.assertIn(f'Cannot read which files these patches change: {fault}', selected.stderr)
+                    else:
+                        self.assertEqual(parts, [label for label in selected.stdout.splitlines() if label in parts])
+                    self.git('worktree', 'remove', '--force', str(workspace))
 
     def test_a_named_file_changes_in_a_tree_without_the_apply_test(self):
         scripts = 'packages/envoy/scripts'
@@ -1333,14 +1376,25 @@ class NativeVetTest(RequiredFixture):
         self.assertIn('scripts/new-module/real.go', result.stderr)
 
     def test_a_root_module_asks_for_the_vets_of_the_go_trees_that_the_tree_holds(self):
+        def rows(*packages):
+            return ''.join(f'source file //{package}:BUILD.bazel\n' for package in packages)
+        programs = ('dispatch/cmd/server', 'internal/shared')
         self.write('go.mod', 'module example.com/root\n')
         (self.root / 'go.work').unlink()
+        for package in programs:
+            self.write(package + '/main.go', 'package main\n')
+            self.write(package + '/BUILD.bazel')
+        without_vets = self.commit()
+        self.write('dispatch/BUILD.bazel')
+        self.write('internal/BUILD.bazel')
         head = self.commit()
-        rows = 'source file //:BUILD.bazel\n'
-        self.comparison(rows)
-        labels = self.select(head, rows).stdout.splitlines()
-        self.assertIn('//packages/envoy:go_vet_linux', labels)
-        self.assertEqual([], [label for label in labels if label.startswith('//dispatch/')])
+        self.comparison(rows(''))
+        labels = self.select(head, rows('', 'dispatch', 'internal', *programs)).stdout.splitlines()
+        self.assertLessEqual({f'//{tree}:go_vet_linux' for tree in ('dispatch', 'internal', 'packages/envoy')}, set(labels))
+        self.assertEqual([], [label for label in labels if label.startswith('//dispatch/internal')])
+        self.git('checkout', '-qf', '--detach', without_vets)
+        refused = self.select(without_vets, rows('', *programs), fails=True)
+        self.assertIn("Go module '' needs vet coverage", refused.stderr)
 
 
 class KeptGraphTest(RequiredFixture):
@@ -1425,6 +1479,17 @@ class KeptGraphTest(RequiredFixture):
         self.assertEqual((['packages', 'packages'], {self.reader, *censuses}),
                          (queries, selected('provider/before.txt')))
 
+    def test_a_change_that_a_distant_test_reads_selects_each_of_its_shards_while_it_is_small(self):
+        topology, bus = '//packages/envoy/internal/topology', '//packages/envoy/envoybus'
+        shards = {f'{topology}:topology_test_shard_{number}' for number in (1, 2)}
+        readers = {**dict.fromkeys(shards, 'small'), f'{topology}:other_test': 'small', f'{bus}:envoybus_test': 'medium'}
+        for content, answered in (('', ['whole']), ('changed', ['packages', 'packages'])):
+            with self.subTest(queries=answered):
+                for package in (topology, bus):
+                    self.write(f'{package[2:]}/BUILD.bazel', content)
+                selected, queries = self.read('before.txt', readers=readers)
+                self.assertEqual((answered, {self.reader, *shards}), (queries, selected('provider/before.txt')))
+
     def test_a_test_of_graph_tests_that_the_base_lacks_is_left_out_of_the_graph(self):
         """Bazel fails a query that names a target or a package that the base lacks. So the graph's query takes the
         tests of GRAPH_TESTS by name from the packages that the base holds: the graph leaves out a test that the base
@@ -1477,6 +1542,8 @@ class ReachedGraphTestsTest(unittest.TestCase):
     medium = '//packages/envoy/internal/dispatch/api/tests/sight:hidden_targets_test'
     small = '//packages/envoy/internal/dispatch/api/tests/sight:no_database_test'
     other = '//packages/envoy/internal/dispatch/api/tests/sight:other_medium_test'
+    topology = 'packages/envoy/internal/topology'
+    distant = f'//{topology}:topology_test_shard_1'
     sight, store = 'packages/envoy/internal/dispatch/api/tests/sight', 'packages/envoy/internal/dispatch/store'
 
     def setUp(self):
@@ -1492,13 +1559,13 @@ class ReachedGraphTestsTest(unittest.TestCase):
         self.base[self.other] = ('medium', [])
 
     def select(self, changed, head_packages, *, head=None, reads_graph=False, reached=(), macros=False, added=(),
-               base=None, base_packages=None):
+               base=None, base_packages=None, broken=''):
         head = self.base if head is None else head
         base = self.base if base is None else base
         old_tree = {package: '100644' for package in (self.packages if base_packages is None else base_packages)}
         new_tree = {package: '100644' for package in head_packages}
-        inputs = (changed, changed & new_tree.keys(), set(), set(), {}, old_tree, new_tree, [], False, False, set(),
-                  (), {('x',)}, set())
+        inputs = (changed, changed & new_tree.keys(), set(), set(), {}, old_tree, new_tree, [], False, False,
+                  (), {('x',)}, set(), [])
         queries = []
 
         def rows(query, cwd=None, **_):
@@ -1517,7 +1584,7 @@ class ReachedGraphTestsTest(unittest.TestCase):
         answers = {
             'changed_inputs': inputs, 'vet_status_pipe': None, 'census_inputs': None, 'census_wanted': False,
             'routes_removed': False, 'mutants_changed': False, 'related_targets': set(), 'path_targets': set(),
-            'reads_dispatch_graph': reads_graph, 'dispatch_graph': ({}, set()), 'broken_dispatch_rows': '',
+            'reads_dispatch_graph': reads_graph, 'dispatch_graph': ({}, set()), 'broken_dispatch_rows': broken,
             'dispatch_readers': set(reached), 'macros_changed': macros, 'go_imports_changed': False,
             'workspace_changed': False, 'comparison_workspace': 'base', 'gazelle_changed': False,
             'vet_native_modules': None, 'build_service': False, 'quarantined': set(), 'check_kept': None,
@@ -1632,8 +1699,60 @@ class ReachedGraphTestsTest(unittest.TestCase):
                 self.select({self.sight}, moved_packages, head=head, base=moved_tree, base_packages=moved_packages,
                             reads_graph=True)
             self.assertIn(f'GRAPH_TESTS names {medium},', str(refusal.exception))
-            web = self.selector['DISPATCH_WEB']
-            self.assertFalse(self.selector['reads_dispatch_graph'](moved_packages, {web: '100644'}, {(web, 'x')}))
+            web, reads = self.selector['DISPATCH_WEB'], self.selector['reads_dispatch_graph']
+            distant = {label[2:].partition(':')[0] for label in self.selector['DISTANT_TESTS']}
+            self.assertFalse(reads(moved_packages | distant, {web: '100644'}, {(web, 'x')}))
+            self.assertTrue(reads(moved_packages, {web: '100644'}, {(web, 'x')}))
+
+    def select_beside_topology(self, changed, head=None, **arguments):
+        """A selection where both trees also hold the package of a distant test and of another one."""
+        packages = self.packages | {self.topology}
+        base = {**self.base, self.distant: ('small', []), f'//{self.topology}:small_test': ('small', [])}
+        return self.select(changed, packages, head=base if head is None else head(base), base=base,
+                           base_packages=packages, reads_graph=True, **arguments)[0]
+
+    def test_a_graph_without_a_row_selects_each_distant_test_that_the_base_holds(self):
+        selected = self.select_beside_topology({self.store}, broken='The graph lacks a row.')
+        self.assertIn(self.distant, selected)
+        self.assertNotIn(f'//{self.topology}:small_test', selected)
+
+    def test_a_change_may_remove_a_test_beside_a_distant_one_but_not_the_distant_one(self):
+        def without(label):
+            return lambda base: {name: value for name, value in base.items() if name != label}
+        other = f'//{self.topology}:small_test'
+        self.assertEqual({self.distant}, self.select_beside_topology({self.topology}, without(other)))
+        with self.assertRaises(SystemExit) as refusal:
+            self.select_beside_topology({self.topology}, without(self.distant))
+        self.assertIn('a label that RELATED_TESTS or DISTANT_TESTS names', str(refusal.exception))
+
+    def test_the_check_of_the_kept_graph_names_each_distant_test_that_the_graph_lacks(self):
+        check, distant = self.selector['check_dispatch_graph'], self.selector['DISTANT_TESTS']
+        held = {label for label in distant if label != self.selector['public_test'](self.distant)}
+        for tests, refused in (({*held, self.distant}, False), (held, True)):
+            with self.subTest(refused=refused), mock.patch.dict(check.__globals__, {
+                    'keep_dispatch_graph': lambda base, tests=tests: ({'tests': sorted(tests)}, set()),
+                    'broken_dispatch_rows': lambda graph, reads: None}):
+                if refused:
+                    with self.assertRaises(SystemExit) as refusal:
+                        check('base')
+                    self.assertIn(f"no small test ['//{self.topology}:topology_test']", str(refusal.exception))
+                else:
+                    check('base')
+
+    def test_the_distant_tests_stay_few(self):
+        """Each costs the required job up to a second on a change that reaches it, and one change can reach them all. To
+        add one to a full list, take one out."""
+        self.assertLessEqual(len(self.selector['DISTANT_TESTS']), 30)
+
+    def test_the_graph_takes_a_distant_test_and_its_shards_by_name(self):
+        query = self.selector['dispatch_graph_query'](
+            {f'{package}/BUILD.bazel'.lstrip('/'): ('100644', '0') for package in ('', self.topology)})
+        names, pool = re.search(r'filter\("([^"]*)", set\(([^)]*)\)\)', query).groups()
+        self.assertEqual(['//:*', f'//{self.topology}:*'], pool.split())
+        for name, taken in (('topology_test', True), ('topology_test_shard_12', True), ('topology_test_shard_0', False),
+                            ('topology_test_webhook', False), ('other_test', False)):
+            with self.subTest(name=name):
+                self.assertEqual(taken, bool(re.search(names, f'//{self.topology}:{name}')))
 
     def test_the_graph_takes_a_test_of_graph_tests_at_dispatch_internal(self):
         moved_sight = self.moved(f'//{self.sight}:x')[2:].partition(':')[0]
