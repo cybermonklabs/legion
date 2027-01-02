@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 
-import { keepFolds, keptFolds, trimKeptFolds, useTrimKeptFolds } from "../writes/kept-folds";
+import { dropFolds, keepFolds, keptFolds } from "../writes/kept-folds";
 import { type AssembledTree, hereOf, type TreeRow, waitsOnReader } from "./assemble";
 import type { BulletItem } from "./TreeBulletMenu";
 import { TREE_WORDS } from "./tree-words";
@@ -122,14 +122,12 @@ export function useTreeFolds({
   opens,
   read,
   reader,
-  shown,
   tree,
 }: {
   readonly issueKey: string;
   readonly opens: () => readonly string[];
-  readonly read: Pick<ConversationTreeRead, "first" | "loading" | "readAt" | "retrying">;
+  readonly read: Pick<ConversationTreeRead, "first" | "loading">;
   readonly reader: string;
-  readonly shown: boolean;
   readonly tree: AssembledTree;
 }): TreeFolds {
   const place = keptFoldsEntry(reader, issueKey);
@@ -144,12 +142,6 @@ export function useTreeFolds({
   }
   if (now !== held) setHeld(now);
   const { folded } = now;
-
-  useTrimKeptFolds(place, (id) => tree.rows.has(id), {
-    readAt: read.readAt,
-    reading: read.retrying,
-    shown,
-  });
 
   const latest = useRef({ folded, tree });
   latest.current = { folded, tree };
@@ -190,7 +182,7 @@ export function useTreeFolds({
   );
 
   const unfoldAll = useCallback(() => {
-    trimKeptFolds(place, () => false);
+    dropFolds(place);
     showFolds([], [...latest.current.folded]);
   }, [place, showFolds]);
 

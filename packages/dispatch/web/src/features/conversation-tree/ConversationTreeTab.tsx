@@ -241,7 +241,6 @@ function ReadersTree({
       }),
     read,
     reader,
-    shown: visible,
     tree,
   });
   const [answering, setAnswering] = useState<string | null>(null);
