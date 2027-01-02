@@ -262,7 +262,10 @@ func issuesTourSteps() []TourStep {
 				request.Path["key"] = issue.Key
 				return request
 			},
-			Missing: issueMissing,
+			Missing: []TourMissing{{
+				Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound,
+				As: func(*testing.T, *RouteTour, string) TourCaller { return alice },
+			}},
 		},
 		{
 			Method: http.MethodPatch, Pattern: "/issues/{key}", Name: "a blocked-by link added", Status: http.StatusOK,
