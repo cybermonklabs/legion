@@ -102,7 +102,10 @@
       ]
     },
     "session_id": {
-      "type": "string"
+      "type": [
+        "null",
+        "string"
+      ]
     },
     "started_at": {
       "format": "date-time",
@@ -136,10 +139,14 @@
         "null",
         "string"
       ]
+    },
+    "withheld": {
+      "type": "boolean"
     }
   },
   "required": [
     "session_id",
+    "withheld",
     "role",
     "title",
     "alive",
