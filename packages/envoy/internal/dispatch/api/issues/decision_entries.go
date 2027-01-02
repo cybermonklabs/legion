@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -111,9 +112,9 @@ func decisionEntriesRead() string {
 
 var decisionEntriesOnSpec = `
 	where exists (
-		select 1 from text_links l
-		where l.from_kind = 'artifact' and l.from_id = doc.id
-		  and l.block_id = case when m.kind = '` + graphstore.KindAsk + `' then q.block_id else substr(m.id, length(doc.ref_key) + 2) end
+		select 1 from ` + store.RowByKeys(`text_links`, `l`, store.Key{Column: `from_id`, Value: `doc.id`},
+	store.Key{Column: `block_id`, Value: `case when m.kind = '` + graphstore.KindAsk + `' then q.block_id else substr(m.id, length(doc.ref_key) + 2) end`}) + `
+		where l.from_kind = 'artifact'
 		  and case m.kind when '` + graphstore.KindAsk + `' then not ` + refs.DecidesNow(`doc.ref_key || '#' || l.block_id`) + ` else m.state <> '` + graphstore.StateGone + `' end
 		  and l.kind = '` + graphstore.TupleShaped + `' and l.to_kind = '` + refs.BlockNodeKind + `' and split_part(l.to_id, '#', 1) = $5
 	)`

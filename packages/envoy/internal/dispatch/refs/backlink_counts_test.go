@@ -811,6 +811,13 @@ func TestTheTiesAreTheEdgesThatNoTextStates(t *testing.T) {
 		order by target.asserted desc`, slices.Compact(stated)); err != nil {
 		t.Fatalf("state a fact of each kind out of each node: %v", err)
 	}
+	if _, err := pool.Exec(ctx, `
+		insert into block_refs (artifact_id, block_id, from_node, node_kind, node_address, to_kind, to_id, kind, created_version)
+		select document.id, split_part(node.id, '#', 2), node.id, node.kind, node.id, 'issue', 'CORE-2', '`+graphstore.TupleDecidedBy+`', 1
+		from graph_nodes node join artifacts document on document.ref_key = split_part(node.id, '#', 1)
+		where node.kind = '`+BlockNodeKind+`'`); err != nil {
+		t.Fatalf("write the row that graph_edges answers a decision's person with: %v", err)
+	}
 	ofTexts := slices.DeleteFunc(slices.Clone(pmdoc.LinkKinds()), func(kind string) bool { return kind == graphstore.TupleDecidedBy })
 	rows, err := pool.Query(ctx, `
 		with edges as (

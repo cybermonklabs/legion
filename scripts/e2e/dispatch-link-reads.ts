@@ -336,7 +336,7 @@ const keepPlans = (read: string, item: string, old: unknown, now: unknown, exces
   mkdirSync(join(state, "plans"), { recursive: true });
   writeFileSync(
     join(state, "plans", `${read.replace(/[^a-z0-9]+/gi, "-")}.json`),
-    JSON.stringify({ read, item, before: old, after: now }),
+    JSON.stringify({ read, item, before: old, after: now })
   );
 };
 

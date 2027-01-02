@@ -143,7 +143,7 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 				w.truncateAndCopy("text_links", "to_id <> "+store.QuoteLiteral(w.ids.other))
 			})
 			w.change(keptChecks{noStorageCheck: true, noPendingCheck: true}, func() {
-				w.write(`truncate messages cascade`)
+				w.write(`truncate ask_blocks cascade`)
 			})
 		}},
 		{"the database's backends ended after a write no worker counted", func(w *keptWorld) {
@@ -224,7 +224,7 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 			w.settle()
 			w.change(pending, func() {
 				w.write(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-					values ('block', 'KEPT/doc#b5', 'paragraph', 'project', 'live', '{}', now(), '{}', 0)`)
+					values ('block', 'KEPT/doc#b5', 'paragraph', 'project', 'gone', '{}', now(), '{}', 0)`)
 			})
 			w.change(pending, func() { w.replica(`delete from graph_nodes where kind = 'block' and id = 'KEPT/doc#b5'`) })
 			w.change(pending, func() {

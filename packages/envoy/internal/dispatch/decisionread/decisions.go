@@ -299,7 +299,7 @@ func readLinks(ctx context.Context, q store.Queryer, who model.Actor, held map[i
 		from unnest($1::int[], $2::uuid[], $3::text[]) as w (n, artifact_id, block_id)
 		join text_links s on s.from_kind = 'artifact' and s.from_id = w.artifact_id and s.block_id = w.block_id
 			and s.kind = '`+graphstore.TupleShaped+`' and s.to_kind = '`+refs.BlockNodeKind+`'
-		left join artifacts doc on doc.ref_key = split_part(s.to_id, '#', 1)
+		left join lateral (select doc.* from `+store.RowByKey("artifacts", "doc", "ref_key", "split_part(s.to_id, '#', 1)")+`) doc on true
 		left join document_blocks target on target.node_kind = '`+refs.BlockNodeKind+`' and target.node_address = s.to_id
 		left join artifact_versions target_version on target_version.artifact_id = target.artifact_id
 			and target_version.number = target.changed_version
