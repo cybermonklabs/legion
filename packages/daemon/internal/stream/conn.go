@@ -498,9 +498,6 @@ func (c *Conn) replyEnded(frame shimwire.Frame, id, deliveryID string, answer <-
 
 func (c *Conn) endWait(frame shimwire.Frame, id, deliveryID string, answer <-chan shimwire.Frame, cause error, closedWins bool) (shimwire.Frame, error) {
 	c.mu.Lock()
-	if closedWins && c.closed {
-		cause = fmt.Errorf("%w before it was answered", ErrClosed)
-	}
 	_, waiting := c.pending[id]
 	if waiting {
 		delete(c.pending, id)
