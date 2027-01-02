@@ -1,11 +1,11 @@
 package model
 
 import (
-	wiredoc "github.com/sjawhar/envoy/dispatchwire/documents"
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	wiredoc "github.com/sjawhar/envoy/dispatchwire/documents"
 )
 
 // ArtifactRoleVerification and ArtifactRolePlan are the parts Artifact.Role names that this build

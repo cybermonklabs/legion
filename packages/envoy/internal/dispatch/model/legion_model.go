@@ -1,10 +1,10 @@
 package model
 
 import (
-	wirelegion "github.com/sjawhar/envoy/dispatchwire/legion"
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
+	wirelegion "github.com/sjawhar/envoy/dispatchwire/legion"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
