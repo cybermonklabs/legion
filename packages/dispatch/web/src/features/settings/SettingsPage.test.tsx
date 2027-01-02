@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { CredentialPendingResponse } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -12,8 +13,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import { stubUnrelatedQueries } from "../../__tests__/settings-page-queries";
 import { api } from "../../api/client";
-import type { CredentialPendingResponse } from "../../api/types";
-import { thePageLeftItThere } from "../doc/readers-place";
+import { thePageLeftItThere } from "../../lib/readers-place";
 import { ADD_SOURCE_PATH } from "../issue/IssueComponentsLine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";
@@ -370,26 +370,30 @@ test("the Members pager keeps focus while loading an unread page", async () => {
   }
 });
 
-test("a Members pager whose page could not be read again says so on both its steps until Retry reads it", async () => {
+test("a Members pager whose page could not be read again says so on both its steps, offers no Retry while Dispatch refuses, and Retry reads it", async () => {
   const user = userEvent.setup();
   const unrelated = stubUnrelatedQueries(true);
   const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
   let member = { email: "first@example.com", member_kind: "full" };
-  let broken = false;
+  let broken: 400 | 503 | undefined;
   answerRequests(
     http.get("/api/v2/members", () =>
-      broken
-        ? Response.json({ code: "INVALID", error: "the members are out of reach" }, { status: 400 })
+      broken !== undefined
+        ? Response.json(
+            { code: "UNAVAILABLE", error: "the members are out of reach" },
+            { status: broken }
+          )
         : Response.json({ items: [member], total: 101, offset: 0, limit: 100 })
     ),
     http.put("/api/v2/members/:email", () => {
-      broken = true;
+      broken = 400;
       member = { ...member, member_kind: "restricted" };
       return Response.json(member);
     })
   );
   try {
-    renderPage();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPage(queryClient);
     const kind = await screen.findByRole("combobox", { name: `Member kind for ${member.email}` });
     await pickIn(user, () => kind, "Limited member");
     const words = "the members are out of reach";
@@ -403,8 +407,12 @@ test("a Members pager whose page could not be read again says so on both its ste
       expect(step).toHaveAccessibleDescription(words);
     }
 
-    broken = false;
-    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    broken = 503;
+    await act(() => queryClient.refetchQueries({ queryKey: ["members"] }));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    broken = undefined;
+    await user.click(retry);
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
     expect(steps[0]).toHaveAccessibleDescription("This is the first page.");
     expect(steps[1]).not.toHaveAttribute("aria-disabled");

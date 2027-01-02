@@ -1,8 +1,8 @@
+import { Sign } from "../ui/Sign";
 import { Tooltip } from "../ui/Tooltip";
 import { useTooltipsOn } from "../ui/TooltipsOff";
 import { Link } from "./Link";
 import { PersonAvatar, personName } from "./PersonAvatar";
-import { Sign } from "./Sign";
 import { Status } from "./Status";
 import type { PersonValue, StatusValue } from "./types";
 

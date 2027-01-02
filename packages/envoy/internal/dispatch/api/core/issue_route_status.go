@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type RouteRoster struct {
@@ -31,14 +33,15 @@ type RouteRoster struct {
 	Holders    map[string]string `json:"-" dispatch:"private"`
 	newest     []string
 	byID       []string
-	hidden     map[string]bool
+	sight      *rosterSight
+	settled    bool
 	Err        error `json:"-" dispatch:"private"`
 	sent       time.Time
 }
 
 // SessionIDsIn answers the ids of every listed session in order, in a slice of the caller's own: every
 // read until the next fetch shares the roster.
-func (r RouteRoster) SessionIDsIn(order QuerySort) []string {
+func (r RouteRoster) SessionIDsIn(order routing.QuerySort) []string {
 	ids, reversed := r.newest, !order.Descending
 	if order.Field == "session_id" {
 		ids, reversed = r.byID, order.Descending
@@ -59,6 +62,11 @@ func (r RouteRoster) SessionsOf(ids []string) []envoy.Session {
 		}
 	}
 	return sessions
+}
+
+func (r RouteRoster) Lists(sessionID string) bool {
+	_, held := r.entries[sessionID]
+	return held
 }
 
 func (r RouteRoster) state(sessionID string) string {
@@ -120,9 +128,10 @@ type rosterStorage struct {
 type storedRosterRead func(context.Context) (roster RouteRoster, left time.Duration, now, sent time.Time, err error)
 
 // ReadRouteRoster returns the listener's answer once Dispatch has stored it. Every read that need
-// not wait for that storage uses ReadRouteRosterOnArrival. Both mark the sessions that the caller
-// whom ctx names may not see, which Reach and ClaimLiveness then hide; Sessions still holds every
-// one.
+// not wait for that storage uses ReadRouteRosterOnArrival. For a caller who does not see every
+// agent, Reach and ClaimLiveness hide each one until SeeAgentsOf or SeeEveryAgent has read which
+// the caller sees, and a route to a role whose project the caller does not see has no holder
+// (access.ReadsDelivery); Sessions and Holders still hold every one.
 func (s *Server) ReadRouteRoster(ctx context.Context) (RouteRoster, error) {
 	return s.sendRouteRoster(ctx).Finish(ctx, s, true)
 }
@@ -257,7 +266,7 @@ func (s *Server) startRouteRosterFetch(now, ahead time.Time) *rosterFetch {
 		ahead:         ahead,
 		answered:      make(chan struct{}),
 	}
-	if s.GoReadWorker(func() { s.fetchRouteRoster(s.Lifetime, fetch, now) }) {
+	if s.GoReadWorker(s.Lifetime, func() { s.fetchRouteRoster(store.WithSystemWork(s.Lifetime), fetch, now) }) {
 		s.Rosters.fetch = fetch
 		return fetch
 	}
@@ -268,8 +277,13 @@ func (s *Server) startRouteRosterFetch(now, ahead time.Time) *rosterFetch {
 	return fetch
 }
 
-func (s *Server) RouteRosterOrUnknown(ctx context.Context) RouteRoster {
+// RouteRosterOrUnknown returns the listener's answer for an answer that shows those routes and claims (SeeAgentsOf),
+// and one that knows of no agent where it could not be read.
+func (s *Server) RouteRosterOrUnknown(ctx context.Context, shown []RouteAndClaim) RouteRoster {
 	roster, err := s.ReadRouteRosterOnArrival(ctx)
+	if err == nil {
+		roster, err = s.SeeAgentsOf(ctx, roster, shown)
+	}
 	return RouteRosterOrUnknown(ctx, roster, err)
 }
 
@@ -322,9 +336,10 @@ func (s *Server) QueueRouteRoster(b *pgx.Batch) *QueuedRouteRoster {
 	if s.Deps.Envoy == nil {
 		return nil
 	}
-	if s.Deps.TestHooks.skipsStoredRoster() {
-		return &QueuedRouteRoster{}
-	}
+	return s.Deps.TestHooks.aroundRosterQueue(s.queueStoredRoster)(b)
+}
+
+func (s *Server) queueStoredRoster(b *pgx.Batch) *QueuedRouteRoster {
 	built, known := s.Rosters.storedBasis()
 	read := &QueuedRouteRoster{known: built.sent, asked: s.Clock().Now()}
 	b.Queue(RouteRosterQuery, known).QueryRow(func(row pgx.Row) error {
@@ -343,25 +358,7 @@ func (read *QueuedRouteRoster) Finish(ctx context.Context, s *Server, awaitStora
 	if err != nil {
 		return RouteRoster{}, err
 	}
-	return s.hideUnseenSessions(ctx, roster)
-}
-
-func (s *Server) hideUnseenSessions(ctx context.Context, roster RouteRoster) (RouteRoster, error) {
-	viewer, held := ViewerFrom(ctx)
-	if !held || access.SeesEveryRow(viewer) || len(roster.Sessions) == 0 {
-		return roster, nil
-	}
-	seen, err := s.ProjectVisibleSessions(ctx, s.Database(), roster.byID, viewer)
-	if err != nil {
-		return RouteRoster{}, err
-	}
-	roster.hidden = make(map[string]bool, len(roster.byID)-len(seen))
-	for _, id := range roster.byID {
-		if !seen[id] {
-			roster.hidden[id] = true
-		}
-	}
-	return roster, nil
+	return roster.readBy(ctx), nil
 }
 
 func (read *QueuedRouteRoster) whole(ctx context.Context, s *Server, awaitStorage bool) (RouteRoster, error) {
@@ -375,9 +372,10 @@ func (read *QueuedRouteRoster) whole(ctx context.Context, s *Server, awaitStorag
 	}
 	started := time.Now()
 	defer func() { wait += time.Since(started) }()
-	if s.Deps.TestHooks.skipsStoredRoster() {
-		return s.ListRouteRoster(ctx), nil
-	}
+	return s.Deps.TestHooks.aroundStoredRoster(read.stored)(ctx, s, awaitStorage)
+}
+
+func (read *QueuedRouteRoster) stored(ctx context.Context, s *Server, awaitStorage bool) (RouteRoster, error) {
 	if awaitStorage || read.left > 0 {
 		return s.finishRouteRoster(ctx, s.storedRouteRoster, read.roster, read.left, read.now, read.sent)
 	}
@@ -669,18 +667,8 @@ func (r RouteRoster) Reach(route *string) model.IssueRouteReach {
 			RouteStatus: new(model.RouteUnknown), RouteStatusReason: new(r.Reason),
 		}
 	}
-	parsed, err := model.ParseRoute(*route)
-	if err != nil {
-		return model.IssueRouteReach{RouteStatus: new(model.RouteNoHolder)}
-	}
-	holder := ""
-	switch parsed.Kind {
-	case "role":
-		holder = r.Holders[parsed.ID]
-	case "session":
-		holder = parsed.ID
-	}
-	if r.hidden[holder] {
+	holder := r.holderOf(*route)
+	if r.hides(holder) {
 		return model.IssueRouteReach{RouteStatus: new(model.RouteNoHolder)}
 	}
 	switch r.state(holder) {
@@ -692,6 +680,24 @@ func (r RouteRoster) Reach(route *string) model.IssueRouteReach {
 		}
 	}
 	return model.IssueRouteReach{RouteStatus: new(model.RouteNoHolder)}
+}
+
+func (r RouteRoster) holderOf(route string) string {
+	parsed, err := model.ParseRoute(route)
+	if err != nil {
+		return ""
+	}
+	switch parsed.Kind {
+	case "role":
+		holder := r.Holders[parsed.ID]
+		if r.sight != nil && !access.ReadsDelivery(r.sight.viewer, "role:"+parsed.ID, holder) {
+			return ""
+		}
+		return holder
+	case "session":
+		return parsed.ID
+	}
+	return ""
 }
 
 func (r RouteRoster) ClaimLiveness(claim *model.IssueClaim, now time.Time) model.IssueClaimLiveness {
@@ -707,7 +713,7 @@ func (r RouteRoster) ClaimLiveness(claim *model.IssueClaim, now time.Time) model
 		lastSeen = r.Sessions[index].LastSeen
 	}
 	judged := JudgeClaim(held, lastSeen, now)
-	if r.hidden[claim.Actor.ID] {
+	if r.hides(claim.Actor.ID) {
 		if !judged.Takeable {
 			return model.IssueClaimLiveness{HolderState: new(model.ClaimHolderUnknown)}
 		}

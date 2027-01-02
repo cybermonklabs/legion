@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A migration run cancels a `VACUUM` of the HNSW freeze pass that holds a lock the run waits for, as it
+  cancels a background index build, so a release no longer fails behind one. The pass logs that heap with
+  the outcome `gave_way`, and its next hourly pass takes a heap that is still due again. During a
+  `VACUUM` the pass's session is named `dispatch-index-build` in `pg_stat_activity`. The migration's log line now reads
+  `pgmigrate: cancelled a background index build or vacuum that blocked the migration, which gives way
+  to it`.
+time: 2027-01-01T19:37:52Z
+custom:
+    Issue: INFRA-7302

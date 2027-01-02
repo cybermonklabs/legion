@@ -94,7 +94,7 @@ func (r gateRig) counted(err error) (gateRig, *countedEvidence, *logtest.Buffer)
 
 func (r gateRig) gateCheckAt(t *testing.T, head, blockID string) displaymodel.CheckBlock {
 	t.Helper()
-	body, _, err := api.ServerReadIssueChecksForTest(api.GateReaderSForTest(r.gate), t.Context(), r.issue, head, false, apidelivery.NewCIGateForTest(r.repo, 70), nil)
+	body, _, err := api.ServerReadIssueChecksForTest(api.GateReaderSForTest(r.gate), t.Context(), r.issue, head, apidelivery.NewCIGateForTest(r.repo, 70))
 	if err != nil {
 		t.Fatalf("the gate's read of %s at %s: %v", r.issue, head, err)
 	}
@@ -332,7 +332,7 @@ func TestTheGateAnswersALaterFailedReadWithAnErrorAlone(t *testing.T) {
 
 // TestTheGateAnswersAFailedReadOfTheStoredHeadsWithAnErrorAlone: the gate places the checks of
 // the asked pull request from its stored head among the issue's attributed heads (storedGateHead).
-// A failed read of those heads (GateReader.faults) answers that error and nothing else, as the
+// A failed read of those heads (gateReaderTestHooks.faults) answers that error and nothing else, as the
 // failed carry of the owner's acceptance does (TestTheGateAnswersALaterFailedReadWithAnErrorAlone).
 func TestTheGateAnswersAFailedReadOfTheStoredHeadsWithAnErrorAlone(t *testing.T) {
 	t.Parallel()
@@ -350,7 +350,7 @@ func TestTheGateAnswersAFailedReadOfTheStoredHeadsWithAnErrorAlone(t *testing.T)
 
 // TestTheGateReadsFormerHeadsOnlyForAWaiver: the gate reads the pull request's former heads
 // (pullHeadsOf) only where it would waive a check (NoBranchNoResult). With that read failed
-// (GateReader.faults), a read where k1 passes at the head still answers with nothing failing, and
+// (gateReaderTestHooks.faults), a read where k1 passes at the head still answers with nothing failing, and
 // a read where k1 has no result at the head answers the planted error and nothing else, so the bot
 // waives nothing.
 func TestTheGateReadsFormerHeadsOnlyForAWaiver(t *testing.T) {

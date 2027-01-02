@@ -65,7 +65,7 @@ func SearchWordsListed(t *testing.T, database *store.Store, project string) bool
 
 func SearchCoverageResponse(t *testing.T, handler http.Handler) model.SearchCoverage {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/search/coverage", nil, "alice")
+	response := DispatchRequest(t, handler, http.MethodGet, "/api/v2/search-coverage", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("search coverage: status=%d body=%s", response.Code, response.Body.String())
 	}

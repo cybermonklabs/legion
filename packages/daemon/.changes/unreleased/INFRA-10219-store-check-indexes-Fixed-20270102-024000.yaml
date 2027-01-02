@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `legion-store-check` accepts the indexes of `claims` that the daemon builds while it serves,
+  `claims_architect` and `claims_release_stopped`. No migration makes them, so before this change the
+  check ended with exit 2 on the store of each daemon that had built one. It accepts such an index
+  only with exactly the daemon's definition: another index under the same name still ends the check.
+time: 2027-01-02T02:40:00Z
+custom:
+  Issue: INFRA-10219

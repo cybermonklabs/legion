@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,11 +17,8 @@ import (
 	"github.com/pmezard/go-difflib/difflib"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -43,22 +41,6 @@ var subcommands = []subcommand{
 	{name: "ci-purge", writesLines: true, run: ciPurge},
 	{name: "ci-backfill", writesLines: true, run: ciBackfill},
 	{name: "ci-lane", writesLines: true, run: ciLane},
-	{name: "backfill-block-ids", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
-		origins, err := rebuildRefsOrigins(env, loadServerURL(env))
-		if err != nil {
-			fmt.Fprintf(stdout, "backfill-block-ids: %v\n", err)
-			return 1
-		}
-		return backfillBlockIDs(ctx, env.get("DATABASE_URL"), specRootsSetting(env), origins, stdout)
-	}},
-	{name: "backfill-anchor-blocks", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
-		origins, err := rebuildRefsOrigins(env, loadServerURL(env))
-		if err != nil {
-			fmt.Fprintf(stdout, "backfill-anchor-blocks: %v\n", err)
-			return 1
-		}
-		return backfillAnchorBlocks(ctx, env.get("DATABASE_URL"), specRootsSetting(env), origins, stdout)
-	}},
 	{name: "backfill-graph-store", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		return backfillGraphStore(ctx, env.get("DATABASE_URL"), stdout)
 	}},
@@ -72,13 +54,10 @@ var subcommands = []subcommand{
 		return rebuildRefs(ctx, env.get("DATABASE_URL"), serverURL, origins, stdout)
 	}},
 	{name: "redeliver-webhooks", writesLines: true, run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
-		return redeliverWebhooks(ctx, args, env, stdout, nil)
+		return redeliverWebhooks(ctx, args, env, stdout, slog.Default())
 	}},
 	{name: "census", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return census(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
-	}},
-	{name: "graph-copies", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return graphCopies(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "versions", run: func(ctx context.Context, _ []string, env settingValues, stdout, stderr io.Writer) int {
 		return versions(ctx, env.get("DATABASE_URL"), stdout, stderr)
@@ -88,12 +67,6 @@ var subcommands = []subcommand{
 	}},
 	{name: "lens-kind-add", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return lensKindAdd(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
-	}},
-	{name: "premortem-convert", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return premortemConvert(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
-	}},
-	{name: "refill-issue-list-times", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
-		return refillIssueListTimes(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
 	{name: "stored-order", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return storedOrder(ctx, args, env.get("DATABASE_URL"), stdout)
@@ -108,13 +81,16 @@ var subcommands = []subcommand{
 		return deployPointerCommand(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "project-owner", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return giveProject(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+		return giveProject(ctx, args, env, stdout, stderr)
 	}},
 	{name: "key-fill", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return keyFill(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "recount-search-words", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return recountSearchWords(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
+	{name: "end-search-index-step", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return endSearchIndexStep(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "row-security", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return rowSecurity(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
@@ -213,12 +189,18 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 	version := flags.Int("version", 0, "the version of the API whose public document alone to write or check: 1 or 2; every document of this build where it is left out")
 	out := flags.String("out", "", "write the --version document to this path instead of its entries (- for stdout); with --check, compare this file")
 	check := flags.Bool("check", false, "compare committed entries with a fresh render, write nothing, and exit 1 on a difference")
+	against := flags.String("against", "", "compare the document in this file, the base's, with the head's in the file named after it, or with a fresh render of the same version; write nothing, exit 1 on a difference and 2 where they cannot be compared")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
 	switch {
+	case *against != "" && (*version != 0 || *out != "" || *check || flags.NArg() > 1):
+		fmt.Fprintln(stderr, "openapi: --against takes the base document and at most the head document, and no other flag")
+		return 2
+	case *against != "":
+		return compareOpenAPIDocuments(*against, flags.Args(), stdout, stderr)
 	case flags.NArg() > 0:
-		fmt.Fprintf(stderr, "openapi: unexpected argument %q; the flags are --version, --out and --check\n", flags.Arg(0))
+		fmt.Fprintf(stderr, "openapi: unexpected argument %q; the flags are --version, --out, --check and --against\n", flags.Arg(0))
 		return 2
 	case *version != 0 && *version != 1 && *version != 2:
 		fmt.Fprintf(stderr, "openapi: --version %d: the API's versions are 1 and 2\n", *version)
@@ -227,7 +209,7 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "openapi: --out names one file: name the version of its document with --version 1 or 2")
 		return 2
 	}
-	files, err := api.RenderOpenAPI()
+	files, err := app.RenderOpenAPI()
 	if err != nil {
 		fmt.Fprintf(stderr, "openapi: %v\n", err)
 		return 1
@@ -361,42 +343,18 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 	return database, true
 }
 
-func gatedDocumentService(database *store.Store, specRoots string, origins text.Origins, label string, out io.Writer) (*docs.Service, bool) {
-	service := docs.New(docs.Deps{Store: database, Rooms: roombus.Unreachable(), Events: events.NewBroker(), Origins: origins})
-	if _, err := documents.NewSpecForm(specRoots, origins, service); err != nil {
-		fmt.Fprintf(out, "%s: %v\n", label, err)
-		_ = service.Shutdown(context.Background())
-		return nil, false
-	}
-	return service, true
+const recipientsAtCommitSetting = "DISPATCH_RECIPIENTS_AT_COMMIT"
+
+func recipientsByLookup(env settingValues) (bool, error) {
+	return fillOff(env, recipientsAtCommitSetting)
 }
 
-func backfillBlockIDs(ctx context.Context, databaseURL, specRoots string, origins text.Origins, out io.Writer) int {
-	database, ok := openMigrated(ctx, "backfill-block-ids", databaseURL, out)
-	if !ok {
-		return 1
-	}
-	defer database.Pool.Close()
-	service, ok := gatedDocumentService(database, specRoots, origins, "backfill-block-ids", out)
-	if !ok {
-		return 1
-	}
-	defer service.Shutdown(context.Background())
-	reports, err := service.BackfillBlockIDs(ctx)
+func commandBroker(env settingValues) (*events.Broker, error) {
+	byLookup, err := recipientsByLookup(env)
 	if err != nil {
-		fmt.Fprintf(out, "backfill-block-ids: %v\n", err)
-		return 1
+		return nil, err
 	}
-	if len(reports) == 0 {
-		fmt.Fprintln(out, "backfill-block-ids: documents=0")
-	}
-	exitCode := 0
-	for _, report := range reports {
-		if !writeBlockIDBackfillReport(out, report) {
-			exitCode = 1
-		}
-	}
-	return exitCode
+	return newBroker(byLookup), nil
 }
 
 func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) int {
@@ -415,37 +373,6 @@ func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) 
 			return 1
 		}
 	}
-	return 0
-}
-
-func backfillAnchorBlocks(ctx context.Context, databaseURL, specRoots string, origins text.Origins, out io.Writer) int {
-	database, ok := openMigrated(ctx, "backfill-anchor-blocks", databaseURL, out)
-	if !ok {
-		return 1
-	}
-	defer database.Pool.Close()
-	service, ok := gatedDocumentService(database, specRoots, origins, "backfill-anchor-blocks", out)
-	if !ok {
-		return 1
-	}
-	defer service.Shutdown(context.Background())
-	reports, err := service.BackfillBlockIDs(ctx)
-	if err != nil {
-		fmt.Fprintf(out, "backfill-anchor-blocks: stamp document blocks: %v\n", err)
-		return 1
-	}
-	for _, report := range reports {
-		if report.Err != nil {
-			fmt.Fprintf(out, "backfill-anchor-blocks: stamp document %s: %v\n", report.ArtifactID, report.Err)
-			return 1
-		}
-	}
-	result, err := service.BackfillAnchorBlocks(ctx)
-	if err != nil {
-		fmt.Fprintf(out, "backfill-anchor-blocks: %v\n", err)
-		return 1
-	}
-	writeAnchorBlockBackfillReport(out, result)
 	return 0
 }
 
@@ -582,24 +509,6 @@ func rebuildRefs(ctx context.Context, databaseURL, serverURL string, origins tex
 }
 
 func writeRebuildRefsReport(out io.Writer, report refs.Rebuild) {
-	fmt.Fprintf(out, "rebuild-refs: documents=%d asks=%d comments=%d messages=%d orphans=%d edges=%d blocks_owed=%d items_owed=%d\n",
-		report.Documents, report.Asks, report.Comments, report.Messages, report.Orphans, report.Edges, report.BlocksOwed, report.ItemsOwed)
-}
-
-func writeAnchorBlockBackfillReport(out io.Writer, result docs.AnchorBlockBackfill) {
-	fmt.Fprintf(out, "backfill-anchor-blocks: comments=%d skipped=%d\n", result.Comments, result.Skipped)
-}
-
-func writeBlockIDBackfillReport(out io.Writer, report docs.BlockIDBackfill) bool {
-	switch {
-	case report.Err != nil:
-		fmt.Fprintf(out, "%s error (%v)\n", report.ArtifactID, report.Err)
-		return false
-	case report.Skipped != "":
-		fmt.Fprintf(out, "%s skipped (%s)\n", report.ArtifactID, report.Skipped)
-		return true
-	default:
-		fmt.Fprintf(out, "%s stamped=%d\n", report.ArtifactID, report.Stamped)
-		return true
-	}
+	fmt.Fprintf(out, "rebuild-refs: documents=%d asks=%d comments=%d orphans=%d edges=%d blocks_owed=%d items_owed=%d\n",
+		report.Documents, report.Asks, report.Comments, report.Orphans, report.Edges, report.BlocksOwed, report.ItemsOwed)
 }

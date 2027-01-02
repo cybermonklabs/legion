@@ -1,11 +1,10 @@
-import { Icon } from "@legion/design/ui";
+import { Chip, Icon } from "@legion/design/ui";
 import type { Column } from "@tanstack/react-table";
 import type { ReactElement } from "react";
 import { Link } from "react-router-dom";
 
 import { focusVisibleRing, linkHoverText, linkText } from "../theme/shell-classes";
-import { Chip } from "./Chip";
-import { type ControlSize, glyphTarget } from "./control-names";
+import { CONTROL, type ControlSize, glyphTarget } from "./control-names";
 
 export interface FilterChipLink {
   readonly label: string;
@@ -28,15 +27,15 @@ export function filterChips(
     const chip = (
       <Chip
         aria-label={`Remove ${label} filter`}
+        data-control={CONTROL.chip}
         key={key ?? label}
+        label={text ?? label}
         onClick={remove}
         removable
         selected
         size={size}
         title={text ?? label}
-      >
-        {text ?? label}
-      </Chip>
+      />
     );
     if (link === undefined) return chip;
     return (

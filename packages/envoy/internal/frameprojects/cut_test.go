@@ -60,11 +60,11 @@ func TestOnlyADispatchEventLosesTheListenersFields(t *testing.T) {
 	} {
 		whole := issueEvent(event.kind, `"issue_key":"ACME-1",`, event.stored)
 		want := stored(t, lane, "dispatch", issueEvent(event.kind, `"issue_key":"ACME-1",`, event.shown))
-		if shown, err := WithoutListenerFields(stored(t, lane, "dispatch", whole)); err != nil || !bytes.Equal(shown, want) {
+		if shown, _, err := WithoutListenerFields(stored(t, lane, "dispatch", whole)); err != nil || !bytes.Equal(shown, want) {
 			t.Errorf("a %s is shown as %s, %v, want %s", event.kind, shown, err, want)
 		}
 		quoted := stored(t, lane, "agent", whole)
-		if shown, err := WithoutListenerFields(quoted); err != nil || !bytes.Equal(shown, quoted) {
+		if shown, _, err := WithoutListenerFields(quoted); err != nil || !bytes.Equal(shown, quoted) {
 			t.Errorf("an agent's message that quotes a %s is shown as %s, %v, want the text itself", event.kind, shown, err)
 		}
 	}
@@ -92,10 +92,10 @@ func TestNoReaderIsShownWhichProjectsProtectAnEvent(t *testing.T) {
 			if unread != nil {
 				want = nil
 			}
-			if shown, err := WithoutListenerFields(of("dispatch", member)); !errors.Is(err, unread) || !bytes.Equal(shown, want) {
+			if shown, _, err := WithoutListenerFields(of("dispatch", member)); !errors.Is(err, unread) || !bytes.Equal(shown, want) {
 				t.Errorf("%s with the list %s is shown as %s, %v, want %s, %v", form.name, list, shown, err, want, unread)
 			}
-			if shown, err := WithoutListenerFields(of("agent", member)); err != nil || !bytes.Equal(shown, of("agent", member)) {
+			if shown, _, err := WithoutListenerFields(of("agent", member)); err != nil || !bytes.Equal(shown, of("agent", member)) {
 				t.Errorf("an agent's message that quotes %s with the list %s is shown as %s, %v, want the text itself", form.name, list, shown, err)
 			}
 		}
@@ -128,10 +128,10 @@ func TestNoShapeOfAFieldStopsTheCutOrTakesAServersFieldThrough(t *testing.T) {
 				if member == "result_sources" {
 					data = stored(t, lane, "dispatch", issueEvent(kind, `"id":7,"issue_key":"ACME-1",`, `{"`+member+`":`+shape+`}`))
 				}
-				whole, wholeErr := WithoutListenerFields(data)
+				whole, _, wholeErr := WithoutListenerFields(data)
 				cut, cutErr := Read(data).Cut(Reader{Session: "ses_v", Sees: func(project string) bool { return project == "ACME" }})
 				if cutErr == nil {
-					cut, cutErr = WithoutListenerFields(cut)
+					cut, _, cutErr = WithoutListenerFields(cut)
 				}
 				for step, got := range map[string]struct {
 					shown []byte
@@ -362,7 +362,7 @@ func TestADeliveryToARoleOfAHiddenProjectReadsAsKept(t *testing.T) {
 	t.Parallel()
 	const (
 		became = `,"attempt":2,"state":"failed","session_id":"ses_v","title":"Builds PRIV-2","duplicate":true,"envelope_id":"env-7","error":"PRIV-2 has ended","resolve_error":"no holder","reply_id":"c9","accepted_at":"2026-12-31T20:00:00Z","accepted_as":"steer","first_tried_at":"2026-12-31T19:00:00Z","stopped_at":"2026-12-31T20:00:00Z","withdrawn_at":"2026-12-31T20:00:00Z","of_a_later_build":"ses_v"}`
-		kept   = `,"attempt":2,"state":"queued","session_id":null,"duplicate":false,"envelope_id":null,"error":null,"resolve_error":null,"reply_id":null,"accepted_at":null,"accepted_as":null}`
+		kept   = `,"attempt":2,"state":"queued","session_id":null,"duplicate":false,"envelope_id":null,"error":null,"resolve_error":null,"reply_id":null}`
 		own    = `,"attempt":2,"state":"sent","session_id":"ses_reader","envelope_id":"env-7","reply_id":"c9"}`
 
 		waiting = `{"message_id":"m1","attempt":1,"state":"queued","session_id":"","envelope_id":null,"error":null}`

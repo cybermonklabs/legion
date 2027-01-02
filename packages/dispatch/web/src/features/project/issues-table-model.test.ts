@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
+import type { IssueSummary } from "@legion/contracts";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
-import type { IssueSummary } from "../../api/types";
 import {
   buildItems,
   clearPicked,
@@ -96,6 +96,25 @@ test("labels require every picked value case-insensitively, alongside a Title fi
   expect(
     items.filter((item) => matchesFilters(item, filters)).map((item) => item.issue.key)
   ).toEqual(["CORE-1"]);
+});
+
+test("the Closed filter keeps the issues closed in its window, and none that never closed", () => {
+  const closes = buildItems(
+    [
+      issue("CORE-1", { closed_at: "2026-11-02T23:59:59Z", status: "done" }),
+      issue("CORE-2", { closed_at: "2026-11-03T00:00:00Z", status: "done" }),
+      issue("CORE-3", { closed_at: "2026-11-10T00:00:00Z", status: "done" }),
+      issue("CORE-4"),
+    ],
+    (actor) => actor.id
+  );
+  const kept = (value: string) =>
+    closes
+      .filter((item) => matchesFilters(item, [{ id: "closed", value }]))
+      .map(({ issue }) => issue.key);
+  expect(kept("2026-11-03..2026-11-10")).toEqual(["CORE-2"]);
+  expect(kept("2026-11-03..")).toEqual(["CORE-2", "CORE-3"]);
+  expect(kept("no window")).toEqual(["CORE-1", "CORE-2", "CORE-3", "CORE-4"]);
 });
 
 test("fuzzy search requires every word, tolerates one edit only for long words", () => {

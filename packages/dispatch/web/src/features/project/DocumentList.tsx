@@ -1,16 +1,14 @@
-import { Button, CLEARANCE_FOR_28, Field, Input } from "@legion/design/ui";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
+import { Button, Field, Input, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
-
 import {
   documentPagesDisagree,
   documentsIn,
-  projectDocumentHolding,
   projectDocumentsQuery,
 } from "../../api/project-documents";
 import { refreshQueries } from "../../api/query-refresh";
-import type { ArtifactV2 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { focusableIn, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -36,7 +34,6 @@ import {
   ArtifactUploadStatus,
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
-import { CreateDocument } from "../artifacts/CreateDocument";
 import { formatArtifactBytes } from "../artifacts/file-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CopyRefButton } from "../refs/CopyRefButton";
@@ -51,7 +48,7 @@ function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
       aria-label={document.name}
       className={`flex flex-wrap items-center gap-x-4 gap-y-2 border-t py-3 sm:grid sm:grid-cols-[minmax(0,1fr)_auto_auto_auto] ${borderDefault}`}
     >
-      <div className={`flex min-w-0 basis-full flex-col ${CLEARANCE_FOR_28}`}>
+      <div className={`flex min-w-0 basis-full flex-col ${XL_CLEARANCE_FOR_28}`}>
         <div className="flex min-w-0 items-center gap-1">
           {document.issue_key === null ? (
             <Link
@@ -148,11 +145,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
 
   return (
     <section aria-label="Project documents" className="space-y-4" ref={section}>
-      <CreateDocument
-        check={(title) => projectDocumentHolding(project, title)}
-        owner={{ project }}
-      />
-      <section className={`space-y-3 border-b py-3 ${borderDefault}`}>
+      <section className="space-y-3">
         <Field label="Summary (optional)">
           <Input
             onChange={(event) => upload.setSummary(event.target.value)}
@@ -183,6 +176,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
       </section>
       {documents.isRefetchError ? (
         <QueryError
+          error={documents.error}
           message={DOCUMENTS_NOT_LOADED}
           onRetry={() => documents.refetch()}
           retrying={documents.isFetching}

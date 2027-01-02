@@ -6,13 +6,15 @@ import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { newDpopKey } from "@legion/cipher-client/dpop";
 import type { BrokerToken } from "@legion/cipher-client/token-client";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
 import { type ConnectionOptions, errors, type NatsConnection } from "@nats-io/nats-core";
 import { rightsTo, SESSION } from "../../test/native/hub-bench";
 import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats";
-import { NATIVE_CAPABLE } from "../../test/native/path-token";
+import { NATIVE_CAPABLE, PATH_SERVERS } from "../../test/native/path-token";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
 import { brokerCredential, heldTokenFor } from "../broker-credential";
+import { messageFor } from "../errors";
 import { createTransportPath } from "../host/transport-path";
 import { brokerSignIn } from "../native/broker-sign-in";
 import type { SignedIn } from "../native/mail-connection";
@@ -75,7 +77,7 @@ function rig(about: { readonly expiresInMs?: number; readonly renewsAtOnce?: boo
       env: {},
       session: SESSION,
       tokens,
-      servers: ["nats://unused"],
+      servers: { urls: ["nats://unused"], setting: "ENVOY_NATIVE_NATS_URL" },
       connectionName: "host",
       warn: () => {},
       clock,
@@ -183,6 +185,32 @@ test("A5: a token without rights is renewed on its connection until one states t
   expect(dials).toBe(1);
   r.trades(() => {});
   expect((await signIn()).rights?.projects).toEqual(["ACME"]);
+  await signed.connection.close();
+});
+
+test("the host's log tells a native connection that is gone for 60 s, and its end", async () => {
+  const r = rig();
+  const warned: string[] = [];
+  const connection = r.hub.connect();
+  const signed = await brokerSignIn({
+    ...r.options,
+    warn: (text) => warned.push(text),
+    dial: async (options) => {
+      await authenticate(options);
+      return connection;
+    },
+  })();
+  connection.break();
+  await nextTurn();
+  await r.clock.runUntil(r.clock.now() + 59_999);
+  expect(warned).toEqual([]);
+  await r.clock.runUntil(r.clock.now() + 1);
+  connection.comeBack();
+  await until("the line of the end", () => warned.length > 1);
+  expect(warned).toEqual([
+    `the session ${SESSION} has had no NATS connection for 60 s (dials: 0)`,
+    `the session ${SESSION} has a NATS connection again, after 60 s without one (dials: 0)`,
+  ]);
   await signed.connection.close();
 });
 
@@ -297,6 +325,22 @@ test("A10: a hub that refuses every dial has one token dropped until a connectio
   works = false;
   await attempt();
   expect(r.dropped).toEqual(["token-1", "token-1"]);
+});
+
+test("a failed dial names the setting of its servers, and no address of them", async () => {
+  const r = rig();
+  const secret = fixtureSecret("nats");
+  const url = `nats://${secret}@native.example.com:4222`;
+  const failure = await brokerSignIn({
+    ...r.options,
+    servers: { urls: [url], setting: "ENVOY_NATIVE_NATS_URL" },
+    dial: async () => {
+      throw new Error(`no route to ${url}`);
+    },
+  })().then(() => "signed in", messageFor);
+  expect(failure).toContain("ENVOY_NATIVE_NATS_URL");
+  expect(failure).not.toContain(secret);
+  expect(failure).not.toContain("native.example.com");
 });
 
 test("A10: a connection that opened is closed where the token in hand cannot be read", async () => {
@@ -501,6 +545,7 @@ async function pathHost(tokens?: NatsTokenFunctions) {
   const controller = createTransportPath({
     context: {},
     capabilities: NATIVE_CAPABLE,
+    servers: PATH_SERVERS,
     firstConnectionStands: true,
     deliveryModes: { kind: "known", takes: [] },
     broker: {

@@ -1,23 +1,15 @@
-import { ROUTES } from "../web/src/route-data";
+import { ROUTES, type RoutePath, routePage } from "../web/src/route-data";
 
 export interface WalkRoute {
   readonly path: string;
   readonly page: string;
 }
 
-export const walkRoutes = ROUTES.flatMap((route) => {
-  let page: string = route.component;
-  if ("redirectTo" in route) {
-    const destination = ROUTES.find((entry) =>
-      entry.paths.some((pattern) => pattern === route.redirectTo.split("?")[0])
-    );
-    if (destination === undefined) throw new Error(`No destination page for ${route.id}`);
-    page = destination.component;
-  }
-  return route.paths.map((path) => ({ page, path }));
-}) satisfies readonly WalkRoute[];
+export const walkRoutes = ROUTES.flatMap((route) =>
+  route.paths.map((path) => ({ page: routePage(route), path }))
+) satisfies readonly WalkRoute[];
 
-export type WalkRoutePath = (typeof ROUTES)[number]["paths"][number];
+export type WalkRoutePath = RoutePath;
 
 export const lazyPieces = {
   "answer-card":
@@ -68,6 +60,11 @@ export const lazyPieces = {
   mermaid:
     "the Mermaid renderer's Web Worker (features/refs/mermaid-render.worker.ts), which a body " +
     "holding a fenced `mermaid` block starts (features/refs/mermaid-diagrams.ts)",
+  "table-controls":
+    "the controls of a document table: Sort, Search and filter, and pages " +
+    "(features/doc/MarkdownTableFrame.tsx), which the document editor loads when a reader first " +
+    "sorts, searches or pages a table, or opens a table of more than 50 rows " +
+    "(features/doc/editor-table-frames.tsx)",
 } as const;
 
 export type LazyPiece = keyof typeof lazyPieces;

@@ -6,7 +6,7 @@ import {
   type WsConnectionOptions,
   wsconnect,
 } from "@nats-io/nats-core";
-import { NatsConnectionImpl, Servers, wsUrlParseFn } from "@nats-io/nats-core/internal";
+import { NatsConnectionImpl, wsUrlParseFn } from "@nats-io/nats-core/internal";
 import {
   LoggableError,
   NATS_NO_ECHO_TEXT,
@@ -205,20 +205,9 @@ export function brokerRedialDelays(
   };
 }
 
-export function natsDialedAddress(setting: string): { host: string; port: number } | undefined {
-  const server = setting.trim();
-  try {
-    const websocket = WSS_SERVER.test(server);
-    if (websocket) checkWssServer(server);
-    const list = new Servers({
-      urlParseFn: websocket ? wsUrlParseFn : (entry: string) => entry,
-    });
-    list.setServers([server]);
-    const { hostname, port } = list.getCurrentServer();
-    return { host: hostname.toLowerCase(), port };
-  } catch {
-    return undefined;
-  }
+export interface NatsServers {
+  readonly urls: readonly string[];
+  readonly setting: string;
 }
 
 export function natsServersForLog(setting: string, count: number): string {
@@ -477,6 +466,12 @@ function restoreCallerOptions(nc: NatsConnection, timeout: number): void {
   opened.timeout = timeout;
   delete opened.abandonSignal;
   delete opened.dialFailed;
+}
+
+export function onFailedRedial(nc: object, failed: (error: unknown) => void): void {
+  if (!(nc instanceof NatsConnectionImpl)) return;
+  const opened: ConnectionOptions & PatchedOptions = nc.options;
+  opened.dialFailed = failed;
 }
 
 interface PatchedOptions {

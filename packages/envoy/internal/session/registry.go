@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,6 +33,9 @@ var ErrWriteConflict = errors.New("the session registration changed under every 
 
 var ErrEntryUnbound = errors.New("the session record is not the registration of its key")
 
+// SessionEntry is a session's registration, as its bucket holds it. ConsumerStay is the number of the session's stay on
+// this path that ConsumerStart and ConsumerCreatedAt are of (bus.SessionReturn), and 0 where the session had never come
+// back from another path. Once it has come back again, neither of the two counts.
 type SessionEntry struct {
 	SessionID      string     `json:"session_id,omitempty"`
 	Port           int        `json:"port"`
@@ -71,12 +75,16 @@ type SessionEntry struct {
 	// fan-out reads as today: the consumer holds every stored message of it.
 	ConsumerStart     uint64    `json:"consumer_start,omitempty"`
 	ConsumerCreatedAt time.Time `json:"consumer_created_at,omitzero"`
-	Plugin            string    `json:"plugin,omitempty"`
-	PluginVersion     string    `json:"plugin_version,omitempty"`
-	ClientInstanceID  string    `json:"client_instance_id,omitempty"`
-	Projects          []string  `json:"projects"`
-	BrokerToken       bool      `json:"broker_token,omitempty"`
-	CredentialAt      int64     `json:"credential_at,omitempty"`
+	ConsumerStay      uint64    `json:"consumer_stay,omitempty"`
+	// ConsumerUnconfirmed marks a registration that was answered ConsumerStart before it knew its
+	// consumer (MarkConsumerUnconfirmed, PromisedStart).
+	ConsumerUnconfirmed string   `json:"consumer_unconfirmed,omitempty"`
+	Plugin              string   `json:"plugin,omitempty"`
+	PluginVersion       string   `json:"plugin_version,omitempty"`
+	ClientInstanceID    string   `json:"client_instance_id,omitempty"`
+	Projects            []string `json:"projects"`
+	BrokerToken         bool     `json:"broker_token,omitempty"`
+	CredentialAt        int64    `json:"credential_at,omitempty"`
 	// NarrowedUntil is set while Projects holds only what a registration that is still under way
 	// left of them (SessionRegistry.NarrowTokenProjectsWithin): the latest moment that registration
 	// can end, in Unix milliseconds on the clock that stamps UpdatedAt. Narrowing reads it. A role
@@ -221,6 +229,51 @@ func (e SessionEntry) HostOrMachine() string {
 	return cmp.Or(e.Host, e.MachineID)
 }
 
+// MarkConsumerUnconfirmed records that e's registration is answered its ConsumerStart while its
+// consumer is not known yet.
+func (e *SessionEntry) MarkConsumerUnconfirmed() {
+	e.ConsumerUnconfirmed = e.unconfirmedMark()
+}
+
+// PromisedStart is the stream sequence that the session was told and that its consumer must start no
+// later than, and 0 where its registration knew its consumer. The mark counts only for the
+// registration and the start that it names: an earlier build carries the mark over as a field that it
+// does not know when it writes a registration of its own.
+func (e SessionEntry) PromisedStart() uint64 {
+	if e.Delivery != DeliveryConsumer || e.ConsumerUnconfirmed == "" || e.ConsumerUnconfirmed != e.unconfirmedMark() {
+		return 0
+	}
+	return e.ConsumerStart
+}
+
+// OwedSince is the start that a consumer of e's session must have at the latest when a call makes it
+// again after read, its last read of the one before, and 0 where e is no later than that read. A mark
+// (PromisedStart) from before the read counts for nothing here: the position that was read holds what
+// the session has confirmed since, and only a registration makes a consumer that starts too late again.
+func (e SessionEntry) OwedSince(read bus.ConsumerRead) uint64 {
+	order, named := e.ConsumerOrder(read.Created)
+	// A registration can be answered before its create lands, and its record then names no consumer.
+	// Only the record's own time tells whether such a record came after the read.
+	if order > 0 || !named && e.UpdatedAt >= read.At.UnixMilli() {
+		return e.ConsumerStart
+	}
+	return 0
+}
+
+// ConsumerOrder compares the consumer that e names with the one that a call read, by their creation
+// times, since each consumer of a session has the same name: 0 is the same consumer, and 1 is one that
+// was created after it. named is false where one of the two times is not known.
+func (e SessionEntry) ConsumerOrder(read time.Time) (order int, named bool) {
+	if e.ConsumerCreatedAt.IsZero() || read.IsZero() {
+		return 0, false
+	}
+	return e.ConsumerCreatedAt.Compare(read), true
+}
+
+func (e SessionEntry) unconfirmedMark() string {
+	return e.AdmissionToken + "/" + strconv.FormatUint(e.ConsumerStart, 10)
+}
+
 type SessionRegistryOption func(*sessionRegistryOpts)
 
 const sessionBucketRequestWait = 10 * time.Second
@@ -252,7 +305,7 @@ const BucketMaxAge = bus.SessionBucketMaxAge
 // retention option over a bucket it created: BucketMaxAge, the life of the session's last
 // registration, and then the retention, LastSeenMemory and never less than that TTL
 // (retention), 4 hours at these values. The last-seen bucket must keep its records for no less
-// than this and the interest reaper's allowance.
+// than this and the interest reaper's allowance (cmd/listener's lastSeenMaxAge).
 const DefaultLastSeenWindow = BucketMaxAge + max(LastSeenMemory, BucketMaxAge)
 
 func WithSessionTTL(d time.Duration) SessionRegistryOption {
@@ -621,7 +674,7 @@ func (c sessionCache) BeginRead(read kvwatch.Read) {
 // is reported to OnDelete, unless a delete of this registry's own is in flight for the session
 // (beginOwnDeleteLocked), whose marker it can be.
 func (c sessionCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
-	c.hear(entry)
+	aroundMoveHeard(c.apply)(entry)
 }
 
 func (c sessionCache) apply(entry kvwatch.Entry) {
@@ -703,7 +756,7 @@ func (r *SessionRegistry) TTL() time.Duration {
 	return r.ttl
 }
 
-// LastSeenWindow is the time after a session's last registration write during which LastSeen
+// LastSeenWindow is the time after a session's last registration write during which LastSeenEntry
 // reports it from the last-seen bucket (SetLastSeenBucket).
 func (r *SessionRegistry) LastSeenWindow() time.Duration {
 	r.mu.RLock()
@@ -837,8 +890,9 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // (SessionEntry.ToldResumeGap) where entry records none: only a registration whose answer told a
 // resume point's gap records one, so every other write, a heartbeat's among them, keeps the point
 // its session was told. It also carries the fields this build does not know of a registration
-// bound to sessionID (stampClaim). Every other field is entry's, so against another listener's
-// write it is last-writer-wins, as it always was.
+// bound to sessionID (stampClaim), and an earlier start that the registration it replaces promised in
+// the same stay (SessionEntry.PromisedStart, SessionEntry.ConsumerStay), marked again. Every other
+// field is entry's, so against another listener's write it is last-writer-wins, as it always was.
 //
 // The entry is written naming sessionID (SessionEntry.SessionID) and stamped with this moment, so
 // every reader reads it as sessionID's registration (DecodeEntry). A caller that writes back an
@@ -1237,7 +1291,7 @@ func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machine
 	}
 	kv, epoch := r.watcher.Handle()
 	for range entryWriteLosses {
-		stored, revision, found, err := r.leaderSeam.readForClear(ctx, kv, sessionID)
+		stored, revision, found, err := r.readForClear(ctx, kv, sessionID)
 		if err != nil {
 			return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("read session %s from the bucket's stream leader before writing it: %w", sessionID, err)
 		}
@@ -1290,6 +1344,12 @@ func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machine
 		}
 	}
 	return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)
+}
+
+func (r *SessionRegistry) readForClear(ctx context.Context, kv bus.KeyValue, sessionID string) (SessionEntry, uint64, bool, error) {
+	stored, read, found, err := readEntryFromLeader(ctx, kv, sessionID)
+	stored, found, err = r.leaderSeam.afterLeaderRead(sessionID, stored, found, err)
+	return stored, read.Revision, found, err
 }
 
 type ClaimRegistration struct {
@@ -1806,10 +1866,18 @@ func (r *SessionRegistry) RefreshFromLeader(ctx context.Context, sessionID strin
 // nor a put the server wrote. A record the bucket's maximum age drops leaves its key so, while a
 // delete or a purge leaves its marker there until that age; that state of the bucket is the one
 // thing that tells a session whose record lapsed from one a stop or the reaper ended, whatever any
-// listener's copy heard. A marker is answered not found, as RefreshFromLeader answers it.
+// listener's copy heard. A marker is answered not found, as RefreshFromLeader answers it. A record that
+// the registry's watch left out because the leader cannot read it (kvwatch.Watcher.Unread) is
+// bus.ErrUnreadableSubject and not absent, for as long as the leader lists it.
 func (r *SessionRegistry) RefreshNewestFromLeader(ctx context.Context, sessionID string) (entry SessionEntry, absent bool, err error) {
 	kv, epoch := r.watcher.Handle()
-	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.NewestFromLeader(ctx, sessionID) })
+	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) {
+		newest, err := kv.NewestFromLeader(ctx, sessionID)
+		if errors.Is(err, nats.ErrKeyNotFound) && slices.Contains(r.watcher.Unread(), sessionID) {
+			return kv.GetListedFromLeader(ctx, sessionID)
+		}
+		return newest, err
+	})
 	if !answered {
 		return SessionEntry{}, false, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
 	}
@@ -1825,7 +1893,7 @@ func (r *SessionRegistry) RefreshNewestFromLeader(ctx context.Context, sessionID
 }
 
 func (r *SessionRegistry) StoredByWriter(ctx context.Context, sessionID string) (SessionEntry, bool, error) {
-	return r.leaderSeam.storedByWriter(ctx, r, sessionID)
+	return r.leaderSeam.aroundStoredByWriter(sessionID, r.readStoredByWriter)(ctx, sessionID)
 }
 
 // ReadEntry reads sessionID's entry from the leader of the bucket's stream, and answers false where
@@ -1834,12 +1902,14 @@ func (r *SessionRegistry) StoredByWriter(ctx context.Context, sessionID string) 
 // takes one that it could not read for none.
 func (r *SessionRegistry) ReadEntry(ctx context.Context, sessionID string) (SessionEntry, bool, error) {
 	kv, _ := r.watcher.Handle()
-	entry, _, found, err := r.leaderSeam.readForClear(ctx, kv, sessionID)
+	entry, _, found, err := r.readForClear(ctx, kv, sessionID)
 	if err != nil {
 		return SessionEntry{}, false, fmt.Errorf("read session %s from the bucket's stream leader: %w", sessionID, err)
 	}
 	return entry, found, nil
 }
+
+type storedByWriterRead func(ctx context.Context, sessionID string) (SessionEntry, bool, error)
 
 func (r *SessionRegistry) readStoredByWriter(ctx context.Context, sessionID string) (SessionEntry, bool, error) {
 	kv, _ := r.watcher.Handle()
@@ -1887,16 +1957,7 @@ func (r *SessionRegistry) uncachedLocked(entry kvwatch.Entry, now time.Time) (Se
 	return cs.entry, nil
 }
 
-// GoneIDs lists, sorted, every session the registry reads gone that it still knows of: each row the
-// cache holds whose state is gone (Lookup: past the gone horizon, or past its deadline while it is
-// retained), and each whose row left the cache within the retention, which LastSeen answers a final
-// heartbeat for. GET /v1/sessions?include=unresponsive reads it for the sessions that have no entry
-// to the routes and may still run (cmd/listener's listedWithoutEntry). It takes only the shared
-// lock and changes nothing.
-func (r *SessionRegistry) GoneIDs() []string {
-	now := r.now()
-	r.mu.RLock()
-	defer r.mu.RUnlock()
+func (r *SessionRegistry) goneIDsLocked(now time.Time) []string {
 	ids := make([]string, 0, len(r.lastSeen))
 	for id := range r.lastSeen {
 		if _, cached := r.cache.Get(id); !cached && r.lastSeenLocked(id, now).UpdatedAt != 0 {
@@ -1910,6 +1971,21 @@ func (r *SessionRegistry) GoneIDs() []string {
 	}
 	slices.Sort(ids)
 	return ids
+}
+
+func (r *SessionRegistry) goneLocked(ids []string, opts listOpts, now, at time.Time) []ListEntry {
+	gone := make([]ListEntry, 0, len(ids))
+	for _, id := range ids {
+		row := ListEntry{SessionID: id, State: Gone}
+		if cs, cached := r.cache.Get(id); cached {
+			if r.stateOf(cs.entry, now) != Gone || opts.includes(r.stateOf(cs.entry, at)) {
+				continue
+			}
+			row.SessionEntry = cs.entry
+		}
+		gone = append(gone, row)
+	}
+	return gone
 }
 
 func (r *SessionRegistry) lastSeenLocked(sessionID string, now time.Time) SessionEntry {
@@ -1939,7 +2015,10 @@ type ListEntry struct {
 
 type ListOption func(*listOpts)
 
-type listOpts struct{ unresponsive, atStaleEpisodeStart bool }
+type listOpts struct {
+	unresponsive, atStaleEpisodeStart bool
+	gone                              *[]ListEntry
+}
 
 func IncludeUnresponsive() ListOption {
 	return func(o *listOpts) { o.unresponsive = true }
@@ -1947,6 +2026,13 @@ func IncludeUnresponsive() ListOption {
 
 func AtStaleEpisodeStart() ListOption {
 	return func(o *listOpts) { o.atStaleEpisodeStart = true }
+}
+
+// WithGone fills gone, from the look that answers the list's rows, with the sessions that read Gone:
+// of List each one that the registry still knows of, of ListByIDs each id asked for, one it knows
+// nothing of included. A session that registers during the request is so in one of the two.
+func WithGone(gone *[]ListEntry) ListOption {
+	return func(o *listOpts) { o.gone = gone }
 }
 
 func (r *SessionRegistry) List(include ...ListOption) ([]ListEntry, error) {
@@ -1961,6 +2047,9 @@ func (r *SessionRegistry) List(include ...ListOption) ([]ListEntry, error) {
 			continue
 		}
 		entries = append(entries, ListEntry{SessionID: key, SessionEntry: cs.entry, State: state})
+	}
+	if opts.gone != nil {
+		*opts.gone = r.goneLocked(r.goneIDsLocked(now), opts, now, at)
 	}
 	r.mu.RUnlock()
 	sortListEntries(entries)
@@ -1983,6 +2072,9 @@ func (r *SessionRegistry) ListByIDs(ids []string, include ...ListOption) ([]List
 			continue
 		}
 		entries = append(entries, ListEntry{SessionID: id, SessionEntry: cs.entry, State: state})
+	}
+	if opts.gone != nil {
+		*opts.gone = r.goneLocked(ids, opts, now, at)
 	}
 	r.mu.RUnlock()
 	sortListEntries(entries)

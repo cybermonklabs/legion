@@ -1,16 +1,27 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type {
+  AnswerAskInput,
+  Artifact,
+  ArtifactVersionContent,
+  Ask,
+  AskAnswer,
+  AskRead,
+  Comment,
+  CreateCommentInput,
+  InboxRow,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste does not carry
 import { act, fireEvent, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { holdNotifications } from "../../__tests__/commits";
 import { precedes } from "../../__tests__/document-order";
+import { fileVersion } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressSendTwice, SECOND_PRESSES } from "../../__tests__/held-press";
@@ -32,25 +43,18 @@ import { ApiError, answerAskRequest, api } from "../../api/client";
 import { askThreadQuery, myRepliesOwnerQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
-import type {
-  AnswerAskInput,
-  Artifact,
-  ArtifactVersionContent,
-  Ask,
-  AskAnswer,
-  AskRead,
-  Comment,
-  CreateCommentInput,
-  InboxRow,
-} from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
+import { successText } from "../../theme/classes";
+import { dangerText } from "../../theme/shell-classes";
 import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { userPreferenceStorageKey } from "../shell/userPreference";
+import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { quotableSelection } from "../threads/quote-reply";
 import { replyRow, seedUnread } from "../threads/replies-fixture";
-import { writesOf } from "../writes/write-store";
+import { ReadHoldContext } from "../writes/read-hold";
+import { writesOf } from "../writes/useWrites";
 import { ApprovalRequestReview } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";
@@ -71,7 +75,7 @@ import {
   renderCard,
   thread,
 } from "./ask-card-fixture";
-import { HeadActsContext } from "./head-acts";
+import { type HeadActs, HeadActsContext } from "./head-acts";
 import { AskMoreMenu } from "./head-more";
 import { selectWordsOf } from "./inbox-fixture";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
@@ -875,11 +879,7 @@ test("the diff stops loading at an approved version kept from a file, and diffs 
       await user.click(card.getByRole("button", { name: "Show diff" }));
       expect(card.getByText("Loading versions to compare…")).toBeInTheDocument();
       await act(async () => {
-        fileRead.resolve({
-          blob: new Blob(['{"markdown":""}'], { type: "application/json" }),
-          mime: "application/json",
-          version: 11,
-        });
+        fileRead.resolve(fileVersion(11));
       });
       expect(await card.findByText("Could not load versions to compare.")).toBeInTheDocument();
       expect(card.queryByText("Loading versions to compare…")).not.toBeInTheDocument();
@@ -1965,7 +1965,9 @@ test("the answer box lists the session a pick names, and Answer sends the refere
   try {
     const field = (await view.findByLabelText("Your answer")) as HTMLTextAreaElement;
     await pickPlanner(view, field, "Over to ");
-    expect(view.getByRole("list", { name: "Mention targets" }).textContent).toContain("session:A");
+    expect((await view.findByRole("list", { name: "Mention targets" })).textContent).toContain(
+      "session:A"
+    );
     await userEvent.setup().click(view.getByRole("button", { name: "Answer" }));
     await waitFor(() =>
       expect(sent).toEqual([
@@ -2414,7 +2416,8 @@ test("an approval sent with a note leaves no unsent copy of the note once the ca
       text: APPROVAL_NOTE,
     });
     drawn.rerender(approvalNoteCard(answered, () => {}));
-    expect(await scope.findByText("Answered by", { exact: false })).toBeInTheDocument();
+    expect(await scope.findByText(APPROVAL_NOTE)).toBeInTheDocument();
+    expect(drawn.view.container.querySelector('[data-ask-result="approved"]')).not.toBeNull();
     expect(answerDraft(open.id)).toBe("");
     expect(scope.queryByTestId("ask-unsent-answer")).not.toBeInTheDocument();
   } finally {
@@ -2973,12 +2976,11 @@ test("Next change in the head's More closes the menu and hands the focus back to
   try {
     const more = view.getByRole("button", { name: "More" });
     await user.click(more);
-    await user.tab();
-    expect(view.getByRole("menuitem", { name: "Next change" })).toHaveFocus();
+    expect(within(document.body).getByRole("menuitem", { name: "Next change" })).toHaveFocus();
     await user.keyboard("{Enter}");
     await afterFrameAndTasks();
     expect(jumped).toBe(1);
-    expect(view.queryByRole("menuitem", { name: "Next change" })).toBeNull();
+    expect(within(document.body).queryByRole("menuitem", { name: "Next change" })).toBeNull();
     expect(more).toHaveFocus();
   } finally {
     view.unmount();
@@ -2988,15 +2990,9 @@ test("Next change in the head's More closes the menu and hands the focus back to
 test("the head's More is drawn while it holds the thread's own acts alone, so Pin in More is never cut off", async () => {
   const user = userEvent.setup();
   const { view } = renderCard(
-    <HeadActsContext
-      value={(threadId) => (
-        <button role="menuitem" type="button">
-          {`Pin ${threadId}`}
-        </button>
-      )}
-    >
+    <HeadActsContext value={() => ({ pinned: false, toggle: () => {} })}>
       <AskMoreMenu
-        acts={{ className: "", of: "ask-1" }}
+        acts="ask-1"
         label="Ship it?"
         namesQuestion={false}
         openPage={undefined}
@@ -3007,7 +3003,37 @@ test("the head's More is drawn while it holds the thread's own acts alone, so Pi
   );
   try {
     await user.click(view.getByRole("button", { name: "More" }));
-    expect(view.getByRole("menuitem", { name: "Pin ask-1" })).toBeTruthy();
+    expect(within(document.body).getByRole("menuitem", { name: "Pin" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Pin in the head's More pins nothing while the card still reads its question, and asks the card to say so", async () => {
+  const user = userEvent.setup();
+  const toggle = jest.fn();
+  const press = jest.fn();
+  const { view } = renderCard(
+    <ReadHoldContext value={{ press, pressed: false }}>
+      <HeadActsContext value={() => ({ pinned: false, toggle })}>
+        <AskMoreMenu
+          acts="ask-1"
+          label="Ship it?"
+          namesQuestion={false}
+          openPage={undefined}
+          reference={undefined}
+          sessionAuthor={undefined}
+        />
+      </HeadActsContext>
+    </ReadHoldContext>
+  );
+  try {
+    await user.click(view.getByRole("button", { name: "More" }));
+    await user.click(within(document.body).getByRole("menuitem", { name: "Pin" }));
+    expect({ asked: press.mock.calls.length, pinned: toggle.mock.calls.length }).toEqual({
+      asked: 1,
+      pinned: 0,
+    });
   } finally {
     view.unmount();
   }
@@ -3015,15 +3041,11 @@ test("the head's More is drawn while it holds the thread's own acts alone, so Pi
 
 test("More shuts when its last entry goes while it is open, so the next Escape reaches the page", async () => {
   const user = userEvent.setup();
-  const pin = (threadId: string) => (
-    <button role="menuitem" type="button">
-      {`Pin ${threadId}`}
-    </button>
-  );
-  const drawn = (acts: (threadId: string) => ReactNode) => (
+  const pin: HeadActs = () => ({ pinned: false, toggle: () => {} });
+  const drawn = (acts: HeadActs) => (
     <HeadActsContext value={acts}>
       <AskMoreMenu
-        acts={{ className: "", of: "ask-1" }}
+        acts="ask-1"
         label="Ship it?"
         namesQuestion={false}
         openPage={undefined}
@@ -3037,13 +3059,13 @@ test("More shuts when its last entry goes while it is open, so the next Escape r
   window.addEventListener("keydown", heard);
   try {
     await user.click(view.getByRole("button", { name: "More" }));
-    expect(view.getByRole("menuitem", { name: "Pin ask-1" })).toBeTruthy();
+    expect(within(document.body).getByRole("menuitem", { name: "Pin" })).toBeTruthy();
     rerender(drawn(() => null));
     expect(view.queryByRole("button", { name: "More" })).toBeNull();
     await user.keyboard("{Escape}");
     expect(heard).toHaveBeenCalledTimes(1);
     rerender(drawn(pin));
-    expect(view.queryByRole("menuitem", { name: "Pin ask-1" })).toBeNull();
+    expect(within(document.body).queryByRole("menuitem", { name: "Pin" })).toBeNull();
   } finally {
     window.removeEventListener("keydown", heard);
     view.unmount();
@@ -3053,7 +3075,7 @@ test("More shuts when its last entry goes while it is open, so the next Escape r
 test("the head draws no More while it holds the thread's own acts alone and nothing gives an act", () => {
   const { view } = renderCard(
     <AskMoreMenu
-      acts={{ className: "", of: "ask-1" }}
+      acts="ask-1"
       label="Ship it?"
       namesQuestion={false}
       openPage={undefined}
@@ -3067,6 +3089,140 @@ test("the head draws no More while it holds the thread's own acts alone and noth
     view.unmount();
   }
 });
+
+test("a copy in the head's More is said under the row pressed last, and only once its own answer is there", async () => {
+  const user = userEvent.setup();
+  const answers: (() => void)[] = [];
+  const write = spyOn(navigator.clipboard, "writeText").mockImplementation(
+    () => new Promise<void>((resolve) => answers.push(resolve))
+  );
+  const { view } = renderCard(
+    <AskMoreMenu
+      label="Ship it?"
+      namesQuestion={false}
+      openPage={undefined}
+      reference={undefined}
+      sessionAuthor={{ id: "planner", title: "planner" }}
+    />
+  );
+  const page = within(document.body);
+  const answer = async (press: number) => {
+    await act(async () => answers[press]?.());
+  };
+  const marks = () =>
+    page
+      .getAllByRole("menuitem")
+      .map((row) => row.querySelector("[data-icon]")?.getAttribute("data-icon"));
+  try {
+    await user.click(view.getByRole("button", { name: "More" }));
+    const id = page.getByRole("menuitem", { name: "Copy session ID planner" });
+    const title = page.getByRole("menuitem", { name: "Copy session title planner" });
+    await user.click(id);
+    await answer(0);
+    expect(marks()).toEqual(["check", "copy"]);
+    await user.click(title);
+    expect(marks()).toEqual(["copy", "copy"]);
+    await user.click(id);
+    await answer(1);
+    expect(marks()).toEqual(["copy", "copy"]);
+    await answer(2);
+    expect(marks()).toEqual(["check", "copy"]);
+  } finally {
+    write.mockRestore();
+    view.unmount();
+  }
+});
+
+test("Open page in the head's More opens an agent in the workspace from inside the card, and leaves a press with Ctrl to the browser", async () => {
+  const user = userEvent.setup();
+  const open = jest.fn((_session: string, _source: HTMLElement) => true);
+  const { view } = renderCard(
+    <AgentWorkspaceNavigation value={{ activeSession: null, open, shown: true }}>
+      <AskMoreMenu
+        label="Ship it?"
+        namesQuestion={false}
+        openPage="/agents/planner/live"
+        reference={undefined}
+        sessionAuthor={undefined}
+      />
+    </AgentWorkspaceNavigation>
+  );
+  const page = within(document.body);
+  const kept = jest.fn((event: MouseEvent) => {
+    const followed = !event.defaultPrevented;
+    event.preventDefault();
+    return followed;
+  });
+  window.addEventListener("click", kept);
+  try {
+    const more = view.getByRole("button", { name: "More" });
+    await user.click(more);
+    const row = page.getByRole("menuitem", { name: "Open page" });
+    expect(row).toHaveAttribute("href", "/agents/planner/live");
+    kept.mockClear();
+    fireEvent.click(row, { ctrlKey: true });
+    expect(open).not.toHaveBeenCalled();
+    expect(kept.mock.results.map(({ value }) => value)).toEqual([true]);
+    expect(page.queryByRole("menu")).toBeNull();
+    await user.click(more);
+    await user.click(page.getByRole("menuitem", { name: "Open page" }));
+    expect(open.mock.calls.map(([session]) => session)).toEqual(["planner"]);
+    expect(view.container).toContainElement(open.mock.calls[0]?.[1] ?? null);
+    expect(page.queryByRole("menu")).toBeNull();
+    expect(more).toHaveFocus();
+  } finally {
+    window.removeEventListener("click", kept);
+    view.unmount();
+  }
+});
+
+for (const { outcome, tone, words, works } of [
+  { outcome: "finished", tone: successText, words: "Copied", works: true },
+  { outcome: "failed", tone: dangerText, words: "Copy failed - planner", works: false },
+] as const) {
+  test(`a ${outcome} copy is said in the head's More while it is open, and in the head once it is shut`, async () => {
+    const user = userEvent.setup();
+    const write = spyOn(navigator.clipboard, "writeText").mockImplementation(async () => {
+      if (!works) throw new Error("Clipboard denied");
+    });
+    const { view } = renderCard(
+      <AskMoreMenu
+        label="Ship it?"
+        namesQuestion={false}
+        openPage={undefined}
+        reference={undefined}
+        sessionAuthor={{ id: "planner" }}
+      />
+    );
+    const page = within(document.body);
+    const inHead = () => within(view.container).queryByText(words, { ignore: "code" });
+    const said = (place: HTMLElement) =>
+      place.querySelector("[data-copy-status]")?.textContent ?? place.textContent;
+    try {
+      const more = view.getByRole("button", { name: "More" });
+      const status = view.getByRole("status", { name: "Reference copy status" });
+      await user.click(more);
+      const row = page.getByRole("menuitem", { name: "Copy session ID planner" });
+      expect(row).toHaveAttribute("title", "Copy session ID planner");
+      await user.click(row);
+      const menu = page.getByRole("menu", { name: "More" });
+      await waitFor(() => expect(said(menu)).toBe(words));
+      expect(row).toHaveFocus();
+      expect(inHead()).toBeNull();
+      expect(status).toBeEmptyDOMElement();
+      await user.keyboard("{Escape}");
+      expect(page.queryByRole("menu")).toBeNull();
+      expect(more).toHaveFocus();
+      expect(said(status)).toBe(words);
+      const note = status.querySelector("[data-copy-status]");
+      expect(note).toHaveClass("text-xs", "font-medium", tone);
+      expect(note).not.toHaveClass("max-w-64");
+    } finally {
+      write.mockRestore();
+      view.unmount();
+    }
+  });
+}
 
 test("a mark that leaves the head with the focus in it takes no focus when it is drawn again later", async () => {
   const user = userEvent.setup();
@@ -3133,12 +3289,15 @@ test("Skip to the answer in the head's More closes the menu and hands the focus 
   try {
     const more = scope.getByRole("button", { name: /^More for / });
     await user.click(more);
-    await user.tab();
-    expect(scope.getByRole("menuitem", { name: "Skip to the answer" })).toHaveFocus();
+    expect(
+      within(document.body).getByRole("menuitem", { name: "Skip to the answer" })
+    ).toHaveFocus();
     await user.keyboard("{Enter}");
     await afterFrameAndTasks();
     expect(skipped).toBe(1);
-    expect(scope.queryByRole("menuitem", { name: "Skip to the answer" })).toBeNull();
+    expect(
+      within(document.body).queryByRole("menuitem", { name: "Skip to the answer" })
+    ).toBeNull();
     expect(scope.getByRole("radio", { name: /^Ship\b/ })).toHaveFocus();
   } finally {
     view.unmount();

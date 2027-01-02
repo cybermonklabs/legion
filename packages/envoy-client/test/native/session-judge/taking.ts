@@ -1,6 +1,7 @@
 import type { SessionList, SessionMailPageGap } from "@legion/contracts/envoy-native";
 import type { Facts } from "./facts";
 import { gapName, type Host } from "./host";
+import { namedRow } from "./overtaken";
 import { hears, leftIn, type Moment } from "./removals";
 import { addsBack, isOfOtherStay, savedSoon } from "./restoration";
 import { atOf, isAt, type ListRequest } from "./types";
@@ -99,6 +100,11 @@ export function takesWaiting(facts: Facts, host: Host): Facts {
 /** @internal The host has named its whole list, or has said that it does not know it. */
 export const hostNamed = (facts: Facts, host: Host): Facts =>
   takesWaiting(
-    { ...facts, question: "answered", lost: facts.lost && { ...facts.lost, isNamed: true } },
+    {
+      ...facts,
+      question: "answered",
+      lost: facts.lost && { ...facts.lost, isNamed: true },
+      overtaken: namedRow(facts.overtaken, host),
+    },
     host
   );

@@ -1,23 +1,22 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type {
+  CredentialPendingRow,
+  IssueSummary,
+  MyRepliesResponse,
+  Project,
+} from "@legion/contracts";
+import type { PrioritiesV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { ApiError, api } from "../api/client";
 import { issueQuery, myInboxCountQuery, whoAmIQuery } from "../api/queries";
-import type {
-  CredentialPendingRow,
-  IssueSummary,
-  MyRepliesResponse,
-  PrioritiesV2,
-  Project,
-} from "../api/types";
 import { useAgentWorkspace } from "../features/agent-view/agent-workspace";
 import { AgentWorkspaceNavigation } from "../features/refs/WorkspaceLink";
 import { Sidebar } from "../features/sidebar/Sidebar";
-import { installCountingStorage } from "./counting-storage";
+import { refuseToStore } from "./counting-storage";
 import { frameAndTasks } from "./frames";
 import { prioritiesAnswer } from "./priorities-answer";
 
@@ -650,11 +649,7 @@ test("a Pinned list whose fold could not be stored is open again after it was em
 
   try {
     await screen.findByRole("link", { name: "CORE-1 Pinned work 1" });
-    const storage = installCountingStorage();
-    railSpies.push({ mockRestore: storage.restore });
-    window.localStorage.setItem = () => {
-      throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
-    };
+    railSpies.push(refuseToStore());
     await userEvent.setup().click(screen.getByRole("button", { name: "Hide pinned" }));
     expect(screen.queryByRole("link", { name: "CORE-1 Pinned work 1" })).toBeNull();
 

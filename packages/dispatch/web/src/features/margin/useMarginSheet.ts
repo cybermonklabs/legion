@@ -1,12 +1,13 @@
+import type { Ask, IssueDetails } from "@legion/contracts";
 import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
-
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
-import type { Ask, IssueDetails } from "../../api/types";
+import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../../hooks/useDialog";
 import { useSending } from "../../hooks/useSending";
+import { focusOnDocument } from "../../lib/roving";
 import { composerNameOf } from "../conversation/composer-names";
 import { useHeldSend, useHeldSends } from "../conversation/held-sends";
 import { type AwayDraft, useUnsentDrafts } from "../conversation/unsent-drafts";
@@ -19,8 +20,6 @@ import { useIssuePageChoice } from "../issue-page/choice";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { marginlessThreads, parseIssuePath, parseProjectPath } from "../refs/page-routes";
 import { theReaderCameBack } from "../shell/PlaceAfterBack";
-import { focusOnDocument } from "../shell/roving";
-import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import type { MarginComposer } from "./CommentsTab";
 import type { MarginSheetModel } from "./MarginSheet";
 import {
@@ -267,6 +266,7 @@ export function useMarginSheet(
   );
   const {
     actionFailures,
+    answeredAsksFailure,
     answeredAsksPending,
     commentsError,
     commentsFetching,
@@ -285,7 +285,6 @@ export function useMarginSheet(
     pinnedConversations,
     pinnedIds,
     resolvedThreads,
-    retryAnsweredAsk,
     retryComments,
     retryItem,
     threads,
@@ -414,7 +413,7 @@ export function useMarginSheet(
       if (!thread.anchor?.orphaned) {
         const markId = threadMarkId(thread);
         if (markId !== undefined) {
-          documentBridge?.focusMark(markId);
+          requestAnimationFrame(() => documentBridge?.focusMark(markId));
         }
       }
       if (ownerId !== undefined && window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {
@@ -747,7 +746,6 @@ export function useMarginSheet(
       onUnpin: unpin,
       onUnpinConversation: removePin,
       onRetryAction: retryItem,
-      onRetryAnsweredAsk: retryAnsweredAsk,
       onRetryComments: retryComments,
       onRetryIssue: () => issue.refetch(),
       onToggleResolved: () => setShowResolved((current) => !current),
@@ -756,6 +754,7 @@ export function useMarginSheet(
     composer: shownComposer,
     items: {
       actionFailures,
+      answeredAsksFailure,
       answeredAsksPending,
       arriving,
       commentsError,
@@ -766,7 +765,7 @@ export function useMarginSheet(
       keptDrafts,
       marginRef,
       isClosed,
-      issueError: issue.isError,
+      issueError: issue.error,
       issueFetching: issue.isFetching,
       owner,
       issuePending: issue.isPending,

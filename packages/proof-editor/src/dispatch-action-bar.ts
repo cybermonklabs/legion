@@ -11,6 +11,7 @@ import { coordsOutsideFolds } from "./outliner-folds";
 import { activateOnTouch, documentQuoteRange } from "./quote-selection";
 import { createRecordMark, placementOf, removeRecordMark } from "./record-mark-retype";
 import { oneRun, quoteOf, selectedText, severalCells, type TextRanges } from "./selected-text";
+import { frozenTableSelection } from "./table-frame-protection";
 
 const actionBarKey = new PluginKey("dispatch-action-bar");
 const MARGIN = 12;
@@ -122,21 +123,10 @@ function clearOfFlagStrip(
   return top;
 }
 
-// The host's rules dock a touch bar at the foot of the screen, or over a sheet there, as a
-// phone's open review panel is. A bar that wraps to more rows than the room above that sheet would
-// start above the screen, with its first buttons out of reach. The bar gives its height in
-// TOUCH_BAR_HEIGHT, so a host rule that docks it can keep its top on the screen while the sheet
-// grows and shrinks (Dispatch's styles.css), and a top still above the screen comes down to MARGIN.
-const TOUCH_BAR_HEIGHT = "--dispatch-action-bar-height";
-
-function placeTouchBar(bar: HTMLElement, clearsFlagStrips: boolean): void {
+function placeTouchBar(bar: HTMLElement): void {
   bar.style.bottom = "";
-  bar.style.setProperty(TOUCH_BAR_HEIGHT, `${bar.getBoundingClientRect().height}px`);
   const bounds = bar.getBoundingClientRect();
-  const clear = clearsFlagStrips
-    ? clearOfFlagStrip(bar.ownerDocument, bounds, MARGIN, bounds.top)
-    : bounds.top;
-  const top = Math.max(MARGIN, clear);
+  const top = clearOfFlagStrip(bar.ownerDocument, bounds, MARGIN, bounds.top);
   if (top !== bounds.top) bar.style.bottom = `${window.innerHeight - top - bounds.height}px`;
 }
 
@@ -190,14 +180,20 @@ class ActionBarController {
   private readonly positionRead = createFrameRead(() => {
     if (this.destroyed || this.bar.style.display === "none") return;
     if (this.isTouchSelection()) {
-      placeTouchBar(this.bar, this.lastQuote !== undefined);
+      if (this.lastQuote !== undefined) placeTouchBar(this.bar);
       return;
     }
     const anchor = this.lastQuote ?? this.lastRange;
     if (anchor !== null) positionBar(this.bar, this.view, anchor);
   });
 
+  private readonly onTableViewChange = () => this.update(this.view);
+
   private readonly handleSelectionChange = () => {
+    if (frozenTableSelection(this.view)) {
+      this.hideBar();
+      return;
+    }
     if (this.quoteButton !== undefined) {
       if (this.isTouchSelection()) {
         this.selectionChangedAt = Date.now();
@@ -288,6 +284,7 @@ class ActionBarController {
     view.dom.addEventListener("touchstart", this.handleTouchStart);
     view.dom.addEventListener("focusin", this.handleEditorFocusIn);
     view.dom.addEventListener("focusout", this.handleEditorFocusOut);
+    view.dom.addEventListener("proof-table-view-change", this.onTableViewChange);
     window.addEventListener("scroll", this.handleScroll, true);
     window.addEventListener("resize", this.handleScroll);
   }
@@ -296,6 +293,7 @@ class ActionBarController {
     this.positionRead.cancel();
     this.destroyed = true;
     if (controllers.get(this.view) === this) controllers.delete(this.view);
+    this.view.dom.removeEventListener("proof-table-view-change", this.onTableViewChange);
     document.removeEventListener("selectionchange", this.handleSelectionChange);
     document.removeEventListener("pointerup", this.handlePointerUp);
     document.removeEventListener("touchend", this.handlePointerUp);
@@ -313,6 +311,12 @@ class ActionBarController {
 
   update(view: EditorView): void {
     this.view = view;
+    if (frozenTableSelection(view)) {
+      this.lastRange = null;
+      this.lastQuote = undefined;
+      this.hideBar();
+      return;
+    }
     const access = accessOf(view);
     const range = selectedText(view.state);
     const quote = this.quoteButton === undefined ? undefined : documentQuoteRange(view.dom);
@@ -346,7 +350,6 @@ class ActionBarController {
 
     this.clearSelectionSettleTimer();
     this.bar.style.bottom = "";
-    this.bar.style.removeProperty(TOUCH_BAR_HEIGHT);
     delete this.bar.dataset.touch;
     this.bar.style.display = "flex";
     this.positionRead.schedule();
@@ -390,7 +393,7 @@ class ActionBarController {
         this.bar.style.left = "";
         this.bar.style.top = "";
         this.bar.style.display = "flex";
-        this.positionRead.schedule();
+        if (this.lastQuote !== undefined) this.positionRead.schedule();
       },
       Math.max(0, TOUCH_SELECTION_SETTLE_DELAY - elapsed)
     );
@@ -409,7 +412,7 @@ class ActionBarController {
   }
 
   act(kind: BarActionKind, range: TextRanges | null): boolean {
-    if (!isRangeValid(this.view, range)) return false;
+    if (frozenTableSelection(this.view) || !isRangeValid(this.view, range)) return false;
     if (kind === "suggest" && severalCells(this.view.state)) return false;
     if (kind === "define") {
       const onDefine = this.options.onDefine;

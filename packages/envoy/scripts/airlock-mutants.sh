@@ -27,7 +27,9 @@ NATS_MUTANT_PACKAGES=(
 	internal/cipher/api
 	internal/cipher/oauth
 	internal/cipher/projectaccess
+	internal/cipher/proxy
 	internal/dispatch/access
+	../../dispatch/internal/access
 	internal/ciphertoken
 	internal/visible
 	internal/cipherclient
@@ -78,7 +80,7 @@ each of them in both runs of the proxy package's TestMain, the HTTP/1.1 one and 
 and must pass each in both on the unpatched copy. Each named test runs in a test binary run of its
 own in each run, under a deadline of its own: AIRLOCK_MUTANT_RUN_TIMEOUT, whole seconds or
 minutes above 30s (90s by default). A requests-*.patch and a nats-session-path-*.patch,
-nats-session-list-*.patch, nats-cut-*.patch, nats-loss-*.patch or nats-daemon-projects-*.patch need the Postgres
+nats-session-list-*.patch, nats-cut-*.patch, nats-loss-*.patch, nats-daemon-projects-*.patch, nats-sets-*.patch or service-end-*.patch need the Postgres
 BROKER_TEST_DATABASE_URL names; without one it is not run, reported UNKNOWN, and the run exits 3.
 A test of Dispatch uses the Postgres DISPATCH_TEST_DATABASE_URL names, or that one where it names none.
 
@@ -89,18 +91,18 @@ copy. The script refuses any other value, more than one `# fails in:` line, or a
 line in a policy-*.patch or requests-*.patch. The PASS line says which runs caught the mutant.
 
 A nats-*.patch in internal/topology/testdata/mutants plants a fault in the topology step.
-A nats-*.patch lives in the testdata/mutants of natsgrant, natslayout, natslayout/reviewed,
+A nats-*.patch or a service-end-*.patch lives in the testdata/mutants of natsgrant, natslayout, natslayout/reviewed,
 natslayout/verify, natscensus, natsproof, listenerwire/native, internal/cipher/natscallout, internal/cipher/closer,
 internal/cipher/ends, internal/cipher/sessionlist,
 internal/cipher/sessionpath, internal/cipher/oauthstore, internal/cipher/api, internal/cipher/oauth,
-internal/cipher/projectaccess, internal/dispatch/access, internal/ciphertoken, internal/cipherclient, natscred, internal/bus, internal/catchup, internal/catchup/calls, internal/catchup/chains, internal/catchup/copies, internal/catchup/duties, internal/catchup/forms, internal/catchup/lists, internal/catchup/mailrules, internal/catchup/stores, internal/catchup/topics, internal/roleservice, scripts/testdata/revocation-probe, infra/core,
+internal/cipher/projectaccess, internal/cipher/proxy, internal/dispatch/access or ../../dispatch/internal/access, internal/ciphertoken, internal/cipherclient, natscred, internal/bus, internal/catchup, internal/catchup/calls, internal/catchup/chains, internal/catchup/copies, internal/catchup/duties, internal/catchup/forms, internal/catchup/lists, internal/catchup/mailrules, internal/catchup/stores, internal/catchup/topics, internal/roleservice, scripts/testdata/revocation-probe, infra/core,
 infra/gcp, infra/barrierread, infra/census, infra/hubfile, infra/accountgate or infra/provider.
 Its header names each package whose tests must fail,
 `# package: ./<dir>/` (a directory of packages/envoy, such as ./natsgrant/ or ./infra/core/),
 each followed by its `# must fail: <Test>` lines; a test may be a subtest, Test<Name>/<row> or
 Test<Name>/<group>/<row>, each level of letters, digits, _ and -. Every other line of the header
 but its first, which may be `# <name>: <the defect>`, is refused, as is a header of another form,
-and the run exits 2. A run with a nats-*.patch holds $TMPDIR/airlock-mutants.lock from before its
+and the run exits 2. A run with a nats-*.patch or a service-end-*.patch holds $TMPDIR/airlock-mutants.lock from before its
 first build to its exit, and exits 2 naming it, having built nothing, while another process holds
 it. Each named test runs once per run on an unpatched copy at $TMPDIR/airlock-mutants/original,
 under AIRLOCK_MUTANT_BASELINE_TIMEOUT (whole seconds or minutes above 30s, 30m by default), and a
@@ -116,11 +118,13 @@ built with the tag natslive beside testhooks, and the latter read this checkout'
 packages/contracts; ./infra/core/'s tests get the calloutd built from their own tree, through cmdtest's
 ENVOY_TEST_BINARIES manifest. ./infra/gcp/'s tests are built with the tag natslive, and those that
 render the hub with Helm take the program that CLUSTERED_HUB_HELM names, else the pinned Helm, which
-the script downloads; without either, a mutant that names such a test is UNKNOWN and the others run.
+the script downloads; those that run the config reloader take the one that CLUSTERED_HUB_RELOADER
+names, else the one that the script builds from this checkout's tools/pinned; without either program,
+a mutant that names a test of it is UNKNOWN and the others run.
 A nats-*.patch also lives in the testdata/mutants of internal/visible.
 
   --skip-database-mutants   choose not to run the requests-*, nats-session-path-*,
-                            nats-session-list-*, nats-cut-*, nats-loss-* and nats-daemon-projects-* mutants
+                            nats-session-list-*, nats-cut-*, nats-loss-*, nats-daemon-projects-*, nats-sets-* and service-end-* mutants
                             when BROKER_TEST_DATABASE_URL names no database: each is reported
                             SKIPPED and listed at the end, and they alone do not make the run
                             exit 3
@@ -135,14 +139,14 @@ A nats-*.patch also lives in the testdata/mutants of internal/visible.
                             of the <all> mutants`
   <name>                    a patch's file name, with or without the .patch suffix (for example
                             policy-block-not-in-digest or proxy-connect-carried); with no name,
-                            every mutant of the four directories and every nats-*.patch
+                            every mutant of the four directories, every nats-*.patch and every service-end-*.patch
 
 No patch is ever applied to this repository. It prints one PASS:, FAIL:, UNKNOWN: or SKIPPED:
 line per mutant (APPLIES: or FAIL: with --apply-only) and a summary naming each mutant that was
 not run. It exits 1 when a mutant was not caught, or with --apply-only did not apply,
 else 3 when a mutant was not run or when no mutant ran at all, else 0. It exits
 2 for an AIRLOCK_MUTANT_RUN_TIMEOUT or AIRLOCK_MUTANT_BASELINE_TIMEOUT it does not take, a
-nats-*.patch header it refuses, the lock above held by another process, or a missing tool (go,
+nats-*.patch or service-end-*.patch header it refuses, the lock above held by another process, or a missing tool (go,
 both patch and git, timeout for the proxy, policy, requests and NATS mutants, diff and flock for
 the NATS mutants, lake for the model mutants; with --apply-only, only GNU patch), a --part it
 does not take, a --part whose sort of the mutant names fails or gives another number of names, or,
@@ -295,7 +299,7 @@ locate_mutant() {
 	proxy-*) PATCH_FILE="$PROXY_MUTANT_DIR/$1.patch" ;;
 	policy-*) PATCH_FILE="$POLICY_MUTANT_DIR/$1.patch" ;;
 	requests-*) PATCH_FILE="$REQUESTS_MUTANT_DIR/$1.patch" ;;
-	nats-*)
+	nats-* | service-end-*)
 		for dir in "${NATS_MUTANT_PACKAGES[@]}"; do
 			if [[ -f "$ENVOY_DIR/$dir/testdata/mutants/$1.patch" ]]; then
 				PATCH_FILE+="${PATCH_FILE:+$'\n'}$ENVOY_DIR/$dir/testdata/mutants/$1.patch"
@@ -334,7 +338,7 @@ else
 		fi
 	done
 	for dir in "${NATS_MUTANT_PACKAGES[@]}"; do
-		for patch_file in "$ENVOY_DIR/$dir/testdata/mutants"/nats-*.patch; do
+		for patch_file in "$ENVOY_DIR/$dir/testdata/mutants"/{nats,service-end}-*.patch; do
 			if [[ -e "$patch_file" ]]; then
 				name="${patch_file##*/}"
 				name="${name%.patch}"
@@ -389,11 +393,11 @@ nats_plan() {
 			fi
 			value="${line#\# package: }"
 			value="${value%"${value##*[![:space:]]}"}"
-			if [[ ! "$value" =~ ^\./([A-Za-z0-9_-]+/)+$ ]]; then
+			if [[ ! "$value" =~ ^(\.|\.\./\.\./dispatch)/([A-Za-z0-9_-]+/)+$ ]]; then
 				echo "airlock-mutants: $name: invalid header line '$line': a package is a directory of packages/envoy, written ./<dir>/" >&2
 				return 1
 			fi
-			if [[ ! -d "$ENVOY_DIR/${value#./}" ]]; then
+			if [[ ! -d "$ENVOY_DIR/$value" ]]; then
 				echo "airlock-mutants: $name: the patch header's '# package: $value' names no directory of $ENVOY_DIR" >&2
 				return 1
 			fi
@@ -439,7 +443,7 @@ nats_plan() {
 
 leave_out_database_mutant() {
 	case "$1" in
-	requests-* | nats-session-path-* | nats-session-list-* | nats-cut-* | nats-loss-* | nats-daemon-projects-*) ;;
+	requests-* | nats-session-path-* | nats-session-list-* | nats-cut-* | nats-loss-* | nats-daemon-projects-* | nats-sets-* | service-end-*) ;;
 	*) return 1 ;;
 	esac
 	if [[ -n "${BROKER_TEST_DATABASE_URL:-}" ]]; then
@@ -462,7 +466,7 @@ for name in "${mutants[@]}"; do
 	case "$name" in
 	lean-*) needs_lake=true ;;
 	proxy-* | policy-* | requests-*) needs_timeout=true ;;
-	nats-*)
+	nats-* | service-end-*)
 		needs_timeout=true
 		needs_trees=true
 		locate_mutant "$name"
@@ -529,6 +533,7 @@ copy_envoy() {
 		tar -C "$from" -cf - --exclude=./internal/cipher/proxyrules/lean/.lake . |
 			tar -C "$dest/packages" -xf - --one-top-level=envoy
 	fi
+	cp -a "$from/../../dispatch" "$dest/dispatch"
 }
 
 compare() {
@@ -687,6 +692,10 @@ nats_build() {
 	if [[ "$package" == ./internal/catchup/ ]]; then
 		tags=(-tags testhooks,natslive)
 	fi
+	if [[ "$package" == ../../dispatch/internal/* ]]; then
+		module="$root/dispatch/internal"
+		target="./${package#../../dispatch/internal/}"
+	fi
 	if [[ "$package" == ./infra/* ]]; then
 		module="$module/infra"
 		target="./${package#./infra/}"
@@ -696,6 +705,11 @@ nats_build() {
 			if [[ -z "${CLUSTERED_HUB_HELM:-}" ]] &&
 				bash "$REPO_DIR/scripts/fetch-ci-tool.sh" helm "$NATS_DIR/helm" >>"$log" 2>&1 </dev/null; then
 				export CLUSTERED_HUB_HELM="$NATS_DIR/helm"
+			fi
+			if [[ -z "${CLUSTERED_HUB_RELOADER:-}" ]] &&
+				GOWORK=off go -C "$REPO_DIR/tools/pinned/nats-server-config-reloader" build -o "$NATS_DIR/nats-server-config-reloader" \
+					github.com/nats-io/nack/cmd/nats-server-config-reloader >>"$log" 2>&1 </dev/null; then
+				export CLUSTERED_HUB_RELOADER="$NATS_DIR/nats-server-config-reloader"
 			fi
 		fi
 	fi
@@ -751,7 +765,7 @@ nats_baseline() {
 run_nats_mutant() {
 	local name="$1" patch_file="$2" started="$3"
 	local entries=() entry package test key bin log status base deadline detail line=""
-	local missed="" missed_log="" holes="" unknown="" unknown_log="" caught=""
+	local missed="" missed_log="" missed_build_log="" holes="" unknown="" unknown_log="" caught=""
 	local -A bins=()
 	mapfile -t entries < <(nats_plan "$name" "$patch_file")
 	for entry in "${entries[@]}"; do
@@ -759,12 +773,22 @@ run_nats_mutant() {
 		nats_baseline "$package" "$test"
 		key="$package $test"
 		if [[ "${BASE_RESULT[$key]}" != passed ]]; then
+			if [[ -z "${BASE_BIN[$package]}" ]]; then
+				missed_build_log="${missed_build_log:-${BASE_LOG[$key]}}"
+			fi
 			missed+="${missed:+, }$package $test (${BASE_RESULT[$key]}${BASE_NOTE[$key]})"
 			missed_log="${missed_log:-${BASE_LOG[$key]}}"
 		fi
 	done
 	if [[ -n "$missed" ]]; then
-		detail="$(grep -m1 -E 'connect|Error|error|panic' "$missed_log" | cut -c1-160 || true)"
+		# A compiler error names none of the grep's words, and a module download's path can
+		# ("go: downloading github.com/pkg/errors"), so where a package's test binary did not build,
+		# the first such build's log gives its last lines instead.
+		if [[ -n "$missed_build_log" ]]; then
+			detail="$(tail -n 3 "$missed_build_log" | tr '\n' ' ' || true)"
+		else
+			detail="$(grep -m1 -E 'connect|Error|error|panic' "$missed_log" | cut -c1-160 || true)"
+		fi
 		echo "UNKNOWN: $name — its named tests fail without the mutant: $missed${detail:+; $detail}"
 		unrun+=("$name")
 		return 0
@@ -828,7 +852,7 @@ run_nats_mutant() {
 	fi
 	if ! reverse_patch "$COPY" "$patch_file" "$WORK_DIR/$name.reverse.log"; then
 		line="FAIL: $name — the patch does not reverse in the copy: $(head -n 3 "$WORK_DIR/$name.reverse.log" | tr '\n' ' ')"
-	elif ! diff -rq --no-dereference "$ORIGINAL/packages/envoy" "$COPY/packages/envoy" >"$WORK_DIR/$name.diff" 2>&1; then
+	elif ! { diff -rq --no-dereference "$ORIGINAL/packages/envoy" "$COPY/packages/envoy" && diff -rq --no-dereference "$ORIGINAL/dispatch" "$COPY/dispatch"; } >"$WORK_DIR/$name.diff" 2>&1; then
 		line="FAIL: $name — the copy is not the unpatched tree once the patch is reversed: $(head -n 3 "$WORK_DIR/$name.diff" | tr '\n' ' ')"
 	fi
 	echo "$line"
@@ -843,7 +867,7 @@ apply_only() {
 	check_patch "$patch_file" "$log" || status=$?
 	checked_files "$log"
 	for file in "${CHECKED[@]+"${CHECKED[@]}"}"; do
-		if [[ "$file" != packages/envoy/* ||
+		if [[ ("$file" != packages/envoy/* && "$file" != dispatch/*) ||
 			("$name" != lean-* && "$file" == packages/envoy/internal/cipher/proxyrules/lean/.lake/*) ]]; then
 			outside+="$file "
 		fi
@@ -881,7 +905,7 @@ for name in "${mutants[@]}"; do
 	locate_mutant "$name"
 	patch_file="$PATCH_FILE"
 	log="$WORK_DIR/$name.log"
-	if [[ "$name" == nats-* && "$APPLY_ONLY" != true ]]; then
+	if [[ "$name" == nats-* || "$name" == service-end-* ]] && [[ "$APPLY_ONLY" != true ]]; then
 		if ! leave_out_database_mutant "$name"; then
 			run_nats_mutant "$name" "$patch_file" "$started"
 		fi
@@ -1054,7 +1078,7 @@ if [[ ${#skipped[@]} -gt 0 ]]; then
 	echo "skipped by --skip-database-mutants, so neither caught nor missed: ${skipped[*]}"
 fi
 if [[ ${#unrun[@]} -gt 0 ]]; then
-	echo "UNKNOWN: ${#unrun[@]} mutant(s) not run, so neither caught nor missed: ${unrun[*]}; a requests-*, nats-session-path-*, nats-session-list-*, nats-cut-*, nats-loss-* or nats-daemon-projects-* mutant needs BROKER_TEST_DATABASE_URL to name a Postgres server that answers (or --skip-database-mutants to leave it out on purpose), a mutant whose named tests fail without it needs those tests fixed first, and a nats-* mutant whose patched copy did not build or gave no verdict needs that build fixed or a longer AIRLOCK_MUTANT_RUN_TIMEOUT"
+	echo "UNKNOWN: ${#unrun[@]} mutant(s) not run, so neither caught nor missed: ${unrun[*]}; a requests-*, nats-session-path-*, nats-session-list-*, nats-cut-*, nats-loss-*, nats-daemon-projects-*, nats-sets-* or service-end-* mutant needs BROKER_TEST_DATABASE_URL to name a Postgres server that answers (or --skip-database-mutants to leave it out on purpose), a mutant whose named tests fail without it needs those tests fixed first, and a nats-* or service-end-* mutant whose patched copy did not build or gave no verdict needs that build fixed or a longer AIRLOCK_MUTANT_RUN_TIMEOUT"
 fi
 if [[ $ran -eq 0 ]]; then
 	echo "UNKNOWN: no mutant ran, so the run caught nothing"

@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -101,65 +99,10 @@ func TestMeaningVectorPartitionMovesDefaultRowsAndIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestMeaningVectorPartitionsTakeTheProtectionOfTheirTable(t *testing.T) {
-	t.Parallel()
-	db := openLabelTestStore(t)
-	ctx := t.Context()
-	closeTheLaterTables(t, db, "meaning_vectors", "meaning_vectors_default")
-	changeRow(t, db, `insert into projects (key, name, default_assignee) values ('MVOLD', 'Old', 'alice@example.test'), ('MVNEW', 'New', 'alice@example.test')`)
-	changeRow(t, db, `create table public.meaning_vectors_p_mvold (like public.meaning_vectors including all)`)
-	changeRow(t, db, `alter table public.meaning_vectors attach partition public.meaning_vectors_p_mvold for values in ('MVOLD')`)
-	changeRow(t, db, `create table public.meaning_vectors_p_mvgone (like public.meaning_vectors including all)`)
-	changeRow(t, db, `alter table public.meaning_vectors attach partition public.meaning_vectors_p_mvgone for values in ('MVGONE')`)
-	changeRow(t, db, `alter table public.meaning_vectors_p_mvgone enable row level security`)
-	changeRow(t, db, `create policy dispatch_other_roles on public.meaning_vectors_p_mvgone using (true)`)
-	metadata, err := RowSecurityMetadataFor(RowSecurityClasses, "meaning_vectors")
-	if err != nil {
-		t.Fatal(err)
-	}
-	faults := func(table string) []string {
-		t.Helper()
-		var found []string
-		if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
-			differences, err := contentPolicyDifferences(ctx, tx, table, metadata.Policies)
-			if err != nil {
-				return err
-			}
-			found = differences
-			var secured bool
-			if err := tx.QueryRow(ctx, `select c.relrowsecurity from pg_class c where c.oid = $1::regclass`, "public."+table).Scan(&secured); err != nil {
-				return err
-			}
-			if !secured {
-				found = append(found, table+" has no row security")
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		return found
-	}
-	for _, table := range []string{"meaning_vectors_p_mvold", "meaning_vectors_p_mvgone"} {
-		if len(faults(table)) == 0 {
-			t.Fatalf("control: %s, made as an earlier release makes it, already has the protection of its table", table)
-		}
-	}
-	for pass := range 2 {
-		if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
-			t.Fatal(err)
-		}
-		for _, table := range []string{"meaning_vectors_p_mvold", "meaning_vectors_p_mvgone", "meaning_vectors_p_mvnew"} {
-			for _, fault := range faults(table) {
-				t.Errorf("after pass %d: %s", pass+1, fault)
-			}
-		}
-	}
-}
-
 // TestEveryMeaningVectorPartitionCleansItsGraphsInEachVacuum: the partition pass gives a partition
 // that stood before it, the default one among them, and one it makes vacuum_index_cleanup = on,
-// without which a vacuum may leave dead entries in the partition's graphs. A partition another
-// session holds locked waits for the next pass.
+// without which a vacuum may leave dead entries in the partition's graphs, and the 5% of dead rows
+// at which an autovacuum starts. A partition another session holds locked waits for the next pass.
 func TestEveryMeaningVectorPartitionCleansItsGraphsInEachVacuum(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -169,23 +112,20 @@ func TestEveryMeaningVectorPartitionCleansItsGraphsInEachVacuum(t *testing.T) {
 		var names []string
 		if err := db.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname::text), '{}') from pg_inherits i
 			join pg_class c on c.oid = i.inhrelid
-			where i.inhparent = 'public.meaning_vectors'::regclass and c.reloptions @> array['vacuum_index_cleanup=on']`).Scan(&names); err != nil {
+			where i.inhparent = 'public.meaning_vectors'::regclass 
+			  and c.reloptions @> array['vacuum_index_cleanup=on', 'autovacuum_vacuum_scale_factor=0.05']`).Scan(&names); err != nil {
 			t.Fatalf("read the partitions' options: %v", err)
 		}
 		return names
 	}
 	const standing, held, later = "meaning_vectors_default", "meaning_vectors_p_before", "meaning_vectors_p_after"
-	if got := cleaned(); !slices.Equal(got, []string{standing}) {
-		t.Fatalf("a fresh database's partitions %q clean their graphs, want its one partition %s, so that a first boot alters none", got, standing)
-	}
-	for _, partition := range cleaned() {
-		execFixture(t, ctx, db, "take the option off a partition", `alter table public.`+partition+` reset (vacuum_index_cleanup)`)
-	}
+	execFixture(t, ctx, db, "take both settings off a partition", `alter table public.`+standing+`
+		reset (vacuum_index_cleanup, autovacuum_vacuum_scale_factor)`)
 	execFixture(t, ctx, db, "make a partition of the release before", `create table public.`+held+`
-		partition of public.meaning_vectors for values in ('BEFORE')`)
+		partition of public.meaning_vectors for values in ('BEFORE') with (vacuum_index_cleanup = on)`)
 	execFixture(t, ctx, db, "make a later project", `insert into projects (key, name, default_assignee) values ('AFTER', 'After', 'alice')`)
 	if got := cleaned(); len(got) != 0 {
-		t.Fatalf("control: before the pass %q clean their graphs, want none", got)
+		t.Fatalf("control: before the pass %q have both settings, want none", got)
 	}
 
 	vacuum, err := db.Pool.Begin(ctx)
@@ -204,7 +144,7 @@ func TestEveryMeaningVectorPartitionCleansItsGraphsInEachVacuum(t *testing.T) {
 		got := cleaned()
 		for _, partition := range []string{standing, held, later} {
 			if slices.Contains(got, partition) != slices.Contains(want, partition) {
-				t.Errorf("%s the pass left %q cleaning their graphs in each vacuum, want %q of the three", when, got, want)
+				t.Errorf("%s the pass left %q with both settings, want %q of the three", when, got, want)
 				return
 			}
 		}

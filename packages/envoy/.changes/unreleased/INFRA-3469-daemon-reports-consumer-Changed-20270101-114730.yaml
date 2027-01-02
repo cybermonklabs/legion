@@ -5,7 +5,7 @@ body: |-
   `consumernames.DaemonReports`). The project-scoped daemon grant now lists that consumer's create,
   info, next and ack; the all-project daemon grant already allowed them. The durable is a protected
   consumer, so every other grant the auth service signs, and every static user a hub builds from
-  `natsgrant`, loses its calls on it. Login level 8 promises that: it is level 7 with the calls of
+  `natsgrant`, loses its calls on it. Login level 9 promises that: it is level 8 with the calls of
   `legion-go-<project>-reports` added. The new denies roll a hub that has a listener or daemon
   static user once. Deploy the NATS auth service with this change before a daemon that opens the
   consumer on a project-scoped grant (a `daemon/-/-` broker entry), or that daemon does not start.

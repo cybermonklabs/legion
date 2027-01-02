@@ -1,40 +1,24 @@
 package core
 
-import "strings"
+import (
+	"strings"
 
-// InternalPrefix is the root of the calls that only Dispatch's own programs make. The public
-// document and the index of /api/v2 name none of them.
-const InternalPrefix = "/api/internal"
-
-// Program is a program that an internal call is for. It gives the program no right: the row's caller
-// rule decides who may call.
-type Program string
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+)
 
 // The programs that call /api/internal.
 const (
-	AnyProgram   Program = "any program"
-	LegionDaemon Program = "the Legion daemon"
-	LegionTool   Program = "the plugins' legion tool"
+	DispatchCommand      Program = "the dispatch command"
+	Launcher             Program = "the worker's launcher"
+	Worker               Program = "the worker of the launch"
+	AgentPlugin          Program = "the plugin of an agent's session"
+	CtxMemory            Program = "ctx-memory"
+	SessionDatabaseGuard Program = "the guard of the session databases"
+	SecretsBroker        Program = "the secrets broker"
+	SearchMeasure        Program = "scripts/search-measure"
+	CoverageProbe        Program = "the probe of the search index"
+	MergeBotCheck        Program = "merge-bot-check"
 )
-
-// InternalAddress is the address of a row under InternalPrefix. An empty Method or Pattern is the
-// row's own.
-type InternalAddress struct {
-	Programs []Program
-	Method   string
-	Pattern  string
-}
-
-// Stated says that the row has an address under InternalPrefix.
-func (address InternalAddress) Stated() bool {
-	return len(address.Programs) > 0 || address.Method != "" || address.Pattern != ""
-}
-
-// RowAddress is the method and the pattern that a row declares, without the prefix.
-type RowAddress struct {
-	Method  string
-	Pattern string
-}
 
 // RowAddress is what the route's row declares. It is the same at each address of the row, so a rule
 // that looks a route up by its method and path looks it up by this one. An address under
@@ -44,6 +28,15 @@ func (route ApiRoute) RowAddress() RowAddress {
 		return route.OfRow
 	}
 	return RowAddress{Method: route.Method, Pattern: strings.TrimPrefix(route.Pattern, VersionPrefix(route.Version))}
+}
+
+// CalledAddress is the method and the pattern that a refusal names: the ones the caller used, also
+// where the route is the entry of a case, which answers at no address of its own.
+func (route ApiRoute) CalledAddress() (method, pattern string) {
+	if route.Called != (RowAddress{}) {
+		return route.Called.Method, route.Called.Pattern
+	}
+	return route.Method, route.Pattern
 }
 
 // KeyedAddress is the method and the pattern that the digest of a keyed write covers. A row with a
@@ -64,5 +57,5 @@ func (route ApiRoute) AtInternal() bool {
 
 // AtSecondAddress says that the route is the internal address of a row that has a public one too.
 func (route ApiRoute) AtSecondAddress() bool {
-	return route.AtInternal() && route.Versions != OnlyInternal
+	return route.AtInternal() && route.Versions != routing.OnlyInternal
 }

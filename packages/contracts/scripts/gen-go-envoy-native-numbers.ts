@@ -51,7 +51,7 @@ function casesOf(
   if (fields === undefined) throw new Error(`${name} is no form of its table`);
   return fields.flatMap((field) => {
     if (!(field.kind in forms)) return numberCase(root, field, path, go, readOptional);
-    const index = field.exactly === undefined ? [] : ["0"];
+    const index = field.exactly === undefined && field.many === undefined ? [] : ["0"];
     return casesOf(
       forms,
       root,

@@ -35,7 +35,7 @@ var (
 
 var (
 	FollowerForbidden = both("FOLLOWER_FORBIDDEN", http.StatusForbidden, "A session follows or unfollows an ask or a comment thread only for itself; acting for another session needs the person scope.")
-	FollowerInput     = both("FOLLOWER_INPUT", http.StatusBadRequest, "The follower session id is missing, is not one literal notification address token, or is over 1,024 bytes for a new follower.")
+	FollowerInput     = both("FOLLOWER_INPUT", http.StatusBadRequest, "The follower session id is missing, is not one literal notification address token, is over 1,024 bytes for a new follower, or is of an agent that what its limited writer says does not reach.")
 	FollowerNotFound  = both("FOLLOWER_NOT_FOUND", http.StatusNotFound, "The session does not follow this ask.")
 )
 
@@ -64,11 +64,11 @@ var (
 )
 
 var (
-	RewriteNoModel = both("REWRITE_NO_MODEL", http.StatusServiceUnavailable, "This deployment sets no model group for Rewrite and Define, so it does not rewrite a question.")
+	RewriteNoModel = v2Only("REWRITE_NO_MODEL", http.StatusServiceUnavailable, "This deployment sets no model group for Rewrite and Define, so it does not rewrite a question.")
 )
 
 var (
-	RewriteInstructionsTooLong = both("REWRITE_INSTRUCTIONS_TOO_LONG", http.StatusBadRequest, "The instructions of a Rewrite hold more characters than their limit, so no rewrite starts.")
+	RewriteInstructionsTooLong = v2Only("REWRITE_INSTRUCTIONS_TOO_LONG", http.StatusBadRequest, "The instructions of a Rewrite hold more characters than their limit, so no rewrite starts.")
 )
 
 var (
@@ -80,7 +80,7 @@ var (
 )
 
 var (
-	AnswerNotFound = v1Only("ANSWER_NOT_FOUND", http.StatusConflict)
+	AnswerNotFound = restatused("ANSWER_NOT_FOUND", http.StatusConflict, http.StatusNotFound, "The ask holds no answer the caller can see under the id the request names.")
 	// AnswerNotCurrent refuses a mark on an answer the ask no longer holds: a person agrees with
 	// the answer that stands, and a changed answer is the mark of their disagreement.
 	AnswerNotCurrent = v1Only("ANSWER_NOT_CURRENT", http.StatusConflict)

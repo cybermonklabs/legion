@@ -1179,32 +1179,34 @@ func TestNoFormSendsToTheProxyThatASpellingOfLocalhostNames(t *testing.T) {
 	}
 }
 
-func TestAKubernetesMachineIdentityIsRefusedBeforeAnyTrade(t *testing.T) {
+func TestAKubernetesOrOIDCMachineIdentityIsRefusedBeforeAnyTrade(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
-	for _, row := range []string{"the environment", "the config file"} {
-		t.Run(row, func(t *testing.T) {
-			broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
-			r := newChainRig(t, binary, broker)
-			metadata := r.withMetadata()
-			token := filepath.Join(t.TempDir(), "token")
-			writeProjectedToken(t, token, "agent-secrets-exchange")
-			settings := map[string]string{"AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE": token}
-			if row == "the environment" {
-				maps.Copy(r.env, settings)
-			} else {
-				r.writeConfigFile(settings)
-			}
+	for _, kind := range []string{"kubernetes", "oidc"} {
+		for _, row := range []string{"the environment", "the config file"} {
+			t.Run(kind+" in "+row, func(t *testing.T) {
+				broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
+				r := newChainRig(t, binary, broker)
+				metadata := r.withMetadata()
+				token := filepath.Join(t.TempDir(), "token")
+				writeProjectedToken(t, token, "agent-secrets-exchange")
+				settings := map[string]string{"AGENT_SECRETS_MACHINE_IDENTITY": kind, "AGENT_SECRETS_MACHINE_TOKEN_FILE": token}
+				if row == "the environment" {
+					maps.Copy(r.env, settings)
+				} else {
+					r.writeConfigFile(settings)
+				}
 
-			code, stdout, stderr := r.use()
-			if code != exitUsageError || stdout != "" || !strings.Contains(stderr, "AGENT_SECRETS_MACHINE_IDENTITY=kubernetes") ||
-				!strings.Contains(stderr, "metadata") || !strings.Contains(stderr, "pool") {
-				t.Fatalf("exit %d, stdout %q, stderr %q; want exit %d refusing kubernetes and naming metadata and pool", code, stdout, stderr, exitUsageError)
-			}
-			if calls, n := broker.callCount(), metadata.TotalRequests(); calls != 0 || n != 0 {
-				t.Fatalf("the broker saw %d calls and the metadata server %d requests; want none before the refusal", calls, n)
-			}
-		})
+				code, stdout, stderr := r.use()
+				if code != exitUsageError || stdout != "" || !strings.Contains(stderr, "AGENT_SECRETS_MACHINE_IDENTITY="+kind) ||
+					!strings.Contains(stderr, "metadata") || !strings.Contains(stderr, "pool") {
+					t.Fatalf("exit %d, stdout %q, stderr %q; want exit %d refusing %s and naming metadata and pool", code, stdout, stderr, exitUsageError, kind)
+				}
+				if calls, n := broker.callCount(), metadata.TotalRequests(); calls != 0 || n != 0 {
+					t.Fatalf("the broker saw %d calls and the metadata server %d requests; want none before the refusal", calls, n)
+				}
+			})
+		}
 	}
 }
 

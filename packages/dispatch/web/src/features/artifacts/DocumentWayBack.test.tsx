@@ -1,25 +1,26 @@
 import { beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
+import type { Artifact, IssueDetails } from "@legion/contracts";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, useLocation } from "react-router-dom";
-
 import { documentRow } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { tabComesBackTo } from "../../__tests__/held-press";
 import { details } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type { Artifact, ArtifactV2, IssueDetails } from "../../api/types";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { stoppedWriteNote } from "../writes/keyed-write";
 import { ArtifactHeader } from "./ArtifactHeader";
 import { DeletedDocument } from "./DeletedDocument";
 
@@ -319,45 +320,49 @@ test("correcting the title back to one a stopped correction carried goes under i
   }
 });
 
-test("a stopped correction reads the document again, so the heading shows the title Dispatch holds", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  let stored = document();
-  const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
-    Promise.resolve([stored])
-  );
-  const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input) => {
-    stored = { ...stored, name: input.name };
-    return Promise.reject(
-      new NetworkError("/api/v2/artifacts/artifact-1", new TypeError("Failed to fetch"))
+test.each(lateEndings)(
+  "a correction %s reads the document again, so the heading shows the title Dispatch holds",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    let stored = document();
+    const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
+      Promise.resolve([stored])
     );
-  });
-  const view = renderPage(documentPath);
-  view.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input) => {
+      stored = { ...stored, name: input.name };
+      return Promise.reject(
+        new NetworkError("/api/v2/artifacts/artifact-1", new TypeError("Failed to fetch"))
+      );
+    });
+    const view = renderPage(documentPath);
+    view.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
 
-  try {
-    await screen.findByRole("heading", { name: "Lauch notes" });
-    await user.click(screen.getByRole("button", { name: "Correct title" }));
-    await saveTitle(user, "Launch notes");
-    await stopTheLateWrite(view.queryClient);
+    try {
+      await screen.findByRole("heading", { name: "Lauch notes" });
+      await user.click(screen.getByRole("button", { name: "Correct title" }));
+      await saveTitle(user, "Launch notes");
+      await end(view.queryClient, renameArtifact);
 
-    expect(stored.name).toBe("Launch notes");
-    expect(screen.getByRole("heading", { name: "Launch notes" })).not.toBeNull();
-    const said = screen
-      .getByRole("form", { name: "Correct title" })
-      .querySelector('[role="alert"]');
-    expect(said?.textContent).toBe(
-      "Dispatch has not confirmed the title “Launch notes”: it may have been saved. The heading " +
-        "reads the title again from Dispatch: where it does not show this one, Save sends it " +
-        "again as a new correction."
-    );
-  } finally {
-    view.unmount();
-    listArtifacts.mockRestore();
-    renameArtifact.mockRestore();
-    realClock();
+      expect(stored.name).toBe("Launch notes");
+      expect(screen.getByRole("heading", { name: "Launch notes" })).not.toBeNull();
+      const said = screen
+        .getByRole("form", { name: "Correct title" })
+        .querySelector('[role="alert"]');
+      expect(said?.textContent).toBe(
+        stoppedWriteNote("the title “Launch notes”", "saved", {
+          anew: "The heading reads the title again from Dispatch: where it does not show this one, Save sends it again as a new correction.",
+          stopped,
+        })
+      );
+    } finally {
+      view.unmount();
+      listArtifacts.mockRestore();
+      renameArtifact.mockRestore();
+      realClock();
+    }
   }
-});
+);
 
 test("a refused correction shows the server's own sentence", async () => {
   const user = userEvent.setup();
@@ -958,36 +963,39 @@ test("after a stopped correction, the next document's page shows none of it and 
 });
 
 // If this test fails because it is brittle, delete it.
-test("a delete the reader stopped says Delete makes it again, not that it failed", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
-  const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
-    new NetworkError("/api/v2/artifacts/artifact-1", new TypeError("Failed to fetch"))
-  );
-  const view = renderPage(documentPath);
-  view.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-
-  try {
-    await screen.findByRole("heading", { name: "Lauch notes" });
-    const dialog = await deleteThrough(user);
-    await stopTheLateWrite(view.queryClient);
-
-    expect(within(dialog).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the delete of “Lauch notes”", "made", {
-        again: "Delete",
-        method: "DELETE",
-        stopped: new SendStoppedError(),
-      })
+test.each(lateEndings)(
+  "a delete %s says Delete makes it again, not that it failed",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
+    const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
+      new NetworkError("/api/v2/artifacts/artifact-1", new TypeError("Failed to fetch"))
     );
-    expect(screen.getByRole("heading", { hidden: true, name: "Lauch notes" })).not.toBeNull();
-  } finally {
-    view.unmount();
-    listArtifacts.mockRestore();
-    deleteArtifact.mockRestore();
-    realClock();
+    const view = renderPage(documentPath);
+    view.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+
+    try {
+      await screen.findByRole("heading", { name: "Lauch notes" });
+      const dialog = await deleteThrough(user);
+      await end(view.queryClient, deleteArtifact);
+
+      expect(within(dialog).getByRole("alert").textContent).toBe(
+        stoppedWriteNote("the delete of “Lauch notes”", "made", {
+          again: "Delete",
+          method: "DELETE",
+          stopped,
+        })
+      );
+      expect(screen.getByRole("heading", { hidden: true, name: "Lauch notes" })).not.toBeNull();
+    } finally {
+      view.unmount();
+      listArtifacts.mockRestore();
+      deleteArtifact.mockRestore();
+      realClock();
+    }
   }
-});
+);
 
 test("a closed issue refuses the correction and the delete on the document's own page", async () => {
   const user = userEvent.setup();

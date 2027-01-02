@@ -29,8 +29,9 @@ func takeMail(request *native.HeartbeatRequest) {
 	request.Presence.Mail = &mail
 }
 
-func (s *Service) sendWithMail(p *logins, reply, sid string, request native.HeartbeatRequest, answer native.HeartbeatAnswer) (outcome string) {
-	mail, counted := s.mailStands(p, sid, request)
+func (s *Service) sendWithMail(p *logins, reply, sid string, request native.HeartbeatRequest, answer native.HeartbeatAnswer, newer <-chan newerWord) (outcome string) {
+	mail, read, counted := s.mailStands(p, sid, request)
+	answer = (<-newer).in(answer)
 	answer.Mail = &mail
 	body, err := native.EncodeHeartbeatAnswer(answer)
 	if err != nil {
@@ -40,32 +41,56 @@ func (s *Service) sendWithMail(p *logins, reply, sid string, request native.Hear
 		return s.send(p, reply, answer)
 	}
 	s.series.heartbeatMail.Inc(counted)
-	return s.publish(p, reply, answer, body)
+	outcome = s.publish(p, reply, answer, body)
+	if read != nil {
+		p.underWay.Go(func() { s.followUp(p, read) })
+	}
+	s.watchOwed(p, sid, request, mail)
+	return outcome
 }
 
-func (s *Service) mailStands(p *logins, sid string, request native.HeartbeatRequest) (mail native.HeartbeatMail, counted string) {
+func (s *Service) followUp(p *logins, read *calls.Followed) {
+	select {
+	case s.mailPlaces <- struct{}{}:
+	default:
+		return
+	}
+	ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), mailLimit)
+	defer cancel()
+	_, _ = unlessEnded(ctx, func() (struct{}, error) {
+		defer func() { <-s.mailPlaces }()
+		return struct{}{}, s.calls.FollowUp(ctx, p.conns(), read)
+	}, nil)
+}
+
+func (s *Service) mailStands(p *logins, sid string, request native.HeartbeatRequest) (mail native.HeartbeatMail, read *calls.Followed, counted string) {
 	if request.MailFault != "" {
 		s.logger.Warn("catch-up cannot use the mail part of a heartbeat", "session", sid, "error", request.MailFault)
-		return unknownMail(faultWait), outcomeBadMail
+		return unknownMail(faultWait), nil, outcomeBadMail
 	}
 	select {
 	case s.mailPlaces <- struct{}{}:
 	default:
-		return mailAgain(errNoMailPlace), outcomeNoPlace
+		return mailAgain(errNoMailPlace), nil, outcomeNoPlace
 	}
 	ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), mailLimit)
 	defer cancel()
-	mail, err := unlessEnded(ctx, func() (native.HeartbeatMail, error) {
+	type stands struct {
+		mail native.HeartbeatMail
+		read *calls.Followed
+	}
+	got, err := unlessEnded(ctx, func() (got stands, err error) {
 		defer func() { <-s.mailPlaces }()
 		if err := s.askGate(ctx, p); err != nil {
-			return native.HeartbeatMail{}, err
+			return got, err
 		}
-		return s.calls.MailStands(ctx, p.conns(), sid)
+		got.mail, got.read, err = s.calls.MailStands(ctx, p.conns(), sid)
+		return got, err
 	}, nil)
 	if err != nil {
-		return mailAgain(err), native.HeartbeatMailStateUnknown
+		return mailAgain(err), nil, native.HeartbeatMailStateUnknown
 	}
-	return mail, mail.State
+	return got.mail, got.read, got.mail.State
 }
 
 func mailAgain(err error) native.HeartbeatMail {

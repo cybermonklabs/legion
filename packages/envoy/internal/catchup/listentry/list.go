@@ -132,8 +132,11 @@ func DecodeList(body []byte) (List, error) {
 			return List{}, errors.New("listentry: a session's own end has topics")
 		}
 	case "move":
-		if list.LeftBy == nil || list.CameBy == nil {
-			return List{}, errors.New("listentry: a move end needs its change numbers")
+		if list.LeftBy == nil {
+			return List{}, errors.New("listentry: a move end needs the number of its change")
+		}
+		if list.CameBy != nil && *list.CameBy >= *list.LeftBy {
+			return List{}, errors.New("listentry: a move end is not after the move that began its stay")
 		}
 	default:
 		return List{}, errors.New("listentry: the stored end has an unknown kind")

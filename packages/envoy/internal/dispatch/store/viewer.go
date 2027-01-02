@@ -22,10 +22,6 @@ const OpenRole = "dispatch_open"
 
 var requestRoles = []string{RequestRole, OpenRole}
 
-// IsRequestRole reports whether role, the current_user of a statement, is one that a request works as, and so neither the
-// tables' owner nor another login.
-func IsRequestRole(role string) bool { return slices.Contains(requestRoles, role) }
-
 // LimitedReaderRole identifies the read login without granting it additional privileges.
 const LimitedReaderRole = "dispatch_row_limited"
 
@@ -99,15 +95,6 @@ func (*TransactionViewerRestartError) Error() string {
 
 type transactionViewerAttemptKey struct{}
 
-// TransactionViewerWorkContext is the current Begin call's bounded admission context.
-// The source must derive a returned transaction context from ctx, not from this temporary bound.
-func TransactionViewerWorkContext(ctx context.Context) context.Context {
-	if work, ok := ctx.Value(transactionViewerAttemptKey{}).(context.Context); ok {
-		return work
-	}
-	return ctx
-}
-
 type scopeKey struct{}
 type transactionViewerSourceKey struct{}
 
@@ -115,16 +102,6 @@ type scope struct {
 	system bool
 	fixed  bool
 	viewer ViewerSource
-}
-
-// WithViewerSource installs an ordinary viewer source, replacing any system-work mark.
-func WithViewerSource(ctx context.Context, source ViewerSource) context.Context {
-	return context.WithValue(ctx, scopeKey{}, &scope{viewer: source})
-}
-
-// WithTransactionViewerSource installs the resolver called at every explicit request transaction boundary.
-func WithTransactionViewerSource(ctx context.Context, source TransactionViewerSource) context.Context {
-	return context.WithValue(ctx, transactionViewerSourceKey{}, source)
 }
 
 // WithViewer installs a fixed viewer, including for standalone callers with no authoritative grant source.
@@ -136,29 +113,6 @@ func WithViewer(ctx context.Context, viewer Viewer) context.Context {
 // WithSystemWork routes SQL given to a request pool through its owner-authorized system pool.
 func WithSystemWork(ctx context.Context) context.Context {
 	return context.WithValue(ctx, scopeKey{}, &scope{system: true})
-}
-
-// ViewerPerson answers the person whose viewer a statement sent under ctx runs under, empty for a credential of no
-// person. It reports false under the server's own work and where ctx carries no viewer.
-func ViewerPerson(ctx context.Context) (person string, carried bool, err error) {
-	held, _ := ctx.Value(scopeKey{}).(*scope)
-	if held == nil || held.viewer == nil {
-		return "", false, nil
-	}
-	prepared, err := held.viewer(ctx)
-	if err != nil || prepared == nil {
-		return "", false, err
-	}
-	return prepared.settings[settingPerson], true, nil
-}
-
-// SetViewer replaces all five transaction-local settings without changing the transaction's role.
-func SetViewer(ctx context.Context, tx pgx.Tx, viewer Viewer) error {
-	prepared, err := Prepare(viewer)
-	if err != nil {
-		return err
-	}
-	return installViewer(ctx, tx, &viewerSettings{PreparedViewer: prepared, form: keepingRole})
 }
 
 func installViewer(ctx context.Context, tx pgx.Tx, settings *viewerSettings) error {

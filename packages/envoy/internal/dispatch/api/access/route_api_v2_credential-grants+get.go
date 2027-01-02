@@ -5,13 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/credential-grants", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOwnForAPI,
-		Read:  s.DeclaredRead("GET /api/v1/credential-grants"),
+		Method: http.MethodGet, Pattern: "/credential-grants", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightOwn, OnRequestPool: true,
+		Read: s.DeclaredRead("GET /api/v1/credential-grants"),
 		Description: "The live credential grants of the caller's Live grants page, from the secrets broker, newest " +
 			"first: those whose recorded approver is the caller, including those the model judge approved in the " +
 			"caller's stead; those whose approver is a group that lists the caller; and those of the sessions that " +
@@ -34,10 +35,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"own rule. Needs the person scope. " + BrokerPageText + ". " +
 			BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).listCredentialGrantsV2,
-		Resource: "credential-grants", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:       BrokerListV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.ApproverGrantResp]{}, Refusals: BrokerRefusalAnswers(brokerGrantsCall)},
-		Refusals:    core.ListRefusals(BrokerRefusals(nil, brokerGrantsCall)...),
-		RefusalForm: core.RefusalProblem,
+		Resource: "credential-grants", Kind: routing.KindCollection, Key: "{id}",
+		Query:    BrokerListV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.ApproverGrantResp]{}, Refusals: BrokerRefusalAnswers(brokerGrantsCall)},
+		Refusals: core.ListRefusals(BrokerRefusals(nil, brokerGrantsCall)...),
 	}
 })

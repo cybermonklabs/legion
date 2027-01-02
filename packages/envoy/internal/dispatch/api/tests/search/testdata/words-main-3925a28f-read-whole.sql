@@ -1,4 +1,4 @@
-text_versions as not materialized (select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body,
+text_versions as not materialized (select case v.kind when 'message' then 'comment' else v.kind end as kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body,
         v.spec_artifact_id, v.spec_version,
         case when v.kind = 'issue'
                   and (select s.spec_vector from public.search_text_versions_spec s
@@ -8,17 +8,16 @@ text_versions as not materialized (select v.kind, v.id, v.issue_key, v.project_k
                                             where a.artifact_id = v.spec_artifact_id and a.number = v.spec_version), 'C'), v.search)
              else v.search
         end as search,
-        case v.kind
-          when 'comment' then (select c.deleted_at from public.comments c
-                                where c.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
-          when 'message' then (select m.deleted_at from public.messages m
-                                where m.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
+        case when v.kind in ('comment', 'message')
+             then (select c.deleted_at from public.comments c
+                    where c.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
         end as deleted_at,
-        v.search as match_search
+        v.search as match_search,
+        v.kind as stored_kind
    from public.search_text_versions v
   where v.started_at <= {cut}
     and not exists (select from public.search_text_versions l
-                     where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq
+                     where l.kind = any(case when v.kind in ('comment', 'message') then '{comment,message}'::text[] else array[v.kind] end) and l.id = v.id and l.event_seq > v.event_seq
                        and l.started_at <= {cut})),
 status_comment_versions as materialized (
   select 'comment'::text as kind, c.id::text as id, c.issue_key, v.project_key,
@@ -109,7 +108,7 @@ text_matched as materialized (
 text_posts as materialized (
   select 'comment' as kind, c.id, c.issue_key, c.artifact_id, c.author, c.created_at, v.r
     from text_matched v join public.comments c on c.id = (case when v.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (v.id)::uuid end)
-   where v.kind = 'comment' and c.deleted_at is null
+   where v.kind = 'comment' and c.deleted_at is null and (c.issue_key is not null or c.artifact_id is not null)
   union all
   select 'ask', k.id, k.issue_key, k.artifact_id, k.author, k.created_at, v.r
     from text_matched v join (
@@ -120,10 +119,6 @@ text_posts as materialized (
 			(a.created_at) as created_at
 		from public.asks a) k on k.id = (case when v.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (v.id)::uuid end)
    where v.kind = 'ask'
-  union all
-  select 'message', m.id, m.issue_key, null::uuid, m.author, m.created_at, v.r
-    from text_matched v join public.messages m on m.id = (case when v.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (v.id)::uuid end)
-   where v.kind = 'message' and m.deleted_at is null
 ),
 text_issues as materialized (
   select i.key, i.project_key, i.title, i.status, i.updated_at

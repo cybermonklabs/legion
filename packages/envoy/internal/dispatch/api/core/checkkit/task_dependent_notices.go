@@ -2,9 +2,7 @@ package checkkit
 
 import (
 	"context"
-
 	"fmt"
-
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -26,8 +24,10 @@ func (s *Server) SettleCheckDefectsOfForAPI(ctx context.Context, issue string, c
 // defects are still owed a notice, so a repeated or concurrent settlement sends each notice once.
 // Reads without the lock come first, so a settlement that owes nothing or has no architect to
 // tell, as before most closes, does not wait for the issue. With no architect, it sends nothing
-// and the notices stay owed.
+// and the notices stay owed. The notices are written beside the request (store.AsideFromRequest), so
+// a close that settles them first can still run again after a conflict of its own.
 func (s *Server) settleCheckDefects(ctx context.Context, issue string, checks []displaymodel.CheckBlock) error {
+	ctx = store.AsideFromRequest(ctx)
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return err
@@ -80,7 +80,7 @@ func (s *Server) settleCheckDefects(ctx context.Context, issue string, checks []
 				"Its fix is the next change of this issue: a task whose fixes_defect is `%s`, which starts once every current task is done.",
 			failed.CheckBlockID, defect, commit, defect)})
 	}
-	events, err := legionkit.AppendTaskNotices(bounded, tx, s.Deps.Events, issue, notices)
+	events, err := legionkit.AppendTaskNotices(bounded, tx, s.Deps.Events, issue, legionkit.TaskWorkflowActor, notices)
 	if err != nil {
 		return err
 	}

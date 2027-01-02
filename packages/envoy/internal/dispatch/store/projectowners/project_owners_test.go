@@ -2,7 +2,6 @@ package projectowners
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -13,31 +12,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-const projectAccessVersion = 20261116015736
-
 const ownerFallback = "operator@example.com"
 
 func TestEveryProjectHasAnOwner(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openBeforeProjectAccess(t)
-	if _, err := database.Pool.Exec(ctx, `insert into people (email) values ('carol@example.com'), ($1)`, ownerFallback); err != nil {
-		t.Fatalf("seed people before %d: %v", projectAccessVersion, err)
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `insert into people (email) values ($1)`, ownerFallback); err != nil {
+		t.Fatalf("seed the fallback's person: %v", err)
 	}
+	insertOwnerlessProjects(t, database, "STRAY")
 	if _, err := database.Pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee) values
-			('SIGNED', 'Its default has signed in', 'carol@example.com'),
-			('STRAY', 'Its default never signed in', 'gone@example.com')
+		insert into projects (key, name, default_assignee) values ('LATER', 'Created with no owner named', 'dave@example.com')
 	`); err != nil {
-		t.Fatalf("seed projects before %d: %v", projectAccessVersion, err)
-	}
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate to head: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee) values ('LATER', 'Created after the migration', 'dave@example.com')
-	`); err != nil {
-		t.Fatalf("create a project after the migration: %v", err)
+		t.Fatalf("create a project: %v", err)
 	}
 
 	if err := EnsureProjectOwners(ctx, database.Pool, ownerFallback, giveByUpdate); err != nil {
@@ -45,7 +33,6 @@ func TestEveryProjectHasAnOwner(t *testing.T) {
 	}
 
 	for _, want := range []struct{ project, owner, why string }{
-		{"SIGNED", "carol@example.com", "the migration's fill: its default assignee has signed in"},
 		{"STRAY", ownerFallback, "the boot's fallback: its default assignee never signed in"},
 		{"LATER", "dave@example.com", "the insert trigger: a project created with no owner takes its default assignee"},
 	} {
@@ -58,46 +45,43 @@ func TestEveryProjectHasAnOwner(t *testing.T) {
 	}
 }
 
-var ownerlessAtHead = storetest.Built{
-	Key:  "projectowners: STRAY and LOST migrated to head with no owner, beside a restricted member",
-	From: beforeProjectAccess,
-	Build: func(ctx context.Context, databaseURL string) error {
-		database, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return fmt.Errorf("open the database: %w", err)
+// insertOwnerlessProjects inserts a project with no owner for each key, as a release from before
+// projects had owners stored it.
+func insertOwnerlessProjects(t *testing.T, database *store.Store, keys ...string) {
+	t.Helper()
+	ctx := context.Background()
+	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `alter table projects disable trigger projects_owner_from_default`); err != nil {
+			return err
 		}
-		storetest.WithBuildDeadline(database)
-		defer database.Pool.Close()
-		if _, err := database.Pool.Exec(ctx, `
-			insert into projects (key, name, default_assignee) values
-				('STRAY', 'Stray', 'gone@example.com'),
-				('LOST', 'Lost', 'left@example.com');
-		`); err != nil {
-			return fmt.Errorf("seed projects: %w", err)
+		if _, err := tx.Exec(ctx, `insert into projects (key, name, default_assignee) select key, key, 'gone@example.com' from unnest($1::text[]) key`, keys); err != nil {
+			return err
 		}
-		if err := database.Migrate(ctx); err != nil {
-			return fmt.Errorf("migrate to head: %w", err)
-		}
-		if _, err := database.Pool.Exec(ctx, `
-			insert into people (email, member_kind) values ('outsider@other.example', 'restricted')
-		`); err != nil {
-			return fmt.Errorf("seed a restricted member: %w", err)
-		}
-		return nil
-	},
+		_, err := tx.Exec(ctx, `alter table projects enable trigger projects_owner_from_default`)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("insert the projects %v with no owner: %v", keys, err)
+	}
+	if stranded := projectsWithNoOwner(t, database); len(stranded) != len(keys) {
+		t.Fatalf("projects with no owner = %v, want %v", stranded, keys)
+	}
 }
 
 func TestTheBootNamesEveryProjectItCannotGiveAnOwner(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	requireVersionBeforeProjectAccess(t)
 	for _, setting := range []struct{ name, fallback string }{
 		{"no setting", ""},
 		{"a setting that names nobody who signed in", "nobody@example.com"},
 		{"a setting that names a restricted member", "outsider@other.example"},
 	} {
 		t.Run(setting.name, func(t *testing.T) {
-			database := storetest.OpenBuilt(t, ownerlessAtHead)
+			database := storetest.Open(t)
+			insertOwnerlessProjects(t, database, "LOST", "STRAY")
+			if _, err := database.Pool.Exec(ctx, `insert into people (email, member_kind) values ('outsider@other.example', 'restricted')`); err != nil {
+				t.Fatalf("seed a restricted member: %v", err)
+			}
 
 			err := EnsureProjectOwners(ctx, database.Pool, setting.fallback, giveByUpdate)
 			if err == nil {
@@ -108,7 +92,7 @@ func TestTheBootNamesEveryProjectItCannotGiveAnOwner(t *testing.T) {
 					t.Errorf("EnsureProjectOwners(%q) = %q, want it to name %s", setting.fallback, err, named)
 				}
 			}
-			for _, email := range []string{"gone@example.com", "left@example.com", "nobody@example.com", "outsider@other.example", "@"} {
+			for _, email := range []string{"gone@example.com", "nobody@example.com", "outsider@other.example", "@"} {
 				if strings.Contains(err.Error(), email) {
 					t.Errorf("EnsureProjectOwners(%q) = %q, which names %q: the boot logs it", setting.fallback, err, email)
 				}

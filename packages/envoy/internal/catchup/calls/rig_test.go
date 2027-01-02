@@ -55,6 +55,7 @@ type rig struct {
 
 	moving sync.Mutex
 	ahead  time.Duration
+	heard  map[string]attendance
 }
 
 type replica struct {
@@ -78,11 +79,8 @@ func startRig(t *testing.T) *rig {
 		rules[i] = string(text)
 	}
 	cluster := testnats.StartClusterConfig(t, 3, fmt.Sprintf("authorization { users: [{user: admin, password: admin}, {user: store, password: store, permissions: {publish: {allow: %s, deny: %s}, subscribe: {allow: %s}}}] }\nno_auth_user: admin\n", rules[0], rules[1], rules[2]))
-	admin := testnats.Connect(t, cluster.URL())
-	t.Cleanup(admin.Close)
-	js, err := admin.JetStream(testnats.MaxWait(t))
-	require.NoError(t, err)
-	r := &rig{t: t, cluster: cluster, admin: admin, js: js, clock: clocktest.New(testwait.Now()), listClock: clocktest.New(testwait.Now())}
+	r := &rig{t: t, cluster: cluster, clock: clocktest.New(testwait.Now()), listClock: clocktest.New(testwait.Now())}
+	r.connects()
 	r.createStream(recordsConfig(recordsID))
 	r.createStream(streamOf(bus.Stream, "notifications.>", "log-a"))
 	r.createStream(streamOf(native.MailboxStream, "mailbox.>", "mail-a"))
@@ -95,6 +93,31 @@ func startRig(t *testing.T) *rig {
 	r.replica = r.startReplica(cluster.URL())
 	r.saysCompared()
 	return r
+}
+
+func (r *rig) connects() {
+	r.t.Helper()
+	r.admin = testnats.Connect(r.t, r.cluster.URL())
+	r.t.Cleanup(r.admin.Close)
+	js, err := r.admin.JetStream(testnats.MaxWait(r.t))
+	require.NoError(r.t, err)
+	r.js = js
+}
+
+func (r *rig) damages(text []byte) {
+	r.t.Helper()
+	last := r.lastNumber()
+	for _, server := range r.cluster.Servers {
+		r.cluster.AwaitStreamStored(r.t, "$G", bus.Stream, len(r.cluster.Servers), last)
+		server.FlipStored(r.t, bus.Stream, text)
+		r.cluster.AwaitReady(r.t)
+	}
+	r.connects()
+	for stream := range r.js.StreamNames() {
+		r.cluster.AwaitAgreedStreamLeader(r.t, stream)
+	}
+	r.replicas = nil
+	r.replica = r.startReplica(r.cluster.URL())
 }
 
 func recordsConfig(identity string) nats.StreamConfig {
@@ -144,7 +167,7 @@ func (r *rig) startReplica(url string) *replica {
 	r.t.Cleanup(private.Follow(p.conn, r.listClock))
 	private.List(testnats.Context(r.t), p.conn)
 	r.replicas = append(r.replicas, p)
-	p.calls = New(Settings{Clock: r.clock, Places: places, Keeper: keeper, Private: private, MayFollow: []string{topics.EveryTopic}, Found: note})
+	p.calls = New(Settings{Clock: r.clock, Places: places, Keeper: keeper, Private: private, MayFollow: []string{topics.EveryTopic}, Found: note, Seen: r.seen})
 	return p
 }
 
@@ -558,17 +581,20 @@ func (p *replica) signIn(session string, topics ...string) *native.SessionList {
 
 func (p *replica) stands(session string) native.HeartbeatMail {
 	p.rig.t.Helper()
-	mail, err := p.calls.MailStands(p.rig.context(), p.conn, session)
+	mail, read, err := p.calls.MailStands(p.rig.context(), p.conn, session)
 	require.NoError(p.rig.t, err)
+	require.NoError(p.rig.t, p.calls.FollowUp(p.rig.context(), p.conn, read))
 	return mail
 }
 
 func (p *replica) renews(session string) uint64 {
 	p.rig.t.Helper()
 	ctx := p.rig.context()
-	renewed, err := p.calls.settings.Keeper.Renew(ctx, p.store, session, lists.Attendance{Present: true, Last: p.rig.clock.Now()})
+	renewed, err := p.calls.settings.Keeper.Renew(ctx, p.store, session, func(context.Context, string) (lists.Attendance, error) {
+		return lists.Attendance{Present: true, Last: p.rig.clock.Now()}, nil
+	}, true)
 	require.NoError(p.rig.t, err)
-	require.True(p.rig.t, renewed)
+	require.NotEmpty(p.rig.t, renewed.Did)
 	seq, _ := p.rig.entry(session)
 	return seq
 }

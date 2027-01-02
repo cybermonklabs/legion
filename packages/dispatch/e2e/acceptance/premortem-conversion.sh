@@ -7,10 +7,9 @@ set +x
 usage() {
   cat >&2 <<'USAGE'
 Usage: DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
-         STORE_DSN=postgres://…/premortem?sslmode=disable \
-         [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/dispatchd-test] premortem-conversion.sh
+         STORE_DSN=postgres://…/premortem?sslmode=disable premortem-conversion.sh
        (DISPATCH_TOKEN_FILE=<file holding the bearer> in place of DISPATCH_TOKEN; STORE_DSN names
-       the database the server at DISPATCH_URL serves, which the command writes and psql reads)
+       the database the server at DISPATCH_URL serves, which psql reads)
 USAGE
 }
 
@@ -26,15 +25,6 @@ readonly base="${DISPATCH_URL%/}"
 # shellcheck disable=SC2153 # PROJECT and STORE_DSN are the caller's inputs, checked by name above
 readonly project="$PROJECT"
 readonly database_url="$STORE_DSN"
-# shellcheck disable=SC2031 # the TMPDIR lib.sh's `cli` exports is its own; this one is the caller's
-server_bin="${DISPATCH_E2E_SERVER_BIN:-${TMPDIR:-/tmp}/bin/dispatchd-test}"
-[[ "$server_bin" == /* ]] || server_bin="$PWD/$server_bin"
-readonly server_bin
-[[ -x "$server_bin" ]] || {
-  printf 'DISPATCH_E2E_SERVER_BIN names %s, which is not an executable file\n' "$server_bin" >&2
-  usage
-  exit 2
-}
 fixture="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../fixtures" && pwd)/acme-1098-premortem.json"
 readonly fixture
 [[ -r "$fixture" ]] || {
@@ -124,31 +114,7 @@ create_issue() {
   keys+=("$key")
 }
 
-run_convert() {
-  code=0
-  DATABASE_URL="$database_url" "$server_bin" premortem-convert "$@" >"$work/command.out" 2>"$work/command.err" || code=$?
-}
-
-premortem_convert() {
-  local section="$1" what="$2" code
-  shift 2
-  run_convert "$@"
-  [[ "$code" == 0 ]] ||
-    fail "$section" "$what" "envoy-dispatch premortem-convert $* exited $code: $(<"$work/command.err") $(head -c 600 "$work/command.out")"
-  jq -e 'type == "object"' "$work/command.out" >/dev/null 2>&1 ||
-    fail "$section" "$what" "the command printed no JSON report: $(head -c 600 "$work/command.out")"
-  cp "$work/command.out" "$work/body"
-  pass "$section" "$what"
-}
-
 heading_of() { jq -r --argjson n "$1" '.[] | select(.number == $n) | .heading' "$work/expected-risks.json"; }
-
-map_file() {
-  {
-    printf '# risk\tchecks\treason\n\n'
-    jq -r '.[] | "\(.risk)\t\(if .checks == [] then "none" else .checks | join(" ") end)\t\(.reason)"' "$1"
-  } >"$2"
-}
 
 readonly conversion_census="with lenses as (
     select distinct from_id as id from graph_tuples
@@ -166,17 +132,6 @@ readonly conversion_census="with lenses as (
     'tuples_out_of_the_document', (select count(*) from graph_tuples where from_kind = 'artifact' and from_id = :'ref_key'),
     'lenses_and_risks_under_nothing', (select count(*) from graph_nodes n where n.kind in ('lens', 'risk')
       and not exists (select 1 from graph_tuples t where t.from_kind = n.kind and t.from_id = n.id and t.kind = 'part_of')))"
-
-refused_convert() {
-  local section="$1" what="$2" code
-  shift 2
-  run_convert "$@"
-  [[ "$code" == 1 ]] ||
-    fail "$section" "$what" "envoy-dispatch premortem-convert $* exited $code: $(<"$work/command.err") $(head -c 600 "$work/command.out")"
-  [[ "$(<"$work/command.err")" =~ (^|[^[:alnum:]])risk\ 5([^[:digit:]]|$) && "$(<"$work/command.err")" == *"$far_check"* ]] ||
-    fail "$section" "$what" "it exited 1 printing: $(<"$work/command.err")"
-  pass "$section" "$what: $(<"$work/command.err")"
-}
 
 untouched() {
   with_vars "$1" "count what the store holds of a conversion of $document2 after $2" "$conversion_census" \
@@ -216,9 +171,9 @@ would_write() {
 }
 
 
-send GET /api/v2/lens-kinds
+send GET /api/v2/schema
 want_status 200 "$driver" "read the catalogue"
-held="$(jq -cS --argjson want "$seeded_kinds" '[.items[].id] as $ids | [$want[] | select(. as $id | $ids | index($id))]' \
+held="$(jq -cS --argjson want "$seeded_kinds" '[.lens_kinds[].id] as $ids | [$want[] | select(. as $id | $ids | index($id))]' \
   "$work/body")" || fail "$driver" "read the catalogue" "unreadable: $(body)"
 [[ "$held" == "$seeded_kinds" ]] ||
   fail "$driver" "the catalogue holds its ten kinds" "it holds $held of $seeded_kinds"
@@ -316,31 +271,30 @@ jq -cn --arg c "$check" '[range(10; -1; -1) as $n
      reason: (if $n == 8 then "c-visibility-kinds fails a node kind that answers through no visibility predicate."
               elif $n == 3 then "No check of this issue prevents search from regressing; nothing prevents it."
               else "No check of this issue prevents risk \($n)." end)}]' >"$work/map.json"
-map_file "$work/map.json" "$work/map.tsv"
-pass setup "wrote the map file: risk 8 to $check, risk 3 and every other risk to none"
+pass setup "wrote the map: risk 8 to $check, risk 3 and every other risk to none"
 
 
 snapshot C1 "$key1" key1
-premortem_convert C1 "envoy-dispatch premortem-convert --issue $key1 --artifact $slug1 --prevented-by <map> --dry-run exits 0" \
-  --issue "$key1" --artifact "$slug1" --prevented-by "$work/map.tsv" --dry-run
-cp "$work/body" "$work/command-dry-run.json"
+readonly route1="/api/v1/issues/$key1/artifacts/$slug1/premortem-convert"
+send POST "$route1" "$(jq -cn --slurpfile m "$work/map.json" --argjson a "$(actor)" '{prevented_by: $m[0], dry_run: true, actor: $a}')"
+want_status 200 C1 "the call with the eleven entries and dry_run answers"
 would_write C1 "$key1" "$document1"
 unchanged C1 "after the dry run" "$key1" key1
 
 
-premortem_convert C2 "envoy-dispatch premortem-convert --issue $key1 --artifact $slug1 --prevented-by <map> exits 0" \
-  --issue "$key1" --artifact "$slug1" --prevented-by "$work/map.tsv"
-cp "$work/body" "$work/command.json"
-lens1="$(jq -er '.lens.address' "$work/command.json")" || fail C2 "the command reports its lens" "no lens address: $(body)"
+send POST "$route1" "$(jq -cn --slurpfile m "$work/map.json" --argjson a "$(actor)" '{prevented_by: $m[0], actor: $a}')"
+want_status 200 C2 "the call with the eleven entries and no dry_run converts $document1"
+cp "$work/body" "$work/route1.json"
+lens1="$(jq -er '.lens.address' "$work/route1.json")" || fail C2 "the route reports its lens" "no lens address: $(body)"
 readonly lens1
-expect C2 "the command reports the lens $lens1 it wrote under $key1, and the document's address moved to it" \
+expect C2 "the route reports the lens $lens1 it wrote under $key1, and the document's address moved to it" \
   "$(jq -cnS --arg d "$document1" --arg l "$lens1" --arg on "dispatch://$key1" \
     '{already_converted: false, document: $d, dry_run: false, kind: "pre-mortem", moved_to: $l, on: $on}')" \
   '{dry_run, already_converted, document: .document.address, moved_to: .document.moved_to, kind: .lens.kind, on: .lens.on}'
 
 lenses_on C2 "read the lenses on $key1" "dispatch://$key1"
 cp "$work/body" "$work/key1-lenses-after.json"
-expect C2 "one lens node hangs under $key1, the lens the command wrote" "[\"$lens1\"]" '[.lenses[].address]'
+expect C2 "one lens node hangs under $key1, the lens the route wrote" "[\"$lens1\"]" '[.lenses[].address]'
 jq -c --arg l "$lens1" '.lenses[] | select(.address == $l)' "$work/key1-lenses-after.json" >"$work/lens1.json"
 cp "$work/lens1.json" "$work/body"
 expect C2 "$lens1 stands on $key1" "\"dispatch://$key1\"" '.on'
@@ -399,7 +353,7 @@ risk8="$(<"$work/risk1-8")"
 risk3="$(<"$work/risk1-3")"
 readonly risk8 risk3
 references C3 "read the prevented_by tuples of risk 8, $risk8" from "$risk8" prevented_by
-expect C3 "the prevented_by tuple of risk 8 reaches the check the map file names, $check" "[\"$check\"]" \
+expect C3 "the prevented_by tuple of risk 8 reaches the check the map names, $check" "[\"$check\"]" \
   '[.edges[] | .node.ref]'
 references C3 "read $check" to "$check"
 expect C3 "$check exists: a live block of $verification" \
@@ -455,11 +409,7 @@ readonly far_node
 jq -c --arg c "$far_check" \
   'map(if .risk == 5 then .checks = [$c] | .reason = "A check of another project than the issue'"'"'s." else . end)' \
   "$work/map.json" >"$work/far-map.json"
-map_file "$work/far-map.json" "$work/far-map.tsv"
-far_line="$(awk -F '\t' '$1 == "5" { print NR }' "$work/far-map.tsv")"
-readonly far_line
-[[ "$far_line" =~ ^[0-9]+$ ]] || fail F "write the map file naming $far_check for risk 5" "it holds: $(<"$work/far-map.tsv")"
-pass F "wrote the map file naming, on its line $far_line, the check $far_check of $other_project for risk 5"
+pass F "wrote the map naming the check $far_check of $other_project for risk 5"
 
 with_vars F "count what the store holds of the conversion of $document1" "$conversion_census" \
   "key=$key1" "ref_key=$ref_key1" "check=$far_node"
@@ -474,12 +424,6 @@ readonly census_before="$answer"
 jq -e '.lenses == 0 and .risks == 0 and .prevented_by_at_the_check == 0' <<<"$census_before" >/dev/null ||
   fail F "the store holds no lens or risk under $key2 and no prevented_by tuple at $far_check" "it counts $census_before"
 pass F "the store holds no lens or risk under $key2 and no prevented_by tuple at $far_check: $census_before"
-
-for dry_run in --dry-run ""; do
-  refused_convert F "envoy-dispatch premortem-convert --issue $key2 --artifact $slug2 --prevented-by <the map naming $far_check> ${dry_run:-with no --dry-run} is refused naming risk 5 and the check" \
-    --issue "$key2" --artifact "$slug2" --prevented-by "$work/far-map.tsv" ${dry_run:+"$dry_run"}
-  untouched F "the command's refused run ${dry_run:-with no --dry-run}"
-done
 
 for dry_run in true false; do
   send POST "$route" "$(jq -cn --slurpfile m "$work/far-map.json" --argjson d "$dry_run" --argjson a "$(actor)" \
@@ -526,8 +470,8 @@ expect R3 "the route reports the lens $lens2 it wrote under $key2, and the docum
   '{dry_run, already_converted, document: .document.address, moved_to: .document.moved_to, kind: .lens.kind, on: .lens.on}'
 readonly report_content='{lens: {kind: .lens.kind, verdict: .lens.verdict},
   risks: [.risks[] | {number, heading, early_warning, prevention, prevented_by, reason}]}'
-expect R3 "the route reports the lens and the eleven risks the command reported, each compared by content" \
-  "$(jq -cS "$report_content" "$work/command.json")" "$report_content"
+expect R3 "the route reports the lens and the eleven risks it reported for $key1, each compared by content" \
+  "$(jq -cS "$report_content" "$work/route1.json")" "$report_content"
 
 lenses_on R3 "read the lenses on $key2" "dispatch://$key2"
 expect R3 "one lens node hangs under $key2, the lens the route wrote" "[\"$lens2\"]" '[.lenses[].address]'

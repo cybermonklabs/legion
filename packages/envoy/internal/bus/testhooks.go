@@ -3,6 +3,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"runtime"
@@ -14,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -36,6 +38,11 @@ func awaitFirstConnectGate() {
 func HoldFirstConnectForTest(gate <-chan struct{}) (restore func()) {
 	previous := firstConnectGate.Swap(&gate)
 	return func() { firstConnectGate.Store(previous) }
+}
+
+// RenewLoginForTest renews the login of r's connection now, as its keeper does (natscred.Renew).
+func (r *Rooms) RenewLoginForTest(ctx context.Context) bool {
+	return natscred.Renew(ctx, r.client.Connection())
 }
 
 func (c *Client) AwaitingConnectionForTest() bool { return c.awaitingFirstConnection() }
@@ -72,7 +79,6 @@ func beforeHeldStateRead(conn *nats.Conn) {
 type testHooks struct {
 	lifeEndGate           func()
 	afterInstall          func(*nats.Conn)
-	beforeFailedRelease   func()
 	reconnectWaitTick     func()
 	jetStreamWatchTaken   func()
 	watchRead             func(read func() connWatch) connWatch
@@ -188,7 +194,7 @@ func (f clockedFuture) Ok() <-chan *nats.PubAck { return f.ok }
 
 func (f clockedFuture) Err() <-chan error { return f.failed }
 
-func (c *Client) aroundAcknowledgedForTest(future nats.PubAckFuture, acknowledged func(nats.PubAckFuture) (StoredAck, error)) (StoredAck, error) {
+func (c *Client) aroundAcknowledgedForTest(future nats.PubAckFuture, acknowledged func(nats.PubAckFuture) (StoredAck, time.Time, error)) (StoredAck, time.Time, error) {
 	if c.acknowledgesOnTheWall() {
 		return acknowledged(future)
 	}
@@ -308,12 +314,6 @@ func (c *Client) SubjectsRereadEnded() time.Time {
 func (c *Client) afterInstallForTest(nc *nats.Conn) {
 	if c.afterInstall != nil {
 		c.afterInstall(nc)
-	}
-}
-
-func (c *Client) beforeFailedReleaseForTest() {
-	if c.beforeFailedRelease != nil {
-		c.beforeFailedRelease()
 	}
 }
 
@@ -600,13 +600,25 @@ func (s *SessionConsumers) SetRecordFault(fault func(sessionID string) error) {
 
 func (s *SessionConsumers) requeueHooksNow() requeueHooks { return readForTest(s, &s.requeueHooks) }
 
-func (h requeueHooks) faulted() bool { return h.fault != nil && h.fault() }
-
-func (h requeueHooks) held(ctx context.Context) (held bool, err error) {
-	if h.hold == nil {
-		return false, nil
+func (h requeueHooks) afterShortAckWait(short, own time.Duration) time.Duration {
+	if h.fault != nil && h.fault() {
+		return own
 	}
-	return true, h.hold(ctx)
+	return short
+}
+
+func (h requeueHooks) afterShortUpdate(ctx context.Context, err error) error {
+	if h.hold == nil || !errors.Is(err, jetstream.ErrConsumerDoesNotExist) {
+		return err
+	}
+	return cmp.Or(h.hold(ctx), err)
+}
+
+func (h requeueHooks) aroundWait(ctx context.Context, wait func() error) func() error {
+	if h.hold == nil {
+		return wait
+	}
+	return func() error { return h.hold(ctx) }
 }
 
 // BeforeCoreSubscriptionForTest holds a core subscription before registration replaces its predecessor.
@@ -692,4 +704,19 @@ func CreateCopiedBucketsOn(conn *nats.Conn) {
 	if _, marked := fixtureConns.LoadOrStore(key, struct{}{}); !marked {
 		runtime.AddCleanup(conn, func(key weak.Pointer[nats.Conn]) { fixtureConns.Delete(key) }, key)
 	}
+}
+
+// WithConnectedVersion supplies a test's stand-in for the connected server's version. A batch takes
+// an error of read for a connection that reports no version.
+func WithConnectedVersion(read func(context.Context, *nats.Conn) (string, error)) ConnectOption {
+	return clientOption(func(o *connectOpts) {
+		o.connectedVersion = read
+		o.batchGateVersion = func(ctx context.Context, conn *nats.Conn) string {
+			version, err := read(ctx, conn)
+			if err != nil {
+				return ""
+			}
+			return version
+		}
+	})
 }

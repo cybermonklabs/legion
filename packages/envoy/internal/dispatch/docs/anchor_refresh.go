@@ -284,7 +284,9 @@ const (
 	// and whose own event it appends after them. The refresh updates the row's anchor and the clear's
 	// record and appends no event: the row's writer appends the refresh after its own event
 	// (model.AnchorRefreshOf of the anchor it registered and the one the ledger holds,
-	// Ledger.RefreshedAnchor).
+	// Ledger.RefreshedAnchor). Every row is written this way where a refresh changes nothing but the
+	// record of torn words, and a closed row where nothing but its orphaned flag goes on: no event
+	// tells either.
 	RefreshWritesRow
 	// RefreshWritesNothing is for an ask that its transaction opens after its document writes. The
 	// refresh moves the anchor the ledger holds for the ask (Ledger.RefreshedAnchor) and writes
@@ -362,6 +364,7 @@ func anchorMarkIDs(tree *pmdoc.Node) []string {
 
 type anchorPlace struct {
 	marked, found          bool
+	textStands             bool
 	blockStays, quoteStays bool
 	quote, tornParts       string
 	at                     pmdoc.RangeBlock
@@ -381,6 +384,13 @@ func placesOfAnchors(tree *pmdoc.Node, marks []anchoredMark, settled *settledPla
 	var at []int
 	for index, row := range rows {
 		if _, marked := finder.Marked(row.Mark); !marked || marks[index].decided {
+			if marks[index].closed && !marks[index].decided && !marks[index].anchor.Orphaned {
+				stands, err := finder.HoldsQuote(row)
+				if err != nil {
+					return nil, nil, documentSchemaError(err)
+				}
+				places[index].textStands = stands
+			}
 			continue
 		}
 		places[index].marked = true
@@ -529,16 +539,7 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 		if len(commentIDs) > 0 {
 			b.Queue("update comments anchor", `
 				update comments as target
-				set anchor = jsonb_set(
-					jsonb_set(
-						jsonb_set(
-							jsonb_set(target.anchor - 'torn_parts', '{quote}', to_jsonb(refreshed.quote)),
-							'{orphaned}', to_jsonb(refreshed.orphaned)),
-						'{block_id}', coalesce(to_jsonb(refreshed.block_id), 'null'::jsonb)),
-					'{cleared_block_id}',
-					coalesce(to_jsonb(refreshed.cleared), target.anchor->'cleared_block_id', 'null'::jsonb),
-					refreshed.cleared is not null)
-					|| case refreshed.torn when '' then '{}'::jsonb else jsonb_build_object('torn_parts', refreshed.torn::jsonb) end
+				set anchor = `+store.RefreshedAnchor+`
 				from unnest($1::uuid[], $2::text[], $3::boolean[], $4::text[], $5::text[], $6::text[])
 					as refreshed(id, quote, orphaned, block_id, cleared, torn)
 				where target.id = refreshed.id
@@ -611,8 +612,8 @@ func movedAnchors(ctx context.Context, artifactID string, tree *pmdoc.Node, anch
 				}
 			}
 		}
-		if mark.closed && (doubtful || place.found) {
-			refreshed.Orphaned = doubtful
+		if lostText := !place.marked && !place.textStands && mark.markType != string(MarkSuggestion); mark.closed && (doubtful || lostText || place.found) {
+			refreshed.Orphaned = !place.found
 		}
 		if record.kind == markRemoved && record.quote != mark.anchor.Quote {
 			record = markRecord{kind: markUnknown}
@@ -624,7 +625,10 @@ func movedAnchors(ctx context.Context, artifactID string, tree *pmdoc.Node, anch
 		if !moved && refreshed.TornParts == mark.anchor.TornParts {
 			continue
 		}
-		changed = append(changed, changedAnchor{mark: mark, refresh: refresh, comment: anchorTable(mark.markType) == "comments", quiet: !moved})
+		orphan := mark.anchor
+		orphan.Orphaned = true
+		_, movedElse := model.AnchorRefreshOf(orphan, refreshed)
+		changed = append(changed, changedAnchor{mark: mark, refresh: refresh, comment: anchorTable(mark.markType) == "comments", quiet: !moved || mark.closed && !movedElse})
 	}
 	return changed, nil
 }

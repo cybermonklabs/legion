@@ -35,15 +35,22 @@ type cutItem struct {
 	deleted, sameText, changedText bool
 }
 
+func (item cutItem) Stored() string {
+	if item.kind == "message" {
+		return "comment"
+	}
+	return item.kind
+}
+
 func (item cutItem) windowKind() string {
-	return searchMeaningArmKinds[item.kind]
+	return searchMeaningArmKinds[item.Stored()]
 }
 
 func (item cutItem) owner() string {
 	if item.kind == "issue" || item.kind == "document" {
 		return item.id
 	}
-	return refs.ItemKind(item.kind).WindowOwnerKey(item.id)
+	return refs.ItemKind(item.Stored()).WindowOwnerKey(item.id)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -82,7 +89,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		{name: "the document's comment resolved after the cut", kind: "comment", word: "gullyside", kept: true, onDocument: true},
 		{name: "the message that does not change", kind: "message", word: "harbourmouth", kept: true},
 		{name: "the message edited before the cut", kind: "message", word: "inletward", kept: true, since: true},
-		{name: "the message edited after the cut", kind: "message", word: "jettyside", changedText: true},
+		{name: "the message edited after the cut", kind: "message", word: "jettyside", kept: true, changedText: true},
 		{name: "the message deleted after the cut", kind: "message", word: "kelpbed", deleted: true},
 		{name: "the message edited after the cut to the same text", kind: "message", word: "leewardly", kept: true, sameText: true},
 		{name: "the message on the issue that does not change", kind: "message", word: "headland", issue: other.Key, kept: true},
@@ -118,8 +125,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		case item.kind == "ask":
 			item.id = apitest.CreateSearchAsk(t, w.handler, item.issue, question(item.word), "Yes", "No")
 		case item.kind == "message":
-			item.id = apitest.DecodeBody[model.Message](t, apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues/"+item.issue+"/messages",
-				map[string]any{"body": text(item.word)}, "alice")).ID
+			item.id = baseIssueMessage(t, w.database, item.issue, "alice", text(item.word))
 		case item.onDocument:
 			item.document = handbook
 			item.id = apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/artifacts/"+handbook+"/comments",
@@ -159,7 +165,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		if item.kind != "comment" && item.kind != "message" {
 			continue
 		}
-		if err := w.database.Pool.QueryRow(t.Context(), `select edited_at from `+item.kind+`s where id = $1`, item.id).Scan(&item.edited); err != nil {
+		if err := w.database.Pool.QueryRow(t.Context(), `select edited_at from `+item.Stored()+`s where id = $1`, item.id).Scan(&item.edited); err != nil {
 			t.Fatalf("read the edit time of %s at the cut: %v", item.name, err)
 		}
 	}
@@ -167,7 +173,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 
 	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/issues/"+w.issue, map[string]any{"title": "Chart the outer passages", "status": "backlog"}, "alice")
 	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/issues/"+restated.Key, map[string]any{"status": "backlog"}, "alice")
-	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/artifacts/"+handbook, map[string]any{"name": "harbour.md"}, "alice")
+	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v2/artifacts/"+handbook, map[string]any{"name": "harbour.md"}, "alice")
 	apitest.AsOfUpload(t, w.handler, "/api/v1/projects/"+project, names[named["the document versioned after the cut"].id], "# Notes\n\nThe tides are charted again.\n")
 	w.Edit(t, "/api/v1/comments/"+named["the comment edited after the cut"].id, text("seawall"))
 	apitest.AsOfWrite(t, w.handler, http.MethodDelete, "/api/v1/comments/"+named["the comment deleted after the cut"].id, nil, "alice")
@@ -194,19 +200,17 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			with present as (
 			  select case $5
 			           when 'comment' then (select body from comments where id::text = $3)
-			           when 'message' then (select body from messages where id::text = $3)
 			           when 'ask' then (select question || ' ' || ask_search_suffix(options, answer) from asks where id::text = $3)
 			         end as body)
 			select coalesce(bool_or(e.embedded_at <= $2), false),
 			       coalesce((select edited_at > $2 from comments where id::text = $3), false)
-			        or coalesce((select edited_at > $2 from messages where id::text = $3), false)
 			        or coalesce((select edited_at > $2 from asks where id::text = $3), false),
 			       coalesce((select n.body = present.body from search_text_versions n, present
 			         where n.kind = $5 and n.id = $3 order by n.event_seq desc limit 1), false),
 			       coalesce((select n.body = present.body from search_text_versions n, present
 			         where n.kind = $5 and n.id = $3 and n.started_at <= $2 order by n.event_seq desc limit 1), true)
 			  from embeddings e where e.kind = $4 and split_part(e.id, '#', 1) = $1`,
-			item.owner(), cut.Time(), item.id, item.windowKind(), item.kind).Scan(&embedded, &editedAfter, &newestIsPresent, &thenIsPresent); err != nil {
+			item.owner(), cut.Time(), item.id, item.windowKind(), item.Stored()).Scan(&embedded, &editedAfter, &newestIsPresent, &thenIsPresent); err != nil {
 			t.Fatalf("read the windows and the versions of %s: %v", item.name, err)
 		}
 		if !embedded && !item.deleted {
@@ -226,13 +230,13 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		query url.Values
 		kinds []string
 	}{
-		{"meaning naming the project", url.Values{"project": {project}}, []string{"issue", "ask", "message"}},
-		{"meaning naming the project and messages alone", url.Values{"project": {project}, "kind": {"message"}}, []string{"message"}},
-		{"meaning naming no project", url.Values{}, []string{"issue", "ask", "message"}},
+		{"meaning naming the project", url.Values{"project": {project}}, []string{"issue", "ask"}},
+		{"meaning naming the project and asks alone", url.Values{"project": {project}, "kind": {"ask"}}, []string{"ask"}},
+		{"meaning naming no project", url.Values{}, []string{"issue", "ask"}},
 		{"keywords naming the project", url.Values{"q": {"charted"}, "keywords_only": {"true"}, "kind": {"document", "comment"}, "project": {project}},
-			[]string{"document", "comment"}},
+			[]string{"document", "comment", "message"}},
 		{"keywords naming no project", url.Values{"q": {"charted"}, "keywords_only": {"true"}, "kind": {"document", "comment"}},
-			[]string{"document", "comment"}},
+			[]string{"document", "comment", "message"}},
 	} {
 		t.Run(scope.name, func(t *testing.T) {
 			asked := func(more url.Values) url.Values {
@@ -252,7 +256,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			}
 			at := search(nil)
 			for _, item := range items {
-				hit := at.hit(item.kind, item.id)
+				hit := at.hit(item.Stored(), item.id)
 				if want := item.kept && slices.Contains(scope.kinds, item.kind); (hit != nil) != want {
 					t.Errorf("the search at the cut finds %s: %t, want %t", item.name, hit != nil, want)
 				}
@@ -318,7 +322,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			} {
 				answer := search(narrowed.query)
 				for _, item := range items {
-					if found, want := answer.hit(item.kind, item.id) != nil, narrowed.finds(item) && slices.Contains(scope.kinds, item.kind); found != want {
+					if found, want := answer.hit(item.Stored(), item.id) != nil, narrowed.finds(item) && slices.Contains(scope.kinds, item.kind); found != want {
 						t.Errorf("the search at the cut narrowed to %s finds %s: %t, want %t", narrowed.name, item.name, found, want)
 					}
 				}
@@ -337,7 +341,8 @@ func TestATextThatLeftItsProjectIsRankedOnlyWhereItStoodAtTheCut(t *testing.T) {
 	joined := apitest.CreateInteractionIssue(t, w.handler, "JOINED", "The new home", "no word of it")
 	const body = "the lantern keeper"
 	ask := apitest.DecodeBody[model.Ask](t, apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues/"+w.issue+"/asks", map[string]any{"question": body}, "alice"))
-	texts := []string{"ask " + ask.ID, "comment " + w.Comment(t, body), "message " + w.Message(t, body)}
+	texts := []string{"ask " + ask.ID, "comment " + w.Comment(t, body), "comment " + w.Message(t, body)}
+	slices.Sort(texts)
 	before := w.Cut(t)
 	w.Fill(t, before)
 	after := before.Time().Add(time.Hour)
@@ -350,7 +355,7 @@ func TestATextThatLeftItsProjectIsRankedOnlyWhereItStoodAtTheCut(t *testing.T) {
 	}
 	ranked := func(at store.TextVersions, project string, change func(string) string) []string {
 		t.Helper()
-		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "lantern keeper", Project: project, Limit: searchkit.SearchDefaultLimitForTest,
+		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "lantern keeper", Project: project, Limit: searchkit.SearchDefaultLimit,
 			Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 		words, err := searchkit.SearchAsOfHeldWordsForTest(t.Context(), w.database.Pool, change(searchkit.SearchAsOfWordsQueryForTest(at, 0)), parameters)
 		if err != nil {
