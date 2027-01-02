@@ -31,7 +31,7 @@ const ISSUE_KEYS = ["as_of", "limit", "offset", "slug", "include_deleted"];
 const LIST_KEYS: Readonly<Record<string, readonly string[]>> = {
   issues: ISSUE_KEYS,
   projects: [...ISSUE_KEYS, "issue", "reference"],
-  agents: ["limit", "offset", "slug", "sort"],
+  agents: ["limit", "offset", "slug", "sort", "as_of"],
 };
 
 export function artifactRow({ versions, ...artifact }: HeldArtifact): ArtifactV2 {

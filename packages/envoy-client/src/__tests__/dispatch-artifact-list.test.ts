@@ -257,11 +257,18 @@ describe("a file of an agent's conversation by its slug", () => {
     expect(await client().getAgentArtifact("ses-9", "shot-png")).toEqual(items[1] as ArtifactV2);
   });
 
-  test("is read at its own address at a cut", async () => {
-    answer = () => Response.json({ id: "id-1" }, { headers: { [DISPATCH_AS_OF_HEADER]: CUT } });
-    await client().getAgentArtifact("ses-9", "shot-png", { asOf: CUT });
+  test("is read from the same list at a cut", async () => {
+    const shot = artifact(1, { session_id: "ses-9", kind: "image", slug: "shot-png" });
+    answer = () =>
+      Response.json(
+        { items: [shot], total: 1, limit: 50, offset: 0 },
+        { headers: { [DISPATCH_AS_OF_HEADER]: CUT } }
+      );
+    expect(await client().getAgentArtifact("ses-9", "shot-png", { asOf: CUT })).toEqual(
+      shot as ArtifactV2
+    );
     expect(requests).toEqual([
-      `GET /api/v1/agents/ses-9/artifacts/shot-png?as_of=${encodeURIComponent(CUT)}`,
+      `GET /api/v2/agents/ses-9/artifacts?slug=shot-png&as_of=${encodeURIComponent(CUT)}`,
     ]);
   });
 

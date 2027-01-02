@@ -444,13 +444,8 @@ const TABLE: readonly TableRow[] = [
   },
   {
     routes: ["GET /api/v2/agents/{session_id}/artifacts"],
-    kind: "no history",
-    calledAtThePresentBy: ["read: a picture at an agent address", "doc-read: an agent's upload"],
-  },
-  {
-    routes: ["GET /api/v1/agents/{session_id}/artifacts/{slug}"],
     kind: "answers",
-    calledAtACutBy: ["read: a picture at an agent address", "doc-read: an agent's upload"],
+    calledBy: ["read: a picture at an agent address", "doc-read: an agent's upload"],
   },
   {
     routes: ["GET /api/v2/artifacts/{id}"],
@@ -808,12 +803,6 @@ function answerFor(
     case "GET /api/v2/projects/{key}/artifacts":
     case "GET /api/v2/agents/{session_id}/artifacts":
       return artifactListAnswer(url, ARTIFACTS);
-    case "GET /api/v1/agents/{session_id}/artifacts/{slug}":
-      return answer(
-        params["session_id"] === AGENT_SESSION && params["slug"] === AGENT_UPLOAD.slug
-          ? AGENT_UPLOAD
-          : undefined
-      );
     case "GET /api/v2/artifacts/{id}": {
       const include = query.get("include")?.split(",") ?? [];
       const picture = ARTIFACTS.find((held) => held.id === id && held.kind === "image");
