@@ -44,20 +44,21 @@ func sameTime(stored *time.Time, at time.Time) bool {
 	return stored.Equal(at)
 }
 
-// RecordBuildRead stamps push n of staging id, when it is sent and the staging is in flight, with
-// the database time of a pass whose read of its test, its build or its bound GitHub run, gave no
-// error. It first takes the staging's
-// row, as a start of a Job does (AppendBuildEvent), so the stamp and a stalled end, which holds the
-// row while it compares the stamp (stagingProgressMatches), have one order: the end refuses a stamp
-// that committed first, and a stamp that waited for an end that ended the staging stamps nothing.
-// A stamp within mergebot.BuildReadStampEvery of the push's last one keeps it.
+// RecordBuildRead stamps push n of staging id, when it is sent, its run's completion is not stored
+// and the staging is in flight, with the database time of a pass whose read of its test, its build
+// or its bound GitHub run, gave no error. A stamp after the completion would move the progress a
+// stalled end of the completed run compares. It first takes the staging's row, as a start of a Job
+// does (AppendBuildEvent), so the stamp and a stalled end, which holds the row while it compares the
+// stamp (stagingProgressMatches), have one order: the end refuses a stamp that committed first, and a
+// stamp that waited for an end that ended the staging stamps nothing. A stamp within
+// mergebot.BuildReadStampEvery of the push's last one keeps it.
 func (s *Store) RecordBuildRead(ctx context.Context, repo string, id uuid.UUID, n int) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		took, err := lockInFlightStaging(ctx, tx, repo, id, rowLockKeyShare)
 		if err != nil || !took {
 			return err
 		}
-		_, err = tx.Exec(ctx, `update merge_bot_staging_pushes set build_read_at=now() where repo=$1 and staging=$2 and n=$3 and sent_at is not null
+		_, err = tx.Exec(ctx, `update merge_bot_staging_pushes set build_read_at=now() where repo=$1 and staging=$2 and n=$3 and sent_at is not null and completed_at is null
 			and (build_read_at is null or build_read_at <= now() - $4::bigint * interval '1 microsecond')`, repo, id, n, mergebot.BuildReadStampEvery.Microseconds())
 		return err
 	})
