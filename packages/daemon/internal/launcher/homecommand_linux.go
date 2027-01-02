@@ -29,6 +29,8 @@ type homeCommand struct {
 
 const homeCommandFiles = 3
 
+var reaping sync.Mutex
+
 func rolePair() (*net.UnixConn, *os.File, error) {
 	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
