@@ -18,8 +18,9 @@ export function dispatch_verification() {
       "If you cannot see the issue's project, the issue is hidden, each counted record shows its kind and commit alone, " +
       "and each missing item its kind alone. " +
       "404 FEATURE_OFF while the server's DISPATCH_VERIFICATION setting is off. " +
-      "404 NOT_FOUND when Dispatch holds no open or merged head of the pull request, or no issue owns it, " +
-      "or when revision names no stored decision of the pull request.",
+      "404 NOT_FOUND without revision when Dispatch holds no open or merged head of the pull request, or no issue owns it. " +
+      "revision reads its stored decision whatever the pull request's state is now, closed included, " +
+      "and 404 NOT_FOUND only when no stored decision of the pull request has that revision.",
     arguments: (z) => ({
       repo: z.string().describe("The pull request's repository, owner/name, such as acme/widgets."),
       pr: z.number({ int: true, min: 1 }).describe("The pull request number."),
