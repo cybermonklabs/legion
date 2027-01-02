@@ -139,9 +139,13 @@ test("the issue tree picker reads the recent window the page reads when the wind
   expect(Math.abs(Date.parse(since) - weekAgo)).toBeLessThan(60_000);
 });
 
-test("the picker's read before the page answers and its read from the page's start keep apart in the cache", () => {
+test("the picker's reads share a cache entry when they read from one start, and no other", () => {
   const window = { from: "2027-01-01T05:00:00.000Z", to: "2027-01-02T05:00:00.000Z" };
-  expect(scopeIssuesQuery("ACT", window).queryKey).not.toEqual(
-    scopeIssuesQuery("ACT", window, window.from).queryKey
+  expect(scopeIssuesQuery("ACT", window).queryKey).toEqual(
+    scopeIssuesQuery("ACT", window, "2027-01-01T05:00:00Z").queryKey
+  );
+  const later = { from: "2099-01-01T00:00:00.000Z", to: "2099-01-02T00:00:00.000Z" };
+  expect(scopeIssuesQuery("ACT", later).queryKey).not.toEqual(
+    scopeIssuesQuery("ACT", later, window.from).queryKey
   );
 });

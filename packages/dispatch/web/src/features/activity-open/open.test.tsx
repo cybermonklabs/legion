@@ -557,6 +557,35 @@ test("the issue tree picker lists the issues finished since the start the page r
     .click(await screen.findByRole("button", { name: /^Choose an issue tree/ }));
   await waitFor(() => expect(asked.some((query) => query.has("closed_since"))).toBe(true));
   expect(asked.find((query) => query.has("closed_since"))?.get("closed_since")).toBe(
-    answer.window.from
+    new Date(answer.window.from).toISOString()
   );
+});
+
+test("the picker keeps the choices it read when the page answers with the same start", async () => {
+  const asked: URLSearchParams[] = [];
+  const { promise: answered, resolve: answerPage } = Promise.withResolvers<void>();
+  answerRequests(
+    http.get("/api/v2/activity", async () => {
+      await answered;
+      return Response.json(openAnswer());
+    }),
+    http.get("/api/v1/projects", () =>
+      Response.json([{ key: "ACT", name: "Accounts", status: "active" }])
+    ),
+    http.get("/api/v1/issues", ({ request }) => {
+      asked.push(new URL(request.url).searchParams);
+      return Response.json([{ key: "ACT-21", project: "ACT", status: "done", title: "Ship it" }]);
+    })
+  );
+  mount(
+    `/activity?project=ACT&from=${encodeURIComponent(openAnswer().window.from)}&to=${encodeURIComponent(openAnswer().window.to)}`
+  );
+  await userEvent
+    .setup()
+    .click(await screen.findByRole("button", { name: /^Choose an issue tree/ }));
+  expect(await screen.findByRole("option", { name: "ACT-21 · Ship it" })).toBeTruthy();
+  answerPage();
+  await screen.findByText("Waits for a person");
+  expect(screen.getByRole("option", { name: "ACT-21 · Ship it" })).toBeTruthy();
+  expect(asked.filter((query) => query.has("closed_since"))).toHaveLength(1);
 });
