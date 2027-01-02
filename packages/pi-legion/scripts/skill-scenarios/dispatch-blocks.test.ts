@@ -633,6 +633,8 @@ const LAYOUT_DECLARATIONS = {
     "func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node) error { return nil }",
   refuseIntroducedCIChecks:
     "func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, introduced []introducedCICheck) error { return nil }",
+  refuseIntroducedCIChecksOfTree:
+    "func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, introduced []introducedCICheck) error { return nil }",
   refuseWithErrorCode:
     "type errorCode int\nfunc refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, introduced []introducedCICheck) errorCode { return 1 }",
 } as const;
@@ -686,12 +688,17 @@ test("the layout glue selects buildable forms and refuses a mix", () => {
     "adviseRemovedPreconditionBlock",
     "refuseIntroducedCIChecks"
   );
+  const withIntroducedOfTree = layoutModule(
+    "renderTreeWithLayout",
+    "adviseRemovedPreconditionBlock",
+    "refuseIntroducedCIChecksOfTree"
+  );
   const none = layoutModule();
-  expect([withTrees, withIntroduced, none].map((module) => layoutGlue(module, commit))).toEqual([
-    declared.source,
-    declared.source,
-    undeclared.source,
-  ]);
+  expect(
+    [withTrees, withIntroduced, withIntroducedOfTree, none].map((module) =>
+      layoutGlue(module, commit)
+    )
+  ).toEqual([declared.source, declared.source, declared.source, undeclared.source]);
   const mix = layoutModule("renderTreeWithLayout", "adviseRemovedPreconditionBlock");
   expect(() => layoutGlue(mix, commit)).toThrow(
     `dispatch-blocks.go does not build against ${mix} at ${commit}: no one form of its layout glue matches what ${path.join(mix, "internal", "dispatch", "docs")} declares of renderTreeWithLayout, adviseRemovedPreconditionBlock, refuseCICheckBlocks: ${LAYOUT_DECLARATIONS.renderTreeWithLayout}; ${LAYOUT_DECLARATIONS.adviseRemovedPreconditionBlock}`
@@ -707,6 +714,7 @@ test("the layout glue selects buildable forms and refuses a mix", () => {
   for (const [module, answered] of [
     [withTrees, ["renderTreeWithLayout doc", true, "advised 1 ops: stale", true]],
     [withIntroduced, ["renderTreeWithLayout doc", true, "advised 1 ops: stale", true]],
+    [withIntroducedOfTree, ["renderTreeWithLayout doc", true, "advised 1 ops: stale", true]],
     [none, ["renderTree doc", true, "stale", false]],
   ] as const) {
     const called = probe(module, layoutGlue(module, commit));

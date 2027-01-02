@@ -112,7 +112,7 @@ func (b *Bucket) Delete(_ context.Context, key string, read uint64) (bool, error
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.age()
-	if b.records[key].Revision > read {
+	if record, there := b.records[key]; !there || record.Revision > read {
 		return false, nil
 	}
 	delete(b.records, key)
