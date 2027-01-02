@@ -5,3 +5,4 @@
   echo "retry: $what: attempt $i of 5 failed" >&2; \
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+  fetch_url='m=$1; o=$2; u=$3; h=$(mktemp); c=$(curl -sS -L --connect-timeout 15 --max-time "$m" -D "$h" -w "%{http_code}" -o "$o" "$u") || { s=$?; rm -f "$h" "$o"; exit "$s"; }; case $c in 2??) rm -f "$h"; exit 0 ;; esac; rm -f "$o"; a=$(tr -d "\r" < "$h" | grep -i "^retry-after: *[0-9][0-9]* *$" | tail -n 1 | tr -cd 0-9); z=$(tr -d "\r" < "$h" | grep -ic "^x-ratelimit-remaining: *0 *$"); rm -f "$h"; if [ "$c" = 429 ] || { [ "$c" = 403 ] && { [ -n "$a" ] || [ "$z" -gt 0 ]; }; }; then echo "fetch_url: $u answered HTTP $c, a rate limit (Retry-After: ${a:-none})" >&2; sleep "${a:-0}"; exit 22; fi; echo "curl: (22) The requested URL returned error: $c" >&2; exit 22'; export fetch_url; \

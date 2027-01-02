@@ -34,7 +34,7 @@ url=https://registry.npmjs.org/@openai/codex/-/codex-${version}-${platform}.tgz
 permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)'
 # shellcheck source=.github/scripts/ci-retry.sh
 . "$(dirname -- "$0")/../../../.github/scripts/ci-retry.sh"
-retry 310 "Codex download" curl -fsSL --max-time 300 -o "$archive" "$url"
+retry 310 "Codex download" sh -c "$fetch_url" sh 300 "$archive" "$url"
 openssl dgst -sha512 -binary -out "$scratch/digest" "$archive"
 actual=$(openssl base64 -A -in "$scratch/digest")
 if [ "sha512-$actual" != "$integrity" ]; then

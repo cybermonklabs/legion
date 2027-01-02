@@ -7,6 +7,7 @@ repository=$(cd "$script_dir/../.." && pwd)
 source "$repository/bazel/sh/test-lib.sh"
 
 helper="$script_dir/ci-retry.sh"
+fetch_url=$(sh -c '. "$1"; printf %s "$fetch_url"' sh "$helper")
 work=$(mktemp -d)
 mkdir "$work/bin"
 real_sleep=$(type -P sleep)
@@ -54,6 +55,14 @@ class Origin(http.server.BaseHTTPRequestHandler):
         kind, _, value = self.path.strip("/").partition("/")
         if kind == "status":
             return self.answer(int(value))
+        if kind in ("ratelimit", "remaining"):
+            if hits[self.path] <= 1:
+                self.send_response(403)
+                self.send_header("Retry-After" if kind == "ratelimit" else "X-RateLimit-Remaining", "1" if kind == "ratelimit" else "0")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            return self.answer(200, b"file\n")
         if kind == "stall":
             time.sleep(30)
         return self.answer(404)
@@ -170,31 +179,51 @@ check "it fails with timeout's status" "$(is "$status" 124)"
 check "each attempt ends at its bound and the next starts" "$(is "$attempts" 5)"
 check "it waits 10, 20, 40 and 80 s between them" "$(is "$waits" "10 20 40 80")"
 
-echo "curl against an origin that answers 503"
-run "$curl_permanent" 5 "probe" curl -fsS --max-time 2 -o "$work/file" "$base/status/503"
+echo "fetch_url against an origin that answers 503"
+run "$curl_permanent" 5 "probe" sh -c "$fetch_url" sh 2 "$work/file" "$base/status/503"
 check "it fails" "$(is "$status" 22)"
 check "it asks five times" "$(is "$(hits /status/503)" 5)"
 check "it waits 10, 20, 40 and 80 s between them" "$(is "$waits" "10 20 40 80")"
 
-echo "curl against an origin that answers 429"
-run "$curl_permanent" 5 "probe" curl -fsS --max-time 2 -o "$work/file" "$base/status/429"
+echo "fetch_url against an origin that answers 429"
+run "$curl_permanent" 5 "probe" sh -c "$fetch_url" sh 2 "$work/file" "$base/status/429"
 check "it asks five times" "$(is "$(hits /status/429)" 5)"
 
-echo "curl against an origin that answers 404"
-run "$curl_permanent" 5 "probe" curl -fsS --max-time 2 -o "$work/file" "$base/status/404"
+echo "fetch_url against an origin that answers 404"
+run "$curl_permanent" 5 "probe" sh -c "$fetch_url" sh 2 "$work/file" "$base/status/404"
 check "it fails" "$(is "$status" 22)"
 check "it asks once" "$(is "$(hits /status/404)" 1)"
 check "it waits for nothing" "$(is "$waits" "")"
 
-echo "curl against an origin that accepts the connection and sends nothing"
-run "$curl_permanent" 5 "probe" curl -fsS --max-time 0.5 -o "$work/file" "$base/stall"
+echo "fetch_url against an origin that accepts the connection and sends nothing"
+run "$curl_permanent" 5 "probe" sh -c "$fetch_url" sh 0.5 "$work/file" "$base/stall"
 check "it fails with curl's timeout" "$(is "$status" 28)"
 check "it asks five times" "$(is "$(hits /stall)" 5)"
 
-echo "curl against a port that refuses the connection"
+echo "fetch_url against a port that refuses the connection"
 dead=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
-run "$curl_permanent" 5 "probe" curl -fsS --max-time 2 -o "$work/file" "http://127.0.0.1:$dead/file"
+run "$curl_permanent" 5 "probe" sh -c "$fetch_url" sh 2 "$work/file" "http://127.0.0.1:$dead/file"
 check "it fails" "$(is "$((status != 0))" 1)"
 check "it waits 10, 20, 40 and 80 s between five attempts" "$(is "$waits" "10 20 40 80")"
+
+echo "fetch_url against an origin that answers 403 with Retry-After, then the file"
+run "$curl_permanent" 5 "probe" sh -c "$fetch_url" sh 2 "$work/file" "$base/ratelimit/a"
+check "it succeeds" "$(is "$status" 0)"
+check "it asks twice" "$(is "$(hits /ratelimit/a)" 2)"
+check "it waits the Retry-After, then 10 s" "$(is "$waits" "1 10")"
+check "it names the rate limit" "$(contains "$(cat "$work/err")" "answered HTTP 403, a rate limit (Retry-After: 1)")"
+check "it writes the file" "$(is "$(cat "$work/file")" "file")"
+
+echo "fetch_url against an origin that answers 403 with X-RateLimit-Remaining: 0, then the file"
+run "$curl_permanent" 5 "probe" sh -c "$fetch_url" sh 2 "$work/file" "$base/remaining/a"
+check "it succeeds" "$(is "$status" 0)"
+check "it asks twice" "$(is "$(hits /remaining/a)" 2)"
+
+echo "fetch_url against an origin that answers a plain 403"
+run "$curl_permanent" 5 "probe" sh -c "$fetch_url" sh 2 "$work/file" "$base/status/403"
+check "it fails" "$(is "$status" 22)"
+check "it asks once" "$(is "$(hits /status/403)" 1)"
+check "it waits for nothing" "$(is "$waits" "")"
+check "it leaves no file" "$(is "$([ -e "$work/file" ] && echo yes)" "")"
 
 summary "ci-retry.sh"

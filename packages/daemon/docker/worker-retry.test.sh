@@ -22,16 +22,19 @@ def report(ok, desc):
     print(("true" if ok else "false") + "\t" + desc)
 
 
-report(helper[0] == "#!/bin/sh" and helper[1].startswith("  retry() {") and helper[7:] == [""],
-       "ci-retry.sh holds its shebang and the six lines of retry() alone")
-function = helper[1:7]
+report(helper[0] == "#!/bin/sh" and helper[1].startswith("  retry() {") and helper[7].startswith("  fetch_url='")
+       and helper[8:] == [""], "ci-retry.sh holds its shebang, the six lines of retry() and the line of fetch_url alone")
+function, wrapper = helper[1:7], helper[7]
 
 lines = dockerfile.split("\n")
 starts = [i for i, line in enumerate(lines) if line.startswith("  retry() {")]
-copies = [lines[i:i + 6] for i in starts]
-report(len(copies) >= 14, f"worker.Dockerfile carries retry() in each download RUN ({len(copies)} copies)")
-different = [i + 1 for i, copy in zip(starts, copies) if copy != function]
+report(len(starts) >= 14, f"worker.Dockerfile carries retry() in each download RUN ({len(starts)} copies)")
+different = [i + 1 for i in starts if lines[i:i + 6] != function]
 report(not different, "each copy of retry() in worker.Dockerfile is ci-retry.sh's, byte for byte" +
+       (f" (line {', '.join(map(str, different))} differs)" if different else ""))
+wrappers = [i for i, line in enumerate(lines) if line.startswith("  fetch_url=")]
+different = [i + 1 for i in wrappers if lines[i] != wrapper]
+report(wrappers and not different, f"each copy of fetch_url in worker.Dockerfile is ci-retry.sh's, byte for byte ({len(wrappers)} copies)" +
        (f" (line {', '.join(map(str, different))} differs)" if different else ""))
 
 runs = []
@@ -57,53 +60,56 @@ while i < len(lines):
     runs.append((start + 1, text))
     i += 1
 
-verb = re.compile(r"\bcurl\s+-(?!-version\b)|\bapt-get(?:\s+-o\s+\S+)*\s+(?:update|install|source)\b|\bapk\s+add\b")
+wrapper_text = wrapper[:-1]
+verb = re.compile(r'\bsh -c "\$fetch_url"|\bapt-get(?:\s+-o\s+\S+)*\s+(?:update|install|source)\b|\bapk\s+add\b')
 wrapped = re.compile(r'\bretry (\d+) "" $')
 sites = 0
 for number, text in runs:
-    body = re.sub(r"sweep='[^']*'", "sweep=''", text)
+    body = text.replace(wrapper_text, "fetch_url=''; export fetch_url; ")
+    body = re.sub(r"sweep='[^']*'", "sweep=''", body)
     body = re.sub(r"retry\(\) \{.*?done; \};", "retry() { };", body, flags=re.DOTALL)
-    report(not re.search(r'\bretry \d+ "" ', body), f"line {number}: each retry names what it downloads")
-    body = re.sub(r'\bretry (\d+) "[^"]*" ', r'retry \1 "" ', body)
+    report(not re.search(r"\bcurl\s+-(?!-version\b)", body), f"line {number}: no curl runs outside fetch_url")
     found = list(verb.finditer(body))
     if not found and "sweep='" not in text:
         continue
     report("retry() {" in body, f"line {number}: the RUN that downloads defines retry()")
     report(0 <= body.find("permanent=") < body.find("retry() {"), f"line {number}: the RUN sets permanent before retry()")
+    report(not re.search(r'\bretry \d+ "" ', body), f"line {number}: each retry names what it downloads")
+    body = re.sub(r'\bretry (\d+) "[^"]*" ', r'retry \1 "" ', body)
+    found = list(verb.finditer(body))
     for match in found:
         sites += 1
-        word = match.group(0).split()[0]
+        word = "fetch_url" if match.group(0).startswith("sh") else match.group(0).split()[0]
         before = wrapped.search(body[:match.start()])
         report(before is not None, f"line {number}: {word} runs through retry <bound> \"<what>\"")
-        if word == "curl":
-            segment = re.split(r";|&&|\|\|", body[match.start():], maxsplit=1)[0]
-            limit = re.search(r"--max-time (\d+)", segment)
+        segment = re.split(r";|&&|\|\|", body[match.start():], maxsplit=1)[0]
+        if word == "fetch_url":
+            report("fetch_url=''; export fetch_url;" in body[:match.start()], f"line {number}: the RUN defines fetch_url before it runs")
+            limit = re.match(r'sh -c "\$fetch_url" sh (\d+) ', segment)
             report(limit is not None and before is not None and int(before.group(1)) > int(limit.group(1)),
-                   f"line {number}: the retried curl's --max-time is under its bound")
-            report("--retry" not in segment, f"line {number}: the retried curl makes no retries of its own")
-            report(re.search(r"\s(-[a-zA-Z]*f[a-zA-Z]*|--fail)\s", segment + " ") is not None,
-                   f"line {number}: the retried curl fails on an HTTP error (-f)")
+                   f"line {number}: the fetch's --max-time is under its bound")
         elif word == "apt-get":
-            segment = re.split(r";|&&|\|\|", body[match.start():], maxsplit=1)[0]
             report("-o Debug::pkgAcquire::Worker=1" in segment, f"line {number}: apt-get prints each failed URI")
             if re.match(r"apt-get(\s+-o\s+\S+)*\s+update", segment):
                 report("-o APT::Update::Error-Mode=any" in segment, f"line {number}: apt-get update fails on any failed index")
-    report(not re.search(r'\bretry \d+ "[^"]*" retry\b', body), f"line {number}: no retry wraps another retry")
+    report(not re.search(r'\bretry \d+ "" retry\b', body), f"line {number}: no retry wraps another retry")
+    for sweep in re.findall(r"sweep='([^']*)'", text):
+        bounds = re.search(r'timeout (\d+) sh -c "\$fetch_url" sh (\d+) ', sweep)
+        report(bounds is not None and int(bounds.group(1)) > int(bounds.group(2)),
+               f"line {number}: the sweep fetches each address through fetch_url, bounded beyond its --max-time")
+        report(not re.search(r"\bcurl\s+-", sweep), f"line {number}: the sweep runs no curl of its own")
     if "sweep='" in text:
         report(re.search(r'fetch\(\) \{ dest=\$1; name=\$2; shift 2; retry \d+ "\$name" sh -c "\$sweep" sh "\$dest" "\$name" "\$@"; \}', text) is not None,
                f"line {number}: each sweep runs through retry")
-        report(text.count('sh -c "$sweep"') == 1 and "fetch \"" in text, f"line {number}: the sweep runs only through fetch()")
-    for sweep in re.findall(r"sweep='([^']*)'", text):
-        bounds = re.search(r"timeout (\d+) curl [^;]*--max-time (\d+)", sweep)
-        report(bounds is not None and int(bounds.group(1)) > int(bounds.group(2)),
-               f"line {number}: the sweep bounds each curl beyond its --max-time")
+        report(text.count('sh -c "$sweep"') == 1 and 'fetch "' in text, f"line {number}: the sweep runs only through fetch()")
     permanent = re.search(r"permanent='([^']*)'", text)
     if permanent:
         def matches(line):
             return subprocess.run(["grep", "-Eiq", "-e", permanent.group(1)], input=line + "\n", text=True).returncode == 0
         samples = []
-        if re.search(r"\bcurl\s+-", body) and "sweep='" not in text:
-            samples += [("curl: (22) The requested URL returned error: 404", True), ("curl: (22) The requested URL returned error: 503", False)]
+        if 'sh -c "$fetch_url"' in body and "sweep='" not in text:
+            samples += [("curl: (22) The requested URL returned error: 404", True), ("curl: (22) The requested URL returned error: 503", False),
+                        ("fetch_url: https://x answered HTTP 403, a rate limit (Retry-After: 1)", False)]
         if re.search(r"\bapt-get\b", body):
             samples += [("<- http:400%20URI%20Failure%0aURI:%20http://x/InRelease%0aFailReason:%20HttpError404%0a", True),
                         ("<- http:400%20URI%20Failure%0aURI:%20http://x/InRelease%0aFailReason:%20HttpError503%0a", False)]
@@ -111,14 +117,15 @@ for number, text in runs:
             samples += [("ERROR: git-2.49.1-r0: HTTP 404: Not Found", True), ("ERROR: git-2.49.1-r0: HTTP 503: Service Unavailable", False)]
         if "sweep='" in text:
             samples += [("tar: x: every address gave an answer no retry changes", True), ("tar: x did not download from https://x (exit 22)", False)]
-        for line, permanent_answer in samples:
-            report(matches(line) == permanent_answer, f"line {number}: its permanent pattern reads {line[:40]!r} as {'an answer no retry changes' if permanent_answer else 'a fault to retry'}")
+        for line, final in samples:
+            report(matches(line) == final, f"line {number}: its permanent pattern reads {line[:40]!r} as " +
+                   ("an answer no retry changes" if final else "a fault to retry"))
 report(sites >= 30, f"worker.Dockerfile's download sites were found ({sites})")
 
 report('. "$(dirname -- "$0")/../../../.github/scripts/ci-retry.sh"' in codex, "install-codex.sh sources ci-retry.sh")
-call = re.search(r'^retry (\d+) "[^"]+" curl [^\n]*--max-time (\d+)', codex, re.MULTILINE)
-report(call is not None and int(call.group(1)) > int(call.group(2)), "install-codex.sh's curl runs through retry under its bound")
-report(len(re.findall(r"\bcurl\s+-", codex)) == 1, "install-codex.sh has no other curl")
+call = re.search(r'^retry (\d+) "[^"]+" sh -c "\$fetch_url" sh (\d+) ', codex, re.MULTILINE)
+report(call is not None and int(call.group(1)) > int(call.group(2)), "install-codex.sh's download runs through retry and fetch_url under its bound")
+report(not re.search(r"\bcurl\s+-", codex), "install-codex.sh runs no curl of its own")
 codex_run = next((text for _, text in runs if "install-codex.sh" in text), "")
 report("source=packages/daemon/docker/install-codex.sh,target=/tmp/codex/packages/daemon/docker/install-codex.sh" in codex_run
        and "source=.github/scripts/ci-retry.sh,target=/tmp/codex/.github/scripts/ci-retry.sh" in codex_run,

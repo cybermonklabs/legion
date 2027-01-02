@@ -7,7 +7,7 @@ if [ "${1-}" = --once ]; then
   err=$(mktemp)
   for url in "$@"; do
     status=0
-    timeout -k 5 $((max + 5)) curl -fsSL --connect-timeout 15 --max-time "$max" -o "$dest" "$url" 2> "$err" || status=$?
+    timeout -k 5 $((max + 5)) sh -c "$fetch_url" sh "$max" "$dest" "$url" 2> "$err" || status=$?
     cat "$err" >&2
     if [ "$status" -eq 0 ]; then
       rm -f "$err"

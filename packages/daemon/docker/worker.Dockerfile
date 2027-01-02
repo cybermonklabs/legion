@@ -232,8 +232,9 @@ RUN set -eu; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+  fetch_url='m=$1; o=$2; u=$3; h=$(mktemp); c=$(curl -sS -L --connect-timeout 15 --max-time "$m" -D "$h" -w "%{http_code}" -o "$o" "$u") || { s=$?; rm -f "$h" "$o"; exit "$s"; }; case $c in 2??) rm -f "$h"; exit 0 ;; esac; rm -f "$o"; a=$(tr -d "\r" < "$h" | grep -i "^retry-after: *[0-9][0-9]* *$" | tail -n 1 | tr -cd 0-9); z=$(tr -d "\r" < "$h" | grep -ic "^x-ratelimit-remaining: *0 *$"); rm -f "$h"; if [ "$c" = 429 ] || { [ "$c" = 403 ] && { [ -n "$a" ] || [ "$z" -gt 0 ]; }; }; then echo "fetch_url: $u answered HTTP $c, a rate limit (Retry-After: ${a:-none})" >&2; sleep "${a:-0}"; exit 22; fi; echo "curl: (22) The requested URL returned error: $c" >&2; exit 22'; export fetch_url; \
     t=/tmp/mise; mkdir -p "$t"; \
-    retry 160 "mise download" curl -fsSL --max-time 150 -o "$t/mise.tar.gz" \
+    retry 160 "mise download" sh -c "$fetch_url" sh 150 "$t/mise.tar.gz" \
       "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64.tar.gz"; \
     printf '%s  %s\n' "$MISE_SHA256" "$t/mise.tar.gz" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
@@ -257,6 +258,7 @@ RUN set -eu; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+  fetch_url='m=$1; o=$2; u=$3; h=$(mktemp); c=$(curl -sS -L --connect-timeout 15 --max-time "$m" -D "$h" -w "%{http_code}" -o "$o" "$u") || { s=$?; rm -f "$h" "$o"; exit "$s"; }; case $c in 2??) rm -f "$h"; exit 0 ;; esac; rm -f "$o"; a=$(tr -d "\r" < "$h" | grep -i "^retry-after: *[0-9][0-9]* *$" | tail -n 1 | tr -cd 0-9); z=$(tr -d "\r" < "$h" | grep -ic "^x-ratelimit-remaining: *0 *$"); rm -f "$h"; if [ "$c" = 429 ] || { [ "$c" = 403 ] && { [ -n "$a" ] || [ "$z" -gt 0 ]; }; }; then echo "fetch_url: $u answered HTTP $c, a rate limit (Retry-After: ${a:-none})" >&2; sleep "${a:-0}"; exit 22; fi; echo "curl: (22) The requested URL returned error: $c" >&2; exit 22'; export fetch_url; \
     omp_pin="$(cat /omp-pin)"; \
     part() { case "$1" in "" | *[!A-Za-z0-9._-]* | *..*) return 1 ;; esac; }; \
     pinned() { \
@@ -278,7 +280,7 @@ RUN set -eu; \
     fetch() { \
       tool=$1; arg=$2; want=$3; url=$4; file=$5; \
       printf '%s\n' "$want" | grep -Eqx '[0-9a-f]{64}' || { echo "tools: $tool: ARG $arg is '$want', which is no 64-hex sha256, so the archive at $url is not fetched" >&2; exit 1; }; \
-      retry 310 "$tool download" curl -fsSL --max-time 300 -o "$file" "$url" || { echo "tools: $tool: the archive did not download from $url (exit $?)" >&2; exit 1; }; \
+      retry 310 "$tool download" sh -c "$fetch_url" sh 300 "$file" "$url" || { echo "tools: $tool: the archive did not download from $url (exit $?)" >&2; exit 1; }; \
       got=$(sha256sum "$file"); got=${got%% *}; \
       [ "$got" = "$want" ] || { echo "tools: $tool: the archive from $url has sha256 $got, and ARG $arg pins $want" >&2; exit 1; }; \
       echo "tools: $tool: $url, sha256 $got"; \
@@ -328,10 +330,11 @@ RUN set -eu; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+  fetch_url='m=$1; o=$2; u=$3; h=$(mktemp); c=$(curl -sS -L --connect-timeout 15 --max-time "$m" -D "$h" -w "%{http_code}" -o "$o" "$u") || { s=$?; rm -f "$h" "$o"; exit "$s"; }; case $c in 2??) rm -f "$h"; exit 0 ;; esac; rm -f "$o"; a=$(tr -d "\r" < "$h" | grep -i "^retry-after: *[0-9][0-9]* *$" | tail -n 1 | tr -cd 0-9); z=$(tr -d "\r" < "$h" | grep -ic "^x-ratelimit-remaining: *0 *$"); rm -f "$h"; if [ "$c" = 429 ] || { [ "$c" = 403 ] && { [ -n "$a" ] || [ "$z" -gt 0 ]; }; }; then echo "fetch_url: $u answered HTTP $c, a rate limit (Retry-After: ${a:-none})" >&2; sleep "${a:-0}"; exit 22; fi; echo "curl: (22) The requested URL returned error: $c" >&2; exit 22'; export fetch_url; \
     t=/tmp/bazel; mkdir -p "$t"; \
-    retry 70 "bazelisk download" curl -fsSL --max-time 60 -o "$t/bazelisk" \
+    retry 70 "bazelisk download" sh -c "$fetch_url" sh 60 "$t/bazelisk" \
       "https://github.com/bazelbuild/bazelisk/releases/download/v${BAZELISK_VERSION}/bazelisk-linux-amd64"; \
-    retry 190 "bazel download" curl -fsSL --max-time 180 -o "$t/bazel" \
+    retry 190 "bazel download" sh -c "$fetch_url" sh 180 "$t/bazel" \
       "https://github.com/bazelbuild/bazel/releases/download/${BAZEL_VERSION}/bazel-${BAZEL_VERSION}-linux-x86_64"; \
     printf '%s  %s\n' "$BAZELISK_SHA256" "$t/bazelisk" "$BAZEL_SHA256" "$t/bazel" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
@@ -466,14 +469,15 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
   echo "retry: $what: attempt $i of 5 failed" >&2; \
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+  fetch_url='m=$1; o=$2; u=$3; h=$(mktemp); c=$(curl -sS -L --connect-timeout 15 --max-time "$m" -D "$h" -w "%{http_code}" -o "$o" "$u") || { s=$?; rm -f "$h" "$o"; exit "$s"; }; case $c in 2??) rm -f "$h"; exit 0 ;; esac; rm -f "$o"; a=$(tr -d "\r" < "$h" | grep -i "^retry-after: *[0-9][0-9]* *$" | tail -n 1 | tr -cd 0-9); z=$(tr -d "\r" < "$h" | grep -ic "^x-ratelimit-remaining: *0 *$"); rm -f "$h"; if [ "$c" = 429 ] || { [ "$c" = 403 ] && { [ -n "$a" ] || [ "$z" -gt 0 ]; }; }; then echo "fetch_url: $u answered HTTP $c, a rate limit (Retry-After: ${a:-none})" >&2; sleep "${a:-0}"; exit 22; fi; echo "curl: (22) The requested URL returned error: $c" >&2; exit 22'; export fetch_url; \
     t=/tmp/toolchain; mkdir -p "$t" /out/bin /opt/node; \
-    retry 160 "uv download" curl -fsSL --max-time 150 -o "$t/uv.tar.gz" \
+    retry 160 "uv download" sh -c "$fetch_url" sh 150 "$t/uv.tar.gz" \
       "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"; \
-    retry 160 "node download" curl -fsSL --max-time 150 -o "$t/node.tar.xz" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
-    retry 190 "awscli download" curl -fsSL --max-time 180 -o "$t/awscli.zip" "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${AWS_CLI_VERSION}.zip"; \
-    retry 190 "go download" curl -fsSL --max-time 180 -o "$t/go.tar.gz" "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"; \
-    retry 190 "kubectl download" curl -fsSL --max-time 180 -o "$t/kubectl" "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl"; \
-    retry 160 "yq download" curl -fsSL --max-time 150 -o "$t/yq" \
+    retry 160 "node download" sh -c "$fetch_url" sh 150 "$t/node.tar.xz" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
+    retry 190 "awscli download" sh -c "$fetch_url" sh 180 "$t/awscli.zip" "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${AWS_CLI_VERSION}.zip"; \
+    retry 190 "go download" sh -c "$fetch_url" sh 180 "$t/go.tar.gz" "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"; \
+    retry 190 "kubectl download" sh -c "$fetch_url" sh 180 "$t/kubectl" "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl"; \
+    retry 160 "yq download" sh -c "$fetch_url" sh 150 "$t/yq" \
       "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64"; \
     printf '%s  %s\n' "$UV_SHA256" "$t/uv.tar.gz" "$NODE_SHA256" "$t/node.tar.xz" \
       "$AWS_CLI_SHA256" "$t/awscli.zip" "$GO_SHA256" "$t/go.tar.gz" \
@@ -522,8 +526,9 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
   echo "retry: $what: attempt $i of 5 failed" >&2; \
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+  fetch_url='m=$1; o=$2; u=$3; h=$(mktemp); c=$(curl -sS -L --connect-timeout 15 --max-time "$m" -D "$h" -w "%{http_code}" -o "$o" "$u") || { s=$?; rm -f "$h" "$o"; exit "$s"; }; case $c in 2??) rm -f "$h"; exit 0 ;; esac; rm -f "$o"; a=$(tr -d "\r" < "$h" | grep -i "^retry-after: *[0-9][0-9]* *$" | tail -n 1 | tr -cd 0-9); z=$(tr -d "\r" < "$h" | grep -ic "^x-ratelimit-remaining: *0 *$"); rm -f "$h"; if [ "$c" = 429 ] || { [ "$c" = 403 ] && { [ -n "$a" ] || [ "$z" -gt 0 ]; }; }; then echo "fetch_url: $u answered HTTP $c, a rate limit (Retry-After: ${a:-none})" >&2; sleep "${a:-0}"; exit 22; fi; echo "curl: (22) The requested URL returned error: $c" >&2; exit 22'; export fetch_url; \
     t=/tmp/gcloud; mkdir -p "$t"; export CLOUDSDK_CONFIG="$t/config"; \
-    retry 190 "gcloud download" curl -fsSL --max-time 180 -o "$t/sdk.tar.gz" \
+    retry 190 "gcloud download" sh -c "$fetch_url" sh 180 "$t/sdk.tar.gz" \
       "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-${GCLOUD_VERSION}-linux-x86_64.tar.gz"; \
     printf '%s  %s\n' "$GCLOUD_SHA256" "$t/sdk.tar.gz" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
@@ -552,9 +557,10 @@ RUN set -eu; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+  fetch_url='m=$1; o=$2; u=$3; h=$(mktemp); c=$(curl -sS -L --connect-timeout 15 --max-time "$m" -D "$h" -w "%{http_code}" -o "$o" "$u") || { s=$?; rm -f "$h" "$o"; exit "$s"; }; case $c in 2??) rm -f "$h"; exit 0 ;; esac; rm -f "$o"; a=$(tr -d "\r" < "$h" | grep -i "^retry-after: *[0-9][0-9]* *$" | tail -n 1 | tr -cd 0-9); z=$(tr -d "\r" < "$h" | grep -ic "^x-ratelimit-remaining: *0 *$"); rm -f "$h"; if [ "$c" = 429 ] || { [ "$c" = 403 ] && { [ -n "$a" ] || [ "$z" -gt 0 ]; }; }; then echo "fetch_url: $u answered HTTP $c, a rate limit (Retry-After: ${a:-none})" >&2; sleep "${a:-0}"; exit 22; fi; echo "curl: (22) The requested URL returned error: $c" >&2; exit 22'; export fetch_url; \
     test "$(cat /opt/google-cloud-sdk/VERSION)" = "$GKE_AUTH_PLUGIN_SDK_VERSION"; \
     t="$(mktemp -d)"; \
-    retry 70 "gke-gcloud-auth-plugin download" curl -fsSL --max-time 60 -o "$t/plugin.tar.gz" \
+    retry 70 "gke-gcloud-auth-plugin download" sh -c "$fetch_url" sh 60 "$t/plugin.tar.gz" \
       "https://dl.google.com/dl/cloudsdk/channels/rapid/components/${GKE_AUTH_PLUGIN_ARCHIVE}"; \
     printf '%s  %s\n' "$GKE_AUTH_PLUGIN_SHA256" "$t/plugin.tar.gz" | sha256sum --check --strict; \
     tar -xzf "$t/plugin.tar.gz" -C /opt/google-cloud-sdk --no-same-owner bin/gke-gcloud-auth-plugin; \
@@ -586,10 +592,11 @@ RUN set -eu; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+  fetch_url='m=$1; o=$2; u=$3; h=$(mktemp); c=$(curl -sS -L --connect-timeout 15 --max-time "$m" -D "$h" -w "%{http_code}" -o "$o" "$u") || { s=$?; rm -f "$h" "$o"; exit "$s"; }; case $c in 2??) rm -f "$h"; exit 0 ;; esac; rm -f "$o"; a=$(tr -d "\r" < "$h" | grep -i "^retry-after: *[0-9][0-9]* *$" | tail -n 1 | tr -cd 0-9); z=$(tr -d "\r" < "$h" | grep -ic "^x-ratelimit-remaining: *0 *$"); rm -f "$h"; if [ "$c" = 429 ] || { [ "$c" = 403 ] && { [ -n "$a" ] || [ "$z" -gt 0 ]; }; }; then echo "fetch_url: $u answered HTTP $c, a rate limit (Retry-After: ${a:-none})" >&2; sleep "${a:-0}"; exit 22; fi; echo "curl: (22) The requested URL returned error: $c" >&2; exit 22'; export fetch_url; \
     t=/tmp/agent-browser; mkdir -p "$t" /opt/agent-browser/bin; \
-    retry 160 "agent-browser download" curl -fsSL --max-time 150 -o "$t/agent-browser" \
+    retry 160 "agent-browser download" sh -c "$fetch_url" sh 150 "$t/agent-browser" \
       "https://github.com/vercel-labs/agent-browser/releases/download/v${AGENT_BROWSER_VERSION}/agent-browser-linux-x64"; \
-    retry 70 "agent-browser package download" curl -fsSL --max-time 60 -o "$t/package.tgz" \
+    retry 70 "agent-browser package download" sh -c "$fetch_url" sh 60 "$t/package.tgz" \
       "https://registry.npmjs.org/agent-browser/-/agent-browser-${AGENT_BROWSER_VERSION}.tgz"; \
     printf '%s  %s\n' "$AGENT_BROWSER_SHA256" "$t/agent-browser" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
@@ -626,9 +633,10 @@ RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)
   echo "retry: $what: attempt $i of 5 failed" >&2; \
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+  fetch_url='m=$1; o=$2; u=$3; h=$(mktemp); c=$(curl -sS -L --connect-timeout 15 --max-time "$m" -D "$h" -w "%{http_code}" -o "$o" "$u") || { s=$?; rm -f "$h" "$o"; exit "$s"; }; case $c in 2??) rm -f "$h"; exit 0 ;; esac; rm -f "$o"; a=$(tr -d "\r" < "$h" | grep -i "^retry-after: *[0-9][0-9]* *$" | tail -n 1 | tr -cd 0-9); z=$(tr -d "\r" < "$h" | grep -ic "^x-ratelimit-remaining: *0 *$"); rm -f "$h"; if [ "$c" = 429 ] || { [ "$c" = 403 ] && { [ -n "$a" ] || [ "$z" -gt 0 ]; }; }; then echo "fetch_url: $u answered HTTP $c, a rate limit (Retry-After: ${a:-none})" >&2; sleep "${a:-0}"; exit 22; fi; echo "curl: (22) The requested URL returned error: $c" >&2; exit 22'; export fetch_url; \
     install -d -m 0755 /etc/apt/keyrings \
     && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 && retry 300 "apt-get install" apt-get install -y --no-install-recommends -o Debug::pkgAcquire::Worker=1 ca-certificates curl \
-    && retry 70 "the pgdg key download" curl -fsSL --max-time 60 -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    && retry 70 "the pgdg key download" sh -c "$fetch_url" sh 60 /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
     && printf '%s  %s\n' "$PGDG_KEY_SHA256" /etc/apt/keyrings/pgdg.asc > /tmp/pgdg-key.sha256 \
     && sha256sum --check --strict /tmp/pgdg-key.sha256 \
     && rm -f /tmp/pgdg-key.sha256 \
@@ -674,6 +682,7 @@ RUN set -eu; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+  fetch_url='m=$1; o=$2; u=$3; h=$(mktemp); c=$(curl -sS -L --connect-timeout 15 --max-time "$m" -D "$h" -w "%{http_code}" -o "$o" "$u") || { s=$?; rm -f "$h" "$o"; exit "$s"; }; case $c in 2??) rm -f "$h"; exit 0 ;; esac; rm -f "$o"; a=$(tr -d "\r" < "$h" | grep -i "^retry-after: *[0-9][0-9]* *$" | tail -n 1 | tr -cd 0-9); z=$(tr -d "\r" < "$h" | grep -ic "^x-ratelimit-remaining: *0 *$"); rm -f "$h"; if [ "$c" = 429 ] || { [ "$c" = 403 ] && { [ -n "$a" ] || [ "$z" -gt 0 ]; }; }; then echo "fetch_url: $u answered HTTP $c, a rate limit (Retry-After: ${a:-none})" >&2; sleep "${a:-0}"; exit 22; fi; echo "curl: (22) The requested URL returned error: $c" >&2; exit 22'; export fetch_url; \
     apk info -v > /tmp/apk-info; \
     echo "tar: the builder's packages (apk info -v):"; sed 's/^/    /' /tmp/apk-info; \
     musl="$(sed -n 's/^musl-dev-\([0-9][^ ]*\)$/\1/p' /tmp/apk-info)"; \
@@ -685,7 +694,7 @@ RUN set -eu; \
     case "$branch" in [0-9]*.[0-9]*) ;; *) bad ;; esac; \
     case "$branch" in *[!0-9.]*) bad ;; esac; \
     scratch="$(mktemp -d)"; \
-    sweep='dest=$1; name=$2; shift 2; perm=0; n=0; e=$(mktemp); for url in "$@"; do n=$((n+1)); rc=0; timeout 80 curl -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" 2> "$e" || rc=$?; cat "$e" >&2; if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; rm -f "$e"; exit 0; fi; if grep -Eq "curl: \\(22\\) The requested URL returned error: (401|403|404|410)" "$e"; then perm=$((perm+1)); fi; rm -f "$dest"; echo "tar: $name did not download from $url (exit $rc)" >&2; done; rm -f "$e"; [ "$perm" -eq "$n" ] && echo "tar: $name: every address gave an answer no retry changes" >&2; exit 1'; \
+    sweep='dest=$1; name=$2; shift 2; perm=0; n=0; e=$(mktemp); for url in "$@"; do n=$((n+1)); rc=0; timeout 80 sh -c "$fetch_url" sh 60 "$dest" "$url" 2> "$e" || rc=$?; cat "$e" >&2; if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; rm -f "$e"; exit 0; fi; if grep -Eq "curl: \\(22\\) The requested URL returned error: (401|403|404|410)" "$e"; then perm=$((perm+1)); fi; rm -f "$dest"; echo "tar: $name did not download from $url (exit $rc)" >&2; done; rm -f "$e"; [ "$perm" -eq "$n" ] && echo "tar: $name: every address gave an answer no retry changes" >&2; exit 1'; \
     fetch() { dest=$1; name=$2; shift 2; retry 260 "$name" sh -c "$sweep" sh "$dest" "$name" "$@"; }; \
     fetch "$scratch/musl.tar.gz" "musl-${MUSL_VERSION}.tar.gz" \
       "https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz" \
@@ -712,6 +721,7 @@ RUN set -eu; \
   echo "retry: $what: attempt $i of 5 failed" >&2; \
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+  fetch_url='m=$1; o=$2; u=$3; h=$(mktemp); c=$(curl -sS -L --connect-timeout 15 --max-time "$m" -D "$h" -w "%{http_code}" -o "$o" "$u") || { s=$?; rm -f "$h" "$o"; exit "$s"; }; case $c in 2??) rm -f "$h"; exit 0 ;; esac; rm -f "$o"; a=$(tr -d "\r" < "$h" | grep -i "^retry-after: *[0-9][0-9]* *$" | tail -n 1 | tr -cd 0-9); z=$(tr -d "\r" < "$h" | grep -ic "^x-ratelimit-remaining: *0 *$"); rm -f "$h"; if [ "$c" = 429 ] || { [ "$c" = 403 ] && { [ -n "$a" ] || [ "$z" -gt 0 ]; }; }; then echo "fetch_url: $u answered HTTP $c, a rate limit (Retry-After: ${a:-none})" >&2; sleep "${a:-0}"; exit 22; fi; echo "curl: (22) The requested URL returned error: $c" >&2; exit 22'; export fetch_url; \
     bad() { echo "tar: ARG TAR_VERSION is '$TAR_VERSION', which is no <upstream>-<revision> version of [A-Za-z0-9.+~-] without an epoch, so no address is fetched" >&2; exit 1; }; \
     case "$TAR_VERSION" in [0-9]*-*) ;; *) bad ;; esac; \
     case "$TAR_VERSION" in *[!A-Za-z0-9.+~-]* | *-) bad ;; esac; \
@@ -720,7 +730,7 @@ RUN set -eu; \
       *) echo "tar: ARG UBUNTU_SNAPSHOT is '$UBUNTU_SNAPSHOT', which is no Snapshot ID of 8 digits, T, 6 digits and Z, so no address is fetched" >&2; exit 1 ;; \
     esac; \
     orig="tar_${TAR_VERSION%-*}.orig.tar.xz"; debian="tar_${TAR_VERSION}.debian.tar.xz"; \
-    sweep='dest=$1; name=$2; shift 2; perm=0; n=0; e=$(mktemp); for url in "$@"; do n=$((n+1)); rc=0; timeout 80 curl -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" 2> "$e" || rc=$?; cat "$e" >&2; if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; rm -f "$e"; exit 0; fi; if grep -Eq "curl: \\(22\\) The requested URL returned error: (401|403|404|410)" "$e"; then perm=$((perm+1)); fi; rm -f "$dest"; echo "tar: $name did not download from $url (exit $rc)" >&2; done; rm -f "$e"; [ "$perm" -eq "$n" ] && echo "tar: $name: every address gave an answer no retry changes" >&2; exit 1'; \
+    sweep='dest=$1; name=$2; shift 2; perm=0; n=0; e=$(mktemp); for url in "$@"; do n=$((n+1)); rc=0; timeout 80 sh -c "$fetch_url" sh 60 "$dest" "$url" 2> "$e" || rc=$?; cat "$e" >&2; if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; rm -f "$e"; exit 0; fi; if grep -Eq "curl: \\(22\\) The requested URL returned error: (401|403|404|410)" "$e"; then perm=$((perm+1)); fi; rm -f "$dest"; echo "tar: $name did not download from $url (exit $rc)" >&2; done; rm -f "$e"; [ "$perm" -eq "$n" ] && echo "tar: $name: every address gave an answer no retry changes" >&2; exit 1'; \
     fetch() { dest=$1; name=$2; shift 2; retry 260 "$name" sh -c "$sweep" sh "$dest" "$name" "$@"; }; \
     for file in "$orig" "$debian"; do \
       fetch "/src/$file" "$file" \
@@ -807,13 +817,14 @@ RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)
   echo "retry: $what: attempt $i of 5 failed" >&2; \
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+  fetch_url='m=$1; o=$2; u=$3; h=$(mktemp); c=$(curl -sS -L --connect-timeout 15 --max-time "$m" -D "$h" -w "%{http_code}" -o "$o" "$u") || { s=$?; rm -f "$h" "$o"; exit "$s"; }; case $c in 2??) rm -f "$h"; exit 0 ;; esac; rm -f "$o"; a=$(tr -d "\r" < "$h" | grep -i "^retry-after: *[0-9][0-9]* *$" | tail -n 1 | tr -cd 0-9); z=$(tr -d "\r" < "$h" | grep -ic "^x-ratelimit-remaining: *0 *$"); rm -f "$h"; if [ "$c" = 429 ] || { [ "$c" = 403 ] && { [ -n "$a" ] || [ "$z" -gt 0 ]; }; }; then echo "fetch_url: $u answered HTTP $c, a rate limit (Retry-After: ${a:-none})" >&2; sleep "${a:-0}"; exit 22; fi; echo "curl: (22) The requested URL returned error: $c" >&2; exit 22'; export fetch_url; \
     install -d -m 0755 /etc/apt/keyrings \
     && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 && retry 300 "apt-get install" apt-get install -y --no-install-recommends -o Debug::pkgAcquire::Worker=1 ca-certificates curl \
-    && retry 70 "the pgdg key download" curl -fsSL --max-time 60 -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    && retry 70 "the pgdg key download" sh -c "$fetch_url" sh 60 /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
     && printf '%s  %s\n' "$PGDG_KEY_SHA256" /etc/apt/keyrings/pgdg.asc > /tmp/pgdg-key.sha256 \
     && sha256sum --check --strict /tmp/pgdg-key.sha256 \
     && rm -f /tmp/pgdg-key.sha256 \
-    && retry 70 "pgvector download" curl -fsSL --max-time 60 -o /tmp/postgresql-18-pgvector.deb \
+    && retry 70 "pgvector download" sh -c "$fetch_url" sh 60 /tmp/postgresql-18-pgvector.deb \
       "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-18-pgvector_${PGVECTOR_VERSION}_amd64.deb" \
     && printf '%s  %s\n' "$PGVECTOR_SHA256" /tmp/postgresql-18-pgvector.deb > /tmp/pgvector.sha256 \
     && sha256sum --check --strict /tmp/pgvector.sha256 \
