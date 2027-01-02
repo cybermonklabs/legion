@@ -229,7 +229,7 @@ func LegionHoldsTold(ctx context.Context, q store.Queryer, holds []legion.HeldIs
 	above := func(hold legion.HeldIssue) []string {
 		return slices.Concat(hold.HeldBy, around[holdOnIssuesAbove][hold.Issue])
 	}
-	var hidden, unseenGates map[string]bool
+	var hidden map[string]bool
 	err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(owner store.Queryer) (err error) {
 		for _, read := range legionHoldReads {
 			if around[read.basis], err = issuesAround(ctx, owner, read.statement, asked[read.basis]); err != nil {
@@ -247,7 +247,7 @@ func LegionHoldsTold(ctx context.Context, q store.Queryer, holds []legion.HeldIs
 				gated = append(append(gated, hold.Issue), above(hold)...)
 			}
 		}
-		unseenGates, err = issuesOfUnseenGates(ctx, owner, gated)
+		_, err = issuesOfUnseenGates(ctx, owner, gated)
 		return err
 	})
 	if err != nil {
@@ -264,9 +264,7 @@ func LegionHoldsTold(ctx context.Context, q store.Queryer, holds []legion.HeldIs
 			}
 			return slices.ContainsFunc(holders, func(key string) bool { return !hidden[key] })
 		case holdOnIssuesAbove:
-			return !slices.ContainsFunc(above(hold), func(key string) bool { return hidden[key] }) &&
-				(hold.Reason != legion.HoldDesignGate ||
-					!slices.ContainsFunc(append(above(hold), hold.Issue), func(key string) bool { return unseenGates[key] }))
+			return !slices.ContainsFunc(above(hold), func(key string) bool { return hidden[key] })
 		}
 		return false
 	}, nil
