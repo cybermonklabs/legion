@@ -1749,6 +1749,42 @@ func (r *expiryRig) relayReported(streamID string, front session.ExpiryKey, at u
 	}
 }
 
+func TestAFrontThatTheRelayOfAnotherSessionReportedIsToldToThisSession(t *testing.T) {
+	t.Parallel()
+	const beside, heard = "ses_expiry_beside", 1
+	rig := newExpiryRig(t)
+	sessionID, other := rig.sessionID, rig.as(beside)
+	other.join(t, beside)
+	rig.store(t, rig.inbox())
+	rig.store(t, other.inbox())
+	for _, standIn := range rig.runSessions(t, sessionID, beside) {
+		standIn.receive(t, 1)
+	}
+	rig.awaitStartsJudged(t, 2)
+	stream := rig.streamID(t)
+	front := session.ExpiryKey{StreamID: session.FrontKeyStream(stream), Sequence: 1}
+	if err := rig.deps.known.UpdateExpiry(testwait.Context(t), sessionID, func(record *session.KnownSession, _ uint64) error {
+		record.Expiry = &session.KnownExpiry{
+			StreamID: stream, Notices: []session.ExpiryKey{front}, Reports: []session.ExpiryReport{{Key: front, Notices: []session.ExpiryKey{front}}},
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("write the record of a front that the session has not confirmed: %v", err)
+	}
+	testwait.Eventually(t, "the listener's copy of the record to hold the front report", func() bool {
+		record, _ := rig.deps.known.Get(sessionID)
+		return record.Expiry != nil && len(record.Expiry.Reports) == 1
+	})
+	other.relayReported(stream, front, heard+1)
+	if fronts := rig.relays.frontsReportedAfter(beside, heard); !slices.Contains(fronts, front) {
+		t.Fatalf("control: the relay of %s reported the fronts %+v, want %+v among them", beside, fronts, front)
+	}
+	notice, err := rig.relays.judgeExpiryNotice(testwait.Context(t), sessionID, stream, expiryAsk{heard: heard})
+	if err != nil || notice == nil || notice.key != front {
+		t.Errorf("the registration's notice is %+v (%v), want the front %+v, which no relay of this session reported", notice, err, front)
+	}
+}
+
 func TestARegistrationThatLeavesAFrontReportToTheRelayKeepsWhatTheRecordHoldsOfIt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
