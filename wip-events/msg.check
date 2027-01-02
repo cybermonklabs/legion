@@ -1,0 +1,4 @@
+test(e2e): the staging stop and resume check reads an issue's events at the one address (INFRA-10462)
+
+Omp-Session: 01a2c9fb-b466-73d9-a41e-8035ff8c9369
+Legion-Role: implementer

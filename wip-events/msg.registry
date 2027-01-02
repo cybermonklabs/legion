@@ -1,0 +1,7 @@
+feat(dispatch): a struct that states its schema in place has no component of its own (INFRA-10462)
+
+Huma gives each struct a component before the pass reads what the type states. An event of a list
+names the document of its texts by such a struct, and the published document would hold its Go fields.
+
+Omp-Session: 01a2c9fb-b466-73d9-a41e-8035ff8c9369
+Legion-Role: implementer

@@ -1,0 +1,9 @@
+perf(dispatch): an operation's answer goes out as it is encoded, and a cut one never passes for whole (INFRA-10462)
+
+Huma's JSON was made whole in memory first. A list with display trees is many times the size of what
+the server read, so the rows of the route table write it out as they encode it. An operation now does
+the same. Where the encoding or a write fails after the first byte, the connection ends and the
+request's line says why, as core.WriteTreesJSON has it.
+
+Omp-Session: 01a2c9fb-b466-73d9-a41e-8035ff8c9369
+Legion-Role: implementer

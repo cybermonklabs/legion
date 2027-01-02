@@ -1,0 +1,193 @@
+##### packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fevents.json
+3: <<<<<<< 1509b6f973476078b389542afd294f3c601d192d
+4:     "description": "Page the event log, whatever owns each event (an issue, a document, a project or none), read up to the log's safe horizon. Where a project is hidden from the caller, the page leaves out its events, each event that names an issue of it as its second issue (a child event, result.recorded and result.retracted), each event of a direct conversation whose message the caller may not read, and each mark on an agent that the caller may not see, unless the caller made it and reads at their own sign-in. An event it keeps names no issue, document or check result of that project. An agent of the project stays named by its session id as an event's author and in a delivery; as a follower, a holder of a role or the session of a step its id is blank or gone. An answer in a direct conversation leaves out the words of the message that it answers where the caller may not read that message. Position: id, each event's id. after=\u003cid\u003e keeps the events above it and before=\u003cid\u003e those below it; sort=id (the default, oldest first) or -id, and with no sort a before alone reads down from it, newest first. limit 1 to 1000 (default 1000) and offset; {items, total, limit, offset}, and total is null on this route and on the caller's dismissed threads (GET /api/v2/me/threads?state=dismissed): counting the log costs about ten times its page for a reader near the oldest event (measured 2026-11-16), so a reader pages by after until a page comes back short. An after above the highest event id written, or an after or a before that is no integer of 0 or more, is 400 POSITION_INVALID naming the parameter and id. An event's actor carries proven: true when the credential of the write it records proved it (a browser's person, a broker-issued token's session), and no proven when the request only named it or the event was written before Dispatch recorded the mark. A credential that names a person and lacks the person scope - a personal token without it, or a secrets-broker token that names a person and holds no person scope - reads no event of a direct conversation (a comment event on no issue and no document, or a message event on no issue) with a session that now acts for another person, as it may not read the conversation itself (GET /api/v1/comments/{id}), unless its own session took part in it: the conversation is with that session, that session wrote the event, or a delivery of the post reached it. A credential with the person scope, the shared token and a service-account token read every such event. The log leaves out every controller.feed event, for every caller: Dispatch sends those only to the controller role of their project. At a cut the route pages only the events written at or before the cut, and no page reaches past the largest id among them. An after at or above that id answers no items, however far above it is: the answer does not say how far the log reaches now. A post deleted after the cut answers its own events with no body, as it does now. A preview of it that another post's event holds keeps its text. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /items/*/payload/referenced_by_count, /items/*/payload/revision, /items/*/payload/options/*/id, /items/*/payload/answer/id, /items/*/payload/body. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
+5: =======
+6:     "description": "The events of the whole log, or with issue or artifact those of one issue or one document. An event's position is its id. A reader that waits for later events sends the id of its last one as after.\n\nThe whole log is for full members: a limited member gets 403 RESTRICTED_MEMBER. A page of it stops before the oldest event whose write is still open, so that a reader by after misses none. With ids it does not stop, and leaves such an event out as it does an unknown id. It leaves out each event of a project that the caller does not see, each event that names an issue of such a project as its second issue, and each mark on an agent that they do not see, unless the caller made it. It leaves out each event of a direct conversation with the session of another person where the caller's credential names a person and lacks the person scope, unless their own session took part. It leaves out controller.feed events for every caller. An event that it keeps names no issue, document or check result of a project that the caller does not see.\n\nAn issue's events hold a row of type event.withheld, with an empty payload, in the place of each event of a child issue in a project that the caller does not see, and of each that tells what became of a delivery to a role of such a project, unless it reached the caller. The limit counts it, and types and exclude_types take it under that type. A document of an issue has its events in the issue's: with artifact it is 400 ARTIFACT_LINKED. At a cut the list holds only the events written at or before the cut. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /items/*/payload/referenced_by_count, /items/*/payload/revision, /items/*/payload/options/*/id, /items/*/payload/answer/id, /items/*/payload/body. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
+7: >>>>>>> 4f45d4e8128af4e5d605fe1b94310fa181eb5353
+-----
+18: <<<<<<< 1509b6f973476078b389542afd294f3c601d192d
+19: =======
+20:         "name": "issue",
+21:         "in": "query",
+22:         "description": "Keeps the events of the issue with this key. Not with artifact.",
+23:         "schema": {
+24:           "type": "string"
+25:         }
+26:       },
+27:       {
+28:         "name": "artifact",
+29:         "in": "query",
+30:         "description": "Keeps the events of the document with this id, or whose id begins so.",
+31:         "schema": {
+32:           "type": "string"
+33:         }
+34:       },
+35:       {
+36:         "name": "after",
+37:         "in": "query",
+38:         "description": "Keeps the events above this id. Without issue and artifact, one above the newest event is POSITION_INVALID.",
+39:         "schema": {
+40:           "type": "string"
+41:         }
+42:       },
+43:       {
+44:         "name": "after_seq",
+45:         "in": "query",
+46:         "description": "Keeps the events above this seq, an event's place among the events of its issue or document. At most 2147483647, the largest that the store holds. Only with issue or artifact, and not with after.",
+47:         "schema": {
+48:           "type": "string"
+49:         }
+50:       },
+51:       {
+52:         "name": "before",
+53:         "in": "query",
+54:         "description": "Keeps the events below this id. With after or after_seq it makes a window.",
+55:         "schema": {
+56:           "type": "string"
+57:         }
+58:       },
+59:       {
+60:         "name": "ids",
+61:         "in": "query",
+62:         "description": "Keeps the events with these ids, at most 50.",
+63:         "schema": {
+64:           "items": {
+65:             "type": "integer"
+66:           },
+67:           "type": "array"
+68:         },
+69:         "x-comma-list": true
+70:       },
+71:       {
+72:         "name": "types",
+73:         "in": "query",
+74:         "description": "Keeps the events of these types, at most 50. Only with issue or artifact.",
+75:         "schema": {
+76:           "items": {
+77:             "type": "string"
+78:           },
+79:           "type": "array"
+80:         },
+81:         "x-comma-list": true
+82:       },
+83:       {
+84:         "name": "exclude_types",
+85:         "in": "query",
+86:         "description": "Leaves out the events of these types, at most 50. Empty leaves out none. Only with issue or artifact.",
+87:         "schema": {
+88:           "items": {
+89:             "type": "string"
+90:           },
+91:           "type": "array"
+92:         },
+93:         "x-comma-list": true
+94:       },
+95:       {
+96:         "name": "sort",
+97:         "in": "query",
+98:         "description": "id is oldest first. Without sort, before alone reads down from it, newest first.",
+99:         "schema": {
+100:           "default": "id",
+101:           "enum": [
+102:             "id",
+103:             "-id"
+104:           ],
+105:           "type": "string"
+106:         }
+107:       },
+108:       {
+109: >>>>>>> 4f45d4e8128af4e5d605fe1b94310fa181eb5353
+-----
+229: <<<<<<< 1509b6f973476078b389542afd294f3c601d192d
+230: =======
+231:       "ARTIFACT_AGENT_OWNED": 400,
+232:       "ARTIFACT_LINKED": 400,
+233:       "ARTIFACT_NOT_FOUND": 404,
+234: >>>>>>> 4f45d4e8128af4e5d605fe1b94310fa181eb5353
+-----
+246: <<<<<<< 1509b6f973476078b389542afd294f3c601d192d
+247: =======
+248:       "INVALID_INPUT": 400,
+249: >>>>>>> 4f45d4e8128af4e5d605fe1b94310fa181eb5353
+-----
+##### packages/daemon/internal/dispatch/api_calls_test.go
+982: <<<<<<< 1509b6f973476078b389542afd294f3c601d192d
+983: 		"unnamed DirectReplyInput",
+984: =======
+985: 		"unnamed EventList",
+986: >>>>>>> 4f45d4e8128af4e5d605fe1b94310fa181eb5353
+-----
+##### packages/envoy/internal/dispatch/api/access/events.go
+66: <<<<<<< 1509b6f973476078b389542afd294f3c601d192d
+67: 	through, err := s.eventLogEnd(r.Context())
+68: =======
+69: 	through, err := s.EventLogEnd(r.Context())
+70: >>>>>>> 4f45d4e8128af4e5d605fe1b94310fa181eb5353
+-----
+##### packages/envoy/internal/dispatch/api/access/events_as_of.go
+11: <<<<<<< 1509b6f973476078b389542afd294f3c601d192d
+12: func (s *Server) eventLogEnd(ctx context.Context) (int64, error) {
+13: =======
+14: // EventLogEnd is the largest id that a page of the whole log may hold, now or at the cut of ctx: an
+15: // event whose write is still open holds back each one after it.
+16: func (s *Server) EventLogEnd(ctx context.Context) (int64, error) {
+17: >>>>>>> 4f45d4e8128af4e5d605fe1b94310fa181eb5353
+-----
+##### packages/envoy/internal/dispatch/api/tests/rest/BUILD.bazel
+55: <<<<<<< 1509b6f973476078b389542afd294f3c601d192d
+56:         "//packages/envoy/internal/dispatch/api/apitest/resttest",
+57: =======
+58: >>>>>>> 4f45d4e8128af4e5d605fe1b94310fa181eb5353
+-----
+##### packages/envoy/internal/dispatch/api/tests/sight/event_lists_test.go
+1264: <<<<<<< 1509b6f973476078b389542afd294f3c601d192d
+1265: 	answers, past := map[string]answer{}, apitest.DatabaseCut(t, f.Rig.Database)
+1266: 	for _, base := range []string{"/api/v1", "/api/v2"} {
+1267: 		member, others, hidden := lists(base)
+1268: 		answers[base] = answer{member, others, hidden}
+1269: =======
+1270: 	answers := map[string]answer{}
+1271: 	addresses := []struct {
+1272: 		path, join      string
+1273: 		counts, selects bool
+1274: 	}{
+1275: 		{path: "/api/v2/events?issue=" + parent, join: "&", selects: true},
+1276: 		{path: "/api/v2/issues/" + parent + "/events", join: "?", counts: true},
+1277: 		{path: "/api/v1/issues/" + parent + "/events", join: "?"},
+1278: 	}
+1279: 	for _, address := range addresses {
+1280: 		member, others, hidden := lists(address.path)
+1281: 		answers[address.path] = answer{member, others, hidden}
+1282: >>>>>>> 4f45d4e8128af4e5d605fe1b94310fa181eb5353
+-----
+1316: <<<<<<< 1509b6f973476078b389542afd294f3c601d192d
+1317: 			if at := testserver.WithAsOf(t, path, past); base == "/api/v2" {
+1318: 				same(at, reader, read(at, reader), atACut(rows))
+1319: 			}
+1320: 			ids := fmt.Sprintf("?ids=%d,%d", answer.hidden, first)
+1321: =======
+1322: 			ids := fmt.Sprintf("%sids=%d,%d", address.join, answer.hidden, first)
+1323: >>>>>>> 4f45d4e8128af4e5d605fe1b94310fa181eb5353
+-----
+##### packages/envoy/internal/dispatch/api/usecases/BUILD.bazel
+28: <<<<<<< 1509b6f973476078b389542afd294f3c601d192d
+29:         "id_prefix.go",
+30: =======
+31:         "events.go",
+32: >>>>>>> 4f45d4e8128af4e5d605fe1b94310fa181eb5353
+-----
+##### packages/envoy/internal/dispatch/app/BUILD.bazel
+52: <<<<<<< 1509b6f973476078b389542afd294f3c601d192d
+53:         "dry_run_test.go",
+54: =======
+55:         "events_lists_test.go",
+56: >>>>>>> 4f45d4e8128af4e5d605fe1b94310fa181eb5353
+-----
+83: <<<<<<< 1509b6f973476078b389542afd294f3c601d192d
+84:         "//packages/envoy/cipheroauth",
+85:         "//packages/envoy/ciphertoken",
+86:         "//packages/envoy/ciphertoken/ciphertokentest",
+87: =======
+88:         "//packages/envoy/dispatchops/events",
+89: >>>>>>> 4f45d4e8128af4e5d605fe1b94310fa181eb5353
+-----

@@ -1,0 +1,153 @@
+ADDRESS
+  4 GET /api/v2/events body /code
+  2 GET /api/v2/events body /declared
+  60 GET /api/v2/events body /declared/*
+  9 GET /api/v2/events body /detail
+  9 GET /api/v2/events body /error
+  2 GET /api/v2/events body /items
+  2611 GET /api/v2/events body /items/*/question_document
+  2 GET /api/v2/events body /key
+  2 GET /api/v2/events body /limit
+  78 GET /api/v2/events body /next
+  2 GET /api/v2/events body /offset
+  2 GET /api/v2/events body /status
+  2 GET /api/v2/events body /title
+  2 GET /api/v2/events body /total
+  4 GET /api/v2/events body /type
+  2 GET /api/v2/events header Cache-Control
+  2 GET /api/v2/events header Content-Type
+  2 GET /api/v2/events header Dispatch-As-Of
+  2 GET /api/v2/events header Dispatch-As-Of-Absent
+  6 GET /api/v2/events header Etag
+  2 GET /api/v2/events status
+GONE AT HEAD
+  2 GET /api/v2/events body /code
+  2 GET /api/v2/events body /declared
+  2 GET /api/v2/events body /detail
+  2 GET /api/v2/events body /error
+  2 GET /api/v2/events body /key
+  2 GET /api/v2/events body /status
+  2 GET /api/v2/events body /title
+  2 GET /api/v2/events body /type
+OTHER ROUTES
+  1 (any) event architecture.sync_failed #4 of project TOUR525 column id
+  2 (any) event architecture.sync_failed #4 of project TOUR529 column id
+  1 (any) event architecture.sync_failed #4 of project TOUR531 column id
+  2 (any) event architecture.sync_failed #4 of project TOUR591 column id
+  2 (any) event architecture.sync_failed #4 of project TOUR595 column id
+  1 (any) event architecture.sync_failed #4 of project TOUR601 column id
+  2 (any) event architecture.sync_failed #4 of project TOUR603 column id
+  2 (any) event architecture.synced #4 of project TOUR517 column id
+  1 (any) event architecture.synced #4 of project TOUR529 column id
+  1 (any) event architecture.synced #4 of project TOUR534 column id
+  1 (any) event architecture.synced #4 of project TOUR536 column id
+  1 (any) event architecture.synced #4 of project TOUR540 column id
+  1 (any) event architecture.synced #4 of project TOUR548 column id
+  1 (any) event architecture.synced #4 of project TOUR557 column id
+  1 (any) event architecture.synced #4 of project TOUR565 column id
+  2 (any) event architecture.synced #4 of project TOUR571 column id
+  14 (any) published outbox /*/payload
+  14 (any) published outbox /*/topic
+  1 (any) table ci_check_map_heads column read_seq
+  3 (any) table ci_check_map_heads
+  13508 (any) table delivery_rank_order_wakes
+  417 (any) table document_version_totals column text_sha256
+  28 (any) table event_delivery_queue column owner
+  149 (any) table event_delivery_state column owed_seq
+  14 (any) table event_delivery_state column published_destinations
+  2 (any) table workflow_run_report_acceptances column submission_digest
+  61 GET /api/v2 body /items/*/description
+  69 GET /api/v2/openapi body /components/schemas/Event
+  69 GET /api/v2/openapi body /components/schemas/EventList
+  69 GET /api/v2/openapi body /components/schemas/LogPageOfEvent
+  138 GET /api/v2/openapi body /components/schemas/ScopedEvent/properties/ask_question_document/type/*
+  138 GET /api/v2/openapi body /components/schemas/ScopedEvent/properties/question_document/type/*
+  2553 GET /api/v2/openapi body /paths/..events
+REQ 10256 reads, test hooks off read-only-cut GET /api/v2/events?after=0
+     status 403 200
+     header Cache-Control private, no-store private, no-cache
+     header Content-Type application/problem+json application/json
+     header Dispatch-As-Of (absent) 2027-01-02T08:57:04.161702Z
+     header Dispatch-As-Of-Absent (absent) /items/*/payload/answer/id,/items/*/payload/options/*/id,/items/*/payload/referenced_by_count,/items/*/payload/revision
+     header Etag (absent) "f5cd3e06e93b0f85095fedfbe613948951717fd213ac343de403fdc0fb1c4d8d"
+     body /code "AS_OF_TOKEN_NOT_SERVED" (absent)
+     body /detail "this token reads Dispatch as of 2027-01-02T08:57:04.161702Z; GET /api/v2/events holds no past answer" (absent)
+     body /error "this token reads Dispatch as of 2027-01-02T08:57:04.161702Z; GET /api/v2/events holds no past answer" (absent)
+     body /items (absent) [{"actor":{"id":"alice","kind":"user","proven":true},"artifact_id":null,"created_at":"2027-01-02T08:56:58.716337Z","id":1,"issue_key":null,"notify":fa
+     body /limit (absent) 1000
+     body /offset (absent) 0
+     body /status 403 (absent)
+     body /title "Forbidden" (absent)
+     body /total (absent) null
+     body /type "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#as_of_token_not_served" (absent)
+REQ 10267 reads, test hooks off cookie GET /api/v2/events?after=0&zz_undeclared=1
+     body /declared/1 "before" "after_seq"
+     body /declared/2 "limit" "artifact"
+     body /declared/3 "offset" "as_of"
+     body /declared/4 "session" "before"
+     body /declared/5 "sort" "exclude_types"
+     body /declared/6 (absent) "ids"
+     body /declared/7 (absent) "issue"
+     body /declared/8 (absent) "limit"
+     body /declared/9 (absent) "offset"
+     body /declared/10 (absent) "session"
+     body /declared/11 (absent) "sort"
+     body /declared/12 (absent) "types"
+     body /detail "this route does not declare the query key \"zz_undeclared\"; it declares after, before, limit, offset, session, sort" "this route does not declare the query key \"zz_undeclared\"; it declares after, after_seq, artifact, as_of, before, exclude_types, ids, issue, limit,
+     body /error "this route does not declare the query key \"zz_undeclared\"; it declares after, before, limit, offset, session, sort" "this route does not declare the query key \"zz_undeclared\"; it declares after, after_seq, artifact, as_of, before, exclude_types, ids, issue, limit,
+REQ 10289 reads, test hooks off session-elsewhere GET /api/v2/events?after=0&zz_undeclared=1
+     body /declared/1 "before" "after_seq"
+     body /declared/2 "limit" "artifact"
+     body /declared/3 "offset" "as_of"
+     body /declared/4 "session" "before"
+     body /declared/5 "sort" "exclude_types"
+     body /declared/6 (absent) "ids"
+     body /declared/7 (absent) "issue"
+     body /declared/8 (absent) "limit"
+     body /declared/9 (absent) "offset"
+     body /declared/10 (absent) "session"
+     body /declared/11 (absent) "sort"
+     body /declared/12 (absent) "types"
+     body /detail "this route does not declare the query key \"zz_undeclared\"; it declares after, before, limit, offset, session, sort" "this route does not declare the query key \"zz_undeclared\"; it declares after, after_seq, artifact, as_of, before, exclude_types, ids, issue, limit,
+     body /error "this route does not declare the query key \"zz_undeclared\"; it declares after, before, limit, offset, session, sort" "this route does not declare the query key \"zz_undeclared\"; it declares after, after_seq, artifact, as_of, before, exclude_types, ids, issue, limit,
+REQ 10290 reads, test hooks off read-only GET /api/v2/events?after=0&zz_undeclared=1
+     body /declared/1 "before" "after_seq"
+     body /declared/2 "limit" "artifact"
+     body /declared/3 "offset" "as_of"
+     body /declared/4 "session" "before"
+     body /declared/5 "sort" "exclude_types"
+     body /declared/6 (absent) "ids"
+     body /declared/7 (absent) "issue"
+     body /declared/8 (absent) "limit"
+     body /declared/9 (absent) "offset"
+     body /declared/10 (absent) "session"
+     body /declared/11 (absent) "sort"
+     body /declared/12 (absent) "types"
+     body /detail "this route does not declare the query key \"zz_undeclared\"; it declares after, before, limit, offset, session, sort" "this route does not declare the query key \"zz_undeclared\"; it declares after, after_seq, artifact, as_of, before, exclude_types, ids, issue, limit,
+     body /error "this route does not declare the query key \"zz_undeclared\"; it declares after, before, limit, offset, session, sort" "this route does not declare the query key \"zz_undeclared\"; it declares after, after_seq, artifact, as_of, before, exclude_types, ids, issue, limit,
+REQ 43216 writes, test hooks off, part 2 of 4 the person alice GET /api/v2/events?as_of=yesterday
+     body /code "QUERY_KEY_UNKNOWN" "INVALID_AS_OF"
+     body /declared ["after","before","limit","offset","session","sort"] (absent)
+     body /detail "this route does not declare the query key \"as_of\"; it declares after, before, limit, offset, session, sort" "as_of \"yesterday\" is not an RFC 3339 time with a date, a time and an offset, such as 2026-11-10T00:00:00Z: a period comes before a fraction of a se
+     body /error "this route does not declare the query key \"as_of\"; it declares after, before, limit, offset, session, sort" "as_of \"yesterday\" is not an RFC 3339 time with a date, a time and an offset, such as 2026-11-10T00:00:00Z: a period comes before a fraction of a se
+     body /key "as_of" (absent)
+     body /type "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#query_key_unknown" "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_as_of"
+REQ 43224 writes, test hooks off, part 2 of 4 the person alice GET /api/v2/events?page_token=x
+     body /declared/1 "before" "after_seq"
+     body /declared/2 "limit" "artifact"
+     body /declared/3 "offset" "as_of"
+     body /declared/4 "session" "before"
+     body /declared/5 "sort" "exclude_types"
+     body /declared/6 (absent) "ids"
+     body /declared/7 (absent) "issue"
+     body /declared/8 (absent) "limit"
+     body /declared/9 (absent) "offset"
+     body /declared/10 (absent) "session"
+     body /declared/11 (absent) "sort"
+     body /declared/12 (absent) "types"
+     body /detail "this route does not declare the query key \"page_token\"; it declares after, before, limit, offset, session, sort" "this route does not declare the query key \"page_token\"; it declares after, after_seq, artifact, as_of, before, exclude_types, ids, issue, limit, of
+     body /error "this route does not declare the query key \"page_token\"; it declares after, before, limit, offset, session, sort" "this route does not declare the query key \"page_token\"; it declares after, after_seq, artifact, as_of, before, exclude_types, ids, issue, limit, of
+REQ 43229 writes, test hooks off, part 2 of 4 the person alice GET /api/v2/events?limit=3&sort=id
+     header Etag "9ea2172ec3f235ea16f06cbd1dc862bad02b0eec181cb1a575fb9e73f7e81c8c" "3c19b6aa275263491d49f5a70bac9f342a0b8cf6370c5d7045abdd6433a570a2"
+REQ 43232 writes, test hooks off, part 2 of 4 the person alice GET /api/v2/events?limit=1000
+     header Etag "b270b54c05be59108c2437fae1b711b3c8edb01338abc65a9c5c61b8ab04d35d" "e290bc184c9eb010729a26455f5d088a890b48fbe1bd5b00ee13f69745ea9444"

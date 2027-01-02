@@ -1,0 +1,13 @@
+//packages/envoy/internal/dispatch/api/tests/sight:sight_test_shard_1
+//packages/envoy/internal/dispatch/api/tests/sight:sight_test_shard_2
+//packages/envoy/internal/dispatch/api/tests/rest:rest_test_shard_1
+//packages/envoy/internal/dispatch/api/tests/rest:rest_test_shard_2
+//packages/envoy/internal/dispatch/api/tests/access:access_test_shard_1
+//packages/envoy/internal/dispatch/api/tests/access:access_test_shard_2
+//packages/envoy/internal/dispatch/api/tests/access:no_database_test
+//packages/envoy/internal/dispatch/api/tests/routes:routes_test_shard_1
+//packages/envoy/internal/dispatch/api/tests/routes:routes_test_shard_2
+//packages/envoy/internal/dispatch/api/tests/routes:route_tour_test
+//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_9_test
+//packages/envoy/internal/dispatch/app:app_test
+//:gazelle_test

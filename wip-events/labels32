@@ -1,0 +1,15 @@
+//packages/envoy/internal/dispatch/platform/routing:routing_test
+//packages/envoy/internal/dispatch/accesslog:accesslog_test
+//packages/envoy/internal/dispatch/app/humaconfig:humaconfig_test
+//packages/envoy/internal/dispatch/app/humadoc:humadoc_test
+//packages/envoy/internal/dispatch/api/humaserve:humaserve_test
+//packages/envoy/internal/dispatch/asof:asof_test
+//packages/envoy/checks/dead-code:deadcode_test
+//packages/envoy/checks/dead-code:unused_test
+//packages/envoy/cmd/dispatch:openapi_check
+//packages/envoy/cmd/dispatch:openapi_hooks_check
+//packages/envoy/internal/dispatch/api/tests/issues:issue_key_census_test
+//packages/envoy/internal/dispatch/api/tests/issues:source_guards_test
+//packages/envoy/internal/dispatch/api/tests/rest:source_guards_test
+//packages/envoy/internal/dispatch/api/tests/access:contracts_test
+//packages/envoy/internal/dispatch/api/tests/issues:contracts_test

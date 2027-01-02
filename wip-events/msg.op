@@ -1,0 +1,10 @@
+feat(dispatch): one address lists the events of the log, of an issue and of a document (INFRA-10462)
+
+GET /api/v2/events is one operation. issue and artifact each choose one list, and without them the
+answer is the whole log. Each page names the next one. A list of an issue or of a document is read
+by the event's id or by its number there, and chosen by type.
+
+The two old lists of an issue and of a document still answer.
+
+Omp-Session: 01a2c9fb-b466-73d9-a41e-8035ff8c9369
+Legion-Role: implementer
