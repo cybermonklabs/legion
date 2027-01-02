@@ -16,13 +16,19 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 )
 
-const pendingAfterMergeCheck = "protected-revision"
+const (
+	pendingAfterMergeCheck        = "protected-revision"
+	pendingAfterMergeRepositoryID = int64(7001)
+)
 
 func TestLinePendingAfterMerge(t *testing.T) {
 	if os.Getenv("LINE_POSTGRES") == "" {
@@ -50,20 +56,18 @@ func TestLinePendingAfterMerge(t *testing.T) {
 	t.Setenv("UPGRADE_OUT", left)
 	unpackDispatchPrograms(t, filepath.Join(inputs, linePrograms), programs)
 	dsn := restoreStore(t, left, row)
-	stages := dispatchStages
-	home := t.TempDir()
-	climb := func(part []dispatchStage) {
-		t.Helper()
-		dispatchStages = part
-		defer func() { dispatchStages = stages }()
-		if err := climbDispatch(ctx, programs, home, row, dsn, io.Discard); err != nil {
-			t.Fatal(err)
-		}
+	if err := climbDispatch(ctx, programs, t.TempDir(), row, dsn, io.Discard); err != nil {
+		t.Fatal(err)
 	}
-	climb(stages[:1])
-	seedProgram := filepath.Join(programs, stages[0].release)
-	old := startScratchDispatchOn(t, scratchDispatchOptions{binary: filepath.Join(seedProgram, "envoy-dispatch"), database: dsn,
-		env: []string{"DISPATCH_WEB_DIST=" + filepath.Join(seedProgram, "dispatch-web")}})
+	github := newDoneByChecksGitHubWith(t, doneByChecksGitHubOptions{
+		base: doneByChecksBaseCommit, pullTitle: doneByChecksTitle, repositoryID: doneByChecksRepoNodeID,
+		numericRepositoryID: pendingAfterMergeRepositoryID,
+		pullLabels:          []any{map[string]any{"name": "non-task"}},
+	})
+	const writerRelease = "102.0.0"
+	writerProgram := filepath.Join(programs, writerRelease)
+	writer := startScratchDispatchOn(t, scratchDispatchOptions{binary: filepath.Join(writerProgram, "envoy-dispatch"), database: dsn,
+		github: github.url, env: []string{"DISPATCH_WEB_DIST=" + filepath.Join(writerProgram, "dispatch-web")}})
 	var facts struct {
 		upgradeFacts
 		Runs []lineRun
@@ -75,15 +79,37 @@ func TestLinePendingAfterMerge(t *testing.T) {
 	if err := json.Unmarshal(bytes, &facts); err != nil {
 		t.Fatal(err)
 	}
-	before := &personHandoverRig{t: t, baseURL: old.base}
-	verification := before.uploadDocument(facts.Issue, "verification.md", `:::check{#protected-revision when="after_merge" surface="api" run="Read the pull request and the main ref through the repository API. Require a merged pull request whose merge SHA equals the main head under test." negative_control="Use the unmerged pull head as the revision under test. The comparison must fail."}
+	if len(facts.Heads) == 0 || facts.Heads[len(facts.Heads)-1] == "" || facts.Number <= 0 {
+		t.Fatal("the signed donor does not name its original pull and end commit")
+	}
+	head := facts.Heads[len(facts.Heads)-1]
+	completions := pendingAfterMergeCompletions(t, writer, facts.Issue, facts.Number, head, facts.Runs)
+	pendingAfterMergeRegisterRepository(t, writer, facts.Project)
+	before := &personHandoverRig{t: t, baseURL: writer.base}
+	verification := before.uploadDocument(facts.Issue, "verification.md", `:::check{#`+pendingAfterMergeCheck+` when="after_merge" surface="api" run="Read the pull request and the main ref through the repository API. Require a merged pull request whose merge SHA equals the main head under test." negative_control="Use the unmerged pull head as the revision under test. The comparison must fail."}
 The protected main ref matches the recorded merge.
 :::
 `)
-	before.approve(verification)
-	t.Logf("Dispatch %s approved the pending %s check on the restored old issue", stages[0].release, pendingAfterMergeCheck)
-	old.stop()
-	climb(stages[1:])
+	review := before.approve(verification)
+	var checks struct {
+		Issue      string `json:"issue"`
+		ArtifactID string `json:"verification_artifact_id"`
+		Items      []struct {
+			ID      string            `json:"block_id"`
+			When    string            `json:"when"`
+			Results []json.RawMessage `json:"results"`
+		} `json:"items"`
+	}
+	dispatchCallAs(t, writer.base, http.MethodGet, "/api/v2/issues/"+facts.Issue+"/checks?check="+pendingAfterMergeCheck, nil, &checks, asPerson)
+	if checks.Issue != facts.Issue || checks.ArtifactID != verification || len(checks.Items) != 1 ||
+		checks.Items[0].ID != pendingAfterMergeCheck || checks.Items[0].When != "after_merge" || len(checks.Items[0].Results) != 0 {
+		t.Fatal("the released Dispatch did not read back the approved after-merge check without a result on the restored issue")
+	}
+	t.Logf("After the complete Dispatch release ladder, Dispatch %s recorded approval by %s %s at verification version %d and read back %s without a result, before daemon boot.",
+		writerRelease, review.Actor.Kind, review.Actor.ID, review.Version, pendingAfterMergeCheck)
+	if !writer.stop() {
+		t.Fatal("the released Dispatch did not stop cleanly before daemon boot")
+	}
 
 	var architect liveWorker
 	for _, worker := range facts.Live {
@@ -109,7 +135,6 @@ The protected main ref matches the recorded merge.
 	}
 	controllerInbox := pendingAfterMergeInbox(t, listener, consumer, string(claim.ControllerToken(project)), "ses_pending_check_controller")
 
-	github := newDoneByChecksGitHub(t)
 	k := &lineTake{retroRun: &retroRun{live: true, keys: map[string]string{}, roles: map[string]string{},
 		takeRun: &takeRun{t: t, id: row, row: takeRow{name: "the retained merge still requires its approved after-merge check", store: row},
 			processes: map[claim.Token]string{}, gone: map[string]bool{}, turns: map[claim.Token]*takeTurn{}, others: map[claim.Role]int{},
@@ -120,6 +145,23 @@ The protected main ref matches the recorded merge.
 		if strings.Contains(prompt.text, "Production check of ") {
 			k.looks = append(k.looks, prompt.delivery)
 		}
+	}
+	k.stored = func(dsn string) {
+		conn, err := pgx.Connect(ctx, withoutPool(t, dsn))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(context.Background())
+		for _, step := range completions {
+			var matched bool
+			err := conn.QueryRow(ctx, `select exists (select 1 from phases
+				where issue = $1 and role = $2 and handoff_record::text = $3 and handoff_session = $4 and handoff_commit = $5)`,
+				facts.Issue, step.Role, *step.Report, step.Session, head).Scan(&matched)
+			if err != nil || !matched {
+				t.Fatalf("the original daemon's %s handoff does not match its published step: %v", step.Role, err)
+			}
+		}
+		t.Logf("The original implementer and tester reports match their old daemon handoffs for %s, %s#%d at %s.", facts.Issue, liveRepo, facts.Number, head)
 	}
 	var replayMerge func()
 	k.before = func() {
@@ -142,10 +184,6 @@ The protected main ref matches the recorded merge.
 		}
 		if _, err := k.conn.Exec(ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 			values ($1, 'main', $2, '{}', now()) on conflict do nothing`, liveRepo, storedMerge); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := k.conn.Exec(ctx, `insert into project_repository_ids (project, repo, repository_id, recorded_at)
-			select project_key, $1, 7001, created_at from issues where key = $2 on conflict do nothing`, liveRepo, k.r.key); err != nil {
 			t.Fatal(err)
 		}
 		github.open(k.r.number, claim.IssueBranch(k.r.key), k.head())
@@ -299,6 +337,64 @@ The protected main ref matches the recorded merge.
 	if got := k.view().PullRequests; len(got) != 1 || got[0].Merge != retroMergeCommit || got[0].Number != facts.Number {
 		t.Fatalf("the closed issue changed the recorded delivery: %+v", got)
 	}
+}
+
+func pendingAfterMergeRegisterRepository(t *testing.T, writer *scratchDispatch, project string) {
+	t.Helper()
+	path := "/api/v1/projects/" + project + "/default-repository"
+	// An unchanged default does not make Dispatch read the repository from GitHub.
+	dispatchCallAs(t, writer.base, http.MethodPut, path, map[string]any{"repo": nil}, nil, asPerson)
+	dispatchCallAs(t, writer.base, http.MethodPut, path, map[string]string{"repo": liveRepo}, nil, asPerson)
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, withoutPool(t, writer.database))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	var id int64
+	if err := conn.QueryRow(ctx, `select coalesce(repository_id, 0) from project_repository_ids where project = $1 and repo = $2`,
+		project, liveRepo).Scan(&id); err != nil || id != pendingAfterMergeRepositoryID {
+		t.Fatalf("released Dispatch did not register GitHub repository ID %d for %s and %s: got %d, %v", pendingAfterMergeRepositoryID, project, liveRepo, id, err)
+	}
+	t.Logf("Released Dispatch registered GitHub repository ID %d for %s and %s before signed pull replay and task import.", id, project, liveRepo)
+}
+
+func pendingAfterMergeCompletions(t *testing.T, writer *scratchDispatch, issue string, pull int, head string, runs []lineRun) [2]report.StepRecord {
+	t.Helper()
+	client := dispatch.New(writer.base, api.DaemonAPIVersion(), dispatch.BearerTransport(writer.token, nil))
+	steps, err := client.ReadTaskImportSteps(t.Context(), issue)
+	if err != nil {
+		t.Fatalf("read the steps published by the old writer for %s: %v", issue, err)
+	}
+	var completions [2]report.StepRecord
+	for i, role := range []string{"implementer", "tester"} {
+		runAt := slices.IndexFunc(runs, func(run lineRun) bool {
+			return run.Task == "a" && run.Kind == "step" && run.Role == role && run.Run == "ended" &&
+				run.Result == "passed" && run.Forgotten == ""
+		})
+		if runAt < 0 {
+			t.Fatalf("the signed donor does not name a completed %s step of task a", role)
+		}
+		run := runs[runAt]
+		stepAt := slices.IndexFunc(steps, func(step report.StepRecord) bool { return step.ID == run.ID })
+		if stepAt < 0 {
+			t.Fatalf("released Dispatch did not read the old writer's %s step %s", role, run.ID)
+		}
+		step := steps[stepAt]
+		if step.Issue != issue || step.Kind != run.Kind || step.Task != run.Task || step.Role != role ||
+			step.Result != "passed" || step.EndedAt == nil || step.Session == "" || step.Session != run.Session {
+			t.Fatalf("the old writer's %s step does not record the donor's completed session on %s", role, issue)
+		}
+		if step.Repo == nil || *step.Repo != liveRepo || step.PullRequest == nil || *step.PullRequest != pull ||
+			step.EndCommit == nil || *step.EndCommit != head {
+			t.Fatalf("the old writer's %s step does not bind %s to %s#%d at %s", role, issue, liveRepo, pull, head)
+		}
+		if step.Report == nil || *step.Report == "" {
+			t.Fatalf("the old writer's %s step has no published handoff", role)
+		}
+		completions[i] = step
+	}
+	return completions
 }
 
 func pendingAfterMergeInbox(t *testing.T, listener *idleRigListener, bus *nats.Conn, role, session string) <-chan record.Notice {
