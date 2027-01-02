@@ -619,6 +619,52 @@ func TestTheBoundCountsForEachFactAlone(t *testing.T) {
 	r.requireRun(t, "one fact missing for the bound", subject, "action_required", "Not judged: #1 waits for whether #5 holds it; the GitHub facts of #5")
 }
 
+// A head with no check run waits for missing facts at most the bound in a row, whichever facts
+// they are: a new pull request on a busy repository lacks one peer's facts after another, and
+// without a run of its own it has no check at all, so the bound counts from the first pass that
+// found it waiting. A head with a posted run keeps the rule of TestTheBoundCountsForEachFactAlone.
+// This morning (2027-01-02) agent-infra heads waited 83 to 124 minutes with no run this way.
+//
+// Fails where the bound counts for each fact alone at a head with no run: fifteen minutes after
+// the subject first waits, its latest fact is five minutes old and it still has no run.
+func TestAHeadWithNoRunWaitsAtMostTheBoundForFactsInARow(t *testing.T) {
+	t.Parallel()
+	r := factWaitRig(t)
+	opened := map[int]string{}
+	for n := 2; n <= 3; n++ {
+		key := fmt.Sprintf("ACME-%d", n)
+		r.issue(key, "ACME", 1, fmt.Sprintf("001%d", n))
+		opened[n] = r.open(n, key, true, fmt.Sprintf("other%d.txt", n))
+	}
+	r.pass(true)
+	r.requireRun(t, "the peers' first pass", opened[2], "success", freeTitle(2))
+
+	r.issue("ACME-1", "ACME", 3, "0050")
+	subject := r.open(1, "ACME-1", true, "s.txt")
+	r.h.Reconcile()
+	r.h.PushUnread(2, r.h.Commit(opened[2], "edits the subject's file", map[string]string{"s.txt": "peer\n"}))
+	start := r.h.Clock.Now()
+	r.h.Pass()
+	r.requireNotJudged(t, "the subject's first pass", 1, "the GitHub facts of #2")
+	r.requireNoRun(t, "the subject's first pass", subject)
+	r.later(10 * time.Minute)
+	r.requireNoRun(t, "ten minutes after the subject first waits", subject)
+
+	apart := r.h.Commit(opened[2], "leaves the subject's file again", map[string]string{"other2.txt": "again\n"})
+	r.h.Push(2, apart)
+	r.h.Settle(2, apart)
+	r.h.Approve(2, apart)
+	r.h.PushUnread(3, r.h.Commit(opened[3], "edits the subject's file", map[string]string{"s.txt": "peer\n"}))
+	due := r.h.Pass()
+	r.requireNotJudged(t, "the push of #3", 1, "the GitHub facts of #3")
+	r.requireNoRun(t, "the push of #3, ten minutes after the subject first waits", subject)
+	if bound := start.Add(mergewindow.GitHubReadBound); due.IsZero() || due.After(bound) {
+		t.Errorf("the pass after the push of #3 asks to run again at %s, want no later than %s, when the subject has waited the bound", due, bound)
+	}
+	r.later(start.Add(mergewindow.GitHubReadBound).Sub(r.h.Clock.Now()))
+	r.requireRun(t, "the bound after the subject first waits", subject, "action_required", "Not judged: #1 waits for whether #3 holds it; the GitHub facts of #3")
+}
+
 func missingFactRig(t *testing.T) (*verdictRig, *heldLabels) {
 	t.Helper()
 	r := factWaitRig(t)
