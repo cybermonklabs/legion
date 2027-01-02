@@ -835,11 +835,17 @@ html[data-issue-page-drawn]
   align-items: center;
 }
 
-:is(.dispatch-doc .milkdown, .dispatch-markdown) th:not([aria-sort]) [data-markdown-table-sort] > svg {
+:is(.dispatch-doc .milkdown, .dispatch-markdown)
+  th:not([aria-sort])
+  [data-markdown-table-sort]
+  > svg {
   color: var(--color-text-muted);
 }
 
-:is(.dispatch-doc .milkdown, .dispatch-markdown) th[aria-sort="ascending"] [data-markdown-table-sort] > svg {
+:is(.dispatch-doc .milkdown, .dispatch-markdown)
+  th[aria-sort="ascending"]
+  [data-markdown-table-sort]
+  > svg {
   rotate: 180deg;
 }
 
