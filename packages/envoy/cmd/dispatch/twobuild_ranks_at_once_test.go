@@ -19,11 +19,16 @@ import (
 type rankedRow struct{ ID, Title, Rank string }
 
 type listOfBothBuilds struct {
-	path   string
-	rows   string
-	create func(title string) string
-	hold   func(ctx context.Context, tx pgx.Tx, moved, last string) error
+	path            string
+	rows            string
+	create          func(title string) string
+	hold            func(ctx context.Context, tx pgx.Tx, moved, last string) error
+	waitsInPostgres func(sent int) int
 }
+
+func everyWrite(sent int) int { return sent }
+
+func firstWriteOfEachServer(sent int) int { return min(sent, 2) }
 
 func readRankedRows(t *testing.T, ctx context.Context, database *store.Store, list listOfBothBuilds) map[string]rankedRow {
 	t.Helper()
@@ -64,6 +69,7 @@ func TestRankWritesOfBothBuildsAreStoredWholeWithNoRankTwice(t *testing.T) {
 			hold: func(ctx context.Context, tx pgx.Tx, moved, last string) error {
 				return store.LockOwners(ctx, tx, store.ProjectOwner(project), store.IssueOwner(moved), store.IssueOwner(last))
 			},
+			waitsInPostgres: everyWrite,
 		},
 		"priority list": {
 			path:   "/api/v2/priorities",
@@ -73,6 +79,7 @@ func TestRankWritesOfBothBuildsAreStoredWholeWithNoRankTwice(t *testing.T) {
 				_, err := prioritystore.LockRanks(ctx, tx)
 				return err
 			},
+			waitsInPostgres: firstWriteOfEachServer,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -110,7 +117,7 @@ func TestRankWritesOfBothBuildsAreStoredWholeWithNoRankTwice(t *testing.T) {
 			answers := make([]<-chan httpAnswer, len(writes))
 			for i, write := range writes {
 				answers[i] = write.send()
-				storetest.WaitForLockWaiters(t, holder, i+1)
+				storetest.WaitForLockWaiters(t, holder, list.waitsInPostgres(i+1))
 			}
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatal(err)

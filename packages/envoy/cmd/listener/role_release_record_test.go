@@ -38,20 +38,11 @@ type handBackWay struct {
 
 var handBackWays = []handBackWay{
 	{"the session gives the role back", func(rig *crashRig) *httptest.ResponseRecorder {
-		return rig.givesBack(freedHolder, freedRole, freedProcess)
+		return postRoleRelease(rig.mux, freedHolder, freedRole, freedProcess)
 	}, http.StatusOK},
 	{"the session's interests are removed", func(rig *crashRig) *httptest.ResponseRecorder {
 		return rig.send(rig.mux, http.MethodDelete, "/v1/interests/"+freedHolder, "")
 	}, http.StatusNoContent},
-}
-
-func (rig *crashRig) givesBack(sessionID, role, process string) *httptest.ResponseRecorder {
-	rig.t.Helper()
-	body, err := json.Marshal(map[string]any{"session_id": sessionID, "topics": []string{contracts.RoleTopicPrefix + role}, "client_instance_id": process})
-	if err != nil {
-		rig.t.Fatal(err)
-	}
-	return rig.send(rig.mux, http.MethodPost, "/v1/interests/unsubscribe", string(body))
 }
 
 func (rig *crashRig) freedHolds(answer func(relayedFrame) []string) *sessionStandIn {
@@ -80,9 +71,18 @@ func (rig *crashRig) awaitNotLive(sessionID string) {
 
 func (rig *crashRig) reap(want store.RoleClaimSweep) {
 	rig.t.Helper()
-	isAlive := func(sessionID string) bool {
+	rig.reapWhere(func(sessionID string) bool {
 		return roleHolderMayBeLive(rig.harness.config.logger, rig.harness.config.clk(), rig.harness.sessions, sessionID)
-	}
+	}, want)
+}
+
+func (rig *crashRig) reapWithEachHolderGone(want store.RoleClaimSweep) {
+	rig.t.Helper()
+	rig.reapWhere(func(string) bool { return false }, want)
+}
+
+func (rig *crashRig) reapWhere(isAlive func(string) bool, want store.RoleClaimSweep) {
+	rig.t.Helper()
 	sweep, err := rig.harness.registry.ReapRoleClaims(rig.ctx, isAlive, rig.harness.sessions.TTL(), session.LiveWindow)
 	if err != nil || sweep != want {
 		rig.t.Fatalf("the reaper's pass answered %+v (%v), want %+v", sweep, err, want)
@@ -157,7 +157,7 @@ func TestTheNextHolderGetsWhatTheFormerHolderOfAFreedRoleDidNotRead(t *testing.T
 			rig.reapsFreedRole()
 		}},
 		{"the reaper frees the role of a live session, which gave it back and named no process", func(t *testing.T, rig *crashRig, holder *sessionStandIn) {
-			requireStatus(t, rig.givesBack(freedHolder, freedRole, ""), http.StatusOK, "the hand-back that names no process")
+			requireStatus(t, postRoleRelease(rig.mux, freedHolder, freedRole, ""), http.StatusOK, "the hand-back that names no process")
 			rig.requireHeldBy(freedHolder, "after a hand-back that names no process")
 			rig.reapsFreedRole()
 			rig.freedStops(holder)
@@ -264,7 +264,7 @@ func TestASessionThatClaimsItsRoleAgainAfterItsHandBackKeepsItsOwnMessage(t *tes
 	holder := rig.freedHolds(crashAnswerReceived)
 	sent := rig.sendTo(freedHolder, freedRole, 1, "read after the second claim")
 	frames := crashAwaitEvents(t, holder, sent, nil, "the holder, before it reads it")
-	requireStatus(t, rig.givesBack(freedHolder, freedRole, freedProcess), http.StatusOK, "the hand-back")
+	requireStatus(t, postRoleRelease(rig.mux, freedHolder, freedRole, freedProcess), http.StatusOK, "the hand-back")
 	rig.requireHeldBy("", "after its hand-back")
 	if records := rig.records(freedRole, freedHolder); len(records) != 1 {
 		t.Fatalf("UNKNOWN: the hand-back left the takeover records %+v, want one", records)
@@ -290,7 +290,7 @@ func TestAHandBackThatFreesNothingWritesNoTakeoverRecord(t *testing.T) {
 		{"a session that does not hold the role", other, freedRole, freedProcess},
 		{"a role that nobody holds", freedHolder, "freed-by-nobody", freedProcess},
 	} {
-		requireStatus(t, rig.givesBack(row.session, row.role, row.process), http.StatusOK, row.name)
+		requireStatus(t, postRoleRelease(rig.mux, row.session, row.role, row.process), http.StatusOK, row.name)
 		rig.requireHeldBy(freedHolder, "after a hand-back by "+row.name)
 		if records := rig.records(row.role, freedHolder); len(records) != 0 {
 			t.Errorf("a hand-back by %s left the takeover records %+v, want none", row.name, records)
@@ -403,10 +403,7 @@ func TestAReaperPassListsTheSessionsMailOnceAndOnlyWhereItFreesARole(t *testing.
 	wire := watchTakeoverWire(t, rig.url)
 	lists := func(alive bool, want store.RoleClaimSweep) int {
 		t.Helper()
-		sweep, err := rig.harness.registry.ReapRoleClaims(rig.ctx, func(string) bool { return alive }, rig.harness.sessions.TTL(), session.LiveWindow)
-		if err != nil || sweep != want {
-			t.Fatalf("the pass answered %+v (%v), want %+v", sweep, err, want)
-		}
+		rig.reapWhere(func(string) bool { return alive }, want)
 		return wire.count(rig.harness.client).mailLists
 	}
 	if listed := lists(true, store.RoleClaimSweep{}); listed != 0 {
@@ -420,79 +417,57 @@ func TestAReaperPassListsTheSessionsMailOnceAndOnlyWhereItFreesARole(t *testing.
 	}
 }
 
-// TestAReaperPassWhoseLookRunsOutOfTimeLooksNoMoreAndRecordsEachRole stalls the look at the first of two
-// holders until its time is over. The pass then knows nothing of either holder, so it writes a record for
-// both roles, with one line in the log, and does not stall again at the second.
-func TestAReaperPassWhoseLookRunsOutOfTimeLooksNoMoreAndRecordsEachRole(t *testing.T) {
-	t.Parallel()
-	rig := newCrashRig(t)
-	roles := []string{"stalled-first", "stalled-second"}
-	for _, role := range roles {
-		claimRoleFor(t, rig.harness.registry, rig.harness.sessions, "ses_of_"+role, role, nil)
-		rig.storeToSession("ses_of_"+role, 1)
-		ageRoleClaim(t, rig.deps, role, 2*session.LiveWindow)
-	}
-	bounds, held := rig.harness.config.clock.(*heldBounds)
-	if !held {
-		t.Fatalf("UNKNOWN: the rig's bounds run on a %T, want a held clock", rig.harness.config.clock)
-	}
-	var looked []string
-	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{mailCheckRead: func(ctx context.Context, previous string) error {
-		looked = append(looked, previous)
-		bounds.Advance(handoverMailCheckWindow)
-		<-ctx.Done()
-		return ctx.Err()
-	}})
-	sweep, err := rig.harness.registry.ReapRoleClaims(rig.ctx, func(string) bool { return false }, rig.harness.sessions.TTL(), session.LiveWindow)
-	if want := (store.RoleClaimSweep{Reaped: len(roles)}); err != nil || sweep != want {
-		t.Errorf("the pass answered %+v (%v), want %+v", sweep, err, want)
-	}
-	if len(looked) != 1 {
-		t.Errorf("the pass stalled at %q, want one holder", looked)
-	}
-	for _, role := range roles {
-		if records := rig.records(role, "ses_of_"+role); len(records) != 1 {
-			t.Errorf("the pass wrote %d takeover records of %s, want one", len(records), role)
-		}
-	}
-	if lines := strings.Count(rig.harness.logs.String(), "role reaper could not read what the holder of a claim left unread"); lines != 1 {
-		t.Errorf("the pass logged its look %d times, want once", lines)
-	}
-}
-
-// TestAReaperPassThatMayNotReadAConsumerLooksAtNothingAndRecordsEachRole frees two roles whose holders have
-// nothing unread, on a listener that no session consumer's read is granted to, or that gets no answer about it.
-// It asks once, lists no mail, and writes a record for both roles.
-func TestAReaperPassThatMayNotReadAConsumerLooksAtNothingAndRecordsEachRole(t *testing.T) {
+func TestAReaperPassThatCannotLearnWhatIsUnreadRecordsEachRole(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		err   error
-		lines int
+		name                string
+		mayRead             bool
+		unanswered          error
+		stalls              bool
+		refused             error
+		lists, looks, lines int
 	}{
-		{"the grant refuses it", nil, 0},
-		{"no answer says whether the grant allows it", errors.New("the consumers' list drew no answer"), 1},
+		{name: "the look at the first holder runs out of time", mayRead: true, stalls: true, lists: len(mailLanes), looks: 1, lines: 1},
+		{name: "the grant refuses the read of a consumer"},
+		{name: "the grant refuses it since its last good answer", mayRead: true, refused: bus.ErrRefused, lists: len(mailLanes), looks: 2, lines: 2},
+		{name: "no answer says whether the grant allows it", unanswered: errors.New("the consumers' list drew no answer"), lines: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newCrashRig(t)
-			roles := []string{"ungranted-first", "ungranted-second"}
+			roles := []string{"unlearned-first", "unlearned-second"}
 			for _, role := range roles {
 				claimRoleFor(t, rig.harness.registry, rig.harness.sessions, "ses_of_"+role, role, nil)
+				rig.storeToSession("ses_of_"+role, 1)
 				ageRoleClaim(t, rig.deps, role, 2*session.LiveWindow)
 			}
-			asked := 0
+			bounds, held := rig.harness.config.clock.(*heldBounds)
+			if !held {
+				t.Fatalf("UNKNOWN: the rig's bounds run on a %T, want a held clock", rig.harness.config.clock)
+			}
+			var asked int
 			rig.cfg().consumerGrant.set(func(context.Context) (bool, error) {
 				asked++
-				return false, row.err
+				return row.mayRead, row.unanswered
 			})
-			wire := watchTakeoverWire(t, rig.url)
-			sweep, err := rig.harness.registry.ReapRoleClaims(rig.ctx, func(string) bool { return false }, rig.harness.sessions.TTL(), session.LiveWindow)
-			if want := (store.RoleClaimSweep{Reaped: len(roles)}); err != nil || sweep != want {
-				t.Errorf("the pass answered %+v (%v), want %+v", sweep, err, want)
+			var looked []string
+			faults := takeoverFaultSet{floorRead: func(previous string) error {
+				looked = append(looked, previous)
+				return row.refused
+			}}
+			if row.stalls {
+				faults.mailCheckRead = func(ctx context.Context, _ string) error {
+					bounds.Advance(handoverMailCheckWindow)
+					<-ctx.Done()
+					return ctx.Err()
+				}
 			}
-			if listed := wire.count(rig.harness.client).mailLists; asked != 1 || listed != 0 {
-				t.Errorf("the pass asked for the grant %d times and listed the mail's lanes %d times, want once and none", asked, listed)
+			setTakeoverFaults(t, rig.cfg(), faults)
+			wire := watchTakeoverWire(t, rig.url)
+			rig.reapWithEachHolderGone(store.RoleClaimSweep{Reaped: len(roles)})
+			if listed := wire.count(rig.harness.client).mailLists; asked != 1 || listed != row.lists || len(looked) != row.looks {
+				t.Errorf("the pass asked for the grant %d times, listed the mail's lanes %d times and looked at %q, want once, %d and %d holders",
+					asked, listed, looked, row.lists, row.looks)
 			}
 			for _, role := range roles {
 				if records := rig.records(role, "ses_of_"+role); len(records) != 1 {
@@ -667,14 +642,11 @@ func TestARoleWhoseNameIsTooLongForARecordIsFreedWithoutOne(t *testing.T) {
 		free func()
 	}{
 		{"a release", func() {
-			requireStatus(t, rig.givesBack(holder, role, freedProcess), http.StatusOK, "the release")
+			requireStatus(t, postRoleRelease(rig.mux, holder, role, freedProcess), http.StatusOK, "the release")
 		}},
 		{"the reaper", func() {
 			ageRoleClaim(t, rig.deps, role, 2*session.LiveWindow)
-			sweep, err := rig.harness.registry.ReapRoleClaims(rig.ctx, func(string) bool { return false }, rig.harness.sessions.TTL(), session.LiveWindow)
-			if want := (store.RoleClaimSweep{Reaped: 1}); err != nil || sweep != want {
-				t.Errorf("the pass answered %+v (%v), want %+v", sweep, err, want)
-			}
+			rig.reapWithEachHolderGone(store.RoleClaimSweep{Reaped: 1})
 		}},
 	} {
 		rig.harness.freedProcessClaims(t, holder, role)

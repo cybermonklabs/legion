@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  With `DISPATCH_SEARCH_INDEX_JOINS=steps`, the job `search index compaction` no longer logs an error
+  where it sets the option `compaction` of a search index beside a `REINDEX CONCURRENTLY` of that
+  index or another change of its options. The change waits 250 ms for its lock, does nothing, and a
+  later poll makes it. Where PostgreSQL's answer came later than about 310 ms, as on a busy machine,
+  the job said that the work on the index was cut off and lost, and logged that leaving the joins to
+  the steps had failed.
+time: 2027-01-02T08:55:56Z
+custom:
+  Issue: INFRA-7302-index-option-busy

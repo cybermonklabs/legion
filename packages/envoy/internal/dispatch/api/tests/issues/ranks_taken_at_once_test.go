@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -185,7 +186,7 @@ func TestAnEditAndAMoveOfOnePriorityBothCommit(t *testing.T) {
 		t.Run(held+" holds its first lock", func(t *testing.T) {
 			t.Parallel()
 			trace := apitest.NewCrossRankTrace(func(s apitest.CrossRankStatement) bool {
-				return s.Request == held && (strings.Contains(s.SQL, "priority-rank") ||
+				return s.Request == held && (strings.Contains(fmt.Sprint(s.SQL, s.Args), "priority-rank") ||
 					strings.Contains(s.SQL, "priority_nodes") && strings.Contains(s.SQL, "update"))
 			})
 			t.Cleanup(trace.Release)
@@ -199,12 +200,13 @@ func TestAnEditAndAMoveOfOnePriorityBothCommit(t *testing.T) {
 			if held == edit {
 				other = move
 			}
-			send := func(name string) <-chan *httptest.ResponseRecorder {
-				return r.Send(testwait.Context(t), name, http.MethodPatch, "/api/v1/priorities/moved", writes[name])
+			send := func(server *apitest.CrossRankRig, name string) <-chan *httptest.ResponseRecorder {
+				return server.Send(testwait.Context(t), name, http.MethodPatch, "/api/v1/priorities/moved", writes[name])
 			}
-			first := send(held)
+			elsewhere := testserver.CrossRankElsewhere(r)
+			first := send(r, held)
 			testwait.Receive(t, held+" to take its first lock", trace.Arrived)
-			second := send(other)
+			second := send(elsewhere, other)
 			r.AwaitBlockedBy(other, held, second)
 			trace.Release()
 			for name, answer := range map[string]<-chan *httptest.ResponseRecorder{held: first, other: second} {

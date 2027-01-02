@@ -14,6 +14,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -387,19 +389,12 @@ func (s *Server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		}
 	}
 	id := r.PathValue("id")
-	tx, err := s.Begin(r.Context())
+	tx, ranks, err := s.beginPriorityWrite(r.Context(), id, input.Rank != nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	var ranks prioritystore.Ranks
-	if input.Rank != nil {
-		if ranks, err = prioritystore.LockRanks(r.Context(), tx); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
 	at := s.Clock().Now().UTC()
 	if len(expected) > 0 {
 		stored, err := prioritystore.ReadForWrite(r.Context(), tx, id)
@@ -446,6 +441,26 @@ func (s *Server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), id, *input.Description)
 	}
 	routing.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *Server) beginPriorityWrite(ctx context.Context, id string, isMoved bool) (pgx.Tx, prioritystore.Ranks, error) {
+	var ranks prioritystore.Ranks
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		if isMoved {
+			if ranks, err = prioritystore.LockRanks(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if err := core.LockOwnersServing(ctx, tx, id); err != nil {
+			return err
+		}
+		if _, err := store.LockRows(ctx, tx, `select 1 from priority_nodes where kind = $1 and id = $2 for update`,
+			prioritystore.KindPriority, id); err != nil {
+			return err
+		}
+		return core.LockProjectsServing(ctx, tx, id)
+	})
+	return tx, ranks, err
 }
 
 func patchExpected(input patchPriorityInput) (map[string][]string, string) {

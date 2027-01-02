@@ -1,4 +1,5 @@
 import { parseDispatchReference } from "../../refs/routes";
+import { readTextReferences } from "../../refs/text-references";
 import { type AssembledTree, answerRowId, firstLineIn, type TreeRow } from "../assemble";
 import { type NodeState, nodeAddress } from "../conversation-wire";
 import { rowIdOf } from "../row-id";
@@ -50,6 +51,18 @@ export function furtherSources(tree: AssembledTree, row: TreeRow): readonly stri
   return found;
 }
 
+function citedAnswers(tree: AssembledTree, row: TreeRow): readonly string[] {
+  const found: string[] = [];
+  for (const { inCode, route } of readTextReferences(row.text).references) {
+    if (inCode || route?.kind !== "ask" || !("id" in route)) continue;
+    const answer = answerRowId(rowIdOf("ask", route.id));
+    const decided = tree.rows.get(answer);
+    if (decided !== undefined && stands(tree, decided) && !found.includes(answer))
+      found.push(answer);
+  }
+  return found;
+}
+
 function decisionAbove(tree: AssembledTree, row: TreeRow): string | undefined {
   for (let up = row.parent; up !== null; ) {
     const above = tree.rows.get(up);
@@ -75,7 +88,9 @@ function decisionsWith(
   tree: AssembledTree,
   row: TreeRow
 ): readonly string[] {
-  const further = furtherSources(tree, row).filter((id) => id !== above);
+  const further = [...furtherSources(tree, row), ...citedAnswers(tree, row)].filter(
+    (id, at, all) => id !== above && all.indexOf(id) === at
+  );
   return above === undefined ? further : [above, ...further];
 }
 
@@ -86,8 +101,11 @@ export function besideOf(tree: AssembledTree, row: TreeRow): readonly string[] {
 export function decisionsNotAbove(tree: AssembledTree, row: TreeRow): readonly string[] {
   const above = new Set<string>();
   for (let up = row.parent; up !== null; up = tree.rows.get(up)?.parent ?? null) above.add(up);
+  const named = new Set(furtherSources(tree, row));
+  const cited = new Set(citedAnswers(tree, row));
   return decisionsOf(tree, row).filter((id) => {
     const decided = tree.rows.get(id);
+    if (cited.has(id) && !named.has(id)) return false;
     return !above.has(id) && !(decided?.kind === "answer" && above.has(decided.parent ?? ""));
   });
 }
