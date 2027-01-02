@@ -38,7 +38,7 @@ Where no receipt or reply event at the cut dates a delivery attempt, its state a
 A statement at a cut reads a table that has no shadow as it stands now, so such a read must not show content from after the cut.
 The access predicates read present grants, so an earlier cut cannot restore the right to read content.
 
-Three tables hold only the state of Dispatch's own machinery, and no content:
+Two tables hold only the state of Dispatch's own machinery, and no content:
 
 - `issue_task_progress_rules` holds, for each issue, the version and the rule that its present stored task count was read by.
   The stamp says whether the stored count is right for the version that it names (`docs.TaskProgressDrift`), and the shadows of `artifacts` and `artifact_versions` decide which version the cut holds.

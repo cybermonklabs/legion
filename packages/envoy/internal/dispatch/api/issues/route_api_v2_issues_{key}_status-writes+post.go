@@ -30,8 +30,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"right after expected_sequence. Dispatch stores a given write_id on at " +
 			"most one event: a write whose write_id an event already carries, on this issue or another, is " +
 			"409 WRITE_ID_TAKEN and writes no event, and a repeat under the first request's Idempotency-Key is " +
-			"answered that request's stored answer. Dispatch judges the fence first, so a write that " +
-			"event_write_ids' primary key refuses stood at its issue's last event, and the event that carries its " +
+			"answered that request's stored answer. Dispatch judges the fence first, so a write refused " +
+			"for its write_id stood at its issue's last event, and the event that carries its " +
 			"write_id stands at or below expected_sequence, or on another issue. Answers 200 the issue with advice, " +
 			"as the PATCH does. The project check of a credential that names one project is the PATCH's too. Every " +
 			"other answer is the PATCH's own for a status write: a status that is none of the " +
