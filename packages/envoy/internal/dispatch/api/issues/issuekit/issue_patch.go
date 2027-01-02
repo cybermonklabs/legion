@@ -1207,12 +1207,12 @@ func (w *issueWrite) writeRows(ctx context.Context) (*IssueWriteResult, error) {
 		}
 	}
 	if read.Waits.Provided {
-		if err := writeBlockedBy(ctx, tx, w.locks.trees, key, before.Project, call.Writer.CallerProject, read.Targets, w.decided.blockersMoved.Removed); err != nil {
+		if err := writeBlockedBy(ctx, tx, w.locks.trees, key, before.Project, call.Writer.CallerProject, read.Targets, read.Targets.Targets, w.decided.blockersMoved.Removed); err != nil {
 			return nil, err
 		}
 	}
 	if w.decided.needsChange != nil {
-		if err := writeNeedsChange(ctx, tx, w.locks.trees, key, before.Project, call.Writer.CallerProject, read.Targets, *w.decided.needsChange); err != nil {
+		if err := writeBlockedBy(ctx, tx, w.locks.trees, key, before.Project, call.Writer.CallerProject, read.Targets, w.decided.needsChange.Added, w.decided.needsChange.Removed); err != nil {
 			return nil, err
 		}
 	}
