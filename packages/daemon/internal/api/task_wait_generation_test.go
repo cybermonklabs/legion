@@ -28,10 +28,16 @@ func TestANativeWaitReadsTheGenerationItsDeclarationReturnedAfterItsProcessIsRep
 	w.authority.mu.Lock()
 	w.authority.rest.People = &dispatch.WorkflowPeople{Waits: []dispatch.WorkflowWait{{ID: standing.ID, Current: true, TaskWait: &standing}}}
 	w.authority.mu.Unlock()
+	opts := w.h.pauseOptions(w.h.svc)
+	opts.Dispatch, opts.State = w.authority, fakeSource{state: State{Issues: map[string]Issue{
+		nativeWaitIssue: {Key: nativeWaitIssue, Status: "in_progress"},
+	}}}
+	opts.StateTransactions = w.h.store.Pool()
+	w.h.harness.serveWith(opts)
 
-	if _, err := w.h.store.Pool().Exec(t.Context(), `update task_agent_launches set process_generation = process_generation + 1
+	if _, err := w.h.store.Pool().Exec(t.Context(), `update task_agent_launches set process_generation = greatest(process_generation, $5) + 1
 		where issue = $1 and task_key = $2 and attempt = $3::uuid and launch = $4`,
-		nativeWaitIssue, w.launch.Task, nativeWaitAttempt, w.launch.Launch); err != nil {
+		nativeWaitIssue, w.launch.Task, nativeWaitAttempt, w.launch.Launch, int64(declared.Wait.Generation)); err != nil {
 		t.Fatal(err)
 	}
 	replaced, found, err := store.TaskWaitLaunch(t.Context(), w.h.store.Pool(), nativeWaitIssue, w.launch.Task, nativeWaitAttempt, w.launch.Launch)

@@ -190,7 +190,7 @@ func TestAnOutsideTaskWaitDoesNotReadAsEmpty(t *testing.T) {
 		Launch: 1, Session: "outside-session", WaitingOn: "the external check", DeclaredAt: now, WakeAt: now.Add(time.Hour), Current: true}
 	local := outside
 	local.ID, local.Attempt, local.Session = "local-wait", nativeWaitAttempt, w.worker.session
-	s := server{pool: w.h.store.Pool()}
+	s := server{pool: w.h.store.Pool(), supervisor: w.h.supervisor}
 	const issueWithNoLocalLaunch = "LEGION-219"
 	for _, tc := range []struct {
 		key  string
