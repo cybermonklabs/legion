@@ -584,9 +584,6 @@ func fillTable(t *builder) {
 	t.ignore(onWindowEndTimer, "the window's end is decided by the repair at the head of its decision, which makes the claim write the window held, and by nothing else",
 		slices.Concat(live, processless)...)
 
-		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateRegistered, StateReady, StateWorking, StateIdle)
-		StateQueued, StateLaunching, StateShimConnected, StateFailed)
-
 	t.row(onRecordedDeath, "the record says the process's end is decided: raise again the relaunch the end raised", relaunchRecordedDeath,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, live...)
 	t.ignore(onRecordedDeath, "no process is recorded, so no death of one is", processless...)

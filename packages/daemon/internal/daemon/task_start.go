@@ -639,9 +639,7 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 		if step.Do == taskgraph.RestartProcess {
 			err = m.StopReadyTaskProcess(ctx, s.c)
 		} else {
-			expected := s.c
-			expected.Pending = nil
-			err = m.EndIncompatibleTaskSession(ctx, expected, s.kind, s.role, step.Reason)
+			err = m.EndIncompatibleTaskSession(ctx, s.c, s.kind, s.role, step.Reason)
 		}
 		if err != nil {
 			return true, err

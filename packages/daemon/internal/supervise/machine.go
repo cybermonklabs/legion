@@ -525,10 +525,10 @@ type Machine struct {
 	writesWaitUntil       time.Time
 	askDelivered          string
 	awaitingRecord        afterRecord
+	leftTreeWaitLogged    string
 	sessionFrom           uint64
 	lostCause             SessionLoss
 	launchProfile         atomic.Pointer[launchProfile]
-	refreshCredit         *RefreshCredit
 	committing            rolePhase
 	endUnreported         bool
 	workAdvance           WorkAdvance
@@ -536,8 +536,6 @@ type Machine struct {
 	restoredTurn          bool
 	helloSeen             bool
 	unansweredTurnAsks    int
-	staleRelaunch         *heldPluginRefresh
-	floorHeld             string
 	turnRepoint           *runtime.Observation
 	turnStartRead         bool
 	replaced              string
@@ -572,7 +570,6 @@ type Machine struct {
 	podPark               *podHold
 	wake                  *wake
 	parkedWake            parkedWake
-	pluginRelaunch        *pluginIntent
 	identity              *heldIdentity
 	enrollmentSent        bool
 	heldNames             map[Hold]bool

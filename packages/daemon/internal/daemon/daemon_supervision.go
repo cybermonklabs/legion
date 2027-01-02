@@ -191,7 +191,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		return nil, fmt.Errorf("the %s runtime starts no launcher", cfg.Runtime.Name)
 	}
 	specs := launches
-	gated := gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch)
+	gated := gateLaunch(tokens.Recording(st), p.release, p.checkLaunch)
 	gated.podTries = p.podTriesStopped
 	sup.deps = supervise.Deps{
 		Runtime:           rt,
