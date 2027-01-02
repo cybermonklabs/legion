@@ -37,6 +37,14 @@ func keptDeliveryRoleDigest(role string) string {
 	return keptDeliveryRoleDigestPrefix + hex.EncodeToString(sum[:])
 }
 
+// LockRoleAttempts locks each attempt to deliver the post to the role, in the order of their numbers (LockRows).
+func LockRoleAttempts(ctx context.Context, tx pgx.Tx, postID, role string) error {
+	_, err := LockRows(ctx, tx, `
+		select 1 from comment_deliveries where comment_id = $1 and target = 'role:' || $2
+		order by attempt for update`, postID, role)
+	return err
+}
+
 func recordUnderKeptDeliveryRole[T any](ctx context.Context, tx pgx.Tx, role string, write func(role string) (T, error)) (T, error) {
 	var none T
 	savepoint, err := tx.Begin(ctx)
@@ -82,7 +90,9 @@ type KeptDeliveryEnd struct {
 const KeptDeliveryUnknown = "unknown"
 
 // RecordKeptDeliveryExpiry records end as the end of the copy expiry names, and answers the end
-// that the row holds after the write. It records a cause of "" as expired
+// that the row holds after the write. It writes behind the locks of the attempts that it can end
+// (LockRoleAttempts), so that a relay that settles one of them has either read the end or is read
+// by the writer's next statement. It records a cause of "" as expired
 // (listenerwire.KeptExpiryCauseExpired), so every row that this release records holds a cause.
 // One copy's end is recorded once. A repeated notice of the copy keeps the cause, the mode and the
 // keep time that the row holds, also a mode of none, and adds only a forward that may have reached
@@ -96,6 +106,9 @@ const KeptDeliveryUnknown = "unknown"
 func RecordKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliveryCopy, end KeptDeliveryEnd) (KeptDeliveryEnd, error) {
 	if end.Cause == "" {
 		end.Cause = listenerwire.KeptExpiryCauseExpired
+	}
+	if err := LockRoleAttempts(ctx, tx, expiry.PostID, expiry.Role); err != nil {
+		return KeptDeliveryEnd{}, err
 	}
 	return recordUnderKeptDeliveryRole(ctx, tx, expiry.Role, func(role string) (KeptDeliveryEnd, error) {
 		return scanKeptDeliveryEnd(tx.QueryRow(ctx, `

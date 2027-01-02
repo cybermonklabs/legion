@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -815,5 +816,50 @@ func TestAKeptDeliverysAttemptSettledAfterItsForwardNoticeWasReadEndsSent(t *tes
 				})
 			}
 		}
+	}
+}
+
+func TestASettleWaitsForTheRecordOfTheEndOfItsKeptCopy(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A delivery kept for a role", "before")
+	const role, envelope = "legion-kept-planner", "kept-copy-envelope"
+	attempt := testserver.SeedKeptAttempt(t, testserver.DirectServer(deps), database, issue.Key, listenerwire.DispatchPostComment, "role:"+role)
+	ctx := testwait.Context(t)
+	outbox, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the outbox's record: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = outbox.Rollback(context.Background()) })
+	end := store.KeptDeliveryCopy{EnvelopeID: envelope, Role: role, PostKind: attempt.Post.Kind, PostID: attempt.Post.ID}
+	if _, err := store.RecordKeptDeliveryExpiry(ctx, outbox, end, store.KeptDeliveryEnd{}); err != nil {
+		t.Fatalf("record the end of the copy: %v", err)
+	}
+	type answer struct {
+		state string
+		err   error
+	}
+	settled := make(chan answer, 1)
+	go func() {
+		reported := envelope
+		state, err := attempt.Settle(*conversations.NewSendOutcomeForTest(conversations.SendOutcomeFieldsForTest{EnvelopeID: &reported, Queued: true}))
+		settled <- answer{state, err}
+	}()
+	testwait.UntilBeforeAnswer(t, "the settle to queue behind the record of the end", "the settle", settled, func() (int, bool) {
+		waiting, err := storetest.LockWaiters(ctx, outbox)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting == 1
+	})
+	if err := outbox.Commit(ctx); err != nil {
+		t.Fatalf("commit the outbox's record: %v", err)
+	}
+	if got := testwait.Receive(t, "the settle", settled); got.err != nil || got.state != model.IntentFailed {
+		t.Fatalf("the settle answered %+v, want the intent failed", got)
+	}
+	if state, failure, kept, _ := attempt.Read(); state != model.DeliveryStateFailed || failure == nil ||
+		*failure != "The listener deferred the message. No live session was the holder of role:"+role+" before the message expired." || kept != nil {
+		t.Errorf("the attempt is %q with error %v and envelope %v, want it failed as its copy ended, with no envelope", state, failure, kept)
 	}
 }
