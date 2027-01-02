@@ -104,8 +104,8 @@ func seedReferenceSources(t *testing.T, database *store.Store, project string, n
 		), blocking as (
 			insert into issue_links (issue_key, kind, target_key) select key, 'blocked_by', 'RLOAD-1' from src
 		)
-		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-		select kind, id, block, 'mentions', 'issue', 'RLOAD-1', now() from (
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+		select kind, id, block, 'mentions', 'issue', 'RLOAD-1', now(), case when kind = 'artifact' and block <> '' then 1 end from (
 			select 'artifact' as kind, id, '' as block from doc union all select 'artifact', id, 'b1' from docb
 			union all select 'comment', id, '' from cs union all select 'comment', id, 'b1' from cbs
 			union all select 'ask', id, '' from ks

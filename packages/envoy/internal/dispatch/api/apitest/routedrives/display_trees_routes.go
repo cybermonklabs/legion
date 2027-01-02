@@ -133,6 +133,7 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 			continue
 		}
 		readings++
+		apitest.RequireNoPartKinds(t, name+" "+at, carried)
 		if strings.HasSuffix(route.Pattern, "/reference-targets") {
 			readPlainTargetNames(t, name+" "+at, carried, namedPlain)
 		}

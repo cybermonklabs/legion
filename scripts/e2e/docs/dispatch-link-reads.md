@@ -25,10 +25,14 @@ bun scripts/e2e/dispatch-link-reads.ts --before before.json --after after.json \
   --psql '<command that runs the file it is given in psql>' --state <directory>
 ```
 
-It reads for the 100 issues, documents, blocks and questions with the most links, and for 1,000 others of each, which a hash of their ids picks (`--most`, `--others`).
+It reads for the 100 issues, documents, blocks of documents, questions and parts of questions with the most links, and for 1,000 others of each, which a hash of their ids picks (`--most`, `--others`).
 For each item it plans and runs both statements with `explain (analyze, buffers)`, and then counts the rows that only one of them answers.
 
 - The view `graph_ties` comes from its migration and is written into the statement, so the database needs no migration of this build but the tables `text_links` and `text_editions`.
+
+- This build names each part of a question or a comment, and each finding, `block` in `text_links`.
+  Where the rows still hold the names `ask_block`, `comment_block` and `lens_block`, its statement reads them through a list in the statement that gives them the one name.
+  It looks each name up by itself, so it can read a few pages more there.
 
 - The session reads only, sends one query at a time, and stops each after 30 seconds.
 
@@ -57,6 +61,7 @@ For it the script counts under `differs` the rows whose value differs, and under
 
 It also names each table that the statement of this build reads as a whole.
 A small table is read that way where the same table in production is read by its key, so judge such a line on a database of production's size.
+The pages of an item are those of tables and indexes, in memory or on disk, and the temporary pages that a large sort or hash writes and reads.
 For each list with an item that reads more pages now, `plans/` in the state directory holds both plans of the item with the largest excess.
 
 It exits 1 where a row is gone or new with no reason, where a column changed in another way than to a later time, or where an item was not compared.

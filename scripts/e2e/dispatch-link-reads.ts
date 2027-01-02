@@ -19,6 +19,7 @@ type Target =
   | "question"
   | "comment"
   | "reply"
+  | "part"
   | "part of a comment"
   | "part of a question"
   | "search";
@@ -83,16 +84,32 @@ const withoutFunctions = expanded([
   migrationOf("text_edition_words"),
 ]);
 
+const partKinds = ["ask_block", "comment_block", "lens_block"];
+const linkColumns = "block_id, kind, to_id, created_at, created_version, source_seq, source_event";
+const linksNamingParts = `text_links as not materialized (
+  select from_kind, from_id, to_kind, ${linkColumns} from public.text_links
+  where to_kind not in (${partKinds.map((kind) => `'${kind}'`).join(", ")})
+  ${partKinds
+    .map(
+      (kind) => `union all
+  select from_kind, from_id, 'block'::text, ${linkColumns} from public.text_links where to_kind = '${kind}'`
+    )
+    .join("\n  ")})`;
+
 const quoted = (value: string | null) =>
   value === null ? "null" : `'${value.replaceAll("'", "''")}'`;
 
-const withTies = (given: string) => {
+const withThisBuildsNames = (given: string) => {
   const sql = withoutFunctions(given);
-  if (!/\bgraph_ties\b/.test(sql)) return sql;
+  const added = [
+    /\bgraph_ties\b/.test(sql) ? ties : "",
+    /\btext_links\b/.test(sql) && !partsAreBlocks() ? linksNamingParts : "",
+  ].filter(Boolean);
+  if (added.length === 0) return sql;
   const opened = /^\s*with\s+(recursive\s+)?/i.exec(sql);
   return opened
-    ? `with ${opened[1] ?? ""}${ties}, ${sql.slice(opened[0].length)}`
-    : `with ${ties} ${sql}`;
+    ? `with ${opened[1] ?? ""}${added.join(", ")}, ${sql.slice(opened[0].length)}`
+    : `with ${added.join(", ")} ${sql}`;
 };
 
 const valueFor = (argument: Argument, item: Item) => {
@@ -108,7 +125,7 @@ const valueFor = (argument: Argument, item: Item) => {
 };
 
 const bound = (statement: Statement, item: Item) =>
-  withTies(statement.sql).replace(/\$(\d+)/g, (_, number) => {
+  withThisBuildsNames(statement.sql).replace(/\$(\d+)/g, (_, number) => {
     const argument = statement.arguments[Number(number) - 1];
     if (!argument) throw new Error(`${statement.read} has no argument ${number}`);
     return `(${quoted(valueFor(argument, item))}::${argument.type})`;
@@ -137,10 +154,21 @@ const run = (sql: string) => {
   return `${ended.stdout}\n${ended.stderr}`;
 };
 
+let storedAsBlocks: boolean | undefined;
+const partsAreBlocks = () => {
+  storedAsBlocks ??= /^\{"blocks": *true\}$/m.test(
+    run(`select jsonb_build_object('blocks', not exists (
+      select from text_links where to_kind = any('{${partKinds.join(",")}}')));`)
+  );
+  return storedAsBlocks;
+};
+
 const most = Number(options.most);
 const others = Number(options.others);
-const linked = (kind: string) => `select to_id as key from text_links where to_kind = '${kind}'
+const linked = (kind: string, which = "") => `select to_id as key from text_links where to_kind = '${kind}'${which}
   group by to_id order by count(*) desc, to_id limit ${most}`;
+const ofADocument = " and to_id !~ '^(ask|comment|lens)/'";
+const partsOfQuestions = `select to_id from text_links where to_kind in ('block', 'ask_block') and to_id ~ '^ask/'`;
 const partReads = (
   kind: string
 ) => `select json_build_object('node', node_id, 'item', ${kind}_id, 'part', block_id) from (
@@ -209,8 +237,12 @@ const itemReads: Record<Target, string> = {
     where l.from_kind = 'artifact' and l.from_id = chosen.id and l.to_kind = 'block' and a.id <> chosen.id
     group by a.id, a.ref_key order by count(*) desc, a.id limit 1) other on true`,
   block: `select jsonb_build_object('block', key) from (
-    (${linked("block")}) union
-    (select to_id from (select distinct to_id from text_links where to_kind = 'block') cited order by md5(to_id) limit ${others})) chosen`,
+    (${linked("block", ofADocument)}) union
+    (select to_id from (select distinct to_id from text_links where to_kind = 'block'${ofADocument}) cited
+      order by md5(to_id) limit ${others})) chosen`,
+  part: `select jsonb_build_object('part', to_id) from (
+    (select to_id from (${partsOfQuestions}) cited group by to_id order by count(*) desc, to_id limit ${most}) union
+    (select to_id from (select distinct to_id from (${partsOfQuestions}) cited) named order by md5(to_id) limit ${others})) chosen`,
   comment: `select json_build_object('comment', id) from (
     (select comment_id as id from comment_blocks where position is not null group by comment_id order by count(*) desc, comment_id limit ${most})
     union (select id from comments where edited_at is not null order by md5(id::text) limit ${others / 2})
@@ -388,6 +420,8 @@ type PlanNode = {
   "Actual Loops": number;
   "Shared Hit Blocks": number;
   "Shared Read Blocks": number;
+  "Temp Read Blocks": number;
+  "Temp Written Blocks": number;
   Plans?: PlanNode[];
 };
 
@@ -403,7 +437,11 @@ const pages = (text: string) => {
   if (start < 0) return null;
   const plan = JSON.parse(text.slice(start, text.lastIndexOf("]") + 1))[0];
   return {
-    pages: plan.Plan["Shared Hit Blocks"] + plan.Plan["Shared Read Blocks"],
+    pages:
+      plan.Plan["Shared Hit Blocks"] +
+      plan.Plan["Shared Read Blocks"] +
+      plan.Plan["Temp Read Blocks"] +
+      plan.Plan["Temp Written Blocks"],
     ms: Math.round(plan["Execution Time"] * 10) / 10,
     whole: [...new Set(readWhole(plan.Plan))],
     plan,
@@ -484,7 +522,7 @@ for (const pair of pairs.filter((pair) => pair.name.includes(options.only))) {
     const prepared = (["before", "after"] as const).map((side) => {
       const types = pair[side].arguments.map((argument) => argument.type).join(", ");
       const mode = pair[side].generic ? "force_generic_plan" : "force_custom_plan";
-      return `prepare ${side}_read${types && ` (${types})`} as ${withTies(pair[side].sql)};
+      return `prepare ${side}_read${types && ` (${types})`} as ${withThisBuildsNames(pair[side].sql)};
 \\set ${side}_mode ${mode}`;
     });
     const answer = run(

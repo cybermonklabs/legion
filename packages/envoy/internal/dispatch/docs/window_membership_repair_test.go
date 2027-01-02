@@ -184,6 +184,7 @@ const (
 	eventsCausedByMigration         = 20270101082900
 	graphTuplesLeftOutRowsMigration = 20270101153000
 	textLinksMigration              = 20270102062000
+	textLinksHeldMigration          = 20270102080000
 )
 
 // textEditionsMigrations give a schema that is older than text_editions that table and the queue of the marks.
@@ -202,7 +203,7 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.OpenThrough(t, 20261230225300)
-	added := append([]int{tableCopiesMigration, eventsCausedByMigration, graphTuplesLeftOutRowsMigration, textLinksMigration}, textEditionsMigrations...)
+	added := append([]int{tableCopiesMigration, eventsCausedByMigration, graphTuplesLeftOutRowsMigration, textLinksMigration, textLinksHeldMigration}, textEditionsMigrations...)
 	if _, err := storetest.MigrateVersions(ctx, database, added); err != nil {
 		t.Fatalf("add what this build's append of an event, its writers of graph_tuples and its block index ask for: %v", err)
 	}

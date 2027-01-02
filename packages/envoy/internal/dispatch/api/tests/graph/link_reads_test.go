@@ -162,10 +162,12 @@ func TestTheReadsOfLinksSendTheirStatements(t *testing.T) {
 		"reply":              {reply: "reply", underAsk: "reply"},
 		"part of a comment":  {comment: "item", "comment/" + comment + "#b2": "node", "b2": "part", "comment/" + comment + "#b3": "node", "b3": "part"},
 		"search":             {"alpha": "word"},
+		"part":               {"ask/" + asked + "#b1": "part"},
 		"part of a question": {asked: "item", "ask/" + asked + "#b1": "node", "b1": "part"},
 	}
 	var reads []linkRead
 	type row struct{ read, target, route string }
+	partOfComment, partOfQuestion := target+"/comment/"+comment+"#b-b2", target+"/ask/"+asked+"#b-b1"
 	links := []row{
 		{"what refers to an issue", "issue", "/api/v1/references?to=" + url.QueryEscape(target)},
 		{"the first page of what refers to an issue, in the header", "issue", "/api/v2/reference-rows?to=" + url.QueryEscape(target) + "&surface=header&limit=5" + kinds},
@@ -188,9 +190,9 @@ func TestTheReadsOfLinksSendTheirStatements(t *testing.T) {
 		{"the links from a document to another", "document", "/api/v1/block-links?from=" + url.QueryEscape(target+"/artifact/choice-md") + "&to=" + url.QueryEscape(target+"/spec")},
 		{"what refers to a block", "block", "/api/v1/references?to=" + url.QueryEscape(target+"/spec#b-r1")},
 		{"what refers to a question", "question", "/api/v1/references?to=" + url.QueryEscape(target+"/ask/"+question)},
+		{"what refers to a part of a question", "part", "/api/v1/references?to=" + url.QueryEscape(partOfQuestion)},
 		{"the count of what refers to a question", "question", "/api/v1/asks/" + question},
 	}
-	partOfComment, partOfQuestion := target+"/comment/"+comment+"#b-b2", target+"/ask/"+asked+"#b-b1"
 	parts := []row{
 		{"the parts of a comment", "comment", "/api/v2/comments/" + comment + "?include=blocks"},
 		{"the earlier words of a comment", "comment", "/api/v1/comments/" + comment + "/history"},

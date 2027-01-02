@@ -52,7 +52,7 @@ func (r *docsWriterRig) settledAskTies() docsWriter {
 				takes: []docsTableLock{{"text_links", docsRowExclusiveMode}},
 			},
 			r.docsEventAppendStep(),
-			docsCausedTuplesStep("the follows' tuple append", "", holdDocsTableWrites(r, "graph_tuples")),
+			docsCausedTuplesStep("the follows' tuple append", "", holdDocsCausedTuples(r)),
 		},
 		ready: func(t *testing.T, ctx context.Context) docsRun {
 			slug := r.fresh("lock-steps-ties")
@@ -227,7 +227,7 @@ func (r *docsWriterRig) settledDecision() docsWriter {
 				takes: []docsTableLock{{"text_links", docsRowExclusiveMode}},
 			},
 			r.docsEventAppendStep(),
-			docsCausedTuplesStep("the tuple append", "", holdDocsTableWrites(r, "graph_tuples")),
+			docsCausedTuplesStep("the tuple append", "", holdDocsCausedTuples(r)),
 		},
 		ready: func(t *testing.T, ctx context.Context) docsRun {
 			document := r.settledDocument(t, ctx, r.fresh("lock-steps-decision"), "# Decision\n\nContext.\n")
@@ -443,6 +443,10 @@ func gatedDocsWrites(r *docsWriterRig, operation, table string, when func() stri
 		t.Helper()
 		makeDocsGate(t, ctx, r, holder, operation, table, "for each row when ("+when()+")")
 	}
+}
+
+func holdDocsCausedTuples(r *docsWriterRig) func(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun) {
+	return gatedDocsWrites(r, "insert", "graph_tuples", func() string { return "new.source_event <> 0" })
 }
 
 func docsLiteral(value string) string {

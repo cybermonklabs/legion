@@ -379,6 +379,7 @@ func (w *DriveWorld) drivePair(t *testing.T, name, row, target string, drive api
 	if answer.Code != status {
 		t.Errorf("%s: answered %d %s, want %d", what, answer.Code, apitest.CutBody(answer.Body.String()), status)
 	}
+	apitest.RequireNoPartKinds(t, what, answer)
 	if refusal := apitest.GateRefusalOf(answer).Code; refusal == contracts.DispatchReadOnlyToken || refusal == contracts.DispatchAsOfTokenNotServed {
 		t.Errorf("%s: the gate refused a read: %s", what, answer.Body.String())
 	}
