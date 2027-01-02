@@ -325,6 +325,9 @@ Do these steps in this order:
 
 1. Make the stores with the hub's `topology` input: `ENVOY_MAILBOXES`, `envoy_session_records`, `envoy_fanout`, `envoy_fanout_liveness` and `envoy_private_projects`.
    That input needs a hub of three servers, and the listener makes the log, `ENVOY_NOTIFICATIONS`.
+   The listener makes the log without `deny_delete` and `deny_purge`, and every slice waits until the log has both.
+   Turn them on with the login `operator`, whose entry in `BROKER_NATS_SERVICES` is `operator/-/*=<role of the operator>`.
+   NATS never turns them off again.
 2. Add two entries to `BROKER_NATS_SERVICES` of the auth service, `fanout/-/*=<role>` and `fanout-answer/-/*=<role>`.
    The `<role>` is the ARN of `<namePrefix><component name>-task-role` under `iamPath`, so it is known before the role exists.
    The component's output `taskRoleArn` holds it.
