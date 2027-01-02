@@ -10,18 +10,19 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/githubauthorityevents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 var errGrantNotMarked = errors.New("the architecture sources a GitHub grant reaches were not marked")
 
 var gitHubAuthorityActor = model.Actor{Kind: "system", ID: "github-events"}
 
-func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.Envelope, repo string) error {
-	event, ok, err := contracts.DecodeGitHubAuthorityEvent(*envelope)
+func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *listenerwire.Envelope, repo string) error {
+	event, ok, err := githubauthorityevents.Decode(*envelope)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errMalformedPayload, err)
 	}
@@ -34,7 +35,7 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 	if event.Grants() {
 		in.tuning.log.Info("dispatch delivery: a GitHub authority event grants access; it ends nothing",
 			"delivery_guid", event.Delivery, "kind", event.Kind, "action", event.Action, "installation_id", event.InstallationID)
-		if in.pushes == nil || event.Kind == contracts.GitHubAuthorityKindInstallationRepositories && len(event.AddedRepositories) == 0 {
+		if in.pushes == nil || event.Kind == githubauthorityevents.KindInstallationRepositories && len(event.AddedRepositories) == 0 {
 			return nil
 		}
 		if err := in.markGrant(ctx, event); err != nil {
@@ -44,11 +45,11 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 	}
 	change := github.AuthorityChange{RepositoryIDs: event.RepositoryIDs, EveryRepository: event.EveryRepository}
 	switch event.Kind {
-	case contracts.GitHubAuthorityKindRepository:
+	case githubauthorityevents.KindRepository:
 		if repo != "" {
 			change.Repositories = []string{strings.ToLower(repo)}
 		}
-	case contracts.GitHubAuthorityKindAuthorization:
+	case githubauthorityevents.KindAuthorization:
 		if event.Action == "revoked" {
 			change.GitHubUserID = event.GitHubUserID
 		}
@@ -73,7 +74,7 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 // source the grant reaches. A delivery the intake receives again claims nothing and marks nothing.
 // The transaction is fenced by the intake's hold, as endGitHubAuthority's is: a process whose hold
 // another process has since taken claims and marks nothing (duty.ErrFenced).
-func (in *Intake) markGrant(ctx context.Context, event contracts.GitHubAuthorityEvent) error {
+func (in *Intake) markGrant(ctx context.Context, event githubauthorityevents.Event) error {
 	tx, err := duty.BeginFenced(ctx, in.pool, pgx.TxOptions{})
 	if err != nil {
 		return err

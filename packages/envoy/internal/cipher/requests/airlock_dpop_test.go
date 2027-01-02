@@ -225,7 +225,7 @@ func TestAMintedPlaceholderIsAnsweredFromItsGrant(t *testing.T) {
 	if len(values) != 1 || got.Slots[SlotValue] != want || !got.Expires.IsZero() || tokens.count() != 1 {
 		t.Fatalf("the minted values = %+v after %d mints; want the token minted for the grant and the pod key, %q, with no end, minted once", values, tokens.count(), want)
 	}
-	if _, err := m.AirlockAccessPlaceholder(t.Context(), id, testMintedName, SlotAzureAccessPrefix+"scope"); !errors.Is(err, ErrGrantNotLive) {
+	if _, err := m.AirlockAccessPlaceholder(t.Context(), id, "", testMintedName, SlotAzureAccessPrefix+"scope"); !errors.Is(err, ErrGrantNotLive) {
 		t.Fatalf("AirlockAccessPlaceholder(%s) = %v; want ErrGrantNotLive", id, err)
 	}
 	if _, _, err := m.AirlockValues(t.Context(), testMintedWord+":"+uuid.NewString()); !errors.Is(err, ErrGrantNotLive) {

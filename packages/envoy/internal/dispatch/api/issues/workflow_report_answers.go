@@ -56,29 +56,34 @@ func (write *runReportWrite) keepRefusal(launch int64, decision error) (any, err
 	if err != nil {
 		return nil, err
 	}
-	held, err := store.ExecLockWaitTag(ctx, write.tx, `
-		select request_digest from request_keys
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
-		for update
-	`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
-	if err != nil {
-		return nil, fmt.Errorf("lock the refused report's request key: %w", err)
-	}
-	if held.RowsAffected() != 1 {
-		return nil, core.ErrRequestKeyTakenOver
-	}
-	tag, err := write.tx.Exec(ctx, `
-		insert into workflow_run_report_refusals
-			(key_owner, request_key, request_digest, issue_key, run_id, launch, submitter_session, status, code, reason, submission_digest)
-		select login, idempotency_key, request_digest, $4, $5, $6, $7, $8, $9, $10, $12
-		from request_keys
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $11 and status is null
-	`, claim.Login, claim.Key, claim.Attempt, write.Issue, write.Run, launch, write.writer.Caller.ID, status, code, refusal.Message, claim.CreatedAt, digest)
-	if err != nil {
-		return nil, fmt.Errorf("keep the refused report answer: %w", err)
-	}
-	if tag.RowsAffected() != 1 {
-		return nil, core.ErrRequestKeyTakenOver
+	if err := store.AsOwner(ctx, write.tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) error {
+		held, err := store.ExecLockWaitTag(ctx, tx, `
+			select request_digest from request_keys
+			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
+			for update
+		`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
+		if err != nil {
+			return fmt.Errorf("lock the refused report's request key: %w", err)
+		}
+		if held.RowsAffected() != 1 {
+			return core.ErrRequestKeyTakenOver
+		}
+		tag, err := tx.Exec(ctx, `
+			insert into workflow_run_report_refusals
+				(key_owner, request_key, request_digest, issue_key, run_id, launch, submitter_session, status, code, reason, submission_digest)
+			select login, idempotency_key, request_digest, $4, $5, $6, $7, $8, $9, $10, $12
+			from request_keys
+			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $11 and status is null
+		`, claim.Login, claim.Key, claim.Attempt, write.Issue, write.Run, launch, write.writer.Caller.ID, status, code, refusal.Message, claim.CreatedAt, digest)
+		if err != nil {
+			return fmt.Errorf("keep the refused report answer: %w", err)
+		}
+		if tag.RowsAffected() != 1 {
+			return core.ErrRequestKeyTakenOver
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	if write.directTask {
 		if err := write.keepReportNotice(claim, launch, digest, false, code, refusal.Message, &write.at); err != nil {
@@ -106,14 +111,17 @@ func (write *runReportWrite) keepAcceptance(receipt report.Receipt) error {
 	if err != nil {
 		return err
 	}
-	tag, err := write.tx.Exec(ctx, `
-		insert into workflow_run_report_acceptances
-			(key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply, submission_digest)
-		select login, idempotency_key, request_digest, $4, $5, $6, $8
-		from request_keys
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $7 and status is null
-	`, claim.Login, claim.Key, claim.Attempt, write.writer.Caller.ID, receipt.ID, answer, claim.CreatedAt, digest)
-	if err != nil {
+	var tag pgconn.CommandTag
+	if err := store.AsOwner(ctx, write.tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) (err error) {
+		tag, err = tx.Exec(ctx, `
+			insert into workflow_run_report_acceptances
+				(key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply, submission_digest)
+			select login, idempotency_key, request_digest, $4, $5, $6, $8
+			from request_keys
+			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $7 and status is null
+		`, claim.Login, claim.Key, claim.Attempt, write.writer.Caller.ID, receipt.ID, answer, claim.CreatedAt, digest)
+		return err
+	}); err != nil {
 		return fmt.Errorf("keep the accepted report answer: %w", err)
 	}
 	if tag.RowsAffected() != 1 {

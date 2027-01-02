@@ -9,7 +9,6 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { putTheBoxAt } from "../../features/doc/readers-place";
 import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "../../features/inbox/AskOwnerLink";
 import { keepAnswerVisible, theAnswerKeeperMovedIt } from "../../features/inbox/answer-place";
 import { type InboxListRow, rowId } from "../../features/inbox/list-row";
@@ -17,6 +16,7 @@ import { takeSectionPlacement } from "../../features/inbox/pane-placement";
 import { PhoneBackButton } from "../../features/inbox/phone-controls";
 import { ReadingViewSlotsContext, StripMarkHost } from "../../features/inbox/reading-view-slots";
 import { type KeyboardWrites, useKeyboardFrame } from "../../hooks/useKeyboardFit";
+import { putTheBoxAt } from "../../lib/readers-place";
 import { canvasText } from "../../theme/shell-classes";
 import { usePaintMark } from "../list/paint-mark";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";

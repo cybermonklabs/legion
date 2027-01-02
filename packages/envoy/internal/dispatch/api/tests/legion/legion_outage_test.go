@@ -236,7 +236,9 @@ func TestAStaleDismissalAndAJoinOfItsOpenOutageAreBothStored(t *testing.T) {
 	join := apitest.StartRequest(func() *httptest.ResponseRecorder {
 		return r.Send(t, "o-2", apitest.OutageJoin(1, 12, "B/y", "no start error is recorded"))
 	})
-	storetest.WaitForLockWaiters(t, held.Tx, 2)
+	if _, early := storetest.AwaitWriterInMemory(t, r.Database, "the join", join.Done); early {
+		t.Fatalf("the join answered %d %s while the dismissal stood before it", join.Response.Code, join.Response.Body)
+	}
 	held.Release()
 	testwait.Receive(t, "the stale dismissal to answer once AAA was released", dismissal.Done)
 	testwait.Receive(t, "the join to answer once AAA was released", join.Done)
@@ -274,7 +276,9 @@ func TestAnEndAndAJoinOfOneOpenOutageAreBothStored(t *testing.T) {
 	join := apitest.StartRequest(func() *httptest.ResponseRecorder {
 		return r.Send(t, "o-2", apitest.OutageJoin(1, 12, "B/y", "no start error is recorded"))
 	})
-	storetest.WaitForLockWaiters(t, held.Tx, 2)
+	if _, early := storetest.AwaitWriterInMemory(t, r.Database, "the join", join.Done); early {
+		t.Fatalf("the join answered %d %s while the end stood before it", join.Response.Code, join.Response.Body)
+	}
 	held.Release()
 	testwait.Receive(t, "the end to answer once the project was released", end.Done)
 	testwait.Receive(t, "the join to answer once the project was released", join.Done)

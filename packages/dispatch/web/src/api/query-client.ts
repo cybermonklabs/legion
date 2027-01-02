@@ -469,7 +469,10 @@ function noteRead(event: QueryCacheNotifyEvent): void {
   const { action, query } = event;
   const nextPage = query.state.fetchMeta?.fetchMore !== undefined;
   const before = failedReads.get(query);
-  if (nextPage && before?.nextPage === false) return;
+  if (nextPage && before?.nextPage === false) {
+    if (action.type === "success") query.invalidate();
+    return;
+  }
   if (action.type !== "error") {
     failedReads.delete(query);
     return;

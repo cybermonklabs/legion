@@ -77,6 +77,12 @@ func (secret Secret) lists(r Requester, groups record.Groups) (listed bool, unre
 			return true, nil
 		}
 		if !person && service != "" && entry == service {
+			if secret.OneLiveToken && secret.ownership == ownerGroup {
+				group, _, fresh, _ := record.GroupStanding(groups, secret.Owner, "")
+				if !fresh {
+					return false, []string{group}
+				}
+			}
 			return true, nil
 		}
 	}
@@ -98,9 +104,9 @@ const (
 	// the group that does, so a secret owned by shared or by a service can carry no such type and
 	// no requesters list could make it servable.
 	RequesterFaultOwnerNotPerson
-	// RequesterFaultServiceBelowHumanTier is a google-service-account secret whose requesters
-	// name a service at a tier that is not human. A service's pod may ask for such a token only
-	// where a person approves each release of it, which human tier is.
+	// RequesterFaultServiceBelowHumanTier refuses a service on a non-human-tier Google
+	// service-account or Anthropic federation secret, except on a group-owned, agent-tier
+	// Google service-account secret.
 	RequesterFaultServiceBelowHumanTier
 	// RequesterFaultNotTheOwnerOnce is a google-service-account secret owned by a person whose
 	// requesters do not name that person exactly once: no list at all, a list naming no person,
@@ -115,8 +121,7 @@ const (
 	RequesterFaultServiceOnDevAccount
 	// RequesterFaultNotTheOwnerGroupOnce is a google-service-account secret owned by a group whose
 	// requesters do not name that group exactly once and no person: no list, another group, a
-	// second group, or a person. The secret is served to the group's members, so the list names
-	// the group, beside the registered services a human-tier secret may name as well.
+	// second group, or a person. The list names the owner group and may name registered services.
 	RequesterFaultNotTheOwnerGroupOnce
 	// RequesterFaultUserDataUnlisted is a userdata secret that carries no requesters tag. Its
 	// token is a person's own prefix of the secret's bucket, so who may hold a prefix is named,
@@ -145,12 +150,14 @@ const (
 func RequesterRule(t TagSet) RequesterFault {
 	people, services, groups := SplitRequesters(t.Requesters)
 	if t.Type == TypeGoogleServiceAccount || t.Type == TypeAnthropicFederation {
+		groupOwned := ValidGroupOwner(t.Owner)
+		agentTierGroupAccount := groupOwned && t.Type == TypeGoogleServiceAccount && t.Tier == TierAgent
 		switch {
-		case !ValidPersonOwner(t.Owner) && !ValidGroupOwner(t.Owner):
+		case !ValidPersonOwner(t.Owner) && !groupOwned:
 			return RequesterFaultOwnerNotPerson
-		case len(services) > 0 && t.Tier != TierHuman:
+		case len(services) > 0 && t.Tier != TierHuman && !agentTierGroupAccount:
 			return RequesterFaultServiceBelowHumanTier
-		case ValidGroupOwner(t.Owner) && (len(people) > 0 || len(groups) != 1 || groups[0] != t.Owner):
+		case groupOwned && (len(people) > 0 || len(groups) != 1 || groups[0] != t.Owner):
 			return RequesterFaultNotTheOwnerGroupOnce
 		case ValidPersonOwner(t.Owner) && (len(people) != 1 || people[0] != t.Owner || len(groups) > 0):
 			return RequesterFaultNotTheOwnerOnce

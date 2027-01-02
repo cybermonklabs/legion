@@ -114,6 +114,7 @@ func TestTheCompositionRefusesABindingThatCannotServeItsOperation(t *testing.T) 
 	generated := Declare(set, Generated(Operation[BoundInput, boundOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/generated"}}))
 	typed := Declare(set, Operation[generatedInput, generatedOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/typed"}})
 	scoped := Declare(set, Operation[BoundInput, boundOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/scoped"}})
+	silent := Declare(set, Operation[BoundInput, struct{}]{Huma: huma.Operation{Method: http.MethodPost, Path: "/silent"}})
 	fit := Declare(set, boundOperation("/fit"))
 	handler := func(context.Context, *BoundInput) (*boundOutput, error) { return nil, nil }
 	lookup := func(context.Context, PathValues) (string, bool, error) { return "", false, nil }
@@ -130,6 +131,16 @@ func TestTheCompositionRefusesABindingThatCannotServeItsOperation(t *testing.T) 
 		{"a policy that reads the project with no Project hook", Bind(scoped, handler, Hooks{DocumentOwner: lookup, ID: all.ID}), every, "the Project hook"},
 		{"a policy that reads the document's owner with no DocumentOwner hook", Bind(scoped, handler, Hooks{Project: lookup, ID: all.ID}), every, "the DocumentOwner hook"},
 		{"a policy that resolves an ID with no ID hook", Bind(scoped, handler, Hooks{Project: lookup, DocumentOwner: lookup}), every, "the ID hook"},
+		{"a Recovery beside a judge of the kept answer", Bind(scoped, handler, Hooks{
+			Recovery:               Recover(func(context.Context, *Request, keptPoint) (*boundOutput, error) { return nil, nil }, ReplaysEach),
+			AuthorizeStoredSuccess: func(context.Context, *Request, []byte) ([]byte, error) { return nil, nil },
+		}), nil, "a Recovery and AuthorizeStoredSuccess"},
+		{"a Recovery of another operation's answer", Bind(scoped, handler, Hooks{
+			Recovery: Recover(func(context.Context, *Request, keptPoint) (*generatedOutput, error) { return nil, nil }, ReplaysEach),
+		}), nil, "routing.generatedOutput"},
+		{"a Recovery of an operation with no JSON", Bind(silent, func(context.Context, *BoundInput) (*struct{}, error) { return nil, nil }, Hooks{
+			Recovery: Recover(func(context.Context, *Request, keptPoint) (*struct{}, error) { return nil, nil }, ReplaysEach),
+		}), nil, "no JSON"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

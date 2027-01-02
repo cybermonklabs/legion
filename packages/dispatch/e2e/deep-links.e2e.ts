@@ -1066,7 +1066,7 @@ test("a past version's comment link marks its quote where the answer carried no 
     const versionView = page.getByRole("region", { name: "Document version 1" });
     await expect(versionView.locator(`[data-id="${comment.id}"]`)).toHaveText("quoted words");
     expect([...taken], "the version's reading was taken out").toContain(
-      `/api/v1/artifacts/${issue.primary_artifact_id}/versions/1 markdown_tree`
+      `/api/v2/artifacts/${issue.primary_artifact_id}?include=text&version=1 markdown_tree`
     );
     await expect(
       page.getByText("Text changed. The selected range no longer exists in this document.")

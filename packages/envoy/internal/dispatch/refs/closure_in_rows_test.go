@@ -132,10 +132,7 @@ func seedManyBlocksAndFewLinks(t *testing.T, pool *store.Pool) manyBlocksAndFewL
 		kind         ItemKind
 		count, parts int
 	}{{ItemComment, 2000, 3}, {ItemMessage, 300, 2}, {ItemAsk, 300, 3}} {
-		tables, err := item.kind.tables()
-		if err != nil {
-			t.Fatal(err)
-		}
+		tables := testTables(t, item.kind)
 		for index := range item.count * 11 {
 			own := index < item.count
 			owner := issue.key

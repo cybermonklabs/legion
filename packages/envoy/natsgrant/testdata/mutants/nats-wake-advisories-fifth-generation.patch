@@ -1,0 +1,18 @@
+# nats-wake-advisories-fifth-generation: the wake-advisories pool has a fifth generation, so the grant admits fifteen consumers, not twelve.
+# package: ./natsgrant/
+# must fail: TestTheWakeAdvisoriesGrantPublishesNoOtherJetStreamCall
+# package: ./infra/core/
+# must fail: TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders/default
+# must fail: TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders/first-hold
+# must fail: TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders/containment
+--- a/packages/envoy/natsgrant/wake_advisories.go
++++ b/packages/envoy/natsgrant/wake_advisories.go
+@@ -26,7 +26,7 @@
+ // WakeAdvisoriesGenerations is the number of generations of the wake-advisories subscriber's consumer
+ // pool (WakeAdvisoriesPool). The subscriber takes the next generation at each restart, so the
+ // notification stream holds at most three consumers of each generation.
+-const WakeAdvisoriesGenerations = 4
++const WakeAdvisoriesGenerations = 5
+ 
+ // The three forms of wake subject, one consumer of the wake-advisories subscriber for each: the shared
+ // wake subject, every public project's wake subject, and every private project's.

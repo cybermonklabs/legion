@@ -42,6 +42,7 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
+import { noteDispatchTime } from "./dispatch-clock";
 import {
   INBOX_WAITING_ON_ME,
   inboxAsksOf,
@@ -397,6 +398,25 @@ export const issueStepsQuery = (key: string) =>
     meta: { discardOnAccessRefusal: true },
   });
 
+export const issueTimelineQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["issue", key, "timeline"],
+    queryFn: async () => {
+      const read = await api.getIssueTimeline(key);
+      const asOf = Date.parse(read.as_of);
+      if (Number.isFinite(asOf)) noteDispatchTime(asOf);
+      return read;
+    },
+    meta: { discardOnAccessRefusal: true },
+  });
+
+export const issueMilestonesQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["issue", key, "milestones"],
+    queryFn: () => api.getIssueMilestones(key),
+    meta: { discardOnAccessRefusal: true },
+  });
+
 export const issueCommentsKey = (key: string) => ["comments", key] as const;
 
 export const issueAsksQuery = (key: string) =>
@@ -554,17 +574,10 @@ export const myRepliesOwnerQuery = (
     queryFn: () => api.listMyReplies({ ...owner, limit: 200 }),
   });
 
-export const agentMessagesQuery = (sessionId: string) =>
+export const agentCommentsQuery = (sessionId: string) =>
   queryOptions({
-    queryKey: ["agents", sessionId, "messages"],
-    queryFn: () => api.listAgentMessages(sessionId),
-  });
-
-export const agentMessageThreadQuery = (sessionId: string, messageId: string | undefined) =>
-  queryOptions({
-    enabled: messageId !== undefined,
-    queryKey: [...agentMessagesQuery(sessionId).queryKey, "message", messageId],
-    queryFn: () => api.getMessageThread(messageId ?? ""),
+    queryKey: ["agents", sessionId, "comments"],
+    queryFn: () => api.listAgentComments(sessionId),
   });
 
 export const broadcastQuery = (id: string) =>
