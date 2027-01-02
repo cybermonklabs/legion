@@ -441,8 +441,8 @@ func endKeyFillStep(step string) string {
 			next_block = 0, stale = 0, unsourced = 0`
 }
 
-// endStepsOfLeavingTables ends each row of key_fills that a restore opened again although no step walks its table any more:
-// the table left the key fill, or its name is a view now.
+// endStepsOfLeavingTables ends each row of key_fills that a restore opened again although no step can walk its table any more:
+// the table left the key fill, its name is a view now, or RetireSearchUpkeep dropped it.
 func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurityList) error {
 	var leaving []string
 	for name, table := range classes {
@@ -450,11 +450,12 @@ func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurity
 			leaving = append(leaving, name)
 		}
 	}
-	if len(leaving) == 0 {
-		return nil
+	var retired []string
+	for _, step := range retiredUpkeepSteps {
+		retired = append(retired, retiredUpkeepTables(step)...)
 	}
 	if _, err := s.Pool.Exec(ctx, `update key_fills set started_at = coalesce(started_at, now()), done_at = now(), next_block = 0, stale = 0, unsourced = 0
-		where table_name = any($1::text[]) and done_at is null`, leaving); err != nil {
+		where done_at is null and (table_name = any($1::text[]) or table_name = any($2::text[]) and to_regclass('public.' || table_name) is null)`, leaving, retired); err != nil {
 		return fmt.Errorf("end the key fill of the tables that left it: %w", ProgressRowGone(ErrKeyFillsGone, err))
 	}
 	return nil
