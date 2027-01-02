@@ -45,3 +45,14 @@ Run it once more at the final head of the writes, with the new scratch base.
 - The draft of the description: pr/writes.md. Open places: @@SBS@@, @@NOT@@, @@CHAIN@@, @@RUNS@@, @@HEAD@@.
 - #22782 has a new head, a3eead785c5050e15c29bf492f085f4e66ec0740 (11:10 UTC): it holds #22841, which checks a module's keyed write before its run. It joins the writes without a conflict (`git merge-tree` at df66ce9fd6). Join it with the kit's new head, in one run on the cluster. It does not hold #21731 yet: `recovery.go` stands without a build line.
 - #22605: the three planted patches (issue-create-receiver-v1-only, -scope-no-refusal, -scope-skip-v1) are written anew at d8ecda75af on the train's g0102-5b; take that commit into #22605 if it joins main once more (g5b/make.sh <checkout> writes them).
+
+## #22605, when the architect says that #22164 and #22814 are both on main (architect, 2 January 13:25 UTC)
+
+Push nothing to #22605 before that. 4330ab2c1199 comes to main inside #22164; only the three planted patches of d8ecda75af57 are left. Then:
+1. Join main into INFRA-10582/issue-create-returns; in a conflict take main's side.
+2. Add the three files exactly as in d8ecda75af57: issue-create-receiver-v1-only.patch, issue-create-scope-no-refusal.patch, issue-create-scope-skip-v1.patch under scripts/e2e/testdata. The difference to main is these three files and nothing else.
+3. Each applies to that tree with `patch --batch --forward --fuzz=0 -p1`.
+4. Change title and description to what is left, push once, tell the architect the head. It is reviewed again. Then `READY #22605 <full head>` to the train.
+
+## Dates of #23335 (architect, 2 January 13:11 UTC)
+Aim: on main by 4 January 02:00 UTC. Last date: 4 January 23:30 UTC (the release is cut at 00:00). INFRA moves to the new daemon on 5 January between 03:00 and 08:00; the pod's disk is lost then.

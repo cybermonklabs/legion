@@ -14,5 +14,8 @@ echo '== the tool and the pane on the changed fixtures'
 T=TestBlockedIssuesAreNotStartedAgainstScratchDispatch
 go -C packages/daemon test ./internal/daemon -count=10 -failfast -timeout 40m -run "^$T\$" -v > /work/out/full.log 2>&1 || s=1
 grep -aE "^--- |^ok|^FAIL" /work/out/full.log
-
+echo '== control: an issue whose rank is unread loses its place'
+perl -0pi -e 's/behind\[before\] = append\(behind\[before\], key\)/_ = before/' packages/daemon/internal/record/admission_rank.go; git diff --stat | tail -1
+go -C packages/daemon test ./internal/record ./internal/daemon -count=1 -timeout 15m -run '^(TestStartOrder|TestAFreedSlotIsGivenWhateverDispatchAnswersOfTheOrder|TestTheOrderOfABootWhileDispatchCanReadNone|TestARunningDaemonFollowsTheRanksWhileDispatchCanReadNoOrder)$' >/work/out/ctl-unread.log 2>&1; echo "exit $?"
+grep -aE '^(ok|FAIL|panic)|^ *--- FAIL|declared|undefined' /work/out/ctl-unread.log | cut -c1-200 | head -20; git checkout -q packages/daemon/internal/record
 exit $s

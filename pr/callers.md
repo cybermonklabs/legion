@@ -54,7 +54,17 @@ What ran on the build cluster, for the repair of the review of 2 January:
 - **The daemon:** every test of `packages/daemon/internal/daemon`, `admit`, `record`, `blockers`, `projection`, `intake`, `dispatch`, `api`, `workflow` and `testrank`, and of `cmd/legion`, passes at @@RUN@@, and so do the other readers of the changed answers: `packages/envoy/internal/dispatch/{legion,telemetry}`, `packages/envoy/internal/contracts`, `packages/contracts`, and the Claude Code plugin's `legion-tool.test.ts` and `legion-pane-mcp.test.ts`.
 - `cmd/legion:codex_child_shell_test` and `cmd/legion:codex_guard_routing_test` need user namespaces, so they ran on a machine that gives them: @@CODEX@@.
 - `scripts/e2e/delivery-rank.sh --rollback`: @@ROLL@@
-- **Controls:** @@CONTROLS@@
+- **Controls:** each of these breaks of the code makes the tests fail that prove the behaviour.
+
+  | Break | Tests that then fail |
+  | --- | --- |
+  | A read without an order takes the order out of force | `TestAFreedSlotIsGivenWhateverDispatchAnswersOfTheOrder`, `TestAdmissionRefillsFreedSlotsByItsOrderWhenDispatchStopsAnswering`, `TestTheOrderOfABootWhileDispatchCanReadNone`, `TestAStartGivesNoSlotBeforeDispatchAnswers` |
+  | A read without an order wakes no reader | `TestTheReaderAsksAgainUntilDispatchGivesAnOrder`, `TestTheReaderBringsAnOrderThatWasTooSlowForAPass`, `TestARootThatArrivesAfterTheLastReadStartsInItsTurn` |
+  | A read at the revision in force is ignored | `TestARunningDaemonFollowsTheRanksWhileDispatchCanReadNoOrder`, `TestTheRanksAndTheNextOrderAreTakenAtOneRevision` |
+  | An event at an older revision is taken | `TestAnOlderOrderNeverTakesThePlaceOfANewerOne`, `TestOneFreeSlotFollowsOnlyTheRankDispatchCommitted` |
+  | A missing route counts as a read that failed | `TestWhatADaemonWithoutAnOrderStartsByEachAnswer` |
+  | An issue whose rank is unread loses its place | @@UNREAD@@ |
+
 - `go vet` with the tag `e2e`, `//:gazelle_test`, `//:changelog_fragments_test` and the `delivery_rank` and broker tests of `//scripts` pass.
 - **The server** is the one of `1312523ae3`, where its tests ran: this repair changes no file under `packages/envoy`.
 
