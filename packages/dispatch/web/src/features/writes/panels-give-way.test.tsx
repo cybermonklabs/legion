@@ -12,6 +12,7 @@ import { signedInClient } from "../../__tests__/reloaded-write";
 import { ApiError, api } from "../../api/client";
 import type { Artifact, DispatchEvent } from "../../api/types";
 import { firstFocusableIn } from "../../components/focus-place";
+import { takesText } from "../../hooks/keymap";
 import { ActivityTab } from "../activity/ActivityTab";
 import ConversationTreeTab from "../conversation-tree/ConversationTreeTab";
 import TreeViewTab from "../conversation-tree/TreeViewTab";
@@ -20,7 +21,6 @@ import { TREE_WORDS } from "../conversation-tree/tree-words";
 import { CollaboratorsTab } from "../issue/CollaboratorsTab";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { PlanTab } from "../plan/PlanTab";
-import { takesText } from "../shell/keymap";
 import { VerificationTab } from "../verification/VerificationTab";
 import { useKeyedWrite } from "./useKeyedWrite";
 

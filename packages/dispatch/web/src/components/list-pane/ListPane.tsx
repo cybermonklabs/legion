@@ -8,8 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { type KeyBinding, type KeymapScope, useKeymap } from "../../features/shell/keymap";
-import { ViewportAnchor } from "../../features/shell/ViewportAnchor";
+import { type KeyBinding, type KeymapScope, useKeymap } from "../../hooks/keymap";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { isPageMainFocus, landOnPageMain, readsThePage } from "../../lib/page-main";
 import {
@@ -23,6 +22,7 @@ import {
   useFocusOfReplaced,
 } from "../focus-place";
 import { landMarkedControl, type MarkedPlace, useLastMarkedPlace } from "../SelectionBar";
+import { ViewportAnchor } from "../ViewportAnchor";
 import { holdRows, withHeld } from "./hold-rows";
 import { changeEndAfterKeep } from "./keep-start";
 import { ListPaneFrame, type ShownItem } from "./ListPaneFrame";

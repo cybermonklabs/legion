@@ -15,6 +15,7 @@ import { useVersionText } from "../../api/artifact-version";
 import { whoAmIQuery } from "../../api/queries";
 import { Timestamp } from "../../components/list/age";
 import { PageError } from "../../components/PageError";
+import { useKeymap } from "../../hooks/keymap";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { DefinePopover } from "../inbox/DefinePopover";
 import { useLinkOpener } from "../refs/link-open";
@@ -23,7 +24,6 @@ import { ReadTogether, usePageReadsPending } from "../refs/reference-reads-toget
 import { watchPicturePath } from "../refs/reference-target";
 import type { DocumentOwner } from "../refs/routes";
 import { documentSourceOf } from "../refs/text-references";
-import { useKeymap } from "../shell/keymap";
 import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import { AskBlockCard } from "./AskBlockCard";
 import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";

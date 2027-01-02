@@ -50,6 +50,7 @@ import { ROW_MARKER } from "../../components/row-marker";
 import { TruncatedText } from "../../components/TruncatedText";
 import { ownRead, useReadButton } from "../../hooks/read-button";
 import { resetTextareaHistory, useTextareaHistory } from "../../hooks/textarea-history";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useFootInset } from "../../hooks/useFootInset";
 import { FIRST_CARDS, useNearCards } from "../../lib/near-cards";
@@ -84,7 +85,6 @@ import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ActivityPills } from "./ActivityPills";
 import type { Activity } from "./activity";
 import {

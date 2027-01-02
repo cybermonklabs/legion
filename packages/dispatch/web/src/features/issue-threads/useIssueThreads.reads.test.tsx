@@ -68,7 +68,9 @@ import { forgetUndrawnReads, refreshQueries, trackQueryFetches } from "../../api
 import { readContext } from "../../api/read-purpose";
 import { pressOfSave, pressSaveStarts } from "../../components/focus-place";
 import { PanelShown } from "../../components/KeptPanel";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { useFocusAfterPress } from "../../components/press-focus";
+import { useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { readOut } from "../../hooks/read-button";
 import { landOnPageMain } from "../../lib/page-main";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
@@ -82,8 +84,6 @@ import messagesInBody from "../issue-page/threads/fixtures/messages-in.json";
 import agentMessagesBody from "../issue-page/threads/fixtures/messages-none.json";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { issueThreadRow } from "./issue-thread-rows";
 import ThreadsTab from "./ThreadsTab";
 import { threadEventsQuery } from "./thread-events";

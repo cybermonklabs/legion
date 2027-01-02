@@ -1,14 +1,13 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-
-import { placeInView } from "../../features/doc/readers-place";
 import { answerDraft } from "../../features/inbox/answer-drafts";
 import { type InboxEntryState, inboxEntryState } from "../../features/inbox/entry-state";
 import { EMPTY_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "../../features/inbox/inbox-row";
-import { takesText } from "../../features/shell/keymap";
-import { focusOnDocument } from "../../features/shell/roving";
 import { holdThroughOwnBack } from "../../features/shell/typing-hold";
+import { takesText } from "../../hooks/keymap";
 import { useHistoryEntry } from "../../lib/page-address";
+import { placeInView } from "../../lib/readers-place";
+import { focusOnDocument } from "../../lib/roving";
 import { focusLost, focusOwnStop, scrollToNearest } from "../focus-place";
 import type { LandingTarget } from "../SelectionBar";
 import { useKeepStart } from "./keep-start";

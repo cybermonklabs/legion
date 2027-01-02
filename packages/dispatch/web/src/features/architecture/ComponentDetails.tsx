@@ -13,6 +13,7 @@ import { Timestamp } from "../../components/list/age";
 import { StatusPill } from "../../components/list/status";
 import { TruncatedText } from "../../components/TruncatedText";
 import { statusText } from "../../lib/issue-status";
+import { placeInView } from "../../lib/readers-place";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
@@ -25,7 +26,6 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { classifyIssueQueryParagraph } from "../doc/document-paragraphs";
-import { placeInView } from "../doc/readers-place";
 import { GitHubLink } from "../issue/GitHubLink";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";

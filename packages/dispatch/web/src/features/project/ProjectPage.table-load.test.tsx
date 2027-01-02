@@ -8,9 +8,9 @@ import { appQueryClient } from "../../__tests__/app-query-client";
 import { answerDoneReads, doneIssues } from "../../__tests__/done-reads";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { test } from "../../__tests__/unmounting-test";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import * as resilience from "../shell/DeploymentResilience";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { ProjectPage } from "./ProjectPage";
 
 const load = resilience.importWhenOnline;

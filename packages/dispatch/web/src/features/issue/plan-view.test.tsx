@@ -13,6 +13,7 @@ import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import { artifactBlocksQuery } from "../../api/queries";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { type ConversationNode, conversationTreeKey } from "../conversation-tree/conversation-wire";
 import { conversationPage, KEY, treeNode } from "../conversation-tree/tree-fixtures";
 import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
@@ -25,7 +26,6 @@ import {
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { stepRecord } from "../steps/step-record-fixture";
 import { IssuePage } from "./IssuePage";
 

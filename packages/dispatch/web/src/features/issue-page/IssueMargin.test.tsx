@@ -46,7 +46,9 @@ import { accessChangeReads, eventRefreshTargets } from "../../api/event-refresh"
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../api/queries";
 import { isLiveQuery, refreshQueries } from "../../api/query-refresh";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { RETRYING } from "../../components/QueryError";
+import { appKeymap, useKeymapScope } from "../../hooks/keymap";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { pageFailedText } from "../../theme/classes";
 import { AssigneeControl, assigneeControlName } from "../issue/AssigneeControl";
@@ -66,8 +68,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";

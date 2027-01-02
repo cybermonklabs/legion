@@ -48,6 +48,8 @@ import { ApiError, api, commentBodyRequest, notOfferedYetError } from "../../api
 import { readState } from "../../api/page-error";
 import { issueAsksQuery, issueDocumentAsksQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { COMPACT_VIEWPORT_QUERY } from "../../hooks/useDialog";
 import { FileView } from "../artifacts/FileView";
 import { heldSends } from "../conversation/held-sends";
 import { SendMovedError } from "../conversation/send-request";
@@ -64,8 +66,6 @@ import { DetailsDrawerShell, detailsDrawerClient } from "../issue-page/details-d
 import { type MarginFill, useFillMarginSlot } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { Margin } from "./Margin";
 import {

@@ -2,8 +2,8 @@ import { type RefObject, useEffect, useRef } from "react";
 
 import { HELD } from "../../components/focus-place";
 import { KEPT_SCROLLER } from "../../components/scroll-box-names";
+import { type KeyBinding, useKeymap } from "../../hooks/keymap";
 import { readsThePage } from "../../lib/page-main";
-import { type KeyBinding, useKeymap } from "../shell/keymap";
 import { quotableSelection } from "../threads/quote-reply";
 import { type RowAction, rowActionSelector } from "./DecisionActions";
 import { bringOnScreen } from "./identity-block";

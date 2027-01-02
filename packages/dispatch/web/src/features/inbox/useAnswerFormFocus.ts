@@ -14,7 +14,7 @@ import {
 } from "../../components/focus-place";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { ROW_SELECTOR } from "../../components/row-marker";
-import { takesText } from "../shell/keymap";
+import { takesText } from "../../hooks/keymap";
 import { pressStillReaders } from "../writes/write-store";
 import { answerFormOf } from "./answer-form-element";
 import { useSendFormRef } from "./send-form-landing";

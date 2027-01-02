@@ -11,8 +11,8 @@ import {
   useState,
 } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { KeymapProvider } from "../../../components/KeymapProvider";
 import { focusPageMain } from "../../../lib/page-main";
-import { KeymapProvider } from "../../shell/KeymapProvider";
 import { landOnRow } from "../IssueTree";
 import { presetPath } from "../issue-address";
 import { NoTooltips } from "../NoTooltips";

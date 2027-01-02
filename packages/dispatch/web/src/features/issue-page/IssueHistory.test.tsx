@@ -70,14 +70,14 @@ import {
   trackQueryFetches,
 } from "../../api/query-refresh";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
-import * as readersPlace from "../doc/readers-place";
+import * as readersPlace from "../../lib/readers-place";
+import { ENTRY_CONTROLS } from "../../lib/roving";
 import { pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { type PublishedReferences, ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
-import { ENTRY_CONTROLS } from "../shell/roving";
 import { defaultRuns, stepRecord } from "../steps/step-record-fixture";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { DetailsHistory } from "./details-more";

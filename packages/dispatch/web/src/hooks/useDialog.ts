@@ -16,7 +16,7 @@ import {
 } from "react";
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 
-import { afterComponents } from "../../components/after-components";
+import { afterComponents } from "../components/after-components";
 import {
   armHeldControl,
   firstFocusableIn,
@@ -28,14 +28,14 @@ import {
   forgetDialogOpener,
   registerDialogOpener,
   returnFromPlaceOf,
-} from "../../components/focus-place";
-import { PanelShown } from "../../components/KeptPanel";
+} from "../components/focus-place";
+import { PanelShown } from "../components/KeptPanel";
 import {
   dialogOwnsFocus,
   EnclosingPanel,
   tellPanelsDialogOpens,
-} from "../../components/panel-nesting";
-import { landOnPageMain } from "../../lib/page-main";
+} from "../components/panel-nesting";
+import { landOnPageMain } from "../lib/page-main";
 import {
   DIALOG_SCOPE,
   type KeyBinding,

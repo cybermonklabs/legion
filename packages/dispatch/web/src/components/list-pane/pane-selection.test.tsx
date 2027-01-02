@@ -30,9 +30,9 @@ import {
   shortRow,
 } from "../../features/inbox/inbox-page-fixture";
 import { warmMarkdownRenderer } from "../../features/refs/markdown-engine";
-import { KeymapProvider } from "../../features/shell/KeymapProvider";
 import { replyRow } from "../../features/threads/replies-fixture";
 import { useHistoryEntry } from "../../lib/page-address";
+import { KeymapProvider } from "../KeymapProvider";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();

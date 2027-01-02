@@ -1,6 +1,6 @@
 import type { RefObject } from "react";
+import { useKeymap } from "../../../hooks/keymap";
 import { readsThePage } from "../../../lib/page-main";
-import { useKeymap } from "../../shell/keymap";
 import { moveToRow, treeEnterKey, useTreeEntry } from "../useTreeKeymap";
 import type { GanttBars } from "./gantt-rows";
 

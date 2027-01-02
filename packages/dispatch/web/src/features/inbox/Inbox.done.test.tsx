@@ -40,10 +40,10 @@ import { ApiError, api } from "../../api/client";
 import { dismissedThreadsQuery, myAgreementsKey, myAnswersQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { pressMadeIn } from "../../components/focus-place";
+import { appKeymap } from "../../hooks/keymap";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
-import { appKeymap } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
 import {
   answerEntry,

@@ -12,14 +12,9 @@ import {
   landWhereRowStood,
   placeAmongRows,
 } from "../../features/inbox/send-form-landing";
-import { isEditableTarget } from "../../features/shell/keymap";
-import {
-  closestMatching,
-  focusedMatching,
-  roveFocus,
-  roveIndex,
-} from "../../features/shell/roving";
+import { isEditableTarget } from "../../hooks/keymap";
 import { readsThePage } from "../../lib/page-main";
+import { closestMatching, focusedMatching, roveFocus, roveIndex } from "../../lib/roving";
 import { armHandOff, controlBehind, focusLost, focusOwnStop, pressMadeIn } from "../focus-place";
 import { ROW_ATTRIBUTE, ROW_SELECTOR, type RowWindow } from "./list-types";
 import type { PaneSelection } from "./pane-selection";

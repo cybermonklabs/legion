@@ -8,18 +8,18 @@ import {
 } from "react";
 
 import { REQUEST_DEADLINE_MS } from "../api/client";
+import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
+import { inputMethodKey } from "../hooks/inputMethodKey";
+import { commitsOnBlur, takesText } from "../hooks/keymap";
+import { MODIFIER_KEYS } from "../lib/modifier-keys";
 import {
   moveTheBox,
   placeInView,
   thePageLeftItThereSince,
   thePagesOwnScrollCount,
   watchPageScroll,
-} from "../features/doc/readers-place";
-import { commitsOnBlur, takesText } from "../features/shell/keymap";
-import { focusOnDocument } from "../features/shell/roving";
-import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
-import { inputMethodKey } from "../hooks/inputMethodKey";
-import { MODIFIER_KEYS } from "../lib/modifier-keys";
+} from "../lib/readers-place";
+import { focusOnDocument } from "../lib/roving";
 import { afterComponents } from "./after-components";
 import { CONTROL } from "./control-names";
 import { PANEL_ATTRIBUTE } from "./panel-attribute";

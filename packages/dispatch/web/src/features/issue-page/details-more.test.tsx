@@ -57,7 +57,10 @@ import {
   userStateQuery,
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { abortOnReaderAct } from "../../components/reader-acts";
+import { useKeymapScope } from "../../hooks/keymap";
+import { dialogOpen } from "../../hooks/useDialog";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { focusPageMain } from "../../lib/page-main";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
@@ -77,9 +80,6 @@ import {
 } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymapScope } from "../shell/keymap";
-import { dialogOpen } from "../shell/useDialog";
 import { stepRecord } from "../steps/step-record-fixture";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { writesOf } from "../writes/useWrites";

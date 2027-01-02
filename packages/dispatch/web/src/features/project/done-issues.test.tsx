@@ -33,12 +33,12 @@ import {
   MIN_REFETCH_INTERVAL_MS,
   refreshQueries,
 } from "../../api/query-refresh";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { openIssueStatuses } from "../../lib/issue-status";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { listed } from "../refs/agent-name-fixture";
 import { AgentRegistryPoller } from "../refs/agent-registry";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { ProjectPage } from "./ProjectPage";
 
 const VIEW_PREFERENCE = userPreferenceStorageKey("alice", "project.issue-view");

@@ -21,6 +21,7 @@ import { documentIssueQuery } from "../../api/issue-query";
 import { liveSocketFor } from "../../api/live-socket";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { useFocusAfterPress } from "../../components/press-focus";
 import { classifyIssueQueryParagraph, DocumentParagraphs } from "../doc/document-paragraphs";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -29,7 +30,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssueListReference } from "../refs/routes";
 import { StandaloneParagraphClassifier } from "../refs/standalone-paragraphs";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { IssueQueryTable } from "./IssueQueryTable";
 
 type Filters = NonNullable<Parameters<typeof api.get<"/api/v2/issues">>[2]>;

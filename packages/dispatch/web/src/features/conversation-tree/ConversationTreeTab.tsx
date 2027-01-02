@@ -20,15 +20,15 @@ import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
 import { focusLost } from "../../components/focus-place";
 import { KeptSelection } from "../../components/KeptSelection";
 import { PageError } from "../../components/PageError";
+import { takesText } from "../../hooks/keymap";
 import { useNearCards } from "../../lib/near-cards";
+import { whatScrollsAt } from "../../lib/readers-place";
 import { mayChangeAnswer } from "../ask-body/answer-change";
-import { whatScrollsAt } from "../doc/readers-place";
 import { askOptionForKey } from "../inbox/option-digits";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { REF_PICKER_TEXT_MAX, type RefPickerRow } from "../refs/ref-picker";
 import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
 import { TreeRowWordsHeld } from "../refs/tree-row-words";
-import { takesText } from "../shell/keymap";
 import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import { quoteBlocks } from "../threads/quote-reply";
 import {

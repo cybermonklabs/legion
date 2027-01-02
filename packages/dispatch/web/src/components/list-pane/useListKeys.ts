@@ -9,22 +9,22 @@ import { PANE_DOCUMENT_LOADING_SELECTOR } from "../../features/inbox/PaneDocumen
 import { PANE_READER_MOVE } from "../../features/inbox/pane-placement";
 import { COPY_REF_SELECTOR } from "../../features/refs/CopyRefButton";
 import {
+  defineSelectionKey,
+  quotableSelection,
+  quoteReplyKey,
+  quoteSelection,
+} from "../../features/threads/quote-reply";
+import {
   DIALOG_SCOPE,
   type KeyBinding,
   type KeymapScope,
   takesText,
   useKeymap,
   useKeymapScope,
-} from "../../features/shell/keymap";
-import { closestMatching } from "../../features/shell/roving";
-import {
-  defineSelectionKey,
-  quotableSelection,
-  quoteReplyKey,
-  quoteSelection,
-} from "../../features/threads/quote-reply";
+} from "../../hooks/keymap";
 import { useAddressNavigate } from "../../lib/page-address";
 import { readsThePage } from "../../lib/page-main";
+import { closestMatching } from "../../lib/roving";
 import type { PaneSelection } from "./pane-selection";
 import { INBOX_REPLY_BOX, type ReadingViewTarget } from "./ReadingView";
 import { rowPaneKeys } from "./row-pane-keys";

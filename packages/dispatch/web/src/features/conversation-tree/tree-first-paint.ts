@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useState } from "react";
 import { issueAsksQuery } from "../../api/queries";
 import { waitsForOwnPress } from "../../components/focus-place";
 import { READER_ACTS } from "../../components/reader-acts";
-import { movesTheReader, thePageMovedIt } from "../doc/readers-scroll";
+import { movesTheReader, thePageMovedIt } from "../../lib/readers-scroll";
 import type { ConversationNode } from "./conversation-wire";
 import { type ConversationTreeRead, useConversationTree } from "./useConversationTree";
 

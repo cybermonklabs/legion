@@ -25,7 +25,9 @@ import {
   whoAmIQuery,
 } from "../../../api/queries";
 import { refreshQueries } from "../../../api/query-refresh";
+import { KeymapProvider } from "../../../components/KeymapProvider";
 import { abortOnReaderAct } from "../../../components/reader-acts";
+import { useKeymapScope } from "../../../hooks/keymap";
 import { focusPageMain } from "../../../lib/page-main";
 import { pageFocusedRow } from "../../../theme/classes";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
@@ -33,8 +35,6 @@ import { MarginProvider } from "../../margin/margin-context";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import type { IssueRoute } from "../../refs/page-routes";
 import { type PublishedReferences, ReferenceNamesProvider } from "../../refs/reference-names";
-import { KeymapProvider } from "../../shell/KeymapProvider";
-import { useKeymapScope } from "../../shell/keymap";
 import { stepRecord } from "../../steps/step-record-fixture";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { conversationPath } from "../decisions-filter/decisions-parts";
