@@ -2905,8 +2905,12 @@ The six share one module, which pins their dependency versions, and one image; t
   An item records every commit that is stored for its pull request when it is made, whichever write makes it, and each later write adds its own commit.
   Until there is an item, the triggers record a commit that a write replaces or deletes.
   The items and their commits stay after the live head is deleted.
-  So neither can stand in the nearest table: a row of `pull_request_heads` goes with the live head, and `pull_request_former_heads` holds only the commits that pushes of the present open lifetime replaced.
-  `pull_request_item_heads` is to replace `pull_request_former_heads`, whose commits it holds too.
+  So neither can stand in `pull_request_heads`, whose row goes with the live head.
+  `pull_request_item_heads` also says which commits a push of the present open lifetime replaced, and when (`left_at`, `left_event_at`).
+  A close or a new opening empties both, and a merge keeps them.
+  A commit can have several rows there, one for each branch and repository name that it was seen with, and each says the same times.
+  Only an older build reads and writes `pull_request_former_heads`, and triggers keep the two equal until that table goes.
+  Three triggers on that table still mark what a replaced commit owes (`check_scope_owe_former_head`, `check_scope_owe_former_head_update`, `check_states_owe_former_head`), so they move to `pull_request_item_heads` before it goes.
 
 - A pull request whose words were all read once keeps its last decision after a push or an edit until the new words are read, and its item names the commit that is owed (`own_words_owed_head`).
   The keys of its delivery row claim it too, but don't prove that every word was read.

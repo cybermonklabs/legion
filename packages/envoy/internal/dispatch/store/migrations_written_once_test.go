@@ -120,6 +120,9 @@ var writtenAgain = map[string]string{
 
 // writtenAgainBy names a file that writes many of them again, with the one reason for all.
 var writtenAgainBy = map[string]string{
+	"20270102081212_pull_request_commits_left_switch.up.sql":   "the first forms read or write the replaced commits in pull_request_former_heads, which the triggers of this file keep equal to pull_request_item_heads, and no row keeps anything else of them",
+	"20270102081213_ci_repair_needs_reads_item_commits.up.sql": "a view holds no row, so nothing keeps what the first one answered",
+
 	"20261229191607_event_delivery_insert_schedule.up.sql":  "both keep the same rows of an event's delivery, and the later one only skips the reads that an insert does not need",
 	"20270101084000_search_records_policies.up.sql":         "the first form hides from an agent a search that it made for its person, and no row keeps what a policy answered",
 	"20261231231143_primary_key_stamp_read.up.sql":          "each stamp gives the keys that its first form gave, and only reads a parent by its id",

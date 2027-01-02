@@ -2,13 +2,12 @@ package delivery
 
 import (
 	"context"
-	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 )
 
-func TestOnlyAChangedFormerHeadMarksItsPullRequest(t *testing.T) {
+func TestAReplacedCommitMarksNoClaims(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	const number = 3401
@@ -16,17 +15,15 @@ func TestOnlyAChangedFormerHeadMarksItsPullRequest(t *testing.T) {
 	if err := UpsertPullRequestHead(ctx, pool, nil, attributedHeadRow(number, &issue, sourceTitleBody)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', $1, 'former')`, number); err != nil {
+	if _, err := pool.Exec(ctx, `select pull_request_commit_left('acme/widgets', $1, 'former', null, now())`, number); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		name, write string
-		want        []string
-	}{
-		{"a stamp of its keys", `update pull_request_former_heads set target_project_keys = target_project_keys where number = $1`, nil},
-		{"a later event", `update pull_request_former_heads set event_at = now() where number = $1`, nil},
-		{"another commit", `update pull_request_former_heads set head_sha = 'changed' where number = $1`, []string{"changed"}},
-		{"another former head", `insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', $1, 'second')`, []string{"second"}},
+	for _, tc := range []struct{ name, write string }{
+		{"a later event", `select pull_request_commit_left('acme/widgets', $1, 'former', now(), now())`},
+		{"another replaced commit", `select pull_request_commit_left('acme/widgets', $1, 'second', now(), now())`},
+		{"a commit that is no replaced one any more", `update pull_request_item_heads set left_at = null, left_event_at = null where number = $1`},
+		{"a later event from the older build", `update pull_request_former_heads set event_at = now() where number = $1`},
+		{"another replaced commit from the older build", `insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', $1, 'second')`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tx, err := pool.Begin(ctx)
@@ -48,8 +45,8 @@ func TestOnlyAChangedFormerHeadMarksItsPullRequest(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(marked, tc.want) {
-				t.Errorf("the write marks the heads %q, want %q", marked, tc.want)
+			if len(marked) != 0 {
+				t.Errorf("the write marks the heads %q, want none", marked)
 			}
 		})
 	}

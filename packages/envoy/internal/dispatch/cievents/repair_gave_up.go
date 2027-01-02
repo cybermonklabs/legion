@@ -20,7 +20,9 @@ func oweHead(ctx context.Context, pool *store.Pool, repo, sha string) error {
 	_, err := pool.Exec(ctx, `select check_states_owe_pull_request(p.repo, p.number) from (
 			select h.repo, h.number from pull_request_heads h where lower(h.repo) = lower($1) and h.head_sha = $2
 			union
-			select f.repo, f.number from pull_request_former_heads f where lower(f.repo) = lower($1) and f.head_sha = $2
+			select h.repo, h.number from pull_request_item_heads i
+				join pull_request_heads h on lower(h.repo) = i.repo and h.number = i.number
+				where i.left_at is not null and i.repo = lower($1) and i.head_sha = lower($2)
 		) p`, repo, sha)
 	if err != nil {
 		return fmt.Errorf("cievents: owe the check states at %s %s: %w", repo, sha, err)

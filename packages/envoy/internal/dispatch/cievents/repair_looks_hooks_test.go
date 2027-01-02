@@ -222,8 +222,8 @@ func (h *history) pullRequest() {
 	case 1:
 		h.exec(`update pull_request_heads set state = 'merged', merged_at = now() where repo = $1 and number = $2`, testRepo, number)
 	default:
-		h.exec(`insert into pull_request_former_heads (repo, number, head_sha) select repo, number, head_sha from pull_request_heads
-			where repo = $1 and number = $2 and head_sha <> $3 on conflict do nothing`, testRepo, number, sha)
+		h.exec(`select pull_request_commit_left(repo, number, head_sha, null, now()) from pull_request_heads
+			where repo = $1 and number = $2 and head_sha <> $3`, testRepo, number, sha)
 		h.exec(`insert into pull_request_heads (repo, number, head_sha, state) values ($1, $2, $3, 'open')
 			on conflict (repo, number) do update set head_sha = excluded.head_sha, state = 'open', merged_at = null`, testRepo, number, sha)
 	}

@@ -58,8 +58,9 @@ const backfillAllHeads = `select repo, head_sha, turn = 1 from (
 			from pull_request_heads h left join issues i on i.key = h.issue_key
 			where h.state = 'merged' and coalesce(h.merged_at, h.event_at) >= $1
 		union all
-		select f.repo, f.head_sha, 4, f.event_at from pull_request_former_heads f
-			join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
+		select distinct h.repo, i.head_sha, 4, i.left_event_at from pull_request_item_heads i
+			join pull_request_heads h on lower(h.repo) = i.repo and h.number = i.number and h.state = 'open'
+			where i.left_at is not null
 	) heads order by turn, at desc nulls last, repo, head_sha`
 
 const backfillOpenHeads = `select repo, head_sha, true from pull_request_heads where state = 'open' order by 1, 2`
