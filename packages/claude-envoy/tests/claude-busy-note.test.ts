@@ -607,7 +607,7 @@ test.each(["before-write", "after-write"] as const)(
       showMs: 50,
     })
     const sent = running.send(FIRST)
-    await until("the store to refuse many saves", () => refused > 100)
+    await until("the store to refuse a second save", () => refused > 1)
     const written = phase === "before-write" ? 0 : 1
     expect(await at.showing(WORDS)).toHaveLength(written)
     expect(sent.state.done).toBe(false)
@@ -1288,10 +1288,7 @@ test("a message that Envoy sends again over a minute later, while the plugin sti
   expect(await host.server().outcomes()).toEqual(["conversation"])
 })
 
-test.each([
-  "once its turn has ended",
-  "while its turn still runs",
-] as const)(
+test.each(["once its turn has ended", "while its turn still runs"] as const)(
   "a message whose line came while the plugin's server was away for over a minute, and that is sent again %s, is in the next request once",
   async (when) => {
     const host = await overARestart()

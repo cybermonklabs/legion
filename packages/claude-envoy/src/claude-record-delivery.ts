@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
-import { type DeliveryReplyArgs, type DispatchDelivery } from "@legion/envoy-client/delivery"
+import type { DeliveryReplyArgs, DispatchDelivery } from "@legion/envoy-client/delivery"
 import type { DispatchClientOptions } from "@legion/envoy-client/dispatch-http"
 import { envoyNoticeText } from "@legion/envoy-client/envoy-notice"
 import { messageFor } from "@legion/envoy-client/errors"
@@ -48,10 +48,11 @@ import {
   type Unavailable,
 } from "@legion/envoy-client/host/records"
 import { movedDebt } from "@legion/envoy-client/host/records-native"
+import type { RecordsOutage } from "@legion/envoy-client/host/records-outage"
 import { readInboundCard } from "@legion/envoy-client/inbound-card"
 import { settledWithin } from "@legion/envoy-client/settled-within"
 import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn"
-import { type ModEvent } from "../hooks/mod-protocol"
+import type { ModEvent } from "../hooks/mod-protocol"
 import { rememberBoundedEntry } from "./bounded-set"
 import { awaitsRow } from "./claude-host-records"
 import { passedOver } from "./held-elsewhere"
@@ -104,6 +105,7 @@ export interface ClaudeRecordRuntimeOptions extends Omit<StoreHoldOptions, "awai
   readonly opened?: RecordView
   readonly knowsTakes?: boolean
   readonly held?: HeldMessages
+  readonly waits?: RecordsOutage["waits"]
 }
 
 export interface ClaudeRecordRuntime {
@@ -112,6 +114,7 @@ export interface ClaudeRecordRuntime {
   readonly now: () => number
   readonly hold: StoreHold
   readonly held: HeldMessages | undefined
+  readonly waits: RecordsOutage["waits"] | undefined
   read(): Promise<RecordView>
   append(records: readonly HostRecord[]): Promise<DurableReceipt>
   appendIf(records: readonly HostRecord[], may: MayWrite): Promise<boolean>
@@ -394,6 +397,7 @@ export function createClaudeRecordRuntime(
     now,
     hold,
     held: options.held,
+    waits: options.waits,
     read,
     append,
     appendIf,

@@ -6,7 +6,7 @@ import type { FollowTool, SubscribeAnswer, UnsubscribeAnswer } from "../src/host
 const TOPIC = "notifications.team.deploys";
 const WIDE = `${TOPIC}.>`;
 const OTHER = "notifications.team.reviews";
-const ROLE = "release-captain";
+const ROLE = "reviewer";
 const ROLE_TOPIC = `${ROLE_TOPIC_PREFIX}${ROLE}`;
 
 export const FOLLOWED_BEFORE_THE_STOP = TOPIC;
@@ -133,7 +133,9 @@ export function followAnswersConformance(
         const host = await hosts[state]();
         try {
           if (role !== undefined) {
-            expect(await host.call("envoy_role_set", { role })).toHaveProperty("answer");
+            expect(await host.call("envoy_role_set", { role })).toEqual({
+              answer: expect.anything(),
+            });
           }
           for (const step of steps({ inbox: legacyAgentSubject(host.session) })) {
             const { tool, topics, end } = step;

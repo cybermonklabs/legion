@@ -26,7 +26,7 @@ export function openClaudeSessionWay({
   recordOf,
   ...setup
 }: ClaudeSessionWaySetup): ClaudeSessionWay {
-  const { binding, held, hold, records } = runtime
+  const { binding, held, hold, records, waits } = runtime
   const { sessionId } = binding
   const transport = openSessionTransport({
     ...setup,
@@ -39,6 +39,7 @@ export function openClaudeSessionWay({
       binding,
       records,
       hold,
+      waits,
       held: held && { reporter: held, rowsInRecords: false },
       startsFirst: setup.replaces !== undefined || (await runtime.isFirstStart()),
       recordOf,

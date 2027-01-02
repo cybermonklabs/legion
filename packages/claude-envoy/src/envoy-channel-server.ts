@@ -35,7 +35,7 @@ import {
 import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
-import { LoggableError, messageFor } from "@legion/envoy-client/errors"
+import { type LoggableError, messageFor } from "@legion/envoy-client/errors"
 import {
   FOLLOW_NOT_SAVED,
   type FollowTool,
@@ -346,9 +346,7 @@ interface ChannelNotificationOf<Block> {
 
 export type ChannelNotification = ChannelNotificationOf<ModContentBlock>
 
-export function terminalNotifier(
-  claude: Pick<ModSession, "show" | "showStatus">,
-): ChannelNotifier {
+export function terminalNotifier(claude: Pick<ModSession, "show" | "showStatus">): ChannelNotifier {
   return {
     notification: async ({
       content,
@@ -376,9 +374,7 @@ export function terminalNotifier(
   }
 }
 
-export function claudeNotifier(
-  claude: Pick<ModSession, "show" | "showStatus">,
-): ChannelNotifier {
+export function claudeNotifier(claude: Pick<ModSession, "show" | "showStatus">): ChannelNotifier {
   return { ...terminalNotifier(claude), note: (content) => claude.showStatus(content) }
 }
 
@@ -399,9 +395,7 @@ export type ChannelNotificationOutcome =
   | { readonly outcome: "repeat-pending"; readonly reason: string; readonly inputUuid: string }
 
 interface ChannelNotifierOf<Notification> {
-  notification(
-    notification: Notification,
-  ): Promise<ChannelNotificationOutcome> | Promise<void>
+  notification(notification: Notification): Promise<ChannelNotificationOutcome> | Promise<void>
   card?(notification: Notification): Promise<ChannelNotificationOutcome | undefined>
   note?(content: string): Promise<void> | undefined
 }
@@ -653,10 +647,7 @@ const UNREAD_TRANSCRIPT_RETRY_MS = 1_000
 const isNotSent = (error: unknown): boolean =>
   error instanceof StartupDeferral || error instanceof ModRequestNotSentError
 
-async function untilShown(
-  show: () => Promise<unknown>,
-  stopping: () => boolean,
-): Promise<void> {
+async function untilShown(show: () => Promise<unknown>, stopping: () => boolean): Promise<void> {
   while (!stopping()) {
     try {
       await show()
@@ -787,10 +778,7 @@ interface ChannelSessionLater {
   register: () => Promise<void>
   openSession: () => Promise<void>
   replaced: (reason: string) => void
-  removalFollows: Pick<
-    NativeRemovalHost,
-    "turns" | "isFollowed" | "isFollowedAfter" | "inTurn"
-  > & {
+  removalFollows: Pick<NativeRemovalHost, "turns" | "isFollowed" | "isFollowedAfter" | "inTurn"> & {
     readonly drop: (topics: readonly string[]) => void
   }
 }
@@ -1435,6 +1423,7 @@ function installRecordRestore(
         outage.answered()
         if (vars.recorded === active && vars.isForkUnsaved) openSavedFork()
       },
+      waits: outage.waits,
       tell: (notice, named) => tellAnswer(notice, sessionId, named),
     })
     let view = opened.view
@@ -1618,8 +1607,7 @@ function installRoleRecord(
     const from = vars.roleTransferFrom ?? identity.id
     return sameRole(role, leftRole) || (from !== identity.id && sameRole(role, vars.heldRole))
   }
-  const isToldByTransport = (role: string): boolean =>
-    later.native.stands() && !awaitsRole(role)
+  const isToldByTransport = (role: string): boolean => later.native.stands() && !awaitsRole(role)
 
   const endRoleWait = async (): Promise<void> => {
     const role = leftRole
@@ -2680,7 +2668,8 @@ export async function startChannelSession<Host extends object = never>(
           sameSession()
           await register()
           sameSession()
-          if (vars.shuttingDown) throw new Error("this session is stopping, so it registers nothing")
+          if (vars.shuttingDown)
+            throw new Error("this session is stopping, so it registers nothing")
           if (!later.native.stands()) throw withoutPath()
         } catch (failure) {
           error = messageFor(failure)
@@ -3237,11 +3226,7 @@ export async function runEnvoyChannelServer(nativePath: NativeBuild): Promise<vo
     ...nativePath,
     servers,
     ...nativeDial({
-      name: channelConnectionName(
-        `claude-envoy-channel-${identity.id}`,
-        bundlePath,
-        packageName,
-      ),
+      name: channelConnectionName(`claude-envoy-channel-${identity.id}`, bundlePath, packageName),
       warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
       useStream(next) {
         connection = next

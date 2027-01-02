@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { pathGrant } from "@legion/envoy-client/test/native-modules"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 
@@ -36,13 +37,7 @@ export function startNativeTokenBroker(directory: string): NativeTokenBroker {
       const session = new URLSearchParams(await request.text()).get("session")
       const token = fixtureSecret("access")
       minted.push({ token, jkt: jwk === undefined ? "" : thumbprint(jwk), session })
-      return Response.json({
-        access_token: token,
-        issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
-        token_type: "DPoP",
-        expires_in: 900,
-        envoy_path: "native",
-      })
+      return Response.json(pathGrant(token, { envoy_path: "native" }))
     },
   })
   const tokenFile = join(directory, "pod-token")
