@@ -11,7 +11,7 @@
 
 **Proven by:** the store tests of the migrations, and a run of an older and a newer Dispatch on one database, both under "Verification".
 
-**Not proven:** the store tests ran before the last merge of `main`, which brought new Dispatch migrations of `main`; they have not run with those. This change also does not show that the daemon's own database is free of the step: the daemon keeps its filters, and its rows leave in a pull request of their own (plan task `daemon-step`).
+**Not proven:** the head below differs from the last tested commit, `06531145`, by a merge of `main` at `7d3247d7`; of the suites below, none has run again after that merge. This change also does not show that the daemon's own database is free of the step: the daemon keeps its filters, and its rows leave in a pull request of their own (plan task `daemon-step`).
 
 ## What stays, and why
 
@@ -33,11 +33,13 @@ Three marks go with their lines in `root-deletes.txt`: `check-narrowings`, `cont
 
 Each run names its commit. After `5065e48e`, this change lost the daemon's part, and `20270101052003` got its stop. Of the migrations, only the comment of `20270101052005` changed besides. The five migrations are the same at `0d9e3904` and at the head below.
 
+- **The store tests, and those of `cmd/dispatch`, `inbox` and `asof`,** at `06531145`, Job `legion-rt-h52b5`: 251 of 252 targets pass, among them all 61 of the store. This run has the migrations that `main` had at `d9b6809d`. One test fails: `TestShutdownAtADeploymentsGraceWaitsForAWriteReleasedAfterTheExitDeadline`, with "no lock statement of the held write was read". It was red on `main` since #22056, and #22318, which the head below holds, repaired it.
+
 - **Store tests,** at `0d9e3904`, Job `legion-rt-j5pkv`: 90 of 90 targets pass. They are all parts of `store_test`, the smaller store parts, `refs`, `reviewer`, `workflowstore`, `asof`, `issuetree` and `inbox`, the two checks of migration files, `gazelle_test`, `changelog_fragments_test`, the daemon's API tests and `migration-rollback-check_test`.
 - **Part of the API tests,** at `0d9e3904`, Job `legion-rt-n8mk7`: all 74 targets of `documents`, `plain`, `artifacts`, `sight`, `requests`, `graph` and `access` under `api/tests` pass.
 - **The other API tests and those of `cmd/dispatch`,** at `f4ae16b6`, Job `legion-rt-ptcb9`, with `changelog_fragments_test` and the daemon's `api_test`: 262 of 264 targets pass. Two tests fail:
   - `TestASyncThatADeposedDaemonStartedAnswersNoOtherCaller`, in `legion_test`, with "the refused run changed table architecture_sources". It fails the same way on `main` since #15120. #22215 repairs it.
-  - `TestAgreementsOfTwoBuildsStandBesideEachOther`, in `dispatch_twobuild_previous_test`. All its checks passed, but it took 66.7 seconds and its limit is 60. It came to `main` with #20481.
+  - `TestAgreementsOfTwoBuildsStandBesideEachOther`, in `dispatch_twobuild_previous_test`. All its checks passed, but it took 66.7 seconds and its limit is 60. It came to `main` with #20481. This change does not slow it: with the target alone, the slowest part took 56.9 seconds on `main` at `25088415` (Job `legion-rt-cbkf6`) and 51.9 seconds at `f4ae16b6` (Job `legion-rt-hhvt8`), and both runs pass.
 - **The web app's `issue-tree.test.ts` and `useIssueTree.test.tsx`,** at `0d9e3904`, Job `legion-rt-k4n7w`: 120 of 120 tests pass.
 
 - **Two builds on one database,** at `dfbbfdfd`. Both older builds drop the step from a write, so the test puts it into the database by SQL. The new build's `migrate` runs while the older build serves, then both serve.
@@ -52,4 +54,4 @@ Each run names its commit. After `5065e48e`, this change lost the daemon's part,
   - `TestSeedThatFailsInItsVectorsLeavesThePerRowCopyEnabled` ran out of the time of its part. Alone at `bc70c5a6` it passes in 8 seconds.
 - **CI** does not run most parts of the split suites on a push, so its result does not show the suites above.
 
-Checks: `dispatch results --issue INFRA-10507`, f4ae16b636704341f896794835b859e792ee59fd
+Checks: `dispatch results --issue INFRA-10507`, 84b6fc4112afe8742fc174e6369f217b77972009
