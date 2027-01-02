@@ -40,16 +40,16 @@
       "maximum": 5,
       "minimum": 1,
       "type": [
-        "null",
-        "integer"
+        "integer",
+        "null"
       ]
     },
     "rating_reason": {
       "maxLength": 2000,
       "minLength": 1,
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "reason": {
@@ -83,6 +83,9 @@
     },
     "verdict": {
       "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [

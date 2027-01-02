@@ -3,8 +3,8 @@
   "properties": {
     "artifact_id": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "attempts": {
@@ -52,9 +52,12 @@
     },
     "version": {
       "type": [
-        "null",
-        "integer"
+        "integer",
+        "null"
       ]
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [

@@ -40,6 +40,12 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 		AlsoStatements: []*regexp.Regexp{apitest.StatementOf(`\bfrom\s+workflow_run_launches\s+where\s+issue_key\s*=\s*\$1\b`)},
 		ProvenSession:  true,
 	},
+	apitest.InternalLaunchReadRow: {
+		Target:         "/api/internal/issues/$liveLaunchIssue/runs/$liveLaunchRun/launches/1?task=" + apitest.ReadProbeTask,
+		Statement:      apitest.TaskSlotReadStatement,
+		AlsoStatements: []*regexp.Regexp{apitest.StatementOf(`\bfrom\s+workflow_run_launches\s+where\s+issue_key\s*=\s*\$1\b`)},
+		ProvenSession:  true,
+	},
 	apitest.RunReportReadRow: {
 		Target:           "/api/v2/issues/$workflowIssue/runs/$workflowRun/report",
 		StepReportTarget: "/api/v2/issues/$reportIssue/runs/$reportRun/report",
