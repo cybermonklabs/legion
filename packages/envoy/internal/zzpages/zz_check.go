@@ -31,6 +31,8 @@ type streamDetail struct {
 	} `json:"cluster"`
 }
 
+const busyPart = 10
+
 func check(o options) error {
 	s, err := o.load()
 	if err != nil {
@@ -91,7 +93,7 @@ func check(o options) error {
 			}
 			var places []float64
 			for _, subject := range subjects {
-				if kind == "busy" && random.IntN(40) != 0 {
+				if kind == "busy" && random.IntN(busyPart) != 0 {
 					continue
 				}
 				c, err := store.Read(ctx, subject)
@@ -106,11 +108,11 @@ func check(o options) error {
 			firsts = append(firsts, places[0])
 			at := len(places) - 1
 			if kind == "busy" {
-				at = min(at, pageCopies/40)
+				at = min(at, pageCopies/busyPart)
 			}
 			hundredths = append(hundredths, places[at])
 		}
-		fmt.Printf("check: %s roles: 40 of %d looked at, %d copies read back; copies for each role %.0f to %.0f; the first copy lies at %.2f to %.2f of the stream, the hundredth near %.2f to %.2f\n",
+		fmt.Printf("check: %s roles: 40 reads of one of %d, %d copies read back; copies for each role %.0f to %.0f; the oldest copy that was read lies at %.3f to %.3f of the stream, the last one of the first page near %.3f to %.3f\n",
 			kind, len(roles), read, slices.Min(counts), slices.Max(counts), slices.Min(firsts), slices.Max(firsts), slices.Min(hundredths), slices.Max(hundredths))
 	}
 	log.Print("check: the store holds the seed")
