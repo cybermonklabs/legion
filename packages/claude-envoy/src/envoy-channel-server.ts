@@ -80,7 +80,6 @@ import { heldMessagesOfSessions } from "@legion/envoy-client/host/held-messages"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { type NativeBuild, nativeWayServers } from "@legion/envoy-client/host/native-build"
 import { createRelayLosses, type RelayLosses } from "@legion/envoy-client/host/path-loss"
-import { systemClock } from "@legion/envoy-client/native/clock"
 import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
 import type { Binding, HostRead, RecordView } from "@legion/envoy-client/host/records"
 import { wasNative } from "@legion/envoy-client/host/records-native"
@@ -123,6 +122,7 @@ import {
 import type { RelayOutage } from "@legion/envoy-client/listener-relay"
 import { lostAnswerNotice } from "@legion/envoy-client/lost-answer"
 import { machineID, machineLabel } from "@legion/envoy-client/machine"
+import { systemClock } from "@legion/envoy-client/native/clock"
 import {
   type RegistrationLane,
   type RegistrationSend,
@@ -351,7 +351,6 @@ import {
 import { nativeDial } from "./native-dial"
 import { NO_CONNECTION } from "./native-stream"
 import { acceptRefused, replyWarning } from "./recorded-user-turns"
-import type { MailHarness, MailHarnessHost } from "./session-mail-harness"
 import {
   type ReplayStateFile,
   type ReplayStateWriter,
@@ -383,6 +382,7 @@ import {
   writeLeftRoles,
   writePersistedRole,
 } from "./session-identity"
+import type { MailHarness, MailHarnessHost } from "./session-mail-harness"
 import {
   pruneStaleSessionNotices,
   pruneStaleSessionTitles,
@@ -4521,7 +4521,9 @@ function installRecordRestore(
         harness: relayLosses.harness(mailHarnessHost(options, active, () => undefined, host)),
         clock: systemClock,
         view: active.read,
-        save: (answer) => active.append([active.record("native-session", answer)]),
+        save: async (answer) => {
+          await active.append([active.record("native-session", answer)])
+        },
         log: (line) => sessionStderr(`${line}\n`),
       })
     }

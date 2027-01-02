@@ -21,7 +21,7 @@ function open(losses: RelayLosses, world: World, opening: Partial<Opening> = {})
 }
 
 async function stateOf(world: World) {
-  await world.settle();
+  await world.pass(0);
   const { notices, pathAnswer } = (await world.view()).native;
   return { place: pathAnswer?.place, owed: notices.size, read: world.read.length };
 }
@@ -73,8 +73,6 @@ test("a record that refuses the number is reported", async () => {
   open(losses, world, { save: () => Promise.reject(new Error("it is only read")) });
   losses.onPath(SESSION, "relay", 0);
   await world.settle();
-  expect(world.logged).toEqual([
-    "envoy: the sign-in's number was not saved: it is only read",
-  ]);
+  expect(world.logged).toEqual(["envoy: the sign-in's number was not saved: it is only read"]);
   losses.close();
 });

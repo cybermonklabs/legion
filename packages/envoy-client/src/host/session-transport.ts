@@ -397,9 +397,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     },
     failed: (error) => warn("the sign-in's number was not saved", error),
   });
-  const onPath: OnPath = (session, path, place) => {
-    if (session === sessionId) savePathAnswer(path, place);
-  };
+  const onPath: OnPath = (_session, path, place) => savePathAnswer(path, place);
   const refuseAfterLeaving = (): void => {
     if (hasLeft) throw new LoggableError("another session has taken the place of this one");
   };
