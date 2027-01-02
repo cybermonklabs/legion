@@ -29,7 +29,7 @@ import {
 } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
-import { useStepsCatchUp } from "./steps-catch-up";
+import { type StepsCatchUpStart, useStepsCatchUp } from "./steps-catch-up";
 import type { PlannedStep, ShownState, StepCommits, StepRow, StepTaskRows } from "./steps-model";
 
 const COLUMNS = [
@@ -369,9 +369,13 @@ function RunsTable({
   );
 }
 
-export function useStepRecords(issueKey: string, active: boolean): UseQueryResult<IssueSteps> {
+export function useStepRecords(
+  issueKey: string,
+  active: boolean,
+  onStart: StepsCatchUpStart = "catch-up"
+): UseQueryResult<IssueSteps> {
   const query = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
-  useStepsCatchUp(issueKey, active, "catch-up");
+  useStepsCatchUp(issueKey, active, onStart);
   return query;
 }
 

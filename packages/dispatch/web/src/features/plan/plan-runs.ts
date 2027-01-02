@@ -1,6 +1,6 @@
 import type { Artifact, IssueSteps, StepRecord } from "@legion/contracts";
 import { newestTimeFirst } from "../../lib/timestamps";
-import { type StepTaskRows, stepTaskRows } from "../steps/steps-model";
+import { claimTasksOf, type StepTaskRows, stepTaskRows } from "../steps/steps-model";
 
 type ReadTask = Parameters<typeof stepTaskRows>[0];
 
@@ -14,10 +14,10 @@ export function planRuns(
   otherTasks: readonly StepTaskRows[];
 } {
   const cardRuns = new Map<string, StepTaskRows>();
-  const claimTasks: StepTaskRows[] = [];
   const otherTasks: StepTaskRows[] = [];
   const version = artifact?.versions?.at(-1)?.number;
   const conversations = new Set(steps?.conversation_sessions ?? []);
+  const claimTasks = claimTasksOf(steps).map((task) => stepTaskRows(task, conversations));
   const withVersions = (task: ReadTask): StepTaskRows => {
     const planVersions = new Map<string, string>();
     for (const run of task.steps ?? []) {
@@ -32,10 +32,7 @@ export function planRuns(
   };
 
   for (const task of steps?.tasks ?? []) {
-    if (task.claim_plan != null) {
-      claimTasks.push(stepTaskRows(task, conversations));
-      continue;
-    }
+    if (task.claim_plan != null) continue;
     if (artifact === undefined || !taskIds.has(task.task)) {
       otherTasks.push(withVersions(task));
       continue;

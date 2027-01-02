@@ -128,6 +128,10 @@ export function stepTasks(steps: IssueSteps): StepTaskRows[] {
   return (steps.tasks ?? []).map((task) => stepTaskRows(task, conversations));
 }
 
+export function claimTasksOf(steps: IssueSteps | undefined): readonly ReadTask[] {
+  return steps?.claim_tasks ?? (steps?.tasks ?? []).filter((task) => task.claim_plan != null);
+}
+
 export function stepVariant(steps: IssueSteps): string | null {
   const records = (steps.tasks ?? []).flatMap((task) => task.steps ?? []);
   const newest = Math.max(...records.map((record) => record.generation));

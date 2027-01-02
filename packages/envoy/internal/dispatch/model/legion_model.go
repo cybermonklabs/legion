@@ -210,6 +210,7 @@ type PlannedStep struct {
 type IssueSteps struct {
 	Issue                string     `json:"issue"`
 	Tasks                []StepTask `json:"tasks"`
+	ClaimTasks           []StepTask `json:"claim_tasks,omitempty" nullable:"false" description:"The current ordinary claim plan, in outline order, on issues without a Legion plan."`
 	ConversationSessions []string   `json:"conversation_sessions,omitempty" description:"Recorded run and handoff session IDs whose agent conversation the reader can open."`
 }
 

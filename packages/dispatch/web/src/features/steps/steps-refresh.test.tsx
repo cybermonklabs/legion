@@ -132,7 +132,7 @@ test("an event of the issue redraws the Steps tab's rows with what the records n
 test("an external claim plan write refreshes an open Plan tab", async () => {
   await onFakeClock(async () => {
     let answer = NO_STEPS;
-    const tab = renderLiveTab(() => answer);
+    const tab = renderLiveTab(() => answer, true, "/issues/CORE-1/plan");
     const changed: DispatchEvent = {
       ...released,
       actor: { id: "ordinary-holder", kind: "session" },
@@ -141,7 +141,8 @@ test("an external claim plan write refreshes an open Plan tab", async () => {
     };
     const claim = (version: number, name: string): IssueSteps => ({
       issue: "CORE-1",
-      tasks: [
+      tasks: [],
+      claim_tasks: [
         {
           claim_plan: { id: "d1143036-08ea-4c92-9882-94cc688fda8f", version },
           document: null,
@@ -154,7 +155,8 @@ test("an external claim plan write refreshes an open Plan tab", async () => {
     });
     try {
       await tick(301_000, 1_000);
-      expect(screen.getByRole("region", { name: "Other task runs empty state" })).toBeDefined();
+      expect(tab.listSteps).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("region", { name: "Claim plan" })).toBeNull();
 
       answer = claim(1, "reviewer");
       tab.deliver(changed);

@@ -307,7 +307,10 @@ func TestOrdinaryClaimPlanRevisionsAreVisibleButNeverSelected(t *testing.T) {
 			ClaimTasks []model.StepTask `json:"claim_tasks"`
 		}](t, apitest.WantStatus(t, "read the claim plan alongside the runs",
 			rig.Call(t, http.MethodGet, "/runs", person, nil), http.StatusOK))
-		for _, tasks := range [][]model.StepTask{v1.Tasks, v2.ClaimTasks} {
+		if len(v1.Tasks) != 0 {
+			t.Fatalf("claim plan entered the v1 workflow task roster: %+v", v1.Tasks)
+		}
+		for _, tasks := range [][]model.StepTask{v1.ClaimTasks, v2.ClaimTasks} {
 			if len(tasks) != 3 || tasks[0].Task != "design" || tasks[1].Task != "prepare" || tasks[2].Task != "join" {
 				t.Fatalf("reader changed the planned task order: %+v", tasks)
 			}
@@ -441,13 +444,16 @@ func TestClaimPlanDoesNotAdoptOrReorderEarlierRuns(t *testing.T) {
 		t.Errorf("past response held the current claim plan: %+v", past["claim_tasks"])
 	}
 	var planned, historical []string
-	for _, task := range apitest.ReadSteps(t, rig.Handler, rig.Issue.Key).Tasks {
+	v1 := apitest.ReadSteps(t, rig.Handler, rig.Issue.Key)
+	for _, task := range v1.ClaimTasks {
+		if task.ClaimPlan == nil || len(task.Steps) != 0 {
+			t.Errorf("claim task %s should carry its own outline and no earlier runs: %+v", task.Task, task)
+		}
+		planned = append(planned, task.Task)
+	}
+	for _, task := range v1.Tasks {
 		if task.ClaimPlan != nil {
-			if len(task.Steps) != 0 {
-				t.Errorf("claim task %s acquired earlier runs: %+v", task.Task, task.Steps)
-			}
-			planned = append(planned, task.Task)
-			continue
+			t.Errorf("claim plan entered the v1 workflow task roster: %+v", task)
 		}
 		if len(task.Steps) != 1 {
 			t.Fatalf("earlier task %s has %d runs, want 1", task.Task, len(task.Steps))

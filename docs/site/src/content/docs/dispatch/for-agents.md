@@ -235,7 +235,10 @@ Use a Dispatch server whose plan route supports `source: claim`.
 Your credential must prove the session that currently holds the issue's ordinary claim.
 No plan document or Legion grant is required.
 
-Choose a new UUID for the plan and save this body as `claim-plan.json`:
+First run `dispatch api --path "/api/v2/issues/$ISSUE/runs"` with `ISSUE` set to the issue key.
+If `claim_tasks` already has a plan, keep the `claim_plan.id` as `PLAN_ID` even if an earlier holder wrote it.
+Send its `claim_plan.version` as `previous_version`, the next `version`, and the full task list.
+If no plan exists, choose a new UUID for `PLAN_ID` and save the following body as `claim-plan.json`.
 
 ```json
 {
@@ -255,10 +258,8 @@ dispatch api --method PUT --path "/api/v2/issues/$ISSUE/plans/$PLAN_ID" --body-f
 dispatch steps --issue "$ISSUE"
 ```
 
-Replace `ISSUE` with the issue key and `PLAN_ID` with the plan's UUID.
+Save any revision as `claim-plan.json` and use the same commands.
 In the browser, open the issue's Plan tab and find **Claim plan**.
-To revise the plan, use the same UUID, set `previous_version` to the current version, and send the next `version` with the full task list.
-`dispatch api --path "/api/v2/issues/$ISSUE/runs"` reads the current UUID and version in the `claim_plan` field of each row in `claim_tasks`.
 Generation zero means there is no run; saving this plan does not start work, and Legion does not use it for execution if it later takes the issue.
 
 ## Reading delivery rank

@@ -11,6 +11,7 @@ import {
 import { standsFailed } from "../refs/reference-target";
 import { ClaimPlanOutline, noRunLine, plannedStepsName, taskNeedsLine } from "../steps/StepsTab";
 import {
+  claimTasksOf,
   type PlannedStep,
   type StepTaskRows,
   stepTaskRows,
@@ -36,18 +37,13 @@ export function HistoryTasks({
   const handoffsRetry = useRetryHandOff(() => heading.current);
   const variant = runs.data === undefined ? null : stepVariant(runs.data);
   const { claimTasks, groups } = useMemo(() => {
-    const claimTasks: StepTaskRows[] = [];
     const groups: StepTaskRows[] = [];
     const conversations = new Set(runs.data?.conversation_sessions ?? []);
+    const claimTasks = claimTasksOf(runs.data).map((task) => stepTaskRows(task, conversations));
     for (const read of runs.data?.tasks ?? []) {
+      if (read.claim_plan != null) continue;
       const task = stepTaskRows(read, conversations);
-      if (read.claim_plan != null) {
-        claimTasks.push(task);
-      } else if (
-        task.rows.length === 0 ||
-        task.planned.length > 0 ||
-        taskNeedsLine(task) !== null
-      ) {
+      if (task.rows.length === 0 || task.planned.length > 0 || taskNeedsLine(task) !== null) {
         groups.push(task);
       }
     }

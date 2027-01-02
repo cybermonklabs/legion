@@ -106,7 +106,7 @@ func PutClaimPlan(ctx context.Context, tx pgx.Tx, issue string, previous int, pl
 					return nil, err
 				}
 				if identity.ID != plan.ID {
-					return nil, refusal(ErrTaskStale, "the claim plan's id is %s", identity.ID)
+					return nil, refusal(ErrTaskStale, "keep the claim plan's id %s and send previous_version %d", identity.ID, identity.Version)
 				}
 				version = identity.Version
 			}

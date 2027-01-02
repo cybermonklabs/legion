@@ -238,9 +238,11 @@ function Tasks({
   markEmpty: boolean;
 }): ReactNode {
   const [runsRequested, setRunsRequested] = useState(legacy || addressed !== undefined);
+  const wantsRuns = runsRequested || legacy || addressed !== undefined;
   const query = useStepRecords(
     issueKey,
-    active && (runsRequested || legacy || addressed !== undefined || artifact === undefined)
+    active && (wantsRuns || artifact === undefined),
+    wantsRuns ? "catch-up" : "once-if-unread"
   );
   const receiveRuns = useCallback(() => setRunsRequested(true), []);
   const blocks = useQuery({

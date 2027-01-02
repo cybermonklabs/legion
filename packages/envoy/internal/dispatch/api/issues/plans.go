@@ -33,6 +33,14 @@ import (
 
 func (s *Server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
 	input := core.V2Body[core.PlanRecordInput](r)
+	if input.ClaimPlan() {
+		tx, _, allowed := s.beginClaimPlanWrite(w, r, input.Actor)
+		if !allowed {
+			return nil, false
+		}
+		_ = tx.Rollback(r.Context())
+		return stored, true
+	}
 	if input.PreviousVersion == nil {
 		return stored, true
 	}
@@ -90,71 +98,11 @@ func (s *Server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) putClaimPlan(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput) {
 	ctx, key := r.Context(), r.PathValue("key")
-	writer, err := s.RequestWriter(r, input.Actor)
-	if err != nil {
-		s.WriteAuthenticationError(w, r, err)
-		return
-	}
-	refused := func() error {
-		return core.Errorf(apicode.StepWriter, "only the proven session holding the issue's ordinary claim can write its claim plan")
-	}
-	if !writer.Actor.Proven || !core.CredentialProvesSession(writer.Actor) ||
-		writer.Credential == nil || writer.Credential.Session != writer.Actor.ID || writer.Credential.Delegated ||
-		writer.Credential.Holds(model.ScopeLegionStatus) || strings.HasPrefix(writer.Actor.ID, core.LegionDaemonSessionPrefix) {
-		s.WriteHandlerError(w, r, refused())
-		return
-	}
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return store.LockOwner(ctx, tx, store.IssueOwner(key))
-	})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
+	tx, actor, ok := s.beginClaimPlanWrite(w, r, input.Actor)
+	if !ok {
 		return
 	}
 	defer tx.Rollback(ctx)
-	if err := core.TaskSourceScope(ctx, tx, writer, key); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	var scan issuekit.ClaimScan
-	var closed bool
-	targets := append(scan.Targets(), &closed)
-	if err := tx.QueryRow(ctx, `select `+issuekit.IssueClaimColumns+`, i.closed_at is not null from issues i where i.key = $1`, key).Scan(targets...); err != nil {
-		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
-		return
-	}
-	claim, err := scan.Resolve(key)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if claim == nil || !claim.Actor.Proven || !claim.Actor.SameAs(writer.Actor) {
-		s.WriteHandlerError(w, r, refused())
-		return
-	}
-	if closed {
-		core.WriteError(w, r, apicode.IssueClosed, "issue is closed")
-		return
-	}
-	managed, err := core.LegionManagedStatus(ctx, tx, key)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	holder, err := core.ReadTaskPlanHolder(ctx, tx, key)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	selected, err := workflowstore.NewestPlan(ctx, tx, key)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if managed || holder.Recorded || selected != nil {
-		core.WriteError(w, r, apicode.StepWriter, "a claim plan cannot be written on an issue managed by Legion or with a recorded Legion plan")
-		return
-	}
 	if input.Generation == nil || *input.Generation != 0 || input.Version == nil || input.PreviousVersion == nil {
 		core.WriteError(w, r, apicode.PlanInput, "a claim plan needs generation 0, version, previous_version and tasks")
 		return
@@ -164,7 +112,7 @@ func (s *Server) putClaimPlan(w http.ResponseWriter, r *http.Request, input core
 		return
 	}
 	plan, err := workflowstore.PutClaimPlan(ctx, tx, key, *input.PreviousVersion,
-		workflowstore.ClaimPlan{ID: r.PathValue("id"), Version: *input.Version, Tasks: input.StoreTasks()}, writer.Actor, time.Now())
+		workflowstore.ClaimPlan{ID: r.PathValue("id"), Version: *input.Version, Tasks: input.StoreTasks()}, actor, time.Now())
 	switch {
 	case errors.Is(err, workflowstore.ErrPlanInput):
 		core.WriteError(w, r, apicode.PlanInput, err.Error())
@@ -176,7 +124,7 @@ func (s *Server) putClaimPlan(w http.ResponseWriter, r *http.Request, input core
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	changed, err := s.AppendEvent(ctx, tx, model.IssueClaimPlanChanged.New(model.Event{IssueKey: &key}, writer.Actor, struct{}{}))
+	changed, err := s.AppendEvent(ctx, tx, model.IssueClaimPlanChanged.New(model.Event{IssueKey: &key}, actor, struct{}{}))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

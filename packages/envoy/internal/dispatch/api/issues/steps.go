@@ -608,10 +608,7 @@ func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string, incl
 	if err != nil || !includeClaimPlan || len(facts.versions) != 0 {
 		return facts.steps, err
 	}
-	tasks, err := readClaimPlanStepTasks(ctx, q, key)
-	if len(tasks) != 0 {
-		facts.steps.Tasks = append(tasks, facts.steps.Tasks...)
-	}
+	facts.steps.ClaimTasks, err = readClaimPlanStepTasks(ctx, q, key)
 	return facts.steps, err
 }
 

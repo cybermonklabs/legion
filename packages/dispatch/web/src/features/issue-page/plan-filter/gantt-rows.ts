@@ -9,6 +9,7 @@ import { MINUTES_ATTRIBUTE_MAX } from "@legion/contracts/dispatch-api-limits";
 
 import { roleDocument } from "../../../api/issue-cache";
 import { compareTimestamps } from "../../../lib/timestamps";
+import { claimTasksOf } from "../../steps/steps-model";
 import { drawnLine, firstLineOf } from "../first-line";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
 import { nodeWords, type TreeNode } from "../issue-tree";
@@ -226,16 +227,10 @@ export function planTaskRows({ issue, blocks, steps, tasks }: PlanTaskReads): re
           },
         ]
   );
-  const claimRows = (steps?.tasks ?? []).flatMap((task): GanttRow[] =>
-    task.claim_plan == null
-      ? []
-      : [
-          {
-            dependsOn: (task.needs ?? []).map((need) => `claim/${need}`),
-            key: `claim/${task.task}`,
-            label: task.task,
-          },
-        ]
-  );
+  const claimRows = claimTasksOf(steps).map((task): GanttRow => ({
+    dependsOn: (task.needs ?? []).map((need) => `claim/${need}`),
+    key: `claim/${task.task}`,
+    label: task.task,
+  }));
   return [...rows, ...claimRows, ...legionRows];
 }

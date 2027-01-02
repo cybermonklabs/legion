@@ -110,6 +110,16 @@ func TestAChangeOfANodeWritesItsFieldsAndExactlyTheFactsItStates(t *testing.T) {
 	}
 }
 
+func TestClaimPlanGraphTypeCanBeWritten(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	target := NodeTarget{Type: TypeClaimPlan, ID: "CORE-1", Make: &NewNode{Project: "CORE", At: recordTime, By: recordMaker}}
+	_, _, err := changeNode(t, database, target, answering(NodeChange{Attributes: []byte(`{"issue":"CORE-1"}`)}))
+	if err != nil {
+		t.Fatalf("write a claim plan node: %v", err)
+	}
+}
+
 func TestAChangeOfANodeIsRefusedWhole(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

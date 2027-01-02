@@ -82,13 +82,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"For an issue outside Legion, its current ordinary claim holder can save a display-only plan with source claim, generation 0, " +
 			"previous_version 0 and version 1, under a new UUID. The proven holding session can replace it under the same id with " +
 			"the current previous_version and the next version. A stale version or different id is 409 RUN_REPORT_CONFLICT. " +
+			"A repeat with the same Idempotency-Key returns its kept answer while the calling session still holds the ordinary claim. " +
 			"Each task gives only id, ordered steps and local needs. An unknown field is 400 PLAN_INPUT naming the field. " +
 			"A missing, repeated or cyclic need is 400 PLAN_INPUT. Each accepted claim plan write appends one quiet " +
 			"issue.claim_plan_changed event on the issue with an empty payload. " +
 			"No plan document, task grant, run or attempt is created. A claim plan cannot write to an issue managed by Legion or with a Legion plan. " +
 			"Read its id and version in claim_tasks on GET /api/v2/issues/{key}/runs. Its tasks are never selected for execution, including after admission. " +
-			"While its Idempotency-Key is still held, a cancellation sent again under that key with other bytes is 422 KEY_REUSED, before Dispatch reads the plan version's " +
-			"receipt. Once the key has expired, such a write reaches the receipt, which compares the decoded body as above. " +
+			"While an Idempotency-Key is still held, sending a claim write or a Legion cancellation again under that key with other bytes is 422 KEY_REUSED. " +
+			"Once the key has expired, a Legion cancellation reaches its version receipt, which compares the decoded body as above. " +
 			"Answers 200 the plan as it stands after the write, artifact_id and version null for a default plan. " +
 			planSourceDefaultText + planInputText +
 			"A value that plan validation finds outside its form is 400 PLAN_INPUT naming the field. In a positional plan, this " +
@@ -103,10 +104,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		KeyedFor: func(r *http.Request) (core.KeyedRoute, bool) {
 			body := core.V2Body[core.PlanRecordInput](r)
-			if body.ClaimPlan() {
-				return core.KeyedRoute{Unkeyed: true, NeverKeyed: true}, true
-			}
-			return core.KeyedRoute{Unkeyed: true}, body.PreviousVersion != nil
+			return core.KeyedRoute{Unkeyed: true}, body.PreviousVersion != nil && !body.ClaimPlan()
 		},
 		AuthorizeStoredSuccess: (&Server{Server: s}).authorizeStoredPlanEdit,
 		IDs:                    &routing.IDRoute{Reason: "the UUID of a Legion plan or an ordinary claim holder's plan"},
