@@ -35,6 +35,7 @@ create function public.text_edition_words(edition public.text_editions) returns 
 language sql stable parallel safe
 return case edition.words_in
   when 'here' then edition.words
+  when 'event' then (select v.payload ->> 'body' from public.events v where v.id = edition.words_event)
   when 'item' then (select c.body from public.comments c where c.id = edition.comment_id and public.text_edition_sum(c.body) = edition.text_sha256)
   when 'next' then (select coalesce(later.words, (select c.body from public.comments c where c.id = edition.comment_id and public.text_edition_sum(c.body) = edition.text_sha256))
     from public.text_editions later
