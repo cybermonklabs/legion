@@ -637,6 +637,7 @@ async function seed(stack: Stack): Promise<void> {
     [key, "main"],
     [mergedOnlyKey, "merged_only"],
   ] as const) {
+    // The seed runs on the frozen baseline, which has no POST /api/v2/artifacts.
     await asSession("POST", issuePath(issue, "/artifacts"), {
       content: verificationOf(issue, role),
       name: "verification.md",

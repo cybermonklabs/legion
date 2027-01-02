@@ -1,8 +1,8 @@
 """A stand-in for the `/api/v2` reads of Dispatch, shared by the tests.
 
 A test gives it a table: each path beside the rows of its list, the members of its item, or the
-bytes of its file version. The table for the issue list names its project, as
-`/api/v2/issues?project=ALPHA`. The stand-in answers a target from that table by the rules the
+bytes of its file version. The table for a list that a key narrows names its issue or its project,
+as `/api/v2/issues?project=ALPHA`. The stand-in answers a target from that table by the rules the
 server keeps, so a caller that reads one page of a longer list, sends a key the route does not
 declare, leaves out the include a member needs, excludes a member it then uses, or asks a route of
 another version is seen to.
@@ -36,14 +36,13 @@ class _Route:
 _LIST = frozenset({"limit", "offset"})
 _ROUTES = (
     _Route("/api/v2/projects", keys=_LIST),
-    _Route("/api/v2/projects/{key}/artifacts", "PROJECT_NOT_FOUND", _LIST),
     _Route("/api/v2/issues", keys=_LIST | {"project", "continuation", "page_token"}, most=250),
     _Route("/api/v2/issues/{key}", "ISSUE_NOT_FOUND", frozenset({"include", "exclude"}), {"children": ("children",)},
            exclude={"artifacts": ("artifacts",)}),
-    _Route("/api/v2/issues/{key}/artifacts", "ISSUE_NOT_FOUND", _LIST),
     _Route("/api/v2/issues/{key}/comments", "ISSUE_NOT_FOUND", _LIST),
     _Route("/api/v2/issues/{key}/asks", "ISSUE_NOT_FOUND", _LIST),
     _Route("/api/v2/issues/{key}/messages", "ISSUE_NOT_FOUND", _LIST),
+    _Route("/api/v2/artifacts", "ISSUE_NOT_FOUND", frozenset({"issue", "project", "issue_specs", "limit", "page_token"})),
     _Route("/api/v2/artifacts/{id}", "ARTIFACT_NOT_FOUND", frozenset({"include"}),
            {"text": ("markdown", "version"), "blocks": ("blocks",)}),
     _Route("/api/v2/artifacts/{id}/versions", "ARTIFACT_NOT_FOUND", _LIST),
@@ -77,6 +76,13 @@ def _members(target, key):
             for member in value.split(",")}
 
 
+def held_at(target):
+    """The key under which a table holds what a GET of target answers."""
+    path, query, _ = _asked(target)
+    owner = next((name for name in ("issue", "project") if name in query), None)
+    return path if owner is None else f"{path}?{owner}={query[owner]}"
+
+
 def refusal(target):
     """The status and the body that refuse a GET of target whatever the server holds, else None."""
     path, query, route = _asked(target)
@@ -84,6 +90,8 @@ def refusal(target):
         return 404, problem(404, "NO_ROUTE")
     if not query.keys() <= route.keys:
         return 400, problem(400, "QUERY_KEY_UNKNOWN")
+    if path == "/api/v2/artifacts" and len(query.keys() & {"issue", "project"}) != 1:
+        return 400, problem(400, "INVALID_QUERY")
     if path == "/api/v2/search-results" and not query.get("project", "-").strip():
         return 400, problem(400, "INVALID_PROJECT")
     if any(not _members(target, key) <= declared.keys()
@@ -98,11 +106,12 @@ def serve(table, target):
     if refused is not None:
         return *refused, None
     path, query, route = _asked(target)
-    held = table.get(f"{path}?project={query['project']}" if "project" in query else path)
+    held = table.get(held_at(target))
     if held is None:
-        return 404, problem(404, route.missing), None
+        missing = "PROJECT_NOT_FOUND" if route.path == "/api/v2/artifacts" and "project" in query else route.missing
+        return 404, problem(404, missing), None
     if isinstance(held, list):
-        return _page(route, path, held, query)
+        return _page(route, target, held, query)
     if isinstance(held, bytes):
         return 200, held, None
     asked, excluded = _members(target, "include"), _members(target, "exclude")
@@ -111,10 +120,13 @@ def serve(table, target):
     return 200, {member: value for member, value in held.items() if member not in left_out}, None
 
 
-def _page(route, path, rows, query):
+def _page(route, target, rows, query):
+    path = route.path
     limit = int(query.get("limit", 50))
     if not 1 <= limit <= route.most:
         return 400, problem(400, "INVALID_LIMIT"), None
+    if path == "/api/v2/artifacts":
+        return _linked_page(held_at(target), rows, query, limit)
     kept = "page_token" in query or query.get("continuation") == "true"
     if kept and "offset" in query:
         return 400, problem(400, "PAGE_TOKEN_OFFSET"), None
@@ -123,6 +135,14 @@ def _page(route, path, rows, query):
     if kept and start + limit < len(rows):
         following = f"{path}?limit={limit}&project={query['project']}&page_token=kept-{start + limit}"
     return 200, {"items": page, "total": len(rows), "limit": limit, "offset": start}, following
+
+
+def _linked_page(held, rows, query, limit):
+    """A page of the artifact list, which holds the address of the page after it."""
+    start = int(query.get("page_token", "kept-0").removeprefix("kept-"))
+    end = start + limit
+    after = f"{held}&limit={limit}&page_token=kept-{end}" if end < len(rows) else None
+    return 200, {"items": rows[start:end], "total": len(rows), "next": after}, None
 
 
 def records_page(records, query, *, most=500):
@@ -142,8 +162,8 @@ def records_page(records, query, *, most=500):
 
 
 class V2Reads:
-    """The client a program reads with, answered from a table. reads holds each path without its query,
-    targets each path with it."""
+    """The client a program reads with, answered from a table. reads holds the key of the table that
+    each read asks, targets each path with its query."""
 
     base = "https://example.invalid"
 
@@ -153,7 +173,7 @@ class V2Reads:
         self.targets = []
 
     def _read(self, target):
-        self.reads.append(urlsplit(target).path)
+        self.reads.append(held_at(target))
         self.targets.append(target)
         status, body, following = serve(self.routes, target)
         if status != 200:
@@ -200,7 +220,7 @@ def directory_routes(directory, issue, documents=()):
             {"number": number, "token": "sha256:" + hashlib.sha256(versions[number]).hexdigest()}
             for number in sorted(versions)]
         routes.update({file_path(issue, slug, number): held for number, held in versions.items()})
-    return {f"/api/v2/issues/{issue}/artifacts": listed, **routes}
+    return {f"/api/v2/artifacts?issue={issue}": listed, **routes}
 
 
 class QuietHandler(BaseHTTPRequestHandler):
