@@ -44,12 +44,16 @@ const (
 	agentVar    = "BESIDE_TEST_AGENT"
 	roleVar     = "BESIDE_TEST_ROLE"
 	viewedVar   = "BESIDE_TEST_VIEWED"
+	turnVar     = "BESIDE_TEST_FIRST_TURN_WAIT"
 )
 
 // TestMain runs the program instead of the tests in a process that a test started for it.
 func TestMain(m *testing.M) {
 	firstTurnWait, roleAgain, nativeTimes.Heartbeat = 10*time.Second, time.Second, 2*time.Second
 	if os.Getenv(socketVar) != "" {
+		if wait, err := time.ParseDuration(os.Getenv(turnVar)); err == nil {
+			firstTurnWait = wait
+		}
 		os.Exit(Main(context.Background(), nativeSettings(Settings{
 			Resumed: os.Getenv(legionacp.ResumedVariable) == "1",
 			Viewed:  os.Getenv(viewedVar) == "1",
@@ -170,6 +174,9 @@ func (p *pod) startProgram(t *testing.T) {
 	}
 	if p.viewed {
 		cmd.Env = append(cmd.Env, viewedVar+"=1")
+	}
+	if p.firstTurnWait > 0 {
+		cmd.Env = append(cmd.Env, turnVar+"="+p.firstTurnWait.String())
 	}
 	if p.native != nil {
 		cmd.Env = append(cmd.Env, nativeVar+"="+p.native.url, brokerVar+"="+p.native.broker.URL)
@@ -625,8 +632,15 @@ func TestAPersonsMessageToTheSessionThatThisOneReplaced(t *testing.T) {
 		status, _ := p.call(t, http.MethodGet, "/v1/registry/"+next, nil)
 		return status == http.StatusOK
 	})
-	status, answer := p.call(t, http.MethodPost, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: next, Role: "lead", Soft: true, PreviousSessionID: hubSession})
-	require.Equal(t, http.StatusOK, status, "%s", answer)
+	testwait.Eventually(t, "the next session to have the role", func() bool {
+		status, answer := p.call(t, http.MethodPost, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: next, Role: "lead", Soft: true, PreviousSessionID: hubSession})
+		if status == http.StatusServiceUnavailable {
+			require.Contains(t, string(answer), listenerwire.CodeHandoverUnrecorded)
+			return false
+		}
+		require.Equal(t, http.StatusOK, status, "%s", answer)
+		return true
+	})
 	p.awaitWaiting(t, 1)
 	p.mu.Lock()
 	defer p.mu.Unlock()

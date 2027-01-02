@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/internal/testtmp"
@@ -59,6 +60,8 @@ type hub struct {
 	runs         []string
 	ran          map[string]any
 	turnedAway   int
+
+	firstTurnWait time.Duration
 }
 
 type hubClient struct {

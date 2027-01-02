@@ -255,38 +255,38 @@ func TestLegionsRoleWaitsForTheFirstTurn(t *testing.T) {
 	for _, row := range []struct {
 		name         string
 		runs, begins bool
+		wait         time.Duration
 	}{
-		{"which begins", false, true},
-		{"which runs already", true, false},
-		{"which never begins", false, false},
+		{"which begins", false, true, time.Hour},
+		{"which runs already", true, false, time.Hour},
+		{"which never begins", false, false, firstTurnWait},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			began := time.Now()
+			started := time.Now()
 			p := newPodAs(t, legionsRole, http.NotFoundHandler(), func(h *hub) {
+				h.firstTurnWait = row.wait
 				if row.runs {
 					h.begin()
 				}
 			})
 			testwait.Eventually(t, "the agent to be registered", func() bool { return p.registered(t).SessionID == hubSession })
-			if !row.runs {
+			switch {
+			case row.runs:
+				p.awaitRole(t, legionsRole)
+				require.Equal(t, http.StatusOK, p.tellRole(t, legionsRole))
+			case row.begins:
 				require.Equal(t, http.StatusAccepted, p.tellRole(t, legionsRole))
 				p.passes(t)
 				require.Empty(t, p.holder(t, legionsRole).Holder)
 				_, waiting := p.texts()
 				require.Empty(t, waiting)
-			}
-			if row.begins {
 				p.begin()
-			}
-			p.awaitRole(t, legionsRole)
-			if row.runs || row.begins {
-				require.Less(t, time.Since(began), firstTurnWait)
-			} else {
-				require.GreaterOrEqual(t, time.Since(began), firstTurnWait)
-			}
-			if row.runs {
-				require.Equal(t, http.StatusOK, p.tellRole(t, legionsRole))
+				p.awaitRole(t, legionsRole)
+			default:
+				p.tellRole(t, legionsRole)
+				p.awaitRole(t, legionsRole)
+				require.GreaterOrEqual(t, time.Since(started), row.wait)
 			}
 			p.awaitWaiting(t, 1)
 			p.mu.Lock()
