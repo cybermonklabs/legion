@@ -1,0 +1,5 @@
+kind: Added
+body: >-
+  Dispatch stores milestones on an issue, keeps the history of changes, and lets issue writers set milestone deadlines while Legion holds the plan.
+  Milestone changes publish on the issue's record subject. During a rollout, an older outbox publisher can mark a change published without sending it to that subject.
+time: 2027-01-01T03:47:28Z
