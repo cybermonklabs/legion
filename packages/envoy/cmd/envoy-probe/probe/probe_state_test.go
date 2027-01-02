@@ -975,16 +975,18 @@ func TestReceivedNumbersAreKeptAsJoinedRanges(t *testing.T) {
 	}
 }
 
-// Every series of a probe with a session on the native path takes each of its labels from a fixed list
-// that holds other, and those are all the series that it serves.
+// Every series of a probe with a session on the native path and with test logins takes each of its labels
+// from a fixed list that holds other, and those are all the series that it serves.
 func TestEveryProbeSeriesTakesItsLabelsFromAFixedList(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
 	newSeries(registry, clock.Real(), paths[:])
 	newNativeSeries(registry, func() (int64, bool) { return 0, false })
+	newLoginSeries(registry, []string{"hub-0:4222", "hub-1:4222"})
 	names := []string{
 		LastSendMetric, OldestUnreceivedMetric, OverdueTotalMetric, OverdueMetric, SendToReceiptMetric, SendToReceiptMetric + "_max", SendsMetric, DuplicatesMetric,
 		NativeChangesMetric, NativeMissingSinceMetric, NativeHeartbeatsMetric,
+		LoginsMetric, LoginRepeatedFailuresMetric,
 	}
 	rows := make([]metricstest.Row, 0, len(names))
 	for _, name := range names {

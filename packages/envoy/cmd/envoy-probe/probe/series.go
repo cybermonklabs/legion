@@ -49,7 +49,10 @@ const (
 	LoginsMetric = "envoy_probe_logins_total"
 	// LoginRepeatedFailuresMetric counts each test login that failed right after another failure of
 	// the same kind at the same server, by its reason. So its first count is the second failure in a
-	// row, and one failure between two admitted logins counts none.
+	// row, and one failure between two admitted logins counts none. A login that got no connection is
+	// a failure here only in a round in which no server of the same setting took a connection, and the
+	// first login after one that got none is no failure: a server that restarts takes no connection for
+	// a while, and then refuses each login until it has found the auth service through another server.
 	LoginRepeatedFailuresMetric = "envoy_probe_login_repeated_failures_total"
 )
 
@@ -71,13 +74,14 @@ const (
 	LoginService = "service"
 )
 
-// The results of a test login: the server admitted it, or why it failed. The server refused the
-// credential, no answer came in time, no connection was made or it broke, or there was no token to
-// present.
+// The results of a test login: the server admitted it, or why it failed. The server took the connection
+// and refused the credential, gave no answer in time or failed the login otherwise; or it took no
+// connection; or there was no token to present.
 const (
 	LoginAdmitted     = "admitted"
 	LoginRefused      = "refused"
 	LoginTimedOut     = "timed_out"
+	LoginFailed       = "failed"
 	LoginNotConnected = "not_connected"
 	LoginNoToken      = "no_token"
 )

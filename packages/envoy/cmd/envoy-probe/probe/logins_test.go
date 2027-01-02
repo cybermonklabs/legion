@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -89,7 +91,7 @@ func TestEachFailureRightAfterAFailureIsCountedUnderItsReason(t *testing.T) {
 		{"every second one fails", []string{LoginRefused, LoginAdmitted, LoginRefused, LoginAdmitted}, nil, []string{LoginRefused, LoginAdmitted, LoginRefused, LoginAdmitted}},
 		{"two in a row, the first ones", []string{LoginRefused, LoginRefused}, map[string]float64{LoginRefused: 1}, []string{LoginRefused}},
 		{"three in a row", []string{LoginAdmitted, LoginTimedOut, LoginTimedOut, LoginTimedOut}, map[string]float64{LoginTimedOut: 2}, []string{LoginAdmitted, LoginTimedOut}},
-		{"two in a row for two reasons", []string{LoginNotConnected, LoginNoToken}, map[string]float64{LoginNoToken: 1}, []string{LoginNotConnected, LoginNoToken}},
+		{"two in a row for two reasons", []string{LoginFailed, LoginNoToken}, map[string]float64{LoginNoToken: 1}, []string{LoginFailed, LoginNoToken}},
 		{"two in a row with a round between them that tried none", []string{LoginRefused, none, LoginRefused}, map[string]float64{LoginRefused: 1}, []string{LoginRefused}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -121,7 +123,7 @@ func TestEachFailureRightAfterAFailureIsCountedUnderItsReason(t *testing.T) {
 				if !slices.Equal(rounds, want) {
 					t.Errorf("the logins came at %v, want %v", rounds, want)
 				}
-				if got := r.repeated(t, loginServer, LoginSession); fmt.Sprint(got) != fmt.Sprint(row.repeated) && len(got)+len(row.repeated) != 0 {
+				if got := r.repeated(t, loginServer, LoginSession); !maps.Equal(got, row.repeated) {
 					t.Errorf("the repeated failures are %v, want %v", got, row.repeated)
 				}
 				if got := r.repeated(t, loginServer, LoginService); len(got) != 0 {
@@ -132,6 +134,61 @@ func TestEachFailureRightAfterAFailureIsCountedUnderItsReason(t *testing.T) {
 				}
 				if got := saidOf(t, r.said, LoginSession); !slices.Equal(got, row.said) {
 					t.Errorf("standard output says %v of the logins, want each change once: %v", got, row.said)
+				}
+			})
+		})
+	}
+}
+
+// A server that takes no connection is away, as one that restarts is, so that counts as a failure only in a round
+// in which no server of its list takes one, and the first login after it does not count either. A server that
+// takes the connection and admits nobody counts alone.
+func TestAServerThatIsAwayCountsOnlyWithItsWholeList(t *testing.T) {
+	t.Parallel()
+	const today, second, other = "hub-0.example:4222", "hub-1.example:4222", "native-0.example:4222"
+	const away, none = LoginNotConnected, ""
+	for _, row := range []struct {
+		name     string
+		rounds   [][3]string
+		repeated map[string]map[string]float64
+	}{
+		{"one server of a list for four rounds", [][3]string{{LoginAdmitted, away, LoginAdmitted}, {LoginAdmitted, away, LoginAdmitted}, {LoginAdmitted, away, LoginAdmitted}, {LoginAdmitted, away, LoginAdmitted}}, nil},
+		{"the servers of a list one after the other", [][3]string{{LoginAdmitted, away, LoginAdmitted}, {LoginAdmitted, away, LoginAdmitted}, {away, LoginAdmitted, LoginAdmitted}, {away, LoginAdmitted, LoginAdmitted}}, nil},
+		{"a whole list for one round", [][3]string{{LoginAdmitted, LoginAdmitted, LoginAdmitted}, {away, away, LoginAdmitted}, {LoginAdmitted, away, LoginAdmitted}}, nil},
+		{"a whole list for two rounds", [][3]string{{away, away, LoginAdmitted}, {away, away, LoginAdmitted}}, map[string]map[string]float64{today: {away: 1}, second: {away: 1}}},
+		{"the one server of the other list for two rounds", [][3]string{{LoginAdmitted, LoginAdmitted, away}, {LoginAdmitted, LoginAdmitted, away}}, map[string]map[string]float64{other: {away: 1}}},
+		{"a whole list, where one server had no login to try", [][3]string{{away, none, LoginAdmitted}, {away, LoginNoToken, LoginAdmitted}}, map[string]map[string]float64{today: {away: 1}}},
+		{"one server that refuses while the other is away", [][3]string{{LoginRefused, away, LoginAdmitted}, {LoginRefused, away, LoginAdmitted}}, map[string]map[string]float64{today: {LoginRefused: 1}}},
+		{"a failure before and after a round away", [][3]string{{LoginAdmitted, LoginFailed, LoginAdmitted}, {LoginAdmitted, away, LoginAdmitted}, {LoginAdmitted, LoginRefused, LoginAdmitted}, {LoginAdmitted, LoginAdmitted, LoginAdmitted}}, nil},
+		{"a server that came back and admits nobody", [][3]string{{LoginAdmitted, away, LoginAdmitted}, {LoginAdmitted, LoginRefused, LoginAdmitted}, {LoginAdmitted, LoginRefused, LoginAdmitted}}, nil},
+		{"a server that came back and still admits nobody after a minute", [][3]string{{LoginAdmitted, away, LoginAdmitted}, {LoginAdmitted, LoginRefused, LoginAdmitted}, {LoginAdmitted, LoginRefused, LoginAdmitted}, {LoginAdmitted, LoginRefused, LoginAdmitted}}, map[string]map[string]float64{second: {LoginRefused: 1}}},
+		{"a whole list that came back", [][3]string{{away, away, LoginAdmitted}, {away, away, LoginAdmitted}, {LoginRefused, LoginAdmitted, LoginAdmitted}, {LoginRefused, LoginAdmitted, LoginAdmitted}}, map[string]map[string]float64{today: {away: 1}, second: {away: 1}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var tries []*loginTry
+				for i, at := range []struct{ list, server string }{{LoginNATSURLsSetting, today}, {LoginNATSURLsSetting, second}, {NativeLoginNATSURLsSetting, other}} {
+					round := 0
+					tries = append(tries, &loginTry{list: at.list, server: at.server, kind: LoginSession, login: func(context.Context) (string, error) {
+						result := row.rounds[round][i]
+						if round++; result == LoginAdmitted || result == none {
+							return result, nil
+						}
+						return result, errors.New("why " + result)
+					}})
+				}
+				r := newLoginRig(tries...)
+				ctx, stop := context.WithCancel(t.Context())
+				ended := make(chan struct{})
+				go func() { defer close(ended); r.run(ctx) }()
+				time.Sleep(time.Duration(len(row.rounds))*LoginInterval - time.Second)
+				stop()
+				<-ended
+				for _, server := range []string{today, second, other} {
+					if got, want := r.repeated(t, server, LoginSession), row.repeated[server]; !maps.Equal(got, want) {
+						t.Errorf("the repeated failures at %s are %v, want %v", server, got, want)
+					}
 				}
 			})
 		})
@@ -217,6 +274,11 @@ func serviceHub(t *testing.T, token string) (*testnats.Server, string) {
 
 func silentServer(t *testing.T) string {
 	t.Helper()
+	return rawServer(t, func(conn net.Conn) { _, _ = io.Copy(io.Discard, conn) })
+}
+
+func rawServer(t *testing.T, serve func(net.Conn)) string {
+	t.Helper()
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
@@ -228,7 +290,7 @@ func silentServer(t *testing.T) string {
 			if err != nil {
 				return
 			}
-			go func() { defer conn.Close(); _, _ = io.Copy(io.Discard, conn) }()
+			go func() { defer conn.Close(); serve(conn) }()
 		}
 	}()
 	return listener.Addr().String()
@@ -245,20 +307,24 @@ func TestAServicesLoginSaysWhatTheServerDid(t *testing.T) {
 		return path
 	}
 	for _, row := range []struct {
-		name, url, token, want string
+		name, url, token, proxy, want string
 	}{
-		{"with its token", url, token("the-token\n"), LoginAdmitted},
-		{"with another token", url, token("another-token\n"), LoginRefused},
-		{"with no token file", url, filepath.Join(t.TempDir(), "absent"), LoginNoToken},
-		{"at a port where nothing listens", "nats://" + testport.Refused(t), token("the-token\n"), LoginNotConnected},
-		{"at a server that says nothing", "nats://" + silentServer(t), token("the-token\n"), LoginTimedOut},
+		{"with its token", url, token("the-token\n"), "", LoginAdmitted},
+		{"with another token", url, token("another-token\n"), "", LoginRefused},
+		{"with no token file", url, filepath.Join(t.TempDir(), "absent"), "", LoginNoToken},
+		{"at a port where nothing listens", "nats://" + testport.Refused(t), token("the-token\n"), "", LoginNotConnected},
+		{"at a server to which no connection comes in time", url, token("the-token\n"), silentServer(t), LoginNotConnected},
+		{"at a server that says nothing", "nats://" + silentServer(t), token("the-token\n"), "", LoginTimedOut},
+		{"at a server that closes the connection", "nats://" + rawServer(t, func(net.Conn) {}), token("the-token\n"), "", LoginFailed},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			p := &Probe{lookup: noProxy}
+			p := &Probe{lookup: func(name string) (string, bool) {
+				return row.proxy, row.proxy != "" && name == natscred.SOCKS5ProxyEnvVar
+			}}
 			login := serviceLogin(natscred.ServiceFile(row.token, ServiceTokenFileSetting), p.loginConnects([]string{row.url})[0])
 			bound := testwait.Context(t)
-			if row.want == LoginTimedOut {
+			if row.want == LoginTimedOut || row.proxy != "" {
 				var cancel context.CancelFunc
 				bound, cancel = context.WithTimeout(bound, 200*time.Millisecond)
 				defer cancel()

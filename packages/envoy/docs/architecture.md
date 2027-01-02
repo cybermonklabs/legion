@@ -1606,8 +1606,8 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_probe_native_heartbeat_missing_since_timestamp_seconds` | probe | gauge | none | since when the probe's session on the native path has no standing heartbeat, 0 while the last one stands; no sample while the session is not offered the path | the smallest above 0 |
 | `envoy_probe_native_heartbeats_total` | probe | counter | `result`: `stands`, `refused`, `unanswered`, `other` | each heartbeat of that session, by what became of it | sum |
 | `envoy_probe_native_changes_total` | probe | counter | `state`: `stands`, `lost`, `refused`, `not_offered`, `other` | each change of what the probe says of that session | sum |
-| `envoy_probe_logins_total` | probe | counter | `server`: each server that the settings name for the test logins; `kind`: `session`, `service`; `result`: `admitted`, `refused`, `timed_out`, `not_connected`, `no_token`, `other` | each test login, by its result | sum |
-| `envoy_probe_login_repeated_failures_total` | probe | counter | `server`; `kind`; `reason`: each `result` but `admitted` | each test login that failed right after another failure of the same kind at the same server | sum |
+| `envoy_probe_logins_total` | probe | counter | `server`: each server that the settings name for the test logins; `kind`: `session`, `service`; `result`: `admitted`, `refused`, `timed_out`, `failed`, `not_connected`, `no_token`, `other` | each test login, by its result | sum |
+| `envoy_probe_login_repeated_failures_total` | probe | counter | `server`; `kind`; `reason`: each `result` but `admitted` | each test login that failed right after another failure of the same kind at the same server; `not_connected` only while no server of the same setting takes a connection | sum |
 
 The probe registers its own test session, holds its own role, and sends that session a direct message and a role message every 15 seconds each, both from a second session of its own; `cmd/envoy-probe/README.md` has its settings.
 With the setting `ENVOY_PROBE_NATIVE_SESSION_ID` it also holds a third session, to which the first one sends a direct message every 15 seconds.

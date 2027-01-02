@@ -177,7 +177,12 @@ A heartbeat that stands says nothing of mail.
 The probe signs in anew every 30 seconds at each NATS server that its settings name, once as a session and, where it has a service token, once as a service, and closes each connection at once.
 The alert says at which `server` two of these logins in a row failed, of which `kind` (`session` or `service`), and the `reason` of the second one.
 Programs that are signed in already do not notice such a fault before their login ends, after at most ten minutes, so the alert can be the first sign of it.
-It fires within about 70 seconds of the first failed login, and closes 2 minutes after the last failed one.
+It fires within about 80 seconds of the first failed login, and closes 2 minutes after the last failed one.
+
+One server that takes no connection while another one of its setting does is no failure here, however long it lasts, because each server is away like that during its own restart.
+A server that comes back gets one login more, because it can refuse each login for a moment after its start.
+The deployment's alert on the pods of these servers, which fires when one of them does not run or is not ready, covers a server that stays away.
+When no server of a setting takes a connection two times in a row, this alert fires for each of them with the reason `not_connected`.
 
 Look first at the probe's last line with `"event":"login"` for that server and kind on its standard output: `detail` gives the error.
 
@@ -185,7 +190,8 @@ Look first at the probe's last line with `"event":"login"` for that server and k
 | --- | --- |
 | `refused` | The log of the auth service, which names why it refused the login. At one server alone: what that server itself has, such as its tag and its configuration |
 | `timed_out` | The server took the connection and did not admit the login within 10 seconds. At each server: whether the auth service answers. At one server alone: that server and its link to the others |
-| `not_connected` | The server itself: whether it runs, and whether the probe may reach it. A server that restarts for longer than 30 seconds fires the alert too |
+| `failed` | The server took the connection, and the login failed in another way, which `detail` names. That server's log |
+| `not_connected` | No server of the setting takes a connection: whether they run, and whether the probe may reach them |
 | `no_token` | For `session` the secrets broker, which gave the probe no token. For `service` the probe's file with the service token |
 
 The rule's silence is no proof that logins work: a probe without these settings serves no such series, and `envoy_probe_stopped` reports a probe that has ended.

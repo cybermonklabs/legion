@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/url"
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -28,11 +30,11 @@ const LoginInterval = 30 * time.Second
 var errMailPathUnknown = errors.New("the broker cannot tell this session's mail path now")
 
 type loginTry struct {
-	server, kind string
-	login        func(context.Context) (result string, err error)
+	list, server, kind string
+	login              func(context.Context) (result string, err error)
 
-	failing bool
-	last    string
+	failing, away bool
+	last          string
 }
 
 type logins struct {
@@ -49,18 +51,18 @@ func (p *Probe) newLogins() *logins {
 	if p.settings.ServiceTokenFile != "" {
 		service = natscred.ServiceFile(p.settings.ServiceTokenFile, ServiceTokenFileSetting)
 	}
-	add := func(urls []string, client *cipherclient.Client, mailPath string) {
+	add := func(list string, urls []string, client *cipherclient.Client, mailPath string) {
 		names := serverNames(urls)
 		for i, connect := range p.loginConnects(urls) {
-			l.tries = append(l.tries, &loginTry{server: names[i], kind: LoginSession, login: sessionLogin(client, mailPath, connect)})
+			l.tries = append(l.tries, &loginTry{list: list, server: names[i], kind: LoginSession, login: sessionLogin(client, mailPath, connect)})
 			if service != nil {
-				l.tries = append(l.tries, &loginTry{server: names[i], kind: LoginService, login: serviceLogin(service, connect)})
+				l.tries = append(l.tries, &loginTry{list: list, server: names[i], kind: LoginService, login: serviceLogin(service, connect)})
 			}
 		}
 	}
-	add(p.settings.LoginNATSURLs, p.session, "")
+	add(LoginNATSURLsSetting, p.settings.LoginNATSURLs, p.session, "")
 	if p.native != nil {
-		add(p.settings.NativeLoginNATSURLs, p.native.client, MailPathNative)
+		add(NativeLoginNATSURLsSetting, p.settings.NativeLoginNATSURLs, p.native.client, MailPathNative)
 	}
 	var servers []string
 	for _, try := range l.tries {
@@ -100,17 +102,38 @@ func serverNames(urls []string) []string {
 
 type loginConnect func(ctx context.Context, credential nats.Option) error
 
+type unreached struct{ error }
+
+func (e unreached) Unwrap() error { return e.error }
+
+type reachDialer struct {
+	natsdial.Dialer
+	reached atomic.Bool
+}
+
+func (d *reachDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	conn, err := d.Dialer.DialContext(ctx, network, address)
+	if err == nil {
+		d.reached.Store(true)
+	}
+	return conn, err
+}
+
 func (p *Probe) loginConnects(urls []string) []loginConnect {
 	asListed, through := dialAsListed(urls, p.lookup)
 	connects := make([]loginConnect, len(urls))
 	for i, server := range natsurl.Named(urls) {
 		connects[i] = func(ctx context.Context, credential nats.Option) error {
-			options := natsdial.Options{NATS: slices.Concat([]nats.Option{nats.Name(pluginName + "-login"), credential}, asListed)}
+			dialer := &reachDialer{Dialer: &net.Dialer{}}
+			options := natsdial.Options{Dialer: dialer, NATS: slices.Concat([]nats.Option{nats.Name(pluginName + "-login"), credential}, asListed)}
 			if through != "" {
-				options.Resolver, options.Dialer = through, through
+				options.Resolver, dialer.Dialer = through, through
 			}
 			conn, err := natsdial.Connect(ctx, []string{server}, options)
-			if err != nil {
+			switch {
+			case err != nil && !dialer.reached.Load():
+				return unreached{err}
+			case err != nil:
 				return err
 			}
 			conn.Close()
@@ -157,54 +180,84 @@ func serviceLogin(reader natscred.TokenReader, connect loginConnect) func(contex
 }
 
 func loginFailure(err error) string {
+	var away unreached
 	var timeout interface{ Timeout() bool }
 	switch {
+	case errors.As(err, &away):
+		return LoginNotConnected
 	case errors.Is(err, nats.ErrAuthorization), errors.Is(err, nats.ErrAuthExpired), errors.Is(err, nats.ErrAuthRevoked), errors.Is(err, nats.ErrAccountAuthExpired):
 		return LoginRefused
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded), errors.Is(err, nats.ErrTimeout), errors.As(err, &timeout) && timeout.Timeout():
 		return LoginTimedOut
 	}
-	return LoginNotConnected
+	return LoginFailed
 }
 
 func (l *logins) run(ctx context.Context) {
 	for ctx.Err() == nil {
 		next := l.clock.Now().Add(LoginInterval)
+		results := make([]string, len(l.tries))
 		var round sync.WaitGroup
-		for _, try := range l.tries {
-			round.Go(func() { l.once(ctx, try) })
+		for i, try := range l.tries {
+			round.Go(func() { results[i] = l.once(ctx, try) })
 		}
 		round.Wait()
+		if ctx.Err() != nil {
+			return
+		}
+		l.countRepeated(results)
 		_ = l.clock.Sleep(ctx, next.Sub(l.clock.Now()))
 	}
 }
 
-func (l *logins) once(ctx context.Context, try *loginTry) {
+func (l *logins) once(ctx context.Context, try *loginTry) (result string) {
 	attempt, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	result, err := try.login(attempt)
 	if ctx.Err() != nil || result == "" {
-		return
+		return ""
 	}
 	l.series.logins.Inc(try.server, try.kind, result)
-	failed := result != LoginAdmitted
-	if failed && try.failing {
-		l.series.repeated.Inc(try.server, try.kind, result)
-	}
-	try.failing = failed
 	if result == try.last {
-		return
+		return result
 	}
 	try.last = result
 	said, level := line{Event: "login", Server: try.server, Kind: try.kind, Result: result, At: new(l.clock.Now())}, slog.LevelInfo
-	if failed {
+	if result != LoginAdmitted {
 		said.Detail, level = err.Error(), slog.LevelWarn
 	}
 	l.out.write(said)
 	l.log.Log(context.Background(), level, "envoy-probe: a test login changed", "server", try.server, "kind", try.kind, "result", result, "detail", said.Detail)
+	return result
 }
 
-var loginFailures = []string{LoginRefused, LoginTimedOut, LoginNotConnected, LoginNoToken}
+func (l *logins) countRepeated(results []string) {
+	reachable := map[string]bool{}
+	for i, try := range l.tries {
+		switch results[i] {
+		case "", LoginNoToken, LoginNotConnected:
+		default:
+			reachable[try.list] = true
+		}
+	}
+	for i, try := range l.tries {
+		result := results[i]
+		if result == "" {
+			continue
+		}
+		away := result == LoginNotConnected
+		failed := result != LoginAdmitted && !try.away
+		if away {
+			failed = !reachable[try.list]
+		}
+		if failed && try.failing {
+			l.series.repeated.Inc(try.server, try.kind, result)
+		}
+		try.failing, try.away = failed, away
+	}
+}
+
+var loginFailures = []string{LoginRefused, LoginTimedOut, LoginFailed, LoginNotConnected, LoginNoToken}
 
 type loginSeries struct{ logins, repeated *metrics.FixedCounter }
 
@@ -216,7 +269,7 @@ func newLoginSeries(registry *metrics.Registry, servers []string) *loginSeries {
 			"The probe's test logins, by server, by kind of login and by result", server, kind,
 			metrics.Label{Name: "result", Values: append([]string{LoginAdmitted}, loginFailures...)}),
 		repeated: registry.NewFixedCounter(LoginRepeatedFailuresMetric,
-			"The test logins that failed right after another failure of the same kind at the same server, by reason", server, kind,
+			"The test logins that failed right after another failure of the same kind at the same server, by reason; one without a connection counts only while no server of its list takes one", server, kind,
 			metrics.Label{Name: "reason", Values: loginFailures}),
 	}
 }

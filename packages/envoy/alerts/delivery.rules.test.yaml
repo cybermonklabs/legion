@@ -7170,7 +7170,7 @@ tests:
               summary: Two test logins in a row failed at one NATS server.
 
   # Two failures in a row, and then every login is admitted again: the alert closes 2 minutes after the count.
-  - name: 'envoy_probe_login_failed: a server that is away for two logins'
+  - name: 'envoy_probe_login_failed: no server takes a connection for two logins'
     interval: 10s
     input_series:
       - series: 'envoy_probe_login_repeated_failures_total{server="hub-0.example:4222",kind="service",reason="not_connected",pod="envoy-probe-0",instance="10.0.0.21:9090"}'

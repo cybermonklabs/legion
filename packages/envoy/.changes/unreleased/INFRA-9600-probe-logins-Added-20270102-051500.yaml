@@ -8,7 +8,9 @@ body: |-
   `ENVOY_PROBE_SERVICE_TOKEN_FILE` the service's token. Without them nothing changes.
   The probe counts each login in `envoy_probe_logins_total`, and each second failure in a row in
   `envoy_probe_login_repeated_failures_total`, by server, by kind of login and by reason. The new
-  alert rule `envoy_probe_login_failed` fires on the latter.
+  alert rule `envoy_probe_login_failed` fires on the latter. A server that takes no connection counts
+  there only while no server of the same setting takes one, so a planned restart of one server after
+  the other fires nothing.
   The auth service gives the kind `probe` a place on servers of the layout `native`, where it refused
   it with `no_account` before. That kind may send and hear nothing.
 time: 2027-01-02T05:15:00Z

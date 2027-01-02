@@ -133,7 +133,11 @@ Each login goes to the one server that the setting names, never to another one t
 The logins of a round run beside each other, so a server that does not answer delays none at another server.
 They begin before the probe dials the hub for its own work, so a hub that admits nobody at the probe's start is counted too.
 
-Two states are no failure, and the probe tries no session's login in them: the session at the second list is not on the native path, or the broker says `another_list`, which the hub refuses on purpose until the last login with the older list is over.
+A server that takes no connection is away, as each server is during its own restart, and the sessions are at the other servers meanwhile.
+So that alone is no failure of the login: it counts as one only when no server of the same setting takes a connection, since then nobody gets in.
+The first login after that is no failure either: a server that has just started can refuse each login for a moment, until it has found the auth service through another server.
+
+Two more states are no failure, and the probe tries no session's login in them: the session at the second list is not on the native path, or the broker says `another_list`, which the hub refuses on purpose until the last login with the older list is over.
 
 Before a deployment sets these:
 
@@ -173,8 +177,8 @@ A probe with test logins serves two more, each at 0 from the start for each `ser
 
 | Series | Type | Meaning |
 | --- | --- | --- |
-| `envoy_probe_logins_total` | counter | Each test login, by `result`: `admitted`; `refused`, the server refused the credential; `timed_out`, no answer came within 10 seconds; `not_connected`, no connection was made, or it broke; `no_token`, the probe had no credential to present; or `other`, which the probe never writes. |
-| `envoy_probe_login_repeated_failures_total` | counter | Each test login that failed right after another failure of the same kind at the same server, by `reason`, one of the results above except `admitted`. Its first count is the second failure in a row. |
+| `envoy_probe_logins_total` | counter | Each test login, by `result`: `admitted`; `refused`, the server refused the credential; `timed_out`, the server took the connection and gave no answer within 10 seconds; `failed`, it took the connection and the login failed in another way, such as by the end of the connection; `not_connected`, it took no connection; `no_token`, the probe had no credential to present; or `other`, which the probe never writes. |
+| `envoy_probe_login_repeated_failures_total` | counter | Each test login that failed right after another failure of the same kind at the same server, by `reason`, one of the results above except `admitted`. Its first count is the second failure in a row. A login with `not_connected` is a failure here only in a round in which no server of the same setting took a connection, and the next login at that server is none. |
 
 `testdata/served-series.txt` lists each series' `# TYPE` line and the name and labels of each sample that carries labels, which `TestTheProbeServesEverySeriesOfItsList` holds equal to what a probe with that session serves from its start and writes with `-update`; it also holds a probe without the session, with a bearer file and with broker credentials, to the same list less the series of these three, of `native_session` and of the test logins.
 The alert rules' check (`packages/envoy/alerts/check`) reads each label matcher of `packages/envoy/alerts/delivery.rules.yaml` against the file.

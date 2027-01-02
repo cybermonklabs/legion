@@ -108,7 +108,7 @@ rules:
     params:
       failures:
         value: 0
-        reason: The probe signs in anew every 30 seconds at each server, as a session and as a service, and counts a failure here only where the login of the same kind right before it at the same server failed too. So one lost login says nothing, and the first count is the second failure in a row. The probe serves the counter at 0 from its start for each server, kind and reason, so that first count is an increase. A failure that lasts is counted every 30 seconds, and the 2 minutes join the counts.
+        reason: The probe signs in anew every 30 seconds at each server, as a session and as a service, and counts a failure here only where the login of the same kind right before it at the same server failed too. So one lost login says nothing, and the first count is the second failure in a row. It counts a server that takes no connection only while no server of the same setting takes one, and not the first login after that, so a planned restart of one server after the other counts nothing. The probe serves the counter at 0 from its start for each server, kind and reason, so that first count is an increase. A failure that lasts is counted every 30 seconds, and the 2 minutes join the counts.
 
   - name: envoy_role_group_listeners_differ
     summary: Two listeners have followed records of a different number for one group of roles for a minute, so one of them may serve roles that have moved.
