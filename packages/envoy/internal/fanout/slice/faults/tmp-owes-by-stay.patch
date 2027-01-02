@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
+--- a/packages/envoy/internal/fanout/slice/starting.go
++++ b/packages/envoy/internal/fanout/slice/starting.go
+@@ -110,8 +110,7 @@
+ }
+ 
+ func (b *behind) owesFromBefore(entry route.ListEntry) bool {
+-	own := b.mark.ListWriteID == entry.WriteID && b.mark.Reason == native.FanoutBehindMailWaited
+-	return b.mark.Change == entry.Change && (own || b.mark.LogSeq < entry.Seq)
++	return b.mark.Change == entry.Change
+ }
+ 
+ func (c *core) askAgain(s *session, st *starting, err error) {
