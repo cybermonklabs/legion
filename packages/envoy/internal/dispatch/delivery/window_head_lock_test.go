@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -9,9 +10,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestTheWindowWaitsForTheFirstWriteOfAHead(t *testing.T) {
+const windowHeadTrigger = `alter table pull_request_window_facts disable trigger pull_request_window_facts_from_head`
+
+const storeWindowHead = `insert into pull_request_heads (repo, number, head_sha, base_ref, state) values ($1, $2, 'head-7', 'main', 'open')`
+
+func TestTheWindowWaitsForTheFirstWriteOfAHeadAlone(t *testing.T) {
 	t.Parallel()
 	const repo, number = "acme/widgets", 7
 	for _, tc := range []struct {
@@ -30,34 +36,50 @@ func TestTheWindowWaitsForTheFirstWriteOfAHead(t *testing.T) {
 			})
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool, ctx := deliveryTestPool(t)
-			tx, err := pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = tx.Rollback(ctx) }()
-			if err := LockPullRequestHead(ctx, tx, repo, number); err != nil {
-				t.Fatal(err)
-			}
-			wrote := make(chan error, 1)
-			go func() { wrote <- tc.write(ctx, pool) }()
-			storetest.WaitForLockWaiters(t, tx, 1)
-			if _, err := tx.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, base_ref, state) values ($1, $2, 'head-7', 'main', 'open')`, repo, number); err != nil {
-				t.Fatalf("write the head while the window waits: %v", err)
-			}
-			if err := tx.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if err := <-wrote; err != nil {
-				t.Fatal(err)
-			}
-			var head, seenClosed string
-			if err := pool.QueryRow(ctx, `select f.head_sha, coalesce(h.closed_seen_head_sha, '') from pull_request_heads h
-				join pull_request_window_facts f using (repo, number) where repo = $1 and number = $2`, repo, number).Scan(&head, &seenClosed); err != nil || head != "head-7" || seenClosed != tc.seenClosed {
-				t.Errorf("the facts stand at %q and the head was seen closed at %q (%v), want head-7 and %q", head, seenClosed, err, tc.seenClosed)
-			}
-		})
+		for _, stored := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, head stored before: %t", tc.name, stored), func(t *testing.T) {
+				t.Parallel()
+				pool, ctx := deliveryTestPool(t)
+				if _, err := pool.Exec(ctx, windowHeadTrigger); err != nil {
+					t.Fatal(err)
+				}
+				if stored {
+					if _, err := pool.Exec(ctx, storeWindowHead, repo, number); err != nil {
+						t.Fatal(err)
+					}
+				}
+				tx, err := pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = tx.Rollback(ctx) }()
+				if err := LockPullRequestHead(ctx, tx, repo, number); err != nil {
+					t.Fatal(err)
+				}
+				wrote := make(chan error, 1)
+				go func() { wrote <- tc.write(ctx, pool) }()
+				if stored {
+					if err := testwait.Receive(t, "the window to write beside the holder of the named lock", wrote); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					storetest.WaitForLockWaiters(t, tx, 1)
+					if _, err := tx.Exec(ctx, storeWindowHead, repo, number); err != nil {
+						t.Fatalf("write the head while the window waits: %v", err)
+					}
+					if err := tx.Commit(ctx); err != nil {
+						t.Fatal(err)
+					}
+					if err := <-wrote; err != nil {
+						t.Fatal(err)
+					}
+				}
+				var head, seenClosed string
+				if err := pool.QueryRow(ctx, `select f.head_sha, coalesce(h.closed_seen_head_sha, '') from pull_request_heads h
+					join pull_request_window_facts f using (repo, number) where repo = $1 and number = $2`, repo, number).Scan(&head, &seenClosed); err != nil || head != "head-7" || seenClosed != tc.seenClosed {
+					t.Errorf("the facts stand at %q and the head was seen closed at %q (%v), want head-7 and %q", head, seenClosed, err, tc.seenClosed)
+				}
+			})
+		}
 	}
 }

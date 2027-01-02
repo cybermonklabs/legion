@@ -182,6 +182,7 @@ var SQLFunctions = map[string][]*Row{
 	"person_nodes_lock":                        {&PersonNodesSession, &PersonNodesPerson},
 	"priority_members_lock":                    {&PriorityMembers},
 	"priority_members_lock_shared":             {&PriorityMembers},
+	"pull_request_window_facts_from_head":      {&PullRequestLinkRead},
 	"qualified_need_reader_floor":              {&DeploymentIssueDependencies},
 	"qualified_need_track_legacy_instance":     {&DeploymentIssueDependencies},
 	"search_coverage_issue_refresh":            {&SearchCoverageIssue},

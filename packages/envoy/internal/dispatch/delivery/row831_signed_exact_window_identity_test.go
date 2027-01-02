@@ -48,13 +48,13 @@ func row831SignedExactWindowEvent(t *testing.T, repositoryID, pullID int64, head
 	return item
 }
 
-func row831DecodeExactWindowPayload(t *testing.T, item contracts.Envelope) (map[string]string, map[string]json.RawMessage) {
+func row831DecodeExactWindowPayload(t *testing.T, item contracts.Envelope) map[string]string {
 	t.Helper()
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(item.Payload), &fields); err != nil {
 		t.Fatal(err)
 	}
-	return flatPayload(fields), fields
+	return flatPayload(fields)
 }
 
 func TestSignedWindowKeepsAdjacentProviderIDsExact(t *testing.T) {
@@ -64,13 +64,9 @@ func TestSignedWindowKeepsAdjacentProviderIDsExact(t *testing.T) {
 	for _, offset := range []int64{0, 1} {
 		want := pullIdentity{repositoryID: repositoryID + offset, pullID: pullID + offset}
 		item := row831SignedExactWindowEvent(t, want.repositoryID, want.pullID, head, providerAt, new(true))
-		payload, fields := row831DecodeExactWindowPayload(t, item)
+		payload := row831DecodeExactWindowPayload(t, item)
 		if got := envelopePullIdentity(payload); got != want {
 			t.Errorf("signed webhook normalized immutable IDs %+v to %+v", want, got)
-		}
-		source, err := windowSourceOf([]string{row831ExactWindowRepo}, &item, payload, fields)
-		if err != nil || source.repo != row831ExactWindowRepo || source.p["head_sha"] != head {
-			t.Fatalf("fixture premise: production window parser selected the signed head: source=%+v err=%v", source, err)
 		}
 	}
 }

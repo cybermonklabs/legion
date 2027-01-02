@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"strings"
@@ -68,7 +69,8 @@ func TestTheFactsOfAPullRequestMoveToItsRow(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	db := openMigratedTestStore(t, migrationBefore(t, pullFactsMoveVersion))
-	moves := []struct{ name, row, window, claim, want string }{
+	const former = "Acme/Earlier"
+	moves := []struct{ name, row, window, claim, want, repo string }{
 		{
 			name:   "the row knows the fork, and both others say ours",
 			row:    "'fork/w', 'bbbb', " + factsPresentAt + ", " + factsPullIDs,
@@ -111,6 +113,26 @@ func TestTheFactsOfAPullRequestMoveToItsRow(t *testing.T) {
 			want:   `'Acme/Widgets' bbbb 02 7 1; seen closed at -; names NULL - -`,
 		},
 		{
+			name:   "the row and the claims say ours, and the window a fork, all with GitHub's ids",
+			row:    "'Acme/Widgets', 'bbbb', " + factsPresentAt + ", " + factsPullIDs,
+			window: fmt.Sprintf(factsOfAConfirmed, true, true, 7),
+			claim:  "head_in_repo = true, verified_pull_repository_id = 7, verified_pull_request_id = 1",
+			want:   `'' bbbb 02 - -; seen closed at -; names '' bbbb 02`,
+		},
+		{
+			name:   "the row has a former name of the repository and says ours, and the window a fork, both with GitHub's ids",
+			repo:   former,
+			row:    "'Acme/Earlier', 'bbbb', " + factsPresentAt + ", " + factsPullIDs,
+			window: fmt.Sprintf(factsOfAConfirmed, true, true, 7),
+			want:   `'' bbbb 02 - -; seen closed at -; names NULL - -`,
+		},
+		{
+			name:   "the row has the name of the fork without GitHub's ids, and the window has them",
+			row:    "'fork/w', 'bbbb', " + factsPresentAt + ", null, null",
+			window: fmt.Sprintf(factsOfAConfirmed, true, true, 7),
+			want:   `'fork/w' bbbb 02 7 1; seen closed at -; names NULL - -`,
+		},
+		{
 			name:   "the row knows an earlier commit, and the window the present one",
 			row:    "'Acme/Widgets', 'aaaa', " + factsEarlierAt + ", " + factsPullIDs,
 			window: "cross_repository = true",
@@ -139,7 +161,7 @@ func TestTheFactsOfAPullRequestMoveToItsRow(t *testing.T) {
 	for i, move := range moves {
 		for j, state := range states {
 			n := number(i, j)
-			execFixture(t, ctx, db, "store the row", seedFactsPull, factsRepo, n, factsPresent, state, strings.Trim(factsPresentAt, "'"))
+			execFixture(t, ctx, db, "store the row", seedFactsPull, cmp.Or(move.repo, factsRepo), n, factsPresent, state, strings.Trim(factsPresentAt, "'"))
 			if move.row != "" {
 				execFixture(t, ctx, db, "store what the row knows", `update pull_request_heads set (verified_head_repository, verified_repository_head_sha,
 					verified_repository_event_at, verified_repository_pull_repository_id, verified_repository_pull_request_id) = (`+move.row+`) where number = $1`, n)
@@ -160,7 +182,7 @@ func TestTheFactsOfAPullRequestMoveToItsRow(t *testing.T) {
 	for i, move := range moves {
 		for j, state := range states {
 			var got string
-			if err := db.Pool.QueryRow(ctx, factsOfTheRow, factsRepo, number(i, j)).Scan(&got); err != nil {
+			if err := db.Pool.QueryRow(ctx, factsOfTheRow, cmp.Or(move.repo, factsRepo), number(i, j)).Scan(&got); err != nil {
 				t.Fatal(err)
 			}
 			if got != move.want {
@@ -376,6 +398,13 @@ func TestBothBuildsShareTheFactsOfAPullRequest(t *testing.T) {
 			p.olderEvent(factsPresent, 2, new(true), true)
 			p.want("the older build confirmed the fork", `'' bbbb 02 - -; seen closed at -; names NULL - -`)
 		},
+		"the older build brings GitHub's ids for a fork with a name": func(p pullOfTwoBuilds) {
+			p.store(factsPresent, 2)
+			p.write("name the fork without GitHub's ids", `update pull_request_heads set (verified_head_repository, verified_repository_head_sha, verified_repository_event_at)
+				= ('fork/w', head_sha, event_at) where repo = $1 and number = $2`)
+			p.olderEvent(factsPresent, 2, new(true), true)
+			p.want("the older build confirmed the fork", `'fork/w' bbbb 02 7 1; seen closed at -; names NULL - -`)
+		},
 		"the older build brings GitHub's ids": func(p pullOfTwoBuilds) {
 			p.store(factsPresent, 2)
 			p.write("say ours without GitHub's ids", `update pull_request_heads set (verified_head_repository, verified_repository_head_sha, verified_repository_event_at)
@@ -456,12 +485,16 @@ func TestAnInsertOfTheFactsHoldsTheLockOfTheirHead(t *testing.T) {
 	ctx := t.Context()
 	db := openTestStore(t)
 	for number, insert := range map[int]struct {
-		name, sql string
-		free      bool
+		name, sql    string
+		stored, free bool
 	}{
-		1: {"the older build's insert", olderWindowInsert, false},
-		2: {"the read of the merge queue", `insert into pull_request_window_facts (repo, number, head_sha, queued) values ($1, $2, $3, true)`, true},
+		1: {"the older build's insert", olderWindowInsert, false, false},
+		2: {"the read of the merge queue", `insert into pull_request_window_facts (repo, number, head_sha, queued) values ($1, $2, $3, true)`, false, true},
+		3: {"the older build's insert for a stored head", olderWindowInsert, true, true},
 	} {
+		if insert.stored {
+			execFixture(t, ctx, db, "store the row", seedFactsPull, factsRepo, number, factsPresent, "open", factsDay(2))
+		}
 		tx, err := db.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)

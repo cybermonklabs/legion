@@ -323,9 +323,6 @@ func windowPullRequestFields(event githubbody.PullRequestEvent) map[string]strin
 		"draft": strconv.FormatBool(pr.Draft), "stack_read": "true", "merged": strconv.FormatBool(pr.Merged),
 		"before": event.Before, "sender": event.Sender.Login, "reason": event.Reason, "updated_at": windowTime(pr.UpdatedAt),
 	}
-	if pr.Head.Repo != nil {
-		p["head_repo"] = pr.Head.Repo.FullName
-	}
 	if pr.Stack != nil && pr.Stack.Number > 0 {
 		p["stack_number"] = strconv.FormatInt(pr.Stack.Number, 10)
 		p["stack_base_ref"] = pr.Stack.Base.Ref

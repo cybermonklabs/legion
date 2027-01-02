@@ -1041,7 +1041,7 @@ func TestTheIntakeStoresWhereAClaimsHeadBranchIs(t *testing.T) {
 	}
 }
 
-// A fork that an older answer left without a name has ” and no ids in the row.
+// A fork that an older answer left without a name has the empty text and no ids in the row.
 func TestTheFirstNameOfAForkReplacesAnAnswerWithoutOne(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

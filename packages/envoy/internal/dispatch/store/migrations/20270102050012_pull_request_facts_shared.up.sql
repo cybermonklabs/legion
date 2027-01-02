@@ -2,14 +2,27 @@
 -- each of the three tables passes a change on. merge_bot_claimed_issue reads the row, and
 -- check_scope_owe_branch_repository owes the checks of a pull request whose row learns that it comes from a fork.
 --
--- The ten copies left out each row that another write held. This one copies what still differs under the locks, lets the row
--- decide where an old place says otherwise, and stops with the names of the pull requests if anything differs after that.
+-- The ten copies left out each row that another write held. This one copies what still differs under the locks, lets a fork
+-- that the window confirmed decide, lets the row decide where an old place still says otherwise, and stops with the names of
+-- the pull requests if anything differs after that.
 --
 -- A writer of a head row locks it with a read before it writes it, and only exclusive keeps that read out.
 set local lock_timeout = '1s';
 lock table public.pull_request_heads, public.pull_request_window_facts, public.merge_bot_pull_request_claims in exclusive mode nowait;
 
 select public.copy_pull_request_facts(null);
+
+-- GitHub's ids name the pull request here, because its row can stand under a former name of the repository.
+update public.pull_request_heads h
+set verified_head_repository = '', verified_repository_head_sha = h.head_sha, verified_repository_event_at = h.event_at,
+    verified_repository_pull_repository_id = null, verified_repository_pull_request_id = null
+from (select distinct number, verified_pull_repository_id, verified_pull_request_id, verified_repository_head_sha, verified_repository_event_at
+    from public.pull_request_window_facts where verified_cross_repository) fork
+where h.number = fork.number and h.pull_repository_id = fork.verified_pull_repository_id and h.pull_request_id = fork.verified_pull_request_id
+    and h.head_sha = fork.verified_repository_head_sha and h.event_at = fork.verified_repository_event_at
+    and not coalesce(lower(h.verified_head_repository) <> lower(h.repo)
+        and (h.verified_repository_head_sha, h.verified_repository_event_at) = (h.head_sha, h.event_at), false);
+
 -- No release calls this function: 20270102050002 to 20270102050012 alone do.
 -- squawk-ignore ban-drop-function
 drop function public.copy_pull_request_facts(integer);

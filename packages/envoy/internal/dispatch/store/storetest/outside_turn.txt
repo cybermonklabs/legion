@@ -19,6 +19,8 @@ internal/dispatch/architecture.(*Importer).recordFailure
 internal/dispatch/delivery.(*Attributor).loadWindowSnapshot
 internal/dispatch/delivery.(*WindowReconcile).finishWindowEvents
 internal/dispatch/delivery.(*WindowReconcile).readWindowQueue
+internal/dispatch/delivery.(*WindowReconcile).storeReadinessSubject
+internal/dispatch/delivery.(*WindowReconcile).writePull
 internal/dispatch/delivery.RecordDeploy
 internal/dispatch/delivery.RecordProductionDeploys
 internal/dispatch/delivery.RecordReceiptDeploy
