@@ -96,16 +96,16 @@ func TestEveryMarkdownWriteRefusesMarkdownPastTheElementLimit(t *testing.T) {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
 	heavy := markdownPastElementLimit()
-	refuse := func(t *testing.T, path string, body any) {
+	refuse := func(t *testing.T, path, code string, body any) {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodPost, path, body, "alice")
-		if response.Code != http.StatusRequestEntityTooLarge || !strings.Contains(response.Body.String(), `"code":"CAP_EXCEEDED"`) {
-			t.Errorf("status=%d body=%.300s, want 413 CAP_EXCEEDED", response.Code, response.Body.String())
+		if response.Code != http.StatusRequestEntityTooLarge || !strings.Contains(response.Body.String(), `"code":"`+code+`"`) {
+			t.Errorf("status=%d body=%.300s, want 413 %s", response.Code, response.Body.String(), code)
 		}
 	}
 	t.Run("a spec at issue creation", func(t *testing.T) {
 		t.Parallel()
-		refuse(t, "/api/v1/issues", map[string]string{"project": "TEST", "title": "Too heavy", "spec": heavy})
+		refuse(t, "/api/v1/issues", "CAP_EXCEEDED", map[string]string{"project": "TEST", "title": "Too heavy", "spec": heavy})
 		if listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST", nil, "alice"); strings.Contains(listed.Body.String(), "Too heavy") {
 			t.Errorf("the refused issue was created: %.300s", listed.Body.String())
 		}
@@ -116,7 +116,7 @@ func TestEveryMarkdownWriteRefusesMarkdownPastTheElementLimit(t *testing.T) {
 	} {
 		t.Run(upload.name, func(t *testing.T) {
 			t.Parallel()
-			refuse(t, upload.path, map[string]string{"name": "heavy.md", "content": heavy})
+			refuse(t, upload.path, "CAP_EXCEEDED", map[string]string{"name": "heavy.md", "content": heavy})
 			if listed := apitest.DispatchRequest(t, handler, http.MethodGet, upload.path, nil, "alice"); strings.Contains(listed.Body.String(), "heavy") {
 				t.Errorf("a refused upload left a document behind: %.300s", listed.Body.String())
 			}
@@ -130,7 +130,7 @@ func TestEveryMarkdownWriteRefusesMarkdownPastTheElementLimit(t *testing.T) {
 		{"an edit's replace", map[string]string{"op": "replace", "find": "Before.", "with": heavy}},
 	} {
 		t.Run(edit.name, func(t *testing.T) {
-			refuse(t, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{"ops": []map[string]string{edit.op}})
+			refuse(t, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", "REQUEST_TOO_LARGE", map[string]any{"ops": []map[string]string{edit.op}})
 			if text := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID); text != "Before.\n" {
 				t.Errorf("the spec after the refused edit = %.300q, want it unchanged", text)
 			}
