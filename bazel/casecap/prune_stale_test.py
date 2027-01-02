@@ -62,12 +62,12 @@ def snapshot(root):
     return {path: (root / path).read_bytes() for path in (TABLE, *FRAGMENTS)}
 
 
-def prune(root, cwd=None):
+def prune(root, cwd=None, env=None):
     """The printed command at the root, or the script by its path from another directory."""
     argv = ["python3", "bazel/casecap/prune_stale.py"] if cwd is None else [
         "python3", str(root / "bazel/casecap/prune_stale.py"),
     ]
-    return subprocess.run(argv, cwd=cwd or root, capture_output=True, text=True, check=False)
+    return subprocess.run(argv, cwd=cwd or root, capture_output=True, text=True, check=False, env=env)
 
 
 def fixture(root, tests=None, rows=ROWS, fragments=None):
@@ -83,8 +83,8 @@ def fixture(root, tests=None, rows=ROWS, fragments=None):
 
 
 class PruneStaleTests(unittest.TestCase):
-    def assert_refused(self, root, before, *needles):
-        result = prune(root)
+    def assert_refused(self, root, before, *needles, env=None):
+        result = prune(root, env=env)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         for needle in (*needles, "changed nothing"):
             self.assertIn(needle, result.stderr)
@@ -147,14 +147,18 @@ class PruneStaleTests(unittest.TestCase):
             self.assertEqual(snapshot(root), before)
 
     def test_a_case_that_go_test_runs_is_declared(self):
-        # go test runs a func with an empty result list, though the pinned rules_go test main does
-        # not, and some capped targets build their binary with go test -c. A func that returns a
-        # value is a case of neither.
-        for signature, removed in (("() {}", []), ("int { return 0 }", ['//a:test go ["TestGone"]'])):
+        # go test runs a func with an empty result list or a parameter of a local alias of testing.T,
+        # though the pinned rules_go test main does not, and some capped targets build their binary
+        # with go test -c. A func that returns a value is a case of neither.
+        for signature, removed in (
+            ("(t *testing.T) () {}", []),
+            ("(t *T) {}\n\ntype T = testing.T", []),
+            ("(t *testing.T) int { return 0 }", ['//a:test go ["TestGone"]']),
+        ):
             with self.subTest(signature=signature), TemporaryDirectory() as temp:
                 root = Path(temp)
                 fixture(root, tests={
-                    "a/a_test.go": go_file("a", ["TestKept"], f"\nfunc TestGone(t *testing.T) {signature}\n"),
+                    "a/a_test.go": go_file("a", ["TestKept"], f"\nfunc TestGone{signature}\n"),
                 })
                 result = prune(root)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -276,6 +280,37 @@ class PruneStaleTests(unittest.TestCase):
             self.assertEqual((root / fragment).read_text(), FRAGMENTS["bazel/casecap/fragments/b/test.tsv"])
             self.assertEqual(sorted(path.name for path in (root / "bazel/casecap/fragments/a").iterdir()),
                              ["test.tsv", "web.tsv"])
+
+    def test_changes_nothing_when_a_replacement_fails(self):
+        # The fault replaces no file of //b:test, after the command replaced //a:test's fragment.
+        hook = (
+            "import os\n_replace = os.replace\n\n\n"
+            "def replace(source, target, *args, **kwargs):\n"
+            "    if str(target).endswith('fragments/b/test.tsv'):\n"
+            "        raise PermissionError(13, 'injected fault', str(target))\n"
+            "    return _replace(source, target, *args, **kwargs)\n\n\n"
+            "os.replace = replace\n"
+        )
+        with TemporaryDirectory() as temp, TemporaryDirectory() as hooks:
+            Path(hooks, "sitecustomize.py").write_text(hook)
+            root = Path(temp)
+            fixture(root)
+            self.assert_refused(
+                root, snapshot(root), "bazel/casecap/fragments/b/test.tsv: cannot replace it", "injected fault",
+                env={**os.environ, "PYTHONPATH": hooks},
+            )
+            for directory, names in (("a", ["test.tsv", "web.tsv"]), ("b", ["test.tsv"])):
+                self.assertEqual(
+                    sorted(path.name for path in (root / "bazel/casecap/fragments" / directory).iterdir()), names,
+                )
+
+    def test_refuses_when_a_tracked_test_file_is_outside_the_sparse_checkout(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture(root, tests={"b/b_test.go": go_file("b", ["TestB", "TestBGone"])})
+            subprocess.run(["git", "-C", root, "update-index", "--skip-worktree", "--", "b/b_test.go"], check=True)
+            (root / "b/b_test.go").unlink()
+            self.assert_refused(root, snapshot(root), "UNKNOWN", "outside the sparse checkout", "b/b_test.go")
 
     def test_a_run_after_one_that_stopped_before_the_table_finishes(self):
         # A run replaced //a:test's fragment and stopped before it replaced the table.

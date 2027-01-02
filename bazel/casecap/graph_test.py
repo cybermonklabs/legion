@@ -483,6 +483,7 @@ class CaseGraphTests(unittest.TestCase):
         base_string = 'package b\n\nconst text = `\nfunc TestKept(t *testing.T) {}\n`\n'
         # go test runs it, but the pinned rules_go test main, which builds this target, does not.
         base_empty_results = 'package b\n\nimport "testing"\n\nfunc TestKept(t *testing.T) () {}\n'
+        base_tagged = '//go:build fixturenever\n\npackage b\n\nimport "testing"\n\nfunc TestKept(t *testing.T) {}\n'
         for name, base_files, want in (
             ("the case is at the base", {"b/b_test.go": ["TestKept"]}, 0),
             ("the case is not at the base", {"b/b_test.go": ["TestOther"]}, 1),
@@ -493,6 +494,12 @@ class CaseGraphTests(unittest.TestCase):
             ),
             ("only a line of a string at the base looks like the case", {"b/b_test.go": base_string}, 1),
             ("the target's test main does not run the case at the base", {"b/b_test.go": base_empty_results}, 1),
+            (
+                "only a file of the label's package that the target does not compile has the case",
+                {"b/b_test.go": ["TestOther"], "a/other_test.go": ["TestKept"]},
+                1,
+            ),
+            ("only a file that the target's build skips has the case", {"b/b_test.go": base_tagged}, 1),
         ):
             with self.subTest(name), TemporaryDirectory() as temp:
                 root = Path(temp)
@@ -514,6 +521,22 @@ class CaseGraphTests(unittest.TestCase):
                     )
                 self.assertEqual(warnings, [])
                 self.assertEqual(len(problems), want, problems)
+
+    def test_a_selected_target_without_a_census_fails_for_a_case_no_test_file_declares(self):
+        # A custom rig selects its cases when it runs, so no census says which it runs; a case that
+        # no tracked test file declares runs in none, and one that a file declares may run.
+        retained = rows(row(case='["TestGone"]', limit=300), row(case='["TestKept"]', limit=300))
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            commit_base(root, {"a/a_test.go": go_file(["TestKept"])})
+            with_census(root)
+            problems, warnings = [], []
+            with mock.patch.object(stale, "go_census_request", return_value=None):
+                stale.check_go(
+                    RuleGraph([test_rule(A)]), root, retained,
+                    {"a/a_test.go": "M"}, {A}, {}, problems, warnings,
+                )
+        self.assertEqual((problems, warnings), ([stale_error("TestGone")], []))
 
     def test_a_target_of_many_shards_reads_its_exported_test_file_once(self):
         exported = "b/" + "exported" * 25 + "_test.go"
