@@ -1455,6 +1455,7 @@ go_test(
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/mergestate",
@@ -2404,6 +2405,7 @@ dispatch_build_test(
             "deadline": 60,
             "reads": [
                 "DISPATCH_CURRENT_BROKER",
+                "DISPATCH_CURRENT_LISTENER",
                 "DISPATCH_PLANTED_MIGRATION_BUILDS",
                 "DISPATCH_PREVIOUS_BUILD",
             ] + list(_RELEASE_IMAGE_BUILDS),
@@ -2425,7 +2427,7 @@ dispatch_build_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
     data = _CURRENT_DATA,
     deadline = 120,
-    declare = _CURRENT_DECLARE,
+    declare = _CURRENT_DECLARE | {"DISPATCH_CURRENT_LISTENER": "//packages/envoy/cmd/listener"},
     env = dict(
         _CURRENT_ENV,
         DISPATCH_RELEASE_ONE_TEMPLATE_ROWS = ",".join(_RELEASE_ONE_MOVED),

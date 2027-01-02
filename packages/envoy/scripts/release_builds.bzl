@@ -394,5 +394,5 @@ dispatch_release_image = rule(
         "_jq": attr.label(default = "//bazel/tools:jq", executable = True, allow_single_file = True, cfg = "exec"),
         "_script": attr.label(default = "//packages/envoy/scripts:release-image.sh", allow_single_file = True),
     },
-    doc = "The released linux/amd64 envoy image of a commit, in extract-envoy-image.sh's layout: envoy-broker, envoy-dispatch, envoy-listener, web/, COMMIT and DIGEST.",
+    doc = "The released linux/amd64 envoy image of a commit, in extract-envoy-image.sh's layout: envoy-broker, envoy-dispatch, envoy-listener, web/, COMMIT, PLATFORM, DIGEST (the linux/amd64 image manifest's digest) and INDEX_DIGEST (the digest of the image index that the commit tag names).",
 )

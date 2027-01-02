@@ -1193,6 +1193,18 @@ harness_test(
 )
 
 harness_test(
+    name = "release_image_test",
+    size = "small",
+    src = "release-image.test.sh",
+    data = [
+        "extract-envoy-image.sh",
+        "release-image.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+)
+
+harness_test(
     name = "squawk_migrations_test",
     size = "small",
     src = "squawk-migrations.test.sh",

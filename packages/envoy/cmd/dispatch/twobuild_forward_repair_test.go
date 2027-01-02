@@ -3,9 +3,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -20,12 +22,15 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -39,6 +44,10 @@ const (
 	forwardRepairListenerMachine = "example-hub"
 	forwardRepairServices        = "dispatch/" + forwardRepairMachine + "/*=" + forwardRepairAccount +
 		" listener/" + forwardRepairListenerMachine + "/*=" + forwardRepairListenerAccount
+	forwardRepairSession       = "ses_forward_repair_listener"
+	forwardRepairListenerToken = "forward-repair-listener-api-token"
+	forwardRepairIssueTopic    = "notifications.dispatch.issue.>"
+	currentListenerVariable    = "DISPATCH_CURRENT_LISTENER"
 )
 
 var (
@@ -58,10 +67,27 @@ func forwardRepairProjectColumnFaults(output string) []string {
 }
 
 type forwardRepairBuild struct {
-	Commit     string `json:"commit"`
-	Digest     string `json:"digest"`
-	executable twoBuildExecutable
-	web        string
+	Commit      string `json:"commit"`
+	Digest      string `json:"digest"`
+	IndexDigest string `json:"index_digest,omitempty"`
+	executable  twoBuildExecutable
+	web         string
+}
+
+func readForwardRepairDigest(t *testing.T, dir, name string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, name))
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := strings.TrimSpace(string(raw))
+	if !forwardRepairDigestPattern.MatchString(digest) {
+		t.Fatalf("%s has no sha256 %s", dir, name)
+	}
+	return digest
 }
 
 func openForwardRepairBuild(t *testing.T, variable, binary string) (forwardRepairBuild, bool) {
@@ -105,17 +131,8 @@ func openForwardRepairBuild(t *testing.T, variable, binary string) (forwardRepai
 	if binary == "envoy-dispatch" {
 		build.web = filepath.Join(dir, "web")
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "DIGEST"))
-	if errors.Is(err, os.ErrNotExist) {
-		return build, true
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	build.Digest = strings.TrimSpace(string(raw))
-	if !forwardRepairDigestPattern.MatchString(build.Digest) {
-		t.Fatalf("%s has no sha256 DIGEST", dir)
-	}
+	build.Digest = readForwardRepairDigest(t, dir, "DIGEST")
+	build.IndexDigest = readForwardRepairDigest(t, dir, "INDEX_DIGEST")
 	return build, true
 }
 
@@ -128,11 +145,12 @@ func forwardRepairBrokerBinary(t *testing.T) string {
 }
 
 type forwardRepairCallout struct {
-	server *testnats.Server
-	hub    string
-	broker *cmdtest.Process
-	issuer *oidctest.Issuer
-	signer *oidctest.Key
+	server       *testnats.Server
+	hub          string
+	broker       *cmdtest.Process
+	issuer       *oidctest.Issuer
+	signer       *oidctest.Key
+	observerSeed string
 }
 
 func startForwardRepairCallout(t *testing.T, binary, services string) *forwardRepairCallout {
@@ -140,10 +158,11 @@ func startForwardRepairCallout(t *testing.T, binary, services string) *forwardRe
 	databaseURL := storetest.Empty(t)
 	keys := testnats.NewCalloutKeys(t)
 	provisionerSeed, provisionerKey := testnats.User(t)
+	observerSeed, observerKey := testnats.User(t)
 	provisioner := natsgrant.Listener("forward-repair-provisioner", natslayout.StoreAccountWords())
 	server, hub := testnats.StartWithCalloutServer(t, keys, testnats.StaticUser{
 		NKey: provisionerKey, Publish: provisioner.Publish, Subscribe: provisioner.Subscribe,
-	})
+	}, testnats.StaticUser{NKey: observerKey, Publish: []string{">"}, Subscribe: []string{">"}})
 	envoybustest.ProvisionStream(t, []string{hub}, testnatsstream.Settings{Environment: testnats.SeedOnly(provisionerSeed)})
 	issuer := oidctest.New(t)
 	signer := issuer.PublishKey(t, "signing-key")
@@ -185,7 +204,7 @@ func startForwardRepairCallout(t *testing.T, binary, services string) *forwardRe
 	}
 	broker := cmdtest.Start(t, "forward-repair broker", cmd)
 	broker.WaitForOutput(t, "broker: the NATS auth service is answering")
-	return &forwardRepairCallout{server: server, hub: hub, broker: broker, issuer: issuer, signer: signer}
+	return &forwardRepairCallout{server: server, hub: hub, broker: broker, issuer: issuer, signer: signer, observerSeed: observerSeed}
 }
 
 func (c *forwardRepairCallout) token(t *testing.T, account string) string {
@@ -307,58 +326,107 @@ func (c *forwardRepairCallout) refusePlantedPublishes(t *testing.T, listener *fo
 type forwardRepairListener struct {
 	*forwardRepairIdentity
 	rig      *forwardRepairCallout
-	messages chan *nats.Msg
+	process  *listenertest.Listener
+	session  *listenertest.StandIn
+	taken    int
 	received []string
 }
 
-func (c *forwardRepairCallout) startListener(t *testing.T) *forwardRepairListener {
+func (c *forwardRepairCallout) startListener(t *testing.T, binary string) *forwardRepairListener {
 	t.Helper()
-	listener := &forwardRepairListener{
-		forwardRepairIdentity: c.connect(t, "the listener", forwardRepairListenerAccount),
-		rig:                   c,
-		messages:              make(chan *nats.Msg, 4096),
-	}
-	deliver := listener.conn.NewInbox()
-	if _, err := listener.conn.ChanSubscribe(deliver, listener.messages); err != nil {
-		t.Fatalf("subscribe the listener to its delivery inbox: %v", err)
-	}
-	js, err := listener.conn.JetStream()
+	listenertest.Provision(t, c.hub, []string{bus.NkeySeedEnvVar + "=" + c.observerSeed})
+	process := listenertest.Start(t, listenertest.Options{
+		Binary: binary, NATSURL: c.hub, MachineID: forwardRepairListenerMachine, Token: forwardRepairListenerToken, Unprovisioned: true,
+		Env: []string{natscred.ServiceTokenFileEnvVar + "=" + writeFile(t, "listener-nats-token", c.token(t, forwardRepairListenerAccount))},
+	})
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the log of the listener %s:\n%s", binary, process.Output.String())
+		}
+	})
+	testwait.Until(t, "the listener "+binary+" to serve as the active listener of "+forwardRepairListenerMachine, func() (string, bool) {
+		if code, exited := process.ExitCode(); exited {
+			t.Fatalf("the listener %s exited %d before it served:\n%s", binary, code, process.Output.String())
+		}
+		c.requireNoViolations(t, "while the listener started")
+		answer, err := http.Get(process.URL + "/healthz")
+		if err != nil {
+			return err.Error(), false
+		}
+		defer answer.Body.Close()
+		var health listenerwire.Health
+		if err := json.NewDecoder(answer.Body).Decode(&health); err != nil {
+			return err.Error(), false
+		}
+		return answer.Status + ", role " + health.Role, answer.StatusCode == http.StatusOK && health.Role == listenerwire.RoleActive
+	})
+	observer, err := testnats.ConnectSeed(t, c.hub, c.observerSeed)
 	if err != nil {
 		t.Fatal(err)
 	}
-	durable := envoybustest.ListenerDurable(forwardRepairListenerMachine)
-	if _, err := js.AddConsumer(envoybustest.StreamConfig().Name, &nats.ConsumerConfig{
-		Durable: durable, DeliverSubject: deliver, DeliverPolicy: nats.DeliverAllPolicy, FilterSubject: ">",
-		AckPolicy: nats.AckExplicitPolicy, MaxDeliver: -1,
-	}, nats.Context(testnats.Context(t))); err != nil {
-		t.Fatalf("create the listener's durable %s under its grant: %v\n%s", durable, err, c.broker.Output.String())
+	t.Cleanup(observer.Close)
+	listener := &forwardRepairListener{
+		forwardRepairIdentity: c.connect(t, "the listener's grant", forwardRepairListenerAccount),
+		rig:                   c,
+		process:               process,
+		session:               listenertest.StartStandIn(t, observer, forwardRepairSession, listenertest.Done),
 	}
+	listener.register(t)
 	return listener
+}
+
+func (l *forwardRepairListener) register(t *testing.T) {
+	t.Helper()
+	body, err := json.Marshal(listenerwire.SubscribeRequest{
+		SessionID: forwardRepairSession, Topics: []string{forwardRepairIssueTopic}, SelfSubscribed: true,
+		Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "epoch-1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, l.process.URL+"/v1/interests/subscribe", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+forwardRepairListenerToken)
+	request.Header.Set("Content-Type", "application/json")
+	answer, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("register %s with the listener: %v", forwardRepairSession, err)
+	}
+	defer answer.Body.Close()
+	raw, err := io.ReadAll(answer.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var registered listenerwire.SubscribeResponse
+	if answer.StatusCode != http.StatusOK || json.Unmarshal(raw, &registered) != nil {
+		t.Fatalf("the listener answered the registration of %s with %s: %s", forwardRepairSession, answer.Status, raw)
+	}
+	if registered.Delivery == nil || registered.Delivery.Subject != bus.DeliverSubject(forwardRepairSession) {
+		t.Fatalf("the listener gave %s no consumer delivery on %s: %s", forwardRepairSession, bus.DeliverSubject(forwardRepairSession), raw)
+	}
+	l.rig.requireNoViolations(t, "after the listener registered "+forwardRepairSession)
 }
 
 func (l *forwardRepairListener) receiveIssue(t *testing.T, key string) string {
 	t.Helper()
 	prefixes := []string{contracts.DispatchIssueSubject("FR", key, ""), contracts.LegacyDispatchIssueSubject(key, "")}
-	return testwait.Until(t, "the listener to receive an event of "+key+" that Dispatch published", func() (string, bool) {
-		l.rig.requireNoViolations(t, "while the listener waited for an event of "+key)
-		for {
-			select {
-			case msg := <-l.messages:
-				if err := msg.Ack(); err != nil {
-					t.Fatalf("the listener's ack of %s: %v", msg.Subject, err)
+	return testwait.Until(t, "the listener to deliver to "+forwardRepairSession+" an event of "+key+" that Dispatch published", func() (string, bool) {
+		l.rig.requireNoViolations(t, "while the listener delivered the events of "+key)
+		for l.taken < l.session.Frames() {
+			frame := l.session.Next(t)
+			l.taken++
+			l.received = append(l.received, frame.Msg.Header.Get(bus.RelayHeaderSubject))
+		}
+		for _, subject := range l.received {
+			for _, prefix := range prefixes {
+				if strings.HasPrefix(subject, prefix) {
+					return subject, true
 				}
-				l.received = append(l.received, msg.Subject)
-			default:
-				for _, subject := range l.received {
-					for _, prefix := range prefixes {
-						if strings.HasPrefix(subject, prefix) {
-							return subject, true
-						}
-					}
-				}
-				return strings.Join(l.received, "\n"), false
 			}
 		}
+		return strings.Join(l.received, "\n"), false
 	})
 }
 
@@ -378,7 +446,7 @@ func (c *forwardRepairCallout) startDispatch(t *testing.T, databaseURL, tokenFil
 }
 
 type forwardRepairInputs struct {
-	served, failed, repair, broker forwardRepairBuild
+	served, failed, repair, broker, listener forwardRepairBuild
 }
 
 func openForwardRepairInputs(t *testing.T, evidence bool) forwardRepairInputs {
@@ -391,16 +459,17 @@ func openForwardRepairInputs(t *testing.T, evidence bool) forwardRepairInputs {
 	failed, failedSet := openForwardRepairBuild(t, "DISPATCH_FAILED_BUILD", "envoy-dispatch")
 	repair, repairSet := openForwardRepairBuild(t, "DISPATCH_REPAIR_BUILD", "envoy-dispatch")
 	broker, brokerSet := openForwardRepairBuild(t, "DISPATCH_BROKER_BUILD", "envoy-broker")
-	inputs := forwardRepairInputs{served: served, failed: failed, repair: repair, broker: broker}
+	listener, _ := openForwardRepairBuild(t, "DISPATCH_BROKER_BUILD", "envoy-listener")
+	inputs := forwardRepairInputs{served: served, failed: failed, repair: repair, broker: broker, listener: listener}
 	if evidence {
 		for _, input := range []struct {
 			name  string
 			build forwardRepairBuild
 		}{
-			{"served", served}, {"failed", failed}, {"repair", repair}, {"broker", broker},
+			{"served", served}, {"failed", failed}, {"repair", repair}, {"broker", broker}, {"listener", listener},
 		} {
-			if !forwardRepairDigestPattern.MatchString(input.build.Digest) {
-				t.Fatalf("DISPATCH_FORWARD_REPAIR_EVIDENCE requires a nonempty sha256 DIGEST for the %s build; supply an extracted immutable image directory", input.name)
+			if !forwardRepairDigestPattern.MatchString(input.build.Digest) || !forwardRepairDigestPattern.MatchString(input.build.IndexDigest) {
+				t.Fatalf("DISPATCH_FORWARD_REPAIR_EVIDENCE requires a sha256 DIGEST of the linux/amd64 image and a sha256 INDEX_DIGEST of its index for the %s build; supply an image directory that release-image.sh extracted", input.name)
 			}
 		}
 	}
@@ -412,8 +481,17 @@ func openForwardRepairInputs(t *testing.T, evidence bool) forwardRepairInputs {
 	}
 	if !brokerSet {
 		inputs.broker.executable.path = forwardRepairBrokerBinary(t)
+		inputs.listener.executable.path = forwardRepairListenerBinary(t)
 	}
 	return inputs
+}
+
+func forwardRepairListenerBinary(t *testing.T) string {
+	t.Helper()
+	if path, declared := declaredCurrentFile(t, currentListenerVariable); declared {
+		return path
+	}
+	return listenertest.Binary(t, listenertest.Build{})
 }
 
 type forwardRepairMigrations struct {
@@ -455,6 +533,7 @@ type forwardRepairEvidence struct {
 	Failed        forwardRepairBuild        `json:"failed"`
 	Repair        forwardRepairBuild        `json:"repair"`
 	Broker        forwardRepairBuild        `json:"broker"`
+	Listener      forwardRepairBuild        `json:"listener"`
 	DataState     forwardRepairDataState    `json:"data_state"`
 	Callout       forwardRepairCalloutState `json:"callout"`
 }
@@ -583,7 +662,7 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 	rig := startForwardRepairCallout(t, broker.executable.path, forwardRepairServices)
 	rig.refuse(t, "unlisted service", nats.UserInfo(natscred.ServiceUser, rig.token(t, "system:serviceaccount:example-ns:example-unlisted")))
 	rig.refuse(t, "anonymous")
-	listener := rig.startListener(t)
+	listener := rig.startListener(t, inputs.listener.executable.path)
 	tokenFile := writeFile(t, "dispatch-token", rig.token(t, forwardRepairAccount))
 	databaseURL := storetest.Empty(t)
 	dispatchSlots.reserve(t, 2)
@@ -684,7 +763,7 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 	if emitEvidence {
 		writeForwardRepairEvidence(t, evidencePath, forwardRepairEvidence{
 			SchemaVersion: 1, HarnessCommit: headCommit,
-			Served: served, Failed: failed, Repair: repair, Broker: broker,
+			Served: served, Failed: failed, Repair: repair, Broker: broker, Listener: inputs.listener,
 			DataState: forwardRepairDataState{
 				ServedMigrations: servedMigrations, FailedMigrations: failedMigrations, RepairMigrations: repairMigrations,
 				Issues: []string{issueR, issueF, issueN, issueN2}, FailedSignal: "SIGKILL",
@@ -784,7 +863,7 @@ func TestForwardRepairBesideAFailedBuildThatKeepsServing(t *testing.T) {
 	t.Parallel()
 	inputs := openForwardRepairInputs(t, false)
 	rig := startForwardRepairCallout(t, inputs.broker.executable.path, forwardRepairServices)
-	listener := rig.startListener(t)
+	listener := rig.startListener(t, inputs.listener.executable.path)
 	tokenFile := writeFile(t, "dispatch-token", rig.token(t, forwardRepairAccount))
 	databaseURL := storetest.Empty(t)
 	dispatchSlots.reserve(t, 4)

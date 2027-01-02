@@ -41,16 +41,25 @@ done
   fail '--image must be an immutable reference ending in @sha256:<64 hex digits>.'
 digest=${image##*@}
 
+executables() {
+  local part
+  for part in "$@"; do
+    [[ -f "$out/$part" && -s "$out/$part" && -x "$out/$part" && ! -L "$out/$part" ]] || return 1
+  done
+}
+
 if [[ -e "$out" || -L "$out" ]]; then
   [[ -d "$out" && ! -L "$out" ]] || fail "$out is not a directory, or is a symbolic link."
   if [[ -f "$out/DIGEST" && ! -L "$out/DIGEST" && "$(<"$out/DIGEST")" == "$digest" &&
-        -f "$out/PLATFORM" && ! -L "$out/PLATFORM" && "$(<"$out/PLATFORM")" == "$platform_name" &&
         -f "$out/COMMIT" && ! -L "$out/COMMIT" && "$(<"$out/COMMIT")" =~ ^[[:xdigit:]]{40}$ &&
-        -f "$out/envoy-dispatch" && -s "$out/envoy-dispatch" && -x "$out/envoy-dispatch" && ! -L "$out/envoy-dispatch" &&
-        -f "$out/envoy-broker" && -s "$out/envoy-broker" && -x "$out/envoy-broker" && ! -L "$out/envoy-broker" &&
-        -f "$out/envoy-listener" && -s "$out/envoy-listener" && -x "$out/envoy-listener" && ! -L "$out/envoy-listener" &&
         -f "$out/web/index.html" && -s "$out/web/index.html" && ! -L "$out/web" && ! -L "$out/web/index.html" ]]; then
-    exit 0
+    if [[ -f "$out/PLATFORM" && ! -L "$out/PLATFORM" ]]; then
+      if [[ "$(<"$out/PLATFORM")" == "$platform_name" ]] && executables envoy-dispatch envoy-broker envoy-listener; then
+        exit 0
+      fi
+    elif [[ -z "$platform_name" && ! -e "$out/PLATFORM" && ! -L "$out/PLATFORM" ]] && executables envoy-dispatch envoy-broker; then
+      exit 0
+    fi
   fi
   shopt -s nullglob dotglob
   entries=("$out"/*)

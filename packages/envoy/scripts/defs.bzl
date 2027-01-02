@@ -68,7 +68,8 @@ the registry that Bun's configuration names (npm's by default), as bun.lock's en
 
 dispatch_release_image: the released envoy image of a published legion-envoy release, by its commit,
 in extract-envoy-image.sh's layout (release-image.sh): its broker, its listener, its Dispatch server
-and web app, COMMIT and the image's DIGEST.
+and web app, COMMIT, PLATFORM, DIGEST (the digest of the linux/amd64 image manifest it was extracted
+from) and INDEX_DIGEST (the digest of the image index that the commit tag names).
 
 Those three are actions of their own, and the only ones with the network. Where the remote cache holds
 the result of one of them, Bazel takes its outputs' digests from that result and does not run it.
