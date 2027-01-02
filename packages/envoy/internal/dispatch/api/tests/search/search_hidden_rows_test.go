@@ -346,10 +346,10 @@ type hiddenTwinWorld struct {
 	itemsMu  sync.Mutex
 	walked   map[string]bool
 	read     map[string]bool
-	lists    searchkit.SearchKeywordListsForTest
+	lists    searchkit.SearchKeywordLists
 }
 
-func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode, lists searchkit.SearchKeywordListsForTest) *hiddenTwinWorld {
+func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode, lists searchkit.SearchKeywordLists) *hiddenTwinWorld {
 	t.Helper()
 	filled := hiddenRowsBaseFilled(t)
 	if meaning != hiddenRowsArmsOff {
@@ -358,7 +358,7 @@ func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode
 	return newHiddenTwinWorldOn(t, side, meaning, storetest.OpenFilled(t, filled), lists)
 }
 
-func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMode, database *store.Store, lists searchkit.SearchKeywordListsForTest) *hiddenTwinWorld {
+func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMode, database *store.Store, lists searchkit.SearchKeywordLists) *hiddenTwinWorld {
 	t.Helper()
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	options := hiddenRowsServerOptions(t, database)
@@ -455,14 +455,14 @@ func hiddenRowsMeaningBounds(t *testing.T, worlds ...*hiddenTwinWorld) {
 			continue
 		}
 		(*api.ServerSearchBoundForTest(w.served)) = bound
-		w.served.Hooks.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
+		w.served.Hooks.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudget) core.MeaningFilteredBudget {
 			(*core.MeaningFilteredBudgetAllowanceForTest(&budget)) = bound
 			return budget
 		}
 	}
 }
 
-func (w *hiddenTwinWorld) sawItem(_ context.Context, item core.MeaningItemSeenForTest) []string {
+func (w *hiddenTwinWorld) sawItem(_ context.Context, item core.MeaningItemSeen) []string {
 	w.itemsMu.Lock()
 	defer w.itemsMu.Unlock()
 	if core.MeaningItemSeenKindForTest(&item) == searchkit.MeaningWalkItemForTest {
@@ -809,7 +809,7 @@ func (w *hiddenTwinWorld) termsAnswer(t *testing.T, login, title, text string, d
 	return hiddenTwinAnswer{exact: relatedTermsExact(picked)}
 }
 
-func relatedTermsExact(picked searchkit.RelatedTermsForTest) string {
+func relatedTermsExact(picked searchkit.RelatedTerms) string {
 	terms := make([]string, len(picked.Terms))
 	for index, term := range picked.Terms {
 		terms[index] = fmt.Sprintf("%s/%s df=%d idf=%.12f score=%.12f", term.Lexeme, term.Surface, term.DF, term.IDF, term.Score)
@@ -879,7 +879,7 @@ func (w *hiddenTwinWorld) answererAnswer(t *testing.T, login, project string) hi
 	for _, hit := range found.Hits {
 		answer.named = append(answer.named, hit.Kind+" "+hit.ID)
 	}
-	if len(found.Hits) < searchkit.SearchDefaultLimitForTest {
+	if len(found.Hits) < searchkit.SearchDefaultLimit {
 		answer.set = slices.Sorted(slices.Values(answer.named))
 	}
 	return answer
@@ -983,7 +983,7 @@ func hiddenRowsTermsAndGateReads(login string) []hiddenRowsRead {
 			}},
 		{name: login + "'s near-copy gate's terms", reader: login,
 			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
-				return w.termsAnswer(t, login, hiddenRowsLetInTitle, graphkit.DuplicateGateTextForTest(hiddenRowsLetInTitle, hiddenRowsLetInSpec), searchkit.PriceUnheldTermsForTest)
+				return w.termsAnswer(t, login, hiddenRowsLetInTitle, graphkit.DuplicateGateTextForTest(hiddenRowsLetInTitle, hiddenRowsLetInSpec), searchkit.PriceUnheldTerms)
 			}},
 		{name: login + "'s near-copy gate, the create no readable row copies", reader: login,
 			read: func(t *testing.T, w *hiddenTwinWorld) hiddenTwinAnswer {
@@ -1237,7 +1237,7 @@ func (w *hiddenTwinWorld) rewriteDropsDeletes(t *testing.T) {
 	}
 }
 
-func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hiddenRowsRoutes, stopped bool, lists searchkit.SearchKeywordListsForTest) {
+func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hiddenRowsRoutes, stopped bool, lists searchkit.SearchKeywordLists) {
 	meaning := hiddenRowsArmsOff
 	if family != hiddenRowsKeywordReaders {
 		meaning = hiddenRowsExactSlices
@@ -1375,7 +1375,7 @@ func TestHiddenRowsMadeReadableAppearInTheReadersAnswersOnTheOneKeywordList(t *t
 	hiddenRowsMadeReadableAppear(t, oneList)
 }
 
-func hiddenRowsMadeReadableAppear(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+func hiddenRowsMadeReadableAppear(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	w := newHiddenTwinWorld(t, "control", hiddenRowsWholeGraphs, lists)
 	hiddenRowsMeaningBounds(t, w)
@@ -1572,7 +1572,7 @@ func searchReadPath(t *testing.T, database *store.Store, served *api.ServerForTe
 	return path
 }
 
-func requireBothPathsOf(t *testing.T, searches string, paths map[string]int, lists searchkit.SearchKeywordListsForTest) {
+func requireBothPathsOf(t *testing.T, searches string, paths map[string]int, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	wide, narrow := pathOf(lists, hiddenRowsWide), pathOf(lists, hiddenRowsNarrow)
 	if paths[wide] == 0 || paths[narrow] == 0 {
