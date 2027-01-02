@@ -22,7 +22,10 @@ type ReadingIdentity struct {
 // names a counter's count only from a recent reply on that counter: one within Interval, and for a
 // counter in its last minute, one within that minute. Any other counter it names with no count,
 // limit 0, as Counter.Observe names a reset it holds no count of. An installation with no recent
-// reply has no line, as a reading that could not be read.
+// reply has no line, as a reading that could not be read. A counter is the window the Counter holds
+// for the installation and resource, with its reset: a reply whose reset names another window
+// (GitHub can run two core counters for one installation) writes a github_rate_conflict line with
+// its own answer, and never stands for the held window's count.
 type ReplyReadings struct {
 	Counter                   *Counter
 	Log                       *slog.Logger
@@ -40,11 +43,14 @@ type ReplyReadings struct {
 
 type replyState struct {
 	line time.Time
-	// latest is the installation's latest reply on each counter.
+	// latest is the installation's latest reply on each counter's held window.
 	latest map[string]Reply
 	// lastMinute is, for each counter, the reset whose last minute a line has already been
 	// written in.
 	lastMinute map[string]time.Time
+	// conflictLine is, for each resource, when a conflict line last named a reply on another of
+	// the installation's counters of that resource.
+	conflictLine map[string]time.Time
 }
 
 // Start has the counter tell the readings of each reply.
@@ -61,8 +67,28 @@ func (r *ReplyReadings) reply(reply Reply) {
 	}
 	state := r.held[reply.Installation]
 	if state == nil {
-		state = &replyState{latest: map[string]Reply{}, lastMinute: map[string]time.Time{}}
+		state = &replyState{latest: map[string]Reply{}, lastMinute: map[string]time.Time{}, conflictLine: map[string]time.Time{}}
 		r.held[reply.Installation] = state
+	}
+	if reply.Conflict != nil {
+		// The reply names a counter of the resource with a reset other than the held window's:
+		// GitHub can run two core counters for one installation, each with its own reset. Such a
+		// reply is no reply of the held window, so it neither stands for that window's count nor
+		// marks its last minute. Its own answer goes to a conflict line, at most one for each
+		// resource every Interval, as the sampler's reading wrote at most one each pass.
+		due := listed && at.Sub(state.conflictLine[reply.Resource]) >= Interval
+		if due {
+			state.conflictLine[reply.Resource] = at
+		}
+		r.mu.Unlock()
+		switch {
+		case !listed && r.Unlisted != nil:
+			r.Unlisted(reply.Installation)
+		case due:
+			reading := r.identityReading(reply.Installation, identity)
+			WriteConflict(r.Log, &reading, reply.Resource, &reply.Answer, reply.Conflict)
+		}
+		return
 	}
 	state.latest[reply.Resource] = reply
 	if !listed {
@@ -118,17 +144,19 @@ func sameWindow(a, b time.Time) bool {
 	return a.Sub(b).Abs() <= resetDrift
 }
 
-func (r *ReplyReadings) write(installation string, identity ReadingIdentity, known map[string]Reply, at time.Time) {
-	reading := Reading{Program: r.Program, Process: r.Process, Project: r.Project,
+func (r *ReplyReadings) identityReading(installation string, identity ReadingIdentity) Reading {
+	return Reading{Program: r.Program, Process: r.Process, Project: r.Project,
 		AppID: identity.AppID, AppSlug: identity.AppSlug, Owner: identity.Owner, InstallationID: installation,
 		Installations: identity.Installations, Permissions: identity.Permissions}
+}
+
+func (r *ReplyReadings) write(installation string, identity ReadingIdentity, known map[string]Reply, at time.Time) {
+	reading := r.identityReading(installation, identity)
 	core, coreKnown := known[Core]
 	graphQL, graphQLKnown := known[GraphQL]
 	reading.BeforeReset = coreKnown && InLastMinute(at, core.Reading.Reset) || graphQLKnown && InLastMinute(at, graphQL.Reading.Reset)
 	reading.Core, reading.GraphQL, reading.GraphQLPoints, reading.GraphQLPointsBound = r.Counter.replyCounts(installation, known)
 	reading.AppJWT = r.Counter.AppJWT()
-	WriteConflict(r.Log, &reading, Core, &core.Answer, core.Conflict)
-	WriteConflict(r.Log, &reading, GraphQL, &graphQL.Answer, graphQL.Conflict)
 	Write(r.Log, reading)
 }
 

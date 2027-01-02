@@ -2,6 +2,7 @@ package githubrate
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -404,4 +405,63 @@ func TestAnswersOfNoInstallationBudgetFeedNoReading(t *testing.T) {
 	if lines := rig.lines(); len(lines) != 1 {
 		t.Errorf("the control reply under installation 101 wrote %d lines, want 1", len(lines))
 	}
+}
+
+// GitHub can run two core counters for one installation, each with its own reset: on 2 January
+// installation 170684165 was refused at 15,000 on a counter resetting at 07:40:12 while another
+// counter of the same credential stood at 3,741 remaining until 07:50:24. Replies on the two
+// interleave here. Each reading line names the held window's count with that window's reset, a
+// before-reset line comes only from a reply on that window within its last minute, and a reply on
+// the other counter writes a github_rate_conflict line with its own answer, at most one every
+// Interval. Keyed by installation and resource alone, B's replies would stand for A's count (a
+// before-reset line of A's 14,990 from B's reply), or B would take A's window (no conflict line).
+func TestTwoCoreCountersOfOneInstallationKeepTheirOwnReadings(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2027, 1, 2, 7, 30, 0, 0, time.UTC)
+	resetA, resetB := start.Add(10*time.Minute+12*time.Second), start.Add(20*time.Minute+24*time.Second)
+	rig := newReplyRig(t, start)
+	reply := func(at time.Time, used int, reset time.Time) {
+		rig.now = at
+		rig.server.set(Core, replyAnswer{used: used, limit: 15000, reset: reset})
+		rig.answer("ghs_acme", "/repos/acme/widgets/pulls/1", "outbox")
+	}
+	reply(start, 14990, resetA)                                  // A: the first line
+	reply(start.Add(time.Minute), 11259, resetB)                 // B: a conflict line
+	reply(start.Add(5*time.Minute), 11300, resetB)               // B: within the Interval of the last conflict line
+	reply(resetA.Add(-50*time.Second), 11350, resetB)            // B, in A's last minute: no line of A
+	reply(resetA.Add(-40*time.Second), 15000, resetA)            // A, in its last minute: A's before-reset line
+	reply(resetA.Add(30*time.Second), 11400, resetB)             // B, after A's reset: B's window
+	reply(resetB.Add(-30*time.Second), 7, resetA.Add(time.Hour)) // A's next window while B's holds: a conflict line
+	reply(resetB.Add(-20*time.Second), 11500, resetB)            // B, in its last minute: B's before-reset line
+
+	var got []string
+	for _, line := range rig.lines() {
+		got = append(got, line.CoreReset+" used="+strconv.Itoa(line.CoreUsed)+" before_reset="+strconv.FormatBool(line.BeforeReset))
+	}
+	want := []string{
+		rfc3339(resetA) + " used=14990 before_reset=false",
+		rfc3339(resetA) + " used=15000 before_reset=true",
+		rfc3339(resetB) + " used=11500 before_reset=true",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the readings are %q, want %q: each line names its own window's count and reset", got, want)
+	}
+	var conflicts []string
+	for raw := range strings.SplitSeq(strings.TrimSpace(rig.logs.String()), "\n") {
+		var line map[string]any
+		if err := json.Unmarshal([]byte(raw), &line); err != nil {
+			t.Fatalf("log line %q is no JSON: %v", raw, err)
+		}
+		if line["msg"] == ConflictMsg {
+			conflicts = append(conflicts, fmt.Sprintf("%v %v used=%v reset=%v", line["installation_id"], line["counter"], line["core_used"], line["core_reset"]))
+		}
+	}
+	wantConflicts := []string{
+		"101 core used=11259 reset=" + rfc3339(resetB),
+		"101 core used=7 reset=" + rfc3339(resetA.Add(time.Hour)),
+	}
+	if !slices.Equal(conflicts, wantConflicts) {
+		t.Errorf("the conflict lines are %q, want %q: one for each other counter's reply, at most one every Interval", conflicts, wantConflicts)
+	}
+	rig.checkNoRequestOfItsOwn()
 }
