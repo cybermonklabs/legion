@@ -25,12 +25,13 @@ type listAccessChange struct {
 	before      atomic.Pointer[func()]
 	marker      string
 	afterViewer bool
+	onlyMarker  bool
 }
 
 type resolvedListViewer struct{}
 
 func (h *listAccessChange) run(ctx context.Context, sql string) {
-	if strings.HasPrefix(sql, "begin isolation level repeatable read") || h.marker != "" && strings.Contains(sql, h.marker) {
+	if h.marker != "" && strings.Contains(sql, h.marker) || !h.onlyMarker && strings.HasPrefix(sql, "begin isolation level repeatable read") {
 		h.change(ctx)
 	}
 }
@@ -111,7 +112,7 @@ func TestHistoricalIssueListReadsAccessInItsSnapshot(t *testing.T) {
 
 func TestIssueListAdvancesFilterUsesTheSnapshotsMembership(t *testing.T) {
 	t.Parallel()
-	for _, filter := range []string{"as_of", "route_status=no_holder", "route_status=no_holder&continuation=true"} {
+	for _, filter := range []string{"", "key=$key", "continuation=true", "key=$key&continuation=true", "as_of", "route_status=no_holder", "route_status=no_holder&continuation=true"} {
 		t.Run(filter, func(t *testing.T) {
 			t.Parallel()
 			probe := &listAccessChange{marker: "priorities_live_at_cut as ("}
@@ -124,12 +125,17 @@ func TestIssueListAdvancesFilterUsesTheSnapshotsMembership(t *testing.T) {
 			const reader = "bob@example.com"
 			testserver.SeedMember(t, database, deps, reader, "full", "OPEN")
 			target := "/api/v2/issues?advances=any"
-			if filter == "as_of" {
+			switch {
+			case filter == "as_of":
 				target = testserver.WithAsOf(t, target, apitest.DatabaseCut(t, database))
-			} else {
+			case strings.HasPrefix(filter, "route_status="):
 				apitest.WantStatus(t, "route the delivery issue", apitest.DispatchRequest(t, handler, http.MethodPatch,
 					"/api/v1/issues/"+issue.Key, map[string]any{"route": "role:reviewer"}, "alice"), http.StatusOK)
 				target += "&" + filter
+			default:
+				if filter != "" {
+					target += "&" + strings.ReplaceAll(filter, "$key", issue.Key)
+				}
 			}
 			first := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, reader)
 			apitest.WantStatus(t, target, first, http.StatusOK)
@@ -145,6 +151,32 @@ func TestIssueListAdvancesFilterUsesTheSnapshotsMembership(t *testing.T) {
 				"/api/v2/issues/"+issue.Key, nil, reader), http.StatusOK)
 		})
 	}
+}
+
+func TestIssueListReadsBillingOwnersInThePageSnapshot(t *testing.T) {
+	t.Parallel()
+	probe := &listAccessChange{marker: "select i.key, coalesce(i.assignee, p.default_assignee)", onlyMarker: true}
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: probe})
+	key := apitest.CreateListedIssues(t, handler, "VAULT", 1)[0]
+	const reader, before, after = "bob@example.com", "original@example.test", "new@example.test"
+	apitest.SeedPeople(t, database, before, after)
+	apitest.PutDefaultAssignee(t, handler, "VAULT", before)
+	apitest.WantStatus(t, "assign the issue to its project default", apitest.DispatchRequest(t, handler, http.MethodPatch,
+		"/api/v1/issues/"+key, map[string]any{"assignee": nil}, "alice"), http.StatusOK)
+	testserver.SeedMember(t, database, deps, reader, "full", "")
+	const path = "/api/v2/issues?project=VAULT&include=billing_owner_email"
+	response := probe.get(t, handler, path, reader, func() {
+		testserver.SeedMember(t, database, deps, reader, "restricted", "")
+		apitest.SeedExec(t, database, "change the billing owner after revoking access",
+			`update projects set default_assignee = $1 where key = 'VAULT'`, after)
+	})
+	apitest.WantStatus(t, path, response, http.StatusOK)
+	page := apitest.DecodeBody[issuePageAtCut](t, response)
+	if !slices.Equal(page.keys(), []string{key}) || page.Items[0]["billing_owner_email"] != before {
+		t.Fatalf("GET %s must return %s with the billing owner from its page snapshot, got %s", path, key, response.Body.String())
+	}
+	apitest.WantStatus(t, "read the issue after the reader loses access", apitest.DispatchRequest(t, handler, http.MethodGet,
+		"/api/v2/issues/"+key, nil, reader), http.StatusNotFound)
 }
 
 func TestIssueRouteStatusHidesAHolderRevokedBeforeTheSnapshot(t *testing.T) {
