@@ -569,7 +569,7 @@ function Checks({
             message="This Verification document marks no checks."
           />
         </div>
-      ) : (
+      ) : checks.every((check) => placed?.(check)) ? null : (
         <ul aria-label="Checks" className="space-y-3" data-testid="verification-checks" ref={rows}>
           {checks.map(
             (check) =>

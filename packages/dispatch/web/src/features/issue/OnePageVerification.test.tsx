@@ -272,3 +272,17 @@ test("the statements wait with the checks for the document above them", async ()
   act(() => view.rerender(page(true)));
   await waitFor(() => expect(screen.getAllByTestId("verification-statement")).toHaveLength(1));
 });
+
+test("an issue whose own checks all stand under its statements draws no list of its own and no empty state", async () => {
+  renderPage(
+    coverageOf([statement("first", "The page draws the first statement.", 1)]),
+    { "CORE-1": [check("CORE-1", "c1", [FIRST])] },
+    []
+  );
+
+  await waitFor(() => expect(screen.getAllByTestId("verification-statement")).toHaveLength(1));
+  expect(screen.queryByTestId("verification-checks")).toBeNull();
+  expect(screen.queryByRole("list", { name: "Checks" })).toBeNull();
+  expect(screen.queryByTestId("verification-no-checks")).toBeNull();
+  expect(wordsOf(screen.getByTestId("verification-statement"))).toEqual(["Check c1 of CORE-1"]);
+});
