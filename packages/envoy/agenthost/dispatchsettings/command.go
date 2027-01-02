@@ -71,7 +71,7 @@ var commandState = struct {
 	runs     map[string]*commandRunning
 }{outcomes: map[string]commandOutcome{}, runs: map[string]*commandRunning{}}
 
-func fileValue(value, field, filePath string, env Env, commands func() CommandMode) (string, error) {
+func fileValue(value, field, filePath string, env Env, commands func() CommandMode, kept bool) (string, error) {
 	if !strings.HasPrefix(value, "!") {
 		if !hookkit.Sendable(value) {
 			return "", errors.New(filePath + ": " + field + " holds whitespace or a control character")
@@ -85,9 +85,12 @@ func fileValue(value, field, filePath string, env Env, commands func() CommandMo
 	outcome, have := commandState.outcomes[key]
 	commandState.Unlock()
 	if !have || !outcome.kept() {
-		ran, err := commandRun(key, command, env, cwd, commands)
-		if err != nil {
-			return "", err
+		var ran *commandOutcome
+		if !kept {
+			var err error
+			if ran, err = commandRun(key, command, env, cwd, commands); err != nil {
+				return "", err
+			}
 		}
 		switch {
 		case ran != nil:
