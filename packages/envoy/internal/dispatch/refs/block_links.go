@@ -268,7 +268,7 @@ func BlockLinks(ctx context.Context, q store.Queryer, who model.Actor, fromArtif
 		) target
 		left join document_blocks t on t.node_id = target.node_id and t.artifact_id = $2::uuid
 		left join asks k on k.id = case when target.ask_id is not null then target.ask_id::uuid end and k.block_artifact_id = $2::uuid
-		where r.from_kind = 'artifact' and r.from_id = $1::uuid and `+graphstore.FactKindSQL("r.to_kind", "r.to_id")+` = 'block'
+		where r.from_kind = 'artifact' and r.from_id = $1::uuid and r.to_kind = 'block' and `+graphstore.FactKindSQL("r.to_kind", "r.to_id")+` = 'block'
 		  and (t.node_id is not null and (r.kind = 'mentions' or block_ref_listed(block_pointer_targets(f.node_id, r.kind), t.node_id))
 			or k.id is not null and r.kind = 'mentions')
 		order by r.created_at desc, f.node_id, coalesce(t.node_id, k.id::text)`, fromArtifact, toArtifact)

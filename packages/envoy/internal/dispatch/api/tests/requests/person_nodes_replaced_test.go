@@ -149,7 +149,7 @@ func replacedPersonNodesShowing(hides bool) string {
 			union all
 			select kind, id, relations, created_at, stored_kind, stored_state, stored_visibility, issue_key from others
 		) listed
-		order by created_at desc, kind, id desc
+		order by created_at desc, stored_kind, id desc
 		limit $3 offset $4
 	), related as materialized (
 		select from_id, array_agg(distinct relation order by relation) as relations
@@ -192,7 +192,7 @@ func replacedPersonNodesShowing(hides bool) string {
 		where page.kind <> '` + graphstore.KindComment + `' and n.kind = page.stored_kind and n.id = page.id
 		limit 1
 	) stored on true
-	order by page.created_at desc, page.kind, page.id desc`
+	order by page.created_at desc, page.stored_kind, page.id desc`
 }
 
 func replacedReadPersonNodes(s *api.ServerForTest, ctx context.Context, caller, credential model.Actor, rawLogin string, projects []string, limit, offset int) (graph.PersonNodesForTest, bool, error) {
