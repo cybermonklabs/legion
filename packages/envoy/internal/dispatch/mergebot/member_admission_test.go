@@ -2,6 +2,7 @@ package mergebot
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -125,6 +126,45 @@ func TestAMemberWithNoAdmissionWaitsForTheWindowWithinItsBound(t *testing.T) {
 			}
 			if ready || !judged || pending || len(notReady) != 1 || notReady[0].Number != 1 || notReady[0].Run != 7 || notReady[0].Test != tc.fact {
 				t.Fatalf("conclusion = %+v, ready %t, judged %t, pending %t; want #1 alone, not ready at run 7 for %q", notReady, ready, judged, pending, tc.fact)
+			}
+		})
+	}
+}
+
+// A landing's recheck of a member at its unchanged head with no admission row waits for the
+// next window pass until the window's read bound (mergewindow.GitHubReadBound) has passed since
+// its staging's run passed (Staging.TestedAt), then refuses the member; a staging with no stored
+// pass time refuses it at once.
+func TestALandingWaitsForAMissingAdmissionWithinItsBound(t *testing.T) {
+	t.Parallel()
+	const repo = "cybermonklabs/legion"
+	at := time.Now()
+	for _, tc := range []struct {
+		name   string
+		tested time.Time
+		waits  bool
+	}{
+		{"within the bound", at.Add(-mergewindow.GitHubReadBound + time.Second), true},
+		{"at the bound", at.Add(-mergewindow.GitHubReadBound), false},
+		{"no stored pass time", time.Time{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			b := &Bot{Modes: Modes{repo: ModeLand}, Stagings: windowInputOnly{}, Now: func() time.Time { return at }}
+			pr := mergewindow.PullRequest{Number: 1, Head: "head-1", BaseRef: "main", Rank: mergewindow.DeliveryRank{Known: true}}
+			mergewindowtest.SetGitHubInputs(&pr, "base")
+			StagingEvaluationForTest(b, repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "base", PullRequests: []mergewindow.PullRequest{pr}, GitHubReadinessCompleteAt: &at},
+				mergewindow.Evaluation{Judgement: 1, PassAt: at, InputFingerprint: "input"})
+			s := Staging{Repo: repo, Members: []Member{{Number: 1, Head: "head-1"}}, Verdict: StagingPassed, TestedAt: tc.tested}
+			_, named, err := b.landingMemberReady(t.Context(), s, b.latest[repo], s.Members[0], pr, "base")
+			if tc.waits {
+				if !errors.Is(err, errLandingWaits) {
+					t.Fatalf("landing recheck %s after the run passed = %v, which names %#v; want the landing to wait for the next window pass", at.Sub(tc.tested), err, named)
+				}
+				return
+			}
+			if err == nil || errors.Is(err, errLandingWaits) || !strings.Contains(err.Error(), "has no current window admission") || !reflect.DeepEqual(named, []int{}) {
+				t.Fatalf("landing recheck = %v, which names %#v; want a refusal for no current window admission that names no one", err, named)
 			}
 		})
 	}
