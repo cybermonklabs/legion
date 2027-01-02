@@ -810,12 +810,6 @@ func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string, todo in
 	return hold, nil
 }
 
-// heldByAnotherThan says whether an issue that is neither key nor named holds key.
-func (q *taskIssueQueue) heldByAnotherThan(ctx context.Context, key, named string) (bool, error) {
-	current, err := q.readTaskIssue(ctx, "read which issue holds an issue at its recovered todo", key)
-	return current != nil && current.StoppedBy != "" && current.StoppedBy != key && current.StoppedBy != named, err
-}
-
 // ownStopAfterTodo folds the own log of a root that its own stop holds from its todo at todo on
 // (INFRA-3570 R36): a later move to Backlog or another parked status, or a later removal of the Legion
 // label, holds the root again, so that todo does not resume it. It answers the sequence of the first
@@ -2782,13 +2776,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		if err != nil {
 			return false, err
 		}
-		readsHold := !options.fromSnapshot
-		if options.fromSnapshot {
-			if readsHold, err = q.heldByAnotherThan(ctx, hint.Issue, existing.by); err != nil {
-				return false, err
-			}
-		}
-		if readsHold {
+		if !options.fromSnapshot {
 			if existing, err = q.existingHoldOf(ctx, hint.Issue, fact.Seq); err != nil {
 				return false, err
 			}
@@ -2810,11 +2798,11 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 	records := q.work.records
 	var changed []string
 	var stoppedBeforeBind []store.SavedTaskLaunch
-	var readmitGeneration, resumedGeneration uint64
+	var readmitGeneration uint64
 	askedResumed := false
 	write := taskLifecycleFactWrite(func(ctx context.Context, tx pgx.Tx, settled intake.Fact) (err error) {
 		changed, stoppedBeforeBind, askedResumed = nil, nil, false
-		readmitGeneration, resumedGeneration = 0, 0
+		readmitGeneration = 0
 		// Recovery takes admission before changing the issue or its Dispatch copy.
 		if err := store.LockAdmission(ctx, tx); err != nil {
 			return err
@@ -2917,9 +2905,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 				if q.work.engine.LeavesTaskRootStatus(*current, issue) {
 					return fmt.Errorf("resume %s at Dispatch sequence %d: the root history must be read again", hint.Issue, issue.Seq)
 				}
-				if record.VerificationParked(*current) {
-					resumedGeneration = current.Generation
-				} else if issue.HandedOver && (current.Readmittable() || admit.NativeOrdinaryRootAdmission(*current, issue)) {
+				if issue.HandedOver && (current.Readmittable() || admit.NativeOrdinaryRootAdmission(*current, issue)) {
 					readmitGeneration = current.Generation + 1
 				}
 			}
@@ -2973,15 +2959,6 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 				}
 				if current == nil || current.StoppedBy != "" || current.Generation != readmitGeneration || current.ReadmittedSeq != fact.Seq {
 					return fmt.Errorf("resume %s at Dispatch sequence %d: the Todo did not readmit generation %d", hint.Issue, fact.Seq, readmitGeneration)
-				}
-			}
-			if resumedGeneration != 0 && len(changed) != 0 {
-				current, err := records.Issue(ctx, tx, hint.Issue)
-				if err != nil {
-					return err
-				}
-				if current == nil || current.StoppedBy != "" || current.Generation != resumedGeneration || current.Phase != phase.Verifying || record.VerificationParked(*current) {
-					return fmt.Errorf("resume %s at Dispatch sequence %d: the Todo did not resume generation %d at its checks", hint.Issue, fact.Seq, resumedGeneration)
 				}
 			}
 			if options.after != nil {
