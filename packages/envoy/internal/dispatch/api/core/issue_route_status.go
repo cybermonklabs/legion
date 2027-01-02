@@ -666,7 +666,7 @@ func giveRolesToTheirHolders(listed []envoy.Session, held envoy.HeldRoles, last 
 	for index := range listed {
 		listenersOwn := slices.DeleteFunc(listed[index].Roles, func(role string) bool {
 			_, elsewhere := holderOf[role]
-			return elsewhere
+			return elsewhere && role == ""
 		})
 		own := rolesOf[listed[index].SessionID]
 		listed[index].Roles = append(listenersOwn, own...)
