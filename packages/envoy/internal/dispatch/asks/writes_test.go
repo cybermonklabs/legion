@@ -645,7 +645,7 @@ func TestTwoWritesOfOneAskRunOneAfterTheOther(t *testing.T) {
 
 	first, second := begin(t, database), beginWithoutLock(t, database)
 	first.wrote(rewordTo("Who follows the crew?")(ctx, first.unsent, first.lock, id))
-	pid := store.BackendPID(second.tx)
+	pid := storetest.ConnOf(second.tx).PgConn().PID()
 	type outcome struct {
 		left Ask
 		err  error

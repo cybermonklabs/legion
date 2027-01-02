@@ -19,6 +19,7 @@ export async function serveEndpoints(
     const url = new URL(request.url());
     const ask: Ask = {
       body: request.postDataBuffer(),
+      headers: new Headers(request.headers()),
       method,
       path: url.pathname,
       query: url.searchParams,

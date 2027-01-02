@@ -93,6 +93,16 @@ func TestAccountGateCompareIsACommandOfThisBinary(t *testing.T) {
 	}
 }
 
+func TestFanoutSignIsACommandOfThisBinary(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"fanout", "sign"}, &stdout, &stderr, closed(t)); code != 2 {
+		t.Fatalf("exit %d, want 2", code)
+	}
+	if want := "envoy-infra fanout sign: exactly one of --token-file and --seed-file is required\n"; !strings.HasPrefix(stderr.String(), want) || stdout.Len() != 0 {
+		t.Errorf("stdout %q, stderr %q, want it to begin with %q", stdout.String(), stderr.String(), want)
+	}
+}
+
 func noHub(t *testing.T) routes.Opener {
 	return func(routes.Target) (routes.Source, error) {
 		t.Helper()
@@ -165,6 +175,7 @@ func TestHelpNamesVersion(t *testing.T) {
 		"usage: envoy-infra barrier-read --namespace <ns> --statefulset <name> <census flags>",
 		"       envoy-infra step-read --namespace <ns> --statefulset <name> <census flags>",
 		"usage: envoy-infra accounts-compare --namespace <ns> --statefulset <name> --service <name>",
+		"usage: NATS_URLS=<urls> [NATIVE_NATS_URLS=<urls>] envoy-infra fanout sign (--token-file <path> | --seed-file <path>)",
 		"usage: envoy-infra aws-role-token --audience <audience> --file <absolute path> [--owner <user>]",
 		"       envoy-infra aws-role-token --check --file <absolute path>",
 	} {

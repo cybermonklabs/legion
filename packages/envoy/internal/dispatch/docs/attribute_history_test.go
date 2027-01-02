@@ -184,8 +184,8 @@ func TestAnAttributeHistoryWrittenByTheBlockIndexReadsBackAsARelationHistoryDoes
 	if err != nil {
 		t.Fatalf("read the history of %s's part_of: %v", subject, err)
 	}
-	if len(attribute) != 3 || len(relation) != 3 {
-		t.Fatalf("%s's histories hold %d state values and %d part_of tuples, want three of each:\nstate   %+v\npart_of %+v",
+	if len(attribute) != 2 || len(relation) != 3 {
+		t.Fatalf("%s's histories hold %d state values and %d part_of tuples, want two, none of them version 1's, and three:\nstate   %+v\npart_of %+v",
 			subject, len(attribute), len(relation), attribute, relation)
 	}
 
@@ -193,7 +193,6 @@ func TestAnAttributeHistoryWrittenByTheBlockIndexReadsBackAsARelationHistoryDoes
 		value string
 		cause versionCause
 	}{
-		{graphstore.StateLive, causes[0]},
 		{graphstore.StateGone, causes[1]},
 		{graphstore.StateLive, causes[2]},
 	} {
@@ -224,13 +223,13 @@ func TestAnAttributeHistoryWrittenByTheBlockIndexReadsBackAsARelationHistoryDoes
 			t.Errorf("row %d reads back differently as an attribute and as a relation:\nattribute %+v\nrelation  %+v",
 				index+1, value, far)
 		}
-		if index > 0 {
-			for _, history := range [][]graphstore.Tuple{attribute, relation} {
-				if history[index].Seq <= history[index-1].Seq || history[index].At.Before(history[index-1].At) {
-					t.Errorf("%s history row %d (tuple %d at %s) does not follow row %d (tuple %d at %s)",
-						history[index].Kind, index+1, history[index].Seq, history[index].At,
-						index, history[index-1].Seq, history[index-1].At)
-				}
+	}
+	for _, history := range [][]graphstore.Tuple{attribute, relation} {
+		for index := 1; index < len(history); index++ {
+			if history[index].Seq <= history[index-1].Seq || history[index].At.Before(history[index-1].At) {
+				t.Errorf("%s history row %d (tuple %d at %s) does not follow row %d (tuple %d at %s)",
+					history[index].Name(), index+1, history[index].Seq, history[index].At,
+					index, history[index-1].Seq, history[index-1].At)
 			}
 		}
 	}

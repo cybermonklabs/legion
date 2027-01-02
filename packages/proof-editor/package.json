@@ -105,6 +105,7 @@
     },
     "./block-nesting": "./src/block-nesting.ts",
     "./list-tab-exit": "./src/list-tab-exit.ts",
+    "./markdown-directives": "./src/lib-remark-directive-plugin.ts",
     "./task-check-outside-item": "./src/task-check-outside-item.ts",
     "./task-form-comment": "./src/task-form-comment.ts",
     "./textarea-history": "./src/textarea-history.ts",

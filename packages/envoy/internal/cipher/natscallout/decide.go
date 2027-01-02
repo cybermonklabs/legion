@@ -62,13 +62,22 @@ type Deps struct {
 	// and the topology service is answered its grant less any stream create, update, delete or
 	// restore (natsgrant.ForCallout), except that the two audit drills keep the delete of
 	// audit/drill, a stream that cannot exist. The topology service keeps natsgrant.Topology whole,
-	// the create and update of each stream of its table by name, since the topology Job makes those
-	// streams, and the update of the log, to which it adds lanes. It is for a hub whose every other program beside the auth service starts with
-	// ENVOY_STREAMS_OPERATOR_MADE=1, reads its streams and makes none. False, the default, answers
-	// each its grant whole, stream calls included, so a program that makes its own streams keeps the
-	// calls its start sends.
+	// the create and update of each stream of its table by name, the update of the log, to which it
+	// adds lanes, and the delete of topology.LeftoverStream, since the topology Job makes the first
+	// and removes the last. It is for a hub whose every other program beside the auth service
+	// starts with ENVOY_STREAMS_OPERATOR_MADE=1, reads its streams and makes none. False, the
+	// default, answers each its grant whole, stream calls included, so a program that makes its own
+	// streams keeps the calls its start sends.
 	StreamsOperatorMade bool
 	ClickHouseIssuer    string
+	// LetsIn are the paths on which a session gets in at these servers, and nil lets each path in. It is
+	// compared with the path that the session's token was told, and a refused session leaves nothing stored.
+	LetsIn []sessionpath.Path
+	// NeedsLayout is set for the new servers, which all name the step native, and refuses each sign-in at a
+	// server that does not. Without it each sign-in at a server that does is refused. An address can lead to a
+	// server of the other set by a second name, and the two sets differ in who gets in and in whose writer
+	// hold counts.
+	NeedsLayout bool
 }
 
 func (d Deps) now() time.Time {
@@ -187,6 +196,8 @@ const (
 	labelPathAnotherList   = "path_another_list"
 	labelLoginDatabase     = "login_database_unread"
 	labelServiceEnded      = "service_ended"
+	labelPathNotHere       = "path_not_here"
+	labelNoAccount         = "no_account"
 )
 
 func credentialKind(req Request) string {
@@ -390,10 +401,15 @@ func operatorDecision(entry config.NATSService, user string, layout natslayout.L
 		grant, account = natsgrant.HoldCensus(), natslayout.SystemAccount
 	default:
 		store, declared := storeAccountOf(layout, user)
-		if !held || !declared {
+		switch {
+		case !declared, !held && layout.Step != natslayout.StepNative:
 			return Decision{}, false, nil
+		case layout.Step == natslayout.StepNative:
+			grant = natsgrant.OperatorReleasedIn(store.JetStream.Streams)
+		default:
+			grant = withPublish(natsgrant.OperatorHeldIn(store.JetStream.Streams), moveRows(layout, store.Name))
 		}
-		grant, account = withPublish(natsgrant.OperatorHeldIn(store.JetStream.Streams), moveRows(layout, store.Name)), store.Name
+		account = store.Name
 	}
 	grant, err = scopeGrant(entry, grant)
 	if err != nil {
@@ -435,7 +451,8 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // (natsgrant.ForCallout, applied to whatever natsgrant.Session with its role sends,
 // Deps.NativeGrant or scopeGrant returns, never in place of them), except that the two audit
 // drills keep the delete of audit/drill, a stream that cannot exist, so no connection it admits
-// but those two makes or changes a stream, and only the operator's removes one, while what a kind
+// but those two makes or changes a stream, and only the operator's removes one, beside the topology
+// service's delete of topology.LeftoverStream, while what a kind
 // may reach and the projects it is held to stay scopeGrant's; while it is false, every answer is
 // the grant so decided, stream calls included. The operator entry's grant is the writer hold's
 // phase's (decideOperator). While the hold row cannot be read, it is natsgrant.Operator's of no
@@ -454,7 +471,7 @@ func Decide(ctx context.Context, deps Deps, services []config.NATSService, req R
 	if req.Received.IsZero() {
 		return Decision{}, errors.New("the request names no time of receipt: Request.Received is set where the service takes the hub's request")
 	}
-	layout, refused := requestLayout(req)
+	layout, refused := deps.requestLayout(req)
 	if refused != nil {
 		return Decision{}, refused
 	}
@@ -475,9 +492,11 @@ func Decide(ctx context.Context, deps Deps, services []config.NATSService, req R
 
 const longestClickHouseCredential = 30*24*time.Hour + ciphertoken.ProofClockSkew
 
-func clickHouseDecision(userKey string, layout natslayout.Layout) Decision {
-	return Decision{Name: credentialClickHouse + "/" + userKey, Grant: natsgrant.ClickHouse(), Owner: natsgrant.ClickHouseOwner(),
-		Account: layout.Place(natslayout.Occupant{Kind: natsgrant.KindClickHouse, User: natscred.ClickHouseUser})}
+var clickHouseReader = natslayout.Occupant{Kind: natsgrant.KindClickHouse, User: natscred.ClickHouseUser}
+
+func clickHouseDecision(userKey string, layout natslayout.Layout) (decision Decision, placed bool) {
+	account, placed := placeOf(layout, clickHouseReader)
+	return Decision{Name: credentialClickHouse + "/" + userKey, Grant: natsgrant.ClickHouse(), Owner: natsgrant.ClickHouseOwner(), Account: account}, placed
 }
 
 func decideClickHouse(deps Deps, req Request, layout natslayout.Layout) (Decision, error) {
@@ -512,7 +531,10 @@ func decideClickHouse(deps Deps, req Request, layout natslayout.Layout) (Decisio
 	if err != nil {
 		return Decision{}, err
 	}
-	decision := clickHouseDecision(user.Subject, layout)
+	decision, placed := clickHouseDecision(user.Subject, layout)
+	if !placed {
+		return Decision{}, noAccount(clickHouseReader)
+	}
 	decision.Expires, decision.Labels = expires, labels
 	return decision, nil
 }
@@ -771,7 +793,10 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if entry.Kind == config.NATSTopology {
 		deps.StreamsOperatorMade = false
 	}
-	decision := serviceDecision(*entry, req.User, grant, layout)
+	decision, placed := serviceDecision(*entry, req.User, grant, layout)
+	if !placed {
+		return Decision{}, noAccount(natslayout.Occupant{Kind: string(entry.Kind), User: req.User})
+	}
 	decision.Expires, decision.Labels = caller.Expiry, labels
 	return outsideTheHold(ctx, deps, decision)
 }
@@ -798,17 +823,22 @@ func decideConnectionCut(ctx context.Context, deps Deps, entry config.NATSServic
 	if phase, err := deps.Hold.phase(ctx); err == nil && phase == natsgrant.OperatorPhaseHeld {
 		return Decision{}, refuse(labelConnectionCutHeld, connectionCutHeldReason)
 	}
-	decision := serviceDecision(entry, entry.User(), serviceGrant(entry), natslayout.Layout{})
+	decision, _ := serviceDecision(entry, entry.User(), serviceGrant(entry), natslayout.Layout{})
 	decision.Expires, decision.Labels = caller.Expiry, labels
 	return decision, nil
 }
 
-func serviceDecision(entry config.NATSService, user string, grant natsgrant.Permissions, layout natslayout.Layout) Decision {
-	account := layout.Place(natslayout.Occupant{Kind: string(entry.Kind), User: user})
-	if entry.Kind == config.NATSConnectionCut {
-		account = natslayout.SystemAccount
+func serviceDecision(entry config.NATSService, user string, grant natsgrant.Permissions, layout natslayout.Layout) (decision Decision, placed bool) {
+	var account string
+	switch entry.Kind {
+	case config.NATSConnectionCut:
+		account, placed = natslayout.SystemAccount, true
+	case config.NATSJSRead:
+		account, placed = placeOfReader(layout, user)
+	default:
+		account, placed = placeOf(layout, natslayout.Occupant{Kind: string(entry.Kind), User: user})
 	}
-	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind), Drawn: entry.Kind != config.NATSTopology, Account: account}
+	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind), Drawn: entry.Kind != config.NATSTopology, Account: account}, placed
 }
 
 func entryGrant(deps Deps, entry config.NATSService, issuer string) (natsgrant.Permissions, error) {

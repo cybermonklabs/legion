@@ -65,7 +65,7 @@ func searchItemVisibleTo(t *testing.T, database *store.Store, key searchItemKey,
 	var visible bool
 	if err := database.Pool.QueryRow(context.Background(), `
 		select exists (select 1 from search_items s where s.kind = $1 and s.id = $2 and `+
-		refs.VisibleEnd(searchkit.SearchRowKindsForTest, "s.node_kind", "s.node_id", true, "$3")+`)`,
+		refs.VisibleEnd(searchkit.SearchRowKinds, "s.node_kind", "s.node_id", true, "$3")+`)`,
 		key.kind, key.id, refs.VisibilityArg(who)).Scan(&visible); err != nil {
 		t.Fatalf("read %s %s through its node as %s: %v", key.kind, key.id, who.ID, err)
 	}
@@ -73,8 +73,8 @@ func searchItemVisibleTo(t *testing.T, database *store.Store, key searchItemKey,
 }
 
 func reserveSearchItemNode(ctx context.Context, tx pgx.Tx, kind, id string) error {
-	return graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-		Kind: kind, ID: id, Supertag: kind, State: graphstore.StateLive,
+	return graphseedtest.SeedRow(ctx, tx, kind, kind, graphstore.Node{
+		ID: id, Visibility: graphstore.VisibilityAuthor, State: graphstore.StateLive,
 		MadeAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), MadeBy: searchItemsAuthor, SourceEvent: graphstore.NoEvent,
 	})
 }

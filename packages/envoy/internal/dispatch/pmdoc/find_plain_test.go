@@ -116,7 +116,7 @@ func TestFindPlainMatchesTheTextAloneOverlapsIncluded(t *testing.T) {
 			if got, unique, err := finder.FindPlainIn(row.marked, span); err != nil || unique || got != (Range{}) {
 				t.Fatalf("FindPlainIn(%q, %v) = %v, %t, %v; want no literal match", row.marked, span, got, unique, err)
 			}
-			if _, err := FindQuote(doc, row.marked, nil, nil); err != nil {
+			if _, err := FindQuote(doc, row.marked, nil); err != nil {
 				t.Fatalf("control: Find reads %q in %q as the text it stands for: %v", row.marked, row.markdown, err)
 			}
 		})
