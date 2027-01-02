@@ -46,21 +46,25 @@ type Freshness int
 // routes, and the limited-token gate answers it 401 on every other route. On a route whose query
 // the /api/v2 decoder reads, Queries holds each whole query the judge may send. The judge is
 // answered 401 on any other query there, because a query key can name another document or ask for
-// more of an issue or an ask. Varies are the keys of such a query whose value the judge chooses: each
-// stands there once, with a value, beside one of Queries.
+// more of an issue or an ask. Varies is the one key of such a query whose value the judge chooses, and
+// empty where it chooses none. It stands there once, with a value, beside one of Queries. It is an owner
+// key by which the server finds an issue or a project.
 type JudgeAdmission struct {
 	Slug    string
 	Queries []url.Values
-	Varies  []string
+	Varies  string
 }
 
 // KeptAnswer says what the kept success of a keyed write names, where the write's path names no row of
 // a project and its sight class lets it answer one: a repeat of the request answers the kept success
-// only to a caller that may still see it.
+// only to a caller that may still see it. A write that states owner keys leaves it unstated: whoever
+// still sees the issue or the project that the request names gets the kept answer, and for a session it
+// counts as KeptNoProject.
 type KeptAnswer int
 
 const (
-	// KeptUnstated is a write that nobody has judged. The server does not start with one.
+	// KeptUnstated is a write that is judged by the row of its path or by its owner key, or one that nobody
+	// has judged. The server does not start with the latter.
 	KeptUnstated KeptAnswer = iota
 	// KeptIssue names the issue of the answer's member key.
 	KeptIssue

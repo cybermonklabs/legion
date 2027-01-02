@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/humaserve"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -56,6 +58,18 @@ type ownedNoteMembers struct {
 	Agent   *string  `json:"agent"`
 	Lines   []string `json:"lines"`
 	Text    string   `json:"text" maxLength:"9"`
+}
+
+type postNoteWrite struct {
+	routing.Chain
+	ID   string `path:"id"`
+	Body ownedNoteMembers
+}
+
+type defaultNoteRead struct {
+	routing.Chain
+	Issue   string                   `query:"issue" default:"SEEN-1"`
+	Project routing.Optional[string] `query:"project"`
 }
 
 type bodilessNoteWrite struct {
@@ -100,7 +114,7 @@ func readNotesPolicy() routing.Policy {
 
 func writeNotesPolicy() routing.Policy {
 	policy := ownedNotePolicy(routing.OwnerKeys{In: routing.PartBody, Keys: ownersOfNotes})
-	policy.Read, policy.Scope, policy.KeptAnswer = routing.Read{}, routing.ScopeOwner, routing.KeptNoProject
+	policy.Read, policy.Scope = routing.Read{}, routing.ScopeOwner
 	return policy
 }
 
@@ -152,6 +166,10 @@ func (rig *ownerRig) ask(t *testing.T, server http.Handler, caller, method, path
 	var request *http.Request
 	if caller == "judge" || caller == "session" {
 		request = rig.caller.Presenting(t, method, path, caller, body)
+	} else if strings.HasPrefix(caller, "Bearer ") {
+		request = apitest.NewDispatchRequest(t, method, path, body, "")
+		request.Header.Del("X-Dispatch-User")
+		request.Header.Set("Authorization", caller)
 	} else {
 		request = apitest.NewDispatchRequest(t, method, path, body, caller)
 	}
@@ -191,6 +209,7 @@ func TestAReadIsHeldToTheOneOwnerThatItsQueryNames(t *testing.T) {
 	for query, want := range map[string]ownedNote{
 		"?issue=SEEN-1":              {"issue", "SEEN-1", "SEEN"},
 		"?project=SEEN":              {"project", "SEEN", "SEEN"},
+		"?project=%20SEEN%20":        {"project", "SEEN", "SEEN"},
 		"?agent=a-session-long-gone": {"agent", "a-session-long-gone", ""},
 		"?ids=one,two":               {"ids", "one,two", ""},
 		"?issue=none&project=SEEN":   {"project", "SEEN", "SEEN"},
@@ -248,6 +267,33 @@ func TestAReadIsHeldToTheOneOwnerThatItsQueryNames(t *testing.T) {
 		on conflict (email) do update set member_kind = excluded.member_kind`)
 	rig.refuses(t, "a restricted member at agent", read("alice", "?agent=one"), http.StatusForbidden, "RESTRICTED_MEMBER", "with agent")
 	rig.works(t, "a restricted member at ids", read("alice", "?ids=one"), ownedNote{"ids", "one", ""})
+}
+
+// TestTheInputHoldsNoOwnerBesideTheDecidedOne: the input's field for the key that a request names holds what
+// its Owner says, and the fields of the other keys are empty.
+func TestTheInputHoldsNoOwnerBesideTheDecidedOne(t *testing.T) {
+	t.Parallel()
+	rig := newOwnerRig(t)
+	var owner routing.DecidedOwner
+	var fields map[string]string
+	operation := routing.Declare(routing.NewSet("scratch", routing.Policy{}), routing.Operation[ownedNoteRead, ownedNoteOutput]{
+		Huma: huma.Operation{Method: http.MethodGet, Path: "/scratch-notes", Description: "Notes of one owner."}, Policy: readNotesPolicy(),
+	})
+	server := served(t, rig.Deps, routing.Bind(operation, func(_ context.Context, in *ownedNoteRead) (*ownedNoteOutput, error) {
+		owner, fields = in.Owner(), map[string]string{}
+		for key, field := range map[string]routing.Optional[string]{"issue": in.Issue, "project": in.Project, "agent": in.Agent} {
+			if field.Set || field.Value != "" {
+				fields[key] = field.Value
+			}
+		}
+		return &ownedNoteOutput{}, nil
+	}, routing.Hooks{}))
+	for key, id := range map[string]string{"issue": "SEEN-1", "project": "SEEN", "agent": "one"} {
+		response := rig.ask(t, server, "alice", http.MethodGet, "/api/v2/scratch-notes?"+url.Values{key: {id}}.Encode(), nil, "")
+		if response.Code != http.StatusOK || owner.Key != key || owner.ID != id || !maps.Equal(fields, map[string]string{key: id}) {
+			t.Errorf("%s=%s answered %d %s with the owner %v and the fields %v, want that one in both", key, id, response.Code, response.Body, owner, fields)
+		}
+	}
 }
 
 // TestAnOperationMayNameNoOwner: where OrNone allows it, a request with no owner key reaches the handler
@@ -320,6 +366,43 @@ func TestAWriteBelongsToTheOneOwnerThatItsBodyNames(t *testing.T) {
 	}
 }
 
+// TestTheIDOfAPathDoesNotSpeakForTheOwner: an operation whose path names a post that its caller may answer
+// is held to the project of the thing that its body names.
+func TestTheIDOfAPathDoesNotSpeakForTheOwner(t *testing.T) {
+	t.Parallel()
+	rig := newOwnerRig(t)
+	policy := writeNotesPolicy()
+	policy.Caller = routing.Caller{Kind: routing.CallerBearer, Refusal: apicode.AcceptForbidden}
+	policy.Refusals = []apicode.Refusal{{Condition: apicode.AcceptNotTheRecipient, Code: apicode.AcceptForbidden}}
+	policy.IDs = &routing.IDRoute{Reason: "the id of a post"}
+	server := served(t, rig.Deps, ownedNotes[postNoteWrite](http.MethodPost, "/scratch-posts/{id}/notes", policy, &rig.ran))
+	const post = "0b1d6a52-6f0e-4c4b-9d43-5a3c1f8e7a10"
+	apitest.SeedExec(t, rig.Database, "a post to the session", `insert into comments (id, direct_session_id, author, body)
+		values ($1, $2, '{"kind":"user","id":"alice"}', 'One')`, post, apitest.BrokerTestSession)
+	for _, body := range []string{`{"issue":"HIDDEN-1"}`, `{"project":"HIDDEN"}`, `{"issue":"NOBODY-1"}`} {
+		rig.refuses(t, body, rig.ask(t, server, "session", http.MethodPost, "/api/v2/scratch-posts/"+post+"/notes", json.RawMessage(body), ""),
+			http.StatusForbidden, "PROJECT_SCOPE", "")
+	}
+}
+
+// TestAWriteToAClosedIssueThatItsRequestNamesIsRefused: an operation that refuses a closed owner reads the
+// issue that the owner key names, and lets a write to any other owner pass.
+func TestAWriteToAClosedIssueThatItsRequestNamesIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newOwnerRig(t)
+	policy := writeNotesPolicy()
+	policy.RefusesClosedOwner = true
+	server := served(t, rig.Deps, ownedNotes[ownedNoteWrite](http.MethodPost, "/scratch-notes", policy, &rig.ran))
+	write := func(body, key string) *httptest.ResponseRecorder {
+		return rig.ask(t, server, "alice", http.MethodPost, "/api/v2/scratch-notes", json.RawMessage(body), key)
+	}
+	apitest.SeedExec(t, rig.Database, "BRK-1 closed", `update issues set status = 'done', closed_at = now() where key = 'BRK-1'`)
+	rig.refuses(t, "a closed issue", write(`{"issue":"BRK-1"}`, "one-key"), http.StatusConflict, "ISSUE_CLOSED", "")
+	rig.works(t, "an open issue", write(`{"issue":"SEEN-1"}`, "one-key"), ownedNote{"issue", "SEEN-1", "SEEN"})
+	rig.works(t, "the project of a closed issue", write(`{"project":"BRK"}`, ""), ownedNote{"project", "BRK", "BRK"})
+	rig.works(t, "an agent", write(`{"agent":"one"}`, ""), ownedNote{"agent", "one", ""})
+}
+
 // TestAWriteMayNameItsOwnerInItsQuery: a write that takes no JSON body names its owner in the query and
 // is held to it as another is. One Idempotency-Key with two owners is two requests.
 func TestAWriteMayNameItsOwnerInItsQuery(t *testing.T) {
@@ -374,7 +457,7 @@ func TestOneOwnerKeyAloneIsRequired(t *testing.T) {
 	rig := newOwnerRig(t)
 	reads := ownedNotePolicy(routing.OwnerKeys{In: routing.PartQuery, Keys: ownersOfNotes[:1]})
 	writes := writeNotesPolicy()
-	writes.Owner.Keys, writes.KeptAnswer = ownersOfNotes[:1], routing.KeptUnstated
+	writes.Owner.Keys = ownersOfNotes[:1]
 	writes.Caller = routing.Caller{Kind: routing.CallerBearer, Refusal: apicode.HandoffForbidden}
 	writes.Refusals = []apicode.Refusal{{Condition: apicode.HandoffFromCookie, Code: apicode.HandoffForbidden}}
 	server := served(t, rig.Deps, ownedNotes[issueNoteRead](http.MethodGet, "/scratch-notes", reads, &rig.ran),
@@ -425,13 +508,62 @@ func TestAKeptAnswerIsGivenAgainToWhoStillSeesItsOwner(t *testing.T) {
 	}
 }
 
+// TestAnotherAgentOfThePersonGetsAKeptAnswerByItsOwner: the agents of one person share their
+// Idempotency-Keys. Where an operation states nothing of its kept answer, another agent gets the one of an
+// issue or a project that it sees, and none of an agent. Where the operation states KeptNoProject, another
+// agent gets none.
+func TestAnotherAgentOfThePersonGetsAKeptAnswerByItsOwner(t *testing.T) {
+	t.Parallel()
+	for _, form := range []struct {
+		name   string
+		states routing.KeptAnswer
+		body   string
+		gets   bool
+	}{
+		{"an issue", routing.KeptUnstated, `{"issue":"SEEN-1"}`, true},
+		{"a project", routing.KeptUnstated, `{"project":"SEEN"}`, true},
+		{"an agent", routing.KeptUnstated, `{"agent":"one"}`, false},
+		{"an issue, stated to name no project", routing.KeptNoProject, `{"issue":"SEEN-1"}`, false},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newOwnerRig(t)
+			policy := writeNotesPolicy()
+			policy.KeptAnswer = form.states
+			server := served(t, rig.Deps, ownedNotes[ownedNoteWrite](http.MethodPost, "/scratch-notes", policy, &rig.ran))
+			agent := func(name string) string {
+				return "Bearer " + apitest.MintListingToken(t, server, "alice", name, []string{"SEEN"})
+			}
+			write := func(caller string) *httptest.ResponseRecorder {
+				return rig.ask(t, server, caller, http.MethodPost, "/api/v2/scratch-notes", json.RawMessage(form.body), "one-key")
+			}
+			writer, another := agent("the writer"), agent("another agent")
+			first := write(writer)
+			if first.Code != http.StatusOK || len(rig.ran) != 1 {
+				t.Fatalf("the write answered %d %s after %d runs, want 200 and one run", first.Code, first.Body, len(rig.ran))
+			}
+			again := func(name string, response *httptest.ResponseRecorder) {
+				if response.Code != http.StatusOK || response.Body.String() != first.Body.String() || len(rig.ran) != 0 || response.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+					t.Errorf("the repeat of %s answered %d %s after %d runs, want the kept answer %s", name, response.Code, response.Body, len(rig.ran), first.Body)
+				}
+			}
+			again("the writer", write(writer))
+			if repeat := write(another); form.gets {
+				again("another agent", repeat)
+			} else {
+				rig.refuses(t, "the repeat of another agent", repeat, http.StatusOK, "ANSWER_NOT_KEPT", "this agent did not write it")
+			}
+		})
+	}
+}
+
 // TestTheJudgeChoosesOnlyTheValueThatAnOperationLeavesOpen: the judge reads an operation with the one
 // query that it admits, whose Varies key names any issue that the judge may see.
 func TestTheJudgeChoosesOnlyTheValueThatAnOperationLeavesOpen(t *testing.T) {
 	t.Parallel()
 	rig := newOwnerRig(t)
 	policy := readNotesPolicy()
-	policy.Judge = &routing.JudgeAdmission{Varies: []string{"issue"}, Queries: []url.Values{{"slug": {"spec"}, "include": {"text"}}}}
+	policy.Judge = &routing.JudgeAdmission{Varies: "issue", Queries: []url.Values{{"slug": {"spec"}, "include": {"text"}}}}
 	server := served(t, rig.Deps, ownedNotes[ownedNoteRead](http.MethodGet, "/scratch-notes", policy, &rig.ran))
 	read := func(query string) *httptest.ResponseRecorder {
 		return rig.ask(t, server, "judge", http.MethodGet, "/api/v2/scratch-notes?"+query, nil, "")
@@ -441,6 +573,7 @@ func TestTheJudgeChoosesOnlyTheValueThatAnOperationLeavesOpen(t *testing.T) {
 		"", "slug=spec&include=text", "issue=&slug=spec&include=text", "issue=SEEN-1&issue=SEEN-1&slug=spec&include=text",
 		"project=SEEN&slug=spec&include=text", "issue=SEEN-1&project=SEEN&slug=spec&include=text", "issue=SEEN-1&slug=notes&include=text",
 		"issue=SEEN-1&slug=spec", "issue=SEEN-1&slug=spec&include=text&session=one", "issue=SEEN-1&slug=spec&include=text&include=text", "issue=%zz",
+		"issue=SEEN-1&slug=spec&include=text&extra=%zz",
 	} {
 		rig.refuses(t, "the judge with "+query, read(query), http.StatusUnauthorized, "UNAUTHORIZED", "")
 	}
@@ -469,7 +602,7 @@ func TestTheJudgeIsHeldToItsQueryAtAnOperationWithoutOwnerKeys(t *testing.T) {
 		return rig.ask(t, server, "judge", http.MethodGet, "/api/v2/scratch-notes"+query, nil, "")
 	}
 	rig.works(t, "the judge's query", read("?slug=spec"), ownedNote{Key: "spec"})
-	for _, query := range []string{"", "?slug=notes", "?slug=spec&slug=spec", "?slug=spec&include=text", "?slug=spec&other=one", "?slug=%zz"} {
+	for _, query := range []string{"", "?slug=notes", "?slug=spec&slug=spec", "?slug=spec&include=text", "?slug=spec&other=one", "?slug=%zz", "?slug=spec&extra=%zz"} {
 		rig.refuses(t, "the judge with "+query, read(query), http.StatusUnauthorized, "UNAUTHORIZED", "")
 	}
 }
@@ -533,7 +666,9 @@ func TestTheServerRefusesOwnerKeysThatItCannotHold(t *testing.T) {
 		"its owner key lines holds no single text in its body":  {http.MethodPost, func(policy *routing.Policy) { policy.Owner.Keys[0].Name = "lines" }},
 		"its write scope is not owner":                          {http.MethodPost, func(policy *routing.Policy) { policy.Scope = routing.ScopeSession }},
 		"the write scope owner needs a write that always names": {http.MethodPost, func(policy *routing.Policy) { policy.Owner.OrNone = true }},
-		"doesn't say what its kept answer names":                {http.MethodPost, func(policy *routing.Policy) { policy.KeptAnswer = routing.KeptUnstated }},
+		"its judge chooses the value of a key (Varies) by": {http.MethodGet, func(policy *routing.Policy) {
+			policy.Judge = &routing.JudgeAdmission{Varies: "agent", Queries: []url.Values{{}}}
+		}},
 	} {
 		policy := readNotesPolicy()
 		if fault.method == http.MethodPost {
@@ -551,6 +686,8 @@ func TestTheServerRefusesOwnerKeysThatItCannotHold(t *testing.T) {
 		Policy: writeNotesPolicy(), Body: routing.BodyForm{Sensitive: true},
 	})
 	for says, binding := range map[string]routing.Binding{
+		"its owner key issue has a default": ownedNotes[defaultNoteRead](http.MethodGet, "/scratch-notes",
+			ownedNotePolicy(routing.OwnerKeys{In: routing.PartQuery, Keys: ownersOfNotes[:2]}), &ran),
 		"Huma does not read its request": ownedNotes[ownedNoteRead](http.MethodGet, "/scratch-notes", readNotesPolicy(), &ran).AtServedAddress(),
 		"no layer looks into that": routing.Bind(secret, func(context.Context, *ownedNoteWrite) (*ownedNoteOutput, error) {
 			return nil, nil
@@ -558,6 +695,34 @@ func TestTheServerRefusesOwnerKeysThatItCannotHold(t *testing.T) {
 	} {
 		if refusal := apptest.StartRefusal(t, append(app.Modules(), apptest.Serving("scratch", binding)), core.Deps{}); !strings.Contains(refusal, says) {
 			t.Errorf("the server's start refused %q, want it to say %q", refusal, says)
+		}
+	}
+}
+
+// TestTheDocumentListsTheOwnerKeysOfAnOperation: the API document states as x-owner which keys name what an
+// operation works on.
+func TestTheDocumentListsTheOwnerKeysOfAnOperation(t *testing.T) {
+	t.Parallel()
+	for method, form := range map[string]struct {
+		facts routing.OperationFacts
+		want  string
+	}{
+		http.MethodGet: {routing.Operation[ownedNoteRead, ownedNoteOutput]{
+			Huma: huma.Operation{Method: http.MethodGet, Path: "/scratch-notes", Description: "Notes of one owner."}, Policy: readNotesPolicy(),
+		}.Facts(), `{"in":"query","one_of":["issue","project","agent","ids"],"required":true}`},
+		http.MethodPost: {routing.Operation[ownedNoteWrite, ownedNoteOutput]{
+			Huma: huma.Operation{Method: http.MethodPost, Path: "/scratch-notes", Description: "A note of one owner."}, Policy: writeNotesPolicy(),
+		}.Facts(), `{"in":"body","one_of":["issue","project","agent"],"required":true}`},
+	} {
+		part := humaPartOf(t, 2, []humaserve.StampedOperation{{Version: core.ApiV2, Facts: form.facts}})
+		var stated struct {
+			Owner json.RawMessage `json:"x-owner"`
+		}
+		if err := json.Unmarshal(part.Paths["/api/v2/scratch-notes"][strings.ToLower(method)], &stated); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(strings.Fields(string(stated.Owner)), ""); got != form.want {
+			t.Errorf("%s states the owner keys %s, want %s", method, got, form.want)
 		}
 	}
 }

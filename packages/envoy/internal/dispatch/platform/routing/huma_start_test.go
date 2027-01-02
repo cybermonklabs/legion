@@ -37,6 +37,7 @@ func TestTheServerRefusesAtTheStartAnInputThatItsReaderCannotRead(t *testing.T) 
 		}
 		return policy
 	}
+	ofOneIssue := Policy{Owner: OwnerKeys{In: PartQuery, Keys: []OwnerKey{{Name: "issue", Of: ProjectPathIssue}}}}
 	type sorted struct {
 		PageKeys
 		Sort string `query:"sort" enum:"name,-name" default:"name"`
@@ -89,6 +90,18 @@ func TestTheServerRefusesAtTheStartAnInputThatItsReaderCannotRead(t *testing.T) 
 		{"a header that is a number", startsWith[struct {
 			Depth int `header:"Depth"`
 		}](Policy{}, BodyForm{}, nil), "", "text alone"},
+		{"an owner key that its query does not take", startsWith[struct {
+			Project Optional[string] `query:"project"`
+		}](ofOneIssue, BodyForm{}, nil), "its owner key issue is no field of its query", "its owner key issue is no field of its query"},
+		{"an owner key that is a number", startsWith[struct {
+			Issue int `query:"issue"`
+		}](ofOneIssue, BodyForm{}, nil), "issue holds no single text", "issue holds no single text"},
+		{"an owner key with a default", startsWith[struct {
+			Issue string `query:"issue" default:"CORE-1"`
+		}](ofOneIssue, BodyForm{}, nil), "its owner key issue has a default", "its owner key issue has a default"},
+		{"an owner key that the request can leave out", startsWith[struct {
+			Issue Optional[string] `query:"issue"`
+		}](ofOneIssue, BodyForm{}, nil), "", ""},
 		{"text, a list, a page and a body", startsWith[struct {
 			PageKeys
 			PastTime

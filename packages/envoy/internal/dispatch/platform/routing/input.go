@@ -629,14 +629,36 @@ func (shape inputShape) readBy(facts OperationFacts) error {
 	return shape.agrees(facts.Policy)
 }
 
-// agrees says why the input states a past time or a page's bounds otherwise than policy, or nil. The
-// server's decoder reads the policy's alone. It is held to them too, so that a module has nothing to
-// change on the day when Huma reads its requests.
+// agrees says why the input states a past time, a page's bounds or the owner keys of its query otherwise
+// than policy, or nil. The server's decoder reads the policy's alone. It is held to them too, so that a
+// module has nothing to change on the day when Huma reads its requests.
 func (shape inputShape) agrees(policy Policy) error {
 	if _, takes := shape.key("as_of"); takes != (policy.Read.AsOf == AsOfAnswers) {
 		return fmt.Errorf("its query takes as_of: %t, and its policy's Read answers a past time: %t (an input takes as_of from routing.PastTime)", takes, !takes)
 	}
+	if err := shape.takesOwner(policy.Owner); err != nil {
+		return err
+	}
 	return shape.boundsPages(policy.List)
+}
+
+func (shape inputShape) takesOwner(owner OwnerKeys) error {
+	if owner.In != PartQuery {
+		return nil
+	}
+	for _, named := range owner.Keys {
+		key, declared := shape.key(named.Name)
+		if !declared {
+			return fmt.Errorf("its owner key %s is no field of its query", named.Name)
+		}
+		if !named.HandlerChecks && parameterType(key.field.Type).Kind() != reflect.String {
+			return fmt.Errorf("its owner key %s holds no single text in its query", named.Name)
+		}
+		if _, given := key.field.Tag.Lookup("default"); given {
+			return fmt.Errorf("its owner key %s has a default, so the input of a request that names another owner would hold two", named.Name)
+		}
+	}
+	return nil
 }
 
 func (shape inputShape) readByHuma(facts OperationFacts) error {

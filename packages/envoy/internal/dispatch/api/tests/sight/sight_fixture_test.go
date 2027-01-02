@@ -52,7 +52,7 @@ func scratchNotesOfOneOwner() []routing.Binding {
 		}},
 	}
 	write := read
-	write.Read, write.Scope, write.KeptAnswer, write.Owner.In = routing.Read{}, routing.ScopeOwner, routing.KeptNoProject, routing.PartBody
+	write.Read, write.Scope, write.Owner.In = routing.Read{}, routing.ScopeOwner, routing.PartBody
 	set := routing.NewSet("scratch", routing.Policy{})
 	return []routing.Binding{
 		routing.Bind(routing.Declare(set, routing.Operation[scratchNotesRead, scratchNotes]{

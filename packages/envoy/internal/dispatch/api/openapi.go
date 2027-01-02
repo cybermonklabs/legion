@@ -848,6 +848,9 @@ func Extensions(p routing.Policy, facts RouteFacts) map[string]any {
 	if p.Scope != "" {
 		extensions["x-write-scope"] = string(p.Scope)
 	}
+	if p.Owner.Stated() {
+		extensions["x-owner"] = p.Owner.Extension()
+	}
 	if scopes := requestkit.CallerRuleScopes(p.Caller); len(scopes) > 0 {
 		extensions["x-oauth-scopes"] = []string(scopes)
 	}

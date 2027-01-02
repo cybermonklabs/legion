@@ -1914,7 +1914,8 @@ The six share one module, which pins their dependency versions, and one image; t
 - An operation that works on one of several kinds of thing states the keys of its query or its JSON body that name it (`Owner` in `internal/dispatch/platform/routing/policy.go`).
   `GateOwner` (`internal/dispatch/api/usecases/owner_gate.go`) reads only these keys, refuses a request that names none or two, and holds the caller to the thing's project or session.
   It stands outside the keyed-write layer, so a refused request claims no `Idempotency-Key`, and a kept answer goes only to a caller who still sees the thing.
-  It stands inside the layers that judge the token and the early caller rules, so a caller whom they refuse learns nothing of the thing.
+  It stands inside the early caller rules and the layers that judge the token by the route alone, so a caller whom they refuse learns nothing of the thing.
+  The three that judge the token by a value of the query or the body stand behind it: `GateV2Authorities`, `GateApproveOnlyStates` and `GateCredentialCreationStates`.
   A late caller rule stands behind it, as behind the sight of a path's row.
   The judge's admission can leave the value of such a key open (`Varies` in `JudgeAdmission`); every other key and value of its query is compared as it stands.
 

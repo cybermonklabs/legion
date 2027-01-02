@@ -29,8 +29,9 @@ type OwnerKeys struct {
 // Of is the kind of thing that the key names: an issue, a project or an agent's session. Before the
 // handler runs, the server finds the thing and its project, and refuses a caller who
 // may not see it in the words for one that is not there. A session is never refused as missing, since
-// Dispatch cannot tell one that never existed from one that has gone. A write refuses a value that no
-// session id can be, since no reference could name such an owner.
+// Dispatch cannot tell one that never existed from one that has gone. So the handler of a read by a
+// session leaves out each row that the caller does not see. A write refuses a value that no session id
+// can be, since no reference could name such an owner.
 //
 // HandlerChecks is a key whose value the server reads nothing about: the handler judges each row that it
 // gives. FullMembersOnly refuses a limited member who sends the key. NoneIsFilter is a query key whose
@@ -156,8 +157,6 @@ func (owner OwnerKeys) one(sent []SentOwner) (*SentOwner, error) {
 	return &sent[0], nil
 }
 
-var ownerKinds = []ProjectPath{ProjectPathIssue, ProjectPathProject, ProjectPathSession}
-
 // Faults are the reasons that no server can serve what the keys state.
 func (owner OwnerKeys) Faults() []string {
 	if !owner.Stated() {
@@ -179,8 +178,6 @@ func (owner OwnerKeys) Faults() []string {
 			faults = append(faults, "it names the owner key "+key.Name+" twice")
 		case key.HandlerChecks == (key.Of != ProjectPathNone):
 			faults = append(faults, "its owner key "+key.Name+" states neither or both of the kind that it names (Of) and HandlerChecks")
-		case key.Of != ProjectPathNone && !slices.Contains(ownerKinds, key.Of):
-			faults = append(faults, "its owner key "+key.Name+" names a kind of thing that the server finds by no owner key (Of)")
 		case key.NoneIsFilter && owner.In != PartQuery:
 			faults = append(faults, "its owner key "+key.Name+" states NoneIsFilter outside the query")
 		}

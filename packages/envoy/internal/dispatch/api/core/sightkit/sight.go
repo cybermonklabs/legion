@@ -279,9 +279,14 @@ var SightRows = map[routing.ProjectPath]SightRow{
 	routing.ProjectPathResult:   {value: "id", Code: apicode.ResultNotFound, Noun: "result"},
 }
 
+const (
+	fromIssueOfKey   = ` from issues i where i.key = $1`
+	fromProjectOfKey = ` from projects p where p.key = btrim($1, E' \t\n\r\f\v')`
+)
+
 var (
 	sightIssueStatement    = sightIssueBy("$2")
-	sightProjectStatement  = `select ` + access.ProjectClause("p.key", "$2") + ` from projects p where p.key = btrim($1, E' \t\n\r\f\v')`
+	sightProjectStatement  = `select ` + access.ProjectClause("p.key", "$2") + fromProjectOfKey
 	sightArtifactStatement = sightArtifactBy("$2")
 	SightCommentStatement  = `select ` + access.CommentClause("c", access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2"), "$2") + ` from comments c where c.id = $1`
 	sightSessionStatement  = `select ` + access.PartyClause(`array['session:' || $1::text]`, "$2")
@@ -289,7 +294,7 @@ var (
 )
 
 func sightIssueBy(viewer string) string {
-	return `select ` + access.IssueProjectClause("i.key", viewer) + ` from issues i where i.key = $1`
+	return `select ` + access.IssueProjectClause("i.key", viewer) + fromIssueOfKey
 }
 
 func sightArtifactBy(viewer string) string {

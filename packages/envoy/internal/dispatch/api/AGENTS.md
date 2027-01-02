@@ -125,7 +125,9 @@ People and agents can lack access to a project, and then it stays hidden from th
   - It refuses a key that was sent and is empty, also with `OrNone`: a client that has no owner leaves the key out.
   - It answers one `404` for a thing that is not there and for one that the caller may not see. A session is never missing, since Dispatch cannot tell one that never existed from one that has gone.
   - With `Scope: routing.ScopeOwner` it holds a write to the project of that thing, or to the session.
+  - It gives the answer that is kept under an `Idempotency-Key` again to whoever still sees the issue or the project, and for a session only to who wrote it, so such a write leaves `KeptAnswer` out.
 
+  For a read by `agent` it checks nothing of the rows: your handler must leave out each row that the caller does not see.
   Your handler takes what was decided from `in.Owner()`, a method of the `routing.Chain` that its input embeds: the key, the id and the project.
   A key with `HandlerChecks` is counted as one of them, and your handler judges each row that it gives.
   This works only for an operation whose request Huma reads, so for a new address of `/api/v2`.

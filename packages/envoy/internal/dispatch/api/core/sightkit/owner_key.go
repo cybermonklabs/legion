@@ -23,16 +23,17 @@ type OwnerRow struct {
 }
 
 var ownerRowStatements = map[routing.ProjectPath]string{
-	routing.ProjectPathIssue: ownerRowStatement(`select i.key as id, i.project_key, ` + access.IssueProjectClause("i.key", "$2") + ` as sees
-		from issues i where i.key = $1`),
-	routing.ProjectPathProject: ownerRowStatement(`select k.key as id, k.key as project_key, ` + access.ProjectClause("k.key", "$2") + ` as sees
-		from projects k where k.key = $1`),
+	routing.ProjectPathIssue:   ownerRowStatement(`i.key as id, i.project_key, ` + access.IssueProjectClause("i.key", "$2") + ` as sees` + fromIssueOfKey),
+	routing.ProjectPathProject: ownerRowStatement(`p.key as id, p.key as project_key, ` + access.ProjectClause("p.key", "$2") + ` as sees` + fromProjectOfKey),
 }
 
 func ownerRowStatement(owner string) string {
-	return `select o.id, coalesce(o.sees, false), coalesce(o.project_key, ''), coalesce(p.visibility = 'private', false)
-		from (` + owner + `) o left join projects p on p.key = o.project_key`
+	return `select o.id, coalesce(o.sees, false), coalesce(o.project_key, ''), coalesce(within.visibility = 'private', false)
+		from (select ` + owner + `) o left join projects within on within.key = o.project_key`
 }
+
+// FindsOwnerRow reports whether ReadOwnerRow finds a thing of the kind of.
+func FindsOwnerRow(of routing.ProjectPath) bool { return ownerRowStatements[of] != "" }
 
 // ReadOwnerRow reads the thing of the kind of that id names, its project and whether viewer sees it, in
 // one statement.

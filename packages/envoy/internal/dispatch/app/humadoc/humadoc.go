@@ -147,13 +147,6 @@ func (b *builder) register(document huma.API, operation Operation) error {
 		registered.Parameters = append(registered.Parameters, query...)
 	}
 	registered.Extensions = operation.Extensions
-	if owner := facts.Policy.Owner; owner.Stated() {
-		registered.Extensions = maps.Clone(operation.Extensions)
-		if registered.Extensions == nil {
-			registered.Extensions = map[string]any{}
-		}
-		registered.Extensions["x-owner"] = owner.Extension()
-	}
 	registered.RequestBody = nil
 	facts.Huma = registered
 	facts.Register(document, facts)

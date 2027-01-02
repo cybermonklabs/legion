@@ -50,10 +50,6 @@ func (owner OwnerKeys) OneOf(schema map[string]any) map[string]any {
 		choices = append(choices, map[string]any{"not": map[string]any{"anyOf": named}})
 	}
 	held := maps.Clone(schema)
-	if len(choices) == 1 {
-		maps.Copy(held, choices[0].(map[string]any))
-		return held
-	}
 	held["oneOf"] = choices
 	return held
 }

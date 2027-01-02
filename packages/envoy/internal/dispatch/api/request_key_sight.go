@@ -11,7 +11,7 @@ import (
 func unstatedKeptAnswers(routes []core.ApiRoute) []string {
 	var refused []string
 	for _, route := range routes {
-		if usecases.KeyedMethod(route) && !requestkit.SightReadsPathRow(route.Sight) && !usecases.OwnerRowAlwaysHeld(route) && usecases.KeptAnswerOf(route) == routing.KeptUnstated {
+		if usecases.KeyedMethod(route) && !requestkit.SightReadsPathRow(route.Sight) && route.Sight != routing.SightOwner && usecases.KeptAnswerOf(route) == routing.KeptUnstated {
 			refused = append(refused, route.Method+" "+route.Pattern)
 		}
 	}

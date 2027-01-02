@@ -121,10 +121,9 @@ func (s *Server) projectScopeRefusal(
 	default:
 		return nil
 	}
-	delegatedWrite := writesByDelegation(token, route)
 	resolve, addressed := s.projectResolverFor(*route)
 	if !addressed {
-		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
+		return core.OutsideScopeRefusal(callerProject, writesByDelegation(token, route))
 	}
 	reads, err := viewer(ctx)
 	if err != nil {
@@ -135,20 +134,17 @@ func (s *Server) projectScopeRefusal(
 			return err
 		}
 	}
-	reader := reads
-	reader.Restricted = reads.Restricted || HeldToItsProject(token, route) || route.OwnProjectOnly
-	credential := callerProject.Credential(reader, token)
 	stop := core.AuthTimeOf(ctx).Span()
 	belongsTo, private, err := resolve(ctx, q, path)
 	stop()
 	if err != nil {
 		return fmt.Errorf("read the project of the write's target: %w", err)
 	}
-	if belongsTo == "" || access.HidesTarget(ctx, path.PathValue("id"), path.PathValue("key")) || !access.CredentialCovers(credential, belongsTo, private) {
-		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
+	if access.HidesTarget(ctx, path.PathValue("id"), path.PathValue("key")) {
+		belongsTo = ""
 	}
-	if route.HidesRow != nil && !reads.Reads(belongsTo) {
-		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
+	if err := outsideProjectRefusal(route, callerProject, token, reads, belongsTo, private); err != nil {
+		return err
 	}
 	if second := s.SecondProjectResolverFor(*route); second != nil {
 		stop := core.AuthTimeOf(ctx).Span()
@@ -157,12 +153,18 @@ func (s *Server) projectScopeRefusal(
 		if err != nil {
 			return fmt.Errorf("read the project of the retracted check: %w", err)
 		}
-		if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) ||
-			route.HidesRow != nil && !reads.Reads(checkProject) {
-			return core.OutsideScopeRefusal(callerProject, delegatedWrite)
-		}
+		return outsideProjectRefusal(route, callerProject, token, reads, checkProject, checkPrivate)
 	}
 	return nil
+}
+
+func outsideProjectRefusal(route *core.ApiRoute, tie core.ProjectTie, token *model.Credential, reads model.Viewer, project string, private bool) error {
+	reader := reads
+	reader.Restricted = reads.Restricted || HeldToItsProject(token, route) || route.OwnProjectOnly
+	if project != "" && access.CredentialCovers(tie.Credential(reader, token), project, private) && (route.HidesRow == nil || reads.Reads(project)) {
+		return nil
+	}
+	return core.OutsideScopeRefusal(tie, writesByDelegation(token, route))
 }
 
 func (s *Server) UndecidableWrites(routes []core.ApiRoute) []string {

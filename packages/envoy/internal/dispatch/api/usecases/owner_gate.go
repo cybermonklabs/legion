@@ -6,10 +6,6 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
-	"slices"
-	"strings"
-
-	"github.com/danielgtaylor/huma/v2"
 
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -18,17 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
-
-type ownerCaller struct {
-	actor   model.Actor
-	proved  string
-	viewer  model.Viewer
-	project core.ProjectTie
-}
 
 // StatesOwner reports whether route names what it works on by owner keys.
 func StatesOwner(route core.ApiRoute) bool { return route.Owner.Stated() }
@@ -49,14 +37,14 @@ func (s *Server) GateOwner(route core.ApiRoute, next http.HandlerFunc) http.Hand
 			next(w, r.WithContext(routing.WithOwner(r.Context(), routing.DecidedOwner{})))
 			return
 		}
-		var by ownerCaller
+		var by core.RuleCaller
 		if sent.Of != routing.ProjectPathNone || sent.FullMembersOnly {
 			if r, by, err = s.ownerCallerOf(r); err != nil {
 				s.WriteAuthenticationError(w, r, err)
 				return
 			}
 		}
-		owner, err := s.decideOwner(r.Context(), s.Database(), &mounted, r, by, *sent)
+		owner, err := s.decideOwner(r.Context(), s.Database(), &mounted, by, *sent)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -65,20 +53,16 @@ func (s *Server) GateOwner(route core.ApiRoute, next http.HandlerFunc) http.Hand
 	}
 }
 
-func (s *Server) ownerCallerOf(r *http.Request) (*http.Request, ownerCaller, error) {
+func (s *Server) ownerCallerOf(r *http.Request) (*http.Request, core.RuleCaller, error) {
 	if _, err := s.ReadyPool(); err != nil {
-		return r, ownerCaller{}, err
+		return r, core.RuleCaller{}, err
 	}
 	r, viewer, _, err := s.RequestViewerOf(r)
 	if err != nil {
-		return r, ownerCaller{}, err
+		return r, core.RuleCaller{}, err
 	}
-	by := ownerCaller{viewer: viewer}
-	by.actor, _, _ = core.AdmittedCallerOf(r)
-	if by.project, err = s.CallerProject(r); err != nil {
-		return r, ownerCaller{}, err
-	}
-	by.proved, _, err = s.CallerSession(r)
+	by, err := requestkit.Of(s.Server).CallerOf(r)
+	by.Viewer = viewer
 	return r, by, err
 }
 
@@ -89,15 +73,11 @@ func (s *Server) JudgeOwner(ctx context.Context, q core.Queryer, caller core.Rul
 		return requestkit.LayerJudgement{}, err
 	}
 	sent, err := sentOwner(step.Route, sentTo.RawQuery, step.Decoded)
-	if err != nil || sent == nil {
-		return requestkit.LayerJudgement{Refusal: err}, nil
+	var owner routing.DecidedOwner
+	if err == nil && sent != nil {
+		owner, err = s.decideOwner(ctx, q, step.Route, caller, *sent)
 	}
-	by := ownerCaller{actor: caller.Actor, viewer: caller.Viewer, project: caller.Project}
-	if caller.Broker && caller.Actor.Kind == "session" {
-		by.proved = caller.Actor.ID
-	}
-	_, err = s.decideOwner(ctx, q, step.Route, step.Path, by, *sent)
-	return requestkit.LayerJudgement{Refusal: err}, nil
+	return requestkit.LayerJudgement{Refusal: err, Marked: routing.WithOwner(ctx, owner)}, nil
 }
 
 func sentOwner(route *core.ApiRoute, query string, read *core.V2Request) (*routing.SentOwner, error) {
@@ -115,11 +95,11 @@ func sentOwner(route *core.ApiRoute, query string, read *core.V2Request) (*routi
 }
 
 func (s *Server) decideOwner(
-	ctx context.Context, q core.Queryer, route *core.ApiRoute, path core.PathValues, by ownerCaller, sent routing.SentOwner,
+	ctx context.Context, q core.Queryer, route *core.ApiRoute, by core.RuleCaller, sent routing.SentOwner,
 ) (routing.DecidedOwner, error) {
 	method, pattern := route.CalledAddress()
 	if sent.FullMembersOnly {
-		if err := core.FullMemberRefusal(method+" "+pattern+" with "+sent.Name+" is served to no restricted member", by.viewer); err != nil {
+		if err := core.FullMemberRefusal(method+" "+pattern+" with "+sent.Name+" is served to no restricted member", by.Viewer); err != nil {
 			return routing.DecidedOwner{}, err
 		}
 	}
@@ -135,31 +115,23 @@ func (s *Server) decideOwner(
 		if !text.IsSessionID(sent.Value) {
 			return routing.DecidedOwner{}, core.InputErrorf(sent.Name, apicode.InvalidInput, "%s %q is not a session id, and no reference could name it", sent.Name, sent.Value)
 		}
-		return owner, requestkit.OtherSessionRefusal(by.proved, method, pattern, sent.Value)
+		return owner, requestkit.OtherSessionRefusal(by.Session, method, pattern, sent.Value)
 	}
-	scoped := writes && by.project.Tied()
+	scoped := writes && by.Project.Tied()
 	if scoped {
-		apiaccess.HoldListedProject(ctx, by.actor.Credential, by.viewer, by.project.Key())
+		apiaccess.HoldListedProject(ctx, by.Credential, by.Viewer, by.Project.Key())
 	}
-	row, err := sightkit.ReadOwnerRow(asof.WithoutCut(ctx), q, sent.Of, sent.Value, by.viewer)
+	row, err := sightkit.ReadOwnerRow(asof.WithoutCut(ctx), q, sent.Of, sent.Value, by.Viewer)
 	if err != nil {
 		return routing.DecidedOwner{}, err
 	}
 	if scoped {
-		err = s.ownerScopeRefusal(ctx, q, route, path, by, row)
+		err = outsideProjectRefusal(route, by.Project, by.Credential, by.Viewer, row.Project, row.Private)
 	} else if !row.Sees {
 		err = ownerNotFound(sent.Of)
 	}
 	owner.ID, owner.Project = row.ID, row.Project
 	return owner, err
-}
-
-func (s *Server) ownerScopeRefusal(ctx context.Context, q core.Queryer, route *core.ApiRoute, path core.PathValues, by ownerCaller, row sightkit.OwnerRow) error {
-	ofProject := *route
-	ofProject.Scope = routing.ScopeProject
-	ofProject.Hooks.Project = func(context.Context, routing.PathValues) (string, bool, error) { return row.Project, row.Private, nil }
-	viewer := func(context.Context) (model.Viewer, error) { return by.viewer, nil }
-	return s.projectScopeRefusal(ctx, q, by.project, by.actor.Credential, viewer, &ofProject, path)
 }
 
 func ownerNotFound(of routing.ProjectPath) error {
@@ -178,7 +150,7 @@ func OwnerCodes(policy routing.Policy) []apicode.Code {
 			codes = append(codes, apicode.RestrictedMember)
 		}
 		switch {
-		case holdsOwnerRow(key.Of):
+		case sightkit.FindsOwnerRow(key.Of):
 			code, _ := apiaccess.SightNotFound(key.Of, nil)
 			codes = append(codes, code)
 			if policy.Scope == routing.ScopeOwner {
@@ -191,17 +163,6 @@ func OwnerCodes(policy routing.Policy) []apicode.Code {
 	return codes
 }
 
-func holdsOwnerRow(of routing.ProjectPath) bool {
-	return of != routing.ProjectPathNone && of != routing.ProjectPathSession
-}
-
-// OwnerRowAlwaysHeld reports whether each request that route admits names a thing that GateOwner holds
-// its caller to, so that what the route answers about that thing can be given again.
-func OwnerRowAlwaysHeld(route core.ApiRoute) bool {
-	return route.Owner.Stated() && !route.Owner.OrNone &&
-		!slices.ContainsFunc(route.Owner.Keys, func(key routing.OwnerKey) bool { return !holdsOwnerRow(key.Of) })
-}
-
 // OwnerFaults are the reasons that the server cannot hold a request to what the owner keys of route
 // state.
 func OwnerFaults(route core.ApiRoute) []string {
@@ -211,7 +172,15 @@ func OwnerFaults(route core.ApiRoute) []string {
 		faults = append(faults, name+fault)
 	}
 	holds, reads := route.Owner.HoldsRows(), route.Method == http.MethodGet
-	each := !slices.ContainsFunc(route.Owner.Keys, func(key routing.OwnerKey) bool { return key.Of == routing.ProjectPathNone })
+	each, variesHeld := true, route.Judge == nil || route.Judge.Varies == ""
+	for _, key := range route.Owner.Keys {
+		found := sightkit.FindsOwnerRow(key.Of)
+		each = each && key.Of != routing.ProjectPathNone
+		variesHeld = variesHeld || found && key.Name == route.Judge.Varies
+		if !found && key.Of != routing.ProjectPathNone && key.Of != routing.ProjectPathSession {
+			faults = append(faults, name+"its owner key "+key.Name+" names a kind of thing that the server finds by no owner key (Of)")
+		}
+	}
 	_, addressed := core.SightRows[route.ProjectOf]
 	for _, fault := range []struct {
 		held bool
@@ -224,45 +193,37 @@ func OwnerFaults(route core.ApiRoute) []string {
 			"the write scope owner needs a write that always names an owner, by keys that each state what they name (Of)"},
 		{route.Owner.Stated() && !route.HumaReads, "it states owner keys, and Huma does not read its request"},
 		{route.Owner.In == routing.PartBody && (reads || route.Body.Kind != routing.BodyJSON), "its owner keys stand in a JSON body, which it does not take"},
+		{!variesHeld, "its judge chooses the value of a key (Varies) by which the server finds no thing"},
 		{route.Owner.In == routing.PartBody && route.Body.Sensitive, "its owner keys stand in a body that it states as Sensitive, and no layer looks into that"},
 	} {
 		if fault.held {
 			faults = append(faults, name+fault.why)
 		}
 	}
-	for _, fault := range ownerKeysWithoutField(route) {
+	for _, fault := range ownerMembersWithoutField(route) {
 		faults = append(faults, name+fault)
 	}
 	return faults
 }
 
-func ownerKeysWithoutField(route core.ApiRoute) []string {
-	owner, texts := route.Owner, map[string]bool{}
-	declare := func(name string, of reflect.Type) {
-		if optional, ok := reflect.New(of).Interface().(huma.ParamWrapper); ok {
-			of = optional.Receiver().Type()
-		} else if of.Kind() == reflect.Pointer {
+func ownerMembersWithoutField(route core.ApiRoute) []string {
+	if route.Owner.In != routing.PartBody || route.Body.Type == nil {
+		return nil
+	}
+	texts := map[string]bool{}
+	wirekit.EachDeclaredMember(reflect.TypeOf(route.Body.Type), func(name string, of reflect.Type) {
+		if of.Kind() == reflect.Pointer {
 			of = of.Elem()
 		}
 		texts[name] = of.Kind() == reflect.String
-	}
-	switch {
-	case owner.In == routing.PartQuery && route.Query != nil:
-		for _, field := range reflect.VisibleFields(reflect.TypeOf(route.Query)) {
-			key, _, _ := strings.Cut(field.Tag.Get("query"), ",")
-			declare(key, field.Type)
-		}
-	case owner.In == routing.PartBody && route.Body.Type != nil:
-		wirekit.EachDeclaredMember(reflect.TypeOf(route.Body.Type), declare)
-	}
+	})
 	var faults []string
-	for _, key := range owner.Keys {
-		text, declared := texts[key.Name]
-		switch {
+	for _, key := range route.Owner.Keys {
+		switch text, declared := texts[key.Name]; {
 		case !declared:
-			faults = append(faults, fmt.Sprintf("its owner key %s is no field of its %s", key.Name, owner.In))
-		case !text && (!key.HandlerChecks || owner.In == routing.PartBody):
-			faults = append(faults, fmt.Sprintf("its owner key %s holds no single text in its %s", key.Name, owner.In))
+			faults = append(faults, fmt.Sprintf("its owner key %s is no field of its body", key.Name))
+		case !text:
+			faults = append(faults, fmt.Sprintf("its owner key %s holds no single text in its body", key.Name))
 		}
 	}
 	return faults

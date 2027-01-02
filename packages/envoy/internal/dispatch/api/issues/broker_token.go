@@ -45,8 +45,9 @@ func (s *Server) HoldJudgeToQueries(admission *routing.JudgeAdmission, decode fu
 		}
 		timed := core.AuthTimeOf(r.Context())
 		timed.Start()
+		_, unread := url.ParseQuery(r.URL.RawQuery)
 		decoded, err := decode(r)
-		admitted := err == nil && judgeMaySend(admission, V2QueryValues(decoded))
+		admitted := unread == nil && err == nil && judgeMaySend(admission, V2QueryValues(decoded))
 		timed.Stop()
 		if !admitted {
 			core.NoteLimitedCaller(r)
@@ -59,7 +60,7 @@ func (s *Server) HoldJudgeToQueries(admission *routing.JudgeAdmission, decode fu
 
 func judgeMaySend(admission *routing.JudgeAdmission, sent url.Values) bool {
 	rest := maps.Clone(sent)
-	for _, key := range admission.Varies {
+	if key := admission.Varies; key != "" {
 		if values := rest[key]; len(values) != 1 || values[0] == "" {
 			return false
 		}
