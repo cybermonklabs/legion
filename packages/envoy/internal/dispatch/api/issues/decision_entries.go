@@ -416,7 +416,7 @@ func (entry decisionEntry) shapedSpec(refKey string) bool {
 		return false
 	}
 	onSpec := func(link displaymodel.DecisionLink) bool { return strings.HasPrefix(link.To.ID, refKey+"#") }
-	return slices.ContainsFunc(entry.Shaped, onSpec) || slices.ContainsFunc(entry.Cited, onSpec)
+	return slices.ContainsFunc(entry.Shaped, onSpec)
 }
 
 func citeEntries(ctx context.Context, tx pgx.Tx, who model.Actor, entries []decisionEntry) error {
