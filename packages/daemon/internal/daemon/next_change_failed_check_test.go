@@ -28,7 +28,7 @@ import (
 // TestAFailedCheckOfMergedWorkHoldsTheFixUntilTheOtherMergeEnds runs two independent
 // implementations, p and q, each merged by its own merge task, against a scratch Dispatch and the
 // daemon's controlled runtime. p's tester passes and p merges while q's implementer still runs; then
-// a reviewer of merged p fails it, Dispatch records the defect of merged p and stores its notice for
+// a reviewer of merged p fails it, Dispatch records the defect of merged p and sends its notice to
 // the issue architect's session, and q goes on to its own merge on the same attempt and session. The
 // architect's fix, x, is held while q runs and starts once, after q's merge, with the defect still
 // recorded.
@@ -313,11 +313,22 @@ func (f *failedCheckRig) awaitDefectNotice(session, task, receipt string) string
 	if target != "session:"+session {
 		t.Fatalf("Dispatch addressed the defect notice to %q, want the architect's session %q: %q", target, session, body)
 	}
-	if sent, found := f.sends.find(task, receipt); found {
-		f.logf("Dispatch sent the notice to session %s through Envoy", sent.Target)
-		if sent.Target != session {
-			t.Fatalf("Dispatch sent the defect notice to session %q, want the architect's session %q", sent.Target, session)
-		}
+	var sent dispatchSend
+	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+		var found bool
+		sent, found = f.sends.find(task, receipt)
+		return found
+	}) {
+		var state, lastError string
+		var tries int
+		_ = f.provider.QueryRow(t.Context(), `select i.state, coalesce(i.last_error, ''), i.attempt_count from delivery_intents i join comments c on c.id = i.post_id
+			where c.issue_key = $1 and i.post_kind = 'comment' and position($2 in c.body) > 0 order by c.created_at limit 1`,
+			f.r.key, "`"+receipt+"`").Scan(&state, &lastError, &tries)
+		t.Fatalf("Dispatch sent no notice of the defect of %s to any session through Envoy: intent state %q after %d tries, last error %q", task, state, tries, lastError)
+	}
+	f.logf("Dispatch sent the notice to session %s through Envoy", sent.Target)
+	if sent.Target != session {
+		t.Fatalf("Dispatch sent the defect notice to session %q, want the architect's session %q", sent.Target, session)
 	}
 	return body
 }
@@ -453,7 +464,11 @@ func (f *failedCheckRig) requireWithdrawn(when, reason string) {
 	t.Helper()
 	view := readTypedPlan(t, f.client, f.r.key)
 	slot := typedPlanSlot(t, view, "x")
-	t.Logf("%s: fix x cancelled %t, reason %v, attempt %q", when, slot.Cancelled, slot.CancelReason, slot.Attempt)
+	var shown string
+	if slot.CancelReason != nil {
+		shown = *slot.CancelReason
+	}
+	t.Logf("%s: fix x cancelled %t, reason %q, attempt %q", when, slot.Cancelled, shown, slot.Attempt)
 	if !slot.Cancelled || slot.CancelReason == nil || *slot.CancelReason != reason || slot.Ready || slot.Attempt != "" || len(taskAttempts(view, "x")) != 0 {
 		t.Fatalf("%s the withdrawn fix is %+v, want it cancelled with reason %q and never started", when, slot, reason)
 	}
