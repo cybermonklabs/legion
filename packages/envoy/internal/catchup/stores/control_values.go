@@ -68,8 +68,8 @@ type Duty struct {
 	// UncopiedFor names the stores for which each session without a copy was looked for in the log and at fan-out. One
 	// that has no copy there has no list, although DoneFor does not say yet that all lists were compared.
 	UncopiedFor json.RawMessage `json:"uncopied_for,omitempty"`
-	// Open names the sessions whose list could not be compared for the stores in DoneFor or UncopiedFor. They count as
-	// not compared.
+	// Open names the sessions whose list could not be compared for the stores in DoneFor or UncopiedFor, and those whose
+	// name could not be given back to the session that replaced them. They count as not compared.
 	Open   []string `json:"open,omitempty"`
 	Fields Fields   `json:"-"`
 }
