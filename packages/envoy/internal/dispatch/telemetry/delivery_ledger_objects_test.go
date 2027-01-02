@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
@@ -663,7 +664,7 @@ func TestAReturnedObjectIsTheListedObjectAtItsPlace(t *testing.T) {
 		{"a run whose id is -1 where 0 is listed", returnedRead{zeroRuns, []string{negative(t, zeroRunObjects[0], "id")}}},
 		{"a run whose run_attempt is -1 where 0 is listed", returnedRead{zeroRuns, []string{negative(t, zeroRunObjects[0], "run_attempt")}}},
 	} {
-		if err := spendLoader.Exec(t.Context(), returnedInsert(refused.read)); !telemetry.IsCode(err, violatedConstraint) {
+		if err := spendLoader.Exec(t.Context(), returnedInsert(refused.read)); !eventstoreaccess.IsCode(err, violatedConstraint) {
 			t.Errorf("spend_loader's record with %s = %v, want exception %d", refused.name, err, violatedConstraint)
 		}
 	}
@@ -708,7 +709,7 @@ func TestTheObjectFieldsMigrationSendsNoRequestAndLegionReaderReadsNone(t *testi
 
 	const former = " SETTINGS enable_analyzer = 0"
 	code := func(err error) int {
-		var refused *telemetry.Error
+		var refused *eventstoreaccess.Error
 		if errors.As(err, &refused) {
 			return refused.Code
 		}
@@ -717,11 +718,11 @@ func TestTheObjectFieldsMigrationSendsNoRequestAndLegionReaderReadsNone(t *testi
 	for _, view := range ledgerObjectsViews {
 		query := "SELECT count() FROM events." + view + arguments[view]
 		store.Query(t, telemetrytest.DispatchRows, query)
-		if got, err := store.Client(telemetrytest.Reader).Query(t.Context(), query); !telemetry.IsCode(err, accessDenied) {
+		if got, err := store.Client(telemetrytest.Reader).Query(t.Context(), query); !eventstoreaccess.IsCode(err, accessDenied) {
 			t.Errorf("%s as %s gave %q (%v), want ACCESS_DENIED", query, telemetrytest.Reader.User, strings.TrimSpace(got), err)
 		}
 		got, err := store.Client(telemetrytest.ReaderPlans).Query(t.Context(), query+former)
-		if telemetry.IsCode(err, accessDenied) {
+		if eventstoreaccess.IsCode(err, accessDenied) {
 			continue
 		}
 		if _, granted := store.Client(telemetrytest.DispatchRows).Query(t.Context(), query+former); code(err) == 0 || code(err) != code(granted) {
@@ -729,7 +730,7 @@ func TestTheObjectFieldsMigrationSendsNoRequestAndLegionReaderReadsNone(t *testi
 				query, telemetrytest.ReaderPlans.User, former, strings.TrimSpace(got), err, telemetrytest.DispatchRows.User, granted)
 		}
 	}
-	if got, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events.authoritative_reads WHERE notEmpty(returned)"); !telemetry.IsCode(err, accessDenied) {
+	if got, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events.authoritative_reads WHERE notEmpty(returned)"); !eventstoreaccess.IsCode(err, accessDenied) {
 		t.Errorf("legion_reader reading events.authoritative_reads' returned objects gave %q (%v), want ACCESS_DENIED", strings.TrimSpace(got), err)
 	}
 }
