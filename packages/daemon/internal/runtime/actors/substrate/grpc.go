@@ -7,17 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
-	"golang.org/x/oauth2"
-	"google.golang.org/api/idtoken"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/credentials/oauth"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
@@ -31,8 +30,6 @@ const lifecycleTimeout = 20 * time.Minute
 func lifecycleContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), lifecycleTimeout)
 }
-
-var newTokenSource = idtoken.NewTokenSource
 
 type grpcClient struct{ control ateapi.ControlClient }
 
@@ -50,41 +47,95 @@ func NewReader(conn grpc.ClientConnInterface) Reader {
 	return &grpcClient{control: ateapi.NewControlClient(conn)}
 }
 
-// DialControl connects to Agent Substrate's Control API at an HTTPS origin. Each call carries a
-// Google ID token for audience, from the daemon's Application Default Credentials; an empty
-// audience is the origin. Neither the token nor its source reaches an actor. The token source
-// refreshes with ctx, so ctx must outlive the connection; the caller closes the connection.
-func DialControl(ctx context.Context, origin, audience string) (Client, *grpc.ClientConn, error) {
-	target, serverName, audience, err := controlOrigin(origin, audience)
+// Control is where the daemon reaches Agent Substrate's Control API, and how: Origin is its HTTPS
+// origin; TokenFile holds the bearer token each call carries; CAFile is the PEM bundle of the only
+// roots trusted for the API, the system's roots when empty; and ServerName is the name the API's
+// certificate must hold, the origin's host when empty.
+type Control struct {
+	Origin     string
+	TokenFile  string
+	CAFile     string
+	ServerName string
+}
+
+// DialControl connects to Agent Substrate's Control API over TLS. Each call carries the bearer
+// token that the token file holds then, less the white space around it, so a token rotated in
+// place is sent from the next call; a call while the file is missing or empty fails with
+// Unavailable before anything is sent. The dial refuses a token file that is missing or empty, and
+// a CA file that holds no certificate. The token reaches only the API, never an actor. The caller
+// closes the connection.
+func DialControl(c Control) (Client, *grpc.ClientConn, error) {
+	target, serverName, err := controlOrigin(c.Origin, c.ServerName)
 	if err != nil {
 		return nil, nil, err
 	}
-	source, err := newTokenSource(ctx, audience)
-	if err != nil {
-		return nil, nil, fmt.Errorf("prepare the daemon's Agent Substrate identity: %w", err)
+	if _, err := readToken(c.TokenFile); err != nil {
+		return nil, nil, err
 	}
-	return dialControl("dns:///"+target, serverName, nil, source)
+	var roots *x509.CertPool
+	if c.CAFile != "" {
+		bundle, err := os.ReadFile(c.CAFile)
+		if err != nil {
+			return nil, nil, fmt.Errorf("read the Agent Substrate API's CA file: %w", err)
+		}
+		roots = x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(bundle) {
+			return nil, nil, fmt.Errorf("the Agent Substrate API's CA file %s holds no PEM certificate", c.CAFile)
+		}
+	}
+	return dialControl("dns:///"+target, serverName, roots, tokenFile{path: c.TokenFile})
 }
 
-func controlOrigin(origin, audience string) (target, serverName, tokenAudience string, err error) {
+func controlOrigin(origin, serverName string) (target, name string, err error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return "", "", "", errors.New("the Agent Substrate API address must be an HTTPS origin")
+		return "", "", errors.New("the Agent Substrate API address must be an HTTPS origin")
 	}
-	if audience == "" {
-		audience = u.Scheme + "://" + u.Host
+	if serverName == "" {
+		serverName = u.Hostname()
 	}
 	target = u.Host
 	if u.Port() == "" {
 		target += ":443"
 	}
-	return target, u.Hostname(), audience, nil
+	return target, serverName, nil
 }
 
-func dialControl(target, serverName string, roots *x509.CertPool, source oauth2.TokenSource) (Client, *grpc.ClientConn, error) {
+// tokenFile is the per-call credential of the Control API: the bearer token its file holds at
+// each call. It goes only over TLS.
+type tokenFile struct{ path string }
+
+func (f tokenFile) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
+	token, err := readToken(f.path)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{"authorization": "Bearer " + token}, nil
+}
+
+func (tokenFile) RequireTransportSecurity() bool { return true }
+
+// readToken is the token that path holds, less the white space around it. A file that is missing,
+// empty or holds white space within the token is refused: no call goes out without a token.
+func readToken(path string) (string, error) {
+	held, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read the daemon's Agent Substrate API token: %w", err)
+	}
+	token := strings.TrimSpace(string(held))
+	switch {
+	case token == "":
+		return "", fmt.Errorf("the daemon's Agent Substrate API token file %s is empty", path)
+	case strings.ContainsFunc(token, func(r rune) bool { return r <= ' ' || r == 0x7f }):
+		return "", fmt.Errorf("the daemon's Agent Substrate API token file %s holds white space or a control character within its token", path)
+	}
+	return token, nil
+}
+
+func dialControl(target, serverName string, roots *x509.CertPool, creds credentials.PerRPCCredentials) (Client, *grpc.ClientConn, error) {
 	conn, err := grpc.NewClient(target,
 		grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12, ServerName: serverName, RootCAs: roots})),
-		grpc.WithPerRPCCredentials(oauth.TokenSource{TokenSource: source}),
+		grpc.WithPerRPCCredentials(creds),
 		grpc.WithDisableServiceConfig(),
 		grpc.WithDisableRetry())
 	if err != nil {

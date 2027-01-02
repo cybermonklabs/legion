@@ -41,19 +41,23 @@ const (
 
 // Actors is the `runtime: actors:` block. APIAddress is the HTTPS origin `https://<host>[:port]`
 // of Agent Substrate's control API, which the daemon dials over gRPC with TLS, at port 443 where
-// the origin names no port; APIAudience, the audience of the Google ID token the daemon presents to
-// that API, is APIAddress where the block names none. IssueTemplate and ControllerTemplate name the
-// actor templates CI wrote. WorkerStreamHost is the DNS name of the project's worker stream, which
-// the egress gateway passes through. WorkerStreamCAFile and SessionDSNFile are paths inside an
-// actor, which its template provides: the CA bundle each role's worker shim trusts for the worker
-// stream, and the file of the session store's DSN, the actor database login. TokenRoutes are the
-// HTTPS origins of the actor-token routes, one for each audience, which the gateway inspects, and
-// Egress names the other hosts an actor reaches. Env is the operator's plain variables that every
-// role of an actor is told, the model route's PI_CONFIG_FILES among them, as runtime.kubernetes.pod.env
-// is a pod's.
+// the origin names no port. APITokenFile holds the bearer token the daemon sends that API with
+// each call, which the daemon reads again at each call. APICAFile is the PEM bundle of the only
+// roots trusted for that API (the system's roots when empty), and APIServerName the name its
+// certificate must hold, the origin's host where the block names none. IssueTemplate and
+// ControllerTemplate name the actor templates CI wrote. WorkerStreamHost is the DNS name of the
+// project's worker stream, which the egress gateway passes through. WorkerStreamCAFile and
+// SessionDSNFile are paths inside an actor, which its template provides: the CA bundle each role's
+// worker shim trusts for the worker stream, and the file of the session store's DSN, the actor
+// database login. TokenRoutes are the HTTPS origins of the actor-token routes, one for each
+// audience, which the gateway inspects, and Egress names the other hosts an actor reaches. Env is
+// the operator's plain variables that every role of an actor is told, the model route's
+// PI_CONFIG_FILES among them, as runtime.kubernetes.pod.env is a pod's.
 type Actors struct {
 	APIAddress         string
-	APIAudience        string
+	APITokenFile       string
+	APICAFile          string
+	APIServerName      string
 	IssueTemplate      string
 	ControllerTemplate string
 	WorkerStreamHost   string
@@ -183,11 +187,29 @@ func readActors(value *yaml.Node) (*Actors, error) {
 	if block.APIAddress, err = requiredHTTPSOrigin(fields["api_address"], actorsKey+".api_address"); err != nil {
 		return nil, err
 	}
-	if block.APIAudience, err = optionalString(fields["api_audience"], actorsKey+".api_audience"); err != nil {
+	if fields["api_token_file"] == nil {
+		return nil, errors.New(actorsKey + ".api_token_file is required: the daemon sends Agent Substrate's control API the bearer token this file holds with each call")
+	}
+	if block.APITokenFile, err = cleanAbsolutePath(fields["api_token_file"], actorsKey+".api_token_file"); err != nil {
 		return nil, err
 	}
-	if block.APIAudience == "" {
-		block.APIAudience = block.APIAddress
+	if fields["api_ca_file"] != nil {
+		if block.APICAFile, err = cleanAbsolutePath(fields["api_ca_file"], actorsKey+".api_ca_file"); err != nil {
+			return nil, err
+		}
+	}
+	key := actorsKey + ".api_server_name"
+	if block.APIServerName, err = optionalString(fields["api_server_name"], key); err != nil {
+		return nil, err
+	}
+	if block.APIServerName == "" {
+		origin, err := url.Parse(block.APIAddress)
+		if err != nil {
+			return nil, fmt.Errorf("%s.api_address: %w", actorsKey, err)
+		}
+		block.APIServerName = origin.Hostname()
+	} else if !dnsName(block.APIServerName) {
+		return nil, fmt.Errorf("%s is %q, which is not a DNS name in lowercase with no scheme, port or path: the control API's certificate must hold it", key, block.APIServerName)
 	}
 	for _, template := range []struct {
 		name   string
@@ -201,7 +223,7 @@ func readActors(value *yaml.Node) (*Actors, error) {
 			return nil, fmt.Errorf("%s is %q, which is not a template name: a DNS label of at most 63 characters of a-z, 0-9 and `-`", key, *template.target)
 		}
 	}
-	key := actorsKey + ".worker_stream_host"
+	key = actorsKey + ".worker_stream_host"
 	if block.WorkerStreamHost, err = requiredString(fields["worker_stream_host"], key, ": the launcher's actor token names it as its audience"); err != nil {
 		return nil, err
 	}
