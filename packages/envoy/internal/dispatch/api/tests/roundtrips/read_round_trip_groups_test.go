@@ -310,7 +310,7 @@ func testRoundTripLimitedMember(t *testing.T, rig testserver.ReadWireRig, corpus
 		if row.pattern == apitest.IssueAsksRoute {
 			owner = "sightIssueStatement"
 		} else {
-			stages = append(slices.Clip(stages), apitest.SeenAgentsStage)
+			stages = slices.Concat(stages, apitest.SeenAgentsStages)
 		}
 		t.Run(row.label(), func(t *testing.T) {
 			runRoundTripRead(t, limited, table, row, row.label()+" (a limited member)", slices.Concat(apitest.SightGateStages, []apitest.ReadStage{{owner}}),

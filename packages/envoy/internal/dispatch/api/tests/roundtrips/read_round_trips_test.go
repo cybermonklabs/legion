@@ -375,7 +375,8 @@ func requireCutStages(t *testing.T, read readMeasurement, gate, want []apitest.R
 	for _, stage := range want {
 		opens := apitest.SameReadStage(stage, apitest.ReadStage{apitest.BeginSnapshot})
 		sent := []apitest.ReadStage{stage}
-		if snapshot < 0 && !opens && !apitest.SameReadStage(stage, apitest.SeenAgentsStage) {
+		ofAgents := slices.ContainsFunc(apitest.SeenAgentsStages, func(read apitest.ReadStage) bool { return apitest.SameReadStage(stage, read) })
+		if snapshot < 0 && !opens && !ofAgents {
 			sent = []apitest.ReadStage{{apitest.BeginRead}, stage, {apitest.RollbackRead}}
 		}
 		end := at + len(sent)

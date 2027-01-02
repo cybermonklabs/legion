@@ -36,7 +36,8 @@ type ReadStage []string
 
 var (
 	SightGateStages = []ReadStage{{"access.VisibleProjectsSQL"}}
-	SeenAgentsStage = ReadStage{"access.RosterSessionsSQL"}
+	// SeenAgentsStages are the reads of an answer's agents for a limited member, each outside a snapshot.
+	SeenAgentsStages = []ReadStage{{"access.ReadAddressedAgents"}, {"access.ReadSentAsMessage"}, {"access.RosterSessionsSQL"}}
 )
 
 var (
