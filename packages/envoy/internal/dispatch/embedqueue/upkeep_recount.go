@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -132,8 +133,6 @@ func RunUpkeepRecount(ctx context.Context, deps CountsDeps) {
 	}
 }
 
-const upkeepRecountLock = `select pg_try_advisory_xact_lock(hashtext('search-upkeep-recount'))`
-
 func lockRecountInputs(ctx context.Context, tx pgx.Tx) error {
 	return store.ExecLockWait(ctx, tx, upkeep.LockInputs)
 }
@@ -158,8 +157,7 @@ func (d CountsDeps) recountUpkeep(parent context.Context) (bool, error) {
 			return err
 		}
 		active = true
-		var locked bool
-		if err := guard.QueryRow(ctx, upkeepRecountLock).Scan(&locked); err != nil || !locked {
+		if locked, err := advisorystore.TrySearchUpkeepRecount().Try(ctx, guard); err != nil || !locked {
 			return err
 		}
 		if err := lockRecountInputs(ctx, guard); err != nil {

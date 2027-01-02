@@ -17,11 +17,12 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-const meaningVectorsIndexLockKey int64 = 0x4d56454349445842
+const meaningVectorsIndexLockKey = advisorystore.MeaningVectorsIndexLockKey
 
 // MeaningGraphBuildsKey is "MGRAPHBD" as a 64-bit key: the connection of each meaning graph build
 // holds it in shared mode, session-level, from before its statement is sent until the connection
@@ -37,13 +38,16 @@ const meaningVectorsIndexLockKey int64 = 0x4d56454349445842
 // that has the key and IndexBuildApplication (WritingClientBackend), so nothing that writes a row
 // may be sent on such a connection. A migration run that needs the partition of such a build cancels
 // the build (pgmigrate.Locking.GiveWayKeys).
-const MeaningGraphBuildsKey int64 = 0x4d47524150484244
+const MeaningGraphBuildsKey = advisorystore.MeaningGraphBuildsKey
 
 func readyMeaningGraphBuildSession(ctx context.Context, conn *pgx.Conn) error {
 	if _, err := conn.Exec(ctx, indexBuildSession, IndexBuildApplication); err != nil {
 		return err
 	}
-	return ExecSessionLockWait(ctx, conn, `select pg_catalog.pg_advisory_lock_shared($1::pg_catalog.int8)`, MeaningGraphBuildsKey)
+	if _, err := advisorystore.LockMeaningGraphBuilds().Exec(ctx, conn); err != nil {
+		return duty.CloseSession(conn, err)
+	}
+	return nil
 }
 
 // ErrMeaningVectorIndexBuildHeld is what a graph pass answers, having built nothing, where another
@@ -323,12 +327,12 @@ func (s *Store) runMeaningGraphBuilds(ctx context.Context, budget GraphBuildBudg
 	if err != nil {
 		return nil, err
 	}
-	pooled, err := s.acquireIndexBuildSession(ctx, conns, meaningVectorsIndexLockKey, ErrMeaningVectorIndexBuildHeld)
+	pooled, err := s.acquireIndexBuildSession(ctx, conns, meaningVectorsIndexBuildKey, ErrMeaningVectorIndexBuildHeld)
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
-		err = s.finishIndexBuildSession(ctx, pooled, meaningVectorsIndexLockKey, "the meaning vector index build lock", err)
+		err = s.finishIndexBuildSession(ctx, pooled, meaningVectorsIndexBuildKey, "the meaning vector index build lock", err)
 	}()
 	conn := pooled.Conn()
 	held, err := advisoryKeyHeld(ctx, conn, MeaningGraphBuildsKey)
@@ -544,8 +548,7 @@ func (s *Store) endGraphBuildSession(ctx context.Context, pooled *pgxpool.Conn, 
 	var keyErr error
 	if !conn.IsClosed() {
 		unlock, cancel := duty.LeaseCall()
-		var freed bool
-		if unlockErr := conn.QueryRow(unlock, `select pg_advisory_unlock_shared($1)`, pgx.QueryExecModeExec, MeaningGraphBuildsKey).Scan(&freed); unlockErr != nil {
+		if _, unlockErr := advisorystore.LockMeaningGraphBuilds().Unlock().TryInExecMode(unlock, conn); unlockErr != nil {
 			keyErr = fmt.Errorf("the meaning graph builds' key was not freed, so it is held until Postgres ends its closed connection's session: unlock: %w", unlockErr)
 		}
 		cancel()

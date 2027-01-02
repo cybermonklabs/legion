@@ -43,7 +43,7 @@ import (
 // the other batch ended, or that its process stopped and left its rows, so the refused worker passes
 // again after searchkit.SearchItemsWorkerRetry, until it reads the queue empty or its own batch takes the
 // lease. With the lease, a batch takes the one advisory lock every writer of an item's text and of the
-// counts takes before it reads (store's lockSearchItemsQuery), so it still waits behind a transaction
+// counts takes before it reads (store's lockSearchItems), so it still waits behind a transaction
 // that takes that lock without the lease: a batch of the BM25 counts fill or of the search word
 // counts' walk, a recount of the word counts by hand, a search's own drain where no worker runs, and
 // the worker of a release before the lease during a roll.

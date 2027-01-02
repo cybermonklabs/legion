@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -229,7 +230,7 @@ func (s *Store) retires(index IndexName) bool {
 	return IndexRetired(index.String()) || s.alsoRetires(index)
 }
 
-const IndexRetirementLockKey int64 = 0x5245544952454958
+const IndexRetirementLockKey = advisorystore.IndexRetirementKey
 
 const indexRetirementKeyName = "the index retirement's advisory lock"
 
@@ -271,12 +272,12 @@ func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error)
 	if err != nil || !owed {
 		return nil, err
 	}
-	pooled, err := s.acquireIndexBuildSession(ctx, s.Pool, IndexRetirementLockKey, ErrIndexRetirementHeld)
+	pooled, err := s.acquireIndexBuildSession(ctx, s.Pool, indexRetirementKey, ErrIndexRetirementHeld)
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
-		err = s.finishIndexBuildSession(ctx, pooled, IndexRetirementLockKey, indexRetirementKeyName, err)
+		err = s.finishIndexBuildSession(ctx, pooled, indexRetirementKey, indexRetirementKeyName, err)
 	}()
 	for _, index := range retiredPartitionIndexes {
 		owed, err := index.owed(ctx, pooled.Conn().Query)

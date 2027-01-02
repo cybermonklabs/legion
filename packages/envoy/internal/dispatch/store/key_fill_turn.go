@@ -11,9 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
-
-const batchTurnKey int64 = 8150071
 
 const leastRest = 1.0 / 3
 
@@ -37,20 +36,21 @@ func (s *Store) process() string {
 }
 
 func takeBatchTurn(ctx context.Context, tx pgx.Tx, by string) error {
-	var free, rests bool
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, batchTurnKey).Scan(&free); err != nil {
+	free, err := advisorystore.TryKeyFillBatchTurn().Try(ctx, tx)
+	if err != nil {
 		return fmt.Errorf("take the turn of a batch: %w", err)
 	}
 	if !free {
 		return errOthersTurn
 	}
+	var rests bool
 	if err := tx.QueryRow(ctx, `select exists (select from key_fill_control where rest_by <> $1 and rest_until > clock_timestamp())`, by).Scan(&rests); err != nil {
 		return fmt.Errorf("read the rest after another batch: %w", err)
 	}
 	if rests {
 		return errOthersTurn
 	}
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock_shared($1)`, migrationLockKey).Scan(&free); err != nil {
+	if free, err = advisorystore.TryMigrationShared().Try(ctx, tx); err != nil {
 		return fmt.Errorf("take the key of the migrations beside a batch: %w", err)
 	}
 	if !free {

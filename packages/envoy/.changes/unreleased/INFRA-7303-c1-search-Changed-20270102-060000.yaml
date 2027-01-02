@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch's search, meaning-vector and index-build locks go through the advisory lock registry (`store/advisorystore`): the search items lock, the meaning vector partition try, the text tree partition key, the key fill's turn, the search upkeep's recount, and the session keys of the search, owed, meaning vector and retirement index builds and of the meaning graph builds, which the registry now times and records; and the meaning vector owner tries, fill and repeat marking, whose statements the registry now spells and which stay untimed. Each keeps the key, mode, scope and order that the running release takes, so a server with this change and one without it still exclude each other.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-7303

@@ -183,6 +183,10 @@ func LockGitHubGraphQLSlot(installation int64, bulk bool) Take {
 	return take(&GitHubGraphQLSlot, Exclusive, Session, strconv.FormatInt(installation, 10)+":"+strconv.FormatBool(bulk), installation, bulk)
 }
 
+func LockIndexRetirement() Take {
+	return take(&IndexRetirement, Tried, Session, "", IndexRetirementKey)
+}
+
 func LockMachineLoginApprovals(email string, mode Mode) Take {
 	return take(&MachineLoginApprovals, mode, Transaction, strings.ToLower(strings.Trim(email, " ")), email)
 }
@@ -196,6 +200,16 @@ func LockMigrationRun() Take {
 func LockWorkflowTaskAttemptKeysFill() Take {
 	return take(&WorkflowTaskAttemptKeysFill, Tried, Session, "", WorkflowTaskAttemptKeysFillKey)
 }
+
+func LockOwedIndexBuild() Take {
+	return take(&OwedIndexBuild, Tried, Session, "", OwedIndexLockKey)
+}
+
+func LockSearchIndexBuild() Take {
+	return take(&SearchIndexBuild, Tried, Session, "", SearchIndexLockKey)
+}
+
+func LockSearchItems() Take { return take(&SearchItems, Exclusive, Transaction, "") }
 
 func LockSessionOwners(logins []string) Take {
 	t := take(&SessionOwner, Exclusive, Transaction, "", logins)
@@ -275,6 +289,21 @@ func LockDeployProgramSet(repo string, mode Mode) Take {
 // row would log it.
 func DeliveryChangeLogCall(kind, runKind, repo, ref, before, after string) string {
 	return "delivery_change_log(" + strings.Join([]string{kind, runKind, repo, ref, before, after}, ", ") + ")"
+}
+
+// MeaningVectorsOwnerTry is a try, untimed, of MeaningVectorsOwner's key of the owner that kind and
+// owner name, each an SQL expression: a statement that tries the owners of the rows it reads embeds
+// it once for each of them, as a move of a project's vectors, the owner repair, the repeat pass and
+// the stale sweep do.
+func MeaningVectorsOwnerTry(kind, owner string) string {
+	return "pg_try_advisory_xact_lock(hashtextextended('meaning_vectors:' || " + kind + " || '/' || " + owner + ", 0))"
+}
+
+// MeaningVectorsSetRepeatsCall is a call of meaning_vectors_set_repeats, which takes, in SQL and
+// untimed, MeaningVectorsOwner's key of each owner whose copies it marks. Each argument is an SQL
+// expression for the function's parameter in that position.
+func MeaningVectorsSetRepeatsCall(project, owner, from, to string) string {
+	return "public.meaning_vectors_set_repeats(" + strings.Join([]string{project, owner, from, to}, ", ") + ")"
 }
 
 func LockLegionObservations() Take {
@@ -435,6 +464,31 @@ func LockMeaningGraphBuilds() Take {
 // LockGitHubSnippetCache takes the lock of the snippet cache's publication, of the deletion of a
 // name's files when the name passes to another repository, and of the cache's prune.
 func LockGitHubSnippetCache() Take { return take(&GitHubSnippetCache, Exclusive, Transaction, "") }
+// TryMeaningVectorPartition tries the key of a step that moves a project's vectors into or out of
+// its meaning vector partition, for its transaction.
+func TryMeaningVectorPartition() Take {
+	return take(&MeaningVectorPartition, Tried, Transaction, "", MeaningVectorsPartitionKey)
+}
+
+// LockTextTreePartition takes the display tree partition key for its transaction, waiting, as an
+// ensure of a version's partition does before it reads the partitions.
+func LockTextTreePartition() Take {
+	return take(&TextTreePartition, Exclusive, Transaction, "", TextTreePartitionLockKey)
+}
+
+// TryTextTreePartition tries the display tree partition key for its session, as a repair of a
+// detach-pending partition does, on a connection it keeps until the key's unlock (Unlock).
+func TryTextTreePartition() Take {
+	return take(&TextTreePartition, Tried, Session, "", TextTreePartitionLockKey)
+}
+
+// FillMeaningVectorsBatch calls meaning_vectors_fill_batch(limit), which tries the owner key of
+// each owner of its batch in SQL, untimed, and answers how many copies it wrote and whether the
+// fill is done or paused.
+func FillMeaningVectorsBatch(ctx context.Context, q RowQuerier, limit int) (written int64, done, paused bool, err error) {
+	err = q.QueryRow(ctx, meaningVectorsFillBatchSQL, limit).Scan(&written, &done, &paused)
+	return written, done, paused, err
+}
 
 // LockMergeBotStagingStart takes the lock of the start of repo's merge bot staging.
 func LockMergeBotStagingStart(repo string) Take {

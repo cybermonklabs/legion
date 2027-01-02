@@ -44,7 +44,8 @@ func TestASearchBuildHoldsTheMeaningVectorAndRetirementKeysUntilItEnds(t *testin
 		return partialReads == 2
 	})
 	freeingOwn := newOwedBoundaryGate(func(data pgx.TraceQueryStartData) bool {
-		return data.SQL == keyUnlock && slices.Contains(data.Args, any(int64(SearchIndexLockKey)))
+		unlock, _ := searchIndexBuildKey.lock.Unlock().SQL()
+		return data.SQL == unlock && slices.Contains(data.Args, any(int64(SearchIndexLockKey)))
 	})
 	store := owedStoreAtBoundary(t, database, multitracer.New(building, freeingOwn))
 	defer building.open()

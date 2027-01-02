@@ -347,7 +347,7 @@ var (
 	OwedIndexBuild = Row{
 		Name: "owed-index-build", Key: single(literal(OwedIndexLockKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
 		Guards:        "The background job's builds of the owed indexes, including the drop of an INVALID leftover before a build (store.BuildOwedIndexes). A search index build and a meaning graph build read the key before they build and defer while a session holds it (store's deferToIndexBuildKeys).",
-		Why:           "Every worker process runs the job; a second one must neither race a build nor drop the INVALID index it is still building, even after its caller stops. A migration run cancels a background index session that holds this key or the key of another background index task (the search index build, the meaning vector index build, the meaning graph builds and the index retirement) and holds or waits for a lock on a table the run needs (pgmigrate.Locking.GiveWayKeys).",
+		Why:           "Every worker process runs the job; a second one must neither race a build nor drop the INVALID index it is still building, even after its caller stops. A migration run cancels a background index session that holds this key, the key of another background index task (the search index build, the meaning vector index build, the meaning graph builds and the index retirement) or the HNSW freeze's work key (hnsw-freeze-work), and holds or waits for a lock on a table the run needs (store's migrationRun, pgmigrate.Locking.GiveWayKeys).",
 		KeyCapturedAt: "bcd5cc64",
 		Statements:    []Statement{{Tried, Session, owedIndexBuildSQL}}, unlockSQL: owedIndexBuildUnlock,
 	}
@@ -477,7 +477,7 @@ var (
 	}
 	// No take of this registry takes MeaningVectorsOwner's key: the functions that take it run in the
 	// triggers of embeddings, in the fill's batch, meaning_vectors_fill_batch, which
-	// store's FillMeaningVectorsBatch calls, in the marking of repeats, meaning_vectors_set_repeats, and in the
+	// FillMeaningVectorsBatch calls, in the marking of repeats, meaning_vectors_set_repeats, and in the
 	// delete of a hidden owner's copies, meaning_vectors_delete_copies, and a move of a project's
 	// vectors, the owner repair, the repeat pass and the stale sweep each try it in a statement of
 	// their own.
