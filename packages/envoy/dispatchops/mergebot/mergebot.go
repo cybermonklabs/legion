@@ -17,12 +17,14 @@ import (
 
 // Operations is the module's set.
 var Operations = routing.NewSet("merge-bot", routing.Policy{
-	Caller:   routing.Caller{Kind: routing.CallerSignedIn},
 	Versions: routing.OnlyInternal,
-	Sight:    routing.SightOpenOnly,
 	Kind:     routing.KindReport,
-	Read:     routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 })
+
+var (
+	signedIn  = routing.Caller{Kind: routing.CallerSignedIn}
+	noHistory = routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory}
+)
 
 var Shadow = routing.Declare(Operations, routing.Operation[DayInput, ShadowAnswer]{
 	Huma: huma.Operation{
@@ -63,6 +65,7 @@ var Shadow = routing.Declare(Operations, routing.Operation[DayInput, ShadowAnswe
 			"This route reads GitHub but creates no branch, starts no CI run, and enqueues or merges no pull request.",
 	},
 	Policy: routing.Policy{
+		Caller: signedIn, Sight: routing.SightOpenOnly, Read: noHistory,
 		Internal: routing.InternalAddress{Programs: []routing.Program{routing.DispatchCommand}},
 		Resource: "shadow",
 		Refusals: []apicode.Refusal{
