@@ -305,6 +305,9 @@ func (w *issueWrite) readLocked(ctx context.Context) (*IssueWriteResult, error) 
 		return nil, err
 	}
 	if err := IssueSequenceRefusal(input.ExpectedSeq, before, call.Step != nil); err != nil {
+		if seeErr := requireRankNeighboursSeen(ctx, tx, call); seeErr != nil {
+			return nil, seeErr
+		}
 		return nil, err
 	}
 	if err := legionkit.CheckIssueAdmission(ctx, tx, call, before); err != nil {
