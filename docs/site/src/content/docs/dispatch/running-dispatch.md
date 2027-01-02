@@ -2630,7 +2630,7 @@ The overdue check starts earlier, while a step-on server waits for release prere
 `retire-plain-refresh-tokens` and `run-records` run one after the other on a lease-pool reservation, each under a lease of its own.
 On a step-on server, the parent status repair runs first on the same reservation, under the lease
 `parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
-Each attempt stops after 30 seconds. A repair that fails, or finds its
+Each attempt stops after 30 seconds, and one of `run-records` after 10 minutes. A repair that fails, or finds its
 lease held by another server, is tried again: the first wait is one minute, each next wait
 doubles up to 64 minutes, and each adds up to a tenth more at random.
 What a repair committed stays written (tokens in batches of 500), so a server that takes over after another dies starts from what is left.
@@ -2651,7 +2651,7 @@ What a repair committed stays written (tokens in batches of 500), so a server th
   old token must be revoked at the issuer.
   The repair cannot revoke a token that a sign-in or logout already removed from `people`.
 - `run-records` sends `step.recorded` for each run that an attempt of a task holds and whose newest such event does not show it as it is now.
-  The first start of this version sends one event for each run from before it, one issue at a time; a later start sends only what a server of an older version changed without an event.
+  The first start of this version sends one event for each run from before it, one issue at a time and about ten events a second; a later start sends only what a server of an older version changed without an event.
   It logs `dispatch: sent the records that runs of tasks lacked` with the counts `records`, `issues` and `left`.
 - The third, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
   tries again when another server holds its lease at startup, and then runs every 10 minutes.

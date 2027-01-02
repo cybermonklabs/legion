@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"sync"
@@ -23,6 +24,8 @@ const bootRepairRetryMaxMultiplier = 64
 
 const bootRepairPassTimeout = 30 * time.Second
 
+const runRecordsPassTimeout = 10 * time.Minute
+
 type bootRepairDeps struct {
 	core.Deps
 	people               *peoplestore.PgPeopleStore
@@ -36,6 +39,7 @@ type bootRepairDeps struct {
 type bootRepairJob struct {
 	name     string
 	periodic bool
+	timeout  time.Duration
 	skip     func(*bootRepairDeps) bool
 	run      func(context.Context, *bootRepairDeps) (finished bool)
 }
@@ -54,7 +58,7 @@ var bootRepairJobs = [...]bootRepairJob{
 		failed, err := retirePlainRefreshTokens(ctx, deps.people, deps.IdentityCache)
 		return err == nil && (failed == 0 || !deps.canRevoke)
 	}},
-	{name: usecases.RunRecordsLease, run: func(ctx context.Context, deps *bootRepairDeps) bool {
+	{name: usecases.RunRecordsLease, timeout: runRecordsPassTimeout, run: func(ctx context.Context, deps *bootRepairDeps) bool {
 		return usecases.SendRunRecords(ctx, deps.Deps) == nil
 	}},
 	{name: usecases.IssueAskRepairLease, periodic: true, run: func(ctx context.Context, deps *bootRepairDeps) bool {
@@ -122,7 +126,7 @@ func tryBootRepair(ctx context.Context, leases duty.Leases, job bootRepairJob, d
 }
 
 func runBootRepairPass(ctx context.Context, clk bootClock, job bootRepairJob, deps *bootRepairDeps) bool {
-	passCtx, cancel := clk.WithTimeout(ctx, bootRepairPassTimeout)
+	passCtx, cancel := clk.WithTimeout(ctx, cmp.Or(job.timeout, bootRepairPassTimeout))
 	defer cancel()
 	return job.run(passCtx, deps)
 }

@@ -21,6 +21,25 @@ func TestUnfinishedBootRepairRetriesWithCappedExponentialBackoff(t *testing.T) {
 	})
 }
 
+func TestABootRepairsPassEndsAtItsBound(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ own, want time.Duration }{{0, 30 * time.Second}, {10 * time.Minute, 10 * time.Minute}} {
+		clk := clocktest.New(time.Time{})
+		ended := make(chan bool)
+		go func() {
+			ended <- runBootRepairPass(t.Context(), clk, bootRepairJob{timeout: test.own, run: func(ctx context.Context, _ *bootRepairDeps) bool {
+				<-ctx.Done()
+				return false
+			}}, &bootRepairDeps{})
+		}()
+		clk.AwaitArmedAt(t, "the bound of the pass", clk.Now().Add(test.want))
+		clk.Advance(test.want)
+		if testwait.Receive(t, "the pass to end", ended) {
+			t.Errorf("a pass of a repair with the bound %v reported that it finished", test.own)
+		}
+	}
+}
+
 func requireBootRepairWaits(t *testing.T, retry, first time.Duration) {
 	t.Helper()
 	clk := clocktest.New(time.Time{})
