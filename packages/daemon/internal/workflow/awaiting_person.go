@@ -135,11 +135,10 @@ func (e *Engine) itemLeft(ctx context.Context, tx pgx.Tx, root record.Issue, bef
 	if err != nil {
 		return err
 	}
-	onSubject := root.Awaiting.Ask == before.Ask || isRequest && root.Awaiting.GateVersion != 0
+	if root.Awaiting.Ask != before.Ask && (!isRequest || root.Awaiting.GateVersion == 0) {
+		return nil
+	}
 	if next, ok := waitSubject(asks[root.Key], e.cfg.Steps, gates, root.Awaiting.Since); ok {
-		if !onSubject {
-			return nil
-		}
 		e.logOnCommit(ctx, "workflow: the item a root waits on left the person, and its wait moves to what is still with them",
 			"issue", root.Key, "ask", before.Ask, "next_ask", next.Ask, "next_version", next.GateVersion, "left_by", by)
 		root.Awaiting.Ask, root.Awaiting.GateVersion, root.Awaiting.Artifact = next.Ask, next.GateVersion, next.Artifact

@@ -268,6 +268,31 @@ func TestACloseOfTheAwaitedQuestionAnswersTheWaitWithItsCloser(t *testing.T) {
 	}
 }
 
+func TestAnotherQuestionLeavingThePersonLeavesAnOldQuestionWaitAsItIs(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		fact intake.Fact
+	}{
+		{"the architect's close of the other question", intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-q2", Kind: record.AskQuestion,
+			State: "resolved", Actor: askArchitect, Mark: askSeq(8)}},
+		{"a session's note handing the other question to the agent", intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-q2",
+			WaitingOn: "agent", Actor: askArchitect, Mark: askSeq(8)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, apply := askRig(t)
+			seedAt(t, pool, awaitingRoot(3), phase.AwaitingPerson)
+			seedQuestion(t, pool, "ask-q", 4)
+			seedQuestion(t, pool, "ask-q2", 5)
+			apply("left", tc.fact)
+			awaiting := recordedRoot(t, pool).Awaiting
+			if awaiting == nil || awaiting.AnsweredAt != nil || awaiting.Ask != "ask-q" || awaiting.GateVersion != 0 || awaiting.Since.Seq != 3 {
+				t.Fatalf("awaiting = %+v, want the wait on ask-q from 3 left unanswered: ask-q2 is not what it waits on, and ask-q is still with the person", awaiting)
+			}
+		})
+	}
+}
+
 func TestAPersonsActThroughTheirTokenAnswersTheWait(t *testing.T) {
 	t.Parallel()
 	person := map[string]any{"kind": "user", "id": "alice", "proven": true,
