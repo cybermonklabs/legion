@@ -26,6 +26,7 @@ export interface UndoStep {
   readonly created?: StoredNode & { readonly line: string };
   readonly places?: readonly NodePlace[];
   readonly group?: string;
+  readonly open?: true;
   readonly request?: WriteRequest;
   readonly remakes?: LineKind;
   readonly shown?: readonly (LineWords | undefined)[];
@@ -66,6 +67,7 @@ export interface NodeActs {
   dropNodes(rows: readonly TreeRow[], group?: string): void;
   edited(stored: StoredNode, edit: FrozenEdit, of: readonly Opening[], answer: unknown): void;
   move(rows: readonly string[], moves: readonly NodeMove[]): void;
+  openGroup(rows: readonly string[]): string;
   reject(row: TreeRow): void;
   reopen(row: TreeRow): void;
   say(row: string, words: string | undefined): void;

@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { waitFor } from "@testing-library/react";
+import { act, waitFor } from "@testing-library/react";
 import { http } from "msw";
 import { holdFrames } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
@@ -311,6 +311,72 @@ test("Delete on three taken posts sends one delete for each; the one the server 
       server.nodes.map((node) => node.text),
       "one Undo took back the whole Delete"
     ).toEqual([FIRST, SECOND, THIRD]);
+  }));
+
+type Held = ReturnType<typeof Promise.withResolvers<void>>;
+
+function holdDeleteOf(server: Server, id: string): Held {
+  const held = Promise.withResolvers<void>();
+  const reply = server.reply;
+  server.reply = async (given, request) => {
+    if (request.method === "DELETE" && request.path === `/api/v2/comments/${id}`) {
+      await held.promise;
+    }
+    return reply(given, request);
+  };
+  return held;
+}
+
+async function deleteTwoHoldingTheSecond(server: Server): Promise<{
+  readonly held: Held;
+  readonly tree: Tree;
+}> {
+  server.nodes = threeRows();
+  posting(server, new Set());
+  const held = holdDeleteOf(server, "c-two");
+  const tree = await openTree(READER.id, undefined, ONE);
+  await selectRow(tree, ONE);
+  await tree.user.keyboard(TAKE_NEXT);
+  await tree.user.keyboard("{Delete}");
+  await waitFor(() =>
+    expect(deletes(server).sort()).toEqual(["/api/v2/comments/c-one", "/api/v2/comments/c-two"])
+  );
+  await waitFor(() => expect(server.nodes.map((node) => node.text)).toEqual([SECOND, THIRD]));
+  await waitFor(() => expect(ids(tree)).not.toContain(ONE));
+  act(() => tree.row(THREE).focus());
+  await tree.user.keyboard("{Control>}z{/Control}");
+  await rest(100);
+  return { held, tree };
+}
+
+const remade = (server: Server) =>
+  server.sent.filter(
+    ({ request }) => request.method === "POST" && request.path === `/api/v2/issues/${KEY}/comments`
+  );
+
+test("one Undo pressed while one delete of two taken posts is still out waits for it, then brings back both posts", () =>
+  withServer(async (server) => {
+    const { held } = await deleteTwoHoldingTheSecond(server);
+    expect(remade(server), "the Undo went before the group's last delete was answered").toEqual([]);
+    held.resolve();
+    await waitFor(() => expect(remade(server)).toHaveLength(2), { timeout: 3000 });
+    await waitFor(() =>
+      expect(server.nodes.map((node) => node.text)).toEqual([FIRST, SECOND, THIRD])
+    );
+  }));
+
+test("one Undo pressed while one delete of two taken posts is still out, which the server then refuses, brings back the deleted post alone; the refused one keeps its words and says why", () =>
+  withServer(async (server) => {
+    const { held, tree } = await deleteTwoHoldingTheSecond(server);
+    held.reject(new ApiError(403, { code: "NOT_AUTHOR", error: "Only its author may delete it." }));
+    await waitFor(() => expect(noteOf(tree.row(TWO))).toContain("Only its author may delete it."));
+    await waitFor(() =>
+      expect(server.nodes.map((node) => node.text)).toEqual([FIRST, SECOND, THIRD])
+    );
+    await rest(300);
+    expect(remade(server)).toHaveLength(1);
+    expect(server.nodes.map((node) => node.text)).toEqual([FIRST, SECOND, THIRD]);
+    expect(tree.row(TWO).textContent).toContain(SECOND);
   }));
 
 test("Delete on two taken requirements sends both in one write, and one Undo restores both in one write", () =>
