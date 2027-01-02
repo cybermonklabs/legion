@@ -120,6 +120,15 @@ func requireAnsweredByKeyAlone(t *testing.T, what string, answer issueKeyAnswer,
 	}
 }
 
+func withoutSnippets(answer issueKeyAnswer) {
+	results, _ := answer.whole["results"].([]any)
+	for _, result := range results {
+		if hit, ok := result.(map[string]any); ok {
+			delete(hit, "snippet")
+		}
+	}
+}
+
 func requireFullSearch(t *testing.T, what string, answer issueKeyAnswer) {
 	t.Helper()
 	if steps := searchStepNames(answer.record.Steps); !slices.Contains(steps, searchkit.SearchStepStatementForTest) {
@@ -277,7 +286,8 @@ func TestASearchOfIssuesForOneKeyAppliesTheRequestsFilters(t *testing.T) {
 
 func TestASearchOfIssuesForOneKeyAtAPastTimeAnswersTheIssueAsItStoodThen(t *testing.T) {
 	t.Parallel()
-	w := newSearchAtCutWorld(t, "INFRA", "Quay lighting survey", "")
+	const inALaterProject, inNoProject = "DOCK-1", "GHOST-1"
+	w := newSearchAtCutWorld(t, "INFRA", "Quay lighting survey of "+inALaterProject+" and "+inNoProject, "")
 	before := w.Cut(t)
 	apitest.AwaitDatabasePast(t, w.database, before.Time())
 	const titleThen, titleNow = "Harbour crane inspection", "Harbour gantry repair"
@@ -287,7 +297,9 @@ func TestASearchOfIssuesForOneKeyAtAPastTimeAnswersTheIssueAsItStoodThen(t *test
 	if numbered != "INFRA-4" {
 		t.Fatalf("created %s, want INFRA-4, whose number its title holds", numbered)
 	}
-	inALaterProject := apitest.CreateInteractionIssue(t, w.handler, "DOCK", "Slipway winch", "").Key
+	if created := apitest.CreateInteractionIssue(t, w.handler, "DOCK", "Slipway winch", "").Key; created != inALaterProject {
+		t.Fatalf("created %s, want %s", created, inALaterProject)
+	}
 	after := w.Cut(t)
 	apitest.AwaitDatabasePast(t, w.database, after.Time())
 	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/issues/"+named, map[string]any{"title": titleNow}, "alice")
@@ -328,8 +340,21 @@ func TestASearchOfIssuesForOneKeyAtAPastTimeAnswersTheIssueAsItStoodThen(t *test
 		requireAnsweredByKeyAlone(t, named+" in a status it did not have", filtered, 0)
 	})
 	t.Run("a project created after the past time", func(t *testing.T) {
+		requireAnsweredByKeyAlone(t, inALaterProject+" after its project's creation",
+			searchForIssueKey(t, w, "alice", issueKeySearchPath, issuesAlone(inALaterProject, core.AsOfParameterForTest, after.String())), 1, inALaterProject)
 		early := searchForIssueKey(t, w, "alice", issueKeySearchPath, issuesAlone(inALaterProject, core.AsOfParameterForTest, before.String()))
-		requireAnsweredByKeyAlone(t, inALaterProject+" before its project's creation", early, 0)
+		missing := searchForIssueKey(t, w, "alice", issueKeySearchPath, issuesAlone(inNoProject, core.AsOfParameterForTest, before.String()))
+		requireFullSearch(t, inALaterProject+" before its project's creation", early)
+		requireFullSearch(t, inNoProject+" of a project never created", missing)
+		if !slices.Equal(missing.ids(), []string{w.issue}) || missing.total != 1 {
+			t.Errorf("control: %s answers %v, total %d; want its mention %s alone", inNoProject, missing.ids(), missing.total, w.issue)
+		}
+		withoutSnippets(early)
+		withoutSnippets(missing)
+		if !reflect.DeepEqual(early.whole, missing.whole) || early.record.Shape != missing.record.Shape {
+			t.Errorf("%s before its project's creation answers %v and records the shape %q, want what %s of a project never created answers but for the marks of its snippet, %v and %q",
+				inALaterProject, early.whole, early.record.Shape, inNoProject, missing.whole, missing.record.Shape)
+		}
 	})
 }
 
@@ -409,12 +434,7 @@ func TestASearchOfIssuesAnswersAHiddenProjectsKeyAsAMissingProjects(t *testing.T
 		if !slices.Equal(answer.ids(), []string{mention}) || answer.total != 1 {
 			t.Errorf("%s answers %v, total %d; want its mention %s alone", key, answer.ids(), answer.total, mention)
 		}
-		results, _ := answer.whole["results"].([]any)
-		for _, result := range results {
-			if hit, ok := result.(map[string]any); ok {
-				delete(hit, "snippet")
-			}
-		}
+		withoutSnippets(answer)
 		answers[key] = answer
 	}
 	if !reflect.DeepEqual(answers[hidden].whole, answers[missing].whole) {

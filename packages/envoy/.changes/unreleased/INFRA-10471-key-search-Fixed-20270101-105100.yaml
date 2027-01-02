@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A search of issues for one issue's key at a past time looks at the projects of that time. Before, a
+  key of a project made after that time was searched as the key of an existing project, and the answer
+  left out the issues that mention the key. It now reads as a key of a project that does not exist.
+time: 2027-01-01T10:51:00Z
+custom:
+  Issue: INFRA-10471
