@@ -27,6 +27,9 @@ SHIFT_CASES = [
 
 # keep
 SIDES_CASES = {
+    "server_group_move_back_killed_test": "TestAMoveBackIsKilledAtEachStep",
+    "server_group_move_killed_test": "TestAMoveIsKilledAtEachStep",
+    "server_group_move_steps_test": "TestAGroupMovesAndComesBack",
     "server_group_moves_test": "TestEachRoleMessageReachesItsHolderOnceWhileItsGroupMovesThereAndBack",
     "server_group_moves_without_a_listener_test": "TestAListenerThatComesBackAfterTheMoveReadsBeforeItSendsAgain",
     "server_listener_signs_in_again_test": "TestASendIsStoredOnceWhenTheListenerSignsInAgain",
@@ -81,6 +84,7 @@ go_test(
     srcs = [
         "calls_test.go",
         "group_move_cases_test.go",
+        "group_move_steps_test.go",
         "group_mover_test.go",
         "hub_rule_test.go",
         "hub_test.go",
@@ -133,6 +137,9 @@ go_test(
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/rolemailbox",
+        "//packages/envoy/internal/rolemove",
+        "//packages/envoy/internal/rolemove/listenerside",
+        "//packages/envoy/internal/rolemove/serviceside",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/roleservice",
         "//packages/envoy/internal/roleservice/storetest",
@@ -156,6 +163,7 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_go//micro",
         "@com_github_stretchr_testify//require",
         "@org_golang_x_sync//errgroup",
