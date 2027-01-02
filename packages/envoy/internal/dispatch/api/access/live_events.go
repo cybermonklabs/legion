@@ -416,11 +416,8 @@ func (d *socketEventDelivery) currentViewer(page []events.RelayedEvent) (model.V
 		return d.viewer, nil
 	}
 	if access.SeesEveryRow(d.viewer) {
-		restrictions, err := Of(d.server).restrictionsFromNow(d.ctx)
-		if err != nil {
-			return model.Viewer{}, err
-		}
-		if !restrictions.HideFrom(d.viewer) {
+		// A shared read that failed falls back to this page's own, so one failure does not end every open page at once.
+		if restrictions, err := Of(d.server).restrictionsFromNow(d.ctx); err == nil && !restrictions.HideFrom(d.viewer) {
 			return d.viewer, nil
 		}
 	}

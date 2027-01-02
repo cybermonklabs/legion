@@ -128,13 +128,10 @@ func TestALimitedMembersPageGetsNoEventOfAnotherProjectWhileEveryProjectIsPublic
 	}
 }
 
-// Fault: one read for each event that waits.
-func TestEventsThatWaitForAReaderOfEverythingTakeOneReadAndKeepTheirOrder(t *testing.T) {
-	t.Parallel()
-	statements, gate := &apitest.PoolStatements{}, storetest.NewStatementGate()
-	rig := newPublicRig(t, multitracer.New(statements, gate), true)
+// joinBehind has page subscribe and holds it, joined to the relay, until every event through the one that write returns waits for it.
+func (rig *privacyRig) joinBehind(t *testing.T, gate *storetest.StatementGate, page *feedPage, write func() (last int64)) {
+	t.Helper()
 	relay := *api.ServerEventRelayForTest(rig.Served)
-	page := rig.open(t, carol)
 	joined, resume := make(chan struct{}), make(chan struct{})
 	letGo := sync.OnceFunc(func() { close(resume) })
 	testcleanup.Add(t, letGo)
@@ -149,20 +146,75 @@ func TestEventsThatWaitForAReaderOfEverythingTakeOneReadAndKeepTheirOrder(t *tes
 	})
 	testserver.SendEventsSubscribe(t, page.client, "events", nil)
 	testwait.Receive(t, "the page's subscription to join the relay", joined)
-	from := statements.Count()
-	var want []int64
-	for range 5 {
-		want = append(want, rig.comment(t, rig.public))
-	}
-	last := want[len(want)-1]
+	last := write()
 	horizontest.PollInProcess(t, "the relay to hand the page every event that waits", rig.Database, func() bool {
 		return testserver.RelayPublished(relay) >= last
 	})
 	letGo()
-	if got := page.through(t, last); !slices.Equal(got, want) || page.ends != 0 {
+}
+
+// Fault: one read for each event that waits.
+func TestEventsThatWaitForAReaderOfEverythingTakeOneReadAndKeepTheirOrder(t *testing.T) {
+	t.Parallel()
+	statements, gate := &apitest.PoolStatements{}, storetest.NewStatementGate()
+	rig := newPublicRig(t, multitracer.New(statements, gate), true)
+	page := rig.open(t, carol)
+	var from int
+	var want []int64
+	rig.joinBehind(t, gate, page, func() int64 {
+		from = statements.Count()
+		for range 5 {
+			want = append(want, rig.comment(t, rig.public))
+		}
+		return want[len(want)-1]
+	})
+	if got := page.through(t, want[len(want)-1]); !slices.Equal(got, want) || page.ends != 0 {
 		t.Errorf("the page got the events %v and %d ends, want %v and none", got, page.ends, want)
 	}
 	if ofOneReader, shared := readerReads(statements.Since(from)); ofOneReader != 0 || shared != 1 {
 		t.Errorf("%d events that waited took %d reads of the page's reader and %d shared ones, want none and one", len(want), ofOneReader, shared)
+	}
+}
+
+// Fault: a page that judges all its events by what its reader saw at the first, so that VAULT's event goes out. The one end is
+// the view's own: it ends at the switch, since its reader loses a project, and the page subscribes again from the comment.
+func TestAProjectThatTurnsPrivateAmongTheEventsThatWaitStaysHidden(t *testing.T) {
+	t.Parallel()
+	gate := storetest.NewStatementGate()
+	rig := newPublicRig(t, gate, true)
+	page := rig.open(t, carol)
+	var before, last int64
+	rig.joinBehind(t, gate, page, func() int64 {
+		before = rig.comment(t, rig.public)
+		rig.hideVault(t)
+		rig.comment(t, rig.vault)
+		last = rig.putUnderVault(t)
+		return last
+	})
+	if got, want := page.through(t, last), []int64{before, last}; !slices.Equal(got, want) || page.names("VAULT") {
+		t.Errorf("the page got the events %v, VAULT in its frames: %t, want %v without VAULT", got, page.names("VAULT"), want)
+	}
+	if page.ends != 1 || page.rereads != 1 {
+		t.Errorf("the view ended %d times and told the page %d times to read again, want once each", page.ends, page.rereads)
+	}
+}
+
+// Fault: a page that ends because the read that all pages share failed.
+func TestAFailedSharedReadEndsNoPage(t *testing.T) {
+	t.Parallel()
+	statements, gate := &apitest.PoolStatements{}, storetest.NewStatementGate()
+	rig := newPublicRig(t, multitracer.New(statements, gate), true)
+	page := rig.open(t, carol)
+	page.subscribe(t, nil)
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		return strings.Contains(query.SQL, access.Marker+"Restrictions")
+	}, func(ctx context.Context, conn *pgx.Conn) { _ = conn.Close(ctx) })
+	from := statements.Count()
+	event := rig.comment(t, rig.public)
+	if got := page.through(t, event); !slices.Equal(got, []int64{event}) || page.ends != 0 {
+		t.Errorf("the page got the events %v and %d ends, want %d and none", got, page.ends, event)
+	}
+	if ofOneReader, shared := readerReads(statements.Since(from)); ofOneReader != 1 || shared != 1 {
+		t.Errorf("the event took %d reads of the page's reader and %d shared ones, want the shared one that failed and one of its own", ofOneReader, shared)
 	}
 }

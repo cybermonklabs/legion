@@ -11,7 +11,7 @@ import (
 
 const socketAccessRefreshInterval = 5 * time.Second
 
-// Every open page waits for restrictionsFromNow, so a short limit would end all of them at once while the database is slow.
+// Every open page waits for restrictionsFromNow, so a short limit would send all of them to reads of their own while the database is slow.
 const restrictionsReadLimit = 30 * time.Second
 
 func (s *Server) StartSocketAccessRefresh() {
