@@ -10,10 +10,6 @@ const checkout = resolve(import.meta.dir, "../..");
 const openAPIV1Paths = "packages/contracts/schemas/dispatch-openapi/paths";
 const openAPIV2Paths = "packages/contracts/schemas/dispatch-openapi-v2/paths";
 const brokerTable = "packages/envoy/internal/cipher/api/routes_table.go";
-const brokerRouteDefinitions = [
-  "packages/envoy/internal/cipher/api/handlers_ordinary_grade.go",
-  "packages/envoy/internal/cipher/api/handlers_nats_ends.go",
-];
 const httpMethods: Readonly<Record<string, true>> = {
   CONNECT: true,
   DELETE: true,
@@ -193,16 +189,6 @@ function readDispatchMounts(): Operation[] {
 }
 
 function readBrokerRoutes(): Operation[] {
-  const constants = new Map<string, string>();
-  for (const path of brokerRouteDefinitions) {
-    const definitions = join(checkout, path);
-    const declarations = readFileSync(definitions, "utf8").matchAll(
-      /^const (ordinary(?:Install|Observation)Route|natsEndsRoute)[ \t]*=[ \t]*(.+)$/gm
-    );
-    for (const [, name, value] of declarations) {
-      constants.set(name, goPath(value.match(goToken) ?? [], definitions, constants));
-    }
-  }
   const file = join(checkout, brokerTable);
   const tokens = readGoTokens(file);
   const tableStart = "func routes ( ) [ ] apiRoute { return [ ] apiRoute {".split(" ");
@@ -213,14 +199,25 @@ function readBrokerRoutes(): Operation[] {
 
   const rows = goFields(tokens, start + tableStart.length - 1, file);
   if (rows.length === 0) throw new Error(`No broker routes in ${file}`);
-  return rows.map((row, i) => {
+  const routes = rows.map((row, i) => {
     const location = `${file} route row ${i + 1}`;
     const fields = goFields(row, 0, location);
     if (row[0] !== "{" || row.at(-1) !== "}" || fields.length !== 3) {
       throw new Error(`Unexpected broker route initializer in ${location}`);
     }
-    return goOperation(fields[0], fields[1], location, constants);
+    return { method: fields[0], path: fields[1], location };
   });
+
+  const constants = new Map<string, string>();
+  if (routes.some(({ path }) => path.includes("natsEndsRoute"))) {
+    const definitions = join(checkout, "packages/envoy/internal/cipher/api/handlers_nats_ends.go");
+    const declaration = /^const natsEndsRoute[ \t]*=[ \t]*(.+)$/m.exec(
+      readFileSync(definitions, "utf8")
+    );
+    if (!declaration) throw new Error(`No natsEndsRoute declaration in ${definitions}`);
+    constants.set("natsEndsRoute", goString(declaration[1].match(goToken) ?? [], definitions));
+  }
+  return routes.map(({ method, path, location }) => goOperation(method, path, location, constants));
 }
 
 export function declaredOperations(service: "dispatch" | "broker"): readonly Operation[] {
