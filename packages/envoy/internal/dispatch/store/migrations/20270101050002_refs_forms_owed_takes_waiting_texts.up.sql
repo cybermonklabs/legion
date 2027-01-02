@@ -2,6 +2,8 @@
 -- does not drain waits in refs_forms_owed too.
 --
 -- The rows stay where they are: the release before this one still drains its own queues while it serves.
+-- A message's row also owes the comment with its id where that comment stands, because this build reads the
+-- message as that comment and passes over the message's row.
 --
 -- The lock waits for each write that ran the trigger functions as they were before 20270101050001, which
 -- owed a scope in refs_grammar_owed alone: this copy then reads its row. It waits less than
@@ -32,12 +34,16 @@ begin
     select kind, id from refs_one_source_owed
     union
     select kind, id from refs_one_source_seed_owed
+  ), owed as (
+    select kind, id from waiting
+    union
+    select 'comment', c.id from waiting w join comments c on c.id = w.id where w.kind = 'message'
   ), copied as (
-    insert into refs_forms_owed (kind, id) select kind, id from waiting
+    insert into refs_forms_owed (kind, id) select kind, id from owed
     on conflict do nothing
     returning id
   )
-  select (select count(*) from waiting), (select count(*) from copied) into v_waiting, v_copied;
+  select (select count(*) from owed), (select count(*) from copied) into v_waiting, v_copied;
 
   -- A server that stopped before its seed of refs_one_source_seed_owed ended can hold texts that no queue
   -- names. Nothing seeds that queue from now on, so each text of a kind the seed did not finish is owed. A
