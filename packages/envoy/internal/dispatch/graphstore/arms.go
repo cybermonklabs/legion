@@ -252,14 +252,6 @@ const tupleWriteColumns = `from_kind, from_id, kind, to_kind, to_id, at, who, so
 const repeatKey = `
 	on conflict do nothing`
 
-// RepeatIndex is the unique index that stores a fact of an event once.
-const RepeatIndex = "graph_tuples_repeat_key"
-
-// RepeatIndexSQL builds RepeatIndex, on the event and a digest of the fact's other columns. The
-// digest reads the columns' lengths before their texts: without them, two facts that differ only in
-// where one column ends and the next begins would be one, and the second would be dropped unseen.
-var RepeatIndexSQL = `create unique index concurrently if not exists ` + RepeatIndex + ` on graph_tuples (source_event, ` + repeatDigest("") + `) where source_event <> 0`
-
 func repeatDigest(row string) string {
 	texts := []string{"from_kind", "from_id", "kind", "to_kind", "to_id"}
 	lengths := make([]string, len(texts)-1)
