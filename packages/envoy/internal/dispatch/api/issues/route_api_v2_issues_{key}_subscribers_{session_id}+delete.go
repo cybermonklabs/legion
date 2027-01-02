@@ -12,6 +12,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Unsubscribe a session from", Example: "unsubscribe the release session from FERRY-7"},
+
 		Method: http.MethodDelete, Pattern: "/issues/{key}/subscribers/{session_id}", Caller: routing.Caller{Kind: routing.CallerSubscriptionRemover}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Ask a session's own program to end the session's subscription to an issue. A person asks it for any " +
@@ -35,7 +37,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).unsubscribeIssueSessionV2,
 		Resource: "subscribers", Kind: routing.KindItem, Key: "{session_id}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.ActorInput{}, Optional: true},
-		Going: goingapi.Declared{Row: "Unsubscribe a session from", Example: "unsubscribe the release session from FERRY-7"},
 		Shape: core.RouteShape{Status: http.StatusAccepted, Response: conversationkit.UnsubscribeAnswer{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue, SessionPath: "session_id",
 		Refusals:    core.UnsubscribeRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, conversationkit.UnsubscribeUnprovenRefusal),

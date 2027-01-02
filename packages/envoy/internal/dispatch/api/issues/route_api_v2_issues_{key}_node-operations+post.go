@@ -21,6 +21,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Write the requirements and checks of", Own: goingapi.OwnApproval, Example: "add a requirement that exports finish within a minute"},
+
 		Method: http.MethodPost, Pattern: "/issues/{key}/node-operations", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Write the issue's requirement and check nodes, the spec its conversation produces, and supersede branches of it: {actor?, ops}, " +
@@ -93,7 +95,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"words again and a move that leaves a node where it stands included, appends none. A person's write notifies the sessions a person's comment on the issue reaches and " +
 			"the author session of each requirement, check and supersession it changed; a write that only moves asks and comments, and an " +
 			"agent's write, notify nobody, and a move of a post is no reason to notify its author.",
-		Going:    goingapi.Declared{Row: "Write the requirements and checks of", Own: goingapi.OwnApproval, Example: "add a requirement that exports finish within a minute"},
 		Recovery: core.RecoverableWrite[core.NodeOperationsRecovery]{Write: (&Server{Server: s}).writeNodeOperations, Replay: (&Server{Server: s}).replayNodeOperations, KeepsAnswer: true}.On(s),
 		Resource: "node-operations", Kind: routing.KindCollection,
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: requestkit.NodeOperationsInput{}},

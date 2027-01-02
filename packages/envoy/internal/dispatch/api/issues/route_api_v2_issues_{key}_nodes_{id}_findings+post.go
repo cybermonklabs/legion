@@ -12,6 +12,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Add a finding to", Records: map[string]string{"id": "GET /lenses?on=dispatch://{key}"}, Words: map[string]string{"id": "lens", "text": "finding"}, Example: "add a finding to the security lens: the reset token never expires"},
+
 		Method: http.MethodPost, Pattern: "/issues/{key}/nodes/{id}/findings", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Add one finding to the lens {id} names {text, visibility?}, after every finding the lens holds: a " +
@@ -26,7 +28,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"may not see, are the same 404 ISSUE_NOT_FOUND. A refused write stores nothing, and the write appends no event. " +
 			"Answers 201 with the finding: its address, id, block_id, its lens's address, text, author, created_at, state " +
 			"and visibility. Dispatch-Trees: 1 adds text_tree.",
-		Going:    goingapi.Declared{Row: "Add a finding to", Records: map[string]string{"id": "GET /lenses?on=dispatch://{key}"}, Words: map[string]string{"id": "lens", "text": "finding"}, Example: "add a finding to the security lens: the reset token never expires"},
 		Handler:  (&Server{Server: s}).addLensFindingV2,
 		Resource: "findings", Kind: routing.KindCollection,
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: lensFindingInput{}},

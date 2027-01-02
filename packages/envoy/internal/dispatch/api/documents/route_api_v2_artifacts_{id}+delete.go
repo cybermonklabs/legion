@@ -12,6 +12,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Remove", Example: "delete the old rollout notes document"},
+
 		Method: http.MethodDelete, Pattern: "/artifacts/{id}", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Remove a document of an open issue that is still untouched: made by typing a title and never " +
@@ -28,7 +30,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"TRANSACTION_TIMEOUT and removed nothing; one whose bound ends while its commit runs is 503 " +
 			"TRANSACTION_OUTCOME_UNKNOWN, and a read of the document shows whether it went. Sending either again is " +
 			"safe. 404 ARTIFACT_NOT_FOUND.",
-		Going:    goingapi.Declared{Row: "Remove", Example: "delete the old rollout notes document"},
 		Handler:  (&Server{Server: s}).removeArtifact,
 		Resource: "artifacts", Kind: routing.KindItem, Key: "{id}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.ActorInput{}, Optional: true},

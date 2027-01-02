@@ -11,6 +11,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Own: goingapi.OwnAccess, LeftOut: "it revokes a machine login"},
+
 		Method: http.MethodDelete, Pattern: "/machine-logins/{id}", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
 		Sight: routing.SightOwn,
 		Description: "Revoke a machine login, expired or not, ending the sessions it enrolled, a service's pods " +
@@ -39,6 +41,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs:         &routing.IDRoute{Reason: "a machine login id"},
 		Refusals:    BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeMachineLoginCall),
 		RefusalForm: routing.RefusalProblem,
-		Going:       goingapi.Declared{Own: goingapi.OwnAccess, LeftOut: "it revokes a machine login"},
 	}
 })

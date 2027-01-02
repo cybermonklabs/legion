@@ -13,9 +13,10 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{QueryDefaults: map[string]string{"include": "text"}},
+
 		Method: http.MethodGet, Pattern: "/artifacts/{id}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight:        routing.SightPath,
-		Going:        goingapi.Declared{QueryDefaults: map[string]string{"include": "text"}},
 		Read:         core.AnswersAtACut(ArtifactIncludeRead, documentAtACut),
 		VariesOnAsks: true,
 		Description: "Read one artifact, of any owner and any kind. " +

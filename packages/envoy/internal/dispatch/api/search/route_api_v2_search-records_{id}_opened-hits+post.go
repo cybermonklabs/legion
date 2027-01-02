@@ -11,6 +11,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{LeftOut: "it counts a search result the page opened, which the page records itself"},
+
 		Method: http.MethodPost, Pattern: "/search-records/{id}/opened-hits", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Internal: core.InternalAddress{Programs: []core.Program{core.WebPage}, Method: http.MethodPatch, Pattern: "/search-records/{id}"},
 		Sight:    routing.SightFiltered,
@@ -50,6 +52,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.SearchRecordOfAnotherCaller, Code: apicode.SearchRecordNotYours},
 			{Condition: apicode.OpenedHitNotAtItsRank, Code: apicode.OpenedHitNotAtRank},
 		},
-		Going: goingapi.Declared{LeftOut: "it counts a search result the page opened, which the page records itself"},
 	}
 })

@@ -11,6 +11,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Delete", Example: "remove the comment I left about the typo"},
+
 		Method: http.MethodDelete, Pattern: "/comments/{id}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Delete a comment {actor?}: its author alone (403 NOT_AUTHOR). A session names itself in actor " +
@@ -33,7 +35,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"no reminder asks for an answer that the thread no longer takes. 404 COMMENT_NOT_FOUND for an id " +
 			"no comment has and, before every rule above, for a comment the caller may not read: one of a project it " +
 			"does not read, or of an agent's conversation that the conversation's rule does not let it read.",
-		Going:    goingapi.Declared{Row: "Delete", Example: "remove the comment I left about the typo"},
 		Handler:  (&Server{Server: s}).deleteCommentV2,
 		Resource: "comments", Kind: routing.KindItem, Key: "{id}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: core.ActorInput{}, Optional: true},

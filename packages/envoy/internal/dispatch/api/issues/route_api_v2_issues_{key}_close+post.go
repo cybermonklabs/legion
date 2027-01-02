@@ -17,6 +17,8 @@ const closeVerificationDescription = "Dispatch uses the live Verification checks
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Row: "Close", Words: map[string]string{"expected_revision": "revision"}, Example: "close this issue, it duplicates WEB-3", Same: "PATCH /issues/{key}"},
+
 		Method: http.MethodPost, Pattern: "/issues/{key}/close", Caller: routing.Caller{Kind: routing.CallerIssueCloser}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Description: "Close the issue with {request_id, expected_revision, reason?}. The request_id is a UUID and expected_revision " +
@@ -61,8 +63,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The refusal names only what the caller may read, and says without a number that something of another project is open. A refusal from the shared PATCH status " +
 			"write is returned without a close record.",
 		Handler: (&Server{Server: s}).closeIssue, Resource: "close", Kind: routing.KindSingleton, Key: "{key}",
-		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.IssueCloseInput{}},
-		Going: goingapi.Declared{Row: "Close", Words: map[string]string{"expected_revision": "revision"}, Example: "close this issue, it duplicates WEB-3", Same: "PATCH /issues/{key}"},
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: core.IssueCloseInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: core.IssueCloseRecord{},
 			Refusals: []routing.StatusBody{

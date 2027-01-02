@@ -14,6 +14,8 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
+		Going: goingapi.Declared{Own: goingapi.OwnAccess, Row: "Set the membership of", Words: map[string]string{"member_kind": "membership"}, Example: "make sam@example.com a full member"},
+
 		Method: http.MethodPut, Pattern: "/members/{email}", Caller: routing.Caller{Kind: routing.CallerAdminApprove}, Versions: routing.OnlyV2,
 		Sight:      routing.SightOpenOnly,
 		OwnerRules: []ownerrule.Rule{store.OwnerRecordsReachedProjects},
@@ -34,7 +36,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, adminRequiredRefusal, memberInputRefusal, memberUnknownRefusal, memberOwnsRefusal,
 			restrictedMemberRefusal,
 		},
-		Going:       goingapi.Declared{Own: goingapi.OwnAccess, Row: "Set the membership of", Words: map[string]string{"member_kind": "membership"}, Example: "make sam@example.com a full member"},
 		RefusalForm: routing.RefusalProblem,
 	}
 })
