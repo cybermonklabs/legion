@@ -121,6 +121,27 @@ func namesAbove(t *testing.T, version int) []string {
 	return names
 }
 
+// noWayBackAbove lists, oldest first, the versions of the store's migrations above version whose
+// header says they carry no way back, which a run leaves recorded. Above
+// claimsBootRelaunchOwedVersion they are main's later migrations, such as 20270101205600.
+func noWayBackAbove(t *testing.T, version int) []int {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var versions []int
+	for _, migration := range all {
+		if migration.Version <= version {
+			continue
+		}
+		if _, err := migrations.WayBack(migration.Version); errors.Is(err, migrations.ErrNoWayBack) {
+			versions = append(versions, migration.Version)
+		}
+	}
+	return versions
+}
+
 func plantedMigration(version int, slug string, header ...string) migrations.Migration {
 	lines := []string{fmt.Sprintf("-- %d_%s.up.sql — a migration the runner's tests plant.", version, slug), "--"}
 	for _, line := range header {
@@ -179,7 +200,9 @@ func TestTheRunnerTakesAStoreBackToTheTargetsMigrations(t *testing.T) {
 	); !slices.Equal(got, want) {
 		t.Fatalf("the runner took back %q, want %q: newest first by what the store recorded", got, want)
 	}
-	if got, want := result.Kept, []int{20261229081038, quietTreeNoticeRecoveryVersion}; !slices.Equal(slices.Sorted(slices.Values(got)), want) {
+	// 20261229215009's way back keeps its row; the others carry no way back.
+	wantKept := append([]int{20261229081038, quietTreeNoticeRecoveryVersion}, noWayBackAbove(t, claimsBootRelaunchOwedVersion)...)
+	if got, want := slices.Sorted(slices.Values(result.Kept)), slices.Sorted(slices.Values(wantKept)); !slices.Equal(got, want) {
 		t.Errorf("the runner reports %v as staying recorded, want %v", got, want)
 	}
 	if extra, missing := shapeDiff(databaseState(t, st), databaseState(t, want)); len(extra)+len(missing) > 0 {
@@ -453,8 +476,14 @@ func TestTheRunnerRefusesTheKeptForgottenWayBackAfterTheStepKeyWayBackAndChanges
 				if got := rowsAsText(t, st, `select pg_get_constraintdef(oid) from pg_constraint where conname = 'readmitted_approvals_pkey'`); !slices.Equal(got, []string{"PRIMARY KEY (issue)"}) {
 					t.Errorf("readmitted_approvals_pkey is %q after the run, want the release before's PRIMARY KEY (issue)", got)
 				}
-				if got := rowsAsText(t, st, `select version::text from schema_version where version >= 20261229143831 order by 1`); !slices.Equal(got, []string{"20261229215009"}) {
-					t.Errorf("after the run schema_version holds %q above the target, want 20261229215009 alone, whose way back keeps its row", got)
+				// 20261229215009's way back keeps its row, and main's later migrations that carry no
+				// way back stay recorded.
+				want := []string{strconv.Itoa(quietTreeNoticeRecoveryVersion)}
+				for _, version := range noWayBackAbove(t, claimsBootRelaunchOwedVersion) {
+					want = append(want, strconv.Itoa(version))
+				}
+				if got := rowsAsText(t, st, `select version::text from schema_version where version >= 20261229143831 order by 1`); !slices.Equal(got, want) {
+					t.Errorf("after the run schema_version holds %q above the target, want %q", got, want)
 				}
 				return
 			}

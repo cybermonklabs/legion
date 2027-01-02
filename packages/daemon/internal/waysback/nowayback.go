@@ -214,4 +214,6 @@ var NoWayBack = map[int]Keeping{
 	20261228153521: Kept,    // task_scope_end
 	20261228153533: Kept,    // task_take_outbox_position
 	20261229081038: Kept,    // admission_blockers
+	20270101205600: Kept,    // task_return_basis
+	20270101210706: Kept,    // task_launch_prepared_pod
 }
