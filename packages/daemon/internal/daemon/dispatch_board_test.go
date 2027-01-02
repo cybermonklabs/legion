@@ -2295,7 +2295,7 @@ func (b *liveDispatch) workflowLocked(key string) (map[string]any, bool) {
 		"approval": map[string]any{"required": false, "approved": true, "cited": []any{}, "revision": revision},
 		"people": map[string]any{
 			"status":    map[string]any{"value": issue.status, "issue_revision": revision, "changed": statusSourceOf(events, issue.status)},
-			"approvals": []any{}, "asks": []any{}, "waits": []any{}, "notices": []any{},
+			"approvals": []any{}, "asks": fwtAsksOf(b, key), "waits": fwtWaitsOf(b, key), "notices": []any{},
 		},
 		"asks": []any{}, "opening_pull_request": nil,
 	}, true
