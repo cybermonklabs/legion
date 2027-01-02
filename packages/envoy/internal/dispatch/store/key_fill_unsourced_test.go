@@ -25,6 +25,10 @@ func openOldCatalog(t *testing.T) oldCatalog {
 	changeRow(t, catalog.database, `update word_questions set person = 'carol'`)
 	changeRow(t, catalog.database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 		select 'comment', id::text, 'comment', 'project', 'live', created_at, author, 0 from comments`)
+	changeRow(t, catalog.database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		select distinct on (from_kind, from_id) from_kind, from_id, from_kind, 'project', 'live', at, who, 0
+		from (select from_kind, from_id, at, who from priority_tuples union all select from_kind, from_id, at, who from workflow_tuples) copied
+		where from_kind <> 'issue' on conflict (kind, id) do nothing`)
 	storedByAnEarlierRelease(t, catalog.database, itemClaimsRead(true))
 	if err := catalog.database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)

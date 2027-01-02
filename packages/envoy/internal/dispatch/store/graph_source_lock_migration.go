@@ -9,12 +9,11 @@ const graphSourceLocks = "20270102010004_graph_source_locks"
 const graphSourceLockSignature = `public.dispatch_lock_graph_inputs(
   node_kinds text[], node_ids text[], node_projects text[],
   tuple_from_kinds text[], tuple_from_ids text[], tuple_kinds text[],
-  tuple_to_kinds text[], tuple_to_ids text[],
-  message_ids uuid[], message_to_kinds text[], message_to_ids text[]
+  tuple_to_kinds text[], tuple_to_ids text[]
 )`
 
-// GraphSourceLockMigration renders the function that locks the sources of a batch of graph rows and of the references of
-// messages before the first of them is written, and its grants.
+// GraphSourceLockMigration renders the function that locks the sources of a batch of graph rows before the first of them is
+// written, and its grants.
 func GraphSourceLockMigration() (RowSecurityMigration, error) {
 	body, err := RowSecurityLockBodySQL(RowSecurityClasses, []RowSecurityLockInput{
 		{
@@ -27,13 +26,6 @@ from unnest(node_kinds, node_ids, node_projects) as input(kind, id, project_key)
 			Rows: `select input.from_kind, input.from_id, input.kind, input.to_kind, input.to_id
 from unnest(tuple_from_kinds, tuple_from_ids, tuple_kinds, tuple_to_kinds, tuple_to_ids)
   as input(from_kind, from_id, kind, to_kind, to_id)`,
-		},
-		{
-			Table: "message_block_refs",
-			Rows: `select input.message_id, nullif(input.to_kind, '') as to_kind,
-  nullif(input.to_id, '') as to_id
-from unnest(message_ids, message_to_kinds, message_to_ids)
-  as input(message_id, to_kind, to_id)`,
 		},
 	})
 	if err != nil {

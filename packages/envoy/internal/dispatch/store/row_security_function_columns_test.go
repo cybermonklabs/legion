@@ -148,6 +148,10 @@ func analyseTrigger(function, table, definition string, transitions []string) (a
 		") returns void language sql as $analysed$\n" + strings.Join(body, ";\n") + "\n$analysed$; drop function pg_temp.analysed" + after}, nil
 }
 
+// readAComment are functions of several tables that read a column only comments has, in a branch that no row of another table
+// reaches: the trigger's argument names the table, or the branch is for the copies that the bridge of the direct posts makes.
+var readAComment = []string{"block_grammar_owe", "refs_forms_owe", "refs_grammar_owe", "search_items_queue_by_id"}
+
 func analysedTriggers(t *testing.T, database *Store) []analysedTrigger {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `select p.proname::text, t.tgrelid::regclass::text, pg_get_functiondef(p.oid),
@@ -155,7 +159,8 @@ func analysedTriggers(t *testing.T, database *Store) []analysedTrigger {
 				where every_use.tgfoid = p.oid and name is not null)
 		from pg_trigger t join pg_proc p on p.oid = t.tgfoid join pg_language l on l.oid = p.prolang
 		where not t.tgisinternal and p.pronamespace = 'public'::regnamespace and l.lanname = 'plpgsql' and p.prosrc !~* 'tg_table_name'
-		group by p.oid, p.proname, t.tgrelid order by 1, 2`)
+			and (p.proname <> all ($1::text[]) or t.tgrelid = 'public.comments'::regclass)
+		group by p.oid, p.proname, t.tgrelid order by 1, 2`, readAComment)
 	if err != nil {
 		t.Fatal(err)
 	}

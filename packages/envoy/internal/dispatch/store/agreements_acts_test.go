@@ -64,5 +64,8 @@ func triggersThatPassOverAnAgreement(t *testing.T) map[string][]string {
 			}
 		}
 	}
+	// The node of the person gives its keys to the links that name the person, which writes those links again.
+	idle = append(idle, triggersThatPassOver(t, tx, "graph_tuples", 16,
+		`graph_tuples "old" join lateral jsonb_populate_record("old", '{"target_project_keys": ["ANOTHER"]}') "new" on "old".source_event = 0`)...)
 	return map[string][]string{"agreements.agreements_state_old_decision_written": idle, "agreements.agreements_state_old_decision_removed": idle}
 }

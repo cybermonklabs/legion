@@ -57,7 +57,6 @@ func TestTheKeyFillBeginsAgainWhereItsRowsFollowOthers(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			database := openMigratedTestStore(t, before)
-			fillClock(t, database)
 			suggestANodeOfAnotherProject(t, database)
 			nameAnIssueBeforeItIsThere(t, database)
 			setKeyFillSteps(t, database, nil, 0, ended)
@@ -82,6 +81,7 @@ func TestTheKeyFillBeginsAgainWhereItsRowsFollowOthers(t *testing.T) {
 				}
 			}
 			changeRow(t, database, unpauseKeyFill)
+			fillClock(t, database)
 			if err := database.FillKeys(testwait.Context(t), discardLog); err != nil {
 				t.Fatal(err)
 			}
