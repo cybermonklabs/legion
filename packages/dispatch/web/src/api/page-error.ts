@@ -32,8 +32,14 @@ export function readState(client: QueryClient, queryKey: QueryKey, keeps = false
 }
 
 export function keptUntilFailed(queryClient: QueryClient, queryKey: QueryKey) {
-  return <T>(before: T | undefined): T | undefined =>
-    (queryClient.getQueryState(queryKey)?.errorUpdateCount ?? 0) > 0 ? undefined : before;
+  return <T>(
+    before: T | undefined,
+    from: { readonly queryKey: QueryKey } | undefined
+  ): T | undefined => {
+    const failed = (queryClient.getQueryState(queryKey)?.errorUpdateCount ?? 0) > 0;
+    const refused = from !== undefined && readState(queryClient, from.queryKey).kind === "refused";
+    return failed || refused ? undefined : before;
+  };
 }
 
 export function readUnansweredAgain(client: QueryClient): void {

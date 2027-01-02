@@ -277,7 +277,7 @@ export function BroadcastPage(): ReactNode {
             <BroadcastRecipientRow
               broadcastId={id}
               delivery={broadcastMode}
-              key={recipient.session_id}
+              key={recipient.message.id}
               liveAgents={current ? agents : undefined}
               recipient={recipient}
             />

@@ -487,7 +487,7 @@ function ProjectPageContent(): ReactNode {
         )}
       </header>
       <TabPanel className="mt-3" value="architecture">
-        <ArchitecturePage project={route.project} />
+        <ArchitecturePage key={route.project} project={route.project} />
       </TabPanel>
       <TabPanel className="mt-3" id="project-issues-panel" value="issues">
         {shownView === "list" ? (

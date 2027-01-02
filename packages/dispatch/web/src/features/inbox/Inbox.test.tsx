@@ -33,7 +33,7 @@ import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { flushSync } from "react-dom";
-import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
@@ -4166,6 +4166,31 @@ test.each(
     });
   }
 );
+
+test("the next choice's first read shows no row of a choice that Dispatch refused", async () => {
+  const [, bobs] = filterRows();
+  if (bobs === undefined) throw new Error("filterRows lost its second row");
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([bobs]);
+  const getAsk = mockAskReads([bobs]);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const everyone = <Link to="/?assignee=everyone">All questions</Link>;
+  const { unmount } = renderInbox("/?assignee=bob", { beside: everyone, client });
+  try {
+    await waitFor(() => expect(rowIds()).toEqual([bobs.id]));
+    getInbox.mockRejectedValue(refusal());
+    await act(() => client.refetchQueries({ queryKey: ["inbox"] }));
+    await screen.findByText("Could not load your inbox.");
+    getInbox.mockReturnValue(new Promise(() => {}));
+    await userEvent.setup().click(screen.getByRole("link", { name: "All questions" }));
+    for (const _ of [0, 1, 2]) await afterFrameAndTasks();
+    expect(screen.queryByText("Could not load your inbox.")).toBeNull();
+    expect(rowIds()).toEqual([]);
+  } finally {
+    unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
 
 const THREADS_PRESSES: { kept: boolean; lands: string; name: string; opens: string }[] = [
   { kept: false, lands: "All", name: "All", opens: "/?section=needs-you" },

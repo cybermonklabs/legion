@@ -110,6 +110,7 @@ export function LegionDaemonsSection(): ReactNode {
       const key = daemonKey(variables.project);
       void queryClient.cancelQueries({ exact: true, queryKey: key });
       const previous = queryClient.getQueryData(key);
+      if (previous === undefined) return { previous };
       const optimistic: LegionSetting = {
         created_by: previous?.created_by ?? { id: "you", kind: "user" },
         project: variables.project,

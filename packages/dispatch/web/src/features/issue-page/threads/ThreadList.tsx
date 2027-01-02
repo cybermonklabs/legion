@@ -108,6 +108,7 @@ export interface ChoiceView {
 interface RouteRead {
   readonly hash: string;
   readonly id: string;
+  readonly lost: boolean;
   readonly pages: readonly ThreadPage[] | undefined;
   readonly error: unknown;
   readonly ended: unknown;
@@ -119,8 +120,11 @@ interface RouteRead {
   readonly retry: () => void;
 }
 
+const NO_THREADS: readonly ThreadPage[] = [{ before: null, remaining: 0, threads: null }];
+
 function routeRead<P extends ThreadPage>(
   id: string,
+  lost: boolean,
   query: RowAnswer<UseInfiniteQueryResult<InfiniteData<P, unknown>, unknown>>,
   hash: string,
   failed: FailedRead | undefined,
@@ -134,16 +138,17 @@ function routeRead<P extends ThreadPage>(
     hasNext: query.hasNextPage,
     hash,
     id,
+    lost,
     next: () => void query.fetchNextPage({ cancelRefetch: false }),
     nextFailed: query.isFetchNextPageError,
-    pages: query.data?.pages,
+    pages: lost ? NO_THREADS : query.data?.pages,
     retry,
   };
 }
 
 function failedRoute(route: RouteRead): FailedLine[] {
   if (isNotOfferedYet(route.error)) return [];
-  if ((route.pages === undefined && route.failure > 0) || route.nextFailed) {
+  if (route.lost || (route.pages === undefined && route.failure > 0) || route.nextFailed) {
     return [
       {
         error: route.error,
@@ -304,7 +309,7 @@ function useWaitingChoice({
     olderBuild: false,
     read: unheld.flatMap((row) => fetched.get(row.thread_id) ?? []),
     readKeys: threadKeys,
-    rows: pages?.rows,
+    rows: pages?.rows.filter(({ thread }) => fetched.get(thread)?.length !== 0),
   };
 }
 
@@ -353,14 +358,17 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
     id: string,
     query: UseInfiniteQueryResult<InfiniteData<P, unknown>, unknown>,
     { queryKey }: { readonly queryKey: QueryKey }
-  ) =>
-    routeRead(
+  ) => {
+    const read = rowAnswer(queryKey, query);
+    return routeRead(
       id,
-      rowAnswer(queryKey, query),
+      query.data !== undefined && read.data === undefined,
+      read,
       hashKey(queryKey),
       failedRead(queryClient, queryKey),
       retryPages(query, queryClient, queryKey)
     );
+  };
   const all = [
     route("comments", useInfiniteQuery(comments), comments),
     route("asks", useInfiniteQuery(asks), asks),
@@ -543,7 +551,7 @@ export function ThreadList({
         </p>
       ) : null}
       {view.rows === undefined || marks === undefined ? null : view.rows.length === 0 ? (
-        view.failed.length === 0 ? (
+        view.failed.length === 0 && !view.olderBuild ? (
           <p className={`text-sm ${pageMutedText}`} {...pageChrome}>
             {EMPTY_LINES[choice]}
           </p>

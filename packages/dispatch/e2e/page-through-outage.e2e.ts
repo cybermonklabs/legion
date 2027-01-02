@@ -363,7 +363,7 @@ test("while a version is compared with the current text and that text's later re
   await reads.begin();
   await renameArtifact(artifact.id, { name: "lamps.md" }, session);
 
-  const line = lineOf(page, "this comparison");
+  const line = lineOf(page, "this document");
   await expect(line).toBeVisible();
   const approve = page.getByRole("button", { exact: true, name: "Approve" });
   await expect(approve).toHaveAccessibleDescription(MAY_BE_OLD);

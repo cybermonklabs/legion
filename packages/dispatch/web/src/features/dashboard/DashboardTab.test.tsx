@@ -70,48 +70,58 @@ test.each(["new", "today"] as const)(
   }
 );
 
+const TILES = DASHBOARD_WORDS.tiles;
+
 test.each([
   {
-    counts: true,
+    gone: [],
     method: "getIssueDecisions",
     queryKey: ["decisions", KEY],
     said: DASHBOARD_WORDS.waiting_unreadable,
   },
   {
-    counts: false,
+    gone: [TILES.questions],
+    method: "listIssueAsks",
+    queryKey: ["asks", KEY, "open"],
+    said: DASHBOARD_WORDS.waiting_unreadable,
+  },
+  {
+    gone: [TILES.met],
     method: "getIssueCoverage",
     queryKey: ["issue", KEY, "coverage"],
     said: DASHBOARD_WORDS.waiting_unreadable,
   },
   {
-    counts: false,
+    gone: [TILES.met, TILES.passed],
     method: "getIssueResults",
     queryKey: ["issue", KEY, "results"],
     said: STATE_LINES.results_unreadable,
   },
   {
-    counts: true,
+    gone: [],
     method: "listHandoffs",
     queryKey: ["handoffs", KEY],
     said: ANSWER_LINES.handoffs_unreadable,
   },
 ] as const)(
-  "a refused $method says so in the place of what it took away: $said",
-  async ({ counts, method, queryKey, said }) => {
+  "a refused $method says so, $said, and takes the tiles that it feeds: $gone",
+  async ({ gone, method, queryKey, said }) => {
     const { client, restore, view } = openDashboard("today", planning);
     const waitingCount = () => view.queryByTestId("dashboard-waiting-count");
-    const progress = () => view.queryByText(DASHBOARD_WORDS.parts.progress);
+    const tiles = () =>
+      Object.values(TILES).filter((tile) => view.queryByRole("meter", { name: tile }) !== null);
     try {
       await waitFor(() => expect(waitingCount()).not.toBeNull());
       await waitFor(() => expect(client.isFetching()).toBe(0));
       expect(view.queryByRole("alert")).toBeNull();
-      expect(progress()).not.toBeNull();
+      const before = tiles();
+      expect(before).toEqual(Object.values(TILES));
 
       (api[method] as unknown as Mock<() => Promise<unknown>>).mockRejectedValue(refusal());
       await act(() => client.refetchQueries({ queryKey }));
       expect(view.getAllByRole("alert").map((alert) => alert.textContent)).toEqual([said]);
       expect(waitingCount() === null).toBe(said === DASHBOARD_WORDS.waiting_unreadable);
-      expect(progress() !== null).toBe(counts);
+      expect(before.filter((tile) => !tiles().includes(tile))).toEqual(gone);
     } finally {
       restore();
     }

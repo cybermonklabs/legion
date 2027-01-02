@@ -1,9 +1,7 @@
 import type { Artifact, Version } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useState } from "react";
-import type { PageRead } from "../../api/page-error";
 import { PageError } from "../../components/PageError";
-import { RefreshFailed } from "../../components/RefreshFailed";
 import { fileKind, nameExtension, storedType } from "../../lib/file-kind";
 import { borderDefault } from "../../theme/shell-classes";
 import { dataAddress } from "./data-address";
@@ -60,23 +58,6 @@ function TypedPicture({ artifact, version }: { artifact: Artifact; version: Vers
     return <FileLine failed words={readFailedLine(address.error)} />;
   }
   return <FileLine words={loading(artifact.name)} />;
-}
-
-export function FilePageReads({
-  children,
-  reads,
-  what,
-}: {
-  readonly children: ReactNode;
-  readonly reads: readonly PageRead[];
-  readonly what: string;
-}): ReactNode {
-  return (
-    <>
-      <RefreshFailed reads={reads} what={what} />
-      {children}
-    </>
-  );
 }
 
 export function FileView({

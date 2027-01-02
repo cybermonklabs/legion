@@ -20,7 +20,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
-import { MemoryRouter, useLocation, useNavigate, useNavigationType } from "react-router-dom";
+import { Link, MemoryRouter, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { pressArms } from "../../__tests__/armed-press";
 import { displayTree } from "../../__tests__/display-trees";
@@ -2223,5 +2223,60 @@ test("l on the row of the component the address names changes only the view, and
     expect(standing()).toEqual(AT_SENTINEL);
   } finally {
     pane.restore();
+  }
+});
+
+test("Refresh of a repository in one project neither holds nor renames its Refresh in another project", async () => {
+  const user = userEvent.setup();
+  const keys = ["CORE", "NEXT"];
+  const reads = [
+    spyOn(api, "listProjects").mockResolvedValue(
+      keys.map((key) => ({
+        created_at: "2026-09-10T00:00:00Z",
+        gated_steps: [],
+        key,
+        name: key,
+        open_asks: 0,
+        proven_sessions: false,
+      }))
+    ),
+    spyOn(api, "getProjectAsksWaitingCount").mockResolvedValue({ count: 0 }),
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    spyOn(api, "listProjectArchitectureSources").mockResolvedValue([LEGION_SOURCE]),
+  ];
+  const pane = renderPane(ATTACHED_TREE, "", {
+    inMain: true,
+    page: (
+      <>
+        {keys.map((key) => (
+          <Link key={key} to={`/projects/${key}/architecture`}>
+            {`Open ${key}`}
+          </Link>
+        ))}
+        <ProjectPage />
+      </>
+    ),
+  });
+  pane.syncArchitectureSource.mockReturnValue(new Promise(() => {}));
+  const refresh = (name = "Refresh legion/legion") => screen.findByRole("button", { name });
+  const open = async (key: string) => {
+    await user.click(screen.getByRole("link", { name: `Open ${key}` }));
+    await screen.findByRole("heading", { level: 1, name: key });
+    await afterFrameAndTasks();
+  };
+  try {
+    await refresh();
+    for (const key of ["NEXT", "CORE"]) await open(key);
+    await user.click(await refresh());
+    await waitFor(() => expect(pane.syncArchitectureSource).toHaveBeenCalledTimes(1));
+    await refresh("Refreshing legion/legion…");
+
+    await open("NEXT");
+    const [next] = screen.getAllByRole("button", { name: /^Refresh(ing)? legion/ });
+    expect(next).toHaveAccessibleName("Refresh legion/legion");
+    expect(next).not.toHaveAttribute("aria-disabled", "true");
+  } finally {
+    pane.restore();
+    for (const read of reads) read.mockRestore();
   }
 });

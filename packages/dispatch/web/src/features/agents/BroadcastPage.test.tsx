@@ -12,7 +12,7 @@ import type { BroadcastExclusion, BroadcastRead } from "@legion/contracts/dispat
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { holdNotifications } from "../../__tests__/commits";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { expectWords, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
@@ -144,6 +144,7 @@ function renderBroadcast(
             path="/agents/broadcasts/:id"
           />
         </Routes>
+        <Link to="/agents/broadcasts/broadcast-2">Another broadcast</Link>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -603,6 +604,39 @@ test("Retry of a broadcast that never loaded stays, held and with the focus, whi
     await afterFrameAndTasks();
     expect(retry).toHaveFocus();
     expect(retry).toHaveAttribute("aria-disabled", "true");
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("Retry of a delivery holds no Retry of the same agent in another broadcast", async () => {
+  const user = userEvent.setup();
+  const stranded = attempt({ created_at: new Date(Date.now() - 5 * 60_000).toISOString() });
+  const first = broadcast([stranded]);
+  const second: BroadcastRead = {
+    ...first,
+    id: "broadcast-2",
+    recipients: (first.recipients ?? []).map((recipient) => ({
+      ...recipient,
+      message: { ...recipient.message, broadcast_id: "broadcast-2", id: "message-2" },
+    })),
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["broadcast", first.id], first);
+  client.setQueryData(["broadcast", second.id], second);
+  const page = renderBroadcast(first, undefined, {}, agents, client);
+  page.getBroadcast.mockImplementation(async (id) => (id === second.id ? second : first));
+  page.createCommentDelivery.mockReturnValue(new Promise(() => {}));
+  const retryOf = async (words: string) =>
+    within(await screen.findByRole("article", { name: "Planner" })).findByRole("button", {
+      name: words,
+    });
+  try {
+    await user.click(await retryOf("Retry"));
+    await retryOf("Retrying…");
+    await user.click(screen.getByRole("link", { name: "Another broadcast" }));
+    expect(await retryOf("Retry")).not.toHaveAttribute("aria-disabled");
   } finally {
     page.view.unmount();
     page.restore();

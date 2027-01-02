@@ -78,11 +78,7 @@ export default function DashboardTab({
   const lost = new Set(reads.flatMap((read) => (read.replaced ? [read.hash] : [])));
   const isLost = (queryKey: QueryKey) => lost.has(hashKey(queryKey));
   const waitingLost = waiting.readKeys.some(isLost);
-  const countsLost = [
-    issueOpenAsksQuery(issueKey),
-    issueCoverageQuery(issueKey, trees),
-    standingResultsQuery(issueKey, false),
-  ].some(({ queryKey }) => isLost(queryKey));
+  const resultsLost = isLost(standingResultsQuery(issueKey, false).queryKey);
   const loaded = waiting.loaded && !waitingLost;
   const [drawn, setDrawn] = useState(WAITING_STEP);
   const walkRoot = useWaitingWalk({
@@ -178,14 +174,19 @@ export default function DashboardTab({
               page={page}
               viewer={viewer.data?.login}
             />
-            {waitingLost || !countsLost ? null : (
+            {waitingLost || !resultsLost ? null : (
               <PageError message={STATE_LINES.results_unreadable} reads={reads} />
             )}
-            {readableIssue === undefined || countsLost ? null : (
+            {readableIssue === undefined ? null : (
               <Tiles
                 asks={asks.data}
                 coverage={coverage.data}
                 issue={readableIssue}
+                lost={{
+                  asks: isLost(issueOpenAsksQuery(issueKey).queryKey),
+                  coverage: isLost(issueCoverageQuery(issueKey, trees).queryKey),
+                  results: resultsLost,
+                }}
                 results={results.data}
                 viewer={viewer.data?.login}
               />

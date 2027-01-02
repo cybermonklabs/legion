@@ -63,10 +63,10 @@ import type { ShownArtifact } from "../../api/read-shapes";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { PageError, useErrorControl } from "../../components/PageError";
-import { RefreshFailed } from "../../components/RefreshFailed";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { keyTokens, useKeymap, useKeymapScope } from "../../hooks/keymap";
+import { PartRefreshFailed } from "../../hooks/row-reads";
 import { COMPACT_VIEWPORT_QUERY } from "../../hooks/useDialog";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { copyText } from "../../lib/clipboard";
@@ -1763,7 +1763,7 @@ export function ProofDocument({
         <p>Loading version…</p>
       ) : (
         <>
-          <RefreshFailed
+          <PartRefreshFailed
             reads={shownReads}
             what={showDiff ? "this comparison" : `version ${version}`}
           />

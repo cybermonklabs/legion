@@ -644,7 +644,7 @@ function ThreadTurns({
     );
   const foot =
     checkInFoot === undefined ? null : (
-      <Suspense fallback={null}>
+      <Suspense fallback={null} key={`check-in:${threadId}`}>
         {held ? (
           <div className="px-4 pt-2 max-md:px-3">
             <CheckInFoot {...checkInFoot} ref={checkInLeft} />

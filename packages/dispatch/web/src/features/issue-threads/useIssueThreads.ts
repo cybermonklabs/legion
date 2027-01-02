@@ -886,17 +886,23 @@ export function useIssueThread(
 ): IssueThreadOpening | undefined {
   const look = id !== undefined && listed === undefined;
   const [ask, comment, handoff] = openingQueries(id);
-  const reads = useQueries({
+  const [askRead, commentRead, handoffRead] = useQueries({
     queries: [
       { ...ask, enabled: look, retry: false },
       { ...comment, enabled: look, retry: false },
       { ...handoff, enabled: look, retry: false },
     ],
   });
+  const rowAnswer = useRowAnswers([ask.queryKey, comment.queryKey]);
+  const reads: ThreadReads = [
+    rowAnswer(ask.queryKey, askRead),
+    rowAnswer(comment.queryKey, commentRead),
+    handoffRead,
+  ];
   const refused = useReadState(handoff.queryKey).kind === "refused";
   const opening = threadOpening(issue, id, listed, reads, refused);
   const [shown, setShown] = useState<HandoffHead | undefined>(undefined);
-  const holds = opening?.kind === "opening" && shown?.id === id && !reads[2].isError;
+  const holds = opening?.kind === "opening" && shown?.id === id && !handoffRead.isError;
   const kept = opening?.kind === "handoff" ? opening.handoff : holds ? shown : undefined;
   if (kept?.id !== shown?.id) setShown(kept === undefined ? undefined : unsigned(kept));
   return holds && shown !== undefined ? { handoff: shown, kind: "handoff" } : opening;
@@ -907,8 +913,8 @@ function unsigned({ created_at, id, issue_key, phase, version }: HandoffHead): H
 }
 
 type ThreadReads = readonly [
-  UseQueryResult<AskRead>,
-  UseQueryResult<CommentRead>,
+  RowAnswer<UseQueryResult<AskRead>>,
+  RowAnswer<UseQueryResult<CommentRead>>,
   UseQueryResult<Handoff>,
 ];
 

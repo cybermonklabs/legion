@@ -293,6 +293,57 @@ describe("load, failure, an older build and empty", () => {
     }
   });
 
+  test.each(["all", "mine"] as const)(
+    "a refused refresh of the comments in %s takes their rows, says so, and leaves the questions",
+    async (chosen) => {
+      const window = stubWindow(DESKTOP_WIDTH);
+      let refused = false;
+      answerThreads();
+      answerRequests(
+        http.get("/api/v1/issues/:key/comments", ({ request }) => {
+          if (new URL(request.url).searchParams.get("person") === "none") {
+            return Response.json(
+              movedThreadPage(messagesNoneAuthorBody as unknown as MessageThreadPage)
+            );
+          }
+          return refused
+            ? Response.json({ error: "no" }, { status: 403 })
+            : Response.json(releaseOneFirstPage());
+        })
+      );
+      const client = signedInAsReader(
+        new DispatchQueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } })
+      );
+      const drawn = drawThreads(listPath, { client });
+      const asked = new Set(asksThreadBody.threads.map(({ id }) => id));
+      const ids = () => [...rows()].map((row) => row.getAttribute("data-thread-row") ?? "");
+      try {
+        await waitFor(() => expect(rows().length).toBe(20));
+        const name = THREADS_WORDS.choices[chosen];
+        await userEvent.setup().click(screen.getByRole("button", { name }));
+        await waitFor(() => expect(client.isFetching()).toBe(0));
+        const before = ids();
+        const questions = before.filter((id) => asked.has(id));
+        expect(questions.length).toBeGreaterThan(0);
+        expect(questions.length).toBeLessThan(before.length);
+
+        refused = true;
+        const { queryKey } = commentThreadsQuery(
+          KEY,
+          "in",
+          chosen === "mine" ? "alice" : undefined
+        );
+        await act(() => client.refetchQueries({ exact: true, queryKey }));
+        await screen.findByText(ANSWER_LINES.threads_unreadable);
+        expect(ids().filter((id) => before.includes(id))).toEqual(questions);
+        expect(ids().filter((id) => !asked.has(id))).toEqual([]);
+      } finally {
+        drawn.done();
+        window.restore();
+      }
+    }
+  );
+
   test("a failed refresh of the thread list stays visible after Show the next 20 loads, and Retry reads its first page", async () => {
     const window = stubWindow(DESKTOP_WIDTH);
     const user = userEvent.setup();
