@@ -701,11 +701,23 @@ func (s *KnownSessions) eachMatch(topic string, visit func(KnownSession)) {
 // the record can have left them out in between, so a full record whose scope is that of registration
 // takes back those the row holds.
 func (s *KnownSessions) ReconcileTopicsWithin(ctx context.Context, sessionID string, registration SessionEntry, rowChanged bool, row func(context.Context) ([]string, bool, error), sent kvchunk.Sent, restored ...string) error {
+	return s.reconcileTopics(ctx, sessionID, knownWrite{kind: knownInterest, registration: registration, rowChanged: rowChanged, rows: row, restored: restored}, sent)
+}
+
+// ReconcileTopicsGoneWithin is ReconcileTopicsWithin for a registration that the session bucket's
+// leader no longer holds: its scope still judges the restored topics, and the record's last_seen
+// does not move.
+func (s *KnownSessions) ReconcileTopicsGoneWithin(ctx context.Context, sessionID string, registration SessionEntry, rowChanged bool, row func(context.Context) ([]string, bool, error), sent kvchunk.Sent, restored ...string) error {
+	return s.reconcileTopics(ctx, sessionID, knownWrite{kind: knownInterest, registration: registration, rowChanged: rowChanged, rows: row, restored: restored, gone: true}, sent)
+}
+
+func (s *KnownSessions) reconcileTopics(ctx context.Context, sessionID string, write knownWrite, sent kvchunk.Sent) error {
 	watcher := s.watch()
 	if sessionID == "" || watcher == nil {
 		return nil
 	}
-	return s.writeOverLeader(ctx, watcher, sessionID, "reconcile the topics of", knownWrite{kind: knownInterest, registration: registration, rowChanged: rowChanged, rows: row, restored: restored, liveWindow: s.liveWindow}, sent)
+	write.liveWindow = s.liveWindow
+	return s.writeOverLeader(ctx, watcher, sessionID, "reconcile the topics of", write, sent)
 }
 
 func (s *KnownSessions) recordRegistration(ctx context.Context, admission Admission, record KnownSession, sent kvchunk.Sent) error {

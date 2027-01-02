@@ -1902,19 +1902,20 @@ func readLeaderAnswer(ctx context.Context, sessions *session.SessionRegistry, se
 // that missed a stop the leader holds would take a session that stopped for one that runs, and move
 // last_seen to now. Where the caller stored topics again (restored), the leader is read again: a
 // registration it no longer holds keeps its scope, by which the record takes those topics back, and
-// gives no time.
+// gives no time (ReconcileTopicsGoneWithin).
 func reconcileTopicsOf(ctx context.Context, d *listenerDeps, sessionID string, own leaderAnswer, sent bus.Sent, rowChanged bool, restored ...string) error {
 	entry := own.entry
 	if !own.read {
 		entry, _ = d.sessions.Get(sessionID)
 	}
+	reconcile := d.known.ReconcileTopicsWithin
 	if len(restored) > 0 {
 		switch stored, found, err := d.sessions.ReadEntry(ctx, sessionID); {
 		case err != nil:
 		case found:
 			entry = stored
 		default:
-			entry.UpdatedAt = 0
+			reconcile = d.known.ReconcileTopicsGoneWithin
 		}
 	}
 	judged := false
@@ -1938,7 +1939,7 @@ func reconcileTopicsOf(ctx context.Context, d *listenerDeps, sessionID string, o
 		}
 		return topics, true, nil
 	}
-	err := d.known.ReconcileTopicsWithin(ctx, sessionID, entry, rowChanged, readRow, sent, restored...)
+	err := reconcile(ctx, sessionID, entry, rowChanged, readRow, sent, restored...)
 	if err == nil && !judged {
 		_, _, err = readRow(ctx)
 	}
