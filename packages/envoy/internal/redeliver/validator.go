@@ -359,7 +359,8 @@ var errValidatorTooLarge = errors.New("the value is larger than the bucket keeps
 // then apart (heldGen), read before another process could take the lease, and its next write or
 // Save puts them before the pages the key names where a writer changed the key since that write
 // read it (heldRev), and after them otherwise, so that no page another process read after the lease
-// passed goes behind them (TestAFailedWriteBeforeTheLeasePassesKeepsTheOrderOfReads). Named limit,
+// passed goes behind them (TestAFailedWriteBeforeTheLeasePassesKeepsTheOrderOfReads); a held page
+// a writer since read again keeps that writer's later place in the key (readAgain). Named limit,
 // held pages: the pages the key named when that write read it go behind them too where a writer
 // changed the key since, though read before them; where its read failed, any change is taken as
 // one; where this process's Save fails and its clean-up writes no index, it notes them again as
@@ -494,9 +495,10 @@ type listingValidator struct {
 	// lease pass (FlushListingValidator) failed, 0 where a write or Save took the pages since: a page
 	// last noted at or before it is held, read before another process could take the lease
 	// (splitHeld). heldRev is the revision of validator.used that write read, unreadRevision where
-	// its read failed. usedMu guards both.
+	// its read failed, and heldKey the pages the key named then (readAgain). usedMu guards all three.
 	heldGen uint64
 	heldRev uint64
+	heldKey []uint64
 }
 
 // unreadRevision stands for the revision of validator.used a failed read did not learn (heldRev).
@@ -777,7 +779,7 @@ func (v *listingValidator) writeNoted(ctx context.Context, again bool) {
 	if len(noted) == 0 {
 		return
 	}
-	revision, read, err := v.writeUsed(ctx, held, rest)
+	revision, read, key, err := v.writeUsed(ctx, held, rest)
 	if err == nil {
 		v.mu.Lock()
 		v.dropWritten(gen)
@@ -790,7 +792,7 @@ func (v *listingValidator) writeNoted(ctx context.Context, again bool) {
 		"key", v.usedKey(), "pages", len(noted), "error", err)
 	if !again {
 		v.mu.Lock()
-		v.heldGen, v.heldRev = v.usedGen, read
+		v.heldGen, v.heldRev, v.heldKey = v.usedGen, read, key
 		v.mu.Unlock()
 		return
 	}
@@ -918,37 +920,72 @@ func (v *listingValidator) latestIndex(ctx context.Context, kv bus.KeyValue) (ui
 // than the index names pages a Save placed, or whose read of the key failed and left them where the
 // last Save put them (recentPages.at), which, kept in a write, would go first again at the next
 // Save, ahead of the pages saved since. It answers the revision its write answered and the key's
-// revision it read, unreadRevision where that read failed.
-func (v *listingValidator) writeUsed(ctx context.Context, held, noted []uint64) (uint64, uint64, error) {
+// revision it read, unreadRevision where that read failed, and the pages the key named then. A held
+// page a writer read again since (readAgain) keeps that writer's place in the key, later than this
+// process's read of it, as main's LRU kept the later read, where the write keeps the key's pages.
+func (v *listingValidator) writeUsed(ctx context.Context, held, noted []uint64) (uint64, uint64, []uint64, error) {
 	kv, err := v.bucket(ctx)
 	if err != nil {
-		return 0, unreadRevision, err
+		return 0, unreadRevision, nil, err
 	}
 	value, revision, err := v.getFromLeader(ctx, kv, v.usedKey())
 	if err != nil {
-		return 0, unreadRevision, err
+		return 0, unreadRevision, nil, err
 	}
+	key := decodeUsed(value)
+	again := v.readAgain(key, revision)
 	ours := make(map[uint64]bool, len(held)+len(noted))
-	for _, page := range slices.Concat(held, noted) {
+	for _, page := range held {
+		ours[page] = !again[page]
+	}
+	for _, page := range noted {
 		ours[page] = true
 	}
-	pages := slices.DeleteFunc(decodeUsed(value), func(page uint64) bool { return ours[page] })
+	pages := slices.DeleteFunc(slices.Clone(key), func(page uint64) bool { return ours[page] })
 	if len(pages) > 0 {
 		index, err := v.latestIndex(ctx, kv)
 		if err != nil {
-			return 0, revision, err
+			return 0, revision, key, err
 		}
 		if revision < index {
-			pages = nil
+			pages, again = nil, nil
 		}
 	}
+	held = slices.DeleteFunc(slices.Clone(held), func(page uint64) bool { return again[page] })
 	if revision != v.heldRev {
 		pages = slices.Concat(held, pages)
 	} else {
 		pages = append(pages, held...)
 	}
 	written, err := v.swap(ctx, kv, v.usedKey(), encodeUsed(append(pages, noted...), v.usedPages), revision)
-	return written, revision, err
+	return written, revision, key, err
+}
+
+// readAgain answers the pages key, validator.used at revision, names after its longest first run
+// of pages that heldKey names in heldKey's order: a write keeps the key's pages it did not read in
+// their order and puts the pages it read after them, so each such page was read, first or again,
+// after the failed write that held pages read the key, and so after this process's held read of
+// it. None where revision is heldRev, the key unchanged, or where that read failed
+// (unreadRevision). The caller holds usedMu.
+func (v *listingValidator) readAgain(key []uint64, revision uint64) map[uint64]bool {
+	if revision == v.heldRev || v.heldRev == unreadRevision {
+		return nil
+	}
+	at := 0
+	for i, page := range key {
+		for at < len(v.heldKey) && v.heldKey[at] != page {
+			at++
+		}
+		if at == len(v.heldKey) {
+			again := make(map[uint64]bool, len(key)-i)
+			for _, page := range key[i:] {
+				again[page] = true
+			}
+			return again
+		}
+		at++
+	}
+	return nil
 }
 
 // readUsed answers the pages validator.used names, read from the stream's leader (getFromLeader),

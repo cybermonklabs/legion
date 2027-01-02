@@ -63,7 +63,8 @@ body: |-
   then apart (heldGen), read before another process could take the lease, and its next write or Save
   puts them before the pages the key names where a writer changed the key since that write read it
   (heldRev), and after them otherwise, so that no page another process read after the lease passed
-  goes behind them (TestAFailedWriteBeforeTheLeasePassesKeepsTheOrderOfReads). Named limit, held
+  goes behind them (TestAFailedWriteBeforeTheLeasePassesKeepsTheOrderOfReads); a held page a writer
+  since read again keeps that writer's later place in the key (readAgain). Named limit, held
   pages: the pages the key named when that write read it go behind them too where a writer changed
   the key since, though read before them; where its read failed, any change is taken as one; where
   this process's Save fails and its clean-up writes no index, it notes them again as read after the
