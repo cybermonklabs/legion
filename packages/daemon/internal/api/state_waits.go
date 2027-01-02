@@ -9,8 +9,10 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func (s *server) readsNativeTaskWaits(r *http.Request) bool {
@@ -117,10 +119,28 @@ func (s *server) addNativeTaskWaits(ctx context.Context, issue *Issue, snapshot 
 			issue.TaskWaitsUnavailable = true
 			continue
 		}
+		declarer, held, err := s.taskWaitClaim(ctx, launch.Claim)
+		if err != nil {
+			return err
+		}
+		if !held {
+			issue.TaskWaitsUnavailable = true
+			continue
+		}
 		ids[wait.ID] = true
 		issue.Waits = append(issue.Waits, &WaitView{ID: wait.ID, Issue: issue.Key, Kind: "task", Claim: launch.Claim,
-			Generation: launch.ProcessGeneration, Task: wait.Task, TaskAttempt: wait.Attempt, TaskLaunch: wait.Launch,
+			Generation: declarer.ServingRun(), Task: wait.Task, TaskAttempt: wait.Attempt, TaskLaunch: wait.Launch,
 			WaitingOn: wait.WaitingOn, WakeAt: wait.WakeAt.UTC(), DeclaredAt: wait.DeclaredAt.UTC()})
 	}
 	return nil
+}
+
+func (s *server) taskWaitClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	if s.supervisor == nil {
+		return supervise.Claim{}, false, nil
+	}
+	if m, supervised := s.supervisor.Machine(token); supervised {
+		return m.Claim(), true, nil
+	}
+	return s.supervisor.ClaimOfProject(ctx, token)
 }
