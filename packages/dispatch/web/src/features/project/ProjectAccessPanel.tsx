@@ -1,5 +1,5 @@
 import type { ProjectAccess } from "@legion/contracts/dispatch-api-v2";
-import { Button, Switch } from "@legion/design/ui";
+import { Button, CONTROL_TARGET, Switch } from "@legion/design/ui";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ComponentProps, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -20,6 +20,7 @@ import {
   borderDefault,
   card,
   dangerText,
+  focusVisibleRing,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -202,6 +203,8 @@ function refusalText(error: Error): string {
     ) ?? apiErrorMessage(error, "Could not change project access.")
   );
 }
+
+const whatOthersSee = "https://cybermonklabs.github.io/legion/dispatch/private-projects/";
 
 const headingClass = `font-semibold ${textPrimaryOnCanvas}`;
 const wrap = "min-w-0 [overflow-wrap:anywhere]";
@@ -394,6 +397,16 @@ export function ProjectAccessPanel({
           ) : null}
           <span>Visibility: {isPrivate ? "Private" : "Public"}</span>
         </div>
+        {canEdit ? (
+          <a
+            className={`${CONTROL_TARGET} inline-flex min-h-6 items-center text-sm underline any-pointer-coarse:mt-1 ${textSecondaryOnCanvas} ${focusVisibleRing}`}
+            href={whatOthersSee}
+            rel="noreferrer"
+            target="_blank"
+          >
+            What others can still see
+          </a>
+        ) : null}
       </section>
       {me.isError ? (
         <QueryError

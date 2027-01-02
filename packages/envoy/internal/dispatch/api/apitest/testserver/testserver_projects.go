@@ -11,7 +11,6 @@ type ProjectsTestOptions struct {
 	Admins                   []string
 	AccessAccounts           []core.ServiceSubject
 	PrivacyStores            core.PrivacyStores
-	PrivateSwitch            []string
 	PrivateSwitchUnavailable bool
 	AwaitPrivate             core.AwaitPrivate
 	ProjectRepositoryReaders []core.ServiceSubject
@@ -25,7 +24,6 @@ func projectsTestInput(options ProjectsTestOptions) access.ProjectsDepsInput {
 		Admins:                   options.Admins,
 		AccessAccounts:           options.AccessAccounts,
 		PrivacyStores:            options.PrivacyStores,
-		PrivateSwitch:            options.PrivateSwitch,
 		PrivateSwitchUnavailable: options.PrivateSwitchUnavailable,
 		AwaitPrivate:             options.AwaitPrivate,
 		ProjectRepositoryReaders: options.ProjectRepositoryReaders,
