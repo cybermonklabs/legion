@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"text/template"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry/reader"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
 const AccessSyncSeconds = 30
@@ -55,7 +55,7 @@ func renderAccessSync(join bool) string {
 		Join                                          bool
 	}{
 		AccessSyncSeconds, NativePort, Database, ReaderUser, DispatchReaderUser,
-		reader.RoleReader, reader.RoleDispatchReader, reader.RoleBusWriter, join,
+		eventstoreaccess.RoleReader, eventstoreaccess.RoleDispatchReader, eventstoreaccess.RoleBusWriter, join,
 	}); err != nil {
 		panic(err)
 	}
