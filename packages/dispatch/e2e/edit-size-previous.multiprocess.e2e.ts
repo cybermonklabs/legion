@@ -67,7 +67,10 @@ test("edit size: a page from before the size refusal warns once and never resend
     const pasteFrames = transport
       .clientFrames()
       .filter(
-        (frame) => frame.index > before && frame.sync === "update" && frame.clocks.length > 0
+        (frame) =>
+          frame.index > before &&
+          frame.sync === "update" &&
+          Buffer.from(frame.update ?? []).includes(PASTE)
       );
     expect(pasteFrames.length, "the paste reached the real document transport").toBeGreaterThan(0);
     const ranges = pasteFrames.flatMap((frame) => frame.clocks);

@@ -693,6 +693,7 @@ func TestAStartWhoseRestCannotBeStoredIsRefusedBeforeItCommits(t *testing.T) {
 			t.Parallel()
 			full, page := openFullRoomOf(t, fullRoomFixture{firstHidden: 100, lastHidden: 100, stored: func(r sizeRoom) {
 				r.service.recordsMessageFacts = row.records
+				r.service.storeDelivery = time.Hour
 				owedFiller(t, r.service.store, r.room, row.others)
 			}})
 			waitForLandedAppends(t, full.service, full.room)
