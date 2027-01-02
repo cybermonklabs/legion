@@ -1,0 +1,14 @@
+Fault: the workflow engine enqueues no releasing end_session for the claims of an issue a Backlog stop took, so the stop found after the reconnect sends the original agent no shutdown
+Expect: the daemon queued no end_session row for the first claim [^ ]+
+diff --git a/packages/daemon/internal/workflow/engine_workers.go b/packages/daemon/internal/workflow/engine_workers.go
+index f37132b713ab..a27f1d0969ce 100644
+--- a/packages/daemon/internal/workflow/engine_workers.go
++++ b/packages/daemon/internal/workflow/engine_workers.go
+@@ -18,4 +18,7 @@ func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue,
+ 
+ func (e *Engine) superviseIssueClaims(ctx context.Context, tx pgx.Tx, issue record.Issue, request record.SuperviseRequest, fenceStarts bool, except ...claim.Token) error {
++	if request.Op == "end_session" && request.Release {
++		return nil
++	}
+ 	targets, err := e.claimTargets(ctx, tx, issue, except...)
+ 	if err != nil {

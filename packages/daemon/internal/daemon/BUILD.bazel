@@ -586,6 +586,58 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "missed_stop_replay_live_test",
+    size = "small",
+    timeout = "short",
+    of = "step_records_writer_live_test",
+    args = [
+        "-test.run",
+        anchored(["TestACutOffDaemonEndsTheRunABacklogMoveStoppedAndRestartsItOnceAfterItsWriterExits"]),
+        "-test.v",
+    ],
+    data = _DAEMON_TEST_DATA,
+    deadline = 60,
+    env = _DAEMON_TEST_ENV,
+    images = [],
+    services = [
+        "nats_jetstream",
+        "postgres_dispatch",
+    ],
+    shared = True,
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "missed_stop_replay_crash_live_test",
+    size = "small",
+    timeout = "short",
+    of = "step_records_writer_live_test",
+    args = [
+        "-test.run",
+        anchored(["TestATodoMoveScratchDispatchKeptUnsentAcrossItsKillReachesTheStreamOnceAndStartsTheArchitect"]),
+        "-test.v",
+    ],
+    data = _DAEMON_TEST_DATA,
+    deadline = 60,
+    env = _DAEMON_TEST_ENV,
+    images = [],
+    services = [
+        "nats_jetstream",
+        "postgres_dispatch",
+    ],
+    shared = True,
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_test_part(
     name = "composed_blocker_delivery_cutover_test",
     size = "small",
     timeout = "short",
