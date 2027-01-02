@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -72,8 +73,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a null under either name is taken as absent. A non-null needs takes precedence unless both names "+
 			"carry identical JSON bytes, which are read and refused as blocked_by. Equal decoded lists with "+
 			"different whitespace or escape bytes select needs. Invalid selected needs is 400 NEEDS_INPUT.", contracts.IssueTitleMax),
+		OwnerRules:             []ownerrule.Rule{store.OwnerFindsMovedRankOrders, store.OwnerWeighsRelatedTerms, store.OwnerReadsNearCopies},
 		Handler:                (&Server{Server: s}).createIssueV2,
-		OwnerRules:             []store.OwnerRule{store.OwnerWeighsRelatedTerms},
 		AuthorizeStoredSuccess: s.AuthorizeStoredIssue,
 		Resource:               "issues", Kind: routing.KindCollection, Key: "{key}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: issuekit.CreateIssueInput{}},

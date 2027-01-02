@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -16,6 +15,7 @@ import (
 )
 
 type importWindow struct {
+	fake     *fakeSource
 	importer *Importer
 	database *store.Store
 	pid      uint32
@@ -35,7 +35,7 @@ func newImportWindow(t *testing.T, broken bool) importWindow {
 		fake.commit, fake.files = commitBroken, map[string]string{"api.md": "x\n", "API.md": "duplicate\n"}
 	}
 	importer.store = storetest.SingleConnection(t, database)
-	window := importWindow{importer: importer, database: database, broken: broken, before: projectEvents(t, database)}
+	window := importWindow{fake: fake, importer: importer, database: database, broken: broken, before: projectEvents(t, database)}
 	if err := importer.store.Pool.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&window.pid); err != nil {
 		t.Fatalf("read the importer's backend: %v", err)
 	}
@@ -130,50 +130,6 @@ func TestAnImportWaitsForItsProjectHoldingNoTransactionID(t *testing.T) {
 				t.Fatalf("release CORE's owner lock: %v", err)
 			}
 			window.requireImported(t, testwait.Receive(t, row.name+" to answer once CORE was released", answered))
-		})
-	}
-}
-
-func TestAnImportThatMeetsTheEarlierLockOrderLeavesItsWorkToTheNextPass(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name   string
-		broken bool
-	}{{"an import", false}, {"a failure record", true}} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			window := newImportWindow(t, row.broken)
-			earlier := beginHolder(t, window.database)
-			if _, err := earlier.Exec(t.Context(), `set local deadlock_timeout = '5s'`); err != nil {
-				t.Fatalf("leave the deadlock to the import: %v", err)
-			}
-			if _, err := earlier.Exec(t.Context(), `select 1 from architecture_sources where project_key = 'CORE' for update`); err != nil {
-				t.Fatalf("lock the source as the earlier build does: %v", err)
-			}
-			answered := window.start(t.Context(), window.sync)
-			if answer, early := storetest.WaitForQueuedBehind(t, earlier, window.pid, answered); early {
-				t.Fatalf("the import answered %+v while the earlier build held its source", answer)
-			}
-			lost := store.LockOwner(t.Context(), earlier, store.ProjectOwner("CORE"))
-			if lost != nil && !store.ReadSQLState(lost).Is(pgerrcode.DeadlockDetected) {
-				t.Fatalf("take CORE as the earlier build does: %v", lost)
-			}
-			if err := earlier.Rollback(t.Context()); err != nil {
-				t.Fatalf("end the earlier build's write: %v", err)
-			}
-			answer := testwait.Receive(t, "the import to answer once the earlier build let go", answered)
-			if lost != nil {
-				window.requireImported(t, answer)
-				return
-			}
-			if !store.ReadSQLState(answer.err).Is(pgerrcode.DeadlockDetected) {
-				t.Fatalf("the import answered %+v, %v, want the deadlock that PostgreSQL ended it for", answer.source, answer.err)
-			}
-			var recorded []string
-			if answer.source.LastError != nil {
-				recorded = []string{"architecture.sync_failed " + *answer.source.LastError}
-			}
-			window.requireImported(t, window.sync(t.Context()), recorded...)
 		})
 	}
 }

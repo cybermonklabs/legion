@@ -436,6 +436,7 @@ go_test(
         "publisher_test.go",
         "publisher_thread_follows_test.go",
         "r17_unrelated_session_test.go",
+        "rank_orders_test.go",
         "recipients_catch_up_test.go",
         "recipients_forms_test.go",
         "record_batch_lock_order_test.go",

@@ -76,7 +76,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:        routing.ScopeDeployment,
 		DeploysScope: true,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal,
 			{Condition: apicode.DeployInputInvalid, Code: apicode.DeployInput},
 			{Condition: apicode.DeployRecorderRowNotGranted, Code: apicode.DeploysOnlyToken},
 			{Condition: apicode.DeployCommitAbsent, Code: apicode.DeployCommitUnknown},
