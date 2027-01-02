@@ -73,6 +73,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/topology",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natsurl",
         "@com_github_aws_aws_sdk_go_v2//aws/arn",
         "@com_github_distribution_reference//:reference",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws",

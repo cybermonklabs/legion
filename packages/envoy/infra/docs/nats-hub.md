@@ -245,8 +245,8 @@ It refuses:
   `projects/<p>/secrets/<s>` is refused) or is the hub's own `<h>-tailnet-auth-key`, or whose
   `nkey` is empty. The hub also refuses a `listener.senderMessagesPerMinute` outside 1 to 60000,
   a `listener.senderMessageBurst` below 1, and a `listener.senderMessageBurst` with no rate, as
-  `listener.senderMessageBurst is given without listener.senderMessagesPerMinute, and the listener
-  refuses a burst with no rate when it boots`
+  `listener.senderMessageBurst is given without listener.senderMessagesPerMinute, and the service
+  refuses a burst with no rate when it starts`
   ([The listener's sender limit](#the-listeners-sender-limit));
 - a `listener` on a hub with no `tailnetDnsName`, since the hub renders the address its listener
   answers on from it, as `tailnetDnsName is required for a hub with a listener: …`. Pulumi
