@@ -1,6 +1,8 @@
 """Tests of the names that @native_clock_carried's BUILD files give Go modules."""
 
 load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
+load("//bazel:case_rules.bzl", "case_end")
+load("//bazel/sh:command_result.bzl", "COMMAND_RESULT_ATTRS")
 load(":native_clock_carried.bzl", "go_module_repos", "name_go_modules")
 
 _MODULE = """\
@@ -20,9 +22,9 @@ def _go_module_repos_test_impl(ctx):
     env = unittest.begin(ctx)
     asserts.equals(env, ["com_github_a_b", "org_c", "com_github_a_b_v2"], go_module_repos(_MODULE))
     asserts.equals(env, [], go_module_repos("use_repo(bun, \"bun_deps\")\n"))
-    return unittest.end(env)
+    return case_end(env)
 
-go_module_repos_test = unittest.make(_go_module_repos_test_impl)
+go_module_repos_test = unittest.make(_go_module_repos_test_impl, attrs = COMMAND_RESULT_ATTRS)
 
 def _name_go_modules_test_impl(ctx):
     env = unittest.begin(ctx)
@@ -34,6 +36,6 @@ def _name_go_modules_test_impl(ctx):
         ("load(\"@rules_go//go:def.bzl\", \"x\")", "load(\"@rules_go//go:def.bzl\", \"x\")", []),
     ]:
         asserts.equals(env, (want, absent), name_go_modules(build, repos, ["com_github_a_b", "com_github_a_b_v2"], "g+"), build)
-    return unittest.end(env)
+    return case_end(env)
 
-name_go_modules_test = unittest.make(_name_go_modules_test_impl)
+name_go_modules_test = unittest.make(_name_go_modules_test_impl, attrs = COMMAND_RESULT_ATTRS)

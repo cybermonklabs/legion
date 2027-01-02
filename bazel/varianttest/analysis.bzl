@@ -2,6 +2,7 @@
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
 load("@rules_go//go:def.bzl", "GoInfo")
+load("//bazel:case_rules.bzl", "analysis_case_rule", "case_end", "case_target_actions")
 load("//bazel/go:variant.bzl", "go_variant_rule", "link_variant", "program_attr")
 
 def _variant_impl(ctx):
@@ -19,9 +20,9 @@ variant = go_variant_rule(
 def _refused_impl(ctx):
     env = analysistest.begin(ctx)
     asserts.expect_failure(env, ctx.attr.message)
-    return analysistest.end(env)
+    return case_end(env)
 
-refused_test = analysistest.make(
+refused_test = analysis_case_rule(
     _refused_impl,
     attrs = {"message": attr.string(mandatory = True, doc = "What the refusal says.")},
     expect_failure = True,
@@ -29,15 +30,15 @@ refused_test = analysistest.make(
 
 def _archive_debug_info_impl(ctx):
     env = analysistest.begin(ctx)
-    compiles = [action for action in analysistest.target_actions(env) if action.mnemonic == "GoCompilePkg"]
+    compiles = [action for action in case_target_actions(env) if action.mnemonic == "GoCompilePkg"]
     asserts.equals(env, 1, len(compiles))
     for action in compiles:
         flags = action.argv[action.argv.index("-gcflags") + 1].split(" ")
         asserts.equals(env, ctx.attr.stripped and not ctx.configuration.coverage_enabled, "-dwarf=false" in flags, "Go archive flags: %s" % flags)
-    return analysistest.end(env)
+    return case_end(env)
 
 def _archive_debug_info_test(stripped):
-    return analysistest.make(
+    return analysis_case_rule(
         _archive_debug_info_impl,
         attrs = {"stripped": attr.bool(default = stripped)},
         config_settings = {
