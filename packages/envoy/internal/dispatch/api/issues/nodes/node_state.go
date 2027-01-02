@@ -26,7 +26,7 @@ import (
 func goneNotPermitted(target stateTarget) error {
 	return core.Errorf(apicode.StateNotPermitted,
 		"this credential may not move the %s %s to gone: a person alone takes a lens, a finding, a risk or a constraint to gone, with everything that stands under it, and its author marks it overtaken instead",
-		target.kind, target.address)
+		graphstore.KindWord(target.kind), target.address)
 }
 
 func itemBlockRefusal(target stateTarget, asked string) error {
