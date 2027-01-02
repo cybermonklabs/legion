@@ -1,13 +1,22 @@
 /** @stack real On a phone, another person closes an issue while two lines of its conversation are
  *  not saved. Both lines keep their words on the page. The closed issue takes the post, which is
- *  saved once. It refuses the question, which waits under a quiet note and is sent once after the
- *  issue is reopened, also with the issue open in two tabs and a server that answers late: the
- *  second tab sends nothing while the first has no answer. */
+ *  saved once, and stands once on the page also while its answer is on the way. It refuses the
+ *  question, which waits under a quiet note and is sent once after the issue is reopened, also with
+ *  the issue open in two tabs and a server that answers late: the second tab sends nothing while the
+ *  first has no answer. */
 
-import { createIssue, createProject, listComments, listIssueAsks, patchIssue } from "./api";
+import {
+  createComment,
+  createIssue,
+  createProject,
+  listComments,
+  listIssueAsks,
+  patchIssue,
+} from "./api";
 import { type BrowserContext, expect, type Page, test } from "./test";
 
 const POST = "The log keeps each write in the place it was written.";
+const NOTE = "The mirror reads from the same log.";
 const QUESTION = "Which photo comes first?";
 const LATE_MS = 1_500;
 const WAITS = "Not saved: this issue is closed. It is sent when the issue is reopened.";
@@ -27,6 +36,17 @@ async function holdWrites(page: Page): Promise<() => void> {
   return () => {
     isHeld = false;
   };
+}
+
+async function holdPostAnswer(context: BrowserContext): Promise<() => void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  await context.route(/\/api\/v2\/issues\/[^/]+\/comments$/, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const response = await route.fetch();
+    await promise;
+    await route.fulfill({ response });
+  });
+  return resolve;
 }
 
 async function answerLate(context: BrowserContext): Promise<readonly string[]> {
@@ -73,26 +93,34 @@ test("line-closed: a post and a question that are not saved when another person 
   await expect(field).toHaveValue(QUESTION);
   expect(await stored()).toEqual({ posts: [], questions: [] });
 
+  const answerPost = await holdPostAnswer(context);
   release();
   await page.reload();
   const other = await context.newPage();
   await other.goto(`/issues/${key}/conversation`);
-  for (const tab of [page, other]) {
-    await isShownClosed(tab);
-    await expect(tab.getByRole("tree").getByText(POST)).toBeVisible();
-    await expect(tab.locator("[data-tree-line]")).toContainText([QUESTION]);
-    await expect(tab.locator("[data-tree-line]")).toContainText([WAITS]);
-  }
   await expect.poll(stored, "the closed issue takes the post").toEqual({
     posts: [POST],
     questions: [],
   });
+  await createComment(key, { body: NOTE }, { login: "bob" });
+  const posts = [POST, NOTE];
+  for (const tab of [page, other]) {
+    await isShownClosed(tab);
+    const tree = tab.getByRole("tree");
+    await expect(tree.getByText(NOTE), "the page has read the stored post").toBeVisible();
+    await expect(tree.getByText(POST), "the post stands once before its answer").toHaveCount(1);
+    await expect(tab.locator("[data-tree-line]")).toContainText([QUESTION]);
+    await expect(tab.locator("[data-tree-line]")).toContainText([WAITS]);
+  }
+  answerPost();
+  for (const tab of [page, other]) {
+    await expect(tab.locator("[data-tree-row]").getByText(POST)).toBeVisible();
+    await expect(tab.getByRole("tree").getByText(POST)).toHaveCount(1);
+  }
 
   const asked = await answerLate(context);
   await patchIssue(key, { status: "todo" }, { login: "bob" });
-  await expect
-    .poll(stored, "the question is sent")
-    .toEqual({ posts: [POST], questions: [QUESTION] });
+  await expect.poll(stored, "the question is sent").toEqual({ posts, questions: [QUESTION] });
   expect(asked, "the other tab waits for the answer").toHaveLength(1);
   for (const tab of [page, other]) {
     await expect(tab.locator("[data-tree-line]")).toHaveCount(0);
@@ -101,6 +129,6 @@ test("line-closed: a post and a question that are not saved when another person 
   }
   expect(asked, "the other tab finds it stored").toHaveLength(1);
   await page.reload();
-  await expect(page.locator("[data-tree-row]")).toHaveCount(2);
-  expect(await stored(), "each is stored once").toEqual({ posts: [POST], questions: [QUESTION] });
+  await expect(page.locator("[data-tree-row]")).toHaveCount(3);
+  expect(await stored(), "each is stored once").toEqual({ posts, questions: [QUESTION] });
 });
