@@ -86,6 +86,7 @@ TOOLS = {
     ),
     "changie": struct(path = ["//bazel/tools:changie"]),
     "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
+    "clickhouse_local": struct(files = {"ACTIVITY_CLICKHOUSE_LOCAL": "//bazel/clickhouse:clickhouse"}),
     "clustered_hub": struct(files = {
         "CLUSTERED_HUB_EXPORTER": "//bazel/tools:prometheus_nats_exporter",
         "CLUSTERED_HUB_HELM": "//bazel/tools:helm",

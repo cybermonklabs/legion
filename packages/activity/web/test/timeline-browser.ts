@@ -308,11 +308,7 @@ try {
   await find("canvas");
   await text("TEST-1");
   // On a phone the chart keeps the width: the sentence above the rows stays out of the layout.
-  assert.equal(
-    (await orderLine()).sentenceShown,
-    false,
-    "No sentence explains the page at 390 px"
-  );
+  assert.equal((await orderLine()).sentenceShown, false, "No sentence explains the page at 390 px");
   assert.equal(await evaluate("innerWidth"), 390);
   // Each effort cell shows its whole value in its narrow phone column instead of cutting it.
   assert.deepEqual(

@@ -5,7 +5,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled } from "@legion/test-fixtures/wait";
 import { processRow } from "../process-row";
 import { storeAnswer } from "./store.fixture";
-import { testStore } from "./store-fixture.test-helper";
+import { runOn, testStore } from "./store-fixture.test-helper";
 
 const temporary = temporaryDirectories("activity-store-fixture", { root: bunModuleRoot() });
 const helper = join(import.meta.dir, "store-fixture.test-helper.ts");
@@ -133,8 +133,10 @@ storeTest("probe", async () => {
         "ACTIVITY_TEST_STORE_URL names store.example, which is not a loopback host."
       );
       expect(refused.code).not.toBe(0);
+      // The test store gets two requests, each with no credential: the creation of the
+      // transcripts database that the reader names, and the probe's query.
       expect({ credentials, deploymentRequests }).toEqual({
-        credentials: [null],
+        credentials: [null, null],
         deploymentRequests: 0,
       });
     } finally {
@@ -142,3 +144,9 @@ storeTest("probe", async () => {
     }
   }
 );
+
+test("the literal fixture refuses an unsubstituted production relation before opening the store", async () => {
+  await expect(
+    runOn("SELECT count() AS rows FROM events.session_batches WHERE batch = {batch:UInt64}", {})
+  ).rejects.toThrow("literal SQL fixture still names a production relation");
+});

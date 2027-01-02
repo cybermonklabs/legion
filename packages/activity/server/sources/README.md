@@ -38,6 +38,15 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
 - Experiment membership uses the transcript path on the modern host and the working directory under the configured legacy root.
   The modern host, configured trial folder and experiment workspace sources apply the path and window rules to the newest surviving row of a committed batch.
   Each source takes only its own hosts' keys and applies the same rule to a named read and a whole-window read.
+  Then the span view (`ACTIVITY_SPAN_VIEW`) adds each experiment pod session that carries an `experiment:` tag whose value matches the launcher's ID rule and that the transcript read did not name, as a member of the modern host with the evidence `experiment_tag`, no title and no role.
+  Such a member has no transcript span, activity or intervals, so the writer gives it an observed span from its first call's start to its last call's end; every experiment count reads members through their observed spans.
+  A session the transcript read names, as a member or as a note, keeps the transcript's answer; the writer also never adds a span row beside a transcript row it keeps.
+  The span read is bounded by `start_time` to the window, in parts of at most six hours, and leaves out spans that reached the view at or after the observation.
+  A read of what changed reads spans that started since half an hour before the previous observation, and the writer widens the span rows it kept.
+  A span that arrives later, after a call longer than that or in an ingestion backlog, is found by the sweep: the first read of what changed after each whole hour also reads, for the rest of the window, the spans that arrived in the past hour of arrivals, which ends ten minutes before that whole hour. Each sweep query covers at most one hour of arrivals; after an outage the sweep reads one query for each hour it missed.
+  The previous observation is the span frontier only when the previous generation's span read succeeded, as its span coverage line shows. After a refresh whose span read found no view, no read saw the spans that arrived since the last read that did, so the next read of what changed reads the spans of the whole window, in the same parts and with no sweep, and still keeps the span members earlier refreshes found.
+  A member that only spans name is never held as missing: it leaves when no span read names it.
+  The span count is always partial, since no source says through when the spans are complete. If the view is missing (ClickHouse 60 or 81, as after a store restore, which does not hold it), the read adds no member and the coverage says what the refresh kept: a read of what changed keeps the span members earlier refreshes found and leaves out new ones, and a whole read leaves out every span member. Any other failure fails the refresh.
 - Activity counts assistant messages, compactions and tool starts in minute buckets.
   It keeps the first and last native event times in each session-minute so a display bucket can start between them.
   This preserves counts across each full minute but does not locate middle events in a sub-minute selection.
@@ -49,8 +58,13 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   They count stored interval tuples from the size subcolumn before loading full arrays.
   Each batch groups at most 64 session keys and 1,000,000 estimated tuples. A session larger than that budget is read alone.
   The reader returns each session's intervals together, because the store can interleave rows from the sessions in one batch.
-  `events.session_batches` is ordered by host and batch, so a read of a session's batches scans its host's batches, and ClickHouse evaluates a CTE again at each reference.
-  The certification and recovery reads therefore name the session batches in one CTE that they read once, and join it to the hosts' loads, a small table.
+  `events.session_batches` is ordered by host and batch. The store's projection `by_session` orders it by host, session and batch, so a read that names sessions takes only their granules; without it, the read scans its hosts' batches. ClickHouse evaluates a CTE again at each reference.
+  The certification and recovery reads therefore name the session batches in one CTE that they read once.
+  The recovery reads join it to the named hosts' loads.
+  The certification read joins it only to the loads of those batches, by the loads' (host, batch) key, and reads the session batch rows to join by the same key.
+  Both conditions sit on the join, so ClickHouse builds one set of the member batches for both, and the join's right side does not grow with the loads history when ClickHouse keeps the join order as written.
+  That CTE never uses `DISTINCT`: from ClickHouse 26.12 a `DISTINCT` read is planned in the table's own order, which refuses the projection, so the recovery reads drop repeated rows with `GROUP BY`. `session-batches-projection.clickhouse.test.ts` checks in the server's query log that the certification and recovery reads take `by_session`.
+  CI runs it on the store's release, ClickHouse 26.8.34.13 (`bun_test_projection_26_8`), and on the next one, 26.12.7.8 (`bun_test_projection_26_12`), and each target checks that its server runs the release it names.
   If the store refuses a batch for memory before returning any rows, the reader splits the session keys and tries each half.
   The writer's reader repeats a read the store's door refused (502, 503 or 504) or whose connection closed, if no row came back, after 5, 15, 30 and 60 seconds.
   When the last try fails that way, the reader throws `StoreUnavailableError`, which a request answers with 503 `unavailable` and `Retry-After: 2`; the error's `cause` keeps the store's own failure.
@@ -143,9 +157,10 @@ The store may continue an aborted query until its execution limit if the deploye
 
 The endpoint can direct separate HTTP statements to different ClickHouse replicas.
 The commit in `transcripts.loads` can reach a replica before the session, message, tool, reset, usage or classifier data reaches it because the backing tables replicate separately.
-Before reading the cut, the refresh samples `system.replicas` for the transcript, interval and grade tables.
+The refresh checks `system.replicas` before and after reading the cut.
+It checks the transcript, interval and grade tables and the event tables that back Dispatch, GitHub continuous integration, the issue timeline, tool days and session changes.
 It reads the replica log first, then checks for pending replication tasks, parts awaiting a check and reported lost parts.
-The refresh reads `events.activity_replica_status_v1` for Dispatch, GitHub continuous integration, the issue timeline, Experiment tool days and session changes.
+Tool days (`events.tool_call_days`) back the tool-call view that the time split reads (`events.tool_call_days_scoped`).
 The lost-parts counter is cumulative, so a table that has reported a lost part remains held even after its replication queue drains.
 A required table needs one status row per statement from a writable replica with a live Keeper session.
 The reader requires the same backend identity on the status checks and successful store responses, including empty responses.
@@ -153,7 +168,7 @@ Refusal preserves the saved generation, its age and its change window.
 Without a saved generation, the data is unavailable and the receipt gives the reason.
 
 The Activity points read reaches `transcripts.tool_calls` through `transcripts.calls`, and the session reads use `transcripts.sessions`.
-Experiment and Pulls history check their own backends before and after each part.
+Pulls history checks its own backend before and after each part.
 Timeline Skills checks the prompt table when the read includes offered skills.
 When a source's replica status is unknown or unavailable, the receipt names the affected sources and gives the incomplete-results notice.
 An ordinary read checkpoint can advance while status is unknown, with no verified replica stamp.
@@ -163,8 +178,6 @@ The counters expose queued work and parts ClickHouse knows to check or has recor
 Each statement takes its own snapshot, and the counters give no inventory of the parts or rows expected for a particular committed batch.
 A log pointer and maximum index of zero cannot distinguish an empty log from a first entry the replica has yet to pull.
 The refresh treats that state as unknown when it sees no other evidence of lag.
-Experiment reads tool days at the saved observation cut through the retained tool-day view.
-If the retained tool-day status is unavailable, the history fill keeps the last good data and checkpoint.
 The session-row states above account for rows that the store has since merged away.
 
 ### Cut guard

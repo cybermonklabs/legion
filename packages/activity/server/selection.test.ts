@@ -375,6 +375,7 @@ test("scope-wide receipts keep only relevant issue and experiment coverage", asy
       ('pull_requests', NULL, NULL, 'unknown', NULL, NULL),
       ('experiment membership', 'modern', NULL, 'unknown', NULL, NULL),
       ('legacy trial membership', NULL, NULL, 'unknown', NULL, NULL),
+      ('experiment membership from spans', 'modern', NULL, 'partial', 'no completeness source', NULL),
       ('shared source', NULL, NULL, 'unknown', NULL, NULL)`);
     const coverage = ({ receipt }: SelectionRead) =>
       receipt.coverage.map(({ source, host }) => [source, host]);
@@ -390,6 +391,7 @@ test("scope-wide receipts keep only relevant issue and experiment coverage", asy
     ]);
     expect(withSelection(reader, { ...selection, scope: experimentScope }, coverage)).toEqual([
       ["experiment membership", "modern"],
+      ["experiment membership from spans", "modern"],
       ["legacy trial membership", null],
       ["shared source", null],
       ["read model", null],

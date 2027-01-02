@@ -4,12 +4,10 @@ import { useEffect, useMemo, useRef } from "react";
 import type { Selection } from "../../../shared/contract";
 import { isStaleGeneration } from "../api";
 import { LoadError } from "../receipt";
-import type { SurfaceProps } from "../surface";
-import { Inspector } from "../surfaces/timeline/inspector";
 import { stamp, words } from "../surfaces/timeline/present";
 import { type DetailTarget, detailTarget } from "./address";
 import { type DetailRead, detailPageBound, useDetail } from "./load";
-import type { DetailOpening } from "./open";
+import { DetailPage } from "./page";
 import "./detail.css";
 
 const unreadable: DetailTarget = { kind: "group", group: { kind: "issue", key: "UNREADABLE-1" } };
@@ -30,15 +28,11 @@ export function DetailView({
   selection,
   backLabel,
   back,
-  opening,
-  ask,
 }: {
   value: string;
   selection: Selection;
   backLabel: string;
   back: () => void;
-  opening?: DetailOpening;
-  ask: SurfaceProps["ask"];
 }) {
   const ref = useMemo(() => detailTarget(value), [value]);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -93,17 +87,15 @@ export function DetailView({
   }
   return (
     <div className="detail-page" data-testid="activity-detail">
-      <Inspector
+      <DetailPage
         target={read.target}
         selection={read.selection}
         receipt={read.receipt}
-        initialTab={opening?.tab ?? "summary"}
-        markerWindow={opening?.markerWindow}
+        bucketMs={read.bucketMs}
         backLabel={backLabel}
         close={back}
         headingRef={heading}
         reload={read.reload}
-        ask={ask}
       />
     </div>
   );

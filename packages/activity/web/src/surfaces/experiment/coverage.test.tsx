@@ -4,7 +4,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import {
   type Experiment,
   type ExperimentList,
-  toolCostCoverageSource,
+  modelCostUnverified,
+  noToolHistory,
 } from "../../../../server/surfaces/experiment/contract";
 import {
   day,
@@ -66,8 +67,8 @@ const emptyPage: Experiment = {
     usdReason: "no delivered proof in the window",
     proofs: 0,
   },
-  tools: { state: "notRead", hosts: [], reason: "The calls were not read." },
-  cost: null,
+  tools: { state: "notRead", hosts: [], reason: noToolHistory },
+  cost: { usd: null, usdReason: modelCostUnverified, unpriced: null, uncosted: null },
   others: null,
   record: { metrics: [], runs: [], reason: "the fixture's record is not read yet" },
   sources: {
@@ -274,100 +275,6 @@ test("Experiment shows an independent grade reason beside unavailable replica st
   }
 });
 
-test("Experiment shows the supplied hold reason beside tool time and model cost", () => {
-  const detail = "A load remains open on the selected fixture host.";
-  const markup = page({
-    ...emptyPage,
-    tools: { state: "notRead", hosts: ["fixture-host"], reason: detail },
-    receipt: {
-      ...emptyPage.receipt,
-      coverage: [
-        {
-          source: toolCostCoverageSource,
-          host: null,
-          through: window.to,
-          state: "unknown",
-          detail,
-        },
-      ],
-    },
-  });
-  for (const label of ['aria-label="Summary"', 'aria-labelledby="experiment-tools"']) {
-    const section = markup.split(label)[1]?.split("</section>")[0] ?? "";
-    expect(section).toContain(detail);
-  }
-});
-
-test("Experiment shows the store cutoff limit beside tool totals, session tools, and tool-derived cost", () => {
-  const markup = page({
-    ...emptyPage,
-    receipt: {
-      ...emptyPage.receipt,
-      coverage: [
-        ...emptyPage.receipt.coverage,
-        {
-          source: "events.tool_call_days_scoped",
-          host: null,
-          through: window.to,
-          state: "partial",
-          detail: "Tool time may include writes after the cut.",
-        },
-      ],
-    },
-    cost: { usd: 4, unpriced: 0, uncosted: 0 },
-    roles: [
-      {
-        role: "worker",
-        sessions: 1,
-        parts: null,
-        states: {},
-        usd: 4,
-        unmeasured: 0,
-        top: [
-          {
-            host: "fixture-host",
-            sessionId: "fixture-session",
-            role: "worker",
-            issueKey: null,
-            title: "Fixture worker",
-            workMs: 1_500,
-            parts: null,
-            usd: 4,
-            tools: [{ class: "nested agent run", ms: 2_300 }],
-          },
-        ],
-      },
-    ],
-    tools: {
-      state: "costed",
-      from: window.from,
-      through: window.to,
-      classes: [{ class: "git", ms: 3_600_000, calls: 2, byRole: { worker: 3_600_000 } }],
-    },
-    others: {
-      hosts: ["fixture-host"],
-      sessions: 1,
-      usd: 1,
-      tools: [{ class: "dispatch/legion cli", ms: 1_100 }],
-    },
-  });
-  const panel = markup.match(/<section[^>]+aria-labelledby="experiment-tools".*?<\/section>/s)?.[0];
-  expect(panel).toContain("events.tool_call_days_scoped");
-  expect(panel).toContain("Tool time may include writes after the cut.");
-  expect(panel).toContain("git");
-  const summary = markup.match(/<section[^>]+aria-label="Summary".*?<\/section>/s)?.[0];
-  expect(summary).toContain("Cost coverage uses tool records.");
-  expect(summary).toContain("Tool time may include writes after the cut.");
-  const session = markup.match(
-    /<tr[^>]*>[^<>]*(?:(?!<\/tr>).)*Fixture worker(?:(?!<\/tr>).)*<\/tr>/s
-  )?.[0];
-  expect(session).toContain("nested agent run");
-  expect(session).toContain("Tool time may include writes after the cut.");
-  const others = panel?.match(/Their most tool time:.*?<\/p>/s)?.[0];
-  expect(others).toContain("dispatch/legion cli");
-  expect(others).toContain("Tool time may include writes after the cut.");
-});
-
 test.each([
   ["approximate", "approximate", null, /could not prove.*at the cut/i],
   ["held", "membership", day.to - hour, /membership.*could not be proved/i],
@@ -424,6 +331,7 @@ const emptyList: ExperimentList = {
   items: [],
   total: 0,
   total_unknown: null,
+  sessions_partial: null,
   limit: 50,
   offset: 0,
   window,
@@ -494,6 +402,36 @@ test("the Experiment chooser shows an unverified candidate beside confirmed choi
 test("the Experiment chooser reports no sessions for a complete empty list", async () => {
   const view = await chooser(emptyList);
   expect(view.getByText(emptyMessage)).toBeDefined();
+});
+
+const chooserItems = [
+  { label: "experiment:trial-a", experiment: "trial-a", sessions: 2, sessions_unknown: null },
+  { label: "experiment:trial-b", experiment: "trial-b", sessions: 1, sessions_unknown: null },
+];
+
+// Fails if the chooser shows a partial count as a whole one: the span membership line is partial
+// whenever the refresh read the span view.
+test("the Experiment chooser marks partial session counts and says why", async () => {
+  const detail =
+    "Span membership has no completeness source: spans that reach the span view after this generation's observation are left out.";
+  const view = await chooser({
+    ...emptyList,
+    total: 2,
+    items: chooserItems,
+    sessions_partial: detail,
+  });
+  const note = view.getByText(/Partial session counts/);
+  expect(note.textContent).toBe(`Partial session counts. ${detail}`);
+  expect(note.getAttribute("data-incomplete")).toBe("true");
+  expect(view.getByText("2 confirmed sessions")).toBeDefined();
+  expect(view.getByText("1 confirmed session")).toBeDefined();
+});
+
+test("the Experiment chooser shows whole session counts without a partial note", async () => {
+  const view = await chooser({ ...emptyList, total: 2, items: chooserItems });
+  expect(view.queryByText(/Partial session counts/)).toBeNull();
+  expect(view.getByText("2 sessions")).toBeDefined();
+  expect(view.getByText("1 session")).toBeDefined();
 });
 
 test("the Experiment chooser labels an empty result with an unavailable session replica", async () => {

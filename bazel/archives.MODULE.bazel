@@ -16,6 +16,24 @@ http_archive(
     urls = ["https://github.com/ClickHouse/ClickHouse/releases/download/v26.8.34.13-lts/clickhouse-common-static-26.8.34.13-arm64.tgz"],
 )
 
+# ClickHouse 26.12.7.8, the release the store moves to next. Only the Activity store test that
+# checks the session batch reads' projection runs on it (//bazel/clickhouse:server_26_12).
+http_archive(
+    name = "clickhouse_26_12_linux_amd64",
+    build_file_content = 'exports_files(["usr/bin/clickhouse"])',
+    sha256 = "acd00e6d8332a4872ff5934a1c6faf0beff9c94f4ee46427331dd9e5d198c26f",
+    strip_prefix = "clickhouse-common-static-26.12.7.8",
+    urls = ["https://github.com/ClickHouse/ClickHouse/releases/download/v26.12.7.8-stable/clickhouse-common-static-26.12.7.8-amd64.tgz"],
+)
+
+http_archive(
+    name = "clickhouse_26_12_linux_arm64",
+    build_file_content = 'exports_files(["usr/bin/clickhouse"])',
+    sha256 = "5333d58c7a836af40fcc1946009a8eb7c3a0beb864db9bfb93f7dff2b9f1b0e0",
+    strip_prefix = "clickhouse-common-static-26.12.7.8",
+    urls = ["https://github.com/ClickHouse/ClickHouse/releases/download/v26.12.7.8-stable/clickhouse-common-static-26.12.7.8-arm64.tgz"],
+)
+
 http_archive(
     name = "gh_session_2106_amd64",
     build_file_content = 'exports_files(["bin/gh"])',

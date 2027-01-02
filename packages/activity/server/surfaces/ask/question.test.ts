@@ -535,6 +535,55 @@ test("a rolling window matches only a rolling period of the same length", () => 
     );
 });
 
+// Fails if "this week" is refused when the selection is the 7 days before the data cut, or
+// accepted for any other window.
+test("“this week” is the selected 7-day window when that window ends at the data cut", () => {
+  const rolling: Selection = { scope: roots.scope, window: { hours: 168 } };
+  const fixed: Selection = {
+    scope: roots.scope,
+    window: { from: "2026-12-16T21:00:20.000Z", to: "2026-12-23T21:00:20.000Z" },
+  };
+  for (const question of [
+    "What happened this week?",
+    "Why is DEMO-16 stuck this week?",
+    "Which pull requests merged this week?",
+  ]) {
+    expect(check(question, rolling)).not.toThrow();
+    expect(check(question, fixed)).not.toThrow();
+  }
+  const earlier: Selection = {
+    scope: roots.scope,
+    window: { from: "2026-12-09T21:00:20.000Z", to: "2026-12-16T21:00:20.000Z" },
+  };
+  const twoWeeks: Selection = {
+    scope: roots.scope,
+    window: { from: "2026-12-09T21:00:20.000Z", to: "2026-12-23T21:00:20.000Z" },
+  };
+  const rollingDay: Selection = { scope: roots.scope, window: { hours: 24 } };
+  for (const selection of [earlier, twoWeeks, rollingDay, roots])
+    expect(check("What happened this week?", selection)).toThrow(
+      expect.objectContaining({ code: "window_conflict" })
+    );
+});
+
+// Fails if "since when" or "how long has" is read as a period, or does not reach the one-issue
+// investigation.
+test("“since when” and “how long has” ask about one issue, not a period", () => {
+  for (const question of [
+    "Since when is DEMO-16 stuck?",
+    "Since when has DEMO-16 been blocked?",
+    "How long has DEMO-16 been waiting?",
+  ]) {
+    const parsed = parseQuestion(question, projects, now);
+    expect(parsed.shape).toBe("DEMO-16");
+    expect(parsed.periods).toEqual([]);
+    expect(check(question)).not.toThrow();
+  }
+  expect(check("Since when is DEMO-9999 stuck?")).toThrow(
+    expect.objectContaining({ code: "scope_conflict" })
+  );
+});
+
 // Fails if an issue named any way other than after "on", "under" or a similar word narrows the
 // read, or if an issue in a negating or comparing clause is not marked unclear.
 test("only an issue named after a word like 'on' or 'under' narrows the read", () => {

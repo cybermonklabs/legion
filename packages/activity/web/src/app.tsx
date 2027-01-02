@@ -33,7 +33,7 @@ import {
 } from "../../shared/contract";
 import { pageHref, readAddress, replaceParameters } from "./address";
 import { watchActivityRevision } from "./api";
-import { detailParameter, detailTarget, detailValue } from "./detail/address";
+import { detailParameter, detailTarget } from "./detail/address";
 import { type DetailOpening, pushedDetail, watchDetailOpen } from "./detail/open";
 import { DetailView } from "./detail/view";
 import { resolveSurface, surfaces } from "./routes";
@@ -315,7 +315,10 @@ export function App() {
   useEffect(
     () =>
       watchDetailOpen((opening) => {
-        setOpened({ opening, scrollY: window.scrollY });
+        // A detail opened from a detail keeps the page's own opener and scroll for Back.
+        setOpened((current) =>
+          current && pushedDetail() > 1 ? current : { opening, scrollY: window.scrollY }
+        );
         setAddress(currentAddress());
         window.scrollTo(0, 0);
       }),
@@ -323,8 +326,6 @@ export function App() {
   );
   const detail = address.detail;
   const detailRef = detail === null ? null : detailTarget(detail);
-  const opening =
-    opened && detailValue(opened.opening.target) === detail ? opened.opening : undefined;
   const detailName =
     detailRef &&
     [
@@ -365,8 +366,9 @@ export function App() {
     return () => cancelAnimationFrame(frame);
   }, [detail, opened]);
   function leaveDetail() {
-    if (pushedDetail()) {
-      history.back();
+    const depth = pushedDetail();
+    if (depth > 0) {
+      history.go(-depth);
       return;
     }
     const params = new URLSearchParams(address.search);
@@ -580,8 +582,6 @@ export function App() {
                   selection={selection}
                   backLabel={`Back to ${surface?.label ?? "Activity"}`}
                   back={leaveDetail}
-                  opening={opening}
-                  ask={ask}
                 />
               )}
             </>
@@ -606,6 +606,11 @@ export function App() {
           request={asking.request}
           open={asking.open && !updated}
           onOpenChange={(open) => setAsking((current) => current && { ...current, open })}
+          onNavigate={(href) => {
+            setAsking((current) => current && { ...current, open: false });
+            navigate(href);
+            window.scrollTo(0, 0);
+          }}
         />
       )}
     </div>

@@ -141,8 +141,6 @@ function markerVisibilityRevision(page: Markers) {
   return page.visibilityRevision ?? markerVisibilityNotice(page)?.code === "visibility_proof_lost";
 }
 
-
-
 function Events({
   issue,
   branch,

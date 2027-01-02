@@ -3,12 +3,14 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { eventReplicaStatusSources } from "../../../shared/contract";
 import { createHandler } from "../../http";
 import {
   type Generation,
   type RefreshStep,
   type SurfacePreparation,
   surfacePreparation,
+  surfaceStepBudgetMs,
   type TimeRange,
 } from "../../model";
 import type { BoundParameters } from "../../sources/sql-workload";
@@ -351,21 +353,13 @@ function serveStore(read: () => ReadSql, lagging: () => boolean) {
           return [key.slice(6), value];
         });
         const text = sql.replaceAll("\r\n", "\n");
-        if (text.includes("FROM events.activity_replica_status_v1")) throw new StoreRefusal("60");
         const body = text.includes("FROM system.replicas")
           ? replicaStatusRows(
               text,
               (name) => ({
                 queue_size: name === "events.github_deliveries" && lagging() ? 1 : 0,
               }),
-              [
-                "events.github_deliveries",
-                "events.ci_runs",
-                "events.ci_jobs",
-                "events.issue_timeline_rows",
-                "events.project_visibility",
-                "events.project_visibility_ranked",
-              ]
+              eventReplicaStatusSources
             )
               .map((row) => JSON.stringify(row))
               .join("\n")
@@ -374,7 +368,7 @@ function serveStore(read: () => ReadSql, lagging: () => boolean) {
       } catch (cause) {
         if (cause instanceof StoreRefusal)
           return new Response(cause.message, {
-            status: cause.code === "60" ? 404 : 500,
+            status: 500,
             headers: { ...headers, "X-ClickHouse-Exception-Code": cause.code },
           });
         failure ??= cause;
@@ -415,11 +409,15 @@ const coreSources = (tree: () => Record<string, string[]>): Sources => ({
 /**
  * One publish: the cut and the state of the store's rows. With `pullsFails` the Pulls step fails,
  * so the core publishes the generation without its write; without it, a publish that does not keep
- * the Pulls write fails with the surface's reason. With `readSeconds` the step's clock moves on by
- * that many seconds at each read of listed pull requests, against the core's budget. `tree` gives
- * the core's issue tree for the publish (each issue's ancestors), else the scenarios' tree. After
- * the publish the writer fills history in its wait until the fill is complete; `history: false`
- * skips that wait, and a number gives the wait that many milliseconds.
+ * the Pulls write fails with the surface's reason. The step's clock starts at the start of the
+ * budget it runs in and moves on only by `readSeconds` at each read of listed pull requests. Real
+ * time still ends each refresh and each wait at its budget's real deadline, and unless both
+ * `historyPulls` and `historyUnits` (`StepSizes`) are set, the step can size its history parts from
+ * the real time of its writes. So real time (a slow store or machine) does not change which reads
+ * the step makes while each refresh and each wait ends before its real deadline and both sizes are
+ * set. `tree` gives the core's issue tree for the publish (each issue's ancestors), else the
+ * scenarios' tree. After the publish the writer fills history in its wait until the fill is
+ * complete; `history: false` skips that wait, and a number gives the wait that many milliseconds.
  */
 export interface Step {
   state: string;
@@ -460,6 +458,8 @@ export function pullsWriter(
 ): PullsWriter {
   let read: ReadSql | undefined;
   let current: Step | undefined;
+  // The step's clock: the start of its current budget plus the reads' simulated time.
+  let budgetStart = 0;
   let advance = 0;
   const served = serveStore(
     () => {
@@ -477,13 +477,14 @@ export function pullsWriter(
     pullsPerRead,
     historyPulls,
     historyUnits,
-    now: () => Date.now() + advance,
+    now: () => budgetStart + advance,
   });
   const pulls: RefreshStep = {
     surface: step.surface,
     async prepare(cut, signal, context) {
       assert(current);
       if (current.pullsFails) throw new Error("The Pulls step failed.");
+      budgetStart = context.budgetEndsAt - surfaceStepBudgetMs;
       return step.prepare(cut, signal, context);
     },
     prepareHistory: (cut, signal, context) =>
@@ -501,7 +502,8 @@ export function pullsWriter(
   const model = registry.openWriter(join(directory, "activity.sqlite"));
   const wait = async (ms: number) => {
     advance = 0;
-    await model.fillHistory(Date.now() + ms, new AbortController().signal);
+    budgetStart = Date.now();
+    await model.fillHistory(budgetStart + ms, new AbortController().signal);
     const failure = served.failure();
     if (failure) throw failure;
   };

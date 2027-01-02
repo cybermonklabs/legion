@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { settled } from "@legion/test-fixtures/wait";
 import { z } from "zod";
+import { eventReplicaStatusSources } from "../../shared/contract";
 import { createHandler, defineRoute } from "../http";
 import { withReplicaScope } from "./replica";
 import {
@@ -26,7 +27,7 @@ import {
   UnreadSessionsError,
   visibleSince,
 } from "./store";
-import { readyReplicaProjection, replicaStatusRows, storeAnswer } from "./store.fixture";
+import { replicaStatusRows, storeAnswer } from "./store.fixture";
 
 test("a key list splits into parts whose form field each stays within the store's limit", () => {
   const keys = Array.from(
@@ -403,13 +404,12 @@ test("the fixed replica probe reads grade metadata while the store reader refuse
     async fetch(request) {
       const query = String((await request.formData()).get("query"));
       requests++;
-      const rows = query.includes("FROM events.activity_replica_status_v1")
-        ? [readyReplicaProjection]
-        : replicaStatusRows(
-            query,
-            (table): Record<string, number> =>
-              gradeLagging && table === "events.graded_runs" ? { queue_size: 1 } : {}
-          );
+      const rows = replicaStatusRows(
+        query,
+        (table): Record<string, number> =>
+          gradeLagging && table === "events.graded_runs" ? { queue_size: 1 } : {},
+        eventReplicaStatusSources
+      );
       return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), {
         headers: { "X-ClickHouse-Server-Display-Name": "fixture" },
       });
@@ -932,16 +932,20 @@ test("a request whose store read the door refused answers 503 with Retry-After, 
 });
 
 test("a request whose store read fails after rows came back answers 500, not a partial result", async () => {
-  // One row, then the connection closes inside the chunked body.
+  // One row, then the connection closes inside the chunked body, once the reader has decoded the
+  // row. The row comes 100 ms after the head, as it can on a loaded machine: a close at a fixed
+  // time after the head (50 ms, before) comes first then, and no row comes back.
+  const { promise: rowDecoded, resolve: decodedRow } = Promise.withResolvers<void>();
   const door = Bun.listen({
     hostname: "127.0.0.1",
     port: 0,
     socket: {
       data(socket) {
         socket.write(
-          'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\nX-ClickHouse-Summary: {"result_rows":"2"}\r\n\r\nc\r\n{"value":1}\n\r\n'
+          'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\nX-ClickHouse-Summary: {"result_rows":"2"}\r\n\r\n'
         );
-        setTimeout(() => socket.terminate(), 50);
+        setTimeout(() => socket.write('c\r\n{"value":1}\n\r\n'), 100);
+        void rowDecoded.then(() => socket.terminate());
       },
     },
   });
@@ -956,7 +960,11 @@ test("a request whose store read fails after rows came back answers 500, not a p
             createReader({ TRANSCRIPT_STORE_URL: `http://127.0.0.1:${door.port}/` })(
               "SELECT 1 AS value",
               {},
-              decode,
+              (raw) => {
+                const row = decode(raw);
+                decodedRow();
+                return row;
+              },
               signal
             )
           ),

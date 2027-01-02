@@ -143,6 +143,16 @@ SERVICES = {
         },
         data = [],
     ),
+    # The release the store moves to next (ClickHouse 26.12.7.8), for a test that checks a read's
+    # plan on both releases.
+    "clickhouse_26_12": struct(
+        label = "//bazel/clickhouse:server_26_12",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_26_12.native}",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_26_12.http}",
+        },
+        data = [],
+    ),
     "clickhouse_replicas": struct(
         label = "//bazel/clickhouse:replicas",
         env = {
