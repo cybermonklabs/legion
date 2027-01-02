@@ -98,7 +98,6 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 	sup := r.supervisor
 	clock := w.readClock()
 	started := clock.Now()
-	pods, _ := sup.deps.Runtime.(runtime.PodEndIntent)
 	type launchRead struct {
 		token      claim.Token
 		generation uint64
@@ -142,9 +141,7 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 				launch.totals, launch.err = launch.conn.ModelTotals(bounded, func() context.Context {
 					reply, cancelReply := context.WithCancelCause(bounded)
 					replyBound := clock.AfterFunc(totalsReplyBound, func() {
-						if replyBoundCuts(launch.machine.View(), pods) {
-							cancelReply(errTotalsReplyBound)
-						}
+						cancelReply(errTotalsReplyBound)
 					})
 					stopWait = func() {
 						replyBound.Stop()
