@@ -177,7 +177,7 @@ func (s *awsSetup) constructHub(t *testing.T) {
 		provision = append(provision, "$JS.API.STREAM.INFO."+name, "$JS.API.STREAM.CREATE."+name)
 	}
 	slices.Sort(provision)
-	provision = append(provision, "$JS.API.INFO", "$KV."+bus.RoleGroupsBucket+".>", "$KV."+bus.RoleGroupsCopyBucket+".>")
+	provision = append(provision, "$JS.API.STREAM.INFO."+bus.Stream, "$JS.API.STREAM.UPDATE."+bus.Stream, "$JS.API.INFO", "$KV."+bus.RoleGroupsBucket+".>", "$KV."+bus.RoleGroupsCopyBucket+".>")
 	args.Authorization = &envoyaws.AuthorizationArgs{
 		Users: []envoyaws.UserArgs{
 			{
@@ -287,7 +287,7 @@ func (s *awsSetup) operatorJetStream(t *testing.T, r *setupRig) nats.JetStreamCo
 	return js
 }
 
-func (s *awsSetup) provisionRoles(t *testing.T, r *setupRig) {
+func (s *awsSetup) provision(t *testing.T, r *setupRig) {
 	t.Helper()
 	conn, err := nats.Connect("nats://"+r.address(t, r.name(s.hub.name, "nats"))+":4222", nats.CustomInboxPrefix("_INBOX_PROVISION"),
 		nats.Nkey(publicKey(t, s.keys.provision), s.keys.provision.Sign))
@@ -296,6 +296,11 @@ func (s *awsSetup) provisionRoles(t *testing.T, r *setupRig) {
 	js, err := conn.JetStream(nats.MaxWait(20 * time.Second))
 	require.NoError(t, err)
 	require.NoError(t, rolestoretest.ProvisionOn(js))
+	log, err := js.StreamInfo(bus.Stream)
+	require.NoError(t, err)
+	log.Config.DenyDelete, log.Config.DenyPurge = true, true
+	_, err = js.UpdateStream(&log.Config)
+	require.NoError(t, err)
 }
 
 // TestTheAWSSetup runs, under Docker, the tasks that the AWS components define for one setup: one NATS server, the
@@ -319,7 +324,7 @@ func TestTheAWSSetup(t *testing.T) {
 	r.job(t, s.buckets)
 	t.Log(r.job(t, s.topology))
 	s.startListeners(t, r)
-	s.provisionRoles(t, r)
+	s.provision(t, r)
 	t.Log(r.job(t, s.topology))
 	s.startPrograms(t, r)
 
