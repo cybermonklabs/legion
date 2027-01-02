@@ -358,7 +358,7 @@ func TestEntryOfPreservesNumberedAgentTokenAndRejectsMismatchedClaims(t *testing
 			row.Role, row.Token = claim.RoleImplementer, tc.token
 			got, why := entryOf(row)
 			if !tc.valid {
-				if why == "" || got != (Entry{}) {
+				if why == "" || !sameEntry(got, Entry{}) {
 					t.Fatalf("entry = %+v, refusal %q; want the mismatched claim rejected", got, why)
 				}
 				return
@@ -366,7 +366,7 @@ func TestEntryOfPreservesNumberedAgentTokenAndRejectsMismatchedClaims(t *testing
 			want := Entry{SessionID: row.Session, LegionProject: legionProject, Issue: row.Issue, Role: "implementer",
 				RoleToken: string(tc.token), Title: "Legion implementer · LEGION-7", Harness: "omp",
 				StartedAt: row.StartedAt.UTC().Format(registryTime)}
-			if why != "" || got != want {
+			if why != "" || !sameEntry(got, want) {
 				t.Fatalf("entry = %+v, refusal %q; want %+v with the actual claim token", got, why, want)
 			}
 		})
@@ -457,7 +457,7 @@ func TestTheRecorderRecordsTheControllersRegistrationAndTheMirrorPutsIt(t *testi
 	}
 	got := puts[0]
 	got.StartedAt = ""
-	if got != want {
+	if !sameEntry(got, want) {
 		t.Fatalf("the controller's entry = %+v; want %+v", got, want)
 	}
 	if rows, _ := st.AgentConversations(context.Background(), legionProject); len(rows) != 1 || rows[0].Session != "ses-controller" {
@@ -536,7 +536,7 @@ func TestTheBootWritesTheHistoryInBatchesWithinTheMirrorsBounds(t *testing.T) {
 	first := batches[0][0]
 	wantFirst := Entry{SessionID: "ses-0000", LegionProject: legionProject, Issue: "LEGION-7", Role: "tester",
 		RoleToken: "legion-sjawharlegion-legion-7-tester", Title: "Legion tester · LEGION-7", Harness: "omp", StartedAt: "2026-10-20T09:00:00.000Z"}
-	if first != wantFirst {
+	if !sameEntry(first, wantFirst) {
 		t.Errorf("the first entry = %+v, want %+v", first, wantFirst)
 	}
 	if first.LegionProject == "legion" || first.LegionProject == "LEGION" {
@@ -661,7 +661,7 @@ func TestEachRegistrationIsOnePutOfItsSession(t *testing.T) {
 	want := Entry{SessionID: implementer.Session, LegionProject: legionProject, Issue: "LEGION-7", Role: "implementer",
 		RoleToken: "legion-sjawharlegion-legion-7-implementer", Title: "Legion implementer · LEGION-7", Harness: "claude",
 		StartedAt: registeredAt.UTC().Format("2006-01-02T15:04:05.000Z")}
-	if len(puts) != 1 || puts[0] != want {
+	if len(puts) != 1 || !sameEntry(puts[0], want) {
 		t.Errorf("puts = %+v, want one: %+v", puts, want)
 	}
 	if len(st.rows) != 1 || st.rows[0].Location != implementer.SessionFile || st.rows[0].Harness != runtime.BackendClaude {

@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"regexp"
+	"slices"
 	"sync"
 	"time"
 
@@ -52,6 +54,22 @@ func entryOf(row store.AgentConversation) (Entry, string) {
 	}, ""
 }
 
+// entryOf is the package's entryOf with the capabilities the mirror declares.
+func (m *Mirror) entryOf(row store.AgentConversation) (Entry, string) {
+	entry, why := entryOf(row)
+	if why == "" && len(m.cfg.Capabilities) > 0 {
+		entry.Capabilities = slices.Clone(m.cfg.Capabilities)
+	}
+	return entry, why
+}
+
+// sameEntry compares two entries field by field: Capabilities makes Entry a type that == refuses.
+func sameEntry(a, b Entry) bool {
+	capsA, capsB := a.Capabilities, b.Capabilities
+	a.Capabilities, b.Capabilities = nil, nil
+	return reflect.DeepEqual(a, b) && slices.Equal(capsA, capsB)
+}
+
 func agentTokenOfRole(token claim.Token, project, issue string, role claim.Role) bool {
 	if role == claim.RoleController {
 		return issue == "" && token == claim.ControllerToken(project)
@@ -87,6 +105,10 @@ type MirrorConfig struct {
 	Clock          Clock
 	Log            *slog.Logger
 	Transport      http.RoundTripper
+
+	// Capabilities are declared on each entry the mirror writes. A daemon whose answers loop is on
+	// declares listenerwire.AnswerKeyCapability: its reply path sends answer_key on a granted reply.
+	Capabilities []string
 }
 
 type Mirror struct {
@@ -113,7 +135,7 @@ func NewMirror(cfg MirrorConfig) *Mirror {
 }
 
 func (m *Mirror) Put(row store.AgentConversation) {
-	entry, why := entryOf(row)
+	entry, why := m.entryOf(row)
 	if why != "" {
 		m.cfg.Log.Warn("legion daemon does not write the conversation to the agent registry: "+why, "session", row.Session, "claim", row.Token)
 		return
@@ -256,7 +278,7 @@ func (m *Mirror) writeAll(ctx context.Context) registrywrite.Outcome {
 			return result
 		}
 		m.mu.Lock()
-		if len(m.puts) > 0 && m.puts[0] == entry {
+		if len(m.puts) > 0 && sameEntry(m.puts[0], entry) {
 			m.puts = m.puts[1:]
 		}
 		m.mu.Unlock()
@@ -287,7 +309,7 @@ func (m *Mirror) entriesOf(rows []store.AgentConversation) []Entry {
 				"session", row.Session, "claim", row.Token, "path", row.Location)
 			continue
 		}
-		entry, why := entryOf(row)
+		entry, why := m.entryOf(row)
 		if why != "" {
 			m.cfg.Log.Warn("legion daemon does not write the conversation to the agent registry: "+why, "session", row.Session, "claim", row.Token)
 			continue

@@ -4,10 +4,13 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/agenthistory"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
@@ -18,10 +21,7 @@ import (
 )
 
 func (s *supervision) enableAnswers(cfg config.Config, p plan, st *store.Store, environ []string, restored func(error)) {
-	s.recorder.Mirror = agenthistory.NewMirror(agenthistory.MirrorConfig{
-		BaseURL: cfg.EnvoyURL, Token: p.listener.bearer, Project: p.project, Answering: true,
-		Store: st, Clock: agenthistory.RealClock{}, Log: s.log, Transport: p.listener.transport,
-	})
+	s.recorder.Mirror = answersMirror(cfg.EnvoyURL, p.listener.bearer, p.project, st, s.log, p.listener.transport)
 	s.supervisor.deps.Registered = s.recorder.Registered
 	backfill := agenthistory.Backfill{Project: p.project, Store: st, Now: p.clock.Now, Log: s.log}
 	restore := s.restoreRegistry
@@ -33,6 +33,17 @@ func (s *supervision) enableAnswers(cfg config.Config, p plan, st *store.Store, 
 		restored(err)
 		return err
 	}
+}
+
+// answersMirror is the registry mirror of a daemon whose answers loop is on. Each entry it writes
+// declares listenerwire.AnswerKeyCapability, since the loop's reply client (answersReplyDispatch)
+// sends answer_key on each reply to an answer origin.
+func answersMirror(baseURL, token, project string, st agenthistory.Store, log *slog.Logger, transport http.RoundTripper) *agenthistory.Mirror {
+	return agenthistory.NewMirror(agenthistory.MirrorConfig{
+		BaseURL: baseURL, Token: token, Project: project, Answering: true,
+		Store: st, Clock: agenthistory.RealClock{}, Log: log, Transport: transport,
+		Capabilities: []string{listenerwire.AnswerKeyCapability},
+	})
 }
 
 func backfillStoppedSessions(ctx context.Context, cfg config.Config, p plan, environ []string, backfill agenthistory.Backfill) error {

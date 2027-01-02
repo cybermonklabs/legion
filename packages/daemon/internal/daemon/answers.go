@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -229,7 +230,7 @@ func (w *workflowRuntime) answersLoop(cfg config.Config, p plan, s *supervision,
 	}
 	if cfg.DispatchTokenBroker {
 		loop.ReplyDispatch = func(session string) answerloop.Dispatch {
-			return dispatch.New(cfg.DispatchURL, api.DaemonAPIVersion(), p.answerDelegations.transport(session), dispatch.Logs(w.log))
+			return answersReplyDispatch(cfg.DispatchURL, p.answerDelegations.transport(session), w.log)
 		}
 		if cfg.ListenerPresentsBrokerToken() {
 			loop.ReplyEnvoy = func(session string) answerloop.Envoy {
@@ -812,4 +813,10 @@ func (d routedDecisions) decisionRoute(ctx context.Context, tx pgx.Tx, key strin
 		return "", nil
 	}
 	return architect, nil
+}
+
+// answersReplyDispatch is the answers loop's Dispatch client for one session. Its ReplyWithGrant sends
+// answer_key on each reply to an answer origin, which the answers mirror declares (answersMirror).
+func answersReplyDispatch(baseURL string, transport http.RoundTripper, log *slog.Logger) *dispatch.HTTPClient {
+	return dispatch.New(baseURL, api.DaemonAPIVersion(), transport, dispatch.Logs(log))
 }

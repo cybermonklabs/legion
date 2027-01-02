@@ -1,5 +1,6 @@
 load("@owner_order//:order.bzl", "OWNER_ORDER")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel:controls.bzl", "go_control_run_test")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_parts.bzl", "PART_TESTS", "TASK_LIFECYCLE_TESTS", "composed_workflow_test_parts", "daemon_test_parts")  # keep
 
@@ -657,4 +658,28 @@ filegroup(
         "rig_launch_test.go",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+# keep
+go_control_run_test(
+    name = "control_declare_answer_key_without_sending_it_run",
+    size = "medium",
+    deadline = 120,
+    env = _DAEMON_TEST_ENV,
+    filter = "TestTheDaemonThatDeclaresTheAnswerKeyCapabilitySendsTheKey",
+    library = "//packages/daemon/internal/dispatch",
+    message = "and its reply to the answer origin carries answer_key \"\", want",
+    patch = "controls/declare-answer-key-without-sending-it.patch",
+    services = [
+        "nats_jetstream_pool",
+        "postgres",
+    ],
+    test = ":daemon_test",
+)
+
+# keep
+filegroup(
+    name = "control_patches",
+    srcs = glob(["controls/*.patch"]),
+    visibility = ["//scripts:__pkg__"],
 )

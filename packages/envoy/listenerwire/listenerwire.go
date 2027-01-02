@@ -716,15 +716,16 @@ type CapabilityRefusal struct {
 }
 
 type LegionAgentEntry struct {
-	SessionID     string `json:"session_id"`
-	LegionProject string `json:"legion_project"`
-	Issue         string `json:"issue"`
-	Role          string `json:"role"`
-	RoleToken     string `json:"role_token"`
-	Title         string `json:"title"`
-	Harness       string `json:"harness"`
-	StartedAt     string `json:"started_at"`
-	RecordedAt    string `json:"recorded_at,omitempty"`
+	SessionID     string   `json:"session_id"`
+	LegionProject string   `json:"legion_project"`
+	Issue         string   `json:"issue"`
+	Role          string   `json:"role"`
+	RoleToken     string   `json:"role_token"`
+	Title         string   `json:"title"`
+	Harness       string   `json:"harness"`
+	StartedAt     string   `json:"started_at"`
+	RecordedAt    string   `json:"recorded_at,omitempty"`
+	Capabilities  []string `json:"capabilities,omitempty"`
 }
 
 type LegionAgent struct {
