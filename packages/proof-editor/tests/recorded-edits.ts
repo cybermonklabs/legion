@@ -357,7 +357,8 @@ export function compareEdit(text: ServerText, edit: RecordedEdit, way: Way): voi
   const wanted = nodeOf({ type: "doc", content: blocks });
   expect(comparable(withPuts(text, start, puts), stored)).toEqual(comparable(wanted, stored));
   expect(withoutDerived(stepped)).toEqual(withoutDerived(wanted));
-  for (const { same, put } of answer.settled) {
+  for (const { same, put, markdown, starts } of answer.settled) {
+    if (markdown !== "") expect(starts.at(-1)).toBeLessThan(Buffer.byteLength(markdown));
     if (same) continue;
     const written = withPuts(text, start, [put]);
     if (misreadBefore(text, start, written, put)) continue;

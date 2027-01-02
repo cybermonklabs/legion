@@ -230,6 +230,23 @@ func TestARuleThatComesFirstOpensNoFrontMatter(t *testing.T) {
 	assertStands(t, "a paragraph that starts with a byte-order mark comes first", codec, after)
 }
 
+func TestADocumentOfOneEmptyParagraphHasNoPlaces(t *testing.T) {
+	t.Parallel()
+	codec := doctexttest.Renumbered(otherWriter)
+	before := stored(t, codec, "One\n\nTwo\n")
+	empty := &pmdoc.Node{Type: "paragraph"}
+	empty.SetID("empty")
+	change := doctext.Change{From: 0, To: 2, Blocks: []*pmdoc.Node{empty}}
+	want := spliced(t, doctext.Go(), before, change)
+	finished := change
+	finished.Written = &doctext.Writing{Starts: []int{0}, Offsets: []pmdoc.BlockOffset{{ID: "empty", Type: "paragraph"}}, Same: true}
+	for name, emptied := range map[string]doctext.Change{"written by the codec": change, "written by the caller": finished} {
+		if after := spliced(t, codec, before, emptied); after.Markdown != want.Markdown || !slices.Equal(after.Offsets, want.Offsets) {
+			t.Errorf("%s: an emptied document is %q with the places %v, want %q with %v", name, after.Markdown, after.Offsets, want.Markdown, want.Offsets)
+		}
+	}
+}
+
 func TestAListInARowKeepsItsNeighboursApart(t *testing.T) {
 	t.Parallel()
 	codec := doctexttest.Renumbered(otherWriter)

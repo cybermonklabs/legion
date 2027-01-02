@@ -339,6 +339,8 @@ func (a *assembly) document() (*RenderedDocument, error) {
 	}
 	if blocks > 1 || a.layout.flags[0]&blockEmptyParagraph == 0 {
 		a.text.WriteByte('\n')
+	} else {
+		a.offsets = nil
 	}
 	markdown := a.text.String()
 	if first, rest := markdown[:a.layout.ends[0]], markdown[a.layout.ends[0]:]; strings.TrimRight(first, " \t") == "---" && strings.Contains(rest, "\n---") {

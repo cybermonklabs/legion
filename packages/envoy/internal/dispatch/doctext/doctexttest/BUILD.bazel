@@ -23,9 +23,13 @@ go_test(
         "codec_test.go",
         "peer_test.go",
     ],
-    data = ["//packages/proof-editor:reads_doctexttest"],  # keep
+    data = [
+        "//packages/proof-editor:reads_doctexttest",  # keep
+        "//packages/proof-editor:srcs",  # keep
+    ],
     tools = [
         "bun",
+        "bun_checkout",
         "source_tree",
     ],  # keep
     deps = [
