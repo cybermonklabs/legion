@@ -194,6 +194,9 @@ func TestBothBuildsShareTheReadingOfTheCommits(t *testing.T) {
 			build.store(t, db, number, "c", []string{"ACME-6"}, none)
 			execFixture(t, t.Context(), db, "give the number to another pull request", `select store_pull_request_commit_keys('acme/w', $1, null, null, null, null, null)`, number)
 			requireLines(t, db, "after another pull request took the number", "the reading", commitReadingOfItem, number)
+			if err := db.SettleItemClaimMarks(t.Context(), ""); err != nil {
+				t.Fatal(err)
+			}
 			if got := readLines(t, db, "the kept keys", `select key from pull_request_items cross join lateral unnest(own_issue_keys) key where repo = 'acme/w' and number = $1`, number); !slices.Contains(got, "ACME-6") {
 				t.Errorf("after another pull request took the number the item keeps the keys %q, want ACME-6 among them", got)
 			}
