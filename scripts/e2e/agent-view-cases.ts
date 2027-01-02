@@ -155,10 +155,13 @@ class Stage {
     const until = Date.now() + ms;
     let replies: Reply[] = [];
     while (replies.length === 0 && Date.now() < until) {
-      const thread = await call(this.person, "GET", `messages/${id}`);
+      const thread = await call(this.person, "GET", `comments/${id}`);
+      const outcome = ((thread.deliveries ?? []) as Json[]).find(
+        (attempt) => attempt.command_outcome
+      )?.command_outcome;
       replies = ((thread.replies ?? []) as Json[]).map((reply) => ({
         body: String(reply.body),
-        outcome: reply.command_outcome,
+        outcome,
       }));
       if (replies.length === 0) await Bun.sleep(500);
     }
@@ -167,7 +170,7 @@ class Stage {
 
   async say(name: string, text: string, person = this.person, delivery = "steer"): Promise<string> {
     const at = Date.now();
-    const sent = await call(person, "POST", `agents/${this.session}/messages`, {
+    const sent = await call(person, "POST", `agents/${this.session}/comments`, {
       body: text,
       delivery,
     });
@@ -253,8 +256,8 @@ class Stage {
     const tries: [string, string, string, Json?][] = [
       ["earlier", "GET", `${at}/stream/history?before=probe`],
       ["stop", "POST", `${at}/interrupts`, { turn_id: "none" }],
-      ["message", "POST", `${at}/messages`, { body: strangerText, delivery: "steer" }],
-      ["command", "POST", `${at}/messages`, { body: `!echo ${strangerText}`, delivery: "steer" }],
+      ["message", "POST", `${at}/comments`, { body: strangerText, delivery: "steer" }],
+      ["command", "POST", `${at}/comments`, { body: `!echo ${strangerText}`, delivery: "steer" }],
     ];
     for (const [name, method, path, body] of tries) {
       if (who === "person" && body && name !== "stop") {
