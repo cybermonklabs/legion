@@ -524,27 +524,6 @@ func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.Pu
 	gate.open(routes.mux)
 }
 
-func ciFollowed(registry *store.Registry, lists *store.ListFollowers, renames ghrename.Renames) func(context.Context, string) (bool, error) {
-	return func(ctx context.Context, subject string) (bool, error) {
-		former := renames.FormerTopic(subject)
-		if followed, err := registry.CaughtUpInterest(ctx, subject, former); followed || err != nil || lists == nil {
-			return followed, err
-		}
-		return lists.Follows(ctx, subject, former)
-	}
-}
-
-func openListFollowers(ctx context.Context, client *bus.Client, githubWebhook, besideDispatch bool, logger *slog.Logger) *store.ListFollowers {
-	if githubWebhook && besideDispatch {
-		logger.Info("the NATS user may not read the session lists of the log, so this listener takes who follows GitHub's events from the interest bucket alone",
-			slog.String("setting", bus.NoSessionConsumerGrantEnvVar))
-	}
-	if !githubWebhook || besideDispatch {
-		return nil
-	}
-	return store.OpenListFollowers(ctx, client, clock.Real(), logger)
-}
-
 func openV1Routes(gate *startingGate, ready *listenerDeps, served *atomic.Pointer[listenerDeps], machineID string, logger *logging.Logger, listeningAt time.Time) {
 	routes := http.NewServeMux()
 	registerV1Routes(routes, ready, machineID, logger)
@@ -1159,8 +1138,8 @@ func main() {
 		openWebhooks(webhookGate, hooks, publisher, ciLane, ciStore, mergeStateObserver, nil, webhookRepeats)
 		logger.Info("envoy-listener webhooks open (NATS connected)")
 	}
-	listsCtx, stopLists := context.WithCancel(starting)
-	defer stopLists()
+	listsCtx, stopLists := context.WithCancel(context.Background())
+	client.AddDrainHook(func(context.Context) { stopLists() })
 	listFollowers := openListFollowers(listsCtx, client, webhookCfg.GitHub != nil, cfg.NoSessionConsumerGrant, logger.Slog())
 
 	registryOptions := []store.OpenOption{store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects),
@@ -1519,7 +1498,6 @@ func main() {
 		rewrites:     rewrites,
 		handovers:    deliveryConfig.roleKeepDrains,
 		stopCIWaits:  stopCIWaits,
-		stopLists:    stopLists,
 		stopPrivate:  stopPrivate,
 		privateDone:  privateDone,
 	}
@@ -1809,7 +1787,6 @@ type listenerParts struct {
 	rewrites     *sessionRewrites
 	handovers    *roleKeepGuards
 	stopCIWaits  context.CancelFunc
-	stopLists    context.CancelFunc
 	stopPrivate  func()
 	privateDone  <-chan struct{}
 	clock        clock.Clock
@@ -1933,9 +1910,6 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	parts.reports.stop(shutdownCtx)
 	for _, c := range parts.caches {
 		c.cache.StopWatch()
-	}
-	if parts.stopLists != nil {
-		parts.stopLists()
 	}
 	parts.known.StopWatch()
 	if !loops.receiver.awaitStopped(handBackCtx) {

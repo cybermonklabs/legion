@@ -235,6 +235,7 @@ go_library(
         "census_record_hooks_control.go",
         "census_records.go",
         "ci_copy_epoch.go",
+        "ci_followers.go",
         "ci_lane.go",
         "ci_repairs.go",
         "ci_verify.go",
