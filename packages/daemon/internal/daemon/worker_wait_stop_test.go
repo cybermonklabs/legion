@@ -446,6 +446,37 @@ func TestARetriedWorkerOfABlockedIssueHearsOfItsWaitOnceTheBlockerIsDone(t *test
 	r.wakesNoMore(worker)
 }
 
+// A retry in a fresh session waits for the admission as the retry in the worker's own session does. The new session knows
+// nothing of the wait, so it hears nothing of its end.
+func TestAFreshRetryOfABlockedIssuesWorkerStartsOnceTheBlockerIsDone(t *testing.T) {
+	t.Parallel()
+	r, workers := newStoppedWaiters(t, 1, true)
+	worker := workers[0]
+	r.stops(worker)
+	if answer := r.asksAgain(worker, true); !strings.Contains(answer, r.blocker) {
+		t.Errorf("the fresh retry answers %q, want it to name the blocker %s", answer, r.blocker)
+	}
+	r.staysStopped(worker, 0)
+	if held := r.claim(worker.Token); held.Session != "" {
+		t.Errorf("after the fresh retry the implementer records session %q, want it left behind", held.Session)
+	}
+	r.timeComes()
+	r.staysStopped(worker, 0)
+	r.restart()
+	r.staysStopped(worker, 0)
+	r.blockerFinishes()
+	heard := r.starts(worker, 0, true)
+	for _, text := range heard {
+		if strings.Contains(text, "The time of your wait") || strings.Contains(text, "Every issue that blocked yours") {
+			t.Errorf("the new session heard of a wait that the old one declared: %q", text)
+		}
+	}
+	r.heardOnce(worker, heard, "Implement "+worker.Issue+".")
+	if launched := len(r.rt.launchesOf(worker.Token)); launched != 1 {
+		t.Errorf("the implementer was launched %d times after the fresh retry, want once", launched)
+	}
+}
+
 // The outbox reads first that no stop holds against the start of the word, and a stop can come after that read.
 func TestAStopThatMeetsTheStartOfTheWordOfAWorkersWaitKeepsTheWord(t *testing.T) {
 	t.Parallel()

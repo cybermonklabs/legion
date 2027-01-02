@@ -70,6 +70,7 @@ const signUsage = `usage: ` + logURLsSetting + `=<urls> [` + nativeURLsSetting +
     run the command again. Without a note, a run takes it out once it is older than 30 minutes.
     A server that shows a wrong message where another shows the right one gets the entry
     ` + wrongEntry + `<server>. Only a person takes that one out, once the server is repaired.
+    None gets one while it can hold the last copy of another note's message. Repair no other server.
   --freeze-ends is the end of the freeze that keeps the hub's machines from restarting, in RFC 3339.
     Without one, turns start only between 08:00Z and 01:30Z.
   Exit codes: 0 no note counts any more; 1 a note stays, or a failure; 2 usage.
@@ -94,6 +95,9 @@ func readOptions(args []string, getenv func(string) string) (o options, err erro
 	flags.StringVar(&o.inbox, "inbox-prefix", "", "the prefix of the reply inboxes")
 	flags.Func("servers", "the names of the servers of a hub outside Kubernetes", func(value string) error {
 		o.servers = strings.Split(value, ",")
+		for i, name := range o.servers {
+			o.servers[i] = strings.TrimSpace(name)
+		}
 		return nil
 	})
 	flags.StringVar(&o.nativeStepDownFile, "native-stepdown-token-file", "", "the token file of the login that moves the lead on the mailboxes' servers")
@@ -200,7 +204,7 @@ func sign(ctx context.Context, args []string, getenv func(string) string, now fu
 // check is one run of the command. atAnyHour is for servers whose machines nobody restarts at night by plan.
 type check struct {
 	hub        hub
-	clock      hubClock
+	told       told
 	now        func() time.Time
 	atAnyHour  bool
 	freezeEnds time.Time
@@ -231,13 +235,13 @@ func (c *check) open(ctx context.Context, o options) error {
 		}
 	}
 	for _, set := range sets {
-		opened := &side{servers: o.servers, needs: len(o.servers), sets: set.holds}
+		opened := &side{servers: o.servers, alone: len(o.servers) == 1, sets: set.holds}
 		if client != nil {
 			servers, err := declaredServers(ctx, client, set.namespace, set.statefulSet)
 			if err != nil {
 				return err
 			}
-			opened.servers, opened.needs = servers, hubServers
+			opened.servers = servers
 			opened.record = record{client: client, namespace: set.namespace, servers: servers}
 		}
 		conn, err := connect(set.urls, o)
@@ -310,7 +314,7 @@ func (c *check) run(ctx context.Context) error {
 		of := slices.DeleteFunc(slices.Clone(counted), func(n note) bool { return !s.mayHold(n.stream()) })
 		switch {
 		case len(of) != 0:
-			failed = errors.Join(failed, c.settle(ctx, turns, s, of))
+			failed = errors.Join(failed, c.settle(ctx, turns, s, of, isKnown))
 		case isKnown:
 			failed = errors.Join(failed, c.withoutNote(ctx, s))
 		}
@@ -319,19 +323,31 @@ func (c *check) run(ctx context.Context) error {
 }
 
 // mayStart refuses turns for notes on a set that has not the servers for a check, on a cluster of which one
-// server alone is named, and outside the permitted hours.
+// server alone is named, on a server that stands alone under three names, where the operator named the servers
+// and the log stands on another one, and outside the permitted hours.
 func (c *check) mayStart(notes []note) error {
 	for _, n := range notes {
 		s, err := c.hub.of(n.stream())
 		if err != nil {
 			return err
 		}
-		if len(s.servers) != s.needs {
-			return fmt.Errorf("every note stays: %s", n.stays(s.needs, s.servers, nil))
+		if len(s.servers) != s.needs() {
+			return fmt.Errorf("every note stays: %s", n.stays(s.needs(), s.servers, nil))
 		}
-		if s.needs == 1 && s.conn.ConnectedClusterName() != "" {
+		switch connected, isClustered := s.conn.ConnectedServerName(), s.conn.ConnectedClusterName() != ""; {
+		case s.alone && isClustered:
 			return errors.New("every note stays: --servers names one server, and that is one of a cluster, so name each server of the cluster")
+		case !s.alone && connected != "" && !isClustered:
+			return fmt.Errorf("every note stays: the server %s stands alone, so give --servers this name and no other", connected)
 		}
+	}
+	log, err := c.hub.of(bus.Stream)
+	if err != nil {
+		return err
+	}
+	missing := slices.DeleteFunc(slices.Clone(c.told.logHolders), func(holder string) bool { return slices.Contains(log.servers, holder) })
+	if log.record.client == nil && len(missing) != 0 {
+		return fmt.Errorf("every note stays: the log also stands on %s, and the command was told of %s alone, so correct the names in --servers, or bring back the server that is away", strings.Join(missing, ", "), strings.Join(log.servers, ", "))
 	}
 	if !c.atAnyHour && !turnsFit(c.now(), c.freezeEnds) {
 		return errors.New("every note stays: turns of the lead start only between 08:00Z and 01:30Z, or earlier than 30 minutes before the end of a freeze that --freeze-ends names")
@@ -348,14 +364,14 @@ func (c *check) counted(ctx context.Context) (counted []note, unknown error) {
 	if len(notes) == 0 {
 		return nil, unknown
 	}
-	present, told, err := c.hub.identities(ctx)
+	told, err := c.hub.identities(ctx)
 	if err != nil {
 		return nil, errors.Join(unknown, fmt.Errorf("every note stays: %w", err))
 	}
-	c.clock = told
+	c.told = told
 	for _, n := range notes {
 		c.printf("%s", n)
-		switch n.store = present.StoreOf(n.sign, n.notedAt); n.store {
+		switch n.store = told.present.StoreOf(n.sign, n.notedAt); n.store {
 		case signkey.Earlier:
 			c.printf("%s: counts for nothing, since its store has another identity now", n.key)
 		case signkey.Unsettled:
@@ -390,8 +406,9 @@ func (c *check) withoutNote(ctx context.Context, s *side) error {
 // settle lets the servers of s lead each noted store in turn, and ends the notes that they prove. The
 // command's entry goes before the notes do, so that an interruption between the two leaves a note, for
 // which the next run asks the servers again. The servers found wrong are named only after the last turn on
-// s, since an entry keeps its server from the lead of every store there.
-func (c *check) settle(ctx, turns context.Context, s *side, notes []note) error {
+// s, since an entry keeps its server from the lead of every store there. isKnown says whether the command
+// knows every note of the hub.
+func (c *check) settle(ctx, turns context.Context, s *side, notes []note, isKnown bool) error {
 	if err := s.record.begin(turns, ownEntryAt(c.now(), c.freezeEnds)); err != nil {
 		return fmt.Errorf("every note of these servers stays, and no lead moved: %w", err)
 	}
@@ -404,13 +421,16 @@ func (c *check) settle(ctx, turns context.Context, s *side, notes []note) error 
 		if err := c.turns(turns, s, stream, of); err != nil {
 			unsettled = errors.Join(unsettled, err)
 		}
-		if turns.Err() != nil {
+		if ended := turns.Err(); ended != nil {
+			if !errors.Is(unsettled, ended) {
+				unsettled = errors.Join(unsettled, ended)
+			}
 			return fmt.Errorf("the run ended before its last turn: every note of these servers stays, so run the command again: %w", s.record.left(unsettled))
 		}
 	}
-	wrong, unnamed := wrongServers(notes, s.servers, c.now())
+	wrong, unnamed := wrongServers(notes, isKnown, s.servers, c.now())
 	if unsettled == nil && len(unnamed) != 0 {
-		unsettled = fmt.Errorf("a wrong message showed at %s, and no server is known to be better, or it alone has another noted message", strings.Join(unnamed, ", "))
+		unsettled = fmt.Errorf("a wrong message showed at %s, and no server is known to be better, or it alone can have another noted message", strings.Join(unnamed, ", "))
 	}
 	last, err := s.record.end(ctx, func(topology.LackingEntry) bool { return unsettled == nil }, wrong)
 	if err != nil {
@@ -426,12 +446,12 @@ func (c *check) settle(ctx, turns context.Context, s *side, notes []note) error 
 func (c *check) ended(ctx context.Context, s *side, notes []note, last entries, may bool) error {
 	var stay error
 	shown := fmt.Sprintf("all %d servers show", len(s.servers))
-	if s.needs == 1 {
+	if s.alone {
 		shown = s.servers[0] + " shows"
 	}
 	lacking, _ := last.against(s)
 	for _, n := range notes {
-		reason := n.stays(s.needs, s.servers, lacking)
+		reason := n.stays(s.needs(), s.servers, lacking)
 		switch {
 		case reason == "" && !may:
 			reason = "another line says what kept the run from its end, so run the command again"
@@ -500,7 +520,7 @@ func (c *check) ask(ctx context.Context, s *side, stream, server string, n note)
 	if err != nil {
 		return signkey.Unknown, err
 	}
-	shown.At = c.clock.now()
+	shown.At = c.told.clock.now()
 	return signkey.Judge(n.store, n.sign, shown), nil
 }
 

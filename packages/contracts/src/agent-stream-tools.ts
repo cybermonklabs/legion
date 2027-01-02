@@ -311,6 +311,14 @@ export function readAgentStreamToolEnd(value: unknown): AgentStreamToolEnd | und
   return value === "completed" || value === "failed" || value === "incomplete" ? value : undefined;
 }
 
+export type AgentStreamToolResultStatus = AgentStreamToolEnd | "in_progress";
+
+export function readAgentStreamToolResultStatus(
+  value: unknown
+): AgentStreamToolResultStatus | undefined {
+  return value === "in_progress" ? value : readAgentStreamToolEnd(value);
+}
+
 export function readAgentStreamToolTime(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
