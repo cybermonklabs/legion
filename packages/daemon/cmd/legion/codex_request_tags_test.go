@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,10 +28,10 @@ const codexFixtureTagsCommand = `printf 'legion-issue:%s,%s' "$LEGION_ISSUE" "$(
 // TestNativeCodexSendsTheLaunchsGatewayTags runs the native Codex worker against a stand-in gateway
 // and reads the x-litellm-tags header of each Responses request. With the operator's
 // LEGION_CODEX_TAGS_COMMAND, a fresh launch and its resume send what the command prints. With none, a
-// launch of issue A and a launch of issue B each send legion-project and legion-issue of their own
-// LEGION_ISSUE, not a LEGION_CODEX_TAGS that the launch's environment brings, and a launch whose
-// LEGION_ISSUE is not one issue key sends none. A command that fails or prints a control character
-// stops the launch before it reaches the gateway.
+// launch of issue A and a launch of issue B, fresh and resumed, each send legion-project and
+// legion-issue of their own LEGION_ISSUE, not a LEGION_CODEX_TAGS that the launch's environment
+// brings, and a launch whose LEGION_ISSUE is not one issue key sends none. A command that fails or
+// prints a control character stops the launch before it reaches the gateway.
 func TestNativeCodexSendsTheLaunchsGatewayTags(t *testing.T) {
 	t.Parallel()
 	binary, bun := codexFixturePrograms(t)
@@ -113,6 +114,25 @@ func TestNativeCodexSendsTheLaunchsGatewayTags(t *testing.T) {
 		}
 		return got
 	}
+	resumeOf := func(t *testing.T, f launchFixture, fresh runtime.SpawnSpec) runtime.SpawnSpec {
+		t.Helper()
+		claim, err := os.OpenFile(filepath.Join(f.claims, ".native-launch.lock"), os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer claim.Close()
+		t.Logf("ended after the stop, as the worker shim does, with the launch lock open: %s", signalProcessesWithFileOpen(t, claim, syscall.SIGKILL))
+		awaitNativeClaimUnlock(t, ctx, claim)
+		home, err := runtime.CodexHome(f.claims, fresh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		thread := readNativeBridgeMarker(t, filepath.Join(home, fmt.Sprintf("thread-%d.json", fresh.Generation)))
+		resumed := fresh
+		resumed.Generation++
+		resumed.ResumeSessionID, resumed.ResumeSessionFile = thread["threadId"], thread["transcriptPath"]
+		return resumed
+	}
 	repository := ghrepo.MustParse("acme/widgets")
 	tagged := runtime.CodexTagsCommandVariable + "=" + codexFixtureTagsCommand
 	want := []string{"legion-issue:INFRA-4045,legion-repository:acme/widgets"}
@@ -126,17 +146,7 @@ func TestNativeCodexSendsTheLaunchsGatewayTags(t *testing.T) {
 				t.Errorf("a fresh launch sent x-litellm-tags %q, want %q", got, want)
 			}
 		}
-		claim, err := os.OpenFile(filepath.Join(f.claims, ".native-launch.lock"), os.O_RDWR, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer claim.Close()
-		t.Logf("ended after the stop, as the worker shim does, with the launch lock open: %s", signalProcessesWithFileOpen(t, claim, syscall.SIGKILL))
-		awaitNativeClaimUnlock(t, ctx, claim)
-		thread := readNativeBridgeMarker(t, filepath.Join(f.claims, "1", "thread-1.json"))
-		resumed := runtime.SpawnSpec{Generation: 2, Issue: "INFRA-4045", Repository: repository,
-			ResumeSessionID: thread["threadId"], ResumeSessionFile: thread["transcriptPath"]}
-		for _, got := range turn(t, "resume", f, worker(t, ctx, f, resumed, tagged)) {
+		for _, got := range turn(t, "resume", f, worker(t, ctx, f, resumeOf(t, f, fresh), tagged)) {
 			if !slices.Equal(got, want) {
 				t.Errorf("a resumed launch sent x-litellm-tags %q, want %q", got, want)
 			}
@@ -153,10 +163,16 @@ func TestNativeCodexSendsTheLaunchsGatewayTags(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := fixtureFor(t, "codex-"+tc.name)
-			spec := runtime.SpawnSpec{Generation: 3, CodexFreshGeneration: 3, Issue: tc.issue, Repository: repository}
-			for _, got := range turn(t, tc.name, f, worker(t, ctx, f, spec, runtime.CodexTagsVariable+"=legion-project:FORGED")) {
+			fresh := runtime.SpawnSpec{Generation: 3, CodexFreshGeneration: 3, Issue: tc.issue, Repository: repository}
+			forged := runtime.CodexTagsVariable + "=legion-project:FORGED"
+			for _, got := range turn(t, tc.name, f, worker(t, ctx, f, fresh, forged)) {
 				if !slices.Equal(got, tc.want) {
-					t.Errorf("a launch of %q with no tag command sent x-litellm-tags %q, want %q", tc.issue, got, tc.want)
+					t.Errorf("a fresh launch of %q with no tag command sent x-litellm-tags %q, want %q", tc.issue, got, tc.want)
+				}
+			}
+			for _, got := range turn(t, tc.name+"-resumed", f, worker(t, ctx, f, resumeOf(t, f, fresh), forged)) {
+				if !slices.Equal(got, tc.want) {
+					t.Errorf("a resumed launch of %q with no tag command sent x-litellm-tags %q, want %q", tc.issue, got, tc.want)
 				}
 			}
 		})
