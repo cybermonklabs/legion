@@ -43,6 +43,7 @@ func TestStoredLinkWordsReadWhatTheRunsOwnerMaySeeAndNoMore(t *testing.T) {
 	hidden, shown := seed(apitest.PrivateTestProject, "vault"), seed(apitest.BrokerTestProject, "door")
 	status := "dispatch://" + shown.issue + "/comment/" + testserver.StoreLegacyStatusComment(t, rig, shown.issue,
 		"Dispatch's parent status rule (R24): "+hidden.issue+", in work, is under this issue, so Dispatch moved it from `todo` to `in_progress`.")
+	statusMessage := strings.Replace(status, "/comment/", "/message/", 1)
 	apitest.RequireTaken(t, "read the private issue as a person off its project",
 		apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+hidden.issue, nil, apitest.UnlistedPerson), http.StatusNotFound)
 
@@ -50,6 +51,7 @@ func TestStoredLinkWordsReadWhatTheRunsOwnerMaySeeAndNoMore(t *testing.T) {
 	beside := func(words, short, href string) string { return words + " ([" + short + "](" + href + "))" }
 	cases := []struct{ name, sent, want string }{
 		{"the private issue a status comment names", link(hidden.issue, status), beside(hidden.issue, shown.issue+" comment", status)},
+		{"the private issue a status comment names, by its message address", link(hidden.issue, statusMessage), beside(hidden.issue, shown.issue+" message", statusMessage)},
 		{"the words the status comment shows its reader", link("Dispatch changed this issue", status), link("Dispatch changed this issue", status)},
 		{"a private issue's title", link("Rotate the vault credentials", "dispatch://"+hidden.issue),
 			beside("Rotate the vault credentials", hidden.issue, "dispatch://"+hidden.issue)},

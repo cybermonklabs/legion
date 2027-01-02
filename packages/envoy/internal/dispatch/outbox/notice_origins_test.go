@@ -19,12 +19,12 @@ import (
 const originQuestion = "HiddenSessionClause"
 
 type originQuestions struct {
-	statementTracer
+	storetest.StatementArgsRecorder
 	fail bool
 }
 
 func (q *originQuestions) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	ctx = q.statementTracer.TraceQueryStart(ctx, conn, data)
+	ctx = q.StatementArgsRecorder.TraceQueryStart(ctx, conn, data)
 	if !q.fail || !strings.Contains(data.SQL, originQuestion) {
 		return ctx
 	}
@@ -140,7 +140,7 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 			if batch.published != len(written) {
 				t.Errorf("the batch published %d events, want %d", batch.published, len(written))
 			}
-			if asked := len(questions.matching(originQuestion)); asked != test.questions {
+			if asked := len(questions.Matching(originQuestion)); asked != test.questions {
 				t.Errorf("the batch asked %d times which agents work in a private project, want %d", asked, test.questions)
 			}
 

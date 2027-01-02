@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -158,15 +159,16 @@ func (cut EventCut) apply(viewer model.Viewer, seesEveryProject func() bool, nam
 	return nil
 }
 
-// gaveReason is the session that said in the event of a direct message why its delivery failed. It need not be the one that the
+// gaveReason is the session that said in the event of a direct post why its delivery failed. It need not be the one that the
 // delivery names: another agent that took its place reports for it. The event of an attempt that a retry replaced names the one that
 // tried again, but its reason is Dispatch's own.
 func (cut EventCut) gaveReason() (session string) {
-	if cut.event.Type != model.MessageDeliveryEvent.Type() || cut.event.IssueKey != nil || cut.event.Actor.Kind != "session" {
+	delivery := cut.event.Type == model.MessageDeliveryEvent.Type() || cut.event.Type == model.CommentDeliveryEvent.Type()
+	if !delivery || !DirectConversationEvent(*cut.event) || cut.event.Actor.Kind != "session" {
 		return ""
 	}
 	switch cut.text("error") {
-	case "", UntriedReplacedText, PossiblySentReplacedText:
+	case "", UntriedReplacedText, PossiblySentReplacedText, SupersededText("post", true), SupersededText("post", false):
 		return ""
 	}
 	return cut.event.Actor.ID
@@ -218,7 +220,11 @@ func (cut EventCut) answered() (message string, repeated bool) {
 	}
 	_, body := cut.payload["reply_body"]
 	block := cut.payload["reply_block"]
-	return cut.text("in_reply_to"), body || block != nil && string(block) != "null"
+	answered := cut.text("in_reply_to")
+	if strings.HasPrefix(cut.event.Type, "comment.") {
+		answered = cmp.Or(cut.text("answers"), cut.text("reply_to"))
+	}
+	return answered, body || block != nil && string(block) != "null"
 }
 
 func (cut EventCut) hideAnswered(readable map[string]bool) bool {
@@ -277,7 +283,7 @@ func (s *Server) readableAnsweredMessages(ctx context.Context, q Queryer, viewer
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	readable, err := s.readableIDs(ctx, q, `select m.id::text from messages m where m.id = any($1::uuid[]) and `+access.MessageClause("m", "$2"),
+	readable, err := s.readableIDs(ctx, q, `select c.id::text from comments c where c.id = any($1::uuid[]) and `+access.PostClause("c", "$2"),
 		ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read the messages that the events answer: %w", err)

@@ -24,6 +24,31 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+type IntentRig struct {
+	*ReadAsBeforeRig
+	Served   *api.ServerForTest
+	Listened *apitest.ListenerLog
+}
+
+func NewIntentRig(t *testing.T, project string, listener *apitest.ReadAsBeforeListener, fake *clocktest.Fake, options TestServerOptions) *IntentRig {
+	t.Helper()
+	listened := apitest.NewListenerLog(t, listener.Url)
+	options.EnvoyURL = listened.Url
+	if fake == nil {
+		options.EnvoyTimeout = apitest.PastAnyRun
+	} else {
+		listener.Calls.On(fake)
+		options.Clock = fake
+	}
+	handler, database, _, served := NewRegisteredTestServer(t, options)
+	issue := apitest.CreateInteractionIssue(t, handler, project, "Deliveries read as before", "before")
+	return &IntentRig{
+		ReadAsBeforeRig: &ReadAsBeforeRig{Handler: handler, Database: database, Served: served, Listener: listener, Clock: fake, Issue: issue.Key},
+		Served:          served,
+		Listened:        listened,
+	}
+}
+
 func RelayOf(deps core.Deps) model.RelayFunc {
 	return api.ServerBackgroundForTest(DirectServer(deps)).RelayIntent
 }
@@ -44,33 +69,34 @@ func runRelayBesideThrough(t *testing.T, served *api.ServerForTest, publisher ou
 // notice hub of its own.
 func RunRelayBesideUntil(t *testing.T, served *api.ServerForTest, publisher outbox.Publisher, atEnd func(func())) {
 	t.Helper()
-	notices := apitest.NewNoticeHub(api.ServerDepsForTest(served).Store)
-	wake := notices.Hub.Wake(events.EventsChannel)
+	runOutboxOnItsOwnWake(t, relayBesideDeps(served, publisher), atEnd)
+}
+
+func runOutboxOnItsOwnWake(t *testing.T, deps outbox.Deps, atEnd func(func())) {
+	t.Helper()
+	notices := apitest.NewNoticeHub(deps.Store)
+	deps.Events = notices.Hub.Wake(events.EventsChannel)
 	notices.RunUntil(t, atEnd)
-	runRelayOnWake(served, publisher, wake, atEnd)
+	apitest.RunOutboxUntil(deps, atEnd)
 }
 
 func runRelayOnWake(served *api.ServerForTest, publisher outbox.Publisher, wake <-chan struct{}, atEnd func(func())) {
-	deps := outbox.Deps{
+	deps := relayBesideDeps(served, publisher)
+	deps.Events = wake
+	apitest.RunOutboxUntil(deps, atEnd)
+}
+
+func relayBesideDeps(served *api.ServerForTest, publisher outbox.Publisher) outbox.Deps {
+	return outbox.Deps{
 		Store: api.ServerDepsForTest(served).Store, Publisher: publisher,
 		Broker:     api.ServerDepsForTest(served).Events,
 		Listen:     api.ServerDepsForTest(served).Store.Pool.Listener,
-		Events:     wake,
 		RoleClaims: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{},
 		Intents:          api.ServerBackgroundForTest(served).RelayIntent,
+		Undelivered:      api.ServerBackgroundForTest(served).Undelivered,
 		OwnSubjectEvents: api.ServerBackgroundForTest(served).OwnSubjectEvents,
 		SessionCopyForm:  api.ServerDepsForTest(served).SessionCopyForm,
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		outbox.New(deps).Run(ctx)
-	}()
-	atEnd(func() {
-		cancel()
-		<-stopped
-	})
 }
 
 func RelaySeededIntents(t *testing.T, served *api.ServerForTest, database *store.Store, posts ...string) {
@@ -139,6 +165,19 @@ func AwaitIntentsSettled(t *testing.T, database *store.Store, posts ...string) [
 	})
 }
 
+func AwaitIntentOfMessage(t *testing.T, database *store.Store, body string) (string, []model.DeliveryIntent) {
+	t.Helper()
+	intents := testwait.Until(t, fmt.Sprintf("the message %q to commit its delivery intent", body), func() ([]model.DeliveryIntent, bool) {
+		intents, err := ReadDeliveryIntents(context.Background(), database.Pool,
+			`post_id in (select id from comments where body = $1)`, body)
+		if err != nil {
+			t.Fatalf("read the delivery intents of the message %q: %v (delivery_intents is the table of dispatch://INFRA-7343's W2, and the writers commit their intents in it from its W3)", body, err)
+		}
+		return intents, len(intents) > 0
+	})
+	return intents[0].PostID, intents
+}
+
 func AwaitAttemptSettled(t *testing.T, database *store.Store, post, target string, attempt int) string {
 	t.Helper()
 	return awaitAttemptSettledStepping(t, database, post, target, attempt, nil)
@@ -168,7 +207,7 @@ func awaitAttemptSettledStepping(
 			`, post, target, attempt).Scan(&state)
 		} else {
 			err = database.Pool.QueryRow(context.Background(), `
-				select state from message_deliveries where message_id = $1 and attempt = $2
+				select state from comment_deliveries where comment_id = $1 and attempt = $2
 			`, post, attempt).Scan(&state)
 		}
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
