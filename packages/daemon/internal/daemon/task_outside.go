@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -42,8 +43,8 @@ func outsideTaskSlot(source dispatch.WorkflowSnapshot, key string) (dispatch.Wor
 	return dispatch.WorkflowTaskSlot{}, dispatch.WorkflowTask{}, false
 }
 
-func outsideTaskRepository(source dispatch.WorkflowSnapshot, task dispatch.WorkflowTask) (ghrepo.Repository, error) {
-	name := task.Repository
+func outsideTaskRepository(source dispatch.WorkflowSnapshot, task dispatch.WorkflowTask, resolved string) (ghrepo.Repository, error) {
+	name := cmp.Or(resolved, task.Repository)
 	if name == "" && source.Repository != nil {
 		name = *source.Repository
 	}
@@ -91,7 +92,7 @@ func (q *taskIssueQueue) takeOutsideTask(ctx context.Context, teamIssue, teamRun
 	if !slot.Ready || legacyProductionTask(key) {
 		return dispatch.TaskGrant{}, store.ErrTaskCustodyChanged
 	}
-	repo, err := outsideTaskRepository(source, task)
+	repo, err := outsideTaskRepository(source, task, slot.TakeRepository)
 	if err != nil {
 		return dispatch.TaskGrant{}, err
 	}

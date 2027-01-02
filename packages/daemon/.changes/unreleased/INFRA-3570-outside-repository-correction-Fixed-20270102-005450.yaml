@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An outside team taking a review after an issue's repository is corrected checks access and tools in the repository that holds the pull request it will review.
+time: 2027-01-02T00:54:50Z
+custom:
+  Issue: INFRA-3570

@@ -50,7 +50,7 @@ func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, 
 	if err != nil {
 		return authority, err
 	}
-	repository := workflow.TaskSourceRepository(task)
+	repository := workflow.TaskTakeRepository(task)
 	if input.Capability == nil || input.Capability.Role != task.Role || repository == "" || !strings.EqualFold(repository, input.Capability.Repository) {
 		return authority, core.Errorf(apicode.RunReportForbidden, "the taking daemon must confirm access and tools for the source task's repository and role")
 	}

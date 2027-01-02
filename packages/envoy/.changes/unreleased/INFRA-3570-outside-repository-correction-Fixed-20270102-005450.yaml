@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  After an issue's repository is corrected, an outside team can take its original task again once the old launch has ended. Dispatch keeps the old launch and accepted results. A review of an already reported pull request stays with that pull request and its revision.
+time: 2027-01-02T00:54:50Z
+custom:
+  Issue: INFRA-3570
