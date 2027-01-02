@@ -101,6 +101,7 @@ var RoutePostV1IssuesKeyResults = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).recordCheckResult(arg0, arg1)
 	},
+	LastStep:   defectToldNow,
 	Successor:  core.SuccessorIs(http.MethodPost, "/issues/{key}/results"),
 	WriteClass: routing.ScopeProject,
 	Shape: core.RouteShape{

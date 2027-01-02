@@ -64,6 +64,7 @@ type serverTestHooks struct {
 	AfterDeliveryCommit  func(ctx context.Context, write DeliveryWrite)                  `json:"-" dispatch:"private"`
 
 	AfterControllerAdmitted func(ctx context.Context) `json:"-" dispatch:"private"`
+	BeforeDefectNotice      func()                    `json:"-" dispatch:"private"`
 	RepeatFoundInFlight     func()                    `json:"-" dispatch:"private"`
 	KeptSuccessWithheld     func(*http.Request)       `json:"-" dispatch:"private"`
 	DecodedWriteStepped     func()                    `json:"-" dispatch:"private"`
@@ -101,6 +102,12 @@ func (h *serverTestHooks) AfterDeliveryCommitForAPI(ctx context.Context, write D
 func (h *serverTestHooks) RunAfterControllerAdmitted(ctx context.Context) {
 	if h.AfterControllerAdmitted != nil {
 		h.AfterControllerAdmitted(ctx)
+	}
+}
+
+func (h *serverTestHooks) RunBeforeDefectNotice() {
+	if h.BeforeDefectNotice != nil {
+		h.BeforeDefectNotice()
 	}
 }
 

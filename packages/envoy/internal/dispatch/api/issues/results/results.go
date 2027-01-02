@@ -2,6 +2,7 @@ package results
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -140,10 +141,11 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 			Result:     written.result,
 			RoleNotice: noResultRoleReason(request.issueKey, written.role, written.result.Session),
 		}
+		handed := core.WriteAnswer{Status: http.StatusCreated, Body: answer, Events: []model.Event{written.event}}
 		if failedAfterMerge(written) {
-			conversationkit.PartialWriteRecipients(r.Context())
+			handed.Later = []string{core.LaterEvents}
 		}
-		return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusCreated, Body: answer, Events: []model.Event{written.event}})
+		return core.HandOver(w, r, tx, handed)
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -160,11 +162,48 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	}
 	s.PublishAt(r.Context(), written.committedAt, written.event)
 	if failedAfterMerge(written) {
-		beside := events.WithCommittedObserver(r.Context(), func(int64) {})
-		issuekit.Of(s.Server).SettleCheckDefectsOf(beside, request.check.IssueKey)
+		s.Hooks.RunBeforeDefectNotice()
+		notices, err := s.tellOfDefect(r.Context(), written.result)
+		if err != nil {
+			conversationkit.PartialWriteRecipients(r.Context())
+			s.Log().Warn("dispatch: read the notice of a check that failed after the merge", "result", written.result.ID, "error", err)
+		}
+		for _, notice := range notices {
+			events.ObserveCommittedID(r.Context(), notice.ID)
+		}
 	}
 	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
 	routing.WriteJSON(w, http.StatusCreated, answer)
+}
+
+func (s *Server) tellOfDefect(ctx context.Context, result displaymodel.CheckResult) ([]model.Event, error) {
+	issuekit.Of(s.Server).SettleCheckDefectsOf(ctx, result.CheckIssueKey)
+	var notice model.Event
+	err := s.Deps.Store.Pool.QueryRow(ctx, `
+		select event_id from delivery_intents where dedupe_id = $1 and event_id is not null order by created_at, id limit 1
+	`, core.CheckDefectNoticeKeyPrefix+result.ID).Scan(&notice.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return []model.Event{notice}, err
+}
+
+func defectToldNow(s *core.Server, r *http.Request, stored []byte) (*core.WriteAnswer, error) {
+	var recorded checkResultRecorded
+	if err := json.Unmarshal(stored, &recorded); err != nil {
+		return nil, fmt.Errorf("read the kept answer of a result: %w", err)
+	}
+	members, err := core.BodyMembers(stored)
+	if err != nil {
+		return nil, err
+	}
+	notices, err := (&Server{Server: s}).tellOfDefect(r.Context(), recorded.Result)
+	if err != nil {
+		return nil, fmt.Errorf("read the notice of a check that failed after the merge: %w", err)
+	}
+	return &core.WriteAnswer{
+		Status: http.StatusCreated, Body: json.RawMessage(core.WithoutMembers(stored, members, []string{"write_recipients"})), Events: notices,
+	}, nil
 }
 
 // RunsTaskWorkflow says whether issue's work runs as tasks, whose pull requests Dispatch learns
