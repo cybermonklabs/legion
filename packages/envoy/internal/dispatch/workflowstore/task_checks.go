@@ -198,7 +198,11 @@ func (w *TaskWorkflow) protectedTestPassStands(a *TaskAttempt) bool {
 		// is pending. Only a previously settled pass on that delivery can stand.
 		return set != nil && w.checkFacts(set).scopePending && w.protectedTestChecksStand(basis, pull, set)
 	}
-	return set == nil && saved.Finalization != "" && basis.CheckRepository == saved.checkRepository() &&
+	facts := w.checkFacts(set)
+	if facts.pullChecks.IncludesPull(facts.pullRequests, basis.Delivery.Repository, basis.Delivery.Number) {
+		return false
+	}
+	return saved.Finalization != "" && basis.CheckRepository == saved.checkRepository() &&
 		basis.Delivery == saved.Delivery && basis.Serial == saved.Serial &&
 		basis.Agent == saved.Agent && basis.Session == saved.Session && slices.Equal(basis.Inputs, saved.Inputs)
 }
@@ -232,17 +236,16 @@ func (w *TaskWorkflow) protectedTestChecksStand(basis protectedTestEvidence, pul
 	return !waiting && !failed
 }
 
-// RetainProtectedTestEvidence keeps a standing test only when settlement removes
-// the exact check set of a protected delivery. A newly published set supersedes
-// that evidence, even if it names the same head.
-func (w *TaskWorkflow) RetainProtectedTestEvidence(ctx context.Context, tx pgx.Tx, keepsSet func(repo, head string) bool) error {
+// RetainProtectedTestEvidence keeps a standing test when settlement removes its protected pull's
+// check scope. A new publication for that pull supersedes it.
+func (w *TaskWorkflow) RetainProtectedTestEvidence(ctx context.Context, tx pgx.Tx, keepsPull func(repo, head, pullRepo string, number int) bool) error {
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		if !w.TaskForAttempt(a).Testing() || a.Report == nil {
 			continue
 		}
 		if saved := w.byAttempt[a.ID].protectedTestEvidence; saved != nil {
-			if keepsSet(saved.checkRepository(), saved.Delivery.Head) {
+			if keepsPull(saved.checkRepository(), saved.Delivery.Head, saved.Delivery.Repository, saved.Delivery.Number) {
 				if _, err := tx.Exec(ctx, `update workflow_run_reports set protected_test_evidence = null
 					where issue_key = $1 and id = $2`, w.Issue, a.Report.ID); err != nil {
 					return err
@@ -254,7 +257,7 @@ func (w *TaskWorkflow) RetainProtectedTestEvidence(ctx context.Context, tx pgx.T
 			continue
 		}
 		basis, pull, delivered := w.protectedTestBasis(a)
-		if pull == nil || keepsSet(basis.CheckRepository, basis.Delivery.Head) {
+		if pull == nil || keepsPull(basis.CheckRepository, basis.Delivery.Head, basis.Delivery.Repository, basis.Delivery.Number) {
 			continue
 		}
 		set := w.checkSet(basis.CheckRepository, basis.Delivery.Head)

@@ -104,6 +104,7 @@ go_test(
         "origin_test.go",
         "origin_tips_test.go",
         "packrefs_programs_linux_test.go",
+        "pod_task_checkout_test.go",
         "podgit_test.go",
         "processgroup_test.go",
         "realtools_test.go",

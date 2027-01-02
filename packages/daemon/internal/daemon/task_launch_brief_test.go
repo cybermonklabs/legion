@@ -335,7 +335,12 @@ func TestTaskLaunchBriefNamesTheBranchOfTheTasksId(t *testing.T) {
 
 func TestTaskLaunchDeliversTheImmediatelyPrecedingReview(t *testing.T) {
 	t.Parallel()
-	const input = `{
+	checkPrecedingReviewBrief(t, "")
+}
+
+func checkPrecedingReviewBrief(t *testing.T, workDefinition string) {
+	t.Helper()
+	input := `{
 		"issue":"LEGION-209", "project":"LEGION", "open":true,
 		"plan":{"version":2,"tasks":[
 			{"id":"audit","block_id":"LEGION-209/plan-md#audit@1","role":"tester","text":"A different role's instructions.","role_prompt":"A different role's prompt."}
@@ -349,7 +354,7 @@ func TestTaskLaunchDeliversTheImmediatelyPrecedingReview(t *testing.T) {
 			 "report":{"id":"previous-receipt","run":"review-previous","commit":"1111111111111111111111111111111111111111","summary":"Review requested an edge case."}},
 			{"id":"review-older","task":"audit","task_key":"LEGION-209/plan-md#audit@1","definition":{"role":"reviewer"},
 			 "report":{"id":"older-receipt","run":"review-older","commit":"2222222222222222222222222222222222222222","summary":"This is the older review."}},
-			{"id":"review-work-new","task":"work","task_key":"default/work",
+			{"id":"review-work-new","task":"work","task_key":"default/work",` + workDefinition + `
 			 "report":{"id":"new-work-receipt","run":"review-work-new","launch":2,"commit":"4444444444444444444444444444444444444444","summary":"Implementation ready for another review."}},
 			{"id":"review-other","task":"other","task_key":"default/other","definition":{"role":"reviewer"},
 			 "report":{"id":"other-receipt","run":"review-other","commit":"3333333333333333333333333333333333333333","summary":"This is a different task's review."}}

@@ -302,7 +302,7 @@ func (s *taskStart) needsNewProcess() bool {
 }
 
 func (s *taskStart) readPlace(ctx context.Context) error {
-	matches := taskSessionPlacementMatches(s.snapshot, s.tree, s.c, s.held, s.launch, s.attempt, s.binding.Repository)
+	matches := taskSessionPlacementMatches(s.snapshot, s.tree, s.c, s.held, s.launch, s.attempt, s.binding.Repository, s.binding.Revision)
 	if matches && s.podWorktrees && s.c.Locator.Sandbox != nil {
 		live := ""
 		for _, previous := range s.held {
@@ -538,6 +538,7 @@ func (s *taskStart) refusePlacement(ctx context.Context) error {
 	if allowed, err := s.w.taskLaunchAllowed(ctx, s.issue); !allowed || err != nil {
 		return err
 	}
+	s.w.deferTaskLaunch(s.launch, s.snapshot.Revision, "Dispatch has not confirmed it", s.bindingErr)
 	return s.w.noticeTaskPlacementRefused(ctx, s.c.Role, s.launch, s.bindingErr)
 }
 

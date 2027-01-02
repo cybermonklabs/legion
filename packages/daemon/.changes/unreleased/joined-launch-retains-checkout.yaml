@@ -1,0 +1,4 @@
+kind: Fixed
+body: >-
+  A join must belong to a check’s captured inputs. The daemon keeps the selected checkout across a sealed launch or an imported worktree restart, and reuses an existing worktree session only when it has the requested revision. A check waiting for joined inputs retries at the normal launch pace.
+time: 2027-01-02T06:25:45Z

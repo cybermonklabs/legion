@@ -223,9 +223,10 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 	}
 	settled.heads = len(computed.heads)
 	artifact := computed.artifact
-	kept, keptSets := map[checkStateKey]bool{}, map[checkSetKey]bool{}
+	kept := map[checkStateKey]bool{}
+	keptSets := make(map[checkSetKey]headStates, len(computed.heads))
 	for _, head := range computed.heads {
-		keptSets[checkSetKey{head.repo, head.head}] = true
+		keptSets[checkSetKey{head.repo, head.head}] = head
 		for _, state := range head.states {
 			kept[checkStateKey{head.repo, head.head, state.check}] = true
 		}
@@ -254,7 +255,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 		}
 		var goneSets []checkSetKey
 		for set := range sets {
-			if !keptSets[set] {
+			if _, kept := keptSets[set]; !kept {
 				goneSets = append(goneSets, set)
 				delete(sets, set)
 				if taskWorkflow {
@@ -266,13 +267,18 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 	}
 	if taskWorkflow {
 		if tasks.Plan.TaskForm() {
-			if err := tasks.RetainProtectedTestEvidence(ctx, tx, func(repo, head string) bool {
-				return keptSets[checkSetKey{strings.ToLower(repo), head}]
+			if err := tasks.RetainProtectedTestEvidence(ctx, tx, func(repo, head, pullRepo string, number int) bool {
+				candidate := keptSets[checkSetKey{strings.ToLower(repo), head}]
+				scope := workflowstore.PublishedPullChecks{Pulls: candidate.pullChecks}
+				return scope.IncludesPull(candidate.pullRequests, pullRepo, number)
 			}); err != nil {
 				return settled, fmt.Errorf("retain the evidence of a protected test of %s: %w", issue, err)
 			}
 		}
-		if err := dropGone(func(key checkStateKey) bool { return !keptSets[checkSetKey{key.repo, key.head}] }); err != nil {
+		if err := dropGone(func(key checkStateKey) bool {
+			_, kept := keptSets[checkSetKey{key.repo, key.head}]
+			return !kept
+		}); err != nil {
 			return settled, err
 		}
 	}

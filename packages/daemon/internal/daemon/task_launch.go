@@ -1308,6 +1308,11 @@ func taskBindingRoleType(task dispatch.WorkflowTask, roleType string) string {
 }
 
 func taskJoinedRevision(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) string {
+	if len(attempt.Inputs) != 0 && !slices.ContainsFunc(attempt.Inputs, func(input dispatch.WorkflowInput) bool {
+		return input.Attempt == attempt.JoinedInputAttempt
+	}) {
+		return ""
+	}
 	joining, ok := taskAttemptOf(snapshot, attempt.JoinedInputAttempt)
 	if !ok || joining.Report == nil || !preparedCommit(joining.Report.Commit) {
 		return ""
@@ -1385,7 +1390,7 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 	}
 	if len(attempt.Launches) != 0 {
 		prior := attempt.Launches[len(attempt.Launches)-1]
-		if p := prior.Placement; prior.Number < saved.Launch && prior.EndResult != report.CheckoutMismatch && p != nil {
+		if p := prior.Placement; retainTaskPlacement(snapshot.Issue, prior, saved.Launch) {
 			b.Repository, b.Revision, b.PullRequest = p.Repository, p.Revision, p.PullRequest
 			return b, nil
 		}
@@ -1416,6 +1421,9 @@ func attestedTaskRevision(snapshot dispatch.WorkflowSnapshot, check dispatch.Wor
 		return input, true
 	}
 	if revision, covered := report.CoveringInputRevision(check.Inputs, repository, lookup); covered {
+		return revision, nil
+	}
+	if revision, covered := repositoryJoinRevision(check.Inputs, repository, lookup); covered {
 		return revision, nil
 	}
 
@@ -1542,7 +1550,7 @@ func taskSessionPlacement(snapshot dispatch.WorkflowSnapshot, launch store.Saved
 }
 
 func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, tree string, c supervise.Claim, held []store.SavedTaskLaunch,
-	launch store.SavedTaskLaunch, attempt dispatch.WorkflowAttempt, repository string,
+	launch store.SavedTaskLaunch, attempt dispatch.WorkflowAttempt, repository, revision string,
 ) bool {
 	want := taskSessionPlacement(snapshot, launch, attempt)
 	if c.WorkingRepository != nil && !strings.EqualFold(c.WorkingRepository.String(), repository) {
@@ -1565,6 +1573,7 @@ func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, tree string
 				taskSessionOwnsLaunch(c, previous, attempt.TeamRun)
 		}
 		return live != nil && strings.EqualFold(live.Repository, repository) &&
+			(want.Workspace != "worktree" || revision == "" || live.Revision == revision) &&
 			(live.Workspace == want.Workspace && live.PlaceKey == want.PlaceKey ||
 				issueWorkspace(*live, snapshot.Issue, previous.Task) && issueWorkspace(want, snapshot.Issue, attempt.TaskKey))
 	}
