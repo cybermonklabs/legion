@@ -1,3 +1,4 @@
+import { innermostModal, POPUP_IN_MODAL, watchModals } from "@legion/design/ui";
 import { focusManager } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef } from "react";
 
@@ -33,6 +34,11 @@ function tallShare(entry: IntersectionObserverEntry): number | undefined {
   if (!entry.isIntersecting) return undefined;
   const share = readableHeight(entry) / entry.boundingClientRect.height;
   return share < 1 ? DWELL_THRESHOLD * share : undefined;
+}
+
+function behindDialog(element: Element): boolean {
+  const modal = innermostModal();
+  return modal !== null && !modal.contains(element) && element.closest(POPUP_IN_MODAL) === null;
 }
 
 export interface DwellOptions {
@@ -145,6 +151,7 @@ export function useDwell({ enabled, resetKey, shouldDwell, onDwell }: DwellOptio
       if (!active || !visible.has(target) || timers.has(target)) return;
       if (!elements.current.has(target)) return;
       if (!focusManager.isFocused() || latest.current.shouldDwell?.(target) === false) return;
+      if (behindDialog(target)) return;
       const timer = window.setTimeout(() => {
         timers.delete(target);
         if (!active || !visible.has(target) || !elements.current.has(target)) return;
@@ -174,12 +181,18 @@ export function useDwell({ enabled, resetKey, shouldDwell, onDwell }: DwellOptio
       cancel(element);
     };
     attach.current = { start, stop };
-    const stopFocus = focusManager.subscribe((shown) => visible.forEach(shown ? schedule : cancel));
+    const follow = (target: Element) => {
+      if (focusManager.isFocused() && !behindDialog(target)) schedule(target);
+      else cancel(target);
+    };
+    const stopFocus = focusManager.subscribe(() => visible.forEach(follow));
+    const stopModals = watchModals(() => visible.forEach(follow));
     for (const element of elements.current) start(element);
     return () => {
       active = false;
       attach.current = undefined;
       stopFocus();
+      stopModals();
       for (const unwatch of stops.values()) unwatch();
       stops.clear();
       for (const timer of timers.values()) window.clearTimeout(timer);
