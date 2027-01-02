@@ -253,7 +253,9 @@ type runner struct {
 	texts        map[string]written
 	saved        map[string]bool
 	played       part
-	times        Times // what Dater.Times gave, which only the program's updates read
+	unnamed      []acpclient.Update // one message of the saved conversation, until the next update says which one it is
+	sentAt       map[string]string  // what Renamer.SentAt gave, which only the program's updates read
+	times        Times              // what Dater.Times gave, which only the program's updates read
 	items        []*item
 	inserted     map[string]bool
 	commands     map[string]bool
@@ -479,6 +481,7 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.playUnnamed("")
 	r.session, r.conversation, r.reopened = session, opened.ID, true
 	r.addCancelled()
 	r.daemon.Opened(r)

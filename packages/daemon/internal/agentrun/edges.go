@@ -293,6 +293,15 @@ type Settler interface {
 	Settle(ctx context.Context) error
 }
 
+// Renamer is a Program that sends a message again under another ID than the one under which the runner sent it, and
+// that can leave the runner's ID out of the update. SentAt reads the conversation, as the program keeps it on the disk,
+// and gives the runner's IDs of the messages that stand there, each under the cursor that the program names behind the
+// message (legionacp.UpdateCursor). The runner asks no more than once while the program sends a conversation again, and
+// only when such a cursor comes behind a message without the runner's ID.
+type Renamer interface {
+	SentAt(conversation string) (map[string]string, error)
+}
+
 // Dater is a Program that sends its conversation again and leaves out when each message, thought and tool call came.
 // Times reads that in the conversation, as the program keeps it on the disk. The runner asks once in each start, at the
 // first line that the program sends again.
