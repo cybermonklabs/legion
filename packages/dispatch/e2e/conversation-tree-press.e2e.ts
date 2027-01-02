@@ -161,15 +161,39 @@ for (const { height, touch, width } of [
       await page.keyboard.press("Escape");
       await expect(field).toHaveCount(0);
 
-      const wrapped = await textLines(wordsOf(page, long));
-      const [head] = wrapped;
-      if (head === undefined || wrapped.length < 2) throw new Error("the long post does not wrap");
-      await opens(
-        long,
-        { x: head.x + head.width + 2, y: head.y + head.height / 2 },
-        "on the space at the wrap"
-      );
-      if (touch) await opens(plain, { x: right + 4, y: middle }, "a finger's width past the line");
+      const wrappedWords = wordsOf(page, long);
+      await wrappedWords.scrollIntoViewIfNeeded();
+      const wrap = await wrappedWords.evaluate((root) => {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        const range = document.createRange();
+        const boxOf = (node: Node, at: number) => {
+          range.setStart(node, at);
+          range.setEnd(node, at + 1);
+          return range.getBoundingClientRect();
+        };
+        for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+          const text = node.textContent ?? "";
+          for (let at = 1; at + 1 < text.length; at += 1) {
+            if (text[at] !== " " || text[at - 1] === " ") continue;
+            const before = boxOf(node, at - 1);
+            if (boxOf(node, at + 1).top <= before.bottom) continue;
+            return { x: before.right + 2, y: before.top + before.height / 2 };
+          }
+        }
+        return undefined;
+      });
+      if (wrap === undefined) throw new Error("the long post does not wrap at a space");
+      await opens(long, wrap, "on the space at the wrap");
+      if (touch) {
+        await wordsOf(page, plain).scrollIntoViewIfNeeded();
+        const [again] = await textLines(wordsOf(page, plain));
+        if (again === undefined) throw new Error("the plain post draws no line");
+        await opens(
+          plain,
+          { x: again.x + again.width + 4, y: again.y + again.height / 2 },
+          "a finger's width past the line"
+        );
+      }
     });
   });
 }
