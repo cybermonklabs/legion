@@ -20,6 +20,10 @@ const readme = "README.md"
 // Ended maps each route of the folder ended, as "METHOD /api/v2/...", to the line of its file.
 var Ended = mustLoad("ended")
 
+// EndedSessionKeys holds each ended route at which a session owned its own Idempotency-Keys
+// (SessionOwnsKey). A route that shares the keys of an ended one must own them as that one did.
+var EndedSessionKeys = map[string]bool{}
+
 // Going maps each route of the folder going as Ended does.
 var Going = mustLoad("going")
 

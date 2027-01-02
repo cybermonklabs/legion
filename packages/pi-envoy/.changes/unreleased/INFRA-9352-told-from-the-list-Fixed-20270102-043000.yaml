@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  In Oh My Pi, the agent is now told when a person's request in Dispatch to remove a topic ended that topic
+  more than 72 hours after the request. By then the message about it is no longer kept, so the session learns
+  of the request only from Dispatch's list. Before, the topic ended without a word to the agent.
+time: 2027-01-02T04:30:00Z
+custom:
+  Issue: INFRA-9352

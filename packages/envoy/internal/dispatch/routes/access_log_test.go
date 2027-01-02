@@ -2,6 +2,7 @@ package routes
 
 import (
 	"cmp"
+	"context"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -16,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -182,7 +185,12 @@ func TestNoLineHoldsANameThatAnAddressHolds(t *testing.T) {
 		"key": "ACME-1", "session_id": "session-1", "id": id, "room": id, "receipt": id, "run": id,
 		"number": "7", "generation": "7", "place": "7", "attempt": "7", "event_id": "7",
 	}
-	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
+	var declared []api.MountedRoute
+	handler, _ := newTestRouterOn(t, func(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
+		background := app.MountAPI(mux, lifetime, deps)
+		declared = background.DeclaredRoutes
+		return background
+	}, func(options *AppContextOptions) {
 		options.TrustedProxyRanges = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
 	})
 	logged := captureAccessLog(t)
@@ -206,7 +214,7 @@ func TestNoLineHoldsANameThatAnAddressHolds(t *testing.T) {
 		}), held
 	}
 	slugs := 0
-	for _, route := range api.DeclaredRoutes() {
+	for _, route := range declared {
 		served := strings.HasPrefix(route.Pattern, "/api/") || strings.HasPrefix(route.Pattern, "/ws/")
 		if testHook := strings.Contains(route.Pattern, "/_test/"); !served || testHook {
 			continue
