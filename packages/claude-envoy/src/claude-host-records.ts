@@ -82,7 +82,7 @@ export interface ClaudeHostRecords extends HostFileRecords {
   ): Promise<HostWrite>
   findChangedRow(identity: HandledIdentity): Promise<HostRead<RowReference>>
   carried(identity: HandledIdentity): void
-  findHeldRow(identity: HandledIdentity): Promise<HostRead<RowReference>>
+  findHeldRow(identity: HandledIdentity): Promise<HostRead<Pick<ClaudeRecordRow, "text">>>
   findNamedRow(identity: HandledIdentity, uuid: string): Promise<HostRead<RowReference>>
   listEnteredRows(
     waiting: readonly WaitingPost[],
@@ -671,7 +671,7 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
       const found =
         personRow(view.value, held, identity, now())?.row ??
         cardRow(view.value.records, held, identity, now())
-      return found === undefined ? { kind: "absent" } : { kind: "found", value: found.reference }
+      return found === undefined ? { kind: "absent" } : { kind: "found", value: found }
     },
     async listEnteredRows(waiting, noted) {
       const snapshot = await scanner.read()
