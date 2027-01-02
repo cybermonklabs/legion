@@ -116,6 +116,17 @@ async function seedTree(): Promise<Seed> {
     { actor: by, as: "agent" }
   );
   await createMessage(key, { body: "It is.", in_reply_to: message.id }, { login: "bob" });
+  const daemon = {
+    actor: { id: "legion-daemon:CORE", kind: "session" as const },
+    as: "agent" as const,
+  };
+  const moved = await createMessage(key, { body: "The daemon moved the claim." }, daemon);
+  await createMessage(
+    key,
+    { body: "The new session holds it.", in_reply_to: moved.id },
+    { actor: by, as: "agent" }
+  );
+  await createComment(key, { body: "The daemon placed a note." }, daemon);
   const quoted = await createComment(key, {
     anchor: { artifact: plan.id, quote: "The store is a file" },
     body: "Which file?",
@@ -282,6 +293,7 @@ const shot = (page: Page) =>
         )
         .trim();
     const partOf = (element: Element) => {
+      if (element.closest('[data-testid="issue-history"]') !== null) return "view";
       if (element.closest("[data-issue-header]") !== null) return "head";
       if (element.closest("[data-details]") !== null) return "details";
       const aside = element.closest("aside, [data-margin-sheet]");
@@ -320,7 +332,12 @@ const shot = (page: Page) =>
           : "";
       const name = clean(
         control.getAttribute("aria-label") ??
-          (control.innerText || control.getAttribute("placeholder") || control.id)
+          (control.innerText ||
+            control.getAttribute("placeholder") ||
+            ("labels" in control ? [...((control.labels ?? []) as Iterable<HTMLElement>)] : [])
+              .map((label) => label.innerText)
+              .join(" ") ||
+            `a ${control.getAttribute("type") ?? "box"} without a name`)
       );
       found.push(
         `${partOf(control)} | ${control.getAttribute("role") ?? control.tagName.toLowerCase()} | ${name.slice(0, 90)}${held}`
@@ -393,7 +410,7 @@ const PARTS: Record<string, readonly Opened[]> = {
   "new 3": [
     NEW("threads", "Keep the photos too."),
     NEW("thread-open", "They are kept.", "threads/COMMENT"),
-    NEW("activity", "Keep the photos too."),
+    NEW("activity", "The daemon moved the claim."),
   ],
   "old 1": [
     { name: "old-tree", path: TREE, words: "Keep the photos too." },
@@ -431,7 +448,7 @@ const SHELL =
 
 // SLOW(>=2s): one issue, then each page is opened once for each read that it repeats.
 for (const [part, pages] of Object.entries(PARTS))
-  test(`own outside: ${part}, each read refused alone, then with no answer, then answered`, async ({
+  test(`own outside 2: ${part}, each read refused alone, then with no answer, then answered`, async ({
     browser,
   }) => {
     test.setTimeout(3_000_000);
@@ -523,8 +540,15 @@ for (const [part, pages] of Object.entries(PARTS))
                 `READ OUT ${name} | then 500 ${link.state.tries - tries} | less ${JSON.stringify(lessIn(refused, silent))} | more ${JSON.stringify(lessIn(silent, refused))}`
               );
               link.state.failing = undefined;
+              const asked = link.state.asked.length;
               await link.cut();
-              await page.waitForTimeout(6000);
+              let again = false;
+              for (const until = Date.now() + 30_000; !again && Date.now() < until; ) {
+                await page.waitForTimeout(250);
+                again = link.state.asked.slice(asked).includes(failing);
+              }
+              if (!again) console.log(`READ OUT ${name} | not asked again within 30 s`);
+              await page.waitForTimeout(2500);
               const end = await settledShot(page);
               console.log(
                 `READ OUT ${name} | answered | less ${JSON.stringify(lessIn(before, end))} | more ${JSON.stringify(lessIn(end, before))}`

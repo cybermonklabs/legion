@@ -73,7 +73,7 @@ const measure = (control: Locator) =>
       inFrame:
         frame === undefined || (words.left >= frame.left - 1 && words.right <= frame.right + 1),
       inWindow: words.left >= 0 && words.right <= window.innerWidth + 1,
-      lines: new Set(marks.map((rect) => Math.round(rect.top / 6))).size,
+      lines: Math.round((words.bottom - words.top) / 20),
       name: node.getAttribute("aria-label"),
       opacity: Math.round(opacity * 100) / 100,
       overlaps,
@@ -86,10 +86,10 @@ const measure = (control: Locator) =>
   });
 
 for (const which of ["new", "old"] as const)
+  // SLOW(>=2s): one page whose write is held for a moment.
   for (const width of [390, 1440] as const)
-    // SLOW(>=2s): one page whose write is held for a moment.
     for (const had of [0, 2] as const)
-      test(`own badge: priorities on the ${which} page at ${width} px, ${had} there before, while it saves: on one line, inside its frame, over nothing, held and faded once`, async ({
+      test(`own badge 2: priorities on the ${which} page at ${width} px, ${had} there before, while it saves: on one line, inside its frame, over nothing, held and faded once`, async ({
         browser,
       }, info) => {
         test.setTimeout(90_000);
