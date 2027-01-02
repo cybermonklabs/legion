@@ -1,8 +1,8 @@
 import type { DisplayTree } from "@legion/contracts";
 import type { EditorView, holdEditsToBlock as holdEditsInEditor } from "@legion/proof-editor";
 import { isListTabExit } from "@legion/proof-editor/list-tab-exit";
+import { changeTheBoxRange } from "../../lib/readers-place";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
-import { changeTheBoxRange } from "../doc/readers-place";
 import { refocusWhenSettled } from "../doc/refocus-when-settled";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { importWhenOnline } from "../shell/DeploymentResilience";

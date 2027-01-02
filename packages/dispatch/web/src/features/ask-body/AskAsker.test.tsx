@@ -9,8 +9,8 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type { Ask, AskRead } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { subscriber } from "../inbox/ask-recipients-fixture";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { AskAsker } from "./AskAsker";
 
 const WATCHER = "b0b0b0b0b0b0b0b0";

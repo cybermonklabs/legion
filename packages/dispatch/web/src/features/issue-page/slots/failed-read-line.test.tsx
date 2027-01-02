@@ -4,8 +4,8 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
-import { KeymapProvider } from "../../shell/KeymapProvider";
-import { focusPageMain } from "../../shell/roving";
+import { KeymapProvider } from "../../../components/KeymapProvider";
+import { focusPageMain } from "../../../lib/roving";
 import { presetPath } from "../issue-address";
 import { framesByHand } from "../outline-fixtures";
 import { CONTROL_LABELS } from "../page-words";

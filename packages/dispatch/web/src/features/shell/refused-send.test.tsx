@@ -25,13 +25,13 @@ import {
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { AgentStateRow, Ask } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { type PreparedSend, useComposerSend } from "../conversation/useComposerSend";
 import { AskCard } from "../inbox/AskCard";
 import { answeredAsk, installAskCardApiMocks, openAsk, thread } from "../inbox/ask-card-fixture";
 import { comment } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "./KeymapProvider";
 import { DOCUMENT_PLACE, holdKeysOfALostText } from "./typing-hold";
 
 beforeAll(async () => {

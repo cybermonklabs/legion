@@ -2,14 +2,14 @@ import { type FocusEvent, type RefObject, useEffect, useLayoutEffect, useRef } f
 
 import { focusLost, ownStopOf } from "../../components/focus-place";
 import { abortOnReaderAct } from "../../components/reader-acts";
-import { ENTRY_CONTROLS } from "../shell/roving";
 import {
   holdWhereItStands,
   putTheBoxAt,
   watchSizesAround,
   whatScrolls,
   whereTheReaderIs,
-} from "./readers-place";
+} from "../../lib/readers-place";
+import { ENTRY_CONTROLS } from "../../lib/roving";
 
 interface PagePlace {
   readonly box: HTMLElement | null;

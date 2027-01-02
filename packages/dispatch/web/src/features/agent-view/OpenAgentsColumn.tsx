@@ -18,6 +18,8 @@ import { Link } from "react-router-dom";
 
 import { userAgentStateQuery } from "../../api/queries";
 import { refusedFor } from "../../components/held-press";
+import { DIALOG_SCOPE, type KeyBinding, useKeymap } from "../../hooks/keymap";
+import { useDialog } from "../../hooks/useDialog";
 import { isPlainClick, opensInThisTab } from "../../lib/plain-click";
 import { remPixels } from "../../lib/rem-pixels";
 import {
@@ -37,8 +39,6 @@ import {
 } from "../../theme/shell-classes";
 import { unreadRepliesLabel } from "../agents/unread";
 import { AgentName, useAgentText } from "../refs/AgentName";
-import { DIALOG_SCOPE, type KeyBinding, useKeymap } from "../shell/keymap";
-import { useDialog } from "../shell/useDialog";
 import { type AgentWorkspace, otherPane, PANE_LABELS } from "./agent-workspace";
 import { useLiveViewState } from "./live-views";
 import { WorkspaceSeparator } from "./WorkspaceSeparator";

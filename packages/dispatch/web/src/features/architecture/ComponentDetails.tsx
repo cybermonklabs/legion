@@ -11,6 +11,7 @@ import type {
 import { Timestamp } from "../../components/list/age";
 import { StatusPill } from "../../components/list/status";
 import { TruncatedText } from "../../components/TruncatedText";
+import { placeInView } from "../../lib/readers-place";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
@@ -23,7 +24,6 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { classifyIssueQueryParagraph } from "../doc/document-paragraphs";
-import { placeInView } from "../doc/readers-place";
 import { GitHubLink } from "../issue/GitHubLink";
 import { statusText } from "../project/board-model";
 import { MarkdownBody } from "../refs/MarkdownBody";

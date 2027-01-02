@@ -34,9 +34,9 @@ import {
   projectAsksWaitingCountQuery,
 } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";

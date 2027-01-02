@@ -1,11 +1,10 @@
 import { innermostModal } from "@legion/design/ui";
 import { type ReactNode, useRef } from "react";
-
-import { floatLayer } from "../../components/float-layer";
-import { useFloatEdges } from "../../hooks/useColumnEdges";
-import { useFootInset } from "../../hooks/useFootInset";
-import { card, kbdHint, textMutedOnSurface } from "../../theme/shell-classes";
-import { usePendingChord } from "./keymap";
+import { usePendingChord } from "../hooks/keymap";
+import { useFloatEdges } from "../hooks/useColumnEdges";
+import { useFootInset } from "../hooks/useFootInset";
+import { card, kbdHint, textMutedOnSurface } from "../theme/shell-classes";
+import { floatLayer } from "./float-layer";
 
 export function ChordIndicator(): ReactNode {
   const pending = usePendingChord();

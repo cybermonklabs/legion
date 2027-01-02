@@ -4,10 +4,10 @@ import userEvent from "@testing-library/user-event";
 import { useCallback, useRef, useState } from "react";
 
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
-import { MOD_KEY_LABEL, useKeymap } from "../features/shell/keymap";
-import { useDialog } from "../features/shell/useDialog";
+import { MOD_KEY_LABEL, useKeymap } from "../hooks/keymap";
+import { useDialog } from "../hooks/useDialog";
 import { AnchoredPanel } from "./AnchoredPanel";
+import { KeymapProvider } from "./KeymapProvider";
 import { EnclosingPanel } from "./panel-nesting";
 import { usePanelDismiss } from "./usePanelDismiss";
 

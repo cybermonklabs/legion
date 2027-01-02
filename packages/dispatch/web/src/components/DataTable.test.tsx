@@ -14,8 +14,7 @@ import { jump, onFakeClock } from "../__tests__/fake-clock";
 import { openList, optionNames, rows as optionsOf, pickNamed } from "../__tests__/list-picks";
 import { watchScrolls } from "../__tests__/scroll-box";
 import { userOnFakeClock } from "../__tests__/user";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
-import { useKeymapScope } from "../features/shell/keymap";
+import { useKeymapScope } from "../hooks/keymap";
 import { selectedCardBg } from "../theme/classes";
 import type { ControlSize } from "./control-names";
 import {
@@ -27,6 +26,7 @@ import {
   type RowNoun,
   useDataTable,
 } from "./DataTable";
+import { KeymapProvider } from "./KeymapProvider";
 import { HAND_OFF_CONTAINER_ATTRIBUTE, ListGroupRow } from "./list/ListFrame";
 import type { PagerOptions } from "./Pager";
 import { type LayoutColumns, useTableLayout } from "./table-layout";

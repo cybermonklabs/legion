@@ -23,7 +23,7 @@ import {
 } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
-import { ENTRY_CONTROLS } from "../web/src/features/shell/roving";
+import { ENTRY_CONTROLS } from "../web/src/lib/roving";
 import {
   agentRow,
   collaboratorRowNameSelector,

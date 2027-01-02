@@ -11,10 +11,9 @@ import {
   useRef,
   useState,
 } from "react";
-
-import { focusOnDocument } from "../../features/shell/roving";
 import { observeStrip } from "../../hooks/observe-strip";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { focusOnDocument } from "../../lib/roving";
 import { borderDefault, borderTransparent } from "../../theme/shell-classes";
 import { BarAction, type BarActionProps } from "../BarAction";
 import type { ColumnsMenu, ColumnsMenuProps } from "../ColumnsMenu";
