@@ -403,8 +403,8 @@ func TestMergeBotTellsNoReporterThatOnlyANameTiesToThePullRequest(t *testing.T) 
 	requireRepairDeliveries(t, deliveries)
 }
 
-func TestMergeBotTellsAnIssueWithoutALiveLaunch(t *testing.T) {
-	t.Parallel()
+func unreadableFactsCase(t *testing.T) (*delivery.MergeBotTeller, *store.Store, mergebot.StagingLeft) {
+	t.Helper()
 	teller, database, left := newTellerCase(t, mergebot.ModeLand)
 	left.Reason = mergebot.LeftOwnFailure
 	if _, err := database.Pool.Exec(t.Context(), `update merge_bot_stagings set started_mode = 'land'
@@ -420,18 +420,31 @@ func TestMergeBotTellsAnIssueWithoutALiveLaunch(t *testing.T) {
 		update issues i set last_seq = opened.seq from opened where i.key = opened.issue_key`, left.IssueKey); err != nil {
 		t.Fatal(err)
 	}
+	return teller, database, left
+}
+
+const insertLiveLaunch = `
+	insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+	values ($1, gen_random_uuid(), 1, 'work', 'step', 1, 1, 'session-work', gen_random_uuid())`
+
+func requireUnreadableAgents(t *testing.T, q store.Queryer, left mergebot.StagingLeft) {
+	t.Helper()
+	if _, err := workflowstore.ReadPullAgents(t.Context(), q, left.IssueKey, left.Repo, left.Number, left.Head); err == nil || !strings.Contains(err.Error(), "opening_github_reference") {
+		t.Fatalf("control: with a live launch, reading the pull request's agents returned %v, want an invalid opening reference", err)
+	}
+}
+
+func TestMergeBotTellsAnIssueWithoutALiveLaunch(t *testing.T) {
+	t.Parallel()
+	teller, database, left := unreadableFactsCase(t)
 	launched, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := launched.Exec(t.Context(), `
-		insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
-		values ($1, gen_random_uuid(), 1, 'work', 'step', 1, 1, 'session-work', gen_random_uuid())`, left.IssueKey); err != nil {
+	if _, err := launched.Exec(t.Context(), insertLiveLaunch, left.IssueKey); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := workflowstore.ReadPullAgents(t.Context(), launched, left.IssueKey, left.Repo, left.Number, left.Head); err == nil || !strings.Contains(err.Error(), "opening_github_reference") {
-		t.Fatalf("control: with a live launch, reading the pull request's agents returned %v, want an invalid opening reference", err)
-	}
+	requireUnreadableAgents(t, launched, left)
 	if err := launched.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -440,6 +453,22 @@ func TestMergeBotTellsAnIssueWithoutALiveLaunch(t *testing.T) {
 	requireRepairDeliveries(t, repairDeliveries(t, database, comment))
 	if strings.Contains(body, "Staging commit:") {
 		t.Fatalf("the staging has a null SHA, but the comment contains a staging commit:\n%s", body)
+	}
+}
+
+func TestMergeBotTellsTheCommentWhenTheIssuesTaskFactsCannotBeRead(t *testing.T) {
+	t.Parallel()
+	teller, database, left := unreadableFactsCase(t)
+	if _, err := database.Pool.Exec(t.Context(), insertLiveLaunch, left.IssueKey); err != nil {
+		t.Fatal(err)
+	}
+	requireUnreadableAgents(t, database.Pool, left)
+	tellOnce(t, teller, left, true)
+	tellOnce(t, teller, left, false)
+	comment, body := tellComment(t, database, left)
+	requireRepairDeliveries(t, repairDeliveries(t, database, comment))
+	if !strings.Contains(body, "left merge bot staging") || strings.Contains(body, "For session") {
+		t.Fatalf("the comment after an unreadable read of the issue's task facts is:\n%s\nwant the departure with no session line", body)
 	}
 }
 
