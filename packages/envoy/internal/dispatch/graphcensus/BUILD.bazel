@@ -8,7 +8,6 @@ go_library(
         "backfill.go",
         "backfill_block_refs.go",
         "backfill_blocks.go",
-        "backfill_comments.go",
         "backfill_fence.go",
         "backfill_marks.go",
         "backfill_roles.go",
@@ -33,7 +32,6 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
-        "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
@@ -53,11 +51,9 @@ go_test(
     size = "medium",  # keep
     timeout = "moderate",  # keep
     srcs = [
-        "backfill_address_bound_test.go",
         "backfill_analyze_bound_test.go",
         "backfill_backoff_test.go",
         "backfill_block_rows_materialized_test.go",
-        "backfill_comment_cause_test.go",
         "backfill_event_reads_plan_test.go",
         "backfill_fence_test.go",
         "backfill_indexes_test.go",
@@ -164,5 +160,25 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_test(
+    name = "no_fact_from_a_row_test",
+    size = "small",
+    srcs = [
+        "misnamed_absent_test.go",
+        "no_fact_from_a_row_test.go",
+    ],
+    services = ["postgres_dispatch"],
+    deps = [
+        ":graphcensus",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/apitest/testserver",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

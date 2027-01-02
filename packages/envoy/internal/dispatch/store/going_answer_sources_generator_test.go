@@ -28,7 +28,7 @@ func TestTheCommandBarsAnswerBelongsToEachOfItsSources(t *testing.T) {
 		}
 		plant(t, database, "issues", row)
 	}
-	beginFillsOf(t, database, "going_requests", "going_request_sources", "going_events")
+	beginFillsOf(t, database, "going_requests", "going_request_sources")
 	type source struct{ kind, id string }
 	var request string
 	for _, asked := range []struct {
@@ -49,30 +49,24 @@ func TestTheCommandBarsAnswerBelongsToEachOfItsSources(t *testing.T) {
 		for _, one := range asked.sources {
 			changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, $2, $3)`, request, one.kind, one.id)
 		}
-		changeRow(t, database, `insert into going_events (request_id, sequence, name, data) values ($1, 1, 'text', '{"text":"made from the sources"}')`, request)
 		changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'issue', 'LATER-1')`, request)
-		targetsOf := func(table string) []string {
+		targetsOf := func() []string {
 			t.Helper()
-			key := map[string]string{"going_requests": "id", "going_events": "request_id"}[table]
 			var targets []string
-			if err := database.Pool.QueryRow(t.Context(), `select target_project_keys from `+table+` where `+key+` = $1`, request).Scan(&targets); err != nil {
+			if err := database.Pool.QueryRow(t.Context(), `select target_project_keys from going_requests where id = $1`, request).Scan(&targets); err != nil {
 				t.Fatal(err)
 			}
 			return targets
 		}
 		if asked.agent != "" {
-			for _, table := range []string{"going_requests", "going_events"} {
-				if targets := targetsOf(table); !slices.Contains(targets, NobodyTarget) {
-					t.Errorf("%s: %s belongs to %v too while the agent has no project, want it closed", asked.name, table, targets)
-				}
+			if targets := targetsOf(); !slices.Contains(targets, NobodyTarget) {
+				t.Errorf("%s: the answer belongs to %v too while the agent has no project, want it closed", asked.name, targets)
 			}
 			changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, 'AGENT', true)
 				on conflict (id) do update set project_key = excluded.project_key, placed_by_broker = excluded.placed_by_broker`, asked.agent)
 		}
-		for _, table := range []string{"going_requests", "going_events"} {
-			if targets := targetsOf(table); !slices.Equal(targets, asked.want) {
-				t.Errorf("%s: %s belongs to %v too, want %v", asked.name, table, targets, asked.want)
-			}
+		if targets := targetsOf(); !slices.Equal(targets, asked.want) {
+			t.Errorf("%s: the answer belongs to %v too, want %v", asked.name, targets, asked.want)
 		}
 	}
 }
@@ -94,26 +88,23 @@ func TestAnAnswerAboutAHeldIssueIsClosedWithoutItsAgent(t *testing.T) {
 	}
 	hold("HOME-2", agent)
 	hold("HOME-3", `{"kind":"user","id":"holder"}`)
-	beginFillsOf(t, database, "going_requests", "going_request_sources", "going_events")
+	beginFillsOf(t, database, "going_requests", "going_request_sources")
 	ask := func(issue string) string {
 		t.Helper()
 		var request string
 		facts.Row(t, database.Pool, &request, `insert into going_requests (author, project, words, ends_at)
 			values ('{"kind":"user","id":"carol"}', 'HOME', 'who holds it?', now() + interval '1 hour') returning id::text`)
 		changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'issue', $2)`, request, issue)
-		changeRow(t, database, `insert into going_events (request_id, sequence, name, data) values ($1, 1, 'text', '{"text":"the holder"}')`, request)
 		return request
 	}
 	require := func(name, request string, want []string) {
 		t.Helper()
-		for table, key := range map[string]string{"going_requests": "id", "going_events": "request_id"} {
-			var targets []string
-			if err := database.Pool.QueryRow(t.Context(), `select target_project_keys from `+table+` where `+key+` = $1`, request).Scan(&targets); err != nil {
-				t.Fatal(err)
-			}
-			if !slices.Equal(targets, want) || (targets == nil) != (want == nil) {
-				t.Errorf("%s: %s belongs to %v too, want %v", name, table, targets, want)
-			}
+		var targets []string
+		if err := database.Pool.QueryRow(t.Context(), `select target_project_keys from going_requests where id = $1`, request).Scan(&targets); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(targets, want) || (targets == nil) != (want == nil) {
+			t.Errorf("%s: the answer belongs to %v too, want %v", name, targets, want)
 		}
 	}
 	free, held, person := ask("HOME-1"), ask("HOME-2"), ask("HOME-3")

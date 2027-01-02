@@ -178,14 +178,15 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 			return Ask{}, nil, err
 		}
 	}
-	followed := planFollowNewAsk(ask.ID, ask.Author, ask.CreatedAt)
 	var following graphstore.Uncaused
-	if err := u.queue(ctx, func(b *store.WriteBatch) error {
-		var err error
-		following, err = followed.queue(b)
-		return err
-	}); err != nil {
-		return Ask{}, nil, err
+	if author := ask.Author; author.Kind == "session" && author.ID != "" && graphstore.AddressFits(author.ID) {
+		if err := u.queue(ctx, func(b *store.WriteBatch) error {
+			var err error
+			following, err = queueFollow(b, ask.ID, author, author.ID, ask.CreatedAt, ask.CreatedAt)
+			return err
+		}); err != nil {
+			return Ask{}, nil, err
+		}
 	}
 	changes, err := u.queueText(ctx, ask, nil, ask.BlockID != nil, ask.CreatedAt)
 	if err != nil {

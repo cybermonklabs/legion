@@ -79,8 +79,6 @@ const (
 	BlockRowStatement           = "insert into document_blocks ("
 	FrameValueStatement         = "insert into graph_tuples ("
 	GoingRequestInsertStatement = "insert into going_requests ("
-	GoingEventInsertStatement   = "insert into going_events ("
-	RunRowReadStatement         = "select id::text, author, project, words, created_at, ends_at from going_requests"
 	GoingRunDeleteStatement     = "delete from going_requests where id = "
 	PatchRowStatement           = "update issues set "
 	AskWordsStatement           = "update asks set question = $2"

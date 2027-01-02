@@ -64,7 +64,7 @@ func relatedItemIDs(items []displaymodel.WriteSuggestion) []string {
 func askStateAndAnswer(t *testing.T, database *store.Store, askID string) (kind, state, text string) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(),
-		`select kind, state, coalesce(answer->>'text', '') from asks where id = $1`, askID,
+		`select a.kind, a.state, coalesce(v.answer->>'text', '') from asks a join ask_answers v on v.ask_id = a.id where a.id = $1`, askID,
 	).Scan(&kind, &state, &text); err != nil {
 		t.Fatalf("read the ask %s: %v", askID, err)
 	}
