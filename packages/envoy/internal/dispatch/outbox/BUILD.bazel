@@ -429,6 +429,7 @@ go_test(
         "owner_lane_test.go",
         "payload_decode_hooks_test.go",
         "payload_decode_test.go",
+        "post_after_issue_move_test.go",
         "prior_sends_hooks_test.go",
         "prior_sends_test.go",
         "protected_projects_test.go",

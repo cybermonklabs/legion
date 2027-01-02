@@ -6,6 +6,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -109,88 +110,93 @@ type stepOfFill struct {
 	Started, Done       string
 }
 
-func readStepOfThreadFollows(t *testing.T, db *Store) stepOfFill {
+func requireStepOfFill(t *testing.T, db *Store, when, table string, want stepOfFill) {
 	t.Helper()
 	rows, err := db.Pool.Query(t.Context(), `
 		select next_block, stale, filled,
 		       case when started_at is null then 'never' when started_at < '2026-12-31' then 'earlier' when started_at = done_at then 'with its end' else 'apart' end,
 		       case when done_at is null then 'open' when done_at < '2026-12-31' then 'earlier' else 'done' end
-		from key_fills where table_name = $1`, threadFollows)
+		from key_fills where table_name = $1`, table)
 	if err != nil {
 		t.Fatal(err)
 	}
 	step, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[stepOfFill])
 	if err != nil {
-		t.Fatalf("read the step of %s: %v", threadFollows, err)
+		t.Fatalf("%s, read the step of %s: %v", when, table, err)
 	}
-	return step
+	if step != want {
+		t.Errorf("%s the step of %s reads %+v, want %+v", when, table, step, want)
+	}
 }
 
-func TestTheStepOfThreadFollowsIsDoneWhereverTheFillStood(t *testing.T) {
-	t.Parallel()
+// requireStepsDoneWhereverTheFillStood applies the migration of version beside a transaction that holds tables, and the
+// tables that pass their keys on to them.
+func requireStepsDoneWhereverTheFillStood(t *testing.T, version int, tables ...string) {
+	t.Helper()
 	for _, stand := range []struct {
 		name, before string
 		want         stepOfFill
 	}{
-		{"no server named it", ``, stepOfFill{Started: "with its end", Done: "done"}},
-		{"it is named", `insert into key_fills (table_name) values ('comment_thread_follows')`, stepOfFill{Started: "with its end", Done: "done"}},
-		{"it has begun", `insert into key_fills (table_name, next_block, stale, filled, started_at) values ('comment_thread_follows', 7, 2, 5, '2026-12-20Z')`,
+		{"no server named it", `select unnest($1::text[])`, stepOfFill{Started: "with its end", Done: "done"}},
+		{"it is named", `insert into key_fills (table_name) select unnest($1::text[])`, stepOfFill{Started: "with its end", Done: "done"}},
+		{"it has begun", `insert into key_fills (table_name, next_block, stale, filled, started_at) select unnest($1::text[]), 7, 2, 5, '2026-12-20Z'`,
 			stepOfFill{Filled: 5, Started: "earlier", Done: "done"}},
-		{"it has ended", `insert into key_fills (table_name, filled, started_at, done_at) values ('comment_thread_follows', 4, '2026-12-20Z', '2026-12-21Z')`,
+		{"it has ended", `insert into key_fills (table_name, filled, started_at, done_at) select unnest($1::text[]), 4, '2026-12-20Z', '2026-12-21Z'`,
 			stepOfFill{Filled: 4, Started: "earlier", Done: "earlier"}},
 	} {
 		t.Run(stand.name, func(t *testing.T) {
 			t.Parallel()
-			before := migrationBefore(t, threadFollowsLeavesVersion)
+			before := migrationBefore(t, version)
 			db := openMigratedTestStore(t, before)
-			if stand.before != "" {
-				changeRow(t, db, stand.before)
-			}
+			changeRow(t, db, stand.before, tables)
 			holder, _ := beginRowSecurityTransaction(t, testwait.Context(t), db, pgx.TxOptions{})
-			if _, err := holder.Exec(t.Context(), `lock table comments, comment_thread_follows in access exclusive mode`); err != nil {
+			if _, err := holder.Exec(t.Context(), `lock table comments, messages, `+strings.Join(tables, ", ")+` in access exclusive mode`); err != nil {
 				t.Fatal(err)
 			}
-			migrateAbove(t, db, before, threadFollowsLeavesVersion)
-			if step := readStepOfThreadFollows(t, db); step != stand.want {
-				t.Errorf("after the migration beside a transaction that holds the table, the step reads %+v, want %+v", step, stand.want)
+			migrateAbove(t, db, before, version)
+			for _, table := range tables {
+				requireStepOfFill(t, db, "after the migration beside a transaction that holds the table,", table, stand.want)
 			}
-			changeRow(t, db, `insert into key_fills (table_name) select unnest($1::text[]) on conflict (table_name) do nothing`, []string{threadFollows})
-			if step := readStepOfThreadFollows(t, db); step != stand.want {
-				t.Errorf("after an earlier server named its steps, the step reads %+v, want %+v", step, stand.want)
+			changeRow(t, db, `insert into key_fills (table_name) select unnest($1::text[]) on conflict (table_name) do nothing`, tables)
+			for _, table := range tables {
+				requireStepOfFill(t, db, "after an earlier server named its steps,", table, stand.want)
 			}
 		})
 	}
 }
 
-// TestAnEarlierKeyFillAtThreadFollowsEndsWithItsStepDone runs the migration while a batch of the release before holds the
-// step, and while that fill is about to begin its next batch.
-func TestAnEarlierKeyFillAtThreadFollowsEndsWithItsStepDone(t *testing.T) {
+func TestTheStepOfThreadFollowsIsDoneWhereverTheFillStood(t *testing.T) {
 	t.Parallel()
+	requireStepsDoneWhereverTheFillStood(t, threadFollowsLeavesVersion, threadFollows)
+}
+
+// requireEarlierKeyFillEndsWithItsStepDone runs the migration of version, the next one of db, while a batch of the release
+// before holds the step of table, and while that fill is about to begin its next batch. Each row of table loses its keys
+// first, so that fill has work there.
+func requireEarlierKeyFillEndsWithItsStepDone(t *testing.T, db *Store, table string, version int) {
+	t.Helper()
 	ctx := testwait.Context(t)
-	before := migrationBefore(t, threadFollowsLeavesVersion)
-	db := openMigratedTestStore(t, before)
-	seedFollowedThreadToMove(t, db)
 	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
-		return inReplicaRole(ctx, tx, `update comment_thread_follows set project_key = null, target_project_keys = null`)
+		return inReplicaRole(ctx, tx, `update `+table+` set project_key = null, target_project_keys = null`)
 	}); err != nil {
 		t.Fatal(err)
 	}
 	earlier := cloneRowSecurityClasses(RowSecurityClasses)
-	table := earlier[threadFollows]
-	table.Leaving = ""
-	earlier[threadFollows] = table
-	fills := slices.DeleteFunc(earlier.keyFills(), func(fill keyFill) bool { return fill.table != threadFollows })
+	entry := earlier[table]
+	entry.Leaving = ""
+	earlier[table] = entry
+	fills := slices.DeleteFunc(earlier.keyFills(), func(fill keyFill) bool { return fill.table != table })
 	if len(fills) != 1 {
-		t.Fatalf("the key fill of the release before has %d steps for %s, want one", len(fills), threadFollows)
+		t.Fatalf("the key fill of the release before has %d steps for %s, want one", len(fills), table)
 	}
 	fill := holdKeyFillOf(t, db, earlier, fills)
 
 	batch, _ := beginRowSecurityTransaction(t, ctx, db, pgx.TxOptions{})
-	if _, err := batch.Exec(ctx, `update key_fills set next_block = 3, stale = 1, filled = 64, done_at = null where table_name = $1`, threadFollows); err != nil {
+	if _, err := batch.Exec(ctx, `update key_fills set next_block = 3, stale = 1, filled = 64, done_at = null where table_name = $1`, table); err != nil {
 		t.Fatal(err)
 	}
 	migration := make(chan error, 1)
-	go func() { migration <- db.MigrateThrough(context.WithoutCancel(ctx), threadFollowsLeavesVersion) }()
+	go func() { migration <- db.MigrateThrough(context.WithoutCancel(ctx), version) }()
 	testwait.Eventually(t, "the migration to wait for the batch", func() bool {
 		return readText(t, db, `select exists (select from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'
 			and query like '%insert into public.key_fills as fill%' and pid <> pg_backend_pid())::text`) == "true"
@@ -202,16 +208,19 @@ func TestAnEarlierKeyFillAtThreadFollowsEndsWithItsStepDone(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := stepOfFill{Filled: 64, Started: "apart", Done: "done"}
-	if step := readStepOfThreadFollows(t, db); step != want {
-		t.Errorf("after the migration behind a batch, the step reads %+v, want %+v", step, want)
-	}
+	requireStepOfFill(t, db, "after the migration behind a batch,", table, want)
 	fill.release()
 	if err := testwait.Receive(t, "the key fill of the release before", fill.ended); err != nil {
 		t.Errorf("the key fill of the release before ends with %v", err)
 	}
-	if step := readStepOfThreadFollows(t, db); step != want {
-		t.Errorf("after the next batch of the release before, the step reads %+v, want %+v", step, want)
-	}
+	requireStepOfFill(t, db, "after the next batch of the release before,", table, want)
+}
+
+func TestAnEarlierKeyFillAtThreadFollowsEndsWithItsStepDone(t *testing.T) {
+	t.Parallel()
+	db := openMigratedTestStore(t, migrationBefore(t, threadFollowsLeavesVersion))
+	seedFollowedThreadToMove(t, db)
+	requireEarlierKeyFillEndsWithItsStepDone(t, db, threadFollows, threadFollowsLeavesVersion)
 }
 
 func TestOnlyItsOwnTriggersNameThreadFollows(t *testing.T) {
