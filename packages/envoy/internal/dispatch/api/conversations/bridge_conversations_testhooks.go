@@ -36,8 +36,6 @@ func AgentPublishRecorderStoredForTest(v *AgentPublishRecorder) []RecordedCopyFo
 	return copies
 }
 
-var CommentAttemptsReadForTest = commentAttemptsRead
-
 type CommentBodyBlockV2ForTest = commentBodyBlockV2
 
 type CommentListWarmPlanFieldsForTest struct {
@@ -134,8 +132,6 @@ func NewResolvedMentionForTest(f ResolvedMentionFieldsForTest) *ResolvedMention 
 	return &ResolvedMention{Delivery: f.Delivery, ResolveError: f.ResolveError, SessionID: f.SessionID, Target: f.Target, attemptSessionID: f.AttemptSessionID, redirect: f.Redirect}
 }
 
-type PendingAttemptsReadForTest = pendingAttemptsRead
-
 func PressTimeDoneForTest(v *PressTime) chan struct{} { return v.done }
 
 type PressTimeFieldsForTest struct {
@@ -144,8 +140,6 @@ type PressTimeFieldsForTest struct {
 }
 
 type PressTimeForTest = PressTime
-
-var QueueDeletedPostSettlementForTest = queueDeletedPostSettlement
 
 type RecordedCopyForTest struct {
 	Subject, MsgID string

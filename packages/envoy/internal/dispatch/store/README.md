@@ -1846,8 +1846,8 @@ End the savepoint of a failed statement with `store.RollbackAndRelease`, because
 ## The locks of a delivery attempt
 
 An attempt to deliver a post is a row of `comment_deliveries`, which also holds its place in the queue that the relay sends from.
-Only the package `internal/dispatch/attempts` writes it, outside the release pass `attempt-sends-copy` and the triggers.
-Each write takes its locks in this order, and skips those that it does not need:
+Only the package `internal/dispatch/attempts` writes it, outside the key fill, the release pass `attempt-sends-copy` and the triggers.
+Each write of that package takes its locks in this order, and skips those that it does not need:
 
 1. the issue or document of the post (`LockOwners`)
 
@@ -1862,6 +1862,10 @@ The post comes before the attempt because a Stop of a session locks its posts fi
 - A write of an attempt takes its lock in a statement of its own.
   A statement that waits for a row reads that row anew and every other row as it was before the wait, so a lock inside the write would judge what the holder left by the old rows.
   In the opening of a write that takes its turn, `LockRows` only tries the lock and the opening runs again, so the end of a kept copy holds no issue while it waits for an attempt.
+
+- The key fill writes an attempt without its lock.
+  It writes the access keys and, for an error from before `error_author`, the author of the error, and a write of `attempts` decides none of them (`TestTheKeyFillWritesOnlyTheKeysOfAnAttempt`).
+  The triggers pass none of these columns on, so the fill of an attempt writes neither `delivery_intents` nor `kept_delivery_expiries` (`TestTheKeysOfAnAttemptWriteNoOldTable`).
 
 - A write that takes several attempts locks them all first, and then writes each in a statement of its own.
   At the commit, each change of a column that a list of comments can show writes the issue's row of `comment_watermarks` (`comment_deliveries_watermark`), in an order that the order of the attempts does not decide.
@@ -1992,7 +1996,7 @@ Unchanged release and owed snapshots must leave all tables write-free and author
 Repeating a completed outcome writes no row.
 The idle fixture asserts no claim scan and no delivery-table write during twelve seconds at rest, counts the five-second oldest-unsent reader separately, and proves its counters with a later commit/settlement.
 It registers no metrics, so the count by destination does not run there.
-Expiry passes keep their thirty-second cadence; intent adoption is not wired by that fixture and remains a separate production periodic path.
+Expiry passes keep their thirty-second cadence.
 The idle fixture never advances its fake hold clock, so lease renewal activity and cost are unmeasured.
 `outbox/fault_resend_test.go` loses a send, its answer or the record of a batch on a real NATS server.
 It proves that a retry stores a lost copy once and in order, that a resend after the stream's duplicate window keeps its event id and sequence, and that an event past the dead-letter threshold is still published.
