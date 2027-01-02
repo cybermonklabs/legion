@@ -5944,7 +5944,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Only an answer to a question that said so lets it serve such a request: one that it keeps from another request can say that no path is stored, and the hub can let the session in on the new path meanwhile.
   It says so only once it has checked the request's proof, so a copied token without its key stores no path.
   The proof is checked against the key that the broker names for the token, which the token keeps for good.
-  The listener therefore remembers that key, and only the first use of a token costs a second question: a renewal checks the proof against the key from before, asks once, and refuses an answer that names another key.
+  The listener therefore remembers that key, and only the first use of a token costs a second question, which asks for the key alone: a renewal checks the proof against the key from before, asks once, and refuses an answer that names another key.
   It says so before it has checked the request's topics.
   A registration that it then refuses can have stored the old path, which loses no mail, since the session's next token names that path.
   A listener whose account may not say so serves by the stored path alone, which a session without one does not have.

@@ -84,12 +84,12 @@ func (c *answerCache) livePeak() int {
 	return c.peak
 }
 
-type provenKeys struct {
+type tokenKeys struct {
 	mu           sync.Mutex
 	newer, older map[[sha256.Size]byte]string
 }
 
-func (k *provenKeys) of(token [sha256.Size]byte) (string, bool) {
+func (k *tokenKeys) of(token [sha256.Size]byte) (string, bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if key, ok := k.newer[token]; ok {
@@ -99,7 +99,7 @@ func (k *provenKeys) of(token [sha256.Size]byte) (string, bool) {
 	return key, ok
 }
 
-func (k *provenKeys) remember(token [sha256.Size]byte, key string) {
+func (k *tokenKeys) remember(token [sha256.Size]byte, key string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.newer == nil || len(k.newer) >= CacheCapacity {

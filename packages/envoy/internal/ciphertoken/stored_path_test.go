@@ -32,7 +32,7 @@ func TestAVerifierAsksForTheStoredPathOnlyWhereItIsMadeToAsk(t *testing.T) {
 		{name: "a verifier that asks", asks: true, asked: []url.Values{{"token": {token}, "envoy_path": {"stored"}}}, want: told},
 		{name: "a verifier that asks a broker from before the question", asks: true, brokerBefore: true, asked: []url.Values{{"token": {token}, "envoy_path": {"stored"}}}},
 		{name: "a verifier that serves asks a broker from before that word", asks: true, serves: true,
-			asked: []url.Values{{"token": {token}, "envoy_path": {"stored"}}, {"token": {token}, "envoy_path": {"stored"}, "envoy_serves": {"legacy"}}}, want: told},
+			asked: []url.Values{{"token": {token}}, {"token": {token}, "envoy_path": {"stored"}, "envoy_serves": {"legacy"}}}, want: told},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			caller := newSigner(t)

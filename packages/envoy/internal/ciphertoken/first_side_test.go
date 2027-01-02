@@ -21,8 +21,9 @@ const (
 )
 
 var (
-	askedPlain   = url.Values{"token": {firstToken}, "envoy_path": {"stored"}}
-	askedServing = url.Values{"token": {firstToken}, "envoy_path": {"stored"}, "envoy_serves": {"legacy"}}
+	askedKey     = url.Values{"token": {firstToken}}
+	askedPlain   = url.Values{"token": {firstToken}, "envoy_path": {"stored"}, "envoy_projects": {"current"}}
+	askedServing = url.Values{"token": {firstToken}, "envoy_path": {"stored"}, "envoy_projects": {"current"}, "envoy_serves": {"legacy"}}
 )
 
 type recordingBroker struct {
@@ -61,7 +62,7 @@ func (b *recordingBroker) requireAsked(t *testing.T, when string, want ...url.Va
 
 func servingAt(broker *recordingBroker, more ...func(*ciphertoken.Options)) func(*ciphertoken.Options) {
 	return func(o *ciphertoken.Options) {
-		o.BrokerURL, o.AsksStoredPath = broker.URL, true
+		o.BrokerURL, o.AsksStoredPath, o.AsksCurrentProjects = broker.URL, true, true
 		o.ServesSession = func(r *http.Request) bool { return r.URL.Path == servingPath }
 		for _, option := range more {
 			option(o)
@@ -124,7 +125,8 @@ func TestACopiedTokenDoesNotSayThatItsSessionIsServed(t *testing.T) {
 		}
 	}
 	refuse("another key, for a token that the verifier has not seen", thief.at(servingPath, firstToken), ciphertoken.ErrKeyMismatch)
-	broker.requireAsked(t, "another key, for a token that the verifier has not seen", askedPlain)
+	refuse("another key once more", thief.at(servingPath, firstToken), ciphertoken.ErrKeyMismatch)
+	broker.requireAsked(t, "another key, two times, for a token that the verifier has not seen", askedKey)
 
 	used := caller.at(servingPath, firstToken)
 	if _, err := rig.verifier.VerifyHeld(t.Context(), used); err != nil {
@@ -143,7 +145,7 @@ func TestOnlyTheFirstUseOfATokenThatServesAsksTwice(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(liveToken(caller.jkt, time.Hour))
 	})
 	rig := newRig(t, servingAt(broker))
-	for number, want := range [][]url.Values{{askedPlain, askedServing}, {askedServing}, {askedServing}, {askedServing}} {
+	for number, want := range [][]url.Values{{askedKey, askedServing}, {askedServing}, {askedServing}, {askedServing}} {
 		if _, err := rig.verifier.VerifyHeld(t.Context(), caller.at(servingPath, firstToken)); err != nil {
 			t.Fatalf("heartbeat %d: %v", number, err)
 		}
@@ -182,7 +184,7 @@ func TestARequestThatServesSaysSoAgainWhereItsAnswerRanOut(t *testing.T) {
 	if _, err := rig.verifier.VerifyHeld(t.Context(), caller.at(servingPath, firstToken)); err != nil {
 		t.Fatalf("VerifyHeld: %v", err)
 	}
-	broker.requireAsked(t, "an answer that ran out at the proof", askedPlain, askedServing)
+	broker.requireAsked(t, "an answer that ran out at the proof", askedKey, askedServing)
 
 	rig.clock.advance(7 * time.Second)
 	wait = func() {}
@@ -294,7 +296,7 @@ func TestAnAccountThatMayNotServeIsAskedAgainWithoutTheWord(t *testing.T) {
 				}
 			}
 			verify()
-			broker.requireAsked(t, "the first request", append([]url.Values{askedPlain}, row.asked...)...)
+			broker.requireAsked(t, "the first request", append([]url.Values{askedKey}, row.asked...)...)
 			if untold != row.untold {
 				t.Errorf("the holder was told %d times that it serves untold, want %d", untold, row.untold)
 			}

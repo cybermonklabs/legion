@@ -218,32 +218,32 @@ func standingBound(answer Introspection) bool {
 
 var errMayNotServe = fmt.Errorf("%w: this account may not say that it serves a session", ErrBrokerUnreachable)
 
-func (v *Verifier) introspect(ctx context.Context, token string, serves bool) (Introspection, time.Duration, error) {
+func (v *Verifier) introspect(ctx context.Context, token string, what asks) (Introspection, time.Duration, error) {
 	account, err := v.account.Read()
 	if err != nil {
 		return Introspection{}, 0, fmt.Errorf("%w: %w", ErrBrokerUnreachable, err)
 	}
 	ctx, cancel := v.arm(ctx, introspectTimeout)
 	defer cancel()
-	answer, sent, err := v.ask(ctx, account, token, serves)
+	answer, sent, err := v.ask(ctx, account, token, what)
 	if !errors.Is(err, errMayNotServe) {
 		return answer, sent, err
 	}
-	if answer, sent, err = v.ask(ctx, account, token, false); err == nil && v.servesUntold != nil {
+	if answer, sent, err = v.ask(ctx, account, token, asksAll); err == nil && v.servesUntold != nil {
 		v.servesUntold()
 	}
 	return answer, sent, err
 }
 
-func (v *Verifier) ask(ctx context.Context, account, token string, serves bool) (Introspection, time.Duration, error) {
+func (v *Verifier) ask(ctx context.Context, account, token string, what asks) (Introspection, time.Duration, error) {
 	form := url.Values{"token": []string{token}}
-	if v.asksStoredPath {
+	if v.asksStoredPath && what != asksKey {
 		form.Set(oauthwire.FormPath, oauthwire.FormPathStored)
 	}
-	if serves {
+	if what == asksServing {
 		form.Set(oauthwire.FormServes, oauthwire.FormServesLegacy)
 	}
-	if v.asksCurrentProjects {
+	if v.asksCurrentProjects && what != asksKey {
 		form.Set(oauthwire.FormMailProjects, oauthwire.FormMailProjectsCurrent)
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, v.brokerURL+IntrospectPath, strings.NewReader(form.Encode()))
@@ -267,7 +267,7 @@ func (v *Verifier) ask(ctx context.Context, account, token string, serves bool) 
 		var refusal struct {
 			Code string `json:"code"`
 		}
-		if serves && response.StatusCode == http.StatusForbidden && json.Unmarshal(body, &refusal) == nil && refusal.Code == oauthwire.AccountLacksPower {
+		if what == asksServing && response.StatusCode == http.StatusForbidden && json.Unmarshal(body, &refusal) == nil && refusal.Code == oauthwire.AccountLacksPower {
 			return Introspection{}, 0, errMayNotServe
 		}
 		unreachable := fmt.Errorf("%w: the broker answered %d", ErrBrokerUnreachable, response.StatusCode)

@@ -37,7 +37,7 @@ func TestOnlyARegistrationAndARelaySocketSayThatTheListenerServes(t *testing.T) 
 		want := []url.Values{{"token": {token}, "envoy_path": {"stored"}, "envoy_projects": {"current"}}}
 		if serves {
 			said++
-			want = append(want, url.Values{"token": {token}, "envoy_path": {"stored"}, "envoy_projects": {"current"}, "envoy_serves": {"legacy"}})
+			want = []url.Values{{"token": {token}}, {"token": {token}, "envoy_path": {"stored"}, "envoy_projects": {"current"}, "envoy_serves": {"legacy"}}}
 		}
 		forms := rig.broker.Forms(token)
 		if !serves && slices.ContainsFunc(forms, func(form url.Values) bool { return form.Has("envoy_serves") }) {
