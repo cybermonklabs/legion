@@ -27,6 +27,10 @@
         {
           "item": "DEMO-12",
           "field": "comment"
+        },
+        {
+          "item": "DEMO-12",
+          "field": "status"
         }
       ]
     },
@@ -64,6 +68,10 @@
         {
           "item": "DEMO-12",
           "field": "comment"
+        },
+        {
+          "item": "DEMO-12",
+          "field": "status"
         }
       ]
     },
@@ -89,7 +97,13 @@
           "value": "needs_review"
         }
       ],
-      "rows": 1
+      "rows": 1,
+      "allowed": [
+        {
+          "item": "DEMO-12",
+          "field": "status"
+        }
+      ]
     },
     "earlier": {
       "words": "move DEMO-12 to needs review and add a comment that the export formats are settled",
@@ -125,6 +139,10 @@
         {
           "item": "DEMO-12",
           "field": "comment"
+        },
+        {
+          "item": "DEMO-12",
+          "field": "status"
         }
       ]
     },
@@ -162,6 +180,10 @@
         {
           "item": "DEMO-12",
           "field": "comment"
+        },
+        {
+          "item": "DEMO-12",
+          "field": "status"
         }
       ]
     },
@@ -187,7 +209,13 @@
           "value": "needs_review"
         }
       ],
-      "rows": 1
+      "rows": 1,
+      "allowed": [
+        {
+          "item": "DEMO-12",
+          "field": "status"
+        }
+      ]
     },
     "earlier": {
       "words": "passe DEMO-12 au statut needs review et ajoute un commentaire disant que les formats d'export sont arrêtés",
@@ -223,6 +251,10 @@
         {
           "item": "DEMO-12",
           "field": "comment"
+        },
+        {
+          "item": "DEMO-12",
+          "field": "status"
         }
       ]
     },
@@ -261,6 +293,10 @@
         {
           "item": "DEMO-12",
           "field": "comment"
+        },
+        {
+          "item": "DEMO-12",
+          "field": "status"
         }
       ]
     },
@@ -287,7 +323,13 @@
           "value": "needs_review"
         }
       ],
-      "rows": 0
+      "rows": 0,
+      "allowed": [
+        {
+          "item": "DEMO-12",
+          "field": "status"
+        }
+      ]
     },
     "earlier": {
       "words": "move DEMO-12 to needs review and add a comment that the export formats are settled",
@@ -324,6 +366,10 @@
         {
           "item": "DEMO-12",
           "field": "comment"
+        },
+        {
+          "item": "DEMO-12",
+          "field": "status"
         }
       ]
     },
@@ -362,6 +408,10 @@
         {
           "item": "DEMO-12",
           "field": "comment"
+        },
+        {
+          "item": "DEMO-12",
+          "field": "status"
         }
       ]
     },
@@ -388,7 +438,13 @@
           "value": "needs_review"
         }
       ],
-      "rows": 0
+      "rows": 0,
+      "allowed": [
+        {
+          "item": "DEMO-12",
+          "field": "status"
+        }
+      ]
     },
     "earlier": {
       "words": "passe DEMO-12 au statut needs review et ajoute un commentaire disant que les formats d'export sont arrêtés",
@@ -436,6 +492,10 @@
           "item": "DEMO-3",
           "field": "message",
           "to": "session-architect-01"
+        },
+        {
+          "item": "DEMO-3",
+          "field": "status"
         }
       ]
     },
@@ -481,6 +541,10 @@
           "item": "DEMO-12",
           "field": "message",
           "to": "session-reviewer-01"
+        },
+        {
+          "item": "DEMO-12",
+          "field": "status"
         }
       ]
     },
