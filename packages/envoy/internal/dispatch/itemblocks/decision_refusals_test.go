@@ -193,7 +193,7 @@ var decisionRefusalRows = []struct {
 		blockType: "ask",
 	},
 	{
-		reason:    "browserListSpacing: emptyItemEndsOuterItem",
+		reason:    "refuseEndedOuterItem: itemEndedByEmptyItem",
 		trigger:   "an empty list item before a blank line and a block its outer item holds",
 		body:      theAsk + "\n\n" + "- t\n\n  -\n\n  para\n",
 		position:  1,

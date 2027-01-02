@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 )
 
 var ErrPoolOutsideRoles = errors.New("pool is outside the process's roles")

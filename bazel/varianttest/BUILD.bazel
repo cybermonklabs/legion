@@ -1,15 +1,18 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:command_result.bzl", "command_rule_test")
 load("//packages/envoy/cmd/dispatch:server_variants.bzl", "dispatch_planted_migration_builds")
 load(":analysis.bzl", "refused_test", "stripped_archive_test", "unstripped_archive_test", "variant")
 
-stripped_archive_test(
+command_rule_test(
+    stripped_archive_test,
     name = "stripped_archive_test",
     size = "small",
     target_under_test = "//bazel/varianttest/program/greeting",
 )
 
-unstripped_archive_test(
+command_rule_test(
+    unstripped_archive_test,
     name = "unstripped_archive_test",
     size = "small",
     target_under_test = "//bazel/varianttest/program/greeting",
@@ -22,7 +25,8 @@ variant(
     tags = ["manual"],
 )
 
-build_test(
+command_rule_test(
+    build_test,
     name = "accepted_test",
     size = "small",
     targets = [":accepted"],
@@ -35,7 +39,8 @@ variant(
     tags = ["manual"],
 )
 
-refused_test(
+command_rule_test(
+    refused_test,
     name = "linkopts_refused_test",
     size = "small",
     message = "gives gc_linkopts = [\"-w\"], which link_variant does not carry over",
@@ -49,7 +54,8 @@ variant(
     tags = ["manual"],
 )
 
-refused_test(
+command_rule_test(
+    refused_test,
     name = "static_refused_test",
     size = "small",
     message = "gives static = \"on\", which link_variant does not carry over",
@@ -63,7 +69,8 @@ variant(
     tags = ["manual"],
 )
 
-refused_test(
+command_rule_test(
+    refused_test,
     name = "own_package_refused_test",
     size = "small",
     message = "link_variant changes only a package it imports",
@@ -78,7 +85,8 @@ dispatch_planted_migration_builds(
     tags = ["manual"],
 )
 
-refused_test(
+command_rule_test(
+    refused_test,
     name = "nested_migration_refused_test",
     size = "small",
     message = "migrations/nested/0002_nested.up.sql below it",

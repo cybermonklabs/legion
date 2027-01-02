@@ -202,6 +202,33 @@ func TestTaskScopeWithLegacyHelloExitsWithoutReceipt(t *testing.T) {
 	}
 }
 
+func TestATaskScopeShimToldToStopBeforeItsHelloIsAckedEndsWithoutReceipt(t *testing.T) {
+	t.Parallel()
+	path := socketPath(t)
+	daemon := listen(t, path)
+	child := newOMP(t)
+	helper := startReapHelper(t, reapHelperPlan{Address: path, Env: child.env, TaskScope: true})
+	bound := daemon.accept(t)
+	bound.expectHello(t)
+	bound.sendLine(t, `{"type":"hello_ack","recordTaskScopeEnd":true}`)
+	bound.sendLine(t, `{"type":"fake_exit","message":"3"}`)
+	for {
+		if frame := bound.next(t); frame.FrameType() == shimwire.TaskScopeEndedFrame {
+			break
+		}
+	}
+	if err := bound.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	redial := daemon.accept(t)
+	redial.expectHello(t)
+	redial.send(t, shimwire.Shutdown{})
+	if code := helper.wait(t); code != 3 {
+		t.Fatalf("the shim reported %d after the stop of a hello the daemon never acked, want the agent's own 3", code)
+	}
+}
+
 type reapHelper struct {
 	cmd    *exec.Cmd
 	out    *syncBuffer

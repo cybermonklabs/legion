@@ -19,5 +19,6 @@ def daemon_source_checks():
             data = sources,
             tags = [_GOFMT_TAG],
             test = "//packages/daemon:gofmt_command",
+            command_case = True,
             tools = ["gofmt", "source_tree"],
         )

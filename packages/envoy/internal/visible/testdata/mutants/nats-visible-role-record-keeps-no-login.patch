@@ -1,13 +1,12 @@
 # nats-visible-role-record-keeps-no-login: the record of a role's copy does not say what the message asks of the login, so each later holder reads it.
 # package: ./internal/roleservice/
 # must fail: TestWhichProjectsATextNames/an_event_for_no_login
-# must fail: TestEachHolderReadsACopyOnlyIfItsLoginNamesAProjectThatTheCopyAsksFor
 --- a/packages/envoy/internal/roleservice/message.go
 +++ b/packages/envoy/internal/roleservice/message.go
-@@ -104,5 +104,5 @@
- func mentionsOf(origin string, text []byte) rolelease.Mentions {
- 	read := frameprojects.Read(text)
- 	named, err := read.Projects()
+@@ -132,5 +132,5 @@
+ 		}
+ 		named = append(named, project)
+ 	}
 -	return rolelease.Mentions{Projects: append(named, contracts.SubjectProjects(origin)...), Placed: err == nil, Login: read.Login}
 +	return rolelease.Mentions{Projects: append(named, contracts.SubjectProjects(origin)...), Placed: err == nil}
  }

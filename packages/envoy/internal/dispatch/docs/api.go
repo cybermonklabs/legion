@@ -35,6 +35,7 @@ type API interface {
 	SettleIssueDocuments(ctx context.Context, issueKey string) error
 	SettleDocument(ctx context.Context, artifactID string) error
 	PrepareIssueClose(ctx context.Context, issueKey string, deferred []CloseSnapshot) error
+	AwaitRoomCleared(ctx context.Context, artifactID string) error
 	WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, late *LateStates, copies CopyWrite) error
 	MarkReopenOwedAskDocuments(ctx context.Context, issueKey string, reopened []string) error
 	ClosedIssueVersions(ctx context.Context, issueKey string, restored []model.AskApprovalDocument) ([]ClosedIssueVersion, error)

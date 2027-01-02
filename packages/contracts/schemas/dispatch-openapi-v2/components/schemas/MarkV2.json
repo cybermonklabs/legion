@@ -27,6 +27,9 @@
     "last_read_seq": {
       "type": "integer"
     },
+    "muted": {
+      "type": "boolean"
+    },
     "pinned": {
       "type": "boolean"
     },

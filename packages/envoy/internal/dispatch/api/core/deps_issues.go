@@ -12,7 +12,7 @@ type IssuesDeps struct {
 	// carries no label; NewIssueSession empty is an issue made with no conversation started on it.
 	NewIssueLabel   string
 	NewIssueSession string
-	// IssueCreateScope requires person or issue-create before createIssueFrom writes anything
+	// IssueCreateScope requires person or issue-create before issuekit.CreateIssue writes anything
 	// (cmd/dispatch: DISPATCH_ISSUE_CREATE_SCOPE). False preserves existing create behavior.
 	IssueCreateScope bool
 	// AllowOmittedArchitectSession lets a proven daemon omit the session for an outside task

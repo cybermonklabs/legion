@@ -4,7 +4,7 @@ import { isNativeSessionId } from "./envoy-native-subjects";
 import { pageTake, wholeNumberText } from "./envoy-native-text";
 
 export const ROLE_CHAIN_PROTOCOL = 1;
-export const ROLE_CHAIN_KINDS = ["chain"] as const;
+export const ROLE_CHAIN_KINDS = ["chain", "replaced_by"] as const;
 export type RoleChainKind = (typeof ROLE_CHAIN_KINDS)[number];
 export const ROLE_CHAIN_OUTCOMES = ["page", "restart", "unavailable", "refused"] as const;
 export type RoleChainOutcome = (typeof ROLE_CHAIN_OUTCOMES)[number];
@@ -125,6 +125,15 @@ function readRow(reader: RecordReader): RoleChainRow {
   };
 }
 
+function rowEnds(
+  row: RoleChainRow,
+  kind: RoleChainKind
+): { readonly from: string; readonly named: string } {
+  return kind === "replaced_by"
+    ? { from: row.predecessor, named: row.successor }
+    : { from: row.successor, named: row.predecessor };
+}
+
 function checkPage(
   reader: RecordReader,
   rows: readonly RoleChainRow[],
@@ -133,18 +142,19 @@ function checkPage(
 ): void {
   if (request === null) reader.fail("a page answers no request");
   if (continuation !== null && rows.length === 0) reader.fail("a continuation beside no row");
-  const named = new Set([request.session]);
+  const seen = new Set([request.session]);
   rows.forEach((row, i) => {
-    if (!named.has(row.successor)) {
+    const { from, named } = rowEnds(row, request.kind);
+    if (!seen.has(from)) {
       if (request.continuation === null) {
         reader.fail(
-          `row ${i} goes on from ${row.successor}, which neither the request nor an earlier row names`
+          `row ${i} goes on from ${from}, which neither the request nor an earlier row names`
         );
       }
-      named.add(row.successor);
+      seen.add(from);
     }
-    if (named.has(row.predecessor)) reader.fail(`row ${i} names ${row.predecessor} again`);
-    named.add(row.predecessor);
+    if (seen.has(named)) reader.fail(`row ${i} names ${named} again`);
+    seen.add(named);
   });
 }
 
