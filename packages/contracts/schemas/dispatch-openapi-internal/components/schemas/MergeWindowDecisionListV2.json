@@ -1,0 +1,32 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/MergeWindowDecisionEventV2"
+      },
+      "type": "array"
+    },
+    "next": {
+      "description": "The address of the next page, to be sent as it stands. It is null on the last page and with limit=0.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "repository_reads": {
+      "$ref": "#/components/schemas/MergeWindowRepositoryReadsV2"
+    },
+    "total": {
+      "description": "How many events the day holds.",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "items",
+    "total",
+    "next",
+    "repository_reads"
+  ],
+  "type": "object"
+}
