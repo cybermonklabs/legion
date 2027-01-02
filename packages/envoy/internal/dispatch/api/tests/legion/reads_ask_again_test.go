@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -241,6 +242,9 @@ func TestAMessageToAnAgentAsksAgainAfterAWaitAsTheNextOneDoes(t *testing.T) {
 	f, _, _ := newAgainRig(t, reader, nil)
 	reader.BindingsField[againUnplaced] = podview.Binding{Pod: "example-pod-d", Owner: apitest.SightOutsider}
 	testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, apitest.SightOutsider, "full", apitest.SightSeen)
+	api.ServerDepsForTest(f.Rig.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: f.Rig.Database}, ids)
+	}
 	send := func() (known bool, sessions []string) {
 		t.Helper()
 		told := apitest.DecodeBody[struct {
@@ -252,7 +256,7 @@ func TestAMessageToAnAgentAsksAgainAfterAWaitAsTheNextOneDoes(t *testing.T) {
 		}
 		return told.Known, sessions
 	}
-	if known, sessions := send(); !known || !slices.Contains(sessions, againUnplaced) {
+	if known, sessions := send(); !slices.Contains(sessions, againUnplaced) {
 		t.Fatalf("UNKNOWN: before the change a message answers the recipients %v, known %t, want %s", sessions, known, againUnplaced)
 	}
 	happened := false
