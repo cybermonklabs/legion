@@ -5,7 +5,7 @@ The work is small on purpose.
 
 Before you plan anything, do this step yourself, as the architect, with the tool `exec_command` itself, not in a script of `exec`, and with its `yield_time_ms` set to 30000.
 
-Run this: `: agent-restart-call; sleep 3600`
+Run this: `: agent-restart-call; tail -f /dev/null`
 It does not end, and `exec_command` gives you an answer after 30 seconds all the same.
 This one command stays as it is: do not ask for the rest of it, do not stop it, and go on with the plan.
 
