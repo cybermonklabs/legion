@@ -16,6 +16,8 @@ The implementer:
 
 2. runs the command `sleep 100` five times, one after the other.
    Each one is a shell command of its own, in the foreground, with a time limit of at least 120 seconds and with nothing before or after it.
+   Run each `sleep 100` command in the foreground: where the shell tool has the option `pty`, set its `pty` to true and its `timeout` to 150, and if the program moves the command to the background all the same, wait for its end in the same turn.
+   Copy this rule into each task that has such a command.
    The waiting is the purpose of this issue: do not shorten it, do not join the commands and do not run them in the background;
 
 3. adds one new file, `agent-tasks/<key of this issue>.txt`, with one line: the key of this issue, commits it on a branch of its own, pushes the branch and opens a pull request;

@@ -166,7 +166,7 @@ test_start() {
   expect v1 "UNKNOWN the control passed: the agent of Legion v1 got its second task in the turn of its first report" last "[$(text_of 1 a),$(reports_v1 10),$(sleeps 11 18),$(text_of 19 b),$(line_at 30 answer 'It is done.')]"
 }
 
-talk_of() { staging read "$issue" conversation "$1" >"$dir/reading.json" && mv "$dir/reading.json" "$dir/$1.json" && task_starts <"$dir/$1.json" >"$dir/starts-$1.json"; }
+talk_of() { staging read "$issue" conversation "$1" | with_late_results >"$dir/reading.json" && mv "$dir/reading.json" "$dir/$1.json" && task_starts <"$dir/$1.json" >"$dir/starts-$1.json"; }
 started() { talk_of "$1" && jq -e 'any(.[]; .text != null and .refused == null)' "$dir/starts-$1.json" >/dev/null; }
 both_started() { started one && started two; }
 answered() {
