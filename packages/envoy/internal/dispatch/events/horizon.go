@@ -358,7 +358,7 @@ type Horizon struct {
 	// line comes at most once every horizonLagEvery.
 	lagLoggedAt time.Time
 	// diagnosing is whether a warnStall is in flight. Its read of the event writers runs on h.db,
-	// which for a server is the horizon pool (horizonPoolSize, store/pool.go): the two
+	// which for a server is the horizon pool (horizonPoolSize, store/pool_apart.go): the two
 	// connections the horizon's own observations use. One diagnosis is bounded by
 	// horizonDiagnosisTimeout and cannot overlap the next at the production warnEvery, but a
 	// test process runs warnEvery an order of magnitude below that bound, and several

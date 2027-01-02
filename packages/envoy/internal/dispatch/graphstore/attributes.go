@@ -113,6 +113,8 @@ func (attributeShapeOf[A]) decode(raw []byte, allowUnknown bool) (Attributes, er
 var storeAttributeShapes = [...]attributeShape{
 	attributeShapeOf[NoAttributes]{}, attributeShapeOf[LensAttributes]{}, attributeShapeOf[RiskAttributes]{},
 	attributeShapeOf[ConstraintAttributes]{}, attributeShapeOf[LensKindAttributes]{}, attributeShapeOf[InteractionAttributes]{},
+	attributeShapeOf[PriorityAttributes]{}, attributeShapeOf[StepAttributes]{}, attributeShapeOf[PlanAttributes]{},
+	attributeShapeOf[MilestoneAttributes]{}, attributeShapeOf[AttestationAttributes]{},
 }
 
 type shapePick func(supertag string) (attributeShape, error)

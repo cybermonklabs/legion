@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -125,7 +125,7 @@ func (v *readsOneIssue) seeds() {
 			newestSnapshotLookup = 64
 		)
 		for _, bar := range []struct {
-			login  telemetry.Login
+			login  eventstoreaccess.Login
 			query  string
 			issues int
 		}{
@@ -669,7 +669,7 @@ func (p *phases) mark() {
 	p.last = time.Now()
 }
 
-func timedRead(t *testing.T, store *telemetrytest.Store, login telemetry.Login, query string) read {
+func timedRead(t *testing.T, store *telemetrytest.Store, login eventstoreaccess.Login, query string) read {
 	t.Helper()
 	result, err := timedReadErr(t.Context(), store, login, query)
 	if err != nil {
@@ -681,7 +681,7 @@ func timedRead(t *testing.T, store *telemetrytest.Store, login telemetry.Login, 
 // timedReadErr runs query three times as login, and reads from the query log the median of the
 // three durations and the most rows and bytes one of them read. It gives a failure as its error,
 // so a read on another goroutine can run it.
-func timedReadErr(ctx context.Context, store *telemetrytest.Store, login telemetry.Login, query string) (read, error) {
+func timedReadErr(ctx context.Context, store *telemetrytest.Store, login eventstoreaccess.Login, query string) (read, error) {
 	comment := "timeline-" + uuid.NewString()
 	settings := " FORMAT Null SETTINGS log_comment = '" + comment + "'"
 	if login != telemetrytest.DispatchReader && login != telemetrytest.Reader {
@@ -738,7 +738,7 @@ var concurrentReads = make(chan struct{}, 2)
 // startRead runs query as login on its own goroutine, at most cap(concurrentReads) at once: timed
 // by timedReadErr, else once with no answer. It gives a function that waits for the read and fails
 // the test if the read failed.
-func startRead(t *testing.T, store *telemetrytest.Store, login telemetry.Login, query string, timed bool) func() read {
+func startRead(t *testing.T, store *telemetrytest.Store, login eventstoreaccess.Login, query string, timed bool) func() read {
 	t.Helper()
 	done := make(chan struct{})
 	var result read
@@ -767,7 +767,7 @@ func startRead(t *testing.T, store *telemetrytest.Store, login telemetry.Login, 
 	}
 }
 
-func fillTimelineVolume(t *testing.T, admin *telemetry.Client, statements ...string) {
+func fillTimelineVolume(t *testing.T, admin *eventstoreaccess.Client, statements ...string) {
 	t.Helper()
 	const settings = "\nSETTINGS max_block_size = 16384, max_insert_block_size = 16384, min_insert_block_size_rows = 16384, max_threads = 1, " +
 		"log_comment = '" + volumeFixtureLogComment + "'"

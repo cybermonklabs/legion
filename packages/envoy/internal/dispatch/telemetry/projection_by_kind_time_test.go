@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
@@ -50,7 +51,7 @@ type projectionRead struct {
 	explained, setting string
 }
 
-func readWithProjections(t *testing.T, store *telemetrytest.Store, login telemetry.Login, query string, use bool) projectionRead {
+func readWithProjections(t *testing.T, store *telemetrytest.Store, login eventstoreaccess.Login, query string, use bool) projectionRead {
 	t.Helper()
 	comment := "by-kind-time-" + uuid.NewString()
 	setting := "optimize_use_projections = 1"

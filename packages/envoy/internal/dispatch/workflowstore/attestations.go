@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -437,28 +438,8 @@ func attestationPull(pull *StepPullRequest) *StepPullRequest {
 	return &StepPullRequest{Repo: strings.ToLower(pull.Repo), Number: pull.Number}
 }
 
-type attestationAttributes struct {
-	Issue           string `json:"issue"`
-	Project         string `json:"project"`
-	Generation      int64  `json:"generation"`
-	Task            string `json:"task"`
-	Attester        string `json:"attester"`
-	TaskBlockID     string `json:"task_block_id"`
-	AttesterBlockID string `json:"attester_block_id"`
-	Place           int    `json:"place"`
-	Repo            string `json:"repo"`
-	PullRequest     int    `json:"pull_request"`
-	Run             string `json:"run"`
-	Entry           int64  `json:"entry"`
-	Attempt         int64  `json:"attempt"`
-	SourceHead      string `json:"source_head"`
-	ReadHead        string `json:"read_head"`
-	Verdict         string `json:"verdict"`
-	Report          string `json:"report"`
-}
-
 func attestationFrom(id string, attributes, writer []byte, at time.Time) (Attestation, error) {
-	var held attestationAttributes
+	var held graphstore.AttestationAttributes
 	if err := json.Unmarshal(attributes, &held); err != nil {
 		return Attestation{}, fmt.Errorf("decode the attributes of attestation %s: %w", id, err)
 	}
