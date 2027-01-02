@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -38,29 +39,59 @@ func TestACPRolesNamesTheImplementerOfAClaudeDeployment(t *testing.T) {
 }
 
 func TestACPRolesTakesEachRoleWhoseTextsNameOnlyCommands(t *testing.T) {
-	for _, role := range []string{"planner", "implementer", "tester", "reviewer", "merger"} {
-		for name, file := range map[string]string{"Kubernetes": kubernetesFile, "tmux": minimalFile} {
-			cfg, err := LoadForValidation(writeConfigFile(t, file+"worker_backends: {"+role+": claude}\nacp_roles: ["+role+"]\n"), noEnv)
-			if err != nil {
-				t.Errorf("under %s, with the %s: %v", name, role, err)
-				continue
-			}
-			for _, other := range claim.Roles {
-				if cfg.ACPRole(other) != (string(other) == role) {
-					t.Errorf("under %s, acp_roles: [%s] gives ACPRole(%s) = %t", name, role, other, cfg.ACPRole(other))
+	for name, deployment := range map[string]struct {
+		file    string
+		backend runtime.Backend
+	}{
+		"Claude Code under Kubernetes": {kubernetesFile, runtime.BackendClaude},
+		"Claude Code under tmux":       {minimalFile, runtime.BackendClaude},
+		"Oh My Pi under Kubernetes":    {kubernetesFile, runtime.BackendOmp},
+	} {
+		for _, role := range claim.RolesByCommand {
+			t.Run(name+", "+string(role), func(t *testing.T) {
+				cfg, err := LoadForValidation(writeConfigFile(t, fmt.Sprintf("%sworker_backends: {%s: %s}\nacp_roles: [%s]\n",
+					deployment.file, role, deployment.backend, role)), noEnv)
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
+				if got := cfg.BackendFor(role); got != deployment.backend {
+					t.Errorf("the %s runs %s, want %s", role, got, deployment.backend)
+				}
+				for _, other := range claim.Roles {
+					if cfg.ACPRole(other) != (other == role) {
+						t.Errorf("acp_roles: [%s] gives ACPRole(%s) = %t", role, other, cfg.ACPRole(other))
+					}
+				}
+			})
 		}
 	}
 }
 
-func TestACPRolesNamesTheImplementerOfAnOhMyPiDeploymentUnderKubernetes(t *testing.T) {
-	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"acp_roles: [implementer]\n"), noEnv)
+// A project whose every role runs on Oh My Pi, the default, names them all at once.
+func TestACPRolesTakesEveryRoleOfAnOhMyPiDeploymentTogether(t *testing.T) {
+	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"acp_roles: ["+runtime.JoinRoles(claim.RolesByCommand)+"]\n"), noEnv)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.ACPRole(claim.RoleImplementer) || cfg.BackendFor(claim.RoleImplementer) != runtime.BackendOmp {
-		t.Errorf("the implementer runs %s, acp %t, want Oh My Pi over ACP", cfg.BackendFor(claim.RoleImplementer), cfg.ACPRole(claim.RoleImplementer))
+	for _, role := range claim.RolesByCommand {
+		if !cfg.ACPRole(role) || cfg.BackendFor(role) != runtime.BackendOmp {
+			t.Errorf("the %s runs %s, acp %t, want Oh My Pi over ACP", role, cfg.BackendFor(role), cfg.ACPRole(role))
+		}
+	}
+	if cfg.ACPRole(claim.RoleArchitect) {
+		t.Error("ACPRole(architect) = true, want false: the setting does not name it")
+	}
+}
+
+// Of the roles of an issue that codex_issues lists, only the implementer runs Codex.
+func TestACPRolesTakesTheOtherRolesBesideIssuesThatRunCodex(t *testing.T) {
+	file := brokeredCodexKubernetes + scopedCodexMicroVM + scopedCodexPod + scopedCodexIssues
+	cfg, err := LoadForValidation(writeConfigFile(t, file+"acp_roles: [planner, tester, reviewer, merger]\n"), noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.ACPRole(claim.RoleReviewer) || cfg.ACPRole(claim.RoleImplementer) || len(cfg.CodexIssues) == 0 {
+		t.Errorf("acp_roles is %v with codex_issues %v, want the four roles beside them", cfg.ACPRoles, cfg.CodexIssues)
 	}
 }
 
@@ -119,10 +150,10 @@ func TestACPRolesRefusesWhatTheFirstVersionCannotRun(t *testing.T) {
 			brokeredCodexKubernetes + scopedCodexMicroVM + scopedCodexPod + scopedCodexIssues, "implementer",
 			"codex_issues",
 		},
-		"a role whose text is not ready": {kubernetesFile + claudeImplementer, "architect", "only these roles"},
-		"a reviewer on Oh My Pi":         {kubernetesFile, "reviewer", "only for the implementer"},
-		"a name that is no issue role":   {kubernetesFile + claudeImplementer, "cook", "cook"},
-		"a role named twice":             {kubernetesFile + claudeImplementer, "implementer, implementer", "twice"},
+		"a role whose text is not ready":    {kubernetesFile + claudeImplementer, "architect", "only these roles"},
+		"a reviewer on Oh My Pi under tmux": {minimalFile, "reviewer", "runtime.kubernetes"},
+		"a name that is no issue role":      {kubernetesFile + claudeImplementer, "cook", "cook"},
+		"a role named twice":                {kubernetesFile + claudeImplementer, "implementer, implementer", "twice"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := LoadForValidation(writeConfigFile(t, tc.file), noEnv); err != nil {

@@ -7,6 +7,10 @@ A row of Dispatch belongs to a project or to an owner, which its key columns nam
 A migration adds those columns empty, with a trigger that sets them on each later insert, and one background job of the server fills the rows stored before it (`store.FillKeysInBackground`).
 The job starts after boot and holds the lease `key-fill`, so one process fills at a time.
 On a database that already held rows when the job's control row was made, the job starts paused, and an operator starts it with one statement; on a new database it runs at once.
+The release that brings the table `agreements` has two limits for the operator.
+Start or continue no key fill until you will not return to a release before it; it is not enough that every server runs it.
+If your key fill has begun, let the servers of the release before end its steps `artifact_versions`, `artifacts`, `asks`, `answer_agreements` and `decision_keeps`, and then upgrade: `envoy-dispatch migrate` refuses while one of these five has not ended, and those servers can go on with their fill.
+Other steps may still be open.
 It keeps to a share of the time and a write-ahead log rate, which `duty` and `wal_bytes_per_second` of the same row (`key_fill_control`) set.
 An operator changes them with one SQL statement, `update key_fill_control set duty = 0.125, wal_bytes_per_second = 1048576;`, and the job keeps to the new pace from its next batch, with no restart.
 Where `watched_until` of that row holds a time, a program watches the fill and moves the time on.
@@ -57,6 +61,7 @@ The third, `agent_sessions_keys`, fills the keys of the rows themselves.
 `key_fills` holds a row for each table, and for each further step over a table a row under the step's name: `next_block`, where the next batch starts; `stale`, the rows filled in this walk; `filled`, the rows filled so far; `unsourced`, the rows whose source is not there or not known; `started_at`, when the step first began; and `done_at`, when it was done.
 A server that runs the job stores a row for every step that it knows when it starts, also while the job is paused, so the rows without a `done_at` are what is left to do.
 Such a row is no beginning: a step has begun once its row has a `started_at`.
+The migration that makes a table can also store a row whose `started_at` and `done_at` are the same time, because a new table has no row to fill, and that is no beginning either.
 A further step also sets the `started_at` of its table's row, because the triggers of the table ask for that one.
 A server of an earlier release leaves the row of a step that it does not know as it is, and does not call the fill done while that row has no `done_at`; a server of the later release fills the step.
 A row can name a row that was deleted or is not saved yet, and the fill then marks it.
@@ -117,9 +122,9 @@ A server of the release before this one records no session's use, and one of a l
 
 To run the fill, as the tables' owner:
 
-1. Read `select paused from key_fill_control;` and `select count(started_at) from key_fills where table_name not in ('check_ins', 'embedding_issue_sources', 'search_coverage_issues');`: the fill has not begun while they say true and 0.
-   The query leaves out three steps that are recorded as started and ended although the fill did not run them.
-   The migration of `check_ins` records its own, and the worker records the other two when it drops their tables with the older search upkeep.
+1. Read `select paused from key_fill_control;` and `select count(started_at) from key_fills where done_at is distinct from started_at;`: the fill has not begun while they say true and 0.
+   The query leaves out each step that is recorded as started and ended at one moment, because the fill did not run it.
+   The migration of `check_ins` records its own, and the worker records `embedding_issue_sources` and `search_coverage_issues` when it drops their tables with the older search upkeep.
 
 2. If the meaning vector fill is running, pause it with `update meaning_vectors_fill set paused = true;`, which also holds back each partition's first index build.
 
@@ -288,9 +293,8 @@ Postgres reuses that space for the rows written after it, so new versions fill i
 
 ### The search words of document versions
 
-A save stores a document version with its search words, which it makes from the version's text (`document_version_words`).
-A version can also stand without them, with `search` null in `artifact_versions` and, where it is the document's newest, in `document_search` too.
-No release stores one that way yet.
+A save stores a document version without its search words, with `search` null in `artifact_versions` and in `document_search`, because most of the time of storing a large version goes into them.
+A background step makes them from the version's text right after the save (`document_version_words`).
 A search at a past time makes the words of such a version from its text, once it knows that its reader may see the document, and answers as it would with the stored words.
 A search of the present is not affected, because its words stand in `search_items`.
 
@@ -303,7 +307,11 @@ The version pass leaves a document alone while an older version of it waits for 
 A version whose words cannot be made is logged with its number and its document (`dispatch: make the search words of a document version`).
 The builder leaves it out and tries it again after one second, then after longer waits up to one minute, while the other versions go on.
 
-`document_version_words_may_wait()` says whether one more save may leave its words out: less than 3 MB of text waits, and no version waits longer than 5 seconds.
-While it says no, a builder logs once a minute `dispatch: too many document versions wait for their search words, so each save makes its own until they are made`, with the number of versions, their bytes and the time of the oldest.
+A save leaves the words out only while `document_version_words_may_wait()` says so: fewer than 200 versions with less than 3 MB of text wait, and none of them waits longer than 5 seconds.
+So where the step is stopped or too slow, saves get slower, and a search at a past time still has little text to make words from.
+The check reads what waits before the save, and a version holds at most 1 MiB of text.
+So one save can bring the waiting text to 4 MB, and of several saves at the same moment each can add its version.
+A save that makes the words of its version itself logs `dispatch: a save made the search words of its version itself, because too many document versions wait for theirs`, with the document, the version and its bytes.
+While saves do so, a builder logs once a minute `dispatch: too many document versions wait for their search words, so each save makes its own until they are made`, with the number of versions, their bytes and the time of the oldest.
 
 To read what waits: `select count(*), sum(octet_length(markdown)), min(created_at) from artifact_versions where search is null and mime is null`.

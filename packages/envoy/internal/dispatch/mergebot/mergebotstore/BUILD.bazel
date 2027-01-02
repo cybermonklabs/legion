@@ -64,6 +64,7 @@ go_test(
         "acceptance_gap_regression_test.go",
         "build_journal_test.go",
         "build_stall_test.go",
+        "build_unended_test.go",
         "delivery_relationships_test.go",
         "group_at_test.go",
         "group_database_time_test.go",
