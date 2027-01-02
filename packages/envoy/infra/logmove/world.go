@@ -34,14 +34,15 @@ const (
 //
 // Service is a Service of the type ExternalName, whose name leads to OldName before the switch and to NewName
 // after it. Webhooks is the Deployment of the webhook listener, System a connection to the old servers that may
-// list and end their connections, and Health the health pages of the new servers. Connections to the old
-// servers are ended for LeaveFor, once every LeaveEvery.
+// list and end their connections, Old the connection that the move reads the old stores through, and Health
+// the health pages of the new servers. Connections to the old servers, except System, Old and those of
+// agents' sessions, are ended for LeaveFor, once every LeaveEvery.
 type Cluster struct {
 	Kube                      kubernetes.Interface
 	Namespace                 string
 	Service, OldName, NewName string
 	Webhooks                  string
-	System                    *nats.Conn
+	System, Old               *nats.Conn
 	Health                    []string
 	LeaveFor, LeaveEvery      time.Duration
 	Say                       func(format string, args ...any)
@@ -145,6 +146,18 @@ type listed struct {
 	connection
 }
 
+func (c *Cluster) own(server string, id uint64) bool {
+	for _, conn := range []*nats.Conn{c.System, c.Old} {
+		if conn == nil || conn.ConnectedServerId() != server {
+			continue
+		}
+		if own, err := conn.GetClientID(); err == nil && own == id {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Cluster) connections(ctx context.Context) ([]listed, error) {
 	arriving, err := c.System.SubscribeSync(c.System.NewInbox())
 	if err != nil {
@@ -154,7 +167,6 @@ func (c *Cluster) connections(ctx context.Context) ([]listed, error) {
 	if err := c.System.PublishRequest(natsgrant.HoldCensusConnz, arriving.Subject, fmt.Appendf(nil, `{"auth":true,"limit":%d}`, listLimit)); err != nil {
 		return nil, err
 	}
-	own, _ := c.System.GetClientID()
 	var found []listed
 	answered := 0
 	for end := time.Now().Add(listWait); ; {
@@ -172,8 +184,7 @@ func (c *Cluster) connections(ctx context.Context) ([]listed, error) {
 		}
 		var answer struct {
 			Server struct {
-				ID   string `json:"id"`
-				Name string `json:"name"`
+				ID string `json:"id"`
 			} `json:"server"`
 			Data struct {
 				Connections []connection `json:"connections"`
@@ -184,7 +195,7 @@ func (c *Cluster) connections(ctx context.Context) ([]listed, error) {
 		}
 		answered++
 		for _, held := range answer.Data.Connections {
-			if held.User == c.System.Opts.User || strings.HasPrefix(held.User, sessionUser) || held.ID == own && answer.Server.Name == c.System.ConnectedServerName() {
+			if held.User == c.System.Opts.User || strings.HasPrefix(held.User, sessionUser) || c.own(answer.Server.ID, held.ID) {
 				continue
 			}
 			found = append(found, listed{answer.Server.ID, held})
