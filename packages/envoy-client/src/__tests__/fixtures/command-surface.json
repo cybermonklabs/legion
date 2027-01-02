@@ -886,7 +886,7 @@
         "From you: ",
         "",
         "# One line for each task under way. Dispatch shows the task's name above your line.",
-        "# t1: \"The first task\"",
+        "# t1: \"The first task\". Under way by its implement run 1, started 2026-01-02T03:04:05Z by session session-1.",
         "Task t1: ",
         ""
       ]

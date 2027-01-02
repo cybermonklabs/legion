@@ -239,7 +239,21 @@ function answerFor(
       issue_open: true,
       due_at: AT,
       report_id: null,
-      tasks: [{ task: "t1", name: "The first task" }],
+      tasks: [
+        {
+          task: "t1",
+          name: "The first task",
+          state_from: {
+            role: "implement",
+            attempt: 1,
+            started_at: AT,
+            ended_at: null,
+            result: null,
+            session_id: SESSION,
+            agent: "legion-implementer",
+          },
+        },
+      ],
     });
   }
   if (
