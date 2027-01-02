@@ -12,9 +12,11 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 type answeringRunner struct {
@@ -980,4 +982,183 @@ func rewriteWorkspaceParent(t *testing.T, writer string) {
 	t.Helper()
 	writeFiles(t, writer, map[string]string{"parent.txt": "changed upstream\n"})
 	runSetup(t, writer, "jj", "describe", "-m", "rewritten parent")
+}
+
+func mergedTaskFixture(t *testing.T, run *recordingRunner, req Request, pin string) (working Workspace, writer, first, second, before string) {
+	t.Helper()
+	working, err := Provision(t.Context(), run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, working.Dir, map[string]string{"first.txt": "first parent\n"})
+	runSetup(t, working.Dir, pin, "commit", "-m", "first parent")
+	first = commitOf(t, working.Dir, "@-")
+	writer = filepath.Join(t.TempDir(), "second-parent")
+	runSetup(t, working.Dir, pin, "workspace", "add", "--name", "second-parent", "-r", "main@origin", writer)
+	writeFiles(t, writer, map[string]string{"second.txt": "second parent\n"})
+	runSetup(t, writer, pin, "commit", "-m", "second parent")
+	second = commitOf(t, writer, "@-")
+	runSetup(t, working.Dir, pin, "new", first, second)
+	writeFiles(t, working.Dir, map[string]string{"original.txt": "original task work\n"})
+	runSetup(t, working.Dir, pin, "status")
+	return working, writer, first, second, commitOf(t, working.Dir, "@")
+}
+
+func workspaceParents(t *testing.T, dir, pin string) []string {
+	t.Helper()
+	return strings.Fields(runSetup(t, dir, pin, "--ignore-working-copy", "log", "--no-graph", "-r", "@", "-T", `parents.map(|p| p.commit_id()).join(" ")`))
+}
+
+func TestProvisionRestoresTheMergeOfACollectedOperation(t *testing.T) {
+	t.Parallel()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	pin := fixturegit.PinnedJJ(t)
+	run.tools["jj"] = fileTransportWrapper(t, t.TempDir(), "jj", pin)
+	working, writer, first, second, before := mergedTaskFixture(t, run, req, pin)
+	change := strings.TrimSpace(runSetup(t, working.Dir, pin, "--ignore-working-copy", "log", "--no-graph", "-r", before, "-T", "change_id"))
+	runSetup(t, writer, pin, "describe", "-r", second, "-m", "rewritten second parent")
+	runSetup(t, writer, pin, "op", "abandon", "..@-")
+	runSetup(t, writer, pin, "util", "gc", "--expire=now")
+	probe := exec.CommandContext(t.Context(), pin, "--color=never", "status")
+	probe.Dir, probe.Env = working.Dir, setupEnvironment()
+	if out, err := probe.CombinedOutput(); err == nil || !strings.Contains(string(out), "Could not read working copy's operation") {
+		t.Fatalf("the fixture must have a collected working-copy operation, got %s (%v)", out, err)
+	}
+	if kind := strings.TrimSpace(runSetup(t, working.Clone, "git", "cat-file", "-t", before)); kind != "commit" {
+		t.Fatalf("the fixture's merge %s is no longer readable through Git: %q", before, kind)
+	}
+	edits := map[string]string{"original.txt": "edited after the operation was collected\n", "added.txt": "added after the operation was collected\n"}
+	writeFiles(t, working.Dir, edits)
+	if _, err := Provision(t.Context(), run, req); err != nil {
+		t.Fatalf("provision the copy of the collected operation: %v", err)
+	}
+	if got := strings.TrimSpace(runSetup(t, working.Dir, pin, "--ignore-working-copy", "log", "--no-graph", "-r", "@", "-T", "change_id")); got != change {
+		t.Errorf("the copy reopened at change %s, want the recorded merge's %s", got, change)
+	}
+	if parents := workspaceParents(t, working.Dir, pin); !slices.Equal(parents, []string{first, second}) {
+		t.Errorf("the reopened parents are %q, want %s and %s", parents, first, second)
+	}
+	for path, want := range edits {
+		if body, err := os.ReadFile(filepath.Join(working.Dir, path)); err != nil || string(body) != want {
+			t.Errorf("%s after reopening = %q (%v), want %q", path, body, err, want)
+		}
+	}
+	runSetup(t, working.Dir, pin, "status")
+	if body := runSetup(t, working.Dir, pin, "--ignore-working-copy", "file", "show", "-r", "@", "added.txt"); body != edits["added.txt"] {
+		t.Errorf("the edit after ordinary status = %q, want %q", body, edits["added.txt"])
+	}
+}
+
+func TestProvisionReopensACopyBesideTheOperationLog(t *testing.T) {
+	t.Parallel()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	pin := fixturegit.PinnedJJ(t)
+	run.tools["jj"] = fileTransportWrapper(t, t.TempDir(), "jj", pin)
+	working, writer, first, second, before := mergedTaskFixture(t, run, req, pin)
+	runSetup(t, working.Dir, pin, "bookmark", "create", "shared", "-r", first)
+	runSetup(t, writer, pin, "describe", "-r", second, "-m", "rewritten second parent")
+	runSetup(t, writer, pin, "bookmark", "set", "shared", "-r", second, "--allow-backwards")
+	runSetup(t, writer, pin, "op", "abandon", "..@-")
+	shared := commitOf(t, working.Dir, "shared")
+	if shared != second {
+		t.Fatalf("the shared bookmark is at %s, want the sibling's target %s", shared, second)
+	}
+	copy := staleWorkspace{t.Context(), run, working}
+	recorded, err := copy.checkoutOperation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops, err := copy.read("op", "log", "--no-graph", "-T", `id ++ "\n"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(strings.Fields(ops), recorded) {
+		t.Fatalf("the fixture must leave the recorded operation %s outside the operation log", recorded)
+	}
+	if got, err := copy.commitAt(recorded); err != nil || got != before {
+		t.Fatalf("the recorded operation must stay readable at %s, got %s (%v)", before, got, err)
+	}
+	edits := map[string]string{"original.txt": "edited beside the operation log\n", "added.txt": "added beside the operation log\n"}
+	writeFiles(t, working.Dir, edits)
+	if _, err := Provision(t.Context(), run, req); err != nil {
+		t.Fatalf("provision the copy beside the operation log: %v", err)
+	}
+	if parents := workspaceParents(t, working.Dir, pin); !slices.Equal(parents, []string{first, second}) {
+		t.Errorf("the reopened parents are %q, want the retained %s and %s", parents, first, second)
+	}
+	if got := commitOf(t, working.Dir, "shared"); got != shared {
+		t.Errorf("recovery moved the shared bookmark from %s to %s", shared, got)
+	}
+	for path, want := range edits {
+		if body, err := os.ReadFile(filepath.Join(working.Dir, path)); err != nil || string(body) != want {
+			t.Errorf("%s after reopening = %q (%v), want %q", path, body, err, want)
+		}
+	}
+	if body, err := os.ReadFile(filepath.Join(working.Dir, "first.txt")); err != nil || string(body) != "first parent\n" {
+		t.Errorf("first.txt after reopening = %q (%v)", body, err)
+	}
+	status := exec.CommandContext(t.Context(), pin, "--color=never", "status")
+	status.Dir, status.Env = working.Dir, setupEnvironment()
+	if out, err := status.CombinedOutput(); err != nil || !strings.Contains(string(out), "A added.txt") {
+		t.Errorf("the next ordinary status reported %s (%v)", out, err)
+	}
+}
+
+func TestProvisionKeepsAWriteThatRacesTheNativeCheckout(t *testing.T) {
+	t.Parallel()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	pin := fixturegit.PinnedJJ(t)
+	run.tools["jj"] = fileTransportWrapper(t, t.TempDir(), "jj", pin)
+	working, err := Provision(t.Context(), run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, working.Dir, map[string]string{"tracked.txt": "the original parent\n"})
+	writer := parentWriter(t, working)
+	rewriteWorkspaceParent(t, writer)
+	runSetup(t, writer, pin, "op", "abandon", "..@-")
+	runSetup(t, writer, pin, "util", "gc", "--expire=now")
+	const saved = "the edit the snapshot recorded\n"
+	const late = "the write that raced the checkout\n"
+	writeFiles(t, working.Dir, map[string]string{"tracked.txt": saved})
+	flags, written := signingWriter(t, working.Dir, "tracked.txt", late)
+	racing := answeringRunner{Runner: run, answer: func(command Command) (Result, bool) {
+		if !commandWith(command.Argv, "jj", "workspace", "update-stale") {
+			return Result{}, false
+		}
+		command.Argv = append(slices.Clone(command.Argv), flags...)
+		result, err := run.Run(t.Context(), command)
+		if err != nil || result.ExitCode != 0 {
+			t.Fatalf("run the native checkout beside the racing write: %+v (%v)", result, err)
+		}
+		return result, true
+	}}
+	if _, err := Provision(t.Context(), racing, req); err != nil {
+		t.Fatalf("provision beside the racing write: %v", err)
+	}
+	if _, err := os.Stat(written); err != nil {
+		t.Fatalf("the writer did not run during the native checkout: %v", err)
+	}
+	if body, err := os.ReadFile(filepath.Join(working.Dir, "tracked.txt")); err != nil || string(body) != late {
+		t.Errorf("tracked.txt after recovery = %q (%v), want the racing write %q", body, err, late)
+	}
+}
+
+func signingWriter(t *testing.T, dir, path, body string) (flags []string, written string) {
+	t.Helper()
+	home := t.TempDir()
+	program := filepath.Join(home, "racing-signer")
+	written = filepath.Join(home, "written")
+	script := "#!/bin/sh\ncat >/dev/null\nif [ ! -e " + shellprefix.Literal(written) + " ]; then\n" +
+		"printf %s " + shellprefix.Literal(body) + " > " + shellprefix.Literal(filepath.Join(dir, path)) + "\n" +
+		": > " + shellprefix.Literal(written) + "\nfi\n" +
+		"printf -- '-----BEGIN PGP SIGNATURE-----\\nZmFrZQ==\\n-----END PGP SIGNATURE-----\\n'\n"
+	if err := execfile.Write(program, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return []string{
+		`--config=signing.behavior="force"`,
+		`--config=signing.backend="gpg"`,
+		"--config=signing.backends.gpg.program=" + TOMLString(program),
+	}, written
 }

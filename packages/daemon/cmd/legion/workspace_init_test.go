@@ -1035,9 +1035,12 @@ func TestWorkspaceInitRemovesTheWorkspacesStaleIndexLock(t *testing.T) {
 	v := newIssueVolume(t).withRemote(t, "main")
 	v.provisionEnv()
 	v.provisioned(t, "LEGION-42")
+	dir := v.workspace("LEGION-42")
+	recorded := v.jj(t, "log", "--no-graph", "--ignore-working-copy", "-R", dir, "-r", "@", "-T", "commit_id")
 	v.commitAddingAFile(t, filepath.Join(v.clone(), ".git"), "HEAD", "refs/heads/added", "added.txt", "added\n")
 	v.jj(t, "git", "import", "-R", v.clone())
 	v.jj(t, "rebase", "-r", "legion-42@", "-d", "added", "--ignore-working-copy", "-R", v.clone())
+	rewritten := v.jj(t, "log", "--no-graph", "--ignore-working-copy", "-R", v.clone(), "-r", "legion-42@", "-T", "commit_id")
 	lock := filepath.Join(v.clone(), ".git", "worktrees", "legion-42", "index.lock")
 	staleLock(t, lock, 31*time.Minute)
 
@@ -1048,8 +1051,14 @@ func TestWorkspaceInitRemovesTheWorkspacesStaleIndexLock(t *testing.T) {
 	if want := removedLine(lock, 31*time.Minute); !want.MatchString(stdout) {
 		t.Fatalf("stdout %q, want a line matching %q", stdout, want)
 	}
-	if _, err := os.Stat(filepath.Join(v.workspace("LEGION-42"), "added.txt")); err != nil {
-		t.Fatalf("the workspace after provisioning: %v, want the rebased tree update-stale checks out", err)
+	if got := v.jj(t, "log", "--no-graph", "--ignore-working-copy", "-R", dir, "-r", "@", "-T", "commit_id"); got != recorded {
+		t.Fatalf("the workspace after provisioning = %s, want its recorded revision %s", got, recorded)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "added.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("added.txt in the workspace after provisioning: %v, want it absent", err)
+	}
+	if got := v.git(t, "--git-dir="+filepath.Join(v.clone(), ".git"), "show", rewritten+":added.txt"); got != "added" {
+		t.Fatalf("added.txt in rewritten commit %s = %q, want %q", rewritten, got, "added")
 	}
 }
 
