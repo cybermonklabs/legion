@@ -1,0 +1,15 @@
+# nats-login-component-migrates-beside-cipher: the init container that makes the tables runs beside Cipher too, which makes them itself.
+# package: ./infra/core/
+# must fail: TestOnlyASetupWithoutCipherMakesItsTables
+--- a/packages/envoy/infra/core/envoy_login.go
++++ b/packages/envoy/infra/core/envoy_login.go
+@@ -139,9 +139,6 @@
+ // Migration is the command that makes the tables of the login's database before a copy starts, with its
+ // settings. It is empty beside Cipher, which makes them itself.
+ func (w EnvoyLoginWorkload) Migration() (command []string, env []EnvoyLoginSetting) {
+-	if w.config.Cipher != nil {
+-		return nil, nil
+-	}
+ 	return []string{envoyLoginProgram, "migrate"}, []EnvoyLoginSetting{envoyLoginDatabase()}
+ }
+ 

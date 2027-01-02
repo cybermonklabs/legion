@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  **The component `gcp:EnvoyLogin` runs `envoy-login` on GKE.** The program answers the sign-ins at a NATS hub that has an auth service, beside Cipher or with a sign-in service of your own. The component makes its Deployment, its Service and its tokens, and gives it the settings. `packages/envoy/infra/README.md` ("Deploy the login") lists the inputs and the order of the first deploy, and `packages/envoy/deploy/README.md` has the settings for a hub without the component.
+time: 2027-01-02T06:30:00Z
+custom:
+  Issue: INFRA-9351
