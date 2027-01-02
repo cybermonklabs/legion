@@ -277,6 +277,9 @@ type outsideReturnFronts struct {
 	source, outside *httptest.Server
 	proxy           atomic.Pointer[httputil.ReverseProxy]
 
+	taken     chan struct{}
+	takenOnce sync.Once
+
 	mu          sync.Mutex
 	issue, task string
 	takes       []outsideReturnTake
@@ -289,7 +292,7 @@ var errOutsideReturnReplyLost = errors.New("drop the outside team's committed re
 
 func newOutsideReturnFronts(t *testing.T) *outsideReturnFronts {
 	t.Helper()
-	f := &outsideReturnFronts{t: t}
+	f := &outsideReturnFronts{t: t, taken: make(chan struct{})}
 	f.source = httptest.NewServer(f.front("source"))
 	t.Cleanup(f.source.Close)
 	f.outside = httptest.NewServer(f.front("outside"))
@@ -328,6 +331,9 @@ func (f *outsideReturnFronts) forward(base string) {
 		defer f.mu.Unlock()
 		take := &f.takes[index]
 		take.status, take.answer = response.StatusCode, string(answer)
+		if take.side == "outside" && take.input.Retry == nil && take.status == http.StatusOK {
+			f.takenOnce.Do(func() { close(f.taken) })
+		}
 		if take.side == "outside" && take.input.Retry != nil && !f.lost {
 			f.lost = true
 			return errOutsideReturnReplyLost
@@ -392,10 +398,11 @@ func (f *outsideReturnFronts) front(side string) http.Handler {
 			f.takes = append(f.takes, take)
 			f.mu.Unlock()
 			if take.held {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusServiceUnavailable)
-				_, _ = io.WriteString(w, `{"code":"UNAVAILABLE","message":"the test keeps task a for the outside team"}`)
-				return
+				select {
+				case <-f.taken:
+				case <-request.Context().Done():
+					return
+				}
 			}
 			request = request.WithContext(context.WithValue(request.Context(), outsideReturnIndex{}, index))
 		}
