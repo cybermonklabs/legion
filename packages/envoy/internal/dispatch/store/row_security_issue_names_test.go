@@ -47,9 +47,7 @@ func TestTheIssueNamesMigrationJudgesFinishedRowsAgain(t *testing.T) {
 		t.Helper()
 		return readNames(t, database.Pool, `select 'facts ' || issue_key || ' ' || coalesce(target_project_keys::text, 'unfinished') || ' at ' || ctid::text from issue_facts
 			union all
-			select 'filing ' || issue_key || ' ' || coalesce(target_project_keys::text, 'unfinished') || ' at ' || ctid::text from issue_filings
-			union all
-			select 'changes ' || count(*) from delivery_changes_pending`)
+			select 'filing ' || issue_key || ' ' || coalesce(target_project_keys::text, 'unfinished') || ' at ' || ctid::text from issue_filings`)
 	}
 	stood := rows()
 	if slices.ContainsFunc(stood, func(row string) bool { return strings.Contains(row, NobodyTarget) }) {

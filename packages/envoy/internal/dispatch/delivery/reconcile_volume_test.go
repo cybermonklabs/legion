@@ -147,43 +147,51 @@ func movePastPageRetries(t *testing.T, waits *clocktest.Fake, read func()) []tim
 	}
 }
 
-func TestWalkWindowedVisitsAWindowItCannotHalveWhole(t *testing.T) {
+func TestAListingOfMoreRunsThanGitHubListsIsReadInHalvesOrRefused(t *testing.T) {
 	t.Parallel()
 	since := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	until := since.Add(time.Second)
-	const maxResults = 10
-
-	walk := func(total int) (fetchedWindows, visited int, err error) {
-		err = walkWindowed(since, until, "test", maxResults,
-			func(time.Time, time.Time) func() ([]int, int, error) {
-				fetchedWindows++
-				served := false
-				return func() ([]int, int, error) {
-					if served {
-						return nil, total, nil
-					}
-					served = true
-					return make([]int, total), total, nil
-				}
-			},
-			func(_ time.Time, items []int) error {
-				visited += len(items)
-				return nil
-			})
-		return fetchedWindows, visited, err
+	newClient := func(t *testing.T, perSecond, seconds int) *githubapp.Client {
+		t.Helper()
+		runs := make([]map[string]any, 0, perSecond*seconds)
+		for i := range perSecond * seconds {
+			runs = append(runs, smallRun(int64(i+1), since.Add(time.Duration(i/perSecond)*time.Second)))
+		}
+		fake := newFakeGitHub(t)
+		fake.handle("GET /repos/acme/widgets/actions/workflows/deploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
+			runsPage(t, w, r, runs)
+		})
+		return fake.newTestClient()
+	}
+	list := func(t *testing.T, client *githubapp.Client, until time.Time) ([]FetchedRun, error) {
+		t.Helper()
+		return ListWorkflowEventRuns(t.Context(), client, "acme", "widgets", "deploy.yml", "push", since, until)
 	}
 
-	windows, visited, err := walk(githubResultCap)
-	if err != nil {
-		t.Fatalf("a one-second window holding %d results (past maxResults %d, at githubResultCap) failed: %v", githubResultCap, maxResults, err)
-	}
-	if windows != 1 || visited != githubResultCap {
-		t.Fatalf("a one-second window holding %d results was fetched as %d windows and visited %d results, want 1 window visited whole", githubResultCap, windows, visited)
-	}
-
-	if _, visited, err := walk(githubResultCap + 1); err == nil || visited != 0 {
-		t.Fatalf("a one-second window holding %d results visited %d and returned %v, want it refused with nothing visited", githubResultCap+1, visited, err)
-	}
+	t.Run("a range that can be halved is read whole and once, its earlier half first", func(t *testing.T) {
+		t.Parallel()
+		const perSecond, seconds = githubResultCap/4 + 1, 4
+		got, err := list(t, newClient(t, perSecond, seconds), since.Add((seconds-1)*time.Second))
+		if err != nil || len(got) != perSecond*seconds {
+			t.Fatalf("a range of %d runs = %d runs, %v; want every one", perSecond*seconds, len(got), err)
+		}
+		for i, run := range got {
+			if run.RunID != int64(i+1) {
+				t.Fatalf("run %d of the listing has the id %d, want %d", i, run.RunID, i+1)
+			}
+		}
+	})
+	t.Run("a second that holds as many runs as GitHub lists is read whole", func(t *testing.T) {
+		t.Parallel()
+		if got, err := list(t, newClient(t, githubResultCap, 1), since.Add(time.Second)); err != nil || len(got) != githubResultCap {
+			t.Fatalf("a second of %d runs = %d runs, %v; want every one", githubResultCap, len(got), err)
+		}
+	})
+	t.Run("a second that holds one run more is refused", func(t *testing.T) {
+		t.Parallel()
+		if got, err := list(t, newClient(t, githubResultCap+1, 1), since.Add(time.Second)); err == nil || got != nil {
+			t.Fatalf("a second of %d runs = %d runs, %v; want it refused", githubResultCap+1, len(got), err)
+		}
+	})
 }
 
 func maximalRun(id int64, created time.Time) map[string]any {
@@ -295,7 +303,7 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func TestListWorkflowRunsAsksAgainWithinTheCallOnlyForGitHubsOwnTimeouts(t *testing.T) {
+func TestListWorkflowEventRunsAsksAgainWithinTheCallOnlyForGitHubsOwnTimeouts(t *testing.T) {
 	t.Parallel()
 	since := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	until := since.Add(24 * time.Hour)
@@ -337,14 +345,10 @@ func TestListWorkflowRunsAsksAgainWithinTheCallOnlyForGitHubsOwnTimeouts(t *test
 				runsPage(t, w, r, runs)
 			})
 			waits := clocktest.New(until)
-			windows := workflowRunsWindows(t.Context(), fake.newTestClient(), pageRetry(waits), "acme", "widgets", "deploy.yml", "push", githubResultCap, githubapp.WorkflowRunsPageSize)
 			var got []FetchedRun
 			var err error
 			spans := movePastPageRetries(t, waits, func() {
-				err = walkWindowed(since, until, "deploy.yml runs", githubResultCap, windows, func(_ time.Time, window []FetchedRun) error {
-					got = append(got, window...)
-					return nil
-				})
+				got, err = listRunsInWindow(t.Context(), fake.newTestClient(), pageRetry(waits), "acme", "widgets", "deploy.yml", "push", since, until)
 			})
 			if !failed {
 				t.Fatalf("the fake never answered %d, so the row is blind", tc.status)

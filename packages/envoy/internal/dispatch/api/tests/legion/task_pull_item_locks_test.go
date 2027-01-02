@@ -55,8 +55,8 @@ func plansUnknownPulls(t *testing.T) (rig testserver.TaskWorkflowRig, created st
 		})
 	}
 	apitest.SeedExec(t, rig.Database, "cite the link in the first pull request", `
-		insert into delivery_pull_requests (repo, number, title, url, author, attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys)
-		values ($1, 72, 'Work', 'https://github.com/' || $1 || '/pull/72', 'octocat', '{}', array[$2::text], '{}', '{}')`, planRepo, planLink)
+		insert into pull_request_item_claim_marks (repo, number, head_sha, own_cited_issues, own_unread, own_words_unread)
+		values ($1, 72, '', array[$2::text], true, true)`, planRepo, planLink)
 	return rig, created, []map[string]any{
 		{"id": "cites", "role": "reviewer", "repository": planRepo, "pull_request": 72},
 		{"id": "names", "role": "reviewer", "repository": planRepo, "pull_request": 73},

@@ -206,7 +206,7 @@ func TestReadPullRequestItemUsesKeepsBatchDecisionsAndTargetsAligned(t *testing.
 	}
 }
 
-func TestANullAttributionDeliveryKeepsRetainedOwnClaimsInReaderDecisions(t *testing.T) {
+func TestWordsThatNameNobodyKeepTheRetainedClaimsInReaderDecisions(t *testing.T) {
 	t.Parallel()
 	rig := newItemProtectionRig(t)
 	for _, statement := range []string{
@@ -215,14 +215,6 @@ func TestANullAttributionDeliveryKeepsRetainedOwnClaimsInReaderDecisions(t *test
 			('acme/gadgets', 893, array['HIDE-1']),
 			('acme/gadgets', 894, array['HIDE-1']),
 			('acme/gadgets', 895, '{}'::text[])`,
-		`insert into delivery_pull_requests (repo, number, title, url, author,
-			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
-			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
-			select 'acme/gadgets', n, 'Unattributed work', 'https://github.com/acme/gadgets/pull/' || n, 'octocat',
-				'{}'::text[], '{}'::text[], '{}'::text[], '{}'::text[], '{}'::text[], '{}'::text[], '{}'::text[], 'acme/gadgets'
-			from unnest(array[893, 895]) n`,
-		`insert into delivery_pull_requests (repo, number, title, url, author)
-			values ('acme/gadgets', 894, 'Unread unattributed work', 'https://github.com/acme/gadgets/pull/894', 'octocat')`,
 		`insert into issue_external_links (issue_key, url, kind)
 			values ('HIDE-1', 'https://github.com/acme/gadgets/pull/895', 'url')`,
 	} {
@@ -230,7 +222,9 @@ func TestANullAttributionDeliveryKeepsRetainedOwnClaimsInReaderDecisions(t *test
 			t.Fatalf("seed retained-own reader fixture: %v\n%s", err, statement)
 		}
 	}
-	storetest.StoreWholeRead(t, rig.pool, gadgetsRepo, 895)
+	keepWords(t, rig.pool, gadgetsRepo, 893, keptWords{})
+	keepWords(t, rig.pool, gadgetsRepo, 894, keptWords{unread: true})
+	storetest.StoreWholeRead(t, rig.pool, gadgetsRepo, 895, storetest.ItemWords{})
 	var overlay HeadAnswers
 	overlay.Add(CommitPulls{Heads: []PullRequestHead{{
 		Repo: gadgetsRepo, Number: 896, HeadSHA: "other-response-head", HeadRef: "work", BaseRef: "main", State: "open",
@@ -246,9 +240,9 @@ func TestANullAttributionDeliveryKeepsRetainedOwnClaimsInReaderDecisions(t *test
 				number int
 				member PullRequestItemUse
 			}{
-				{"retained own without a delivery", 892, ofHide},
-				{"retained own with complete null attribution", 893, ofHide},
-				{"retained own with unread null attribution", 894, hidden},
+				{"retained own alone", 892, ofHide},
+				{"retained own beside words that name nobody", 893, ofHide},
+				{"retained own beside unread words", 894, hidden},
 				{"empty retained set does not suppress a hidden link", 895, ofHide},
 			} {
 				t.Run(item.name, func(t *testing.T) {
@@ -262,28 +256,28 @@ func TestANullAttributionDeliveryKeepsRetainedOwnClaimsInReaderDecisions(t *test
 	}
 }
 
-func TestDeletingADeliveryKeepsTheClaimsOfItsWords(t *testing.T) {
+func TestAnItemKeepsTheClaimsOfItsWordsUntilAWholeRead(t *testing.T) {
 	t.Parallel()
 	const citedGitHubIssue = "https://github.com/acme/gadgets/issues/77"
 	for _, tc := range []struct {
-		name, issue, branch, body string
-		read, linkCited           bool
-		readByDispatch            bool
-		hidden                    bool
-		presentPull               *firstSourcePull
-		hiddenAfterRead           bool
+		name, branch, body string
+		unread, linkCited  bool
+		readByDispatch     bool
+		hidden             bool
+		presentPull        *firstSourcePull
+		hiddenAfterRead    bool
 	}{
-		{name: "its branch names a hidden issue", issue: hiddenIssue, branch: "legion/HIDE-1", read: true, hidden: true},
-		{name: "its words are unread", issue: "GDGT-501", branch: "work", hidden: true},
-		{name: "its read words name nobody", branch: "work", read: true, readByDispatch: true},
+		{name: "its branch names a hidden issue", branch: "legion/HIDE-1", hidden: true},
+		{name: "its words are unread", branch: "legion/GDGT-501", unread: true, hidden: true},
+		{name: "its read words name nobody", branch: "work", readByDispatch: true},
 		{
 			name:   "its read words cite a hidden-linked GitHub issue without an own-word pick",
-			branch: "work", body: "Fixes " + citedGitHubIssue, read: true, linkCited: true, hidden: true,
+			branch: "work", body: "Fixes " + citedGitHubIssue, linkCited: true, hidden: true,
 			presentPull: &firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}, merged: true},
 		},
 		{
-			name:  "its read words cite a hidden-linked GitHub issue beside a visible own-word pick",
-			issue: "GDGT-501", branch: "legion/GDGT-501", body: "Fixes " + citedGitHubIssue, read: true, linkCited: true, hidden: true,
+			name:   "its read words cite a hidden-linked GitHub issue beside a visible own-word pick",
+			branch: "legion/GDGT-501", body: "Fixes " + citedGitHubIssue, linkCited: true, hidden: true,
 			presentPull:     &firstSourcePull{title: "Work", branch: "legion/GDGT-501", body: "Fixes " + citedGitHubIssue, commits: []string{"feat: work"}, merged: true},
 			hiddenAfterRead: true,
 		},
@@ -294,29 +288,22 @@ func TestDeletingADeliveryKeepsTheClaimsOfItsWords(t *testing.T) {
 			if tc.linkCited {
 				rig.link(t, hiddenIssue, citedGitHubIssue)
 			}
-			var issue *string
-			if tc.issue != "" {
-				issue = &tc.issue
-			}
-			pull := firstSourcePull{title: "Work", branch: tc.branch, body: tc.body, commits: []string{"feat: work"}, merged: true}
-			if tc.read {
-				storeFirstSourceDelivery(t, rig.pool, unreadRemovalNumber, pull, issue)
-			} else {
-				storeDeliveryRow(t, rig.pool, unreadRemovalNumber, pull.title, issue, nil)
-			}
+			words := wordsOfFirstSource(unreadRemovalNumber, firstSourcePull{title: "Work", branch: tc.branch, body: tc.body, commits: []string{"feat: work"}})
 			if tc.readByDispatch {
-				storetest.StoreWholeRead(t, rig.pool, gadgetsRepo, unreadRemovalNumber)
+				storetest.StoreWholeRead(t, rig.pool, gadgetsRepo, unreadRemovalNumber, itemWordsOf(words))
+			} else {
+				kept := keptOf(words)
+				kept.unread = tc.unread
+				keepWords(t, rig.pool, gadgetsRepo, unreadRemovalNumber, kept)
 			}
-			rig.requireHidden(t, "while only the delivery row holds the item", tc.hidden)
-			claimMarkExec(t, rig.pool, `delete from delivery_pull_requests where repo = $1 and number = $2`, gadgetsRepo, unreadRemovalNumber)
-			rig.requireHidden(t, "with the delivery row deleted before drain", tc.hidden)
+			rig.requireHidden(t, "before drain", tc.hidden)
 			rig.drain(t)
-			rig.requireHidden(t, "with the delivery row deleted after drain", tc.hidden)
+			rig.requireHidden(t, "after drain", tc.hidden)
 			if tc.presentPull != nil {
-				rig.requireUnread(t, "after cited-issue delivery deletion", true)
+				rig.requireUnread(t, "before the read of a linked citation", true)
 				reconcile := rig.serve(t, tc.presentPull, nil)
 				if err := rig.read(reconcile); err != nil {
-					t.Fatalf("complete present-word read after cited-issue deletion: %v", err)
+					t.Fatalf("complete present-word read: %v", err)
 				}
 				rig.requireUnread(t, "after complete present-word read", false)
 				rig.requireHidden(t, "after complete present-word read", tc.hiddenAfterRead)
@@ -458,8 +445,7 @@ func TestPullRequestItemAnswersUseCanonicalClaimsWithoutStoringThem(t *testing.T
 			var stored int
 			if err := rig.pool.QueryRow(rig.ctx, `select
 				(select count(*) from pull_request_heads where repo = $1 and number = $2)
-				+ (select count(*) from pull_request_items where repo = $1 and number = $2)
-				+ (select count(*) from delivery_pull_requests where repo = $1 and number = $2)`,
+				+ (select count(*) from pull_request_items where repo = $1 and number = $2)`,
 				gadgetsRepo, number).Scan(&stored); err != nil || stored != 0 {
 				t.Fatalf("response-only item left %d stored roots/items, err=%v; want zero", stored, err)
 			}
@@ -1014,17 +1000,12 @@ func TestObservedUnreadPullRequestInHiddenNamedRepositoryIsHidden(t *testing.T) 
 		`insert into pull_request_heads (repo, number, head_sha, head_ref, state, title, url, event_at) values
 			('acme/both-named', 951, '9510000000000000000000000000000000000000', 'work', 'open', 'Unlinked unread shared', 'https://github.com/acme/both-named/pull/951', now()),
 			('acme/public-only', 952, '9520000000000000000000000000000000000000', 'work', 'open', 'Unlinked unread public', 'https://github.com/acme/public-only/pull/952', now())`,
-		`insert into delivery_pull_requests (repo, number, title, url, author, issue_key,
-			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
-			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
-		 values ('acme/public-only', 953, 'Own claimed read', 'https://github.com/acme/public-only/pull/953', 'octocat', 'PUB-1',
-			'{}', '{}', array['PUB-1'], '{}', '{}', '{}', '{}', 'acme/public-only')`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("seed %s: %v", statement, err)
 		}
 	}
-	storetest.StoreWholeRead(t, database.Pool, "acme/public-only", 953)
+	storetest.StoreWholeRead(t, database.Pool, "acme/public-only", 953, storetest.ItemWords{BranchKeys: []string{"PUB-1"}})
 	partial := []string{"PUB", "SHARED"}
 	all := []string{"PUB", "SHARED", "HIDE"}
 	for _, tc := range []struct {
@@ -1084,22 +1065,20 @@ func TestUnreadWordsWithholdAPullRequestOnlyWhereAProjectIsHiddenFromTheReader(t
 			('acme/shared', 962, repeat('2', 40), 'hide-1-work', 'main', 'merged', 'HIDE-1', 'branch', 'Work', 'https://github.com/acme/shared/pull/962'),
 			('acme/shared', 963, repeat('3', 40), 'work', 'main', 'open', null, 'none', 'Work', 'https://github.com/acme/shared/pull/963'),
 			('acme/shared', 964, repeat('4', 40), 'work', 'main', 'open', 'PUB-1', 'external_link', 'Work', 'https://github.com/acme/shared/pull/964')`,
-		`insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key,
-			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
-			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
-		values
-			('acme/shared', 961, 'Work', 'https://github.com/acme/shared/pull/961', 'octocat', now(), 'PUB-1', '{}', '{}', '{PUB-1}', '{}', '{}', '{}', '{}', 'acme/shared'),
-			('acme/shared', 962, 'Work', 'https://github.com/acme/shared/pull/962', 'octocat', now(), 'HIDE-1', '{}', '{}', '{HIDE-1}', '{}', '{}', '{}', '{}', 'acme/shared')`,
 	} {
 		exec(statement)
+	}
+	named := map[int][]string{961: {"PUB-1"}, 962: {"HIDE-1"}}
+	for number, keys := range named {
+		keepWords(t, database.Pool, repo, number, keptWords{keys: keys})
 	}
 	items := []struct {
 		name                string
 		number              int
 		withAProjectPrivate GitHubItemUse
 	}{
-		{"with a delivery row, of an issue the outsider sees", 961, GitHubItemUse{}},
-		{"with a delivery row, of a hidden issue", 962, GitHubItemUse{Hidden: true}},
+		{"that names an issue the outsider sees", 961, GitHubItemUse{}},
+		{"that names a hidden issue", 962, GitHubItemUse{Hidden: true}},
 		{"stored without its words", 963, GitHubItemUse{Hidden: true}},
 		{"stored without its words, its claims unread", 964, GitHubItemUse{Hidden: true}},
 		{"not stored", 965, GitHubItemUse{UnobservedKind: true}},
@@ -1119,7 +1098,11 @@ func TestUnreadWordsWithholdAPullRequestOnlyWhereAProjectIsHiddenFromTheReader(t
 				t.Fatalf("settle the item claim marks: %v", err)
 			}
 		}},
-		{"read by Dispatch", true, func() { storetest.StoreWholeRead(t, database.Pool, repo, 961, 962) }},
+		{"read by Dispatch", true, func() {
+			for number, keys := range named {
+				storetest.StoreWholeRead(t, database.Pool, repo, number, storetest.ItemWords{BranchKeys: keys})
+			}
+		}},
 		{"as the release before stored them", false, func() { emptyStoredKeys(t, ctx, database.Pool) }},
 	} {
 		rows.store()
@@ -1191,7 +1174,7 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 	} {
 		exec(statement)
 	}
-	for _, pull := range []struct {
+	pulls := []struct {
 		repo   string
 		number int
 		issue  string
@@ -1207,24 +1190,20 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 		{"acme/opened", 9, "", false},
 		{"acme/opened", 12, "PUB-1", true},
 		{"acme/opened", 14, "", false},
-	} {
+	}
+	for _, pull := range pulls {
 		sha, url := fmt.Sprintf("%040x", pull.number), fmt.Sprintf("https://github.com/%s/pull/%d", pull.repo, pull.number)
 		exec(fmt.Sprintf(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url)
 			values ('%s', %d, '%s', 'work-%[2]d', 'main', 'merged', nullif('%[4]s', ''), '%[5]s', 'Work', '%[6]s')`,
 			pull.repo, pull.number, sha, pull.issue, map[bool]string{true: "branch", false: "none"}[pull.read], url))
-		if pull.read {
-			exec(fmt.Sprintf(`insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key,
-				attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
-				attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
-				values ('%s', %d, 'Work', '%s', 'octocat', now(), '%s', '{}', '{}', '{%[4]s}', '{}', '{}', '{}', '{}', '%[1]s')`,
-				pull.repo, pull.number, url, pull.issue))
-		}
 	}
 	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
 		t.Fatalf("settle the claims of the fixture: %v", err)
 	}
-	for repo, numbers := range map[string][]int{"acme/old": {7, 8}, "acme/new": {11}, "acme/reused": {7}, "acme/was": {7}, "acme/opened": {7, 12}} {
-		storetest.StoreWholeRead(t, database.Pool, repo, numbers...)
+	for _, pull := range pulls {
+		if pull.read {
+			storetest.StoreWholeRead(t, database.Pool, pull.repo, pull.number, storetest.ItemWords{BranchKeys: []string{pull.issue}})
+		}
 	}
 	hidden := GitHubItemUse{Hidden: true}
 	const linked, unlinked = true, false

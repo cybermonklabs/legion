@@ -43,7 +43,7 @@ Every client message is one JSON object:
 `sub` identifies that subscription in every response. `unsubscribe` with the same `sub` ends it.
 A Legion view is `{"kind":"legion","project":"<KEY>"}`, the project's Legion board, or
 `{"kind":"legion_issue","issue":"<KEY>-<number>"}`, what Dispatch knows of Legion's work on one issue;
-it may resume with `{"revs":{…}}`, where Dispatch takes a `seq` and ignores it. An event-feed view is
+it may resume with `{"revs":{…}}`, where Dispatch takes the `seq` of an older page and ignores it. An event-feed view is
 `{"kind":"events"}` and resumes with `{"since":"<event id>"}`. An agent view is
 `{"kind":"agent","session_id":"<uuid>"}` and never has a resume. A resume of the wrong shape, or
 a resume that carries a member its view does not take, is an `INVALID_FRAME` error. Any other
@@ -55,8 +55,7 @@ A page of an older build can still ask for `timeline`, `measures` or `pipeline`.
 
 Dispatch answers a Legion view with:
 
-- a `snapshot`: the view's body, and a revision for every field it holds (`revs.fields`). Its `seq`
-  is always `"0"` and its `changed_at` always null, and so are those of each `delta`;
+- a `snapshot`: the view's body, and a revision for every field it holds (`revs.fields`);
 - then only `delta` frames, with the fields that changed, whole (`set`), and their revisions;
 - `error`, with the code `INVALID_FRAME`, `INVALID_PROJECT`, `PROJECT_NOT_FOUND`, `NOT_FOUND` or
   `LEGION_NOT_CONFIGURED`; and
@@ -145,8 +144,8 @@ bun e2e/delivery-live-probe.ts --url <dispatch> --token-file <file> \
   --view '{"kind":"legion","project":"<KEY>"}' --minutes 10 --compare
 ```
 
-It subscribes under the token in the file, writes one JSON line per frame (`at`, `type`, `bytes`,
-`seq`, `changed_at` and the `set` fields the frame carries), applies each
+It subscribes under the token in the file, writes one JSON line per frame (`at`, `type`, `bytes`
+and the `set` fields the frame carries), applies each
 frame as the page does, and reconnects and resumes as the page does. It writes an `open` line each
 time a connection it holds opens and a `close` line each time one it holds closes, whether
 Dispatch closed it or the probe replaced it as silent; the one it holds when the watch ends, open

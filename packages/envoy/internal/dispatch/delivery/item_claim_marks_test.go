@@ -142,14 +142,10 @@ func TestTheKeyFillDatesUnreadWordsFromTheStoredHead(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := t.Context()
 	eventAt := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
-	claimMarkExec(t, database.Pool, `alter table pull_request_heads disable trigger user;
-		alter table delivery_pull_requests disable trigger user`)
+	claimMarkExec(t, database.Pool, `alter table pull_request_heads disable trigger user`)
 	claimMarkExec(t, database.Pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at)
 		values ('Acme/Marks', 1, 'stored', 'work', 'main', 'open', $1)`, eventAt)
-	claimMarkExec(t, database.Pool, `insert into delivery_pull_requests (repo, number, title, url, author)
-		values ('acme/marks', 2, 'Work', 'https://github.com/acme/marks/pull/2', 'carol')`)
-	claimMarkExec(t, database.Pool, `alter table pull_request_heads enable trigger user;
-		alter table delivery_pull_requests enable trigger user`)
+	claimMarkExec(t, database.Pool, `alter table pull_request_heads enable trigger user`)
 
 	var filledAt time.Time
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -166,55 +162,47 @@ func TestTheKeyFillDatesUnreadWordsFromTheStoredHead(t *testing.T) {
 	}
 }
 
-// A row can name an issue that nobody has made yet. Once the row is removed, only the item knows what it named.
-func TestAnIssueClaimsThePullRequestThatARemovedRowNamed(t *testing.T) {
+// A head can name an issue that nobody has made yet. Once the head is removed, only the item knows what it named.
+func TestAnIssueClaimsThePullRequestThatARemovedHeadNamed(t *testing.T) {
 	t.Parallel()
 	const repo, number = "acme/removed", 931
-	for _, row := range []struct{ table, statement string }{
-		{"pull_request_heads", `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, issue_key, attribution_source)
-			values ($1::text, $2, 'removed-head', 'legion/' || $4::text, 'main', 'open', $3::text || ': work', $4::text, 'branch')`},
-		{"delivery_pull_requests", `insert into delivery_pull_requests (repo, number, title, url, author, attribution_title_keys, attribution_cited_issues,
-				attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys,
-				attribution_title_only_keys, attribution_head_repo)
-			values ($1::text, $2, $3::text || ': work', 'https://github.com/acme/removed/pull/931', 'octocat', array[$3::text], '{}',
-				array[$4::text], '{}', '{}', '{}', '{}', $1::text)`},
-	} {
-		for _, settled := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s, its removal settled before the issue %t", row.table, settled), func(t *testing.T) {
-				t.Parallel()
-				rig := newItemProtectionRig(t)
-				requireClaims := func(when string, claims, unfound []string) {
-					t.Helper()
-					var gotClaims, gotUnfound []string
-					if err := rig.pool.QueryRow(rig.ctx, `select item_claim_issue_keys, unfound_issue_keys from pull_request_items where repo = $1 and number = $2`,
-						repo, number).Scan(&gotClaims, &gotUnfound); err != nil {
-						t.Fatal(err)
-					}
-					if !slices.Equal(gotClaims, claims) || !slices.Equal(gotUnfound, unfound) {
-						t.Errorf("%s, the item is claimed by %q and names %q, which no issue has; want %q and %q", when, gotClaims, gotUnfound, claims, unfound)
-					}
-				}
-				claimMarkExec(t, rig.pool, row.statement, repo, number, hiddenIssueKey, rig.own)
-				rig.settle(t)
-				requireClaims("while the row stands", []string{rig.own}, []string{hiddenIssueKey})
-				rig.requireSpelledAdmission(t, "while the row stands", repo, number, true, true)
-
-				claimMarkExec(t, rig.pool, `delete from `+row.table+` where repo = $1 and number = $2`, repo, number)
-				if settled {
-					rig.settle(t)
-					requireClaims("with the row removed", []string{rig.own}, []string{hiddenIssueKey})
-				}
-				rig.requireSpelledAdmission(t, "with the row removed", repo, number, true, true)
-
-				if err := creatingIssue.run(rig.ctx, rig.pool); err != nil {
+	const head = `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, issue_key, attribution_source)
+		values ($1::text, $2, 'removed-head', 'legion/' || $4::text, 'main', 'open', $3::text || ': work', $4::text, 'branch')`
+	for _, settled := range []bool{true, false} {
+		t.Run(fmt.Sprintf("its removal settled before the issue %t", settled), func(t *testing.T) {
+			t.Parallel()
+			rig := newItemProtectionRig(t)
+			requireClaims := func(when string, claims, unfound []string) {
+				t.Helper()
+				var gotClaims, gotUnfound []string
+				if err := rig.pool.QueryRow(rig.ctx, `select item_claim_issue_keys, unfound_issue_keys from pull_request_items where repo = $1 and number = $2`,
+					repo, number).Scan(&gotClaims, &gotUnfound); err != nil {
 					t.Fatal(err)
 				}
-				rig.requireSpelledAdmission(t, "with the issue made", repo, number, false, true)
+				if !slices.Equal(gotClaims, claims) || !slices.Equal(gotUnfound, unfound) {
+					t.Errorf("%s, the item is claimed by %q and names %q, which no issue has; want %q and %q", when, gotClaims, gotUnfound, claims, unfound)
+				}
+			}
+			claimMarkExec(t, rig.pool, head, repo, number, hiddenIssueKey, rig.own)
+			rig.settle(t)
+			requireClaims("while the head stands", []string{rig.own}, []string{hiddenIssueKey})
+			rig.requireSpelledAdmission(t, "while the head stands", repo, number, true, true)
+
+			claimMarkExec(t, rig.pool, `delete from pull_request_heads where repo = $1 and number = $2`, repo, number)
+			if settled {
 				rig.settle(t)
-				requireClaims("with the issue's marks settled", []string{rig.own, hiddenIssueKey}, nil)
-				rig.requireSpelledAdmission(t, "with the issue's marks settled", repo, number, false, true)
-			})
-		}
+				requireClaims("with the head removed", []string{rig.own}, []string{hiddenIssueKey})
+			}
+			rig.requireSpelledAdmission(t, "with the head removed", repo, number, true, true)
+
+			if err := creatingIssue.run(rig.ctx, rig.pool); err != nil {
+				t.Fatal(err)
+			}
+			rig.requireSpelledAdmission(t, "with the issue made", repo, number, false, true)
+			rig.settle(t)
+			requireClaims("with the issue's marks settled", []string{rig.own, hiddenIssueKey}, nil)
+			rig.requireSpelledAdmission(t, "with the issue's marks settled", repo, number, false, true)
+		})
 	}
 }
 
@@ -245,22 +233,11 @@ func TestAStoredKeyCountsUntilThePullRequestWasReadWhole(t *testing.T) {
 	const listedNaming = `update pull_request_heads set head_sha = 'named', commit_keys_head = 'named', commit_keys_base = base_ref,
 		commit_keys_version = RULE-VERSION, commit_keys = array['HIDE-7'], commit_trailer_keys = '{}' where number = 932`
 	const headDeleted = `delete from pull_request_heads where number = 932`
-	const staleDelivery = `insert into delivery_pull_requests (repo, number, title, url, author, attribution_title_keys, attribution_cited_issues,
-			attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys,
-			attribution_title_only_keys, attribution_head_repo, attribution_inputs_stale)
-		values ('acme/removed', 932, 'Work', 'https://github.com/acme/removed/pull/932', 'octocat', '{}', '{}', array['OWN-KEY'], '{}',
-			array['HIDE-7'], '{}', '{}', 'acme/removed', true)`
-	const listedDelivery = `insert into delivery_pull_requests (repo, number, title, url, author, attribution_title_keys, attribution_cited_issues,
-			attribution_branch_keys, attribution_commit_keys)
-		values ('acme/removed', 932, 'Work', 'https://github.com/acme/removed/pull/932', 'octocat', '{}', '{}', array['OWN-KEY'], array['HIDE-7'])`
-	const titledDelivery = `insert into delivery_pull_requests (repo, number, title, url, author)
-		values ('acme/removed', 932, 'HIDE-7: work', 'https://github.com/acme/removed/pull/932', 'octocat')`
+	const unreadWords = `select maintain_pull_request_item_claims('[{"repo": "acme/removed", "number": 932, "head_sha": "", "own_issue_keys": ["OWN-KEY", "HIDE-7"],
+		"own_unread": true, "own_words_unread": true}]', true)`
 	const cited = "https://github.com/acme/gadgets/issues/60"
-	const deliveryThatCites = `insert into delivery_pull_requests (repo, number, title, url, author, attribution_title_keys, attribution_cited_issues,
-			attribution_branch_keys, attribution_commit_keys)
-		values ('acme/removed', 932, 'Work', 'https://github.com/acme/removed/pull/932', 'octocat', '{}', array['` + cited + `'], '{}', '{}')`
-	const relistedDelivery = `update delivery_pull_requests set attribution_commit_keys = '{}' where number = 932`
-	const deliveryDeleted = `delete from delivery_pull_requests where number = 932`
+	const unreadWordsThatCite = `select maintain_pull_request_item_claims('[{"repo": "acme/removed", "number": 932, "head_sha": "", "own_cited_issues": ["` + cited + `"],
+		"own_unread": true, "own_words_unread": true}]', true)`
 
 	for _, tc := range []struct {
 		name   string
@@ -280,23 +257,14 @@ func TestAStoredKeyCountsUntilThePullRequestWasReadWhole(t *testing.T) {
 		{name: "a commit after a whole read, then a push whose list lacks it", writes: []string{headWithoutCommits, read, listedNaming, pushed, listed}, hidden: true},
 		{name: "a commit of a head, then a push that was read whole", writes: []string{head, pushed, read}},
 		{name: "a commit of a head, then a push that was read whole and its deletion", writes: []string{head, pushed, read, headDeleted}},
-		{name: "a stale delivery", writes: []string{staleDelivery}, closed: true},
-		{name: "a stale delivery, then its deletion", writes: []string{staleDelivery, deliveryDeleted}, closed: true},
-		{name: "a commit of a delivery, then a list that lacks it", writes: []string{listedDelivery, relistedDelivery}, closed: true},
-		{name: "a commit of a delivery beside a head, then a list that lacks it", writes: []string{headWithoutCommits, listedDelivery, relistedDelivery}, hidden: true},
-		{name: "a commit of a delivery beside a head, then a list that lacks it, read whole", writes: []string{headWithoutCommits, listedDelivery, relistedDelivery, read}},
-		{name: "a stale delivery beside a head", writes: []string{headWithoutCommits, staleDelivery}, hidden: true},
-		{name: "a stale delivery beside a head, then its deletion", writes: []string{headWithoutCommits, staleDelivery, deliveryDeleted}, hidden: true},
-		{name: "the title of an unread delivery beside a head", writes: []string{headWithoutCommits, titledDelivery}, hidden: true},
-		{name: "the title of an unread delivery beside a head, then its deletion", writes: []string{headWithoutCommits, titledDelivery, deliveryDeleted}, hidden: true},
-		{name: "the title of an unread delivery beside a head, then its deletion and a whole read", writes: []string{headWithoutCommits, titledDelivery, deliveryDeleted, read}},
-		{name: "a stale delivery beside a head that was read whole", writes: []string{headWithoutCommits, staleDelivery, read}},
+		{name: "a key of unread words", writes: []string{unreadWords}, closed: true},
+		{name: "a key of unread words beside a head", writes: []string{headWithoutCommits, unreadWords}, hidden: true},
+		{name: "a key of unread words beside a head, read whole", writes: []string{headWithoutCommits, unreadWords, read}},
 		{name: "a commit that a whole read found gone, then a second push", writes: []string{head, settled, pushed, listed, wordsStored, settled, pushedAgain}},
-		{name: "a push after a whole read, then a commit of an unread delivery", writes: []string{headWithoutCommits, read, pushed, listedDelivery}, hidden: true},
-		{name: "a push after a whole read, then a linked citation of an unread delivery", writes: []string{uncreditedHead, read, pushed, deliveryThatCites}, linked: true, hidden: true, unread: true},
-		{name: "a linked citation of an unread delivery, then a whole read", writes: []string{uncreditedHead, deliveryThatCites, read}, linked: true},
-		{name: "a linked citation of a delivery beside a head, then its deletion", writes: []string{uncreditedHead, deliveryThatCites, deliveryDeleted}, linked: true, hidden: true, unread: true},
-		{name: "a linked citation of a delivery beside a head, then its deletion and a whole read", writes: []string{uncreditedHead, deliveryThatCites, deliveryDeleted, read}, linked: true},
+		{name: "a push after a whole read, then a key of unread words", writes: []string{headWithoutCommits, read, pushed, unreadWords}, hidden: true},
+		{name: "a push after a whole read, then a linked citation of unread words", writes: []string{uncreditedHead, read, pushed, unreadWordsThatCite}, linked: true, hidden: true, unread: true},
+		{name: "a linked citation of unread words", writes: []string{uncreditedHead, unreadWordsThatCite}, linked: true, hidden: true, unread: true},
+		{name: "a linked citation of unread words, then a whole read", writes: []string{uncreditedHead, unreadWordsThatCite, read}, linked: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -241,12 +241,10 @@ test("a delta of the live view changes the words", async () => {
   };
   act(() =>
     socket.receive({
-      changed_at: null,
       counts: {},
       items: {},
       maps: {},
       revs: { fields: { state: "2" } },
-      seq: "2",
       set: { state: testing },
       sub,
       type: "delta",

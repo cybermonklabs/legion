@@ -403,7 +403,6 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string) (key string, envelope *con
 	window := slices.ContainsFunc(windowRepos, func(repo string) bool { return subjectNamesRepo(tokens, repo) })
 	pullRequest := tokens[4] == "pr" && (len(tokens) == 6 || len(tokens) == 7 && (tokens[6] == "checks" || window && tokens[6] == "review"))
 	mergeGroup := tokens[4] == "merge_group" && len(tokens) == 5 && window
-	workflow := tokens[4] == "workflow" && len(tokens) == 7
 	branchPush := tokens[4] == "push" && len(tokens) == 7 && tokens[5] == "branch"
 	authority := len(tokens) == 5 && githubauthorityevents.IsKind(tokens[4])
 	mergeConflict := window && tokens[4] == "stream" && len(tokens) == 7 && tokens[6] == "merge_conflict"
@@ -412,7 +411,7 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string) (key string, envelope *con
 			owner, _, err := refs.SplitGitHubRepo(repo)
 			return err == nil && strings.EqualFold(contracts.SanitizeSubjectSegment(owner), tokens[2])
 		}))
-	if !pullRequest && !mergeGroup && !workflow && !branchPush && !authority && !mergeConflict && !readiness {
+	if !pullRequest && !mergeGroup && !branchPush && !authority && !mergeConflict && !readiness {
 		return "", nil, false
 	}
 	decoded, err := decodeEnvelope(msg.Data)
@@ -420,9 +419,8 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string) (key string, envelope *con
 		return subjectKey(msg.Subject, tokens), nil, true
 	}
 	var event struct {
-		Kind  string `json:"kind"`
-		Repo  string `json:"repo"`
-		RunID string `json:"run_id"`
+		Kind string `json:"kind"`
+		Repo string `json:"repo"`
 	}
 	if err := json.Unmarshal([]byte(decoded.Payload), &event); err != nil {
 		return subjectKey(msg.Subject, tokens), &decoded, true
@@ -435,9 +433,6 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string) (key string, envelope *con
 	// repository's key, they fill every place of the durable, and its pull requests wait behind them.
 	if readiness && readinessOfACheck(event.Kind) {
 		return "", nil, false
-	}
-	if workflow {
-		return "workflow " + event.Repo + "#" + event.RunID, &decoded, true
 	}
 	return subjectKey(msg.Subject, tokens), &decoded, true
 }
@@ -456,7 +451,7 @@ func subjectKey(subject string, tokens []string) string {
 		githubauthorityevents.KindInstallationRepositories, githubauthorityevents.KindAuthorization:
 		return "github_authority " + tokens[2] + "/" + tokens[3]
 	}
-	return "workflow " + subject
+	return subject
 }
 
 func subjectNamesRepo(tokens []string, repo string) bool {

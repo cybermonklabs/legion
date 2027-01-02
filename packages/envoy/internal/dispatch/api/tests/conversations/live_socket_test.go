@@ -5,6 +5,7 @@ package conversations_test
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"slices"
@@ -234,6 +235,25 @@ func TestAViewThatWentIsUnknownAndKeepsTheSocketOpen(t *testing.T) {
 	rig.Sockets(t, 1)
 	client.Send(t, testserver.DeliverySubscribe("v", testserver.LegionView("HUB")))
 	client.Snapshot(t, "v")
+}
+
+// A page of an earlier release names a seq in its resume, and a page of this one names none. Either way, a resume that
+// holds no revision of the board is sent each of its fields.
+func TestALegionViewTakesAResumeWithASeqAndOneWithout(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
+	apitest.SeedLegionBoards(t, rig.Handler, rig.Database, time.Now(), "HUB")
+	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
+	client.Send(t, testserver.DeliverySubscribe("v", testserver.LegionView("HUB")))
+	snapshot := client.Snapshot(t, "v")
+	for _, seq := range []string{``, `"seq":"41",`} {
+		client.SendText(t, []byte(`{"type":"subscribe","sub":"v","view":{"kind":"legion","project":"HUB"},"resume":{`+seq+`"revs":{"items":{},"maps":{},"counts":{},"fields":{}}}}`))
+		if sent, want := slices.Sorted(maps.Keys(client.Delta(t, "v").Revs.Fields)), slices.Sorted(maps.Keys(snapshot.Revs.Fields)); !slices.Equal(sent, want) {
+			t.Errorf("a resume with %q and no revision is sent the fields %v, want each of the board's: %v", seq, sent, want)
+		}
+	}
+	client.SendText(t, []byte(`{"type":"subscribe","sub":"v","view":{"kind":"legion","project":"HUB"},"resume":{"changed_at":null,"revs":{"items":{},"maps":{},"counts":{},"fields":{}}}}`))
+	client.Refusal(t, "v", "INVALID_FRAME")
 }
 
 func TestAMalformedFrameIsAnErrorFrameNotAClose(t *testing.T) {

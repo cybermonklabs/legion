@@ -1438,13 +1438,13 @@ func TestAPlanThatBindsAPullRequestHoldsNoIssueWhileItWaitsForTheRepository(t *t
 }
 
 // A plan that takes over a pull request whose stored head has GitHub's ids reads nothing from GitHub, and keeps the
-// author of the stored head. Where the head has none, it keeps none, also where the delivery record has one.
+// author of the stored head. Where the head has none, it keeps none.
 func TestAPlanBindingKeepsTheStoredAuthorOfAPullRequest(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
 	for _, tc := range []struct{ name, ofHead, want string }{
 		{name: "the stored head has one", ofHead: "renovate[bot]", want: "renovate[bot]"},
-		{name: "only the delivery record has one"},
+		{name: "the stored head has none"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1459,9 +1459,6 @@ func TestAPlanBindingKeepsTheStoredAuthorOfAPullRequest(t *testing.T) {
 					verified_repository_pull_repository_id, verified_repository_pull_request_id)
 				values ($1, 73, $2, 'deps/x', 'main', 'open', $3, $3, nullif($4, ''), $1, $2, $3, $5, $6, $5, $6)`,
 				repo, apitest.TaskWorkflowHead, at, tc.ofHead, repositoryID, pullID)
-			apitest.SeedExec(t, rig.Database, "store its row of the delivery record", `
-				insert into delivery_pull_requests (repo, number, title, url, author, created_at)
-				values ($1, 73, 'Bump dependencies', 'https://github.com/acme/widgets/pull/73', 'octocat', $2)`, repo, at)
 			calls := testserver.ServeOriginalPull(t, rig, http.StatusServiceUnavailable, repo)
 
 			rig.SetPlan(t, map[string]any{"id": "check", "role": "reviewer", "pull_request": 73})

@@ -445,7 +445,7 @@ const (
 	catalogueAllButUnseen = `select set_config('dispatch.viewer_sees', (select string_agg(key, ',') from public.projects where key <> 'CATUNSEEN'), true)`
 )
 
-// cataloguePullRequests gives the pull request 2 of acme/catalogue a stored item with a mark, a head, a delivery, a link and
+// cataloguePullRequests gives the pull request 2 of acme/catalogue a stored item with a mark, a head, a link and
 // a task, and the pull request 1 an item alone. The hidden project names acme/unseen in each other table, and
 // acme/unseen-result in a result of a check.
 var cataloguePullRequests = []string{
@@ -456,8 +456,6 @@ var cataloguePullRequests = []string{
 	`insert into public.pull_request_items (repo, number, item_claims_unread) values ('acme/catalogue', 1, false), ('acme/catalogue', 2, false)`,
 	`insert into public.pull_request_item_claim_marks (id, repo, number) overriding system value values (-1, 'acme/catalogue', 2)`,
 	`insert into public.pull_request_heads (repo, number, head_sha, state, issue_key) values ('acme/catalogue', 2, repeat('0', 40), 'open', 'CAT-1')`,
-	`insert into public.delivery_pull_requests (repo, number, title, url, author, issue_key)
-		values ('acme/catalogue', 2, 'catalogue', 'https://github.com/acme/catalogue/pull/2', 'a', 'CAT-1')`,
 	`insert into public.workflow_task_pull_requests (repo, number, issue_key, task_key) values ('acme/catalogue', 2, 'CAT-1', 'catalogue')`,
 	`insert into public.issue_external_links (issue_key, url, kind) values ('CAT-1', 'https://github.com/acme/catalogue/pull/2', 'link')`,
 	`insert into public.architecture_sources (project_key, repo, branch, installation_id, created_by)

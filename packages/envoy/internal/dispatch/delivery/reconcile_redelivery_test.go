@@ -623,13 +623,8 @@ func TestAMisdatedReopenReceivedBeforeACloseDoesNotReopenIt(t *testing.T) {
 	}
 }
 
-const (
-	deployRun900Payload = `{"kind":"workflow","action":"completed","repo":"acme/widgets","path":".github/workflows/deploy.yml","run_id":"900","run_attempt":"1"}`
-	mergeOf42Payload    = `{"kind":"pr","action":"closed","repo":"acme/widgets","number":"42","author":"octocat","state":"closed",` +
-		`"merged":"true","merged_at":"2024-01-01T02:00:00Z","updated_at":"2024-01-01T02:00:00Z","head_repo":"acme/fork","head_sha":"cafef00d","base_ref":"main"}`
-)
-
-var deployRun900Subject = contracts.GithubWorkflowSubject("acme", "widgets", "deploy.yml", "completed")
+const mergeOf42Payload = `{"kind":"pr","action":"closed","repo":"acme/widgets","number":"42","author":"octocat","state":"closed",` +
+	`"merged":"true","merged_at":"2024-01-01T02:00:00Z","updated_at":"2024-01-01T02:00:00Z","head_repo":"acme/fork","head_sha":"cafef00d","base_ref":"main"}`
 
 func oweEnvelope(t *testing.T, ctx context.Context, pool *store.Pool, guid, subject, payload, lastError string) {
 	t.Helper()

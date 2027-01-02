@@ -1,8 +1,6 @@
 {
   "type": "snapshot",
   "sub": "legion-1",
-  "seq": "0",
-  "changed_at": null,
   "body": {
     "project": "ACME",
     "header": {

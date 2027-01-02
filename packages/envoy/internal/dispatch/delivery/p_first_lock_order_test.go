@@ -197,10 +197,8 @@ func TestMoveParentRowAcquiresSortedPullRequestLocksBeforeRowLocks(t *testing.T)
 		t.Fatal("moveParentRow holds a transaction id while waiting on higher P")
 	}
 	for _, repo := range []string{forkRepo, parentRepo} {
-		for _, table := range []string{"pull_request_heads", "delivery_pull_requests"} {
-			if rowLockedByAnother(t, ctx, pool, `select 1 from `+table+` where repo = $1 and number = $2`, repo, number) {
-				t.Fatalf("moveParentRow locked %s row %s#%d before acquiring higher P", table, repo, number)
-			}
+		if rowLockedByAnother(t, ctx, pool, `select 1 from pull_request_heads where repo = $1 and number = $2`, repo, number) {
+			t.Fatalf("moveParentRow locked the head row %s#%d before acquiring higher P", repo, number)
 		}
 	}
 	if rowLockedByAnother(t, ctx, pool, `select 1 from pull_request_moves_owed where repo = $1 and number = $2`, forkRepo, number) {

@@ -20,28 +20,20 @@ import (
 
 const newPullRequest = 3401
 
-func storingNewPullRequest(title string) []crossingWriter {
-	var writes []crossingWriter
-	for _, write := range []struct{ name, statement string }{
-		{"pull_request_heads", `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, attribution_source, event_at)
-			values ($1, $2, '` + formerCommit + `', 'work', 'main', 'open', $3, 'none', now())`},
-		{"delivery_pull_requests", `insert into delivery_pull_requests (repo, number, title, url, author, merged_at)
-			values ($1, $2, $3, 'https://github.com/' || $1 || '/pull/' || $2::integer, 'octocat', now())`},
-	} {
-		writes = append(writes, crossingWriter{write.name, func(ctx context.Context, pool *store.Pool) error {
-			return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-				if err := LockPullRequestHead(ctx, tx, gadgetsRepo, newPullRequest); err != nil {
-					return err
-				}
-				_, err := tx.Exec(ctx, write.statement, gadgetsRepo, newPullRequest, title)
+func storingNewPullRequest(title string) crossingWriter {
+	return crossingWriter{"a head", func(ctx context.Context, pool *store.Pool) error {
+		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			if err := LockPullRequestHead(ctx, tx, gadgetsRepo, newPullRequest); err != nil {
 				return err
-			})
-		}})
-	}
-	return writes
+			}
+			_, err := tx.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, attribution_source, event_at)
+				values ($1, $2, $3, 'work', 'main', 'open', $4, 'none', now())`, gadgetsRepo, newPullRequest, formerCommit, title)
+			return err
+		})
+	}}
 }
 
-func targetsOfNewPullRequest(t *testing.T, ctx context.Context, database *store.Store, _ string) []string {
+func targetsOfNewPullRequest(t *testing.T, ctx context.Context, database *store.Store) []string {
 	t.Helper()
 	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
 		t.Fatal(err)
@@ -56,26 +48,25 @@ func targetsOfNewPullRequest(t *testing.T, ctx context.Context, database *store.
 
 func TestAPullRequestAndTheIssueThatItNamesAgree(t *testing.T) {
 	t.Parallel()
-	for _, write := range storingNewPullRequest(hiddenIssueKey + ": work") {
-		for _, order := range [][2]crossingWriter{{creatingIssue, write}, {write, creatingIssue}} {
-			for _, locked := range []bool{true, false} {
-				t.Run(fmt.Sprintf("%s then %s, with the lock %t", order[0].name, order[1].name, locked), func(t *testing.T) {
-					t.Parallel()
-					database := storetest.Open(t)
-					ctx := t.Context()
-					want := []string{"HIDE"}
-					if !locked {
-						want = []string{}
-						if _, err := database.Pool.Exec(ctx, `drop trigger issues_value_lock on issues`); err != nil {
-							t.Fatal(err)
-						}
+	write := storingNewPullRequest(hiddenIssueKey + ": work")
+	for _, order := range [][2]crossingWriter{{creatingIssue, write}, {write, creatingIssue}} {
+		for _, locked := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s then %s, with the lock %t", order[0].name, order[1].name, locked), func(t *testing.T) {
+				t.Parallel()
+				database := storetest.Open(t)
+				ctx := t.Context()
+				want := []string{"HIDE"}
+				if !locked {
+					want = []string{}
+					if _, err := database.Pool.Exec(ctx, `drop trigger issues_value_lock on issues`); err != nil {
+						t.Fatal(err)
 					}
-					runCrossing(t, database.Pool, order[0], committing, order[1])
-					if targets := targetsOfNewPullRequest(t, ctx, database, write.name); !slices.Equal(targets, want) {
-						t.Errorf("the row is for the projects %v, want %v", targets, want)
-					}
-				})
-			}
+				}
+				runCrossing(t, database.Pool, order[0], committing, order[1])
+				if targets := targetsOfNewPullRequest(t, ctx, database); !slices.Equal(targets, want) {
+					t.Errorf("the row is for the projects %v, want %v", targets, want)
+				}
+			})
 		}
 	}
 }
@@ -89,37 +80,31 @@ func TestAnIssueClaimsThePullRequestThatNamedItsKeyBefore(t *testing.T) {
 		select refresh_pull_request_item_claims(repo, number) from pull_request_items`
 	const head = `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, attribution_source, event_at)
 		values ('acme/gadgets', 3401, 'first', %s, 'main', 'open', %s, 'none', now())`
-	const delivered = `insert into delivery_pull_requests (repo, number, title, url, author, merged_at)
-		values ('acme/gadgets', 3401, 'HIDE-7: work', 'https://github.com/acme/gadgets/pull/3401', 'octocat', now())`
 	const byKey = "public.item_search_hashes(i.unfound_issue_keys) && public.item_search_hashes(v_keys)"
 	hidden := `insert into projects (key, name, default_assignee, owner, visibility) values ('HIDE', 'Hidden', 'alice', 'alice', '%s')`
 
 	for _, tc := range []struct {
-		name, table string
-		before      []string
-		want        []string
-		unsearched  bool
+		name       string
+		before     []string
+		want       []string
+		unsearched bool
 	}{
-		{name: "the title of a head", table: "pull_request_heads",
+		{name: "the title of a head",
 			before: []string{fmt.Sprintf(hidden, "private"), fmt.Sprintf(head, `'work'`, `'HIDE-7: work'`)}, want: []string{"HIDE"}},
-		{name: "its branch", table: "pull_request_heads",
+		{name: "its branch",
 			before: []string{fmt.Sprintf(hidden, "private"), fmt.Sprintf(head, `'HIDE-7/work'`, `'Work'`)}, want: []string{"HIDE"}},
-		{name: "its body", table: "pull_request_heads",
+		{name: "its body",
 			before: []string{fmt.Sprintf(hidden, "private"), fmt.Sprintf(head, `'work'`, `'Work'`), fmt.Sprintf(wordsRead, attributiontext.Version, `"HIDE-7"`)}, want: []string{"HIDE"}},
-		{name: "the title of a delivery row", table: "delivery_pull_requests",
-			before: []string{fmt.Sprintf(hidden, "private"), delivered}, want: []string{"HIDE"}},
-		{name: "in a visible project", table: "pull_request_heads",
+		{name: "in a visible project",
 			before: []string{fmt.Sprintf(hidden, "public"), fmt.Sprintf(head, `'work'`, `'HIDE-7: work'`)}, want: []string{"HIDE"}},
-		{name: "in a project that does not exist yet", table: "pull_request_heads",
+		{name: "in a project that does not exist yet",
 			before: []string{fmt.Sprintf(head, `'work'`, `'HIDE-7: work'`)}, want: []string{"HIDE"}},
-		{name: "after the title dropped the key", table: "pull_request_heads",
+		{name: "after the title dropped the key",
 			before: []string{fmt.Sprintf(head, `'work'`, `'HIDE-7: work'`), `update pull_request_heads set title = 'Work'`}, want: []string{}},
-		{name: "after the body dropped the key", table: "pull_request_heads",
+		{name: "after the body dropped the key",
 			before: []string{fmt.Sprintf(head, `'work'`, `'Work'`), fmt.Sprintf(wordsRead, attributiontext.Version, `"HIDE-7"`), fmt.Sprintf(wordsRead, attributiontext.Version, ``)}, want: []string{}},
-		{name: "without the search, a head", table: "pull_request_heads", unsearched: true,
+		{name: "without the search", unsearched: true,
 			before: []string{fmt.Sprintf(head, `'work'`, `'HIDE-7: work'`)}, want: []string{}},
-		{name: "without the search, a delivery row", table: "delivery_pull_requests", unsearched: true,
-			before: []string{delivered}, want: []string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -137,7 +122,7 @@ func TestAnIssueClaimsThePullRequestThatNamedItsKeyBefore(t *testing.T) {
 			for _, statement := range tc.before {
 				exec(statement)
 			}
-			if targets := targetsOfNewPullRequest(t, ctx, database, tc.table); len(targets) != 0 {
+			if targets := targetsOfNewPullRequest(t, ctx, database); len(targets) != 0 {
 				t.Fatalf("before the issue the row is for the projects %v, want none", targets)
 			}
 			if tc.unsearched {
@@ -153,7 +138,7 @@ func TestAnIssueClaimsThePullRequestThatNamedItsKeyBefore(t *testing.T) {
 			if err := creatingIssue.run(ctx, database.Pool); err != nil {
 				t.Fatal(err)
 			}
-			if targets := targetsOfNewPullRequest(t, ctx, database, tc.table); !slices.Equal(targets, tc.want) {
+			if targets := targetsOfNewPullRequest(t, ctx, database); !slices.Equal(targets, tc.want) {
 				t.Errorf("after the issue the row is for the projects %v, want %v", targets, tc.want)
 			}
 		})
@@ -212,7 +197,7 @@ func TestTheWordsThatCiteAnAddressAndTheLinkToItAgree(t *testing.T) {
 					if _, err := database.Pool.Exec(ctx, `update issues set repo = $1`, gadgetsRepo); err != nil {
 						t.Fatal(err)
 					}
-					if err := storingNewPullRequest("Work")[0].run(ctx, database.Pool); err != nil {
+					if err := storingNewPullRequest("Work").run(ctx, database.Pool); err != nil {
 						t.Fatal(err)
 					}
 					if locked {
@@ -231,7 +216,7 @@ func TestTheWordsThatCiteAnAddressAndTheLinkToItAgree(t *testing.T) {
 						}
 					}
 					runCrossing(t, database.Pool, order[0], committing, order[1])
-					if targets := targetsOfNewPullRequest(t, ctx, database, "pull_request_heads"); !slices.Equal(targets, want) {
+					if targets := targetsOfNewPullRequest(t, ctx, database); !slices.Equal(targets, want) {
 						t.Errorf("the head is for the projects %v, want %v", targets, want)
 					}
 				})

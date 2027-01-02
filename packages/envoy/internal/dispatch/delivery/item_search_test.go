@@ -90,7 +90,7 @@ func TestASearchThatFindsNoLinkReadsNoLinkInOrder(t *testing.T) {
 	for index := range cited {
 		cited[index] = fmt.Sprintf("https://github.com/acme/cited/issues/%d", index+1)
 	}
-	storeDeliveryRow(t, rig.pool, citing, "Work", nil, &AttributionInputs{CitedIssues: cited, HeadRepo: new(gadgetsRepo)})
+	rig.keepSettledWords(t, citing, keptWords{cited: cited})
 	tx, err := rig.pool.Begin(rig.ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -212,7 +212,7 @@ func TestWordsTooLongForAnIndexEntryAreStoredAndFound(t *testing.T) {
 				if err := UpsertPullRequestHead(rig.ctx, rig.pool, nil, head); err != nil {
 					t.Fatalf("store the head of #%d: %v", number, err)
 				}
-				storeDeliveryRow(t, rig.pool, number, head.Title, nil, &AttributionInputs{TitleKeys: []string{unknown}, CitedIssues: []string{address}, HeadRepo: new(gadgetsRepo)})
+				rig.keepSettledWords(t, number, keptWords{keys: []string{unknown}, cited: []string{address}})
 				var keys, addresses []string
 				if err := rig.pool.QueryRow(rig.ctx, `select unfound_issue_keys, cited_addresses from pull_request_items where repo = $1 and number = $2`,
 					gadgetsRepo, number).Scan(&keys, &addresses); err != nil {

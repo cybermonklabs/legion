@@ -10,15 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-func (r *itemProtectionRig) admittedNumbers(t *testing.T, as context.Context) ([]int, error) {
-	t.Helper()
-	var numbers []int
-	if err := r.pool.QueryRow(r.ctx, `select array_agg(number order by number) from delivery_pull_requests where repo = $1`, gadgetsRepo).Scan(&numbers); err != nil {
-		t.Fatal(err)
-	}
-	return r.admittedOf(as, numbers)
-}
-
 func (r *itemProtectionRig) admittedOf(as context.Context, numbers []int) ([]int, error) {
 	rows, err := r.requests.Query(as, `select number
 		from public.pull_request_items_admission(array_fill($1::text, array[cardinality($2::integer[])]), $2::integer[])
@@ -55,7 +46,7 @@ func TestAListReadDecidesByStoredClaims(t *testing.T) {
 	}{{"an outsider", rig.outsider}, {"a member of the hidden project", rig.both}, {"a reader of every project", rig.everyone}}
 	want := make([][]int, len(readers))
 	for index, reader := range readers {
-		numbers, err := rig.admittedNumbers(t, reader.as)
+		numbers, err := rig.admittedOf(reader.as, admissionItemsRead)
 		if err != nil {
 			t.Fatalf("%s: %v", reader.who, err)
 		}
@@ -71,12 +62,12 @@ func TestAListReadDecidesByStoredClaims(t *testing.T) {
 		language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 		begin raise exception 'the claims of #% are worked out', p_number; end $$`)
 	for index, reader := range readers {
-		if numbers, err := rig.admittedNumbers(t, reader.as); err != nil || !reflect.DeepEqual(numbers, want[index]) {
+		if numbers, err := rig.admittedOf(reader.as, admissionItemsRead); err != nil || !reflect.DeepEqual(numbers, want[index]) {
 			t.Errorf("%s reads %v (%v) from stored claims, want %v", reader.who, numbers, err, want[index])
 		}
 	}
 	rig.link(t, hiddenIssue, firstSourceURL(901)+"/commits")
-	_, err := rig.admittedNumbers(t, rig.outsider)
+	_, err := rig.admittedOf(rig.outsider, admissionItemsRead)
 	var refused *pgconn.PgError
 	if !errors.As(err, &refused) || refused.Message != "the claims of #901 are worked out" {
 		t.Errorf("a list with a pending mark on #901 answers %v, want the claims of #901 worked out", err)

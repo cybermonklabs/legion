@@ -136,7 +136,7 @@ func TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock(t *testing.T) 
 			}
 			cited, saved := make(chan error, 1), make(chan error, 1)
 			go func() {
-				cited <- storeDeliveryOfAnEarlierServer(ctx, database, repo, 7, []string{}, []string{second, first})
+				cited <- storeWordsOf(ctx, database, repo, 7, []string{}, []string{second, first})
 			}()
 			awaitWaiting(1)
 			go func() {

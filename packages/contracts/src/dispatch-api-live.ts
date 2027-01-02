@@ -17,7 +17,6 @@ export interface DeliveryLiveRevChanges {
 }
 
 export interface DeliveryLiveResume {
-  readonly seq: string;
   readonly revs: DeliveryLiveRevs;
 }
 
@@ -55,16 +54,12 @@ export type DeliveryLiveBody = LegionBoardResponse | LegionIssueResponse;
 export interface DeliveryLiveSnapshot {
   readonly type: "snapshot";
   readonly sub: string;
-  readonly seq: string;
-  readonly changed_at: string | null;
   readonly body: DeliveryLiveBody;
   readonly revs: DeliveryLiveRevs;
 }
 export interface DeliveryLiveDelta {
   readonly type: "delta";
   readonly sub: string;
-  readonly seq: string;
-  readonly changed_at: string | null;
   readonly set: Readonly<Record<string, unknown>>;
   readonly items: Readonly<Record<string, never>>;
   readonly maps: Readonly<Record<string, never>>;

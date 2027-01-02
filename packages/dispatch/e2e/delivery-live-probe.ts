@@ -27,8 +27,6 @@ export interface ProbeFrameLine {
   readonly at: string;
   readonly type: DeliveryServerFrame["type"];
   readonly bytes: number;
-  readonly seq: string | null;
-  readonly changed_at: string | null;
   readonly set: readonly string[] | null;
   readonly code?: string;
   readonly message?: string;
@@ -37,7 +35,7 @@ export interface ProbeFrameLine {
 export interface ProbeOpenLine {
   readonly at: string;
   readonly type: "open";
-  readonly resume: string | null;
+  readonly resume: boolean;
 }
 
 export interface ProbeCloseLine {
@@ -71,8 +69,6 @@ export type ProbeLine =
   | ProbeCompareLine;
 
 export interface ProbeHeld {
-  readonly seq: string;
-  readonly changed_at: string | null;
   readonly body: DeliveryLiveBody;
   readonly revs: DeliveryLiveRevs;
 }
@@ -281,23 +277,15 @@ function frameLine(frame: DeliveryServerFrame, bytes: number): ProbeFrameLine {
   const line: ProbeFrameLine = {
     at: now(),
     bytes,
-    changed_at: null,
-    seq: null,
     set: null,
     type: frame.type,
   };
   switch (frame.type) {
-    case "snapshot":
-      return { ...line, changed_at: frame.changed_at, seq: frame.seq };
     case "delta":
-      return {
-        ...line,
-        changed_at: frame.changed_at,
-        seq: frame.seq,
-        set: Object.keys(frame.set),
-      };
+      return { ...line, set: Object.keys(frame.set) };
     case "error":
       return { ...line, code: frame.code, message: frame.message };
+    case "snapshot":
     case "heartbeat":
       return line;
   }
@@ -331,7 +319,7 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
     held === null
       ? { sub: SUB, type: "subscribe", view: options.view }
       : {
-          resume: { revs: held.revs, seq: held.seq },
+          resume: { revs: held.revs },
           sub: SUB,
           type: "subscribe",
           view: options.view,
@@ -350,7 +338,7 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
       return;
     }
     if (frame.type === "snapshot") {
-      held = { body: frame.body, changed_at: frame.changed_at, revs: frame.revs, seq: frame.seq };
+      held = { body: frame.body, revs: frame.revs };
       return;
     }
     if (held === null) {
@@ -359,9 +347,7 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
     }
     held = {
       body: applyDelta(held.body, frame),
-      changed_at: frame.changed_at,
       revs: applyRevs(held.revs, frame.revs),
-      seq: frame.seq,
     };
   };
 
@@ -401,7 +387,7 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
         timer = setTimeout(timeUp, options.minutesMs, at);
       }
       lastFrameAt = at;
-      write({ at: new Date(at).toISOString(), resume: held?.seq ?? null, type: "open" });
+      write({ at: new Date(at).toISOString(), resume: held !== null, type: "open" });
       next.send(JSON.stringify(subscribeFrame()));
     });
     next.addEventListener("message", (event) => {

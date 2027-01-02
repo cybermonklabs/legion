@@ -18,13 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestASaveAndADeliveryThatNamesWhatItStoresDoNotDeadlock(t *testing.T) {
+func TestASaveAndAPullRequestThatNamesWhatItStoresDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	const (
 		repo      = "acme/gadgets"
 		saveHeld  = "the save held after its first lock"
 		saveEnds  = "the save held before its commit"
-		otherEnds = "the delivery held before its commit"
+		otherEnds = "the pull request held before its commit"
 	)
 	for _, save := range []struct {
 		name, table string
@@ -56,7 +56,7 @@ func TestASaveAndADeliveryThatNamesWhatItStoresDoNotDeadlock(t *testing.T) {
 				case saveEnds:
 					trigger = `create constraint trigger zz_hold after insert on ` + save.table + ` deferrable initially deferred`
 				case otherEnds:
-					trigger = `create constraint trigger zz_hold after insert on delivery_pull_requests deferrable initially deferred`
+					trigger = `create constraint trigger zz_hold after insert on pull_request_items deferrable initially deferred`
 				}
 				if _, err := database.Pool.Exec(ctx, `create function hold_crossing() returns trigger language plpgsql as $$ begin
 						perform pg_advisory_xact_lock_shared(77, 0);
@@ -75,25 +75,25 @@ func TestASaveAndADeliveryThatNamesWhatItStoresDoNotDeadlock(t *testing.T) {
 				}
 
 				request := save.request(t, issue, links)
-				saved, delivered := make(chan *httptest.ResponseRecorder, 1), make(chan error, 1)
+				saved, stored := make(chan *httptest.ResponseRecorder, 1), make(chan error, 1)
 				saves := func() {
 					response := httptest.NewRecorder()
 					handler.ServeHTTP(response, request)
 					saved <- response
 				}
-				delivers := func() {
-					delivered <- storeDeliveryOfAnEarlierServer(ctx, database, repo, 153, []string{"GDGT-2"}, links)
+				stores := func() {
+					stored <- storeWordsOf(ctx, database, repo, 153, []string{"GDGT-2"}, links)
 				}
 				if held == otherEnds {
-					go delivers()
-					testwait.UntilBeforeAnswer(t, "the delivery to be held", "the delivery", delivered, crossingWaits(ctx, database, 1))
+					go stores()
+					testwait.UntilBeforeAnswer(t, "the pull request to be held", "the pull request", stored, crossingWaits(ctx, database, 1))
 					go saves()
-					testwait.UntilBeforeAnswer(t, "the save to wait for the delivery", "the save", saved, crossingWaits(ctx, database, 2))
+					testwait.UntilBeforeAnswer(t, "the save to wait for the pull request", "the save", saved, crossingWaits(ctx, database, 2))
 				} else {
 					go saves()
 					testwait.UntilBeforeAnswer(t, "the save to be held", "the save", saved, crossingWaits(ctx, database, 1))
-					go delivers()
-					testwait.UntilBeforeAnswer(t, "the delivery to wait for the save", "the delivery", delivered, crossingWaits(ctx, database, 2))
+					go stores()
+					testwait.UntilBeforeAnswer(t, "the pull request to wait for the save", "the pull request", stored, crossingWaits(ctx, database, 2))
 				}
 				if err := holder.Rollback(ctx); err != nil {
 					t.Fatal(err)
@@ -101,22 +101,19 @@ func TestASaveAndADeliveryThatNamesWhatItStoresDoNotDeadlock(t *testing.T) {
 				if response := testwait.Receive(t, "the save to answer", saved); response.Code != save.code {
 					t.Errorf("the save answers %d, want %d: %s", response.Code, save.code, response.Body.String())
 				}
-				if err := testwait.Receive(t, "the delivery to end", delivered); err != nil {
-					t.Errorf("the delivery: %v", err)
+				if err := testwait.Receive(t, "the pull request to end", stored); err != nil {
+					t.Errorf("the pull request: %v", err)
 				}
 			})
 		}
 	}
 }
 
-// storeDeliveryOfAnEarlierServer writes a delivery row as a server of the release before this one does, which can run beside it.
-func storeDeliveryOfAnEarlierServer(ctx context.Context, database *store.Store, repo string, number int, keys, cited []string) error {
+// storeWordsOf gives the item of a pull request what its words name and cite, in the locks of a write of its head.
+func storeWordsOf(ctx context.Context, database *store.Store, repo string, number int, keys, cited []string) error {
 	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `insert into delivery_pull_requests (repo, number, title, url, author, merged_at, attribution_title_keys,
-				attribution_cited_issues, attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys,
-				attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
-			values ($1, $2, 'The work', 'https://github.com/' || $1 || '/pull/' || $2::integer, 'octocat', now(), $3, $4, '{}', '{}', '{}', '{}', '{}', $1)`,
-			repo, number, keys, cited); err != nil {
+		if _, err := tx.Exec(ctx, `insert into pull_request_item_claim_marks (repo, number, head_sha, own_issue_keys, own_cited_issues, own_words_unread)
+			values ($1, $2, '', $3, $4, true)`, repo, number, keys, cited); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `select settle_pull_request_item_claim_marks($1, $2)`, repo, number)

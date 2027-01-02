@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -122,64 +121,6 @@ func TestEachKeptKindIsReplayedInOnePass(t *testing.T) {
 						t.Errorf("after the pass: %s; event kept %t\nwant: %s; event kept false", stored, kept, row.want)
 					}
 				})
-			}
-		})
-	}
-}
-
-func TestAKeptWorkflowEventIsDeletedAndNotApplied(t *testing.T) {
-	t.Parallel()
-	for _, state := range []struct {
-		name  string
-		noApp bool
-	}{
-		{"with an App", false},
-		{"with only a reader", true},
-	} {
-		t.Run(state.name, func(t *testing.T) {
-			t.Parallel()
-			pool, ctx := deliveryTestPool(t)
-			for _, guid := range []string{"a run", "a run that is too old"} {
-				oweEnvelope(t, ctx, pool, guid, deployRun900Subject, deployRun900Payload, "the database was away")
-			}
-			if _, err := pool.Exec(ctx, `update delivery_owed_envelopes set owed_since = now() - interval '28 days 1 minute' where delivery_guid = 'a run that is too old'`); err != nil {
-				t.Fatal(err)
-			}
-			fake := newFakeGitHub(t)
-			var calls sync.Mutex
-			var asked []string
-			app, reader := newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-				calls.Lock()
-				asked = append(asked, r.Method+" "+r.URL.Path)
-				calls.Unlock()
-				fake.mux.ServeHTTP(w, r)
-			}}), (*githubapp.Client)(nil)
-			if state.noApp {
-				app, reader = nil, app
-			}
-			var logs logtest.Buffer
-			outcomes := NewEventOutcomes(metrics.New())
-			reconcile := NewReconcile(pool, app, events.NewBroker(), NewAttributor()).ReadWithoutApp(reader).CountOutcomes(outcomes)
-			reconcile.log = slog.New(slog.NewJSONHandler(&logs, nil))
-			reconcile.runOnce(ctx)
-
-			if saved := owedCount(t, ctx, pool); saved != 0 {
-				t.Errorf("after the pass %d workflow events are kept, want none", saved)
-			}
-			if stored := count(t, ctx, pool, `select (select count(*) from delivery_runs) + (select count(*) from delivery_run_jobs)
-				+ (select count(*) from deploys) + (select count(*) from applied_deliveries)`); stored != 0 {
-				t.Errorf("the pass stored %d rows for the workflow events, want none", stored)
-			}
-			calls.Lock()
-			defer calls.Unlock()
-			if len(asked) != 0 {
-				t.Errorf("the pass asked GitHub %v, want nothing", asked)
-			}
-			if got := outcomes.counts(); len(got) != 0 {
-				t.Errorf("the counts of what was not applied are %v, want none", got)
-			}
-			if lines := messagesOf(loggedRecords(&logs), eventTooOldLine); len(lines) != 0 {
-				t.Errorf("the lines that say an event is too old are %v, want none", lines)
 			}
 		})
 	}

@@ -79,21 +79,6 @@ revoke select, insert, update, delete on public.pull_request_item_heads from dis
 
 ` + itemClaimMarksSQL() + `
 
-create or replace function public.pull_request_item_pick(
-    text, text[], text[], text[], text[], text, text[], text[], text[]
-) returns table (issue_key text, source text)
-language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
--- This tells only whether a row's own words chose its issue, and claims nothing. It compares the repository's name, so it
--- needs none of GitHub's ids. Where it finds nothing, the claims stay unread.
-select picked.key, picked.source
-from (
-with recursive ` + attributionCandidatesOf(itemClaimPickColumns()) + `
-) picked
-where picked.held
-order by picked.n, picked.key collate "C"
-limit 1
-$$;
-
 create or replace function public.pull_request_item_named_keys(p_head_ref text, p_title text, out title_keys text[], out branch_keys text[])
 language sql immutable parallel safe set search_path = pg_catalog as $$
 -- The keys of issues that a pull request's title and the name of its branch write, each once and in their order.
@@ -259,7 +244,6 @@ $$;
 ` + itemClaimMarksTriggerDDL() + `
 
 revoke all on function
-    public.pull_request_item_pick(text, text[], text[], text[], text[], text, text[], text[], text[]),
     public.pull_request_item_cited_keys(text, text[]),
     public.pull_request_item_named_keys(text, text),
     public.pull_request_item_claims(text, integer),
@@ -271,12 +255,10 @@ revoke all on function
     public.pull_request_items_item_heads(),
     public.pull_request_items_first_unread_at(),
     public.pull_request_former_heads_item_heads(),
-    public.delivery_pull_requests_item_claims(),
     public.issue_external_links_item_claims(),
     public.workflow_task_pull_requests_item_claims(),
     public.refresh_issue_pull_request_item_claims(text[]),
-    public.issues_item_claims(),
-    public.projects_item_claims()
+    public.issues_item_claims()
 from public, dispatch_app, dispatch_row_limited;
 `)
 	b.WriteString(pullRequestItemAdmissionSQL())
@@ -290,12 +272,6 @@ func namedKeysSQL(words string) string {
             from regexp_matches(` + words + `,
                 '(?<![A-Za-z0-9_])([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*)(?![A-Za-z0-9_])', 'g') with ordinality r(m, n)
             where octet_length(r.m[1]) <= 1024 group by r.m[1]) t)`
-}
-
-func itemClaimPickColumns() attributionColumns {
-	columns := attributionOneColumns
-	columns.Number, columns.HeldRepositoryID, columns.CheckRepo, columns.ByName = "0", "0", columns.Repo, true
-	return columns
 }
 
 // linksOfItems renders the FROM item and the condition of the links to any of items, a text[] of names as store.GitHubItemNamed

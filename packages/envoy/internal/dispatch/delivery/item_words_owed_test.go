@@ -554,23 +554,21 @@ func TestAPassStoresAnObservedPullRequestThatStaysHidden(t *testing.T) {
 	}
 }
 
-func TestADeliveryRowIsNoProofThatEveryCommitWasRead(t *testing.T) {
+func TestKeptWordsAreNoProofThatEveryCommitWasRead(t *testing.T) {
 	t.Parallel()
 	for _, state := range []struct {
-		name                    string
-		head, dropHead, dropRow bool
+		name           string
+		head, dropHead bool
 	}{
-		{"beside its head row", true, false, false},
-		{"alone", false, false, false},
-		{"once its head row is deleted", true, true, false},
-		{"once it is deleted itself", false, false, true},
-		{"once both rows are deleted", true, true, true},
+		{"beside a head", true, false},
+		{"alone", false, false},
+		{"once the head is deleted", true, true},
 	} {
 		for _, oldest := range []struct {
 			name, message string
 			hidden        bool
 		}{{"names a hidden issue", "feat: work\n\nDispatch: " + hiddenIssue, true}, {"names nobody", "feat: work", false}} {
-			t.Run("the row "+state.name+", and the commit that it lacks "+oldest.name, func(t *testing.T) {
+			t.Run("the words "+state.name+", and the commit that they lack "+oldest.name, func(t *testing.T) {
 				t.Parallel()
 				rig := newUnreadRemovalRig(t)
 				pull := firstSourcePull{title: "Work", branch: "work", merged: true, commits: []string{oldest.message, "feat: the rest"}}
@@ -579,13 +577,10 @@ func TestADeliveryRowIsNoProofThatEveryCommitWasRead(t *testing.T) {
 				}
 				listed := pull
 				listed.commits = pull.commits[1:]
-				storeFirstSourceDelivery(t, rig.pool, unreadRemovalNumber, listed, nil)
+				keepWords(t, rig.pool, gadgetsRepo, unreadRemovalNumber, keptOf(wordsOfFirstSource(unreadRemovalNumber, listed)))
 				rig.drain(t)
 				if state.dropHead {
 					rig.removeHead(t)
-				}
-				if state.dropRow {
-					claimMarkExec(t, rig.pool, `delete from delivery_pull_requests where repo = $1 and number = $2`, gadgetsRepo, unreadRemovalNumber)
 				}
 				rig.requireHidden(t, "before Dispatch has read it, with the marks open", true)
 				rig.drain(t)
@@ -602,7 +597,7 @@ func TestADeliveryRowIsNoProofThatEveryCommitWasRead(t *testing.T) {
 	}
 }
 
-func TestADeliveryRowTakesNoClaimOfAnEarlierRead(t *testing.T) {
+func TestKeptWordsTakeNoClaimOfAnEarlierRead(t *testing.T) {
 	t.Parallel()
 	rig := newUnreadRemovalRig(t)
 	pull := firstSourcePull{title: "Work", branch: "work", merged: true, commits: []string{"feat: work\n\nDispatch: " + hiddenIssue, "feat: the rest"}}
@@ -613,9 +608,9 @@ func TestADeliveryRowTakesNoClaimOfAnEarlierRead(t *testing.T) {
 	}
 	claimMarkExec(t, rig.pool, `update pull_request_heads set head_sha = $3 where repo = $1 and number = $2`, gadgetsRepo, unreadRemovalNumber, pushedHead)
 	pull.commits = pull.commits[1:]
-	storeFirstSourceDelivery(t, rig.pool, unreadRemovalNumber, pull, nil)
+	keepWords(t, rig.pool, gadgetsRepo, unreadRemovalNumber, keptOf(wordsOfFirstSource(unreadRemovalNumber, pull)))
 	rig.drain(t)
-	rig.requireHidden(t, "with a delivery row that lacks the commit that was read", true)
+	rig.requireHidden(t, "with words that lack the commit that was read", true)
 	requireAnswerItemUse(t, readAnswerItemUse(t, rig.itemProtectionRig, unreadRemovalNumber, HeadAnswers{},
 		[]string{deliveryProject, "GDGT", "HIDE"}, false), PullRequestItemUse{TargetProjectKeys: []string{"HIDE"}})
 }

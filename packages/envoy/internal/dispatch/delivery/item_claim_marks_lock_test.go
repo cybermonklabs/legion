@@ -18,47 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A new issue with a link locks its key and then the link's address, so a write that leaves marks and locked them the other
-// way round could deadlock with it. A server of the release before stores the two rows of one pull request here.
-func TestARowOfTheRecordLocksTheKeysThatItLeavesBeforeAnAddress(t *testing.T) {
-	t.Parallel()
-	const repo, number = "acme/removed", 932
-	database := storetest.Open(t)
-	ctx := testwait.Context(t)
-
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holder.Rollback(context.Background()) }()
-	claimMarkExec(t, holder, `select pg_advisory_xact_lock($1, `+store.ValueLockKey("issues", "$2::text")+`)`, store.ValueLockNamespace, hiddenIssueKey)
-	stored := make(chan error, 1)
-	go func() {
-		stored <- pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			if err := LockPullRequestHead(ctx, tx, repo, number); err != nil {
-				return err
-			}
-			_, err := tx.Exec(ctx, `insert into delivery_pull_requests (repo, number, title, url, author, attribution_title_keys, attribution_cited_issues,
-					attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys,
-					attribution_title_only_keys, attribution_head_repo)
-				select spelled, $2::integer, 'Work', 'https://github.com/acme/removed/pull/932', 'octocat', keys, cited, '{}', '{}', '{}', '{}', '{}', spelled
-				from (values ($1::text, array[$3::text], '{}'::text[]), ($1::text || '.git', '{}'::text[], array['https://github.com/acme/removed/issues/9'])) stored(spelled, keys, cited)`,
-				repo, number, hiddenIssueKey)
-			return err
-		})
-	}()
-	storetest.WaitForLockWaiters(t, holder, 1)
-	if early := sharedValueLocksHeld(t, database.Pool); early != 0 {
-		t.Errorf("the write waits for the key that it leaves and holds %d locks on addresses, want none", early)
-	}
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := testwait.Receive(t, "the write to commit", stored); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func sharedValueLocksHeld(t *testing.T, q store.Queryer) (held int) {
 	t.Helper()
 	if err := q.QueryRow(t.Context(), `select count(*) from pg_locks where locktype = 'advisory' and granted and mode = 'ShareLock'
@@ -105,7 +64,7 @@ func TestAHeadLocksWhatItsWordsNameBeforeItsFirstWrite(t *testing.T) {
 					t.Fatalf("store the head: %v", err)
 				}
 			}
-			citingDelivery(t, rig.pool, number, []string{marked})
+			keepWords(t, rig.pool, gadgetsRepo, number, keptWords{cited: []string{marked}, unread: true})
 
 			holder, err := rig.pool.Begin(rig.ctx)
 			if err != nil {
@@ -163,9 +122,7 @@ func TestAMoveLocksTheKeysOfBothItemsBeforeAnAddress(t *testing.T) {
 					select $1, number, head_sha, head_ref, base_ref, state, $2, url, 'none', event_at from pull_request_heads where repo = $3 and number = $4`,
 					parentRepo, unmade+": work", forkRepo, number)
 			}
-			claimMarkExec(t, pool, `insert into delivery_pull_requests (repo, number, title, url, author, attribution_title_keys, attribution_cited_issues,
-					attribution_branch_keys, attribution_commit_keys)
-				values ($1, $2, 'Work', $3, 'octocat', '{}', array['https://github.com/acme/gadgets/issues/9'], '{}', '{}')`, forkRepo, number, parentURL(number))
+			keepWords(t, pool, forkRepo, number, keptWords{cited: []string{"https://github.com/acme/gadgets/issues/9"}, unread: true})
 
 			holder, err := pool.Begin(ctx)
 			if err != nil {
@@ -204,7 +161,7 @@ func TestTheWordsOfOnePullRequestTakeABoundedNumberOfLocks(t *testing.T) {
 	for index := range cited {
 		cited[index] = fmt.Sprintf("https://github.com/acme/cited/issues/%d", index+1)
 	}
-	citingDelivery(t, tx, number, cited)
+	keepWords(t, tx, gadgetsRepo, number, keptWords{cited: cited, unread: true})
 	claimMarkExec(t, tx, `select settle_pull_request_item_claim_marks($1, $2)`, gadgetsRepo, number)
 	var keys, addresses int
 	if err := tx.QueryRow(rig.ctx, `select cardinality(unfound_issue_keys), cardinality(cited_addresses) from pull_request_items where repo = $1 and number = $2`,

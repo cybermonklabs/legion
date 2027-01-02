@@ -89,7 +89,7 @@ func TestTheClaimsOfTheOldDeliveryRecordStayWithTheItem(t *testing.T) {
 			held := claims()
 			rig.requireSpelledAdmission(t, "before the migration", repo, number, tc.before.outsider, tc.before.member)
 
-			if err := database.Migrate(rig.ctx); err != nil {
+			if err := database.MigrateThrough(rig.ctx, claimsWithoutTheRecord); err != nil {
 				t.Fatal(err)
 			}
 			if marks := claimMarkCount(t, rig.pool); marks != 1 {
@@ -104,42 +104,11 @@ func TestTheClaimsOfTheOldDeliveryRecordStayWithTheItem(t *testing.T) {
 				}
 			}
 
-			claimMarkExec(t, rig.pool, `alter table delivery_pull_requests disable trigger user; delete from delivery_pull_requests`)
+			if err := database.Migrate(rig.ctx); err != nil {
+				t.Fatal(err)
+			}
 			claimMarkExec(t, rig.pool, `select refresh_pull_request_item_claims('acme/carried', 71)`)
-			rig.requireSpelledAdmission(t, "without the row", repo, number, tc.after.outsider, tc.after.member)
-		})
-	}
-}
-
-// A server of the release before writes the table beside this release, and after a roll back. No function reads the row again, so
-// each of its writes has to reach the item at once.
-func TestAWriteOfTheOldDeliveryRecordReachesTheItemAtOnce(t *testing.T) {
-	t.Parallel()
-	const repo, number = "Acme/Carried", 72
-	const row = `insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key, attribution_title_keys, attribution_cited_issues,
-			attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys,
-			attribution_title_only_keys, attribution_head_repo)
-		values ('Acme/Carried', 72, 'Work', 'https://github.com/acme/carried/pull/72', 'octocat', now(), $1::text, '{}', '{}', array[$1::text], '{}', '{}', '{}', '{}', 'acme/carried')`
-	for _, tc := range []struct {
-		name, update string
-		member       bool
-	}{
-		{"a commit", `update delivery_pull_requests set attribution_commit_keys = array['HIDE-1'] where number = 72`, true},
-		{"a title", `update delivery_pull_requests set title = 'HIDE-1: work' where number = 72`, false},
-		{"an issue that its words do not name", `update delivery_pull_requests set issue_key = 'HIDE-1' where number = 72`, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newItemProtectionRig(t)
-			claimMarkExec(t, rig.pool, `update issues set repo = 'acme/carried' where key = $1`, rig.own)
-			claimMarkExec(t, rig.pool, row, rig.own)
-			rig.requireSpelledAdmission(t, "with the row stored", repo, number, true, true)
-			claimMarkExec(t, rig.pool, tc.update)
-			rig.requireSpelledAdmission(t, "with a hidden issue named", repo, number, false, tc.member)
-			claimMarkExec(t, rig.pool, `delete from delivery_pull_requests`)
-			rig.requireSpelledAdmission(t, "with the row deleted", repo, number, false, tc.member)
-			rig.settle(t)
-			rig.requireSpelledAdmission(t, "once settled", repo, number, false, tc.member)
+			rig.requireSpelledAdmission(t, "without the table", repo, number, tc.after.outsider, tc.after.member)
 		})
 	}
 }

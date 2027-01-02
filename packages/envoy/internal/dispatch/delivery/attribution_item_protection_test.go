@@ -88,31 +88,42 @@ func (r *itemProtectionRig) headCredit(t *testing.T, number int) firstSourcePick
 	return firstSourcePick{key: creditedTo(head.IssueKey), source: attributionSource(head.AttributionSource)}
 }
 
-// storeDeliveryRow stores a row that a server of an earlier release left. No server writes one, and the claim functions of the
-// schema read it.
-func storeDeliveryRow(t *testing.T, pool *store.Pool, number int, title string, issue *string, inputs *AttributionInputs) {
-	t.Helper()
-	claimMarkExec(t, pool, `insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, issue_key)
-		values ($1, $2, $3, $4, 'octocat', $5, $5, $6)`, gadgetsRepo, number, title, firstSourceURL(number), firstSourceMerged, issue)
-	if inputs != nil {
-		claimMarkExec(t, pool, `update delivery_pull_requests set attribution_title_only_keys = $3, attribution_title_keys = $4, attribution_cited_issues = $5,
-			attribution_branch_keys = $6, attribution_commit_keys = $7, attribution_body_trailer_keys = $8, attribution_commit_trailer_keys = $9,
-			attribution_head_repo = $10 where repo = $1 and number = $2`, gadgetsRepo, number, nonNil(inputs.TitleOnlyKeys), nonNil(inputs.TitleKeys),
-			nonNil(inputs.CitedIssues), nonNil(inputs.BranchKeys), nonNil(inputs.CommitKeys), nonNil(inputs.BodyTrailerKeys),
-			nonNil(inputs.CommitTrailerKeys), inputs.HeadRepo)
-	}
-	if err := settleItemMarks(t.Context(), pool); err != nil {
-		t.Fatalf("settle the item of the delivery row #%d: %v", number, err)
-	}
+// keptWords is what the item of a pull request keeps of words that Dispatch did not read whole: the keys that they name and
+// the addresses that they cite. Where unread is set, nobody knows whether they name more.
+type keptWords struct {
+	keys, cited []string
+	unread      bool
 }
 
-func storeFirstSourceDelivery(t *testing.T, pool *store.Pool, number int, pull firstSourcePull, issue *string) {
+func keepWords(t *testing.T, q claimMarkWriter, repo string, number int, words keptWords) {
 	t.Helper()
-	inputs := attributionInputsFrom(attributionFacts{
+	claimMarkExec(t, q, `select maintain_pull_request_item_claims(jsonb_build_array(jsonb_build_object(
+		'repo', regexp_replace(lower($1::text), '\.git$', ''), 'number', $2::integer, 'head_sha', '', 'own_issue_keys', $3::text[],
+		'own_cited_issues', $4::text[], 'own_unread', $5::boolean, 'own_words_unread', true)), true)`,
+		repo, number, nonNil(words.keys), nonNil(words.cited), words.unread)
+}
+
+func (r *itemProtectionRig) keepSettledWords(t *testing.T, number int, words keptWords) {
+	t.Helper()
+	keepWords(t, r.pool, gadgetsRepo, number, words)
+	r.settle(t)
+}
+
+func wordsOfFirstSource(number int, pull firstSourcePull) AttributionInputs {
+	return attributionInputsFrom(attributionFacts{
 		Repo: gadgetsRepo, URL: firstSourceURL(number), Title: pull.title, Body: pull.body, HeadRef: pull.branch, CommitMessages: pull.commits,
 	})
-	inputs.HeadRepo = new(gadgetsRepo)
-	storeDeliveryRow(t, pool, number, pull.title, issue, &inputs)
+}
+
+func keptOf(words AttributionInputs) keptWords {
+	return keptWords{keys: slices.Concat(words.BranchKeys, words.wordKeys()), cited: words.CitedIssues}
+}
+
+func itemWordsOf(words AttributionInputs) storetest.ItemWords {
+	return storetest.ItemWords{
+		TitleOnlyKeys: words.TitleOnlyKeys, TitleKeys: words.TitleKeys, CitedIssues: words.CitedIssues, BranchKeys: words.BranchKeys,
+		CommitKeys: words.CommitKeys, BodyTrailerKeys: words.BodyTrailerKeys, CommitTrailerKeys: words.CommitTrailerKeys,
+	}
 }
 
 func (r *itemProtectionRig) admits(t *testing.T, as context.Context, number int) (bool, []string) {
@@ -322,7 +333,7 @@ func TestAStoredPullRequestsUnreadWordsAreNotReadAsNamingNobody(t *testing.T) {
 func TestEveryExistingIssueItsWordsNameIsClaimed(t *testing.T) {
 	t.Parallel()
 	rig := newItemProtectionRig(t)
-	const otherRepo, forkRepo = "acme/other-repo", "fork/gadgets"
+	const otherRepo = "acme/other-repo"
 	if _, err := rig.pool.Exec(rig.ctx, `
 		with project as (
 			insert into projects (key, name, default_assignee, default_repo, visibility)
@@ -337,42 +348,35 @@ func TestEveryExistingIssueItsWordsNameIsClaimed(t *testing.T) {
 		name       string
 		number     int
 		pull       firstSourcePull
-		headRepo   string
-		credit     *string
 		targets    []string
 		readable   bool
 		ownClaimed bool
 	}{
 		{
 			name: "branch names visible issue while body mentions hidden issue in same repo", number: 741,
-			pull: firstSourcePull{branch: "legion/GDGT-501", body: "Follows up HIDE-1."}, headRepo: gadgetsRepo,
-			credit: &rig.own, targets: []string{"GDGT", "HIDE"}, ownClaimed: true,
+			pull:    firstSourcePull{branch: "legion/GDGT-501", body: "Follows up HIDE-1."},
+			targets: []string{"GDGT", "HIDE"}, ownClaimed: true,
 		},
 		{
 			name: "branch names visible issue while body mentions hidden issue in another repository", number: 742,
-			pull: firstSourcePull{branch: "legion/GDGT-501", body: "Coordinates with XREPO-1."}, headRepo: gadgetsRepo,
-			credit: &rig.own, targets: []string{"GDGT", "XREPO"}, ownClaimed: true,
+			pull:    firstSourcePull{branch: "legion/GDGT-501", body: "Coordinates with XREPO-1."},
+			targets: []string{"GDGT", "XREPO"}, ownClaimed: true,
 		},
 		{
-			name: "fork pull request names hidden issue in body", number: 743,
-			pull: firstSourcePull{branch: "work", body: "Fixes HIDE-1."}, headRepo: forkRepo,
-			credit: nil, targets: []string{"HIDE"}, ownClaimed: true,
+			name: "only the body names the hidden issue", number: 743,
+			pull:    firstSourcePull{branch: "work", body: "Fixes HIDE-1."},
+			targets: []string{"HIDE"}, ownClaimed: true,
 		},
 		{
 			name: "words name only a nonexistent issue key", number: 744,
-			pull: firstSourcePull{branch: "legion/NOPE-999", body: "Mentions NOPE-998."}, headRepo: gadgetsRepo,
-			credit: nil, targets: []string{}, readable: true, ownClaimed: false,
+			pull:    firstSourcePull{branch: "legion/NOPE-999", body: "Mentions NOPE-998."},
+			targets: []string{}, readable: true, ownClaimed: false,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.pull.title, tc.pull.merged = "Work", true
 			tc.pull.commits = []string{"feat: the work"}
-			inputs := attributionInputsFrom(attributionFacts{
-				Repo: gadgetsRepo, Title: tc.pull.title, Body: tc.pull.body, HeadRef: tc.pull.branch, CommitMessages: tc.pull.commits,
-			})
-			inputs.HeadRepo = new(tc.headRepo)
-			storeDeliveryRow(t, rig.pool, tc.number, tc.pull.title, tc.credit, &inputs)
-			storetest.StoreWholeRead(t, rig.pool, gadgetsRepo, tc.number)
+			storetest.StoreWholeRead(t, rig.pool, gadgetsRepo, tc.number, itemWordsOf(wordsOfFirstSource(tc.number, tc.pull)))
 			everyone := rig.as(deliveryProject, "GDGT", "HIDE", "SEALED", "XREPO")
 			if _, got := rig.admits(t, everyone, tc.number); !slices.Equal(got, tc.targets) {
 				t.Errorf("#%d is of the projects %q, want %q", tc.number, got, tc.targets)

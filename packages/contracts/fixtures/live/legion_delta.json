@@ -1,8 +1,6 @@
 {
   "type": "delta",
   "sub": "legion-1",
-  "seq": "0",
-  "changed_at": null,
   "set": {
     "columns": [
       {

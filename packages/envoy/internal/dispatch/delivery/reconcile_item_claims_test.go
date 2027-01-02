@@ -99,10 +99,6 @@ func TestReconcileReadsObservedPullRequestWordsEvenWhenLinksDecide(t *testing.T)
 			if err != nil || slices.Contains(queued, PullRequestKey{Repo: gadgetsRepo, Number: number}) {
 				t.Errorf("completed item remains queued: %+v, %v", queued, err)
 			}
-			var deliveries int
-			if err := rig.pool.QueryRow(rig.ctx, `select count(*) from delivery_pull_requests where lower(repo) = $1 and number = $2`, gadgetsRepo, number).Scan(&deliveries); err != nil || deliveries != 0 {
-				t.Errorf("open PR repair fabricated %d delivery rows, err=%v, want 0", deliveries, err)
-			}
 		})
 	}
 }

@@ -87,7 +87,6 @@ func itemEvidenceOf(facts, own attributionFacts, headRepo string, attributor *At
 	inputs := attributionInputsFrom(own)
 	inputs.CommitKeys, inputs.CommitTrailerKeys = slices.Clone(inputs.CommitKeys), slices.Clone(inputs.CommitTrailerKeys)
 	commitsRead := facts.CommitMessages != nil || facts.commits != nil
-	inputs.HeadRepo = &headRepo
 	facts.Body, facts.CommitMessages, facts.commits = "", nil, nil
 	facts.body = &held
 	return &itemHeadEvidence{
@@ -298,15 +297,15 @@ func itemAnswerRelations() string {
     from public.pull_request_items i join item_requested p on i.repo = p.repo and i.number = p.number
     left join item_final_answers a on lower(a.repo) = i.repo and a.number = i.number
 ), item_answer_words as materialized (
-    select a.repo, a.number, a.evidence->>'url' as url, input."TitleKeys" as title_keys,
+    select a.repo, a.number, input."TitleKeys" as title_keys,
         input."CitedIssues" as cited_issues, input."BranchKeys" as branch_keys, input."CommitKeys" as commit_keys,
         input."BodyTrailerKeys" as body_trailer_keys, input."CommitTrailerKeys" as commit_trailer_keys,
-        input."TitleOnlyKeys" as title_only_keys, input."HeadRepo" as head_repo,
+        input."TitleOnlyKeys" as title_only_keys,
         coalesce((a.evidence->>'whole')::boolean, false) as complete
     from item_final_answers a
     cross join lateral jsonb_to_record(a.evidence->'inputs') as input(
         "TitleKeys" text[], "CitedIssues" text[], "BranchKeys" text[], "CommitKeys" text[],
-        "BodyTrailerKeys" text[], "CommitTrailerKeys" text[], "TitleOnlyKeys" text[], "HeadRepo" text)
+        "BodyTrailerKeys" text[], "CommitTrailerKeys" text[], "TitleOnlyKeys" text[])
     where (a.evidence->>'version')::integer = ` + version + `
         and a.held->>'head_sha' = a.evidence->>'head_sha'
         and a.held->>'base_ref' = a.evidence->>'base_ref'

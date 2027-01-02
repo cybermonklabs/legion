@@ -72,7 +72,7 @@ func TestResumeWithRevsGetsOnlyWhatChanged(t *testing.T) {
 	second := testserver.HubOn(t, handler, database, deps, clock, nil)
 	resumed := testserver.NewFakeLiveConn()
 	frame := testserver.SubscribeFrame("b", testserver.LegionView("HUB"))
-	frame.Resume = &core.DeliveryLiveResume{Seq: snapshot.Seq, Revs: snapshot.Revs}
+	frame.Resume = &core.DeliveryLiveResume{Revs: snapshot.Revs}
 	second.Hub.Subscribe(resumed, frame)
 	delta := resumed.Delta(t, "b")
 	if set := slices.Sorted(maps.Keys(delta.Set)); !slices.Equal(set, []string{"columns"}) {
@@ -81,7 +81,7 @@ func TestResumeWithRevsGetsOnlyWhatChanged(t *testing.T) {
 	landsOnBoard(t, second, snapshot.Body, delta)
 
 	current := testserver.NewFakeLiveConn()
-	frame.Sub, frame.Resume = "u", &core.DeliveryLiveResume{Seq: delta.Seq, Revs: snapshot.Revs}
+	frame.Sub, frame.Resume = "u", &core.DeliveryLiveResume{Revs: snapshot.Revs}
 	maps.Copy(frame.Resume.Revs.Fields, delta.Revs.Fields)
 	second.Hub.Subscribe(current, frame)
 	second.RequireNothingSentPastQuiet(t, current, "a resume whose revisions are all the board's")
@@ -608,28 +608,17 @@ func TestAReaderWhoWaitsForAReadIsToldNothingOfTheReadBefore(t *testing.T) {
 // snapshot plus every delta a page applies is the GET route's body, through a record of the daemon
 // the Legion intake announces (legion.StateChannel) and through a write of one of the board's
 // issues, the two things that move it. A page that resumes is sent a delta by the revisions that it
-// holds, whatever seq it names and when it names none. Every frame's seq is "0" and its changed_at
-// null, whatever the log of changes holds.
+// holds.
 func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewStillHubRig(t, nil)
 	apitest.SeedLegionProjects(t, rig.Handler, "INFRA")
 	apitest.NameLegionDaemon(t, rig.Handler, "INFRA", "http://legion-infra.invalid:13370")
 	apitest.SeedLegionBoard(t, rig.Database, "INFRA", rig.Clock.Now())
-	if _, err := rig.Database.Pool.Exec(t.Context(), `insert into delivery_changes (kind, repo, ref, at) select 'issue_facts', 'INFRA', 'INFRA-4', now() from generate_series(1, 3)`); err != nil {
-		t.Fatalf("log three changes: %v", err)
-	}
-	requireNoPosition := func(what, seq string, changedAt *time.Time) {
-		t.Helper()
-		if seq != "0" || changedAt != nil {
-			t.Errorf("%s: seq %q and changed_at %v, want \"0\" and null", what, seq, changedAt)
-		}
-	}
 
 	conn := testserver.NewFakeLiveConn()
 	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("b", testserver.LegionView("INFRA")))
 	snapshot := conn.Snapshot(t, "b")
-	requireNoPosition("the snapshot", snapshot.Seq, snapshot.ChangedAt)
 	apitest.RequireSameBody(t, "the board's first snapshot", snapshot.Body,
 		testserver.FreshViewBody(t, rig.Handler, core.LegionBoardViewForTest, snapshot.Body))
 	rig.SettlePastQuiet(t)
@@ -649,14 +638,10 @@ func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 		t.Fatalf("the board a page holds after the deltas does not carry the new title: %s", held)
 	}
 
-	for _, seq := range []string{"", "0", "1", "9000", "-1"} {
-		resumed, frame := testserver.NewFakeLiveConn(), testserver.SubscribeFrame("b", testserver.LegionView("INFRA"))
-		frame.Resume = &core.DeliveryLiveResume{Seq: seq, Revs: snapshot.Revs}
-		rig.Hub.Subscribe(resumed, frame)
-		delta := resumed.Delta(t, "b")
-		requireNoPosition("the delta of a resume with the seq "+strconv.Quote(seq), delta.Seq, delta.ChangedAt)
-		testserver.RequireLandsOnRead(t, rig.Handler, core.LegionBoardViewForTest, snapshot.Body, delta)
-	}
+	resumed, frame := testserver.NewFakeLiveConn(), testserver.SubscribeFrame("b", testserver.LegionView("INFRA"))
+	frame.Resume = &core.DeliveryLiveResume{Revs: snapshot.Revs}
+	rig.Hub.Subscribe(resumed, frame)
+	testserver.RequireLandsOnRead(t, rig.Handler, core.LegionBoardViewForTest, snapshot.Body, resumed.Delta(t, "b"))
 }
 
 // TestAnOpenLegionBoardFollowsAParentWithNoCard: an issue above a card and two roots left the
@@ -811,7 +796,7 @@ func TestABoardRefusedWithoutItsDaemonIsSentWholeOnceTheSameDaemonIsBack(t *test
 			if row.resume {
 				conn = testserver.NewFakeLiveConn()
 				frame := testserver.SubscribeFrame("b", testserver.LegionView("HUB"))
-				frame.Resume = &core.DeliveryLiveResume{Seq: shown.Seq, Revs: shown.Revs}
+				frame.Resume = &core.DeliveryLiveResume{Revs: shown.Revs}
 				rig.Hub.Subscribe(conn, frame)
 			} else {
 				rig.WaitFor(t, removing, "the notice of the daemon's removal", heardLegionState)

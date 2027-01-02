@@ -2415,14 +2415,12 @@ function legionAnswer(revision: number): LegionIssueResponse {
   };
 }
 
-function revisionDelta(sub: string, seq: number, revision: number) {
+function revisionDelta(sub: string, rev: number, revision: number) {
   return {
-    changed_at: null,
     counts: {},
     items: {},
     maps: {},
-    revs: { fields: { runs_revision: String(seq) } },
-    seq: String(seq),
+    revs: { fields: { runs_revision: String(rev) } },
     set: { runs_revision: revision },
     sub,
     type: "delta" as const,
@@ -2623,12 +2621,10 @@ describe("the runs are read as their table says", () => {
         const movedAt = Date.now() - openedAt;
         act(() =>
           socket.receive({
-            changed_at: null,
             counts: {},
             items: {},
             maps: {},
             revs: { fields: { runs_revision: "2" } },
-            seq: "2",
             set: { runs_revision: 5 },
             sub: subscription.sub,
             type: "delta",

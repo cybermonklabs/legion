@@ -44,14 +44,14 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
 	if source.words != "" {
 		words = `
     union all
-    select true, w.url, w.title_keys, w.cited_issues, w.branch_keys, w.commit_keys,
-        w.body_trailer_keys, w.commit_trailer_keys, w.title_only_keys, w.head_repo
+    select true, w.title_keys, w.cited_issues, w.branch_keys, w.commit_keys,
+        w.body_trailer_keys, w.commit_trailer_keys, w.title_only_keys
     from ` + source.words + ` w cross join norm n
     where regexp_replace(lower(w.repo), '\.git$', '') = n.repo and w.number = ` + source.number + ` and w.complete`
 		incomplete = `
     union all
-    select false, w.url, w.title_keys, w.cited_issues, w.branch_keys, w.commit_keys,
-        w.body_trailer_keys, w.commit_trailer_keys, w.title_only_keys, w.head_repo
+    select false, w.title_keys, w.cited_issues, w.branch_keys, w.commit_keys,
+        w.body_trailer_keys, w.commit_trailer_keys, w.title_only_keys
     from ` + source.words + ` w cross join norm n
     where regexp_replace(lower(w.repo), '\.git$', '') = n.repo and w.number = ` + source.number + ` and not w.complete`
 		incompleteCited = `
@@ -79,13 +79,13 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
     from public.pull_request_item_claim_marks m cross join norm n
     where m.repo = n.repo and m.number = ` + source.number + `
 ), words as materialized (
-    select s.present, s.own_inputs->>'url' as url, parsed."TitleKeys" as title_keys, parsed."CitedIssues" as cited_issues,
+    select s.present, parsed."TitleKeys" as title_keys, parsed."CitedIssues" as cited_issues,
         parsed."BranchKeys" as branch_keys, parsed."CommitKeys" as commit_keys, parsed."BodyTrailerKeys" as body_trailer_keys,
-        parsed."CommitTrailerKeys" as commit_trailer_keys, parsed."TitleOnlyKeys" as title_only_keys, parsed."HeadRepo" as head_repo
+        parsed."CommitTrailerKeys" as commit_trailer_keys, parsed."TitleOnlyKeys" as title_only_keys
     from saved s
     cross join lateral jsonb_to_record(s.own_inputs->'inputs') as parsed(
         "TitleKeys" text[], "CitedIssues" text[], "BranchKeys" text[], "CommitKeys" text[],
-        "BodyTrailerKeys" text[], "CommitTrailerKeys" text[], "TitleOnlyKeys" text[], "HeadRepo" text)` + words + `
+        "BodyTrailerKeys" text[], "CommitTrailerKeys" text[], "TitleOnlyKeys" text[])` + words + `
 ), linked as materialized (
     select lk.issue_key
     from norm n

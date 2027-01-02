@@ -44,19 +44,10 @@ function allOf<U extends string>() {
   ): L => list;
 }
 
-const SNAPSHOT_KEYS = allOf<keyof DeliveryLiveSnapshot>()([
-  "type",
-  "sub",
-  "seq",
-  "changed_at",
-  "body",
-  "revs",
-]);
+const SNAPSHOT_KEYS = allOf<keyof DeliveryLiveSnapshot>()(["type", "sub", "body", "revs"]);
 const DELTA_KEYS = allOf<keyof DeliveryLiveDelta>()([
   "type",
   "sub",
-  "seq",
-  "changed_at",
   "set",
   "items",
   "maps",
@@ -77,7 +68,7 @@ const CLIENT_FRAME_KEYS = {
   subscribe: allOf<keyof LiveSubscribe>()(["type", "sub", "view", "resume"]),
   unsubscribe: allOf<keyof LiveUnsubscribe>()(["type", "sub"]),
 } satisfies Record<LiveClientFrame["type"], readonly string[]>;
-const DELIVERY_RESUME_KEYS = allOf<keyof DeliveryLiveResume>()(["seq", "revs"]);
+const DELIVERY_RESUME_KEYS = allOf<keyof DeliveryLiveResume>()(["revs"]);
 const EVENTS_RESUME_KEYS = allOf<keyof EventsLiveResume>()(["since"]);
 const AGENT_EVENTS = allOf<LiveAgentFrame["event"]>()(["responder", "replay", "frame"]);
 const RESPONDER_KEYS = allOf<keyof AgentStreamResponder>()(["v", "responding"]);
@@ -133,7 +124,6 @@ test("a legion view's snapshot is the board's GET body with a revision for every
   for (const frame of [legionSnapshot, legionAfter]) {
     expect(keysOf(frame)).toEqual(sorted(SNAPSHOT_KEYS));
     expect(frame.type).toBe("snapshot");
-    expect(frame.seq).toMatch(/^\d+$/);
     expect(keysOf(frame.body)).toEqual(sorted(LEGION_BOARD_KEYS));
     expect(keysOf(frame.revs)).toEqual(sorted(REVS_KEYS));
     expect(frame.revs.items).toEqual({});
@@ -152,7 +142,6 @@ test("a legion view's snapshot is the board's GET body with a revision for every
 test("a legion view's delta sends whole each field that moved", () => {
   expect(keysOf(legionDelta)).toEqual(sorted(DELTA_KEYS));
   expect(legionDelta.type).toBe("delta");
-  expect(legionDelta.seq).toMatch(/^\d+$/);
   expect(legionDelta.items).toEqual({});
   expect(legionDelta.maps).toEqual({});
   expect(legionDelta.counts).toEqual({});

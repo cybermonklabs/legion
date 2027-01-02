@@ -532,9 +532,6 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	case function != "":
 		_, err = q.Exec(ctx, `select public.`+function+`()`)
 		must(t, err)
-	case row == &DeliveryChangeLog:
-		_, err = q.Exec(ctx, `select delivery_change_log('settings', null, null, null, null, null)`)
-		must(t, err)
 	case row == &PersonNodesSession || row == &PersonNodesPerson:
 		_, err = q.Exec(ctx, `select public.person_nodes_lock($1, array[$2])`, row.Name, want.input["value"])
 		must(t, err)

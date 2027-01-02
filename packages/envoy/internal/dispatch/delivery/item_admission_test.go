@@ -47,9 +47,11 @@ func TestPullRequestItemAdmissionHasOnlyMetadataAuthority(t *testing.T) {
 	}
 }
 
+var admissionItemsRead = []int{901, 902, 906, 907}
+
 func seedAdmissionItems(t *testing.T, rig *itemProtectionRig) {
 	t.Helper()
-	for _, number := range []int{901, 902, 906, 907} {
+	for _, number := range admissionItemsRead {
 		pull := firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}}
 		if number == 901 {
 			pull.branch = "legion/" + rig.own
@@ -60,7 +62,6 @@ func seedAdmissionItems(t *testing.T, rig *itemProtectionRig) {
 		if number == 907 {
 			pull.commits = []string{"feat: work\n\nDispatch: HIDE-1"}
 		}
-		storeFirstSourceDelivery(t, rig.pool, number, pull, &rig.own)
 		source := "external_link"
 		if number == 901 {
 			source = "branch"
@@ -71,8 +72,8 @@ func seedAdmissionItems(t *testing.T, rig *itemProtectionRig) {
 			t.Fatal(err)
 		}
 		rig.link(t, rig.own, firstSourceURL(number))
+		storetest.StoreWholeRead(t, rig.pool, gadgetsRepo, number, itemWordsOf(wordsOfFirstSource(number, pull)))
 	}
-	storetest.StoreWholeRead(t, rig.pool, gadgetsRepo, 901, 902, 906, 907)
 	rig.link(t, hiddenIssue, firstSourceURL(902)+"/files")
 	rig.link(t, hiddenIssue, "https://github.com/acme/gadgets/issues/61")
 	rig.link(t, rig.own, firstSourceURL(903))

@@ -239,7 +239,7 @@ func queueJoinedDeliveryRankWakes(batch *store.WriteBatch, joined []string) {
 	}
 }
 
-func appendFinalizedEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, query string, args []any, heldOwners ...[]store.Owner) ([]model.Event, error) {
+func appendFinalizedEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, query string, args []any) ([]model.Event, error) {
 	finalized, err := readFinalizedEvents(ctx, tx, query, args...)
 	if err != nil || len(finalized) == 0 {
 		return nil, err
@@ -248,12 +248,8 @@ func appendFinalizedEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker
 	if err != nil {
 		return nil, err
 	}
-	if len(heldOwners) == 0 {
-		if err := broker.LockOwners(ctx, tx, finalized...); err != nil {
-			return nil, fmt.Errorf("lock the owners of finalized pull requests: %w", err)
-		}
-	} else if err := requireFinalizationOwners(heldOwners[0], finalized); err != nil {
-		return nil, err
+	if err := broker.LockOwners(ctx, tx, finalized...); err != nil {
+		return nil, fmt.Errorf("lock the owners of finalized pull requests: %w", err)
 	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		for i, event := range finalized {
