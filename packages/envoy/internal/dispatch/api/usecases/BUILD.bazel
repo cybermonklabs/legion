@@ -25,6 +25,7 @@ go_library(
         "delegation_policy.go",
         "document_project.go",
         "document_socket.go",
+        "id_prefix.go",
         "invocation_refusals.go",
         "issue_ask_repair.go",
         "list_page.go",

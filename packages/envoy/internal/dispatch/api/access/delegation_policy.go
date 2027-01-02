@@ -54,6 +54,7 @@ func delegationFault(route core.ApiRoute) string {
 var (
 	delegationCommentMembers      = []string{"body", "actor", "anchor", "reply_to", "reply_to_block", "quote", "occurrence", "ask_id", "turn"}
 	delegationCommentReplyMembers = []string{"body", "actor", "target", "attempt", "reply_to_block", "quote", "occurrence"}
+
 	delegationMessageMembers      = []string{"body", "actor", "in_reply_to", "in_reply_to_block", "quote", "occurrence"}
 	delegationMessageReplyMembers = []string{"body", "actor", "attempt", "in_reply_to_block", "quote", "occurrence"}
 	delegationResolveMembers      = []string{"actor"}
@@ -65,6 +66,8 @@ func DelegationMembers(operation routing.DelegationWrite) []string {
 		return delegationCommentMembers
 	case routing.DelegationCommentReply:
 		return delegationCommentReplyMembers
+	case routing.DelegationDirectReply:
+		return core.DelegationDirectReplyMembers
 	case routing.DelegationIssueMessage:
 		return delegationMessageMembers
 	case routing.DelegationMessageReply:
