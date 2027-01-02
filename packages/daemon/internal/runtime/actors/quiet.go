@@ -4,201 +4,241 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/actorrequests"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 var _ runtime.IssueSleeper = (*Runtime)(nil)
 
-// The phases of a quiet suspend that the owner record holds. Each is recorded before its step starts.
-const (
-	// SleepClosing: the daemon closes turn admission and releases the agents' roles and registration.
-	SleepClosing = "closing"
-	// SleepSuspending: the daemon calls SuspendActor.
-	SleepSuspending = "suspending"
-)
-
-// Sleep is what an owner record holds of a quiet suspend: whether the daemon intends the actor suspended, and the
-// transition that has not ended, with its phase. An actor that sleeps is intended suspended with no transition;
-// one that runs is intended running with none.
-type Sleep struct {
-	Suspended  bool
-	Transition string
-	Phase      string
-	// Deadline is the earliest timer deadline of the actor's agents that the suspend holds, and zero when there is
-	// none: the daemon resumes the actor before it.
-	Deadline time.Time
-}
-
-// OwnerSleep is a live issue record with what it holds of a quiet suspend.
-type OwnerSleep struct {
-	Owner Owner
-	Sleep Sleep
-}
-
-// SleepRecords is the part of the owner store that records a quiet suspend. RecordSleep writes sleep at the
-// record's revision (ErrOwnerChanged for another), keeps the start of a transition across its phases, and keeps
-// how long the actor slept. Sleeps reads each live issue record that is intended suspended or holds a transition.
-// The daemon's store has it; a runtime whose owner store lacks it suspends no actor.
-type SleepRecords interface {
-	RecordSleep(ctx context.Context, uid string, revision int64, sleep Sleep) (Owner, error)
-	Sleeps(ctx context.Context) ([]OwnerSleep, error)
-}
-
-// suspendRetryLongest bounds the wait between two SuspendActor calls that got no response, and between two records
-// of an actor that was suspended.
-const suspendRetryLongest = 30 * time.Second
-
-func (r *Runtime) sleepRecords() (SleepRecords, error) {
-	records, ok := r.owners.(SleepRecords)
-	if !ok {
-		return nil, errors.New("the actor runtime's owner store records no suspend, so no actor suspends")
+// quietOwner is the kind and key of the owner record that the quiet decision's key names: the project's controller
+// for the controller's claim token, and otherwise the issue.
+func (r *Runtime) quietOwner(key string) (OwnerKind, string) {
+	if key == string(claim.ControllerToken(r.projectToken)) {
+		return OwnerController, r.project
 	}
-	return records, nil
+	return OwnerIssue, key
 }
 
-// sleeper is the owner record of the issue's actor and the store that records its suspend.
-func (r *Runtime) sleeper(ctx context.Context, issue string) (SleepRecords, Owner, error) {
+// quietKey is the quiet decision's key of the owner's actor (runtime.QuietKey).
+func (r *Runtime) quietKey(owner Owner) string {
+	if owner.Kind == OwnerController {
+		return string(claim.ControllerToken(r.projectToken))
+	}
+	return owner.Key
+}
+
+func (r *Runtime) issueSleep(owner Owner, sleep Sleep) runtime.IssueSleep {
+	return runtime.IssueSleep{Key: r.quietKey(owner), UID: owner.UID, Transition: sleep.Transition, Phase: sleep.Phase,
+		Asleep: sleep.Suspended && sleep.Transition == "", Deadline: sleep.Deadline, ResumeOwed: sleep.ResumeOwed}
+}
+
+// unreadTransition stands for a record that could not be read after a step failed: the caller settles it.
+const unreadTransition = "unread"
+
+// readSleep reads what the owner's record holds now. A record that cannot be read counts as a transition that did not
+// end, so the caller settles it (SettleIssue).
+func (r *Runtime) readSleep(ctx context.Context, records SleepRecords, owner Owner) runtime.IssueSleep {
+	sleep, err := sleepOf(ctx, records, owner.UID)
+	if err != nil {
+		return runtime.IssueSleep{Key: r.quietKey(owner), UID: owner.UID, Transition: unreadTransition, Phase: unreadTransition}
+	}
+	return r.issueSleep(owner, sleep)
+}
+
+// SleepIssue suspends the actor that key names after the quiet period, under the actor's lock, so that no launch,
+// resume or delete of the actor comes between its steps. Each step is recorded before it starts:
+//
+//  1. It finishes a transition that the record holds (settle), and refuses while SuspendHold names a hold of an issue's
+//     actor.
+//  2. It records the phase closing, with the agents that it closes (Opens).
+//  3. It closes the turn admission of each agent, and asks the order's Closed with each answer.
+//  4. It releases each agent's roles and registration.
+//  5. It reads the record again: a wake that came since step 2 changed it, and calls the suspend off.
+//  6. It takes a current answer from every configured slot of the actor, a status from each slot that runs an agent,
+//     and asks the order's Final with them. A slot whose launcher is not connected calls the suspend off.
+//  7. It records the phase suspending with Final's deadline, at the revision that step 5 read, tells the order's Armed,
+//     and sends SuspendActor until Agent Substrate answers (suspend).
+//
+// A step that fails before the call ends the transition with the actor running: each agent that step 2 names owes an
+// open, which the runtime sends until its launcher confirms it (abort).
+func (r *Runtime) SleepIssue(ctx context.Context, key string, order runtime.SleepOrder) (runtime.IssueSleep, error) {
+	kind, ownerKey := r.quietOwner(key)
+	defer r.lock(ownerKey)()
+	refused := func(err error) error { return fmt.Errorf("%w: %w", runtime.ErrSleepRefused, err) }
+	none := runtime.IssueSleep{Key: key}
 	records, err := r.sleepRecords()
 	if err != nil {
-		return nil, Owner{}, err
+		return none, refused(err)
 	}
-	owner, ok, err := r.owners.Live(ctx, OwnerIssue, issue)
+	owner, ok, err := r.owners.Live(ctx, kind, ownerKey)
 	switch {
 	case err != nil:
-		return nil, Owner{}, fmt.Errorf("read the owner record of %s: %w", issue, err)
+		return none, refused(fmt.Errorf("read the owner record of %s: %w", key, err))
 	case !ok:
-		return nil, Owner{}, fmt.Errorf("%w: %s has no live actor", ErrNoOwner, issue)
+		return none, refused(fmt.Errorf("%w: %s has no live actor", runtime.ErrNoActor, key))
 	case owner.Deleting():
-		return nil, Owner{}, fmt.Errorf("%w: the actor of %s", ErrOwnerDeleting, issue)
+		return none, refused(fmt.Errorf("%w: the actor of %s: %w", runtime.ErrNoActor, key, ErrOwnerDeleting))
 	case owner.UID == "":
-		return nil, Owner{}, fmt.Errorf("the actor %s of %s has no UID yet", owner.Name, issue)
+		return none, refused(fmt.Errorf("the actor %s of %s has no UID yet", owner.Name, key))
 	}
-	return records, owner, nil
+	owner, prior, err := r.settle(ctx, records, owner)
+	if err != nil {
+		return r.readSleep(ctx, records, owner), fmt.Errorf("finish the transition that the record of the actor of %s holds: %w", key, err)
+	}
+	if prior.Suspended {
+		return r.issueSleep(owner, prior), fmt.Errorf("the actor %s of %s is recorded suspended already", owner.Name, key)
+	}
+	if kind == OwnerIssue {
+		if hold := r.SuspendHold(key); hold != "" {
+			return r.issueSleep(owner, prior), refused(fmt.Errorf("%w: %s", runtime.ErrSleepHeld, hold))
+		}
+	}
+	opens := make([]string, 0, len(order.Agents))
+	for _, agent := range order.Agents {
+		opens = append(opens, string(agent.Token))
+	}
+	closing := Sleep{Suspended: true, Transition: order.Transition, Phase: SleepClosing, Opens: opens}
+	recorded, err := records.RecordSleep(ctx, owner.UID, owner.Revision, closing)
+	if err != nil {
+		return r.readSleep(ctx, records, owner), refused(fmt.Errorf("record the suspend of the actor of %s: %w", key, err))
+	}
+	owner = recorded
+	abort := func(why error) (runtime.IssueSleep, error) {
+		r.log.Info("actor runtime: the quiet suspend of an actor is called off before its call", "key", key, "actor", owner.Name, "uid", owner.UID,
+			"transition", order.Transition, "why", why)
+		running, now, err := r.abort(ctx, records, owner, closing)
+		if err != nil {
+			return r.readSleep(ctx, records, running), fmt.Errorf("the suspend of the actor of %s is called off (%v), and the end of its transition is not recorded: %w",
+				key, why, err)
+		}
+		return r.issueSleep(running, now), refused(fmt.Errorf("the suspend of the actor of %s is called off: %w", key, why))
+	}
+	admit := r.launchers.Agents()
+	for _, agent := range order.Agents {
+		status, err := admit.AgentAdmission(ctx, agent.Token, owner.UID, agent.Generation, shimwire.AdmissionOpClose)
+		if err != nil {
+			return abort(fmt.Errorf("%s did not close its admission: %w", agent.Token, err))
+		}
+		if order.Closed != nil {
+			if err := order.Closed(agent, status); err != nil {
+				return abort(fmt.Errorf("%s: %w", agent.Token, err))
+			}
+		}
+	}
+	for _, agent := range order.Agents {
+		if _, err := admit.AgentAdmission(ctx, agent.Token, owner.UID, agent.Generation, shimwire.AdmissionOpRelease); err != nil {
+			return abort(fmt.Errorf("%s did not release its roles and registration: %w", agent.Token, err))
+		}
+	}
+	current, ok, err := r.owners.ByUID(ctx, owner.UID)
+	switch {
+	case err != nil:
+		return abort(fmt.Errorf("read the owner record again: %w", err))
+	case !ok || current.Deleting():
+		return abort(errors.New("the owner record no longer names a live actor"))
+	case current.Revision != owner.Revision:
+		return abort(fmt.Errorf("the owner record changed during the close, at revision %d after %d: a wake came", current.Revision, owner.Revision))
+	}
+	slots, err := r.slotAnswers(ctx, owner)
+	if err != nil {
+		return abort(err)
+	}
+	deadline, err := order.Final(owner.UID, slots)
+	if err != nil {
+		return abort(err)
+	}
+	suspending := Sleep{Suspended: true, Transition: order.Transition, Phase: SleepSuspending, Deadline: deadline, Opens: opens}
+	recorded, err = records.RecordSleep(ctx, owner.UID, owner.Revision, suspending)
+	if err != nil {
+		return abort(fmt.Errorf("record the call to suspend: %w", err))
+	}
+	if order.Armed != nil {
+		order.Armed(deadline)
+	}
+	suspended, done, err := r.suspend(ctx, records, recorded, suspending)
+	switch {
+	case err == nil:
+		r.log.Info("actor runtime: the actor of a quiet issue is suspended", "key", key, "actor", owner.Name, "uid", owner.UID, "deadline", deadline)
+		return r.issueSleep(suspended, done), nil
+	case errors.Is(err, actorrequests.ErrRefused) && !done.Suspended && done.Transition == "":
+		return r.issueSleep(suspended, done), refused(err)
+	}
+	return r.readSleep(ctx, records, suspended), err
 }
 
-// RecordIssueSleep records that transition starts to suspend the issue's actor, before the daemon closes turn
-// admission. It refuses while SuspendHold names a hold. It holds the actor's lock, so no launch or delete of the
-// actor comes between its read and its write.
-func (r *Runtime) RecordIssueSleep(ctx context.Context, issue, transition string) error {
-	defer r.lock(issue)()
-	if hold := r.SuspendHold(issue); hold != "" {
-		return fmt.Errorf("%w: %s", runtime.ErrSleepHeld, hold)
+// slotAnswers takes a current answer from every configured slot of the owner's actor: the agent generation that its
+// launcher runs, on the connection that numbers it, and the status of a slot that runs an agent. A slot whose
+// launcher is not connected cannot say what it runs, so it fails.
+func (r *Runtime) slotAnswers(ctx context.Context, owner Owner) ([]runtime.SlotAnswer, error) {
+	runs := r.launchers.PodRuns(owner.UID)
+	admit := r.launchers.Agents()
+	var answers []runtime.SlotAnswer
+	for _, slot := range r.slots(owner.Kind) {
+		token, _, err := r.roleClaim(owner, slot)
+		if err != nil {
+			return nil, fmt.Errorf("the claim of the slot %s: %w", slot, err)
+		}
+		run, open := runs[token]
+		if _, connected := r.launchers.State(token, owner.UID); !open || !connected {
+			return nil, fmt.Errorf("the launcher of the slot %s (%s) is not connected, so what it runs cannot be read", slot, token)
+		}
+		answer := runtime.SlotAnswer{Token: token, Generation: run.Generation, Connection: run.Connection}
+		if run.Generation != 0 {
+			answer.Status, err = admit.AgentAdmission(ctx, token, owner.UID, run.Generation, shimwire.AdmissionOpStatus)
+			if err != nil {
+				return nil, fmt.Errorf("%s did not answer its status: %w", token, err)
+			}
+		}
+		answers = append(answers, answer)
 	}
-	records, owner, err := r.sleeper(ctx, issue)
-	if err != nil {
-		return err
-	}
-	if _, err := records.RecordSleep(ctx, owner.UID, owner.Revision, Sleep{Suspended: true, Transition: transition, Phase: SleepClosing}); err != nil {
-		return fmt.Errorf("record the suspend of the actor of %s: %w", issue, err)
-	}
-	return nil
+	return answers, nil
 }
 
-// SleepIssue records the call and calls SuspendActor with the actor's UID, synchronously, under the actor's lock, so
-// no launch or delete of the actor comes between. Right before the call it asks the order's Proceed with that UID.
-// A call that gets no response is sent again until one comes or ctx ends; a refusal is ErrSleepRefused, and the
-// actor runs, as after any step before the call. Once the actor is suspended, the record of it is written until it
-// is written or ctx ends, against the same actor. Any error after the first call leaves the transition recorded: the
-// caller wakes the actor, and the next boot does when the caller cannot. It reads no actor state.
-func (r *Runtime) SleepIssue(ctx context.Context, issue string, order runtime.SleepOrder) error {
-	defer r.lock(issue)()
-	refused := func(err error) error { return fmt.Errorf("%w: %w", runtime.ErrSleepRefused, err) }
-	if hold := r.SuspendHold(issue); hold != "" {
-		return refused(fmt.Errorf("%w: %s", runtime.ErrSleepHeld, hold))
-	}
-	records, owner, err := r.sleeper(ctx, issue)
-	if err != nil {
-		return refused(err)
-	}
-	recorded, err := records.RecordSleep(ctx, owner.UID, owner.Revision, Sleep{Suspended: true, Transition: order.Transition, Phase: SleepSuspending, Deadline: order.Deadline})
-	if err != nil {
-		return refused(fmt.Errorf("record the call to suspend the actor of %s: %w", issue, err))
-	}
-	if order.Proceed != nil {
-		if err := order.Proceed(owner.UID); err != nil {
-			return refused(fmt.Errorf("the suspend of the actor of %s is called off before its call: %w", issue, err))
-		}
-	}
-	ref := substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}
-	for failures := 0; ; failures++ {
-		_, err := r.substrate.SuspendActor(ctx, ref)
-		if err == nil {
-			break
-		}
-		if substrate.Answered(err) {
-			return refused(err)
-		}
-		wait := min(time.Second<<min(failures, 5), suspendRetryLongest)
-		r.log.Warn("actor runtime: SuspendActor got no response; the same call goes again", "issue", issue, "actor", owner.Name, "in", wait, "error", err)
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("SuspendActor of %s got no response before its caller ended; the actor may be suspended: %w", owner.Name, errors.Join(ctx.Err(), err))
-		case <-time.After(wait):
-		}
-	}
-	for failures := 0; ; failures++ {
-		_, err := records.RecordSleep(ctx, recorded.UID, recorded.Revision, Sleep{Suspended: true, Deadline: order.Deadline})
-		if err == nil {
-			break
-		}
-		current, live, readErr := r.owners.Live(ctx, OwnerIssue, issue)
+// SettleIssue finishes the transition that the record of the actor uid holds, under the actor's lock, and resumes
+// the actor when its record holds it suspended and resume is set or a wake owes its resume (ResumeOwed).
+func (r *Runtime) SettleIssue(ctx context.Context, uid string, resume bool) (runtime.IssueSleep, error) {
+	read := func() (Owner, error) {
+		owner, ok, err := r.owners.ByUID(ctx, uid)
 		switch {
-		case readErr == nil && (!live || current.UID != owner.UID):
-			return fmt.Errorf("the actor %s of %s was suspended, and its record no longer names it: %w", owner.Name, issue, err)
-		case readErr == nil:
-			recorded = current
+		case err != nil:
+			return Owner{}, fmt.Errorf("read the owner record of actor %s: %w", uid, err)
+		case !ok || owner.Deleting():
+			return Owner{}, fmt.Errorf("%w: actor %s", runtime.ErrNoActor, uid)
 		}
-		wait := min(time.Second<<min(failures, 5), suspendRetryLongest)
-		r.log.Warn("actor runtime: the record of a suspended actor failed; it is written again", "issue", issue, "actor", owner.Name, "in", wait, "error", errors.Join(err, readErr))
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("the actor %s of %s was suspended, and the record of it failed: %w", owner.Name, issue, errors.Join(ctx.Err(), err))
-		case <-time.After(wait):
-		}
+		return owner, nil
 	}
-	r.log.Info("actor runtime: the actor of a quiet issue is suspended", "issue", issue, "actor", owner.Name, "uid", owner.UID, "deadline", order.Deadline)
-	return nil
-}
-
-// MarkIssueAwake records that the issue's actor runs, with no call to Agent Substrate.
-func (r *Runtime) MarkIssueAwake(ctx context.Context, issue string) error {
-	records, owner, err := r.sleeper(ctx, issue)
+	owner, err := read()
 	if err != nil {
-		return err
+		return runtime.IssueSleep{UID: uid}, err
 	}
-	if _, err := records.RecordSleep(ctx, owner.UID, owner.Revision, Sleep{}); err != nil {
-		return fmt.Errorf("record the actor of %s running: %w", issue, err)
+	defer r.lock(owner.Key)()
+	if owner, err = read(); err != nil {
+		return runtime.IssueSleep{UID: uid}, err
 	}
-	return nil
-}
-
-// WakeIssue resumes the issue's actor, the same actor with its processes, under the actor's lock, and then records
-// that it runs: the record keeps the actor suspended, or its transition, until Agent Substrate has confirmed the
-// resume. A resume of an actor that runs succeeds.
-func (r *Runtime) WakeIssue(ctx context.Context, issue string) error {
-	defer r.lock(issue)()
-	records, owner, err := r.sleeper(ctx, issue)
+	records, err := r.sleepRecords()
 	if err != nil {
-		return err
+		return r.issueSleep(owner, Sleep{Transition: unreadTransition}), err
 	}
-	ref := substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}
-	if err := r.substrate.PutEgressPolicy(ctx, ref, r.rules); err != nil {
-		return fmt.Errorf("write the egress policy of actor %s: %w", owner.Name, err)
+	owner, sleep, err := r.settle(ctx, records, owner)
+	if err != nil {
+		return r.readSleep(ctx, records, owner), fmt.Errorf("finish the transition of actor %s (uid %s): %w", owner.Name, uid, err)
 	}
-	if _, err := r.substrate.ResumeActor(ctx, ref); err != nil {
-		return fmt.Errorf("resume actor %s: %w", owner.Name, err)
+	if !sleep.Suspended || !resume && !sleep.ResumeOwed {
+		return r.issueSleep(owner, sleep), nil
 	}
-	if _, err := records.RecordSleep(ctx, owner.UID, owner.Revision, Sleep{}); err != nil {
-		return fmt.Errorf("record the actor of %s running after its resume: %w", issue, err)
+	_, resumed, err := r.resume(ctx, records, owner, sleep)
+	if err != nil {
+		return r.readSleep(ctx, records, resumed), fmt.Errorf("resume actor %s (uid %s): %w", owner.Name, uid, err)
 	}
-	r.log.Info("actor runtime: the actor of a woken issue is resumed", "issue", issue, "actor", owner.Name, "uid", owner.UID)
-	return nil
+	r.log.Info("actor runtime: a quiet actor is resumed", "key", r.quietKey(owner), "actor", owner.Name, "uid", uid, "owed", sleep.ResumeOwed)
+	return r.issueSleep(resumed, Sleep{}), nil
 }
 
-// IssueSleeps reads each issue whose actor is recorded suspended or in a transition.
+// IssueSleeps reads each actor, of an issue or of the controller, that its record holds suspended or in a
+// transition.
 func (r *Runtime) IssueSleeps(ctx context.Context) ([]runtime.IssueSleep, error) {
 	records, err := r.sleepRecords()
 	if err != nil {
@@ -210,11 +250,10 @@ func (r *Runtime) IssueSleeps(ctx context.Context) ([]runtime.IssueSleep, error)
 	}
 	out := make([]runtime.IssueSleep, 0, len(sleeps))
 	for _, sleep := range sleeps {
-		if sleep.Owner.Kind != OwnerIssue {
+		if sleep.Owner.Kind != OwnerIssue && sleep.Owner.Kind != OwnerController {
 			continue
 		}
-		out = append(out, runtime.IssueSleep{Issue: sleep.Owner.Key, Transition: sleep.Sleep.Transition,
-			Asleep: sleep.Sleep.Suspended && sleep.Sleep.Transition == "", Deadline: sleep.Sleep.Deadline})
+		out = append(out, r.issueSleep(sleep.Owner, sleep.Sleep))
 	}
 	return out, nil
 }

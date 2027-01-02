@@ -1266,6 +1266,13 @@ func TestTheActorFramesRoundTripTheirWireLines(t *testing.T) {
 		{"drain with no active turn", `{"type":"launcher_drain","id":"d2","reason":"sigterm","activeTurns":0}`, LauncherDrain{ID: "d2", Reason: LauncherDrainSIGTERM}},
 		{"drain of an activation", `{"type":"launcher_drain","id":"d3","reason":"sigterm","activeTurns":1,"activationUid":"act-2"}`, LauncherDrain{ID: "d3", Reason: LauncherDrainSIGTERM, ActiveTurns: 1, ActivationUID: "act-2"}},
 		{"drain taken", `{"type":"launcher_drain_taken","id":"d1"}`, LauncherDrainTaken{ID: "d1"}},
+		{"end children", `{"type":"launcher_end_children","id":"e1","activationUid":"act-1"}`, LauncherEndChildren{ID: "e1", ActivationUID: "act-1"}},
+		{"children ended", `{"type":"launcher_children_ended","id":"e1","activationUid":"act-1","ended":true}`, LauncherChildrenEnded{ID: "e1", ActivationUID: "act-1", Ended: true}},
+		{"children not ended", `{"type":"launcher_children_ended","id":"e2","activationUid":"act-2","ended":false,"error":"the actor runs another activation"}`,
+			LauncherChildrenEnded{ID: "e2", ActivationUID: "act-2", Error: "the actor runs another activation"}},
+		{"children ended taken", `{"type":"launcher_children_ended_taken","id":"e1","activationUid":"act-1"}`, LauncherChildrenEndedTaken{ID: "e1", ActivationUID: "act-1"}},
+		{"drain of a SIGTERM at its time", `{"type":"launcher_drain","id":"d4","reason":"sigterm","activeTurns":0,"activationUid":"act-2","signaled":"2026-12-31T03:00:00Z"}`,
+			LauncherDrain{ID: "d4", Reason: LauncherDrainSIGTERM, ActivationUID: "act-2", Signaled: savedAt}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			decoded, err := Decode([]byte(tc.line))
@@ -1388,6 +1395,10 @@ func TestTheSavedListAndDrainFramesRefuseTheirMalformedForms(t *testing.T) {
 		LauncherSavedList{ID: "s1"}, result(), LauncherSavedListResult{ID: "s2", Error: "read failed"},
 		LauncherDrain{ID: "d1", Reason: LauncherDrainSIGTERM}, LauncherDrain{ID: "d2", Reason: "node-drain", ActiveTurns: 3},
 		LauncherDrainTaken{ID: "d1"},
+		LauncherEndChildren{ID: "e1", ActivationUID: "act-1"},
+		LauncherChildrenEnded{ID: "e1", ActivationUID: "act-1", Ended: true},
+		LauncherChildrenEnded{ID: "e2", Error: "the launcher is not PID 1"},
+		LauncherChildrenEndedTaken{ID: "e1", ActivationUID: "act-1"},
 	} {
 		if err := frame.Validate(); err != nil {
 			t.Fatalf("control: %+v = %v", frame, err)
@@ -1412,22 +1423,30 @@ func TestTheSavedListAndDrainFramesRefuseTheirMalformedForms(t *testing.T) {
 		frame interface{ Validate() error }
 		want  string
 	}{
-		"a saved list with no id":         {LauncherSavedList{}, "no id"},
-		"a result with no id":             {edited(func(f *LauncherSavedListResult) { f.ID = "" }), "no id"},
-		"a hold of a hidden slot":         {edited(func(f *LauncherSavedListResult) { f.Holds[0].Slot = ".pool" }), "slot"},
-		"a hold with no slot":             {edited(func(f *LauncherSavedListResult) { f.Holds[0].Slot = "" }), "slot"},
-		"a hold whose key is a path":      {edited(func(f *LauncherSavedListResult) { f.Holds[0].Key = "../x" }), "key"},
-		"a hold with no save time":        {edited(func(f *LauncherSavedListResult) { f.Holds[0].SavedAt = time.Time{} }), "savedAt"},
-		"an unread entry naming nothing":  {edited(func(f *LauncherSavedListResult) { f.Unread = []string{""} }), "names no file"},
-		"more holds than a result takes":  {tooMany, "limit"},
-		"more unread than a result takes": {tooManyUnread, "limit"},
-		"a drain with no id":              {LauncherDrain{Reason: LauncherDrainSIGTERM}, "no id"},
-		"a drain with no reason":          {LauncherDrain{ID: "d1"}, "reason"},
-		"a drain reason in capitals":      {LauncherDrain{ID: "d1", Reason: "SIGTERM"}, "reason"},
-		"a drain reason of two words":     {LauncherDrain{ID: "d1", Reason: "sig term"}, "reason"},
-		"a drain with negative turns":     {LauncherDrain{ID: "d1", Reason: LauncherDrainSIGTERM, ActiveTurns: -1}, "active turns"},
-		"a drain activation with a slash": {LauncherDrain{ID: "d1", Reason: LauncherDrainSIGTERM, ActivationUID: "act/2"}, "activation"},
-		"a drain taken with no id":        {LauncherDrainTaken{}, "no id"},
+		"a saved list with no id":                {LauncherSavedList{}, "no id"},
+		"a result with no id":                    {edited(func(f *LauncherSavedListResult) { f.ID = "" }), "no id"},
+		"a hold of a hidden slot":                {edited(func(f *LauncherSavedListResult) { f.Holds[0].Slot = ".pool" }), "slot"},
+		"a hold with no slot":                    {edited(func(f *LauncherSavedListResult) { f.Holds[0].Slot = "" }), "slot"},
+		"a hold whose key is a path":             {edited(func(f *LauncherSavedListResult) { f.Holds[0].Key = "../x" }), "key"},
+		"a hold with no save time":               {edited(func(f *LauncherSavedListResult) { f.Holds[0].SavedAt = time.Time{} }), "savedAt"},
+		"an unread entry naming nothing":         {edited(func(f *LauncherSavedListResult) { f.Unread = []string{""} }), "names no file"},
+		"more holds than a result takes":         {tooMany, "limit"},
+		"more unread than a result takes":        {tooManyUnread, "limit"},
+		"a drain with no id":                     {LauncherDrain{Reason: LauncherDrainSIGTERM}, "no id"},
+		"a drain with no reason":                 {LauncherDrain{ID: "d1"}, "reason"},
+		"a drain reason in capitals":             {LauncherDrain{ID: "d1", Reason: "SIGTERM"}, "reason"},
+		"a drain reason of two words":            {LauncherDrain{ID: "d1", Reason: "sig term"}, "reason"},
+		"a drain with negative turns":            {LauncherDrain{ID: "d1", Reason: LauncherDrainSIGTERM, ActiveTurns: -1}, "active turns"},
+		"a drain activation with a slash":        {LauncherDrain{ID: "d1", Reason: LauncherDrainSIGTERM, ActivationUID: "act/2"}, "activation"},
+		"a drain taken with no id":               {LauncherDrainTaken{}, "no id"},
+		"an end of children with no id":          {LauncherEndChildren{ActivationUID: "act-1"}, "no id"},
+		"an end of children with no activation":  {LauncherEndChildren{ID: "e1"}, "activation"},
+		"an end of children of a path":           {LauncherEndChildren{ID: "e1", ActivationUID: "../act"}, "activation"},
+		"children ended with no id":              {LauncherChildrenEnded{ActivationUID: "act-1", Ended: true}, "no id"},
+		"children ended of no activation":        {LauncherChildrenEnded{ID: "e1", Ended: true}, "no activation"},
+		"children ended with an error":           {LauncherChildrenEnded{ID: "e1", ActivationUID: "act-1", Ended: true, Error: "x"}, "error"},
+		"a receipt of ended children with no id": {LauncherChildrenEndedTaken{ActivationUID: "act-1"}, "no id"},
+		"a receipt of no activation":             {LauncherChildrenEndedTaken{ID: "e1"}, "activation"},
 	} {
 		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: Validate = %v, want a malformed frame naming %q", name, err, tc.want)

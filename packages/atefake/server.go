@@ -49,6 +49,7 @@ type Template struct {
 	Command        []string          `json:"command"`
 	WorkerSelector map[string]string `json:"worker_selector"`
 	ExternalVolume bool              `json:"external_volume"`
+	uid            string
 }
 
 const externalVolume = "volume"
@@ -66,6 +67,8 @@ type localActor struct {
 	proc                *process
 	processBootTemplate *ateapi.ObjectRef
 	activation          string
+	// requestID is the CreateOptions.request_id of the create that made the actor, or empty.
+	requestID string
 }
 
 type worker struct {
@@ -127,7 +130,8 @@ func New(cfg Config) (*Server, error) {
 		if len(tmpl.Command) == 0 || tmpl.Command[0] == "" {
 			return nil, fmt.Errorf("template %q has no command", name)
 		}
-		templates[name] = Template{Command: slices.Clone(tmpl.Command), WorkerSelector: maps.Clone(tmpl.WorkerSelector), ExternalVolume: tmpl.ExternalVolume}
+		templates[name] = Template{Command: slices.Clone(tmpl.Command), WorkerSelector: maps.Clone(tmpl.WorkerSelector), ExternalVolume: tmpl.ExternalVolume,
+			uid: newUID()}
 	}
 	cfg.Templates = templates
 	workers := cfg.Workers
@@ -249,8 +253,16 @@ func (s *Server) CreateActor(ctx context.Context, r *ateapi.CreateActorRequest) 
 		return nil, err
 	}
 	ctx = previewContext(ctx, s.gates)
+	requestID := r.GetOptions().GetRequestId()
 	return call(ctx, s, "CreateActor", nil, func() (*ateapi.Actor, error) {
 		id := metaID(in.GetMetadata())
+		// As the fork's ServiceImpl.CreateActor (cmd/ateapi/internal/controlapi/actor.go:81-85 and 165-172 at
+		// cybermonklabs/substrate release-2027-01-01.5): a create whose request ID is the one the actor of its name was
+		// created with returns that actor as it is now, before any check of the template, and never AlreadyExists. A create
+		// with another request ID, or none, of a name that holds an actor is AlreadyExists.
+		if a := s.actors[id]; a != nil && requestID != "" && a.requestID == requestID {
+			return proto.CloneOf(a.record), nil
+		}
 		tmpl, err := s.template(in.GetActorTemplate())
 		if err != nil {
 			return nil, err
@@ -281,7 +293,7 @@ func (s *Server) CreateActor(ctx context.Context, r *ateapi.CreateActorRequest) 
 				return nil, status.Error(codes.Internal, errors.Join(err, os.RemoveAll(root)).Error())
 			}
 		}
-		entry := &localActor{record: a, paths: p}
+		entry := &localActor{record: a, paths: p, requestID: requestID}
 		if err := entry.writeMetadata(""); err != nil {
 			return nil, status.Error(codes.Internal, errors.Join(err, os.RemoveAll(root)).Error())
 		}

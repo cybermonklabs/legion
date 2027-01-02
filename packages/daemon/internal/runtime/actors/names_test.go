@@ -35,9 +35,6 @@ func TestAnActorNameIsItsIssueOrControllerAndARandomSuffix(t *testing.T) {
 		if prefix != "legion-208" || !suffixShape.MatchString(suffix) || len(name) > maxNameLength {
 			t.Fatalf("issue actor name %q, want legion-208-<[a-z][a-z2-7]{7}>", name)
 		}
-		if issue, ok := IssueOfActorName(name); !ok || issue != "LEGION-208" {
-			t.Fatalf("IssueOfActorName(%q) = %q, %t, want LEGION-208", name, issue, ok)
-		}
 		controller, err := newActorName(OwnerController, "LEGION")
 		if err != nil {
 			t.Fatal(err)
@@ -45,9 +42,6 @@ func TestAnActorNameIsItsIssueOrControllerAndARandomSuffix(t *testing.T) {
 		prefix, suffix, _ = cutLast(controller, "-")
 		if prefix != controllerPrefix || !suffixShape.MatchString(suffix) {
 			t.Fatalf("controller actor name %q, want controller-<[a-z][a-z2-7]{7}>", controller)
-		}
-		if issue, ok := IssueOfActorName(controller); ok {
-			t.Fatalf("IssueOfActorName(%q) = %q, want no issue: it is the controller's", controller, issue)
 		}
 	}
 	// A suffix drawn from all-zero bytes still begins with a letter.
@@ -76,20 +70,6 @@ func TestAnActorNameOverSixtyThreeCharactersIsRefused(t *testing.T) {
 	}
 	if name, err := issueActorName("legion-208", "abcdefgh"); err == nil {
 		t.Errorf("issueActorName of a lowercase key = %q, want a refusal: it is no issue key", name)
-	}
-}
-
-func TestIssueOfActorNameReadsOnlyAnIssueActorsName(t *testing.T) {
-	t.Parallel()
-	for name, want := range map[string]string{"legion-208-abcdefgh": "LEGION-208", "oss2-1-zzzzzzz2": "OSS2-1"} {
-		if issue, ok := IssueOfActorName(name); !ok || issue != want {
-			t.Errorf("IssueOfActorName(%q) = %q, %t, want %q", name, issue, ok, want)
-		}
-	}
-	for _, name := range []string{"controller-abcdefgh", "legion-208", "legion-208-abc", "legion-abcdefgh", "abcdefgh", ""} {
-		if issue, ok := IssueOfActorName(name); ok {
-			t.Errorf("IssueOfActorName(%q) = %q, want no issue", name, issue)
-		}
 	}
 }
 
@@ -122,4 +102,12 @@ func TestAClaimRunsInItsIssuesActorOrItsProjectsControllerActor(t *testing.T) {
 			t.Errorf("ownerOf(%s) = %s %s, want a refusal", token, kind, key)
 		}
 	}
+}
+
+func cutLast(s, sep string) (before, after string, found bool) {
+	i := strings.LastIndex(s, sep)
+	if i < 0 {
+		return s, "", false
+	}
+	return s[:i], s[i+len(sep):], true
 }

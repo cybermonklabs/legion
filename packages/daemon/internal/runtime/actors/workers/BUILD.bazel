@@ -1,0 +1,50 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "workers",
+    srcs = [
+        "crashes.go",
+        "proof.go",
+        "watch.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/runtime/actors/workers",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/backoff",
+        "//packages/daemon/internal/runtime/actors",
+        "//packages/daemon/internal/runtime/actors/substrate",
+        "@io_k8s_api//core/v1:core",
+        "@io_k8s_apimachinery//pkg/api/errors",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_client_go//informers",
+        "@io_k8s_client_go//kubernetes",
+        "@io_k8s_client_go//listers/core/v1:core",
+        "@io_k8s_client_go//tools/cache",
+        "@org_golang_google_api//compute/v1:compute",
+        "@org_golang_google_api//googleapi",
+        "@org_golang_google_api//option",
+        "@org_golang_google_api//pubsub/v1:pubsub",
+    ],
+)
+
+go_test(
+    name = "workers_test",
+    size = "small",
+    srcs = [
+        "crashes_test.go",
+        "proof_test.go",
+        "watch_test.go",
+    ],
+    embed = [":workers"],
+    deps = [
+        "//packages/daemon/internal/runtime/actors",
+        "//packages/daemon/internal/runtime/actors/substrate",
+        "@io_k8s_api//core/v1:core",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_apimachinery//pkg/runtime",
+        "@io_k8s_apimachinery//pkg/types",
+        "@io_k8s_client_go//kubernetes/fake",
+        "@org_golang_google_api//option",
+        "@org_golang_google_api//pubsub/v1:pubsub",
+    ],
+)

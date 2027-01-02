@@ -255,6 +255,56 @@ func TestUIDGuards(t *testing.T) {
 	must(t, err)
 }
 
+// CreateOptions.request_id, as the fork keeps it: a create that repeats the request ID of the
+// create that made the actor returns that actor, a create with another ID or none is ALREADY_EXISTS,
+// an ID that is no UUID is INVALID_ARGUMENT, and once the actor is deleted the same ID creates a
+// new one. The control is the create with another ID.
+func TestCreateActorRequestID(t *testing.T) {
+	_, c := fixture(t, Config{})
+	const id = "0b7c6f9e-4a61-4f0e-9c1e-2d2b8f7a9c10"
+	template := "test"
+	create := func(requestID string) (*ateapi.Actor, error) {
+		req := &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+			Metadata:      &ateapi.ResourceMetadata{Atespace: "test", Name: "counter"},
+			ActorTemplate: &ateapi.ObjectRef{Atespace: "test", Name: template},
+		}}
+		if requestID != "" {
+			req.Options = &ateapi.CreateOptions{RequestId: requestID}
+		}
+		return c.CreateActor(t.Context(), req)
+	}
+	first, err := create(id)
+	must(t, err)
+	again, err := create(id)
+	must(t, err)
+	if again.GetMetadata().GetUid() != first.GetMetadata().GetUid() {
+		t.Fatalf("the repeated create returned UID %q, want the first create's %q", again.GetMetadata().GetUid(), first.GetMetadata().GetUid())
+	}
+	// As the fork: the request ID is read before the template, so a repeat finds its actor whatever template it names.
+	template = "no-such-template"
+	again, err = create(id)
+	must(t, err)
+	if again.GetMetadata().GetUid() != first.GetMetadata().GetUid() {
+		t.Fatalf("the repeated create that names another template returned UID %q, want the first create's %q",
+			again.GetMetadata().GetUid(), first.GetMetadata().GetUid())
+	}
+	template = "test"
+	_, err = create("9d1e2f3a-5b6c-4d7e-8f90-a1b2c3d4e5f6")
+	code(t, err, codes.AlreadyExists)
+	_, err = create("")
+	code(t, err, codes.AlreadyExists)
+	_, err = create("not-a-uuid")
+	code(t, err, codes.InvalidArgument)
+	ref := &ateapi.ObjectRef{Atespace: "test", Name: "counter"}
+	_, err = c.DeleteActor(t.Context(), &ateapi.DeleteActorRequest{Actor: ref, Options: &ateapi.DeleteOptions{Uid: first.GetMetadata().GetUid()}})
+	must(t, err)
+	next, err := create(id)
+	must(t, err)
+	if uid := next.GetMetadata().GetUid(); uid == "" || uid == first.GetMetadata().GetUid() {
+		t.Fatalf("the create after the delete returned UID %q, want a new actor (the deleted one was %q)", uid, first.GetMetadata().GetUid())
+	}
+}
+
 func TestWorkerSelectors(t *testing.T) {
 	s, c := fixture(t, Config{Templates: map[string]Template{"test": {Command: []string{"sleep", "60"}, WorkerSelector: map[string]string{"class": "vm"}}}, Workers: map[string]map[string]string{"slot": {"class": "vm", "pool": "old"}}})
 	ref, uid := actor(t, c, map[string]string{"pool": "ready"})
@@ -1056,6 +1106,42 @@ func TestEgressPolicyWritesMatchTheFork(t *testing.T) {
 	if deleted.GetMetadata().GetDeleteTime() == nil {
 		t.Fatalf("deleted policy has no delete_time: %s", deleted)
 	}
+}
+
+// A suspended actor with no snapshot on a node, a new one or one that a revert returned to SUSPENDED,
+// is already at its latest completed upload. As Agent Substrate's workflow_revert.go does, a revert
+// of it with the actor's uid guard returns it as it is, and one without a uid guard fails as
+// FAILED_PRECONDITION. Control: the fake of before this change refused the guarded revert as well.
+func TestARevertOfASuspendedActorWithNoLocalSnapshotReturnsItUnderItsUIDGuard(t *testing.T) {
+	_, c := fixture(t, Config{})
+	ref, uid := actor(t, c, nil)
+	revert := func(uid string) (*ateapi.Actor, error) {
+		r, err := c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref, Options: &ateapi.RevertActorRequest_Options{Uid: uid}})
+		return r.GetActor(), err
+	}
+	unchanged := func(what string, before *ateapi.Actor) {
+		t.Helper()
+		got, err := revert(uid)
+		must(t, err)
+		if got.GetStatus().GetState() != suspended || got.GetMetadata().GetVersion() != before.GetMetadata().GetVersion() {
+			t.Fatalf("the guarded revert of %s answered %s at version %d, want it as it was at version %d", what, got.GetStatus().GetState(),
+				got.GetMetadata().GetVersion(), before.GetMetadata().GetVersion())
+		}
+	}
+	fresh := readActor(t, c, ref)
+	_, err := revert("")
+	code(t, err, codes.FailedPrecondition)
+	unchanged("a new actor", fresh)
+	_, err = resume(t.Context(), c, ref, uid)
+	must(t, err)
+	reverted, err := revert(uid)
+	must(t, err)
+	if reverted.GetStatus().GetState() != suspended {
+		t.Fatalf("the revert of the running actor answered %s", reverted.GetStatus().GetState())
+	}
+	_, err = revert("")
+	code(t, err, codes.FailedPrecondition)
+	unchanged("a reverted actor", reverted)
 }
 
 func TestCrashRevertColdStartsNewTemplateWithSameVolume(t *testing.T) {
@@ -1871,4 +1957,38 @@ func TestListActorsFiltersAndPages(t *testing.T) {
 	}
 	_, err = c.ListActors(t.Context(), &ateapi.ListActorsRequest{Options: &ateapi.ListOptions{PageToken: "bogus"}})
 	code(t, err, codes.InvalidArgument)
+}
+
+// A suspend's snapshot names the UID of the template its process booted under, as the fork's
+// suspend stamps actor_template_uid: each template has its own UID, and a later suspend under the
+// same template names the same UID.
+func TestASnapshotNamesTheUIDOfTheTemplateItsProcessBootedUnder(t *testing.T) {
+	_, c := fixture(t, Config{Templates: map[string]Template{"test": {Command: []string{"sleep", "60"}}, "other": {Command: []string{"sleep", "60"}}}})
+	ref, uid := actor(t, c, nil)
+	snapshotUID := func() string {
+		t.Helper()
+		_, err := resume(t.Context(), c, ref, uid)
+		must(t, err)
+		suspended, err := suspend(t.Context(), c, ref, uid)
+		must(t, err)
+		var latest *ateapi.Snapshot
+		for _, snap := range suspended.GetActor().GetStatus().GetSnapshots() {
+			if snap.GetGeneration() > latest.GetGeneration() {
+				latest = snap
+			}
+		}
+		if latest.GetActorTemplateUid() == "" {
+			t.Fatalf("the suspend's snapshot names no template UID: %v", suspended.GetActor().GetStatus().GetSnapshots())
+		}
+		return latest.GetActorTemplateUid()
+	}
+	first := snapshotUID()
+	if again := snapshotUID(); again != first {
+		t.Fatalf("two suspends under one template name the template UIDs %s and %s", first, again)
+	}
+	_, _, err := updateActor(t, c, ref, func(a *ateapi.Actor) { a.ActorTemplate.Name = "other" })
+	must(t, err)
+	if other := snapshotUID(); other == first {
+		t.Fatalf("a suspend under another template names the first template's UID %s", first)
+	}
 }

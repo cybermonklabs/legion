@@ -10,10 +10,11 @@ import (
 
 var _ actors.SleepRecords = actorOwners{}
 
-// RecordSleep writes a quiet suspend's state into the owner record: the state the daemon intends, the transition
-// and its phase, and the earliest timer deadline of a suspend (EarliestTimerAt), which a record of the actor running
-// clears. A transition keeps the time it started across its phases, the record of an actor that sleeps
-// holds since when, and the record of an actor that runs again adds that time to how long it slept.
+// RecordSleep writes a transition into the owner record: the state the daemon intends, the transition and its phase,
+// the earliest timer deadline of a suspend (EarliestTimerAt), which a record of the actor running clears, the opens
+// that the actor's agents are owed, and a resume that a wake owes, which only a record that holds the actor suspended
+// or in a transition keeps. A transition keeps the time it started across its phases, the record of an actor that
+// sleeps holds since when, and the record of an actor that runs again adds that time to how long it slept.
 func (a actorOwners) RecordSleep(ctx context.Context, uid string, revision int64, sleep actors.Sleep) (actors.Owner, error) {
 	changed, err := a.st.ChangeActorOwner(ctx, a.project, uid, revision, func(state store.ActorOwnerState) (store.ActorOwnerState, error) {
 		return sleptState(state, sleep, time.Now().UTC()), nil
@@ -32,6 +33,8 @@ func sleptState(state store.ActorOwnerState, sleep actors.Sleep, now time.Time) 
 		}
 	}
 	state.TransitionID, state.TransitionPhase = sleep.Transition, sleep.Phase
+	state.Opens = append([]string(nil), sleep.Opens...)
+	state.ResumeOwed = sleep.ResumeOwed && (sleep.Suspended || sleep.Transition != "")
 	state.EarliestTimerAt = nil
 	if sleep.Suspended && !sleep.Deadline.IsZero() {
 		deadline := sleep.Deadline.UTC()
@@ -53,7 +56,8 @@ func sleptState(state store.ActorOwnerState, sleep actors.Sleep, now time.Time) 
 	return state
 }
 
-// Sleeps reads each live issue record of the project that is intended suspended or holds a transition.
+// Sleeps reads each live record of the project, of an issue or of the controller, that is intended suspended or
+// holds a transition: the daemon finishes each transition at its start, and the controller's too.
 func (a actorOwners) Sleeps(ctx context.Context) ([]actors.OwnerSleep, error) {
 	found, err := a.st.ActorOwners(ctx, a.project)
 	if err != nil {
@@ -61,17 +65,13 @@ func (a actorOwners) Sleeps(ctx context.Context) ([]actors.OwnerSleep, error) {
 	}
 	var out []actors.OwnerSleep
 	for _, owner := range found {
-		if owner.Kind != store.ActorOwnerKind(actors.OwnerIssue) || owner.IntendedState == store.ActorDeleted {
+		if owner.IntendedState == store.ActorDeleted {
 			continue
 		}
-		if owner.IntendedState != store.ActorSuspended && owner.TransitionID == "" {
+		if owner.IntendedState != store.ActorSuspended && owner.TransitionID == "" && len(owner.Opens) == 0 {
 			continue
 		}
-		sleep := actors.Sleep{Suspended: owner.IntendedState == store.ActorSuspended, Transition: owner.TransitionID, Phase: owner.TransitionPhase}
-		if owner.EarliestTimerAt != nil {
-			sleep.Deadline = *owner.EarliestTimerAt
-		}
-		out = append(out, actors.OwnerSleep{Owner: ownerOf(owner), Sleep: sleep})
+		out = append(out, actors.OwnerSleep{Owner: ownerOf(owner), Sleep: sleepOf(owner)})
 	}
 	return out, nil
 }

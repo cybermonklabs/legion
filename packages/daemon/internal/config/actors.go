@@ -26,6 +26,7 @@ const (
 	actorsRoutesKey  = actorsKey + ".token_routes"
 	actorsEgressKey  = actorsKey + ".egress"
 	actorsOpsKey     = actorsKey + ".operators"
+	actorsWorkersKey = actorsKey + ".workers"
 
 	// ModelGatewayAudience is the audience of the actor token the model gateway takes, one string
 	// on both stacks.
@@ -40,28 +41,49 @@ const (
 // of Agent Substrate's control API, which the daemon dials over gRPC with TLS, at port 443 where
 // the origin names no port; APIAudience, the audience of the Google ID token the daemon presents to
 // that API, is APIAddress where the block names none. IssueTemplate and ControllerTemplate name the
-// actor templates CI wrote. WorkerStreamHost is the DNS name of the project's worker stream, which
+// actor templates CI wrote. IssueColdTemplate and ControllerColdTemplate name the compatible twin of
+// each, a template object with another UID that CI writes beside it: the owner points an actor at
+// the other one of the pair to start it cold with its volume (the INFRA-9380 spec's Recovery). Each
+// is empty when the block names none, and a cold start that needs it leaves the actor stopped with
+// an alert. WorkerStreamHost is the DNS name of the project's worker stream, which
 // the egress gateway passes through. WorkerStreamCAFile and SessionDSNFile are paths inside an
 // actor, which its template provides: the CA bundle each role's worker shim trusts for the worker
 // stream, and the file of the session store's DSN, the actor database login. TokenRoutes are the
 // HTTPS origins of the actor-token routes, one for each audience, which the gateway inspects, and
 // Egress names the other hosts an actor reaches. Env is the operator's plain variables that every
 // role of an actor is told, the model route's PI_CONFIG_FILES among them, as runtime.kubernetes.pod.env
-// is a pod's.
+// is a pod's. Workers names the worker cluster that the daemon reads for its actors' recovery; nil
+// reads none, so a crashed actor whose save is not confirmed stays stopped with an alert.
 type Actors struct {
-	APIAddress         string
-	APIAudience        string
-	IssueTemplate      string
-	ControllerTemplate string
-	WorkerStreamHost   string
-	WorkerStreamCAFile string
-	SessionDSNFile     string
-	ActorTokenIssuers  []ActorTokenIssuer
-	TokenRoutes        ActorTokenRoutes
-	Egress             ActorEgress
-	Env                map[string]string
+	APIAddress             string
+	APIAudience            string
+	IssueTemplate          string
+	ControllerTemplate     string
+	IssueColdTemplate      string
+	ControllerColdTemplate string
+	WorkerStreamHost       string
+	WorkerStreamCAFile     string
+	SessionDSNFile         string
+	ActorTokenIssuers      []ActorTokenIssuer
+	TokenRoutes            ActorTokenRoutes
+	Egress                 ActorEgress
+	Env                    map[string]string
 	// Operators sets up the operator route beside the worker stream; nil serves no route.
 	Operators *ActorOperators
+	Workers   *ActorWorkers
+}
+
+// ActorWorkers is the `runtime: actors: workers:` block: the Agent Substrate worker cluster whose
+// worker pods and nodes the daemon reads and watches, to confirm that a crashed actor's old worker
+// stopped and to learn when a worker pod or node goes away (Kubeconfig and Context, the daemon's own
+// in-cluster credentials when Kubeconfig is empty), Namespaces, the namespaces of its worker pods,
+// and CrashSubscription, the full name of the Pub/Sub subscription to the log sink's topic of
+// Agent Substrate's ate.actor.crashed events, empty when the daemon reads none.
+type ActorWorkers struct {
+	Kubeconfig        string
+	Context           string
+	Namespaces        []string
+	CrashSubscription string
 }
 
 // ActorOperators is the `runtime: actors: operators:` block: the cluster whose Roles in
@@ -180,6 +202,23 @@ func readActors(value *yaml.Node) (*Actors, error) {
 			return nil, fmt.Errorf("%s is %q, which is not a template name: a DNS label of at most 63 characters of a-z, 0-9 and `-`", key, *template.target)
 		}
 	}
+	for _, template := range []struct {
+		name   string
+		target *string
+		pair   string
+	}{{"issue_cold_template", &block.IssueColdTemplate, block.IssueTemplate}, {"controller_cold_template", &block.ControllerColdTemplate, block.ControllerTemplate}} {
+		key := actorsKey + "." + template.name
+		if *template.target, err = optionalString(fields[template.name], key); err != nil {
+			return nil, err
+		}
+		switch {
+		case *template.target == "":
+		case len(validation.IsDNS1123Label(*template.target)) != 0:
+			return nil, fmt.Errorf("%s is %q, which is not a template name: a DNS label of at most 63 characters of a-z, 0-9 and `-`", key, *template.target)
+		case *template.target == template.pair:
+			return nil, fmt.Errorf("%s is %q, the template it is the twin of: a cold start needs a template object with another UID", key, *template.target)
+		}
+	}
 	key := actorsKey + ".worker_stream_host"
 	if block.WorkerStreamHost, err = requiredString(fields["worker_stream_host"], key, ": the launcher's actor token names it as its audience"); err != nil {
 		return nil, err
@@ -222,6 +261,60 @@ func readActors(value *yaml.Node) (*Actors, error) {
 		if block.Operators, err = readActorOperators(fields["operators"]); err != nil {
 			return nil, err
 		}
+	}
+	if fields["workers"] != nil {
+		if block.Workers, err = readActorWorkers(fields["workers"]); err != nil {
+			return nil, err
+		}
+	}
+	return block, nil
+}
+
+var subscriptionShape = regexp.MustCompile(`^projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/subscriptions/[A-Za-z][A-Za-z0-9._~%+-]{2,254}$`)
+
+func readActorWorkers(value *yaml.Node) (*ActorWorkers, error) {
+	if value.Kind != yaml.MappingNode {
+		return nil, errors.New(actorsWorkersKey + " must be a mapping")
+	}
+	fields, err := describedMembers(value, actorsWorkersKey, actorsWorkersKey)
+	if err != nil {
+		return nil, err
+	}
+	block := &ActorWorkers{}
+	if fields["kubeconfig"] != nil {
+		if block.Kubeconfig, err = cleanAbsolutePath(fields["kubeconfig"], actorsWorkersKey+".kubeconfig"); err != nil {
+			return nil, err
+		}
+	}
+	if block.Context, err = optionalString(fields["context"], actorsWorkersKey+".context"); err != nil {
+		return nil, err
+	}
+	if block.Context != "" && block.Kubeconfig == "" {
+		return nil, errors.New(actorsWorkersKey + ".context names a context, and the block names no kubeconfig: in-cluster credentials have no contexts")
+	}
+	key := actorsWorkersKey + ".namespaces"
+	if fields["namespaces"] == nil {
+		return nil, errors.New(key + " is required: the daemon watches the worker pods in them")
+	}
+	if block.Namespaces, err = readStrings(fields["namespaces"], key); err != nil {
+		return nil, err
+	}
+	if len(block.Namespaces) == 0 {
+		return nil, errors.New(key + " names no namespace: the daemon watches the worker pods in them")
+	}
+	seen := map[string]bool{}
+	for _, namespace := range block.Namespaces {
+		if len(validation.IsDNS1123Label(namespace)) != 0 || seen[namespace] {
+			return nil, fmt.Errorf("%s names %q, which is not a namespace name, or names it twice", key, namespace)
+		}
+		seen[namespace] = true
+	}
+	key = actorsWorkersKey + ".crash_subscription"
+	if block.CrashSubscription, err = optionalString(fields["crash_subscription"], key); err != nil {
+		return nil, err
+	}
+	if block.CrashSubscription != "" && !subscriptionShape.MatchString(block.CrashSubscription) {
+		return nil, fmt.Errorf("%s is %q, which is not a Pub/Sub subscription's full name, projects/<project>/subscriptions/<subscription>", key, block.CrashSubscription)
 	}
 	return block, nil
 }

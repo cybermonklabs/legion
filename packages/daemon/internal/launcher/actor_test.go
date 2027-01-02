@@ -678,7 +678,7 @@ func TestTheActorLinkAnswersLauncherSavedList(t *testing.T) {
 	dir := settings.Saved
 	writeSaved(t, dir, "held.json", savedReport("held", savedAt))
 	writeSaved(t, dir, "answered.json", savedReport("answered", savedAt))
-	writeSaved(t, dir, "answered.answer.json", launcherwire.SavedAnswer{Status: 200, Body: "{}"})
+	writeSaved(t, dir, "answered.answer.json", launcherwire.SavedAnswer{Status: 200, Body: "{}", At: savedAt.Add(time.Second)})
 	if err := os.WriteFile(filepath.Join(dir, "garbled.json"), []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}

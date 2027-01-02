@@ -81,6 +81,7 @@ go_test(
     srcs = [
         "acproles_test.go",
         "actors_test.go",
+        "actors_workers_test.go",
         "admission_p0_bound_test.go",
         "answers_paths_test.go",
         "answers_paths_written_test.go",
@@ -156,6 +157,7 @@ go_test(
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     ],
     embed = [":config"],
+    shards = 1,  # keep
     shared_inner = True,
     tags = ["x86_64"],
     deps = [

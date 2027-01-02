@@ -49,7 +49,7 @@ func TestAnIssueActorIsHeldFromASuspendWhileAnAgentWaitsForItsOwnJob(t *testing.
 		t.Errorf("SuspendHold(LEGION-301) once the daemon ended its wait = %q, want none: the actor may suspend", got)
 	}
 
-	if got := newRig(t).r.SuspendHold("LEGION-301"); got != HoldNoOwnJobRead {
+	if got := newRig(t, func(o *Options) { o.OwnJobWaits = nil }).r.SuspendHold("LEGION-301"); got != HoldNoOwnJobRead {
 		t.Errorf("SuspendHold of a runtime with no read of own-job waits = %q, want %q: no actor suspends before the daemon can tell",
 			got, HoldNoOwnJobRead)
 	}

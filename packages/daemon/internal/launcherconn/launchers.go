@@ -58,6 +58,7 @@ type Session struct {
 	NestedFiles      bool
 	agentPrograms    []string
 	sendsReports     bool
+	taskStart        bool
 	orders           []string
 	sequence         uint64
 
@@ -84,7 +85,8 @@ func (d *Launchers) Accept(token claim.Token, issue string, keptSince time.Time,
 		LeakCheckTag: hello.LeakCheckTag, resumesBySession: hello.ResumesBySession,
 		ReadsWorkspace: hello.ReadsWorkspace, TaskWorktrees: hello.TaskWorktrees, CredentialWait: hello.CredentialWait,
 		NestedFiles: hello.NestedFiles, agentPrograms: hello.AgentPrograms, sendsReports: hello.SendsReports,
-		orders: hello.Orders}
+		taskStart: hello.DispatchTaskStart,
+		orders:    hello.Orders}
 	s.LeakCheckInstalled.Store(hello.LeakCheckInstalled)
 	d.mu.Lock()
 	d.opened++
@@ -352,16 +354,20 @@ func (d *Launchers) request(awaiting, ctx context.Context, token claim.Token, po
 	return d.RequestSession(ctx, session, frame, id)
 }
 
+// ErrNotSent marks a request that failed before any byte of its frame was written to the launcher,
+// so the launcher cannot have acted on it.
+var ErrNotSent = errors.New("the frame was not sent")
+
 func (d *Launchers) RequestSession(ctx context.Context, session *Session, frame shimwire.Frame, id string) (shimwire.Frame, *Session, error) {
 	waiter := make(chan shimwire.Frame, 1)
 	session.mu.Lock()
 	if session.closed || session.write == nil {
 		session.mu.Unlock()
-		return nil, nil, errors.New("launcher connection closed")
+		return nil, nil, fmt.Errorf("launcher connection closed: %w", ErrNotSent)
 	}
 	if err := ctx.Err(); err != nil {
 		session.mu.Unlock()
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("%w: %w", err, ErrNotSent)
 	}
 	session.waiters[id] = waiter
 	deadline := time.Now().Add(writeBound)
@@ -458,7 +464,12 @@ func (e StartRefusal) Unwrap() error {
 
 func (d *Launchers) Start(ctx context.Context, token claim.Token, session *Session, command shimwire.LauncherStart) error {
 	if err := d.recordAgentRun(ctx, token, session, command); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", err, ErrNotSent)
+	}
+	if command.Agent != nil {
+		order := *command.Agent
+		order.CallLimits = d.AgentRuns.CallLimits()
+		command.Agent = &order
 	}
 	answer, _, err := d.RequestSession(ctx, session, command, command.ID)
 	if err != nil {
@@ -515,19 +526,26 @@ func (d *Launchers) StopAwaiting(awaiting, ctx context.Context, token claim.Toke
 }
 
 // TakesAgentRun says whether this launcher can take a start through ACP (shimwire.LauncherStart.Agent) of program:
-// its hello names the program and says that it sends the reports of its agent to Dispatch itself. A launcher from
-// v41.31.0 to v49.2.0 names the program too, but it would give each report to the daemon, which takes none.
+// its hello names the program and says that it sends the reports of its agent to Dispatch itself, and that its image
+// has `dispatch task start`. A launcher from v41.31.0 to v49.2.0 names the program too, but it would give each report
+// to the daemon, which takes none. In an image from v54.2.0 to v57.0.0 the agent could not start its task.
 func (s *Session) TakesAgentRun(program string) bool {
-	return s.sendsReports && slices.Contains(s.agentPrograms, program)
+	return s.sendsReports && s.taskStart && slices.Contains(s.agentPrograms, program)
+}
+
+// LacksProgram reports whether the launcher of the claim in this pod is connected and takes no run of program.
+func (d *Launchers) LacksProgram(token claim.Token, podUID, program string) bool {
+	session := d.forPod(token, podUID)
+	return session != nil && !session.TakesAgentRun(program)
 }
 
 func (d *Launchers) CheckAgentRun(token claim.Token, session *Session, command shimwire.LauncherStart) error {
 	if command.Agent == nil {
 		return nil
 	}
-	if !slices.Contains(session.agentPrograms, command.Agent.Program) {
-		return fmt.Errorf("launcher %s start: its launcher in pod %s runs the programs %v, and not %s",
-			token, session.PodUID, session.agentPrograms, command.Agent.Program)
+	if !session.TakesAgentRun(command.Agent.Program) {
+		return fmt.Errorf("launcher %s start: its launcher in pod %s takes no run of %s (it runs the programs %v, sends their reports itself: %t, and its image has dispatch task start: %t): %w",
+			token, session.PodUID, command.Agent.Program, session.agentPrograms, session.sendsReports, session.taskStart, runtime.ErrProgramMissing)
 	}
 	if d.AgentRuns == nil {
 		return fmt.Errorf("launcher %s start: this daemon records no run of a %s program", token, command.Agent.Program)

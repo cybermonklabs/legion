@@ -19,6 +19,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/refusal",
         "//packages/envoy/legionacp",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",

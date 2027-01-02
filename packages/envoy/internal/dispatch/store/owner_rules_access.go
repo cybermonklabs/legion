@@ -8,10 +8,19 @@ const OwnerCreatesProject ownerrule.Rule = "create a project before its viewer s
 // OwnerManagesProjectAccess permits authorized management without granting an administrator private content access.
 const OwnerManagesProjectAccess ownerrule.Rule = "manage a project's access as its owner or administrator"
 
+// OwnerRecordsReachedProjects records which sessions reached a project when a person loses it. The rules for sessions read
+// that record, and no request may write it. The caller gets nothing of it back.
+const OwnerRecordsReachedProjects OwnerRule = "record the projects that the sessions of a person who loses one reached"
+
 // OwnerReadsSearchCandidates ranks the BM25 candidates of a search. pg_textsearch scores a text only for a role that
 // may read the column its index covers, and no request may read search_items. Each candidate comes from a function that
 // applies the caller's policy, and the statement answers no score and no weight of a word.
 const OwnerReadsSearchCandidates ownerrule.Rule = "rank the keyword candidates that a search's caller may read"
+
+// OwnerWeighsRelatedTerms counts, in a project that the caller reads, the items that hold each word of the caller's own
+// title and text, for the related-item check and the near-copy check. No request may read search_items or the kept word
+// counts. Only the words of the caller's text go in, and only their counts and the project's number of items come out.
+const OwnerWeighsRelatedTerms ownerrule.Rule = "weigh the words of a caller's own text by their counts in a project the caller reads"
 
 // OwnerAnswersProjectMembership answers membership for a verified broker account that cannot itself see the project.
 const OwnerAnswersProjectMembership ownerrule.Rule = "answer a private project's membership for the broker"

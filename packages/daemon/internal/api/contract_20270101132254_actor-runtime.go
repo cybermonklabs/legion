@@ -16,12 +16,22 @@ import (
 // (shimwire.LauncherDrainTaken). The daemon answers once it has recorded the notice, so a daemon
 // that ends before then does not lose it. A kept notice counts its active turns when it is written.
 // `launcher_drain` also carries `activationUid`, the actor's activation the SIGTERM came in, and the
-// launcher drops a kept notice once the actor runs another activation. `launcher_adopt` carries
+// launcher drops a kept notice once the actor runs another activation; and `signaled`, when the
+// launcher got the SIGTERM, which a notice sent again keeps. `launcher_adopt` carries
 // `cipherTokenUrl`, the https origin of the route that gives the actor its token for Cipher's
 // audience. An actor's launcher answers `launcher_saved_list` with an `error` and no list until the
 // issue volume is mounted at /legion, and the daemon holds the actor and its volume on that error.
 // No daemon before this entry takes an actor link: such a daemon refuses `runtime: actors`, so no
 // launcher of this entry meets one that lacks the frame.
+// While the daemon confirms, for a recovery, that an activation stopped, it may send the new
+// `launcher_end_children` frame (shimwire.LauncherEndChildren) with the activation's UID on the
+// actor link; the actor's PID 1 answers `launcher_children_ended` of the same id
+// (shimwire.LauncherChildrenEnded). When it ended every other process of that activation, PID 1
+// starts nothing and refuses each adoption, answers each later `launcher_end_children` of that
+// activation the same way, also on a later connection, and exits at the daemon's new
+// `launcher_children_ended_taken` frame of that activation (shimwire.LauncherChildrenEndedTaken),
+// which the daemon sends once it has recorded the stop. A launcher that lacks these frames ends
+// the connection at the request, which confirms nothing.
 //
 // A claim that runs in an actor has a locator of the runtime `actors` (runtime.RuntimeActors) with
 // the key `actor`: its atespace, name, UID, role and role generation (runtime.ActorLocator). It is

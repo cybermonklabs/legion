@@ -103,6 +103,9 @@ type poolLink struct {
 	// each later actor connection; turns counts the active turns each time the notice is written.
 	drain *shimwire.LauncherDrain
 	turns func() int
+	// fenced is PID 1's answer that it ended every other process of its activation, kept until the
+	// daemon's receipt of it; while it is set PID 1 starts nothing.
+	fenced *shimwire.LauncherChildrenEnded
 }
 
 // newPoolLink reads the pod's pool token, which the pod projects from its own pool Secret: a warm
@@ -216,6 +219,13 @@ func (p *poolLink) serve(ctx context.Context, address string, dial transport.Dia
 func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) (acknowledged bool, err error) {
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{Token: p.token, Sandbox: p.cfg.Sandbox, PodUID: p.cfg.PodUID, LauncherID: p.launcherID, Pool: !p.actor, Actor: p.actor}
+	if p.actor {
+		activation, err := p.currentActivation()
+		if err != nil {
+			p.logf("launcher: UNKNOWN: the actor's activation could not be read: %v; the hello names no activation", err)
+		}
+		hello.ActivationUID = activation
+	}
 	if err := writer.WriteFrame(hello); err != nil {
 		return false, fmt.Errorf("hello: %w", err)
 	}
@@ -252,9 +262,48 @@ func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) 
 			}
 			continue
 		}
+		if end, ok := frame.(shimwire.LauncherEndChildren); ok && p.actor {
+			if err := end.Validate(); err != nil {
+				return true, fmt.Errorf("command: %w", err)
+			}
+			answer, kept := p.fencedAnswer(end)
+			if !kept {
+				if p.cfg.endChildren != nil {
+					answer = p.cfg.endChildren(end)
+				} else {
+					answer = endChildren(end, p.currentActivation, childrenEndBound)
+				}
+				if answer.Ended {
+					p.fence(answer)
+				}
+			}
+			p.logf("launcher: launcher_end_children %s for activation %s: ended %t %s; kept %t", end.ID, end.ActivationUID, answer.Ended, answer.Error, kept)
+			if err := writer.WriteFrame(answer); err != nil {
+				return true, fmt.Errorf("answer launcher_end_children: %w", err)
+			}
+			continue
+		}
+		if taken, ok := frame.(shimwire.LauncherChildrenEndedTaken); ok && p.actor {
+			if err := taken.Validate(); err != nil {
+				return true, fmt.Errorf("command: %w", err)
+			}
+			if p.fencedOf(taken.ActivationUID) {
+				p.logf("launcher: the daemon recorded the end of activation %s's processes; PID 1 exits", taken.ActivationUID)
+				p.exitFenced()
+			}
+			continue
+		}
 		adopt, ok := frame.(shimwire.LauncherAdopt)
 		if !ok {
 			return true, fmt.Errorf("command: got %T", frame)
+		}
+		if p.fencedOf("") {
+			refused := shimwire.LauncherAdoptResult{ID: adopt.ID, Issue: adopt.Issue, Error: "PID 1 ended every other process of its activation and starts nothing until it exits"}
+			p.logf("launcher: adoption %s refused: %s", adopt.ID, refused.Error)
+			if err := writer.WriteFrame(refused); err != nil {
+				return true, fmt.Errorf("answer launcher_adopt: %w", err)
+			}
+			continue
 		}
 		answer := p.adopt(ctx, adopt)
 		if answer.OK {
@@ -672,6 +721,13 @@ func (p *poolLink) sendDrain(reason string) (drain shimwire.LauncherDrain, sent 
 			p.logf("launcher: UNKNOWN: the actor's activation could not be read: %v; the drain names no activation", readErr)
 		}
 		p.drain = &shimwire.LauncherDrain{ID: "drain-" + randomID(), Reason: reason, ActivationUID: activation}
+		if reason == shimwire.LauncherDrainSIGTERM {
+			now := time.Now
+			if p.clock != nil {
+				now = p.clock.Now
+			}
+			p.drain.Signaled = now().UTC()
+		}
 	}
 	drain = p.counted(*p.drain)
 	if p.writer == nil || !p.actorFrames {
@@ -681,6 +737,37 @@ func (p *poolLink) sendDrain(reason string) (drain shimwire.LauncherDrain, sent 
 		return drain, false, err
 	}
 	return drain, true, nil
+}
+
+func (p *poolLink) fence(answer shimwire.LauncherChildrenEnded) {
+	p.linkMu.Lock()
+	defer p.linkMu.Unlock()
+	p.fenced = &answer
+}
+
+func (p *poolLink) fencedAnswer(end shimwire.LauncherEndChildren) (shimwire.LauncherChildrenEnded, bool) {
+	p.linkMu.Lock()
+	defer p.linkMu.Unlock()
+	if p.fenced == nil || p.fenced.ActivationUID != end.ActivationUID {
+		return shimwire.LauncherChildrenEnded{}, false
+	}
+	answer := *p.fenced
+	answer.ID = end.ID
+	return answer, true
+}
+
+func (p *poolLink) fencedOf(activation string) bool {
+	p.linkMu.Lock()
+	defer p.linkMu.Unlock()
+	return p.fenced != nil && (activation == "" || p.fenced.ActivationUID == activation)
+}
+
+func (p *poolLink) exitFenced() {
+	if p.cfg.fencedExit != nil {
+		p.cfg.fencedExit()
+		return
+	}
+	os.Exit(0)
 }
 
 // currentActivation reads the actor's activation UID now. Agent Substrate writes a new one at each

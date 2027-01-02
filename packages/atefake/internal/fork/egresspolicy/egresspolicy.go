@@ -16,7 +16,8 @@
 // destination. ateapi validates patterns with the same parser the gateway
 // matches with, so the two cannot drift.
 //
-// Requests are decided here; the dataplane receives the full compiled policy via Rules().
+// Requests and tunnels a tcp rule relays are decided here; the dataplane
+// receives the compiled policy without its tcp rules via Rules().
 //
 // The package is pure: no I/O, no logging.
 package egresspolicy
@@ -75,21 +76,44 @@ type HostnamePattern struct {
 	dotSuffix string
 }
 
+// HostnamePatternOption configures ParseHostnamePattern.
+type HostnamePatternOption func(*hostnamePatternOptions)
+
+type hostnamePatternOptions struct {
+	withoutWildcards bool
+}
+
+// WithoutWildcards makes ParseHostnamePattern reject "*" and "*.example.com".
+func WithoutWildcards() HostnamePatternOption {
+	return func(o *hostnamePatternOptions) {
+		o.withoutWildcards = true
+	}
+}
+
 // ParseHostnamePattern parses a host or SNI pattern. A pattern is a lowercase
 // DNS-1123 subdomain, optionally prefixed with "*." to match exactly one
 // non-empty leftmost label, or "*" alone to match every name. IP literals,
 // ports, URLs, trailing dots, and any other placement of "*" are rejected.
-func ParseHostnamePattern(raw string) (HostnamePattern, error) {
+func ParseHostnamePattern(raw string, opts ...HostnamePatternOption) (HostnamePattern, error) {
+	var cfg hostnamePatternOptions
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	var pattern HostnamePattern
 	if raw == "*" {
-		return HostnamePattern{any: true}, nil
+		pattern = HostnamePattern{any: true}
+	} else {
+		name, wildcard := strings.CutPrefix(raw, "*.")
+		if !isHostname(name) {
+			return HostnamePattern{}, fmt.Errorf("%q is not a valid hostname pattern", raw)
+		}
+		pattern = HostnamePattern{name: name, wildcard: wildcard}
+		if wildcard {
+			pattern.dotSuffix = "." + name
+		}
 	}
-	name, wildcard := strings.CutPrefix(raw, "*.")
-	if !isHostname(name) {
-		return HostnamePattern{}, fmt.Errorf("%q is not a valid hostname pattern", raw)
-	}
-	pattern := HostnamePattern{name: name, wildcard: wildcard}
-	if wildcard {
-		pattern.dotSuffix = "." + name
+	if cfg.withoutWildcards && pattern.rank() != rankExact {
+		return HostnamePattern{}, fmt.Errorf("%q is a wildcard; exact hostnames only", raw)
 	}
 	return pattern, nil
 }

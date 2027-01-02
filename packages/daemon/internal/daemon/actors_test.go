@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"net/http"
@@ -10,9 +11,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/legion/daemon/internal/actorrequests"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -27,9 +30,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	authn "k8s.io/api/authentication/v1"
+	authz "k8s.io/api/authorization/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	kubefake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
+// testActorsBlock is an actors block as the config reads one: each passthrough host of its egress is named (or takes
+// the config's default), since an actor reaches no host that its egress policy leaves out, and Agent Substrate
+// refuses a policy with a rule of no host or port.
 func testActorsBlock() *config.Actors {
+	endpoint := func(host string) config.ActorEndpoint { return config.ActorEndpoint{Host: host, Port: 443} }
 	return &config.Actors{
 		APIAddress: "https://substrate.legion.example", APIAudience: "https://substrate.legion.example",
 		IssueTemplate: "legion-issue", ControllerTemplate: "legion-controller", WorkerStreamHost: "stream.legion.example",
@@ -40,7 +52,12 @@ func testActorsBlock() *config.Actors {
 			Launcher: "https://launcher-token.legion.example", ModelGateway: "https://model-token.legion.example",
 			Cipher: "https://cipher-token.legion.example",
 		},
-		Egress: config.ActorEgress{CipherAPI: config.ActorEndpoint{Host: "cipher.legion.example", Port: 8443}},
+		Egress: config.ActorEgress{
+			EnvoyWSS: endpoint("envoy.legion.example"), EnvoyListener: endpoint("envoy-listener.legion.example"),
+			Dispatch: endpoint("dispatch.legion.example"), CipherAPI: config.ActorEndpoint{Host: "cipher.legion.example", Port: 8443},
+			CipherAirlock: endpoint("airlock.legion.example"), SessionStore: config.ActorEndpoint{Host: "sessions.legion.example", Port: 6432},
+			ModelGateway: endpoint("model-gateway.internal.theorem.dev"), GitHub: endpoint("github.com"),
+		},
 	}
 }
 
@@ -169,8 +186,8 @@ func TestTheDaemonServesTheOperatorRouteFromItsActorsBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	ops := reads.operators
-	if ops == nil || ops.caller == nil || ops.rescue == nil || ops.rescue.Copy == nil {
-		t.Fatalf("operators = %+v, want the route's admission and a rescue's claims and copy", ops)
+	if ops == nil || ops.caller == nil || ops.rescue == nil || ops.rescue.Copy == nil || ops.rescue.RemovePod == nil {
+		t.Fatalf("operators = %+v, want the route's admission and a rescue's claims, copy and pod removal", ops)
 	}
 	claims, ok := ops.rescue.Claims.(actorrequests.ClaimClient)
 	if !ok || claims.Origin != writer.URL || claims.TokenFile != "/var/run/secrets/actor-claim-writer/token" || claims.HTTP == nil {
@@ -285,7 +302,11 @@ func TestTheActorOwnerStoreRefusesAsTheActorRuntimeReads(t *testing.T) {
 	owners := actorOwners{st: st, project: testpg.Project}
 	const atespace = "legion-test"
 	reserve := func(kind actors.OwnerKind, key, name string) (actors.Owner, bool, error) {
-		return owners.Reserve(ctx, actors.Owner{Atespace: atespace, Name: name, Kind: kind, Key: key, Template: "legion-issue"})
+		return owners.Reserve(ctx, actors.Owner{Atespace: atespace, Name: name, RequestID: uuid.NewString(), Kind: kind, Key: key, Template: "legion-issue"})
+	}
+	if _, _, err := owners.Reserve(ctx, actors.Owner{Atespace: atespace, Name: "test-1-eeeeeeee", Kind: actors.OwnerIssue, Key: "TEST-1",
+		Template: "legion-issue"}); err == nil {
+		t.Fatal("Reserve with no request ID = nil, want a refusal: the record holds its create's request ID before the create")
 	}
 	if _, _, err := reserve(actors.OwnerIssue, "TEST-9", "test-9-aaaaaaaa"); !errors.Is(err, actors.ErrIssueNotInProject) {
 		t.Fatalf("Reserve of an issue the project has not = %v, want ErrIssueNotInProject", err)
@@ -307,10 +328,24 @@ func TestTheActorOwnerStoreRefusesAsTheActorRuntimeReads(t *testing.T) {
 		t.Fatalf("Live of the controller = %+v, %t, %v", live, ok, err)
 	}
 
-	bound, err := owners.Bind(ctx, atespace, first.Name, "uid-1")
-	if err != nil || bound.UID != "uid-1" {
-		t.Fatalf("Bind = %+v, %v", bound, err)
+	if first.RequestID == "" {
+		t.Fatalf("Reserve = %+v, want the record's create request ID", first)
 	}
+	bound, err := owners.Bind(ctx, atespace, first.Name, "uid-1")
+	if err != nil || bound.UID != "uid-1" || bound.RequestID != first.RequestID {
+		t.Fatalf("Bind = %+v, %v; want uid-1 and the reservation's request ID %s", bound, err, first.RequestID)
+	}
+	if _, err := owners.RecordActor(ctx, "uid-1", bound.Revision-1, "activation-1", []string{"volume-1"}); !errors.Is(err, actors.ErrOwnerChanged) {
+		t.Fatalf("RecordActor at a stale revision = %v, want ErrOwnerChanged", err)
+	}
+	answered, err := owners.RecordActor(ctx, "uid-1", bound.Revision, "activation-1", []string{"volume-1"})
+	if err != nil || answered.Activation != "activation-1" || !slices.Equal(answered.Volumes, []string{"volume-1"}) || answered.Revision == bound.Revision {
+		t.Fatalf("RecordActor = %+v, %v; want activation-1 and [volume-1] at a new revision", answered, err)
+	}
+	if read, ok, err := owners.ByUID(ctx, "uid-1"); err != nil || !ok || read.Activation != "activation-1" || !slices.Equal(read.Volumes, []string{"volume-1"}) {
+		t.Fatalf("ByUID after RecordActor = %+v, %t, %v; want the recorded activation and volumes", read, ok, err)
+	}
+	bound = answered
 	if _, err := owners.Bind(ctx, atespace, first.Name, "uid-other"); !errors.Is(err, actors.ErrUIDBound) {
 		t.Fatalf("Bind of another UID = %v, want ErrUIDBound", err)
 	}
@@ -367,6 +402,169 @@ func TestTheActorOwnerStoreRefusesAsTheActorRuntimeReads(t *testing.T) {
 	}
 	if _, err := owners.CloseUnbound(ctx, atespace, "nobody-aaaaaaaa"); !errors.Is(err, actors.ErrNoOwner) {
 		t.Fatalf("CloseUnbound of a name no record holds = %v, want ErrNoOwner", err)
+	}
+}
+
+// The owner store records each phase of a transition and reads back, for the daemon's start, each
+// live record that holds one or is intended suspended, of an issue and of the controller; a record
+// of an actor that runs with no transition is not read back. A transition keeps the activation and
+// the volumes that a lifecycle answer wrote. Control: the record of the issue actor that runs, with
+// no transition, is not among the sleeps.
+func TestTheActorOwnerStoreRecordsTransitionsAndKeepsWhatAgentSubstrateAnswered(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	records := record.NewStore()
+	for _, key := range []string{"TEST-1", "TEST-2"} {
+		putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Project: testpg.Project, Tree: key, Title: key, Phase: phase.Planning, Generation: 1, Status: "in_progress"})
+	}
+	owners := actorOwners{st: st, project: testpg.Project}
+	const atespace = "legion-test"
+	bind := func(kind actors.OwnerKind, key, name, uid string) actors.Owner {
+		t.Helper()
+		if _, _, err := owners.Reserve(ctx, actors.Owner{Atespace: atespace, Name: name, RequestID: uuid.NewString(), Kind: kind, Key: key,
+			Template: "legion-issue"}); err != nil {
+			t.Fatal(err)
+		}
+		bound, err := owners.Bind(ctx, atespace, name, uid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bound
+	}
+	issue := bind(actors.OwnerIssue, "TEST-1", "test-1-aaaaaaaa", "uid-1")
+	running := bind(actors.OwnerIssue, "TEST-2", "test-2-aaaaaaaa", "uid-2")
+	controller := bind(actors.OwnerController, testpg.Project, "controller-aaaaaaaa", "uid-c")
+
+	issue, err = owners.RecordActor(ctx, issue.UID, issue.Revision, "activation-1", []string{"volume-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	suspending := actors.Sleep{Suspended: true, Transition: "suspend/one", Phase: actors.SleepSuspending}
+	issue, err = owners.RecordSleep(ctx, issue.UID, issue.Revision, suspending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if issue.Activation != "activation-1" || !slices.Equal(issue.Volumes, []string{"volume-1"}) {
+		t.Fatalf("the record after RecordSleep holds activation %q and volumes %q, want the answer's activation-1 and [volume-1]", issue.Activation, issue.Volumes)
+	}
+	if _, err := owners.RecordSleep(ctx, issue.UID, issue.Revision-1, actors.Sleep{}); !errors.Is(err, actors.ErrOwnerChanged) {
+		t.Fatalf("RecordSleep at a stale revision = %v, want ErrOwnerChanged", err)
+	}
+	deadline := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+	if _, err := owners.RecordSleep(ctx, controller.UID, controller.Revision, actors.Sleep{Suspended: true, Deadline: deadline}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owners.RecordSleep(ctx, running.UID, running.Revision, actors.Sleep{}); err != nil {
+		t.Fatal(err)
+	}
+	sleeps, err := owners.Sleeps(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]actors.Sleep{}
+	for _, sleep := range sleeps {
+		got[sleep.Owner.UID] = sleep.Sleep
+	}
+	issueSleep := got["uid-1"]
+	sameSuspend := issueSleep.Suspended && issueSleep.Transition == suspending.Transition && issueSleep.Phase == suspending.Phase &&
+		len(issueSleep.Opens) == 0 && !issueSleep.ResumeOwed
+	if len(got) != 2 || !sameSuspend || !got["uid-c"].Suspended || !got["uid-c"].Deadline.Equal(deadline) || got["uid-c"].Transition != "" {
+		t.Fatalf("Sleeps = %+v, want the issue's suspend in its phase and the controller suspended until %s", got, deadline)
+	}
+	if _, ok := got["uid-2"]; ok {
+		t.Fatalf("control: Sleeps holds the record of the actor that runs with no transition: %+v", got["uid-2"])
+	}
+}
+
+// An operator's request reaches the daemon's real actor runtime through operatorRoute, admitted by
+// a TokenReview and two SubjectAccessReviews in a fake cluster: dev-box's suspend of the project's
+// controller actor, which its record holds suspended, is answered 200 with the actor SUSPENDED, and
+// no call goes to Agent Substrate, whose client here has no connection. Control: the same request
+// with the operate review refused is answered 403, and the runtime serves nothing.
+func TestAnOperatorsSuspendReachesTheRealRuntimeThroughTheOperatorRoute(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	owners := actorOwners{st: st, project: testpg.Project}
+	atespace, err := actors.Atespace(testpg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid := uuid.NewString()
+	if _, _, err := owners.Reserve(ctx, actors.Owner{Atespace: atespace, Name: "controller-aaaaaaaa", RequestID: uuid.NewString(),
+		Kind: actors.OwnerController, Key: testpg.Project, Template: "legion-controller"}); err != nil {
+		t.Fatal(err)
+	}
+	bound, err := owners.Bind(ctx, atespace, "controller-aaaaaaaa", uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owners.RecordSleep(ctx, uid, bound.Revision, actors.Sleep{Suspended: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	var operate atomic.Bool
+	operate.Store(true)
+	kube := kubefake.NewClientset()
+	kube.PrependReactor("create", "tokenreviews", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		review := action.(k8stesting.CreateAction).GetObject().(*authn.TokenReview).DeepCopy()
+		review.Status = authn.TokenReviewStatus{Authenticated: review.Spec.Token == "dev-box-token",
+			User: authn.UserInfo{Username: "dev-box@theorem-agent-infra.iam.gserviceaccount.com", Groups: []string{"system:authenticated"}}}
+		return true, review, nil
+	})
+	kube.PrependReactor("create", "subjectaccessreviews", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		review := action.(k8stesting.CreateAction).GetObject().(*authz.SubjectAccessReview).DeepCopy()
+		a := review.Spec.ResourceAttributes
+		allowed := a != nil && a.Name == atespace && (a.Resource == "sessions" && a.Verb == "suspend" || a.Resource == "operators" && a.Verb == "operate" && operate.Load())
+		review.Status = authz.SubjectAccessReviewStatus{Allowed: allowed}
+		return true, review, nil
+	})
+	ops := &actorOperators{caller: actorrequests.KubernetesCaller(kube.AuthenticationV1().TokenReviews(), kube.AuthorizationV1().SubjectAccessReviews())}
+
+	cfg := config.Config{Project: testpg.Project, Bind: "127.0.0.1", WorkerStreamPort: 13374, WorkerStopTimeout: 45 * time.Second,
+		Runtime: config.Runtime{Name: config.RuntimeActors, Actors: testActorsBlock()}}
+	reads, err := readActors(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := prepareActors(cfg, overrides{}, reads, quietLogger(), &plan{project: strings.ToLower(testpg.Project)}).runtime(substrate.New(nil), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	route, err := operatorRoute(true, ops, rt, quietLogger())
+	if err != nil || route == nil {
+		t.Fatalf("operatorRoute = %v, %v, want the route", route, err)
+	}
+	suspend := func() *httptest.ResponseRecorder {
+		body := `{"op":"suspend","atespace":"` + atespace + `","actor_uid":"` + uid + `"}`
+		request := httptest.NewRequest(http.MethodPost, actorrequests.Path, strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer dev-box-token")
+		recorder := httptest.NewRecorder()
+		route.ServeHTTP(recorder, request)
+		return recorder
+	}
+	answer := suspend()
+	var envelope actorrequests.Answer
+	var outcome actors.Outcome
+	if answer.Code != http.StatusOK || json.Unmarshal(answer.Body.Bytes(), &envelope) != nil || json.Unmarshal(envelope.Result, &outcome) != nil ||
+		outcome != (actors.Outcome{Actor: "controller-aaaaaaaa", UID: uid, State: "SUSPENDED"}) {
+		t.Fatalf("the route's answer to dev-box's suspend = %d %s, want 200 with the controller actor SUSPENDED", answer.Code, answer.Body)
+	}
+	operate.Store(false)
+	if refused := suspend(); refused.Code != http.StatusForbidden {
+		t.Fatalf("control: the route's answer with the operate review refused = %d %s, want 403", refused.Code, refused.Body)
 	}
 }
 

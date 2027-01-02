@@ -80,6 +80,16 @@ type Options struct {
 	// Rescue is what an operator's admitted rescue uses: the claim writer's client and the copy.
 	// Nil refuses each rescue.
 	Rescue *Rescue
+	// StopProof reads what confirms that a crashed actor's recorded worker stopped; nil confirms
+	// nothing, so a crashed actor whose latest save is not confirmed stays stopped with an alert.
+	StopProof StopProof
+	// LinkGrace is how long the close of an actor's PID 1 link waits for a new link before the
+	// owner starts the actor's recovery; launchBound when zero.
+	LinkGrace time.Duration
+	// RecoveryRetry is the first wait before the owner tries a recovery step again that left the
+	// recovery recorded, such as a stop it could not yet confirm; each later wait doubles, up to five
+	// minutes. Five seconds when zero.
+	RecoveryRetry time.Duration
 	// ProvisionBound overrides provisionBound, for tests.
 	ProvisionBound time.Duration
 	Log            *slog.Logger
@@ -105,6 +115,9 @@ type Runtime struct {
 	alerts         AlertSender
 	probeInterval  time.Duration
 	rescue         *Rescue
+	stopProof      StopProof
+	linkGrace      time.Duration
+	recoveryRetry  time.Duration
 	provisionBound time.Duration
 	log            *slog.Logger
 	now            func() time.Time
@@ -122,6 +135,9 @@ type Runtime struct {
 	known    map[string]Owner          // live owner records this runtime read, by key, for the reads with no context
 	loaded   bool                      // whether known holds every live record, read at the daemon's start
 	observer *observer
+
+	failedStarts map[string]*failedStarts
+	recoveries   *recoveries
 }
 
 type launchedSession struct {
@@ -162,7 +178,8 @@ func New(opts Options) (*Runtime, error) {
 		start: opts.Start, stopGrace: opts.StopGrace,
 		issueRoles: slices.Clone(opts.IssueRoles), mergedHeads: opts.MergedHeads, ownJobWaits: opts.OwnJobWaits, alerts: opts.Alerts,
 		probeInterval: opts.ProbeInterval, provisionBound: opts.ProvisionBound, rescue: opts.Rescue, log: opts.Log, now: opts.Now,
-		links: launcherconn.NewLinks(),
+		stopProof: opts.StopProof, linkGrace: opts.LinkGrace, recoveryRetry: opts.RecoveryRetry, failedStarts: map[string]*failedStarts{},
+		links: launcherconn.NewLinks(), recoveries: newRecoveries(),
 		watch: map[claim.Token]runtime.Locator{}, repos: map[string]ghrepo.Repository{}, sessions: map[claim.Token]launchedSession{},
 		orphans: map[claim.Token]time.Time{}, known: map[string]Owner{},
 	}
@@ -172,8 +189,14 @@ func New(opts Options) (*Runtime, error) {
 	if r.probeInterval <= 0 {
 		r.probeInterval = defaultProbeInterval
 	}
+	if r.linkGrace <= 0 {
+		r.linkGrace = launchBound
+	}
 	if r.provisionBound <= 0 {
 		r.provisionBound = provisionBound
+	}
+	if r.recoveryRetry <= 0 {
+		r.recoveryRetry = recoveryRetryFirst
 	}
 	if r.log == nil {
 		r.log = slog.Default()
@@ -184,6 +207,7 @@ func New(opts Options) (*Runtime, error) {
 	r.launchers = launcherconn.New(opts.AgentRuns, r.podReport, r.log)
 	r.launchers.Reported = r.reported
 	r.links.Drain = r.drain
+	r.links.Closed = func(link *launcherconn.Link) { r.linkClosed(link.Key, link.Activation) }
 	return r, nil
 }
 
@@ -352,6 +376,9 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) (runtime.Ob
 	switch {
 	case connected && !exited && state.Child != nil && state.Child.Generation == generation:
 		return observe(runtime.Alive, "actor %s (uid %s) role %s runs generation %d", a.Name, a.UID, a.Role, generation)
+	case r.bootEnded(ctx, a):
+		return observe(runtime.Gone, "actor %s (uid %s) role %s: the activation ended: the actor started cold after generation %d started",
+			a.Name, a.UID, a.Role, generation)
 	case !connected:
 		return observe(runtime.Uncertain, "actor %s (uid %s) role %s's launcher is not connected", a.Name, a.UID, a.Role)
 	case state.Child != nil && state.Child.Generation != generation:
@@ -488,9 +515,9 @@ func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, erro
 }
 
 // ReconcileOrphans stops each role generation a launcher runs whose claim is not known, once this
-// runtime has seen it so for grace, and at the daemon's start (grace 0) alerts on each actor of the
-// atespace with no live owner record. It deletes no actor: only cleanup, which reads the actor's
-// saved reports first, deletes one.
+// runtime has seen it so for grace, and at the daemon's start (grace 0) reads the live owner
+// records. It reads no actor's state from Agent Substrate (spec-live 216) and deletes no actor:
+// only cleanup, which reads the actor's saved reports first, deletes one.
 func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
 	keep := map[claim.Token]bool{}
 	for _, k := range known {
@@ -532,40 +559,27 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 	}
 	r.mu.Unlock()
 	if grace == 0 {
-		errs = append(errs, r.alertUnowned(ctx))
+		errs = append(errs, r.loadOwners(ctx), r.MoveReleased(ctx), r.watchRecordedFailedStarts(ctx))
 	}
 	return errors.Join(errs...)
 }
 
-// alertUnowned alerts on each actor of the atespace that no live owner record names. It runs at
-// the daemon's start alone (grace 0), not on a timer.
-func (r *Runtime) alertUnowned(ctx context.Context) error {
-	actors, err := r.substrate.ListActors(ctx, r.atespace)
-	if err != nil {
-		return fmt.Errorf("list the actors of %s: %w", r.atespace, err)
-	}
+// loadOwners reads the live owner records, the daemon's own record of its actors, at the daemon's
+// start alone (grace 0), not on a timer. The owner reads its own record and no actor's state, so it
+// lists no actor of the atespace.
+func (r *Runtime) loadOwners(ctx context.Context) error {
 	owners, err := r.owners.List(ctx)
 	if err != nil {
 		return fmt.Errorf("read the actor owner records: %w", err)
 	}
-	owned := map[string]bool{}
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	for _, o := range owners {
-		owned[o.UID] = true
 		if !o.Deleting() {
 			r.known[o.Key] = o
 		}
 	}
 	r.loaded = true
-	r.mu.Unlock()
-	for _, a := range actors {
-		if owned[a.UID] {
-			continue
-		}
-		issue, _ := IssueOfActorName(a.Name)
-		r.alert(ctx, "actor-unowned", issue, "actor-unowned/"+a.UID,
-			fmt.Sprintf("Actor %s/%s (uid %s) has no live owner record in the daemon of %s. The daemon keeps it: only a cleanup that reads its saved reports deletes an actor.", a.Atespace, a.Name, a.UID, r.project))
-	}
 	return nil
 }
 
@@ -575,13 +589,14 @@ func (r *Runtime) ProvisionBound() time.Duration { return r.provisionBound }
 
 func (r *Runtime) LaunchBound() time.Duration { return launchBound }
 
-// PodDrift reports no drift: an actor moves to another template by a suspend, an update and a
-// resume, which this runtime does not do.
+// PodDrift reports no drift, so the daemon forces no restart of a running actor for a release: the
+// INFRA-9380 spec's Upgrades and releases moves a running actor at its next suspend or cold start,
+// and MoveReleased moves each suspended one at the daemon's start.
 func (r *Runtime) PodDrift(context.Context, runtime.Known) (runtime.DriftReasons, error) {
 	return nil, nil
 }
 
-// ReplacePod does nothing, for the same reason.
+// ReplacePod does nothing: PodDrift reports no drift of an actor.
 func (r *Runtime) ReplacePod(context.Context, runtime.Known, func(context.Context) error) error {
 	return nil
 }

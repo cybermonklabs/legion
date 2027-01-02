@@ -430,7 +430,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "launch_failure_limit", RequiredBy: "no",
-			Description: "How many failed launches, and deaths of a ready agent while it had work outstanding, a claim takes before the daemon fails it.",
+			Description: "How many failed launches, and deaths of a ready agent while it had work outstanding, a claim takes before the daemon fails it. Under `runtime: actors` a run of failed launches first goes on, each after its backoff, for the 15 minutes after which the owner alerts on an agent's failed starts.",
 			Positive:    &positiveKey{Value: 3, Count: func(c *Config) *int { return &c.LaunchFailureLimit }},
 		},
 		{
@@ -462,6 +462,21 @@ var topLevelKeys = func() []keyDescriptor {
 			Name: "worker_stop_timeout_seconds", RequiredBy: "no",
 			Description: "How long a role's stop gives its agent to exit before the daemon kills it, which under Kubernetes is also the pod's termination grace. Under Kubernetes and actors the role's launcher ends its shim when this grace runs out, so the shim's own stop must fit inside it, and the loader refuses a shorter value than that stop needs.",
 			Positive:    &positiveKey{Value: 20, Duration: func(c *Config) *time.Duration { return &c.WorkerStopTimeout }},
+		},
+		{
+			Name: "tool_call_limit_seconds", RequiredBy: "no",
+			Description: "How long a tool call of an agent in `acp_roles` may take. The launcher then cancels the turn, and the agent goes on in a new turn that names the call. A call with a longer time limit of its own gets that limit and five minutes more.",
+			Positive:    &positiveKey{Value: 3600, Duration: func(c *Config) *time.Duration { return &c.ToolCallLimit }},
+		},
+		{
+			Name: "wait_call_limit_seconds", RequiredBy: "no",
+			Description: "The same limit for a tool call that waits for a subagent or a background job.",
+			Positive:    &positiveKey{Value: 14400, Duration: func(c *Config) *time.Duration { return &c.WaitCallLimit }},
+		},
+		{
+			Name: "model_call_limit_seconds", RequiredBy: "no",
+			Description: "The same limit for a call of the model: how long a turn may go on with no open tool call and nothing new from the model.",
+			Positive:    &positiveKey{Value: 7200, Duration: func(c *Config) *time.Duration { return &c.ModelCallLimit }},
 		},
 		{
 			Name: "tree_stop_timeout_seconds", RequiredBy: "no",
@@ -666,6 +681,10 @@ var nestedKeys = []memberGroup{
 			Description: "The name of the actor template CI wrote for the project's issue actors, a DNS label: the template sets the image, PID 1's command `legion launcher --actor …`, the resources and the volume, and the daemon writes no template."},
 		{Name: "controller_template", Default: "none: a block that names no template is refused", RequiredBy: "yes",
 			Description: "The name of the actor template CI wrote for the project's controller actor, a DNS label."},
+		{Name: "issue_cold_template", Default: "none: a cold start of an issue actor leaves it stopped with an alert", RequiredBy: "no",
+			Description: "The name of the twin of `issue_template`, a DNS label: a compatible actor template object with another UID that CI writes beside it. The owner starts an issue actor cold with its volume by pointing it at the other template of the pair, after a crash or a save it did not confirm, because a snapshot taken under another template UID restores the volumes only."},
+		{Name: "controller_cold_template", Default: "none: a cold start of the controller actor leaves it stopped with an alert", RequiredBy: "no",
+			Description: "The name of the twin of `controller_template`, a DNS label, as `issue_cold_template` is for issue actors."},
 		{Name: "worker_stream_host", Default: "none: a block that names no host is refused", RequiredBy: "yes",
 			Description: "The DNS name of the project's worker stream, in lowercase, with no scheme, port or path: an actor's launcher dials it over WSS, and the actor token it says hello with has the audience `https://` and this name."},
 		{Name: "worker_stream_ca_file", Default: "none: a block that names no file is refused", RequiredBy: "yes",
@@ -682,6 +701,8 @@ var nestedKeys = []memberGroup{
 			Description: "The hosts an actor reaches, each `host` or `host:port` with a lowercase DNS name and port 443 where none is named, from which the daemon writes each actor's egress policy: no host is both passed through and inspected."},
 		{Name: "operators", Default: "the daemon serves no operator route", RequiredBy: "no",
 			Description: "The operator route beside the worker stream: `POST /v1/requests` with the actor owner's requests (suspend, resume, reach-resume, rescue, move and return) for the daemon's own actors, each admitted by a TokenReview and two SubjectAccessReviews, in `agent-session-control`, that name the actor's atespace; and a rescue's claim writer and copy pod."},
+		{Name: "workers", Default: "the daemon reads no worker cluster, so a crashed actor whose save is not confirmed stays stopped with an alert", RequiredBy: "no",
+			Description: "The Agent Substrate worker cluster that the daemon reads for its actors' recovery: it confirms from a worker pod and its node, or from the node's Compute Engine instance, that a crashed actor's old worker stopped, watches the worker pods and nodes, and reads Agent Substrate's crash events."},
 	}},
 	{Path: actorsIssuersKey, Members: []member{
 		{Name: "url", Default: "none: an issuer that names no URL is refused", RequiredBy: "yes",
@@ -712,6 +733,16 @@ var nestedKeys = []memberGroup{
 			Description: "The image of a rescue's copy pod, pinned by digest (`@sha256:…`): it runs `tar` over the actor's work volume, mounted read-only."},
 		{Name: "rescue_worker_pool", Default: "none: a block that names no pool is refused", RequiredBy: "yes",
 			Description: "The node pool a rescue's copy pod runs on: one of Agent Substrate's microVM pools that the share's admission lets a rescue pod name, `substrate-mvm-4g`, `-8g` or `-16g`, or `stg-mvm-4g`, `-8g` or `-16g`."},
+	}},
+	{Path: actorsWorkersKey, Members: []member{
+		{Name: "kubeconfig", Default: "the daemon's own in-cluster credentials", RequiredBy: "no",
+			Description: "A clean absolute path to the kubeconfig of Agent Substrate's worker cluster: the daemon reads, lists and watches its worker pods and its nodes there."},
+		{Name: "context", Default: "the kubeconfig's own current context", RequiredBy: "no",
+			Description: "Which context of that kubeconfig the daemon uses; naming one requires `kubeconfig`."},
+		{Name: "namespaces", Default: "none: a block that names no namespace is refused", RequiredBy: "yes",
+			Description: "The namespaces of Agent Substrate's worker pods, each a DNS label: the daemon watches the pods in them, and a pod that ends or is deleted starts the recovery of each actor whose recorded worker it was."},
+		{Name: "crash_subscription", Default: "the daemon reads no crash events", RequiredBy: "no",
+			Description: "The full name `projects/<project>/subscriptions/<subscription>` of the Pub/Sub subscription to the topic that a log sink fills with Agent Substrate's `ate.actor.crashed` events: each event of one of the daemon's actors starts its recovery."},
 	}},
 	{Path: actorsEgressKey, Members: []member{
 		{Name: "envoy_wss", Default: "none: refused unset", RequiredBy: "yes",

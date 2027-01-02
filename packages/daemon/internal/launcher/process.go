@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func signalEverything(sig syscall.Signal) error {
@@ -357,4 +358,44 @@ func (m *manager) endGeneration(active *child, grace time.Duration) error {
 		}
 		return unproven
 	}
+}
+
+const childrenEndBound = 10 * time.Second
+
+func endChildren(request shimwire.LauncherEndChildren, activation func() (string, error), bound time.Duration) shimwire.LauncherChildrenEnded {
+	answer := shimwire.LauncherChildrenEnded{ID: request.ID}
+	if os.Getpid() != 1 {
+		answer.Error = "the launcher is not PID 1, so it cannot end every process of the actor"
+		return answer
+	}
+	current, err := activation()
+	answer.ActivationUID = current
+	switch {
+	case err != nil:
+		answer.Error = fmt.Sprintf("read the actor's activation: %v", err)
+		return answer
+	case current != request.ActivationUID:
+		answer.Error = "the actor runs another activation, so PID 1 ends none of its processes"
+		return answer
+	}
+	deadline := time.Now().Add(bound)
+	for {
+		if err := signalEverything(syscall.SIGKILL); err != nil {
+			answer.Error = err.Error()
+			return answer
+		}
+		left, err := reapNamespace()
+		if err == nil && !left {
+			break
+		}
+		if time.Now().After(deadline) {
+			pids, _ := procPIDs("/proc")
+			answer.Error = fmt.Sprintf("the processes %v stayed after %s of SIGKILL and reaping (%v)", pids, bound, err)
+			return answer
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	syscall.Sync()
+	answer.Ended = true
+	return answer
 }

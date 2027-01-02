@@ -46,7 +46,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Only the ID of a message proves that the conversation shows it.
   The launcher sends a saved report or wait to Dispatch itself, with the login of the run that saved it and with the bytes and the key of its file, again and again until it has a final answer.
   The daemon has no part in that, so both also arrive while no daemon is up, or when no agent starts any more.
-  The hello of a launcher that sends them itself says `sendsReports` (`launcherconn.Session.TakesAgentRun`).
+  The hello of a launcher that sends them itself says `sendsReports`, and it says `dispatchTaskStart` when its image has `dispatch task start`, by which the agent gets its task.
+  Only a launcher that says both takes a start through ACP (`launcherconn.Session.TakesAgentRun`).
   A launcher from v41.31.0 to v49.2.0 gives each saved report to the daemon in a `launcher_saved_report` instead, if an agent ran through ACP under its role.
   The daemon answers that frame with an error and logs which report it is: the launcher keeps the file on its disk and sends it again, and the connection stays open.
   An unknown frame would end the connection, and with it each stop and start that waits for the launcher's answer.
@@ -71,7 +72,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   While admission is closed the runner starts no turn and a client's new message gets the hub's own error `admission_closed` and is sent again later; a turn that runs goes on, a stop still ends it, and a message that went in before the close gets its usual answer.
   A turn that the program starts by itself, as Claude Code does for the end of a background job, still starts, since the runner cannot refuse it, and sets `inputSinceClose`.
   A release takes a closed gate (`malformed` on an open one): the programs beside the agent give back its roles and registration and leave, and no agent program stops; a release that they do not confirm within 30 seconds answers `not-known`. The next open starts them again with `AGENT_ACP_RESUMED=1`, so that they claim the roles and register at once.
-  The answer gives `closed`, `turnOpen` (a turn of the runner or of the program runs or waits for the journal), `jobsRunning` (a background job of the program runs, also one of a program that died, until it is an item of work; for Claude Code, a task that is not ambient in its last `background_tasks_changed` since the launcher opened it, or the end of such a task that Claude Code told (`task_notification`) and has not yet taken up, until its next `session_state_changed` idle), `resultWaiting` (the end of a job, or the question about a task that the agent left open, waits to go into the conversation; the jobs that a person's stop ended do not count, since they wait for the next prompt, and a result that only the program has stops counting when a turn that the model completed came after what the runner told of it), `workOwed` (a new try or interrupted work waits, or a message that the model did not read once no turn runs), `inputSinceClose`, `endsUnsent` (the end of a turn is not yet confirmed by the daemon), `waitsUnsent` (a declared wait saved on the disk that Dispatch has not answered), `reportsUnsent` (a report saved on the disk that Dispatch has not answered), `released` (the programs beside the agent gave back its roles and registration, and no open came since), `ownJobWait` (a declared wait for the agent's own job stands on the disk, answered or not), `launcherWork` (work of the launcher itself in any of its slots, such as a role's command or reports that an earlier run left) and `earliestDeadline` (the earliest wake time of the declared waits that stand).
+  The answer gives `closed`, `turnOpen` (a turn of the runner or of the program runs or waits for the journal), `jobsRunning` (a background job of the program runs, also one of a program that died, until it is an item of work; for Claude Code, a task that is not ambient in its last `background_tasks_changed` since the launcher opened it, or the end of such a task that Claude Code told (`task_notification`) and has not yet taken up, until its next `session_state_changed` idle), `resultWaiting` (the end of a job, what the agent has to read about a cancelled call, or the question about a task that the agent left open, waits to go into the conversation; the jobs that a person's stop ended do not count, since they wait for the next prompt, and a result that only the program has stops counting when a turn that the model completed came after what the runner told of it), `workOwed` (a new try, or interrupted or cancelled work, waits, or a message that the model did not read once no turn runs), `inputSinceClose`, `endsUnsent` (the end of a turn is not yet confirmed by the daemon), `waitsUnsent` (a declared wait saved on the disk that Dispatch has not answered), `reportsUnsent` (a report saved on the disk that Dispatch has not answered), `released` (the programs beside the agent gave back its roles and registration, and no open came since), `ownJobWait` (a declared wait for the agent's own job stands on the disk, answered or not), `launcherWork` (work of the launcher itself in any of its slots, such as a role's command or reports that an earlier run left) and `earliestDeadline` (the earliest wake time of the declared waits that stand).
   The launcher answers the admission orders of a connection one at a time and in their order, beside its other commands, so a stop never waits for them.
   A launcher without an agent run for the generation answers `unsupported`; an order that breaks the protocol gets `malformed`, an agent that has not opened its conversation yet `not-known`, and a generation that does not run or has ended `stale`.
   A compaction is a turn of the runner of its own kind, so the daemon sees an ordinary start and end.
@@ -213,6 +214,17 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A start of news lifts no stop: for a typed agent whose stop holds it ends without acting, and the lift queues the look.
   A start of news keeps such a look from its agent only until the start has begun, because it reads the news when it begins.
 
+- A stop by a person or the controller ends the start that waits for an architect, once that start runs under it.
+  So the transaction that lifts the stop queues the start of the root's step of now, if the agent was never given that step and no start brings it (`workflow.ArchitectStoppedEntry`).
+  A start that the stop ends locks the row of the claim before its end is stored: if the stop was lifted meanwhile, the start runs again, because the lift saw it and queued no other.
+  A root that Dispatch stopped gets no step this way: the lift of the claim's stop gives its architect no leave to work.
+  Nothing looks at an idle architect for a step that it may have lost: a start that waits outlives a failure, a death, the daemon's own end of the session, a pause and a restart, because its row stays in the outbox.
+
+- A person's stop also holds against the end of a wait that the architect declared on a person.
+  While it holds, the daemon queues no word of that end, and a word that meets the stop ends without a start.
+  The transaction that stores that end forgets that the word was queued, unless the claim was already given it: then that delivery stays, and the word is not queued again.
+  After a retry or a newer start lifts the stop, the daemon reads the issue again, and that read queues a forgotten word once, if the wait still stands (`reconcilePersonWaits`).
+
 - A command of the role holds its generation before it makes its home, and no command starts for a generation that has ended, so a stop that reads no child and a next start cannot run beside the commands of the generation before them.
   Each command builds its home in a directory of its own, which goes when the command ends; the directory that holds those homes goes with the last command out.
   A command's process group is ended while the leader is not yet reaped, because a reaped leader's ID is free and the kill could otherwise reach another group.
@@ -225,6 +237,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Admission, pause and release keep their own records.
   Task reconciliation takes no shared project lock, except to apply a fact or to record a changed priority or the close of a delivered issue, and holds no database lock across a network call or process start.
   Existing wakes retain their source receipts and cue the issue that needs to read again.
+
+- When reconciliation records a changed open status for an existing native workflow, the current Dispatch read advances its lifecycle revision only through a complete event range whose changes the read applies.
+  The issue worker applies events with separate workflow effects.
 
 - A write of an issue stores its whole row, so a writer that holds an older copy would undo what another writer committed meanwhile.
   The row counts its writes (`issues.row_version`), and a whole write from a copy that is older than another transaction's write is refused (`treelock.CheckIssueCopy`).
@@ -437,6 +452,15 @@ Where the disk lacks entries of that list and the transcript there holds no word
   An architect's `close_root` request and the phase workflow's completion path use the same Dispatch close route.
   Dispatch decides verified close from its own evidence and commits the issue status.
   The daemon takes the closed state from Dispatch.
+
+- When Dispatch shows an issue done, its task reconcile releases each task the issue's team holds, and so stops the process the task's launch runs.
+  It keeps a retro's task.
+  It also keeps a task whose current attempt's launch the agent of an open retro after the close ran (`record.LingerRetroAgents`), until that retro ends, because the retro still uses that session (workflow's close spares that agent in `keptRetroAgents`); it starts nothing again for that retro.
+  It also keeps a legacy production check's task (`legacyProductionTask`, a key under `generated/production/`) whose current attempt has no report yet (`taskgraph.Slot.ContinueAfterClose`), and may launch that task again after a verified close.
+  A stop of the issue, a cancel of the task or a release under way still releases each of these; a person's removal of the done root's legion label also releases the retro worker's task.
+  It keeps no retro worker's task whose claim failed or ran out of tries (`supervise.IsGone`): that claim runs no process, and its retro may never end.
+  When a retro after the close ends and its agent works no other open retro, workflow ends that agent with an `issue_close` row (`stopIssueAfterRetro`); the outbox then wakes the task reconcile of the issue whose task that agent holds, because nothing else reads a done issue again, and that reconcile releases the task.
+  Each decision that names a task logs one info line, `task release: …`, that names the tasks it released and the tasks it kept, each with why (`internal/daemon/task_closed_retro_workers.go`); while it keeps a task, a decision that repeats the last one logs nothing.
 
 - The retained phase workflow accepts worker requests through `handoff_complete` and `request_backward_move`.
   It refuses both where the worker's claim serves an earlier run of the issue, since that turn's step belongs to a run that is over.
@@ -665,6 +689,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The issue releases its admission slot only when every step that takes work has a standing wait.
   Otherwise, releasing the slot would hold starts for tasks that are not waiting.
   A release for declared waits writes its time on each of them, and that time on any run of the issue's current generation lets the slot come back without a free one.
+
+- Envoy's report `delivery_ready` says that messages reach a session again after they may not have.
+  The daemon then says at once, and not at the end of the growing gap, that a task waits for that session (`taskwayNotices.reached`).
+  The message names the task's attempt and launch, so a report brings no task a second time.
+  It goes only to an agent that has not read its task, or that asked to start it and got no leave yet.
+  The daemon keeps no record of what it sent before the report, and the report wakes no agent.
 
 - The review launch pins the head and base revisions its Dispatch task names.
   A reviewer posts its own GitHub review; the daemon posts none.
@@ -1016,17 +1046,17 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Oh My Pi can store that blob after the write, and a `gc` that reads the references in place of the transcripts can delete a stored blob that none of them names.
   The write locks the stored blobs that the session names or named before, since a `gc` locks a blob before it reads whether a reference names it.
 
-- The quiet decision (`internal/quiet`) puts the pod or actor of a quiet issue to sleep after 10 quiet minutes and wakes it, where the runtime implements `runtime.IssueSleeper` and its launchers take admission orders (`quietConfig` in `internal/daemon/quiet_issues.go`).
+- The quiet decision (`internal/quiet`) suspends the actor of a quiet issue after 10 quiet minutes and resumes it, where the runtime implements `runtime.IssueSleeper` and its launchers take admission orders (`quietConfig` in `internal/daemon/quiet_issues.go`).
   The actor runtime implements it; the Agent Sandbox runtime does not, since it deletes a pod at a suspend, so a Legion v2 pod on it never sleeps.
-  It keeps no scan and reads no actor state: each issue has at most one quiet timer, which an agent's state report of the run that the daemon ordered, a change of the daemon's one own-job read (`ownJobPods.onChange`, by the issue whose pod or actor serves the wait's launch), a wake, a confirmed open, or one new try after a called-off suspend arms or stops.
-  An agent in a turn or a compaction, with an end of a turn, a declared wait or a report still to send, or whose launcher takes no release order (`admission-release`) or reports a run the daemon did not order, keeps the issue awake; so does an agent that waits for its own job.
-  When the timer fires, the decision records the transition in the actor's owner record, closes each agent's admission, releases each agent's roles and registration, reads each admission again, and only then suspends; each launcher hold (`turnOpen`, `jobsRunning`, `resultWaiting`, `workOwed`, `endsUnsent`, `waitsUnsent`, `reportsUnsent`, `ownJobWait`, `launcherWork`, `inputSinceClose`), a last status that is not closed and released, or an earliest deadline (`earliestDeadline`) that leaves less than 5 minutes of sleep before the resume 75 seconds ahead of it calls the suspend off and opens the gates again.
-  Right before `SuspendActor`, under the actor's lock, the decision checks again for a wake, a report of work, a hold or a change of the agents, and the launchers' connections of the actor's pod (`launcherFence`).
-  `SuspendActor` with the actor's UID that gets no response goes again until one comes (`substrate.Answered`); a suspend whose outcome is not known wakes the issue, which counts as awake only once a resume is confirmed.
-  The earliest deadline goes into the owner record (`EarliestTimerAt`), and the decision resumes the actor 75 seconds before it.
-  A listener wake for the issue goes to the decision before it is acknowledged: it resumes the same actor, records it running only after Agent Substrate confirmed the resume, and each agent owes an open until its launcher confirms one; during a transition, before the boot read, or after a failed resume it answers `intake.RetryLater` with `Keep`, so the wake comes again and only the stream's retention gives it up, and a wake before the suspend calls it off.
-  A daemon that starts again takes no wake and arms no timer until it has read the owner records, tried again after each failure; it wakes an issue whose transition did not end, keeps an issue recorded asleep asleep until a wake or its deadline, and the launchers' next reports arm the timers again.
-  A cleanup or a rescued delete of a suspended actor resumes it, under the actor's lock, before its checks of saved reports and unpushed work.
+  The decision keys each actor by `runtime.QuietKey`: the issue of an issue role's claim, or the controller's claim token for the project's controller actor, whose owner record the project keys.
+  It keeps no scan and reads no actor state: each actor has at most one quiet timer, which an agent's state report of the run that the daemon ordered, a change of the daemon's one own-job read (`ownJobPods.onChange`, by the issue whose actor serves the wait's launch), a wake, or one new try after a called-off suspend arms or stops.
+  An agent in a turn or a compaction, with an end of a turn, a declared wait or a report still to send, or whose launcher takes no release order (`admission-release`) or reports a run the daemon did not order, keeps the actor awake; so does an agent that waits for its own job. The controller, which runs its plugin start and no program that the daemon orders, stays awake.
+  When the timer fires, the runtime carries out one order under the actor's lock (`SleepIssue`), and the owner record holds each phase before it starts: `closing` closes each agent's admission and releases each agent's roles and registration; the runtime reads the record again (a wake written since then changed its revision and calls the suspend off) and asks every configured slot of the actor for its status; the decision then calls the suspend off on a launcher hold (`turnOpen`, `jobsRunning`, `resultWaiting`, `workOwed`, `endsUnsent`, `waitsUnsent`, `reportsUnsent`, `ownJobWait`, `launcherWork`, `inputSinceClose`), a status that is not closed and released, an agent of another generation or connection than it reported, a wake, a report of work, a hold, or an earliest deadline (`earliestDeadline`) that leaves less than 5 minutes of sleep before the resume ahead of it.
+  Otherwise the record takes `suspending`, with the earliest deadline (`EarliestTimerAt`), at the revision that the close read, so a wake written in between still calls the suspend off; then `SuspendActor` with the actor's UID goes until Agent Substrate answers (`substrate.Answered`), and the record holds the actor suspended with the opens that its agents owe.
+  A suspend that is called off or refused ends in `opening`: the runtime sends each agent that it closed an open until the agent's launcher confirms it, and then records the actor running.
+  A listener wake writes the resume that it owes into the owner record in the wake's own transaction (`store.OweActorResume`, which owes one only while the record holds the actor suspended or in a transition), and the decision takes it once the transaction commits, or when its outcome is not known: an awake actor starts its quiet period again, a suspend before its call is called off, a suspend whose call runs resumes the actor once the call ends, and an actor that sleeps is resumed (`PutEgressPolicy`, then `ResumeActor` on the same actor), which counts as running only once its launcher serves its link and each agent that the suspend closed has confirmed its open. A settle that fails is tried again after 30 seconds, until it succeeds. The decision resumes an actor that sleeps 60 to 75 seconds before its earliest deadline.
+  A daemon that starts again arms no timer and starts no settle until it has read the owner records, tried again after each failure; a wake meanwhile is kept in the record, and the boot read resumes its actor. The boot finishes each transition that a record holds by its phase and never reverts one: `closing` calls the suspend off and sends the opens, `suspending` sends `SuspendActor` again until it is answered (a refusal calls the suspend off), `resuming` sends `ResumeActor` again, and `opening` sends the opens. An actor recorded asleep stays asleep until a wake or its deadline, and the launchers' next reports arm the timers again.
+  A cleanup or a rescued delete, under the actor's lock, finishes a transition that the record holds, except that a record in a phase of a recovery holds the delete before any resume; a suspended actor then resumes before the checks of saved reports and unpushed work, which read its launchers.
 
 ### Credentials, the controller and prompts
 

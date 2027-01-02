@@ -4,14 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net"
 	"slices"
 	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/actortoken"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -24,6 +29,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 )
 
+// actorReplayBound bounds the finish of each transition an earlier daemon recorded, at the actor runtime's build.
+const actorReplayBound = time.Minute
+
 // actorReads are what the actor runtime reads at boot, before the store opens: the verifier of
 // each launcher's actor token and what every role's start is told.
 type actorReads struct {
@@ -31,6 +39,7 @@ type actorReads struct {
 	verifier  *actortoken.Verifier
 	start     actorstart.Input
 	operators *actorOperators // the operator route's admission and a rescue's; nil when the block names none
+	workers   *actorWorkers
 }
 
 // readActors reads the `runtime: actors:` block into what the runtime needs at its build.
@@ -51,7 +60,11 @@ func readActors(cfg config.Config) (actorReads, error) {
 	if err != nil {
 		return actorReads{}, err
 	}
-	return actorReads{block: block, verifier: verifier, start: actorStartInput(cfg, block), operators: operators}, nil
+	workerReads, err := readActorWorkers(block.Workers)
+	if err != nil {
+		return actorReads{}, err
+	}
+	return actorReads{block: block, verifier: verifier, start: actorStartInput(cfg, block), operators: operators, workers: workerReads}, nil
 }
 
 // actorStartInput is what every role's start in an actor is told, from the daemon's config; the
@@ -87,6 +100,13 @@ func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 
 // actorWorkerStream is the worker stream's address as an actor dials it: WSS to the stream's DNS
 // name, at the TLS port the egress gateway passes through.
+func launchFailuresFor(cfg config.Config) time.Duration {
+	if cfg.Runtime.Name == config.RuntimeActors {
+		return actors.FailedStartsAlertAfter
+	}
+	return 0
+}
+
 func actorWorkerStream(block *config.Actors) string {
 	return "wss://" + net.JoinHostPort(block.WorkerStreamHost, strconv.Itoa(443)) + transport.Path
 }
@@ -121,12 +141,19 @@ type actorFactory struct {
 	log       *slog.Logger
 	agentRuns *taskwayRuns
 	ownJob    *ownJobPods // the daemon's one read of own-job waits, which holds an actor from a suspend
+	dial      func(ctx context.Context, origin, audience string) (substrate.Client, io.Closer, error)
 }
 
 func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ string, _ appauth.Source, _ appauth.RoleApps,
 	_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 	_ func() bool) (runtime.Runtime, error) {
-	client, conn, err := substrate.DialControl(ctx, f.reads.block.APIAddress, f.reads.block.APIAudience)
+	dial := f.dial
+	if dial == nil {
+		dial = func(ctx context.Context, origin, audience string) (substrate.Client, io.Closer, error) {
+			return substrate.DialControl(ctx, origin, audience)
+		}
+	}
+	client, conn, err := dial(ctx, f.reads.block.APIAddress, f.reads.block.APIAudience)
 	if err != nil {
 		return nil, fmt.Errorf("dial Agent Substrate at runtime.actors.api_address %s: %w", f.reads.block.APIAddress, err)
 	}
@@ -142,7 +169,13 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 	if err != nil {
 		return nil, err
 	}
+	if f.reads.workers != nil {
+		f.reads.workers.run(ctx, rt, f.log)
+	}
 	listener.SetLauncherResolver(rt.LauncherResolver())
+	// After the resolver: a resume that an earlier daemon recorded ends once the actor's launcher connects. A
+	// transition left is logged, and the actor's next step finishes it.
+	_ = rt.ReplayTransitions(ctx, actorReplayBound)
 	return rt, nil
 }
 
@@ -175,6 +208,11 @@ func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts 
 	if f.reads.operators != nil {
 		opts.Rescue = f.reads.operators.rescue
 	}
+	if f.reads.workers != nil {
+		proof := f.reads.workers.proof
+		proof.Workers, _ = client.(substrate.Workers)
+		opts.StopProof = proof
+	}
 	return opts
 }
 
@@ -188,9 +226,21 @@ type actorOwners struct {
 
 var _ actors.Owners = actorOwners{}
 
+// OweResume writes a wake of the quiet key, an issue or the controller's claim token, into the live owner record of its
+// actor in the wake's transaction tx, and answers whether the record owes the actor's resume now
+// (store.OweActorResume).
+func (a actorOwners) OweResume(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
+	kind, owner := store.ActorOwnerIssue, key
+	if claim.Token(key).IsController() {
+		kind, owner = store.ActorOwnerController, a.project
+	}
+	return a.st.OweActorResume(ctx, tx, a.project, kind, owner)
+}
+
 func (a actorOwners) Reserve(ctx context.Context, owner actors.Owner) (actors.Owner, bool, error) {
 	reserved, inserted, err := a.st.ReserveActorOwner(ctx, store.ActorOwner{
 		Atespace: owner.Atespace, Name: owner.Name, Project: a.project, Kind: store.ActorOwnerKind(owner.Kind), Key: owner.Key,
+		CreateRequestID: owner.RequestID,
 		ActorOwnerState: store.ActorOwnerState{Template: owner.Template, IntendedState: store.ActorRunning},
 	})
 	if err != nil {
@@ -266,6 +316,19 @@ func (a actorOwners) MarkDeleted(ctx context.Context, uid string, reason actors.
 	return ownerOf(closed), nil
 }
 
+// RecordActor writes what a lifecycle response said of the actor into its record, at revision: its activation and
+// the names of its volumes.
+func (a actorOwners) RecordActor(ctx context.Context, uid string, revision int64, activation string, volumes []string) (actors.Owner, error) {
+	changed, err := a.st.ChangeActorOwner(ctx, a.project, uid, revision, func(state store.ActorOwnerState) (store.ActorOwnerState, error) {
+		state.ActivationUID, state.Volumes = activation, slices.Clone(volumes)
+		return state, nil
+	})
+	if err != nil {
+		return actors.Owner{}, ownerError(err)
+	}
+	return ownerOf(changed), nil
+}
+
 func (a actorOwners) CloseUnbound(ctx context.Context, atespace, name string) (actors.Owner, error) {
 	closed, err := a.st.CloseUnboundActorOwner(ctx, a.project, atespace, name)
 	if err != nil {
@@ -280,7 +343,8 @@ func ownerOf(o store.ActorOwner) actors.Owner {
 		reason = actors.DeleteReason(o.DeleteReason)
 	}
 	return actors.Owner{
-		Atespace: o.Atespace, Name: o.Name, UID: o.UID, Kind: actors.OwnerKind(o.Kind), Key: o.Key, Template: o.Template,
+		Atespace: o.Atespace, Name: o.Name, UID: o.UID, RequestID: o.CreateRequestID, Kind: actors.OwnerKind(o.Kind), Key: o.Key,
+		Template: o.Template, Activation: o.ActivationUID, Volumes: slices.Clone(o.Volumes),
 		DeleteReason: reason, Revision: o.Revision, CreatedAt: o.CreatedAt,
 	}
 }

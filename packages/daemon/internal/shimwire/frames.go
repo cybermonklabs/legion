@@ -66,6 +66,9 @@ const (
 	TypeLauncherSavedListResult      = "launcher_saved_list_result"
 	TypeLauncherDrain                = "launcher_drain"
 	TypeLauncherDrainTaken           = "launcher_drain_taken"
+	TypeLauncherEndChildren          = "launcher_end_children"
+	TypeLauncherChildrenEnded        = "launcher_children_ended"
+	TypeLauncherChildrenEndedTaken   = "launcher_children_ended_taken"
 	TypeTurnEndAck                   = "turn_end_ack"
 )
 
@@ -137,7 +140,9 @@ type AgentSecretsTokenResult struct {
 // actor's name, PodUID the actor's UID, and Token the actor token for the launcher audience. The
 // daemon answers it with launcher_adopt, which names the roles the actor runs; each of those roles
 // then says hello on a connection of its own with an actor token in place of a launcher token of
-// its own.
+// its own. ActivationUID is, on the actor link, the activation that Agent Substrate wrote to the
+// actor's SystemInfo directory, or empty when the launcher cannot read it: the daemon gates each
+// adoption and start on it, and takes it as proof of which activation runs.
 type LauncherHello struct {
 	Token              string   `json:"token"`
 	Sandbox            string   `json:"sandbox"`
@@ -155,6 +160,7 @@ type LauncherHello struct {
 	NestedFiles        bool     `json:"nestedFiles,omitempty"`
 	Actor              bool     `json:"actor,omitempty"`
 	AgentPrograms      []string `json:"agentPrograms,omitempty"`
+	ActivationUID      string   `json:"activationUid,omitempty"`
 	// Orders names the orders of the controller that this launcher takes, such as
 	// LauncherOrderCompact. The daemon sends no other one, because an unknown frame ends the connection.
 	Orders []string `json:"orders,omitempty"`
@@ -164,6 +170,10 @@ type LauncherHello struct {
 	// longer takes. launcherconn.Session.TakesAgentRun reads it, so that a start gate can ask it before a start
 	// through ACP (LauncherStart.Agent).
 	SendsReports bool `json:"sendsReports,omitempty"`
+	// DispatchTaskStart says that the image of this launcher has the command `dispatch task start`, by which an
+	// agent of a start through ACP gets its task: the daemon tells it no other way. The images of v54.2.0 to
+	// v57.0.0 do not have it, although their launchers say SendsReports. launcherconn.Session.TakesAgentRun reads it.
+	DispatchTaskStart bool `json:"dispatchTaskStart,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -303,12 +313,48 @@ type LauncherDrain struct {
 	// ActivationUID is the actor's activation the SIGTERM came in, or empty when the launcher
 	// could not read it. The launcher never sends a notice in another activation.
 	ActivationUID string `json:"activationUid,omitempty"`
+	// Signaled is when the launcher got the SIGTERM, by its own clock, or zero when the notice has
+	// another reason. A notice sent again keeps it.
+	Signaled time.Time `json:"signaled,omitzero"`
 }
 
 // LauncherDrainTaken is the daemon's answer to LauncherDrain of the same ID, on the same actor link:
 // the daemon has recorded the notice, so the launcher forgets it.
 type LauncherDrainTaken struct {
 	ID string `json:"id"`
+}
+
+// LauncherEndChildren is the daemon's request, on an actor link, that PID 1 of the activation
+// ActivationUID end every other process of the actor and then exit. The owner sends it while it
+// confirms, for a recovery, that this activation stopped, and starts the actor again on an answer
+// that says they ended. PID 1 answers launcher_children_ended of the same ID, and of another
+// activation ends nothing.
+type LauncherEndChildren struct {
+	ID            string `json:"id"`
+	ActivationUID string `json:"activationUid"`
+}
+
+// LauncherChildrenEnded answers LauncherEndChildren of the same ID. ActivationUID is the activation
+// that PID 1 read when it answered. Ended says that PID 1 of the request's activation sent SIGKILL
+// to every other process of its PID namespace, reaped them until /proc named no process but
+// itself, and synced the filesystems. PID 1 then starts nothing, answers each later
+// launcher_end_children of that activation the same way, on this or a later connection, and exits
+// once the daemon answers launcher_children_ended_taken of that activation; the exit of a PID
+// namespace's first process ends any process left in it. Error says why it did not, with Ended
+// false: another activation, a launcher that is not PID 1, or processes that stayed.
+type LauncherChildrenEnded struct {
+	ID            string `json:"id"`
+	ActivationUID string `json:"activationUid,omitempty"`
+	Ended         bool   `json:"ended"`
+	Error         string `json:"error,omitempty"`
+}
+
+// LauncherChildrenEndedTaken is the daemon's receipt of a LauncherChildrenEnded whose Ended is
+// true, of the same ID and activation: the daemon has recorded the stop that the answer confirms,
+// so PID 1 of that activation exits.
+type LauncherChildrenEndedTaken struct {
+	ID            string `json:"id"`
+	ActivationUID string `json:"activationUid"`
 }
 
 type LauncherMemoryGuard struct {
@@ -822,6 +868,9 @@ func (LauncherSavedList) FrameType() string            { return TypeLauncherSave
 func (LauncherSavedListResult) FrameType() string      { return TypeLauncherSavedListResult }
 func (LauncherDrain) FrameType() string                { return TypeLauncherDrain }
 func (LauncherDrainTaken) FrameType() string           { return TypeLauncherDrainTaken }
+func (LauncherEndChildren) FrameType() string          { return TypeLauncherEndChildren }
+func (LauncherChildrenEnded) FrameType() string        { return TypeLauncherChildrenEnded }
+func (LauncherChildrenEndedTaken) FrameType() string   { return TypeLauncherChildrenEndedTaken }
 func (ModelTotals) FrameType() string                  { return TypeModelTotals }
 func (ModelTotalsResult) FrameType() string            { return TypeModelTotalsResult }
 func (ModelTotalsFinal) FrameType() string             { return TypeModelTotalsFinal }
@@ -1054,6 +1103,53 @@ func (f LauncherDrainTaken) MarshalJSON() ([]byte, error) {
 func (f LauncherDrainTaken) Validate() error {
 	if f.ID == "" {
 		return fmt.Errorf("%w: launcher_drain_taken carries no id", ErrMalformedFrame)
+	}
+	return nil
+}
+
+func (f LauncherEndChildren) MarshalJSON() ([]byte, error) {
+	type plain LauncherEndChildren
+	return marshalFrame(TypeLauncherEndChildren, plain(f))
+}
+
+func (f LauncherEndChildren) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: launcher_end_children carries no id", ErrMalformedFrame)
+	case !plainName(f.ActivationUID):
+		return fmt.Errorf("%w: launcher_end_children names activation %q, which is no activation UID", ErrMalformedFrame, redact.Runes(f.ActivationUID, 80))
+	}
+	return nil
+}
+
+func (f LauncherChildrenEnded) MarshalJSON() ([]byte, error) {
+	type plain LauncherChildrenEnded
+	return marshalFrame(TypeLauncherChildrenEnded, plain(f))
+}
+
+func (f LauncherChildrenEnded) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: launcher_children_ended carries no id", ErrMalformedFrame)
+	case f.Ended && !plainName(f.ActivationUID):
+		return fmt.Errorf("%w: launcher_children_ended says the children ended and names no activation", ErrMalformedFrame)
+	case f.Ended && f.Error != "":
+		return fmt.Errorf("%w: launcher_children_ended says the children ended and gives an error", ErrMalformedFrame)
+	}
+	return nil
+}
+
+func (f LauncherChildrenEndedTaken) MarshalJSON() ([]byte, error) {
+	type plain LauncherChildrenEndedTaken
+	return marshalFrame(TypeLauncherChildrenEndedTaken, plain(f))
+}
+
+func (f LauncherChildrenEndedTaken) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: launcher_children_ended_taken carries no id", ErrMalformedFrame)
+	case !plainName(f.ActivationUID):
+		return fmt.Errorf("%w: launcher_children_ended_taken names activation %q, which is no activation UID", ErrMalformedFrame, redact.Runes(f.ActivationUID, 80))
 	}
 	return nil
 }
@@ -1678,6 +1774,12 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherDrain](trimmed)
 	case TypeLauncherDrainTaken:
 		return decodeInto[LauncherDrainTaken](trimmed)
+	case TypeLauncherEndChildren:
+		return decodeInto[LauncherEndChildren](trimmed)
+	case TypeLauncherChildrenEnded:
+		return decodeInto[LauncherChildrenEnded](trimmed)
+	case TypeLauncherChildrenEndedTaken:
+		return decodeInto[LauncherChildrenEndedTaken](trimmed)
 	case TypeModelTotals:
 		return decodeInto[ModelTotals](trimmed)
 	case TypeModelTotalsResult:

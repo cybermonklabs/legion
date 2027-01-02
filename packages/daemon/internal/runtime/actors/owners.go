@@ -24,17 +24,25 @@ const (
 	DeleteRescued DeleteReason = "rescued"
 )
 
-// Owner is the daemon's record of one actor it owns, in the daemon's project. UID is empty until
-// CreateActor answers. DeleteReason is set once the daemon means to delete the actor; the record
-// then stays so. Revision changes with each write.
+// Owner is the daemon's record of one actor it owns, in the daemon's project. RequestID is the
+// request ID of the actor's create, which the record holds before the create is sent: the owner
+// sends the same create, with that ID, until a response carries the UID, which stays empty until
+// then. Activation and Volumes are what the last lifecycle response said of the actor: the UID of
+// its activation, empty once it is suspended or crashed, and the names of its volumes. The owner
+// reads them from its record, never from Agent Substrate. DeleteReason is set once the daemon means
+// to delete the actor; the record then stays so. Revision changes with each write.
 type Owner struct {
-	Atespace string
-	Name     string
-	UID      string
+	Atespace  string
+	Name      string
+	UID       string
+	RequestID string
 
 	Kind     OwnerKind
 	Key      string
 	Template string
+
+	Activation string
+	Volumes    []string
 
 	DeleteReason DeleteReason
 	Revision     int64
@@ -47,18 +55,20 @@ func (o Owner) Deleting() bool { return o.DeleteReason != "" }
 // Owners is the daemon's store of its owner records, in its one project. Only live records are
 // read: a record is closed once its actor is recorded gone, and nothing changes it after that.
 //
-// Reserve records a new actor before CreateActor: it returns the owner's live record and false
-// where the owner has one, whatever name it holds, and is ErrOwnerDeleting where that record is
-// intended deleted. An issue owner's key must name an issue of the project (ErrIssueNotInProject),
-// and a name another record of the atespace holds is ErrNameTaken. Bind writes the UID that
-// CreateActor gave the named actor, once: ErrUIDBound for another UID on the record, ErrUIDTaken
-// for a UID on another record, ErrOwnerClosed for a closed record. ByUID and Live read one record;
-// List reads every live record, and Tree the live issue records of the issues of one tree.
-// MarkDeleting records, at revision, that the daemon deletes the actor for reason
-// (ErrOwnerChanged for another revision, ErrDeleteReason for another reason already recorded), and
-// MarkDeleted closes the record, for the reason its MarkDeleting recorded, once Agent Substrate
-// has deleted the actor. CloseUnbound closes a record that holds no UID, whose name holds no actor
-// (ErrUIDBound for a record with a UID).
+// Reserve records a new actor, with the request ID of its create, before CreateActor: it returns
+// the owner's live record and false where the owner has one, whatever name it holds, and is
+// ErrOwnerDeleting where that record is intended deleted. An issue owner's key must name an issue
+// of the project (ErrIssueNotInProject), and a name another record of the atespace holds is
+// ErrNameTaken. Bind writes the UID that CreateActor gave the named actor, once: ErrUIDBound for
+// another UID on the record, ErrUIDTaken for a UID on another record, ErrOwnerClosed for a closed
+// record. ByUID and Live read one record; List reads every live record, and Tree the live issue
+// records of the issues of one tree. MarkDeleting records, at revision, that the daemon deletes the
+// actor for reason (ErrOwnerChanged for another revision, ErrDeleteReason for another reason
+// already recorded), and MarkDeleted closes the record, for the reason its MarkDeleting recorded,
+// once Agent Substrate has deleted the actor. RecordActor writes, at revision, what a lifecycle
+// response said of the actor: its activation and its volumes (ErrOwnerChanged for another
+// revision). CloseUnbound closes a record that holds no UID, whose name holds no actor (ErrUIDBound
+// for a record with a UID).
 type Owners interface {
 	Reserve(ctx context.Context, owner Owner) (Owner, bool, error)
 	Bind(ctx context.Context, atespace, name, uid string) (Owner, error)
@@ -68,6 +78,7 @@ type Owners interface {
 	Tree(ctx context.Context, tree string) ([]Owner, error)
 	MarkDeleting(ctx context.Context, uid string, revision int64, reason DeleteReason) (Owner, error)
 	MarkDeleted(ctx context.Context, uid string, reason DeleteReason) (Owner, error)
+	RecordActor(ctx context.Context, uid string, revision int64, activation string, volumes []string) (Owner, error)
 	CloseUnbound(ctx context.Context, atespace, name string) (Owner, error)
 }
 

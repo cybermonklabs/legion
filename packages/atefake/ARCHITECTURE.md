@@ -17,6 +17,7 @@ As in Agent Substrate, an actor keeps its newest snapshot and its latest complet
 A resume on another node completes the newest snapshot's upload when the old node answers, and forgets the copy on that node.
 A suspended actor's frozen process represents only its newest snapshot, so a revert keeps it only when that snapshot's upload completed.
 After a revert to an older upload, the next resume starts PID 1 again on the same volume.
+A suspended actor with no snapshot on a node is already at its latest completed upload, as a new actor and a reverted one are: a revert of it with a matching `uid` guard returns it as it is, so a retry of a finished revert succeeds, and a revert without a `uid` guard fails as `FailedPrecondition`, as in Agent Substrate.
 
 Draining changes placement, not the lifetime of running actors.
 A retried resume whose assigned worker is draining or no longer matches the actor's selectors crashes the actor, as Agent Substrate does.

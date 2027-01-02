@@ -109,6 +109,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		keeper.recordLaunchesIn(s.runtime, st)
 		keeper.ticks = p.keeperTicks
 		keeper.reads = p.launchReads
+		if workflow != nil {
+			keeper.sendStart = controllerStartSender(workflow, cfg.Project)
+			workflow.controllerReady.set(keeper.ready)
+		}
 	}
 
 	ready := &servingLatch{}

@@ -8,9 +8,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -491,4 +493,44 @@ func storedClaimState(state supervise.ClaimState) (string, bool) {
 		return string(supervise.StateFailed), true
 	}
 	return string(state), false
+}
+
+// A message to the controller's role wakes the controller's actor: the wake's transaction hands the quiet decision the
+// controller's claim token, the key under which the decision holds the controller's actor (runtime.QuietKey), as a
+// message to an issue agent's session hands it the issue.
+//
+// Control (run first): a key read as the claim's issue alone hands the controller's wake no key, and the case fails.
+func TestARoleMessageToTheControllerWakesItsActorByItsClaimToken(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	var mu sync.Mutex
+	var keys []string
+	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Pods: wakePods(t, pool), Linger: time.Hour,
+		ProductionCheckRole: claim.RoleTester, Clock: (&checkClock{now: wakeAt}).Now,
+		IssueWake: func(_ context.Context, _ pgx.Tx, key string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			keys = append(keys, key)
+			return nil
+		}}, slog.New(slog.DiscardHandler), testCore)
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: wakeIssueGeneration,
+		Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
+	seedWakeClaimOf(t, pool, "LEGION-208", claim.RoleImplementer, "session-implementer", wakeIssueGeneration)
+	controller := claim.ControllerToken(wakeProjectToken(t))
+	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, $2, '', '', 'controller', 1, 'session-controller', '', 'idle', 0, 0, 0, 0)`,
+		string(controller), wakeProjectToken(t)); err != nil {
+		t.Fatalf("seed the controller's claim: %v", err)
+	}
+	apply := applyFacts(t, pool, engine)
+	apply("controller-role", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(controller), At: wakeAt, Report: "report-controller"})
+	apply("implementer-session", intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer", At: wakeAt,
+		Report: "report-implementer"})
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{string(controller), "LEGION-208"}; !slices.Equal(keys, want) {
+		t.Fatalf("the wakes handed the quiet decision %q, want %q", keys, want)
+	}
 }

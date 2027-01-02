@@ -581,6 +581,80 @@ func TestChargedLaunchFailuresAreSpacedByTheBackoff(t *testing.T) {
 	}
 }
 
+// Under LaunchFailuresFor, failed launches go on past launch_failure_limit, each after a wait in
+// [step/2, step] with step = LaunchBackoff<<min(failures-1, 5), which the machine logs with the wait
+// and the count. The first failure at or after LaunchFailuresFor from the run's first ends the
+// claim, and a daemon restart in the run keeps the run's first failure.
+func TestFailedLaunchesGoOnWithCappedBackoffForLaunchFailuresFor(t *testing.T) {
+	t.Parallel()
+	const lasting = 15 * time.Minute
+	h := newBareHarness(t)
+	h.deps.Limits.LaunchFailuresFor = lasting
+	h.clock.mu.Lock()
+	h.clock.sleepRuns = true
+	h.clock.mu.Unlock()
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		t.Fatal(err)
+	}
+	h.start(queuedClaim())
+	refusals := make([]fake.SpawnResult, 64)
+	for i := range refusals {
+		refusals[i] = fake.SpawnResult{Err: errBoom}
+	}
+	h.rt.ScriptSpawn(refusals...)
+	stopping, stop := context.WithCancel(h.ctx)
+	defer stop()
+	const restartAt = 5
+	h.store.onPut = func(c Claim) {
+		if c.Budgets.LaunchFailures == restartAt {
+			stop()
+		}
+	}
+	if err := h.m.Handle(stopping, RequestSpawn{Claim: testToken}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("spawn that the daemon stop cut short = %v, want the stop's context error", err)
+	}
+	h.store.onPut = nil
+	h.wantState(StateLaunching)
+	h.restart()
+	if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !released {
+		t.Fatalf("the boot's release of the unfinished launch = %t, %v; want it released", released, err)
+	}
+	if err := h.handle(RequestSpawn{Claim: testToken, Unfinished: true}); !errors.Is(err, errBoom) {
+		t.Fatalf("spawn after the restart = %v, want the runtime's last refusal", err)
+	}
+
+	h.wantState(StateExhausted)
+	times := h.store.load(testToken).LaunchFailureTimes
+	if spawns := len(h.calls("Spawn")); spawns <= testLimits().LaunchFailures || len(times) != spawns {
+		t.Fatalf("%d spawns with %d failure times recorded, want more spawns than the limit of %d and a time for each",
+			spawns, len(times), testLimits().LaunchFailures)
+	}
+	if first := times[0]; !first.Equal(epoch) {
+		t.Fatalf("the run's first failure is recorded at %v, not %v, when the claim's first launch failed", first, epoch)
+	}
+	if lasted, before := times[len(times)-1].Sub(times[0]), times[len(times)-2].Sub(times[0]); lasted < lasting || before >= lasting {
+		t.Fatalf("the claim ended at the failure %v after the run's first, and the one before was %v after it; want the first failure at or after %v",
+			lasted, before, lasting)
+	}
+	waits := h.records.of("supervise: waiting before the next launch")
+	if len(waits) < len(times)-1 {
+		t.Fatalf("%d waits logged for %d failed launches", len(waits), len(times))
+	}
+	capped := false
+	for i, wait := range waits {
+		after, _ := wait.attr("after")
+		failures, _ := wait.attr("launchFailures")
+		step := testLaunchBackoff << min(max(failures.Int64()-1, 0), 5)
+		if got := after.Duration(); got < step/2 || got > step {
+			t.Fatalf("wait %d after %d failures was %v, want between %v and %v", i, failures.Int64(), got, step/2, step)
+		}
+		capped = capped || failures.Int64() > 6
+	}
+	if !capped {
+		t.Fatal("no wait came after more than 6 failures, so the cap on the backoff was not reached")
+	}
+}
+
 func TestAChargeOutlivesADaemonStopDuringTheBackoff(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -616,6 +690,91 @@ func TestALaunchWhoseSpecCannotBeBuiltIsALaunchFailure(t *testing.T) {
 	}
 	h.wantState(StateExhausted)
 	h.wantCalls("Spawn", 0)
+}
+
+func TestALaunchThatItsPodFailedChargesNoAgentAndIsTriedAgain(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.rt.OnSpawn = func(context.Context) error { return fmt.Errorf("wait for its role launcher: %w", runtime.ErrPodFailed) }
+
+	h.must(RequestSpawn{Claim: testToken})
+	for range h.deps.Limits.LaunchFailures {
+		h.advance(testProbe)
+	}
+
+	h.wantState(StateLaunching)
+	h.wantBudgets(Budgets{})
+	h.wantCalls("Spawn", h.deps.Limits.LaunchFailures+1)
+	if c := h.claim(); !strings.Contains(c.LastStartFailure, "wait for its role launcher") {
+		t.Errorf("the claim records %q as its last start failure, want the pod's", c.LastStartFailure)
+	}
+	h.rt.OnSpawn = nil
+	h.advance(testProbe)
+	h.wantBudgets(Budgets{})
+	if h.claim().Locator == nil {
+		t.Error("the start in the pod that came back records no process")
+	}
+}
+
+func TestATaskStartThatItsPodFailedChargesNoAgentAndStaysQueued(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	c := queuedClaim()
+	h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == c.Token, nil }
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	h.rt.OnSpawn = func(context.Context) error { return fmt.Errorf("wait for its role launcher: %w", runtime.ErrPodFailed) }
+
+	for n := 0; n <= h.deps.Limits.LaunchFailures; n++ {
+		if err := h.m.StartTaskProcess(h.ctx, "", nil); !errors.Is(err, runtime.ErrPodFailed) {
+			t.Fatalf("start %d answered %v, want the failure of the pod", n, err)
+		}
+		h.wantState(StateQueued)
+		h.wantBudgets(Budgets{})
+	}
+	if c := h.claim(); !strings.Contains(c.LastStartFailure, "wait for its role launcher") {
+		t.Errorf("the claim records %q as its last start failure, want the pod's", c.LastStartFailure)
+	}
+	h.rt.OnSpawn = nil
+	if err := h.m.StartTaskProcess(h.ctx, "", nil); err != nil || h.claim().Locator == nil {
+		t.Errorf("the start in the pod that came back answered %v with the process %+v, want it to run", err, h.claim().Locator)
+	}
+}
+
+func TestATaskProcessThatEndsWithItsFrozenPodBeforeItsAgentIsReadyIsChargedNothing(t *testing.T) {
+	t.Parallel()
+	h, dies, told := taskProcessHarness(t)
+	for n := 0; n <= h.deps.Limits.LaunchFailures; n++ {
+		if err := h.m.StartTaskProcess(h.ctx, "", nil); err != nil {
+			t.Fatalf("start the task's process: %v", err)
+		}
+		h.wantState(StateLaunching)
+		h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
+			Cause: runtime.DeathCause{Kind: runtime.DeathPodFroze}}})
+		h.wantState(StateQueued)
+		h.wantBudgets(Budgets{})
+	}
+	if len(*told) != 0 {
+		t.Errorf("the record of failures got %+v, want nothing for the agent", *told)
+	}
+	dies()
+	h.wantBudgets(Budgets{LaunchFailures: 1})
+}
+
+func TestTheAgentsOfAFrozenPodAreChargedNothingAndGoOn(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	for n := 1; n <= 2*h.deps.Limits.LaunchFailures; n++ {
+		h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
+			Cause: runtime.DeathCause{Kind: runtime.DeathPodFroze}}})
+		h.wantBudgets(Budgets{})
+		if h.claim().Locator == nil {
+			t.Fatalf("after frozen pod %d the claim stands %s with no process, want it relaunched", n, h.claim().State)
+		}
+	}
 }
 
 func TestALaunchWhoseSpecWaitsChargesNothingAndIsTriedAgain(t *testing.T) {

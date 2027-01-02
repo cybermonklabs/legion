@@ -103,14 +103,9 @@ type ConsumerSpec struct {
 	wakeReaders []string
 }
 
-// RetryLater asks for the message again after After, or after the usual delay when that is longer. Waiting says that
-// the handler waits for something that it expects, so the delay is After and the failure is logged as a wait. Keep
-// says that the handler still owes an action that only this message asks for, such as the resume of an issue that
-// sleeps: no count of deliveries or hour of failures gives the message up, and only the stream's retention does.
 type RetryLater struct {
 	After   time.Duration
 	Waiting bool
-	Keep    bool
 	Err     error
 }
 

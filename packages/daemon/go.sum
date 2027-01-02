@@ -199,6 +199,8 @@ github.com/cpuguy83/dockercfg v0.3.2/go.mod h1:sugsbF4//dDlL/i+S+rtpIWp+5h0BHJHf
 github.com/cpuguy83/go-md2man/v2 v2.0.6/go.mod h1:oOW0eioCTA6cOiMLiUPZOpcVxMig6NIQQ7OS05n1F4g=
 github.com/creack/pty v1.1.24 h1:bJrF4RRfyJnbTJqzRLHzcGaZK1NeM5kTC9jGgovnR1s=
 github.com/creack/pty v1.1.24/go.mod h1:08sCNb52WyoAwi2QDyzUCTgcvVFhUzewun7wtTfvcwE=
+github.com/cybermonklabs/substrate v0.0.0-20270101184421-b850fc75d8bf h1:l1IJBovqX+yfaHHxHFPBoWK2CbYM9IMmRG8l9pidW08=
+github.com/cybermonklabs/substrate v0.0.0-20270101184421-b850fc75d8bf/go.mod h1:00/kN++ddxVHg1Sb+eOINF+9igRBUZeVtoH09FUL1W4=
 github.com/cybermonklabs/ygo v1.55.1-legion.41 h1:sALuqT368mbuCsR30lNYx1xOxx8yZ+sFdqe3JgJugKY=
 github.com/cybermonklabs/ygo v1.55.1-legion.41/go.mod h1:MQv4ObtKejASNAxlovlsK/qVeayLRx1W0HxVrqzQxT8=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
@@ -546,8 +548,6 @@ github.com/sirupsen/logrus v1.10.2 h1:G2SED73/qrAu6YwbdxOD6peLkCBI3z7L+ykJFTXJBB
 github.com/sirupsen/logrus v1.10.2/go.mod h1:SLEg8TqYulVKKfIGHldVp2K2aYz2DKSVBq4g/H5bR7Q=
 github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f h1:CyymJmY1dH/TWuw6DlttwQeULgcvUHcWr+FR1n/ZfxU=
 github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f/go.mod h1:DU/ml/nZzCnPqlHYBjgB/Zqj1SrrQN5MFS5YbYGzcKE=
-github.com/sjawhar/substrate v0.0.0-20261222091443-ef10c1dfc027 h1:Il1ewNOj0otqRDm6C/SZYX8amWB0qLLuwgPRNhzOUHQ=
-github.com/sjawhar/substrate v0.0.0-20261222091443-ef10c1dfc027/go.mod h1:00/kN++ddxVHg1Sb+eOINF+9igRBUZeVtoH09FUL1W4=
 github.com/sorairolake/lzip-go v0.3.5 h1:ms5Xri9o1JBIWvOFAorYtUNik6HI3HgBTkISiqu0Cwg=
 github.com/sorairolake/lzip-go v0.3.5/go.mod h1:N0KYq5iWrMXI0ZEXKXaS9hCyOjZUQdBDEIbXfoUwbdk=
 github.com/sourcegraph/conc v0.3.0 h1:OQTbbt6P72L20UqAkXXuLOj79LfEanQ+YQFNpLA9ySo=

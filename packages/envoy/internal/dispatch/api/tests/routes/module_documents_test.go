@@ -4,12 +4,7 @@ package routes_test
 
 import (
 	"maps"
-	"net/http"
-	"strconv"
-	"strings"
 	"testing"
-
-	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -17,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
@@ -53,7 +47,7 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/artifacts/{id}/reviews":      {postCall: noObject},
 	"POST /api/v2/definitions":                 {postCall: noObject},
 	"POST /api/v2/markdown-file-round-trips":   {postCall: noObject},
-	"POST /api/v2/markdown-round-trips":        {postCall: noObject},
+	"POST /api/v2/markdown-round-trips":        {postCall: postCall{succeeds: true, body: map[string]any{"markdown": "# Plan\n"}}},
 })
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
@@ -107,6 +101,12 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "a precondition behind the file it replaces", Change: refusalStaleFileUpload("/api/v2/agents/{session_id}/artifacts"), Code: apicode.PreconditionFailed},
 		{Name: "a file whose Content-Type is not UTF-8", Change: refusalUploadedFile("tour-blob.bin", "application/octet-stream; x=\"a\xffb\"", "blob"), Code: apicode.InvalidUTF8},
 	},
+	"POST /api/v2/markdown-round-trips": {
+		{Name: "a text that holds U+0000", Change: refusalBody("markdown", "a\x00b"), Code: apicode.NULCharacter},
+		{Name: "a file that is not UTF-8", Change: refusalRoundTripOfFile("# a\xffb\n"), Code: apicode.InvalidUTF8},
+		{Name: "a file beside the markdown", Change: refusalBody("file", []byte("# Notes\n")), Code: apicode.InvalidInput},
+		{Name: "neither a markdown nor a file", Change: refusalBody("markdown", nil), Code: apicode.InvalidInput},
+	},
 	"GET /api/v2/artifacts/{id}/subscribers": {
 		{Name: "an after outside the order of session_id", Change: refusalQuery("after", "ses_tour"), Code: apicode.InvalidQuery},
 	},
@@ -129,82 +129,7 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	},
 })
 
-var _ = callerWriteRows.Add("callerWriteRows",
-	callerDocumentHook("POST /api/v1/artifacts/{id}/_test/hold-persistence", map[string]any{"duration": "10ms"}),
-	callerDocumentHook("PUT /api/v1/artifacts/{id}/_test/live-write-pauses/{point}", nil),
-	callerHook("DELETE /api/v1/artifacts/{id}/_test/live-write-pauses/{point}", func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {
-		armed := callerDocumentSend(t, tour, pattern, nil)
-		if put := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, armed.target, nil, "alice"); put.Code != http.StatusNoContent {
-			t.Fatalf("arm the pause %s: status=%d body=%s", armed.target, put.Code, apitest.CutBody(put.Body.String()))
-		}
-		return armed
-	}),
-	callerPauseHook("PUT /api/v1/artifacts/{id}/_test/socket-pauses/{point}", "before-token", false),
-	callerPauseHook("DELETE /api/v1/artifacts/{id}/_test/socket-pauses/{point}", "before-token", true),
-	callerPauseHook("PUT /api/v1/artifacts/{id}/_test/write-pauses/{point}", "after-read", false),
-	callerPauseHook("DELETE /api/v1/artifacts/{id}/_test/write-pauses/{point}", "after-read", true),
-	callerPauseHook("PUT /api/v1/artifacts/{id}/_test/compaction-pauses/{point}", "after-fold", false),
-	callerPauseHook("DELETE /api/v1/artifacts/{id}/_test/compaction-pauses/{point}", "after-fold", true),
-	callerDocumentHook("POST /api/v1/artifacts/{id}/_test/compactions", map[string]any{}),
-	callerDocumentHook("POST /api/v1/artifacts/{id}/_test/delete-mark", map[string]any{"action": "clear"}),
-	callerPlainHook("PUT /api/v1/artifacts/_test/create-staged", map[string]any{"on": false}),
-	callerPlainHook("PUT /api/v1/artifacts/_test/room-limit", map[string]any{"full": false}),
-	callerPlainHook("PUT /api/v1/artifacts/_test/safe-delete", map[string]any{}),
-	callerPlainHook("PUT /api/v1/artifacts/_test/room-faults", map[string]any{}),
-	callerPlainHook("PUT /api/v1/artifacts/_test/version-pass", nil),
-	callerDocumentHook("POST /api/v1/artifacts/{id}/_test/newer-content", nil),
-	callerDocumentHook("POST /api/v1/artifacts/{id}/_test/outside-schema", nil),
-	callerHook("POST /api/v1/artifacts/{id}/_test/block-cut", func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {
-		document := tour.IssueDocument(t, tour.Issue(t).Key, "tasks.md", "- [x] A task the tour cuts\n")
-		return callerSend{target: strings.ReplaceAll(pattern, "{id}", document.ID), body: map[string]any{
-			"block_id": tour.FirstBlock(t, document.ID), "excerpt": "- [x] <!-- -->", "text_gone": true,
-		}}
-	}),
-	callerDocumentHook("POST /api/v1/artifacts/{id}/_test/emptied-task", nil),
-	callerDocumentHook("POST /api/v1/artifacts/{id}/_test/stored-version", map[string]any{"markdown": "- [x] one\n"}),
-	callerPlainHook("POST /api/v1/artifacts/_test/quiesce", nil),
-	callerWorkerPauseHook("PUT /api/v1/issues/_test/task-progress-worker/pause", http.MethodDelete, http.StatusNotFound),
-	callerWorkerPauseHook("DELETE /api/v1/issues/_test/task-progress-worker/pause", http.MethodPut, http.StatusConflict),
-)
-
-var _ = callerRequestRows.Add("callerRequestRows", map[string]callerRequest{
-	http.MethodGet + " " + api.DocumentSocketPathForTest.Pattern(): func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
-		return w.readsBuild(m, func(*testing.T) callerSend {
-			return callerSend{method: http.MethodGet, target: strings.Replace(api.DocumentSocketPathForTest.Pattern(), "{room}", w.drive.Values["notes"], 1) +
-				"?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())}
-		})
-	},
-})
-
 const callerNoRestore = "no build of Dispatch restores a document yet: restoreArtifact answers 409 RESTORE_NOT_AVAILABLE once it has read the document"
-
-func callerDocumentHook(mount string, body any) map[string]callerWrite {
-	return callerHook(mount, func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {
-		return callerDocumentSend(t, tour, pattern, body)
-	})
-}
-
-func callerPauseHook(mount, point string, armed bool) map[string]callerWrite {
-	return callerHook(mount, func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {
-		fresh := tour.IssueDocument(t, tour.Issue(t).Key, "pause-"+uuid.NewString()+".md", "A document the tour pauses.\n").ID
-		target := strings.ReplaceAll(strings.ReplaceAll(pattern, "{id}", fresh), "{point}", point)
-		if armed {
-			if put := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, target, nil, "alice"); put.Code != http.StatusNoContent {
-				t.Fatalf("arm the pause %s: status=%d body=%s", target, put.Code, apitest.CutBody(put.Body.String()))
-			}
-		}
-		return callerSend{target: target}
-	})
-}
-
-func callerWorkerPauseHook(mount, first string, settled int) map[string]callerWrite {
-	return callerHook(mount, func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {
-		if answer := apitest.DispatchRequest(t, tour.Handler, first, pattern, nil, "alice"); answer.Code != http.StatusOK && answer.Code != settled {
-			t.Fatalf("%s %s first: status=%d body=%s", first, pattern, answer.Code, apitest.CutBody(answer.Body.String()))
-		}
-		return callerSend{target: pattern}
-	})
-}
 
 func refusalStoredVersion(markdown string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
 	return func(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
@@ -215,11 +140,6 @@ func refusalStoredVersion(markdown string) func(*testing.T, *testserver.RouteTou
 		request.Query = apitest.WithQueryValue(request.Query, "include", "blocks")
 		return request
 	}
-}
-
-func callerDocumentSend(t *testing.T, tour *testserver.RouteTour, pattern string, body any) callerSend {
-	target := strings.ReplaceAll(pattern, "{id}", tour.Document(t))
-	return callerSend{target: strings.ReplaceAll(target, "{point}", "after-commit"), body: body}
 }
 
 func refusalEditDropsAnsweredAsk(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {

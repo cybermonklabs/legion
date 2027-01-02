@@ -437,3 +437,39 @@ func TestARequestCancelledWhileItsFrameIsUntakenEndsWithTheCancel(t *testing.T) 
 		t.Fatalf("the request cancelled after 50ms ended after %s, want it cut at the cancel, well before %s (writeBound is %s)", took, bound, writeBound)
 	}
 }
+
+// A start on a launcher session that closed before its frame went out is marked not sent
+// (ErrNotSent), so the owner records no restart of it. The control is a start that the launcher read
+// and refused, which went out and is not marked.
+func TestAStartThatNeverWentOutIsMarkedNotSent(t *testing.T) {
+	t.Parallel()
+	launchers := testLaunchers()
+	session := launchers.Accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	server, peer := net.Pipe()
+	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	writer := shimwire.NewWriter(peer)
+	if err := writer.WriteFrame(shimwire.LauncherState{}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the launcher's first state", session.Ready)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	refused := make(chan error, 1)
+	go func() {
+		refused <- launchers.Start(ctx, workerToken, session, shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"true"}})
+	}()
+	if _, err := shimwire.NewReader(peer).ReadLine(); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.WriteFrame(shimwire.LauncherStartResult{ID: "start-1", Error: "the agent program did not start"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the refused start", refused); err == nil || errors.Is(err, ErrNotSent) {
+		t.Fatalf("control: a start the launcher read and refused = %v, want an error not marked ErrNotSent", err)
+	}
+	session.Close()
+	if err := launchers.Start(ctx, workerToken, session, shimwire.LauncherStart{ID: "start-2", Generation: 2, Argv: []string{"true"}}); !errors.Is(err, ErrNotSent) {
+		t.Fatalf("a start on a closed session = %v, want ErrNotSent", err)
+	}
+}

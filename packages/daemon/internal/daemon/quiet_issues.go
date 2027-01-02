@@ -3,14 +3,13 @@ package daemon
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/quiet"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -18,13 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// quietWakeRetry is how soon a wake that the quiet decision could not apply yet comes again.
-const quietWakeRetry = 15 * time.Second
-
-// quietConfig is the quiet decision's config for the runtime, or false when the runtime cannot put an issue to
-// sleep with its agents kept, or cannot give its agents admission orders. An actor's hold is the runtime's
-// SuspendHold, which reads the daemon's own-job read; a pod's is that read itself. An actor's fence reads its
-// launchers' connections. The sandbox runtime implements no IssueSleeper, so a Legion v2 pod on it never sleeps.
+// quietConfig is the quiet decision's config for the runtime, or false when the runtime cannot suspend an actor with
+// its agents kept. An actor's hold is the runtime's SuspendHold, which reads the daemon's own-job read; the launchers
+// of an actor runtime say whether an agent takes the orders of a suspend. The sandbox runtime implements no
+// IssueSleeper, so a Legion v2 pod on it never sleeps.
 func quietConfig(rt runtime.Runtime, own *ownJobPods, log *slog.Logger) (quiet.Config, bool) {
 	sleeper, ok := rt.(runtime.IssueSleeper)
 	if !ok {
@@ -38,68 +34,43 @@ func quietConfig(rt runtime.Runtime, own *ownJobPods, log *slog.Logger) (quiet.C
 	}}
 	switch rt := rt.(type) {
 	case *actors.Runtime:
-		cfg.Admit, cfg.Hold, cfg.Fence = rt.Launchers().Agents(), rt.SuspendHold, launcherFence(rt.Launchers().PodRuns)
-	case runtime.AgentAdmitter:
-		cfg.Admit = rt
-	default:
-		return quiet.Config{}, false
+		cfg.Release, cfg.Hold = rt.Launchers().Agents(), rt.SuspendHold
+	case runtime.ReleaseTaker:
+		cfg.Release = rt
 	}
 	return cfg, true
 }
 
-// launcherFence names a change of an issue's agents that its launchers' connections (podRuns) show and no report
-// brought yet: a launcher in the pod of the agents that runs an agent the transition did not close, or an agent whose
-// launcher no longer runs it on the connection it reported on. A launch that started through a launcher shows there
-// before its report.
-func launcherFence(podRuns func(podUID string) map[claim.Token]launcherconn.PodRun) func(issue string, agents []quiet.Agent) string {
-	return func(_ string, agents []quiet.Agent) string {
-		want := map[claim.Token]quiet.Agent{}
-		pods := map[string]map[claim.Token]launcherconn.PodRun{}
-		for _, agent := range agents {
-			want[agent.Token] = agent
-			if pods[agent.PodUID] == nil {
-				pods[agent.PodUID] = podRuns(agent.PodUID)
-			}
-		}
-		for pod, runs := range pods {
-			for token, run := range runs {
-				if _, known := want[token]; !known && run.Generation != 0 {
-					return fmt.Sprintf("the launcher of %s in %s runs generation %d, which the transition did not close", token, pod, run.Generation)
-				}
-			}
-		}
-		for _, agent := range agents {
-			run, ok := pods[agent.PodUID][agent.Token]
-			if !ok || run.Generation != agent.Generation || run.Connection != agent.Connection {
-				return fmt.Sprintf("the launcher of %s in %s no longer runs generation %d on connection %d", agent.Token, agent.PodUID, agent.Generation, agent.Connection)
-			}
-		}
-		return ""
-	}
-}
+// quietOwe writes a wake of a quiet key into the actor's owner record in the wake's transaction, and answers whether
+// the record owes a resume now (store.OweActorResume).
+type quietOwe func(ctx context.Context, tx pgx.Tx, key string) (bool, error)
 
 // quietBootRetry bounds the wait between two boot reads of the issues recorded asleep that failed: each wait is
 // between half of it and all of it. It is a variable so that a test can shorten it.
 var quietBootRetry = 30 * time.Second
 
+// quietBootFailed is the log line of a boot read of the owner records that failed.
+const quietBootFailed = "quiet: the boot read of the owner records failed; it is tried again, and until then a wake only writes the resume it owes into the owner record, which the boot read finds"
+
 // startQuiet starts the quiet decision of the runtime's issues, fed by the agents' launchers and the own-job read,
 // and reads what is recorded of their sleep, again after each failure until it is read or life ends. Until then the
-// decision arms no timer and keeps each wake unacknowledged. It ends with life.
-func startQuiet(life context.Context, cfg quiet.Config, own *ownJobPods, runs *taskwayRuns) *quiet.Decider {
+// decision arms no timer and starts no settle: a wake is acknowledged once its transaction has written the resume
+// that it owes into the owner record (issueWake), and the boot read resumes that actor. It ends with life.
+func startQuiet(life context.Context, cfg quiet.Config, own *ownJobPods, runs *taskwayRuns, owe quietOwe) *quiet.Decider {
 	if runs == nil {
 		return nil
 	}
 	decider := quiet.New(cfg)
 	context.AfterFunc(life, decider.Close)
 	own.onChange(func(issue string, _ bool) { decider.HoldChanged(issue) })
-	runs.setQuiet(decider)
+	runs.setQuiet(decider, owe)
 	go func() {
 		for {
 			err := decider.Boot(life)
 			if err == nil || errors.Is(err, quiet.ErrClosed) {
 				return
 			}
-			cfg.Log.Error("quiet: the boot read of the issues recorded asleep failed; it is tried again, and no wake is acknowledged until it is read", "error", err)
+			cfg.Log.Error(quietBootFailed, "error", err)
 			if backoff.Sleep(life, backoff.Wait(quietBootRetry, 1)) != nil {
 				return
 			}
@@ -108,19 +79,19 @@ func startQuiet(life context.Context, cfg quiet.Config, own *ownJobPods, runs *t
 	return decider
 }
 
-func (t *taskwayRuns) setQuiet(decider *quiet.Decider) {
+func (t *taskwayRuns) setQuiet(decider *quiet.Decider, owe quietOwe) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.quiet = decider
+	t.quiet, t.quietOwe = decider, owe
 }
 
-func (t *taskwayRuns) quietDecider() *quiet.Decider {
+func (t *taskwayRuns) quietDecider() (*quiet.Decider, quietOwe) {
 	if t == nil {
-		return nil
+		return nil, nil
 	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return t.quiet
+	return t.quiet, t.quietOwe
 }
 
 // quietTold gives the quiet decision what an agent's launcher reported on its connection. An agent in a turn or a
@@ -130,7 +101,7 @@ func (t *taskwayRuns) quietDecider() *quiet.Decider {
 // daemon did not order, or of another generation or pod than the one it ordered, holds the issue awake: no
 // transition can close it. A launcher that runs no agent reports the end of its agent's run.
 func (t *taskwayRuns) quietTold(token claim.Token, podUID string, connection uint64, child shimwire.LauncherChild) {
-	decider := t.quietDecider()
+	decider, _ := t.quietDecider()
 	if decider == nil {
 		return
 	}
@@ -152,18 +123,25 @@ func (t *taskwayRuns) quietTold(token claim.Token, podUID string, connection uin
 	decider.Told(report)
 }
 
-// issueWake applies a wake to the quiet decision of the issue before it is acknowledged. The resume and its record
-// do not join the caller's transaction: they stand when the caller's write rolls back. A wake that comes during a
-// transition or before the boot read, or whose resume failed, stays unacknowledged and comes again, and no count of
-// deliveries gives it up: only the stream's retention does.
-func (w *workflowRuntime) issueWake(ctx context.Context, issue string) error {
-	decider := w.agentRuns.quietDecider()
-	if decider == nil || issue == "" {
+// issueWake writes a wake of the actor of key, an issue or the controller's claim token, into its owner record in the
+// wake's transaction tx, and applies it to the quiet decision once tx commits: the record owes the resume of an actor
+// that it holds suspended or in a transition, so the wake stands when the daemon stops before the resume, and the
+// next daemon resumes the actor at its boot. A commit whose outcome is not known applies it too: the wake comes again
+// when tx did not commit, and an actor that runs needs no resume.
+func (w *workflowRuntime) issueWake(ctx context.Context, tx pgx.Tx, key string) error {
+	decider, owe := w.agentRuns.quietDecider()
+	if decider == nil || key == "" {
 		return nil
 	}
-	err := decider.Wake(pg.ForConcurrentWorker(ctx), issue)
-	if err == nil {
-		return nil
+	owed := false
+	if owe != nil {
+		var err error
+		if owed, err = owe(ctx, tx, key); err != nil {
+			return err
+		}
 	}
-	return &intake.RetryLater{After: quietWakeRetry, Waiting: true, Keep: true, Err: err}
+	wake := func() { decider.Wake(key, owed) }
+	pg.OnCommit(ctx, wake)
+	pg.OnCommitOutcomeUnknown(ctx, wake)
+	return nil
 }

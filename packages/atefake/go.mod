@@ -27,4 +27,4 @@ require (
 	sigs.k8s.io/structured-merge-diff/v7 v7.0.1 // indirect
 )
 
-replace go.ate.dev/substrate => github.com/sjawhar/substrate v0.0.0-20261222091443-ef10c1dfc027
+replace go.ate.dev/substrate => github.com/cybermonklabs/substrate v0.0.0-20270101184421-b850fc75d8bf

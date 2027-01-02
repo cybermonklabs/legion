@@ -292,12 +292,90 @@ func TestSavedListOnlyOnALinkWithActorFrames(t *testing.T) {
 	}
 }
 
+// EndChildren refuses on a link accepted without actor frames and writes nothing there; on a link
+// with actor frames it sends launcher_end_children for the activation and returns PID 1's answer of
+// its ID. An answer that says the children ended and names no activation ends the link, and the
+// request fails.
+func TestEndChildrenSendsTheActivationAndReturnsPIDOnesAnswer(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 10*time.Second)
+	defer cancel()
+
+	plain, plainEnd := serveLink(t, NewLinks(), "pod-a", "pod-uid-a", false)
+	if _, err := plain.EndChildren(ctx, "act-1"); !errors.Is(err, ErrNoActorFrames) {
+		t.Fatalf("EndChildren on a link without actor frames = %v, want ErrNoActorFrames", err)
+	}
+	plainEnd.quiet(300*time.Millisecond, "EndChildren on a link without actor frames")
+
+	type ended struct {
+		result shimwire.LauncherChildrenEnded
+		err    error
+	}
+	for _, tc := range []struct {
+		name   string
+		answer func(id string) shimwire.LauncherChildrenEnded
+		ok     bool
+	}{
+		{"ended", func(id string) shimwire.LauncherChildrenEnded {
+			return shimwire.LauncherChildrenEnded{ID: id, ActivationUID: "act-1", Ended: true}
+		}, true},
+		{"ended with no activation", func(id string) shimwire.LauncherChildrenEnded {
+			return shimwire.LauncherChildrenEnded{ID: id, Ended: true}
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			link, end := serveLink(t, NewLinks(), "actor-uid-1", "actor-uid-1", true)
+			answered := make(chan ended, 1)
+			go func() {
+				result, err := link.EndChildren(ctx, "act-1")
+				answered <- ended{result, err}
+			}()
+			request, ok := end.next(10*time.Second, "the end of the children").(shimwire.LauncherEndChildren)
+			if !ok || request.ID == "" || request.ActivationUID != "act-1" {
+				t.Fatalf("the daemon wrote %#v, want launcher_end_children for act-1 with an id", request)
+			}
+			end.write(tc.answer(request.ID))
+			got := <-answered
+			if tc.ok != (got.err == nil && got.result.Ended && got.result.ActivationUID == "act-1") {
+				t.Fatalf("EndChildren = %+v, %v; want an answer that the children ended: %t", got.result, got.err, tc.ok)
+			}
+			if !tc.ok && !link.Closed() {
+				t.Fatal("a malformed answer to launcher_end_children left the link open")
+			}
+		})
+	}
+}
+
+// ChildrenEndedTaken writes launcher_children_ended_taken of the answer's ID and activation on a
+// link with actor frames, and refuses on a link without them, where it writes nothing. The control
+// is the link without actor frames: it stays quiet.
+func TestChildrenEndedTakenWritesTheReceiptOfTheAnswer(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 10*time.Second)
+	defer cancel()
+	answer := shimwire.LauncherChildrenEnded{ID: "end-1", ActivationUID: "act-1", Ended: true}
+	plain, plainEnd := serveLink(t, NewLinks(), "pod-a", "pod-uid-a", false)
+	if err := plain.ChildrenEndedTaken(ctx, answer); !errors.Is(err, ErrNoActorFrames) {
+		t.Fatalf("ChildrenEndedTaken on a link without actor frames = %v, want ErrNoActorFrames", err)
+	}
+	plainEnd.quiet(300*time.Millisecond, "ChildrenEndedTaken on a link without actor frames")
+	link, end := serveLink(t, NewLinks(), "actor-uid-1", "actor-uid-1", true)
+	if err := link.ChildrenEndedTaken(ctx, answer); err != nil {
+		t.Fatal(err)
+	}
+	receipt, ok := end.next(10*time.Second, "the receipt").(shimwire.LauncherChildrenEndedTaken)
+	if !ok || receipt.ID != "end-1" || receipt.ActivationUID != "act-1" {
+		t.Fatalf("the daemon wrote %#v, want launcher_children_ended_taken{id: end-1, activationUid: act-1}", receipt)
+	}
+}
+
 // A frame the link does not take ends it: a saved list's answer on a link without actor frames, or
 // a frame of another kind; the waiting request fails, and Links forgets the link.
 func TestAFrameTheLinkDoesNotTakeEndsItAndFailsItsWaiters(t *testing.T) {
 	t.Parallel()
 	for name, frame := range map[string]shimwire.Frame{
-		"a saved list's answer without actor frames": shimwire.LauncherSavedListResult{ID: "s1"},
+		"a saved list's answer without actor frames":       shimwire.LauncherSavedListResult{ID: "s1"},
+		"an end of children's answer without actor frames": shimwire.LauncherChildrenEnded{ID: "e1", ActivationUID: "act-1", Ended: true},
 		"a command": shimwire.LauncherSavedList{ID: "s1"},
 	} {
 		t.Run(name, func(t *testing.T) {

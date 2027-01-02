@@ -1,32 +1,32 @@
-// Package quiet decides when the pod of a quiet Legion issue goes to sleep, or its actor suspends, and wakes it.
+// Package quiet decides when the actor of a quiet Legion issue, or the project's controller actor, suspends, and
+// resumes it.
 //
-// An issue is quiet while each of its agents has reported no turn, no compaction and nothing still to send, each
-// agent's gate is open, and nothing else holds it (an agent waits for its own job, the daemon's one read
-// OwnJobPods). The decision keeps no scan: each issue has at most one quiet timer, armed when the issue becomes quiet
-// and stopped by the next sign of work. An agent's state report, a change of the own-job read, a wake, a confirmed
-// open, and one new try after a suspend that was called off arm or stop it. When the timer fires after the quiet
-// period, the decision takes the owner's steps, each recorded or confirmed before the next:
+// An actor is quiet while each of its agents has reported no turn, no compaction and nothing still to send, and
+// nothing else holds it (an agent waits for its own job, the daemon's one read OwnJobPods). The decision keeps no
+// scan: each actor has at most one quiet timer, armed when the actor becomes quiet and stopped by the next sign of
+// work. An agent's state report, a change of the own-job read, a wake, and one new try after a suspend that was
+// called off arm or stop it. When the timer fires after the quiet period, the decision gives the runtime one order
+// (IssueSleeper.SleepIssue), which the runtime carries out under the actor's lock, each step recorded in the actor's
+// owner record before it starts:
 //
-//  1. It records the transition (IssueSleeper.RecordIssueSleep).
-//  2. It closes turn admission on each agent's launcher, and calls the suspend off when an agent is in a turn, runs
-//     a job, has a job's result or a turn still to take, waits for its own job, has an end of a turn, a declared wait
-//     or a report still to send, or when the launcher has work of its own.
-//  3. It releases each agent's roles and registration: the programs beside the agent leave, and no agent program
+//  1. It closes turn admission on each agent's launcher. The decision calls the suspend off when an agent is in a
+//     turn, runs a job, has a job's result or a turn still to take, waits for its own job, has an end of a turn, a
+//     declared wait or a report still to send, or when the launcher has work of its own.
+//  2. It releases each agent's roles and registration: the programs beside the agent leave, and no agent program
 //     stops.
-//  4. It reads each agent's admission again, with the earliest deadline of its declared waits, and calls the suspend
-//     off when a gate is not closed and released, when input came since the close, or when the deadline is too close.
-//  5. It puts the issue to sleep (IssueSleeper.SleepIssue) with that deadline. Right before the runtime's suspend, it
-//     checks again that no wake, report of work, hold or change of the agents came, and that the pod or actor to
-//     suspend is the one its agents run in.
+//  3. It reads every configured slot of the actor again. The decision calls the suspend off when a slot runs an
+//     agent that the transition did not close, an agent runs another generation or connection than it reported, a
+//     gate is not closed and released, input came since the close, a wake, a report of work or a hold came, or the
+//     earliest deadline is too close.
+//  4. It suspends the actor, with that deadline.
 //
-// A suspend that is called off records that the issue runs, and then each agent of the issue owes an open, which
-// also starts the programs beside the agent again: the decision sends it at once, again at the agent's reports, and
-// again after a wait, until the launcher confirms it. A suspend whose outcome is not known wakes the issue: it does
-// not count as running until the runtime confirms a resume. A wake that comes during a transition is not applied
-// then: Wake answers ErrInTransition, and the caller keeps the wake unacknowledged, so it comes again. A wake before
-// the runtime's suspend calls the suspend off. When the issue went to sleep all the same, the decision wakes it at
-// once, and the wake that comes again finds it awake. An issue that sleeps with a deadline is woken DeadlineLead
-// before it. Until Boot has read what the runtime recorded, Wake answers ErrNotRead and no timer runs.
+// A suspend that is called off, or that Agent Substrate refused, ends with the actor running, and the runtime opens
+// each agent that it closed until the agent's launcher confirms the open; the record keeps the opens owed until then.
+// A wake is written into the owner record in the wake's own transaction (ResumeOwed), so it survives a daemon that
+// stops: the decision applies it once the transaction commits, and a wake during a transition either calls the
+// suspend off or resumes the actor at once after it. An actor that sleeps with a deadline is resumed DeadlineLead
+// before it. The decision keeps what the owner records hold of each actor that sleeps or is in a transition, by the
+// actor's UID, and it reads them again at Boot: a transition that did not end is settled by the runtime.
 package quiet
 
 import (
@@ -35,6 +35,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -47,35 +48,25 @@ import (
 // Period is Legion's quiet period.
 const Period = 10 * time.Minute
 
-// transitionBound bounds the admission orders of a transition: the close, the release and the status. The suspend
-// itself runs until the runtime answers or the decision ends.
+// transitionBound bounds one order of the runtime: a suspend with its closes, releases and call, or a settle with a
+// resume and its opens. A call that is not answered by then is settled again.
 const transitionBound = 15 * time.Minute
 
-// orderBound bounds one open.
-const orderBound = 2 * time.Minute
-
-// retryWait is the wait before the next try of an open or a resume that failed.
+// retryWait is the wait before the next try of a settle that failed.
 const retryWait = 30 * time.Second
 
-// DeadlineLead is how long before the earliest deadline of an issue that sleeps the decision wakes it: the resume
+// DeadlineLead is how long before the earliest deadline of an actor that sleeps the decision resumes it: the resume
 // starts 60 to 75 seconds before the deadline.
 const DeadlineLead = 75 * time.Second
 
-// DeadlineRoom is the shortest sleep worth a suspend: an issue whose wake for its deadline would come sooner after
+// DeadlineRoom is the shortest sleep worth a suspend: an actor whose resume for its deadline would come sooner after
 // the suspend stays awake.
 const DeadlineRoom = 5 * time.Minute
 
-var (
-	// ErrInTransition says that a transition of the issue runs: the wake must stay unacknowledged and come again.
-	ErrInTransition = errors.New("the issue is in a transition to sleep or from it")
-	// ErrNotRead says that the decision has not read what the runtime recorded of the issues that sleep: the wake must
-	// stay unacknowledged and come again.
-	ErrNotRead = errors.New("the issues recorded asleep are not read yet")
-	// ErrClosed says that the decision ended before Boot took what it read: nothing is started from the read.
-	ErrClosed = errors.New("the quiet decision has ended")
-)
+// ErrClosed says that the decision ended before Boot took what it read: nothing is started from the read.
+var ErrClosed = errors.New("the quiet decision has ended")
 
-// Agent is one agent run of an issue, as its launcher last reported it. Connection counts the launcher connections
+// Agent is one agent run of an actor, as its launcher last reported it. Connection counts the launcher connections
 // of the daemon: a later connection has a larger one.
 type Agent struct {
 	Token      claim.Token
@@ -91,7 +82,7 @@ type Report struct {
 	// still to send.
 	Busy bool
 	// Admits says that the launcher runs the agent as an agent run that the daemon ordered, which takes the orders of
-	// a suspend. An issue with an agent that does not never sleeps.
+	// a suspend. An actor with an agent that does not never sleeps.
 	Admits bool
 }
 
@@ -109,16 +100,12 @@ type Config struct {
 	// Period is the quiet period; Period when zero.
 	Period  time.Duration
 	Sleeper runtime.IssueSleeper
-	// Admit gives the admission orders. When it is also a runtime.ReleaseTaker, an agent whose launcher does not
-	// take the orders of a suspend holds its issue awake.
-	Admit runtime.AgentAdmitter
-	// Hold names what holds the issue awake beside its agents' reports, such as an agent that waits for its own
-	// job; it is empty when nothing does.
-	Hold func(issue string) string
-	// Fence, when set, names a change of the issue's agents that the reports have not brought yet: a launcher of the
-	// issue that runs an agent that is not in agents, or an agent of agents whose launcher no longer runs it. It is
-	// empty when there is none. The decision asks it right before the suspend.
-	Fence  func(issue string, agents []Agent) string
+	// Release, when set, says whether an agent's launcher takes the orders of a suspend: an agent whose launcher does
+	// not holds its actor awake.
+	Release runtime.ReleaseTaker
+	// Hold names what holds the actor of the key awake beside its agents' reports, such as an agent that waits for
+	// its own job; it is empty when nothing does.
+	Hold   func(key string) string
 	Timers Timers
 	// Now is the clock of the deadlines; time.Now when nil.
 	Now   func() time.Time
@@ -126,7 +113,7 @@ type Config struct {
 	Log   *slog.Logger
 }
 
-// Decider is the quiet decision of the daemon's issues.
+// Decider is the quiet decision of the daemon's actors.
 type Decider struct {
 	cfg     Config
 	life    context.Context
@@ -147,9 +134,12 @@ type phase int
 
 const (
 	awake phase = iota
+	// closing: the runtime closes, releases and reads the agents, before the record holds the suspend.
 	closing
+	// sleeping: the record holds the suspend, and the runtime calls it.
 	sleeping
 	asleep
+	// waking: the runtime settles the actor's record, and resumes the actor when it is owed.
 	waking
 )
 
@@ -157,7 +147,7 @@ func (p phase) String() string {
 	return [...]string{"awake", "closing", "sleeping", "asleep", "waking"}[p]
 }
 
-// timer is one timer of an issue. armed counts each arm and stop, so a callback that fires after its timer was armed
+// timer is one timer of an actor. armed counts each arm and stop, so a callback that fires after its timer was armed
 // again or stopped does nothing.
 type timer struct {
 	stop  func() bool
@@ -167,21 +157,21 @@ type timer struct {
 type issue struct {
 	agents map[claim.Token]Report
 	phase  phase
-	// quiet is the timer of the quiet period. later is the one other timer, which the phase picks: the next try of an
-	// open while awake, the wake for the deadline while asleep, the next try of a resume while waking.
+	// uid is the UID of the actor, from its owner record.
+	uid string
+	// quiet is the timer of the quiet period. later is the one other timer, which the phase picks: the resume for the
+	// deadline while asleep, the next try of a settle while waking.
 	quiet, later timer
 	// interrupted says that a wake, a sign of work or a change of the agents came during the transition: it is called
-	// off before the suspend, or the issue is woken at once after it.
+	// off before the suspend, or the actor is resumed at once after it.
 	interrupted bool
+	// resumeOwed says that a wake came while the actor was waking: it is resumed once the settle ends with it asleep.
+	resumeOwed bool
 	// retried says that the one new try after a suspend that was called off is used, and stalled that it was called
 	// off again after it: no timer is armed until the next report or change of a hold.
 	retried, stalled bool
 	// snapshot has the agents that the transition started with.
 	snapshot []Agent
-	// owesOpen says that each agent of the issue owes an open since a resume or a suspend that was called off, until
-	// its launcher confirms one (opened); opening has the opens on their way.
-	owesOpen        bool
-	opened, opening map[claim.Token]bool
 	// deadline is the earliest deadline recorded with the sleep.
 	deadline time.Time
 }
@@ -210,7 +200,7 @@ func New(cfg Config) *Decider {
 	return &Decider{cfg: cfg, life: life, end: end, issues: map[string]*issue{}, ready: make(chan struct{})}
 }
 
-// Ready is closed once Boot has read what is recorded: wakes and timers are let in from then on.
+// Ready is closed once Boot has read what is recorded: timers are let in from then on.
 func (d *Decider) Ready() <-chan struct{} { return d.ready }
 
 // Close stops every timer and waits for what runs. Once it began, no work starts and no timer is armed.
@@ -226,13 +216,13 @@ func (d *Decider) Close() {
 	d.running.Wait()
 }
 
-// Wait waits for each transition and order that runs now.
+// Wait waits for each order of the runtime that runs now.
 func (d *Decider) Wait() { d.running.Wait() }
 
 func (d *Decider) issue(name string) *issue {
 	is := d.issues[name]
 	if is == nil {
-		is = &issue{agents: map[claim.Token]Report{}, opened: map[claim.Token]bool{}, opening: map[claim.Token]bool{}}
+		is = &issue{agents: map[claim.Token]Report{}}
 		d.issues[name] = is
 	}
 	return is
@@ -240,11 +230,11 @@ func (d *Decider) issue(name string) *issue {
 
 // Told takes an agent's report.
 func (d *Decider) Told(report Report) {
-	name, ok := report.Token.Issue()
+	name, ok := runtime.QuietKey(report.Token)
 	if !ok {
 		return
 	}
-	if taker, ok := d.cfg.Admit.(runtime.ReleaseTaker); ok && report.Admits && !taker.TakesRelease(report.Token, report.PodUID) {
+	if d.cfg.Release != nil && report.Admits && !d.cfg.Release.TakesRelease(report.Token, report.PodUID) {
 		report.Admits = false
 	}
 	d.mu.Lock()
@@ -257,28 +247,25 @@ func (d *Decider) Told(report Report) {
 	is.retried, is.stalled = false, false
 	switch is.phase {
 	case asleep:
-		if !d.resumedBy(is, report.Agent) {
-			break
+		if d.resumedBy(is, report.Agent) {
+			// An agent of an actor recorded asleep reports on a later connection: something else may have resumed
+			// it. The record says whether it runs.
+			d.cfg.Log.Info("quiet: an agent of an actor recorded asleep reports; its record is read again", "key", name, "uid", is.uid, "agent", report.Token)
+			d.settle(name, is, false)
 		}
-		// An agent of an issue recorded asleep reports on a later connection: something else resumed it, and it runs.
-		is.phase = awake
-		d.stopTimer(&is.later)
-		d.owe(is)
-		d.goRun(func() {
-			if err := d.cfg.Sleeper.MarkIssueAwake(d.life, name); err != nil {
-				d.cfg.Log.Warn("quiet: an agent reports from an issue recorded asleep, and the record that it runs failed", "issue", name, "error", err)
-			}
-		})
-	case closing, sleeping:
+	case closing:
 		if report.Busy || !report.Admits || !slices.Contains(is.snapshot, report.Agent) {
 			is.interrupted = true
 		}
+	case sleeping:
+		if report.Busy {
+			is.interrupted = true
+		}
 	}
-	d.sendOpens(name, is)
 	d.consider(name, is)
 }
 
-// resumedBy says whether a report of agent shows that an issue recorded asleep runs: the agent was not in the
+// resumedBy says whether a report of agent may show that an actor recorded asleep runs: the agent was not in the
 // transition that put it to sleep, or it reports on a later connection than then. A report that the launcher sent
 // before the suspend and that is read after it shows nothing. d.mu is held.
 func (d *Decider) resumedBy(is *issue, agent Agent) bool {
@@ -289,7 +276,7 @@ func (d *Decider) resumedBy(is *issue, agent Agent) bool {
 // Gone forgets an agent whose run ended, as its launcher on agent's pod and connection says. A report of another pod,
 // or of a connection that a later one replaced, changes nothing.
 func (d *Decider) Gone(agent Agent) {
-	name, ok := agent.Token.Issue()
+	name, ok := runtime.QuietKey(agent.Token)
 	if !ok {
 		return
 	}
@@ -304,7 +291,7 @@ func (d *Decider) Gone(agent Agent) {
 		return
 	}
 	delete(is.agents, agent.Token)
-	if is.phase == closing || is.phase == sleeping {
+	if is.phase == closing {
 		is.interrupted = true
 	}
 	if len(is.agents) == 0 && is.phase == awake && is.later.stop == nil {
@@ -315,7 +302,7 @@ func (d *Decider) Gone(agent Agent) {
 	d.consider(name, is)
 }
 
-// HoldChanged takes a change of what holds the issue awake beside its agents' reports.
+// HoldChanged takes a change of what holds the actor of the key awake beside its agents' reports.
 func (d *Decider) HoldChanged(name string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -327,87 +314,154 @@ func (d *Decider) HoldChanged(name string) {
 	d.consider(name, is)
 }
 
-// Wake applies a wake for the issue: it resumes an issue that sleeps, and starts the quiet period of an awake one
-// again. During a transition it answers ErrInTransition and applies nothing, and a transition before its suspend
-// is called off. Before Boot has read what is recorded, it answers ErrNotRead, and once Close began, ErrClosed. It
-// answers nil once the runtime has confirmed the resume and recorded it.
-func (d *Decider) Wake(ctx context.Context, name string) error {
-	d.mu.Lock()
-	if d.closed {
-		d.mu.Unlock()
-		return fmt.Errorf("%w: a wake of %s waits for the next daemon", ErrClosed, name)
-	}
-	if !d.booted {
-		d.mu.Unlock()
-		return fmt.Errorf("%w: a wake of %s waits for them", ErrNotRead, name)
-	}
-	is := d.issue(name)
-	switch p := is.phase; p {
-	case closing, sleeping, waking:
-		is.interrupted = true
-		d.mu.Unlock()
-		return fmt.Errorf("%w: %s is %s", ErrInTransition, name, p)
-	case awake:
-		d.stopTimer(&is.quiet)
-		d.consider(name, is)
-		d.mu.Unlock()
-		return nil
-	}
-	is.phase = waking
-	d.stopTimer(&is.later)
-	d.mu.Unlock()
-	if err := d.resume(ctx, name, is); err != nil {
-		d.mu.Lock()
-		if is.phase == waking {
-			is.phase = asleep
-			d.armDeadline(name, is)
-		}
-		d.mu.Unlock()
-		return err
-	}
-	return nil
-}
-
-// resume wakes an issue in the phase waking. Once the runtime has confirmed and recorded the resume, the issue is
-// awake, and each of its agents owes an open. On an error the phase stays waking, for the caller to decide.
-func (d *Decider) resume(ctx context.Context, name string, is *issue) error {
-	if err := d.cfg.Sleeper.WakeIssue(ctx, name); err != nil {
-		return fmt.Errorf("wake %s: %w", name, err)
-	}
+// Wake applies a wake of the actor of the key, once the wake's transaction has written it into the owner record:
+// owed says that the record held the actor suspended or in a transition then, and owes its resume (ResumeOwed). An
+// awake actor starts its quiet period again, unless its record owes a resume, as after a suspend that the decision
+// did not make. A transition before its suspend is called off; one whose suspend runs resumes the actor at once after
+// it. An actor asleep is resumed, and the resume is tried until the runtime confirms it. Before Boot the wake changes
+// nothing here: Boot reads the resume that the record owes.
+func (d *Decider) Wake(name string, owed bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	is.phase, is.interrupted, is.deadline = awake, false, time.Time{}
-	d.stopTimer(&is.later)
-	d.owe(is)
-	d.sendOpens(name, is)
-	d.consider(name, is)
-	d.cfg.Log.Info("quiet: the issue is awake again", "issue", name)
-	return nil
-}
-
-// resumeInside wakes an issue in the phase waking that no wake asked for: a transition that did not end, a suspend
-// whose outcome is not known, a wake that came during the suspend, or a deadline. It tries again after a wait until
-// the resume is confirmed or the decision ends.
-func (d *Decider) resumeInside(name string, is *issue) {
-	err := d.resume(d.life, name, is)
-	if err == nil {
+	if d.closed || !d.booted {
 		return
 	}
-	d.cfg.Log.Warn("quiet: the issue did not wake; it is tried again", "issue", name, "in", retryWait, "error", err)
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if is.phase == waking {
-		d.arm(name, is, &is.later, retryWait, func() { d.goRun(func() { d.resumeInside(name, is) }) })
+	is := d.issue(name)
+	switch is.phase {
+	case awake:
+		if owed {
+			d.cfg.Log.Info("quiet: a wake of an actor whose record owes a resume; the runtime settles it", "key", name, "uid", is.uid)
+			d.settleKey(name, is)
+			return
+		}
+		d.stopTimer(&is.quiet)
+		d.consider(name, is)
+	case closing, sleeping:
+		is.interrupted = true
+	case waking:
+		is.resumeOwed = true
+	case asleep:
+		d.cfg.Log.Info("quiet: a wake of an actor asleep; it is resumed", "key", name, "uid", is.uid)
+		d.settle(name, is, true)
 	}
 }
 
-// Boot reads what is recorded, and lets wakes and timers in: an issue asleep stays asleep until a wake or its
-// deadline, and a transition that did not end is ended by a resume, which is tried until it is confirmed. The
-// agents' launchers report again once they reconnect, and each report arms the issue's timer as before.
+// settle puts the actor in the phase waking, and asks the runtime to finish what its record holds, and to resume it
+// when resume is set or the record owes a resume. d.mu is held.
+func (d *Decider) settle(name string, is *issue, resume bool) {
+	is.phase = waking
+	d.stopTimer(&is.quiet)
+	d.stopTimer(&is.later)
+	d.goRun(func() { d.settleInside(name, is, resume) })
+}
+
+// settleKey settles the actor of a key whose UID the decision does not hold yet: it reads the UID from the owner
+// records first. A key that no record holds suspended or in a transition runs. d.mu is held.
+func (d *Decider) settleKey(name string, is *issue) {
+	if is.uid != "" {
+		d.settle(name, is, true)
+		return
+	}
+	is.phase = waking
+	d.stopTimer(&is.quiet)
+	d.goRun(func() {
+		sleeps, err := d.cfg.Sleeper.IssueSleeps(d.life)
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.issues[name] != is || is.phase != waking {
+			return
+		}
+		if err != nil {
+			d.cfg.Log.Warn("quiet: the owner records could not be read for a wake; it is tried again", "key", name, "in", retryWait, "error", err)
+			d.arm(name, is, &is.later, retryWait, func() { d.settleKey(name, is) })
+			return
+		}
+		for _, sleep := range sleeps {
+			if sleep.Key == name {
+				is.uid = sleep.UID
+				d.settle(name, is, true)
+				return
+			}
+		}
+		d.apply(name, is, runtime.IssueSleep{Key: name}, false)
+	})
+}
+
+// settleInside runs one settle, and tries again after retryWait until it ends or the decision ends. A record that no
+// longer names a live actor drops the actor from the decision.
+func (d *Decider) settleInside(name string, is *issue, resume bool) {
+	d.mu.Lock()
+	resume = resume || is.resumeOwed
+	is.resumeOwed = false
+	uid := is.uid
+	d.mu.Unlock()
+	ctx, cancel := context.WithTimeout(d.life, transitionBound)
+	sleep, err := d.cfg.Sleeper.SettleIssue(ctx, uid, resume)
+	cancel()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.issues[name] != is {
+		return
+	}
+	switch {
+	case errors.Is(err, runtime.ErrNoActor):
+		d.cfg.Log.Info("quiet: the owner record no longer names the actor; the decision forgets it", "key", name, "uid", uid, "error", err)
+		d.stopTimer(&is.quiet)
+		d.stopTimer(&is.later)
+		delete(d.issues, name)
+		return
+	case err != nil:
+		d.cfg.Log.Warn("quiet: the settle of an actor failed; it is tried again", "key", name, "uid", uid, "resume", resume, "in", retryWait, "error", err)
+		is.resumeOwed = is.resumeOwed || resume
+		d.arm(name, is, &is.later, retryWait, func() { d.goRun(func() { d.settleInside(name, is, false) }) })
+		return
+	}
+	d.apply(name, is, sleep, false)
+}
+
+// apply takes what the record holds after an order of the runtime. calledOff says that it ends a suspend that was
+// called off, which counts toward the one new try. d.mu is held.
+func (d *Decider) apply(name string, is *issue, sleep runtime.IssueSleep, calledOff bool) {
+	if sleep.UID != "" {
+		is.uid = sleep.UID
+	}
+	switch {
+	case sleep.Transition != "":
+		d.cfg.Log.Warn("quiet: the record of the actor holds a transition that did not end; the runtime settles it", "key", name, "uid", is.uid,
+			"transition", sleep.Transition, "phase", sleep.Phase)
+		is.resumeOwed = is.resumeOwed || is.interrupted
+		is.interrupted = false
+		d.settle(name, is, false)
+	case sleep.Asleep:
+		is.phase, is.deadline = asleep, sleep.Deadline
+		if is.interrupted || is.resumeOwed || sleep.ResumeOwed {
+			d.cfg.Log.Info("quiet: a wake or a sign of work came while the actor went to sleep; it is resumed at once", "key", name, "uid", is.uid)
+			is.interrupted, is.resumeOwed = false, false
+			d.settle(name, is, true)
+			return
+		}
+		d.armDeadline(name, is)
+	default:
+		is.phase, is.interrupted, is.resumeOwed, is.deadline = awake, false, false, time.Time{}
+		d.stopTimer(&is.later)
+		if calledOff {
+			if is.retried {
+				is.stalled = true
+			}
+			is.retried = true
+		}
+		d.consider(name, is)
+	}
+}
+
+// Boot reads what the owner records hold, and lets timers in: an actor asleep stays asleep until a wake or its
+// deadline, one whose record owes a resume is resumed, and a transition that did not end is settled by the runtime,
+// tried until it ends. The agents' launchers report again once they reconnect, and each report arms the actor's timer
+// as before.
 func (d *Decider) Boot(ctx context.Context) error {
 	sleeps, err := d.cfg.Sleeper.IssueSleeps(ctx)
 	if err != nil {
-		return fmt.Errorf("read the issues recorded asleep: %w", err)
+		return fmt.Errorf("read the actors recorded asleep: %w", err)
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -415,23 +469,18 @@ func (d *Decider) Boot(ctx context.Context) error {
 		return ErrClosed
 	}
 	for _, sleep := range sleeps {
-		name := sleep.Issue
+		name := sleep.Key
 		is := d.issue(name)
+		is.uid = sleep.UID
 		d.stopTimer(&is.quiet)
 		switch {
 		case sleep.Transition != "":
-			is.phase = waking
-			d.cfg.Log.Warn("quiet: a transition to sleep did not end before the daemon started; the issue is woken", "issue", name, "transition", sleep.Transition)
-			d.goRun(func() { d.resumeInside(name, is) })
-		case len(is.agents) > 0:
-			// Its agents reported before the read: something resumed it, and it runs.
-			is.phase = awake
-			d.owe(is)
-			d.goRun(func() {
-				if err := d.cfg.Sleeper.MarkIssueAwake(d.life, name); err != nil {
-					d.cfg.Log.Warn("quiet: an issue recorded asleep runs, and the record that it runs failed", "issue", name, "error", err)
-				}
-			})
+			d.cfg.Log.Warn("quiet: a transition did not end before the daemon started; the runtime settles it", "key", name, "uid", sleep.UID,
+				"transition", sleep.Transition, "phase", sleep.Phase)
+			d.settle(name, is, false)
+		case sleep.ResumeOwed || len(is.agents) > 0:
+			// A wake came, or its agents reported before the read: the settle resumes it, or reads that it runs.
+			d.settle(name, is, false)
 		default:
 			is.phase, is.deadline = asleep, sleep.Deadline
 			d.armDeadline(name, is)
@@ -442,20 +491,19 @@ func (d *Decider) Boot(ctx context.Context) error {
 		close(d.ready)
 	}
 	for name, is := range d.issues {
-		d.sendOpens(name, is)
 		d.consider(name, is)
 	}
 	return nil
 }
 
-// Phase is the issue's phase, for tests and the log.
+// Phase is the actor's phase, for tests and the log.
 func (d *Decider) Phase(name string) string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.issue(name).phase.String()
 }
 
-// Armed says whether the issue's quiet timer runs.
+// Armed says whether the actor's quiet timer runs.
 func (d *Decider) Armed(name string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -474,10 +522,13 @@ func (d *Decider) goRun(f func()) {
 	}()
 }
 
-// arm arms t to run f after wait. f runs with d.mu held and must not block, and only while is is still the issue of
-// its name and t was not armed again or stopped. d.mu is held.
+// arm arms t to run f after wait. f runs with d.mu held and must not block, and only while is is still the actor of
+// its key and t was not armed again or stopped. d.mu is held.
 func (d *Decider) arm(name string, is *issue, t *timer, wait time.Duration, f func()) {
 	d.stopTimer(t)
+	if d.closed {
+		return
+	}
 	armed := t.armed
 	t.stop = d.cfg.Timers.AfterFunc(wait, func() {
 		d.mu.Lock()
@@ -515,21 +566,21 @@ func (d *Decider) agentsOf(is *issue) []Agent {
 	return agents
 }
 
-// quietNow says whether the issue is quiet: it has agents, each admits orders, reports no work and owes no open, and
-// nothing holds it. d.mu is held.
+// quietNow says whether the actor is quiet: it has agents, each admits orders and reports no work, and nothing holds
+// it. d.mu is held.
 func (d *Decider) quietNow(name string, is *issue) bool {
 	if len(is.agents) == 0 {
 		return false
 	}
-	for token, report := range is.agents {
-		if report.Busy || !report.Admits || is.owesOpen && !is.opened[token] {
+	for _, report := range is.agents {
+		if report.Busy || !report.Admits {
 			return false
 		}
 	}
 	return d.cfg.Hold(name) == ""
 }
 
-// consider arms the issue's quiet timer when the issue is awake and quiet and no timer runs, and stops it otherwise.
+// consider arms the actor's quiet timer when the actor is awake and quiet and no timer runs, and stops it otherwise.
 // d.mu is held.
 func (d *Decider) consider(name string, is *issue) {
 	if !d.booted || is.phase != awake || is.stalled || !d.quietNow(name, is) || d.life.Err() != nil {
@@ -542,13 +593,12 @@ func (d *Decider) consider(name string, is *issue) {
 	d.arm(name, is, &is.quiet, d.cfg.Period, func() { d.fire(name, is) })
 }
 
-// fire starts a transition of an issue that stayed quiet for the quiet period. d.mu is held.
+// fire starts a transition of an actor that stayed quiet for the quiet period. d.mu is held.
 func (d *Decider) fire(name string, is *issue) {
 	if is.phase != awake || !d.quietNow(name, is) {
 		return
 	}
-	is.phase, is.interrupted = closing, false
-	is.owesOpen, is.opened = false, map[claim.Token]bool{}
+	is.phase, is.interrupted, is.resumeOwed = closing, false, false
 	is.snapshot = d.agentsOf(is)
 	agents := is.snapshot
 	d.goRun(func() { d.transition(name, is, agents) })
@@ -581,185 +631,122 @@ func busy(status shimwire.LauncherAdmissionStatus) string {
 	return ""
 }
 
+// transition gives the runtime the order to suspend the actor, with the checks of each step, and takes what the
+// record holds after it.
 func (d *Decider) transition(name string, is *issue, agents []Agent) {
 	ctx, cancel := context.WithTimeout(d.life, transitionBound)
 	defer cancel()
 	id := d.cfg.NewID()
-	log := d.cfg.Log.With("issue", name, "transition", id)
-	if err := d.cfg.Sleeper.RecordIssueSleep(ctx, name, id); err != nil {
-		d.callOff(name, is, nil, false, fmt.Sprintf("the transition could not be recorded: %v", err))
+	suspend := make([]runtime.SuspendAgent, 0, len(agents))
+	for _, agent := range agents {
+		suspend = append(suspend, runtime.SuspendAgent{Token: agent.Token, Generation: agent.Generation, Connection: agent.Connection})
+	}
+	order := runtime.SleepOrder{
+		Transition: id,
+		Agents:     suspend,
+		Closed: func(_ runtime.SuspendAgent, status shimwire.LauncherAdmissionStatus) error {
+			if why := busy(status); why != "" {
+				return errors.New(why)
+			}
+			return d.stillQuiet(name, is)
+		},
+		Final: func(uid string, slots []runtime.SlotAnswer) (time.Time, error) {
+			return d.final(name, is, agents, uid, slots)
+		},
+		Armed: func(deadline time.Time) {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			is.phase, is.deadline = sleeping, deadline
+		},
+	}
+	sleep, err := d.cfg.Sleeper.SleepIssue(ctx, name, order)
+	log := d.cfg.Log.With("key", name, "transition", id)
+	switch {
+	case err == nil:
+		log.Info("quiet: the actor went to sleep", "uid", sleep.UID, "deadline", sleep.Deadline)
+	case errors.Is(err, runtime.ErrSleepRefused):
+		log.Info("quiet: the suspend is called off", "uid", sleep.UID, "why", err)
+	default:
+		log.Error("quiet: the suspend did not end; the runtime settles what its record holds", "uid", sleep.UID, "error", err)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.issues[name] != is {
 		return
 	}
-	order := func(agent Agent, op shimwire.AdmissionOp) (shimwire.LauncherAdmissionStatus, error) {
-		return d.cfg.Admit.AgentAdmission(ctx, agent.Token, agent.PodUID, agent.Generation, op)
+	d.apply(name, is, sleep, err != nil && sleep.Transition == "" && !sleep.Asleep)
+}
+
+// stillQuiet says why the transition is called off: a wake, a report of work or a change of the agents came since it
+// started (each sets interrupted), a hold stands, or the decision ends.
+func (d *Decider) stillQuiet(name string, is *issue) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	switch {
+	case is.interrupted:
+		return errors.New("a wake, a report of work or a change of the agents came during the transition")
+	case d.cfg.Hold(name) != "":
+		return errors.New("a hold came during the transition: " + d.cfg.Hold(name))
+	case d.life.Err() != nil:
+		return errors.New("the decision ends")
 	}
-	var closed []Agent
+	return nil
+}
+
+// final is the last check before the runtime records the suspend, over the answer of every configured slot of the
+// actor uid once its agents are released: each slot runs only an agent that the transition closed, on the generation
+// and connection that its report had, with its gate closed and released and nothing to do; every agent of the
+// transition runs in uid; nothing in stillQuiet calls the suspend off; and the earliest deadline leaves room for a
+// sleep. It answers that deadline.
+func (d *Decider) final(name string, is *issue, agents []Agent, uid string, slots []runtime.SlotAnswer) (time.Time, error) {
+	closed := map[claim.Token]Agent{}
 	for _, agent := range agents {
-		closed = append(closed, agent)
-		status, err := order(agent, shimwire.AdmissionOpClose)
-		if err != nil {
-			d.callOff(name, is, closed, true, fmt.Sprintf("%s did not close its admission: %v", agent.Token, err))
-			return
+		if agent.PodUID != uid {
+			return time.Time{}, fmt.Errorf("%s runs in %s, not in the actor %s that the runtime would suspend", agent.Token, agent.PodUID, uid)
 		}
-		if why := busy(status); why != "" {
-			d.callOff(name, is, closed, true, fmt.Sprintf("%s: %s", agent.Token, why))
-			return
-		}
-	}
-	for _, agent := range agents {
-		if _, err := order(agent, shimwire.AdmissionOpRelease); err != nil {
-			d.callOff(name, is, closed, true, fmt.Sprintf("%s did not release its roles and registration: %v", agent.Token, err))
-			return
-		}
+		closed[agent.Token] = agent
 	}
 	var deadline time.Time
-	for _, agent := range agents {
-		status, err := order(agent, shimwire.AdmissionOpStatus)
-		why := busy(status)
+	for _, slot := range slots {
+		agent, ok := closed[slot.Token]
 		switch {
-		case err != nil:
-			why = fmt.Sprintf("it did not answer the status: %v", err)
-		case why == "" && (!status.Closed || !status.Released):
-			why = fmt.Sprintf("its gate is not closed with its roles given back (closed %t, released %t)", status.Closed, status.Released)
+		case !ok && slot.Generation != 0:
+			return time.Time{}, fmt.Errorf("the launcher of %s runs generation %d, which the transition did not close", slot.Token, slot.Generation)
+		case !ok:
+			continue
+		case slot.Generation != agent.Generation || slot.Connection != agent.Connection:
+			return time.Time{}, fmt.Errorf("the launcher of %s runs generation %d on connection %d, not generation %d on connection %d that the transition closed",
+				slot.Token, slot.Generation, slot.Connection, agent.Generation, agent.Connection)
 		}
-		if why != "" {
-			d.callOff(name, is, closed, true, fmt.Sprintf("%s: %s", agent.Token, why))
-			return
+		delete(closed, slot.Token)
+		if why := busy(slot.Status); why != "" {
+			return time.Time{}, fmt.Errorf("%s: %s", slot.Token, why)
 		}
-		if at := status.EarliestDeadline; !at.IsZero() && (deadline.IsZero() || at.Before(deadline)) {
+		if !slot.Status.Closed || !slot.Status.Released {
+			return time.Time{}, fmt.Errorf("%s: its gate is not closed with its roles given back (closed %t, released %t)",
+				slot.Token, slot.Status.Closed, slot.Status.Released)
+		}
+		if at := slot.Status.EarliestDeadline; !at.IsZero() && (deadline.IsZero() || at.Before(deadline)) {
 			deadline = at
 		}
 	}
+	if len(closed) > 0 {
+		return time.Time{}, fmt.Errorf("%s is in no slot of the actor %s", slices.Sorted(maps.Keys(closed))[0], uid)
+	}
+	if err := d.stillQuiet(name, is); err != nil {
+		return time.Time{}, err
+	}
 	if !deadline.IsZero() {
 		if sleep := deadline.Sub(d.cfg.Now()) - DeadlineLead; sleep < DeadlineRoom {
-			d.callOff(name, is, closed, true, fmt.Sprintf("the earliest deadline %s is too close: the issue would sleep %s, less than %s",
-				deadline.UTC().Format(time.RFC3339), sleep.Round(time.Second), DeadlineRoom))
-			return
+			return time.Time{}, fmt.Errorf("the earliest deadline %s is too close: the actor would sleep %s, less than %s",
+				deadline.UTC().Format(time.RFC3339), sleep.Round(time.Second), DeadlineRoom)
 		}
 	}
-	err := d.cfg.Sleeper.SleepIssue(d.life, name, runtime.SleepOrder{Transition: id, Deadline: deadline, Proceed: d.proceed(name, is, agents)})
-	switch {
-	case errors.Is(err, runtime.ErrSleepRefused):
-		d.callOff(name, is, closed, true, fmt.Sprintf("the issue did not go to sleep: %v", err))
-		return
-	case err != nil:
-		log.Error("quiet: it is not known whether the issue went to sleep; it is woken, and counts as awake once the resume is confirmed", "error", err)
-		d.mu.Lock()
-		is.phase = waking
-		d.mu.Unlock()
-		d.resumeInside(name, is)
-		return
-	}
-	d.mu.Lock()
-	is.phase, is.deadline = asleep, deadline
-	woken := is.interrupted
-	if woken {
-		is.phase = waking
-	} else {
-		d.armDeadline(name, is)
-	}
-	d.mu.Unlock()
-	log.Info("quiet: the issue went to sleep", "deadline", deadline)
-	if woken {
-		log.Info("quiet: a wake or a sign of work came while the issue went to sleep; it is woken at once")
-		d.resumeInside(name, is)
-	}
+	return deadline, nil
 }
 
-// proceed is the last check before the runtime's suspend of the issue's pod or actor podUID: no wake, report of work
-// or change of the agents came since the transition started (each sets interrupted), no hold stands, no launcher runs
-// an agent that the reports have not brought (Fence), and the agents run in podUID. It puts the issue in
-// the phase sleeping, so a wake after it is applied after the suspend.
-func (d *Decider) proceed(name string, is *issue, agents []Agent) func(podUID string) error {
-	return func(podUID string) error {
-		var why string
-		if d.cfg.Fence != nil {
-			why = d.cfg.Fence(name, agents)
-		}
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		switch {
-		case why != "":
-		case is.interrupted:
-			why = "a wake, a report of work or a change of the agents came during the transition"
-		case d.cfg.Hold(name) != "":
-			why = "a hold came during the release: " + d.cfg.Hold(name)
-		case d.life.Err() != nil:
-			why = "the decision ends"
-		case slices.ContainsFunc(agents, func(agent Agent) bool { return agent.PodUID != podUID }):
-			why = fmt.Sprintf("the agents do not all run in %s, which the runtime would suspend", podUID)
-		}
-		if why != "" {
-			return errors.New(why)
-		}
-		is.phase = sleeping
-		return nil
-	}
-}
-
-// callOff ends a transition before its suspend: it records that the issue runs, and then each agent of the issue
-// owes an open, which also starts the programs beside it again. It tries once more after the quiet period.
-func (d *Decider) callOff(name string, is *issue, closed []Agent, recorded bool, why string) {
-	d.cfg.Log.Info("quiet: the suspend is called off", "issue", name, "why", why)
-	if recorded {
-		if err := d.cfg.Sleeper.MarkIssueAwake(d.life, name); err != nil {
-			d.cfg.Log.Warn("quiet: the record that the issue runs failed; the next boot ends the transition", "issue", name, "error", err)
-		}
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	is.phase, is.interrupted = awake, false
-	if len(closed) > 0 {
-		d.owe(is)
-		d.sendOpens(name, is)
-	}
-	if is.retried {
-		is.stalled = true
-	}
-	is.retried = true
-	d.consider(name, is)
-}
-
-// owe makes each agent of the issue owe an open. d.mu is held.
-func (d *Decider) owe(is *issue) {
-	is.owesOpen, is.opened = true, map[claim.Token]bool{}
-}
-
-// sendOpens sends an open to each agent of an awake issue that owes one and has none on its way. d.mu is held.
-func (d *Decider) sendOpens(name string, is *issue) {
-	if !is.owesOpen || is.phase != awake {
-		return
-	}
-	for token, report := range is.agents {
-		if !report.Admits || is.opened[token] || is.opening[token] {
-			continue
-		}
-		is.opening[token] = true
-		agent := report.Agent
-		d.goRun(func() { d.open(name, is, agent) })
-	}
-}
-
-// open opens the agent's admission. A failed open goes again at the agent's next report, and after a wait.
-func (d *Decider) open(name string, is *issue, agent Agent) {
-	ctx, cancel := context.WithTimeout(d.life, orderBound)
-	_, err := d.cfg.Admit.AgentAdmission(ctx, agent.Token, agent.PodUID, agent.Generation, shimwire.AdmissionOpOpen)
-	cancel()
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	delete(is.opening, agent.Token)
-	if err == nil {
-		is.opened[agent.Token] = true
-		d.consider(name, is)
-		return
-	}
-	d.cfg.Log.Info("quiet: the open of an agent's admission failed; it goes again", "issue", name, "agent", agent.Token, "in", retryWait, "error", err)
-	if d.issues[name] == is && is.phase == awake && is.later.stop == nil {
-		d.arm(name, is, &is.later, retryWait, func() { d.sendOpens(name, is) })
-	}
-}
-
-// armDeadline arms the wake of an issue that sleeps for its deadline, DeadlineLead before it. d.mu is held.
+// armDeadline arms the resume of an actor that sleeps for its deadline, DeadlineLead before it: at once when that
+// time has passed, as after a suspend that took long. d.mu is held.
 func (d *Decider) armDeadline(name string, is *issue) {
 	if is.deadline.IsZero() {
 		return
@@ -768,8 +755,7 @@ func (d *Decider) armDeadline(name string, is *issue) {
 		if is.phase != asleep {
 			return
 		}
-		is.phase = waking
-		d.cfg.Log.Info("quiet: the earliest deadline of the issue comes; it is woken", "issue", name, "deadline", is.deadline)
-		d.goRun(func() { d.resumeInside(name, is) })
+		d.cfg.Log.Info("quiet: the earliest deadline of the actor comes; it is resumed", "key", name, "uid", is.uid, "deadline", is.deadline)
+		d.settle(name, is, true)
 	})
 }

@@ -37,8 +37,12 @@ It carries:
   A launcher whose hello does not say `nestedFiles` gets neither the file nor the extension, so a pod of an older image starts as before.
   Claude Code and Codex roles read no Oh My Pi rule;
 
-- `@sjawhar/pi-dispatch`, packed from that commit's `plugins/pi-dispatch` with the `bun pm pack` step `release.yaml`'s `pi_dispatch_build` job runs, at the version the commit holds, unpacked at `/opt/legion/pi-dispatch`:
-  the `dispatch` command (`bin/dispatch`), which the image build runs, and the Dispatch skills.
+- `@sjawhar/pi-dispatch` in `/opt/legion/pi-dispatch`, including the `dispatch` command and the Dispatch skills.
+  The build packs `plugins/pi-dispatch` from the selected commit.
+  On a push it uses the version from the release plan.
+  On a manual run it uses the version from `release-resolve-version.sh --resolved`.
+  Without a version override the package keeps its source version.
+  The image check runs `dispatch --help` from both `/opt/legion/pi-envoy/bin` and `/opt/legion/pi-dispatch/bin`.
   No pod names it as an extension;
 
 - the pin of Claude Code (`@anthropic-ai/claude-code`) and nothing else of it:

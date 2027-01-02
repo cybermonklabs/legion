@@ -3,8 +3,11 @@ package actors
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // fakeOwners is an in-memory Owners that refuses what internal/store's actor owner records refuse
@@ -15,6 +18,9 @@ type fakeOwners struct {
 	project  string
 	issues   map[string]string // issue key -> tree: the issues of the project
 	rows     []*fakeRow
+	sleeps   map[string]Sleep // by actor UID: what each record holds of a transition
+	writes   []Sleep          // each RecordSleep, in order
+	answers  []Owner          // the record after each RecordActor, in order
 	revision int64
 
 	// closeAtBind closes each unbound record, as another writer would, when Bind comes for it.
@@ -29,7 +35,7 @@ type fakeRow struct {
 }
 
 func newFakeOwners(project string) *fakeOwners {
-	return &fakeOwners{project: project, issues: map[string]string{}, fail: map[string]error{}}
+	return &fakeOwners{project: project, issues: map[string]string{}, fail: map[string]error{}, sleeps: map[string]Sleep{}}
 }
 
 func (f *fakeOwners) addIssue(issue, tree string) {
@@ -62,6 +68,10 @@ func (f *fakeOwners) Reserve(ctx context.Context, owner Owner) (Owner, bool, err
 		return Owner{}, false, fmt.Errorf("fake owners: a record needs its atespace, name and key: %+v", owner)
 	case owner.UID != "":
 		return Owner{}, false, fmt.Errorf("fake owners: a new record holds no UID: %+v", owner)
+	case uuid.Validate(owner.RequestID) != nil:
+		return Owner{}, false, fmt.Errorf("fake owners: a new record holds the request ID of its create, a UUID, not %q", owner.RequestID)
+	case owner.Activation != "" || len(owner.Volumes) != 0:
+		return Owner{}, false, fmt.Errorf("fake owners: a new record holds no answer of Agent Substrate: %+v", owner)
 	case owner.DeleteReason != "":
 		return Owner{}, false, fmt.Errorf("fake owners: a new record is not intended deleted: %+v", owner)
 	case owner.Kind == OwnerController && owner.Key != f.project:
@@ -221,8 +231,45 @@ func (f *fakeOwners) MarkDeleted(ctx context.Context, uid string, reason DeleteR
 	case row.closed:
 		return row.Owner, nil
 	}
-	row.closed, row.Revision = true, f.next()
+	row.closed, row.Activation, row.Revision = true, "", f.next()
 	return row.Owner, nil
+}
+
+// RecordActor writes what a lifecycle answer said of the actor at the record's revision, as the daemon's store does.
+func (f *fakeOwners) RecordActor(ctx context.Context, uid string, revision int64, activation string, volumes []string) (Owner, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.fail["RecordActor"]; err != nil {
+		return Owner{}, err
+	}
+	row := f.byUID(uid)
+	switch {
+	case row == nil:
+		return Owner{}, ErrNoOwner
+	case row.closed:
+		return Owner{}, ErrOwnerClosed
+	case row.Revision != revision:
+		return Owner{}, fmt.Errorf("%w: it is at revision %d, not %d", ErrOwnerChanged, row.Revision, revision)
+	}
+	row.Activation, row.Volumes, row.Revision = activation, slices.Clone(volumes), f.next()
+	f.answers = append(f.answers, row.Owner)
+	return row.Owner, nil
+}
+
+// setVolumes puts volumes in the record of uid, as a record written before its actor's first resume holds none.
+func (f *fakeOwners) setVolumes(uid string, volumes []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if row := f.byUID(uid); row != nil {
+		row.Volumes, row.Revision = slices.Clone(volumes), f.next()
+	}
+}
+
+// recordedAnswers is the record after each RecordActor, in order.
+func (f *fakeOwners) recordedAnswers() []Owner {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]Owner(nil), f.answers...)
 }
 
 func (f *fakeOwners) CloseUnbound(ctx context.Context, atespace, name string) (Owner, error) {
@@ -239,6 +286,84 @@ func (f *fakeOwners) CloseUnbound(ctx context.Context, atespace, name string) (O
 	}
 	row.closed, row.Revision = true, f.next()
 	return row.Owner, nil
+}
+
+// RecordSleep writes the transition at the record's revision, as the daemon's store does.
+func (f *fakeOwners) RecordSleep(ctx context.Context, uid string, revision int64, sleep Sleep) (Owner, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.fail["RecordSleep"]; err != nil {
+		return Owner{}, err
+	}
+	row := f.byUID(uid)
+	switch {
+	case row == nil:
+		return Owner{}, ErrNoOwner
+	case row.closed:
+		return Owner{}, ErrOwnerClosed
+	case row.Revision != revision:
+		return Owner{}, fmt.Errorf("%w: it is at revision %d, not %d", ErrOwnerChanged, row.Revision, revision)
+	}
+	f.sleeps[uid] = sleep
+	f.writes = append(f.writes, sleep)
+	row.Revision = f.next()
+	return row.Owner, nil
+}
+
+// Sleeps reads each live record, of an issue or of the controller, not intended deleted, that is intended
+// suspended or holds a transition.
+func (f *fakeOwners) Sleeps(ctx context.Context) ([]OwnerSleep, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []OwnerSleep
+	for _, row := range f.rows {
+		sleep := f.sleeps[row.UID]
+		if row.closed || row.Deleting() || row.UID == "" || (!sleep.Suspended && sleep.Transition == "") {
+			continue
+		}
+		out = append(out, OwnerSleep{Owner: row.Owner, Sleep: sleep})
+	}
+	return out, nil
+}
+
+// sleepOf is what the record of uid holds of a transition.
+func (f *fakeOwners) sleepOf(uid string) Sleep {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sleeps[uid]
+}
+
+// written is each transition RecordSleep wrote, in order.
+func (f *fakeOwners) written() []Sleep {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]Sleep(nil), f.writes...)
+}
+
+// setSleep puts sleep in the record of uid, as an earlier daemon that stopped mid-transition left it.
+func (f *fakeOwners) setSleep(uid string, sleep Sleep) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sleeps[uid] = sleep
+	if row := f.byUID(uid); row != nil {
+		row.Revision = f.next()
+	}
+}
+
+// oweResume plays the write of a wake into the record of uid, as the daemon's OweActorResume does in the wake's
+// transaction: a live record that holds its actor suspended or in a transition owes a resume, at a new revision. It
+// says whether the record owes it.
+func (f *fakeOwners) oweResume(uid string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	row, sleep := f.byUID(uid), f.sleeps[uid]
+	if row == nil || row.closed || row.Deleting() || !sleep.Suspended && sleep.Transition == "" {
+		return false
+	}
+	sleep.ResumeOwed = true
+	f.sleeps[uid] = sleep
+	row.Revision = f.next()
+	return true
 }
 
 // record is the record of the name, live or closed, for a test that reads what a delete left.

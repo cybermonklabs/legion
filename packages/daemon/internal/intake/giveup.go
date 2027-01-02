@@ -101,12 +101,6 @@ func (w *issueWarnings) level(issue string, now time.Time) slog.Level {
 	return slog.LevelWarn
 }
 
-// kept says whether the handler asked to keep the message until the stream's retention ends (RetryLater.Keep).
-func kept(err error) bool {
-	var later *RetryLater
-	return errors.As(err, &later) && later.Keep
-}
-
 func giveUpDue(delivered uint64, firstFailed, now time.Time, spec ConsumerSpec) bool {
 	return delivered >= uint64(spec.GiveUpDeliveries) && now.Sub(firstFailed) >= spec.GiveUpAfter
 }
@@ -336,7 +330,7 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 		case failure.GivenUp():
 			givenUp = true
 			return nil
-		case !stopping && !kept(outcome.err) && giveUpDue(delivered, failure.FirstFailedAt, now, spec):
+		case !stopping && giveUpDue(delivered, failure.FirstFailedAt, now, spec):
 			reason = record.GiveUpBound
 		case retention:
 			reason = record.GiveUpRetention
