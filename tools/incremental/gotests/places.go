@@ -34,8 +34,16 @@ type places struct {
 	lost   string
 	seen   map[question]bool
 	asked  []any
-	// absent are the names at whose first look a process found nothing, and made those that it made there.
+	// absent are the names at whose first look a process found nothing, and made those of them that it made itself. fitted says where it asked which
+	// names fit a pattern.
 	absent, made map[string]bool
+	fitted       []fitted
+}
+
+// fitted are the names in the directory at that did fit a pattern when a process asked that.
+type fitted struct {
+	at, pattern string
+	names       []string
 }
 
 // ownProgram is another name for the program of a process.
@@ -141,7 +149,7 @@ func takes(all []flags.Ask, verb string) taken {
 	for _, one := range all {
 		name := one.Name
 		switch one.Verb {
-		case "getenv", "times", "numbers", "hides":
+		case "getenv", "times", "numbers", "hides", "fits":
 			continue
 		case "given":
 			if _, is := t.of[filepath.Base(name)]; is {
@@ -188,6 +196,8 @@ func (p *plugin) places(all []flags.Ask, b *binary, temp string) *places {
 			continue
 		case "link":
 			name, to = one.Linked()
+		case "fits":
+			name, _, _ = one.Fitted()
 		}
 		at := now[one.By]
 		whole := []string{name}
@@ -203,10 +213,18 @@ func (p *plugin) places(all []flags.Ask, b *binary, temp string) *places {
 			}
 		}
 		if is, _, _ := straight(whole[0], nil); one.Verb == "absent" || one.Verb == "made" {
-			// What the first look of a process found counts where its line is the only one of the name before this one.
-			if looks[is] == 1 && first[is] == (look{one.By, name}) {
+			// What the first look of a process found counts where its line is the only one of the name before this one. What it makes there from then
+			// on is its own doing, with all below it.
+			if one.Verb == "absent" && looks[is] == 1 && first[is] == (look{one.By, name}) {
 				s.absent[is] = true
-				s.made[is] = s.made[is] || one.Verb == "made"
+			}
+			s.made[is] = s.made[is] || one.Verb == "made" && s.absent[is]
+			continue
+		}
+		if one.Verb == "fits" {
+			_, pattern, names := one.Fitted()
+			for _, dir := range whole {
+				s.fitted = append(s.fitted, fitted{dir, pattern, names})
 			}
 			continue
 		}
@@ -272,7 +290,49 @@ func (s *places) questions(all []flags.Ask) []any {
 			s.place(one, name)
 		}
 	}
+	for _, one := range s.fitted {
+		s.fits(one)
+	}
 	return s.asked
+}
+
+// fits asks which names in a directory fit a pattern. The answer that the process got counts, but for the names that it had made there itself.
+func (s *places) fits(one fitted) {
+	at, _, _ := straight(one.at, s.links)
+	if s.own(at) || s.made[at] || s.below(at) || s.system("open", at, at) || s.leftOut(at) {
+		return
+	}
+	names := slices.DeleteFunc(slices.Clone(one.names), func(name string) bool { return s.made[filepath.Join(at, name)] })
+	q, says := own(kindFits, within(s.p.root, at)+"/"+one.pattern), saysFit(names)
+	// A process can ask it twice and get two answers.
+	if twice := (question{q.kind, q.of, q.name + "\x00" + says}); !s.seen[twice] {
+		s.seen[twice] = true
+		s.asked = append(s.asked, fact{q, says})
+	}
+}
+
+// fitNow says which names fit a pattern today. of is the directory with the pattern behind it, as filepath.Glob has them.
+func (p *plugin) fitNow(of string) any {
+	dir, pattern := filepath.Split(of)
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(p.root, dir)
+	}
+	f, err := os.Open(dir)
+	if err != nil {
+		return saysFit(nil)
+	}
+	defer f.Close()
+	// As there, an error is no answer, and what was read before it counts.
+	all, _ := f.Readdirnames(-1)
+	return saysFit(slices.DeleteFunc(all, func(name string) bool {
+		is, err := filepath.Match(pattern, name)
+		return err != nil || !is
+	}))
+}
+
+func saysFit(names []string) string {
+	slices.Sort(names)
+	return fmt.Sprintf("%d fit: %q", len(names), names)
 }
 
 func (s *places) ask(q question) {
@@ -354,7 +414,7 @@ func (s *places) place(one named, name string) {
 		s.standing(at)
 		of := within(s.p.root, at)
 		q := question{kind: "file", of: of}
-		if info, err := os.Stat(at); verb == "open" && err == nil && info.IsDir() {
+		if info, err := os.Stat(at); verb == "lists" && err == nil && info.IsDir() {
 			q.kind = "dir"
 		}
 		_, there := os.Lstat(at)
@@ -423,6 +483,8 @@ func (p *plugin) stands(kind, of string) any {
 		return p.goRoot()
 	case kind == kindSystem:
 		return saysNow(of)
+	case kind == kindFits:
+		return p.fitNow(of)
 	}
 	name := filepath.Join(p.root, of)
 	if kind == kindStands {

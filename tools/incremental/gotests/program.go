@@ -3,10 +3,12 @@ package main
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -65,7 +67,7 @@ func (p *plugin) analyse(ctx context.Context, of listed, hears func(source *anal
 			break
 		}
 	}
-	a.rests, a.complete = p.restsWith(ctx, a.source, a.settings)
+	a.rests, a.complete = p.restsWith(ctx, a.source, a.settings, began)
 	if why := changedSince(a.source, began); why != "" {
 		a.complete = why
 	}
@@ -94,15 +96,21 @@ func (p *plugin) settle(ctx context.Context, o *analysis.Options) (settings map[
 	return settings, nil
 }
 
-// restsWith gives what restsOn lists, with the answers that are known, and where no workspace was.
-func (p *plugin) restsWith(ctx context.Context, b *analysis.Binary, settings map[string]string) (rests []any, complete any) {
+// restsWith gives what restsOn lists, with the answers that are known, and where no workspace was. Everything that it lists was read after began.
+func (p *plugin) restsWith(ctx context.Context, b *analysis.Binary, settings map[string]string, began time.Time) (rests []any, complete any) {
 	all, complete := restsOn(p.root, b, settings)
 	for _, q := range all {
-		if q.kind != "own" {
-			rests = append(rests, q)
+		if q.kind == "own" {
+			rests = append(rests, fact{q, p.own(ctx, q).Answer})
 			continue
 		}
-		rests = append(rests, fact{q, p.own(ctx, q).Answer})
+		if q.kind == "file" && filepath.IsAbs(q.of) {
+			if answer, ok := foundSince(q.of, began); ok {
+				rests = append(rests, fact{q, answer})
+				continue
+			}
+		}
+		rests = append(rests, q)
 	}
 	if given := os.Getenv("GOWORK"); given == "" || given == "auto" {
 		for _, file := range without(p.root, settings["GOWORK"]) {
@@ -144,6 +152,39 @@ func changed(file string) (time.Time, error) {
 		return time.Time{}, errors.New("the file system does not say when a file changed")
 	}
 	return time.Unix(st.Ctim.Unix()), nil
+}
+
+// foundSince gives what stood at the name of a file all the time from began until now, in the words of the engine: what is there now, where it did not
+// change since, or nothing, where no name came or went in the directory. A project can have its workspace above itself. The engine cannot tell what the
+// go command found there once names came or went in two directories above it, one in the other, as in those of temporary files.
+func foundSince(file string, began time.Time) (answer any, ok bool) {
+	stood := func(name string) bool {
+		last, err := changed(name)
+		return err == nil && last.Before(began.Add(-tick))
+	}
+	info, err := os.Stat(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		for dir := filepath.Dir(file); ; dir = filepath.Dir(dir) {
+			if _, err := os.Stat(dir); err == nil || dir == filepath.Dir(dir) {
+				return false, stood(dir)
+			}
+		}
+	}
+	if err != nil || !stood(file) {
+		return nil, false
+	}
+	if info.IsDir() {
+		return "directory", true
+	}
+	text, err := os.ReadFile(file)
+	if err != nil || !info.Mode().IsRegular() || !stood(file) {
+		return nil, false
+	}
+	says := fmt.Sprintf("%x", sha256.Sum256(text))
+	if info.Mode()&0o100 != 0 {
+		says += " x"
+	}
+	return says, true
 }
 
 // changedSince says which file of the program's own packages is another one since a time or came since, and nothing where none is.

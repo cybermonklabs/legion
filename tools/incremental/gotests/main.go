@@ -419,8 +419,10 @@ const (
 	kindNumbers = "numbers"
 	kindWhere   = "where"
 	kindSystem  = "system"
-	kindGo      = "go stands"
-	kindSet     = "set for"
+	// Which names in a directory fit a pattern.
+	kindFits = "fits"
+	kindGo   = "go stands"
+	kindSet  = "set for"
 )
 
 // own answers a question of the plug-in's own that rests on the tree.
@@ -458,7 +460,7 @@ func (p *plugin) answer(ctx context.Context, questions []question) ([]any, error
 			answers[i] = p.limits()
 		case q.kind == "own" && q.of == kindSet:
 			answers[i] = p.setFor(q.name)
-		case q.kind == "own" && (q.of == kindStands || q.of == kindTimes || q.of == kindNumbers || q.of == kindWhere || q.of == kindSystem || q.of == kindGo):
+		case q.kind == "own" && (q.of == kindStands || q.of == kindTimes || q.of == kindNumbers || q.of == kindWhere || q.of == kindSystem || q.of == kindFits || q.of == kindGo):
 			answers[i] = p.stands(q.of, q.name)
 		case q.kind == "own" && q.of == kindMade:
 			if by, err := p.madeAnswer(ctx, q.name); err != nil {

@@ -44,6 +44,8 @@ go_test(
         "places_test.go",
         "plugin_test.go",
         "red_test.go",
+        "seen_test.go",
+        "shared_test.go",
         "untested_test.go",
         "workspace_test.go",
     ],

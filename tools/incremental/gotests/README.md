@@ -59,6 +59,8 @@ It runs again when one of these is another one than in its last run:
   `gotests` reads this out of the files that the compiler left, and looks for each part that it takes in the built program. A part that the program does not
   have in the same way counts as changed in each new program, and `gotests` names it with the reason. A variable that `-ldflags=-X` sets is such a part.
 - A file, directory or variable that it asked for. This holds from the start of the process to its end.
+  Of a directory only what it asked for counts: all names after `os.ReadDir`, those that fit the pattern after `filepath.Glob`, and none where it only made or looked for a name of its own there.
+  What it made where nothing was, and removed again, does not count. A name that another process had there counts for one that listed it, also where tests ran side by side: then the result is not kept.
 - A line number or the name of a function without a name, where the process was told of one, such as in a stack.
 
 Packages that have no tests are compiled together, as `go test` does it, and again when a file changes that one of them is made of.

@@ -35,7 +35,7 @@ func (p *plugin) runUntested(ctx context.Context, w work, r *ran) error {
 	if _, err := commandWith(ctx, []string{workspace(settings)}, p.root, "go", args...); err != nil {
 		return errors.New(notCompiled(err.Error()))
 	}
-	r.Asked, r.Complete = p.restsWith(ctx, source, settings)
+	r.Asked, r.Complete = p.restsWith(ctx, source, settings, began)
 	r.Asked = append(r.Asked, fact{own(kindMembers, r.Unit), membersOf(w)})
 	if why := changedSince(source, began); why != "" {
 		r.Complete = why

@@ -26,7 +26,7 @@ import (
 var toldGo []byte
 
 // asksGo goes into each of these packages, sameGo into os and syscall, and the others into one alone: standsGo into syscall, hiddenGo into
-// os, logGo into internal/testlog and outGo into testing.
+// os, logGo into internal/testlog, fitsGo into path/filepath and outGo into testing.
 const (
 	asksGo = `
 import _ "unsafe" // for go:linkname
@@ -106,6 +106,40 @@ func legionLook(kind, name string) uintptr
 //go:linkname legionGot runtime.legionGot
 func legionGot(first uintptr, name string, absent, made bool)
 
+//go:linkname legionMade runtime.legionMade
+func legionMade(name string) bool
+
+//go:linkname legionUnder runtime.legionUnder
+func legionUnder(name string) bool
+
+// legionGone says whether nothing stands at a name. It asks the system itself, as this is no question of the program's.
+func legionGone(name string) bool {
+	var it Stat_t
+	return name != "" && name[0] == '/' && legionOwnDir() != "" && fstatat(_AT_FDCWD, name, &it, _AT_SYMLINK_NOFOLLOW) == ENOENT
+}
+
+// legionFinds is legionFrom for a call that does not say itself whether something stood at the name. It gives whether nothing did at the first look.
+func legionFinds(kind string, dirfd int, name string) (gone bool) {
+	if name == "" || name[0] != '/' {
+		legionFrom(kind, dirfd, name)
+		return false
+	}
+	if first := legionLook(kind, name); first != 0 {
+		gone = legionGone(name)
+		legionGot(first, name, gone, false)
+	}
+	return gone
+}
+
+// legionLists says that the program reads the names in a directory that is open. Where filepath.Glob does that for it, legionFits says what it asked.
+//
+//go:linkname legionLists
+func legionLists(fd int) {
+	if legionOwnDir() != "" && !legionUnder("path/filepath.glob") {
+		legionHears("I", legionPath(fd))
+	}
+}
+
 // legionNowhere is a name that fits into no line, for where nobody can say what a process asks for. A line's end in a name stands as this byte
 // in the file, and a name that holds the byte itself is written as one that fits into no line (legionSay).
 const legionNowhere = "\xff"
@@ -122,21 +156,29 @@ func legionWhere() string {
 // legionFrom is legionHears for a call that looks for a name from a directory that is open.
 func legionFrom(kind string, dirfd int, name string) {
 	if name != "" && name[0] != '/' && dirfd != _AT_FDCWD {
-		link, digits := []byte("/proc/self/fd/"), 1
-		for dirfd/digits > 9 {
-			digits *= 10
-		}
-		for ; digits > 0; digits /= 10 {
-			link = append(link, byte('0'+dirfd/digits%10))
-		}
-		var dir [PathMax]byte
-		if n, err := readlinkat(_AT_FDCWD, string(link), dir[:]); err == nil && n > 0 && dir[0] == '/' {
-			name = string(dir[:n]) + "/" + name
+		if dir := legionPath(dirfd); dir == legionNowhere {
+			name = dir
 		} else {
-			name = legionNowhere
+			name = dir + "/" + name
 		}
 	}
 	legionHears(kind, name)
+}
+
+// legionPath is the name of a directory that is open.
+func legionPath(fd int) string {
+	link, digits := []byte("/proc/self/fd/"), 1
+	for fd/digits > 9 {
+		digits *= 10
+	}
+	for ; digits > 0; digits /= 10 {
+		link = append(link, byte('0'+fd/digits%10))
+	}
+	var dir [PathMax]byte
+	if n, err := readlinkat(_AT_FDCWD, string(link), dir[:]); err == nil && n > 0 && dir[0] == '/' {
+		return string(dir[:n])
+	}
+	return legionNowhere
 }
 `
 	sameGo = `
@@ -146,6 +188,28 @@ func legionSame() bool
 	hiddenGo = `
 //go:linkname legionHidden runtime.legionHidden
 func legionHidden(pkg string) bool
+
+//go:linkname legionLists syscall.legionLists
+func legionLists(fd int)
+
+// legionHolds hears that the program takes the number of an open file. With the one of a directory it can read the names there by calls that nobody
+// hears.
+func legionHolds(f *File) {
+	var it syscall.Stat_t
+	if f != nil && syscall.Fstat(f.pfd.Sysfd, &it) == nil && it.Mode&syscall.S_IFMT == syscall.S_IFDIR {
+		legionLists(f.pfd.Sysfd)
+	}
+}
+`
+	// What filepath.Glob asks of a directory is only which names there fit the pattern. Names that come or go beside them are nothing to it.
+	fitsGo = `
+func legionFits(dir, pattern string, found []string) {
+	text := append(append([]byte(dir), 1), pattern...)
+	for _, name := range found {
+		text = append(append(text, 1), Base(name)...)
+	}
+	legionHears("Q", string(text))
+}
 `
 	// Package testing prints in which line a test says something, which counts for nothing where only people read it. But a TestMain can put
 	// something else in the place of the output before it runs the tests, and read there what they print.
@@ -232,12 +296,13 @@ type Said struct {
 // Ask is what a process asked of the file system or of its variables. By is the number of the process, and 0 is the first one. The verb is one
 // of those in the test log of package testing, or one more:
 //   - getenv is for a variable, stat for a file or directory that it looked at or changed, readlink for a link that it only read, and open for
-//     a file or directory that it opened.
+//     a file or directory that it opened. lists is for a directory in which it read the names, and fits for one of which it only asked which names
+//     there fit a pattern. Fitted takes that apart.
 //   - chdir is for a directory that it went to, and begins for the one in which a child began.
 //   - hides is for a program that it started without the variable that says where to write, so that nobody hears that one even if it could
 //     say what it uses.
 //   - link is for a link that it made. Linked takes the name apart.
-//   - absent is for a name at whose first look it found nothing, and made for one that it made at its first look, where nothing was.
+//   - absent is for a name at whose first look it found nothing, and made for one that it made where nothing was.
 //   - times is for a file whose time it asked for, and numbers for one of which it asked for all numbers. The name is the one by which package os
 //     knows the file, of which only the last part says anything, or AnyFile.
 //   - given is for a name that it gave itself to a file that was open.
@@ -252,13 +317,19 @@ func (a Ask) Linked() (name, to string) {
 	return name, to
 }
 
+// Fitted gives the directory, the pattern, and the names there that did fit it when the process asked.
+func (a Ask) Fitted() (dir, pattern string, names []string) {
+	parts := strings.Split(a.Name, between)
+	return parts[0], parts[1], parts[2:]
+}
+
 // between stands between the two names of a link. A name that holds it counts as one that fits into no line.
 const between = "\x01"
 
 // AnyFile goes with the verb numbers where nobody knows of which file they are. No file has this name, as it ends with a slash.
 const AnyFile = "any file/"
 
-var verbs = map[byte]string{'S': "stat", 'R': "readlink", 'O': "open", 'C': "chdir", 'D': "begins", 'H': "hides", 'M': "link", 'A': "absent", 'G': "made"}
+var verbs = map[byte]string{'S': "stat", 'R': "readlink", 'O': "open", 'C': "chdir", 'D': "begins", 'H': "hides", 'M': "link", 'A': "absent", 'G': "made", 'I': "lists", 'Q': "fits"}
 
 // hook is a statement for one function of a package of Go's own, made of the names of its receiver, its parameters and its results.
 type hook struct {
@@ -308,8 +379,10 @@ var allHooks = []hook{
 		return fmt.Sprintf("legionText(%s[:%s]); ", names[0], size.Name), nil
 	}},
 	{"syscall", "", "Getenv", false, hearsFirst("E", 1)},
-	{"syscall", "", "Open", false, with(`if first := legionLook("O", %[1]s); first != 0 { defer func() { legionGot(first, %[1]s, %[5]s == ENOENT, %[5]s == nil && %[2]s&(O_CREAT|O_EXCL) == O_CREAT|O_EXCL) }() }; `, params(3), results(2))},
-	{"syscall", "", "Openat", false, with(`if len(%[2]s) > 0 && %[2]s[0] == '/' { if first := legionLook("O", %[2]s); first != 0 { defer func() { legionGot(first, %[2]s, %[6]s == ENOENT, %[6]s == nil && %[3]s&(O_CREAT|O_EXCL) == O_CREAT|O_EXCL) }() } } else { legionFrom("O", %[1]s, %[2]s) }; `, params(4), results(2))},
+	// Who opens a directory by itself can read the names there by calls that nobody hears.
+	{"syscall", "", "Open", false, with(`{ first, gone := legionLook("O", %[1]s), %[2]s&O_CREAT != 0 && legionGone(%[1]s); itself := %[2]s&(O_WRONLY|O_RDWR|O_CREAT) == 0 && legionSame(); defer func() { legionGot(first, %[1]s, %[5]s == ENOENT, %[5]s == nil && gone); if itself && %[5]s == nil { legionHears("I", %[1]s) } }() }; `, params(3), results(2))},
+	{"syscall", "", "Openat", false, with(`if %[3]s&(O_WRONLY|O_RDWR|O_CREAT) == 0 && legionSame() { defer func() { if %[6]s == nil { legionFrom("I", %[1]s, %[2]s) } }() }; if len(%[2]s) > 0 && %[2]s[0] == '/' { first, gone := legionLook("O", %[2]s), %[3]s&O_CREAT != 0 && legionGone(%[2]s); defer func() { legionGot(first, %[2]s, %[6]s == ENOENT, %[6]s == nil && gone) }() } else { legionFrom("O", %[1]s, %[2]s) }; `, params(4), results(2))},
+	{"syscall", "", "Getdents", false, with("legionLists(%[1]s); ", params(2))},
 	// These give all numbers of a file. Package os takes them too, and says apart who takes them from there.
 	{"syscall", "", "Stat", false, with(`if first := legionLook("S", %[1]s); first != 0 { defer func() { legionGot(first, %[1]s, %[3]s == ENOENT, false) }() }; if legionSame() { legionHears("U", %[1]s) }; `, params(2), results(1))},
 	{"syscall", "", "Lstat", false, with(`if first := legionLook("S", %[1]s); first != 0 { defer func() { legionGot(first, %[1]s, %[3]s == ENOENT, false) }() }; if legionSame() { legionHears("U", %[1]s) }; `, params(2), results(1))},
@@ -319,17 +392,19 @@ var allHooks = []hook{
 	// What these do depends on what is there, and a program can see whether they could. Access, Chmod, Chown, Lchown, Mkdir, Mknod and Rename
 	// call one of those that take a directory.
 	{"syscall", "", "Faccessat", false, hearsFrom("S", 4)},
-	{"syscall", "", "Mkdirat", false, with(`if len(%[2]s) > 0 && %[2]s[0] == '/' { if first := legionLook("S", %[2]s); first != 0 { defer func() { legionGot(first, %[2]s, %[4]s == ENOENT, %[4]s == nil) }() } } else { legionFrom("S", %[1]s, %[2]s) }; `, params(3), results(1))},
+	{"syscall", "", "Mkdirat", false, with(`if len(%[2]s) > 0 && %[2]s[0] == '/' { first := legionLook("S", %[2]s); defer func() { legionGot(first, %[2]s, %[4]s == ENOENT, %[4]s == nil) }() } else { legionFrom("S", %[1]s, %[2]s) }; `, params(3), results(1))},
 	{"syscall", "", "Fchmodat", false, hearsFrom("S", 4)},
 	{"syscall", "", "Truncate", false, hearsFirst("S", 2)},
 	{"syscall", "", "Utime", false, hearsFirst("S", 2)},
 	{"syscall", "", "Utimes", false, hearsFirst("S", 2)},
 	{"syscall", "", "UtimesNano", false, hearsFirst("S", 2)},
 	{"syscall", "", "Futimesat", false, hearsFrom("S", 3)},
-	{"syscall", "", "Unlink", false, hearsFirst("S", 1)},
-	{"syscall", "", "Unlinkat", false, hearsFrom("S", 2)},
-	{"syscall", "", "Rmdir", false, hearsFirst("O", 1)},
-	{"syscall", "", "Renameat", false, with(`legionFrom("S", %[1]s, %[2]s); legionFrom("O", %[3]s, %[4]s); `, params(4))},
+	{"syscall", "", "Unlink", false, with(`legionFinds("S", _AT_FDCWD, %[1]s); `, params(1))},
+	{"syscall", "", "Unlinkat", false, with(`legionFinds("S", %[1]s, %[2]s); `, params(2))},
+	// These two work on a directory only where no name is in it.
+	{"syscall", "", "Rmdir", false, with(`if !legionFinds("S", _AT_FDCWD, %[1]s) { legionHears("I", %[1]s) }; `, params(1))},
+	// What stands below a new name is the process's own doing only where that holds of the old one.
+	{"syscall", "", "Renameat", false, with(`legionFrom("S", %[1]s, %[2]s); { own, gone := legionMade(%[2]s), legionGone(%[4]s); if !legionFinds("S", %[3]s, %[4]s) && !gone { legionFrom("I", %[3]s, %[4]s) }; defer func() { legionGot(0, %[4]s, false, %[5]s == nil && gone && own) }() }; `, params(4), results(1))},
 	{"syscall", "", "Getxattr", false, hearsFirst("S", 3)},
 	{"syscall", "", "Listxattr", false, hearsFirst("S", 2)},
 	{"syscall", "", "Setxattr", false, hearsFirst("S", 4)},
@@ -338,12 +413,12 @@ var allHooks = []hook{
 	// After these a name means another file.
 	{"syscall", "", "Chroot", false, with(`legionHears("O", legionNowhere); `)},
 	{"syscall", "", "Mount", false, with(`legionHears("O", legionNowhere); `)},
-	{"syscall", "", "Link", false, with(`legionHears("O", %[1]s); legionHears("S", %[2]s); `, params(2))},
-	{"syscall", "", "Symlink", false, with(`legionHears("M", %[1]s+"`+`\x01`+`"+%[2]s); `, params(2))},
-	{"syscall", "", "Mknodat", false, hearsFrom("S", 4)},
+	{"syscall", "", "Link", false, with(`legionHears("O", %[1]s); legionFinds("S", _AT_FDCWD, %[2]s); `, params(2))},
+	{"syscall", "", "Symlink", false, with(`legionFinds("S", _AT_FDCWD, %[2]s); legionHears("M", %[1]s+"`+`\x01`+`"+%[2]s); `, params(2))},
+	{"syscall", "", "Mknodat", false, with(`legionFinds("S", %[1]s, %[2]s); `, params(4))},
 	{"syscall", "", "Fchownat", false, hearsFrom("S", 5)},
-	{"syscall", "", "Connect", false, with("if at, ok := %[2]s.(*SockaddrUnix); ok { legionHears(\"S\", at.Name) }; ", params(2))},
-	{"syscall", "", "Bind", false, with("if at, ok := %[2]s.(*SockaddrUnix); ok { legionHears(\"S\", at.Name) }; ", params(2))},
+	{"syscall", "", "Connect", false, with("if at, ok := %[2]s.(*SockaddrUnix); ok { legionFinds(\"S\", _AT_FDCWD, at.Name) }; ", params(2))},
+	{"syscall", "", "Bind", false, with("if at, ok := %[2]s.(*SockaddrUnix); ok { legionFinds(\"S\", _AT_FDCWD, at.Name) }; ", params(2))},
 	{"syscall", "", "Chdir", false, with(`defer func() { if %[2]s == nil { legionHears("C", %[1]s) } else { legionHears("S", %[1]s) } }(); `, params(1), results(1))},
 	{"syscall", "", "Fchdir", false, with(`defer func() { if %[2]s == nil { legionHears("C", legionWhere()) } }(); `, params(1), results(1))},
 	{"syscall", "", "forkExec", false, with("%[3]s = legionStarts(%[1]s, %[3]s); ", params(3))},
@@ -353,6 +428,8 @@ var allHooks = []hook{
 	{"os", "fileStat", "ModTime", false, with(`legionHears("T", %[1]s.name); `, receiver)},
 	{"os", "fileStat", "Sys", false, with(`legionHears("U", %[1]s.name); `, receiver)},
 	{"os", "", "SameFile", false, with(`if legionSame() { for _, one := range [...]FileInfo{%[1]s, %[2]s} { if one, ok := one.(*fileStat); ok { legionHears("U", one.name) } } }; `, params(2))},
+	{"os", "File", "Fd", false, with("legionHolds(%[1]s); ", receiver)},
+	{"os", "File", "SyscallConn", false, with("legionHolds(%[1]s); ", receiver)},
 	// The program itself chooses this name for a file that it opened before, by another name or by none.
 	{"os", "", "NewFile", false, with(`if %[1]s > 2 { legionHears("W", "/"+%[2]s) }; `, params(2))},
 	// Package protobuf reads a part of its own program at the start, and by that puts more or fewer spaces into its texts, so that nobody relies on
@@ -369,11 +446,13 @@ var allHooks = []hook{
 	{"os", "Root", "Chown", false, with("%[1]s.logStat(%[2]s); ", receiver, params(3))},
 	{"os", "Root", "Lchown", false, with("%[1]s.logStat(%[2]s); ", receiver, params(3))},
 	{"os", "Root", "Chtimes", false, with("%[1]s.logStat(%[2]s); ", receiver, params(3))},
-	{"os", "Root", "Remove", false, with("%[1]s.logOpen(%[2]s); ", receiver, params(1))},
-	{"os", "Root", "RemoveAll", false, with("%[1]s.logOpen(%[2]s); ", receiver, params(1))},
-	{"os", "Root", "Rename", false, with("%[1]s.logStat(%[2]s); %[1]s.logOpen(%[3]s); ", receiver, params(2))},
+	// These work on a directory only where no name is in it, or remove what is there.
+	{"os", "Root", "Remove", false, with(`%[1]s.logOpen(%[2]s); legionHears("I", joinPath(%[1]s.Name(), %[2]s)); `, receiver, params(1))},
+	{"os", "Root", "RemoveAll", false, with(`%[1]s.logOpen(%[2]s); legionHears("I", joinPath(%[1]s.Name(), %[2]s)); `, receiver, params(1))},
+	{"os", "Root", "Rename", false, with(`%[1]s.logStat(%[2]s); %[1]s.logOpen(%[3]s); legionHears("I", joinPath(%[1]s.Name(), %[3]s)); `, receiver, params(2))},
 	{"os", "Root", "Link", false, with("%[1]s.logOpen(%[2]s); %[1]s.logStat(%[3]s); ", receiver, params(2))},
 	{"os", "Root", "Symlink", false, with(`legionHears("M", %[2]s+"`+`\x01`+`"+joinPath(%[1]s.Name(), %[3]s)); `, receiver, params(2))},
+	{"path/filepath", "", "glob", false, with(`defer func(before int) { legionFits(%[1]s, %[2]s, %[4]s[min(before, len(%[4]s)):]) }(len(%[3]s)); `, params(3), results(2))},
 	{"testing", "M", "Run", false, with("legionRuns(); ")},
 	{"internal/testlog", "", "Logger", false, func(*ast.FuncDecl) (string, error) { return "if true { return legionLog{} }; ", nil }},
 }
@@ -444,11 +523,12 @@ func hears(out string, b *analysis.Binary) (made map[string]string, root string,
 		"syscall":          []byte(generated + "package syscall\n" + asksGo + standsGo),
 		"internal/testlog": []byte(generated + "package testlog\n" + asksGo + logGo),
 		"os":               []byte(generated + "package os\n" + asksGo + sameGo + hiddenGo),
+		"path/filepath":    []byte(generated + "package filepath\n" + asksGo + fitsGo),
 		"testing":          []byte(generated + "package testing\n\nimport (\"os\"; \"syscall\")\n" + asksGo + outGo),
 	} {
 		at := slices.IndexFunc(b.Packages, func(p *analysis.Package) bool { return p.Std && p.Path == path })
-		if at < 0 && b.Program && path == "testing" {
-			continue // What it says is about the output of tests, and a plain program has none.
+		if at < 0 && (b.Program && path == "testing" || path == "path/filepath") {
+			continue // What the first says is about the output of tests, and a plain program has none. Many a program does without the second.
 		}
 		if at < 0 {
 			return nil, "", fmt.Errorf("the go command lists no %s among the program's packages", path)
@@ -681,7 +761,7 @@ func hear(dir string) (*heard, error) {
 			h.lost = h.anything
 		case kind == 'P':
 			h.started = rest
-		case kind == 'X' || !utf8.ValidString(rest) || kind == 'M' && strings.Count(rest, between) != 1:
+		case kind == 'X' || !utf8.ValidString(rest) || kind == 'M' && strings.Count(rest, between) != 1 || kind == 'Q' && !strings.Contains(rest, between):
 			// What the engine is asked goes by a text that holds only such names. X is a name that held the byte for a line's end.
 			h.lost = fmt.Sprintf("it asked for a name that does not fit into a line: %q", rest)
 		case kind == 'F':
@@ -719,8 +799,11 @@ func hear(dir string) (*heard, error) {
 				one := Ask{verb, rest[:colon], n}
 				stands[n] = stands[n] || kind == 'D' || kind == 'C' && filepath.IsAbs(one.Name)
 				name := one.Name
-				if kind == 'M' {
+				switch kind {
+				case 'M':
 					name, _ = one.Linked()
+				case 'Q':
+					name, _, _ = one.Fitted()
 				}
 				if !filepath.IsAbs(name) && !stands[n] {
 					h.lost = fmt.Sprintf("its child asked for %q, and nobody knows in which directory", name)

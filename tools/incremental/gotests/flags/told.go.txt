@@ -20,10 +20,10 @@ import (
 // the place of the function's first code, O for a file or directory that was opened, S for one that was only looked at or changed, D for the
 // directory in which the process began, C for one that it went to, H for a program that it started in silence, M for a link that it made, with
 // where that leads, E for a variable, P for a program that it started, T for a file whose time it asked for, U for one of which it asked for all
-// numbers, W for a name that it gave to a file that was open, A for a name at whose first look it found nothing, and G for one that it made at its
-// first look, where nothing was. Behind B, O, S, D,
-// C, H and M stands the number of the process, because a process and its children can share the file, and a name can mean another file in
-// each. A question mark is a place that nobody here could read. A line's end in a name stands as the byte 0xFF, which no text of UTF-8 has, and X
+// numbers, W for a name that it gave to a file that was open, A for a name at whose first look it found nothing, G for one that it made where nothing
+// was, I for a directory in which it read the names, and Q for one of which it only asked which names there fit a pattern, with those that did. Behind
+// B, O, S, D, C, H, M, A, G, I and Q stands the number of the process, because a process and its children can share the file, and a name can mean
+// another file in each. A question mark is a place that nobody here could read. A line's end in a name stands as the byte 0xFF, which no text of UTF-8 has, and X
 // for a name that holds that byte itself. F says that there is no file for what this process ran.
 
 // The file has holes, and takes up only what is written.
@@ -193,7 +193,7 @@ func legionHeard(kind, name string, marks bool) (first uintptr) {
 	}
 	of := legionPid
 	switch kind {
-	case "O", "S", "R", "D", "C", "H", "M":
+	case "O", "S", "R", "D", "C", "H", "M", "I", "Q":
 	default:
 		of = -1
 	}
@@ -201,7 +201,7 @@ func legionHeard(kind, name string, marks bool) (first uintptr) {
 		first = legionFirst(kind, name)
 	}
 	// A name that does not begin at the root means another file once the process has gone to another directory.
-	if (of < 0 || name[0] == '/' && (kind == "O" || kind == "S" || kind == "R")) && legionKnown(legionKey(kind[0], name, 0), true) {
+	if (of < 0 || name[0] == '/' && (kind == "O" || kind == "S" || kind == "R" || kind == "I" || kind == "Q")) && legionKnown(legionKey(kind[0], name, 0), true) {
 		return
 	}
 	legionSay(kind, name, of)
@@ -294,19 +294,27 @@ func legionFirst(kind, name string) uintptr {
 	return 0
 }
 
-// legionGot hears what the first look at a name found: nothing, or nothing until the process made it there. It says so only where no other look
-// came since, and after it none can.
+// legionGot hears what a look at a name found: nothing, or nothing until the process made it there. That nothing was there counts only of the first
+// look, which has a number, and where no other look came since. After it none can.
 //
 //go:linkname legionGot
 func legionGot(first uintptr, name string, absent, made bool) {
-	if first == 0 || !legionClaim(legionKey('!', name, 0)) {
+	if legionAt == 0 || name == "" || name[0] != '/' {
 		return
 	}
-	if made {
-		legionSay("G", name, legionPid)
-	} else if absent {
+	if first != 0 && legionClaim(legionKey('!', name, 0)) && (absent || made) {
 		legionSay("A", name, legionPid)
 	}
+	if made && legionClaim(legionKey('G', name, 0)) {
+		legionSay("G", name, legionPid)
+	}
+}
+
+// legionMade says whether the process made what stands at a name, where nothing was.
+//
+//go:linkname legionMade
+func legionMade(name string) bool {
+	return legionAt != 0 && name != "" && legionKnown(legionKey('G', name, 0), false)
 }
 
 // legionClaim keeps a key in the table, and says whether this call kept it. Where the key was there before, or there is no room, it did not.
@@ -366,6 +374,20 @@ func legionBy(names ...string) bool {
 	name := funcname(findfunc(at[0] - 1))
 	for _, one := range names {
 		if len(name) > len(one) && name[:len(one)] == one {
+			return true
+		}
+	}
+	return false
+}
+
+// legionUnder says whether what asks here was called for this function, from however far.
+//
+//go:linkname legionUnder
+//go:noinline
+func legionUnder(name string) bool {
+	var all [16]uintptr
+	for _, pc := range all[:callers(2, all[:])] {
+		if funcname(findfunc(pc-1)) == name {
 			return true
 		}
 	}

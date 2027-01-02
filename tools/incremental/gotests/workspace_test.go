@@ -63,6 +63,43 @@ func TestAProgramIsKeptWhereNoWorkspaceIs(t *testing.T) {
 	h.expect("no edit, once more")
 }
 
+// TestAProgramIsKeptWhereItsWorkspaceStays has a project two directories below its workspace, as a repository has several. While the program is built,
+// something comes and goes in the directory above that of the workspace, and in the one above that, as where both hold temporary files. The engine
+// cannot tell then whether another workspace was there for a while, and the plug-in says what it read.
+func TestAProgramIsKeptWhereItsWorkspaceStays(t *testing.T) {
+	h := below(t)
+	standIn(t, h, ": >../../something && rm ../../something && : >../../../something && rm ../../../something", ":")
+	h.expect("nothing was there", "program m", "m TestCalm", "m TestOther")
+	h.expect("no edit")
+	h.write("../../go.work", "go 1.26\n\n// Another one.\nuse ./packages/m\n")
+	if ran := h.run(); !slices.Contains(ran, "program m") {
+		t.Errorf("the workspace is another one, and these ran: %q", ran)
+	}
+	h.expect("no edit, once more")
+}
+
+// TestAWorkspaceThatChangedMeanwhileCounts is the same with a workspace that changes while the program is built.
+func TestAWorkspaceThatChangedMeanwhileCounts(t *testing.T) {
+	h := below(t)
+	standIn(t, h, "echo '// Another one.' >>../go.work", ":")
+	h.expect("nothing was there", "program m", "m TestCalm", "m TestOther")
+	if ran := h.run(); !slices.Contains(ran, "program m") {
+		t.Errorf("the workspace changed while the program was built, and then these ran: %q", ran)
+	}
+	h.expect("no edit")
+}
+
+// below has the project two directories below its workspace.
+func below(t *testing.T) *host {
+	h := newHost(t, nil)
+	h.root = filepath.Join(h.root, "all", "repository", "packages", "m")
+	for name, text := range calm {
+		h.write(name, text)
+	}
+	h.write("../../go.work", "go 1.26\n\nuse ./packages/m\n")
+	return h
+}
+
 // TestAWorkspaceThatCameAndWentWasNotUsed lets a workspace come after the go command looked for one, and go before the packages are listed again. It names a
 // directory that is not there, so each go command that finds it fails.
 func TestAWorkspaceThatCameAndWentWasNotUsed(t *testing.T) {
