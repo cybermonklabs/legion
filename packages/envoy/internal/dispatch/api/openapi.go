@@ -79,7 +79,8 @@ type OpenAPIFile struct {
 // every list it writes is the table's own order. These three are rendered in one call because the
 // emitter's own tables serve them all, and a row of them is stale only when no document reads it.
 // It states the rows alone, and reads from composed, everything that the server serves, what the
-// modules' operations decide for a row (StampRoutes).
+// modules' operations decide for a row (StampRoutes) and which members of a schema that both parts
+// state an operation leaves out at a past time.
 func RenderOpenAPI(composed []core.Route) ([]OpenAPIFile, error) {
 	documents, err := openAPIDocuments(composed)
 	if err != nil {
@@ -128,8 +129,9 @@ type openAPIEmitter struct {
 	failures      []string
 }
 
-func newOpenAPIEmitter(version core.ApiVersion, routes []core.ApiRoute) (*openAPIEmitter, []reflect.Type) {
-	bodies, bothDirections := openAPIRequestBodyTypes(routes)
+func newOpenAPIEmitter(version core.ApiVersion, routes, operations []core.ApiRoute) (*openAPIEmitter, []reflect.Type) {
+	stated := slices.Concat(routes, operations)
+	bodies, bothDirections := openAPIRequestBodyTypes(stated)
 	emitter := &openAPIEmitter{
 		version:       version,
 		reflector:     openapi31.NewReflector(),
@@ -137,7 +139,7 @@ func newOpenAPIEmitter(version core.ApiVersion, routes []core.ApiRoute) (*openAP
 		rawFragments:  map[rawFieldKeyOf]map[string]any{},
 		rawFieldsSeen: map[rawFieldKeyOf]bool{},
 		requestBodies: bodies,
-		leftOutAtACut: membersLeftOutAtACut(routes),
+		leftOutAtACut: membersLeftOutAtACut(stated),
 		schemas:       map[reflect.Type]map[string]any{},
 		declared:      map[string]bool{},
 		declaredAs:    map[reflect.Type]string{},
@@ -388,6 +390,12 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		}
 		return nil
 	}
+	parent := openAPIStructOf(p.ParentSchema.ReflectType)
+	answered := !e.requestBodies[parent]
+	optional := answered && (routing.MembersOfPointers(parent)[p.Name] || e.leftOutAtACut[routing.SchemaMember{Owner: parent, Name: p.Name}])
+	if optional {
+		p.ParentSchema.Required = slices.DeleteFunc(p.ParentSchema.Required, func(name string) bool { return name == p.Name })
+	}
 	if named, key := e.rawFieldKey(p); named {
 		e.rawFieldsSeen[key] = true
 		if p.Field.Type != reflect.TypeOf(json.RawMessage{}) {
@@ -414,10 +422,7 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		return err
 	}
 	if !openAPIOmitsEmpty(p.Field.Tag.Get("json")) {
-		parent := openAPIStructOf(p.ParentSchema.ReflectType)
-		throughPointer := openAPIThroughPointer(parent, p.Field)
-		leftOut := e.leftOutAtACut[routing.SchemaMember{Owner: parent, Name: p.Name}]
-		if !e.requestBodies[parent] && !throughPointer && !leftOut && !slices.Contains(p.ParentSchema.Required, p.Name) {
+		if answered && !optional && !slices.Contains(p.ParentSchema.Required, p.Name) {
 			p.ParentSchema.Required = append(p.ParentSchema.Required, p.Name)
 		}
 		openAPIAllowNullRef(p.PropertySchema, p.Field.Type)
@@ -458,25 +463,6 @@ func openAPIStatesItsSchema(goType reflect.Type) bool {
 		goType.Implements(reflect.TypeFor[json.Marshaler]())
 }
 
-func openAPIThroughPointer(parent reflect.Type, field reflect.StructField) bool {
-	if parent == nil {
-		return false
-	}
-	promoted, found := parent.FieldByName(field.Name)
-	if !found || promoted.Type != field.Type || promoted.Tag != field.Tag {
-		return false
-	}
-	holder := parent
-	for _, index := range promoted.Index[:len(promoted.Index)-1] {
-		embedded := holder.Field(index).Type
-		if embedded.Kind() == reflect.Pointer {
-			return true
-		}
-		holder = embedded
-	}
-	return false
-}
-
 func (e *openAPIEmitter) closeObject(params jsonschema.InterceptSchemaParams) (bool, error) {
 	if !params.Processed || !params.Value.IsValid() || params.Schema == nil || !params.Schema.HasType(jsonschema.Object) {
 		return false, nil
@@ -488,7 +474,7 @@ func (e *openAPIEmitter) closeObject(params jsonschema.InterceptSchemaParams) (b
 	if goType.Kind() != reflect.Struct || e.requestBodies[goType] {
 		return false, nil
 	}
-	if openAPIMarshalsItself(goType) && goType != reflect.TypeFor[legion.Admission]() {
+	if routing.MarshalsItself(goType) && !closedObjects[goType] {
 		return false, nil
 	}
 	closed := false
@@ -496,10 +482,7 @@ func (e *openAPIEmitter) closeObject(params jsonschema.InterceptSchemaParams) (b
 	return false, nil
 }
 
-func openAPIMarshalsItself(goType reflect.Type) bool {
-	marshaler := reflect.TypeFor[json.Marshaler]()
-	return goType.Implements(marshaler) || reflect.PointerTo(goType).Implements(marshaler)
-}
+var closedObjects = map[reflect.Type]bool{reflect.TypeFor[legion.Admission](): true}
 
 func (e *openAPIEmitter) listClosedSet(schema *jsonschema.Schema, field reflect.StructField) error {
 	tag, tagged := field.Tag.Lookup("closedset")

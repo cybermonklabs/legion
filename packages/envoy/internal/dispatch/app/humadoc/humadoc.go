@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -121,7 +122,33 @@ func Build(version int, inputs Inputs) (Part, error) {
 		}
 		schemas[name] = encoded
 	}
-	return Part{Paths: paths, Schemas: schemas}, nil
+	part := Part{Paths: paths, Schemas: schemas}
+	if missing := part.missingSchemas(); len(missing) > 0 {
+		return Part{}, fmt.Errorf("the document refers to the schemas %s and holds none of that name", strings.Join(missing, ", "))
+	}
+	return part, nil
+}
+
+var schemaReference = regexp.MustCompile(`"\$ref": *"` + regexp.QuoteMeta(routing.SchemaPrefix) + `([^"]+)"`)
+
+func (part Part) missingSchemas() []string {
+	missing := map[string]bool{}
+	read := func(stated json.RawMessage) {
+		for _, reference := range schemaReference.FindAllSubmatch(stated, -1) {
+			if name := string(reference[1]); part.Schemas[name] == nil {
+				missing[name] = true
+			}
+		}
+	}
+	for _, methods := range part.Paths {
+		for _, operation := range methods {
+			read(operation)
+		}
+	}
+	for _, schema := range part.Schemas {
+		read(schema)
+	}
+	return slices.Sorted(maps.Keys(missing))
 }
 
 type builder struct {

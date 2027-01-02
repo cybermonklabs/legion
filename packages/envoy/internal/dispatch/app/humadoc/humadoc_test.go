@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -233,6 +234,23 @@ func TestAnAnswerWithNoNameIsStatedInItsOperation(t *testing.T) {
 		if routing.IsUnnamed(name) {
 			t.Errorf("the part holds a component of a struct with no name: %s", name)
 		}
+	}
+}
+
+type noteShade struct{ Dark bool }
+
+func (noteShade) JSONSchemaBytes() ([]byte, error) { return []byte(`{"type":"string"}`), nil }
+
+func (noteShade) InlineJSONSchema() {}
+
+// TestAReferenceToNoSchemaIsRefused answers a type that states its schema in place. Such a type is no
+// component, and the whole body of an answer refers to one.
+func TestAReferenceToNoSchemaIsRefused(t *testing.T) {
+	inputs := testInputs(2)
+	inputs.Operations = inputs.Operations[:1]
+	inputs.Operations[0].Responses = []routing.ResponseEntry{{Status: http.StatusOK, Bodies: []routing.StatusBody{{Body: noteShade{}}}}}
+	if _, err := Build(2, inputs); err == nil || !strings.Contains(err.Error(), "the schemas NoteShade ") {
+		t.Errorf("Build answered %v, want a refusal that names the schema NoteShade", err)
 	}
 }
 
