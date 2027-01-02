@@ -261,6 +261,18 @@ func TestDaemonDelegationRefusals(t *testing.T) {
 		subject.Person = "current-owner@example.com"
 		assertDaemonDelegationIdentity(t, f, subject, response, time.Now())
 	})
+	t.Run("subject_owner_other_than_the_daemons_under_the_exchange_family", func(t *testing.T) {
+		accounts := strings.Replace(ciphertest.DelegationAccounts,
+			ciphertest.DelegationAccount+"=ACME="+ciphertest.DelegationPerson,
+			ciphertest.DelegationAccount+"=ACME=current-owner@example.com", 1)
+		baseURL := f.Broker.DelegationReplica(t, accounts, ciphertest.WithExchangeFromRoles())
+		requireDelegationRefusal(t, f.Broker, capture, baseURL, f.Daemon.Key,
+			ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken), "invalid_grant", "DELEGATION_SUBJECT_PROJECT_MISMATCH",
+			ciphertest.DelegationDaemonSession, "person")
+		response := ciphertest.TokenForm(t, f.Broker.DelegationReplica(t, ciphertest.DelegationAccounts, ciphertest.WithExchangeFromRoles()), f.Daemon.Key,
+			ciphertest.DelegationForm(f.Subject.Session, f.Daemon.AccessToken))
+		requireDaemonDelegationToken(t, response)
+	})
 	t.Run("actor_current_entry_no_longer_daemon", func(t *testing.T) {
 		accounts := strings.Replace(ciphertest.DelegationAccounts, "="+ciphertest.DelegationDaemonSession, "=acme-not-a-daemon", 1)
 		baseURL := f.Broker.DelegationReplica(t, accounts)

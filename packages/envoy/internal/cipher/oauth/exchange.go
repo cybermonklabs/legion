@@ -83,6 +83,12 @@ type ExchangeConfig struct {
 	// the keys deadline or of a Dispatch read that must not wait 3 s; no deployment sets them.
 	KeysReadLimit     time.Duration
 	DispatchReadLimit time.Duration
+	// ExchangeFromRoles is a broker whose role front decides the exchange family
+	// (BROKER_ROLE_FRONT, BROKER_ROLE_FRONT_FAMILIES). The exchange entries that delegation and a
+	// registered session's LegionOwner still read can then only refuse: a delegated token acts for
+	// the person the daemon's token acts for, whom Dispatch named at the daemon's exchange, and a
+	// registrar's entry names LegionOwner only for a session of that entry's project.
+	ExchangeFromRoles bool
 }
 
 func (c *ExchangeConfig) lifetimeClock() clock.Clock {
@@ -516,10 +522,10 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	switch {
 	case session.Instance != "":
 		decided.Registration = registrationRecord("pod", session.Instance, decided.Session)
-		decided.LegionOwner = legionOwner(p.exchange.Registry, p.exchange.Registry.PodPrincipal(session.Registrar))
+		decided.LegionOwner = legionOwnerOf(p.exchange, p.exchange.Registry.PodPrincipal(session.Registrar), decided.Projects)
 	case subjectTokenType == oauthwire.SubjectTokenTypePaneSession:
 		decided.Registration = registrationRecord("pane", session.Principal, decided.Session)
-		decided.LegionOwner = legionOwner(p.exchange.Registry, session.Principal)
+		decided.LegionOwner = legionOwnerOf(p.exchange, session.Principal, decided.Projects)
 	}
 	var placeholderAnswer map[string]any
 	var resp oauth2.AccessResponder
