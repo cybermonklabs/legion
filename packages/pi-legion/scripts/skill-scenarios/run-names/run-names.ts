@@ -5,7 +5,6 @@ export {
   BATCH_SCENARIOS,
   type BatchScenario,
   isBatchScenario,
-  type RunFields,
   runFields,
 } from "./run-fields";
 

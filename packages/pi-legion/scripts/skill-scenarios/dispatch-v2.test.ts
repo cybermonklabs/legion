@@ -10,8 +10,8 @@ import { capturedAnswer } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import { declaredAt, STAND_INS } from "./dispatch-v2";
 import { includedAt } from "./dispatch-v2-reads";
-import type { CapturedRead } from "./replay-contracts";
 import { RebuildCase, StagedCase } from "./rebuild-case";
+import type { CapturedRead } from "./replay-contracts";
 import { isJson, type Json } from "./replay-values";
 
 const fresh = temporaryDirectories("skill-scenarios-dispatch-v2");

@@ -42,7 +42,7 @@ export interface ShellExpansion {
   projected?: true;
 }
 
-export interface HereInput {
+interface HereInput {
   text: string;
   quoted: boolean;
   expand: boolean;
@@ -88,7 +88,7 @@ export interface ShellScript {
   nullglob?: true;
 }
 
-export interface FlatCommand {
+interface FlatCommand {
   words: ShellWord[];
   inputs: ShellWord[];
   piped: boolean;
@@ -103,7 +103,7 @@ interface CompoundFrame {
   outerPrefix: boolean;
 }
 
-export const MAX_NESTING = 48;
+const MAX_NESTING = 48;
 const REDIRECT = /(?:&>>?|(?:[0-9]*|\{[A-Za-z_]\w*\})(?:<<<|<<-?|>>|<>|>&|<&|>\||[<>]))/y;
 const OPERATOR = /(?:&&|\|\||\|&|;;&|;;|;&|[;&|()\n])/y;
 const WORD_END = /[ \t\r\n;&|()<>]/;
@@ -162,32 +162,6 @@ function escapedCodePoint(
   return code <= 0x10ffff ? String.fromCodePoint(code) : UNKNOWN_WORD;
 }
 
-const PRINTED_ESCAPES = {
-  echo: /\\(?:0([0-7]{0,3})|x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|([\s\S]))/g,
-  printf: /\\(?:([0-7]{1,3})|x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|([\s\S]))/g,
-  "printf-b":
-    /\\(?:0?([0-7]{1,3})|x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|([\s\S]))/g,
-};
-
-export function printedText(
-  source: string,
-  rule: keyof typeof PRINTED_ESCAPES
-): { text: string; stopped: boolean } {
-  let text = "";
-  let end = 0;
-  for (const match of source.matchAll(PRINTED_ESCAPES[rule])) {
-    const [raw, octal, hex, shortUnicode, unicode, char = ""] = match;
-    text += source.slice(end, match.index);
-    if (char === "c" && rule !== "printf") return { text, stopped: true };
-    text +=
-      escapedCodePoint(octal, hex, shortUnicode ?? unicode) ??
-      ANSI_CHARACTERS[char] ??
-      (char === "\\" || (rule === "printf" && /['"?]/.test(char)) ? char : raw);
-    end = match.index + raw.length;
-  }
-  return { text: text + source.slice(end), stopped: false };
-}
-
 export function quotedText(raw: string): boolean {
   return /^(?:'[^']*'|"[^"$`\\]*")(?:(?:\\')?(?:'[^']*'|"[^"$`\\]*"))*$/.test(raw);
 }
@@ -200,7 +174,7 @@ export function plainWord(word: ShellWord | undefined): string | undefined {
   return word !== undefined && PLAIN_WORD.test(word.raw) ? literalWord(word) : undefined;
 }
 
-export function redirectedDescriptor({
+function redirectedDescriptor({
   descriptor,
   word,
 }: ShellCommand["targets"][number]): number | undefined {
@@ -215,11 +189,11 @@ export function redirectedDescriptor({
   return alias[2] === "in" ? 0 : alias[2] === "out" ? 1 : 2;
 }
 
-export function reopensDescriptor(target: ShellCommand["targets"][number], fd: 0 | 1): boolean {
+function reopensDescriptor(target: ShellCommand["targets"][number], fd: 0 | 1): boolean {
   return target.fd === fd && redirectedDescriptor(target) === fd;
 }
 
-export function keepsReadableStdin(target: ShellCommand["targets"][number]): boolean {
+function keepsReadableStdin(target: ShellCommand["targets"][number]): boolean {
   return (
     reopensDescriptor(target, 0) &&
     (target.descriptor || target.operator === "<" || target.operator === "<>")
@@ -267,7 +241,7 @@ interface Copy {
   spellings?: Map<number, ShellExpansion>;
 }
 
-export const OPTION_EXPANSION = /[$`]|\{[^\s;&|()<>]*(?:,|\.\.)/;
+const OPTION_EXPANSION = /[$`]|\{[^\s;&|()<>]*(?:,|\.\.)/;
 
 const NULLGLOB = new RegExp(String.raw`nullglob|\bshopt\b[^\n;&|]*(?:${OPTION_EXPANSION.source})`);
 
@@ -1327,19 +1301,6 @@ export function scanShell(
 
 export function scanLiteralShellWords(source: string): Iterable<ShellWord> {
   return new Scanner(source).literalWords();
-}
-
-export function canExpandToNoWord(spelling: string): boolean {
-  const word = new Scanner(spelling).commandWord();
-  return word.expansionsOnly === true && word.raw === spelling;
-}
-
-export function scanFlatCommands(
-  fragment: string,
-  text = fragment,
-  nullglob = false
-): FlatCommand[] {
-  return new Scanner(fragment, undefined, scanState(text, nullglob)).flatCommands();
 }
 
 export function scanHereExpansions(

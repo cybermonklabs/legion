@@ -55,13 +55,13 @@ export const AnsweredReplayWrite = z.strictObject({
   untypedBody: nonEmpty.optional(),
   approvalPaths: z.array(approvalPath).min(1).optional(),
 });
-export const RefusedReplayWrite = z.strictObject({
+const RefusedReplayWrite = z.strictObject({
   ...writeLine,
   answered: z.literal(false),
   status: z.literal(403),
   reason: nonEmpty,
 });
-export const UncapturedReplayWrite = z.strictObject({
+const UncapturedReplayWrite = z.strictObject({
   ...writeLine,
   captured: z.literal(false),
   status: z.literal(404),
@@ -81,8 +81,6 @@ export const AnsweredWriteLine = z.union([
 ]);
 export type AnsweredWriteLine = z.infer<typeof AnsweredWriteLine>;
 export type AnsweredReplayWrite = z.infer<typeof AnsweredReplayWrite>;
-export type RefusedReplayWrite = z.infer<typeof RefusedReplayWrite>;
-export type UncapturedReplayWrite = z.infer<typeof UncapturedReplayWrite>;
 export function isAnsweredWrite(write: ReplayWriteLine): write is AnsweredReplayWrite {
   return "answered" in write && write.answered;
 }

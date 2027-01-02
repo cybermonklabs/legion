@@ -13,8 +13,8 @@ import { z } from "zod";
 
 export const MODEL_STANDIN_MESSAGE =
   "This is the model stand-in of the skill-scenario rig: it answers every turn with this one message and calls no tool.";
-export const STANDIN_SCRIPT = "standin-script.json";
-export const StandinScript = z.strictObject({
+const STANDIN_SCRIPT = "standin-script.json";
+const StandinScript = z.strictObject({
   calls: z
     .array(z.strictObject({ tool: z.string().min(1), input: z.record(z.string(), z.unknown()) }))
     .length(2),

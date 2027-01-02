@@ -10,13 +10,13 @@ import { blockSchemaRead, stagedBlockSchema } from "./block-schema";
 import { DispatchBlocks, isRefusal } from "./dispatch-blocks";
 import { capturedAnswer, repositoryParser, type Sent, send } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
+import { shellWord } from "./rebuild";
 import {
   AnsweredWriteLine,
   type CapturedRead,
   isAnsweredWrite,
   type StandInFault,
 } from "./replay-contracts";
-import { shellWord } from "./rebuild";
 import type { AnsweredWorld } from "./replay-memory";
 import type { Json } from "./replay-values";
 import { ReplayWrites } from "./replay-writes";

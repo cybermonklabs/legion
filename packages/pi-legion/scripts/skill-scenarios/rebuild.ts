@@ -55,7 +55,6 @@ import {
   presentRead,
 } from "./dispatch-capture";
 import { append, dispatchReplayStandIn, keptWrite } from "./dispatch-replay";
-import type { CapturedRead, StandInFault } from "./replay-contracts";
 import { checkParserBuild, type ParserBuildCheck } from "./parser-build";
 import {
   caseKeys,
@@ -67,6 +66,7 @@ import {
 } from "./planning-capture";
 import { outRefusal, parseInstant } from "./production-dispatch";
 import { type CatchUpRecord, RebuildCase, StagedCase, servedCommit } from "./rebuild-case";
+import type { CapturedRead, StandInFault } from "./replay-contracts";
 import { ReplayWrites } from "./replay-writes";
 import type { ParserBuilt } from "./scored-runs-contracts";
 import { notCapturedAnswer } from "./stand-in-answers";
@@ -203,7 +203,7 @@ async function readTask(
 
 const WHOAMI = "/api/v1/whoami";
 
-export function cutWhoami(at: string): CapturedRead {
+function cutWhoami(at: string): CapturedRead {
   return {
     path: WHOAMI,
     status: 200,

@@ -7,7 +7,6 @@ import type { CutRead, PresentAnswer } from "./dispatch-capture";
 import { goTime } from "./dispatch-replay";
 import { unchangedDocuments } from "./gated-documents";
 import { memberOf, parsedJson } from "./json-text";
-import type { CapturedRead } from "./replay-contracts";
 import { capturedBody, cliRoute } from "./planning-capture";
 import { parseInstant } from "./production-dispatch";
 import {
@@ -18,6 +17,7 @@ import {
   UNREPRESENTED_PHASES,
   UNSEEDED_PHASES,
 } from "./rebuild-case";
+import type { CapturedRead } from "./replay-contracts";
 import { WorldGate, type WorldIssue } from "./scored-runs-contracts";
 import { contentText, entriesUpTo, TextContent } from "./transcript";
 

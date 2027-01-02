@@ -10,10 +10,10 @@ import type { DispatchBlocks } from "./dispatch-blocks";
 import { captureDispatch } from "./dispatch-capture";
 import { builtParserCheck, dispatchIssue, repositoryParser } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
-import type { CapturedRead } from "./replay-contracts";
 import { caseWorldReads } from "./planning-capture";
 import { rebuild } from "./rebuild";
 import { RebuildCase, StagedCase } from "./rebuild-case";
+import type { CapturedRead } from "./replay-contracts";
 import { ReplayWrites } from "./replay-writes";
 import { onScenarioClock, PARSER_BUILD } from "./test-limit";
 

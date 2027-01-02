@@ -8,7 +8,6 @@ import { outage } from "@legion/contracts/http-status";
 import { z } from "zod";
 import { withoutQueryMember } from "./dispatch-replay";
 import { parsedJson } from "./json-text";
-import { CapturedRead } from "./replay-contracts";
 import { DispatchRefusal, PLANS_ROUTE } from "./planning-capture";
 import {
   type DispatchCredentials,
@@ -17,6 +16,7 @@ import {
   resolveDispatch,
 } from "./production-dispatch";
 import type { Environment } from "./rebuild";
+import { CapturedRead } from "./replay-contracts";
 
 export type FollowReads = (answers: readonly CapturedRead[]) => readonly string[];
 

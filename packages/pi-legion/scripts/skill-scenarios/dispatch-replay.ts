@@ -18,13 +18,13 @@ import {
 import { canonicalRoute, v2Read } from "./dispatch-v2-reads";
 import { badRequestPath, goPathSegments } from "./go-request-path";
 import { parsedJson } from "./json-text";
+import { parseInstant } from "./production-dispatch";
 import type {
   CapturedRead,
   DispatchReadLine,
   ROUND_TRIP_PATHS,
   StandInFault,
 } from "./replay-contracts";
-import { parseInstant } from "./production-dispatch";
 import { isJson } from "./replay-values";
 import type { ReplayWrites } from "./replay-writes";
 import {

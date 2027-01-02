@@ -26,7 +26,7 @@ import {
   type ScoreClause,
   StandinIssues,
   StandinLogLine,
-  WorldRequest,
+  WorldGate,
 } from "./scored-runs-contracts";
 
 interface Schema {
@@ -53,57 +53,15 @@ function refusal(run: () => unknown): string {
 }
 
 const AT = "2026-11-24T10:00:00Z";
-const COMMIT = "0123456789abcdef0123456789abcdef01234567";
 const SHA256 = "0123456789abcdef".repeat(4);
 
-const PLAN = { task: "rig-marker-task", steps: ["implementer", "reviewer"], text: "text-marker" };
-const WORLD_REQUEST = {
-  project: "DEMO",
-  repository: "example/widgets",
-  defaultBranch: "main",
-  workspace: "/work/run-1/workspace",
-  issues: [
-    {
-      key: "DEMO-1",
-      title: "The root",
-      parent: null,
-      tree: "DEMO-1",
-      status: "in_progress",
-      phase: "implementing",
-    },
-    {
-      key: "DEMO-2",
-      title: "The child",
-      parent: "DEMO-1",
-      tree: "DEMO-1",
-      status: "backlog",
-      phase: null,
-    },
-  ],
-  gates: [
-    {
-      step: "spec",
-      gated: true,
-      version: 2,
-      approved: 2,
-      artifact: "spec-demo-1",
-      open: true,
-    },
-  ],
-  subject: "DEMO-2",
-  plan: PLAN,
-  earlier: [
-    {
-      role: "implementer",
-      handoffRecord: "implement",
-      handoffVersion: 3,
-      commit: COMMIT,
-      verdict: null,
-    },
-  ],
-  pullRequest: { number: 7, head: COMMIT },
-  moment: "step",
-  role: "reviewer",
+const WORLD_GATE = {
+  step: "spec",
+  gated: true,
+  version: 2,
+  approved: 2,
+  artifact: "spec-demo-1",
+  open: true,
 };
 const LAUNCH_ANSWER = {
   systemPromptFile: "/work/run-1/texts/system-prompt.md",
@@ -120,66 +78,30 @@ const LAUNCH_ANSWER = {
   start: "Start.",
 };
 
-test("the entry's request and answer files parse, and a request with an unknown field does not", () => {
-  const files = {
-    "world request": [WorldRequest, WORLD_REQUEST],
-    "launch answer": [LaunchAnswer, LAUNCH_ANSWER],
-  } as const;
-  expect(parsing(files)).toEqual(Object.keys(files));
+test("the launch's answer file parses, and one with an unknown field does not", () => {
   expect(
     parsing({
-      "world request, a field of its own": [WorldRequest, { ...WORLD_REQUEST, deployment: {} }],
-      "world request, a field of an issue": [
-        WorldRequest,
-        { ...WORLD_REQUEST, issues: [{ ...WORLD_REQUEST.issues[0], generation: 1 }] },
-      ],
-      "world request, a field of the plan": [
-        WorldRequest,
-        { ...WORLD_REQUEST, plan: { ...PLAN, agentKeys: ["a"] } },
+      answer: [LaunchAnswer, LAUNCH_ANSWER],
+      "a field of its own": [LaunchAnswer, { ...LAUNCH_ANSWER, deployment: {} }],
+      "a field of a publish": [
+        LaunchAnswer,
+        { ...LAUNCH_ANSWER, published: [{ ...LAUNCH_ANSWER.published[0], generation: 1 }] },
       ],
     })
-  ).toEqual([]);
+  ).toEqual(["answer"]);
 });
 
-test("a world request with a plan and no task id does not parse", () => {
+test("a world keeps registered and unregistered gate entries and refuses an empty artifact", () => {
   expect(
     parsing({
-      "no plan": [WorldRequest, { ...WORLD_REQUEST, plan: null }],
-      "a plan with its task id": [WorldRequest, WORLD_REQUEST],
-    })
-  ).toEqual(["no plan", "a plan with its task id"]);
-  expect(
-    parsing({
-      "a plan with no task id": [WorldRequest, { ...WORLD_REQUEST, plan: without(PLAN, "task") }],
-      "a plan with an empty task id": [
-        WorldRequest,
-        { ...WORLD_REQUEST, plan: { ...PLAN, task: "" } },
-      ],
-    })
-  ).toEqual([]);
-});
-
-test("a world request keeps registered and unregistered gate entries and refuses an empty artifact", () => {
-  const gate = WORLD_REQUEST.gates[0];
-  expect(
-    parsing({
-      "a registered gate": [WorldRequest, WORLD_REQUEST],
-      "no gates": [WorldRequest, { ...WORLD_REQUEST, gates: [] }],
+      "a registered gate": [WorldGate, WORLD_GATE],
       "an unregistered gate": [
-        WorldRequest,
-        {
-          ...WORLD_REQUEST,
-          gates: [{ step: "spec", gated: true, unregistered: true, open: false }],
-        },
+        WorldGate,
+        { step: "spec", gated: true, unregistered: true, open: false },
       ],
+      "an empty artifact": [WorldGate, { ...WORLD_GATE, artifact: "" }],
     })
-  ).toEqual(["a registered gate", "no gates", "an unregistered gate"]);
-  expect(
-    WorldRequest.safeParse({
-      ...WORLD_REQUEST,
-      gates: [{ ...gate, artifact: "" }],
-    }).success
-  ).toBe(false);
+  ).toEqual(["a registered gate", "an unregistered gate"]);
 });
 
 // If this test fails because it is brittle, delete it.

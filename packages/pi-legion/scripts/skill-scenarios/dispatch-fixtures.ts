@@ -19,9 +19,9 @@ import {
 } from "./dispatch-blocks";
 import { goModuleFile } from "./dispatch-blocks-environment";
 import { type ParserBuildForms, SOURCE_FILES, selectParserBuild } from "./dispatch-blocks-glue";
-import type { CapturedRead } from "./replay-contracts";
 import type { ParserBuildCheck } from "./parser-build";
 import type { StoredText } from "./plan-tasks";
+import type { CapturedRead } from "./replay-contracts";
 import { isJson, type Json } from "./replay-values";
 import type { ReplayWrites, WriteOutcome } from "./replay-writes";
 import type { DispatchCodeRefusal } from "./scored-runs-contracts";

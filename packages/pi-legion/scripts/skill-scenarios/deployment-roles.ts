@@ -13,15 +13,12 @@ const deploymentRoleName = z
 const eachNamedOnce = <T extends { name: string }>(roles: readonly T[]) =>
   new Set(roles.map((role) => role.name)).size === roles.length;
 
-export const DeploymentRole = z.strictObject({
+const DeploymentRole = z.strictObject({
   name: deploymentRoleName,
   type: z.enum(STEP_TYPES),
   prompt: nonEmpty,
 });
-export type DeploymentRole = z.infer<typeof DeploymentRole>;
 export const DeploymentRoles = z
   .array(DeploymentRole)
   .nonempty()
   .refine(eachNamedOnce, { message: "the roles name each role once" });
-
-export const ROLES_DIR = ".legion/roles";

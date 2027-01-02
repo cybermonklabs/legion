@@ -42,10 +42,10 @@ import {
   repositoryParser,
 } from "./dispatch-fixtures";
 import { artifactSlug } from "./dispatch-model";
-import { type CapturedRead, DispatchReadLine } from "./replay-contracts";
 import { parseInstant } from "./production-dispatch";
 import { type Environment, rebuild, runStagedCase } from "./rebuild";
 import { RebuildCase, StagedCase, servedCommit } from "./rebuild-case";
+import { type CapturedRead, DispatchReadLine } from "./replay-contracts";
 import type { WorldGate } from "./scored-runs-contracts";
 import { SCRIPT_RUN } from "./test-limit";
 

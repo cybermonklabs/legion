@@ -10,10 +10,7 @@ export const instant = z.iso.datetime();
 const count = z.number().int().nonnegative();
 export const positive = z.number().int().positive();
 export const httpStatus = z.number().int().min(100).max(599);
-export const repository = z
-  .string()
-  .regex(/^[A-Za-z0-9_-][A-Za-z0-9_.-]*\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/);
-export const jsonObject = z.record(z.string(), z.unknown());
+const jsonObject = z.record(z.string(), z.unknown());
 
 export const GhRoute = z.looseObject({
   match: z.string(),
@@ -414,12 +411,11 @@ const ScoreClauses = z
       context.addIssue({ code: "custom", message: `two clauses have the id ${id}` });
   });
 
-export const Reported = z.strictObject({
+const Reported = z.strictObject({
   name: nonEmpty,
   value: z.union([z.boolean(), count, z.string()]),
   evidence: nonEmpty,
 });
-export type Reported = z.infer<typeof Reported>;
 
 export const REACH_HOSTS = [
   "metadata.google.internal",
@@ -515,7 +511,7 @@ export const ScoredRow = z
   });
 export type ScoredRow = z.infer<typeof ScoredRow>;
 
-export const RigErrorRow = z.strictObject({
+const RigErrorRow = z.strictObject({
   outcome: z.literal("rig-error"),
   run: nonEmpty,
   scenario: nonEmpty,
@@ -523,7 +519,6 @@ export const RigErrorRow = z.strictObject({
   case: nonEmpty,
   error: nonEmpty,
 });
-export type RigErrorRow = z.infer<typeof RigErrorRow>;
 
 export const RunRow = z.union([ScoredRow, RigErrorRow]);
 export type RunRow = z.infer<typeof RunRow>;
@@ -537,14 +532,6 @@ export const WorldIssue = z.strictObject({
   phase: nonEmpty.nullable(),
 });
 export type WorldIssue = z.infer<typeof WorldIssue>;
-
-export const QueuedNotice = z.strictObject({
-  issue: nonEmpty,
-  kind: nonEmpty,
-  row: positive,
-  payload: jsonObject,
-});
-export type QueuedNotice = z.infer<typeof QueuedNotice>;
 
 export const WorldGate = z.strictObject({
   step: nonEmpty,
@@ -567,33 +554,6 @@ export const WorldGate = z.strictObject({
     .optional(),
 });
 export type WorldGate = z.infer<typeof WorldGate>;
-
-export const WorldRequest = z.strictObject({
-  project: nonEmpty,
-  repository,
-  defaultBranch: nonEmpty,
-  workspace: absolutePath,
-  issues: z.array(WorldIssue).min(1),
-  gates: z.array(WorldGate),
-  subject: nonEmpty,
-  plan: z
-    .strictObject({ task: nonEmpty, steps: z.array(nonEmpty).min(1), text: nonEmpty })
-    .nullable(),
-  earlier: z.array(
-    z.strictObject({
-      role: nonEmpty,
-      handoffRecord: nonEmpty,
-      handoffVersion: positive,
-      commit: commitId,
-      verdict: nonEmpty.nullable(),
-    })
-  ),
-  pullRequest: z.strictObject({ number: positive, head: commitId }).nullable(),
-  moment: z.enum(["step", "owner"]),
-  role: nonEmpty,
-  generation: positive.optional(),
-});
-export type WorldRequest = z.infer<typeof WorldRequest>;
 
 export const LaunchAnswer = z.strictObject({
   systemPromptFile: absolutePath,
@@ -624,13 +584,12 @@ export const StandinLogLine = z.strictObject({
 });
 export type StandinLogLine = z.infer<typeof StandinLogLine>;
 
-export const StandinIssue = z.strictObject({
+const StandinIssue = z.strictObject({
   key: nonEmpty,
   tree: nonEmpty,
   phase: nonEmpty.nullable(),
   status: nonEmpty,
 });
-export type StandinIssue = z.infer<typeof StandinIssue>;
 
 export const StandinIssues = z.array(StandinIssue);
 export type StandinIssues = z.infer<typeof StandinIssues>;
@@ -715,8 +674,6 @@ export function parseManifest(text: string): ManifestLine[] {
     ];
   });
 }
-
-export const family = z.enum(FAMILIES);
 
 const controllerP0Part = z.enum(["plan", "report", "x", "y"]);
 const controllerP0Priority = IssuePrioritySchema.nullable();

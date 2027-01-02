@@ -3,11 +3,9 @@
 # handoff's phase word (plan, implement, test or review), {version} the version Dispatch gave the
 # record the daemon wrote, {issue} the issue's key, {role} the role whose report it is, {session}
 # the session the record was written for, and {report} the report itself, verbatim, in a fenced
-# block that names its author. Two scripts hand an agent the task line the daemon would have
-# written, and each reads the lines from here rather than keeping a copy of its own:
-# packages/pi-legion/scripts/skill-scenarios/rig.sh, whose tester-proof scenario hands the tester
-# the implementer's record, and scripts/e2e/plan-pointer-drive.ts, whose task hands the
-# implementer the planner's.
+# block that names its author. scripts/e2e/plan-pointer-drive.ts, whose task hands the
+# implementer the planner's record, reads the lines from here rather than keeping a copy of
+# its own.
 #
 # The format: these `#` lines, one blank line, then the lines the task writes, each ended by a
 # line feed.

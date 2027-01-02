@@ -14,7 +14,7 @@ import { RIG_STEP, rowLimit, SCRIPT_RUN } from "./test-limit";
 rowWaits(fileLimit(rowLimit(RIG_STEP, RIG_STEP, RIG_STEP, RIG_STEP)));
 const scenarios = import.meta.dir;
 const root = path.resolve(scenarios, "../../../..");
-const fn = scriptFunctions(path.join(scenarios, "rig.sh"), path.join(scenarios, "owner-cases.sh"));
+const fn = scriptFunctions(path.join(scenarios, "rig.sh"));
 const { workRoot, operatorHome, mise } = useRigChildren(import.meta.file);
 
 describe("the store of a scored run", () => {

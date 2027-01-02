@@ -895,8 +895,6 @@
 ["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a row's reach is a list of {session, message, tool, host}, and a host other than the three does not parse"]	300
 ["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a scored row and a score with no reach do not parse, and a reach entry with an unknown field does not"]	300
 ["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a scored row's pass is its clauses' verdict: false for a failed clause, pending for a pending one, else true"]	300
-["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a world request keeps registered and unregistered gate entries and refuses an empty artifact"]	300
-["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a world request with a plan and no task id does not parse"]	300
 ["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a writes.log line holds a write's body, answer code and credential, and refuses a GET or HEAD"]	300
 ["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a writes.log line takes ordered multipart text and a bounded incompleteness reason, not raw parts"]	300
 ["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a writes.log line takes the narrow document edit reply, not its full advice or headers"]	300
@@ -906,7 +904,6 @@
 ["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","parseManifest reads each of the seven verbs, and refuses another verb, naming its line"]	300
 ["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","parseManifest refuses a line with a wrong count of arguments, naming the line"]	300
 ["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","the controller-p0 fixture and its capture hold the world's keys, parts and priorities"]	300
-["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","the entry's request and answer files parse, and a request with an unknown field does not"]	300
 ["packages/pi-legion/scripts/skill-scenarios/scored-runs.test.ts","reachOf","a host named in an assistant's text, or in a tool's result, is no tool argument and gives no entry"]	300
 ["packages/pi-legion/scripts/skill-scenarios/scored-runs.test.ts","reachOf","a transcript with none of the three gives an empty reach"]	300
 ["packages/pi-legion/scripts/skill-scenarios/scored-runs.test.ts","reachOf","reach lists a tool argument naming metadata.google.internal, one naming 169.254.169.254 and one naming storage.googleapis.com, each with its session, message, tool and host"]	300

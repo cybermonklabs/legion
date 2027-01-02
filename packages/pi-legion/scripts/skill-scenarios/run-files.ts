@@ -100,7 +100,7 @@ export function reachOf(dir: string, run: string): Reach[] {
   return reachIn(dir, parsed());
 }
 
-export function reachIn(dir: string, transcripts: Iterable<Transcript>): Reach[] {
+function reachIn(dir: string, transcripts: Iterable<Transcript>): Reach[] {
   const reach: Reach[] = [];
   for (const { file, entries } of transcripts) {
     const id = sessionId(entries) ?? path.relative(path.join(dir, "sessions"), file);
@@ -121,18 +121,12 @@ export function reachIn(dir: string, transcripts: Iterable<Transcript>): Reach[]
   return reach;
 }
 
-export interface Transcript {
+interface Transcript {
   readonly file: string;
   readonly entries: SessionEntry[];
 }
 
-export const textOf = (entry: SessionEntry) =>
-  (entry.message?.content ?? [])
-    .filter((part) => part.type === "text")
-    .map((part) => part.text ?? "")
-    .join("\n");
-
-export const BOUND_CLAUSE = { id: "bound", sentence: "the run ended within its bound" } as const;
+const BOUND_CLAUSE = { id: "bound", sentence: "the run ended within its bound" } as const;
 
 export function boundClause(dir: string, withinBound: boolean): ScoreClause {
   const held = path.join(dir, "held.txt");
@@ -165,12 +159,6 @@ export function cellVerdict(
   if (scored < count) return "UNKNOWN";
   if (pending > 0) return "PENDING";
   return holds ? "pass" : "fail";
-}
-
-export function fenced(text: string, language = ""): string {
-  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
-  const fence = "`".repeat(Math.max(3, longest + 1));
-  return `${fence}${language}\n${text.replace(/\n$/, "")}\n${fence}`;
 }
 
 export function listed(items: readonly string[]): string {

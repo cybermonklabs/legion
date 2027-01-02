@@ -156,9 +156,15 @@
     "packages/pi-legion": {
       "entry": [
         "scripts/forward-count/forward-count.ts",
-        "scripts/skill-scenarios/gh-standin.ts",
         "scripts/skill-scenarios/daemon-standin.ts",
         "scripts/skill-scenarios/dispatch-proxy.ts",
+        "scripts/skill-scenarios/envoy-sent.ts",
+        "scripts/skill-scenarios/gh-service.ts",
+        "scripts/skill-scenarios/gh-standin.ts",
+        "scripts/skill-scenarios/judge.ts",
+        "scripts/skill-scenarios/launcher-standin.ts",
+        "scripts/skill-scenarios/pod-standin.ts",
+        "scripts/skill-scenarios/score.ts",
         "scripts/skill-scenarios/served-parsers.ts"
       ]
     },

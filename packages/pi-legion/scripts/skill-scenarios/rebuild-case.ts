@@ -11,16 +11,10 @@ import {
   namedCase,
   pullBaseProblem,
 } from "./forward-world";
-import { CapturedRead, ReadPath } from "./replay-contracts";
 import { caseKeys, filedPlans } from "./planning-capture";
 import { commitId, issueKey, nonEmpty } from "./record-values";
-import {
-  GhRoute,
-  positive,
-  type WorldGate,
-  WorldIssue,
-  WorldRequest,
-} from "./scored-runs-contracts";
+import { CapturedRead, ReadPath } from "./replay-contracts";
+import { GhRoute, positive, WorldGate, WorldIssue } from "./scored-runs-contracts";
 
 const ScratchName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/);
 
@@ -192,11 +186,7 @@ export const CaseWorld = z
         message: "world.wrote must hold no key of world.filed",
       });
     }
-    if (
-      world.moment === "planning" &&
-      world.roles !== undefined &&
-      world.fact === undefined
-    ) {
+    if (world.moment === "planning" && world.roles !== undefined && world.fact === undefined) {
       context.addIssue({
         code: "custom",
         path: ["fact"],
@@ -414,7 +404,7 @@ export const CatchUpRecord = z.strictObject({
         seen.add(key);
       }
     }),
-  gates: WorldRequest.shape.gates,
+  gates: z.array(WorldGate),
   generation: positive,
 });
 export type CatchUpRecord = z.infer<typeof CatchUpRecord>;
