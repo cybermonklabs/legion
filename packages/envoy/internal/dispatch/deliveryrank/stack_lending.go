@@ -2,32 +2,20 @@ package deliveryrank
 
 import (
 	"context"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 )
 
-type PullRequestRef struct {
-	Repository string `json:"repository" nullable:"false"`
-	Number     int    `json:"number" nullable:"false"`
-}
+// PullRequestRef names a pull request, as dispatchwire/issues declares it.
+type PullRequestRef = issues.PullRequestRef
 
-type StackRef struct {
-	Repository string `json:"repository" nullable:"false"`
-	Number     int    `json:"number" nullable:"false"`
-	Trunk      string `json:"trunk" nullable:"false"`
-}
+// StackRef names a stack, as dispatchwire/issues declares it.
+type StackRef = issues.StackRef
 
-type StackLending struct {
-	Issue             string         `json:"issue" nullable:"false"`
-	PullRequest       PullRequestRef `json:"pull_request" nullable:"false"`
-	Lender            string         `json:"lender" nullable:"false"`
-	LenderPullRequest PullRequestRef `json:"lender_pull_request" nullable:"false"`
-	Stack             StackRef       `json:"stack" nullable:"false"`
-	PassAt            time.Time      `json:"pass_at" nullable:"false"`
-}
+// StackLending is a lent place in a stack, as dispatchwire/issues declares it.
+type StackLending = issues.StackLending
 
 func readStackLending(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, closureLimit int) ([]StackLending, *issues.RankUnread, error) {
 	rows, err := tx.Query(ctx, `

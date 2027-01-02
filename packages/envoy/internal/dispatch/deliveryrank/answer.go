@@ -117,19 +117,11 @@ func ReadProjectOrder(ctx context.Context, tx pgx.Tx, project string) (ProjectOr
 	return ProjectOrder{Revision: revision, Keys: data.inRankOrder(keys)}, nil
 }
 
-type RankLink struct {
-	Issue     string `json:"issue"`
-	BlockedBy string `json:"blocked_by"`
-}
+// RankLink is one blocked_by link of a rank chain, as dispatchwire/issues declares it.
+type RankLink = issues.RankLink
 
-type OrderEntry struct {
-	Issue        string     `json:"issue"`
-	Inherits     bool       `json:"inherits"`
-	RankSource   string     `json:"rank_source,omitempty"`
-	RankChain    []RankLink `json:"rank_chain" nullable:"false"`
-	RankInputs   []string   `json:"rank_inputs" nullable:"false"`
-	DoneBoundary []string   `json:"done_boundary" nullable:"false"`
-}
+// OrderEntry is one issue of a delivery-rank order, as dispatchwire/issues declares it.
+type OrderEntry = issues.OrderEntry
 
 type Across struct {
 	Order        []OrderEntry
