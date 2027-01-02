@@ -18,13 +18,16 @@ The range is `c3816b2fe3f4faa21013b5254282a6321618ed48..53c2def9cbb6a135dbfb6295
 - **The marks** `kept for one release` of the four forms stand in no file outside the migrations.
 - **The description** agrees with the code in each point that was compared.
 
-## What the next head needs
+## The next head
 
-`main` at `aeb5d83dd1721d5bb48fe03e4f6d2ebb1a21d047` conflicts with this head in four files. The merge was computed with `git merge-tree`, and nothing was built.
+implementer-8 pushed `cdb8096a7d1fd3a4c7d22b253be2edc391ac839f`, this change on `main` at `95695611e6ff`. Its added and removed lines were compared with those of the head read here. They differ in these places alone:
 
-- `refs/refs_one_source_seed_test.go`, `refs/testdata/refs_one_source_seed_sample.sql` and `refs/testdata/unbatched_one_source_seed.sql`: #22435 changed them on `main`, and this change deletes them. They stay deleted.
-- `store/migrations_written_once_test.go`: #16892 changed the line of `dispatch_stamp_search_record`. Take the line of `main` and keep the two `refs_grammar_owe_*` lines of this change.
-- `refs/rebuild.go` merges without a conflict. `RebuildAll` and `replaceInTx` now take a `*store.Pool` and run as a background step (#22164). That fits this change: each of its calls passes `database.Pool`.
+- `packages/dispatch/e2e/reset.ts` puts one more row back, the one of `document_block_text_compaction`.
+- Seven migrations moved from the list `store/testdata/lock_form_migrations.txt` into files of `lock_form_migrations.d/`.
+- The line of `refs_forms_owed` in `store/table_statements.txt` names the documents whose question blocks changed. That settles smaller point 1.
+- Three deleted files of `refs` had another text on `main` (#22435). They stay deleted.
+
+No server code and no SQL of this change differs, so this reading holds for that head too. What `main` itself brought was not read for this record.
 
 ## The deep review
 
@@ -34,16 +37,16 @@ A separate deep review (`thermonuclear-deep-review`) of the same head gave the v
 2. **A message that becomes a comment during the copy can leave its row in an old queue. This is possible, but not with production's rows of 1 January.** `message_comments_make` copies the message's row of `refs_forms_owed` before it waits for the migration's lock. It needs a message that waits in an old queue and has no comment yet. By the description, three rows waited in production on 1 January, all in `refs_grammar_owed`. An older server drains this row too.
 3. **Two servers of two builds can keep a stale state of a document's questions.** This needs an ask that leaves a document without a new version. No statement of Dispatch does that, at this head or at v102.0.0, the oldest release that may run: no update of `asks` sets `block_artifact_id`. The test names `issueRestore.moveRows`, and neither release holds it.
 4. **Moving an ask and editing a comment of its thread take two rows in opposite order.** This needs the same move, so no program code reaches it.
-5. **`message_comments_make` still writes the old queues.** That is known, and `second-wave` replaces the function (dispatch://INFRA-10507/comment/b4001da8-2de5-4cc3-9853-c09bda20f7ae). The census in the description does not name it as a writer of the eight tables.
+5. **`message_comments_make` still writes the old queues.** That is known, and `second-wave` replaces the function (dispatch://INFRA-10507/comment/b4001da8-2de5-4cc3-9853-c09bda20f7ae). The census in the description names it as a writer of the eight tables since 14:12Z.
 6. **`dispatch-seed` on an older schema adds the column `rule` and drops it at the end.** If the process is killed between, the column stays, and `20270101045900` then fails on that database. Only a database made for tests or measurements is at risk.
 7. **One deleted test held behaviour that still exists.** `TestThisBuildsDocumentWriteRestoresTheResultBlockEdge` deleted the block edge of a document and wrote the same block again in a second version. The edge had to come back. No other test with that case was found.
 
 ## Smaller points
 
-1. `store/table_statements.txt`, line 381, says which texts wait in `refs_forms_owed`. It leaves out the documents whose questions changed, which now wait there too (the kind `scope`).
-2. The log line `dispatch: block index reads a document's whole scope` in `docs/scope.go` now comes from the duty of the forms queue, not from the block index.
-3. Point 7 of the deep review: bring the case back as a test of the document write, without the old queue.
-4. Point 5 of the deep review: name `message_comments_make` in the census of the description.
+1. Settled at the new head: `store/table_statements.txt` names the documents whose question blocks changed (the kind `scope`).
+2. It stays, as implementer-8 and the architect agreed: the log line `dispatch: block index reads a document's whole scope` in `docs/scope.go`, which now comes from the duty of the forms queue.
+3. Open, and it starts no push of its own: point 7 of the deep review. implementer-8 writes the case without the old queue. It goes into the next push of #21499, or into `second-wave`.
+4. Settled in the description: point 5 of the deep review.
 
 ## Two points for the architect
 

@@ -153,3 +153,22 @@ Closed: #22171 had landed the same file on main.
 - DeepReview21499 ended with CHANGES. Seven points, each compared with the source; none blocks in my view. The record 5b66b151 is corrected and complete; reviewer-8, the architect and implementer-8 have it. My earlier sentence "two builds can settle one scope at the same time: safe" holds only while no ask leaves a document without a new version; no update of `asks` sets `block_artifact_id` (head and v102.0.0).
 - Open with the architect: `second-wave` copies the waiting rows once more before it deletes the old queues; accept the limit of an older `rebuild-refs`.
 - Next: #20148's real head, which comes first.
+
+## 14:45Z: #20148, heads b1a3bf344dc9 and 0fb5c20a195c
+
+- 11e2d42bfe51 merges main c14e387108f1; b1a3bf344dc9 repairs the lock register in part (does not compile); 0fb5c20a195c (14:33Z) completes it.
+- 0fb5c20a195c read whole against 97387af8ef5c (ours.py) and each hand-made merge (remerge-11e2.diff): no finding. Differences: 51 and 141 instead of 50 and 140 (#17319 on main), refs/blocks.go instead of refs/embedding_window_rows.go, alignment in statements.go, three descriptions in store/table_statements.txt without the review's fix.
+- It conflicts with main (1f7ff10a4fd4) in store/table_statements.txt ALONE. GitHub starts no ci. The architect (9b40b68e7b388c397d6099bc3b4fb117) says: one more merge follows, verdict at that head.
+- Told the implementer (de0bb5a0257a71adf83f64fdf0646c4e): description still describes d25a01fd, the embedding_window_states sentence is false from v106.0.1 on, the three descriptions go back in the same push.
+- Audits of this round at 0fb5c20a195c: DeepReview20148, StructureAudit20148 (started about 14:40Z).
+- Next head: ours.py c14e387108f1 0fb5c20a195c <new main> <new head>; remerge diff of the new merge; readers.py on main from c3816b2fe3f4 to the new main with the new head as join.
+
+## 14:55Z: #20148, head 4bacaad3b8531579a8109469f55e119640fb691a (base f5ae7c774ba3)
+
+- Over 0fb5c20a195c: one merge of main; of our lines only the three descriptions in store/table_statements.txt differ (reviewed words are back). Read, no finding. Description read, right. No threads.
+- Reader search on this head: readers-4bac.txt, no reader. main's range c3816b2fe3f4..f5ae7c774ba3 covered.
+- Told architect (83db59d87d5ff750b424ca845d4802f5) and tester (449982d857b284b7d6476c1705bde255: c-values-kept here beside v102.0.0 and v106.1.0 (CORRECTED 14:55Z: the floor at this head is v102.3.0, 42f3fd732fbc; the tester runs v102.3.0, v108.0.1, main f5ae7c774b, and old posts beside v106.1.0), with one old post's windows).
+- main's guides changed (CONTRIBUTING.md, envoy/ARCHITECTURE.md, store/README.md): nothing new binds this change. #22573's lock form rule is about ACCESS EXCLUSIVE; 20270101033000 takes SHARE ROW EXCLUSIVE with lock_timeout 500ms. store_test at this head must confirm it, since the long run at 97387af8ef was before #22573.
+- Open: audits DeepReview20148 and StructureAudit20148 (on 0fb5c20a195c), ci run 53312337148, implementer's runs, tester's record. If #22332 lands first: one more merge, read only that.
+- The test TestASecondDispatch...: guards lease merge-window-reconcile, which this change does not touch. Green at the head is enough.
+
