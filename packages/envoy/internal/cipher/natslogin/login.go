@@ -83,7 +83,13 @@ func open(ctx context.Context, options Options, makesTables, judges bool) (*Logi
 	}
 	database.waits = !makesTables
 	pathPool := database.Pool
-	_ = prepare
+	if nats.PathPoolSize > 0 {
+		pathPool, err = database.OpenPool("the sessions' mail paths", nats.PathPoolSize, prepare(database.Schema))
+		if err != nil {
+			database.Close()
+			return nil, err
+		}
+	}
 	login := &Login{Database: database, Metrics: measured, options: options, judges: judges, Paths: NewPaths(pathPool, database.Schema, nats.SessionPaths, nats.ServerNames != nil, measured)}
 	login.Paths.Store.PoolReadsByKey, login.Paths.judges = pathPool != database.Pool, judges
 	if nats.Enabled() && nats.ServerNames != nil {
@@ -100,8 +106,6 @@ func open(ctx context.Context, options Options, makesTables, judges bool) (*Logi
 // Deps is what a sign-in at today's servers is decided by. introspect is how this program asks about a token.
 func (l *Login) Deps(identities identityboot.Boot, introspect func(context.Context, string) (oauthwire.Introspection, error)) natscallout.Deps {
 	nats := l.options.NATS
-	l.Paths.Store.Pool, _ = l.Database.OpenPool("the sessions' mail paths", nats.PathPoolSize, PrepareSignIn(l.Database.Schema))
-	l.Paths.Store.PoolReadsByKey = true
 	deps := natscallout.Deps{
 		Introspect: introspect, ServiceToken: natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}.Verify,
 		DaemonProjects: identities.Registry.ProjectsForAccount,
