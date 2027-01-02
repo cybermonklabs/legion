@@ -585,6 +585,22 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        cases = ["TestLoadCardCorpusExplainsTheGeneratedDocumentPlan"],
+        rule = dict(
+            name = "dispatch_card_corpus_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            data = [
+                "//packages/envoy/scripts:card_questions.py",
+                "//scripts/e2e/lib:dispatch_log_line.py",
+            ],
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestDispatchBootsWhileItsEventStoreRefuses"],
         rule = dict(
             name = "event_store_refused_boot_test",
@@ -2335,28 +2351,50 @@ dispatch_planted_migration_builds(
 
 # keep
 _TWOBUILD_PREVIOUS_DEDICATED = [
-    ["TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore"],
-    ["TestEveryVersionThePreviousReleaseWroteReadsBackTheSame"],
-    ["TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration"],
-    ["TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll"],
-    ["TestTwoBuildsPassMessagesBothWays"],
     [
-        "TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt",
-        "TestTwoBuildsWriteCommentsAfterTheNewerStopsAsTheOlderAlone",
+        "TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore",
+        "TestTwoBuildsAnswerQuestionsInTurnAsTheOlderAlone",
     ],
     [
-        "TestTwoBuildsAnswerQuestionsAfterTheNewerStopsAsTheOlderAlone",
+        "TestEveryVersionThePreviousReleaseWroteReadsBackTheSame",
+        "TestTwoBuildsAnswerQuestionsAtOnceAsTheOlderAlone",
+    ],
+    [
+        "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration",
+        "TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole",
+    ],
+    [
+        "TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll",
+        "TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain",
+    ],
+    [
+        "TestTwoBuildsPassMessagesBothWays",
+        "TestEachBuildAloneAnswersTheReferencesRoutesAlike",
+    ],
+    ["TestTwoBuildsAnswerQuestionsAfterTheNewerStopsAsTheOlderAlone"],
+    [
         "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe",
+        "TestTheRollbackFloorAndThisReleaseAgreeOverHTTPAtOnce",
+        "TestTwoBuildsAnswerEachReaderAlikeWhoeverMaySeeTheBlocks",
     ],
-    ["TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated"],
+    [
+        "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
+        "TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt",
+        "TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep",
+    ],
     [
         "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
         "TestTwoBuildsKeepEachPostThroughTheMigrations",
     ],
-    ["TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone"],
+    [
+        "TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone",
+        "TestTwoBuildsWriteCommentsAfterTheNewerStopsAsTheOlderAlone",
+        "TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold",
+    ],
     [
         "TestTwoBuildsServeTheCommandBarAfterTheNewerStopsAsTheOlderAlone",
         "TestTwoBuildsRoomWritersExcludeEachOther",
+        "TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile",
     ],
 ]
 
