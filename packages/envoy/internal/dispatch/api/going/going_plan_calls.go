@@ -89,7 +89,7 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 	}
 	if effect.Undo == nil {
 		line.Fields = goingCallFieldsSaying(effect, goingNotUndoneWords[effect.Leaves])
-		return line, true, s.keepCallReversal(ctx, id, person, signIn, l, line)
+		return s.keepCallReversal(ctx, id, person, signIn, l, line)
 	}
 	reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, person)
 	if err != nil {
@@ -104,9 +104,16 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 	case err != nil:
 		return line, false, err
 	}
+	key := fmt.Sprintf("going.%s.undo.%d.%d", id, l.Plan, l.Row)
 	if !read.Stands {
-		line.Fields = append(line.Fields, keptGoingCallFields(effect, read.Record)...)
-		return line, true, s.keepCallReversal(ctx, id, person, signIn, l, line)
+		reversed, _, err := requestkit.Of(s.Server).RequestKeysHeld(ctx, s.Deps.Store.Pool, model.CanonicalLogin(person.ID), key)
+		if err != nil {
+			return line, false, err
+		}
+		if !reversed {
+			line.Fields = append(line.Fields, keptGoingCallFields(effect, read.Record)...)
+			return s.keepCallReversal(ctx, id, person, signIn, l, line)
+		}
 	}
 	body, err := s.goingUndoBody(ctx, id, l)
 	if err != nil {
@@ -139,7 +146,7 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 	if err := s.ConfirmGoingSignInOn(ctx, s.Deps.Store.Pool, signIn); err != nil {
 		return line, false, err
 	}
-	answer, code, passes, err := s.ServeGoingCallReversal(ctx, GoingBarCaller(person, true, id), call, fmt.Sprintf("going.%s.undo.%d.%d", id, l.Plan, l.Row), atCommit)
+	answer, code, passes, err := s.ServeGoingCallReversal(ctx, GoingBarCaller(person, true, id), call, key, atCommit)
 	if err != nil {
 		return line, false, err
 	}
@@ -179,7 +186,7 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		return line, false, err
 	}
 	line.Fields = append(line.Fields, left...)
-	return line, true, s.keepCallReversal(ctx, id, person, signIn, l, line)
+	return s.keepCallReversal(ctx, id, person, signIn, l, line)
 }
 
 func (s *Server) refusedGoingCall(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, reader *PlanBackend, l goingplan.Landing, line goingplan.UndoLine, code apicode.Code, answer agentwire.CallAnswer) (goingplan.UndoLine, bool, error) {
@@ -193,7 +200,7 @@ func (s *Server) refusedGoingCall(ctx context.Context, id string, person model.A
 		return line, false, err
 	case !read.Stands:
 		line.Fields = append(line.Fields, keptGoingCallFields(l.Effect, read.Record)...)
-		return line, true, s.keepCallReversal(ctx, id, person, signIn, l, line)
+		return s.keepCallReversal(ctx, id, person, signIn, l, line)
 	}
 	refused := GoingKeptRefusedWords + ": " + GoingAnswerMessage(code, answer)
 	for _, field := range l.Effect.Fields {
@@ -225,30 +232,38 @@ func keptGoingCallFields(effect *goingplan.Effect, record map[string]json.RawMes
 	return fields
 }
 
-func (s *Server) keepCallReversal(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, l goingplan.Landing, line goingplan.UndoLine) error {
+func (s *Server) keepCallReversal(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, l goingplan.Landing, line goingplan.UndoLine) (goingplan.UndoLine, bool, error) {
 	tx, err := s.Begin(ctx)
 	if err != nil {
-		return err
+		return line, true, err
 	}
 	defer tx.Rollback(ctx)
 	state, err := goingrun.LockOwned(ctx, tx, id, person)
 	if err != nil {
-		return err
+		return line, true, err
 	}
 	if !goingrun.Ended(state) {
-		return core.Errorf(apicode.GoingRunNotEnded, "the run has not ended")
+		return line, true, core.Errorf(apicode.GoingRunNotEnded, "the run has not ended")
+	}
+	var kept *goingplan.UndoLine
+	if err := tx.QueryRow(ctx, `select reversal from going_plan_landings where run_id = $1::uuid and plan = $2 and row = $3`,
+		id, l.Plan, l.Row).Scan(&kept); err != nil {
+		return line, true, err
+	}
+	if kept != nil {
+		return *kept, true, nil
 	}
 	reason := keptGoingReason(line)
 	if strings.HasPrefix(reason, GoingKeptRefusedWords) {
 		reason = GoingKeptRefusedWords
 	}
 	if err := goingplan.KeepReversal(ctx, tx, id, l, line, reason); err != nil {
-		return err
+		return line, true, err
 	}
 	if err := s.ConfirmGoingSignInOn(ctx, tx, signIn); err != nil {
-		return err
+		return line, true, err
 	}
-	return tx.Commit(ctx)
+	return line, true, tx.Commit(ctx)
 }
 
 const (
