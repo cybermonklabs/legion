@@ -1,11 +1,12 @@
 {
   "get": {
-    "description": "What the merge bot held in repo (owner/name) at at, an RFC 3339 time. Both keys are required. first_group_at is the pass time of the repository's first group, kept after the retention prunes that group. group_at is the last proposal at or before at, and active_stagings the stagings in progress at at. Ranks have the same visibility as group reads. A repo that is not owner/name returns 400 INVALID_REPOSITORY. An at that is not an RFC 3339 time returns 400 INVALID_QUERY. An at before the group retention cutoff returns 410 MERGE_BOT_DAY_NOT_KEPT. A Dispatch with no merge bot records returns 404 FEATURE_OFF.",
+    "description": "What the merge bot held in repo (owner/name) at at, an RFC 3339 time. Both keys are required. first_group_at is the pass time of the repository's first group, kept after the retention prunes that group. group_at is the last proposal at or before at, and active_stagings the stagings in progress at at. Ranks have the same visibility as group reads. A repo that is not owner/name returns 400 INVALID_REPOSITORY. An at that is not an RFC 3339 time returns 400 INVALID_QUERY. A request without one of them, or with one of them twice, returns 400 INVALID_INPUT. An at before the group retention cutoff returns 410 MERGE_BOT_DAY_NOT_KEPT. A Dispatch with no merge bot records returns 404 FEATURE_OFF.",
     "operationId": "getApiInternalMergeBotState",
     "parameters": [
       {
         "name": "repo",
         "in": "query",
+        "description": "The repository as owner/name, read in lower case.",
         "required": true,
         "schema": {
           "type": "string"
@@ -14,6 +15,7 @@
       {
         "name": "at",
         "in": "query",
+        "description": "An RFC 3339 time.",
         "required": true,
         "schema": {
           "type": "string"
@@ -161,6 +163,7 @@
       "FEATURE_OFF": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
+      "INVALID_INPUT": 400,
       "INVALID_QUERY": 400,
       "INVALID_REPOSITORY": 400,
       "INVALID_UTF8": 400,
