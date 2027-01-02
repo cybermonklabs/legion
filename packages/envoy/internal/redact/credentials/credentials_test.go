@@ -982,42 +982,47 @@ func TestCurlSpansReadsEachValueOnce(t *testing.T) {
 	}
 }
 
-// TestCurlSpansOfAMebibyteTakesWellUnderASecond: curlSpans of 1 MiB returns in well under a second
-// for each text that costs the curl reader the most, so its work grows with the text. curlSpans
-// reads a text whole, where Spans reads only its first ScanBytes. The texts:
-//   - a value of backslashes alone. A reader that looks for a quote after the run again from every
-//     second backslash takes about 10^11 steps here.
-//   - a value whose escaped blanks run over each --cookie after it. A reader that reads each of
-//     those options again walks the rest of the line once for each.
-//   - values after escaped quotes of ever more backslashes, which no quote closes. A reader that
-//     looks for each one's closing quote again walks the rest of the line for each.
-//   - escaped quotes of 1 to 63 backslashes that close a round later, and escaped quotes of one and
-//     three backslashes in turn: the texts of the most steps per byte for this reader.
+// TestCurlSpansOfALongLineTakesWellUnderASecond: curlSpans returns in well under a second for each
+// line that costs the curl reader the most, so its work grows with the line. curlSpans reads a text
+// whole, where Spans reads only its first ScanBytes. Each line is short enough that this reader
+// takes a tenth of the second at most on a loaded machine, and the lines that catch a reader whose
+// work grows faster are long enough that such a reader takes several seconds. The lines:
+//   - 1 MiB of a value of backslashes alone. A reader that looks for a quote after the run again
+//     from every second backslash takes about 10^11 steps here.
+//   - 192 KiB of a value whose escaped blanks run over each --cookie after it. A reader that reads
+//     each of those options again walks the rest of the line once for each, so its work grows as
+//     the square of the line's length.
+//   - 3 MiB of values after escaped quotes of ever more backslashes, which no quote closes. A reader
+//     that looks for each one's closing quote again walks the rest of the line for each. There are
+//     as many such quotes as the square root of the line's length, so its work grows as the length
+//     to the power 1.5, and the line must be longer for it to fail.
+//   - 1 MiB of escaped quotes of 1 to 63 backslashes that close a round later, and 512 KiB of
+//     escaped quotes of one and three backslashes in turn: the lines of the most steps per byte for
+//     this reader.
 //
-// Each text runs in a goroutine, so a reader that takes far longer fails at the second, not at the
+// Each line runs in a goroutine, so a reader that takes far longer fails at the second, not at the
 // package's deadline. Each must return a span, so a reader that reads nothing does not pass for fast.
 //
-//nolint:paralleltest // it holds curlSpans to a one-second bound on a measured time (time.After(time.Second) on each text), which the load of the package's parallel tests could push past: beside them, TestCurlSpansHidesEachCredentialOfTheQuotingCorpus among them, the --cookie text took more than twice as long as alone.
-func TestCurlSpansOfAMebibyteTakesWellUnderASecond(t *testing.T) {
-	const size = 1 << 20
-	repeated := func(head, unit string) string {
+//nolint:paralleltest // it holds curlSpans to a one-second bound on a measured time (time.After(time.Second) on each line), which the load of the package's parallel tests could push past: beside them, TestCurlSpansHidesEachCredentialOfTheQuotingCorpus among them, a line took more than twice as long as alone.
+func TestCurlSpansOfALongLineTakesWellUnderASecond(t *testing.T) {
+	const kib, mib = 1 << 10, 1 << 20
+	repeated := func(size int, head, unit string) string {
 		return head + strings.Repeat(unit, (size-len(head))/len(unit)+1)[:size-len(head)]
 	}
-	var deeper, rounds strings.Builder
-	deeper.WriteString("curl")
-	for k := 1; deeper.Len() < size; k++ {
-		deeper.WriteString(" -b " + strings.Repeat(`\`, 2*k-1) + `"a`)
-	}
-	rounds.WriteString("curl")
-	for i := 0; rounds.Len() < size; i++ {
-		rounds.WriteString(" -b " + strings.Repeat(`\`, 2*(i%32)+1) + `"a`)
+	escapedQuotes := func(size int, run func(i int) int) string {
+		var line strings.Builder
+		line.WriteString("curl")
+		for i := 0; line.Len() < size; i++ {
+			line.WriteString(" -b " + strings.Repeat(`\`, run(i)) + `"a`)
+		}
+		return line.String()[:size]
 	}
 	for _, row := range []struct{ name, text string }{
-		{"backslashes alone", repeated("curl -b ", `\`)},
-		{"escaped blanks over each --cookie", repeated("curl ", `--cookie=-a\ `)},
-		{"escaped quotes that nothing closes", deeper.String()[:size]},
-		{"escaped quotes closed a round later", rounds.String()[:size]},
-		{"escaped quotes of one and three backslashes", repeated("curl", ` -b \"a\\\"b`)},
+		{"1 MiB of backslashes alone", repeated(mib, "curl -b ", `\`)},
+		{"192 KiB of escaped blanks over each --cookie", repeated(192*kib, "curl ", `--cookie=-a\ `)},
+		{"3 MiB of escaped quotes that nothing closes", escapedQuotes(3*mib, func(i int) int { return 2*i + 1 })},
+		{"1 MiB of escaped quotes closed a round later", escapedQuotes(mib, func(i int) int { return 2*(i%32) + 1 })},
+		{"512 KiB of escaped quotes of one and three backslashes", repeated(512*kib, "curl", ` -b \"a\\\"b`)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			start := time.Now()
@@ -1025,12 +1030,12 @@ func TestCurlSpansOfAMebibyteTakesWellUnderASecond(t *testing.T) {
 			go func() { done <- curlSpans(row.text) }()
 			select {
 			case found := <-done:
-				t.Logf("curlSpans of 1 MiB of %s took %v", row.name, time.Since(start))
+				t.Logf("curlSpans of %s took %v", row.name, time.Since(start))
 				if len(found) == 0 {
-					t.Errorf("curlSpans of 1 MiB of %s found no value", row.name)
+					t.Errorf("curlSpans of %s found no value", row.name)
 				}
 			case <-time.After(time.Second):
-				t.Fatalf("curlSpans of 1 MiB of %s took more than a second", row.name)
+				t.Fatalf("curlSpans of %s took more than a second", row.name)
 			}
 		})
 	}
