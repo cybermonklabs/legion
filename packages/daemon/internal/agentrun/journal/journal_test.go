@@ -2444,3 +2444,44 @@ func TestTheWordsOfAMessageStayUntilTheConversationShowsIt(t *testing.T) {
 	r.must(r.SetConversation(Conversation{ID: "another"}))
 	words("in another conversation")
 }
+
+func TestOfStoppedWorkNothingIsOwedAskedAboutOrTold(t *testing.T) {
+	t.Parallel()
+	for name, leave := range map[string]func(r *rig){
+		"an interrupted turn": func(r *rig) { r.end(r.begin(""), launcherwire.EndReasonInterrupted) },
+		"a new try":           func(r *rig) { r.fail(r.begin(""), start.Add(time.Minute)) },
+		"a question about an open task": func(r *rig) {
+			_, err := r.EndTurn(r.begin(""), Ending{Reason: launcherwire.EndReasonCompleted, Question: "question-1", About: launch(1)}, nil)
+			r.must(err)
+		},
+		"a message about a cancelled call": func(r *rig) {
+			turn := r.begin("")
+			r.must(r.Cancel(turn, Overdue{Name: "Bash", Since: start, Limit: time.Hour}))
+			r.end(turn, launcherwire.EndReasonInterrupted)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			rests := func() bool {
+				_, owed := r.Owed()
+				_, failing := r.Retry()
+				last, _ := r.LastEnd()
+				return owed || failing || len(r.Cancelled()) != 0 || last.Question != "" || last.About.Attempt != ""
+			}
+			leave(r)
+			if !rests() {
+				t.Fatal("UNKNOWN: the turn left nothing in the journal that a stop could take away")
+			}
+			r.must(r.StopWork())
+			r.reopen()
+			if rests() || !r.Halted() {
+				t.Errorf("after the stop something of the work is left: %t, and a later turn may start by itself: %t", rests(), !r.Halted())
+			}
+			r.end(r.begin(""), launcherwire.EndReasonInterrupted)
+			if _, owed := r.Owed(); !owed {
+				t.Error("a turn that was interrupted after the stop is not owed")
+			}
+		})
+	}
+}

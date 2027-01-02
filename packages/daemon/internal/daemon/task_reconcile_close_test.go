@@ -390,6 +390,9 @@ func TestTheMergerOfADroppedTaskHoldsTheCloseUntilItsProcessEnds(t *testing.T) {
 				end.process(r)
 				r.passes(3)
 				r.saw("the merger's process has ended", true, end.retired...)
+				if stopped := r.m.Claim().SessionRun.StoppedGeneration; len(end.retired) == 2 && stopped != r.second.ProcessGeneration {
+					t.Errorf("the work of the retired merger counts as stopped up to process %d, want %d", stopped, r.second.ProcessGeneration)
+				}
 			})
 		}
 	}

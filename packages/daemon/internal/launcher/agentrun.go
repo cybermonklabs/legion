@@ -496,7 +496,7 @@ func (d *agentDaemon) Changed(state agentrun.State) {
 		d.active.agentRun = nil
 	} else {
 		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn,
-			EndsUnsent: state.EndsUnsent, Compacting: state.Compacting, Unasked: state.Unasked, Stopped: state.Stopped,
+			EndsUnsent: state.EndsUnsent, Compacting: state.Compacting, Unasked: state.Unasked, Stopped: state.Stopped, OwesTurn: &state.OwesTurn,
 			Unsaved: d.active.unsaved}
 	}
 	d.active.keeper.follow(state.Conversation)
@@ -691,6 +691,10 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		RoleType:       order.RoleType,
 		NewTries:       order.NewTries,
 		CutTurn:        order.CutTurn,
+		Stopped: func(run string) bool {
+			generation, err := generationOfRun(run)
+			return err == nil && generation <= order.StoppedGeneration
+		},
 		Limits: agentrun.CallLimits{
 			Tool:  time.Duration(order.CallLimits.ToolSeconds) * time.Second,
 			Wait:  time.Duration(order.CallLimits.WaitSeconds) * time.Second,

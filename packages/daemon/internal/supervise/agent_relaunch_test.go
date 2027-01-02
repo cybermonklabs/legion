@@ -66,6 +66,25 @@ func (h *harness) wantsCutTurn(when string, want bool) {
 	}
 }
 
+func (h *harness) wantsStoppedWork(when string, want uint64) {
+	h.t.Helper()
+	spec, err := h.m.spawnSpec(h.ctx, "boot", false, nil)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if stored := h.store.load(h.token).SessionRun.StoppedGeneration; spec.StoppedGeneration != want || stored != want {
+		h.t.Errorf("%s the start says that the work up to process %d was stopped, and the store up to process %d, want %d",
+			when, spec.StoppedGeneration, stored, want)
+	}
+}
+
+func (h *harness) stopsWork(generation uint64) {
+	h.t.Helper()
+	if err := h.m.DropEndedTurn(h.ctx, generation); err != nil {
+		h.t.Fatalf("stop the work of process %d: %v", generation, err)
+	}
+}
+
 func (h *harness) loses(when string) {
 	h.t.Helper()
 	h.clock.Advance(time.Minute)
@@ -92,12 +111,14 @@ func TestAnAgentOwesItsTurnFromTheFirstRequestToTheModelUntilThatTurnEnds(t *tes
 	h.wantsCutTurn("in a turn that has not asked the model yet", true)
 	h.loses("after a third process ended in a turn that had not asked the model")
 	h.must(StreamTurnStart{Claim: testToken, NoWork: true})
-	h.must(StreamTurnEnd{Claim: testToken, NoWork: true})
+	h.must(StreamTurnEnd{Claim: testToken})
 	h.wantsCutTurn("after a turn that asked the model nothing", true)
-	h.must(StreamTurnStart{Claim: testToken})
+	h.must(StreamTurnStart{Claim: testToken, Turn: "turn-1"})
 	h.wantsCutTurn("in the turn that goes on", true)
 	h.must(StreamTurnEnd{Claim: testToken})
-	h.wantsCutTurn("after the end of the turn that went on", false)
+	h.wantsCutTurn("after the end of the turn that went on, and before anybody said why it ended", true)
+	h.mustQuiet(StreamTurnEnd{Claim: testToken, Generation: h.generation(), Saved: "turn-1"})
+	h.wantsCutTurn("after the saved end of the turn that went on", false)
 	h.clock.Advance(time.Minute)
 	h.observe(runtime.Gone)
 	h.wantsCutTurn("after the end of a process that ran no turn", false)
@@ -148,6 +169,7 @@ func TestAStopOfTheClaimOrOfItsWorkEndsTheTurnThatTheAgentOwes(t *testing.T) {
 		if err := h.m.StopTaskProcess(h.ctx, h.generation()); err != nil {
 			h.t.Fatalf("stop the process of the cancelled task: %v", err)
 		}
+		h.stopsWork(h.generation())
 		if stops := len(h.calls("Stop")) - before; stops != ends {
 			h.t.Fatalf("the cancel of the task stopped %d processes, want %d", stops, ends)
 		}
@@ -197,6 +219,7 @@ func TestAStopOfTheClaimOrOfItsWorkEndsTheTurnThatTheAgentOwes(t *testing.T) {
 			stop(h)
 			h.wantState(StateQueued)
 			h.wantsCutTurn("after the stop", false)
+			h.wantsStoppedWork("after the stop", h.generation())
 		})
 	}
 }
@@ -231,6 +254,7 @@ func TestAnEndThatStopsNoWorkKeepsTheTurnThatTheAgentOwes(t *testing.T) {
 			h.must(tc.end)
 			h.wantState(StateQueued)
 			h.wantsCutTurn("after the end", true)
+			h.wantsStoppedWork("after the end", 0)
 			if tc.then != nil {
 				tc.then(h)
 			}
@@ -257,6 +281,7 @@ func TestARestartOfAReadyTaskProcessKeepsTheTurnThatTheAgentOwes(t *testing.T) {
 			}
 			h.wantState(StateQueued)
 			h.wantsCutTurn("after the stop of the ready process", true)
+			h.wantsStoppedWork("after the stop of the ready process", 0)
 		})
 	}
 }
@@ -272,22 +297,87 @@ func TestTheOwedTurnStaysOfTheProcessThatAskedTheModelAndEndsWithItsTask(t *test
 	if got := h.claim().SessionRun.OwedTurnGeneration; got != asked || later == asked {
 		t.Fatalf("in process %d, which has not asked the model, the owed turn is of process %d, want %d", later, got, asked)
 	}
-	drop := func(generation uint64) {
-		t.Helper()
-		if err := h.m.DropEndedTurn(h.ctx, generation); err != nil {
-			t.Fatalf("end the owed turn of process %d: %v", generation, err)
-		}
-	}
-	drop(asked)
+	h.stopsWork(asked)
 	h.wantsCutTurn("while a process runs", true)
 	h.holdsATask()
 	h.clock.Advance(time.Minute)
 	h.observe(runtime.Gone)
 	h.wantState(StateQueued)
-	drop(later)
-	h.wantsCutTurn("after the end of the owed turn of another process", true)
-	drop(asked)
+	h.stopsWork(asked)
 	h.wantsCutTurn("after the end of the owed turn of that process", false)
+	h.wantsStoppedWork("after the end of the owed turn of that process", asked)
+}
+
+func TestTheStopOfWorkReachesThatProcessAndTheOnesBeforeItAlone(t *testing.T) {
+	t.Parallel()
+	h := owesTurnHarness(t)
+	h.must(StreamTurnStart{Claim: testToken})
+	h.loses("after the end of the process during the turn")
+	h.must(StreamTurnStart{Claim: testToken})
+	h.holdsATask()
+	h.observe(runtime.Gone)
+	h.wantState(StateQueued)
+	last := h.generation()
+	for _, stop := range []struct {
+		generation, upTo uint64
+		owes             bool
+	}{{last - 1, last - 1, true}, {last + 1, last - 1, true}, {last, last, false}, {last - 1, last, false}} {
+		h.stopsWork(stop.generation)
+		when := fmt.Sprintf("after the stop of the work of process %d of %d", stop.generation, last)
+		h.wantsCutTurn(when, stop.owes)
+		h.wantsStoppedWork(when, stop.upTo)
+	}
+}
+
+func TestTheWorkOfTheLastProcessIsStoppedAlsoWhenItOwesNoTurn(t *testing.T) {
+	t.Parallel()
+	h := owesTurnHarness(t)
+	h.holdsATask()
+	h.observe(runtime.Gone)
+	h.wantState(StateQueued)
+	h.stopsWork(h.generation())
+	h.wantsStoppedWork("after the stop of the work of the last process", h.generation())
+}
+
+func TestATurnAfterTheStopOfEarlierWorkIsOwed(t *testing.T) {
+	t.Parallel()
+	h := owesTurnHarness(t)
+	h.must(StreamTurnStart{Claim: testToken})
+	stopped := h.generation()
+	h.must(RequestEnd{Claim: testToken, Reason: "the issue moved to backlog", CutsTurn: true})
+	h.must(RequestSpawn{Claim: testToken})
+	h.relaunched()
+	h.must(StreamTurnStart{Claim: testToken})
+	h.loses("after the end of the process in a turn that came after the stop")
+	h.wantsStoppedWork("after that turn", stopped)
+}
+
+func TestTheWordOfTheLauncherDecidesWhetherTheAgentOwesATurn(t *testing.T) {
+	t.Parallel()
+	h := owesTurnHarness(t)
+	says := func(generation uint64, owes bool) {
+		h.mustQuiet(StreamTurnOwed{Claim: testToken, Generation: generation, Owes: owes})
+	}
+	h.must(StreamTurnStart{Claim: testToken, Turn: "turn-1"})
+	h.must(StreamTurnEnd{Claim: testToken})
+	says(h.generation(), true)
+	h.wantsCutTurn("after a turn that was interrupted while its launcher lives", true)
+	h.restart()
+	says(h.generation()-1, false)
+	h.wantsCutTurn("after the word of the launcher of another run", true)
+	says(h.generation(), false)
+	h.wantsCutTurn("after the launcher said that the agent owes none", false)
+	says(h.generation(), true)
+	h.wantsCutTurn("after the launcher said that the agent owes one", true)
+	if err := h.m.StopTaskProcess(h.ctx, h.generation()); err != nil {
+		t.Fatal(err)
+	}
+	h.stopsWork(h.generation())
+	says(h.generation(), true)
+	h.wantsCutTurn("after the launcher spoke of work that was stopped", false)
+	if owed := h.claim().SessionRun.OwedTurnGeneration; owed != 0 {
+		t.Errorf("the claim names process %d as the one of an owed turn, and the work of it was stopped", owed)
+	}
 }
 
 func TestARecordOfAnEndedTurnFromBeforeTheStoredDebtOwesNoTurn(t *testing.T) {
@@ -326,6 +416,31 @@ func TestTheEndThatTheLauncherSavedSettlesTheTurnThatTheAgentOwes(t *testing.T) 
 		h.wantState(StateWorking)
 		h.wantsCutTurn("after the saved end of that turn", false)
 	})
+	for name, tc := range map[string]struct {
+		next  StreamTurnStart
+		rests bool
+	}{
+		"that came while a compaction ran":                        {next: StreamTurnStart{NoWork: true}},
+		"that came after the next turn failed and waits to go on": {rests: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := owesTurnHarness(t)
+			h.must(StreamTurnStart{Claim: testToken, Turn: "turn-1"})
+			h.must(StreamTurnEnd{Claim: testToken})
+			tc.next.Claim, tc.next.Turn = testToken, "turn-2"
+			h.must(tc.next)
+			if tc.rests {
+				h.must(StreamTurnEnd{Claim: testToken})
+				h.wantState(StateIdle)
+			}
+			h.wantsCutTurn("before the saved ends", true)
+			h.mustQuiet(StreamTurnEnd{Claim: testToken, Generation: h.generation(), Saved: "turn-1"})
+			h.wantsCutTurn("after the saved end of the first turn", tc.rests)
+			h.mustQuiet(StreamTurnEnd{Claim: testToken, Generation: h.generation(), Saved: "turn-2"})
+			h.wantsCutTurn("after the saved end of the second one", false)
+		})
+	}
 	t.Run("of a turn that ran while no daemon did", func(t *testing.T) {
 		t.Parallel()
 		h := owesTurnHarness(t)

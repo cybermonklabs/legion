@@ -50,6 +50,9 @@ type Agent struct {
 // whatever the journal has. NewWorkspace is when the workspace was made, if that was after the last line
 // of Conversation, and is zero otherwise. The runner says it to the agent once, before its next prompt.
 //
+// Stopped says whether the work of an earlier run, which it gets by its key, was stopped after that run had ended.
+// The runner then goes on with nothing of that work. Nil says it of no run.
+//
 // Directory is the directory that the agent works in. Environment is the whole environment of the one
 // command that the runner itself starts: SkillInstaller, the path of activate-role, which installs the
 // skills of RoleType before each start of the program. It is empty where the program has them without it.
@@ -73,6 +76,7 @@ type Settings struct {
 	Conversation   string
 	NewWorkspace   time.Time
 	CutTurn        bool
+	Stopped        func(run string) bool
 	Directory      string
 	Environment    []string
 	SkillInstaller string
@@ -151,7 +155,8 @@ type Process interface {
 // State is the conversation that is open and the turn that runs. Turn is empty when none runs, and Compacting says
 // that it is a compaction. Unasked says that the program has not asked the model in this turn yet, and the state comes again
 // at the first request. EndsUnsent says that the journal holds the end of a turn that the daemon has not
-// confirmed: a planned replacement of the pod waits for it.
+// confirmed: a planned replacement of the pod waits for it. OwesTurn says that the agent owes its work another turn
+// if the program ends now: it is in a turn that asked the model, or its last one did not finish and nobody stopped it.
 type State struct {
 	Conversation string
 	Turn         string
@@ -159,6 +164,7 @@ type State struct {
 	Compacting   bool
 	Unasked      bool
 	Stopped      bool
+	OwesTurn     bool
 }
 
 // Daemon is the agent's daemon. A call can fail at any time, also for hours, and the runner then

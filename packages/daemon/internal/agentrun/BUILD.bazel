@@ -92,6 +92,7 @@ go_test(
         "socket_test.go",
         "start_test.go",
         "stop_test.go",
+        "stopped_work_test.go",
         "subagent_test.go",
         "taken_test.go",
         "turn_test.go",

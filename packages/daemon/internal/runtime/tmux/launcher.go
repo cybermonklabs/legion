@@ -99,7 +99,7 @@ func (l ompLauncher) agentRun(spec runtime.SpawnSpec, host Host, run paneRun) (s
 			Program: spec.AgentProgram, Issue: spec.Issue, Role: string(spec.Role), RoleType: string(cmp.Or(spec.ServesAs, spec.Role)),
 			Directory: run.workDir, Conversation: conversation, Executable: l.file, Model: spec.OhMyPiModel(),
 			RoleTextFile: prompt, ProviderEnvDir: run.providerEnvDir, NewTries: launcherconn.AgentNewTries,
-			CutTurn: spec.CutTurn,
+			CutTurn: spec.CutTurn, StoppedGeneration: spec.StoppedGeneration,
 		},
 	}, nil
 }

@@ -1,7 +1,6 @@
 package supervise
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"path/filepath"
@@ -47,12 +46,13 @@ type SessionRun struct {
 	CodexHomeGeneration  uint64 `json:"codexHomeGeneration,omitempty"`
 
 	OwedTurnGeneration uint64 `json:"owedTurnGeneration,omitempty"`
-	LastTurn           string `json:"lastTurn,omitempty"`
+	OwedTurn           string `json:"owedTurn,omitempty"`
+	StoppedGeneration  uint64 `json:"stoppedGeneration,omitempty"`
 }
 
 // OwesTurn says whether the agent owes a turn. OwedTurnGeneration is the generation of the process that asked
-// the model in it.
-func (s SessionRun) OwesTurn() bool { return s.OwedTurnGeneration != 0 }
+// the model in it, and StoppedGeneration that of the last process whose work was stopped.
+func (s SessionRun) OwesTurn() bool { return s.OwedTurnGeneration > s.StoppedGeneration }
 
 func (s *SessionRun) resetCodexHome(generation uint64) {
 	s.CodexFreshGeneration = generation
@@ -61,25 +61,50 @@ func (s *SessionRun) resetCodexHome(generation uint64) {
 
 func (m *Machine) noteTurn(start StreamTurnStart) bool {
 	run := &m.claim.SessionRun
-	owed, turn := run.OwedTurnGeneration, cmp.Or(start.Turn, run.LastTurn)
+	owed, turn := run.OwedTurnGeneration, run.OwedTurn
 	switch {
 	case start.Stopped:
-		owed = 0
+		owed, turn = 0, ""
 	case !start.NoWork && m.agentRun():
-		owed = m.claim.Generation
+		owed, turn = m.claim.Generation, start.Turn
 	}
-	changed := owed != run.OwedTurnGeneration || turn != run.LastTurn
-	run.OwedTurnGeneration, run.LastTurn = owed, turn
+	changed := owed != run.OwedTurnGeneration || turn != run.OwedTurn
+	run.OwedTurnGeneration, run.OwedTurn = owed, turn
 	return changed
 }
 
 func (m *Machine) dropTurn() bool {
-	owed := m.claim.SessionRun.OwesTurn()
-	m.claim.SessionRun.OwedTurnGeneration = 0
+	run := &m.claim.SessionRun
+	owed := run.OwesTurn()
+	run.OwedTurnGeneration, run.OwedTurn = 0, ""
 	return owed
 }
 
-// DropEndedTurn ends the turn that the agent owes from the process of generation, if the claim runs nothing.
+func (m *Machine) stopWork(generation uint64) bool {
+	run := &m.claim.SessionRun
+	if generation <= run.StoppedGeneration {
+		return false
+	}
+	run.StoppedGeneration = generation
+	if run.OwedTurnGeneration <= generation {
+		m.dropTurn()
+	}
+	return true
+}
+
+func (m *Machine) takeOwedTurn(owes bool) bool {
+	run := &m.claim.SessionRun
+	if owes == run.OwesTurn() || owes && m.claim.Generation <= run.StoppedGeneration {
+		return false
+	}
+	m.dropTurn()
+	if owes {
+		run.OwedTurnGeneration = m.claim.Generation
+	}
+	return true
+}
+
+// DropEndedTurn records that the work of the processes up to generation was stopped, if the claim runs nothing.
 func (m *Machine) DropEndedTurn(ctx context.Context, generation uint64) error {
 	m.mu.Lock()
 	defer m.unlock()
@@ -89,16 +114,15 @@ func (m *Machine) DropEndedTurn(ctx context.Context, generation uint64) error {
 	if err := m.withheld(); err != nil {
 		return err
 	}
-	drops := m.claim.RunsNothing() && m.claim.SessionRun.OwedTurnGeneration == generation && m.dropTurn()
+	drops := generation <= m.claim.Generation && m.claim.RunsNothing() && m.stopWork(generation)
 	if !drops && m.owedWrite == nil {
 		return nil
 	}
 	return m.persist(ctx)
 }
 
-func (m *Machine) savedEndSettles(end StreamTurnEnd) bool {
-	resting := m.claim.State == StateReady || m.claim.State == StateIdle
-	return end.Saved == m.claim.SessionRun.LastTurn || resting && end.Generation == m.claim.Generation
+func (s SessionRun) settledBy(end StreamTurnEnd) bool {
+	return end.Saved == s.OwedTurn || end.Generation > s.OwedTurnGeneration
 }
 
 func (m *Machine) sessionBegins(session string) {

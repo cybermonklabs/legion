@@ -69,6 +69,7 @@ type taskwayRuns struct {
 	undated       map[claim.Token]string
 	datesOwed     map[claim.Token]bool
 	waiting       map[claim.Token]agentStateOfPod
+	claimsRun     bool
 	started       map[claim.Token]startedTask
 	endsAtExit    map[claim.Token]string
 	unsaved       map[claim.Token]unsavedOfRun
@@ -292,7 +293,7 @@ func (t *taskwayRuns) pumping() {
 	defer t.telling.Unlock()
 	t.mu.Lock()
 	waiting := t.waiting
-	t.waiting = nil
+	t.waiting, t.claimsRun = nil, true
 	t.mu.Unlock()
 	for token, held := range waiting {
 		t.told(token, held.podUID, held.state)
@@ -322,7 +323,7 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 		state.Session, state.Conversation, state.Turn = child.Agent.Session, child.Agent.Conversation, child.Agent.Turn
 		state.EndsUnsent = child.Agent.EndsUnsent
 		state.Compacting, state.Unasked, state.LastUnasked = child.Agent.Compacting, child.Agent.Unasked, child.Agent.LastUnasked
-		state.Stopped = child.Agent.Stopped
+		state.Stopped, state.OwesTurn = child.Agent.Stopped, child.Agent.OwesTurn
 	}
 	if child.AgentSecrets != nil {
 		state.Thumbprint, state.PodToken = child.AgentSecrets.Thumbprint, child.AgentSecrets.PodToken
@@ -496,7 +497,7 @@ func (t *taskwayRuns) logger() *slog.Logger {
 
 func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID string, ended shimwire.LauncherTurnEnded) error {
 	t.mu.RLock()
-	runs, recorder, now, log := t.runs, t.recorder, t.now, t.log
+	runs, recorder, now, log, claimsRun := t.runs, t.recorder, t.now, t.log, t.claimsRun
 	t.mu.RUnlock()
 	if runs == nil || recorder == nil || now == nil {
 		return fmt.Errorf("%w: the end of turn %s of %s", errTurnEndsUnwired, ended.End.Turn, token)
@@ -518,8 +519,9 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 			t.works(token)
 		}
 	}
-	if _, _, post := t.held(); post != nil && ended.End.Settles() {
-		post(token, supervise.StreamTurnEnd{Claim: token, Generation: ended.Generation, Saved: ended.End.Turn})
+	if _, _, post := t.held(); post != nil && ended.End.Settles() &&
+		!post(token, supervise.StreamTurnEnd{Claim: token, Generation: ended.Generation, Saved: ended.End.Turn}) && (ordered || !claimsRun) {
+		return fmt.Errorf("the daemon starts or stops, and the claim %s has not taken the end of turn %s", token, ended.End.Turn)
 	}
 	if !ordered {
 		t.toldEndAfterExit(token, podUID)

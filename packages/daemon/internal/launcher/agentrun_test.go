@@ -223,3 +223,39 @@ func decodeStates(t *testing.T, lines string) []shimwire.LauncherState {
 	}
 	return states
 }
+
+func TestTheRunnerLearnsUpToWhichRunTheWorkWasStopped(t *testing.T) {
+	t.Parallel()
+	for stopped, want := range map[uint64]string{0: "", 5: "g4 g5"} {
+		m, command, env, dir, _ := agentOrder(t)
+		command.Agent.StoppedGeneration = stopped
+		settings, _, err := m.agentSettings(command, env, dir, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var runs []string
+		for _, run := range []string{"", "another", "g4", "g5", "g6"} {
+			if settings.Stopped(run) {
+				runs = append(runs, run)
+			}
+		}
+		if got := strings.Join(runs, " "); got != want {
+			t.Errorf("an order with the stopped generation %d stops the work of the runs %q, want %q", stopped, got, want)
+		}
+	}
+}
+
+func TestAStateSaysInEachLineWhetherTheAgentOwesATurn(t *testing.T) {
+	t.Parallel()
+	for _, owes := range []bool{true, false} {
+		out := &lockedBuffer{}
+		m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{}, writer: shimwire.NewWriter(out)}
+		m.child = &child{generation: 9, pid: 42}
+		daemon := &agentDaemon{m: m, generation: 9, active: m.child}
+		daemon.Changed(agentrun.State{Conversation: "ses-1", OwesTurn: owes})
+		testwait.Eventually(t, "the launcher to send the state", func() bool { return strings.Contains(out.String(), "\n") })
+		if got := decodeStates(t, out.String())[0].Child.Agent.OwesTurn; got == nil || *got != owes {
+			t.Errorf("the state of an agent that owes a turn: %t, says %v", owes, got)
+		}
+	}
+}
