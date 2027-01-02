@@ -709,6 +709,13 @@ describe("the summary", () => {
     expect(lines).toContain('NEW reading: 2 texts, the shortest "b\\n" (short)');
   });
 
+  test("prints why the editor did not read the shortest text", () => {
+    const head = side(read, { editor: { err: "Error: no such state" } });
+    const { lines } = summarize([{ head, base: side() }], { failOnFound: false });
+    const at = lines.findIndex((line) => line.startsWith("NEW no reading from the editor: 1 text"));
+    expect(lines[at + 1]).toBe("  because: Error: no such state");
+  });
+
   test("passes a fault that the base has too, and prints it as held", () => {
     const { lines, failed } = summarize([{ head: short, base: short }], { failOnFound: false });
     expect(failed).toBe(false);

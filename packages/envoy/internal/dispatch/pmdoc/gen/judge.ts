@@ -337,6 +337,16 @@ function readByAll({
   return [stored, parsed, display, version, textStored, ...readings].every(Boolean);
 }
 
+const reasons: Record<string, (side: Side) => string | undefined> = {
+  refused: (side) => side.refusal,
+  [refusedByParse]: (side) => side.parseRefusal,
+  "no reading from the editor": (side) => side.editor?.err,
+  "no display from the editor": (side) => side.shown?.err,
+  "no text from the server": (side) => side.textRefusal,
+  "no text from the editor": (side) => side.written?.refusal,
+  "refused for the editor's text": (side) => side.written?.refusal,
+};
+
 function counted(count: number): string {
   return count === 1 ? "1 text" : `${count} texts`;
 }
@@ -354,7 +364,7 @@ export function summarize(
   pairs: Iterable<Pair>,
   options: { failOnFound: boolean; found?: (verdict: Verdict, pair: Pair) => void }
 ) {
-  const groups = new Map<string, { count: number; shortest: Side }>();
+  const groups = new Map<string, { kind: string; count: number; shortest: Side }>();
   const changes = { reads: 0, writes: 0, rewrites: 0 };
   let texts = 0;
   let storedTexts = 0;
@@ -373,7 +383,7 @@ export function summarize(
       const name = `${state} ${kind}${before ? `, which was: ${before}` : ""}`;
       const group = groups.get(name);
       if (!group) {
-        groups.set(name, { count: 1, shortest: head });
+        groups.set(name, { kind, count: 1, shortest: head });
         continue;
       }
       group.count++;
@@ -388,8 +398,11 @@ export function summarize(
   }
   const report = [`judged ${counted(texts)}, of which the server stores ${storedTexts}`];
   if (readTexts === 0) report.push("FAILED: no text has a document from each reader");
-  for (const [name, { count, shortest }] of [...groups].sort(([a], [b]) => (a < b ? -1 : 1))) {
+  for (const [name, group] of [...groups].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const { kind, count, shortest } = group;
     report.push(`${name}: ${counted(count)}, the shortest ${printed(shortest)} (${shortest.id})`);
+    const reason = reasons[kind]?.(shortest);
+    if (reason) report.push(`  because: ${reason}`);
   }
   report.push(
     `REPORTED the server reads otherwise than the base: ${counted(changes.reads)}`,

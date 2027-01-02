@@ -192,16 +192,22 @@ const openings = ["# ", "- ", "1. ", "- [x] ", "> ", ":::", "+ ", "| "] as const
 const beside = ["🎉", "𠀀", "\\a", "C:\\a", "a", "1", "]", "\u00a0", " "] as const;
 const bolds = ["b", "Done!", "(b)", "“Go”", "「x」", "*", "b "] as const;
 
-export const pageForms: Record<string, (next: Next) => DocumentNode[]> = {
-  "byte order mark before a mark of a block": (next) => [
-    { type: "text", text: `\ufeff${pick(next, openings)}a ` },
-    styled(next, "b"),
-  ],
-  "characters beside a mark": (next) => [
-    { type: "text", text: pick(next, beside) },
-    styled(next, pick(next, bolds)),
-    { type: "text", text: pick(next, [...beside, " c"]) },
-  ],
+const paragraphOf = (...content: DocumentNode[]): DocumentNode => ({ type: "paragraph", content });
+
+const pageForms: Record<string, (next: Next) => DocumentNode> = {
+  "byte order mark before a mark of a block": (next) =>
+    paragraphOf({ type: "text", text: `\ufeff${pick(next, openings)}a ` }, styled(next, "b")),
+  "characters beside a mark": (next) =>
+    paragraphOf({ type: "text", text: pick(next, beside) }, styled(next, pick(next, bolds)), {
+      type: "text",
+      text: pick(next, [...beside, " c"]),
+    }),
+  "line breaks at the end of a block": (next) => {
+    const heading = { type: "heading", attrs: { id: "", level: few(next, 6) } };
+    const breaks = Array.from({ length: few(next, 3) }, () => lineBreak);
+    const content = [{ type: "text", text: pick(next, bolds) }, ...breaks];
+    return next() < 0.5 ? { ...heading, content } : paragraphOf(...content);
+  },
 };
 
 const pageFormNames = Object.keys(pageForms);
@@ -209,8 +215,7 @@ const pageFormNames = Object.keys(pageForms);
 export function pageDocument(seed: number): DocumentNode {
   const next = random(seed);
   if (next() < 0.3) {
-    const content = pageForms[pick(next, pageFormNames)](next);
-    return { type: "doc", content: [{ type: "paragraph", content }] };
+    return { type: "doc", content: [pageForms[pick(next, pageFormNames)](next)] };
   }
   return { type: "doc", content: Array.from({ length: few(next, 4) }, () => block(next, 2)) };
 }
