@@ -232,6 +232,15 @@ const FrameHeldSQL = `exists (
 		  and t.kind = '` + AttributeFrame + `' and t.to_kind = '` + KindValue + `' and t.asserted
 		  and (t.to_id::jsonb->>'sequence')::integer = e.sequence)`
 
+// RunFactsSQL is the row of going_request_facts of the run whose uuid is the SQL expression run, and no
+// row for a run that is gone. The offset keeps the test of the state out of the read of the node, which
+// then has the node's primary key alone. Inside the read that test also admits the index
+// graph_nodes_interaction_live, which finds one run by reading every run that is not gone, and which the
+// planner takes as the cheaper one where the statistics are from a time with few such runs.
+func RunFactsSQL(run string) string {
+	return `(select * from (select * from going_request_nodes where id = (` + run + `)::text offset 0) node where state <> '` + StateGone + `')`
+}
+
 // TerminalFrameNamesSQL is the SQL list of the two frame names that end a run's stream
 // (going.Event.Terminal). The stream (api/going.go) and the graph read of a run's own address
 // (refs' interactionFrames) read the run's ending by it.
