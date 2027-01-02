@@ -45,6 +45,8 @@ func TestARoleMessageAndMentionTheListenerHandsToTheRolesStoppedAgentRecordThatA
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Who planned this?", "target": roleTarget, "delivery": "aside",
 	}, "alice")
+	testserver.AwaitAttemptSettled(t, database, message.ID, "", 1)
+	message.Deliveries = testserver.MessageAttempts(t, database, message.ID)
 	apitest.AssertHandedOff(t, "the role message", message, apitest.StoppedNewest)
 	if state, session, named := messageReceipt(t, database, message.ID); state != model.DeliveryStateSent || session != apitest.StoppedNewest || named != title {
 		t.Fatalf("the role message's receipt names %s to %q titled %q, want sent to %s titled %q", state, session, named, apitest.StoppedNewest, title)
@@ -154,6 +156,8 @@ func TestARoleMessageAndMentionWhoseRoleReadSaysItsProjectAnswersArePublishedFor
 			message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 				"body": "Who holds this?", "target": roleTarget, "delivery": "aside",
 			}, "alice")
+			testserver.AwaitAttemptSettled(t, database, message.ID, "", 1)
+			message.Deliveries = testserver.MessageAttempts(t, database, message.ID)
 			if got := message.Deliveries; len(got) != 1 || got[0].State != tc.wantState || got[0].SessionID != tc.wantSession ||
 				core.DerefForTest(got[0].Error) != tc.wantFailure || !envelopeLike(got[0].EnvelopeID, tc.wantEnvelope) {
 				t.Fatalf("the role message's deliveries = %#v, want one %s attempt to %q failing %q with an envelope %q",
@@ -234,6 +238,8 @@ func TestTheFirstHolderOfARoleMayReplyToWhatWasKeptForIt(t *testing.T) {
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Who holds this?", "target": roleTarget, "delivery": "aside",
 	}, "alice")
+	testserver.AwaitAttemptSettled(t, database, message.ID, "", 1)
+	message.Deliveries = testserver.MessageAttempts(t, database, message.ID)
 	if got := message.Deliveries; len(got) != 1 || got[0].State != model.DeliveryStateQueued || got[0].SessionID != "" {
 		t.Fatalf("the role message's deliveries = %#v, want one queued attempt naming no session", got)
 	}
@@ -363,6 +369,8 @@ func TestAHoldersReplyToWhatWasKeptForItsRoleCommitsTheSentReceiptNamingIt(t *te
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Who holds this?", "target": roleTarget, "delivery": "aside",
 	}, "alice")
+	testserver.AwaitAttemptSettled(t, database, message.ID, "", 1)
+	message.Deliveries = testserver.MessageAttempts(t, database, message.ID)
 	if got := message.Deliveries; len(got) != 1 || got[0].State != model.DeliveryStateQueued || got[0].SessionID != "" {
 		t.Fatalf("the role message's deliveries = %#v, want one queued attempt naming no session", got)
 	}
@@ -410,6 +418,8 @@ func TestAnUnresponsiveHolderOfARoleMayNotReplyToWhatWasKeptForIt(t *testing.T) 
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Who holds this?", "target": roleTarget, "delivery": "aside",
 	}, "alice")
+	testserver.AwaitAttemptSettled(t, database, message.ID, "", 1)
+	message.Deliveries = testserver.MessageAttempts(t, database, message.ID)
 	if got := message.Deliveries; len(got) != 1 || got[0].State != model.DeliveryStateQueued || got[0].SessionID != "" {
 		t.Fatalf("the role message's deliveries = %#v, want one queued attempt naming no session", got)
 	}
