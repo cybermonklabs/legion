@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/natslevel"
 )
 
@@ -30,7 +31,10 @@ var judges = part{judgeName, nil, func(hub levelHub, _ []int, now func() time.Ti
 // function that sends. It listens in the hub's second queue alone (natslevel.JudgeQueue), where it sees each
 // question beside the service that answers it.
 func StartJudge(_ context.Context, settings Settings, deps Deps) (*Service, error) {
-	return startAs(judges, settings, deps, Decide)
+	return startAs(answers, settings, deps, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+		time.Sleep(300 * time.Millisecond)
+		return Decide(ctx, deps, services, req)
+	})
 }
 
 // JudgeReady is nil while the judge holds the second queue of the hub, and else why it does not.
