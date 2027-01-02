@@ -145,7 +145,7 @@ func (s *server) tableRoutes() []core.ApiRoute {
 	}
 	for _, row := range rows {
 		for _, route := range requestkit.MountRow(row.Row) {
-			route.SetRef(row.Ref)
+			route.Ref = row.Ref
 			routes = append(routes, route)
 		}
 	}
@@ -154,18 +154,13 @@ func (s *server) tableRoutes() []core.ApiRoute {
 
 func stampRoutes(routes []core.ApiRoute) []string {
 	computations := map[string]bool{}
-	note := func(route core.ApiRoute) {
+	for _, route := range routes {
 		if route.Columns && route.Version == core.ApiV2 && route.Kind == routing.KindComputation {
 			computations[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefix(core.ApiV2))] = true
 		}
 	}
-	for _, route := range routes {
-		note(route)
-		for _, entry := range route.Entries {
-			note(entry.Route)
-		}
-	}
-	for route := range core.AnsweringRoutes(routes) {
+	for index := range routes {
+		route := &routes[index]
 		route.StoresNothing = route.Kind == routing.KindComputation ||
 			(!route.Columns && computations[route.Successor.Method+" "+route.Successor.Pattern])
 		switch {
@@ -181,14 +176,10 @@ func stampRoutes(routes []core.ApiRoute) []string {
 			route.Description += apiaccess.ControllerRuleText
 		}
 	}
-	for index := range routes {
-		routes[index].Description += pastTimesOfCases(routes[index])
-	}
-	judged := core.RoutesAndEntries(routes)
-	if faults := asks.ApprovePolicyFaults(judged); len(faults) > 0 {
+	if faults := asks.ApprovePolicyFaults(routes); len(faults) > 0 {
 		return []string{"api: the route table's grants to an approve-only token are invalid: " + strings.Join(faults, "; ")}
 	}
-	if faults := apiaccess.DelegationPolicyFaults(judged); len(faults) > 0 {
+	if faults := apiaccess.DelegationPolicyFaults(routes); len(faults) > 0 {
 		return []string{"api: the route table's grants to a delegation-only token are invalid: " + strings.Join(faults, "; ")}
 	}
 	return nil

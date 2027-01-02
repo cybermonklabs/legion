@@ -69,9 +69,7 @@ func V1Route(s *core.Server, declaration core.RouteDecl) core.ApiRoute {
 }
 
 func MountRow(row core.RouteRow) []core.ApiRoute {
-	if !row.HasCases() {
-		row.ProjectOf = core.ProjectPathOf(row.ProjectOf, row.Pattern)
-	}
+	row.ProjectOf = core.ProjectPathOf(row.ProjectOf, row.Pattern)
 	if row.Handler == nil {
 		row.Handler = row.Recovery.Handler
 	}
@@ -82,10 +80,7 @@ func MountRow(row core.RouteRow) []core.ApiRoute {
 		if mounted.AtInternal() {
 			mounted.OfRow = core.RowAddress{Method: row.Method, Pattern: row.Pattern}
 		}
-		if !row.HasCases() {
-			mounted.BodyLimit = row.BodyLimitForAPI()
-		}
-		mounted.MountCases()
+		mounted.BodyLimit = row.BodyLimitForAPI()
 		if version == core.ApiV1 {
 			mounted.Successor = core.Successor{Method: row.Method, Pattern: row.Pattern}
 		}
@@ -114,7 +109,7 @@ func InternalAddressFaults(routes []core.ApiRoute) []string {
 	var faults []string
 	for _, route := range ServedInternally(routes) {
 		address := route.Method + " " + route.Pattern
-		if len(route.Internal.Programs) == 0 {
+		if len(route.Internal.Programs) == 0 || slices.Contains(route.Internal.Programs, "") {
 			faults = append(faults, address+" names no program that it is for")
 		}
 		if held, want := routing.PatternWildcards(route.Pattern), routing.PatternWildcards(route.OfRow.Pattern); !slices.Equal(held, want) {

@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -21,7 +19,6 @@ import (
 // matches it with errors.Is and shows its text.
 var (
 	ErrProjectNotFound = errors.New("no project has this key")
-	ErrGroupNotFound   = errors.New("no group has this name")
 	ErrOwnerNotAllowed = errors.New("an owner is a full member who has signed in")
 	ErrPrincipalInput  = errors.New("a person is named by their email, and a group by its name")
 	ErrVisibilityInput = errors.New("a project is public or private")
@@ -31,18 +28,8 @@ var (
 // MaxPrincipals is how many people and groups an access list names at most.
 const MaxPrincipals = 500
 
-// The two kinds of principal an access list names.
-const (
-	PrincipalPerson = "person"
-	PrincipalGroup  = "group"
-)
-
-// groupName is the form of a group's name, which access_groups' own check repeats.
-var groupName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
-
-// ValidGroupName reports whether name is the name of a group: lowercase letters, digits, dots,
-// underscores and dashes, starting with a letter or digit, at most 63 long.
-func ValidGroupName(name string) bool { return groupName.MatchString(name) }
+// PrincipalPerson is the kind of principal that an access list stores for a person.
+const PrincipalPerson = "person"
 
 // PersonPrincipal is the stored form of a person an access list or a group names: the email as
 // typed, in its stored form (model.CanonicalLogin), refused as ErrPrincipalInput when it is not a
@@ -60,44 +47,29 @@ const memberKindQuery = `select member_kind from people where email = $1`
 
 // The lock order every access write takes, so no two of them wait on each other in a cycle: the
 // machine-login approval lock of the person a removal takes off the list
-// (store.LockMachineLoginApprovals), then a group's name (LockGroupName), then the project's owner
-// lock (store.LockOwner), then the rows a write appends events on. A removal of a person takes that
-// person's approval lock before any of the others, since it may wait there for an approve the
-// secrets broker has not answered, and so holds no project's lock while it does; an approval of the
-// person's takes that lock alone, so no cycle forms through it. It takes it only where a read that
-// takes no lock finds that the removal owes the revocation of the person's machine logins
-// (RemovalOwes), since the person's approve does not wait for the lock and is refused while
-// another holds it; a removal that finds it owes only under the project's lock takes it then
-// without waiting (store.RecordMachineLoginRevocation). A write of a group (PutGroup and DeleteGroup,
-// which only test builds hold) takes the name and then the projects its delete sweeps; a write of a
-// project's list that names a group takes the same name before the project (LockForAccessWrite), so a delete of that group and
-// the write are ordered by the name: the delete waits for the write and then sweeps its row, or the
-// write, seeing the delete committed, finds no group. Each advisory lock this package takes itself
-// lifts the session's default statement_timeout while keeping any bound the transaction set of its
-// own, unless that bound equals the default the connection recorded (each through its row of
-// advisorystore), since its holder may rightly hold it past the role's default, and the statements
-// after it run under the bound in force before.
-
-// LockGroupName takes, for the rest of tx, the lock that orders every write of group name.
-func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
-	if _, err := advisorystore.LockAccessGroupName(name).Exec(ctx, tx); err != nil {
-		return fmt.Errorf("lock group %s: %w", name, err)
-	}
-	return nil
-}
+// (store.LockMachineLoginApprovals), then the project's owner lock (store.LockOwner), then the rows
+// a write appends events on. A removal of a person takes that person's approval lock before any of
+// the others, since it may wait there for an approve the secrets broker has not answered, and so
+// holds no project's lock while it does; an approval of the person's takes that lock alone, so no
+// cycle forms through it. It takes it only where a read that takes no lock finds that the removal
+// owes the revocation of the person's machine logins (RemovalOwes), since the person's approve does
+// not wait for the lock and is refused while another holds it; a removal that finds it owes only
+// under the project's lock takes it then without waiting (store.RecordMachineLoginRevocation). Each
+// advisory lock this package takes itself lifts the session's default statement_timeout while
+// keeping any bound the transaction set of its own, unless that bound equals the default the
+// connection recorded (each through its row of advisorystore), since its holder may rightly hold it
+// past the role's default, and the statements after it run under the bound in force before.
 
 // LockForAccessWrite takes, in the order above, the locks a write of project key's access takes:
 // the approval lock of removed, the person the write takes off the list (empty for any other
 // write), where a read that takes no lock finds the removal owes the revocation of their machine
-// logins (RemovalOwes), then the group's name when the write names a group (empty when it names
-// none), then the project's owner lock, the advisory lock every writer of a project takes
-// (store.LockOwner), then the project's row, in which the write's events are numbered. It
+// logins (RemovalOwes), then the project's owner lock, the advisory lock every writer of a project
+// takes (store.LockOwner), then the project's row, in which the write's events are numbered. It
 // answers the project's owner as tx reads it in the statement after these locks, nil for a project
-// with none, and ErrProjectNotFound for an unknown key. AddPrincipal and RemovePrincipal of a
-// group are sound only after it. The record of a removal's machine-login revocation
-// (store.RecordMachineLoginRevocation) takes removed's approval lock itself, at once where this
-// took it, so the removal decides by its own reads under the project's lock whether it owes.
-func LockForAccessWrite(ctx context.Context, tx pgx.Tx, key, group, removed string) (*string, error) {
+// with none, and ErrProjectNotFound for an unknown key. The record of a removal's machine-login
+// revocation (store.RecordMachineLoginRevocation) takes removed's approval lock itself, at once where
+// this took it, so the removal decides by its own reads under the project's lock whether it owes.
+func LockForAccessWrite(ctx context.Context, tx pgx.Tx, key, removed string) (*string, error) {
 	if removed != "" {
 		owes, err := RemovalOwes(ctx, tx, key, removed)
 		if err != nil {
@@ -107,11 +79,6 @@ func LockForAccessWrite(ctx context.Context, tx pgx.Tx, key, group, removed stri
 			if err := store.LockMachineLoginApprovals(ctx, tx, removed); err != nil {
 				return nil, err
 			}
-		}
-	}
-	if group != "" {
-		if err := LockGroupName(ctx, tx, group); err != nil {
-			return nil, err
 		}
 	}
 	if err := lockProject(ctx, tx, key); err != nil {
@@ -386,27 +353,11 @@ func updateProject(ctx context.Context, tx pgx.Tx, key, statement string, value 
 	return nil
 }
 
-// principalOf checks one principal and answers its stored form: a person's lowercase email, or a
-// group's name.
-func principalOf(kind, principal string) (string, error) {
-	switch kind {
-	case PrincipalPerson:
-		return PersonPrincipal(principal)
-	case PrincipalGroup:
-		name := strings.TrimSpace(principal)
-		if !ValidGroupName(name) {
-			return "", fmt.Errorf("%w: %q is no group name", ErrPrincipalInput, name)
-		}
-		return name, nil
-	}
-	return "", fmt.Errorf("%w: a principal is a person or a group, not %q", ErrPrincipalInput, kind)
-}
-
-// AddPrincipal names a person or a group on project key's access list. A group must exist. It
-// appends project.access_changed in tx. A project whose list names the principal already is
-// answered as it is, and nothing is written: no event, no record.
-func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error) {
-	name, err := principalOf(kind, principal)
+// AddPerson names a person on project key's access list. It appends project.access_changed in tx. A
+// project whose list names the person already is answered as it is, and nothing is written: no event,
+// no record.
+func AddPerson(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, person string, by model.Actor) (model.ProjectAccess, model.Event, error) {
+	login, err := PersonPrincipal(person)
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
@@ -414,15 +365,13 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 	if err := lockProject(ctx, tx, key); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-	// One statement, after the project's lock, reads the project, the group and the list's size,
-	// and writes the row only when all three allow it, so the answer says which refused.
-	var project, group, already, inserted bool
+	// One statement, after the project's lock, reads the project and the list's size, and writes the
+	// row only when both allow it, so the answer says which refused.
+	var project, already, inserted bool
 	var size int
 	if err := tx.QueryRow(ctx, `
 		with target as (
 			select key from projects where key = $1
-		), named_group as (
-			select 1 from access_groups where $2 = 'group' and name = $3
 		), size as (
 			select count(*) as rows from project_access where project_key = $1
 		), already as (
@@ -431,40 +380,32 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 			insert into project_access (project_key, principal_kind, principal, added_by)
 			select $1, $2, $3, $4
 			where exists (select 1 from target)
-				and ($2 = 'person' or exists (select 1 from named_group))
 				and not exists (select 1 from already)
 				and (select rows from size) < $5
 			returning 1
 		)
-		select exists (select 1 from target), $2 = 'person' or exists (select 1 from named_group),
-			exists (select 1 from already), exists (select 1 from inserted), (select rows from size)
-	`, key, kind, name, by, MaxPrincipals).Scan(&project, &group, &already, &inserted, &size); err != nil {
-		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("list a %s on project %s: %w", kind, key, err)
+		select exists (select 1 from target), exists (select 1 from already), exists (select 1 from inserted), (select rows from size)
+	`, key, PrincipalPerson, login, by, MaxPrincipals).Scan(&project, &already, &inserted, &size); err != nil {
+		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("list a person on project %s: %w", key, err)
 	}
 	switch {
 	case !project:
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w: %s", ErrProjectNotFound, key)
-	case !group:
-		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w: %s", ErrGroupNotFound, name)
 	case already:
 		access, err := readProjectWritten(ctx, tx, key)
 		return access, model.Event{}, err
 	case !inserted:
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w: project %s names %d already", ErrListFull, key, size)
 	}
-	change := model.AccessPersonAdded
-	if kind == PrincipalGroup {
-		change = model.AccessGroupAdded
-	}
-	return appendProjectChange(ctx, tx, ev, key, change, name, by)
+	return appendProjectChange(ctx, tx, ev, key, model.AccessPersonAdded, login, by)
 }
 
-// RemovePrincipal takes a person or a group off project key's access list; one the list does not
-// name leaves it as it was. It appends project.access_changed in tx, whose record names the
-// principal only where the list did, so nobody is told of a loss that they did not have. Each person
-// the list admitted through the principal who no longer sees the project loses it (loseProjects).
-func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error) {
-	name, err := principalOf(kind, principal)
+// RemovePerson takes a person off project key's access list; one the list does not name leaves it as
+// it was. It appends project.access_changed in tx, whose record names the person only where the list
+// did, so nobody is told of a loss that they did not have. A person the list named who no longer sees
+// the project loses it (loseProjects).
+func RemovePerson(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, person string, by model.Actor) (model.ProjectAccess, model.Event, error) {
+	login, err := PersonPrincipal(person)
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
@@ -472,7 +413,6 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	var project, listed bool
-	var admitted []string
 	if err := tx.QueryRow(ctx, `
 		with target as (
 			select key from projects where key = $1
@@ -481,29 +421,23 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 			where project_key = $1 and principal_kind = $2 and principal = $3 and exists (select 1 from target)
 			returning 1
 		)
-		select exists (select 1 from target), exists (select 1 from removed),
-			case when not exists (select 1 from removed) then '{}'::text[]
-				when $2 = 'person' then array[$3::text]
-				else `+admittedGroupMembersSQL("$3")+` end
-	`, key, kind, name).Scan(&project, &listed, &admitted); err != nil {
-		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("take a %s off project %s: %w", kind, key, err)
+		select exists (select 1 from target), exists (select 1 from removed)
+	`, key, PrincipalPerson, login).Scan(&project, &listed); err != nil {
+		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("take a person off project %s: %w", key, err)
 	}
 	if !project {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w: %s", ErrProjectNotFound, key)
 	}
-	change := model.AccessPersonRemoved
-	if kind == PrincipalGroup {
-		change = model.AccessGroupRemoved
-	}
 	var removed string
+	lost := []string{}
 	if listed {
-		removed = name
+		removed, lost = login, []string{login}
 	}
-	access, event, err := appendProjectChange(ctx, tx, ev, key, change, removed, by)
+	access, event, err := appendProjectChange(ctx, tx, ev, key, model.AccessPersonRemoved, removed, by)
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-	if err := loseProjects(ctx, tx, []string{key}, admitted); err != nil {
+	if err := loseProjects(ctx, tx, []string{key}, lost); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	return access, event, nil

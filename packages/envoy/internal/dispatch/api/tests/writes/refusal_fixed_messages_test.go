@@ -200,7 +200,7 @@ func TestEachFixedMessageHasARefusalRow(t *testing.T) {
 	if err := json.Unmarshal(data, &rows); err != nil {
 		t.Fatal(err)
 	}
-	routes := core.RoutesAndEntries(apptest.Table(false))
+	routes := apptest.Table(false)
 	mismatches, unanswered := fixedMessageCensus(rows, routes, fixedMessageTables())
 	for _, line := range unanswered {
 		t.Log(line)
@@ -376,7 +376,7 @@ func calledRoute(patterns []string, called string) bool {
 
 func apiBrokerFixedMessageRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
-	routes := core.RoutesAndEntries(apptest.Table(false))
+	routes := apptest.Table(false)
 	for _, route := range routes {
 		if relaysTheBroker(route) && !slices.ContainsFunc(brokerRelayRequests, func(request brokerRelayRequest) bool { return request.route == route.Method+" "+route.Pattern }) {
 			t.Errorf("brokerRelayRequests holds no request of %s %s, which relays the secrets broker", route.Method, route.Pattern)
@@ -443,7 +443,7 @@ var keptUpstreamWords = map[apicode.Code]string{
 func apiKeptUpstreamRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.New(refusalFixtureTime), Store: database, Register: apptest.RegisterModules})
-	cases, _ := fixedMessageCases(core.RoutesAndEntries(apptest.Table(false)), fixedMessageTables()[1])
+	cases, _ := fixedMessageCases(apptest.Table(false), fixedMessageTables()[1])
 	for _, c := range cases {
 		words, request := keptUpstreamWords[c.code], keptUpstreamRequests[c.version]
 		if words == "" {

@@ -101,7 +101,7 @@ func (e *MemberOwns) Message(sees func(project string) bool) string {
 //
 // A change to restricted is refused with store.ErrRowSecurityNotReady while a request can still run
 // without the row policies. It takes, in the lock order every access write takes (the comment above
-// LockGroupName), the person's machine-login approval lock, then the owner lock of each project they
+// LockForAccessWrite), the person's machine-login approval lock, then the owner lock of each project they
 // see as a full member (lockProjectsSeenAsFull). It shares the row of the row security switch
 // (store.RequireRowSecurity) only after them: that lock gives tx a transaction id, and the feed's
 // horizon reads every lock of the server while an older id is open. Then it takes their people row,

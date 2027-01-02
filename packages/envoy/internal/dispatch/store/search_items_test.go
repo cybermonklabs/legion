@@ -148,8 +148,12 @@ func seedSearchItems(t *testing.T, store *Store) searchItemsFixture {
 
 func drainSearchItems(t *testing.T, store *Store) {
 	t.Helper()
-	if _, err := store.DrainSearchItemsQueue(context.Background(), versions.HeadForm); err != nil {
-		t.Fatalf("drain the search items queue: %v", err)
+	for more := true; more; {
+		var held bool
+		var err error
+		if _, more, held, err = store.TryDrainSearchItemsQueue(context.Background(), versions.HeadForm); err != nil || !held {
+			t.Fatalf("drain the search items queue: held the worker's lease %t, %v", held, err)
+		}
 	}
 }
 

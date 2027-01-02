@@ -339,21 +339,6 @@ func (p *Pool) begin(ctx context.Context, options BeginOptions, viewer *viewerSe
 			return nil, err
 		}
 	}
-	attempt := func(ctx context.Context, source TransactionViewerSource) (pgx.Tx, error) {
-		return p.beginAttempt(ctx, options, viewer, source, committed)
-	}
-	if options.Import != "" {
-		tx, err := attempt(ctx, source)
-		var restart *TransactionViewerRestartError
-		if errors.As(err, &restart) {
-			return nil, fmt.Errorf("store: cannot replace a supplied snapshot: %w", err)
-		}
-		return tx, err
-	}
-	return restartingViewer(ctx, source, attempt)
-}
-
-func (p *Pool) beginAttempt(ctx context.Context, options BeginOptions, viewer *viewerSettings, source TransactionViewerSource, committed func()) (pgx.Tx, error) {
 	state := &transactionState{
 		fenceStep: FenceStepOf(ctx), beforeCommit: beforeCommitOf(ctx), turnRequest: turnRequestOf(ctx),
 		committed: committed, readOnly: options.AccessMode == pgx.ReadOnly, snapshot: options.Snapshot,
@@ -371,7 +356,7 @@ func (p *Pool) beginAttempt(ctx context.Context, options BeginOptions, viewer *v
 	if err != nil {
 		return nil, err
 	}
-	state.forget = watchOpened(ctx, conn.Conn(), state.readOnly)
+	state.watched = watchOpened(ctx, conn.Conn(), state.readOnly)
 	state.release = poolguard.Hold(ctx)
 	state.record(options.Settings, class)
 	if viewer == nil {
@@ -789,14 +774,16 @@ func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 // QueueExec queues sql with args into b; its error, wrapped in what as a statement sent alone
 // would wrap it, is what b's Close returns when the statement is the first of b's to fail. One
 // helper for every caller that pipelines statements, so a batch's statements report their errors
-// alike.
-func QueueExec(b *pgx.Batch, what, sql string, args ...any) {
-	b.Queue(sql, args...).Fn = func(results pgx.BatchResults) error {
+// alike. It returns the queued query so callers can track a take in the same batch.
+func QueueExec(b *pgx.Batch, what, sql string, args ...any) *pgx.QueuedQuery {
+	queued := b.Queue(sql, args...)
+	queued.Fn = func(results pgx.BatchResults) error {
 		if _, err := results.Exec(); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
 		return nil
 	}
+	return queued
 }
 
 // Begin opens a transaction and marks the request as holding one. Under the context of a request

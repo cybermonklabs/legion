@@ -11,7 +11,8 @@ import (
 var clientValues = []string{
 	"$ref", "const", "default", "dependentRequired", "description", "exclusiveMaximum",
 	"exclusiveMinimum", "format", "maxItems", "maxLength", "maxProperties", "maximum", "minItems",
-	"minLength", "minProperties", "minimum", "multipleOf", "pattern", "x-discriminator",
+	"minLength", "minProperties", "minimum", "multipleOf", "pattern",
+	"readOnly", "uniqueItems", "writeOnly", "x-discriminator",
 }
 
 var clientSets = []string{"enum", "required", "type"}
@@ -20,8 +21,8 @@ var clientArms = []string{"allOf", "anyOf", "oneOf"}
 
 // ClientShapeDiff names each difference between two JSON schemas in what a client reads of them:
 // types, formats, enums and const, default, required and dependentRequired, properties, items,
-// additionalProperties, the arms of anyOf, oneOf and allOf, $ref targets, bounds, descriptions and
-// x-discriminator. Type lists, required, enums and arms are read as sets and key order is ignored,
+// additionalProperties, the arms of anyOf, oneOf and allOf, $ref targets, bounds, uniqueItems, readOnly,
+// writeOnly, descriptions and x-discriminator. Type lists, required, enums and arms are read as sets and key order is ignored,
 // since two documents of one route can differ in bytes no client reads, such as the order of a
 // nullable type's list of types. Each difference starts with its JSON pointer and a colon; a schema
 // that is no JSON is one difference at the root.

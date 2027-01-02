@@ -9,7 +9,7 @@ import (
 
 	pgx "github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -48,7 +48,7 @@ func CiHeadReadErrForTest(v *CiHeadRead) error { return v.Err }
 type CiRecordReadFieldsForTest struct {
 	Held   bool
 	Number int
-	State  cistore.State
+	State  cirecord.State
 }
 
 const CiResultIDPrefixForTest = CiResultIDPrefix

@@ -54,50 +54,31 @@ func TestTheCompositionRefusesARouteOfAnotherModule(t *testing.T) {
 	})
 }
 
-func TestTheCompositionJudgesTheEntriesOfARouteWithCases(t *testing.T) {
+// TestTheCompositionRefusesARouteThatLeavesAPartOut: the composition refuses a route with no handler,
+// and one whose policy and module leave its write scope or its read class undecided.
+func TestTheCompositionRefusesARouteThatLeavesAPartOut(t *testing.T) {
 	t.Parallel()
 	composed := app.Build(app.Modules(), everyRouteDeps).Routes
-	served := routeOf(t, composed, "POST /api/v2/issues/{key}/handoffs").Route
-	compose := func(entry core.RouteRow) []string {
-		route := served
+	compose := func(key string, change func(*core.RouteRow)) []string {
+		route := routeOf(t, composed, key).Route
 		route.ModuleForAPI, route.Defaults = "scratch", routing.Policy{}
-		route.Route.RouteRow = core.RouteRow{
-			Method: http.MethodPost, Pattern: "/api/v2/scratch-handoffs", Cases: core.Cases{"issue": {Entry: entry}},
-		}
-		route.Route.MountCases()
+		change(&route.Route.RouteRow)
 		return app.BuildSets([]app.Module{scratch(route)}, nil, everyRouteDeps).Faults
 	}
-	if faults := compose(served.Route.RouteRow); len(faults) > 0 {
-		t.Errorf("a route whose entry states all is refused: %q", faults)
+	const write, read = "POST /api/v2/issues/{key}/handoffs", "GET /api/v2/issues"
+	for _, key := range []string{write, read} {
+		if faults := compose(key, func(*core.RouteRow) {}); len(faults) > 0 {
+			t.Errorf("a route that states all is refused: %q", faults)
+		}
 	}
-	bare := served.Route.RouteRow
-	bare.Handler, bare.Scope = nil, ""
-	faults := compose(bare)
-	requireFault(t, faults, "scratch: the case issue of POST /api/v2/scratch-handoffs has no handler")
-	requireFault(t, faults, "scratch: the case issue of POST /api/v2/scratch-handoffs is a write with no write scope")
-}
-
-// What a read class is asked by is the name of a route, and the name of an entry that no address
-// serves any more is such a name too.
-func TestTheCompositionKnowsTheReadClassOfAnEntry(t *testing.T) {
-	t.Parallel()
-	composed := app.Build(app.Modules(), everyRouteDeps).Routes
-	route := routeOf(t, composed, "GET /api/v2/issues/{key}/comments").Route
-	entry := route.Route.RouteRow
-	entry.Pattern = "/issues/{key}/scratch-comments"
-	route.ModuleForAPI, route.Defaults = "scratch", routing.Policy{}
-	route.Route.RouteRow = core.RouteRow{
-		Method: http.MethodGet, Pattern: "/api/v2/scratch-comments", Cases: core.Cases{"issue": {Entry: entry}},
-	}
-	route.Route.MountCases()
-	deps := app.ComposedDepsForTest([]app.Module{scratch(route)}, everyRouteDeps)
-	if read := deps.Reads("GET /api/v2/issues/{key}/scratch-comments"); read != entry.Read || read == (routing.Read{}) {
-		t.Errorf("the class of the entry reads %+v, want %+v", read, entry.Read)
-	}
+	faults := compose(write, func(row *core.RouteRow) { row.Handler, row.Scope = nil, "" })
+	requireFault(t, faults, "scratch: "+write+" has no handler")
+	requireFault(t, faults, "scratch: "+write+" is a write with no write scope")
+	requireFault(t, compose(read, func(row *core.RouteRow) { row.Read = routing.Read{} }), "scratch: "+read+" is a GET with no read class")
 }
 
 // TestAServerBuildsEachModuleOnce: a module's Build runs once for a server, whether the server
-// mounts it (MountModules) or a test reads what was composed (apptest.New), so what the module
+// mounts it (Composition.Mount) or a test reads what was composed (apptest.New), so what the module
 // built is what serves.
 func TestAServerBuildsEachModuleOnce(t *testing.T) {
 	t.Parallel()
@@ -106,10 +87,10 @@ func TestAServerBuildsEachModuleOnce(t *testing.T) {
 		built++
 		return app.Built{}
 	}}
-	background := app.MountModules(append(app.Modules(), counted))(http.NewServeMux(), t.Context(), core.Deps{})
+	background := app.Build(append(app.Modules(), counted), core.Deps{}).Mount(http.NewServeMux(), t.Context())
 	testcleanup.Add(t, background.Wait)
 	if built != 1 {
-		t.Errorf("MountModules built the module %d times for one server, want once", built)
+		t.Errorf("Build and Mount built the module %d times for one server, want once", built)
 	}
 	built = 0
 	apptest.New(t, apptest.WithModule(counted))
@@ -129,7 +110,7 @@ func TestAModulesLoopsRunInItsServersBackground(t *testing.T) {
 			background.RunGitHubSnippetEvictions = func(context.Context, <-chan struct{}) { ran = true }
 		}}
 	}}
-	background := app.MountModules(append(app.Modules(), looping))(http.NewServeMux(), t.Context(), core.Deps{})
+	background := app.Build(append(app.Modules(), looping), core.Deps{}).Mount(http.NewServeMux(), t.Context())
 	testcleanup.Add(t, background.Wait)
 	if !registered {
 		t.Error("the module's Background got no Background of a registered server")
@@ -161,7 +142,7 @@ func TestTheServerMountsOnlyWhatTheCompositionHolds(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	background := app.MountModules(app.Modules())(mux, t.Context(), core.Deps{})
+	background := app.Build(app.Modules(), core.Deps{}).Mount(mux, t.Context())
 	testcleanup.Add(t, background.Wait)
 	method, path, _ := strings.Cut(left, " ")
 	response := httptest.NewRecorder()

@@ -28,7 +28,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/humaserve"
+	"github.com/sjawhar/envoy/internal/dispatch/app/humaconfig"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const (
@@ -507,16 +510,37 @@ func (rig *originRig) pastTheOrigins(t *testing.T, target string) (with, without
 	}
 	caller := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Human: true,
 		Actor: model.Actor{Kind: "user", ID: apitest.UnlistedPerson, Credential: core.PersonCredentialForTest, Proven: true}})
+	var operations []routing.Binding
+	for _, route := range rig.Served.Deps.Routes {
+		if route.Binding != nil && route.Route.Version == core.ApiV2 && route.Method() == http.MethodGet {
+			operations = append(operations, *route.Binding)
+		}
+	}
 	answer := func(layers []api.RouteLayerForTest) *httptest.ResponseRecorder {
-		mux := http.NewServeMux()
-		for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(rig.Served)) {
-			if route.Method != http.MethodGet {
-				continue
-			}
+		through := func(route core.ApiRoute) http.HandlerFunc {
 			chain := api.WithAPIVersionForTest(route.Version, api.ServerThroughLayersForTest(rig.Served, layers, route))
-			mux.HandleFunc(route.Method+" "+route.Pattern, func(w http.ResponseWriter, r *http.Request) {
+			return func(w http.ResponseWriter, r *http.Request) {
 				chain(w, r.WithContext(context.WithValue(r.Context(), core.ResolvedCallerKeyForTest{}, caller)))
-			})
+			}
+		}
+		mux := http.NewServeMux()
+		for _, route := range api.ServerRoutesForTest(rig.Served) {
+			if route.Method == http.MethodGet && !route.Ref.NamesOperation() {
+				mux.HandleFunc(route.Method+" "+route.Pattern, through(route))
+			}
+		}
+		if err := routing.Compose(humaconfig.API(mux, humaconfig.New(routing.NewRegistry(api.SchemaNames()))), routing.Layer{
+			Chain: func(facts routing.OperationFacts) func(http.Handler) http.Handler {
+				route := api.ServerOperationsForTest(rig.Served)[facts.Huma.Method+" "+facts.Huma.Path]
+				return func(next http.Handler) http.Handler {
+					route.Handler = humaserve.Handler(route, next)
+					return through(route)
+				}
+			},
+			Request: api.ServerBackgroundForTest(rig.Served).Request,
+			Needs:   api.OperationNeeds,
+		}, operations); err != nil {
+			t.Fatal(err)
 		}
 		response := httptest.NewRecorder()
 		mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, target, nil))

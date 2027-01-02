@@ -10,9 +10,37 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
+
+func IndexItem(
+	ctx context.Context,
+	tx pgx.Tx,
+	kind ItemKind,
+	itemID, body string,
+	origins text.Origins,
+	at time.Time,
+	located []text.Located,
+	carried *CarriedEdit,
+) ([]Target, error) {
+	index, err := ReadItemIndex(ctx, tx, kind, itemID)
+	if err != nil {
+		return nil, err
+	}
+	indexing, err := PlanItemIndex(index, kind, itemID, body, origins, at, located, carried)
+	if err != nil {
+		return nil, err
+	}
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		indexing.Queue(b)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return indexing.Moved(), nil
+}
 
 func itemBlockNodeID(kind ItemKind, itemID, blockID string) string {
 	return string(kind) + "/" + itemID + "#" + blockID

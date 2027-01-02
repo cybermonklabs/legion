@@ -212,7 +212,7 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 		}{
 			{"every project", lists.IssueListProjectFilterForTest, apiissues.IssueListOrderForTest, "", lists.ListingTextsV1ForTest},
 			{"one project", lists.IssueListProjectFilterForTest, apiissues.IssueListOrderForTest, project, lists.ListingTextsV1ForTest},
-			{"one project in the board order", `(i.project_key = $1::text)`, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank}), project, lists.RankProjectListingsV1ForTest},
+			{"one project in the board order", `(i.project_key = $1::text)`, issuelist.RankOrder, project, lists.RankProjectListingsV1ForTest},
 		} {
 			for _, filter := range filters {
 				for _, page := range [][2]int{{0, 0}, {3, 0}, {3, 2}, {3, 90}} {

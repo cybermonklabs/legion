@@ -60,7 +60,7 @@ func newIssueContinuationRow(r *http.Request, owner string, sees []string) issue
 	_, _ = rand.Read(id[:])
 	return issueContinuationRow{
 		id: id, owner: owner, route: r.Pattern, path: r.PathValue("key"),
-		filters: continuation.FilterDigest(core.SentQuery(r)), projects: sees,
+		filters: continuation.FilterDigest(apiissues.V2QueryValues(r)), projects: sees,
 	}
 }
 
@@ -481,7 +481,7 @@ func (header issueContinuationHeader) refusal(r *http.Request, token continuatio
 		return core.Errorf(apicode.PageTokenExpired, pageTokenLostMessage)
 	case !header.expiresAt.Equal(token.Expires) || *header.route != r.Pattern || *header.path != r.PathValue("key"):
 		return core.Errorf(apicode.PageTokenInvalid, pageTokenInvalidMessage)
-	case *header.filters != continuation.FilterDigest(core.SentQuery(r)):
+	case *header.filters != continuation.FilterDigest(apiissues.V2QueryValues(r)):
 		return core.Errorf(apicode.PageTokenFilters, pageTokenFiltersMessage)
 	case token.Place == 0 || int64(token.Place) >= int64(*header.total):
 		return core.Errorf(apicode.PageTokenInvalid, pageTokenInvalidMessage)
@@ -616,9 +616,9 @@ func inKeptOrder(summaries []issueListItemV2, keys []string) ([]issueListItemV2,
 }
 
 func continuedPageLink(r *http.Request, next continuation.Token) string {
-	return continuation.NextLink(r.URL.EscapedPath(), core.SentQuery(r), next.Encode())
+	return continuation.NextLink(r.URL.EscapedPath(), apiissues.V2QueryValues(r), next.Encode())
 }
 
 func changedAfterNextLink(r *http.Request, through int64) string {
-	return continuation.CursorLink(r.URL.EscapedPath(), core.SentQuery(r), "changed_after", strconv.FormatInt(through, 10))
+	return continuation.CursorLink(r.URL.EscapedPath(), apiissues.V2QueryValues(r), "changed_after", strconv.FormatInt(through, 10))
 }

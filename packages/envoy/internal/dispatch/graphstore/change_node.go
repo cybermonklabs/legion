@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package graphstore
 
 import (
@@ -22,6 +24,10 @@ var (
 	// ErrNoNode refuses a change of a node that the store does not hold.
 	ErrNoNode = errors.New("the store holds no such node")
 )
+
+var workRecordTypes = [...]NodeType{
+	TypePriority, TypeStep, TypePlan, TypeMilestone, TypeAttestation, TypeAttestationRun, TypePullRequestAttestation,
+}
 
 // NodeTarget is the node that ChangeNode changes, one of a work record (workRecordTypes). Make is what
 // a node that the store does not hold is made with. Without it, such a node is refused (ErrNoNode). New

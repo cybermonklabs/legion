@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package routing
 
 import (
@@ -45,43 +47,32 @@ func TestATestHookIsServedAtItsTwinUnderV2(t *testing.T) {
 	}
 }
 
-func composeHooks(t *testing.T, hooks bool, bindings ...Binding) (*http.ServeMux, error) {
+func composeHooks(t *testing.T, bindings ...Binding) (*http.ServeMux, error) {
 	t.Helper()
 	config := huma.DefaultConfig("routing test", "1")
 	config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
 	config.CreateHooks = nil
 	layer := testLayer(nil, func(r *http.Request) *Request { return &Request{PathValue: r.PathValue, Version: 2} }, nil)
-	layer.TestHooks = hooks
 	mux := http.NewServeMux()
 	return mux, Compose(humago.New(mux, config), layer, served(bindings))
 }
 
-func TestATestHookIsServedOnlyWithTheTestHooksFlag(t *testing.T) {
+func TestATestHookAnswersItsOwnClientCall(t *testing.T) {
 	hook := hookOperation[hookItemInput]("/artifacts/{id}/_test/window")
 	answers := func(_ context.Context, in *hookItemInput) (*windowOutput, error) {
 		output := &windowOutput{}
 		output.Body.Window = in.ID
 		return output, nil
 	}
-	nothing := func(context.Context, *windowInput) (*windowOutput, error) { return &windowOutput{}, nil }
-	plain := windowOperation("/window", false)
-	for _, hooks := range []bool{true, false} {
-		mux, err := composeHooks(t, hooks, Bind(hook, answers, Hooks{}), Bind(plain, nothing, Hooks{}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		server := httptest.NewServer(mux)
-		answer, err := hook.Call(t.Context(), server.Client(), server.URL, hookItemInput{ID: "a-1"})
-		if hooks && (err != nil || answer.Status != http.StatusOK || answer.Output.Body.Window != "a-1") {
-			t.Errorf("the hook's own client call answered %+v, %v, want the hook's 200 at its twin", answer, err)
-		}
-		if !hooks && answer.Status != http.StatusNotFound {
-			t.Errorf("without the flag the hook answered %d, want 404", answer.Status)
-		}
-		if answer, err := plain.Call(t.Context(), server.Client(), server.URL, windowInput{}); err != nil || answer.Status != http.StatusOK {
-			t.Errorf("with the flag %t the operation that is no hook answered %+v, %v, want its 200", hooks, answer, err)
-		}
-		server.Close()
+	mux, err := composeHooks(t, Bind(hook, answers, Hooks{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	answer, err := hook.Call(t.Context(), server.Client(), server.URL, hookItemInput{ID: "a-1"})
+	if err != nil || answer.Status != http.StatusOK || answer.Output.Body.Window != "a-1" {
+		t.Errorf("the hook's own client call answered %+v, %v, want the hook's 200 at its twin", answer, err)
 	}
 }
 
@@ -104,7 +95,7 @@ func TestATestHookThatTakesInputNeedsAReader(t *testing.T) {
 		{"a body and no reader", bodied, true},
 		{"a query and a reader", queried.WithInputReader(reader), false},
 	} {
-		_, err := composeHooks(t, true, test.binding)
+		_, err := composeHooks(t, test.binding)
 		if refused := err != nil; refused != test.refused || refused && !strings.Contains(err.Error(), test.binding.Facts().Ref.Path) {
 			t.Errorf("a hook with %s: the composition answered %v, want a refusal naming it: %t", test.name, err, test.refused)
 		}

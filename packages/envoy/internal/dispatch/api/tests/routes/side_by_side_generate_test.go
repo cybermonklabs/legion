@@ -129,10 +129,8 @@ var sideBySideCallers = sync.OnceValue(func() []callerfixture.CapturedCaller {
 func credentialMounts() []string {
 	var mounts []string
 	for _, route := range apptest.ReadOnlyTable() {
-		for _, mount := range callerfixture.CallerMountsOf(route) {
-			if mount.Route.CreatesCredential || len(mount.Route.CreatesCredentialStates) > 0 {
-				mounts = append(mounts, mount.Name())
-			}
+		if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
+			mounts = append(mounts, route.Method+" "+route.Pattern)
 		}
 	}
 	return mounts
@@ -302,8 +300,6 @@ func sideBySideDeclared(mount callerfixture.CallerMount, target callerfixture.Ca
 	switch {
 	case len(route.Body.Arms) > 0:
 		declared.Body, body = generate.BodyJSON, unionArm(route, valid)
-	case shape.OpaqueRequest != "":
-		declared.Body = generate.BodyBytes
 	case shape.Multipart:
 		declared.Body = generate.BodyForm
 	case shape.Request != nil || shape.OptionalRequest:

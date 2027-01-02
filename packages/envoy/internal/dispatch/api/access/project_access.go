@@ -177,7 +177,7 @@ func (s *Server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request
 	}
 	answer, ok := s.writeProjectAccess(w, r, by, removed, func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
 		if !remove {
-			answer, event, err := access.AddPrincipal(ctx, tx, s.Deps.Events, key, access.PrincipalPerson, person, by)
+			answer, event, err := access.AddPerson(ctx, tx, s.Deps.Events, key, person, by)
 			if err != nil || event.ID == 0 {
 				return answer, nil, err
 			}
@@ -187,7 +187,7 @@ func (s *Server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request
 		if err != nil {
 			return model.ProjectAccess{}, nil, err
 		}
-		answer, event, err := access.RemovePrincipal(ctx, tx, s.Deps.Events, key, access.PrincipalPerson, person, by)
+		answer, event, err := access.RemovePerson(ctx, tx, s.Deps.Events, key, person, by)
 		if err != nil {
 			return model.ProjectAccess{}, nil, err
 		}
@@ -241,7 +241,7 @@ func (s *Server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 	var owner *string
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
 		owner = nil
-		owner, err = access.LockForAccessWrite(ctx, tx, key, "", removed)
+		owner, err = access.LockForAccessWrite(ctx, tx, key, removed)
 		return err
 	})
 	if err != nil {

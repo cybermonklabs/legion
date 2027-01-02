@@ -5,7 +5,6 @@ package sight_test
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -39,26 +38,6 @@ func hiddenDocumentCallers(t *testing.T, rig *testserver.PrivateDocumentRig) (ca
 	return append(people, credentials...), map[string]bool{people[0].Name: true, credentials[0].Name: true}
 }
 
-func answerAt(t *testing.T, rig *testserver.PrivateDocumentRig, table []core.ApiRouteForTest, route core.ApiRouteForTest, caller apitest.DocumentCaller, target, body, key string) *httptest.ResponseRecorder {
-	t.Helper()
-	if !route.Ref.Entry {
-		return rig.Answer(caller, route.Method, target, body, key)
-	}
-	written := body
-	if !json.Valid([]byte(body)) {
-		written = testserver.RouteProbeBody(route)
-	}
-	asked := testserver.AtPublicAddress(t, table, route, target, json.RawMessage(written))
-	if route.Method != http.MethodGet && written == body {
-		encoded, err := json.Marshal(asked.Body)
-		if err != nil {
-			t.Fatalf("encode the body of a request to %s: %v", asked.Target, err)
-		}
-		body = string(encoded)
-	}
-	return rig.Answer(caller, asked.Method, asked.Target, body, key)
-}
-
 // TestAPrivateProjectsDocumentAnswersAsAMissingOne: each GET of the table that names a document,
 // test hooks out, answers the unlisted person - at a browser and by their personal token -, a
 // request with no credential and each agent credential that does not read the private project
@@ -80,12 +59,12 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	callers, spells := hiddenDocumentCallers(t, rig)
 	compared, residuals := 0, 0
-	visits := apptest.VisitsOfEntries(t, false, func(route core.ApiRouteForTest) bool {
+	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool {
 		return route.Method == http.MethodGet && testserver.NamesADocument(route)
 	})
 	table := apptest.Table(false)
 	for _, caller := range callers {
-		for _, route := range core.RoutesAndEntries(table) {
+		for _, route := range table {
 			if route.Method != http.MethodGet || !testserver.NamesADocument(route) {
 				continue
 			}
@@ -97,7 +76,7 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 			if strings.Contains(route.Pattern, "{number}") {
 				inputs = append(inputs, struct{ name, number, query string }{"at version 0", "0", ""})
 			}
-			notFound := answerAt(t, rig, table, route, callers[0], testserver.MissingPlace.Path(route.Pattern), "", "")
+			notFound := rig.Answer(callers[0], route.Method, testserver.MissingPlace.Path(route.Pattern), "", "")
 			visits.Add(route)
 			for _, spelling := range spellings {
 				for _, input := range inputs {
@@ -106,8 +85,8 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 					private, public, missing := rig.Private, rig.Public, testserver.MissingPlace
 					private.Document, public.Document, missing.Document = spelling.Spell(rig.Private.Document), spelling.Spell(rig.Public.Document), spelling.Spell(apitest.MissingDocument)
 					private.Number, public.Number, missing.Number = input.number, input.number, input.number
-					hidden := answerAt(t, rig, table, route, caller, private.Path(route.Pattern)+input.query, "", "")
-					answer := answerAt(t, rig, table, route, caller, missing.Path(route.Pattern)+input.query, "", "")
+					hidden := rig.Answer(caller, route.Method, private.Path(route.Pattern)+input.query, "", "")
+					answer := rig.Answer(caller, route.Method, missing.Path(route.Pattern)+input.query, "", "")
 					fault, residual := apitest.HiddenAnswerFault(hidden, answer, notFound, missing.As(private, rig.Private, ""), testserver.MissingPlace.As(private, rig.Private, ""),
 						testserver.TargetWildcard(route) == "id")
 					if residual {
@@ -119,7 +98,7 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 					if !caller.Anonymous {
 						continue
 					}
-					shown := answerAt(t, rig, table, route, caller, public.Path(route.Pattern)+input.query, "", "")
+					shown := rig.Answer(caller, route.Method, public.Path(route.Pattern)+input.query, "", "")
 					if fault := publicAnswerFault(shown, answer, missing.As(public, rig.Public, "")); fault != "" {
 						t.Errorf("%s: the public project's document %s", name, fault)
 					}
@@ -187,12 +166,12 @@ func writesToAHiddenDocumentAnswerAsAMissingOne(t *testing.T) {
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	callers, spells := hiddenDocumentCallers(t, rig)
 	compared, residuals := 0, 0
-	visits := apptest.VisitsOfEntries(t, false, func(route core.ApiRouteForTest) bool {
+	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool {
 		return route.Method != http.MethodGet && testserver.NamesADocument(route)
 	})
 	table := apptest.Table(false)
 	for sent, caller := range callers {
-		for index, route := range core.RoutesAndEntries(table) {
+		for index, route := range table {
 			if route.Method == http.MethodGet || !testserver.NamesADocument(route) || caller.WritesByIDAlone && !requestkit.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route)) {
 				continue
 			}
@@ -214,7 +193,7 @@ func writesToAHiddenDocumentAnswerAsAMissingOne(t *testing.T) {
 				continue
 			}
 			notFoundKey := fmt.Sprintf("not-found-%d-%d", sent, index)
-			notFound := answerAt(t, rig, table, route, callers[0], testserver.MissingPlace.Path(route.Pattern), cmp.Or(taken, string(testserver.RouteProbeBody(route))), notFoundKey)
+			notFound := rig.Answer(callers[0], route.Method, testserver.MissingPlace.Path(route.Pattern), cmp.Or(taken, string(testserver.RouteProbeBody(route))), notFoundKey)
 			visits.Add(route)
 			for written, body := range bodies {
 				for spelled := first; spelled < len(spellings); spelled += parts {
@@ -227,8 +206,8 @@ func writesToAHiddenDocumentAnswerAsAMissingOne(t *testing.T) {
 						hiddenKey = fmt.Sprintf("hidden-write-%d-%d-%d-%d", sent, index, written, spelled)
 						missingKey = fmt.Sprintf("missing-write-%d-%d-%d-%d", sent, index, written, spelled)
 					}
-					hidden := answerAt(t, rig, table, route, caller, private.Path(route.Pattern), body, hiddenKey)
-					answer := answerAt(t, rig, table, route, caller, missing.Path(route.Pattern), body, missingKey)
+					hidden := rig.Answer(caller, route.Method, private.Path(route.Pattern), body, hiddenKey)
+					answer := rig.Answer(caller, route.Method, missing.Path(route.Pattern), body, missingKey)
 					keys := ""
 					if !caller.Anonymous {
 						keys = missingKey + "=" + hiddenKey
@@ -242,13 +221,13 @@ func writesToAHiddenDocumentAnswerAsAMissingOne(t *testing.T) {
 						t.Errorf("%s with %s, the id in %s, %s: the private project's document %s", name, body, spelling.Name, caller.Name, fault)
 					}
 					if caller.Anonymous {
-						shown := answerAt(t, rig, table, route, caller, public.Path(route.Pattern), body, "")
+						shown := rig.Answer(caller, route.Method, public.Path(route.Pattern), body, "")
 						if fault := publicAnswerFault(shown, answer, missing.As(public, rig.Public, "")); fault != "" {
 							t.Errorf("%s with %s, the id in %s, %s: the public project's document %s", name, body, spelling.Name, caller.Name, fault)
 						}
 						continue
 					}
-					if replay := answerAt(t, rig, table, route, caller, private.Path(route.Pattern), body, hiddenKey); replay.Code != hidden.Code ||
+					if replay := rig.Answer(caller, route.Method, private.Path(route.Pattern), body, hiddenKey); replay.Code != hidden.Code ||
 						replay.Body.String() != hidden.Body.String() {
 						t.Errorf("%s with %s, the id in %s, %s: the hidden write's replay under its key answers %d %s, want its first answer %d %s",
 							name, body, spelling.Name, caller.Name, replay.Code, strings.TrimSpace(replay.Body.String()), hidden.Code,

@@ -139,7 +139,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 	})
 	t.Run("reuse and reset stay closed", func(t *testing.T) {
-		one, err := openRequestPool(ctx, system.Pool, asRequestRole, 1)
+		one, err := OpenRequestPool(ctx, system.Pool, 1)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -298,7 +298,7 @@ func TestAReadBesideAnotherReadsItsSnapshotAsItsReader(t *testing.T) {
 	t.Parallel()
 	background := context.Background()
 	system, _ := openRequestProbe(t)
-	request, err := openRequestPool(background, system.Pool, asRequestRole, 3)
+	request, err := OpenRequestPool(background, system.Pool, 3)
 	if err != nil {
 		t.Fatal(err)
 	}

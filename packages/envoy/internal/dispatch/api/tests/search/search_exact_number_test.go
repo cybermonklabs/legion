@@ -666,7 +666,7 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 			}
 		})
 	}
-	served.Deps.SearchItemsWorkerRuns = true
+	served.Deps.TestHooks.SearchItemsWorkerRuns = true
 	t.Run("an edited ask uses its current field boundaries", func(t *testing.T) {
 		for _, row := range []struct {
 			name, question, label, description string
@@ -729,7 +729,7 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 	t.Run("an ask edited after the window opens leads while its index row is old", func(t *testing.T) {
 		embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{searchedRunID: apitest.QueryVector()}}
 		handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
-		served.Deps.SearchItemsWorkerRuns = true
+		served.Deps.TestHooks.SearchItemsWorkerRuns = true
 		host := apitest.CreateInteractionIssue(t, handler, "LINKS", "Harbour logbook", "Daily entries.").Key
 		w := runIDWorld{handler: handler, names: map[string]string{}}
 		edited := apitest.CreateSearchAsk(t, handler, host, "Did run "+searchedRunID+" start?", "Yes")
@@ -962,7 +962,7 @@ func TestABareRunIDLeadsOnlyFromVisibleStatusCommentText(t *testing.T) {
 	}
 	requireCounts(t, control, 3)
 	t.Run("a pending edit is read as the reader now sees it", func(t *testing.T) {
-		rig.Served.Deps.SearchItemsWorkerRuns = true
+		rig.Served.Deps.TestHooks.SearchItemsWorkerRuns = true
 		update := func(hiddenState, visibleState string) {
 			t.Helper()
 			if written, err := rig.Database.Pool.Exec(t.Context(), `update comments set body = $2, edited_at = now() where id = $1`,
@@ -1063,24 +1063,16 @@ func TestExactNumberProjectionKeepsFieldBoundariesAndCallerCancellation(t *testi
 	}
 }
 
-func TestExactNumberStatementsKeepTheirMeaningAndRemainingBounds(t *testing.T) {
+func TestExactNumberStatementsKeepTheirRemainingBounds(t *testing.T) {
 	t.Parallel()
-	const whole, spent, meaning = time.Hour, 20 * time.Minute, 10 * time.Minute
+	const whole, spent = time.Hour, 20 * time.Minute
+	wants := map[string]time.Duration{"candidates": whole, "sources": whole - spent, "page": whole - 2*spent}
 	for _, row := range []struct {
 		name         string
 		keywordsOnly bool
-		statement    time.Duration
-		wants        map[string]time.Duration
 	}{
-		{"the meaning statement has a shorter limit", false, meaning, map[string]time.Duration{
-			"candidates": meaning, "sources": meaning, "page": meaning,
-		}},
-		{"the stage has less time than the statement limit", false, 2 * whole, map[string]time.Duration{
-			"candidates": whole, "sources": whole - spent, "page": whole - 2*spent,
-		}},
-		{"keywords keep their own remaining time", true, meaning, map[string]time.Duration{
-			"candidates": whole, "sources": whole - spent, "page": whole - 2*spent,
-		}},
+		{"with meaning", false},
+		{"keywords alone", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := clocktest.New(time.Now())
@@ -1097,7 +1089,6 @@ func TestExactNumberStatementsKeepTheirMeaningAndRemainingBounds(t *testing.T) {
 			issue := apitest.CreateInteractionIssue(t, handler, "NBND", "Harbour logbook", "Daily entries.")
 			literal := apitest.SearchComment(t, handler, issue.Key, "alice", "Run "+searchedRunID+" passed.")
 			testserver.EndSearchStatementsAt(t, served, whole)
-			served.MeaningStatementBound = row.statement
 			candidateHeld := trace.HoldStart(t, candidates)
 			sourceHeld := trace.HoldStart(t, searchkit.SearchExactNumberSourcesSQLForTest())
 			query := url.Values{"q": {searchedRunID}, "keywords_only": {strconv.FormatBool(row.keywordsOnly)}}
@@ -1121,7 +1112,7 @@ func TestExactNumberStatementsKeepTheirMeaningAndRemainingBounds(t *testing.T) {
 			if !answerHoldsHit(answer, "comment", literal) || answer.Degraded != "" {
 				t.Errorf("the bounded search answered %+v marked %q, want its literal comment %s", answer.Results, answer.Degraded, literal)
 			}
-			trace.require(t, row.wants)
+			trace.require(t, wants)
 		})
 	}
 }

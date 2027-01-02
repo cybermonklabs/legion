@@ -6,63 +6,25 @@ load(":defs.bzl", "dead_code_report")  # keep
 
 all_files()
 
-_PENDING = [
-    # keep: small-hooks
-    "internal/dispatch/access",
-    "internal/dispatch/rank",
-    # keep: dead-only-legion
-    "internal/dispatch/legion",
-    "internal/dispatch/roles",
-    "internal/dispatch/rolesend",
-    # keep: dead-only-search
-    "internal/dispatch/graphstore",
-    "internal/dispatch/text",
-    "internal/dispatch/versions",
-    # keep: dead-only-platform
-    "internal/dispatch/asks",
-    "internal/dispatch/envoy",
-    "internal/dispatch/subjectnames",
-    # keep: huma-kit
-    "internal/dispatch/platform/routing",
-    # keep: delivery
-    "internal/dispatch/delivery",
-    # keep: embedqueue
-    # keep: outbox
-    # keep: store
-    "internal/dispatch/store",
-    "internal/dispatch/store/advisorystore",
-    "internal/dispatch/store/internal/sqlclass",
-    # keep: pmdoc
-    # keep: refs
-    "internal/dispatch/model",
-    # keep: mergewindow
-    "internal/dispatch/mergebot",
-    # keep: server-command
-    # keep: api
-    # keep: apirefusal
-]
-
 _PROGRAMS = [
-    "cmd/architecture-check",
-    "cmd/ci-report",
-    "cmd/dispatch",
-    "cmd/dispatch-seed",
-    "cmd/event-jobs",
-    "cmd/merge-bot-check",
-    "cmd/merge-groups",
-    "cmd/merge-window",
-    "cmd/merge-window-replay",
-    "cmd/outbox-oldest-sampler",
-    "cmd/spec-check",
-    "internal/dispatch/evals/independent/cmd",
-    "internal/dispatch/pmdoc/gen/renderblocks",
-    "internal/dispatch/store/cmd/sqlfunctions",
+    "packages/envoy/cmd/architecture-check",
+    "packages/envoy/cmd/ci-report",
+    "packages/envoy/cmd/dispatch",
+    "packages/envoy/cmd/merge-bot-check",
+    "packages/envoy/cmd/merge-groups",
+    "packages/envoy/cmd/merge-window",
+    "packages/envoy/cmd/merge-window-replay",
+    "packages/envoy/cmd/outbox-oldest-sampler",
+    "packages/envoy/cmd/spec-check",
+    "packages/envoy/internal/dispatch/evals/independent/cmd",
+    "packages/envoy/internal/dispatch/pmdoc/gen/renderblocks",
+    "packages/envoy/internal/dispatch/store/cmd/sqlfunctions",
 ]
 
 # keep
 go_srcs(
     name = "program_srcs",
-    deps = ["//packages/envoy/" + program for program in _PROGRAMS],
+    deps = ["//" + program for program in _PROGRAMS],
 )
 
 # keep
@@ -73,9 +35,8 @@ dead_code_report(
         "//:go_work",
     ],
     flags = ["-filter=^github.com/sjawhar/envoy/(cmd/dispatch|internal/dispatch)(/|$)"] +
-            ["./" + program for program in _PROGRAMS],
+            ["../../" + program for program in _PROGRAMS],
     memory = 7000,
-    pending = _PENDING,
     tool = "@org_golang_x_tools//cmd/deadcode",
 )
 
@@ -108,7 +69,7 @@ go_module_seed(
     deps = [
         "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
         "//packages/envoy/internal/dispatch/api/apitest",
-    ] + ["//packages/envoy/" + program for program in _PROGRAMS],
+    ] + ["//" + program for program in _PROGRAMS],
 )
 
 # keep
@@ -133,7 +94,6 @@ dead_code_report(
         "../../dispatch/internal/...",
     ],
     memory = 5000,
-    pending = _PENDING,
     seed = ":unused_seed",
     tool = "//bazel/tools:golangci_lint",
 )

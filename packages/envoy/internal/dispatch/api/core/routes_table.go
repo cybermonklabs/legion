@@ -28,7 +28,7 @@ type RouteDecl struct {
 
 	Successor Successor
 
-	TestHook TestHookMark
+	TestHook routing.TestHookMark
 
 	WriteClass routing.WriteScope
 

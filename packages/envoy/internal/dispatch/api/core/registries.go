@@ -22,7 +22,6 @@ type RouteRef struct {
 	Module    string               `json:"-" dispatch:"private"`
 	Row       bool                 `json:"-" dispatch:"private"`
 	Index     int                  `json:"-" dispatch:"private"`
-	Entry     bool                 `json:"-" dispatch:"private"`
 	Operation routing.OperationRef `json:"-" dispatch:"private"`
 }
 

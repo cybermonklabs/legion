@@ -14,7 +14,7 @@ func itemRevisionSQL(tables itemTables, item string) string {
 }
 
 // WordsRevisionSQL is the SQL expression of the revision of the words of the comment or the ask
-// whose uuid the expression item gives, as text: the count of its indexed revisions (IndexItem),
+// whose uuid the expression item gives, as text: the count of its indexed revisions (ItemIndexing.Queue),
 // which each write of its words raises in its own transaction, and 0 where no index has counted
 // it. It is null for the name message, whose form of a comment carries none.
 func WordsRevisionSQL(kind ItemKind, item string) string {

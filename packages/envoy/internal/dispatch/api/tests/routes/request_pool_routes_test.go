@@ -29,7 +29,7 @@ func TestEachRouteRunsOnTheRequestPoolOrIsListed(t *testing.T) {
 	for _, route := range apptest.New(t, apptest.WithoutTestHooks()).Composed {
 		routes = append(routes, route.Route.Route)
 	}
-	for _, fault := range requestPoolFaults(core.RoutesAndEntries(routes), listedRoutes(t, ownerPoolRoutes)) {
+	for _, fault := range requestPoolFaults(routes, listedRoutes(t, ownerPoolRoutes)) {
 		t.Error(fault)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
@@ -451,11 +452,11 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 				if err := flush(index); err != nil {
 					return err
 				}
-				if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, beforeEdit, seedOrigins,
+				if _, err := refsindex.IndexItem(ctx, tx, refs.ItemComment, comment.ID, beforeEdit, seedOrigins,
 					comment.CreatedAt, text.ExtractAt(beforeEdit, seedOrigins), nil); err != nil {
 					return fmt.Errorf("index comment %s before its edit: %w", comment.ID, err)
 				}
-				if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, body, seedOrigins,
+				if _, err := refsindex.IndexItem(ctx, tx, refs.ItemComment, comment.ID, body, seedOrigins,
 					comment.CreatedAt.Add(time.Hour), located, nil); err != nil {
 					return fmt.Errorf("index comment %s: %w", comment.ID, err)
 				}

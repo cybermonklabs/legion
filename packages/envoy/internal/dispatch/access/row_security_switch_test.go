@@ -20,7 +20,7 @@ import (
 func TestAProjectMadePrivateAndAMemberLimitedAtOneTimeBothEnd(t *testing.T) {
 	type step func(context.Context, pgx.Tx) error
 	lock := func(ctx context.Context, tx pgx.Tx) error {
-		_, err := LockForAccessWrite(ctx, tx, "PUB", "", "")
+		_, err := LockForAccessWrite(ctx, tx, "PUB", "")
 		return err
 	}
 	hide := func(ctx context.Context, tx pgx.Tx) error {

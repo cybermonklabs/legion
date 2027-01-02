@@ -81,7 +81,7 @@ func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, dea
 		return read, err
 	}
 	if broadened, ok := engine.broadened(); ok && ran && len(read.ids) == 0 {
-		if err := setSearchRemainingBound(ctx, tx, parameters, deadline, 0); err != nil {
+		if err := setSearchRemainingBound(ctx, tx, parameters, deadline); err != nil {
 			return searchBM25Read{path: read.path}, err
 		}
 		wider, _, err := readBM25As(ctx, tx, parameters, broadened, deadline)
@@ -192,7 +192,7 @@ func (p SearchParameters) scanThenSetBound(ctx context.Context, tx pgx.Tx, row p
 	if err := row.Scan(into...); err != nil {
 		return fmt.Errorf("%s: %w", what, err)
 	}
-	return setSearchRemainingBound(ctx, tx, p, deadline, 0)
+	return setSearchRemainingBound(ctx, tx, p, deadline)
 }
 
 func scanBM25Read(rows pgx.Rows, engine searchEngine) (searchBM25Read, error) {

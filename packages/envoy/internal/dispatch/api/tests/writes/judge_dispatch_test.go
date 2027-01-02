@@ -206,7 +206,7 @@ func introspectsItsCaller(route core.ApiRouteForTest) bool { return route.Caller
 func mountedIntrospectionRoutes(t *testing.T, served *api.ServerForTest) []core.ApiRouteForTest {
 	t.Helper()
 	var marked []core.ApiRouteForTest
-	for _, route := range core.RoutesAndEntries(testserver.ServedRoutes(served)) {
+	for _, route := range testserver.ServedRoutes(served) {
 		if route.CallerIntrospection {
 			marked = append(marked, route)
 		}
@@ -249,7 +249,7 @@ func TestAMalformedServiceTokenIsRefusedOnItsReadsAndCallerIntrospection(t *test
 				credential.ProjectScope != row.resolvedScope || !slices.Equal(credential.Projects, row.projects) {
 				t.Fatalf("the verifier resolved credential %+v, not the malformed shape under test", credential)
 			}
-			visits := apptest.VisitsOfEntries(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, introspectsItsCaller)
+			visits := apptest.VisitsOf(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, introspectsItsCaller)
 			var routes []routeProbe
 			for _, route := range mountedIntrospectionRoutes(t, rig.Served) {
 				routes = append(routes, routeProbe{route.Method + " " + route.Pattern, testserver.ReadOnlyProbePath(route.Pattern)})
@@ -308,7 +308,7 @@ func TestCallerIntrospectionKeepsEachServiceShapeCondition(t *testing.T) {
 			row.change(&credential)
 			actor.Credential = &credential
 			want := serviceTokenRefusal(t, f.rig.Served, row.service)
-			visits := apptest.VisitsOfEntries(t, api.ServerDepsForTest(f.rig.Served).TestHooks.Enabled, introspectsItsCaller)
+			visits := apptest.VisitsOf(t, api.ServerDepsForTest(f.rig.Served).TestHooks.Enabled, introspectsItsCaller)
 			for _, route := range mountedIntrospectionRoutes(t, f.rig.Served) {
 				name := route.Method + " " + route.Pattern
 				t.Run(name, func(t *testing.T) {
@@ -424,7 +424,7 @@ func requireServiceTokenHeldToItsRoutes(t *testing.T, f judgeDispatchFixture, se
 	}
 	reads := 0
 	var admittedRoutes, introspection []string
-	for _, route := range core.RoutesAndEntries(table) {
+	for _, route := range table {
 		name := route.Method + " " + route.Pattern
 		want, path := refused, testserver.ReadOnlyProbePath(route.Pattern)
 		if target, reader := own[name]; reader {
@@ -436,9 +436,11 @@ func requireServiceTokenHeldToItsRoutes(t *testing.T, f judgeDispatchFixture, se
 			admittedRoutes = append(admittedRoutes, name)
 			introspection = append(introspection, name)
 		}
-		asked := testserver.AtPublicAddress(t, table, route, path, testserver.RouteProbeBodyValue(route))
-		request := class.Request(t, asked.Method, asked.Target, asked.Body)
-		if got := answer(testserver.ChainOf(t, served, table, route, standIn), request); got != want {
+		route.Handler = standIn
+		mux := http.NewServeMux()
+		mux.Handle(name, api.ServerRouteHandlerForTest(served, route))
+		request := class.Request(t, route.Method, path, testserver.RouteProbeBodyValue(route))
+		if got := answer(mux, request); got != want {
 			t.Errorf("%s answered the %s token %+v, want %+v", name, service, got, want)
 		}
 		judged, err := api.ServerJudgeLimitedTokenForTest(served, t.Context(), nil, caller, core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route, Path: core.StepPathForTest{"slug": "spec"}}), nil)

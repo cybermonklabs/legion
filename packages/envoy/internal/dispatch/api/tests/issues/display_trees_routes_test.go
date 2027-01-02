@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apicheckins "github.com/sjawhar/envoy/internal/dispatch/api/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -138,7 +137,7 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: model.AskEditPrevious{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "an ask's recorded rewordings", Only: nil},
 	{Row: displaymodel.RewriteWordingRead{}, Field: "Body", Form: apitest.TreeSibling, Mode: nil, Reads: "an ask rewrite's original question", Only: nil},
 	{Row: askroutes.OpenAsk{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/asks/open", Only: nil},
-	{Row: displaymodel.MyAnswerItem{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "the caller's answer history, the item that the rows of /api/v1 and /api/v2 embed", Only: nil},
+	{Row: displaymodel.MyAnswerAsk{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "the caller's answer history, the row of /api/v1 and each item of /api/v2, answer or reply", Only: nil},
 	{Row: displaymodel.SessionAnswerWithTrees{}, Field: "Text", Form: apitest.TreeSibling, Mode: kindMode, Reads: "the session answers reads", Only: nil},
 	{Row: displaymodel.SessionAnswerWithTrees{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "the session answers reads", Only: nil},
 	{Row: model.SessionAnswerAsk{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "the session answers reads", Only: nil},
@@ -360,7 +359,7 @@ func plainTextProblems(fields []plainTextField) []string {
 		plain[row][entry.field] = entry
 		unreached[row.String()+"."+entry.field] = true
 	}
-	for _, route := range core.RoutesAndEntries(apptest.Table(false)) {
+	for _, route := range apptest.Table(false) {
 		shape := core.ApiRouteShapeForTest(route)
 		bodies := []any{shape.Response}
 		for _, answer := range shape.Also {
@@ -410,7 +409,7 @@ func TestEachTextOfAReadHasATreeOrAReason(t *testing.T) {
 		judged[reflect.TypeOf(entry.row).String()+"."+entry.field] = true
 	}
 	unjudged := map[string]string{}
-	for _, route := range core.RoutesAndEntries(apptest.Table(false)) {
+	for _, route := range apptest.Table(false) {
 		read := route.Method + " " + route.Pattern
 		if _, posted := storedTextReads[read]; route.Method != http.MethodGet && !posted {
 			continue
@@ -557,6 +556,9 @@ func walkStoredTexts(row reflect.Type, steps []string, index map[reflect.Type]ma
 		}
 		walkStoredTexts(field.Type, at, index, walking, found)
 	}
+	for _, arm := range api.ItemUnionArmsForTest(row) {
+		walkStoredTexts(arm, steps, index, walking, found)
+	}
 }
 
 func storedTextPathsOf(route core.ApiRouteForTest, index map[reflect.Type]map[string]apitest.StoredTextField) []apitest.StoredTextPath {
@@ -638,10 +640,10 @@ var storedTextReads = map[string]storedTextRead{
 
 // TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader walks every GET route of the
 // table, and the two reads served over POST, for the paths at which a stored text of the registry
-// stands in the Go type the route answers. It walks a route of two addresses at the public one. For
-// each such path, on each variant of the read: the emitted document of that version declares the tree
-// beside it, a request carrying `Dispatch-Trees: 1` is answered the tree pmdoc.DisplayJSONWithout
-// makes of exactly the text beside it, and a request without the header is answered no tree at all.
+// stands in the Go type the route answers, including each arm of an item union. It walks a route of
+// two addresses at the public one. For each such path, on each variant of the read, that version's
+// emitted document declares the tree beside it. A request carrying `Dispatch-Trees: 1` receives the
+// tree pmdoc.DisplayJSONWithout makes from that text. A request without the header receives no tree.
 // A route that answers a past time is read there too, in a form it serves then.
 //
 // It fails naming a route and a path that no variant's answer holds as a non-empty text, and an
@@ -666,11 +668,10 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		return !route.AtSecondAddress() && (route.Method == http.MethodGet || name == apitest.RelatedRead || name == apitest.RelatedSearchesRead) &&
 			len(storedTextPathsOf(route, index)) > 0
 	}
-	visits := apptest.VisitsOfEntries(t, false, readsStoredText)
+	visits := apptest.VisitsOf(t, false, readsStoredText)
 	routes, reads := 0, 0
-	table := apptest.Table(false)
-	for answering := range core.AnsweringRoutes(table) {
-		route, name := *answering, apptest.RouteName(*answering)
+	for _, route := range apptest.Table(false) {
+		name := apptest.RouteName(route)
 		if !readsStoredText(route) {
 			continue
 		}
@@ -688,23 +689,16 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 				read.also = append(slices.Clone(read.also), drive.StepReportTarget)
 			}
 		}
-		body := read.body
 		fill := func(addresses []string) []string {
 			filled := make([]string, len(addresses))
 			for index, at := range addresses {
-				asked := testserver.AtPublicAddress(t, table, route, at, read.body)
-				filled[index], body = world.Fill(t, asked.Target), asked.Body
+				filled[index] = world.Fill(t, at)
 			}
 			return filled
 		}
 		targets, atTheCut := fill(append([]string{read.target}, read.also...)), fill(read.atTheCut)
-		run := name
-		method, pattern := route.CalledAddress()
-		if method+" "+pattern != name {
-			run += " at " + method + " " + pattern
-		}
-		t.Run(run, func(t *testing.T) {
-			reads += world.DriveStoredText(t, route, targets, atTheCut, body, paths, documents.of(t, pattern), cut)
+		t.Run(name, func(t *testing.T) {
+			reads += world.DriveStoredText(t, route, targets, atTheCut, read.body, paths, documents.of(t, route.Pattern), cut)
 			visits.Add(route)
 		})
 	}

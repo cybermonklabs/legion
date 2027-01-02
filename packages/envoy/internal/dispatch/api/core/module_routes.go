@@ -35,5 +35,7 @@ func (r Route) Handled() bool {
 }
 
 func (route ApiRoute) Policy() routing.Policy {
-	return route.RouteRow.policy()
+	policy := route.RouteRow.policy()
+	policy.TestHook = route.TestHook
+	return policy
 }

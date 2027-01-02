@@ -7,33 +7,43 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/humaserve"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-const testHookExtension = "x-test-hook"
-
-// StampedOperations is each operation of composed that the document of version states, where version
-// is an OpenAPIFile's: a test hook is in the hooks' own document alone (0), at each version of the API
-// that serves it, and any other operation in its version's. composed is stamped (StampRoutes).
-func StampedOperations(version int, composed []core.Route) []humaserve.StampedOperation {
+// StampedOperations is each operation of composed that the document of file states: an operation under
+// /api/internal is in that root's document alone, and every other one in its version's. composed is stamped
+// (StampRoutes).
+func StampedOperations(file OpenAPIFile, composed []core.Route) []humaserve.StampedOperation {
 	var operations []humaserve.StampedOperation
 	for _, route := range composed {
 		if route.Binding == nil {
 			continue
 		}
-		facts, document := route.Binding.Facts(), int(route.Route.Version)
-		if facts.Policy.TestHook {
-			document = 0
-		}
-		if document == version {
-			operations = append(operations, humaserve.Stamped(facts, route.Route))
+		if operationDocumentPath(route.Route) == file.Path {
+			operations = append(operations, humaserve.Stamped(route.Binding.Facts(), route.Route))
 		}
 	}
 	return operations
+}
+
+func publishedDocumentPath(route core.ApiRoute) string {
+	if route.AtInternal() {
+		return OpenAPIInternalDocumentPath
+	}
+	return openAPIDocumentPathOf(route.Version)
+}
+
+func publishedDocumentRoutes(file OpenAPIFile, composed []core.Route) []core.ApiRoute {
+	if file.Path == OpenAPIInternalDocumentPath {
+		return requestkit.ServedInternally(openAPITable(composed))
+	}
+	return openAPIRoutes(core.ApiVersion(file.Version), composed)
 }
 
 // OperationStatement is what the document states of an operation beside its own facts.
@@ -50,8 +60,9 @@ func OperationDocument(operation humaserve.StampedOperation) OperationStatement 
 	route := operation.Route()
 	facts := routeFactsOf(route)
 	stated := OperationStatement{Extensions: Extensions(mountedPolicy(route), facts), Form: route.RefusalFormForAPI(), Keyed: facts.V2 && facts.Keyed}
-	if operation.Facts.Policy.TestHook {
-		stated.Extensions[testHookExtension] = true
+	stateTestHook(route, stated.Extensions)
+	if route.AtInternal() {
+		stated.Extensions["x-programs"] = route.Internal.Programs
 	}
 	stated.Answers, stated.KeptRefusals = documentAnswers(route.ShapeForAPI(), facts)
 	return stated
@@ -61,16 +72,12 @@ func OperationDocument(operation humaserve.StampedOperation) OperationStatement 
 // (routing.NewRegistry).
 func SchemaNames() map[reflect.Type]string { return maps.Clone(schemaNames) }
 
-// SchemaSets are the schema sets of the document of version, an OpenAPIFile's, over the rows of the
-// table that it states and operations, since a type that one part reads as a request body and the
-// other answers is one schema. It refuses a type that an operation or a row both reads and answers.
-func SchemaSets(version int, operations []humaserve.StampedOperation) (routing.SchemaSets, error) {
-	var routes []core.ApiRoute
-	if version == 0 {
-		routes = openAPIHookRoutes()
-	} else {
-		routes = openAPIRoutes(core.ApiVersion(version))
-	}
+// SchemaSets are the schema sets of the document of file, over the rows of the table that it states
+// and operations, since a type that one part reads as a request body and the other answers is one
+// schema. composed is everything that the server serves, as RenderOpenAPI takes it. It refuses a type
+// that an operation or a row both reads and answers.
+func SchemaSets(file OpenAPIFile, composed []core.Route, operations []humaserve.StampedOperation) (routing.SchemaSets, error) {
+	routes := documentRoutes(file, composed)
 	for _, operation := range operations {
 		routes = append(routes, operation.Route())
 	}
@@ -88,4 +95,19 @@ func SchemaSets(version int, operations []humaserve.StampedOperation) (routing.S
 	return routing.SchemaSets{
 		Requests: requests, LeftOutAtACut: membersLeftOutAtACut(routes), WriteRecipients: reflect.TypeFor[model.WriteRecipients](),
 	}, nil
+}
+
+// InternalRefusalCodes are the codes with their statuses that operations add to the list of the document of
+// file: that of /api/internal lists the codes of its own calls alone, and no other lists an
+// operation's.
+func InternalRefusalCodes(file OpenAPIFile, operations []humaserve.StampedOperation) map[string]any {
+	if file.Path != OpenAPIInternalDocumentPath {
+		return nil
+	}
+	var codes []apicode.Code
+	for _, operation := range operations {
+		route := operation.Route()
+		codes = append(codes, operationCodes(mountedPolicy(route), routeFactsOf(route))...)
+	}
+	return codeStatuses(slices.DeleteFunc(codes, func(code apicode.Code) bool { return !code.InV2() }))
 }
