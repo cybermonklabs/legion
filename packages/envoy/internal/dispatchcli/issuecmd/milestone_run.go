@@ -154,7 +154,7 @@ func milestoneSetChange(cmd *cobra.Command) (*issues.MilestoneChange, error) {
 		flag, clear string
 		into        **[]string
 	}{{"task", "clear-tasks", &change.Tasks}, {"issue-member", "clear-issues", &change.Issues}} {
-		values, _ := flags.GetStringArray(list.flag)
+		values := milestoneValues(cmd, list.flag)
 		cleared, _ := flags.GetBool(list.clear)
 		switch {
 		case flags.Changed(list.flag) && cleared:
@@ -165,8 +165,7 @@ func milestoneSetChange(cmd *cobra.Command) (*issues.MilestoneChange, error) {
 			*list.into = &[]string{}
 		}
 	}
-	members, _ := flags.GetStringArray("issue-member")
-	problems = append(problems, milestoneBlank("issue-member", members)...)
+	problems = append(problems, milestoneBlank("issue-member", milestoneValues(cmd, "issue-member"))...)
 	waits := issues.MilestoneWaitsInput{Milestones: []string{}, Issues: []string{}, Asks: []string{}}
 	given := false
 	for _, wait := range []struct {
@@ -176,7 +175,7 @@ func milestoneSetChange(cmd *cobra.Command) (*issues.MilestoneChange, error) {
 		if !flags.Changed(wait.flag) {
 			continue
 		}
-		values, _ := flags.GetStringArray(wait.flag)
+		values := milestoneValues(cmd, wait.flag)
 		*wait.into, given = values, true
 		problems = append(problems, milestoneBlank(wait.flag, values)...)
 	}
@@ -204,6 +203,13 @@ func milestoneSetChange(cmd *cobra.Command) (*issues.MilestoneChange, error) {
 		return nil, clikit.Usage("Give a field to change. Run dispatch milestone set --help for the set flags.")
 	}
 	return change, nil
+}
+
+func milestoneValues(cmd *cobra.Command, name string) []string {
+	if list, ok := cmd.Flags().Lookup(name).Value.(interface{ GetSlice() []string }); ok {
+		return list.GetSlice()
+	}
+	return nil
 }
 
 func milestoneBlank(flag string, values []string) []string {
