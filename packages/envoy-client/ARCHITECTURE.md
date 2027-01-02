@@ -839,7 +839,7 @@ A conclusion such as "lost" or "a `read` is due" is right only until the next ev
 | New rights that no answer has proved yet, after a `not_allowed` | The answer to a claim, or a `read` that does not name this session's own lease |
 | Since when a wanted role is not held and the host has heard nothing of it | A hold, a word to the host, a new word of the host, or an answer that still names the holder for whom the role is pending |
 | The rights refuse the role | New rights alone. The mode of a release is a fact of its own: a refusal makes it `release`, and a hand-back after that counts again |
-| Why a `read` is due: a loss, a refusal, a heartbeat, a question of the host | For each reason, a definite answer to a `read` that went out later. An `unavailable` with the epoch of a holder answers the host's question too, and the question of a host that does not want the role ends with its time. The answer to a claim that counts ends the loss and the heartbeat too |
+| Why a `read` is due: a loss, a refusal, a heartbeat, a question of the host | For each reason, a definite answer to a `read` that went out later. An `unavailable` with the epoch of a holder answers the host's question too. The answer to a claim that counts ends the loss and the heartbeat too |
 | At which heartbeat a slow look at a role that the host has given up was due last | A `read` that goes out after it. A later heartbeat takes its place |
 | How long each kind of call pauses, and since when it has had no answer | Its own kind of call alone |
 | What the host heard last, and after which of its words | A word to the host |
@@ -941,12 +941,14 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
   The same holds for a `read` that gives an epoch while the soft claim waits.
   So is the claim after a `read` that names somebody with an older epoch while the session holds the role.
   A host that wants to take the role from its holder names the epoch that `holder` gave it.
-  The service can answer a `read` with `unavailable` and the epoch of a holder, where it cannot say whether that holder runs or whether the session may see it.
+
+- The service can answer a `read` with `unavailable` and the epoch of a holder, where it cannot say whether that holder runs or whether the session may see it.
   Then the claim goes at once with that epoch, as if the host had named it, since the wait of that answer holds back only the next `read`.
   An epoch older than the newest one that the library knows counts only where the `read` went out after that newest one was known and after the last refusal of a claim: the service itself goes by an older lease then.
   Where a claim for the same word has no answer yet, or the epoch is the session's own or an older one than the session's, the wish goes on as a soft one.
   So does a wish whose soft claim has to wait: no claim by force without an epoch follows it.
   `holder` hands such an answer on to the host, which hears of no holder by it.
+  A question of the host ends no pause: while the library waits after a lost `read`, or a claim by force goes first after a break, `holder` can answer `not-known` after five seconds with no `read` of its own.
 
 - Another session keeps the role where it is `live`, has not handed the role back and is not the program's last session.
   From any other holder a soft claim wins, at the latest five minutes after a hand-back, so a `read` that names one ends no wish.

@@ -96,7 +96,8 @@ interface LeftOver {
 interface Question {
   readonly ask: number;
   readonly reads: number;
-  readonly wasBusy: boolean;
+  readonly wasDown: boolean;
+  readonly isExcused: boolean;
 }
 
 export class RoleJudge {
@@ -245,6 +246,12 @@ export class RoleJudge {
     return read !== undefined && !read.isSlowLook && this.#calls.isHere(read);
   }
 
+  #isPausing(now: number): boolean {
+    const read = this.#calls.of("read").find(({ id }) => id === this.lastRead);
+    if (read === undefined || this.isReadAnswered) return false;
+    return now <= read.sentAt + SETTLES_MS + LONGEST_PAUSE_MS;
+  }
+
   #isSlowLookDue(now: number): boolean {
     return now >= this.slowLookAt;
   }
@@ -330,6 +337,9 @@ export class RoleJudge {
         this.#claimSent(flight, free?.at === now ? free : undefined, unnamed?.at === now);
         this.claimedAt = now;
         this.claimOwedAt ??= now;
+        if (this.question?.wasDown && flight.request.request.mode === "hard") {
+          this.question = { ...this.question, isExcused: true };
+        }
         break;
       case "release":
         this.#releaseSent(flight, now, receiptsBy);
@@ -968,7 +978,9 @@ export class RoleJudge {
 
   asks(ask: number, now: number): void {
     this.moves += 1;
-    this.question = { ask, reads: this.reads, wasBusy: this.#calls.busyUntil() > now };
+    const isExcused = this.#calls.busyUntil() > now || this.#isPausing(now);
+    const wasDown = this.upAt === Number.POSITIVE_INFINITY;
+    this.question = { ask, reads: this.reads, wasDown, isExcused };
     this.askedAfter = this.#calls.all.length;
   }
 
@@ -976,7 +988,7 @@ export class RoleJudge {
     const { question } = this;
     if (question?.ask !== ask) return;
     this.question = undefined;
-    const isUnasked = this.reads === question.reads && !question.wasBusy;
+    const isUnasked = this.reads === question.reads && !question.isExcused;
     const canAsk = this.upAt !== Number.POSITIVE_INFINITY && this.endedAt === undefined;
     if (!isKnown && isUnasked && canAsk && !this.isNamed("read", now)) {
       this.fail("the host's question gets no read");

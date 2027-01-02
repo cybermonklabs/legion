@@ -73,7 +73,6 @@ import {
   standsSince,
   superseded,
   take,
-  unasked,
   verbOf,
   waitedFrom,
   want,
@@ -350,7 +349,7 @@ class Step {
       case "who": {
         const { questions, calls } = this.#role;
         const question = { ask: event.ask, by: now + HOLDER_MS, after: calls };
-        this.#set({ questions: [...questions, question], lease: asked(lease, calls, now) });
+        this.#set({ questions: [...questions, question], lease: asked(lease, calls) });
         break;
       }
       case "word": {
@@ -645,8 +644,6 @@ class Step {
     if (this.#isTime) this.#changeLease(concluded(lease, this.#now, inputs.random));
     if (isGivenBack(this.#role.lease)) this.#set({ hasLetGo: this.#role.letsGo });
     this.#reply(({ by }) => by <= this.#now, "not-known");
-    const isForgotten = this.#role.questions.length === 0 && !isWanted(this.#role.lease);
-    if (isForgotten) this.#set({ lease: unasked(this.#role.lease) });
     if (this.#isTime && !this.#speaks()) this.#moves();
     else this.#due.push(this.#now);
     const { questions } = this.#role;

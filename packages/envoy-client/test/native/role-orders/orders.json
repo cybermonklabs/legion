@@ -3633,33 +3633,6 @@
       ]
     },
     {
-      "name": "a role that the host has given up is not looked for when its question has had its time, and no silence is told",
-      "events": [
-        "ask",
-        "read served",
-        "take blind",
-        "read lost",
-        "ask",
-        "connection breaks",
-        "release",
-        "time"
-      ]
-    },
-    {
-      "name": "the host's question gets a read on a new connection before a claim with an epoch goes again",
-      "events": [
-        "other takes",
-        "ask",
-        "read served",
-        "take",
-        "connection breaks",
-        "time",
-        "ask",
-        "connection",
-        "time"
-      ]
-    },
-    {
       "name": "the epoch of a holder in doubt answers the host's question, and the next look is a slow one",
       "events": [
         "want",
@@ -3674,7 +3647,34 @@
       ]
     },
     {
-      "name": "a second question of the host gets a read at once, also while the library waits after a lost one",
+      "name": "a question of a host that gives the role up during a break gets a read on the new connection, or none",
+      "events": [
+        "ask",
+        "read served",
+        "take blind",
+        "read lost",
+        "ask",
+        "connection breaks",
+        "release",
+        "time"
+      ]
+    },
+    {
+      "name": "a claim with an epoch goes again on a new connection before the read for the host's question",
+      "events": [
+        "other takes",
+        "ask",
+        "read served",
+        "take",
+        "connection breaks",
+        "time",
+        "ask",
+        "connection",
+        "time"
+      ]
+    },
+    {
+      "name": "a question of the host does not end the library's own wait after a lost read",
       "events": [
         "other takes",
         "ask",

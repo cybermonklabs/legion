@@ -403,14 +403,8 @@ export function giveUp(lease: Lease, now: number, mode: RoleReleaseMode): Lease 
   };
 }
 
-export function asked(lease: Lease, after: number, now: number): Lease {
-  const { read } = lease.waits;
-  const waits = { ...lease.waits, read: read && { ...read, until: Math.min(read.until, now) } };
-  return { ...lease, looks: { ...lease.looks, question: after }, waits };
-}
-
-export function unasked(lease: Lease): Lease {
-  return { ...lease, looks: { ...lease.looks, question: undefined } };
+export function asked(lease: Lease, after: number): Lease {
+  return { ...lease, looks: { ...lease.looks, question: after } };
 }
 
 function spoken(lease: Lease, kind: Word["kind"], now: number, seen?: bigint): Lease {
@@ -502,8 +496,7 @@ function duesOf(lease: Lease, now: number, beside: Beside): readonly Due[] {
   const isRepeat = (lease.waits.read?.tries ?? 0) > 0;
   const { word, lastRead } = lease;
   const isNext = word.isForced && isJustAnswered(lease, lastRead.call);
-  const isFirst = word.kind === "take" && !(question !== undefined && hasClaimOfWord(lease));
-  const isWished = !word.isAnswered && (isMereLook || isFirst || isNext);
+  const isWished = !word.isAnswered && (isMereLook || word.kind === "take" || isNext);
   const order = isWished || isRepeat ? [release, claim, read] : [release, read, claim];
   return order.filter((due) => due !== undefined);
 }
