@@ -196,6 +196,42 @@ func TestAnEditThatNamesTheRevisionOfItsWordsIsWrittenOverThatRevisionAlone(t *t
 	}
 }
 
+func TestADeleteThatNamesTheRevisionOfItsWordsDeletesOverThatRevisionAlone(t *testing.T) {
+	t.Parallel()
+	rig := newTreeOrderRig(t)
+	address := rig.post("The first words.", "dispatch://"+rig.issue, "")
+	rig.comment("alice", map[string]any{"body": "It keeps the thread.", "reply_to": addressedNode(address).ID})
+	route := wordsRoutes[1]
+	read := rig.wordsRevision("the page's read", address)
+	apitest.WantStatus(t, "an edit from another tab", rig.patchWords(route, address, route.edit("Words from another tab.")), http.StatusOK)
+	current := rig.wordsRevision("after the other tab's edit", address)
+	remove := func(revision string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, rig.handler, http.MethodDelete,
+			"/api/v2/comments/"+addressedNode(address).ID+"?words_revision="+revision, nil, "alice")
+	}
+
+	events := eventRows(t, rig)
+	response := remove(read)
+	if response.Code != http.StatusConflict {
+		t.Fatalf("a delete over %s after the words moved to %s: status=%d body=%s, want 409", read, current, response.Code, response.Body.String())
+	}
+	refused := apitest.DecodeBody[wordsRefusal](t, response)
+	if refused.Code != "NODE_CHANGED" || refused.Node != address || refused.CurrentWordsRevision == nil || *refused.CurrentWordsRevision != current {
+		t.Fatalf("a delete over changed words answers %+v, want NODE_CHANGED naming %s at current_words_revision %s", refused, address, current)
+	}
+	if node := rig.treeNode(address); node.State == "deleted" || node.Text != "Words from another tab." {
+		t.Fatalf("after the refused delete the post is %s holding %q, want its words from the other tab", node.State, node.Text)
+	}
+	if after := eventRows(t, rig); after != events {
+		t.Fatalf("the refused delete appended %d events, want none", after-events)
+	}
+
+	apitest.WantStatus(t, "a delete over the words it read", remove(current), http.StatusOK)
+	if node := rig.treeNode(address); node.State != "deleted" {
+		t.Fatalf("after a delete over its current words the post is %s, want deleted", node.State)
+	}
+}
+
 func TestAKeyedRepeatOfAnEditOverItsWordsAnswersAsTheEditDid(t *testing.T) {
 	t.Parallel()
 	rig := newTreeOrderRig(t)

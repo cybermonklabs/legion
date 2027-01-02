@@ -166,7 +166,8 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
   const post =
     await test.step("1: an empty tree opens on one empty row with the caret in it, and the post is saved on leaving it", async () => {
       await expect(liveField(page)).toBeFocused();
-      await expect(tree.getByRole("button")).toHaveCount(0);
+      await expect(tree.getByRole("button")).toHaveCount(1);
+      await expect(tree.getByRole("button", { name: "Menu of this row" })).toHaveCount(1);
       await page.keyboard.type(WORDS.thoughts);
       await page.keyboard.press("Escape");
       const stored = await storedNode(

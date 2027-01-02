@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import type { DisplayTree, IssueAskRow } from "@legion/contracts";
+import { isMac } from "@legion/proof-editor/outliner-keys";
 import { type InfiniteData, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -1343,20 +1344,24 @@ test("a reader who may not settle sees the proposals and their state, and no act
   });
 });
 
-test("an issue with no question or post opens one empty row at the root, with the caret in it", async () => {
+test("an issue with no question or post opens one empty row at the root, with the caret in it; its bullet is its one button, and a press on it opens no menu, as the row can take no move", async () => {
   const given = server(samplePage({ nodes: [] }));
-  await withTree(given, async () => {
+  await withTree(given, async ({ user }) => {
     const tree = screen.getByRole("tree", { name: TREE_WORDS.treeLabel });
-    await waitFor(() =>
-      expect(document.activeElement).toBe(
-        within(tree).getByRole("textbox", { name: TREE_WORDS.fieldLabel })
-      )
-    );
+    const field = await waitFor(() => {
+      const box = within(tree).getByRole("textbox", { name: TREE_WORDS.fieldLabel });
+      expect(document.activeElement).toBe(box);
+      return box;
+    });
     const rows = tree.querySelectorAll("[data-tree-row]");
     expect(rows).toHaveLength(1);
     expect(rows[0]?.hasAttribute("data-tree-line")).toBe(true);
     expect(rows[0]?.getAttribute("aria-level")).toBe("1");
-    expect(within(tree).queryAllByRole("button")).toHaveLength(0);
+    const buttons = within(tree).queryAllByRole("button");
+    expect(buttons.map((each) => each.getAttribute("aria-label"))).toEqual([TREE_WORDS.menu.label]);
+    await user.click(buttons[0] as HTMLElement);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(field);
     expect(given.reads).toBe(1);
   });
 });
@@ -1779,22 +1784,19 @@ test("the row's menu stands in the page itself, where the pane that holds the ou
   });
 });
 
-test("a press on a row's bullet opens its menu: write under it, edit a proposal, fold, zoom; each does what its key does, and Escape closes it", async () => {
+test("a press on a row's bullet opens its menu: write under it, edit a proposal, move, fold, zoom; each does what its key does, and Escape closes it", async () => {
+  const acts = ["write", "edit", "up", "down", "indent", "fold", "zoom", "copy"];
   const given = server();
   await withTree(given, async ({ row, user }) => {
     await user.click(button(row(R1), TREE_WORDS.menu.label));
-    await waitFor(() =>
-      expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "zoom", "copy"])
-    );
+    await waitFor(() => expect(menuActs()).toEqual(acts));
     expect(document.activeElement?.getAttribute("data-tree-menu-act")).toBe("write");
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(row(R1)));
 
     await user.click(button(row(R1), TREE_WORDS.menu.label));
-    await waitFor(() =>
-      expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "zoom", "copy"])
-    );
+    await waitFor(() => expect(menuActs()).toEqual(acts));
     await user.click(screen.getByRole("menuitem", { name: /^Fold/ }));
     await waitFor(() => expect(drawnRows()).not.toContain(C1));
     expect(screen.queryByRole("menu")).toBeNull();
@@ -2240,7 +2242,7 @@ test("the key help lists the tree's keys: zoom, the next proposal and question, 
         "Fold the row, or unfold it",
         "Unfold every row you folded",
         "Next link in the row",
-        "Back to the row from a link or control in it; from the row, out of the tree",
+        "Keep only the first of the rows taken in; else back to the row from a link or control in it, and from the row out of the tree",
       ]) {
         expect(within(list).getByText(label)).toBeTruthy();
       }
@@ -3165,6 +3167,114 @@ test("Conversation shown again puts the focus on the row the reader had, where i
     } finally {
       scrolls.mockRestore();
     }
+  });
+});
+
+test("a selected row moved down by the key takes the place of the row below before the answer, and the window does not scroll to hold it: the rows outside the pair stand still", async () => {
+  const layout = laidOutTree();
+  const held = isMac() ? "Meta" : "Alt";
+  let answer = () => {};
+  try {
+    const own = HELD_POSTS.map((post) => ({ ...post, author: [READER], revision: "1" }));
+    const given = server(conversationPage(own));
+    given.answerAfter = new Promise<void>((done) => {
+      answer = done;
+    });
+    await withTree(given, async ({ row, user }) => {
+      layout.listResized();
+      const [first, second, third, fourth] = drawnRows();
+      if (first == null || second == null || third == null || fourth == null) {
+        throw new Error("the tree draws fewer than four rows");
+      }
+      await pick(user, row(second));
+      await user.keyboard(`{${held}>}{Shift>}{ArrowDown}{/Shift}{/${held}}`);
+      expect(drawnRows().slice(0, 4)).toEqual([first, third, second, fourth]);
+      await waitFor(() => expect(given.sent).toHaveLength(1));
+      layout.listResized();
+      await act(() => afterFrameAndTasks());
+      expect(layout.scrolled()).toBe(0);
+      expect(row(first).getBoundingClientRect().top).toBe(LIST_TOP);
+      expect(row(third).getBoundingClientRect().top).toBe(LIST_TOP + ROW_HEIGHT);
+      expect(row(second).getBoundingClientRect().top).toBe(LIST_TOP + 2 * ROW_HEIGHT);
+      expect(row(fourth).getBoundingClientRect().top).toBe(LIST_TOP + 3 * ROW_HEIGHT);
+      expect(document.activeElement).toBe(row(second));
+    });
+  } finally {
+    answer();
+    layout.restore();
+  }
+});
+
+test("Tab pressed twice on a requirement before the first answer puts it two levels in, and the second move carries the revision the first answer gave", async () => {
+  const question = answered(
+    treeNode({
+      author: [READER],
+      id: "a-tab-twice",
+      kind: "ask",
+      text: "Which reader holds the lease?",
+      words_revision: "1",
+    }),
+    { at: "2026-12-20T11:00:00Z", text: "The first one." }
+  );
+  const outer = treeNode(
+    {
+      author: [READER],
+      id: "c-outer",
+      kind: "comment",
+      made_at: "2026-12-20T11:10:00Z",
+      text: "A post of the reader's.",
+      words_revision: "1",
+    },
+    question
+  );
+  const inner = treeNode(
+    {
+      author: [READER],
+      id: "c-inner",
+      kind: "comment",
+      made_at: "2026-12-20T11:15:00Z",
+      text: "A post under it.",
+      words_revision: "1",
+    },
+    outer
+  );
+  const rule = treeNode(
+    {
+      id: "r-tab-twice",
+      kind: "requirement",
+      made_at: "2026-12-20T11:20:00Z",
+      revision: "1",
+      state: "proposed",
+      text: "A requirement written after them.",
+    },
+    question
+  );
+  const given = server(conversationPage([question, outer, inner, rule]));
+  let land = () => {};
+  given.answerAfter = new Promise<void>((done) => {
+    land = done;
+  });
+  await withTree(given, async ({ row, user }) => {
+    const held = row("requirement/r-tab-twice");
+    const level = Number(held.getAttribute("aria-level"));
+    act(() => held.focus());
+    await waitFor(() => expect(held.getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("{Tab}");
+    await user.keyboard("{Tab}");
+    expect(row("requirement/r-tab-twice").getAttribute("aria-level")).toBe(String(level + 2));
+    await act(async () => {
+      land();
+      await Bun.sleep(50);
+    });
+    await waitFor(() => expect(given.sent).toHaveLength(2));
+    expect(
+      given.sent.map((ops) =>
+        ops.map((op) => (op.op === "move" ? { revision: op.revision, under: op.under } : op))
+      )
+    ).toEqual([
+      [{ revision: "1", under: `dispatch://${KEY}/comment/c-outer` }],
+      [{ revision: "1010", under: `dispatch://${KEY}/comment/c-inner` }],
+    ]);
   });
 });
 

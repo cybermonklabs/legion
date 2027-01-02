@@ -294,7 +294,7 @@ func (s *Server) deleteCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.deleteCommentAs(w, r, actor)
+	s.deleteCommentAs(w, r, actor, core.V2Query[deleteCommentQuery](r).WordsRevision)
 }
 
 func (s *Server) listCommentCorrectionsV2(w http.ResponseWriter, r *http.Request) {
@@ -627,7 +627,7 @@ func (s *Server) deleteMessageV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.deleteCommentAs(w, r, actor)
+	s.deleteCommentAs(w, r, actor, nil)
 }
 
 func (s *Server) listMessageCorrectionsV2(w http.ResponseWriter, r *http.Request) {

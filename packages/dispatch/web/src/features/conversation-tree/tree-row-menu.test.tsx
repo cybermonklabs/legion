@@ -174,7 +174,7 @@ test("Copy reference stands after Zoom, so each row's menu opens on the item it 
   withServer(async () => {
     const tree = await openTree();
     await openMenu(tree, R1);
-    expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "zoom", "copy"]);
+    expect(menuActs()).toEqual(["write", "edit", "up", "down", "indent", "fold", "zoom", "copy"]);
     await waitFor(() => expect(focusedAct()).toBe("write"));
   }));
 
