@@ -203,9 +203,9 @@ export function ShortAnswerPanel({
 
 function footWords(answer: GoingAnswer): string | undefined {
   if (answer.end === undefined) return undefined;
-  const { items } = answer.end;
-  const read = items === 0 ? "no items" : items === 1 ? "1 item" : `${items} items`;
-  return `Short answer · read ${read}`;
+  const { given } = answer.end;
+  if (given === undefined || given === 0) return "Short answer";
+  return `Short answer · read ${given === 1 ? "1 item" : `${given} items`}`;
 }
 
 function AnswerBody({

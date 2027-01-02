@@ -407,17 +407,28 @@ test("an answer that ended citing nothing and drawing no block says it rests on 
   );
 });
 
-test("an ended short answer says in its foot how many items it read", () => {
-  draw(answerOf([text("Two are open."), end(6)]), {
+test("an ended short answer says in its foot how many items it was given, whatever it linked", () => {
+  const given = (count: number | undefined, items: number): ShortGoingEvent => ({
+    data: count === undefined ? { items, words: 4 } : { given: count, items, words: 4 },
+    event: GOING_EVENT_END,
+  });
+  const foot = () => screen.queryByTestId("going-answer-foot")?.textContent;
+  draw(answerOf([text("Two are open."), given(12, 2)]), {
     onOpenInPanel: () => undefined,
   });
-  expect(screen.getByTestId("going-answer-foot").textContent).toBe("Short answer · read 6 items");
+  expect(foot()).toBe("Short answer · read 12 items");
   cleanup();
-  draw(answerOf([text("One is open."), end(1)]));
-  expect(screen.getByTestId("going-answer-foot").textContent).toBe("Short answer · read 1 item");
+  draw(answerOf([text("One is open."), given(1, 0)]));
+  expect(foot()).toBe("Short answer · read 1 item");
+  cleanup();
+  draw(answerOf([text("None is open."), given(0, 0)]));
+  expect(foot()).toBe("Short answer");
+  cleanup();
+  draw(answerOf([text("Three are open."), given(undefined, 3)]));
+  expect(foot()).toBe("Short answer");
   cleanup();
   draw(answerOf([text("Two are open.")]), { onStop: () => undefined });
-  expect(screen.queryByTestId("going-answer-foot")).toBeNull();
+  expect(foot()).toBeUndefined();
 });
 
 test("an answer waiting on the model service says until when, and its next text ends the wait", () => {
