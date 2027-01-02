@@ -248,12 +248,6 @@ type PullAgents struct {
 // issue's task facts only where the issue has a launch that has neither ended nor retired, and it
 // derives no task standing or delivery readiness.
 func ReadPullAgents(ctx context.Context, q store.Queryer, issue, repo string, number int, head string) (PullAgents, error) {
-	var live bool
-	if err := q.QueryRow(ctx, `select exists (
-		select from workflow_run_launches where issue_key = $1 and ended_at is null and not retired
-	)`, issue).Scan(&live); err != nil || !live {
-		return PullAgents{}, err
-	}
 	workflow, err := readTaskWorkflowFacts(ctx, q, issue)
 	if err != nil {
 		return PullAgents{}, err
@@ -276,8 +270,7 @@ func (w *TaskWorkflow) PullAgents(repo string, number int, head string) PullAgen
 		if source := w.MergerSource(attempt); source != nil && w.reportsPull(source, current, repo, number) {
 			merger = newerAttempt(merger, attempt)
 		}
-		if head != "" && attempt.Report != nil && attempt.Report.Commit == head && w.TaskForAttempt(attempt).ProducesWork() &&
-			w.reportsPull(attempt, current, repo, number) {
+		if head != "" && attempt.Report != nil && attempt.Report.Commit == head && w.TaskForAttempt(attempt).ProducesWork() {
 			reporter = newerAttempt(reporter, attempt)
 		}
 	}
