@@ -53,7 +53,7 @@ func testReturnSixRoundsUntil(t *testing.T, name string, last int) {
 	var tester, reviewer composedWorker
 	var beforeNotices []listenerPublish
 	for round := 1; round <= last; round++ {
-		implementation := r.workReport(work, pull, fmt.Sprintf("Propose implementation round %d", round), round < 6)
+		implementation := r.workReport(work, pull, fmt.Sprintf("Propose implementation round %d", round), round < last)
 		if round == 1 {
 			tester = r.start("test", claim.RoleTester)
 			reviewer = r.start("review", claim.RoleReviewer)
