@@ -5,10 +5,7 @@ go_library(
     srcs = ["codec.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = [
-        "//packages/envoy/internal/dispatch/doctext",
-        "//packages/envoy/internal/dispatch/pmdoc",
-    ],
+    deps = ["//packages/envoy/internal/dispatch/doctext"],
 )
 
 go_test(
