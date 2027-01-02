@@ -17,6 +17,7 @@ const STAYS_THE_APPS = [
 ];
 const BY_SURFACE = [
   "ink-muted",
+  "page-hair",
   "page-ink",
   "page-muted",
   "page-paper",
