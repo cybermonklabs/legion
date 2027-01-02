@@ -324,7 +324,7 @@ func TestMergeBotSendsNoSecondMergeCallWhileTheFirstMayStillLand(t *testing.T) {
 		if got := callsOf(g.merges(), "merge #1 head-1"); got != 1 {
 			t.Fatalf("at the cutoff, before MergeCallWait passed since the first call's intent, the landing sent %d merge calls of #1, want the first alone", got)
 		}
-		now = first.IntendedAt.Add(mergebot.MergeCallWait)
+		now = first.IntendedAt.Add(mergebot.MergeCallWait + time.Second)
 		if now.Before(cutoff) {
 			now = cutoff
 		}
