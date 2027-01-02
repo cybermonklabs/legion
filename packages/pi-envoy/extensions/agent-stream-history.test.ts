@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import {
   AGENT_STREAM_HISTORY_PROBE,
+  AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
@@ -10,17 +11,29 @@ import {
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { settled, until } from "@legion/test-fixtures/wait";
+import { z } from "zod";
 import { AGENT_STREAM_BRANCH_ENTRY } from "../src/transcript-branch";
 import { replayAnswer } from "../test/agent-stream-harness";
 import type { EnvoyModule } from "../test/envoy-module";
-import { createPi, sessionContext, settle, useExtensionHarness } from "../test/extension-harness";
-import { natsState, responseWithRegistration } from "../test/listener-stand-in";
+import {
+  createPi,
+  rowProbe,
+  rowSessionShutdown,
+  sessionContext,
+  settle,
+  useExtensionHarness,
+} from "../test/extension-harness";
+import {
+  inRow,
+  natsState,
+  responseWithRegistration,
+  standInFetch,
+} from "../test/listener-stand-in";
 import type { SessionContext } from "../test/stand-in-host";
 
 useExtensionHarness();
 
 describe("envoy OMP extension", () => {
-  // If this test fails because it is brittle, delete it.
   test("pages the active OMP branch, announces navigation and quiet clear, and resumes the same chain", async () => {
     useRowGuard(30_000);
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
@@ -249,7 +262,6 @@ describe("envoy OMP extension", () => {
     }
   }, 30_000);
 
-  // If this test fails because it is brittle, delete it.
   test.each(["quiet clear", "reattach"])(
     "an OMP history page does not hold watch/replay or publish after %s",
     async (move) => {
@@ -356,7 +368,6 @@ describe("envoy OMP extension", () => {
     30_000
   );
 
-  // If this test fails because it is brittle, delete it.
   test("a follow-up written after later turns keeps the position live gave it in a restore and in a page, and a cursor issued at it reads on", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
     const { default: envoyExtension }: EnvoyModule = await import(
@@ -501,4 +512,438 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }
   });
+});
+
+describe("what a viewer is replayed", () => {
+  test(
+    "after a rollback with no event, a viewer of the session left is replayed nothing of the one returned to",
+    inRow(async () => {
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, [])
+      );
+      const { default: envoyExtension }: EnvoyModule = await import(
+        "./envoy.ts?agent-stream-ring-per-session"
+      );
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const first = sessionContext("ses_ring_a");
+      const stop = rowSessionShutdown(fixture, first);
+      await fixture.handlers.get("session_start")?.({}, first);
+      const second = sessionContext("ses_ring_b");
+      await fixture.handlers.get("session_switch")?.({}, second);
+      const control = natsState.controls.get("agentstream.ses_ring_b.control");
+      expect(control?.active()).toBe(true);
+      const say = (text: string, timestamp: number) => ({
+        message: {
+          content: [{ text, type: "text" }],
+          role: "assistant",
+          timestamp,
+        },
+      });
+      const ownTurn = "a turn of the session switched to";
+      await fixture.handlers.get("message_end")?.(say(ownTurn, 40), second);
+      const returnedTurn = "a turn of the session returned to";
+      await fixture.handlers.get("message_end")?.(say(returnedTurn, 50), first);
+
+      control?.push(JSON.stringify({ type: "watch", v: 1 }));
+      control?.push(JSON.stringify({ type: "replay", v: 1 }), "inbox-viewer-of-b");
+      const answer = await until(
+        "the replay's answer to B's viewer",
+        rowProbe(() => natsState.published.find((each) => each.subject === "inbox-viewer-of-b"))
+      );
+      const replayed = new TextDecoder().decode(answer.data);
+      expect(replayed).toContain(ownTurn);
+      expect(replayed).not.toContain(returnedTurn);
+      await stop();
+    })
+  );
+
+  const replayFrames = async (session: string, inbox: string) =>
+    (await replayAnswer(session, inbox)).frames;
+
+  const viewerReplay = async (session: string, inbox: string) =>
+    (await replayFrames(session, inbox)).flatMap((frame) => {
+      if (frame.kind === "tool-result") {
+        return [
+          {
+            call: z.object({ toolCallId: z.string() }).parse(frame.result).toolCallId,
+          },
+        ];
+      }
+      if (frame.kind !== "message") return [];
+      const message = z
+        .object({
+          dispatchMessageId: z.string().optional(),
+          id: z.string(),
+          parts: z.array(z.unknown()),
+          role: z.string(),
+        })
+        .parse(frame.message);
+      const { dispatchMessageId, id, parts, role } = message;
+      return [{ dispatchMessageId, id, role, ...(id.startsWith("e:") && { parts }) }];
+    });
+
+  const resumedTranscript = (sent: string): unknown[] => [
+    {
+      id: "e0",
+      modelId: "claude-opus-5",
+      provider: "anthropic",
+      type: "model_change",
+    },
+    {
+      customType: "envoy-dispatch-handled-attempt",
+      data: { attempt: 1, message_id: sent },
+      id: "e1",
+      type: "custom",
+    },
+    {
+      id: "e2",
+      message: {
+        content: [{ text: "What changed?", type: "text" }],
+        role: "user",
+        tag: sent,
+        timestamp: 10,
+      },
+      type: "message",
+    },
+    {
+      id: "e3",
+      message: {
+        content: [
+          { text: "Reading it.", type: "text" },
+          {
+            arguments: { path: "a.ts" },
+            id: "call-1",
+            name: "read",
+            type: "toolCall",
+          },
+        ],
+        role: "assistant",
+        timestamp: 20,
+      },
+      type: "message",
+    },
+    {
+      id: "e4",
+      message: {
+        content: [{ text: "export {};", type: "text" }],
+        isError: false,
+        role: "toolResult",
+        timestamp: 30,
+        toolCallId: "call-1",
+        toolName: "read",
+      },
+      type: "message",
+    },
+    {
+      content: "A card the session showed.",
+      customType: "envoy-message",
+      details: { envoyCard: "card-1" },
+      display: true,
+      id: "e5",
+      timestamp: new Date(40).toISOString(),
+      type: "custom_message",
+    },
+    {
+      content: "A card the session kept out of sight.",
+      customType: "envoy-message",
+      details: { envoyCard: "card-2" },
+      display: false,
+      id: "e6",
+      timestamp: new Date(45).toISOString(),
+      type: "custom_message",
+    },
+    {
+      firstKeptEntryId: "e2",
+      id: "e7",
+      summary: "The conversation so far.",
+      type: "compaction",
+    },
+    {
+      id: "e8",
+      message: {
+        content: [{ text: "A line another input sent.", type: "text" }],
+        role: "user",
+        tag: "other-input",
+        timestamp: 50,
+      },
+      type: "message",
+    },
+    {
+      id: "e9",
+      message: {
+        content: [{ text: "Done.", type: "text" }],
+        role: "assistant",
+        timestamp: 60,
+      },
+      type: "message",
+    },
+  ];
+
+  const resumedTurns = (sent: string) => [
+    { dispatchMessageId: sent, id: `u10:${sent}`, role: "user" },
+    { dispatchMessageId: undefined, id: "a20", role: "assistant" },
+    { call: "call-1" },
+    { dispatchMessageId: undefined, id: "c40:card-1", role: "user" },
+    {
+      dispatchMessageId: undefined,
+      id: "e:omp:e6",
+      parts: [
+        { text: "Envoy notice:", type: "text" },
+        { text: "A card the session kept out of sight.", type: "text" },
+      ],
+      role: "user",
+    },
+    { dispatchMessageId: undefined, id: "u50:other-input", role: "user" },
+    { dispatchMessageId: undefined, id: "a60", role: "assistant" },
+  ];
+
+  test(
+    "a session the host resumes at its start replays the turns its transcript holds",
+    inRow(async () => {
+      globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+      const { default: envoyExtension }: EnvoyModule = await import(
+        "./envoy.ts?agent-stream-resumed-start"
+      );
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const sent = "22222222-2222-4222-8222-222222222222";
+      const transcript = resumedTranscript(sent);
+      const base = sessionContext("ses_resumed");
+      const resumed: SessionContext = {
+        ...base,
+        sessionManager: {
+          ...base.sessionManager,
+          getBranch: () => transcript,
+          getEntries: () => [...transcript, ...fixture.lines],
+        },
+      };
+      await fixture.handlers.get("session_start")?.({}, resumed);
+
+      expect(await viewerReplay("ses_resumed", "inbox-resumed-viewer")).toEqual(resumedTurns(sent));
+      await fixture.handlers.get("session_shutdown")?.({}, resumed);
+    })
+  );
+
+  test(
+    "a resumed session's tool result keeps its output in the replay after the host prunes it",
+    inRow(async () => {
+      globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+      const { default: envoyExtension }: EnvoyModule = await import(
+        "./envoy.ts?agent-stream-pruned-after-take-up"
+      );
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const transcript = resumedTranscript("44444444-4444-4444-8444-444444444444");
+      const base = sessionContext("ses_pruned_later");
+      const resumed: SessionContext = {
+        ...base,
+        sessionManager: {
+          ...base.sessionManager,
+          getBranch: () => transcript,
+          getEntries: () => [...transcript, ...fixture.lines],
+        },
+      };
+      await fixture.handlers.get("session_start")?.({}, resumed);
+      const pruned = Object(transcript[4]);
+      expect(Reflect.get(pruned, "id")).toBe("e4");
+      Reflect.set(Reflect.get(pruned, "message"), "content", [
+        { text: "[Superseded by a newer read of this file]", type: "text" },
+      ]);
+
+      const outputs = (await replayFrames("ses_pruned_later", "inbox-pruned-later-viewer")).flatMap(
+        (frame) =>
+          frame.kind === "tool-result"
+            ? [z.object({ output: z.string() }).parse(frame.result).output]
+            : []
+      );
+      expect(outputs).toEqual(["export {};"]);
+      await fixture.handlers.get("session_shutdown")?.({}, resumed);
+    })
+  );
+
+  test(
+    "a session the host resumes by a switch replays its own transcript's turns alone",
+    inRow(async () => {
+      globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+      const { default: envoyExtension }: EnvoyModule = await import(
+        "./envoy.ts?agent-stream-resumed-switch"
+      );
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const left = sessionContext("ses_left");
+      await fixture.handlers.get("session_start")?.({}, left);
+      const leftTurn = "a turn of the session the host left";
+      await fixture.handlers.get("message_end")?.(
+        {
+          message: {
+            content: [{ text: leftTurn, type: "text" }],
+            role: "assistant",
+            timestamp: 5,
+          },
+        },
+        left
+      );
+      const sent = "33333333-3333-4333-8333-333333333333";
+      const transcript = resumedTranscript(sent);
+      const base = sessionContext("ses_switched_to");
+      const switched: SessionContext = {
+        ...base,
+        sessionManager: {
+          ...base.sessionManager,
+          getBranch: () => transcript,
+          getEntries: () => [...transcript, ...fixture.lines],
+        },
+      };
+      await fixture.handlers.get("session_switch")?.({ reason: "resume" }, switched);
+
+      expect(await viewerReplay("ses_switched_to", "inbox-switched-viewer")).toEqual(
+        resumedTurns(sent)
+      );
+      await fixture.handlers.get("session_shutdown")?.({}, switched);
+    })
+  );
+
+  test(
+    "a session that starts fresh replays only the turns it records",
+    inRow(async () => {
+      globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+      const { default: envoyExtension }: EnvoyModule = await import(
+        "./envoy.ts?agent-stream-fresh-start"
+      );
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const base = sessionContext("ses_fresh");
+      const fresh: SessionContext = {
+        ...base,
+        sessionManager: {
+          ...base.sessionManager,
+          getBranch: () => [],
+          getEntries: () => [],
+        },
+      };
+      await fixture.handlers.get("session_start")?.({}, fresh);
+      await fixture.handlers.get("message_end")?.(
+        {
+          message: {
+            content: [{ text: "The first turn.", type: "text" }],
+            role: "assistant",
+            timestamp: 7,
+          },
+        },
+        fresh
+      );
+
+      expect(await viewerReplay("ses_fresh", "inbox-fresh-viewer")).toEqual([
+        { dispatchMessageId: undefined, id: "a7", role: "assistant" },
+      ]);
+      await fixture.handlers.get("session_shutdown")?.({}, fresh);
+    })
+  );
+
+  test(
+    "a session whose ring holds a turn recorded before its pass still replays its earlier turns",
+    inRow(async () => {
+      globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+      const { default: envoyExtension }: EnvoyModule = await import(
+        "./envoy.ts?agent-stream-ring-before-the-pass"
+      );
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const earlier = [
+        {
+          id: "e0",
+          message: {
+            content: [{ text: "A turn of its own, before the move.", type: "text" }],
+            role: "assistant",
+            timestamp: 10,
+          },
+          type: "message",
+        },
+      ];
+      const base = sessionContext("ses_rolled_back");
+      const rolledBack: SessionContext = {
+        ...base,
+        sessionManager: {
+          ...base.sessionManager,
+          getBranch: () => earlier,
+          getEntries: () => [...earlier, ...fixture.lines],
+        },
+      };
+      await fixture.handlers.get("session_start")?.({}, rolledBack);
+      await fixture.handlers.get("session_switch")?.(
+        { reason: "new" },
+        sessionContext("ses_other")
+      );
+      await fixture.handlers.get("message_end")?.(
+        {
+          message: {
+            content: [{ text: "A turn after the move back.", type: "text" }],
+            role: "assistant",
+            timestamp: 20,
+          },
+        },
+        rolledBack
+      );
+      await fixture.handlers.get("session_switch")?.({ reason: "new" }, rolledBack);
+
+      expect(await viewerReplay("ses_rolled_back", "inbox-rolled-back-viewer")).toEqual([
+        { dispatchMessageId: undefined, id: "a10", role: "assistant" },
+        { dispatchMessageId: undefined, id: "a20", role: "assistant" },
+      ]);
+      await fixture.handlers.get("session_shutdown")?.({}, rolledBack);
+    })
+  );
+
+  test(
+    "a session taken up again while its ring is watched replays the turns the ring holds",
+    inRow(async () => {
+      globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+      const { default: envoyExtension }: EnvoyModule = await import(
+        "./envoy.ts?agent-stream-filled-once"
+      );
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const { historyMessages } = AGENT_STREAM_LIMITS;
+      const say = (at: number) => ({
+        content: [{ text: `turn ${at}`, type: "text" }],
+        role: "assistant",
+        timestamp: at,
+      });
+      const transcript = Array.from({ length: historyMessages }, (_, index) => ({
+        id: `e${index}`,
+        message: say(index + 1),
+        type: "message",
+      }));
+      const base = sessionContext("ses_filled_once");
+      const watched: SessionContext = {
+        ...base,
+        sessionManager: {
+          ...base.sessionManager,
+          getBranch: () => transcript,
+          getEntries: () => [...transcript, ...fixture.lines],
+        },
+      };
+      await fixture.handlers.get("session_start")?.({}, watched);
+      expect(await viewerReplay("ses_filled_once", "inbox-filled-first")).toHaveLength(
+        historyMessages
+      );
+      await fixture.handlers.get("message_end")?.({ message: say(historyMessages + 1) }, watched);
+      await fixture.handlers.get("session_switch")?.({ reason: "new" }, sessionContext("ses_away"));
+      await fixture.handlers.get("session_switch")?.({ reason: "resume" }, watched);
+
+      const replayed = await viewerReplay("ses_filled_once", "inbox-filled-again");
+      expect(replayed).toHaveLength(historyMessages);
+      expect(replayed.slice(0, 2).map((row) => ("id" in row ? row.id : row.call))).toEqual([
+        "a2",
+        "a3",
+      ]);
+      expect(replayed.at(-1)).toEqual({
+        dispatchMessageId: undefined,
+        id: `a${historyMessages + 1}`,
+        role: "assistant",
+      });
+      await fixture.handlers.get("session_shutdown")?.({}, watched);
+    })
+  );
 });

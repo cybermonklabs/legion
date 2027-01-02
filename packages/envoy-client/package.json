@@ -431,21 +431,9 @@
       "types": "./test/follow-answers-conformance.ts",
       "bun": "./test/follow-answers-conformance.ts"
     },
-    "./test/harness-invariants": {
-      "types": "./test/harness-invariants.ts",
-      "bun": "./test/harness-invariants.ts"
-    },
-    "./test/harness-scheduler": {
-      "types": "./test/harness-scheduler.ts",
-      "bun": "./test/harness-scheduler.ts"
-    },
     "./test/keyed-layer": {
       "types": "./test/keyed-layer.ts",
       "bun": "./test/keyed-layer.ts"
-    },
-    "./test/listener-model": {
-      "types": "./test/listener-model.ts",
-      "bun": "./test/listener-model.ts"
     },
     "./test/nats-server": {
       "types": "./test/nats-server.ts",
@@ -462,14 +450,6 @@
     "./test/pattern-analysis": {
       "types": "./test/pattern-analysis.ts",
       "bun": "./test/pattern-analysis.ts"
-    },
-    "./test/registration-outage": {
-      "types": "./test/registration-outage.ts",
-      "bun": "./test/registration-outage.ts"
-    },
-    "./test/relay-socket-stand-in": {
-      "types": "./test/relay-socket-stand-in.ts",
-      "bun": "./test/relay-socket-stand-in.ts"
     },
     "./test/replay-grant-scenario": {
       "types": "./test/replay-grant-scenario.ts",
@@ -502,14 +482,6 @@
     "./test/stepped-dial-clock": {
       "types": "./test/stepped-dial-clock.ts",
       "bun": "./test/stepped-dial-clock.ts"
-    },
-    "./test/stall-scenario": {
-      "types": "./test/stall-scenario.ts",
-      "bun": "./test/stall-scenario.ts"
-    },
-    "./test/subscribe-answer": {
-      "types": "./test/subscribe-answer.ts",
-      "bun": "./test/subscribe-answer.ts"
     },
     "./test/timeline": {
       "types": "./test/native/role-mail-runs/timeline.ts",

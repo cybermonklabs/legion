@@ -8,8 +8,7 @@ import {
   type SessionTransportSetup,
 } from "@legion/envoy-client/host/session-transport";
 
-export interface SessionWaySetup
-  extends Omit<SessionTransportSetup, "mail" | "save" | "view"> {
+export interface SessionWaySetup extends Omit<SessionTransportSetup, "mail" | "save" | "view"> {
   readonly records: RecordRuntime;
   readonly held: HeldMessages;
   readonly openedView: RecordView;
@@ -53,6 +52,7 @@ export function openSessionWay({
       binding: records.binding,
       records: records.records,
       hold: records.hold,
+      waits: records.waits,
       held: { reporter: held, rowsInRecords: true },
       startsFirst,
       recordOf,

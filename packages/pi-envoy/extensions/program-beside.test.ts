@@ -207,13 +207,16 @@ describe("beside Envoy's own program", () => {
       process.env.ENVOY_INBOUND = "of";
       const requests = listenerOfProgram();
       const agent = await startAgent("fault");
-      const fault = "inbound messages are off for this session: ENVOY_INBOUND is none of";
+      const fault =
+        "inbound messages are off for this session: ENVOY_INBOUND is neither nats nor off";
 
       await expect(claimEnvoyRole(SESSION, ROLE, agent.context)).rejects.toThrow(fault);
       const refused = await agent.run("envoy_subscribe", { topics: ["team.infra.all"] });
       expect(refused.isError).toBe(true);
       expect(refused.content[0]?.text).toStartWith(fault);
-      expect(agent.told()).toEqual([expect.stringContaining("ENVOY_INBOUND is none of")]);
+      expect(agent.told()).toEqual([
+        expect.stringContaining("ENVOY_INBOUND is neither nats nor off"),
+      ]);
       expect(program.asked).toEqual([]);
       expect(requests).toEqual([]);
       expect(natsState.connects).toEqual([]);

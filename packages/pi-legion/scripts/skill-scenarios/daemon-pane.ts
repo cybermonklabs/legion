@@ -183,7 +183,7 @@ export async function workerPane(
     workspace,
     daemonUrl: `http://127.0.0.1:${launch.port}`,
     envoyUrl: envoy.enabled ? envoy.url : DEFAULT_ENVOY_URL,
-    natsUrls: envoy.enabled && "natsUrls" in envoy.inbound ? envoy.inbound.natsUrls : [],
+    natsUrls: envoy.enabled && "servers" in envoy.inbound ? envoy.inbound.servers.urls : [],
     bootTokenFile: path.join(stateDir, "secrets", "boot"),
     ghToken: RIG_GH_TOKEN,
     environ: Object.entries(daemonEnv).map(([key, value]) => `${key}=${value}`),

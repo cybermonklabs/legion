@@ -14,8 +14,8 @@ import {
   admissionRequest as request,
 } from "../test/admission-socket-client";
 import { personMail, sessionMail } from "../test/confirmed-host";
-import { bootConsumer, peer, SESSION } from "../test/consumer-delivery-session";
-import { ledgerSeam, rowProbe, settle, useExtensionHarness } from "../test/extension-harness";
+import { bootSession, peer, SESSION } from "../test/consumer-delivery-session";
+import { rowProbe, settle, useExtensionHarness } from "../test/extension-harness";
 import {
   inRow,
   response as jsonResponse,
@@ -23,7 +23,7 @@ import {
   pushNatsStatus,
 } from "../test/listener-stand-in";
 import { start } from "../test/native-rows";
-import { holdRequest, settlement } from "../test/recorded-rows";
+import { holdRequest } from "../test/recorded-rows";
 import { StandInEnvoy } from "../test/stand-in-envoy";
 
 useExtensionHarness();
@@ -58,17 +58,21 @@ function withAdmissionSocket(run: (socket: string) => Promise<void>) {
   });
 }
 
+const isAttached = async (socket: string): Promise<boolean> =>
+  (await request(socket, "status")).mailbox_attached;
+
 const unavailable = '{"error":"status_unavailable"}\n';
 
 test(
-  "close holds a relayed card with no reply at all, and open lets it through once",
+  "the status names the work of the host, and that a message came while admission was closed",
   withAdmissionSocket(async (socket) => {
     let work: { turnRunning: boolean; backgroundJobs: number; earliestWakeup: string | null } = {
       turnRunning: true,
       backgroundJobs: 2,
       earliestWakeup: "2027-01-15T08:00:00.000Z",
     };
-    const session = await bootConsumer("admission-socket", { pendingWork: () => work });
+    const session = await bootSession("admission-socket", { pendingWork: () => work });
+    await until("the mailbox to be attached", () => isAttached(socket));
     expect(await answer(socket, "status")).toBe(
       '{"turn_running":true,"background_jobs":2,"earliest_wakeup":1800000000000,"mailbox_attached":true,"input_since_close":false}\n'
     );
@@ -77,12 +81,12 @@ test(
     );
     work = { turnRunning: false, backgroundJobs: 0, earliestWakeup: null };
 
-    const inbox = session.relay(9, peer("wait-for-open"));
+    const given = session.give(9, peer("wait-for-open"));
     await until("the held card to count as input", async () =>
       (await request(socket, "status")).input_since_close ? true : undefined
     );
     await settle();
-    expect(session.replies(inbox)).toEqual([]);
+    expect(given.word).toBeUndefined();
     expect(session.cards("peer message wait-for-open")).toHaveLength(0);
     expect(await answer(socket, "status")).toBe(
       '{"turn_running":false,"background_jobs":0,"earliest_wakeup":null,"mailbox_attached":true,"input_since_close":true}\n'
@@ -90,27 +94,11 @@ test(
     expect((await request(socket, "close")).input_since_close).toBe(false);
 
     await request(socket, "open");
-    await until("the host to write the held card", () => session.replies(inbox).includes("done"));
-    expect(session.replies(inbox)).toEqual(["received", "done"]);
+    await until("the host to write the held card", () => given.word === "handled");
     await request(socket, "open");
     const cards = session.cards("peer message wait-for-open");
     expect(cards).toHaveLength(1);
     expect(cards[0]?.options).toMatchObject({ triggerTurn: true });
-
-    pushNatsStatus("disconnect");
-    expect(await request(socket, "status")).toMatchObject({ mailbox_attached: false });
-    session.hold();
-    const reconnecting = session.reconnect();
-    try {
-      await settled("the mailbox to request reattachment", reconnecting);
-      expect(await request(socket, "status")).toMatchObject({ mailbox_attached: false });
-    } finally {
-      session.release();
-    }
-    await until(
-      "the mailbox's new registration to be accepted",
-      async () => (await request(socket, "status")).mailbox_attached
-    );
     await session.stop();
     await expect(request(socket, "status")).rejects.toThrow();
   })
@@ -119,21 +107,21 @@ test(
 test(
   "a card withdrawn from its turn keeps a closed actor busy and waits for open to be retried",
   withAdmissionSocket(async (socket) => {
-    const session = await bootConsumer("admission-withdrawn", {
+    const session = await bootSession("admission-withdrawn", {
       turn: "streaming",
       pendingWork: idleWork,
     });
-    const inbox = session.relay(9, peer("withdrawn"));
+    const given = session.give(9, peer("withdrawn"));
     await until("the host to queue the card", () => session.cards("peer message withdrawn").length);
     await request(socket, "close");
     await session.interrupt();
-    await session.tick();
+    await session.beat();
     expect(session.cards("peer message withdrawn")).toHaveLength(1);
-    expect(session.replies(inbox)).not.toContain("done");
+    expect(given.word).toBeUndefined();
     expect((await request(socket, "status")).turn_running).toBe(true);
 
     await request(socket, "open");
-    await until("the retried card to be written", () => session.replies(inbox).includes("done"));
+    await until("the retried card to be written", () => given.word === "handled");
     expect(session.cards("peer message withdrawn")).toHaveLength(2);
     expect((await request(socket, "status")).turn_running).toBe(false);
   })
@@ -159,7 +147,7 @@ test(
       },
     };
     try {
-      const session = await bootConsumer("admission-subagent", {
+      const session = await bootSession("admission-subagent", {
         pendingWork: idleWork,
         directReplies: {
           sessionFile: parentFile,
@@ -201,7 +189,7 @@ test(
       await relay.detachDirect(target, childID);
 
       const message = peer("parked-child");
-      const inbox = session.relay(9, message, { subject: legacyAgentSubject(address) });
+      const given = session.give(9, message, { subject: legacyAgentSubject(address) });
       await settled("the child to start resuming", resuming.promise);
       expect((await request(socket, "close")).turn_running).toBe(true);
       release.resolve(() => {
@@ -210,12 +198,10 @@ test(
       });
       await settle();
       expect(cards).toEqual([]);
-      expect(session.replies(inbox)).not.toContain("done");
+      expect(given.word).toBeUndefined();
 
       await request(socket, "open");
-      await until("the child's delivery acknowledgement", () =>
-        session.replies(inbox).includes("done")
-      );
+      await until("the child's delivery acknowledgement", () => given.word === "handled");
       expect(cards).toEqual([message]);
       expect((await request(socket, "close")).turn_running).toBe(true);
       childRunning = false;
@@ -227,152 +213,18 @@ test(
 );
 
 test(
-  "mailbox attachment follows the attempt that the listener accepts",
-  withAdmissionSocket(async (socket) => {
-    const denied = "notifications.team.admission-denied";
-    const requests: {
-      readonly epoch: string;
-      readonly topics: readonly string[];
-      readonly reply: (response: Response | undefined) => void;
-    }[] = [];
-    let hold = false;
-    try {
-      const session = await bootConsumer("admission-retry-epoch", {
-        pendingWork: idleWork,
-        registrationReply: ({ delivery, topics }) => {
-          if (!hold) return undefined;
-          if (delivery === undefined) throw new Error("registration did not ask for a consumer");
-          const { promise, resolve } = Promise.withResolvers<Response | undefined>();
-          requests.push({ epoch: delivery.epoch, topics, reply: resolve });
-          return promise;
-        },
-      });
-      expect((await request(socket, "status")).mailbox_attached).toBe(true);
-      hold = true;
-      const following = session.follow(denied);
-      if (following === undefined) throw new Error("the host did not register a subscribe tool");
-      const first = await until("the first subscription attempt", () => requests[0]);
-      expect(first.topics).toContain(denied);
-      // The session registers one request at a time, so the reconnect's renewal waits behind the
-      // attempt in flight, whose answer is now for an older epoch.
-      pushNatsStatus("reconnect");
-      await settle();
-      expect(requests).toHaveLength(1);
-      expect((await request(socket, "status")).mailbox_attached).toBe(false);
-
-      first.reply(
-        Response.json(
-          { error: "topic not in project", reason: "topic_not_in_project", refused: [denied] },
-          { status: 403 }
-        )
-      );
-      const retry = await until(
-        "the subscription attempt without the refused topic",
-        () => requests[1]
-      );
-      expect(retry.topics).not.toContain(denied);
-      expect(retry.epoch).not.toBe(first.epoch);
-      expect((await request(socket, "status")).mailbox_attached).toBe(false);
-      retry.reply(undefined);
-      await settled("the subscription tool to take the retry's answer", following);
-      expect((await request(socket, "status")).mailbox_attached).toBe(true);
-
-      // The renewal the reconnect asked for follows the retry, at the same epoch.
-      const late = await until("the reconnect's own registration", () => requests[2]);
-      expect(late.epoch).toBe(retry.epoch);
-      pushNatsStatus("reconnect");
-      await settle();
-      expect(requests).toHaveLength(3);
-      expect((await request(socket, "status")).mailbox_attached).toBe(false);
-      late.reply(undefined);
-      const newest = await until("the newest epoch's registration", () => requests[3]);
-      expect(newest.epoch).not.toBe(late.epoch);
-      expect((await request(socket, "status")).mailbox_attached).toBe(false);
-      newest.reply(undefined);
-      await until(
-        "the current registration to attach the mailbox",
-        async () => (await request(socket, "status")).mailbox_attached
-      );
-    } finally {
-      hold = false;
-      for (const { reply } of requests) reply(undefined);
-    }
-  })
-);
-
-for (const resume of ["open", "switch"] as const) {
-  test(
-    `a failure notice waits for admission (${resume})`,
-    withAdmissionSocket(async (socket) => {
-      const beforeNotice = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      const label = `failure-${resume}`;
-      const eventID = `evt-${label}`;
-      const session = await bootConsumer(label, {
-        pendingWork: idleWork,
-        refuseCard: (message) =>
-          message.details?.event_id === eventID && !message.content.includes("message not shown"),
-      });
-      ledgerSeam.beforeFailureNotice = async () => {
-        beforeNotice.resolve();
-        await release.promise;
-      };
-      try {
-        for (const delivered of [1, 2]) {
-          const inbox = session.relay(9, peer(label), { delivered });
-          await until("the rejected delivery's nak", () => session.replies(inbox).includes("nak"));
-        }
-        const inbox = session.relay(9, peer(label), { delivered: 3 });
-        await settled("the third failure to reach the notice", beforeNotice.promise);
-        await request(socket, "close");
-        release.resolve();
-        await settle();
-        expect(session.cards(eventID)).toHaveLength(0);
-        expect(session.replies(inbox)).not.toContain("done");
-        expect((await request(socket, "status")).turn_running).toBe(true);
-
-        if (resume === "open") {
-          await request(socket, "open");
-          await until("the failure notice's done", () => session.replies(inbox).includes("done"));
-          expect(session.cards(eventID)).toHaveLength(1);
-          expect(session.cards(eventID)[0]?.options).toMatchObject({ triggerTurn: true });
-        } else {
-          await session.fixture.handlers.get("session_switch")?.(
-            { reason: "new" },
-            {
-              ...session.context,
-              sessionManager: {
-                ...session.context.sessionManager,
-                getSessionId: () => "ses_after_failure",
-              },
-            }
-          );
-          await request(socket, "open");
-          await until("the former session's nak", () => session.replies(inbox).includes("nak"));
-          expect(session.replies(inbox)).not.toContain("done");
-          expect(session.cards(eventID)).toHaveLength(0);
-        }
-      } finally {
-        release.resolve();
-        ledgerSeam.beforeFailureNotice = undefined;
-      }
-    })
-  );
-}
-
-test(
   "a startup card's pending wake keeps a closed session busy",
   withAdmissionSocket(async (socket) => {
     const timers: (() => void | Promise<void>)[] = [];
-    const session = await bootConsumer("admission-card-wake", {
+    const session = await bootSession("admission-card-wake", {
       mode: "rpc",
       pendingWork: idleWork,
       setTimeout: (callback) => {
         timers.push(callback);
       },
     });
-    const inbox = session.relay(9, peer("startup-wake"));
-    await until("the startup card to be written", () => session.replies(inbox).includes("done"));
+    const given = session.give(9, peer("startup-wake"));
+    await until("the startup card to be written", () => given.word === "handled");
     expect(session.cards("peer message startup-wake")[0]?.options).toMatchObject({
       triggerTurn: false,
     });
@@ -399,7 +251,7 @@ test(
     const releaseQuery = Promise.withResolvers<void>();
     const model = Promise.withResolvers<void>();
     const releaseModel = Promise.withResolvers<{ replyText: string }>();
-    const session = await bootConsumer("admission-ask-reminder", {
+    const session = await bootSession("admission-ask-reminder", {
       pendingWork: idleWork,
       setTimeout: (callback) => {
         timers.push(callback);
@@ -477,7 +329,7 @@ for (const kind of ["card", "wake"] as const) {
       const onUnhandled = (reason: unknown) => unhandled.push(reason);
       process.on("unhandledRejection", onUnhandled);
       try {
-        const session = await bootConsumer(`admission-rejected-${kind}`, {
+        const session = await bootSession(`admission-rejected-${kind}`, {
           ...(kind === "wake" && { mode: "rpc" }),
           pendingWork: idleWork,
           setTimeout: (callback) => {
@@ -495,8 +347,8 @@ for (const kind of ["card", "wake"] as const) {
             return Promise.reject(rejected);
           },
         });
-        const inbox = session.relay(9, peer("rejected"));
-        await until("the card acknowledgement", () => session.replies(inbox).includes("done"));
+        const given = session.give(9, peer("rejected"));
+        await until("the card acknowledgement", () => given.word === "handled");
         if (kind === "wake") {
           const timer = timers.shift();
           if (timer === undefined) throw new Error("the startup card did not schedule its wake");
@@ -519,7 +371,7 @@ test(
   "a child revived by Oh My Pi keeps its idle parent busy",
   withAdmissionSocket(async (socket) => {
     let status: "parked" | "running" | "idle" = "parked";
-    await bootConsumer("admission-irc-child", {
+    await bootSession("admission-irc-child", {
       pendingWork: idleWork,
       listAgents: () => [
         { id: "main", kind: "main", status: "idle" },
@@ -539,11 +391,12 @@ test(
 test(
   "an idle subagent that is the only timer owner sets earliest_wakeup",
   withAdmissionSocket(async (socket) => {
-    await bootConsumer("admission-idle-child-timer", {
+    await bootSession("admission-idle-child-timer", {
       pendingWork: idleWork,
       listAgents: () => [{ id: "timer-child", kind: "sub", status: "idle" }],
     });
     child("timer-child", () => ({ ...idleChild, earliestWakeup: "2027-01-15T08:00:00.000Z" }));
+    await until("the mailbox to be attached", () => isAttached(socket));
     expect(await request(socket, "close")).toEqual({
       turn_running: false,
       background_jobs: 0,
@@ -557,7 +410,7 @@ test(
 test(
   "a subagent's background job counts once the top-level session does not count it",
   withAdmissionSocket(async (socket) => {
-    await bootConsumer("admission-child-jobs", {
+    await bootSession("admission-child-jobs", {
       pendingWork: idleWork,
       listAgents: () => [{ id: "worker-child", kind: "sub", status: "idle" }],
     });
@@ -570,7 +423,7 @@ test(
   "input_since_close turns true on typed input, a turn start or a subagent's input, and false on a new close",
   withAdmissionSocket(async (socket) => {
     let childInput: string | null = null;
-    const session = await bootConsumer("admission-input", {
+    const session = await bootSession("admission-input", {
       pendingWork: idleWork,
       listAgents: () => [{ id: "input-child", kind: "sub", status: "idle" }],
     });
@@ -638,13 +491,13 @@ for (const [cause, options, setUp] of [
   test(
     `admission answers status_unavailable and stays open when ${cause}`,
     withAdmissionSocket(async (socket) => {
-      const session = await bootConsumer("admission-unavailable", options);
+      const session = await bootSession("admission-unavailable", options);
       setUp();
       await settle();
       expect(await answer(socket, "status")).toBe(unavailable);
       expect(await answer(socket, "close")).toBe(unavailable);
-      const inbox = session.relay(9, peer("still-admitted"));
-      await until("the host to write the card", () => session.replies(inbox).includes("done"));
+      const given = session.give(9, peer("still-admitted"));
+      await until("the host to write the card", () => given.word === "handled");
       const cards = session.cards("peer message still-admitted");
       expect(cards).toHaveLength(1);
       expect(cards[0]?.options).toMatchObject({ triggerTurn: true });
@@ -657,19 +510,19 @@ test(
   "an unavailable close leaves a closed admission closed until open",
   withAdmissionSocket(async (socket) => {
     let earliestWakeup: string | null = null;
-    const session = await bootConsumer("admission-closed-then-unavailable", {
+    const session = await bootSession("admission-closed-then-unavailable", {
       pendingWork: () => ({ ...idleWork(), earliestWakeup }),
     });
     expect((await request(socket, "close")).turn_running).toBe(false);
     earliestWakeup = "not a timestamp";
     expect(await answer(socket, "close")).toBe(unavailable);
-    const inbox = session.relay(9, peer("held-while-unavailable"));
+    const given = session.give(9, peer("held-while-unavailable"));
     await settle();
     expect(session.cards("peer message held-while-unavailable")).toHaveLength(0);
-    expect(session.replies(inbox)).toEqual([]);
+    expect(given.word).toBeUndefined();
 
     expect(await answer(socket, "open")).toBe(unavailable);
-    await until("the host to write the card", () => session.replies(inbox).includes("done"));
+    await until("the host to write the card", () => given.word === "handled");
     expect(session.cards("peer message held-while-unavailable")).toHaveLength(1);
   })
 );
@@ -690,7 +543,7 @@ test(
     stale.kill("SIGKILL");
     await stale.exited;
     expect((await lstat(socket)).isSocket()).toBe(true);
-    await bootConsumer("admission-stale-path", { pendingWork: idleWork });
+    await bootSession("admission-stale-path", { pendingWork: idleWork });
     expect((await request(socket, "status")).turn_running).toBe(false);
   })
 );
@@ -698,8 +551,6 @@ test(
 describe("on Envoy's native path", () => {
   const startAdmitted = (label: string) =>
     start(`admission-${label}`, new StandInEnvoy(), { pendingWork: idleWork });
-  const isAttached = async (socket: string): Promise<boolean> =>
-    (await request(socket, "status")).mailbox_attached;
 
   test(
     "close holds each message with no word to Envoy or Dispatch, and open lets it through once",
@@ -774,28 +625,6 @@ describe("on Envoy's native path", () => {
       expect(await settled("the word on the message", word)).toBe("handled");
       expect(host.typed).toHaveLength(1);
       expect((await request(socket, "status")).turn_running).toBe(false);
-    })
-  );
-
-  test(
-    "a message held at a move to the relay waits there, and comes once at open",
-    withAdmissionSocket(async (socket) => {
-      const { host, envoy } = await startAdmitted("moved");
-      await request(socket, "close");
-      const raw = sessionMail("moved");
-      const word = envoy.library.give("m-1", raw);
-      await envoy.moveToRelay();
-      expect(await settled("the word at the move", word)).toBe("not-now");
-      await until("the relay's mailbox to be attached", () => isAttached(socket));
-      const inbox = host.give(1, raw);
-      await settle();
-      expect(host.replies(inbox)).toEqual([]);
-      expect((await request(socket, "status")).turn_running).toBe(false);
-
-      await request(socket, "open");
-      await settlement(host, inbox);
-      expect(host.settled(inbox)).toEqual(["done"]);
-      expect(host.shown("words moved")).toHaveLength(1);
     })
   );
 });

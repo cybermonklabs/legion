@@ -179,7 +179,9 @@ class OmpLibrary extends StandInLibrary {
     return await super.release(role, mode);
   }
 
-  override async end(...given: Parameters<StandInLibrary["end"]>): ReturnType<StandInLibrary["end"]> {
+  override async end(
+    ...given: Parameters<StandInLibrary["end"]>
+  ): ReturnType<StandInLibrary["end"]> {
     await tell(STAND_IN_END, { session_id: this.#session }).catch(() => undefined);
     return await super.end(...given);
   }

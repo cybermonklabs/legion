@@ -57,7 +57,6 @@ function storedContext(session: string, stored: ReadonlyMap<string, string>): Se
     sessionManager: {
       ...base.sessionManager,
       getBranch: () => [],
-      getEntries: () => [],
       getEntry: () => undefined,
       getHeader: () => ({ id: session, type: "session" }),
       getLeafId: () => null,

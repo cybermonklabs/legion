@@ -94,9 +94,7 @@ test.skipIf(skip)(
     }
     const registration = session.requests.find(
       ({ path, body }) =>
-        path === STAND_IN_TOPICS &&
-        Array.isArray(body.topics) &&
-        body.topics.includes(topic)
+        path === STAND_IN_TOPICS && Array.isArray(body.topics) && body.topics.includes(topic)
     );
     expect(registration?.body.session_id).toBe(session.sid);
 

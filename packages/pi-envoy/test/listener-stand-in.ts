@@ -5,12 +5,13 @@ import {
   BUS_UNANSWERED_PREFIX,
   legacyAgentSubject,
 } from "@legion/contracts";
-import type { HostWord } from "@legion/envoy-client/host/session-transport";
+import type { HostWord, TakeOrder } from "@legion/envoy-client/host/session-transport";
 import { subjectsOverlap } from "@legion/envoy-client/stream-topics";
 import { callOf } from "@legion/envoy-client/test/fake-dispatch";
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import { leastAnswerFor } from "@legion/envoy-client/test/route-answers";
 import type { StandInLibrary } from "@legion/envoy-client/test/stand-in-library";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
   type ConnectionOptions,
   errors,
@@ -18,6 +19,7 @@ import {
   type Status,
 } from "@nats-io/nats-core";
 import { connect as realConnect } from "@nats-io/transport-node";
+import { RoleStore } from "./role-store";
 import { fromEndedRow, rowCheck } from "./row-scope";
 
 export * from "./row-scope";
@@ -77,10 +79,32 @@ function carries(library: StandInLibrary, subject: string): boolean {
   return [...library.followed()].some((topic) => subjectsOverlap(topic, subject));
 }
 
-function libraryControls(subject: string): SubscriptionControls | undefined {
+function giveMail(
+  library: StandInLibrary,
+  subject: string,
+  data: string,
+  reply: string,
+  firstAt: number
+): void {
+  const mail = { origin_subject: subject, first_at: firstAt };
+  void library.give(randomUUID(), data, { mail }).then((word) => {
+    if (reply !== "") publish(reply, new TextEncoder().encode(settlementOf(word)));
+  });
+}
+
+function mailboxOf(session: string) {
   const library = natsState.libraries.findLast(
-    (each) => !each.isClosed && carries(each, subject)
+    (each) => !each.isClosed && each.options.session === session
   );
+  if (library === undefined) throw new Error(`session ${session} has no open mail`);
+  return {
+    push: (subject: string, data: string, reply = ""): void =>
+      giveMail(library, subject, data, reply, Date.now()),
+  };
+}
+
+function libraryControls(subject: string): SubscriptionControls | undefined {
+  const library = natsState.libraries.findLast((each) => !each.isClosed && carries(each, subject));
   if (library === undefined) return undefined;
   return {
     push: (data, reply = "", firstAt = Date.now()) => {
@@ -89,24 +113,23 @@ function libraryControls(subject: string): SubscriptionControls | undefined {
           if (!library.isClosed && library.isConnected) publish(reply, body);
           return !library.isClosed && library.isConnected;
         };
-        library.order(new TextEncoder().encode(data), reply === "" ? undefined : answer);
+        library.takeOrder(new TextEncoder().encode(data), reply === "" ? undefined : answer);
         return;
       }
-      const mail = { origin_subject: subject, first_at: firstAt };
-      void library.give(randomUUID(), data, { mail }).then((word) => {
-        if (reply !== "") publish(reply, new TextEncoder().encode(settlementOf(word)));
-      });
+      giveMail(library, subject, data, reply, firstAt);
     },
     active: () => !library.isClosed,
   };
 }
 
 export const natsState = {
-  libraries: [] as StandInLibrary[],
+  libraries: [] as (StandInLibrary & { readonly takeOrder: TakeOrder })[],
+  roles: new RoleStore(),
   controls: {
     get: libraryControls,
     has: (subject: string): boolean => libraryControls(subject) !== undefined,
   },
+  mailbox: mailboxOf,
   published: [] as { readonly subject: string; readonly data: Uint8Array | undefined }[],
   onPublish: undefined as ((subject: string) => void) | undefined,
   connectedNames: [] as string[],
@@ -244,6 +267,16 @@ export function noCheckIns(url: URL): Response | undefined {
     : undefined;
 }
 
+export function brokerTrade(url: URL): Response | undefined {
+  if (url.pathname !== "/v1/oauth/token") return undefined;
+  return Response.json({
+    access_token: fixtureSecret("broker"),
+    expires_in: 600,
+    issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+    token_type: "DPoP",
+  });
+}
+
 export function busOutageAnswer(status: number): Response {
   return Response.json(
     { error: `${BUS_UNANSWERED_PREFIX}: bus: NATS is reconnecting` },
@@ -278,7 +311,7 @@ export function responseWithRegistration(
       status: written.status,
     });
   }
-  return noCheckIns(url) ?? response(fallback);
+  return noCheckIns(url) ?? brokerTrade(url) ?? natsState.roles.lookup(url) ?? response(fallback);
 }
 
 export function resetNatsStandIn(): void {
@@ -292,6 +325,7 @@ export function resetNatsStandIn(): void {
   natsState.published.length = 0;
   natsState.onPublish = undefined;
   natsState.libraries.length = 0;
+  natsState.roles = new RoleStore();
   natsState.failConnects = 0;
   natsState.failError = () => new errors.ConnectionError("connection refused");
   natsState.closeError = undefined;

@@ -52,11 +52,9 @@ import {
   parseAgentStreamInterruptAnswer,
   publicForm,
   SHELL_INPUT_CAPABILITY,
-  uncapturedTopicWarning,
 } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import { forgetBrokerClients, heldTokenFor } from "@legion/envoy-client/broker-credential";
-import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import type { DeliveryReplyArgs } from "@legion/envoy-client/delivery";
 import { DISPATCH_IN_PROCESS_DEADLINE_MS } from "@legion/envoy-client/dispatch-http";
 import { forgetShownPictures, shownPictures } from "@legion/envoy-client/dispatch-picture-tools";
@@ -67,14 +65,7 @@ import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import { COMMAND_LATE_REPLY } from "@legion/envoy-client/host/record-delivery";
 import { machineID } from "@legion/envoy-client/machine";
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection";
-import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { sessionAnswersFailureLine } from "@legion/envoy-client/session-answers";
-import {
-  type EnvoyStack,
-  envoyStackEnabled,
-  startEnvoyStack,
-  useEnvoyStackDirectory,
-} from "@legion/envoy-client/test/envoy-stack";
 import { hang, keyedLayer, keyInFlight } from "@legion/envoy-client/test/keyed-layer";
 import {
   NATS_START_HOOK_MS,
@@ -85,9 +76,6 @@ import {
   useNatsServerDirectory,
 } from "@legion/envoy-client/test/nats-server";
 import { runReplayGrantScenario } from "@legion/envoy-client/test/replay-grant-scenario";
-import { startStallProxy } from "@legion/envoy-client/test/stall-proxy";
-import { runFreezeScenario } from "@legion/envoy-client/test/stall-scenario";
-import { consumerDelivery, projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract";
 import { UNRESPONSIVE_RULE, WITHOUT_CREDENTIAL_NOTICE } from "@legion/envoy-client/transport";
 import {
@@ -115,7 +103,6 @@ import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -123,7 +110,6 @@ import { processEnded } from "@legion/test-fixtures/process-end";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { errors, nkeys } from "@nats-io/nats-core";
-import { NatsConnectionImpl } from "@nats-io/nats-core/internal";
 import { connect as realConnect } from "@nats-io/transport-node";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger, procmgr } from "@oh-my-pi/pi-utils";
@@ -163,7 +149,6 @@ import {
   rowShutdown,
   sessionContext,
   sessionRoleLines,
-  setNatsConnectForTests,
   settle,
   TIMER_HORIZON_MS,
   targetedDispatchEnvelope,
@@ -176,20 +161,15 @@ import {
   currentRow,
   fromEndedRow,
   heldUntilAborted,
-  natsStandIn,
   natsState,
-  originalFetch,
-  pushNatsStatus,
   response,
   responseWithRegistration,
   rowFetch,
   rowScope,
   standInFetch,
-  TEST_STREAM_ID,
 } from "../test/listener-stand-in";
 import { runSessionPod } from "../test/session-pod-report";
 import { shutdownOnFakeClock } from "../test/shutdown-on-fake-clock";
-import { captureStallPings } from "../test/stall-nats-pings";
 import {
   type BranchEntry,
   type CommandContext,
@@ -297,7 +277,7 @@ const DIRECT_MESSAGE_ID = "44444444-4444-4444-8444-444444444444";
 const DIRECT_MESSAGE_BODY = "Where is the dashboard?";
 const NEXT_MESSAGE_ID = "55555555-5555-4555-8555-555555555555";
 
-const DIRECT_SEND_RELAY_HEADERS = { [RelayHeader.storedAt]: "2026-09-30T00:00:01.123456789Z" };
+const DIRECT_SEND_STORED_AT = Date.parse("2026-09-30T00:00:01.123Z");
 
 function expectedDirectSendTiming(body: unknown) {
   const elapsed =
@@ -306,7 +286,7 @@ function expectedDirectSendTiming(body: unknown) {
       : undefined;
   expect(elapsed).toBeWithin(0, Infinity);
   return {
-    envoy_stored_at: DIRECT_SEND_RELAY_HEADERS[RelayHeader.storedAt],
+    envoy_stored_at: new Date(DIRECT_SEND_STORED_AT).toISOString(),
     plugin_receipt_to_accept_ms: elapsed,
   };
 }
@@ -910,8 +890,8 @@ describe("the live view's stop", () => {
     await settled("the steer, aside and card to reach the host", delivered(3));
     await settle();
     expect(host.queued.map((input) => input.tag)).toEqual([NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID]);
-    expect(relayAnswers("stop-steer-claim")).toEqual(["received"]);
-    expect(relayAnswers("stop-aside-claim")).toEqual(["received"]);
+    expect(relayAnswers("stop-steer-claim")).toEqual([]);
+    expect(relayAnswers("stop-aside-claim")).toEqual([]);
     expect(fixture.deliveries).toHaveLength(1);
 
     await interrupt(turnId, "withdraw-stop");
@@ -933,9 +913,9 @@ describe("the live view's stop", () => {
     expect(answers("withdraw-stop")).toEqual([answer]);
     expect(answers("joined-withdraw-stop")).toEqual([answer]);
     expect(stopEntries(fixture)).toEqual([NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID]);
-    expect(relayAnswers("stop-steer-claim")).toEqual(["received", "done"]);
-    expect(relayAnswers("stop-aside-claim")).toEqual(["received", "done"]);
-    expect(relayAnswers("stop-card-claim")).toEqual(["received"]);
+    expect(relayAnswers("stop-steer-claim")).toEqual(["done"]);
+    expect(relayAnswers("stop-aside-claim")).toEqual(["done"]);
+    expect(relayAnswers("stop-card-claim")).toEqual([]);
     expect(completionsIn(fixture.entries).map(({ identity }) => identity.eventId)).toEqual([
       "dispatch-stop-steer",
       "dispatch-stop-aside",
@@ -946,8 +926,8 @@ describe("the live view's stop", () => {
     expect(inputs).toHaveLength(2);
     expect(fixture.deliveries).toHaveLength(1);
     expect(fixture.deliveries[0]?.customType).toBe("envoy-message");
-    expect(relayAnswers("stop-steer-repeat")).toEqual(["received", "done"]);
-    expect(relayAnswers("stop-aside-repeat")).toEqual(["received", "done"]);
+    expect(relayAnswers("stop-steer-repeat")).toEqual(["done"]);
+    expect(relayAnswers("stop-aside-repeat")).toEqual(["done"]);
     expect(replies).toEqual([]);
     expect(stopEntries(fixture)).toHaveLength(2);
   });
@@ -991,7 +971,7 @@ describe("the live view's stop", () => {
     const { agent, delivered, emit, fixture } = await bootStop("withdraw-late-stop-answer", {
       ...host,
       abort: () => {
-        expect(relayAnswers("late-stop-answer-claim")).toEqual(["received"]);
+        expect(relayAnswers("late-stop-answer-claim")).toEqual([]);
         expect(stopEntries(fixture)).toEqual([]);
         expect(completionsIn(fixture.entries)).toEqual([]);
         host.abort();
@@ -1007,7 +987,7 @@ describe("the live view's stop", () => {
     jest.useFakeTimers();
     try {
       await interrupt(turnId, "late-stop-answer");
-      expect(relayAnswers("late-stop-answer-claim")).toEqual(["received", "done"]);
+      expect(relayAnswers("late-stop-answer-claim")).toEqual(["done"]);
       jest.advanceTimersByTime(AGENT_STREAM_INTERRUPT_ANSWER_MS);
       expect(answers("late-stop-answer")).toEqual([]);
       jest.advanceTimersByTime(AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS - 1);
@@ -1052,7 +1032,7 @@ describe("the live view's stop", () => {
       });
       await emit("agent_end");
       expect(answers("late-cutoff")).toEqual([]);
-      expect(relayAnswers("late-cutoff-claim")).toEqual(["received", "done"]);
+      expect(relayAnswers("late-cutoff-claim")).toEqual(["done"]);
       expect(stopEntries(fixture)).toHaveLength(1);
       expect(host.calls.filter((call) => call.kind === "abort")).toHaveLength(1);
     } finally {
@@ -1075,7 +1055,7 @@ describe("the live view's stop", () => {
             host.abort();
             end?.();
             expect(answers("withdraw-abort-throws")).toEqual([]);
-            expect(relayAnswers("withdraw-abort-throws-claim")).toEqual(["received"]);
+            expect(relayAnswers("withdraw-abort-throws-claim")).toEqual([]);
             throw new Error("abort failed after host withdrawal");
           },
           idle: () => false,
@@ -1096,21 +1076,13 @@ describe("the live view's stop", () => {
         };
         expect(answers("withdraw-abort-throws")).toEqual([failure]);
         expect(host.queued).toEqual([]);
-        expect(relayAnswers("withdraw-abort-throws-claim")).toEqual([
-          "received",
-          "refused:claim_release",
-          "nak",
-        ]);
+        expect(relayAnswers("withdraw-abort-throws-claim")).toEqual(["nak"]);
         expect(stopEntries(fixture)).toEqual([]);
         expect(completionsIn(fixture.entries)).toEqual([]);
         hostAnswer.resolve({ handled: "prompt" });
         await settle();
         expect(replies).toEqual([]);
-        expect(relayAnswers("withdraw-abort-throws-claim")).toEqual([
-          "received",
-          "refused:claim_release",
-          "nak",
-        ]);
+        expect(relayAnswers("withdraw-abort-throws-claim")).toEqual(["nak"]);
         agent.push(message, "withdraw-abort-throws-redelivered");
         await settled("the released frame to return as a card", delivered(2));
         expect(accepts).toHaveLength(1);
@@ -1304,16 +1276,8 @@ describe("the live view's stop", () => {
           relayAnswers("abort-throws-picture-claim").includes("nak") &&
           relayAnswers("abort-throws-ordered-claim").includes("nak")
       );
-      expect(relayAnswers("abort-throws-picture-claim")).toEqual([
-        "received",
-        "refused:claim_release",
-        "nak",
-      ]);
-      expect(relayAnswers("abort-throws-ordered-claim")).toEqual([
-        "received",
-        "refused:claim_release",
-        "nak",
-      ]);
+      expect(relayAnswers("abort-throws-picture-claim")).toEqual(["nak"]);
+      expect(relayAnswers("abort-throws-ordered-claim")).toEqual(["nak"]);
       expect(inputs).toEqual([]);
       expect(stopEntries(fixture)).toEqual([]);
       expect(completionsIn(fixture.entries)).toEqual([]);
@@ -1385,8 +1349,8 @@ describe("the live view's stop", () => {
     expect(
       await fixture.handlers.get("input")?.({ source: "extension", text: body }, context)
     ).toBeUndefined();
-    expect(relayAnswers("picture-stop-claim")).toEqual(["received", "done"]);
-    expect(relayAnswers("ordered-stop-claim")).toEqual(["received", "done"]);
+    expect(relayAnswers("picture-stop-claim")).toEqual(["done"]);
+    expect(relayAnswers("ordered-stop-claim")).toEqual(["done"]);
   });
 
   test("a Stop that comes while a Send's take is in flight aborts the turn at once, withdraws the Send once Dispatch accepts it, and names it in its answer", async () => {
@@ -1421,7 +1385,7 @@ describe("the live view's stop", () => {
     expect(host.queued).toEqual([]);
     expect(host.calls.filter((call) => call.kind === "abort")).toHaveLength(1);
     expect(stopEntries(fixture)).toEqual([DIRECT_MESSAGE_ID]);
-    expect(relayAnswers("open-accept-claim")).toEqual(["received", "done"]);
+    expect(relayAnswers("open-accept-claim")).toEqual(["done"]);
     expect(replies).toEqual([]);
   });
 
@@ -1578,7 +1542,7 @@ describe("the live view's stop", () => {
         expect(answers("late-answer-stop")).toEqual([
           { ...stopped, withdrawn: [DIRECT_MESSAGE_ID] },
         ]);
-        expect(relayAnswers("late-answer-claim")).toEqual(["received", "done"]);
+        expect(relayAnswers("late-answer-claim")).toEqual(["done"]);
         expect(
           await fixture.handlers.get("input")?.(
             { source: "extension", text: picture.body },
@@ -1609,7 +1573,7 @@ describe("the live view's stop", () => {
           timestamp: 11,
         })
       ).toBeUndefined();
-      expect(relayAnswers("late-answer-repeat")).toEqual(["received", "done"]);
+      expect(relayAnswers("late-answer-repeat")).toEqual(["done"]);
       expect(
         await fixture.handlers.get("input")?.({ source: "extension", text: picture.body }, context)
       ).toBeUndefined();
@@ -2053,7 +2017,7 @@ describe("the live view's stop", () => {
     await emit("agent_end");
     expect(answers("taken-stop")).toEqual([stopped]);
     expect(stopEntries(fixture)).toEqual([]);
-    expect(relayAnswers("taken-stop-claim")).toEqual(["received"]);
+    expect(relayAnswers("taken-stop-claim")).toEqual([]);
     expect(host.calls.map((call) => call.kind)).toEqual(["withdraw", "abort", "after-withdraw"]);
   });
 
@@ -2885,9 +2849,6 @@ async function bootSessionPod(
   };
 }
 
-const refusedForProjects = (root: string) =>
-  [root, `${root}.>`].map((topic) => ({ topic, reason: "repository_not_in_project" }));
-
 const UNASKED_WAIT_NUDGE =
   "You just said you are waiting on a human for something no open ask in Dispatch covers. Open it now: an ask block in the document it concerns (dispatch doc-edit), or dispatch ask for a to-do only a human can do, naming exactly what you need and from whom.";
 
@@ -3716,7 +3677,6 @@ describe("envoy OMP extension", () => {
         `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
       ]);
       expect(sends).toEqual([]);
-      expect(repliesFor("received")).toEqual(["card", "first", "second"]);
       expect(repliesFor("done")).toEqual([]);
       expect(repliesFor("nak")).toEqual([]);
     } finally {
@@ -3931,7 +3891,7 @@ describe("envoy OMP extension", () => {
     expect(free?.at).toBeGreaterThan(times.saved);
     expect(delivery.sends).toEqual([DIRECT_MESSAGE_BODY]);
     expect(delivery.accepts).toEqual([`/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`]);
-    expect(delivery.answers).toEqual(["received"]);
+    expect(delivery.answers).toEqual([]);
   });
 
   test("three Sends of a person that wait for the records in one outage are reported as 3, and as 0 once the records answer", async () => {
@@ -3946,7 +3906,7 @@ describe("envoy OMP extension", () => {
     expect(delivery.accepts.toSorted()).toEqual(
       messages.map((id) => `/api/v1/messages/${id}/deliveries/1/accept`)
     );
-    expect(delivery.answers).toEqual(["received", "received", "received"]);
+    expect(delivery.answers).toEqual([]);
   });
 
   test("sixteen Sends held behind a first one whose save fails fill a consumer that lets 16 wait unacknowledged, are reported as 16 within 30 s, and the seventeenth comes once after the save answers", async () => {
@@ -4269,233 +4229,6 @@ describe("envoy OMP extension", () => {
     expect(asked).toBe(1);
   });
 
-  for (const move of ["leaves", "leaves and resumes"] as const) {
-    // If this test fails because it is brittle, delete it.
-    test(`hands over none of an old relay's cards when the host ${move}`, async () => {
-      const readingAsks = Promise.withResolvers<void>();
-      const releaseAsks = Promise.withResolvers<void>();
-      const accepting = Promise.withResolvers<void>();
-      let host = "ses_delivery";
-      let started = false;
-      const query = move === "leaves" ? "queued-card-move" : "queued-card-resume";
-      const { agent, context, fixture, replied, replies } = await bootDirectSession(query, {
-        accept: () => {
-          accepting.resolve();
-          return { accepted: true };
-        },
-        dispatch: async (url) => {
-          if (url.pathname !== "/api/v1/asks/open") return undefined;
-          if (host === "ses_delivery" && !started) {
-            started = true;
-            readingAsks.resolve();
-            await releaseAsks.promise;
-          }
-          return noOpenAsks(host);
-        },
-        hostSessionID: () => host,
-        idle: () => true,
-        sideTurn: () => "PROCEEDING",
-      });
-      const queued = personStatusEvent("queued-card");
-      const held = personStatusEvent("held-card");
-      const shown = (key: string): number =>
-        fixture.deliveries.filter(({ content }) => content.includes(`dispatch-${key}`)).length;
-      try {
-        agent.push(held);
-        await settled("the first card's Open Asks request", readingAsks.promise);
-        agent.push(queued, "_INBOX.queued-card-move");
-        agent.push(directDispatchEnvelope("steer", "accept-after-queued-card"));
-        await settled("the accept behind the queued card", accepting.promise);
-
-        host = "ses_after_card";
-        await fixture.handlers.get("session_switch")?.({ reason: "new" }, context);
-        expect(
-          natsState.published
-            .filter(({ subject }) => subject === "_INBOX.queued-card-move")
-            .map(({ data }) => new TextDecoder().decode(data))
-        ).toEqual(["received", "refused:switch", "nak"]);
-
-        if (move === "leaves and resumes") {
-          host = "ses_delivery";
-          await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
-          const resumed = natsState.controls.get("notifications.agent.ses_delivery");
-          if (resumed === undefined || resumed === agent) throw new Error("no resumed relay");
-          resumed.push(queued);
-          resumed.push(held);
-          await until(
-            "the new relay to hand over both cards",
-            () => shown("queued-card") === 1 && shown("held-card") === 1
-          );
-        }
-
-        const returned = deliveryHandback("dispatch-accept-after-queued-card");
-        releaseAsks.resolve();
-        await returned;
-        await settled("the accepted Send's reply", replied(1));
-        expect(replies).toEqual([
-          {
-            path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
-            body: {
-              actor: { id: "ses_delivery", kind: "session" },
-              attempt: 1,
-              body: MOVED_ACCEPTED_SEND_REPLY,
-            },
-          },
-        ]);
-        const copies = move === "leaves" ? 0 : 1;
-        expect([shown("held-card"), shown("queued-card")]).toEqual([copies, copies]);
-      } finally {
-        releaseAsks.resolve();
-      }
-    });
-  }
-
-  for (const window of ["behind a held card", "during its full-body read"] as const) {
-    test(`refuses one live BTW when its relay closes ${window}`, async () => {
-      const queued = window === "behind a held card";
-      const slug = queued ? "btw-return-queued" : "btw-return-reading";
-      const body = `Can this ship? (${slug})`;
-      const replyPath = `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`;
-      const reading = Promise.withResolvers<void>();
-      const releaseRead = Promise.withResolvers<void>();
-      const acceptingNext = Promise.withResolvers<void>();
-      const replying = Promise.withResolvers<void>();
-      const releaseReply = Promise.withResolvers<void>();
-      const prompts: string[] = [];
-      let host = "ses_delivery";
-      let heldRead = false;
-      const { agent, context, delivered, fixture, replies, sends } = await bootDirectSession(slug, {
-        accept: () => {
-          acceptingNext.resolve();
-          return { status: 409, code: "ACCEPT_NOT_WRITTEN_BY_PERSON" };
-        },
-        dispatch: async (url) => {
-          const openAsks = url.pathname === "/api/v1/asks/open";
-          const wholeBody = url.pathname === `/api/v1/messages/${DIRECT_MESSAGE_ID}`;
-          if (!heldRead && (queued ? openAsks : wholeBody)) {
-            heldRead = true;
-            reading.resolve();
-            await releaseRead.promise;
-          }
-          if (openAsks) return noOpenAsks(host);
-          if (wholeBody) return response({ message: { body, id: DIRECT_MESSAGE_ID }, replies: [] });
-          return undefined;
-        },
-        hostSessionID: () => host,
-        idle: () => true,
-        sideTurn: (prompt) => {
-          prompts.push(prompt);
-          return "This session's answer.";
-        },
-      });
-      const dispatchFetch = rowFetch();
-      globalThis.fetch = standInFetch(async (input, init) => {
-        if (new URL(input.toString()).pathname === replyPath) {
-          replying.resolve();
-          await releaseReply.promise;
-        }
-        return dispatchFetch(input, init);
-      });
-      const inbox = `_INBOX.${slug}`;
-      const resumedInbox = `${inbox}.returned`;
-      const repeatedInbox = `${inbox}.repeated`;
-      const answers = (subject: string) =>
-        natsState.published
-          .filter((published) => published.subject === subject)
-          .map(({ data }) => new TextDecoder().decode(data));
-      const btw = directDispatchEnvelope("btw", slug, { body, bodyTruncated: !queued });
-      const frame = { [RelayHeader.streamSeq]: "2" };
-      const precedingCards = () =>
-        fixture.deliveries.filter(({ content }) => content.includes("dispatch-card-before-btw"));
-      try {
-        if (queued) {
-          agent.push(personStatusEvent("card-before-btw"));
-          await settled("the preceding card's Open Asks request", reading.promise);
-        }
-        agent.push(btw, inbox, frame);
-        if (queued) {
-          agent.push(
-            directDispatchEnvelope("steer", "accept-after-btw", { messageID: NEXT_MESSAGE_ID })
-          );
-          await settled("the accept behind the queued BTW", acceptingNext.promise);
-        } else {
-          await settled("the live BTW's full-body read", reading.promise);
-        }
-        expect(answers(inbox)).toEqual(["received"]);
-        expect(sends).toEqual([]);
-
-        host = "ses_elsewhere";
-        await fixture.handlers.get("session_switch")?.({ reason: "new" }, context);
-        expect(agent.active()).toBe(false);
-        const summaries = natsState.published
-          .map(({ data }) => new TextDecoder().decode(data))
-          .filter((body) => body.startsWith("refusal:"));
-        expect(summaries).toEqual([`refusal:closed:0:0:${queued ? 3 : 1}:switch`]);
-        expect(answers(inbox)).toEqual(
-          queued
-            ? ["received", "refused:switch", "nak"]
-            : ["received", "refusal:closed:0:0:1:switch", "refused:switch", "nak"]
-        );
-        expect(
-          await settled(
-            "the moved refusal request before the held handoff can finish",
-            Promise.race([replying.promise.then(() => "refusal"), delivered(1).then(() => "card")])
-          )
-        ).toBe("refusal");
-
-        host = "ses_delivery";
-        await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
-        const resumed = natsState.controls.get("notifications.agent.ses_delivery");
-        if (resumed?.active() !== true) throw new Error("no resumed relay");
-        resumed.push(btw, resumedInbox, { ...frame, [RelayHeader.delivered]: "2" });
-        resumed.push(personStatusEvent("card-after-btw-return"));
-        await until("the resumed relay's next card", () =>
-          fixture.deliveries.some(({ content }) =>
-            content.includes("dispatch-card-after-btw-return")
-          )
-        );
-        expect(answers(resumedInbox)).toEqual(["received"]);
-        expect(replies).toEqual([]);
-
-        releaseReply.resolve();
-        await until("the returned BTW's terminal acknowledgment", () =>
-          answers(resumedInbox).includes("done")
-        );
-        expect(answers(resumedInbox)).toEqual(["received", "done"]);
-        releaseRead.resolve();
-        await settle();
-        if (queued) {
-          expect(precedingCards()).toEqual([]);
-          resumed.push(personStatusEvent("card-before-btw"));
-          await until("the preceding card's returned frame", () => precedingCards().length > 0);
-        }
-
-        resumed.push(btw, repeatedInbox, { ...frame, [RelayHeader.delivered]: "3" });
-        await until("the duplicate BTW's terminal acknowledgment", () =>
-          answers(repeatedInbox).includes("done")
-        );
-        expect(answers(repeatedInbox)).toEqual(["received", "done"]);
-        expect(replies).toEqual([
-          {
-            path: replyPath,
-            body: {
-              actor: { id: "ses_delivery", kind: "session" },
-              attempt: 1,
-              error: MOVED_BTW_REFUSAL,
-            },
-          },
-        ]);
-        expect(prompts).toEqual([]);
-        expect(sends.filter(({ content }) => String(content).includes(slug))).toEqual([]);
-        expect(precedingCards()).toHaveLength(queued ? 1 : 0);
-      } finally {
-        releaseRead.resolve();
-        releaseReply.resolve();
-        await fixture.handlers.get("session_shutdown")?.({}, context);
-      }
-    });
-  }
-
   test("refuses a live BTW whose relay closed after a long outage of Dispatch, also where its frame does not return", async () => {
     const slug = "btw-return-outage";
     const body = `Can this ship? (${slug})`;
@@ -4627,8 +4360,8 @@ describe("envoy OMP extension", () => {
         "the accepted Send's reply before the earlier card can finish",
         replyingSend.promise
       );
-      expect(answers(inbox)).toEqual(["received", "refused:switch", "nak"]);
-      expect(answers(asideInbox)).toEqual(["received", "refused:switch", "nak"]);
+      expect(answers(inbox)).toEqual(["nak"]);
+      expect(answers(asideInbox)).toEqual(["nak"]);
       releaseAccept.resolve();
       await settled("the reply to the Aside whose accept answered after closure", replied(1));
       expect(replies).toEqual([{ path: asideReply, body: reply }]);
@@ -4707,7 +4440,7 @@ describe("envoy OMP extension", () => {
       const confirmedAt = attemptsIn(first.fixture.entries).at(-1)?.acceptedAt;
       if (confirmedAt === undefined) throw new Error("the command's attempt was not recorded");
       expect(first.sends).toEqual([]);
-      expect(answers(inbox)).toEqual(["received"]);
+      expect(answers(inbox)).toEqual([]);
       return { session: first, answers, confirmedAt, frame, inbox, release: releaseAsks.resolve };
     } catch (error) {
       releaseAsks.resolve();
@@ -4760,11 +4493,7 @@ describe("envoy OMP extension", () => {
             original.context
           );
         }
-        expect(answers(inbox)).toEqual([
-          "received",
-          kind === "restart" ? "refused:shutdown" : "refused:switch",
-          "nak",
-        ]);
+        expect(answers(inbox)).toEqual(["nak"]);
         expect(original.replies).toEqual([]);
         expect(existsSync(output)).toBe(false);
         const agent = natsState.controls.get("notifications.agent.ses_delivery");
@@ -4833,7 +4562,7 @@ describe("envoy OMP extension", () => {
             { reason: "new" },
             sessionContext("ses_after_shell_age")
           );
-          expect(answers(inbox)).toEqual(["received", "refused:switch", "nak"]);
+          expect(answers(inbox)).toEqual(["nak"]);
           release();
           now += age;
           await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
@@ -4898,7 +4627,7 @@ describe("envoy OMP extension", () => {
       try {
         const moved = sessionContext("ses_after_unreturned_shell");
         await fixture.handlers.get("session_switch")?.({ reason: "new" }, moved);
-        expect(answers(inbox)).toEqual(["received", "refused:switch", "nak"]);
+        expect(answers(inbox)).toEqual(["nak"]);
         release();
         await turn();
         await fixture.handlers.get("session_switch")?.(
@@ -5175,12 +4904,7 @@ describe("envoy OMP extension", () => {
         { reason: "new" },
         sessionContext("ses_after_live_reply")
       );
-      expect(answers(inbox)).toEqual([
-        "received",
-        "refusal:closed:0:0:1:switch",
-        "refused:switch",
-        "nak",
-      ]);
+      expect(answers(inbox)).toEqual(["nak"]);
       await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
       const resumed = natsState.controls.get("notifications.agent.ses_delivery");
       if (resumed === undefined || resumed === agent) throw new Error("no resumed relay");
@@ -5189,7 +4913,7 @@ describe("envoy OMP extension", () => {
       resumed.push(frame, returned);
       resumed.push(directDispatchEnvelope("steer", `${slug}-next`, { messageID: NEXT_MESSAGE_ID }));
       await until("the next Send to reach the host", () => inputs.length === 1);
-      expect(answers(returned)).toEqual(["received"]);
+      expect(answers(returned)).toEqual([]);
       expect(replies).toEqual([]);
 
       releaseReply.resolve();
@@ -5278,8 +5002,8 @@ describe("envoy OMP extension", () => {
         () => inputs.length === 1
       );
       expect(inputs.map(({ text }) => text)).toEqual([DIRECT_MESSAGE_BODY]);
-      expect(answers(first)).toEqual(["received"]);
-      expect(answers(duplicate)).toEqual(["received"]);
+      expect(answers(first)).toEqual([]);
+      expect(answers(duplicate)).toEqual([]);
       expect(replies).toEqual([]);
 
       const suffix = moveAgain ? ".again" : "";
@@ -5288,8 +5012,8 @@ describe("envoy OMP extension", () => {
           { reason: "new" },
           { ...sessionContext("ses_after_waiting_shell"), cwd: other }
         );
-        expect(answers(first)).toEqual(["received", "refused:switch", "nak"]);
-        expect(answers(duplicate)).toEqual(["received", "refused:switch", "nak"]);
+        expect(answers(first)).toEqual(["nak"]);
+        expect(answers(duplicate)).toEqual(["nak"]);
       } else {
         now += 60_001;
       }
@@ -5414,7 +5138,7 @@ describe("envoy OMP extension", () => {
         original.replied(1)
       );
       expect(original.sends).toEqual([]);
-      expect(answers(inbox)).toEqual(["received", "refused:switch", "nak"]);
+      expect(answers(inbox)).toEqual(["nak"]);
       await original.fixture.handlers.get("session_switch")?.(
         { reason: "resume" },
         original.context
@@ -5490,12 +5214,7 @@ describe("envoy OMP extension", () => {
         sessionContext("ses_after_slash_flush")
       );
       await settled("the slash refusal to start while the flush is held", posting.promise);
-      expect(answers(inbox)).toEqual([
-        "received",
-        "refusal:closed:0:0:1:switch",
-        "refused:switch",
-        "nak",
-      ]);
+      expect(answers(inbox)).toEqual(["nak"]);
       expect(commandsIn(fixture.entries).map(({ state }) => state)).toEqual(["queued"]);
 
       await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
@@ -5506,7 +5225,7 @@ describe("envoy OMP extension", () => {
       resumed.push(directDispatchEnvelope("steer", `${slug}-next`, { messageID: NEXT_MESSAGE_ID }));
       await until("the next Send to reach the host with both writes held", () => inputs.length > 0);
       expect(inputs.map(({ text }) => text)).toEqual([DIRECT_MESSAGE_BODY]);
-      expect(answers(returned)).toEqual(["received"]);
+      expect(answers(returned)).toEqual([]);
       expect(requests).toEqual([expect.any(String)]);
       expect(accepts.map(({ path }) => path)).toEqual([
         `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
@@ -7210,7 +6929,6 @@ describe("envoy OMP extension", () => {
           machine_id: "test",
           dir: "/tmp",
           topics: ["notifications.agent.ses_omp"],
-          delivery: consumerDelivery("ses_omp", { streamID: TEST_STREAM_ID }),
         });
       }
       if (url.pathname === "/v1/sessions") return response([]);
@@ -7353,7 +7071,6 @@ describe("envoy OMP extension", () => {
           machine_id: "test",
           dir: "/tmp",
           topics: ["notifications.agent.ses_omp"],
-          delivery: consumerDelivery("ses_omp", { streamID: TEST_STREAM_ID }),
         });
       }
       if (url.pathname === "/v1/sessions") return response([]);
@@ -7592,7 +7309,6 @@ describe("envoy OMP extension", () => {
           machine_id: "test",
           dir: "/tmp",
           topics: ["notifications.agent.ses_omp"],
-          delivery: consumerDelivery("ses_omp", { streamID: TEST_STREAM_ID }),
         });
       }
       return new Response(JSON.stringify({ error: "no live session ses_missing" }), {
@@ -10255,9 +9971,7 @@ describe("envoy OMP extension", () => {
       expect(left).toContain(base);
       natsState.controls
         .get("notifications.agent.ses_two_claims")
-        ?.push(peer("after-role-move"), "_INBOX.after-role-move", {
-          [RelayHeader.storedAt]: new Date(Date.now() + 60_000).toISOString(),
-        });
+        ?.push(peer("after-role-move"), "_INBOX.after-role-move", Date.now() + 60_000);
       const registered = registrations.length;
       await until("a heartbeat's registration after the role's end", async () => {
         for (const beat of [...heartbeats, ...plainIntervals()]) beat();
@@ -10917,11 +10631,11 @@ describe("envoy OMP extension", () => {
     const subscribe = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
     if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
     await subscribe.execute("", { topics: ["notifications.dispatch.record.ACME.>"] });
-    const relayed = natsState.controls.get("notifications.envoy.deliver.ses_controller");
-    if (relayed === undefined) throw new Error("the controller has no relay");
+    const relayed = natsState.mailbox("ses_controller");
     const canonical = "notifications.dispatch.record.ACME.ACME-7.plan.recorded";
     const push = (id: number, subject: string, seq: number) =>
       relayed.push(
+        subject,
         JSON.stringify({
           event_id: `evt-plan-${id}`,
           source: "dispatch",
@@ -10944,14 +10658,7 @@ describe("envoy OMP extension", () => {
           }),
           trace_id: `trace-plan-${id}`,
         }),
-        `_INBOX.plan.${seq}`,
-        {
-          [RelayHeader.subject]: subject,
-          [RelayHeader.streamSeq]: String(seq),
-          [RelayHeader.streamID]: TEST_STREAM_ID,
-          [RelayHeader.delivered]: "1",
-          [RelayHeader.storedAt]: new Date().toISOString(),
-        }
+        `_INBOX.plan.${seq}`
       );
     push(41, `private.ACME.${canonical}`, 1);
     push(41, canonical, 2);
@@ -10986,304 +10693,6 @@ describe("envoy OMP extension", () => {
 
     for (const topics of registrations) expect(topics).not.toContain(lane);
     expect(natsState.controls.get(lane)).toBeUndefined();
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("a session started while every round trip is rejected still registers over HTTP", async () => {
-    process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
-    const context = sessionContext("ses_outage");
-    let stop: (() => Promise<unknown>) | undefined;
-    try {
-      const paths: string[] = [];
-      globalThis.fetch = standInFetch(async (input, init) => {
-        paths.push(new URL(input.toString()).pathname);
-        return responseWithRegistration(input, init, []);
-      });
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?outage-still-registers"
-      );
-      const fixture = createPi();
-      await envoyExtension(fixture.pi);
-      stop = async () => fixture.handlers.get("session_shutdown")?.({}, context);
-
-      const reconnecting = Promise.reject(new Error("the connection is reconnecting"));
-      reconnecting.catch(() => undefined);
-      natsState.heldFlush = reconnecting as unknown as Promise<void>;
-
-      const started = fixture.handlers.get("session_start")?.({}, context);
-      started?.catch(() => undefined);
-      await until("the registration over HTTP", () => paths.includes("/v1/interests/subscribe"));
-
-      natsState.heldFlush = undefined;
-      await started;
-    } finally {
-      natsState.heldFlush = undefined;
-      await stop?.();
-      delete process.env.ENVOY_RESUBSCRIBE_DELAY_MS;
-    }
-  });
-
-  test("the confirmation a connection could not answer runs on in the background, and stops when it answers", async () => {
-    const delay = 10;
-    process.env.ENVOY_RESUBSCRIBE_DELAY_MS = String(delay);
-    let live = sessionContext("ses_background");
-    let stop: (() => Promise<unknown>) | undefined;
-    const oneSleep = async (): Promise<void> => {
-      jest.advanceTimersByTime(delay);
-      await settle();
-    };
-    try {
-      globalThis.fetch = standInFetch(async (input, init) =>
-        responseWithRegistration(input, init, [])
-      );
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?background-confirm"
-      );
-      const fixture = createPi();
-      await envoyExtension(fixture.pi);
-      stop = async () => fixture.handlers.get("session_shutdown")?.({}, live);
-
-      const reconnecting = Promise.reject(new Error("the connection is reconnecting"));
-      reconnecting.catch(() => undefined);
-      natsState.heldFlush = reconnecting as unknown as Promise<void>;
-      jest.useFakeTimers();
-      await fixture.handlers.get("session_start")?.({}, live);
-
-      for (let sleep = 1; sleep <= 3; sleep += 1) {
-        const asked = natsState.flushes.length;
-        await oneSleep();
-        expect(natsState.flushes.length).toBe(asked + 1);
-      }
-
-      natsState.heldFlush = undefined;
-      const unanswered = natsState.flushes.length;
-      await oneSleep();
-      expect(natsState.flushes.length).toBe(unanswered + 1);
-      for (let sleep = 1; sleep <= 3; sleep += 1) await oneSleep();
-      expect(natsState.flushes.length).toBe(unanswered + 1);
-
-      natsState.flushes.length = 0;
-      live = sessionContext("ses_background_b");
-      await fixture.handlers.get("session_switch")?.({}, live);
-      expect(natsState.controls.get(deliverSubject("ses_background_b"))?.active()).toBe(true);
-      expect(natsState.flushes.length).toBeGreaterThan(0);
-    } finally {
-      natsState.heldFlush = undefined;
-      jest.useRealTimers();
-      await stop?.();
-      delete process.env.ENVOY_RESUBSCRIBE_DELAY_MS;
-    }
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("a pass that opens many subjects over a connection that answers none waits one bound", async () => {
-    process.env.ENVOY_SUBSCRIBE_FLUSH_TIMEOUT_MS = "50";
-    process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "60000";
-    let stop: (() => Promise<unknown>) | undefined;
-    try {
-      const recovered = [1, 2, 3, 4, 5, 6].map(
-        (n) => `notifications.github.acme.widgets.issue.${n}`
-      );
-      const paths: string[] = [];
-      globalThis.fetch = standInFetch(async (input, init) => {
-        const url = new URL(input.toString());
-        paths.push(url.pathname);
-        if (url.pathname === "/v1/interests/ses_many_subjects")
-          return response({
-            session_id: "ses_many_subjects",
-            machine_id: "test",
-            dir: "/tmp",
-            topics: recovered,
-          });
-        return responseWithRegistration(input, init, {});
-      });
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?one-bound-per-pass"
-      );
-      const fixture = createPi();
-      await envoyExtension(fixture.pi);
-
-      natsState.heldFlush = new Promise<void>(() => undefined);
-      const base = sessionContext("ses_many_subjects");
-      const resumed = {
-        ...base,
-        sessionManager: { ...base.sessionManager, getBranch: () => [{}] },
-      };
-      stop = async () => fixture.handlers.get("session_shutdown")?.({}, resumed);
-      const started = fixture.handlers.get("session_start")?.({}, resumed);
-      started?.catch(() => undefined);
-      await until("the registration over HTTP", () => paths.includes("/v1/interests/subscribe"));
-
-      expect(natsState.flushes.length).toBe(1);
-      expect(natsState.controls.get(recovered[5] ?? "")?.active()).toBe(true);
-
-      natsState.heldFlush = undefined;
-      await started;
-    } finally {
-      natsState.heldFlush = undefined;
-      await stop?.();
-      delete process.env.ENVOY_SUBSCRIBE_FLUSH_TIMEOUT_MS;
-      delete process.env.ENVOY_RESUBSCRIBE_DELAY_MS;
-    }
-  });
-
-  test("an open after a reconnect takes a round trip of its own again", async () => {
-    process.env.ENVOY_SUBSCRIBE_FLUSH_TIMEOUT_MS = "50";
-    process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "60000";
-    let live = sessionContext("ses_reconnect_mark");
-    let stop: (() => Promise<unknown>) | undefined;
-    try {
-      globalThis.fetch = standInFetch(async (input, init) =>
-        responseWithRegistration(input, init, [])
-      );
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?reconnect-clears-mark"
-      );
-      const fixture = createPi();
-      await envoyExtension(fixture.pi);
-
-      natsState.heldFlush = new Promise<void>(() => undefined);
-      stop = async () => fixture.handlers.get("session_shutdown")?.({}, live);
-      await fixture.handlers.get("session_start")?.({}, live);
-
-      natsState.flushes.length = 0;
-      live = sessionContext("ses_reconnect_mark_b");
-      await fixture.handlers.get("session_switch")?.({}, live);
-      expect(natsState.controls.get(deliverSubject("ses_reconnect_mark_b"))?.active()).toBe(true);
-      expect(natsState.flushes.length).toBe(0);
-
-      natsState.heldFlush = undefined;
-      pushNatsStatus("reconnect");
-      await settle();
-      natsState.flushes.length = 0;
-      live = sessionContext("ses_reconnect_mark_c");
-      await fixture.handlers.get("session_switch")?.({}, live);
-      expect(natsState.controls.get(deliverSubject("ses_reconnect_mark_c"))?.active()).toBe(true);
-      expect(natsState.flushes.length).toBeGreaterThan(0);
-    } finally {
-      natsState.heldFlush = undefined;
-      await stop?.();
-      delete process.env.ENVOY_SUBSCRIBE_FLUSH_TIMEOUT_MS;
-      delete process.env.ENVOY_RESUBSCRIBE_DELAY_MS;
-    }
-  });
-
-  test("the background confirmation's answer puts the next open back on a round trip", async () => {
-    process.env.ENVOY_SUBSCRIBE_FLUSH_TIMEOUT_MS = "50";
-    process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "500";
-    let live = sessionContext("ses_background_mark");
-    let stop: (() => Promise<unknown>) | undefined;
-    try {
-      globalThis.fetch = standInFetch(async (input, init) =>
-        responseWithRegistration(input, init, [])
-      );
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?background-clears-mark"
-      );
-      const fixture = createPi();
-      await envoyExtension(fixture.pi);
-      stop = async () => fixture.handlers.get("session_shutdown")?.({}, live);
-
-      natsState.heldFlush = new Promise<void>(() => undefined);
-      jest.useFakeTimers();
-      let startReturned = false;
-      const started = Promise.resolve(fixture.handlers.get("session_start")?.({}, live)).finally(
-        () => {
-          startReturned = true;
-        }
-      );
-      await turnsUntil("the start to return", () => startReturned, {
-        turn: async () => {
-          await settle();
-          jest.advanceTimersByTime(10);
-        },
-      });
-      await started;
-
-      natsState.flushes.length = 0;
-      live = sessionContext("ses_background_mark_b");
-      await fixture.handlers.get("session_switch")?.({}, live);
-      expect(natsState.flushes.length).toBe(0);
-
-      natsState.heldFlush = undefined;
-      jest.advanceTimersByTime(500);
-      await settle();
-      expect(natsState.flushes.length).toBeGreaterThan(0);
-      natsState.flushes.length = 0;
-      live = sessionContext("ses_background_mark_c");
-      await fixture.handlers.get("session_switch")?.({}, live);
-      expect(natsState.controls.get(deliverSubject("ses_background_mark_c"))?.active()).toBe(true);
-      expect(natsState.flushes.length).toBeGreaterThan(0);
-    } finally {
-      natsState.heldFlush = undefined;
-      jest.useRealTimers();
-      await stop?.();
-      delete process.env.ENVOY_SUBSCRIBE_FLUSH_TIMEOUT_MS;
-      delete process.env.ENVOY_RESUBSCRIBE_DELAY_MS;
-    }
-  });
-
-  test("a session's shutdown stops the background confirmation", async () => {
-    const delayMs = 50;
-    process.env.ENVOY_SUBSCRIBE_FLUSH_TIMEOUT_MS = "50";
-    process.env.ENVOY_RESUBSCRIBE_DELAY_MS = String(delayMs);
-    const context = sessionContext("ses_shutdown_stops_asking");
-    let stop: (() => Promise<unknown>) | undefined;
-    try {
-      globalThis.fetch = standInFetch(async (input, init) =>
-        responseWithRegistration(input, init, [])
-      );
-      const { default: envoyExtension }: EnvoyModule = await import(
-        "./envoy.ts?shutdown-stops-asking"
-      );
-      const fixture = createPi();
-      await envoyExtension(fixture.pi);
-      stop = async () => fixture.handlers.get("session_shutdown")?.({}, context);
-
-      natsState.heldFlush = new Promise<void>(() => undefined);
-      jest.useFakeTimers();
-      let startReturned = false;
-      const started = Promise.resolve(fixture.handlers.get("session_start")?.({}, context)).finally(
-        () => {
-          startReturned = true;
-        }
-      );
-      const tenMs = async () => {
-        await settle();
-        jest.advanceTimersByTime(10);
-      };
-      await turnsUntil("the start to return", () => startReturned, { turn: tenMs });
-      await started;
-
-      natsState.flushes.length = 0;
-      await turnsUntil("the background confirmation's ask", () => natsState.flushes.length > 0, {
-        turn: tenMs,
-      });
-
-      natsState.heldFlush = undefined;
-      let stopped = false;
-      const stopping = stop().finally(() => {
-        stopped = true;
-      });
-      await turnsUntil("the session's shutdown to return", () => stopped, {
-        turn: tenMs,
-      });
-      await stopping;
-      stop = undefined;
-
-      natsState.flushes.length = 0;
-      for (let delay = 0; delay < 10; delay += 1) {
-        jest.advanceTimersByTime(delayMs);
-        await settle();
-      }
-      expect(natsState.flushes).toEqual([]);
-    } finally {
-      natsState.heldFlush = undefined;
-      jest.useRealTimers();
-      await stop?.();
-      delete process.env.ENVOY_SUBSCRIBE_FLUSH_TIMEOUT_MS;
-      delete process.env.ENVOY_RESUBSCRIBE_DELAY_MS;
-    }
   });
 
   const gatedRoleFixture = async (
@@ -14533,7 +13942,7 @@ describe("envoy OMP extension", () => {
       );
       expect(
         natsState.published.map((published) => new TextDecoder().decode(published.data))
-      ).toContain("received");
+      ).toContain("done");
     });
   }
 
@@ -14710,7 +14119,7 @@ describe("envoy OMP extension", () => {
       const answered = natsState.published
         .filter((published) => published.subject === inbox)
         .map((published) => new TextDecoder().decode(published.data));
-      expect(answered).toContain(moves ? "nak" : "received");
+      expect(answered).toContain(moves ? "nak" : "done");
     });
   }
 
@@ -15071,7 +14480,6 @@ describe("envoy OMP extension", () => {
           machine_id: "test",
           dir: "/tmp",
           topics: body.topics,
-          delivery: consumerDelivery(body.session_id, { streamID: TEST_STREAM_ID }),
         });
       }
       return responseWithRegistration(input, init, {});
@@ -15815,406 +15223,6 @@ describe("envoy OMP extension", () => {
     ]);
   });
 
-  test("registers a topic no compiled stream subject captures, however it was followed, and shows the listener's warning only for a topic the caller named", async () => {
-    const session = "ses_uncaptured";
-    const uncaptured = new Set([
-      "notifications.team",
-      "notifications.lxspec.probe",
-      "notifications.y.z",
-    ]);
-    const registrations: string[][] = [];
-    globalThis.fetch = standInFetch(async (input, init) => {
-      const url = new URL(input.toString());
-      if (url.pathname === "/v1/interests/subscribe") {
-        const body = JSON.parse(init?.body?.toString() ?? "{}") as {
-          readonly dir: string;
-          readonly topics: readonly string[];
-        };
-        registrations.push([...body.topics]);
-        return response({
-          session_id: session,
-          machine_id: "test",
-          dir: body.dir,
-          topics: body.topics,
-          warnings: body.topics
-            .filter((topic) => uncaptured.has(topic))
-            .map((topic) => uncapturedTopicWarning(topic, session)),
-          delivery: consumerDelivery(session, { streamID: TEST_STREAM_ID }),
-        });
-      }
-      if (url.pathname === `/v1/interests/${session}`) {
-        return response({
-          session_id: session,
-          machine_id: "test",
-          dir: "/tmp",
-          topics: ["notifications.team", "notifications.team.deploys"],
-        });
-      }
-      return responseWithRegistration(input, init, {});
-    });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?uncaptured-subscribe"
-    );
-    const fixture = createPi();
-    await envoyExtension(fixture.pi);
-    const base = sessionContext(session);
-    const context = {
-      ...base,
-      sessionManager: { ...base.sessionManager, getBranch: () => [{}] },
-    };
-    await fixture.handlers.get("session_start")?.({}, context);
-    const subscribeTool = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
-    if (subscribeTool === undefined) throw new Error("envoy_subscribe was not registered");
-
-    const wildcard = await subscribeTool.execute("", { topics: ["notifications.y.z.>"] });
-
-    expect(wildcard.isError).toBeFalsy();
-    expect(wildcard.details).toMatchObject({ added: ["notifications.y.z", "notifications.y.z.>"] });
-    expect(wildcard.details).toMatchObject({ warnings: [] });
-    expect(wildcard.content[0]?.text).not.toContain("Warnings:");
-    expect(registrations.at(-1)).toEqual(
-      expect.arrayContaining(["notifications.team", "notifications.y.z", "notifications.y.z.>"])
-    );
-
-    const subscribed = await subscribeTool.execute("", {
-      topics: ["notifications.x.y", "notifications.lxspec.probe"],
-    });
-
-    expect(subscribed.isError).toBeFalsy();
-    expect(subscribed.details).toMatchObject({
-      added: ["notifications.x.y", "notifications.lxspec.probe"],
-      warnings: [uncapturedTopicWarning("notifications.lxspec.probe", session)],
-    });
-    expect(subscribed.content[0]?.text).toEndWith(
-      `\nWarnings: ${uncapturedTopicWarning("notifications.lxspec.probe", session)}`
-    );
-    const followed = await followedTopics(fixture.tools, context);
-    expect(followed).toEqual(
-      expect.arrayContaining([
-        "notifications.team",
-        "notifications.x.y",
-        "notifications.lxspec.probe",
-      ])
-    );
-    expect(registrations.length).toBeGreaterThan(0);
-    for (const topics of registrations) expect(topics).toContain("notifications.team");
-    expect(registrations.at(-1)).toEqual(
-      expect.arrayContaining([
-        "notifications.team",
-        "notifications.team.deploys",
-        "notifications.x.y",
-        "notifications.lxspec.probe",
-      ])
-    );
-  });
-
-  test("shows the listener's warning again for an uncaptured topic the caller names again", async () => {
-    const session = "ses_uncaptured_again";
-    const topic = "notifications.lxspec.probe";
-    const warning = uncapturedTopicWarning(topic, session);
-    const registrations: string[][] = [];
-    globalThis.fetch = async (input, init) => {
-      if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") {
-        return responseWithRegistration(input, init, []);
-      }
-      const body = JSON.parse(init?.body?.toString() ?? "{}") as {
-        readonly dir: string;
-        readonly topics: readonly string[];
-      };
-      registrations.push([...body.topics]);
-      return response({
-        session_id: session,
-        machine_id: "test",
-        dir: body.dir,
-        topics: body.topics,
-        warnings: body.topics.includes(topic) ? [warning] : [],
-        delivery: consumerDelivery(session, { streamID: TEST_STREAM_ID }),
-      });
-    };
-    const { default: envoyExtension } = await import("./envoy.ts?uncaptured-subscribe-again");
-    const fixture = createPi();
-    await envoyExtension(fixture.pi);
-    await fixture.handlers.get("session_start")?.({}, sessionContext(session));
-    const subscribeTool = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
-    if (subscribeTool === undefined) throw new Error("envoy_subscribe was not registered");
-
-    const first = await subscribeTool.execute("", { topics: [topic] });
-    expect(first.details).toMatchObject({ added: [topic], warnings: [warning] });
-    const registered = registrations.length;
-
-    const again = await subscribeTool.execute("", { topics: [topic] });
-
-    expect(again.isError).toBeFalsy();
-    expect(again.details).toEqual({
-      added: [],
-      already: [topic],
-      refused: [],
-      warnings: [warning],
-    });
-    expect(again.content[0]?.text).toBe(
-      `Subscribed: (none new)\nAlready subscribed: ${topic}\nWarnings: ${warning}`
-    );
-    expect(registrations).toHaveLength(registered + 1);
-    expect(registrations.at(-1)).toContain(topic);
-  });
-
-  test("a topic the edge refuses for the session's projects is dropped, named, and never registered again", async () => {
-    const refusedRoot = "notifications.github.acme.priv";
-    const registrations: string[][] = [];
-    globalThis.fetch = standInFetch(async (input, init) => {
-      const url = new URL(input.toString());
-      const body = JSON.parse(String(init?.body ?? "{}"));
-      if (url.pathname === "/v1/interests/subscribe") {
-        const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
-        registrations.push(topics);
-        const refused = topics.filter((topic) => topic.startsWith(refusedRoot));
-        if (refused.length > 0) return Response.json(projectRefusal(refused), { status: 403 });
-      }
-      return responseWithRegistration(input, init, {});
-    });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?edge-refused-topic");
-    const fixture = createPi();
-    const intervals: (() => void)[] = [];
-    const context: SessionContext = {
-      ...sessionContext("ses_edge_refused"),
-      setInterval: (callback) => intervals.push(callback),
-    };
-    await envoyExtension(fixture.pi);
-    await fixture.handlers.get("session_start")?.({}, context);
-    const subscribeTool = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
-    if (subscribeTool === undefined) throw new Error("envoy_subscribe was not registered");
-
-    const subscribed = await subscribeTool.execute("", {
-      topics: [`${refusedRoot}.>`, "notifications.dispatch.issue.PRIV-1.>"],
-    });
-
-    expect(subscribed.isError).toBeFalsy();
-    expect(subscribed.details).toMatchObject({
-      added: ["notifications.dispatch.issue.PRIV-1", "notifications.dispatch.issue.PRIV-1.>"],
-      refused: refusedForProjects(refusedRoot),
-    });
-    expect(subscribed.content[0]?.text).toContain(
-      `Refused by the listener for this session's projects: ${refusedRoot} (repository_not_in_project), ${refusedRoot}.> (repository_not_in_project)`
-    );
-    expect(await followedTopics(fixture.tools, context)).not.toContain(`${refusedRoot}.>`);
-    const refusedAt = registrations.findIndex((topics) =>
-      topics.some((topic) => topic.startsWith(refusedRoot))
-    );
-    expect(refusedAt).toBeGreaterThanOrEqual(0);
-    plainIntervals()[0]?.();
-    await until(
-      "the registrations after the refusal, the heartbeat's among them",
-      () => registrations.length >= refusedAt + 3
-    );
-    const carriedAgain = registrations
-      .slice(refusedAt + 1)
-      .filter((topics) => topics.some((topic) => topic.startsWith(refusedRoot)));
-    if (carriedAgain.length > 0) {
-      throw new Error(
-        `a registration carried a refused topic again: ${JSON.stringify(carriedAgain)}`
-      );
-    }
-    expect(registrations.length).toBeGreaterThanOrEqual(refusedAt + 3);
-    expect(registrations.at(-1)).toEqual(
-      expect.arrayContaining(["notifications.dispatch.issue.PRIV-1.>"])
-    );
-  });
-
-  test("a topic the edge refuses at a heartbeat is told to the session once, naming it and the reason", async () => {
-    const refusedRoot = "notifications.github.acme.priv";
-    let refusing = false;
-    const registrations: string[][] = [];
-    globalThis.fetch = standInFetch(async (input, init) => {
-      const url = new URL(input.toString());
-      const body = JSON.parse(String(init?.body ?? "{}"));
-      if (url.pathname === "/v1/interests/subscribe") {
-        const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
-        registrations.push(topics);
-        const refused = topics.filter((topic) => topic.startsWith(refusedRoot));
-        if (refusing && refused.length > 0) {
-          return Response.json(projectRefusal(refused), { status: 403 });
-        }
-      }
-      return responseWithRegistration(input, init, {});
-    });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?edge-refused-at-heartbeat"
-    );
-    const fixture = createPi();
-    const intervals: (() => void)[] = [];
-    const context: SessionContext = {
-      ...sessionContext("ses_edge_refused_later"),
-      setInterval: (callback) => intervals.push(callback),
-    };
-    await envoyExtension(fixture.pi);
-    await fixture.handlers.get("session_start")?.({}, context);
-    const told = () =>
-      fixture.entries
-        .map((entry) => ("data" in entry ? entry.data : undefined))
-        .map((data) =>
-          typeof data === "object" &&
-          data !== null &&
-          "content" in data &&
-          typeof data.content === "string"
-            ? data.content
-            : ""
-        )
-        .filter((content) => content.includes(refusedRoot));
-    const subscribeTool = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
-    if (subscribeTool === undefined) throw new Error("envoy_subscribe was not registered");
-    try {
-      const subscribed = await subscribeTool.execute("", {
-        topics: [`${refusedRoot}.>`, "notifications.dispatch.issue.PRIV-1.>"],
-      });
-      expect(subscribed.details).toMatchObject({ refused: [] });
-      expect(told()).toEqual([]);
-
-      refusing = true;
-      const refusedAt = registrations.length;
-      plainIntervals()[0]?.();
-      await until(
-        "the heartbeat's refused registration and the one after it",
-        () => registrations.length >= refusedAt + 2
-      );
-      plainIntervals()[0]?.();
-      await until("the next heartbeat's registration", () => registrations.length >= refusedAt + 3);
-      await settle();
-
-      expect(told()).toHaveLength(1);
-      expect(told()[0]).toContain(`${refusedRoot}, ${refusedRoot}.>`);
-      expect(told()[0]).toContain("repository_not_in_project");
-      expect(await followedTopics(fixture.tools, context)).not.toContain(`${refusedRoot}.>`);
-    } finally {
-      await fixture.handlers.get("session_shutdown")?.({}, context);
-    }
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("two registrations asked for while the edge refuses a topic tell the session once, and the tool still names it", async () => {
-    const refusedRoot = "notifications.github.acme.priv";
-    const held: (() => void)[] = [];
-    let sends = 0;
-    let refusedSends = 0;
-    globalThis.fetch = standInFetch(async (input, init) => {
-      const url = new URL(input.toString());
-      const body = JSON.parse(String(init?.body ?? "{}"));
-      if (url.pathname === "/v1/interests/subscribe") {
-        sends += 1;
-        const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
-        const refused = topics.filter((topic) => topic.startsWith(refusedRoot));
-        if (refused.length > 0) {
-          refusedSends += 1;
-          const { promise, resolve } = Promise.withResolvers<void>();
-          held.push(resolve);
-          await promise;
-          return Response.json(projectRefusal(refused), { status: 403 });
-        }
-      }
-      return responseWithRegistration(input, init, {});
-    });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?edge-refused-twice-at-once"
-    );
-    const fixture = createPi();
-    const intervals: (() => void)[] = [];
-    const context: SessionContext = {
-      ...sessionContext("ses_edge_refused_twice"),
-      setInterval: (callback) => intervals.push(callback),
-    };
-    await envoyExtension(fixture.pi);
-    await fixture.handlers.get("session_start")?.({}, context);
-    const told = () =>
-      fixture.entries
-        .map((entry) => ("data" in entry ? entry.data : undefined))
-        .map((data) =>
-          typeof data === "object" &&
-          data !== null &&
-          "content" in data &&
-          typeof data.content === "string"
-            ? data.content
-            : ""
-        )
-        .filter((content) => content.includes(refusedRoot));
-    const subscribeTool = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
-    if (subscribeTool === undefined) throw new Error("envoy_subscribe was not registered");
-    try {
-      const subscribing = subscribeTool.execute("", {
-        topics: [`${refusedRoot}.>`, "notifications.dispatch.issue.PRIV-1.>"],
-      });
-      await until("the tool's registration in flight", () => held.length === 1);
-      const sentBefore = sends;
-      plainIntervals()[0]?.();
-      for (const release of held.splice(0)) release();
-      const subscribed = await subscribing;
-      await until(
-        "the tool's resend and the heartbeat's registration",
-        () => sends >= sentBefore + 2
-      );
-      await settle();
-
-      expect(refusedSends).toBe(1);
-      expect(told()).toHaveLength(1);
-      expect(subscribed.details).toMatchObject({
-        added: ["notifications.dispatch.issue.PRIV-1", "notifications.dispatch.issue.PRIV-1.>"],
-        refused: refusedForProjects(refusedRoot),
-      });
-    } finally {
-      await fixture.handlers.get("session_shutdown")?.({}, context);
-    }
-  });
-
-  test("a tool subscription queued behind a heartbeat pass names the topic the pass's registration was refused", async () => {
-    const refusedRoot = "notifications.github.acme.priv";
-    let holding = false;
-    let release: (() => void) | undefined;
-    globalThis.fetch = standInFetch(async (input, init) => {
-      const url = new URL(input.toString());
-      const body = JSON.parse(String(init?.body ?? "{}"));
-      if (url.pathname === "/v1/interests/subscribe") {
-        if (holding) {
-          holding = false;
-          const { promise, resolve } = Promise.withResolvers<void>();
-          release = resolve;
-          await promise;
-        }
-        const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
-        const refused = topics.filter((topic) => topic.startsWith(refusedRoot));
-        if (refused.length > 0) return Response.json(projectRefusal(refused), { status: 403 });
-      }
-      return responseWithRegistration(input, init, {});
-    });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?edge-refused-behind-pass"
-    );
-    const fixture = createPi();
-    const intervals: (() => void)[] = [];
-    const context: SessionContext = {
-      ...sessionContext("ses_edge_refused_behind_pass"),
-      setInterval: (callback) => intervals.push(callback),
-    };
-    await envoyExtension(fixture.pi);
-    await fixture.handlers.get("session_start")?.({}, context);
-    const subscribeTool = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
-    if (subscribeTool === undefined) throw new Error("envoy_subscribe was not registered");
-    try {
-      holding = true;
-      const first = subscribeTool.execute("", {
-        topics: ["notifications.dispatch.issue.PRIV-2.>"],
-      });
-      await until("the first registration held", () => release !== undefined);
-      plainIntervals()[0]?.();
-      await settle();
-      const subscribing = subscribeTool.execute("", { topics: [`${refusedRoot}.>`] });
-      await settle();
-      release?.();
-      await first;
-      const subscribed = await subscribing;
-      expect(subscribed.details).toMatchObject({ refused: refusedForProjects(refusedRoot) });
-    } finally {
-      await fixture.handlers.get("session_shutdown")?.({}, context);
-    }
-  });
-
   // If this test fails because it is brittle, delete it.
   test("a topic unsubscribed while the tool's registration is in flight is reported subscribed, not refused", async () => {
     const kept = "notifications.dispatch.issue.PRIV-1";
@@ -16941,31 +15949,6 @@ describe("envoy OMP extension", () => {
     });
   });
 
-  test("an agent stream control subject whose connection closes under its round trip is closed, not left for no pass to reopen", async () => {
-    globalThis.fetch = standInFetch(async (input, init) =>
-      responseWithRegistration(input, init, {})
-    );
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?control-flush-fails");
-    const fixture = createPi();
-    const control = "agentstream.ses_control_flush.control";
-
-    await envoyExtension(fixture.pi);
-    const context = sessionContext("ses_control_flush");
-    natsState.failFlushClosesConnection = true;
-    natsState.failFlushOnSubject = control;
-    await fixture.handlers.get("session_start")?.({}, context);
-    try {
-      expect(natsState.controls.get("notifications.agent.ses_control_flush")?.active()).toBe(true);
-      expect(natsState.controls.get(control)?.active() ?? false).toBe(false);
-
-      natsState.failFlushClosesConnection = false;
-      await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
-      expect(natsState.controls.get(control)?.active()).toBe(true);
-    } finally {
-      await fixture.handlers.get("session_shutdown")?.({}, context);
-    }
-  });
-
   test("a dial abandoned mid-flight is closed, and the connection a newer pass made stands", async () => {
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 200 }, async () => {
       globalThis.fetch = standInFetch(async (input, init) =>
@@ -17426,10 +16409,8 @@ describe("envoy OMP extension", () => {
       "_INBOX.btw"
     );
     await settled("the BTW's ephemeral turn to start", asking.promise);
-    const relay = natsState.controls.get(deliverSubject("ses_target"));
-    if (relay === undefined) throw new Error("relay subject was not subscribed");
-    relay.push("", unrelatedInbox, { [RelayHeader.probe]: "1" });
-    const unrelated = await settled("the unrelated relay probe's answer", unrelatedReply.promise);
+    agent.push(peer("unrelated"), unrelatedInbox);
+    const unrelated = await settled("the word on an unrelated message", unrelatedReply.promise);
     expect(unrelated).toBe("done");
     expect(calls).toEqual(["publish _INBOX.btw received", "runEphemeralTurn"]);
     expect(replies).toEqual([]);
@@ -17466,7 +16447,6 @@ describe("envoy OMP extension", () => {
           machine_id: "test",
           dir: "/tmp",
           topics: ["notifications.agent.ses_delivery"],
-          delivery: consumerDelivery("ses_delivery", { streamID: TEST_STREAM_ID }),
         });
       }
       if (path === "/api/v1/comments/33333333-3333-4333-8333-333333333333/reply") {
@@ -17530,7 +16510,6 @@ describe("envoy OMP extension", () => {
               machine_id: "test",
               dir: "/tmp",
               topics: ["notifications.agent.ses_delivery"],
-              delivery: consumerDelivery("ses_delivery", { streamID: TEST_STREAM_ID }),
             });
           }
           if (path === REPLY) {
@@ -17627,7 +16606,6 @@ describe("envoy OMP extension", () => {
           machine_id: "test",
           dir: "/work",
           topics: ["notifications.agent.ses_delivery"],
-          delivery: consumerDelivery("ses_delivery", { streamID: TEST_STREAM_ID }),
         });
       }
       if (path.endsWith("/reply")) {
@@ -17844,7 +16822,7 @@ describe("envoy OMP extension", () => {
       const { accepts, agent, delivered, fixture, posts, recordedWhenDelivered } =
         await bootDirectSession("direct-send");
 
-      agent.push(directDispatchEnvelope("steer", "direct-send"), "", DIRECT_SEND_RELAY_HEADERS);
+      agent.push(directDispatchEnvelope("steer", "direct-send"), "", DIRECT_SEND_STORED_AT);
       await delivered(1);
 
       expect(accepts).toEqual([
@@ -17902,7 +16880,7 @@ describe("envoy OMP extension", () => {
       agent.push(
         commentEnvelope("steer", "direct-post-take", { body: "a forger's text" }),
         "",
-        DIRECT_SEND_RELAY_HEADERS
+        DIRECT_SEND_STORED_AT
       );
       await delivered(1);
 
@@ -18161,7 +17139,7 @@ describe("envoy OMP extension", () => {
         expect(fixture.userMessages).toEqual([]);
         expect(fixture.deliveries).toEqual([]);
         expect(inputs).toEqual([]);
-        expect(answers(`${slug}-claim`)).toEqual(["received", "done"]);
+        expect(answers(`${slug}-claim`)).toEqual(["done"]);
 
         agent.push(envelope, `${slug}-replay`);
         await until(
@@ -19257,7 +18235,7 @@ describe("envoy OMP extension", () => {
         agent.push(
           directDispatchEnvelope("steer", "typed-input-picture-reply-session", { body }),
           "",
-          DIRECT_SEND_RELAY_HEADERS
+          DIRECT_SEND_STORED_AT
         );
         await requested.promise;
         await fixture.handlers.get("session_switch")?.(
@@ -19311,11 +18289,7 @@ describe("envoy OMP extension", () => {
           );
           broker.watch();
 
-          agent.push(
-            directDispatchEnvelope("steer", slug, { body }),
-            "",
-            DIRECT_SEND_RELAY_HEADERS
-          );
+          agent.push(directDispatchEnvelope("steer", slug, { body }), "", DIRECT_SEND_STORED_AT);
           await settled("the slash command's accept POST", acceptRequested.promise);
           await fixture.handlers.get("session_switch")?.(
             { reason: "new" },
@@ -20109,12 +19083,11 @@ describe("envoy OMP extension", () => {
           .filter((frame) => frame.kind === "message");
 
       // If this test fails because it is brittle, delete it.
-      test("takes nothing and holds the frame when the host left at the acknowledgement", async () => {
+      test("takes nothing and holds the frame when the host left as the frame came", async () => {
         const other = otherSessionDirectory();
         const inbox = "_INBOX.shell-ack-gap";
         const refused = Promise.withResolvers<void>();
         let host = "ses_delivery";
-        let switched: Promise<void> | undefined;
         const { accepts, agent, fixture, posts, replies, sends, work } = await bootShellSession(
           "shell-command-switched-at-ack",
           {
@@ -20125,10 +19098,7 @@ describe("envoy OMP extension", () => {
         natsState.onPublish = (subject) => {
           if (subject !== inbox) return;
           const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
-          if (reply === "received") {
-            host = "ses_after_shell";
-            switched = moveHost(fixture, other);
-          } else if (reply === "nak") refused.resolve();
+          if (reply === "nak") refused.resolve();
         };
 
         agent.push(
@@ -20138,9 +19108,9 @@ describe("envoy OMP extension", () => {
           }),
           inbox
         );
+        host = "ses_after_shell";
+        await moveHost(fixture, other);
         await settled("the closed session to nak the frame", refused.promise);
-        expect(switched).toBeDefined();
-        await switched;
 
         expect(posts).toEqual([]);
         expect(accepts).toEqual([]);
@@ -20195,7 +19165,7 @@ describe("envoy OMP extension", () => {
               bodyTruncated: true,
             }),
             "",
-            DIRECT_SEND_RELAY_HEADERS
+            DIRECT_SEND_STORED_AT
           );
           await until("the delivery the moved host did not take to be reported", () =>
             warnings.some((warning) => warning.includes("the session it names is closed"))
@@ -20648,12 +19618,12 @@ describe("envoy OMP extension", () => {
         natsState.onPublish = (subject) => {
           if (subject !== inbox) return;
           const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
-          if (reply === "received") host = "ses_after_send";
-          else if (reply === "nak") refused.resolve();
+          if (reply === "nak") refused.resolve();
         };
         const frame = directDispatchEnvelope("steer", "typed-send-left-before-accept");
 
-        agent.push(frame, inbox, DIRECT_SEND_RELAY_HEADERS);
+        agent.push(frame, inbox, DIRECT_SEND_STORED_AT);
+        host = "ses_after_send";
         await settled("the closed session to nak the frame", refused.promise);
 
         expect(accepts).toEqual([]);
@@ -20671,7 +19641,7 @@ describe("envoy OMP extension", () => {
         );
         natsState.controls
           .get("notifications.agent.ses_delivery")
-          ?.push(frame, "", DIRECT_SEND_RELAY_HEADERS);
+          ?.push(frame, "", DIRECT_SEND_STORED_AT);
         await until("the person's line to reach the host", () => inputs.length === 1);
 
         expect(accepts.map((accept) => accept.body)).toEqual([
@@ -20837,7 +19807,7 @@ describe("envoy OMP extension", () => {
         agent.push(
           directDispatchEnvelope("steer", "typed-send-left-in-accept"),
           "",
-          DIRECT_SEND_RELAY_HEADERS
+          DIRECT_SEND_STORED_AT
         );
         await returned;
         await settled("the original session's reply", replied(1));
@@ -20872,7 +19842,7 @@ describe("envoy OMP extension", () => {
           agent.push(
             directDispatchEnvelope("steer", "typed-send-left-in-outage"),
             "",
-            DIRECT_SEND_RELAY_HEADERS
+            DIRECT_SEND_STORED_AT
           );
           expect(await outage.pass(clock, replies)).toEqual([
             { path: replyPath, body: { actor, attempt: 1, body: MOVED_ACCEPTED_SEND_REPLY } },
@@ -25506,7 +24476,6 @@ describe("envoy OMP extension", () => {
           machine_id: "test",
           dir: body.dir,
           topics: body.topics,
-          delivery: consumerDelivery(body.session_id, { streamID: TEST_STREAM_ID }),
         });
       }
       return response({});
@@ -25874,10 +24843,10 @@ describe("envoy OMP extension", () => {
         forParent = false,
         fields?: Partial<Envelope>
       ) => {
-        const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
-        if (relay === undefined) throw new Error("parent has no relay");
+        const relay = natsState.mailbox("ses_parent");
         const ack = `_INBOX.${label}.${seq}`;
         relay.push(
+          subject,
           JSON.stringify({
             event_id: label,
             source: "github",
@@ -25889,14 +24858,7 @@ describe("envoy OMP extension", () => {
             trace_id: `trace-${label}`,
             ...fields,
           }),
-          ack,
-          {
-            [RelayHeader.subject]: subject,
-            [RelayHeader.streamSeq]: String(seq),
-            [RelayHeader.streamID]: TEST_STREAM_ID,
-            [RelayHeader.delivered]: "1",
-            [RelayHeader.storedAt]: new Date().toISOString(),
-          }
+          ack
         );
         if (forParent) {
           const delivery = await until(`${label} handed to parent`, () =>
@@ -26008,12 +24970,12 @@ describe("envoy OMP extension", () => {
         [childRecord, 13],
         [publicForm(childRecord), 14],
       ] as const) {
-        expect(await publishRecord(subject, plan, seq)).toEqual(["received", "done"]);
+        expect(await publishRecord(subject, plan, seq)).toEqual(["done"]);
       }
       expect(recordCards(child)).toEqual([expect.stringContaining("dispatch-41")]);
 
       const quietPlan = { ...plan, id: 42, quiet: true };
-      expect(await publishRecord(childRecord, quietPlan, 15)).toEqual(["received", "done"]);
+      expect(await publishRecord(childRecord, quietPlan, 15)).toEqual(["done"]);
       const otherPlan = {
         ...plan,
         id: 43,
@@ -26021,7 +24983,7 @@ describe("envoy OMP extension", () => {
         project: "OTHER",
         payload: { ...plan.payload, issue: "OTHER-3" },
       };
-      expect(await publishRecord(parentRecord, otherPlan, 16, true)).toEqual(["received", "done"]);
+      expect(await publishRecord(parentRecord, otherPlan, 16, true)).toEqual(["done"]);
       expect(recordCards(child)).toEqual([expect.stringContaining("dispatch-41")]);
       expect(recordCards(host.parent)).toEqual([expect.stringContaining("dispatch-43")]);
 
@@ -26061,10 +25023,10 @@ describe("envoy OMP extension", () => {
         expect(result.isError).toBeFalsy();
       };
       const publish = async (subject: string, label: string, seq: number) => {
-        const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
-        if (relay === undefined) throw new Error("parent has no relay");
+        const relay = natsState.mailbox("ses_parent");
         const ack = `_INBOX.${label}.${seq}`;
         relay.push(
+          subject,
           JSON.stringify({
             event_id: label,
             source: "github",
@@ -26075,14 +25037,7 @@ describe("envoy OMP extension", () => {
             payload_summary: label,
             trace_id: `trace-${label}`,
           }),
-          ack,
-          {
-            [RelayHeader.subject]: subject,
-            [RelayHeader.streamSeq]: String(seq),
-            [RelayHeader.streamID]: TEST_STREAM_ID,
-            [RelayHeader.delivered]: "1",
-            [RelayHeader.storedAt]: new Date().toISOString(),
-          }
+          ack
         );
         const delivery = await until(`${label} handed to parent`, () =>
           host.parent.deliveries.find(({ content }) => content.includes(label))
@@ -26188,7 +25143,7 @@ describe("envoy OMP extension", () => {
         })
       );
       await later.promise;
-      expect(replies()).toEqual(["received"]);
+      expect(replies()).toEqual([]);
       secondWrite.reject(new Error("second child did not write"));
       await until("the failed child-only frame acknowledged", () => replies().includes("done"));
       expect(replies()).not.toContain("nak");
@@ -26274,6 +25229,7 @@ describe("envoy OMP extension", () => {
         const relay = natsState.controls.get(topic);
         if (relay === undefined) throw new Error("the topic was not registered");
         relay.push(
+          topic,
           JSON.stringify({
             event_id: "evt-saving",
             source: "github",
@@ -26284,14 +25240,7 @@ describe("envoy OMP extension", () => {
             payload_summary: words,
             trace_id: "trace-saving",
           }),
-          inbox,
-          {
-            [RelayHeader.subject]: topic,
-            [RelayHeader.streamSeq]: String(copy),
-            [RelayHeader.streamID]: TEST_STREAM_ID,
-            [RelayHeader.delivered]: String(copy),
-            [RelayHeader.storedAt]: new Date().toISOString(),
-          }
+          inbox
         );
         return inbox;
       },
@@ -26494,9 +25443,7 @@ describe("envoy OMP extension", () => {
           release.resolve();
           natsState.controls
             .get("notifications.agent.ses_parent")
-            ?.push(peer("after-role-release"), "_INBOX.after-role-release", {
-              [RelayHeader.storedAt]: new Date(Date.now() + 60_000).toISOString(),
-            });
+            ?.push(peer("after-role-release"), "_INBOX.after-role-release", Date.now() + 60_000);
           await settle();
           for (const beat of [...host.heartbeats, ...plainIntervals()]) beat();
           await settle();
@@ -26750,11 +25697,11 @@ describe("envoy OMP extension", () => {
         const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
         const identity = await whoami?.execute("whoami", {}, undefined, undefined, child.context);
         expect(identity?.details.sessionID).toBe(alias);
-        const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
-        if (relay === undefined) throw new Error("no parent relay");
+        const relay = natsState.mailbox("ses_parent");
         const send = (seq: number) => {
           const inbox = `_INBOX.pending.${seq}`;
           relay.push(
+            topic,
             JSON.stringify({
               event_id: "evt-pending",
               source: "agent",
@@ -26763,14 +25710,7 @@ describe("envoy OMP extension", () => {
               payload: "a direct reply still being written",
               issued_at: 1,
             }),
-            inbox,
-            {
-              [RelayHeader.subject]: topic,
-              [RelayHeader.streamSeq]: String(seq),
-              [RelayHeader.streamID]: TEST_STREAM_ID,
-              [RelayHeader.delivered]: "1",
-              [RelayHeader.storedAt]: new Date().toISOString(),
-            }
+            inbox
           );
           return inbox;
         };
@@ -26919,9 +25859,9 @@ describe("envoy OMP extension", () => {
       };
       const settledAs = (label: string, delivered: string) => {
         const inbox = `_INBOX.parked-copy.${label}`;
-        const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
-        if (relay === undefined) throw new Error("no parent relay");
+        const relay = natsState.mailbox("ses_parent");
         relay.push(
+          topic,
           JSON.stringify({
             event_id: "evt-parked-reply",
             source: "agent",
@@ -26930,14 +25870,7 @@ describe("envoy OMP extension", () => {
             payload: "the reply the subagent waited for",
             issued_at: 1,
           }),
-          inbox,
-          {
-            [RelayHeader.subject]: topic,
-            [RelayHeader.streamSeq]: "11",
-            [RelayHeader.streamID]: TEST_STREAM_ID,
-            [RelayHeader.delivered]: delivered,
-            [RelayHeader.storedAt]: new Date().toISOString(),
-          }
+          inbox
         );
         return until(`${inbox} settles`, () =>
           natsState.published
@@ -27732,7 +26665,6 @@ describe("envoy OMP extension", () => {
           machine_id: "test",
           dir: body.dir,
           topics: [...registryTopics],
-          delivery: consumerDelivery(body.session_id, { streamID: TEST_STREAM_ID }),
         });
       }
       if (url.pathname === "/v1/interests/unsubscribe") {
@@ -27822,7 +26754,6 @@ describe("envoy OMP extension", () => {
           machine_id: "test",
           dir: body.dir,
           topics: body.topics,
-          delivery: consumerDelivery(body.session_id, { streamID: TEST_STREAM_ID }),
         });
       }
       if (url.pathname === "/v1/interests/ses_list") {
@@ -28518,7 +27449,6 @@ describe("envoy OMP extension", () => {
             machine_id: "test",
             dir: "/tmp/envoy-omp-test",
             topics: body?.topics ?? [],
-            delivery: consumerDelivery("ses_awaiting_retry", { streamID: TEST_STREAM_ID }),
           });
         }
         return response({});
@@ -28548,49 +27478,6 @@ describe("envoy OMP extension", () => {
     } finally {
       globalThis.setTimeout = originalSetTimeout;
     }
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("a deliberately closed relay subject still recovers from a genuine death once it is back", async () => {
-    process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
-    globalThis.fetch = standInFetch(async (input, init) =>
-      responseWithRegistration(input, init, [])
-    );
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?marker-is-consumed");
-    const fixture = createPi();
-    const home = deliverSubject("ses_home");
-
-    await envoyExtension(fixture.pi);
-    await fixture.handlers.get("session_start")?.({}, sessionContext("ses_home"));
-    await fixture.handlers.get("session_switch")?.({}, sessionContext("ses_away"));
-    await settle();
-
-    await fixture.handlers.get("session_switch")?.({}, sessionContext("ses_home"));
-    const reopened = natsState.controls.get(home);
-    expect(reopened?.active()).toBe(true);
-
-    reopened?.end();
-    await until(
-      "the relay subject to be subscribed again after its genuine death",
-      () => natsState.controls.get(home) !== reopened
-    );
-
-    const recovered = natsState.controls.get(home);
-    expect(recovered).toBeDefined();
-    expect(recovered).not.toBe(reopened);
-
-    natsState.controls
-      .get("notifications.agent.ses_home")
-      ?.push(
-        forwardedRoleEnvelope(
-          "legion-controller",
-          "delivered after a genuine iterator death",
-          "genuine-death"
-        )
-      );
-    await until("the message sent on the recovered subscription", () =>
-      fixture.messages.some((m) => m.includes("delivered after a genuine iterator death"))
-    );
   });
 
   test("permits redelivery after a failed injection and warns with the envelope id", async () => {
@@ -28670,7 +27557,7 @@ describe("envoy OMP extension", () => {
         natsState.published
           .filter((published) => published.subject === "_INBOX.retried")
           .map((published) => new TextDecoder().decode(published.data))
-      ).toContain("received");
+      ).toContain("done");
     } finally {
       stopSink();
     }
@@ -28719,7 +27606,7 @@ describe("envoy OMP extension", () => {
       natsState.published
         .filter((published) => published.subject === "_INBOX.duplicate")
         .map((published) => new TextDecoder().decode(published.data))
-    ).toContain("received");
+    ).toContain("done");
   });
 
   test("injects one publish once when two followed subscriptions both carry it", async () => {
@@ -28780,39 +27667,6 @@ describe("envoy OMP extension", () => {
     expect(fixture.deliveries.length).toBe(1);
     expect(fixture.deliveries[0]?.content).toContain("aside me in");
     expect(fixture.deliveries[0]?.options).toEqual({ deliverAs: "aside", triggerTurn: true });
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("an ended subscription iterator resubscribes instead of going deaf", async () => {
-    process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
-    globalThis.fetch = standInFetch(async (input, init) =>
-      responseWithRegistration(input, init, [])
-    );
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?resubscribe");
-    const fixture = createPi();
-    const relay = deliverSubject("ses_deaf");
-
-    await envoyExtension(fixture.pi);
-    await fixture.handlers.get("session_start")?.({}, sessionContext("ses_deaf"));
-    const first = natsState.controls.get(relay);
-    expect(first).toBeDefined();
-
-    first?.end();
-    await until(
-      "the relay subject to be subscribed again after its iterator ended",
-      () => natsState.controls.get(relay) !== first
-    );
-
-    const second = natsState.controls.get(relay);
-    expect(second).toBeDefined();
-    expect(second).not.toBe(first);
-
-    natsState.controls
-      .get("notifications.agent.ses_deaf")
-      ?.push(forwardedRoleEnvelope("legion-controller", "post-recovery message", "recovery"));
-    await until("the message sent on the recovered subscription", () =>
-      fixture.messages.some((m) => m.includes("post-recovery message"))
-    );
   });
 
   test("a heartbeat tick during a registry outage logs instead of rejecting unhandled", async () => {
@@ -29059,86 +27913,6 @@ describe("envoy OMP extension", () => {
     } finally {
       stopSink();
     }
-  });
-
-  test("deregisters a live session before draining its NATS connection", async () => {
-    const requests: { readonly method: string; readonly path: string }[] = [];
-    let drainHadStartedAtDeregistration: boolean | undefined;
-    globalThis.fetch = standInFetch(async (input, init) => {
-      const url = new URL(input.toString());
-      requests.push({ method: init?.method ?? "GET", path: url.pathname });
-      if (url.pathname === "/v1/sessions/ses_shutdown") {
-        drainHadStartedAtDeregistration = natsState.drainStarted;
-      }
-      return responseWithRegistration(input, init, {
-        session_id: "ses_shutdown",
-        machine_id: "test",
-        dir: "/tmp",
-        topics: ["notifications.agent.ses_shutdown"],
-      });
-    });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?shutdown-deregister");
-    const fixture = createPi();
-
-    await envoyExtension(fixture.pi);
-    await fixture.handlers.get("session_start")?.({}, sessionContext("ses_shutdown"));
-    await fixture.handlers.get("session_shutdown")?.({}, sessionContext("ses_shutdown"));
-
-    expect(drainHadStartedAtDeregistration).toBe(false);
-    expect(requests).toEqual([
-      { method: "POST", path: "/v1/interests/subscribe" },
-      { method: "DELETE", path: "/v1/sessions/ses_shutdown" },
-    ]);
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("session_shutdown resolves within its budget when drain hangs on a dead connection", async () => {
-    globalThis.fetch = standInFetch(async (input, init) =>
-      responseWithRegistration(input, init, [])
-    );
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?shutdown-hang");
-    const fixture = createPi();
-
-    await envoyExtension(fixture.pi);
-    await fixture.handlers.get("session_start")?.({}, sessionContext("ses_shutdown"));
-
-    natsState.drainHangs = true;
-    const { tookMs } = await shutdownOnFakeClock(() =>
-      fixture.handlers.get("session_shutdown")?.({}, sessionContext("ses_shutdown"))
-    );
-
-    expect(tookMs).toBeGreaterThanOrEqual(SHUTDOWN_DEADLINE_MS);
-    expect(tookMs).toBeLessThan(HOST_SHUTDOWN_HANDLER_MS);
-  });
-
-  test("starts NATS drain while listener deregistration is still pending", async () => {
-    const deletion = Promise.withResolvers<Response>();
-    const deleteStarted = Promise.withResolvers<void>();
-    globalThis.fetch = standInFetch(async (input, init) => {
-      const path = new URL(input.toString()).pathname;
-      if (path === "/v1/interests/subscribe") return responseWithRegistration(input, init, []);
-      if (path === "/v1/sessions/ses_shutdown") {
-        deleteStarted.resolve();
-        return deletion.promise;
-      }
-      return response({});
-    });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?shutdown-parallel-drain"
-    );
-    const fixture = createPi();
-
-    await envoyExtension(fixture.pi);
-    await fixture.handlers.get("session_start")?.({}, sessionContext("ses_shutdown"));
-    const shutdown = fixture.handlers.get("session_shutdown")?.({}, sessionContext("ses_shutdown"));
-    if (shutdown === undefined) throw new Error("session_shutdown handler was not registered");
-
-    await deleteStarted.promise;
-    await Promise.resolve();
-    expect(natsState.drainStarted).toBe(true);
-
-    deletion.reject(new Error("listener cleanup failed"));
-    await shutdown;
   });
 
   // If this test fails because it is brittle, delete it.
@@ -29394,40 +28168,6 @@ describe("envoy OMP extension", () => {
     expect(natsState.controls.has("notifications.agent.ses_created")).toBe(true);
   });
 
-  test("surfaces listener subscribe warnings in the envoy_subscribe result", async () => {
-    globalThis.fetch = standInFetch(async (input, init) => {
-      const body = JSON.parse(init?.body?.toString() ?? "{}") as {
-        readonly session_id?: string;
-        readonly dir?: string;
-        readonly topics?: readonly string[];
-      };
-      if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") return response({});
-      return response({
-        session_id: body.session_id ?? "ses_omp",
-        machine_id: "example-host",
-        dir: body.dir ?? "/tmp",
-        topics: body.topics ?? [],
-        warnings: ["no matching event in stream"],
-        delivery: consumerDelivery(body.session_id ?? "ses_omp", { streamID: TEST_STREAM_ID }),
-      });
-    });
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?subscribe-warnings");
-    const fixture = createPi();
-
-    await envoyExtension(fixture.pi);
-    await fixture.handlers.get("session_start")?.({}, sessionContext());
-    const subscribe = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
-    expect(subscribe).toBeDefined();
-    if (subscribe === undefined) return;
-
-    const result = await subscribe.execute("", {
-      topics: ["notifications.github.example-org.example-repo.pr.7"],
-    });
-
-    expect(result.content[0]?.text).toContain("Warnings: no matching event in stream");
-    expect(result.details).toMatchObject({ warnings: ["no matching event in stream"] });
-  });
-
   test("returns the 50 newest rendered deliveries from envoy_inbox", async () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, {})
@@ -29522,123 +28262,6 @@ describe("envoy OMP extension", () => {
     expect(twoIndex).toBeGreaterThan(oneIndex);
     expect(rendered).not.toContain("- one - two");
   });
-});
-
-const stackDirectory = useEnvoyStackDirectory();
-
-describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", () => {
-  let stack: EnvoyStack | undefined;
-  beforeAll(async () => {
-    stack = await startEnvoyStack({ work: stackDirectory });
-  });
-  afterAll(async () => {
-    await stack?.stop();
-  });
-
-  async function waitFor(
-    condition: () => boolean | Promise<boolean>,
-    deadline: number | undefined,
-    what: string
-  ): Promise<void> {
-    const doing = `waiting for ${what}`;
-    await until(what, async () => {
-      let held: boolean;
-      try {
-        held = await condition();
-      } catch (error) {
-        const exited = stack?.exited();
-        if (exited === undefined) throw error;
-        throw new Error(`${doing}: ${exited}`, { cause: error });
-      }
-      if (held) return true;
-      const exited = stack?.exited();
-      if (exited !== undefined) throw new Error(`${doing}: ${exited}`);
-      if (deadline !== undefined && Date.now() > deadline) {
-        throw new Error(`timed out waiting for ${what}`);
-      }
-      return false;
-    });
-  }
-
-  // If this test fails because it is brittle, delete it.
-  test("a session whose NATS path freezes subscribes its relay subject again on the new connection within 60 s, registers a new epoch, and shows each message once", async () => {
-    useRowGuard(120_000);
-    if (stack === undefined) throw new Error("the Envoy stack did not start");
-    const { envoyUrl } = stack;
-    const proxy = await startStallProxy(stack.natsHostPort);
-    const originalHeartbeat = process.env.ENVOY_HEARTBEAT_MS;
-    process.env.ENVOY_HEARTBEAT_MS = "240000";
-    process.env.ENVOY_URL = envoyUrl;
-    process.env.ENVOY_NATS_URL = proxy.url;
-    globalThis.fetch = originalFetch;
-    natsState.realConnect = true;
-    const sessionID = `ses_stall_${crypto.randomUUID().replaceAll("-", "")}`;
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?nats-stall");
-    const fixture = createPi();
-    await envoyExtension(fixture.pi);
-    const context = sessionContext(sessionID);
-    const pings = captureStallPings();
-    const stall: { connection?: NatsConnectionImpl } = {};
-    setNatsConnectForTests(async (options) => {
-      const opened = await natsStandIn(options);
-      const servers = options?.servers;
-      if (Array.isArray(servers) && servers.length === 1 && servers[0] === proxy.url) {
-        if (!(opened instanceof NatsConnectionImpl)) {
-          throw new Error("the stall proxy's connection must use the real NATS client");
-        }
-        stall.connection = opened;
-      }
-      return opened;
-    });
-    try {
-      await fixture.handlers.get("session_start")?.({}, context);
-      await until(
-        "the session's registration",
-        async () => (await fetch(`${envoyUrl}/v1/registry/${sessionID}`)).ok
-      );
-      const connection = stall.connection;
-      if (connection === undefined) throw new Error("no NATS connection reached the stall proxy");
-      expect(connection.options).toMatchObject({
-        pingInterval: 10_000,
-        maxPingOut: 2,
-        timeout: 10_000,
-        reconnectTimeWait: 2_000,
-      });
-      const registration = {
-        session_id: sessionID,
-        plugin: "@sjawhar/pi-envoy",
-        plugin_version: packageVersion,
-      };
-      expect(await (await fetch(`${envoyUrl}/v1/registry/${sessionID}`)).json()).toMatchObject(
-        registration
-      );
-      expect(await (await fetch(`${envoyUrl}/v1/sessions`)).json()).toContainEqual(
-        expect.objectContaining(registration)
-      );
-      await runFreezeScenario({
-        label: "pi-envoy stall",
-        stack,
-        sessionID,
-        proxy,
-        afterSendingWhileFrozen: () => pings.drive(connection),
-        shown: (marker) =>
-          fixture.deliveries
-            .filter(
-              (delivery) =>
-                delivery.customType === "envoy-message" && delivery.content.includes(marker)
-            )
-            .map((delivery) => delivery.content),
-        waitFor,
-      });
-    } finally {
-      pings.restore();
-      setNatsConnectForTests(natsStandIn);
-      await fixture.handlers.get("session_shutdown")?.({}, context);
-      await proxy.close();
-      if (originalHeartbeat === undefined) delete process.env.ENVOY_HEARTBEAT_MS;
-      else process.env.ENVOY_HEARTBEAT_MS = originalHeartbeat;
-    }
-  }, 120_000);
 });
 
 const replyGrantServerDirectory = useNatsServerDirectory();

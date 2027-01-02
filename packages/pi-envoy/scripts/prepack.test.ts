@@ -272,7 +272,7 @@ fi
       const directory = path.join(work, "native-path");
       mkdirSync(directory);
       const entry = path.join(unpacked, "dist/envoy.js");
-      expect((await reportOfPath(entry, "native", directory)).dialled).toBe("native");
+      expect((await reportOfPath(entry, directory)).dialled).toBe("native");
     });
 
     test("the notices name every third-party package each shipped bundle inlines", () => {

@@ -440,9 +440,10 @@ export async function bootRecordedHost(
   const typed: { readonly text: string; readonly tag: string | undefined }[] = [];
   const onDisk = new Set<string>();
 
-  const base = sessionContext(first.sessionId, false);
+  const { withdrawsQueuedCards, ...base } = sessionContext(first.sessionId, false);
+  const { flushSyncThenConfirm: _saves, ...baseManager } = base.sessionManager;
   const sessionManager = {
-    ...base.sessionManager,
+    ...baseManager,
     getBranch: () => journal.readBranch(),
     getEntries: () => [...journal.rows],
     getEntry: (id: string) => journal.rows.find((row) => row.id === id),
@@ -488,7 +489,7 @@ export async function bootRecordedHost(
       }
       return { withdrawn, taken: tags.filter((tag) => taken.has(tag) || takenByRun.has(tag)) };
     },
-    ...(options.dropsCardTags !== true && { withdrawsQueuedCards: true as const }),
+    ...(options.dropsCardTags !== true && { withdrawsQueuedCards }),
     ...(options.runEphemeralTurn !== undefined && { runEphemeralTurn: options.runEphemeralTurn }),
     ...(options.pendingWork !== undefined && { pendingWork: options.pendingWork }),
   };

@@ -10,7 +10,6 @@ const LeftRoleSchema = /* @__PURE__ */ lazySchema("LeftRoleSchema", () =>
     role: z.string(),
     session_id: z.string(),
     left_by: z.string().optional(),
-    until: z.number().optional(),
   })
 );
 

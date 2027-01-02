@@ -16,14 +16,7 @@ import {
   settle,
   useExtensionHarness,
 } from "../test/extension-harness";
-import {
-  claimGranted,
-  inRow,
-  response,
-  responseWithRegistration,
-  standInFetch,
-  TEST_STREAM_ID,
-} from "../test/listener-stand-in";
+import { inRow, natsState } from "../test/listener-stand-in";
 import type { BranchEntry, EventHandler, SessionContext, TestPi } from "../test/stand-in-host";
 
 useExtensionHarness();
@@ -48,19 +41,6 @@ async function usedByStart(
   process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
   process.env.ENVOY_SESSION_ROLE = ROLE;
   process.env.ENVOY_SESSION_ROLE_SESSION = SESSION;
-  let claims = 0;
-  globalThis.fetch = standInFetch(async (input, init) => {
-    const url = new URL(input.toString());
-    if (url.pathname === "/v1/roles/set") {
-      claims += 1;
-      return claimGranted(SESSION, ROLE);
-    }
-    if (url.pathname === `/v1/roles/${ROLE}`) {
-      return response({ role: ROLE, holder: SESSION, last_seen: 1 });
-    }
-    return responseWithRegistration(input, init, {});
-  });
-
   const { used } = await usedBy(async () => {
     const { default: envoyExtension }: EnvoyModule = await import(
       `./envoy.ts?lazy-schemas-at-start-${row}`
@@ -91,7 +71,7 @@ async function usedByStart(
     const shutdown = rowSessionShutdown(fixture, context);
     try {
       await emit("session_start", {});
-      await until("the session's role claim", () => claims > 0);
+      await until("the session's role claim", () => natsState.roles.holders.has(ROLE));
       await settle();
 
       const prompt = {
@@ -147,7 +127,7 @@ describe("envoy OMP extension", () => {
           customType: CONSUMER_STATE_ENTRY,
           data: {
             session_id: SESSION,
-            resume: { stream_id: TEST_STREAM_ID, seq: 3 },
+            resume: { stream_id: "stream-1", seq: 3 },
             follows: { [FOLLOWED]: earlier },
           },
         },

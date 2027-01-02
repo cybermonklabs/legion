@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { envoyNoticeText } from "@legion/envoy-client/delivery-ledger";
+import { envoyNoticeText } from "@legion/envoy-client/envoy-notice";
 import { recordsOutage } from "@legion/envoy-client/host/records-outage";
-import { inboundUnavailableNoticeText } from "@legion/envoy-client/inbound-outage";
 import { REPLAY_NOTICE_ENTRY, replayNotices } from "../src/missed-messages";
 import {
   OLD_GITHUB_FOLLOWED,
   OLD_INBOUND_RESTORED,
   OLD_REGISTRATION_RECORDED,
+  oldUnavailableNotice,
 } from "../test/upgrade-notices";
 
 const MINUTE = 60_001;
@@ -170,28 +170,28 @@ describe("replay filter with real producer output", () => {
   });
 
   test("connection retry notices are filtered", () => {
-    const refused = inboundUnavailableNoticeText({ kind: "refused", why: "consumer_error" });
+    const refused = oldUnavailableNotice({ kind: "refused", why: "consumer_error" });
     const restored = OLD_INBOUND_RESTORED;
     const entries = [pending("c-1", refused), pending("c-2", restored)];
     expect(replayNotices(entries).held).toHaveLength(0);
   });
 
   test("unrecorded connection notices are filtered", () => {
-    const unrecorded = inboundUnavailableNoticeText({ kind: "unrecorded", why: "timeout" });
+    const unrecorded = oldUnavailableNotice({ kind: "unrecorded", why: "timeout" });
     const restored = OLD_REGISTRATION_RECORDED;
     const entries = [pending("u-1", unrecorded), pending("u-2", restored)];
     expect(replayNotices(entries).held).toHaveLength(0);
   });
 
   test("unreached with default retrying is filtered", () => {
-    const unreached = inboundUnavailableNoticeText({ kind: "unreached", why: "timeout" });
+    const unreached = oldUnavailableNotice({ kind: "unreached", why: "timeout" });
     const restored = OLD_INBOUND_RESTORED;
     const entries = [pending("ur-1", unreached), pending("ur-2", restored)];
     expect(replayNotices(entries).held).toHaveLength(0);
   });
 
   test("unreached with alternate retrying once text is filtered", () => {
-    const unreached = inboundUnavailableNoticeText(
+    const unreached = oldUnavailableNotice(
       { kind: "unreached", why: "timeout" },
       "retrying once in 5 s, then every heartbeat"
     );
@@ -200,14 +200,14 @@ describe("replay filter with real producer output", () => {
   });
 
   test("no_relay connection notices are filtered", () => {
-    const noRelay = inboundUnavailableNoticeText({ kind: "no_relay", why: "relay_down" });
+    const noRelay = oldUnavailableNotice({ kind: "no_relay", why: "relay_down" });
     const restored = OLD_INBOUND_RESTORED;
     const entries = [pending("nr-1", noRelay), pending("nr-2", restored)];
     expect(replayNotices(entries).held).toHaveLength(0);
   });
 
   test("github_withheld notices survive", () => {
-    const withheld = inboundUnavailableNoticeText({ kind: "github_withheld", why: "access" });
+    const withheld = oldUnavailableNotice({ kind: "github_withheld", why: "access" });
     const entries = [pending("g-1", withheld)];
     expect(replayNotices(entries).held).toHaveLength(1);
   });
@@ -265,7 +265,7 @@ describe("wrong title vs detail pairings are preserved", () => {
 
 describe("actionable lookalikes are preserved", () => {
   test("unreached shape with unknown retrying text is preserved", () => {
-    const lookalike = inboundUnavailableNoticeText(
+    const lookalike = oldUnavailableNotice(
       { kind: "unreached", why: "timeout" },
       "repair your login now"
     );
@@ -401,7 +401,7 @@ describe("replay deduplication and once-only state", () => {
   });
 
   test("filtered notice is never held even if first", () => {
-    const refused = inboundUnavailableNoticeText({ kind: "refused", why: "err" });
+    const refused = oldUnavailableNotice({ kind: "refused", why: "err" });
     const entries = [pending("f-1", refused), pending("f-2", "keep me")];
     const result = replayNotices(entries);
     expect(result.held).toHaveLength(1);

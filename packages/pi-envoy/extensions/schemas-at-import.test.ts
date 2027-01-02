@@ -4,8 +4,6 @@ import { importFaults, type StartDefinitions } from "@legion/pi-shared/test/lazy
 
 const USED_AT_START: StartDefinitions = {
   "packages/contracts/src/legion-claim-recovery.ts": ["legionStepRole"],
-  "packages/envoy-client/src/consumer-delivery.ts": ["ConsumerDeliverySnapshotSchema"],
-  "packages/envoy-client/src/delivery-ledger.ts": ["LedgerStateSchema"],
   "packages/envoy-client/src/envoy-config.ts": [
     "httpUrlSchema",
     "DispatchSectionSchema",
@@ -24,14 +22,15 @@ const USED_AT_START: StartDefinitions = {
     "InitializationRecordSchema",
     "optionalEnvelope",
   ],
+  "packages/envoy-client/src/host/relay-records.ts": [
+    "LedgerStateSchema",
+    "ConsumerDeliverySnapshotSchema",
+  ],
   "packages/envoy-client/src/transport.ts": [
     "SessionStateSchema",
     "WireStateSchema",
     "InterestWireSchema",
-    "GapKeyWireSchema",
-    "DeliveryAnswerWireSchema",
     "StringListWireSchema",
-    "RoleSetWireSchema",
     "RoleWireSchema",
   ],
   "packages/pi-envoy/src/transcript-sources.ts": ["HeaderSchema"],

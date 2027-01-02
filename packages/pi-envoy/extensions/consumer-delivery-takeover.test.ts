@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { until } from "@legion/test-fixtures/wait";
-import { AGENT, bootConsumer } from "../test/consumer-delivery-session";
+import { AGENT, bootSession } from "../test/consumer-delivery-session";
 import { rowProbe, useExtensionHarness } from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
 import { completionsIn } from "../test/stored-records";
@@ -49,7 +49,7 @@ const detailsOf = (entries: readonly unknown[], eventID: string): unknown[] =>
   });
 
 async function bootTakeoverHost(query: string, entries?: readonly unknown[]) {
-  const session = await bootConsumer(query, { entries });
+  const session = await bootSession(query, { entries });
   const written = (eventID: string) =>
     session.events.filter((event) => event === `written ${eventID}`).length;
   return {
@@ -66,17 +66,13 @@ async function bootTakeoverHost(query: string, entries?: readonly unknown[]) {
           : expect.not.objectContaining({ dedupe_key: expect.anything() }),
       ]);
     },
-    async relayAndFinish(sequence: number, raw: string): Promise<string> {
-      const inbox = session.relay(sequence, raw, { subject: fixture.subject });
+    async giveAndFinish(sequence: number, raw: string, word = "handled"): Promise<void> {
+      const given = session.give(sequence, raw, { subject: fixture.subject });
       await until(
-        `the host's done for takeover fixture frame ${sequence}`,
-        rowProbe(() => session.replies(inbox).includes("done"))
+        `the host's word on takeover fixture frame ${sequence}`,
+        rowProbe(() => given.word !== undefined)
       );
-      expect(session.replies(inbox).filter((reply) => reply !== "progress")).toEqual([
-        "received",
-        "done",
-      ]);
-      return inbox;
+      expect(given.word).toBe(word);
     },
   };
 }
@@ -90,19 +86,16 @@ function expectFixtureScenario(): void {
 }
 
 test(
-  "the host writes both callers and the listener's Dispatch takeover copy once each before done, under the new-form caller's key too",
+  "the host writes both callers and the listener's Dispatch takeover copy once each before it says so, under the new-form caller's key too",
   inRow(async () => {
     expectFixtureScenario();
     const session = await bootTakeoverHost("takeover-host-positive");
-    const inboxes: string[] = [];
-    for (const [index, { raw }] of frames.entries()) {
-      inboxes.push(await session.relayAndFinish(index + 1, raw));
-    }
+    for (const [index, { raw }] of frames.entries()) await session.giveAndFinish(index + 1, raw);
 
     for (const [index, { frame, keyed }] of frames.entries()) {
       session.expectWrittenOnce(frame, keyed);
       expect(session.events.indexOf(`written ${frame.event_id}`)).toBeLessThan(
-        session.events.indexOf(`${inboxes[index]} done`)
+        session.events.indexOf(`handled ${index + 1}`)
       );
     }
   })
@@ -113,14 +106,14 @@ test(
   inRow(async () => {
     expectFixtureScenario();
     const session = await bootTakeoverHost("takeover-host-shared-key");
-    await session.relayAndFinish(1, fixture.caller_main_form);
+    await session.giveAndFinish(1, fixture.caller_main_form);
     session.expectWrittenOnce(callerMain, true);
     const sharedKey = JSON.stringify({
       ...JSON.parse(fixture.takeover),
       dedupe_key: callerMain.dedupe_key,
     });
 
-    await session.relayAndFinish(2, sharedKey);
+    await session.giveAndFinish(2, sharedKey);
 
     session.expectWrittenOnce(callerMain, true);
     expect(session.written(takeover.event_id)).toBe(1);
@@ -129,17 +122,17 @@ test(
 );
 
 test(
-  "a host restarted from the three stored deliveries answers Dispatch's redelivery done without writing it again",
+  "a host restarted from the three stored deliveries answers Dispatch's redelivery as handled before without writing it again",
   inRow(async () => {
     expectFixtureScenario();
     const first = await bootTakeoverHost("takeover-host-before-restart");
-    for (const [index, { raw }] of frames.entries()) await first.relayAndFinish(index + 1, raw);
+    for (const [index, { raw }] of frames.entries()) await first.giveAndFinish(index + 1, raw);
     for (const { frame, keyed } of frames) first.expectWrittenOnce(frame, keyed);
     const entries = first.entries();
     await first.stop();
 
     const restarted = await bootTakeoverHost("takeover-host-after-restart", entries);
-    await restarted.relayAndFinish(frames.length, fixture.takeover);
+    await restarted.giveAndFinish(frames.length, fixture.takeover, "handled-before");
 
     for (const { frame } of frames) {
       expect(restarted.written(frame.event_id)).toBe(0);

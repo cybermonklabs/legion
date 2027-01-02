@@ -2456,6 +2456,26 @@ describe("a person's message", () => {
     expect(answers).toEqual([isNew]);
   });
 
+  test.each([
+    { words: "look", isNew: true },
+    { words: "!deploy", isNew: false },
+  ])(
+    "$words that Dispatch gave this session before any take in its record may be resumed: $isNew",
+    async ({ words, isNew }) => {
+      const world = new World();
+      const answers: boolean[] = [];
+      world.accept = async (delivery, _signal, ask) => {
+        const isResumed = await ask();
+        answers.push(isResumed);
+        return isResumed ? { kind: "taken", delivery } : { kind: "card" };
+      };
+      await (await world.start()).handle(personsMessage("m-1", words));
+      expect(answers).toEqual([isNew]);
+      expect(world.commands).toEqual([]);
+      expect(world.read).toContain(isNew ? `turn: ${words}` : words);
+    }
+  );
+
   test("without Dispatch's word it is a card after one minute, and late ones do not add up", async () => {
     const world = new World();
     const process = await world.start();

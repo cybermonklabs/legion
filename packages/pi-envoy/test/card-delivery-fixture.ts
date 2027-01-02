@@ -61,7 +61,6 @@ export function createCardDeliveryFixture() {
 
 const DISPATCH_TOKEN = fixtureSecret("dsp");
 
-
 interface HeldAnswer<T> {
   readonly promise: Promise<T>;
   resolve(value: T): void;

@@ -1861,49 +1861,82 @@ describe("a session on the native path whose messages envoy-agent brought before
   const LEFT = "notifications.team.native-way-left";
   const NEW = "notifications.team.native-way-new";
 
+  async function startAfterAgent(label: string, registry: () => Response) {
+    const file = join(workDirectory(), "envoy-asked.json");
+    writeFileSync(file, JSON.stringify({ topics: [NEW], session: RECORDED_SESSION }));
+    process.env.ENVOY_ASKED_FILE = file;
+    const binding = { sessionId: RECORDED_SESSION, journalId: RECORDED_SESSION };
+    const topics = [RECORDED_AGENT, KEPT, LEFT];
+    const list = hostRecord(
+      binding,
+      "follow-change",
+      { operation: "replace", topics, asked: [KEPT, LEFT], rowTaken: true },
+      1
+    );
+    const journal = new ConfirmedJournal([
+      earlierRow("custom", { customType: HOST_RECORD_ENTRY, data: { records: [list] } }),
+    ]);
+    journal.append("custom", {
+      customType: "envoy-borrowed-follows",
+      data: { sessionID: RECORDED_SESSION, bySubagents: [], byRole: [NEW] },
+    });
+    const host = await bootRecordedHost(`native-${label}`, journal, {
+      meets: (path) =>
+        path === `/v1/registry/${RECORDED_SESSION}` ? Promise.resolve(registry()) : undefined,
+    });
+    return { host, fileNow: () => JSON.parse(readFileSync(file, "utf8")) as unknown };
+  }
+  const opensMail = ({ envoy }: RecordedTestHost) =>
+    until(
+      "the session to open its mail",
+      rowProbe(() => envoy.libraries.length > 0)
+    );
+  const registered = () =>
+    Response.json({
+      session_id: RECORDED_SESSION,
+      machine_id: "test",
+      dir: "/tmp",
+      topics: [RECORDED_AGENT, KEPT, NEW],
+    });
+  const TAKEN_OVER = { session: RECORDED_SESSION, taken_over: true };
+
   test(
     "starts, and follows what the agent followed there, also a topic that was there only for a role before",
     inRow(async () => {
-      const file = join(workDirectory(), "envoy-asked.json");
-      writeFileSync(file, JSON.stringify({ topics: [NEW], session: RECORDED_SESSION }));
-      process.env.ENVOY_ASKED_FILE = file;
-      const binding = { sessionId: RECORDED_SESSION, journalId: RECORDED_SESSION };
-      const topics = [RECORDED_AGENT, KEPT, LEFT];
-      const list = hostRecord(
-        binding,
-        "follow-change",
-        { operation: "replace", topics, asked: [KEPT, LEFT], rowTaken: true },
-        1
-      );
-      const journal = new ConfirmedJournal([
-        earlierRow("custom", { customType: HOST_RECORD_ENTRY, data: { records: [list] } }),
-      ]);
-      journal.append("custom", {
-        customType: "envoy-borrowed-follows",
-        data: { sessionID: RECORDED_SESSION, bySubagents: [], byRole: [NEW] },
-      });
+      const { host, fileNow } = await startAfterAgent("asked-file", registered);
+      await opensMail(host);
 
-      const { envoy } = await start(
-        "asked-file",
-        new StandInEnvoy(),
-        {
-          meets: (path) =>
-            path === `/v1/registry/${RECORDED_SESSION}`
-              ? Promise.resolve(Response.json({ topics: [RECORDED_AGENT, KEPT, NEW] }))
-              : undefined,
-        },
-        journal
-      );
-
-      const followed = await envoy.library.options.host.wholeList();
+      const followed = await host.envoy.library.options.host.wholeList();
       const names = followed === "not-known" ? followed : followed.map(({ topic }) => topic);
       expect(names).toContain(KEPT);
       expect(names).toContain(NEW);
       expect(names).not.toContain(LEFT);
-      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
-        session: RECORDED_SESSION,
-        taken_over: true,
+      expect(fileNow()).toEqual(TAKEN_OVER);
+    })
+  );
+
+  test(
+    "changes nothing while the listener does not answer, and refuses an unfollow until a later try has made the list",
+    inRow(async () => {
+      let isDown = true;
+      const { host, fileNow } = await startAfterAgent("asked-file-outage", () =>
+        isDown ? Response.json({ error: "the listener is down" }, { status: 400 }) : registered()
+      );
+      const refused = await host.unfollow(NEW).then(JSON.stringify, String);
+      const asked = fileNow();
+      const opened = host.envoy.libraries.length;
+      isDown = false;
+      await until("a later try to open the session's mail", async () => {
+        await host.beat();
+        return host.envoy.libraries.length > 0;
       });
+
+      expect(refused).toContain("nothing changed; try again in a minute");
+      expect([opened, asked]).toEqual([0, { topics: [NEW], session: RECORDED_SESSION }]);
+      expect(fileNow()).toEqual(TAKEN_OVER);
+      const text = JSON.stringify(await host.unfollow(NEW));
+      expect(text).not.toContain("nothing changed");
+      expect(host.listed(NEW)).toBe(false);
     })
   );
 });

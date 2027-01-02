@@ -69,11 +69,7 @@ function notingClaim(saved: boolean | Promise<boolean> = true) {
   return { claim, became };
 }
 
-const turnOf = (
-  identity: HandledIdentity,
-  claim: FrameClaim,
-  sessionID = "s1"
-): HandedTurn => ({
+const turnOf = (identity: HandledIdentity, claim: FrameClaim, sessionID = "s1"): HandedTurn => ({
   sessionID,
   identity,
   claim,

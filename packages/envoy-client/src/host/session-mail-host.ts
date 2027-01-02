@@ -183,6 +183,7 @@ export interface SessionMailHarness {
       readonly storedAt: number;
     }
   ): HandedOn | undefined;
+  passedOver?(rendered: RenderInboundResult): void;
   show(
     message: HostMessage,
     begin: () => Promise<void>,
@@ -229,6 +230,7 @@ export interface HeldMail {
 export interface SessionMailHostSetup extends OpenRecord {
   readonly harness: SessionMailHarness;
   readonly hold: StoreHold;
+  readonly waits?: ((handled: Promise<unknown>) => void) | undefined;
   readonly held?: HeldMail | undefined;
   readonly outage: SessionOutage;
   readonly claimRole: (role: RoleName, previous?: string) => void;
@@ -1004,7 +1006,11 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         append({ kind: "acceptance-attempt", payload: { identity, acceptedAt: askedAt } })
       );
     signal.throwIfAborted();
-    return harness.accept(person, signal, entry.rendered, () => isNewAttempt(entry));
+    // A record that was put back or lost names no take, so its command may have run.
+    const mayHaveRun = attempt === undefined && harness.isCommand(person.body);
+    return harness.accept(person, signal, entry.rendered, async () =>
+      mayHaveRun ? false : await isNewAttempt(entry)
+    );
   };
   const askDispatch = (
     entry: OpenMail,
@@ -1121,12 +1127,14 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     begin: BeginCommand
   ): Promise<Placed<ConfirmedOutcome> | undefined> => {
     const { rendered, person } = entry;
-    if (rendered.skip)
+    if (rendered.skip) {
+      harness.passedOver?.(rendered);
       return atOnce({
         kind: "passed-over",
         shown: false,
         reason: "the event shows to nobody in this session",
       });
+    }
     if (rendered.rejectedDelivery !== undefined)
       return atOnce(saveAndSend(entry, rendered.rejectedDelivery, { error: INVALID_DELIVERY }));
     if (rendered.malformedDelivery === true)
@@ -2147,6 +2155,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       if (hasLeft) return given.answer("not-now");
       const carried = carry(given);
       unanswered.add(carried);
+      setup.waits?.(carried);
       try {
         await carried;
       } finally {

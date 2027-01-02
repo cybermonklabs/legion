@@ -49,7 +49,6 @@ const natsStandInConnect = async () => ({
   }),
 });
 
-import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import { hostAgentRegistryMock } from "@legion/pi-shared/test/host-registry";
 
 mock.module("@oh-my-pi/pi-coding-agent/registry/agent-registry", () => hostAgentRegistryMock);
@@ -207,7 +206,6 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
         machine_id: "test",
         dir: "/tmp",
         topics: body.topics,
-        delivery: consumerDelivery(body.session_id, { streamID: "legion-role-claim-stream" }),
       });
     }
     return Response.json({ session_id: sessionID, machine_id: "test", dir: "/tmp", topics: [] });

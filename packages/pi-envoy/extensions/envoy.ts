@@ -1,12 +1,5 @@
 import { createHash } from "node:crypto";
-import {
-  existsSync,
-  mkdtempSync,
-  readdirSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-} from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -87,11 +80,7 @@ import {
   MIN_PASS_DEADLINE_MS,
 } from "@legion/envoy-client/envoy-settings";
 import { envoyNoticeText } from "@legion/envoy-client/envoy-notice";
-import {
-  LoggableError,
-  messageFor,
-  natsFailureReason,
-} from "@legion/envoy-client/errors";
+import { LoggableError, messageFor, natsFailureReason } from "@legion/envoy-client/errors";
 import {
   type DispatchAnswerEnd,
   sendDispatchAnswer,
@@ -144,15 +133,10 @@ import {
   isStartLate,
   StartRefusedError,
 } from "@legion/envoy-client/host/record-delivery";
-import {
-  noticeIdentity,
-  type RecordRuntime,
-} from "@legion/envoy-client/host/record-runtime";
+import { noticeIdentity, type RecordRuntime } from "@legion/envoy-client/host/record-runtime";
 import type { RecordView } from "@legion/envoy-client/host/records";
 import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage";
-import {
-  createTopicTurns,
-} from "@legion/envoy-client/host/removals";
+import { createTopicTurns } from "@legion/envoy-client/host/removals";
 import {
   ASKED_FILE_VAR,
   releasedOnResume,
@@ -242,9 +226,7 @@ import {
   taskSubagentParts,
   withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport";
-import {
-  type UserTurnRefusal,
-} from "@legion/pi-shared/accept-user-turn";
+import { type UserTurnRefusal } from "@legion/pi-shared/accept-user-turn";
 import {
   AgentStreamPublisher,
   type AgentStreamSettingsState,
@@ -378,9 +360,7 @@ import {
   startupTurnCap,
 } from "../src/card-wake";
 import { controllerInbound } from "../src/controller-inbound";
-import {
-  type CommandAddress,
-} from "../src/dispatch-command-receipts";
+import { type CommandAddress } from "../src/dispatch-command-receipts";
 import { withDispatchFirst } from "../src/dispatch-first";
 import { sessionDispatchClient } from "../src/dispatch-session";
 import {
@@ -450,9 +430,7 @@ import {
 import { scrubbedHost, scrubbedLogger } from "../src/scrubbed-host";
 import { bindServiceRequester } from "../src/service-requester";
 import { recordBeside } from "../src/session-record";
-import {
-  SHUTDOWN_DEADLINE_MS,
-} from "../src/session-shutdown";
+import { SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
 import {
   countedInterval,
   passiveInterval,
@@ -512,10 +490,7 @@ import {
   shellCommandStoppedReport,
   shellCommandWithheldReport,
 } from "../src/typed-shell";
-import {
-  type CardDelivery,
-  UnwrittenFrames,
-} from "../src/unwritten-frames";
+import { type CardDelivery, UnwrittenFrames } from "../src/unwritten-frames";
 import { CHECK_IN_MESSAGE, CheckInReminders } from "./check-in-reminders";
 import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 import { registerEnvoyWhoamiCommand } from "./envoy-whoami-command";
@@ -1181,10 +1156,7 @@ interface EnvoyExtensionLater {
     target: SubagentTopicTarget,
     topics: readonly string[]
   ) => Promise<string[]>;
-  releaseSubagentInterests: (
-    parentID: string,
-    topics: readonly string[]
-  ) => Promise<void>;
+  releaseSubagentInterests: (parentID: string, topics: readonly string[]) => Promise<void>;
   releaseEndedSubagent: (topic: string) => void;
   nameDirectSubagent: (route: DirectSubagent) => void;
   subagentInbox: SubagentInbox;
@@ -1859,8 +1831,7 @@ function installSessionRestore(
   vars: EnvoyExtensionState,
   later: EnvoyExtensionLater
 ) {
-  const { recordOwner, continues, abortSelfCheck, notedSessionIDs, markPicturesShown } =
-    scope;
+  const { recordOwner, continues, abortSelfCheck, notedSessionIDs, markPicturesShown } = scope;
   const undoPendingFollows: EnvoyExtensionLater["undoPendingFollows"] = (...args) =>
     later.undoPendingFollows(...args);
   const moveOwnFollows: EnvoyExtensionLater["moveOwnFollows"] = (...args) =>
@@ -2268,15 +2239,7 @@ function installUnwrittenFrames(
   vars: EnvoyExtensionState,
   later: EnvoyExtensionLater
 ) {
-  const {
-    pi,
-    logger,
-    envoy,
-    typedPictures,
-    handCard,
-    hostSettled,
-    cardNotShown,
-  } = scope;
+  const { pi, logger, envoy, typedPictures, handCard, hostSettled, cardNotShown } = scope;
   const matchStreamTurn: EnvoyExtensionLater["matchStreamTurn"] = (...args) =>
     later.matchStreamTurn(...args);
   const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
@@ -2447,8 +2410,6 @@ function installPersonTurns(
     if (key === undefined) return undefined;
     return answers.get(key);
   };
-
-
 
   const runShellTurn = async (turn: {
     readonly session: string;
@@ -2662,7 +2623,6 @@ function installPersonTurns(
       { ...fields, error: messageFor(refusal.error) }
     );
   };
-
 
   return {
     runningShellCommands,
@@ -2946,7 +2906,6 @@ function installDelivery(
   const inTopicTurns: EnvoyExtensionLater["inTopicTurns"] = (...args) =>
     later.inTopicTurns(...args);
 
-
   const followed = new FollowedTopics();
   const subagentTargets = new Map<SubagentTopicTarget, string>();
   const openTargets = (): readonly SubagentTopicTarget[] => {
@@ -3106,10 +3065,9 @@ function installDelivery(
     }
     if (!ended) return;
     ledgerFollowedChanged().catch((error: unknown) => {
-      logger.warn(
-        "envoy: the topics a registration of this visit carried were not saved",
-        { error: messageFor(error) }
-      );
+      logger.warn("envoy: the topics a registration of this visit carried were not saved", {
+        error: messageFor(error),
+      });
     });
   };
   const undoPendingFollows = (): void => {
@@ -3135,8 +3093,6 @@ function installDelivery(
     }
     return dropped;
   };
-
-
 
   const within = async <T>(promise: Promise<T>, ms: number, what: string): Promise<T> => {
     const expired = Promise.withResolvers<never>();
@@ -3210,7 +3166,6 @@ function installDelivery(
     const host = hostSessionID();
     return host !== "" && host === vars.sessionID ? host : undefined;
   };
-
 
   const ledgerOpen = (): boolean =>
     !vars.shuttingDown &&
@@ -3528,7 +3483,6 @@ function installDelivery(
         vars.way?.unnamedStops.has(handledAttemptKey(id, attempt)) === true,
       notKnown: OMP_STOP_NOT_KNOWN,
     });
-
 
   let cancelTelling: (() => void) | undefined;
   const stopTelling = (): void => {
@@ -5168,8 +5122,7 @@ function installRegistration(
         () =>
           releaseFollows(id, {
             topics: subjects,
-            failed:
-              "envoy: a role's notice subjects or topics were not taken out of the registry",
+            failed: "envoy: a role's notice subjects or topics were not taken out of the registry",
           }),
         later.sharedInterestTurns
       );
@@ -5177,8 +5130,6 @@ function installRegistration(
     roleTopics: roleTopicFollows,
   });
   later.registrationState = registrationState;
-
-
 
   const registrations = registrationLane<RegistrationAnswer>({
     session: () => vars.sessionID,
@@ -5240,9 +5191,7 @@ function installRegistration(
     if (vars.shuttingDown) return Promise.reject(new RegistrationStoppingError());
     if (program !== undefined) return registeredByProgram();
     const native = nativeOf(vars);
-    return native === undefined
-      ? Promise.reject(withoutPath(vars))
-      : registerNative(native, sent);
+    return native === undefined ? Promise.reject(withoutPath(vars)) : registerNative(native, sent);
   };
 
   const sendRegistration = async (sent: RegistrationSend): Promise<RegistrationAnswer> => {
@@ -5354,6 +5303,7 @@ function installMailHarness(
 ) {
   const {
     pi,
+    logger,
     publishedInterface,
     markPicturesShown,
     underWay,
@@ -5463,8 +5413,16 @@ function installMailHarness(
         );
         return { content, pictures: shown };
       },
-      received({ envelope }) {
+      passedOver: (rendered) => later.checkIns.inbound(rendered, session),
+      received(rendered) {
+        const { envelope, payloadShownAsText } = rendered;
+        later.checkIns.inbound(rendered, session);
         if (envelope !== undefined) noteInbox(envelope);
+        if (payloadShownAsText === undefined) return;
+        logger.warn(
+          "envoy: a message's payload is shown as its text; the card could not lay it out",
+          { event_id: envelope?.event_id ?? "unknown", error: payloadShownAsText }
+        );
       },
       picturesShown: (pictures) => markPicturesShown(shownPictures(session), pictures),
       async typeInput(turn, prepared) {
@@ -7364,11 +7322,7 @@ function installSubagentRelays(
   } = scope;
   const isSubagent = subagentSessionCheck();
 
-  const releaseDirectSubagent = async (
-    parentID: string,
-    topic: string,
-    route: DirectSubagent
-  ) => {
+  const releaseDirectSubagent = async (parentID: string, topic: string, route: DirectSubagent) => {
     if (directSubagents.get(topic) !== route || !sessionOpen(parentID) || vars.shuttingDown) return;
     if (subagentMail.endsWithMail(topic)) return;
     directSubagents.delete(topic);
@@ -7632,9 +7586,7 @@ function installSubagentRelays(
     await registrations.onWire(parentID);
     if (vars.shuttingDown || !sessionOpen(parentID)) return;
     const isFollowed = (topic: string): boolean =>
-      parentTopicHeld(topic) ||
-      childTopicHeld(topic) ||
-      topicTurns.isAwaited(topic);
+      parentTopicHeld(topic) || childTopicHeld(topic) || topicTurns.isAwaited(topic);
     const owed = topics.filter((topic) => pendingSubagentRemovals.has(topic));
     topicTurns.remove(owed.filter((topic) => !isFollowed(topic)));
     const { stayed, error } = await releaseFollows(parentID, {

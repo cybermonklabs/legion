@@ -60,6 +60,7 @@ export interface MailHarnessHost {
   readonly showsEveryEvent: () => boolean;
   readonly requireHere: () => void;
   readonly handOn: NonNullable<SessionMailHarness["handOn"]>;
+  readonly passedOver: NonNullable<SessionMailHarness["passedOver"]>;
   readonly post: SessionMailHarness["post"];
   readonly stillHandling: SessionMailHarness["stillHandling"];
   readonly commandKind: (text: string) => "shell" | "slash" | undefined;
@@ -285,6 +286,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
     stopWords: { "not-run": STOP_WITHDREW, "not-known": OMP_STOP_NOT_KNOWN },
     showsEveryEvent: host.showsEveryEvent,
     handOn: host.handOn,
+    passedOver: host.passedOver,
     show,
     note: ({ identity, text }) => card(identity, "notice", () => ({ content: text, pictures: [] })),
     isCommand: (text) => host.commandKind(text) !== undefined,

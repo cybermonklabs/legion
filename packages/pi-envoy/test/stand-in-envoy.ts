@@ -1,7 +1,14 @@
-import { agentStreamControlSubject, agentStreamFramesSubject } from "@legion/contracts";
+import {
+  agentStreamControlSubject,
+  agentStreamFramesSubject,
+  roleClaimKey,
+} from "@legion/contracts";
+import type { RoleReleaseMode } from "@legion/contracts/envoy-native";
 import type { NativeBuild } from "@legion/envoy-client/host/native-build";
 import type {
+  RoleName,
   SessionMailOpening,
+  TakeOrder,
   TokenPathRequest,
   TopicChange,
 } from "@legion/envoy-client/host/session-transport";
@@ -9,14 +16,64 @@ import type { NatsToken } from "@legion/envoy-client/nats-credential";
 import { pathToken } from "@legion/envoy-client/test/path-token";
 import { type RoleAnswer, StandInLibrary } from "@legion/envoy-client/test/stand-in-library";
 import { natsState, publish } from "./listener-stand-in";
+import type { RoleStore } from "./role-store";
 
 class PublishingLibrary extends StandInLibrary {
+  readonly #early: Parameters<TakeOrder>[] = [];
+  #takesOrders = false;
+
   constructor(
     options: SessionMailOpening,
     roleAnswer: () => RoleAnswer | undefined,
-    readonly list: Set<string>
+    readonly list: Set<string>,
+    readonly roles: RoleStore | undefined
   ) {
-    super(options, roleAnswer);
+    super(options, () => (roles === undefined ? roleAnswer() : undefined));
+  }
+
+  // The host drops an order that comes before its connection stands, and a server sends none then.
+  readonly takeOrder: TakeOrder = (...order) => {
+    if (this.#takesOrders) this.order(...order);
+    else this.#early.push(order);
+  };
+
+  override onOrder(take: TakeOrder): void {
+    super.onOrder(take);
+    void this.signedIn.then(() => {
+      this.#takesOrders = true;
+      for (const order of this.#early.splice(0)) take(...order);
+    });
+  }
+
+  #askStore(role: RoleName, soft: boolean, previous?: string): void {
+    const { host, process, session } = this.options;
+    const isClosed = () => this.isClosed;
+    void this.roles?.ask(
+      { role: roleClaimKey(role.project, role.role), session, process, soft, previous },
+      {
+        get isClosed() {
+          return isClosed();
+        },
+        tell: (answer) => host.tell(role, answer),
+      }
+    );
+  }
+
+  override want(role: RoleName, previous?: string): void {
+    super.want(role, previous);
+    this.#askStore(role, true, previous);
+  }
+
+  override take(role: RoleName, seen?: bigint): void {
+    super.take(role, seen);
+    this.#askStore(role, false);
+  }
+
+  override async release(role: RoleName, mode: RoleReleaseMode): Promise<"taken" | "going-on"> {
+    const { process, session } = this.options;
+    const answer = await super.release(role, mode);
+    const name = roleClaimKey(role.project, role.role);
+    return (await this.roles?.release({ role: name, session, process })) ?? answer;
   }
 
   override change(changes: readonly TopicChange[]): void {
@@ -43,7 +100,9 @@ export class StandInEnvoy {
   readonly requests: TokenPathRequest[] = [];
   readonly #lists = new Map<string, Set<string>>();
   roleAnswer: RoleAnswer | undefined = { kind: "held" };
+  roles: RoleStore | undefined;
   session = "";
+  storesLists = false;
   #held: NatsToken | undefined;
   #tokens = 0;
   #scope = "named";
@@ -60,16 +119,19 @@ export class StandInEnvoy {
       openSessionMail: (options) => {
         const list = this.#lists.get(options.session) ?? new Set();
         this.#lists.set(options.session, list);
-        const library = new PublishingLibrary(options, () => this.roleAnswer, list);
+        const library = new PublishingLibrary(options, () => this.roleAnswer, list, this.roles);
         this.libraries.push(library);
         natsState.libraries.push(library);
+        if (this.storesLists) library.listStored();
         return library;
       },
       broker: (request, asked) => {
-        this.requests.push(request);
+        let hasAsked = false;
         const session = this.session === "" ? asked : this.session;
         return {
           trade: async () => {
+            if (!hasAsked) this.requests.push(request);
+            hasAsked = true;
             if (this.#tradesAfter !== undefined) await this.#tradesAfter;
             const held = this.#heldBy(session) ?? this.#newToken(session);
             this.#held = held;

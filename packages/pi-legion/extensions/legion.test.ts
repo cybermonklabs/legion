@@ -44,7 +44,6 @@ import {
   LegionCapabilityReport,
   type LegionCapabilityReportBody,
 } from "@legion/contracts/legion-api";
-import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { readSessionTitle } from "@legion/envoy-client/dispatch-session-state";
 import { noteInjectedUserTurn, noteTypedUserTurn } from "@legion/pi-shared/injected-user-turns";
@@ -81,7 +80,6 @@ import { answersNever } from "@legion/pi-shared/test/daemon-state";
 import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { inventory, type Registrations } from "@legion/pi-shared/test/inventory";
 import { usedBy } from "@legion/pi-shared/test/lazy-schema-checks";
-import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
 import { stageSkills } from "@legion/pi-shared/test/skills-guard";
 import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
@@ -147,8 +145,6 @@ const natsConnections: {
   closed: boolean;
   readonly drop: () => void;
 }[] = [];
-let natsSubscribeObserver: ((subject: string) => void) | undefined;
-const natsConnectGates = new Map<string, () => Promise<void>>();
 const scheduledTimeouts: (() => void | Promise<void>)[] = [];
 async function runScheduledTimeouts(): Promise<void> {
   for (const callback of scheduledTimeouts.splice(0)) await callback();
@@ -159,7 +155,6 @@ function recordWidget(key: string, lines: string[] | undefined): void {
 }
 const natsStandInConnect = async (options: ConnectionOptions = {}): Promise<NatsConnection> => {
   const name = options.name ?? "";
-  await natsConnectGates.get(name)?.();
   const endings: (() => void)[] = [];
   const shut = Promise.withResolvers<void>();
   const connection = {
@@ -182,7 +177,6 @@ const natsStandInConnect = async (options: ConnectionOptions = {}): Promise<Nats
     flush: async () => undefined,
     publish: () => undefined,
     subscribe: (subject: string) => {
-      natsSubscribeObserver?.(subject);
       connection.subjects.push(subject);
       const ended = Promise.withResolvers<void>();
       endings.push(ended.resolve);
@@ -387,8 +381,6 @@ afterEach(async () => {
   globalThis.fetch = originalFetch;
   resetEnvoyPluginInterfaceForTests();
   natsConnections.splice(0);
-  natsSubscribeObserver = undefined;
-  natsConnectGates.clear();
   scheduledTimeouts.splice(0);
   widgetCalls.splice(0);
   setLegionBootstrapExitForTests();
@@ -875,7 +867,6 @@ async function claimPane(options: {
       machine_id: "machine",
       dir: workspace,
       topics: [claimToken],
-      ...deliveryFor(url.pathname, body, sessionId),
     });
   }) as typeof fetch;
 
@@ -1955,7 +1946,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         machine_id: "machine",
         dir: "/tmp/legion-workspace",
         topics: [],
-        ...deliveryFor(url.pathname, body, "ses_plain"),
       });
     }) as typeof fetch;
     const fixture = await createPi();
@@ -4321,7 +4311,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           machine_id: "machine",
           dir: "/tmp/legion-workspace",
           topics: [],
-          ...deliveryFor(url.pathname, body, sessionId),
         });
       }) as typeof fetch;
       return requests;
@@ -5588,7 +5577,6 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
       machine_id: "machine",
       dir: "/tmp/legion-workspace",
       topics: read === null ? [token] : [...(interests.get(session) ?? [])],
-      ...deliveryFor(url.pathname, body, session),
     });
   }) as typeof fetch;
 
@@ -7858,27 +7846,20 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     });
   });
 
-  test("a controller whose role ends while its topic subscription is opening hands the lane back, and no registration after it carries the lane", async () => {
+  test("a controller whose role ended does not get its lane back at a resume", async () => {
     const topic = "notifications.legion.omp.controller";
-    const ticks: (() => void)[] = [];
-    const refused = Promise.withResolvers<void>();
-    const connectGate = Promise.withResolvers<void>();
-    const reconnecting = Promise.withResolvers<void>();
+    let replaced = false;
     const first = await launchedController({
       sessionId: "ses_controller_first",
-      register: () => {
-        const live = natsConnections.find(
-          (candidate) => candidate.name === "omp-ses_controller_first"
-        );
-        if (live !== undefined) live.closed = true;
-        natsConnectGates.set("omp-ses_controller_first", () => connectGate.promise);
-        reconnecting.resolve();
-        return undefined;
-      },
+      register: (body) =>
+        replaced && body.sessionId === "ses_controller_first"
+          ? Response.json({ error: "Invalid boot token" }, { status: 403 })
+          : undefined,
     });
-    const firstContext = first.context("ses_controller_first");
-    const starting = startOperatorController(first, {
-      ...firstContext,
+    const ticks: (() => void)[] = [];
+    const refused = Promise.withResolvers<void>();
+    await startOperatorController(first, {
+      ...first.context("ses_controller_first"),
       setInterval: (callback) => ticks.push(callback),
       ui: {
         notify: (message) => {
@@ -7886,185 +7867,39 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         },
       },
     });
-    await settled("the registration that gates the redial", reconnecting.promise);
     envoyPluginInterface().bootstrappedSession.file = undefined;
     const second = await createPi();
     legionExtension(second.pi);
     await startOperatorController(second, first.context("ses_controller_second"));
+    replaced = true;
     tickAll(ticks);
     await settled("the notice that this session no longer holds the role", refused.promise);
-    connectGate.resolve();
-    await starting;
     await new Promise<void>((resolve) => setImmediate(resolve));
-
-    expect(await followedTopics(first, firstContext)).not.toContain(topic);
     expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
-    const requestsBefore = first.requests.length;
-    tickAll(ticks);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    const next = registeredTopics(first.requests.slice(requestsBefore), "ses_controller_first");
-    expect(next).toContain("notifications.agent.ses_controller_first");
-    expect(next).not.toContain(topic);
-  });
+    envoyPluginInterface().bootstrappedSession.file = undefined;
+    const requestsBeforeResume = first.requests.length;
 
-  test("a controller whose role ended does not take its lane back when its dropped connection reconnects", async () => {
-    const topic = "notifications.legion.omp.controller";
-    process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "1";
-    try {
-      const first = await launchedController({ sessionId: "ses_controller_first" });
-      const ticks: (() => void)[] = [];
-      const refused = Promise.withResolvers<void>();
-      const firstContext = first.context("ses_controller_first");
-      await startOperatorController(first, {
-        ...firstContext,
-        setInterval: (callback) => ticks.push(callback),
-        ui: {
-          notify: (message) => {
-            if (message.includes("this session no longer holds it")) refused.resolve();
-          },
-        },
-      });
-      envoyPluginInterface().bootstrappedSession.file = undefined;
-      const second = await createPi();
-      legionExtension(second.pi);
-      await startOperatorController(second, first.context("ses_controller_second"));
-      tickAll(ticks);
-      await settled("the notice that this session no longer holds the role", refused.promise);
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
-      const requestsAfterEnd = first.requests.length;
-
-      const relaySubject = deliverSubject("ses_controller_first");
-      const reopened = Promise.withResolvers<void>();
-      natsSubscribeObserver = (subject) => {
-        if (subject === relaySubject) reopened.resolve();
-      };
-      natsConnections.find((candidate) => candidate.name === "omp-ses_controller_first")?.drop();
-      await settled("the relay subject to be subscribed again", reopened.promise);
-      tickAll(ticks);
-      await new Promise<void>((resolve) => setImmediate(resolve));
-
-      const openSubjects = natsConnections
-        .filter((candidate) => candidate.name === "omp-ses_controller_first" && !candidate.closed)
-        .flatMap((connection) =>
-          connection.subjects.filter((subject) => !connection.unsubscribed.includes(subject))
-        );
-      expect(openSubjects).toContain(relaySubject);
-      expect(await followedTopics(first, firstContext)).not.toContain(topic);
-      const next = registeredTopics(first.requests.slice(requestsAfterEnd), "ses_controller_first");
-      expect(next).toContain("notifications.agent.ses_controller_first");
-      expect(next).not.toContain(topic);
-    } finally {
-      delete process.env.ENVOY_RESUBSCRIBE_DELAY_MS;
-    }
-  });
-
-  test("a controller whose role ended keeps its lane out of every later retry's registration, and a resume does not get it back", async () => {
-    const topic = "notifications.legion.omp.controller";
-    process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "1";
-    try {
-      let replaced = false;
-      const first = await launchedController({
-        sessionId: "ses_controller_first",
-        register: (body) =>
-          replaced && body.sessionId === "ses_controller_first"
-            ? Response.json({ error: "Invalid boot token" }, { status: 403 })
-            : undefined,
-      });
-      const ticks: (() => void)[] = [];
-      const refused = Promise.withResolvers<void>();
-      await startOperatorController(first, {
-        ...first.context("ses_controller_first"),
-        setInterval: (callback) => ticks.push(callback),
-        ui: {
-          notify: (message) => {
-            if (message.includes("this session no longer holds it")) refused.resolve();
-          },
-        },
-      });
-      envoyPluginInterface().bootstrappedSession.file = undefined;
-      const second = await createPi();
-      legionExtension(second.pi);
-      await startOperatorController(second, first.context("ses_controller_second"));
-      replaced = true;
-      tickAll(ticks);
-      await settled("the notice that this session no longer holds the role", refused.promise);
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
-      const requestsAfterEnd = first.requests.length;
-
-      const failingConnect = Promise.withResolvers<void>();
-      const reconnecting = Promise.withResolvers<void>();
-      natsConnectGates.set("omp-ses_controller_first", () => {
-        reconnecting.resolve();
-        return failingConnect.promise;
-      });
-      natsConnections.find((candidate) => candidate.name === "omp-ses_controller_first")?.drop();
-      await settled("the redial to reach its held connect", reconnecting.promise);
-      await refused.promise;
-      const relaySubject = deliverSubject("ses_controller_first");
-      const reopened = Promise.withResolvers<void>();
-      natsSubscribeObserver = (subject) => {
-        if (subject === relaySubject) reopened.resolve();
-      };
-      jest.useFakeTimers();
-      natsConnectGates.set("omp-ses_controller_first", async () => undefined);
-      failingConnect.reject(new Error("nats: connection refused"));
-      let reopenedYet = false;
-      void reopened.promise.then(() => {
-        reopenedYet = true;
-      });
-      await turnsUntil("the relay subject subscribed again", () => reopenedYet, {
-        each: () => {
-          if (jest.getTimerCount() > 0) jest.advanceTimersByTime(60_000);
-        },
-      });
-      jest.useRealTimers();
-      await turn();
-      tickAll(ticks);
-      await turn();
-
-      const openSubjects = natsConnections
-        .filter((candidate) => candidate.name === "omp-ses_controller_first" && !candidate.closed)
-        .flatMap((connection) =>
-          connection.subjects.filter((subject) => !connection.unsubscribed.includes(subject))
-        );
-      expect(openSubjects).toContain(relaySubject);
-      const afterRetries = registeredTopics(
-        first.requests.slice(requestsAfterEnd),
-        "ses_controller_first"
-      );
-      expect(afterRetries).toContain("notifications.agent.ses_controller_first");
-      expect(afterRetries).not.toContain(topic);
-
-      envoyPluginInterface().bootstrappedSession.file = undefined;
-      const requestsBeforeResume = first.requests.length;
-
-      const resumed = await createPi();
-      legionExtension(resumed.pi);
-      const context = first.context("ses_controller_first");
-      const { notices } = await startRefusedController(resumed, {
-        ...context,
-        sessionManager: {
-          ...context.sessionManager,
-          getBranch: () => [
-            { type: "custom", customType: "envoy-role-claim", data: { role: first.token } },
-          ],
-        },
-      });
-      expect(notices).toEqual([
-        claimRefused("POST /legion/v1/claims/register failed with 403: Invalid boot token"),
-      ]);
-      const resumedRegistration = registeredTopics(
-        first.requests.slice(requestsBeforeResume),
-        "ses_controller_first"
-      );
-      expect(resumedRegistration).toContain("notifications.agent.ses_controller_first");
-      expect(resumedRegistration).not.toContain(topic);
-    } finally {
-      jest.useRealTimers();
-      delete process.env.ENVOY_RESUBSCRIBE_DELAY_MS;
-    }
+    const resumed = await createPi();
+    legionExtension(resumed.pi);
+    const context = first.context("ses_controller_first");
+    const { notices } = await startRefusedController(resumed, {
+      ...context,
+      sessionManager: {
+        ...context.sessionManager,
+        getBranch: () => [
+          { type: "custom", customType: "envoy-role-claim", data: { role: first.token } },
+        ],
+      },
+    });
+    expect(notices).toEqual([
+      claimRefused("POST /legion/v1/claims/register failed with 403: Invalid boot token"),
+    ]);
+    const resumedRegistration = registeredTopics(
+      first.requests.slice(requestsBeforeResume),
+      "ses_controller_first"
+    );
+    expect(resumedRegistration).toContain("notifications.agent.ses_controller_first");
+    expect(resumedRegistration).not.toContain(topic);
   });
 
   test("a session switch in the controller registers the new session", async () => {

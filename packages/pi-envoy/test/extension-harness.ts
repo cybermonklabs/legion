@@ -18,6 +18,7 @@ import type { ExecFn } from "@legion/envoy-client/dispatch-cwd";
 import type { NativeBuild } from "@legion/envoy-client/host/native-build";
 import type { TmuxPlaceReading } from "@legion/envoy-client/tmux-place";
 import { resetEnvoyPluginInterfaceForTests } from "@legion/pi-shared/interface";
+import type { PiApi } from "@legion/pi-shared/pi-types";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { realTimeDeadline } from "@legion/test-fixtures/deadline";
@@ -25,7 +26,7 @@ import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/en
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { holdRefusedPort, type RefusedPort } from "@legion/test-fixtures/refused-port";
-import { settled, until } from "@legion/test-fixtures/wait";
+import { settled } from "@legion/test-fixtures/wait";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger, procmgr } from "@oh-my-pi/pi-utils";
 import type { z } from "zod";
@@ -37,6 +38,7 @@ import {
   advanceRowGeneration,
   fromEndedRow,
   natsStandIn,
+  natsState,
   originalFetch,
   resetNatsStandIn,
   responseWithRegistration,
@@ -221,6 +223,8 @@ function setUpRow(): void {
   writeFileSync(process.env.ENVOY_CONFIG_FILE, EMPTY_ENVOY_JSON);
   nameNativePath();
   rowEnvoy.current = new StandInEnvoy();
+  rowEnvoy.current.storesLists = true;
+  rowEnvoy.current.roles = natsState.roles;
 }
 
 function nameNativePath(): void {
@@ -422,8 +426,26 @@ export function createPi(
       if (!session.ended && shutdown !== undefined) await shutdown({}, session.context);
     });
   };
-  const pi: typeof host.pi = {
+  const typeLine = async (text: string, tag: string | undefined): Promise<void> => {
+    if (open === undefined) throw new Error("no session is open to type into");
+    const message = {
+      role: "user",
+      content: [{ type: "text", text }],
+      timestamp: Date.now(),
+      ...(tag === undefined ? {} : { tag }),
+    };
+    for (const event of ["message_start", "message_end"]) {
+      await host.handlers.get(event)?.({ message }, open.context);
+    }
+  };
+  const sendUserInput: NonNullable<PiApi["sendUserInput"]> = async (text, sendOptions) => {
+    host.pi.sendUserMessage(text, sendOptions);
+    await typeLine(text, sendOptions?.tag);
+    return { handled: text.startsWith("/skill:") ? "skill" : "prompt" };
+  };
+  const pi: typeof host.pi & Pick<PiApi, "sendUserInput"> = {
     ...host.pi,
+    sendUserInput,
     on: (event, handler) =>
       host.pi.on(event, async (data, context) => {
         manager = context?.sessionManager ?? manager;
@@ -463,6 +485,7 @@ export const TIMER_HORIZON_MS = 1_000;
 export const topLevelSession = {
   getSessionFile: (): string | undefined => undefined,
   ensureOnDisk: async (): Promise<void> => undefined,
+  flushSyncThenConfirm: async (): Promise<void> => undefined,
   getEntries(this: { readonly getSessionId?: () => string }): readonly unknown[] {
     return listedEntries.get(this.getSessionId?.() ?? "") ?? [];
   },
@@ -478,6 +501,8 @@ export function sessionContext(
     sessionManager: { ...topLevelSession, getSessionId: () => sessionID },
     setInterval: () => undefined,
     setTimeout: contextTimeout(TIMER_HORIZON_MS, contextTimers),
+    withdrawsQueuedCards: true,
+    withdrawQueued: () => ({ withdrawn: [], taken: [] }),
     ui: {
       notify: () => undefined,
       onTerminalInput: () => () => undefined,
@@ -570,47 +595,6 @@ export function rowProbe<T>(condition: () => T): () => T {
   return () => {
     stillOn(ownRow, "waiting");
     return condition();
-  };
-}
-
-/**
- * Ticks the session's registry heartbeat: by default the plain one the row holds, or the first of
- * the given host intervals.
- */
-export function heartbeatTicks(intervals: readonly (() => void)[] | undefined = undefined) {
-  const beat = (): void => (intervals ?? plainIntervals())[0]?.();
-  let registrations = 0;
-  let told: (() => void) | undefined;
-  return {
-    accept: (): void => {
-      registrations += 1;
-      told?.();
-    },
-    registrations: (): number => registrations,
-    registered: async (): Promise<number> => {
-      const ownRow = rowCheck();
-      stillOn(ownRow, "waiting for a tick's registration");
-      const accepted = Promise.withResolvers<void>();
-      told = accepted.resolve;
-      try {
-        beat();
-        await settled("the tick's registration", accepted.promise);
-      } finally {
-        told = undefined;
-      }
-      stillOn(ownRow, "waiting for a tick's registration");
-      return registrations;
-    },
-    refreshed: (): Promise<number> => {
-      const ownRow = rowCheck();
-      const seen = registrations;
-      return until("a tick's refresh of the registration", () => {
-        stillOn(ownRow, "ticking for a refresh");
-        if (registrations !== seen) return registrations;
-        beat();
-        return undefined;
-      });
-    },
   };
 }
 
@@ -939,18 +923,34 @@ export function capAttemptTimeout(ms: number): void {
 
 export const UNRACED_PASS_DEADLINE_MS = 3_600_000;
 
+function holdNewestWait(ms: number, work: string): () => void {
+  const arm = globalThis.setTimeout;
+  let newest: (() => void) | undefined;
+  globalThis.setTimeout = ((run: () => void, after?: number, ...rest: []) => {
+    if (after === ms) newest = run;
+    return arm(run, after, ...rest);
+  }) as unknown as typeof setTimeout;
+  return () => {
+    if (newest === undefined) throw new Error(`no ${work} has begun`);
+    newest();
+  };
+}
+
 export function holdPassDeadline(): () => void {
   stillOn(rowCheck(), "holding the deadline of passes and role moves");
   process.env.ENVOY_PASS_DEADLINE_MS = String(UNRACED_PASS_DEADLINE_MS);
-  const arm = globalThis.setTimeout;
-  let newest: (() => void) | undefined;
-  globalThis.setTimeout = ((run: () => void, ms?: number, ...rest: []) => {
-    if (ms === UNRACED_PASS_DEADLINE_MS) newest = run;
-    return arm(run, ms, ...rest);
-  }) as unknown as typeof setTimeout;
-  return () => {
-    if (newest === undefined) throw new Error("no pass or role move has begun");
-    newest();
+  return holdNewestWait(UNRACED_PASS_DEADLINE_MS, "pass or role move");
+}
+
+const ROLE_ANSWER_WAIT_MS = 10_000;
+
+export function unansweredClaims(): () => Promise<"unanswered"> {
+  stillOn(rowCheck(), "holding the wait for a role's answer");
+  const endNewest = holdNewestWait(ROLE_ANSWER_WAIT_MS, "wait for a role's answer");
+  return async () => {
+    await Promise.resolve();
+    endNewest();
+    return "unanswered";
   };
 }
 

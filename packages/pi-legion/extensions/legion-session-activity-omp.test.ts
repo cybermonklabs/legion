@@ -211,10 +211,7 @@ async function startRolePane(): Promise<RolePane> {
   const rpc = spawnRpc(
     binary,
     {
-      extensions: [
-        NATIVE_ENVOY_EXTENSION,
-        path.resolve(import.meta.dir, ".."),
-      ],
+      extensions: [NATIVE_ENVOY_EXTENSION, path.resolve(import.meta.dir, "..")],
       home,
       workspace,
       sessions,
