@@ -3,7 +3,7 @@
 set -e
 cd /legion/workspaces/cybermonklabs/legion/infra-10516.talks
 export GIT_INDEX_FILE=/legion/scratch/tmp/talks/.idx; rm -f $GIT_INDEX_FILE
-for f in $(cd /legion/scratch/tmp/talks && find patch trial run.sh save.sh plan.txt -type f); do
+for f in $(cd /legion/scratch/tmp/talks && find patch trial mute m run.sh remote.sh save.sh member3.sh landing2.sh two-runs.sh full.sh gen.sh newreds.sh reasons.sh plan.txt pr-body.md body-all.md -type f); do
   h=$(git hash-object -w /legion/scratch/tmp/talks/$f); git update-index --add --cacheinfo 100644,$h,talks-drafts/$f
 done
 t=$(git write-tree)

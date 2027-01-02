@@ -54,7 +54,7 @@ edit('api/tests/inbox/marks_page_test.go',
 '''),
   ("`insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) select login, md5('message ' || n)::uuid, now()`+marks",
    "`insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at) select login, md5('message ' || n)::uuid, 'comment', 'agent ' || n, now(), now()`+marks"),
-  ('"message": {"user_agent_comment_thread_dismissed"}', '"message": {"user_threads"}'))
+  ('"message": "user_agent_comment_thread_dismissed"', '"message": "user_threads"'))
 
 edit('api/tests/inbox/agent_states_test.go',
   ("`insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) select '`+seenReader+`', id, now() from comments where reply_to is null`",
