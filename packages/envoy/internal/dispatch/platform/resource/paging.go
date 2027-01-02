@@ -55,16 +55,20 @@ type TokenPage struct {
 	PageToken string `query:"page_token" doc:"The place of this page. The next of the page before it holds it: send that address as it stands."`
 }
 
-// PlacePage is one page of a list, and the order that the list is read in.
+// PlacePage is one page of a list, and the order that the list is read in. The list's query reads the Fetch
+// rows Behind the page's place, and keyset.Cut gives those that the page answers and the address of the next
+// one. The query leaves out each row that is not in the caller's list, here and for total, so each page but the
+// last holds as many rows as its limit. Where SQL cannot say which rows those are, Go leaves them out of the
+// whole list, and keyset.Sort cuts it.
 type PlacePage struct {
 	keyset.Page
 	Order keyset.Order
 }
 
 // Open is the page that the request to address asks for, behind the place that its page_token holds. The
-// address of the next page is that one with another place. Of the members that the request includes, members
-// names only those that each row renders. A page with one of them holds at most routing.IncludedPageMax rows,
-// also where the request names no limit.
+// address of the next page is that one with another place. members are only those of the request's include that
+// each row renders. With one of them a page holds at most routing.IncludedPageMax rows, also where the request
+// names no limit, so a list that passes its whole include bounds its pages for the others too.
 func (paging Paging) Open(address *url.URL, limit int, members ...string) (PlacePage, error) {
 	switch {
 	case paging.order.Name == "":
@@ -100,12 +104,4 @@ func (page PlacePage) Behind(first int) (condition string, arguments []any) {
 		return "true", nil
 	}
 	return page.Order.After(first), page.Order.Arguments(page.After)
-}
-
-// Cut is the rows that the page answers, and the address of the next page or nil on the last one. rows are
-// the Fetch rows that the query read. The query leaves out each row that is not in the caller's list, here
-// and for total, so each page but the last holds as many rows as its limit. Where SQL cannot say which rows
-// those are, Go leaves them out of the whole list, and keyset.Sort cuts it.
-func Cut[T any](page PlacePage, rows []T, place func(row T) keyset.Place) ([]T, *string) {
-	return keyset.Cut(page.Page, rows, place)
 }

@@ -106,7 +106,7 @@ func newThings(t *testing.T, order keyset.Order) *things {
 func (list *things) serve(order keyset.Order) {
 	paging, mux := resource.PagedBy(order), http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("things", "1"))
-	for _, path := range []string{"/things", "/stuff"} {
+	for _, path := range []string{"/things", "/stuff", "/things/{of}"} {
 		huma.Register(api, huma.Operation{Method: http.MethodGet, Path: path, OperationID: path, RejectUnknownQueryParameters: true},
 			func(ctx context.Context, in *thingsInput) (*thingsOutput, error) {
 				page, err := paging.Open(&in.address, in.Limit, in.Include...)
@@ -149,7 +149,7 @@ func (list *things) read(ctx context.Context, page resource.PlacePage, reader st
 	if list.fault == leavesOutBeforeCut {
 		rows = slices.DeleteFunc(rows, ofAnother)
 	}
-	answer.Items, answer.Next = resource.Cut(page, rows, placeOf(page.Order))
+	answer.Items, answer.Next = keyset.Cut(page.Page, rows, placeOf(page.Order))
 	if list.fault == leavesOutAfterCut {
 		answer.Items = slices.DeleteFunc(answer.Items, ofAnother)
 	}
@@ -400,6 +400,40 @@ func TestAPageTokenFitsItsListAlone(t *testing.T) {
 	}
 }
 
+// TestEachRefusalHasTheCodeThatThePolicyNames holds that a list answers the refusals of its policy.
+func TestEachRefusalHasTheCodeThatThePolicyNames(t *testing.T) {
+	list := newThings(t, byName)
+	list.seed("")
+	addresses := map[apicode.Condition]string{
+		apicode.LimitOutOfBounds:           "/things?include=text&limit=21",
+		apicode.PageTokenUnreadable:        "/things?page_token=bad",
+		apicode.ContinuationOfOtherFilters: *list.page("/things?limit=2", "").Next + "&colour=red",
+	}
+	refusals := resource.PagedBy(byName).Refusals()
+	if len(refusals) != len(addresses) {
+		t.Errorf("the policy names %d refusals, want the %d of a page", len(refusals), len(addresses))
+	}
+	for _, refusal := range refusals {
+		address, want := addresses[refusal.Condition], refusal.Code.Name()+" of "
+		if w := list.get(address, ""); w.Code != refusal.Code.Status() || !strings.Contains(w.Body.String(), want) {
+			t.Errorf("GET %s answers %d %s, and the policy names %d %s", address, w.Code, w.Body, refusal.Code.Status(), refusal.Code.Name())
+		}
+	}
+}
+
+// TestNextHoldsThePathAsItWasSent reads a list whose path holds an escaped slash.
+func TestNextHoldsThePathAsItWasSent(t *testing.T) {
+	list := newThings(t, byName)
+	list.seed("")
+	const path = "/things/a%2Fb?"
+	if first := list.get(path+"limit=1", "").Body.String(); !strings.Contains(first, `"next":"`+path) {
+		t.Fatalf("GET %s answers %s, want a next page at the same path", path+"limit=1", first)
+	}
+	if pages := list.walk(path+"limit=1", "", unchanged); pages.names != allNames {
+		t.Errorf("the pages of %s hold %s, want %s", path, pages.names, allNames)
+	}
+}
+
 // TestAPageWithAMemberOfEachRowIsSmaller reads 55 rows with and without a member that each row then holds.
 func TestAPageWithAMemberOfEachRowIsSmaller(t *testing.T) {
 	list := newThings(t, byName)
@@ -426,7 +460,7 @@ func TestAnEmptyListAnswersAnEmptyArray(t *testing.T) {
 		t.Fatal(err)
 	}
 	var empty dispatchwire.List[thing]
-	empty.Items, empty.Next = resource.Cut(page, []thing(nil), placeOf(page.Order))
+	empty.Items, empty.Next = keyset.Cut(page.Page, []thing(nil), placeOf(page.Order))
 	if body, err := json.Marshal(empty); err != nil || string(body) != `{"items":[],"total":0,"next":null}` {
 		t.Errorf("an empty list answers %s (%v), want an empty array of items", body, err)
 	}
