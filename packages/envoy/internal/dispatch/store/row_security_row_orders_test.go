@@ -17,6 +17,7 @@ import (
 )
 
 var statementOrders = map[string][]string{
+	"agreements":                  {"id"},
 	"artifact_version_forms":      {"artifact_id, number"},
 	"ask_followers":               {"ask_id, session_id"},
 	"asks":                        {"id", "created_at, id"},

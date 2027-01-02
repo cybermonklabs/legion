@@ -1,8 +1,7 @@
+import type { Actor } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { createContext, type ReactNode, useContext, useMemo } from "react";
-
 import { issueAsksQuery } from "../../api/queries";
-import type { Actor } from "../../api/types";
 import { AgentName } from "../refs/AgentName";
 import type { ConversationNode } from "./conversation-wire";
 
