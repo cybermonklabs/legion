@@ -311,18 +311,18 @@ func (d *Launchers) ProvePreparedTaskScopeEnd(ctx context.Context, session *Sess
 	return err == nil && ok && result.OK && result.ScopeEnded
 }
 
-func (d *Launchers) NativeScopeEnded(token claim.Token, podUID string, generation uint64, restarted bool) bool {
+// NativeScopeEnded reads the launcher's own state. A later generation proves an earlier scope ended
+// only on the launcher that owned its start, which drains a child and its remaining work before
+// accepting the next start. A cached stop reply is not a state report.
+func (d *Launchers) NativeScopeEnded(token claim.Token, podUID string, generation uint64, launcherID string) bool {
 	session := d.forPod(token, podUID)
 	if session == nil {
 		return false
 	}
 	session.mu.Lock()
 	defer session.mu.Unlock()
-	// A launcher can report an exit while it still owns a child awaiting
-	// namespace cleanup. Ordinary stop replies also update the process cache.
-	// Only the launcher's own drained state proves the native generation ended.
 	state := session.reported
-	if session.closed {
+	if session.closed || launcherID != "" && session.id != launcherID {
 		return false
 	}
 	for _, child := range []*shimwire.LauncherChild{session.state.Child, state.Child} {
@@ -330,21 +330,11 @@ func (d *Launchers) NativeScopeEnded(token claim.Token, podUID string, generatio
 			return false
 		}
 	}
-	if state.Child != nil {
+	if state.LastExit != nil && state.LastExit.Generation == generation {
 		return true
 	}
-	if state.LastExit != nil {
-		return state.LastExit.Generation >= generation
-	}
-	if !restarted || session.state.LastExit != nil {
-		return false
-	}
-	select {
-	case <-session.ready:
-		return true
-	default:
-		return false
-	}
+	return launcherID != "" && (state.Child != nil && state.Child.Generation > generation ||
+		state.LastExit != nil && state.LastExit.Generation > generation)
 }
 
 func (d *Launchers) ResumesBySession(token claim.Token, podUID string) bool {
