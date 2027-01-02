@@ -213,6 +213,23 @@ request() {
 }
 
 send() { request agent "$@"; }
+
+read_lenses() {
+  local next
+  next="/api/v2/nodes?on=$(q "$2")&limit=${lens_page:-200}"
+  : >"$work/lens-answers"
+  while [[ -n "$next" ]]; do
+    request "$1" GET "$next"
+    [[ "$status" == 200 ]] || return 0
+    cat "$work/body" >>"$work/lens-answers"
+    next="$(jq -r '.next // ""' "$work/body")"
+  done
+  request "$1" GET "/api/v2/nodes?ref=$(q "$2")"
+  [[ "$status" == 200 ]] || return 0
+  cat "$work/body" >>"$work/lens-answers"
+  jq -cs -f "$(dirname "${BASH_SOURCE[0]}")/lenses.jq" "$work/lens-answers" >"$work/lens-read" &&
+    mv "$work/lens-read" "$work/body"
+}
 person_send() { request "cookie:$login" "$@"; }
 
 actor() { jq -cn --arg s "$session" '{kind: "session", id: $s}'; }

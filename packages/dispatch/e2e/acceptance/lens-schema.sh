@@ -140,7 +140,7 @@ pass S1 "the lens supertag row and its attribute rows are gone from the store"
 send POST "/api/v2/issues/$key/lenses" "$lens_write"
 cp "$work/body" "$work/refusal.json"
 refused_status="$status"
-send GET "/api/v1/lenses?on=$(q "$spec")"
+read_lenses agent "$spec"
 want_status 200 S1 "read the spec's lenses after the write"
 stored="$(jq -c '[.lenses[].address]' "$work/body")"
 [[ "$stored" == "[]" ]] ||
@@ -178,7 +178,7 @@ send POST "/api/v2/issues/$key/lenses" "$lens_write"
 lens="$(jq -er '.address' "$work/body")" || fail S2 "the same lens write is taken" "no address: $(body)"
 readonly lens
 pass S2 "the same lens write is taken by the same server ($lens)"
-send GET "/api/v1/lenses?on=$(q "$spec")"
+read_lenses agent "$spec"
 want_status 200 S2 "read the spec's lenses"
 expect S2 "the spec's lenses hold the lens, of its kind, with its finding" \
   "$(jq -cnS --arg l "$lens" '[{address: $l, findings: ["A finding written with the lens."], kind: "trade-off", verdict: "One store."}]')" \

@@ -1196,24 +1196,15 @@ run_spec() {
 run_tree() {
   local row="create-under-root"
   make_tree 1
-  send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg parent "$tree_root" --argjson a "$(actor_json)" \
-    '{project: $p, title: "Child created under root (v1)", parent: $parent, force: true, actor: $a}')"
+  send POST "/api/v2/issues" "$(jq -cn --arg p "$project" --arg parent "$tree_root" --argjson a "$(actor_json)" \
+    '{project: $p, title: "Child created under root", parent: $parent, force: true, actor: $a}')"
   if [[ "$status" != "201" ]]; then
     row_fail_http "$row"
   else
-    local created_v1
-    created_v1="$(jq -er '.key' "$work/body")"
-    send POST "/api/v2/issues" "$(jq -cn --arg p "$project" --arg parent "$tree_root" --argjson a "$(actor_json)" \
-      '{project: $p, title: "Child created under root (v2)", parent: $parent, force: true, actor: $a}')"
-    if [[ "$status" != "201" ]]; then
-      row_fail_http "$row"
-    else
-      local created_v2
-      created_v2="$(jq -er '.key' "$work/body")"
-      if check_issue_fields "$row" "$created_v1" "$tree_root" '[]' "triage" "issue.created" &&
-         check_issue_fields "$row" "$created_v2" "$tree_root" '[]' "triage" "issue.created"; then
-        row_pass "$row"
-      fi
+    local created
+    created="$(jq -er '.key' "$work/body")"
+    if check_issue_fields "$row" "$created" "$tree_root" '[]' "triage" "issue.created"; then
+      row_pass "$row"
     fi
   fi
 
