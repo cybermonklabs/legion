@@ -13,3 +13,4 @@ New controls for this head:
 - old's key with `on update cascade` dropped before the second release, as the guide said until now: 6 steps wrong, and a value is overwritten with no error
 - old's key with no action on an update left standing in the second release, against the guide: 2 wrong, "violates foreign key constraint notes_box_fkey" when the parent's key changes
 - in the lock probe, a trigger of a busy table that goes with a wait of 4 s: refused
+- in the form with one trigger, beside the second release: a save of the whole row is right, and a save of a part or an update alone loses a value, which is the table that the guide now keeps out

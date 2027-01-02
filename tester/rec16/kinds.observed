@@ -1,16 +1,17 @@
-This head, a61422df, is 3eddad65 with main at 3ebb3a0cd4 merged into it, a new line of `node/comment` in kinds.txt, and new lines in the store's README. Main brings #11493, by which every plain post is a comment.
+This head, 6b6a539f, is a61422df with three places of the store's README changed, which no case and no test reads. So the run at a61422df counts for it. And a61422df is 3eddad65 with main at 3ebb3a0cd4 merged into it, a new line of `node/comment` in kinds.txt, and new lines in that README. Main brings #11493, by which every plain post is a comment.
 
-Run at this head, on the cluster with `bazel test` (@RUN@): @OUTCOME@
-- The unchanged tree: @HEAD@
-- A new node kind, a new link kind and a new command with no statement, or with that of an existing one: each is refused, and the test names it. @REFUSED@
+Run at a61422df, on the cluster with `bazel test` (run 20270102T063837Z-a61422df1421-710b): each plant is refused or passes as it should. Two cases end other than my script expected, in the same way as in my older runs, and the last point says why.
+- The unchanged tree: all 14 test targets that the cases use pass, among them store_table_classes_test, statements_test, graphstore_kinds_test, graph-kinds_test, toolspec_test and bun_test_dispatch.
+- A new node kind, a new link kind and a new command with no statement, or with that of an existing one: each is refused, and the test names it. Here: node_none ("node/courier has no line in ..."), node_copy ("node/comment and node/courier say the same thing"), link_copy (the same for link/escorted_by and link/followed_by) and command_none ("dispatch_mute does not say which job it does"). The required ci selects a test that refuses each of them. Carried: link_none and command_copy.
 - All 29 cases whose patch touches a file that changed since 3eddad65 ran again, and node_none, command_none and command_own with them. node_copy has the new words of `node/comment`, so it is a copy again.
-@BD@
+- bun_test_dispatch failed once in my run of the unchanged tree at 3eddad65 ("a loop of reads sees the renamed token"), when the target's 60 s were nearly used. This change does not touch that test. At a61422df the target passed beside the builds, and three times out of three alone, in 21 to 23 s with 3882 tests.
+- The two: seven_no_kind takes the part "kind" from the lines of seven types. store_table_classes_test refuses it and names them, and my script wrongly expected graphstore_kinds_test to refuse it too. milestone_none takes a line out. Three tests refuse it, and the required ci selects two of them; the third, workflowstore_test, is large, and the required ci does not run it.
 
 Carried from my result 1dd33a9e-2960-432b-8f1c-a7b142c5627d at 3d49749c, and from the older results that it names: the other 31 cases. Those results name the commit at which each of them ran.
-- An independent reader compared 3eddad65 with this head and found no carried case that the merge reaches. Main adds no node kind, type, link or `dispatch` command, and the tests and the check of the database that refuse one are the same: store/type_statements_test.go, kindstest/, graphstore/kinds.go with its test, checks/graph-kinds, the tests of toolspec, and dispatch-command.test.ts.
+- An independent reader compared 3eddad65 with a61422df and found no carried case that the merge reaches. Main adds no node kind, type, link or `dispatch` command, and the tests and the check of the database that refuse one are the same: store/type_statements_test.go, kindstest/, graphstore/kinds.go with its test, checks/graph-kinds, the tests of toolspec, and dispatch-command.test.ts.
 - From 3d49749c to 3eddad65 those files are the same too.
 - Changed, and why it does not reach a carried case: storetest.go makes its templates at another time, and its check of the kinds is the same. 27 migrations came in, and none changes a column that a planted view reads. The first sentence of `dispatch_comment` is new, and no carried case copies it.
-- The patch of each of the 63 cases applies to this head.
+- The patch of each of the 63 cases applies to a61422df.
 
 What the carries do not show: a planted case of bun_test_dispatch, graph-kinds or kindstest_test did not run again in the merged tree. Those targets ran on the unchanged tree.
 
