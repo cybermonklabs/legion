@@ -828,6 +828,9 @@ test("a reply in the reading pane that went as the connection closed and was ref
     const sent = await holdFirstRequest(page, /\/api\/v1\/artifacts\/[^/]+\/comments$/u, {
       method: "POST",
     });
+    await expect(
+      inboxPane(page).getByRole("button", { exact: true, name: "Send" })
+    ).not.toHaveAttribute("aria-disabled", "true");
     await page.keyboard.press("Control+Enter");
     const route = await sent.held;
     transport.hold();
