@@ -42,7 +42,6 @@ import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
-import type { DocumentFailure } from "./PaneDocument";
 import { PANE_FILL, usePaneScroll } from "./pane-scroll";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
@@ -95,6 +94,13 @@ class DecisionQuestionPlace extends Component<
 export type { AskCardHead } from "./AskFrameHead";
 
 export const ASK_CARD_FRAME = `relative w-full rounded-lg border ${dsCardFrame}`;
+
+export interface DocumentFailure {
+  readonly error: unknown;
+  readonly reason: string;
+  readonly retry: () => void;
+  readonly retrying: boolean;
+}
 
 interface DecisionDocument {
   // biome-ignore lint/plugin/free-element-prop: the document of a decision, which the Inbox's PaneDocument draws and the card holds as its own content
@@ -428,12 +434,12 @@ export const AskCard = memo(function AskCard({
       <>
         <div data-ask-documents="">{decisionDocument.drawn}</div>
         {blockSlots === undefined ? null : (
-          <>
+          <BlockQuestionSlot.Provider value={blockSlots.question ?? null}>
             {questionReads}
             {body}
             {threadInBody ? null : threadNode}
             {children}
-          </>
+          </BlockQuestionSlot.Provider>
         )}
       </>
     ) : (

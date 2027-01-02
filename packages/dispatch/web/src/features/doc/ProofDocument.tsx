@@ -115,6 +115,7 @@ import { AnchoredThread } from "./AnchoredThread";
 import { AskBlockCard } from "./AskBlockCard";
 import { aDialogIsOpen, afterTheLastDialog } from "./after-dialogs";
 import type { RequirementBlockHost } from "./ask-block";
+import { useAskBlockQuestion } from "./ask-block-question";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import { watchBlockPlaces } from "./block-places";
 import { useBuildBehind } from "./build-behind";
@@ -162,6 +163,7 @@ import { readLineText, useSpecMarks } from "./spec-marks";
 import {
   type AskBlockHost,
   type AskBlockSlots,
+  askBlockFacts,
   type ServedAsk,
   servedAskOfBlock,
 } from "./typed-block-drawing";
@@ -606,13 +608,6 @@ export function ProofDocument({
       : askBlockHosts.find((host) => String(host.node.attrs.blockId) === hostedBlock.blockId);
   const hostedHeader = hostedHost?.header;
   const hostedFooter = hostedHost?.footer;
-  useLayoutEffect(() => {
-    if (hostedBlock === undefined || hostedHeader === undefined || hostedFooter === undefined) {
-      return;
-    }
-    hostedBlock.onSlots({ footer: hostedFooter, header: hostedHeader });
-    return () => hostedBlock.onSlots(undefined);
-  }, [hostedBlock, hostedFooter, hostedHeader]);
   const hostedUndrawn =
     hostedBlock !== undefined && hostedHeader === undefined && loadError !== undefined;
   useEffect(() => {
@@ -628,6 +623,20 @@ export function ProofDocument({
       return byBlock.get(blockId);
     };
   }, [artifact.id, asksQuery.data, liveTextQuery.data]);
+  const hostedServed = hostedBlock === undefined ? undefined : servedAsk(hostedBlock.blockId);
+  const hostedNode = hostedHost?.node;
+  const hostedFacts = useMemo(
+    () => (hostedNode === undefined ? undefined : askBlockFacts(hostedNode, hostedServed)),
+    [hostedNode, hostedServed]
+  );
+  const hostedQuestion = useAskBlockQuestion(hostedHost, hostedFacts, hostedHost !== undefined);
+  useLayoutEffect(() => {
+    if (hostedBlock === undefined || hostedHeader === undefined || hostedFooter === undefined) {
+      return;
+    }
+    hostedBlock.onSlots({ footer: hostedFooter, header: hostedHeader, question: hostedQuestion });
+    return () => hostedBlock.onSlots(undefined);
+  }, [hostedBlock, hostedFooter, hostedHeader, hostedQuestion]);
   const documentProject = owner.kind === "document" ? owner.project : undefined;
   const documentSlug = owner.kind === "document" ? owner.slug : undefined;
   const blockOwner = useMemo<DocumentOwner | undefined>(

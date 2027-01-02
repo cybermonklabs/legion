@@ -1922,12 +1922,12 @@ for (const kind of KINDS) {
 
 async function seedDecisionNamingItems(page: Page): Promise<{ item: Item; names: ReadHold }> {
   const named = [1, 2, 3, 4].map((number) => `dispatch://${PROJECT}-${number}`).join(", ");
-  const { askId } = await seedSurface("decision block", {
+  const { askId, issueKey } = await seedSurface("decision block", {
     question: `Which of these moves first: ${named}, and does it wait for ${named}?`,
     title: "Lease order",
   });
   return {
-    item: { card: `[data-ask-card="${askId}"]`, row: askId },
+    item: { card: `[data-ask-card="${askId}"]`, issueKey, row: askId, thread: askId },
     names: await holdRead(page, "the names' read", (url) => readsItem(url, `${PROJECT}-3`)),
   };
 }

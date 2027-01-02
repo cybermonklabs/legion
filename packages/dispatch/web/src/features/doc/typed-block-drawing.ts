@@ -365,7 +365,23 @@ export interface DocumentWitness {
   subscribe(listener: () => void): () => void;
 }
 
-export type AskBlockSlots = Pick<AskBlockHost, "footer" | "header">;
+export interface EditorQuestion {
+  readonly blockId: string;
+  readonly document: ProseMirrorNode;
+  readonly multiple: boolean;
+  readonly options: readonly AskOption[];
+  readonly text: string;
+  readonly witness: DocumentWitness | undefined;
+}
+
+export interface AskBlockQuestion {
+  readonly editorQuestion: EditorQuestion;
+  readonly slot: HTMLElement | null;
+}
+
+export type AskBlockSlots = Pick<AskBlockHost, "footer" | "header"> & {
+  readonly question: AskBlockQuestion | undefined;
+};
 
 type AskBlockStamps = UrgencyMarks & {
   readonly "data-dispatch-ask-urgency": AskUrgency;

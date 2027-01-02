@@ -364,8 +364,8 @@ for (const [width, height] of [
       expect((await restingColumn(page)).top, "the column stands at the question").toBeGreaterThan(
         400
       );
-      const heading = await belowHead(page, headingOffset(page, SECTION_HEADING));
-      const question = await belowHead(page, blockOffset(page, QUESTION_BLOCK));
+      const heading = await belowHeadLine(page, headingOffset(page, SECTION_HEADING));
+      const question = await belowHeadLine(page, blockOffset(page, QUESTION_BLOCK));
       const first = heading > -8 ? heading : question;
       expect(first, "the section's heading or the question stands under the head").toBeGreaterThan(
         -8
@@ -471,7 +471,7 @@ test("a second question of the document the column shows opens at its own sectio
     await page.goto(inboxAt(seed.firstAskId));
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
     await expect
-      .poll(() => belowHead(page, headingOffset(page, SECTION_HEADING)))
+      .poll(() => belowHeadLine(page, headingOffset(page, SECTION_HEADING)))
       .toBeLessThanOrEqual(8);
 
     await selectRow(page, seed.secondAskId);
@@ -479,9 +479,9 @@ test("a second question of the document the column shows opens at its own sectio
       SECOND_QUESTION
     );
     await expect
-      .poll(() => belowHead(page, headingOffset(page, SECOND_HEADING)))
+      .poll(() => belowHeadLine(page, headingOffset(page, SECOND_HEADING)))
       .toBeLessThanOrEqual(8);
-    expect(await belowHead(page, headingOffset(page, SECOND_HEADING))).toBeGreaterThan(-8);
+    expect(await belowHeadLine(page, headingOffset(page, SECOND_HEADING))).toBeGreaterThan(-8);
     await expect(
       pane.locator(`[data-dispatch-ask-block="${SECOND_BLOCK}"]`).getByRole("radio").last()
     ).toBeInViewport({ ratio: 1 });

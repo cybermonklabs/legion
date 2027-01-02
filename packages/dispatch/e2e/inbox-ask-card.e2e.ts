@@ -45,6 +45,7 @@ import {
   readingView,
   selectRow,
 } from "./inbox-pane";
+import { headRoom } from "./inbox-pane-scroll";
 import {
   agentRowId,
   asSession,
@@ -2879,6 +2880,12 @@ async function openDecision(page: Page, width: number, seeded: SeededDecision): 
   return card;
 }
 
+async function headBottom(page: Page): Promise<number> {
+  const column = page.getByTestId("inbox-pane-scroller").filter({ visible: true }).first();
+  const [{ top }, room] = await Promise.all([boxOf(column, "the reading column"), headRoom(page)]);
+  return top + room;
+}
+
 async function savedAnswer(ask: string) {
   const { answer } = (await getAsk(ask)).ask;
   return answer == null ? null : { selected: answer.selected, text: answer.text ?? null };
@@ -2910,9 +2917,9 @@ for (const width of [1440, 1024, 390]) {
       card.getByRole("heading", { exact: true, name: WINDOW_HEADING }),
       "the section's heading"
     );
-    const head = await boxOf(card.locator("[data-pane-head]"), "the card's head");
-    expect(heading.top - head.bottom, "the heading stands under the head").toBeGreaterThan(-1);
-    expect(heading.top - head.bottom, "the heading stands under the head").toBeLessThanOrEqual(8);
+    const head = await headBottom(page);
+    expect(heading.top - head, "the heading stands under the head").toBeGreaterThan(-1);
+    expect(heading.top - head, "the heading stands under the head").toBeLessThanOrEqual(8);
     await expect(block.locator("[data-ask-answer]"), "a box in the block").toHaveCount(0);
     expect(
       (await boxOf(heldFoot(card).getByRole("textbox"), "the decision's box")).top,
@@ -2957,9 +2964,9 @@ for (const width of [1440, 1024, 390]) {
     await expect(block.getByRole("radio").first()).toBeFocused();
     await expect(block.getByText(LEASE_QUESTION, { exact: true })).toBeInViewport({ ratio: 1 });
     await expect(block.getByRole("radio").last()).toBeInViewport({ ratio: 1 });
-    const head = await boxOf(card.locator("[data-pane-head]"), "the card's head");
+    const head = await headBottom(page);
     const question = await boxOf(block.getByText(LEASE_QUESTION, { exact: true }), "the question");
-    expect(question.top, "the question stands below the head").toBeGreaterThanOrEqual(head.bottom);
+    expect(question.top, "the question stands below the head").toBeGreaterThanOrEqual(head - 1);
   });
 }
 
@@ -3255,7 +3262,7 @@ test("an inherited priority's origin is centred on the priority it follows and s
 
 for (const width of [1440, 1024, 390]) {
   // SLOW(>=2s): a decision in a long document seeded and answered, then opened by a reply under it.
-  test(`at ${width} px a reply under an answered decision opens at the decision, which stands once, in its block, with its answer`, async ({
+  test(`at ${width} px a reply under an answered decision opens at the decision, which stands once, in its block, with its answer as the result and the other option under Not chosen`, async ({
     page,
   }) => {
     await setLiveSessions([THREAD_SESSION]);
@@ -3278,7 +3285,17 @@ for (const width of [1440, 1024, 390]) {
     const block = decisionBlock(card);
     await expect(block.getByText(LEASE_QUESTION, { exact: true })).toBeInViewport({ ratio: 1 });
     await expect(block.getByText("Only for the slow region.")).toBeInViewport({ ratio: 1 });
-    await expect(block.locator("[data-ask-record]")).toContainText("One hour");
+    await expect(block.locator("[data-ask-record] [data-ask-result-headline]")).toContainText(
+      "One hour"
+    );
+    await expect(block.getByRole("list", { name: "Not chosen" }).getByRole("listitem")).toHaveText([
+      "One minute",
+    ]);
+    expect((await copiesOf(card, "One hour")).all, "the answer's copies").toBe(1);
+    await expect(
+      card.locator("[data-ask-card-head]").filter({ hasText: "One hour" }),
+      "the answer in the head"
+    ).toHaveCount(0);
     expect(await copiesOf(card, LEASE_QUESTION), "the question's copies").toEqual({
       all: 1,
       inView: 1,
