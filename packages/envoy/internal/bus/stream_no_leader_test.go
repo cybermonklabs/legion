@@ -403,7 +403,7 @@ func TestAWaitOnAStreamWhoseReadDrawsNoLeaderReadsItAgain(t *testing.T) {
 	t.Parallel()
 	for _, step := range []streamStep{afterCreate, afterRaise, afterOpen} {
 		reads := &noLeaderFirstReads{}
-		if err := awaitStreamLeader(countedReads(t.Context()), slog.New(slog.DiscardHandler), reads, step, "KV_envoy_noleader_test"); err != nil {
+		if err := awaitStreamLeader(countedReads(withLeaderWait(t.Context(), nil)), slog.New(slog.DiscardHandler), reads, step, "KV_envoy_noleader_test"); err != nil {
 			t.Fatalf("after %s: the wait = %v, want nil once a read finds the stream's leader serving", step, err)
 		}
 		if got := reads.reads.Load(); got != 2 {
