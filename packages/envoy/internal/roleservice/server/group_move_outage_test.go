@@ -66,7 +66,7 @@ func TestAMoveHoldsWhenAListenerStandsStill(t *testing.T) {
 
 func TestAMoveHoldsWhenAReplicaStandsStill(t *testing.T) {
 	t.Parallel()
-	b := startMoveBench(t, startSingleHub(t), smallGroup)
+	b := startMoveBench(t, startHub(t, roles.GroupListener), smallGroup)
 	first := b.p.service
 	next := *b.p
 	next.startRoleService(t, next.tokenFile(t, roleServiceAccount, hubAudience, ""))
