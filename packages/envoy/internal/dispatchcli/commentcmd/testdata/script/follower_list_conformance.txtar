@@ -17,7 +17,7 @@ stdout --issue
 dispatch-exit 2 follower list --issue DSP-1 --bogus
 ! stdout .
 stderr '(?i)unknown flag'
-dispatch-exit 2 follower lsit --issue DSP-1
+dispatch-exit 2 follower lsit
 ! stdout .
 stderr 'Did you mean this\?'
 stderr 'list'

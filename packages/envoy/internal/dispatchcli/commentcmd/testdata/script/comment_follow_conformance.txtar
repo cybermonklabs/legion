@@ -156,7 +156,7 @@ fake-idle dispatch
 [{"body_file": "schema.json"}]
 
 -- schema.json --
-{"openapi": "3.1.0", "paths": {"/api/v2/comments/{id}": {"get": {"parameters": [{"in": "path", "name": "id"}, {"in": "query", "name": "session"}]}}, "/api/v2/comments/{id}/followers/{session_id}": {"put": {}, "delete": {}}}}
+{"openapi": "3.1.0", "paths": {"/api/v2/comments/{id}": {"get": {"parameters": [{"in": "path", "name": "id"}, {"in": "query", "name": "session"}]}}, "/api/v2/comments/{id}/followers/{session_id}": {"put": {"requestBody": {"content": {"application/json": {"schema": {"properties": {"actor": {}}}}}}}, "delete": {"requestBody": {"content": {"application/json": {"schema": {"properties": {"actor": {}}}}}}}}}}
 
 -- follow.route --
 [{"body_file": "follow.json"}]
