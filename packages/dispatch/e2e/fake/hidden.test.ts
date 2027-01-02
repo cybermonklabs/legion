@@ -163,14 +163,14 @@ test("replacing answers with the scenario's own endpoint in place of the shared 
 });
 
 test("replacing puts a narrower endpoint before the group's templated one and keeps that one for the rest", () => {
-  const open = getEndpoint("/api/v1/asks/open", () => ({ open: true }) as never);
+  const open = getEndpoint("/api/v2/asks/open" as never, () => ({ open: true }) as never);
   const endpoints = replacing(threadEndpoints, open);
 
-  expect(respond(endpoints, world(), ask("GET", "/api/v1/asks/open"))).toEqual({
+  expect(respond(endpoints, world(), ask("GET", "/api/v2/asks/open"))).toEqual({
     body: { open: true },
     status: 200,
   });
-  expect(respond(endpoints, world(), ask("GET", "/api/v1/asks/a1"))).toEqual({
+  expect(respond(endpoints, world(), ask("GET", "/api/v2/asks/a1"))).toEqual({
     unanswered: "ask absent from the fixture",
   });
   expect(hiddenEndpoints(endpoints)).toEqual([]);

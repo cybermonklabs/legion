@@ -1,9 +1,10 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { MyRepliesResponse } from "@legion/contracts";
+import type { AskRead, MyRepliesResponse } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
+import { askAnswer } from "../../__tests__/ask-answers";
 import { onFakeClock } from "../../__tests__/fake-clock";
 import {
   dwellOn,
@@ -143,7 +144,9 @@ async function withTree(
   answerRequests(
     ...READ_MARK_ANSWERS,
     http.get("/api/v1/issues/:key/asks", () => Response.json(asks)),
-    http.get("/api/v1/asks/:id", ({ params }) => Response.json(askReadOf(asks, String(params.id)))),
+    http.get("/api/v2/asks/:id", ({ params }) =>
+      Response.json(askAnswer(askReadOf(asks, String(params.id)) as AskRead))
+    ),
     http.get("/api/v1/me/replies", () => Response.json(replies))
   );
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: READER.id });

@@ -302,17 +302,18 @@ function detail(thread: AskThread, world: World): AskRead {
   };
 }
 
+function lastReplyOf(thread: AskThread, world: World): IssueAskRow["last_reply"] {
+  const last = repliesOf(world, thread).at(-1);
+  return last === undefined ? null : { author: actor(last.author), created_at: last.at };
+}
+
 export function issueAskRow(thread: AskThread, world: World): IssueAskRow {
   const {
     opened_event_id: _event,
     referenced_by_count: _count,
     ...ask
   } = detail(thread, world).ask;
-  const last = repliesOf(world, thread).at(-1);
-  return {
-    ...ask,
-    last_reply: last === undefined ? null : { author: actor(last.author), created_at: last.at },
-  };
+  return { ...ask, last_reply: lastReplyOf(thread, world) };
 }
 
 const askDetail: Endpoint = {
@@ -320,10 +321,27 @@ const askDetail: Endpoint = {
     const { id } = named(askDetail, ask);
     const thread = world.threads.find((held) => held.id === id);
     if (thread === undefined) throw new UnmodelledRequest("ask absent from the fixture");
-    return answers(detail(thread, world));
+    if (singleQuery(ask, "include") !== "thread") {
+      throw new UnmodelledQuery("expected include=thread");
+    }
+    const { ask: read, ...held } = detail(thread, world);
+    return answers({
+      ...read,
+      document: null,
+      issue: {
+        assignee: world.signedInAs.login,
+        key: thread.issue.key,
+        title: thread.issue.title,
+      },
+      last_reply: lastReplyOf(thread, world),
+      priority: null,
+      ref: `dispatch://${thread.issue.key}/ask/${thread.id}`,
+      thread: held,
+    });
   },
   method: "GET",
-  path: "/api/v1/asks/{id}",
+  path: "/api/v2/asks/{id}",
+  queries: ["include"],
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;

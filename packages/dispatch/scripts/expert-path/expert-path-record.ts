@@ -222,6 +222,7 @@ const MESSAGE_ROUTES = {
   issueThread: "/api/v1/issues/{key}/messages/{id}",
 } as const;
 
+const V1_ASK_READ = "/api/v1/asks/{id}";
 const V1_COMMENT_READ = "/api/v1/comments/{id}";
 
 function inboxOpenReading(...reads: readonly string[]) {
@@ -236,7 +237,7 @@ function inboxOpenReading(...reads: readonly string[]) {
 function messageSteps(...threadReads: readonly string[]) {
   return {
     ...inboxOpenReading(
-      ROUTES.ask,
+      V1_ASK_READ,
       ROUTES.issueComments,
       MESSAGE_ROUTES.issue,
       ROUTES.artifactComments,
@@ -267,8 +268,21 @@ const BEFORE_V2_COMMENT_READ: RecordFormat = {
   steps: {
     ...CURRENT.steps,
     ...inboxOpenReading(
-      ROUTES.ask,
+      V1_ASK_READ,
       V1_COMMENT_READ,
+      ROUTES.issueComments,
+      ROUTES.artifactComments,
+      ROUTES.live
+    ),
+  },
+};
+const BEFORE_V2_ASK_READ: RecordFormat = {
+  ...CURRENT,
+  steps: {
+    ...CURRENT.steps,
+    ...inboxOpenReading(
+      V1_ASK_READ,
+      ROUTES.comment,
       ROUTES.issueComments,
       ROUTES.artifactComments,
       ROUTES.live
@@ -324,7 +338,8 @@ const FORMATS = new Map<string | undefined, RecordFormat>([
   ["6", BEFORE_FOCUSED_MESSAGE],
   ["7", BEFORE_DIRECT_POSTS],
   ["8", BEFORE_V2_COMMENT_READ],
-  ["9", CURRENT],
+  ["9", BEFORE_V2_ASK_READ],
+  ["10", CURRENT],
 ]);
 
 function partAllowed({ kind, serverParts, requestParts }: StepRule, part: string): boolean {
@@ -584,7 +599,7 @@ export function validateRows(
 }
 
 const FORMAT_PREFIX = "Timing report format:";
-const FORMAT = `${FORMAT_PREFIX} 9.`;
+const FORMAT = `${FORMAT_PREFIX} 10.`;
 const HEADER =
   "| Step | Part | Cohort | Browser asset | UTC window (end exclusive) | Count | Median (ms) | p90 (ms) | Max (ms) | Source | Cause |";
 const DASH = "—";

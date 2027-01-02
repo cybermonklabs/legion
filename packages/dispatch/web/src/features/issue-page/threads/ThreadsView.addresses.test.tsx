@@ -51,7 +51,7 @@ function answerLookups(): Lookups {
   const agents = movedThreadPage(messagesNoneBody as unknown as MessageThreadPage);
   const agentsThread = agents.threads?.[0];
   answerRequests(
-    http.get("/api/v1/asks/:id", () => {
+    http.get("/api/v2/asks/:id", () => {
       sent.asks += 1;
       return Response.json(ask404Body, { status: 404 });
     }),

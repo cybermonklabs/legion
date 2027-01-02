@@ -85,8 +85,8 @@ async function holdQuestionReads(page: Page, id?: string): Promise<HeldReads> {
   let refusal: number | undefined;
   const reads =
     id === undefined
-      ? /\/api\/v1\/asks\/[^/?]+(?:\?.*)?$/
-      : new RegExp(`/api/v1/asks/${id}(?:\\?.*)?$`);
+      ? /\/api\/v2\/asks\/[^/?]+(?:\?.*)?$/
+      : new RegExp(`/api/v2/asks/${id}(?:\\?.*)?$`);
   await page.route(reads, async (route) => {
     if (route.request().method() !== "GET") return route.fallback();
     asked.resolve();
@@ -238,7 +238,7 @@ function readLanded(page: Page, id: string) {
   return page.waitForResponse(
     (response) =>
       response.request().method() === "GET" &&
-      new URL(response.url()).pathname === `/api/v1/asks/${id}`
+      new URL(response.url()).pathname === `/api/v2/asks/${id}`
   );
 }
 
@@ -552,7 +552,7 @@ for (const layout of BESIDE) {
 async function answerQuestionReads(page: Page, id: string, statuses: readonly number[]) {
   const held = Promise.withResolvers<void>();
   let count = 0;
-  await page.route(new RegExp(`/api/v1/asks/${id}(?:\\?.*)?$`), async (route) => {
+  await page.route(new RegExp(`/api/v2/asks/${id}(?:\\?.*)?$`), async (route) => {
     if (route.request().method() !== "GET") return route.fallback();
     const status = statuses[count];
     count += 1;

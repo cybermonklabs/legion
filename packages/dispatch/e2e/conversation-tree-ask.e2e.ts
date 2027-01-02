@@ -63,12 +63,14 @@ async function readNodes(key: string): Promise<readonly ReadNode[]> {
 }
 
 async function replies(id: string): Promise<readonly string[]> {
-  const response = await fetch(new URL(`/api/v1/asks/${id}`, baseUrl), {
+  const response = await fetch(new URL(`/api/v2/asks/${id}?include=thread`, baseUrl), {
     headers: await userHeaders("alice"),
   });
   expect(response.status, `the ask read: ${await response.clone().text()}`).toBe(200);
-  const read = (await response.json()) as { readonly replies?: readonly { body: string }[] };
-  return (read.replies ?? []).map((reply) => reply.body);
+  const { thread } = (await response.json()) as {
+    readonly thread: { readonly replies: readonly { body: string }[] | null };
+  };
+  return (thread.replies ?? []).map((reply) => reply.body);
 }
 
 function rowOf(page: Page, id: string): Locator {

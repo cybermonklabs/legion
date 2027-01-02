@@ -13,6 +13,7 @@ import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import { everyRow } from "@legion/contracts/whole-list";
 import type { Cookie } from "@playwright/test";
+import { askRead } from "../web/src/api/ask-read";
 import { commentRead } from "../web/src/api/comment-pages";
 import {
   type Answer,
@@ -996,8 +997,10 @@ export function replyToCommentBlock(
   return createComment(issue, { ...input, reply_to: comment, reply_to_block: block }, options);
 }
 
-export function getAsk(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/asks/{id}", { params: { id } }, options);
+export async function getAsk(id: string, options: ApiOptions = {}) {
+  return askRead(
+    await get("/api/v2/asks/{id}", { params: { id }, query: { include: ["thread"] } }, options)
+  );
 }
 
 export function listMyDefinitions(

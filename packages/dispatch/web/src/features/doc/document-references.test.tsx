@@ -12,6 +12,7 @@ import { act, render, waitFor, within } from "@testing-library/react";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { askAnswer } from "../../__tests__/ask-answers";
 import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -723,10 +724,10 @@ test("a margin ask shares the document's reads and draws its question and option
       items: reads.map((read) => ({
         body: read.startsWith("/api/v1/references/questions?")
           ? map
-          : read === `/api/v1/asks/${cardId}`
-            ? cardThread
-            : read === `/api/v1/asks/${optionId}`
-              ? { ...askRead, ask: optionAsk }
+          : read === `/api/v2/asks/${cardId}?include=thread`
+            ? askAnswer(cardThread)
+            : read === `/api/v2/asks/${optionId}?include=thread`
+              ? askAnswer({ ...askRead, ask: optionAsk })
               : commentReadOf(read.slice(read.lastIndexOf("/") + 1)),
         read,
         status: 200,
@@ -765,7 +766,7 @@ test("a margin ask shares the document's reads and draws its question and option
     expect(card.textContent).toContain("#q2");
     expect(card.textContent).not.toContain(replyTexts[0]);
     const first = getReferenceReads.mock.calls[0]?.[0] ?? [];
-    expect(first).toContain(`/api/v1/asks/${cardId}`);
+    expect(first).toContain(`/api/v2/asks/${cardId}?include=thread`);
     for (const id of LINKED_COMMENTS) expect(first).toContain(`/api/v2/comments/${id}`);
     expect(first.some((read) => read.startsWith("/api/v1/references/questions?"))).toBe(true);
     expect(getAsk).not.toHaveBeenCalled();
@@ -780,7 +781,7 @@ test("a margin ask shares the document's reads and draws its question and option
       );
     });
     expect(getReferenceReads.mock.calls.flatMap(([reads]) => reads)).toContain(
-      `/api/v1/asks/${optionId}`
+      `/api/v2/asks/${optionId}?include=thread`
     );
     expect(getAsk).not.toHaveBeenCalled();
   } finally {

@@ -343,7 +343,7 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
         if (!requestSession(/^\/api\/v2\/agents\/([^/]+)\/comments$/.exec(path)?.[1])) return;
         break;
       case ROUTES.ask:
-        if (!text(/^\/api\/v1\/asks\/([^/]+)$/.exec(path)?.[1], uuidPattern)) return;
+        if (!text(/^\/api\/v2\/asks\/([^/]+)$/.exec(path)?.[1], uuidPattern)) return;
         break;
       case ROUTES.comment:
         if (!text(/^\/api\/v2\/comments\/([^/]+)$/.exec(path)?.[1], uuidPattern)) return;

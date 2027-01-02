@@ -540,7 +540,7 @@ describe("live updates (R14)", () => {
     );
     let commentReads = 0;
     answerRequests(
-      http.get("/api/v1/asks/:id", () => Response.json(ask404Body, { status: 404 })),
+      http.get("/api/v2/asks/:id", () => Response.json(ask404Body, { status: 404 })),
       http.get("/api/v2/comments/:id", ({ params }) => {
         if (params.id !== AGENTS) return undefined;
         commentReads += 1;

@@ -1412,7 +1412,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const specDocument = `/api/v2/artifacts/${data.specArtifactId}`;
   const picture = versionPath({ id: data.pictureId });
   const pictureRecord = `${issue}/summary`;
-  const askRead = (id: string) => `${api}/asks/${id}`;
+  const askRead = (id: string) => `/api/v2/asks/${id}?include=thread`;
   const shell = new Set([
     `${api}/agents`,
     `${api}/credential-requests`,

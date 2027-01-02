@@ -1227,9 +1227,9 @@ test("an open ask opened in Threads draws the ask body, its replies and one box"
       reads.requests.filter(
         (sent) =>
           sent.method === "GET" &&
-          new URL(sent.path, "http://dispatch").pathname === `/api/v1/asks/${ask}`
+          new URL(sent.path, "http://dispatch").pathname === `/api/v2/asks/${ask}`
       ),
-      "the open ask's replies are read through GET /api/v1/asks/{id}"
+      "the open ask's replies are read through GET /api/v2/asks/{id}"
     ).toEqual([]);
 
     await body.locator("[data-ask-answer]").fill("Yes, leave them out.");
@@ -3575,7 +3575,7 @@ test("a cold load of /threads/<id> stays within 40 requests, for a record past A
       const paths = reads.requests
         .filter((sent) => sent.method === "GET")
         .map((sent) => new URL(sent.path, "http://dispatch").pathname);
-      for (const lookup of [`/api/v1/asks/${load.id}`, `/api/v2/comments/${load.id}`]) {
+      for (const lookup of [`/api/v2/asks/${load.id}`, `/api/v2/comments/${load.id}`]) {
         expect(
           paths.filter((path) => path === lookup).length,
           `a cold load of ${load.what} sends ${lookup} other than once`

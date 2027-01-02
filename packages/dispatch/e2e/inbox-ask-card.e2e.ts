@@ -820,7 +820,7 @@ async function expectThreadHeadStill(
 ): Promise<void> {
   const gate = Promise.withResolvers<void>();
   await page.route(
-    (url) => url.pathname === `/api/v1/asks/${id}`,
+    (url) => url.pathname === `/api/v2/asks/${id}`,
     async (route) => {
       await gate.promise;
       await route.fallback();
@@ -1081,7 +1081,7 @@ for (const width of [1440, 390]) {
     await watchParts(page, RECORD_PARTS);
     await page.setViewportSize({ height: 900, width });
     const askRead = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === `/api/v1/asks/${id}`
+      (response) => new URL(response.url()).pathname === `/api/v2/asks/${id}`
     );
     await page.goto(DONE);
     await selectRow(page, id);
@@ -2354,7 +2354,7 @@ async function seedThread(
   }
   if (kind === "ask") {
     const id = await seedAskThread(key, first, replies.join("\n\n"));
-    return { failure, id, read: `/api/v1/asks/${id}`, row: replyRowId(id) };
+    return { failure, id, read: `/api/v2/asks/${id}`, row: replyRowId(id) };
   }
   const { id } = await createComment(key, { body: first });
   for (const body of replies) await createComment(key, { body, reply_to: id }, asSession());

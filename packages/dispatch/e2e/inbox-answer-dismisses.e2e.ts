@@ -558,9 +558,9 @@ test("an answer's Send keeps the focus in the column's foot while the Inbox is r
     const answeredRead = page.waitForResponse(
       async (response) =>
         response.request().method() === "GET" &&
-        new URL(response.url()).pathname === `/api/v1/asks/${first}` &&
+        new URL(response.url()).pathname === `/api/v2/asks/${first}` &&
         response.ok() &&
-        ((await response.json()) as { ask: { state: string } }).ask.state === "answered"
+        ((await response.json()) as { state: string }).state === "answered"
     );
     await send.focus();
     await send.evaluate((button) => {

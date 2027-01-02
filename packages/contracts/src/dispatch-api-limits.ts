@@ -50,7 +50,7 @@ export const DISPATCH_TIMING_HEADER = "Dispatch-Timing";
 export const DISPATCH_TIMING_ID_HEADER = "Dispatch-Timing-Id";
 
 export const DISPATCH_TIMING_GET_ROUTES = {
-  ask: "/api/v1/asks/{id}",
+  ask: "/api/v2/asks/{id}",
   comment: "/api/v2/comments/{id}",
   issueComments: "/api/v1/issues/{key}/comments",
   artifactComments: "/api/v1/artifacts/{id}/comments",

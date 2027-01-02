@@ -255,7 +255,6 @@ export const architectureQuery = (project: string | undefined) =>
   queryOptions({
     queryKey: ["architecture", project],
     queryFn: () => api.getArchitecture(project ?? ""),
-    ...singleRead("/api/v1/projects/{key}/architecture", { key: project }),
   });
 
 export const referencesQuery = (reference: string | undefined) =>

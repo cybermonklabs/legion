@@ -1797,7 +1797,7 @@ test("an approval whose document changed after the Inbox drew it stores no revie
       await route.continue();
     });
     await page.route(
-      (url) => url.pathname === `/api/v1/asks/${seed.askId}`,
+      (url) => url.pathname === `/api/v2/asks/${seed.askId}`,
       async (route) => {
         held.ask += 1;
         await release.promise;

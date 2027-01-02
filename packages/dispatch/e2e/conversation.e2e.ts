@@ -841,7 +841,7 @@ test("on a 360 px screen with a 32 px font, the links that open a reply stay ins
     expect(await pastTheThread(write)).toBe(0);
 
     await page.route(
-      (url) => url.pathname === `/api/v1/asks/${ask.id}`,
+      (url) => url.pathname === `/api/v2/asks/${ask.id}`,
       (route) =>
         route.request().method() === "GET"
           ? route.fulfill({ json: { code: "UNAVAILABLE", error: "Not now" }, status: 503 })

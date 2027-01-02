@@ -146,7 +146,10 @@ test("a failure that is not a refusal keeps the copy, and a pressed hold goes wh
   const listed = readOf(openAsk());
   const hook = hookOf(listed);
   act(() => hook.result.current.hold?.press());
-  const failure = new NetworkError("/api/v1/asks/ask-1", new TypeError("Failed to fetch"));
+  const failure = new NetworkError(
+    "/api/v2/asks/ask-1?include=thread",
+    new TypeError("Failed to fetch")
+  );
   hook.rerender({ read: readState({ error: failure, failureReason: failure }) });
   expect(hook.result.current.data).toBe(listed);
   expect(hook.result.current.hold?.pressed).toBe(true);
@@ -508,7 +511,7 @@ test("a listed question whose read fails while the connection is down stays read
     await waitFor(() => expect(pane.attempts).toHaveLength(1));
     await act(async () => {
       pane.attempts[0]?.reject(
-        new NetworkError("/api/v1/asks/ask-1", new TypeError("Failed to fetch"))
+        new NetworkError("/api/v2/asks/ask-1?include=thread", new TypeError("Failed to fetch"))
       );
     });
     const failure = await page.findByText("Could not load this thread.");

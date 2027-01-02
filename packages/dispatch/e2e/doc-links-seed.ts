@@ -488,7 +488,7 @@ export async function seedDocLinks(): Promise<DocLinksWorld> {
     messages,
     missing: {
       ask: missingAsk,
-      askRead: `/api/v1/asks/${missingAsk}`,
+      askRead: `/api/v2/asks/${missingAsk}`,
       issue: MISSING_ISSUE,
       issueRead: `/api/v1/issues/${MISSING_ISSUE}/summary`,
     },

@@ -1056,12 +1056,12 @@ fi
 
 ask_parts() {
   local part
-  get "/api/v1/asks/$3"
+  get "/api/v2/asks/$3"
   want_status 200 "$1" "$2"
-  parts_revision="$(jq -er '.ask.revision' "$work/body")" ||
+  parts_revision="$(jq -er '.revision' "$work/body")" ||
     fail "$1" "$2" "no revision of the ask's parts: $(body)"
-  mapfile -t option_parts < <(jq -r '.ask.options[] | .id // ""' "$work/body")
-  answer_part="$(jq -r '.ask.answer.id // ""' "$work/body")"
+  mapfile -t option_parts < <(jq -r '.options[] | .id // ""' "$work/body")
+  answer_part="$(jq -r '.answer.id // ""' "$work/body")"
   for part in ${option_parts[@]+"${option_parts[@]}"}; do
     [[ -n "$part" ]] || fail "$1" "$2" "an option carries no part id: $(body)"
   done
@@ -1224,10 +1224,10 @@ expect "R7 ask" "the ask's two links start at its question and at the option hol
       | sort')" \
   '[.edges[] | select(.kind == "mentions")
     | [.block.kind, .block.id, .block.block_id, .node.kind, .node.id]] | sort'
-get "/api/v1/asks/$named_ask"
+get "/api/v2/asks/$named_ask"
 want_status 200 "R7 ask" "read the named ask"
 expect "R7 ask" "the named ask counts the question's link and the option's once each" 2 \
-  '.ask.referenced_by_count'
+  '.referenced_by_count'
 
 if [[ -z "$dev_login" ]]; then
   printf 'SKIP: R7 ask POST /api/v1/asks/{id}/answer needs the person scope, which this bearer does not hold, and this server has no dev sign-in: DEV_SIGNIN_LOGIN is unset; on a server with /auth/_dev/signin, set it to a login to read the answer part and the third link\n'
@@ -1257,10 +1257,10 @@ else
       '[["ask/\($a)#b1", "b1", $n], ["ask/\($a)#\($o)", $o, $n], ["ask/\($a)#\($w)", $w, $n]]
         | sort')" \
     '[.edges[] | select(.kind == "mentions") | [.block.id, .block.block_id, .node.id]] | sort'
-  get "/api/v1/asks/$named_ask"
+  get "/api/v2/asks/$named_ask"
   want_status 200 "R7 ask" "read the named ask after the answer"
   expect "R7 ask" "the named ask counts the three written links once each" 3 \
-    '.ask.referenced_by_count'
+    '.referenced_by_count'
 fi
 
 tuesday_pin="$tuesday_ref@v1"
@@ -1480,10 +1480,10 @@ send POST "/api/v1/issues/$child/asks" \
 want_status 201 A14 "open an ask whose question is 1,000 characters"
 a14_ask="$(jq -er '.id' "$work/body")" ||
   fail A14 "an ask whose question is 1,000 characters" "no ask id in: $(body)"
-get "/api/v1/asks/$a14_ask"
+get "/api/v2/asks/$a14_ask"
 want_status 200 A14 "read the 1,000-character question back"
 expect A14 "the ask holds the question whole" '[1000,true]' \
-  --arg want "$a14_route_question" '[(.ask.question | length), (.ask.question == $want)]'
+  --arg want "$a14_route_question" '[(.question | length), (.question == $want)]'
 
 doc_edit A14 "a decision block whose question is 2,001 characters" changes.md \
   "$(jq -cn --arg q "$a14_question" \

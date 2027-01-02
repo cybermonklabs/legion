@@ -1831,14 +1831,17 @@ test("a mounted decision draws the later settled Rewrite while its room update i
     await placeBeforePress(secondPage, other, "document page");
     const asksUrl = new RegExp(`/api/v[12]/issues/${seeded.issueKey}/asks(?:\\?|$)`);
     const reads = await holdRequests(page, "GET", asksUrl);
-    const threadPath = `/api/v1/asks/${seeded.askId}`;
+    const threadRead = `/api/v2/asks/${seeded.askId}?include=thread`;
     const threadReads = await holdRequests(
       page,
       "GET",
-      /\/api\/(?:v1\/asks\/[^/?]+|v2\/reference-reads)(?:\?|$)/,
+      /\/api\/v2\/(?:asks\/[^/?]+|reference-reads)(?:\?|$)/,
       (request) => {
         const url = new URL(request.url());
-        return url.pathname === threadPath || url.searchParams.getAll("read").includes(threadPath);
+        return (
+          `${url.pathname}${url.search}` === threadRead ||
+          url.searchParams.getAll("read").includes(threadRead)
+        );
       }
     );
     let second: string;

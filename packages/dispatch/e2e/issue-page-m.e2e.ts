@@ -2253,7 +2253,7 @@ test("the first new history entry keeps focus when its focused reference turns o
   try {
     const page = await context.newPage();
     await page.setViewportSize(DESKTOP);
-    for (const read of ["**/api/v1/reference-targets?**", `**/api/v1/asks/${missing}`]) {
+    for (const read of ["**/api/v1/reference-targets?**", `**/api/v2/asks/${missing}?**`]) {
       await page.route(read, async (route) => {
         await target.promise;
         await route.continue();
@@ -5575,7 +5575,7 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       const askReads: string[] = [];
       page.on("request", (request) => {
         const url = new URL(request.url());
-        if (request.method() === "GET" && url.pathname === `/api/v1/asks/${seeded.ask}`) {
+        if (request.method() === "GET" && url.pathname === `/api/v2/asks/${seeded.ask}`) {
           askReads.push(url.pathname);
         }
       });

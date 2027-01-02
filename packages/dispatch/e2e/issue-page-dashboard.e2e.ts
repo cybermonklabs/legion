@@ -675,8 +675,9 @@ test("Details on a focused ask reads that ask and its references", async ({ brow
     const reference = `dispatch://${seed.key}/ask/${ask}`;
     const reads = await watchLoad(page);
     const askReads = () =>
-      reads.requests.filter((sent) => sent.method === "GET" && sent.path === `/api/v1/asks/${ask}`)
-        .length;
+      reads.requests.filter(
+        (sent) => sent.method === "GET" && sent.path === `/api/v2/asks/${ask}?include=thread`
+      ).length;
     const referenceReads = () =>
       reads.requests.filter((sent) => {
         const url = new URL(sent.path, "http://dashboard");
@@ -705,7 +706,7 @@ test("Details on a focused ask reads that ask and its references", async ({ brow
     await expect(answer, "opening Details took the focus off the question").toBeFocused();
     await expect
       .poll(askReads, {
-        message: `opening Details on the focused question sent no GET /api/v1/asks/${ask}`,
+        message: `opening Details on the focused question sent no GET /api/v2/asks/${ask}`,
       })
       .toBeGreaterThan(0);
     const facts = marginShell(page).getByTestId("focused-node-facts");

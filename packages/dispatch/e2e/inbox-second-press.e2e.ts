@@ -497,7 +497,7 @@ test("the second click beside the Decline dialog never presses the Answer under 
 const CHANGES_REASON = "Name the step.";
 
 const readsTheRequest = (url: URL): boolean =>
-  inboxRead(url) || /^\/api\/(v1\/asks|v[12]\/artifacts)\//.test(url.pathname);
+  inboxRead(url) || /^\/api\/(v2\/asks|v[12]\/artifacts)\//.test(url.pathname);
 
 async function changesRefusedForANewVersion(
   page: Page,

@@ -17,6 +17,7 @@ import {
   queryOptions,
 } from "@tanstack/react-query";
 import { useContext } from "react";
+import { askRead } from "../../api/ask-read";
 import { ApiError, api, isArtifactDeleted, isRefusal } from "../../api/client";
 import { commentRead } from "../../api/comment-pages";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
@@ -140,7 +141,7 @@ export const askQuery = (id: string | undefined) =>
   queryOptions({
     queryKey: [ASK_LOOKUP_KEY, id],
     queryFn: () => api.getAsk(id ?? ""),
-    ...singleRead("/api/v1/asks/{id}", { id }),
+    ...singleRead("/api/v2/asks/{id}", { id }, { include: "thread" }, { answer: askRead }),
   });
 
 export const commentQuery = (id: string | undefined) =>
@@ -410,7 +411,9 @@ export function useReferenceData(
   const blockData = blockNotFound || blockOfDeletedDocument ? undefined : block?.data;
   const componentRoute = route?.kind === "component" ? route : undefined;
   const architecture = useReferenceQuery(
-    componentRoute === undefined ? undefined : architectureQuery(componentRoute.project)
+    componentRoute === undefined
+      ? undefined
+      : { ...architectureQuery(componentRoute.project), ...EVENT_FRESH }
   );
   const component = (architecture?.data?.components ?? []).find(
     (candidate) => candidate.id === componentRoute?.id

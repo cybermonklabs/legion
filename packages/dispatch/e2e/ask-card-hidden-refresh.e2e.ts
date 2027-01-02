@@ -181,7 +181,7 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
       const path = new URL(request.url()).pathname;
       if (request.method() !== "GET" || !path.startsWith("/api/")) return;
       pending.add(request);
-      const askId = /^\/api\/v1\/asks\/([0-9a-f-]{36})$/.exec(path)?.[1];
+      const askId = /^\/api\/v2\/asks\/([0-9a-f-]{36})$/.exec(path)?.[1];
       if (askId !== undefined && phase !== undefined) reads[phase].push(askId);
     });
     page.on("requestfinished", (request) => pending.delete(request));

@@ -10,12 +10,18 @@ import type {
   ReferenceQuestions,
   Version,
 } from "@legion/contracts";
+import type { ArchitectureComponentRead } from "@legion/contracts/dispatch-api-v2";
 import { type Query, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
+import { http } from "msw";
 import { memo, type ReactNode, StrictMode } from "react";
+import { askAnswer } from "../../__tests__/ask-answers";
 import { commentAnswer } from "../../__tests__/comment-fixture";
+import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { answerRequests } from "../../__tests__/network";
+import { architectureTree } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { referenceTargetsQuery } from "../../api/queries";
@@ -31,12 +37,13 @@ import {
 import { anchoredAsk, comment } from "../margin/margin-fixture";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
-import { useReferenceQuery } from "./reference-queries";
+import { readTogetherOptions, useReferenceQuery } from "./reference-queries";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import {
   IndependentReadTogether,
   MarginReadTogether,
   PageReadTogether,
+  ReadsTogether,
   ReadTogether,
   useHoldReadsTogether,
   usePageReadsPending,
@@ -554,14 +561,18 @@ test("a window focus reads an agent's picture again through the page's reads and
   }
 });
 
-function renderOnPage(client: QueryClient, children: ReactNode) {
-  return render(
+function onPage(client: QueryClient, children: ReactNode) {
+  return (
     <QueryClientProvider client={client}>
       <PageReadTogether page="/issues/CORE-1/spec">
         <MarginReadTogether gathered>{children}</MarginReadTogether>
       </PageReadTogether>
     </QueryClientProvider>
   );
+}
+
+function renderOnPage(client: QueryClient, children: ReactNode) {
+  return render(onPage(client, children));
 }
 
 const BUSY = { code: "DATABASE_BUSY", error: "the database is busy" };
@@ -621,7 +632,7 @@ const Q2_ASK: Ask = {
   question: "Which way round?",
 };
 const Q2_REFERENCE = "dispatch://CORE-1/ask/ask-2";
-const Q2_ASK_READ = "/api/v1/asks/ask-2";
+const Q2_ASK_READ = "/api/v2/asks/ask-2?include=thread";
 
 const COMMENT_MAP_READ = "/api/v1/references/questions?id=c-1&kind=comment";
 const DOCUMENT_MAP_READ = "/api/v1/references/questions?id=doc-d&kind=artifact";
@@ -634,7 +645,7 @@ const Q2_MAP: ReferenceQuestions = {
 const Q2_BODIES = {
   [COMMENT_MAP_READ]: Q2_MAP,
   [DOCUMENT_MAP_READ]: Q2_MAP,
-  [Q2_ASK_READ]: askRead(Q2_ASK),
+  [Q2_ASK_READ]: askAnswer(askRead(Q2_ASK)),
 };
 
 test("a question map whose read failed is read again on a window focus through the page's reads and links its #id", async () => {
@@ -689,9 +700,9 @@ function Thread({ ask }: { ask: Ask }): ReactNode {
 test("a margin ask's thread whose read failed is read again on a window focus through the page's reads and draws its replies", async () => {
   const client = appClient();
   const card: Ask = { ...anchoredAsk, id: "ask-card" };
-  const cardRead = "/api/v1/asks/ask-card";
+  const cardRead = "/api/v2/asks/ask-card?include=thread";
   const replies = ["First reply on the card.", "Second reply on the card."];
-  const reads = refuseFirstRead(cardRead, { [cardRead]: askRead(card, replies) });
+  const reads = refuseFirstRead(cardRead, { [cardRead]: askAnswer(askRead(card, replies)) });
   const getAsk = spyOn(api, "getAsk");
   const view = renderOnPage(client, <Thread ask={card} />);
   try {
@@ -745,6 +756,90 @@ test("the ask a #id names, whose read failed, is read again on a window focus th
     reads.mockRestore();
     getReferenceQuestions.mockRestore();
     getAsk.mockRestore();
+  }
+});
+
+test("an ask read among the page's reads and the same ask read alone put one value in the cache", async () => {
+  const read = askRead(Q2_ASK, ["A reply."]);
+  const alone: string[] = [];
+  const gathered: string[] = [];
+  answerRequests(
+    http.get("/api/v2/asks/:id", ({ request }) => {
+      const { pathname, search } = new URL(request.url);
+      alone.push(`${pathname}${search}`);
+      return Response.json(askAnswer(read));
+    })
+  );
+  const together = new ReadsTogether(async (paths) => {
+    gathered.push(...paths);
+    return {
+      items: paths.map((path) => ({ body: { ...askAnswer(read) }, read: path, status: 200 })),
+    };
+  });
+  together.open();
+  const query = askQuery(Q2_ASK.id);
+  const clients = { alone: appClient(), gathered: appClient() };
+  await clients.alone.fetchQuery(query);
+  await clients.gathered.fetchQuery(readTogetherOptions(query, together));
+  expect({ alone, gathered }).toEqual({ alone: [Q2_ASK_READ], gathered: [Q2_ASK_READ] });
+  expect(clients.alone.getQueryData<AskRead>(query.queryKey)).toStrictEqual(read);
+  expect(clients.gathered.getQueryData<AskRead>(query.queryKey)).toStrictEqual(read);
+});
+
+const RELAY: ArchitectureComponentRead = {
+  dependencies: [],
+  depends_on: [],
+  done: 0,
+  external: false,
+  id: "relay",
+  issues: [],
+  own_done: 0,
+  own_total: 0,
+  parent: null,
+  paths: [],
+  prose: "",
+  prose_tree: displayTree(""),
+  source: "acme/widgets",
+  title: "The relay",
+  total: 0,
+};
+
+test("a component's link reads its project's architecture alone, while the page still holds its reads, and not again on a window focus", async () => {
+  await warmMarkdownRenderer();
+  const client = appClient();
+  const sent: string[] = [];
+  answerRequests(
+    http.get("/api/v2/projects/:project/architecture", ({ request }) => {
+      sent.push(new URL(request.url).pathname);
+      return Response.json(architectureTree({ components: [RELAY] }));
+    })
+  );
+  const reads = answerReads();
+  const tree = (held: boolean) => (
+    <>
+      <Hold held={held} />
+      <Record id="held-comment" />
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown="See dispatch://CORE/component/relay." />
+    </>
+  );
+  const view = renderOnPage(client, tree(true));
+  try {
+    await waitFor(() => expect(view.getByRole("link")).toHaveTextContent("The relay"));
+    expect(reads).not.toHaveBeenCalled();
+    expect(view.getByLabelText("held-comment")).toHaveTextContent("waiting");
+    await focusPastStaleness(client);
+    await afterLoaderTurn();
+    expect(sent).toEqual(["/api/v2/projects/CORE/architecture"]);
+    view.rerender(onPage(client, tree(false)));
+    await waitFor(() =>
+      expect(view.getByLabelText("held-comment")).toHaveTextContent("held-comment")
+    );
+    expect(reads.mock.calls).toEqual([[["/api/v2/comments/held-comment"]]]);
+  } finally {
+    view.unmount();
+    client.clear();
+    restoreWindowFocus();
+    reads.mockRestore();
   }
 });
 
@@ -1488,7 +1583,7 @@ async function gatheredRetry(late: ReactNode, wroteLast: (query: Query) => void)
     defaultOptions: { queries: { retry: 1, retryDelay: 300 } },
   });
   const key = ["ask", Q2_ASK.id];
-  const reads = refuseFirstRead(Q2_ASK_READ, { [Q2_ASK_READ]: askRead(Q2_ASK) });
+  const reads = refuseFirstRead(Q2_ASK_READ, { [Q2_ASK_READ]: askAnswer(askRead(Q2_ASK)) });
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(askRead(Q2_ASK));
   const view = render(sharedAskPage(client, late));
   try {
@@ -1566,7 +1661,7 @@ test("the Conversation's own fetch keeps its single read for its retry, whoever 
 test("the Conversation's own fetch of an ask a card gathers reads it alone after the card's read fails", async () => {
   const client = appClient();
   const key = ["ask", Q2_ASK.id];
-  const reads = refuseFirstRead(Q2_ASK_READ, { [Q2_ASK_READ]: askRead(Q2_ASK) });
+  const reads = refuseFirstRead(Q2_ASK_READ, { [Q2_ASK_READ]: askAnswer(askRead(Q2_ASK)) });
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(askRead(Q2_ASK));
   const conversation = (held: boolean) => (
     <ReferenceReadsHeld.Provider value={held}>

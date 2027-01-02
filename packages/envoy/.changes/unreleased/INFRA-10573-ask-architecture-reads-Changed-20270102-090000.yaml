@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch's pages read a question with its replies, and a project's architecture, from `/api/v2`. A page shows the same words as before.
+time: 2027-01-02T09:00:00Z
+custom:
+  Issue: INFRA-10573

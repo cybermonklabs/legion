@@ -8,6 +8,7 @@ import { defineNetwork, InterceptorSource } from "msw/experimental";
 import { ApiError, api, type MyInboxRead } from "../api/client";
 import { rowLabelsOf } from "../api/inbox-one-read";
 import type { ReadMember } from "../features/refs/reference-reads-together";
+import { askAnswer } from "./ask-answers";
 import { prioritiesAnswer } from "./priorities-answer";
 import { TEST_ORIGIN } from "./register-dom";
 
@@ -106,7 +107,7 @@ const shellHandlers: RequestHandler[] = [
 ];
 
 const SINGLE_READS = [
-  "v1/asks/*",
+  "v2/asks/*",
   "v2/comments/*",
   "v1/issues/*/summary",
   "v1/projects/*/artifacts/*/summary",
@@ -114,7 +115,6 @@ const SINGLE_READS = [
   "v1/references",
   "v1/references/questions",
   "v1/agents/*/artifacts/*",
-  "v1/projects/*/architecture",
 ] as const;
 
 interface SingleRead {
@@ -150,8 +150,8 @@ async function answerSingleRead(read: string): Promise<ReadMember> {
   const [, , id = "", , slug = ""] = path;
   const single = async (): Promise<unknown> => {
     switch (route) {
-      case "v1/asks/*":
-        return api.getAsk(id);
+      case "v2/asks/*":
+        return askAnswer(await api.getAsk(id));
       case "v2/comments/*": {
         const { comment, replies } = await api.getComment(id);
         return { ...comment, replies };
@@ -170,8 +170,6 @@ async function answerSingleRead(read: string): Promise<ReadMember> {
       }
       case "v1/agents/*/artifacts/*":
         return api.getAgentArtifact(id, slug);
-      case "v1/projects/*/architecture":
-        return api.getArchitecture(id);
     }
   };
   try {

@@ -836,14 +836,14 @@ check_doc_version_and_text() {
 
 check_ask_reworded() {
   local row="$1" issue="$2" doc_id="$3" ask_id="$4" want_q="$5"
-  get "/api/v1/asks/${ask_id}"
+  get "/api/v2/asks/${ask_id}"
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
     return 1
   fi
   local got_q got_state
-  got_q="$(jq -r '.ask.question // ""' "$work/body")"
-  got_state="$(jq -r '.ask.state // ""' "$work/body")"
+  got_q="$(jq -r '.question // ""' "$work/body")"
+  got_state="$(jq -r '.state // ""' "$work/body")"
   if [[ "$got_q" != "$want_q" || "$got_state" != "open" ]]; then
     row_fail "$row" "$status" "ASSERT_ASK" "question=${got_q} state=${got_state}"
     return 1
@@ -875,15 +875,15 @@ check_ask_reworded() {
 
 check_ask_closed() {
   local row="$1" doc_id="$2" ask_id="$3" want_kind="$4"
-  get "/api/v1/asks/${ask_id}"
+  get "/api/v2/asks/${ask_id}"
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
     return 1
   fi
   local got_state got_kind got_actor
-  got_state="$(jq -r '.ask.state // ""' "$work/body")"
-  got_kind="$(jq -r '.ask.resolution.kind // ""' "$work/body")"
-  got_actor="$(jq -r '"\(.ask.resolution.actor.kind // "")/\(.ask.resolution.actor.id // "")"' "$work/body")"
+  got_state="$(jq -r '.state // ""' "$work/body")"
+  got_kind="$(jq -r '.resolution.kind // ""' "$work/body")"
+  got_actor="$(jq -r '"\(.resolution.actor.kind // "")/\(.resolution.actor.id // "")"' "$work/body")"
   if [[ "$got_state" != "resolved" || "$got_kind" != "$want_kind" ]]; then
     row_fail "$row" "$status" "ASSERT_ASK" "state=${got_state} kind=${got_kind}, want resolved/${want_kind}"
     return 1
@@ -2152,11 +2152,11 @@ kept_ask_answer() {
   send POST "/api/v1/asks/${ask}/answer" "$(jq -cn --argjson a "$(actor_json)" \
     '{selected: ["Left"], expected_edited_at: null, actor: $a}')"
   kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED person || return 0
-  kept_holds "$row" "/api/v1/asks/${ask}" '.ask.state == "open"' || return 0
+  kept_holds "$row" "/api/v2/asks/${ask}" '.state == "open"' || return 0
   person_send POST "/api/v1/asks/${ask}/answer" '{"selected":["Left"],"expected_edited_at":null}'
   kept_admitted "$row" 200 || return 0
-  kept_holds "$row" "/api/v1/asks/${ask}" \
-    '.ask.state == "answered" and .ask.answer.user == $l and .ask.answer.selected == ["Left"]' \
+  kept_holds "$row" "/api/v2/asks/${ask}" \
+    '.state == "answered" and .answer.user == $l and .answer.selected == ["Left"]' \
     --arg l "$dev_login" || return 0
   row_pass "$row"
 }

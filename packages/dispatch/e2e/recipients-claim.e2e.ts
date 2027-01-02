@@ -233,10 +233,13 @@ test("unfollowing a follower while a role route's holder is unknown says the rou
       await route.fulfill({ json: { ...body, ...unknownReach }, response });
     }
   );
-  await page.route(`**/api/v1/asks/${ask.id}`, async (route) => {
+  await page.route(`**/api/v2/asks/${ask.id}?include=thread`, async (route) => {
     const response = await route.fetch();
-    const body = (await response.json()) as Record<string, unknown>;
-    await route.fulfill({ json: { ...body, ...unknownReach }, response });
+    const body = (await response.json()) as { readonly thread: Record<string, unknown> };
+    await route.fulfill({
+      json: { ...body, thread: { ...body.thread, ...unknownReach } },
+      response,
+    });
   });
   await page.route(inboxRead, async (route) => {
     const response = await route.fetch();

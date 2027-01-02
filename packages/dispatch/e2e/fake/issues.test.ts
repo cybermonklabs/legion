@@ -807,16 +807,17 @@ test("the asks read lists an issue's questions oldest first, each last reply as 
 });
 
 const LEASE_ASK = "019a2c01-0000-7000-8000-000000000101";
-const LEASE_DETAIL = `/api/v1/asks/${LEASE_ASK}`;
+const LEASE_DETAIL = `/api/v2/asks/${LEASE_ASK}?include=thread`;
 const LEASE_REPLIES = "/api/v1/issues/CORE-12/comments";
 
 async function leaseReplies(running: Fake, login: string) {
   const response = await call(running, "GET", LEASE_DETAIL, { login });
   expect(response.status).toBe(200);
-  const detail = response.body as Result<"/api/v1/asks/{id}", "get">;
-  expect(detail.ask).toMatchObject({ id: LEASE_ASK, issue_key: "CORE-12", state: "answered" });
-  if (!Array.isArray(detail.replies)) throw new Error("the fixture ask returned no reply list");
-  return detail.replies;
+  const detail = response.body as Result<"/api/v2/asks/{id}", "get">;
+  expect(detail).toMatchObject({ id: LEASE_ASK, issue_key: "CORE-12", state: "answered" });
+  const replies = detail.thread?.replies;
+  if (!Array.isArray(replies)) throw new Error("the fixture ask returned no reply list");
+  return replies;
 }
 
 async function postLeaseReply(running: Fake, login: string, body: string) {
@@ -979,8 +980,8 @@ test("Close issue withdraws the open questions in every read of them, and Reopen
   });
   expect(closed.open_asks).toEqual([]);
   expect(await pinnedAsks()).toEqual(["CORE-21 0"]);
-  const detail = await call(running, "GET", "/api/v1/asks/q-open");
-  expect((detail.body as { ask: IssueAskRow }).ask).toMatchObject({ state: "resolved" });
+  const detail = await call(running, "GET", "/api/v2/asks/q-open?include=thread");
+  expect(detail.body).toMatchObject({ state: "resolved" });
   expect((await patchIssue(running, "CORE-21", { status: "backlog" })).status).toBe(200);
   expect(await askStates(running, "/api/v1/issues/CORE-21/asks?state=open")).toEqual([
     "q-open open",

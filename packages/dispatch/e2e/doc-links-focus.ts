@@ -37,7 +37,7 @@ export async function isolatedFocusRecovery(
   ];
   const paths = [
     `/api/v2/comments/${linked.comment}`,
-    `/api/v1/asks/${linked.ask}`,
+    `/api/v2/asks/${linked.ask}`,
     `/api/v2/comments/${linked.message}`,
   ];
   const context = await asUser(browser, "alice", { viewport: { width: 1280, height: 800 } });

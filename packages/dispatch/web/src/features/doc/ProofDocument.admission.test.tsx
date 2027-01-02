@@ -26,6 +26,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import { quietConsoleError } from "../../__tests__/act-warnings";
+import { askAnswer } from "../../__tests__/ask-answers";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { holdNotifications } from "../../__tests__/commits";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
@@ -2081,9 +2082,9 @@ for (const opening of [
       options: [],
       question: "Take the blue road?",
     };
-    const cardRead = "/api/v1/asks/ask-card";
-    const otherRead = "/api/v1/asks/other-card";
-    const optionRead = "/api/v1/asks/9a8b7c6d-0000-4000-8000-000000000002";
+    const cardRead = "/api/v2/asks/ask-card?include=thread";
+    const otherRead = "/api/v2/asks/other-card?include=thread";
+    const optionRead = "/api/v2/asks/9a8b7c6d-0000-4000-8000-000000000002?include=thread";
     const map = {
       document: artifact.id,
       questions: [
@@ -2109,7 +2110,7 @@ for (const opening of [
             } else {
               throw new Error(`the page read ${read}, which this row does not answer`);
             }
-            return { body, read, status: 200 };
+            return { body: askAnswer(body), read, status: 200 };
           }),
           limit: paths.length,
           offset: 0,

@@ -2745,24 +2745,22 @@ test("API client reaches every remaining documented endpoint", async () => {
     ) {
       return Response.json([]);
     }
-    if (request.path === "/api/v1/asks/ask-1") {
+    if (request.path === "/api/v2/asks/ask-1?include=thread") {
       return Response.json({
-        ask: {
-          anchor: null,
-          answer: null,
-          author: { id: "session-1", kind: "session" },
-          created_at: "2026-09-09T00:00:00Z",
-          custom: false,
-          id: "ask-1",
-          issue_key: "CORE-1",
-          multiple: false,
-          opened_event_id: 1,
-          options: [],
-          question: "Ship?",
-          state: "open",
-          urgency: "med",
-        },
-        replies: [],
+        anchor: null,
+        answer: null,
+        author: { id: "session-1", kind: "session" },
+        created_at: "2026-09-09T00:00:00Z",
+        custom: false,
+        id: "ask-1",
+        issue_key: "CORE-1",
+        multiple: false,
+        opened_event_id: 1,
+        options: [],
+        question: "Ship?",
+        state: "open",
+        thread: { replies: [] },
+        urgency: "med",
       });
     }
     if (request.path.startsWith("/api/v2/artifacts/artifact-1?")) {
@@ -2864,7 +2862,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["POST", "/api/v1/issues/CORE-1/asks"],
     ["GET", "/api/v1/issues/CORE-1/asks?state=all"],
     ["GET", "/api/v1/issues/CORE-1/asks?state=all&thread=1"],
-    ["GET", "/api/v1/asks/ask-1"],
+    ["GET", "/api/v2/asks/ask-1?include=thread"],
     ["GET", "/api/v1/me/answers?limit=50&offset=100"],
     [
       "GET",

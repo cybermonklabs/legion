@@ -803,7 +803,7 @@ test("a page load keeps live-frame ask links within the document bounds", async 
       .slice(getsFrom)
       .filter((path) => path.startsWith("/api/v2/reference-reads?"))
       .flatMap((path) => new URL(path, "http://dispatch.test").searchParams.getAll("read"))
-      .filter((read) => read.startsWith(`/api/v1/asks/${ask.id}`));
+      .filter((read) => read.startsWith(`/api/v2/asks/${ask.id}`));
     expect(carriedEnrichment, "no carried detail read enriches the live ask").toEqual([]);
     expect
       .soft(liveHref, "the live ask draws its settled link before a held answer")

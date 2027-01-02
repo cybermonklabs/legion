@@ -4,6 +4,7 @@ import { render, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
+import { askAnswer } from "../../__tests__/ask-answers";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -54,11 +55,11 @@ async function withLongTree(body: (user: UserEvent) => Promise<void>): Promise<v
     http.get("/api/v2/projects/:project/architecture", () =>
       Response.json({ components: [], edges: [] })
     ),
-    http.get("/api/v1/asks/:id", ({ params }) => {
+    http.get("/api/v2/asks/:id", ({ params }) => {
       const read = askReadOf(sampleAsks(nodes), String(params.id));
       return read === undefined
-        ? Response.json({ code: "NOT_FOUND" }, { status: 404 })
-        : Response.json(read);
+        ? Response.json({ code: "ASK_NOT_FOUND" }, { status: 404 })
+        : Response.json(askAnswer(read));
     })
   );
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: READER.id });

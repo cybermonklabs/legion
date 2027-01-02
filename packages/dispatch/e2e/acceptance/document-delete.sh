@@ -301,9 +301,9 @@ ask_of() {
 }
 
 ask_reads() {
-  get "/api/v1/asks/$1"
+  get "/api/v2/asks/$1"
   want_status 200 "$row" "$3"
-  expect "$row" "$3" "$2" '[.ask.state, .ask.resolution.kind]'
+  expect "$row" "$3" "$2" '[.state, .resolution.kind]'
 }
 
 linked() {

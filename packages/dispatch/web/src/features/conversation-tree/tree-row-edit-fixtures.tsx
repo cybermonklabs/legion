@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
+import { askAnswer } from "../../__tests__/ask-answers";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api, type WriteRequest } from "../../api/client";
 import { KeymapProvider } from "../../components/KeymapProvider";
@@ -201,11 +202,11 @@ export async function withServer(body: (server: Server) => Promise<void>): Promi
   answerRequests(
     ...READ_MARK_ANSWERS,
     http.get("/api/v1/issues/:key/asks", () => Response.json(sampleAsks(server.nodes))),
-    http.get("/api/v1/asks/:id", ({ params }) => {
+    http.get("/api/v2/asks/:id", ({ params }) => {
       const read = askReadOf(sampleAsks(server.nodes), String(params.id));
       return read === undefined
-        ? Response.json({ code: "NOT_FOUND" }, { status: 404 })
-        : Response.json(read);
+        ? Response.json({ code: "ASK_NOT_FOUND" }, { status: 404 })
+        : Response.json(askAnswer(read));
     })
   );
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {

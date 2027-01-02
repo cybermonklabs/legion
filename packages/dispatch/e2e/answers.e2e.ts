@@ -281,7 +281,7 @@ test("a Safari pointer Change answer focuses its form when the press left focus 
   const ask = await createAsk(issue.key, { options: shipOrHold, question: "Ship it?" }, session);
   await answerAsk(ask.id, { expected_edited_at: null, selected: ["Hold"] });
 
-  const { held } = await holdFirstRequest(page, new RegExp(`/api/v1/asks/${ask.id}(?:\\?|$)`), {
+  const { held } = await holdFirstRequest(page, new RegExp(`/api/v2/asks/${ask.id}(?:\\?|$)`), {
     method: "GET",
   });
   await page.goto("/answers");
@@ -342,7 +342,7 @@ test("Change answer leaves loose focus alone after the reader's later control go
     await page.bringToFront();
     const { held } = await holdFirstRequest(
       page,
-      new RegExp(`/api/v1/asks/${opened.id}(?:\\?|$)`),
+      new RegExp(`/api/v2/asks/${opened.id}(?:\\?|$)`),
       { method: "GET" }
     );
     await page.goto("/answers");

@@ -21,6 +21,7 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { askAnswer } from "../../__tests__/ask-answers";
 import { agentRow as agentCommentRow, movedMessage } from "../../__tests__/comment-fixture";
 import { onFakeClock } from "../../__tests__/fake-clock";
 import { holdFrames, nextFrame } from "../../__tests__/frames";
@@ -630,7 +631,9 @@ test("resolving an earlier reply's reference does not remeasure its unchanged ta
   restores.push({ mockRestore: viewport.restore });
   const map = Promise.withResolvers<ReferenceQuestions>();
   const questions = answerEarlierReads((read) =>
-    read === "/api/v1/asks/ask-2" ? askRead(answeredAsk({ id: "ask-2" })) : map.promise
+    read === "/api/v2/asks/ask-2?include=thread"
+      ? askAnswer(askRead(answeredAsk({ id: "ask-2" })))
+      : map.promise
   );
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   serveCommentThread([

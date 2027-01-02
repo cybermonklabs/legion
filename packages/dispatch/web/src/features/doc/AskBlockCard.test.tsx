@@ -22,6 +22,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { askAnswer } from "../../__tests__/ask-answers";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
   answerArtifactComments,
@@ -286,7 +287,7 @@ test("an in-document ask block reads its complete thread through the document's 
   const reads = spyOn(api, "getReferenceReads").mockImplementation(async (paths) => {
     await held.promise;
     return {
-      items: paths.map((read) => ({ body: thread, read, status: 200 })),
+      items: paths.map((read) => ({ body: askAnswer(thread), read, status: 200 })),
       limit: paths.length,
       offset: 0,
       total: paths.length,
@@ -295,7 +296,7 @@ test("an in-document ask block reads its complete thread through the document's 
   const card = renderCard({ node: askNode({}), withPageReads: true });
   try {
     await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
-    expect(reads.mock.calls).toEqual([[[`/api/v1/asks/${ask.id}`]]]);
+    expect(reads.mock.calls).toEqual([[[`/api/v2/asks/${ask.id}?include=thread`]]]);
     expect(getAsk).not.toHaveBeenCalled();
     expect(card.footer.getByRole("radio", { name: "Ship Release it" })).toBeDefined();
     expect(card.footer.getByRole("radio", { name: "Hold" })).toBeDefined();

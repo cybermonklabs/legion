@@ -249,7 +249,7 @@ test("a reply on the live event feed refreshes a thread hydrated by the Inbox re
   page.on("request", (request) => {
     if (
       request.method() === "GET" &&
-      new URL(request.url()).pathname === `/api/v1/asks/${ask.id}`
+      new URL(request.url()).pathname === `/api/v2/asks/${ask.id}`
     ) {
       askReads += 1;
     }
@@ -354,7 +354,7 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
     if (request.method() !== "GET") return;
     const url = new URL(request.url());
     if (inboxRead(url)) inboxReads += 1;
-    if (url.pathname === `/api/v1/asks/${hiddenAsk.id}`) hiddenAskReads += 1;
+    if (url.pathname === `/api/v2/asks/${hiddenAsk.id}`) hiddenAskReads += 1;
   });
   await page.goto(listed);
   await expect(page.getByTestId(`ask-${visibleAsk.id}`)).toBeVisible();
@@ -1523,7 +1523,7 @@ test("a stale Inbox body landing inside the debounce seeds a later card's thread
   page.on("request", (request) => {
     if (
       request.method() === "GET" &&
-      new URL(request.url()).pathname === `/api/v1/asks/${hiddenAsk.id}`
+      new URL(request.url()).pathname === `/api/v2/asks/${hiddenAsk.id}`
     ) {
       askReads += 1;
     }

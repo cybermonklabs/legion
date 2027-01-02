@@ -30,6 +30,7 @@ function fake(
 }
 
 const LEASE_ASK = "019a2c01-0000-7000-8000-000000000101";
+const LEASE_READ = `/api/v2/asks/${LEASE_ASK}?include=thread`;
 const REPLY_PATH = "/api/v1/issues/CORE-12/comments";
 
 function reply(running: Fake, body: unknown, path = REPLY_PATH, key?: string): Promise<Response> {
@@ -185,7 +186,7 @@ test("a delayed request is held for its rule's delay, and a request no rule take
   const delayed = reply(running, { ask_id: LEASE_ASK, body: "after a wait" });
   const stillHeld = pending(delayed);
   expect(await hold.entered).toBe(600);
-  const read = await fetch(`${running.url}/api/v1/asks/${LEASE_ASK}`);
+  const read = await fetch(`${running.url}${LEASE_READ}`);
   const heldDuringRead = stillHeld();
   hold.release();
 
@@ -208,7 +209,7 @@ test("a reply held by a delay and then refused holds no other request", async ()
   const held = reply(running, { ask_id: LEASE_ASK, body: "Held, then refused." });
   const stillHeld = pending(held);
   expect(await hold.entered).toBe(800);
-  const read = await fetch(`${running.url}/api/v1/asks/${LEASE_ASK}`);
+  const read = await fetch(`${running.url}${LEASE_READ}`);
   const heldDuringRead = stillHeld();
   hold.release();
   const refused = await held;
@@ -221,7 +222,7 @@ test("a reply held by a delay and then refused holds no other request", async ()
 
 // SLOW(>=2s): The hold must outlast Bun's four-second idle timer.
 test("a long-held request keeps its refusal while later requests use changed rules", async () => {
-  const path = `/api/v1/asks/${LEASE_ASK}`;
+  const path = REPLY_PATH;
   const entered = Promise.withResolvers<void>();
   const delayMs = 4_250;
   const running = fake(shellScenario(), {
@@ -270,7 +271,7 @@ test("a refused reply gets Dispatch's refusal form, checked against the contract
   expect(refused.headers.get("content-type")).toBe("application/json");
   expect(await refused.json()).toEqual({ code: "CONFLICT", error: "the ask was withdrawn" });
   expect(await report(running)).toMatchObject({ checked: 1, offContract: [] });
-  const thread = await read<{ replies: { body: string }[] }>(running, `/api/v1/asks/${LEASE_ASK}`);
+  const { thread } = await read<{ thread: { replies: { body: string }[] } }>(running, LEASE_READ);
   expect(thread.replies.map((given) => given.body)).not.toContain("refused words");
 });
 
@@ -321,7 +322,7 @@ test("internal refusals have problem bodies and count against the internal contr
 
 test("GET and HEAD take separate rules on the same endpoint", async () => {
   const running = fake();
-  const path = `/api/v1/asks/${LEASE_ASK}`;
+  const path = REPLY_PATH;
   const url = `${running.url}${path}`;
   const refuse = { code: "CONFLICT", error: "get only", status: 409 };
   await rule(running, { method: "GET", path, refuse });
@@ -355,7 +356,7 @@ test("a rule takes only its method and path shape; a new rule for the same shape
   });
 
   expect((await reply(running, { ask_id: LEASE_ASK, body: "x" })).status).toBe(422);
-  expect((await fetch(`${running.url}/api/v1/asks/${LEASE_ASK}`)).status).toBe(200);
+  expect((await fetch(`${running.url}${LEASE_READ}`)).status).toBe(200);
   const listed = await read<{ rules: unknown[] }>(running, "/__fake/answer");
   expect(listed.rules).toHaveLength(1);
 
@@ -423,9 +424,9 @@ test("a reply on an ask is kept: the answer holds the contract, and the ask and 
   expect(comment).toMatchObject({ ask_id: LEASE_ASK, body: "Ship it **after** lunch." });
   expect(comment).not.toHaveProperty("body_tree");
   expect(await report(running)).toMatchObject({ checked: 2, offContract: [] });
-  const thread = await read<{ replies: { id: string; body: string }[] }>(
+  const { thread } = await read<{ thread: { replies: { id: string; body: string }[] } }>(
     running,
-    `/api/v1/asks/${LEASE_ASK}`
+    LEASE_READ
   );
   expect(thread.replies.at(-1)).toMatchObject({ body: "Ship it **after** lunch.", id: comment.id });
   expect(thread.replies.at(-1)).not.toHaveProperty("body_tree");
@@ -451,7 +452,7 @@ test("the issue's comments read back a posted reply with its ask's other replies
 
   const { id } = (await posted.json()) as { id: string };
   const listed = await read<{ body: string }[]>(running, path);
-  const thread = await read<{ replies: { body: string }[] }>(running, `/api/v1/asks/${LEASE_ASK}`);
+  const { thread } = await read<{ thread: { replies: { body: string }[] } }>(running, LEASE_READ);
   expect(before.map(({ body }) => body)).not.toContain("Listed **after** posting.");
   expect(listed.map(({ body }) => body)).toEqual(thread.replies.map(({ body }) => body));
   expect(listed.at(-1)).toMatchObject({ ask_id: LEASE_ASK, body: "Listed **after** posting.", id });
@@ -475,7 +476,10 @@ test("a comment read by id answers a posted reply in the contract's form, and an
     running,
     `/api/v2/comments/${id}`
   );
-  const seeded = await read<{ replies: { id: string }[] }>(running, `/api/v1/asks/${LEASE_ASK}`);
+  const { thread: seeded } = await read<{ thread: { replies: { id: string }[] } }>(
+    running,
+    LEASE_READ
+  );
   const first = await read<{ id: string }>(running, `/api/v2/comments/${seeded.replies[0]?.id}`);
   const missing = await fetch(`${running.url}/api/v2/comments/${LEASE_ASK}`);
 
@@ -520,7 +524,7 @@ test("a repeat under the same key replays the first reply, and a changed body un
       'Idempotency-Key "reply-1" was already used for a different request; this request was not run: a changed request needs a new key',
   });
   expect(await report(running)).toMatchObject({ checked: 3, offContract: [] });
-  const thread = await read<{ replies: { body: string }[] }>(running, `/api/v1/asks/${LEASE_ASK}`);
+  const { thread } = await read<{ thread: { replies: { body: string }[] } }>(running, LEASE_READ);
   expect(thread.replies.filter((given) => given.body === "Once only.")).toHaveLength(1);
   expect(thread.replies.map((given) => given.body)).not.toContain("Twice?");
 });
@@ -544,7 +548,7 @@ test("a repeat while the first reply waits is told to ask again, and the first l
   const after = await reply(running, body, REPLY_PATH, "slow-1");
   expect(after.status).toBe(201);
   expect(after.headers.get("idempotency-replayed")).toBe("?1");
-  const thread = await read<{ replies: { body: string }[] }>(running, `/api/v1/asks/${LEASE_ASK}`);
+  const { thread } = await read<{ thread: { replies: { body: string }[] } }>(running, LEASE_READ);
   expect(thread.replies.filter((given) => given.body === "The slow one.")).toHaveLength(1);
 });
 
@@ -731,10 +735,7 @@ for (const [code, kept] of [
     expect(refused.status).toBe(409);
     expect(again.status).toBe(kept ? 409 : 201);
     expect(again.headers.get("idempotency-replayed")).toBe(kept ? "?1" : null);
-    const thread = await read<{ replies: { body: string }[] }>(
-      running,
-      `/api/v1/asks/${LEASE_ASK}`
-    );
+    const { thread } = await read<{ thread: { replies: { body: string }[] } }>(running, LEASE_READ);
     expect(thread.replies.filter((given) => given.body === body.body)).toHaveLength(kept ? 0 : 1);
   });
 }
@@ -749,7 +750,7 @@ test("a malformed key is refused before any rule or handler runs", async () => {
   expect(refused.status).toBe(400);
   expect(await refused.json()).toMatchObject({ code: "KEY_INVALID" });
   expect(slept).toEqual([]);
-  const thread = await read<{ replies: { body: string }[] }>(running, `/api/v1/asks/${LEASE_ASK}`);
+  const { thread } = await read<{ thread: { replies: { body: string }[] } }>(running, LEASE_READ);
   expect(thread.replies.map((given) => given.body)).not.toContain("x");
 });
 
@@ -767,7 +768,7 @@ function post(
 }
 
 async function leaseReplies(running: Fake): Promise<string[]> {
-  const thread = await read<{ replies: { body: string }[] }>(running, `/api/v1/asks/${LEASE_ASK}`);
+  const { thread } = await read<{ thread: { replies: { body: string }[] } }>(running, LEASE_READ);
   return thread.replies.map((given) => given.body);
 }
 
@@ -1113,14 +1114,15 @@ test("the installed reply credits the person signed in and reaches both readers 
   });
   expect(posted.status).toBe(201);
   expect(await posted.json()).toMatchObject({ author: { id: "bob", kind: "user", proven: true } });
-  const path = `/api/v1/asks/${LEASE_ASK}`;
-  const bob = await fetch(`${running.url}${path}`, { headers: { cookie } });
-  const thread = await read<{ replies: { body: string }[] }>(running, path);
+  const bob = await fetch(`${running.url}${LEASE_READ}`, { headers: { cookie } });
+  const { thread } = await read<{ thread: { replies: { body: string }[] } }>(running, LEASE_READ);
   expect(await bob.json()).toMatchObject({
-    replies: [
-      expect.objectContaining({ body: "CI is green on the final head." }),
-      expect.objectContaining({ body: "Bob's reply" }),
-    ],
+    thread: {
+      replies: [
+        expect.objectContaining({ body: "CI is green on the final head." }),
+        expect.objectContaining({ body: "Bob's reply" }),
+      ],
+    },
   });
   expect(thread.replies.map(({ body }) => body)).toEqual([
     "CI is green on the final head.",
@@ -1149,7 +1151,10 @@ test("ask reads order posted and seeded replies, and issue counts include each a
   const posted = await reply(running, { ask_id: LEASE_ASK, body: "One\r\nTwo" });
   expect(posted.status).toBe(201);
   expect(await posted.json()).toMatchObject({ body: "One\nTwo" });
-  const detail = await read<{ replies: { body: string }[] }>(running, `/api/v1/asks/${LEASE_ASK}`);
+  const { thread: detail } = await read<{ thread: { replies: { body: string }[] } }>(
+    running,
+    LEASE_READ
+  );
   expect(detail.replies.map(({ body }) => body)).toEqual([
     "One\nTwo",
     "CI is green on the final head.",
@@ -1289,7 +1294,10 @@ test("a media type whose parameter repeats with the same value, in any case, is 
 
 test("comment reads refuse a malformed id and page size as Dispatch does, and read an upper-case id", async () => {
   const running = fake();
-  const seeded = await read<{ replies: { id: string }[] }>(running, `/api/v1/asks/${LEASE_ASK}`);
+  const { thread: seeded } = await read<{ thread: { replies: { id: string }[] } }>(
+    running,
+    LEASE_READ
+  );
   const id = seeded.replies[0]?.id ?? "";
 
   const malformed = await fetch(`${running.url}/api/v2/comments/not-an-id`);

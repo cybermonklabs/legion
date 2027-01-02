@@ -72,7 +72,7 @@ async function seedTitles(): Promise<Seeded> {
     {
       address: `dispatch://${world.target.key}/ask/${MISSING_ASK}`,
       label: "Missing question",
-      path: `/api/v1/asks/${MISSING_ASK}`,
+      path: `/api/v2/asks/${MISSING_ASK}`,
     },
   ];
   const lines = [

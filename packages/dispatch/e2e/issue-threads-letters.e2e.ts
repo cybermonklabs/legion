@@ -1034,7 +1034,7 @@ for (const surface of SURFACES) {
     const sent = watchSends(page);
     await page.setViewportSize({ height: 900, width: 1440 });
     await holdReadMarks(page);
-    const reads = await holdThreadReads(page, /\/api\/v1\/asks\//);
+    const reads = await holdThreadReads(page, /\/api\/v2\/asks\//);
     await page.goto(surface.address(issue.key));
     await clickRow(page, surface, surface.questionRow(askId));
     await reads.asked;

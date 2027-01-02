@@ -91,6 +91,7 @@ import {
   type WritePressRoute,
 } from "../lib/browser-timings";
 import { beginRead, endRead } from "../lib/read-observation";
+import { askRead } from "./ask-read";
 import { commentRead, commentThreadPage } from "./comment-pages";
 import type { DeleteRoute } from "./delete-routes";
 import { noteDispatchTime } from "./dispatch-clock";
@@ -115,7 +116,7 @@ import { reachable, routeOf, unreachable } from "./reachability";
 import { type ReadContext, readContext, sameRead, waitForStart } from "./read-purpose";
 import type { AgentCommentRow, DispatchUser, ProjectDefaultAssignee } from "./read-shapes";
 import { webRequestHeaders } from "./request-context";
-import type { CommentRead } from "./types";
+import type { AskRead, CommentRead } from "./types";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
@@ -2169,8 +2170,10 @@ export class DispatchApiClient {
     );
   }
 
-  getAsk(id: string, press?: NamedPress) {
-    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.ask, { id }, undefined, press);
+  async getAsk(id: string, press?: NamedPress): Promise<AskRead> {
+    return askRead(
+      await this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.ask, { id }, { include: ["thread"] }, press)
+    );
   }
 
   listMyAnswers(page: Query<"/api/v1/me/answers", "get">, signal?: AbortSignal) {

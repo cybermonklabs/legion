@@ -2,6 +2,7 @@ import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { onlineManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { http } from "msw";
+import { askAnswer } from "../../__tests__/ask-answers";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
@@ -114,11 +115,11 @@ function openTab(given: Reads, client: QueryClient, target: string | null = null
         )
       );
     }),
-    http.get("/api/v1/asks/:id", ({ params }) => {
+    http.get("/api/v2/asks/:id", ({ params }) => {
       const read = askReadOf(sampleAsks(given.nodes), String(params.id));
       return read === undefined
-        ? Response.json({ code: "NOT_FOUND" }, { status: 404 })
-        : Response.json(read);
+        ? Response.json({ code: "ASK_NOT_FOUND" }, { status: 404 })
+        : Response.json(askAnswer(read));
     })
   );
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {

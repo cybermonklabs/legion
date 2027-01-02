@@ -763,7 +763,7 @@ const SHELL_POLL = "/api/v1/credential-requests";
 const AGENT_POLL = "/api/v2/agents/states";
 
 const ONE_THREAD_READS: readonly string[] = [
-  "/api/v1/asks/:id",
+  "/api/v2/asks/:id",
   "/api/v2/comments/:id",
   "/api/v1/messages/:id",
 ];
@@ -989,7 +989,7 @@ test("a first load of the Threads tab reads one page of each kind of thread, no 
           .filter(
             (sent) =>
               ONE_THREAD_READS.includes(sent.route) &&
-              new URL(sent.path, "http://dispatch").pathname !== `/api/v1/asks/${ask.id}`
+              new URL(sent.path, "http://dispatch").pathname !== `/api/v2/asks/${ask.id}`
           )
           .map((sent) => sent.path),
         "the first load reads no row's own thread but the ask it opens"

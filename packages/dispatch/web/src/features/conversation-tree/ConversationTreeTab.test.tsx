@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { askAnswer } from "../../__tests__/ask-answers";
 import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -159,11 +160,11 @@ async function withTree(
           )
         : Response.json(asks())
     ),
-    http.get("/api/v1/asks/:id", ({ params }) => {
+    http.get("/api/v2/asks/:id", ({ params }) => {
       const read = askReadOf(asks(), String(params.id));
       return read === undefined
-        ? Response.json({ code: "NOT_FOUND" }, { status: 404 })
-        : Response.json(read);
+        ? Response.json({ code: "ASK_NOT_FOUND" }, { status: 404 })
+        : Response.json(askAnswer(read));
     })
   );
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
