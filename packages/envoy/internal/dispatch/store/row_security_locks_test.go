@@ -20,7 +20,7 @@ func TestEachBusyTableIsATableOfTheSchema(t *testing.T) {
 			t.Errorf("busy_tables.txt names %s twice", busy)
 		}
 	}
-	for name, want := range map[string]bool{"events": true, "merge_window_verdicts": true, "merge_windows": false, "people": false} {
+	for name, want := range map[string]bool{"events": true, "merge_window_repairs": true, "merge_windows": false, "people": false} {
 		if busyTable(name) != want {
 			t.Errorf("%s is busy = %t, want %t", name, !want, want)
 		}

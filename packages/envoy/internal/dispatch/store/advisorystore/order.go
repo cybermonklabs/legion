@@ -68,8 +68,6 @@ package advisorystore
 // after those and before their dependency, rank and owner locks (api.lockGitHubIssueLinks). A write
 // of the wait graph takes the deployment's dependency lock and then, before its rank and owner
 // locks, the locks of the issue trees that it reads and changes.
-// The check-run journal's lock, which the triggers of a write of the journal take, comes after the
-// post budget's, which a reservation takes first (mergewindow's reserveCheckWrite).
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
@@ -124,7 +122,6 @@ var Order = []string{
 	MeaningVectorPartition.Name,
 	TextTreePartition.Name,
 	MergeWindowPostBudget.Name,
-	CheckRunJournal.Name,
 	MergeBotStagingStart.Name,
 	SessionMoves.Name,
 	CILaneControls.Name,
