@@ -1,0 +1,295 @@
+import { expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { appendFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import {
+  classifyDispatchKeyedPost,
+  type DispatchKeyedPost,
+  proxyDispatchKeyedPost,
+} from "../../../skills/owner-proxy/scripts/lib/dispatch-keyed-post.ts";
+import { DispatchDestinationRefused } from "../../../skills/owner-proxy/scripts/lib/dispatch-visible-write.ts";
+
+const comments = "/api/v2/comments";
+const artifacts = "/api/v2/artifacts?issue=LAB-4";
+const legacy = "/api/v1/issues/LAB-4/comments";
+const key = "owner-proxy:saved-7";
+const raw = '{ "issue":"LAB-4", "body": "Saved text" }\n';
+const origin = "http://127.0.0.1:43111";
+const workerSource = new URL(
+  "../../../skills/owner-proxy/scripts/lib/dispatch-keyed-post.ts",
+  import.meta.url
+).pathname;
+
+const proxy = `import { appendFile, chmod, readFile, writeFile } from "node:fs/promises";
+const [command, flag, socket, separator, runtime, worker, socketAgain, path, key, timeout, ...extra] = process.argv.slice(2);
+if (command !== "proxy" || flag !== "--socket" || separator !== "--" || socketAgain !== socket ||
+    runtime !== process.execPath || worker !== process.env.FIXTURE_WORKER || extra.length ||
+    process.env.DISPATCH_PROXY_SOCKET || process.env.DISPATCH_URL !== ${JSON.stringify(origin)} ||
+    process.env.DISPATCH_TOKEN_BROKER !== "1") process.exit(90);
+await writeFile(process.env.FIXTURE_SOCKET_LOG, socket);
+const status = Number(process.env.FIXTURE_STATUS);
+const server = Bun.serve({
+  unix: socket,
+  async fetch(request) {
+    const url = new URL(request.url);
+    const body = await request.text();
+    const hooks = await readFile(process.env.FIXTURE_HOOKS, "utf8").catch(() => "");
+    await appendFile(process.env.FIXTURE_REQUEST_LOG, JSON.stringify({
+      method: request.method, path: url.pathname + url.search,
+      key: request.headers.get("Idempotency-Key"), body,
+      authorization: request.headers.get("Authorization"), hooks,
+    }) + "\\n");
+    if (process.env.FIXTURE_MODE === "stall") return await new Promise(() => {});
+    if (status === 302) return new Response("redirect", { status, headers: { Location: "http://unwanted.example" } });
+    return Response.json(JSON.parse(process.env.FIXTURE_REPLY), { status });
+  },
+});
+await chmod(socket, 0o600);
+if (process.env.FIXTURE_MODE === "lost") server.stop(true);
+try {
+  const child = Bun.spawn([runtime, worker, socketAgain, path, key, timeout], {
+    env: { ...process.env, DISPATCH_PROXY_SOCKET: socket },
+    stdin: "inherit", stdout: "inherit", stderr: "inherit",
+  });
+  process.exitCode = await child.exited;
+} finally {
+  server.stop(true);
+}
+`;
+
+interface FixtureOptions {
+  status?: number;
+  reply?: unknown;
+  mode?: "lost" | "stall";
+  legacyPaths?: readonly string[];
+  attested?: boolean;
+}
+
+interface Fixture {
+  post: DispatchKeyedPost;
+  hooks: string;
+  socketLog: string;
+  requests: string;
+}
+
+async function fixture(options: FixtureOptions, check: (fixture: Fixture) => Promise<void>) {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-keyed-post-test-"));
+  const attestation = join(directory, "attestation");
+  const hooks = join(directory, "hooks");
+  const socketLog = join(directory, "socket");
+  const requests = join(directory, "requests");
+  try {
+    if (options.attested !== false) await writeFile(attestation, `${origin}\n`, { mode: 0o600 });
+    await writeFile(join(directory, "fake-proxy.ts"), proxy);
+    await writeFile(
+      join(directory, "dispatch"),
+      '#!/bin/sh\nexec "$FIXTURE_BUN" "$FIXTURE_PROXY" "$@"\n',
+      { mode: 0o700 }
+    );
+    const post = proxyDispatchKeyedPost({
+      timeoutMs: options.mode === "stall" ? 1_500 : 4_000,
+      cwd: directory,
+      legacyPaths: options.legacyPaths,
+      beforeSpawn: () => appendFile(hooks, "factory\n"),
+      env: {
+        PATH: `${directory}:${process.env.PATH}`,
+        DISPATCH_URL: origin,
+        DISPATCH_PROXY_SOCKET: "/untrusted/ambient.sock",
+        OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION: attestation,
+        FIXTURE_BUN: process.execPath,
+        FIXTURE_WORKER: workerSource,
+        FIXTURE_PROXY: join(directory, "fake-proxy.ts"),
+        FIXTURE_STATUS: String(options.status ?? 201),
+        FIXTURE_REPLY: JSON.stringify(options.reply ?? { id: "saved-comment" }),
+        FIXTURE_MODE: options.mode,
+        FIXTURE_HOOKS: hooks,
+        FIXTURE_SOCKET_LOG: socketLog,
+        FIXTURE_REQUEST_LOG: requests,
+      },
+    });
+    await check({ post, hooks, socketLog, requests });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+async function expectCleanSocket(socketLog: string) {
+  const socket = await readFile(socketLog, "utf8");
+  expect(existsSync(socket)).toBe(false);
+  expect(existsSync(dirname(socket))).toBe(false);
+}
+
+test("a keyed comment sends the exact saved JSON and key once after both hooks", async () => {
+  await fixture({}, async ({ post, hooks, socketLog, requests }) => {
+    expect(
+      await post({
+        path: comments,
+        key,
+        body: raw,
+        beforeSpawn: () => appendFile(hooks, "request\n"),
+      })
+    ).toEqual({ status: 201, body: { id: "saved-comment" } });
+    const sent = (await readFile(requests, "utf8"))
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(sent).toEqual([
+      {
+        method: "POST",
+        path: comments,
+        key,
+        body: raw,
+        authorization: null,
+        hooks: "factory\nrequest\n",
+      },
+    ]);
+    await expectCleanSocket(socketLog);
+  });
+});
+
+test.each([
+  ["artifact", "11111111-1111-4111-8111-111111111111"],
+  ["agent", "fixture-session"],
+  ["reply_to", "22222222-2222-4222-8222-222222222222"],
+  ["ask", "33333333-3333-4333-8333-333333333333"],
+] as const)("the final comment route keeps its %s destination", async (field, target) => {
+  await fixture({}, async ({ post, requests }) => {
+    const body = { [field]: target, body: "Saved" };
+    expect(await post({ path: comments, key, body })).toMatchObject({ status: 201 });
+    expect(JSON.parse(await readFile(requests, "utf8"))).toMatchObject({
+      method: "POST",
+      path: comments,
+      key,
+      body: JSON.stringify(body),
+    });
+  });
+});
+
+test.each([
+  [410, "API_ROUTE_ENDED"],
+  [422, "KEY_REUSED"],
+  [405, "PROXY_METHOD_REFUSED"],
+] as const)(
+  "an explicitly selected old attempt keeps HTTP %i and its code",
+  async (status, code) => {
+    const body = { code, error: "Fixture refusal" };
+    await fixture({ status, reply: body, legacyPaths: [legacy] }, async ({ post, requests }) => {
+      expect(await post({ path: legacy, key, body: { body: "Saved" } })).toEqual({
+        status,
+        code,
+        body,
+      });
+      expect((await readFile(requests, "utf8")).trimEnd().split("\n")).toHaveLength(1);
+    });
+  }
+);
+
+test("the final issue artifact route is passed once through the proxy socket", async () => {
+  await fixture({}, async ({ post, requests }) => {
+    const body = { name: "Report.md", content: "# Report\n" };
+    expect(await post({ path: artifacts, key, body })).toMatchObject({ status: 201 });
+    expect(JSON.parse(await readFile(requests, "utf8"))).toMatchObject({
+      method: "POST",
+      path: artifacts,
+      key,
+      body: JSON.stringify(body),
+    });
+  });
+});
+
+test("a socket HTTP redirect is returned without following it", async () => {
+  await fixture({ status: 302 }, async ({ post, requests }) => {
+    expect(await post({ path: comments, key, body: raw })).toEqual({
+      status: 302,
+      body: "redirect",
+    });
+    expect((await readFile(requests, "utf8")).trimEnd().split("\n")).toHaveLength(1);
+  });
+});
+
+test("invalid or unselected targets, keys and saved bodies never start the proxy", async () => {
+  await fixture({}, async ({ post, hooks, socketLog }) => {
+    await expect(post({ path: legacy, key, body: raw })).rejects.toThrow();
+    await expect(
+      post({ path: "//foreign.example/api/v2/comments", key, body: raw })
+    ).rejects.toThrow();
+    await expect(post({ path: comments, key: "\nunsafe", body: raw })).rejects.toThrow();
+    await expect(post({ path: comments, key, body: "[]" })).rejects.toThrow();
+    await expect(
+      post({ path: comments, key, body: { issue: "LAB-4", agent: "another" } })
+    ).rejects.toThrow();
+    expect(existsSync(hooks)).toBe(false);
+    expect(existsSync(socketLog)).toBe(false);
+  });
+});
+
+test("the visible-write gate refuses an unattested proxy before running the durable hook", async () => {
+  await fixture({ attested: false }, async ({ post, hooks, socketLog }) => {
+    await expect(post({ path: comments, key, body: raw })).rejects.toBeInstanceOf(
+      DispatchDestinationRefused
+    );
+    expect(existsSync(hooks)).toBe(false);
+    expect(existsSync(socketLog)).toBe(false);
+  });
+});
+
+test("a failed durable hook prevents the proxy from opening its socket", async () => {
+  await fixture({}, async ({ post, hooks, socketLog }) => {
+    await expect(
+      post({
+        path: comments,
+        key,
+        body: raw,
+        async beforeSpawn() {
+          throw new Error("Fixture journal write refused");
+        },
+      })
+    ).rejects.toThrow("no HTTP reply");
+    expect(await readFile(hooks, "utf8")).toBe("factory\n");
+    expect(existsSync(socketLog)).toBe(false);
+  });
+});
+
+test.each(["lost", "stall"] as const)("a %s socket throws and is cleaned up", async (mode) => {
+  await fixture({ mode }, async ({ post, socketLog }) => {
+    await expect(post({ path: comments, key, body: raw })).rejects.toThrow();
+    await expectCleanSocket(socketLog);
+  });
+});
+
+test.each([
+  [410, "API_ROUTE_ENDED", false, "route_ended"],
+  [410, "API_V1_ENDED", false, "refused"],
+  [409, "KEY_IN_FLIGHT", false, "in_flight"],
+  [409, "KEY_COMMITTED", false, "committed_no_receipt"],
+  [201, "ANSWER_NOT_KEPT", false, "committed_no_receipt"],
+  [422, "KEY_REUSED", false, "refused"],
+  [422, "KEY_REUSED", true, "stored"],
+  [409, "KEY_REUSED", true, "unknown"],
+  [503, "KEY_REUSED", true, "unknown"],
+  [403, "OAUTH_SCOPE_REQUIRED", false, "refused"],
+  [401, "BROKER_TOKEN_NOT_ACTIVE", false, "unknown"],
+  [408, "TRANSACTION_TIMEOUT", false, "unknown"],
+  [429, "CAP_EXCEEDED", false, "unknown"],
+  [405, "PROXY_METHOD_REFUSED", false, "unknown"],
+] as const)("HTTP %i %s with handoff %s yields %s", (status, code, routeHandedOff, kind) => {
+  const answer = { status, code, body: { code } };
+  expect(classifyDispatchKeyedPost(answer, { routeHandedOff })).toEqual({ ...answer, kind });
+});
+
+test("only a JSON success row gives a receipt", () => {
+  const body = { id: "saved-comment" };
+  expect(classifyDispatchKeyedPost({ status: 201, body })).toEqual({
+    status: 201,
+    body,
+    kind: "receipt",
+    receipt: body,
+  });
+  expect(classifyDispatchKeyedPost({ status: 201, body: "success" })).toEqual({
+    status: 201,
+    body: "success",
+    kind: "unknown",
+  });
+  expect(classifyDispatchKeyedPost(undefined)).toEqual({ kind: "unknown" });
+});
