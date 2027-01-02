@@ -10,7 +10,7 @@ const asOfSearchAtACut = "At a cut the search reads the text that each item had 
 	"Their hits have no own-window meaning score and no block_id. " +
 	"A search at a cut of only comments, documents or both takes no meaning slot and makes no embedding call. " +
 	"Its keyword answer has no degraded marker, even with no configured embedder. " +
-	"Issues, asks and messages still match by words and meaning. " +
+	"Issues and asks still match by words and meaning. " +
 	"Their meaning legs use an item's window only when the item did not change after the cut. " +
 	"The window must have been embedded by then with the query's model. " +
 	"A post deleted after the cut gives no hit and no snippet. " +

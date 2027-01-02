@@ -352,7 +352,7 @@ func TestStateOnlyABatchThatFoundNATSLostEndsTheTurnAsNATSLostWhenItsRecordFails
 	if probes := publisher.probes.Load(); probes != 1 {
 		t.Fatalf("the batch probed its connection %d times, want once", probes)
 	}
-	if records := len(tracer.matching(batchRecord)); records != 1 {
+	if records := len(tracer.Matching(batchRecord)); records != 1 {
 		t.Fatalf("the batch's record ran %d times, want once", records)
 	}
 	var recorded bool
