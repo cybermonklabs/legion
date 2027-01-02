@@ -21,7 +21,7 @@ import type {
   NoDisplayOutcome,
   RecordView,
 } from "@legion/envoy-client/host/records";
-import type { StoppedMessage } from "@legion/envoy-client/host/session-mail-host";
+import type { StopEnd, StoppedMessage } from "@legion/envoy-client/host/session-mail-host";
 import { z } from "zod";
 import {
   type AcceptedUserTurnDelivery,
@@ -298,12 +298,15 @@ export interface WithdrawnAttempts {
 }
 
 export function withdrawnNatively(messages: readonly StoppedMessage[]): WithdrawnAttempts {
-  const isUnsure = (id: string): boolean =>
-    messages.some(({ delivery, end }) => delivery.id === id && end === "not-known");
-  const attempts = messages.flatMap(({ delivery, end }) =>
-    end === "not-run" && !isUnsure(delivery.id) ? [delivery] : []
+  const ended = (by: StopEnd) =>
+    messages.flatMap(({ delivery, end }) => (end === by ? [delivery] : []));
+  const unsure = ended("not-known");
+  const attempts = ended("not-run").filter(
+    ({ attempt, id }) => !unsure.some((other) => other.id === id && other.attempt === attempt)
   );
-  const names = [...new Set(attempts.map(({ id }) => id))];
+  const names = [...new Set(attempts.map(({ id }) => id))].filter(
+    (name) => !unsure.some(({ id }) => id === name)
+  );
   return { attempts, names: names.slice(0, AGENT_STREAM_LIMITS.withdrawnMessages) };
 }
 
