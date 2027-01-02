@@ -58,6 +58,9 @@ jq '.factors |= map(. * 2)' "$replay_schedule_file" >"$doubled"
 for bad in "--instance main-db|'main-db' is not a scratch instance's name" "--harness-commit abc|--harness-commit 'abc' is not a full 40-hex commit sha" \
   "--intake-merge yes|--intake-merge 'yes' is neither none nor" "--duration 10m|--duration 10m is under --failover-lead, --failover-wait and --failover-tail together (1200 s)" \
   "--api-replicas 4 --duration 10m|--duration 10m is under --failover-lead" \
+  "--github-fake /fake|failover: a run with --github-fake that stands for production's load" \
+  "--github-fake /fake --webhook-no-record WHY --duration 10m|--duration 10m is under --failover-lead" \
+  "--webhook-no-record WHY|failover: --webhook-no-record is for the deliveries naming the open heads" \
   "--kill-at 1m --kill all|takes no --kill-at: the failover is the run's one disturbance" "--probe both|takes no --probe: the access probe's writes are not in the journal" \
   "--failover-wait soon|--failover-wait 'soon' is not a whole number" "--api-replicas 10|--layout split --api-replicas 1 to 9 --worker-replicas 2 is required" \
   "--worker-replicas 1|--layout split --api-replicas 1 to 9 --worker-replicas 2 is required" "--layout all|--layout split --api-replicas 1 to 9 --worker-replicas 2 is required" \

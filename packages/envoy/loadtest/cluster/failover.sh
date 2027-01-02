@@ -60,6 +60,7 @@ cmd_failover() {
   [[ "${OPT[layout]:-} ${OPT[api-replicas]:-} ${OPT[worker-replicas]:-}" =~ ^split\ [1-9]\ $FAILOVER_WORKERS$ ]] ||
     die "failover: --layout split --api-replicas 1 to 9 --worker-replicas $FAILOVER_WORKERS is required: the run measures the return of each of its web servers, beside $FAILOVER_WORKERS workers"
   replay_mix_check_opts failover
+  webhook_rates_needed failover "${OPT[github-fake]:-}" true "the run"
   for f in kill-at rollout-at drain-at fleet rollback-after-ddl; do
     [ -z "${OPT[$f]:-}" ] || die "failover: takes no --$f: the failover is the run's one disturbance"
   done
