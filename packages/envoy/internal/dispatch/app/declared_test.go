@@ -16,13 +16,13 @@ import (
 )
 
 // TestEachListReadFromTheRoutesNamesThePriorities holds each list that is read from a server's routes
-// beside serving them to the operations on Huma: the words of the access log, the methods of the
-// request metrics, the docs site's declarations of the routes and the conditions of its problem types.
+// beside serving them to the operations on Huma: the words of the access log, the routes that
+// the request metrics time, the docs site's declarations of the routes and the conditions of its problem types.
 func TestEachListReadFromTheRoutesNamesThePriorities(t *testing.T) {
 	t.Parallel()
 	background := app.MountAPI(http.NewServeMux(), t.Context(), core.Deps{})
 	testcleanup.Add(t, background.Wait)
-	words, metrics := background.DeclaredRoutes, app.DeclaredRoutes()
+	words, timed := background.DeclaredRoutes, app.DeclaredRoutes()
 	declarations, refusals := app.RouteDeclarations(), app.V2RowRefusals()
 	operations := priorities.Operations.Operations()
 	if len(operations) != 4 {
@@ -33,8 +33,8 @@ func TestEachListReadFromTheRoutesNamesThePriorities(t *testing.T) {
 		if !slices.Contains(words, route) {
 			t.Errorf("the access log takes no words from %v", route)
 		}
-		if !slices.Contains(metrics, route) {
-			t.Errorf("the request metrics take no method from %v", route)
+		if !slices.Contains(timed, route) {
+			t.Errorf("the request metrics do not time %v", route)
 		}
 		if !slices.ContainsFunc(declarations, func(declared requestkit.RouteDeclaration) bool {
 			return declared.Method == route.Method && declared.Path == route.Pattern
