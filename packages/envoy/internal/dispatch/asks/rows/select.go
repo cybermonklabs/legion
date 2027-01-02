@@ -446,6 +446,24 @@ func EventsOf(ask, types string) string {
 		) e`
 }
 
+// PersonRepliesOf is a select, to stand in a FROM, of the events that created a person's replies to the ask
+// whose id the expression ask gives, each of which left the ask waiting on its agent. It finds them through
+// the comments. The index of events by a reply's ask, events_workflow_person_ask_reply, needs the issue and
+// the kind of actor, and those two also prove the predicate of events_issue_person_events, which a plan can
+// then read whole for each ask. Each offset 0 keeps every test but the key and the type out of its select,
+// for the same reason. The author and the turn of the comment spare the events of an agent's replies.
+func PersonRepliesOf(ask string) string {
+	return `(
+			select e.* from (
+				select c.id, c.author, c.turn from comments c where c.ask_id = ` + ask + ` offset 0
+			) c cross join lateral (
+				select e.id, e.seq, e.issue_key, e.type, e.created_at, e.actor, e.payload from events e
+				where e.payload->>'id' = c.id::text and e.type = 'comment.created' offset 0
+			) e
+			where c.author->>'kind' = 'user' and c.turn = 'agent'
+		) e`
+}
+
 // RowOpenAsksUnchecked is a select, to stand in a FROM, of the asks that are open by their row, for the
 // people in the threads of an issue's open asks (events.IssueLoginsOf).
 var RowOpenAsksUnchecked = `(select a.id, a.issue_key from asks a where ` + RowOpenOf(`a`) + `)`
