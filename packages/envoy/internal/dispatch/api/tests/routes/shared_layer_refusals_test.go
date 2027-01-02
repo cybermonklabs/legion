@@ -129,6 +129,7 @@ func TestEachV2RouteRefusesABadQueryInTheCodesThatItsFileKeeps(t *testing.T) {
 }
 
 var unknownNames = map[string]apicode.Code{
+	"artifacts/{id}":                  apicode.ArtifactNotFound,
 	"asks/{id}":                       apicode.AskNotFound,
 	"broadcasts/{id}":                 apicode.BroadcastNotFound,
 	"comments/{id}":                   apicode.CommentNotFound,
