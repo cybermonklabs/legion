@@ -351,8 +351,6 @@ func requireHeard(t *testing.T, sender *rigClient, heard *natsgo.Subscription, s
 	})
 }
 
-// drain reads the messages that sub holds. A question that comes before its server knows of anybody who answers
-// is answered by the server itself, which NextMsg returns as an error, and the real answers stand behind it.
 func drain(t *testing.T, sub *natsgo.Subscription) []string {
 	t.Helper()
 	var got []string
