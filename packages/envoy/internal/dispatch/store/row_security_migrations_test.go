@@ -57,11 +57,11 @@ func TestTheStepForErrorAuthorsWritesNoOtherTable(t *testing.T) {
 func TestLaterSurfaceActivationDoesNotRewriteTheContentMigration(t *testing.T) {
 	t.Parallel()
 	classes := maps.Clone(RowSecurityClasses)
-	entry := classes["refs"]
+	entry := classes["text_links"]
 	entry.Surface, entry.Unkeyed = "fixture-later-surface", true
-	classes["refs"] = entry
+	classes["text_links"] = entry
 	RegisterRowSecuritySurface(classes, "fixture-later-surface")
-	if classes["refs"].Unkeyed {
+	if classes["text_links"].Unkeyed {
 		t.Fatal("surface registration did not activate its canonical relation")
 	}
 	if classes["messages"].Unkeyed != RowSecurityClasses["messages"].Unkeyed {

@@ -18,16 +18,14 @@ import (
 )
 
 var graphRowSecurityTables = []string{
-	"ask_block_refs", "block_refs", "comment_block_refs", "graph_nodes", "graph_tuples", "message_block_refs",
-	"priority_nodes", "priority_tuples", "refs", "text_links", "workflow_nodes", "workflow_tuples",
+	"graph_nodes", "graph_tuples", "message_block_refs",
+	"priority_nodes", "priority_tuples", "text_links", "workflow_nodes", "workflow_tuples",
 }
 
 const graphTuplesBlockOwnerIndex = `create index if not exists graph_tuples_block_owner on public.graph_tuples (split_part(to_id, '#', 1) collate "C")
 	where to_kind in ('block', 'comment_block', 'ask_block', 'message_block')`
 
-const graphLookupIndexes = `create index if not exists refs_from_block_owner on public.refs (split_part(from_id, '#', 1) collate "C")
-	where from_kind in ('block', 'comment_block', 'ask_block', 'message_block');
-create index if not exists workflow_tuples_block_owner on public.workflow_tuples (split_part(to_id, '#', 1) collate "C")
+const graphLookupIndexes = `create index if not exists workflow_tuples_block_owner on public.workflow_tuples (split_part(to_id, '#', 1) collate "C")
 	where to_kind in ('block', 'comment_block', 'ask_block', 'message_block');
 create index if not exists graph_nodes_role_project on public.graph_nodes (upper(substring(id from '^legion-([a-z][a-z0-9]{1,9})-.')))
 	where kind = 'role'`

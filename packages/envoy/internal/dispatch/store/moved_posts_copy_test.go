@@ -41,7 +41,7 @@ func movedPostsBeforeTheCopy(t *testing.T) (*store.Store, storetest.MessageShape
 	if _, err := database.Pool.Exec(ctx, `update search_upkeep_state set marking = true, activated_at = now() where id`); err != nil {
 		t.Fatalf("activate the search upkeep, without which a later migration refuses the texts that wait: %v", err)
 	}
-	if err := database.Migrate(ctx); err != nil {
+	if err := storetest.MigrateToMovedPostsCopy(ctx, database); err != nil {
 		t.Fatalf("apply this release's migrations: %v", err)
 	}
 	return database, shapes
@@ -457,7 +457,7 @@ func TestTheReleasePassLeavesNoRowOfAMessageInSearchItems(t *testing.T) {
 	exec("the base's messages", `insert into messages (id, issue_key, author, body)
 		select `+id+`::uuid, 'MOVED-1', '{"kind":"user","id":"alice"}', 'fathom' from generate_series(1, $1::int) n`, held)
 	worker("the base's rows of them", "fathom", 1, held)
-	if err := database.Migrate(ctx); err != nil {
+	if err := storetest.MigrateToMovedPostsCopy(ctx, database); err != nil {
 		t.Fatalf("apply this release's migrations: %v", err)
 	}
 
@@ -519,7 +519,7 @@ func TestOnlyAMovedPostThatRunsOutOfTimeFailsTheReleasePass(t *testing.T) {
 			if first := queryOne[string](t, ctx, database, "the queue's first row", `select kind from search_items_queue order by id limit 1`); first != "issue" {
 				t.Fatalf("the queue begins with a row of kind %s, want the issue's", first)
 			}
-			if err := database.Migrate(ctx); err != nil {
+			if err := storetest.MigrateToMovedPostsCopy(ctx, database); err != nil {
 				t.Fatalf("apply this release's migrations: %v", err)
 			}
 			exec(`
@@ -573,7 +573,7 @@ func TestTheCopyLetsGoOfAPostWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 				exec(`insert into messages (id, issue_key, author, body)
 					values ($1, $2, '{"kind":"user","id":"alice"}', 'A post.')`, post, issue)
 			}
-			if err := database.Migrate(ctx); err != nil {
+			if err := storetest.MigrateToMovedPostsCopy(ctx, database); err != nil {
 				t.Fatal(err)
 			}
 			holders := make([]pgx.Tx, count)

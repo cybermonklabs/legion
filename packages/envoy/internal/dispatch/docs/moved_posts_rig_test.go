@@ -44,7 +44,7 @@ func openMovedPostsBase(t *testing.T) *store.Store {
 
 func migrateMovedPosts(t *testing.T, database *store.Store) {
 	t.Helper()
-	if err := database.Migrate(context.Background()); err != nil {
+	if err := storetest.MigrateToMovedPostsCopy(context.Background(), database); err != nil {
 		t.Fatalf("apply this release's migrations over the base's rows: %v", err)
 	}
 	storetest.CopyMovedPosts(t, database)
