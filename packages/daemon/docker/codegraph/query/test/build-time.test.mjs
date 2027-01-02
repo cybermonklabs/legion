@@ -3,10 +3,13 @@
 // not part of it, so a slow checkout does not widen the window in which a default request answers from an older
 // ancestor.
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { tmpdir } from "./helpers.mjs";
+import zlib from "node:zlib";
+import { createService } from "../src/server.mjs";
+import { call, tmpdir } from "./helpers.mjs";
 import { ID, quickService, waitFor } from "./quick-service.mjs";
 
 // A git for the service whose checkout step (git checkout --quiet --detach, run only by a build's checkout) waits until
@@ -45,4 +48,60 @@ test("a build's recorded full time starts at its Job's creation, not at the chec
   const longest = q.service.store.longestBuild(ID);
   assert.equal(longest?.commit, c1);
   assert.ok(longest.ms < 60_000, `the recorded full build (${longest.ms} ms) counts the checkout`);
+});
+
+// A record of a build Job written by an earlier revision that timed the build from its slot, before the checkout, has
+// no jobAt. The Job's creation time is then unknown, so the build taken back at a restart records no full build time,
+// and a slot time ten minutes before the Job does not widen the ancestor bound.
+test("a build taken back at a restart without its Job's creation time records no full build time", async (t) => {
+  const q = await quickService();
+  let second;
+  t.after(async () => {
+    await second?.stop();
+    await q.stop();
+  });
+  const { c1 } = q.up.commits;
+  assert.equal((await q.ask(c1)).status, 202);
+  const name = await q.job(c1);
+  const file = path.join(q.settings.dataRoot, "running-builds.json");
+  const records = () =>
+    fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")).builds : [];
+  await waitFor("c1's record", () => records().length === 1);
+  await q.service.stop();
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      builds: records().map(({ jobAt: _jobAt, ...b }) => ({
+        ...b,
+        startedAt: b.startedAt - 600_000,
+      })),
+    })
+  );
+
+  second = createService(q.settings, {
+    log: () => {},
+    freeRatio: () => 1,
+    now: () => Date.now() + q.clock.offset,
+  });
+  const base2 = `http://127.0.0.1:${await second.start()}`;
+  const env = await q.kube.podEnv(name);
+  const raw = Buffer.from("db-c1-after-restart");
+  const body = zlib.zstdCompressSync(raw);
+  const put = await call(`${base2}${new URL(env.CODEGRAPH_QUERY_BUILD_URL).pathname}/database`, {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${env.CODEGRAPH_QUERY_BUILD_TOKEN}`,
+      "X-Raw-Sha256": crypto.createHash("sha256").update(raw).digest("hex"),
+      "X-Raw-Size": String(raw.length),
+      "Content-Length": String(body.length),
+    },
+    body,
+  });
+  assert.equal(put.status, 200, put.body.toString("utf8"));
+  assert.equal(second.store.readReady(ID, c1)?.source, "build");
+  const longest = second.store.longestBuild(ID);
+  assert.ok(
+    !(longest?.ms >= 60_000),
+    `the adopted build recorded ${longest?.ms} ms, timed from its record's slot time`
+  );
 });

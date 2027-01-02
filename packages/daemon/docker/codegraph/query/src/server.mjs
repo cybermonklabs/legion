@@ -1325,7 +1325,9 @@ export function createService(settings, deps = {}) {
       });
     }
     build.state = "installing";
-    const buildMs = now() - (build.jobAt ?? build.startedAt); // the full build: from the Job's creation to its verified upload
+    // The full build: from the Job's creation to its verified upload. A build taken back from a record with no Job time
+    // (jobAt) has none: an earlier revision timed the build from its slot, before the checkout, so it records no time.
+    const buildMs = Number.isFinite(build.jobAt) ? now() - build.jobAt : null;
     let ready;
     try {
       ready = store.install({
@@ -1623,7 +1625,7 @@ export function createService(settings, deps = {}) {
       tokenHash: record.tokenHash,
       state: "job",
       startedAt: record.startedAt,
-      jobAt: Number.isFinite(record.jobAt) ? record.jobAt : record.startedAt,
+      jobAt: Number.isFinite(record.jobAt) ? record.jobAt : null,
       default: record.default === true,
       uid: record.uid,
       recorded: true,
