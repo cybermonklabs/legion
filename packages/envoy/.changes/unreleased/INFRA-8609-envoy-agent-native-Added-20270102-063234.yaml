@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `envoy-agent` can take an agent's messages from the agent's own mailbox on Envoy's native path. With
+  `ENVOY_NATIVE_NATS_URL` set and the broker's word that the session is on that path, its mail, its topics, its
+  role and its live view go over the native servers, and nothing is registered at the listener. The program
+  follows the broker's word while it runs, so an agent can be moved to the native path and back. It keeps on
+  the disk which messages the conversation has, so a message shows once over a restart and over a move.
+  Without the variable nothing changes.
+time: 2027-01-02T06:32:34Z
+custom:
+  Issue: INFRA-8609
