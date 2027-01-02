@@ -16,8 +16,8 @@ export async function startFocusProbe(page: Page): Promise<void> {
     document.addEventListener("keydown", (e) => log.push(`${at()} keydown ${e.key} on ${d(e.target)}`), true);
     const original = HTMLElement.prototype.focus;
     HTMLElement.prototype.focus = function (this: HTMLElement, ...rest: [FocusOptions?]) {
-      const stack = (new Error().stack ?? "").split("\n").slice(2, 8).map((line) => line.trim().slice(0, 90)).join(" < ");
-      log.push(`${at()} focus() ${d(this)} ${stack}`);
+      log.push(`${at()} focus() ${d(this)}`);
+      for (const line of (new Error().stack ?? "").split("\n").slice(2, 12)) log.push(`   ${line.trim().replace(/https?:\/\/[^/]+\/assets\//, "").slice(0, 150)}`);
       return original.apply(this, rest);
     };
     new MutationObserver((records) => {
@@ -25,8 +25,12 @@ export async function startFocusProbe(page: Page): Promise<void> {
         for (const node of record.addedNodes) {
           if (node instanceof Element && (node.matches("textarea") || node.querySelector("textarea") !== null)) log.push(`${at()} added textarea under ${d(record.target)}`);
         }
+        const tree = '[data-conversation-tree], [data-issue-page], [data-details], main';
+        for (const node of record.addedNodes) if (node instanceof Element && (node.matches(tree) || node.querySelector("[data-conversation-tree]") !== null)) log.push(`${at()} MOUNT ${node.tagName}.${node.className.toString().slice(0, 40)} tree=${node.querySelector("[data-conversation-tree]") !== null || node.matches("[data-conversation-tree]")} under ${d(record.target)}`);
+        for (const node of record.removedNodes) if (node instanceof Element && (node.matches(tree) || node.querySelector("[data-conversation-tree]") !== null)) log.push(`${at()} UNMOUNT ${node.tagName}.${node.className.toString().slice(0, 40)} tree=${node.querySelector("[data-conversation-tree]") !== null || node.matches("[data-conversation-tree]")} under ${d(record.target)}`);
       }
     }).observe(document.body, { childList: true, subtree: true });
+    log.push(`trees at start: ${document.querySelectorAll("[data-conversation-tree]").length}, rows ${document.querySelectorAll("[data-tree-row]").length}`);
     log.push(`textareas at start: ${[...document.querySelectorAll("textarea")].map(d).join(" | ")}; active ${d(document.activeElement)}`);
   });
 }
