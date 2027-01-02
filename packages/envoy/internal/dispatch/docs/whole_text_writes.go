@@ -257,7 +257,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			}
 			placing := uploadAnchors{
 				live: current, target: target, stands: stands, aligned: upload.stands,
-				liveQuotes: valid.QuoteFinder(), uploaded: pmdoc.NewQuoteFinder(target),
+				liveQuotes: valid.QuoteFinder(), uploaded: pmdoc.NewQuoteFinder(target), unchanged: s.unchangedInUpload(ctx),
 			}
 			chosen, err := placing.choose(anchors)
 			if err != nil {

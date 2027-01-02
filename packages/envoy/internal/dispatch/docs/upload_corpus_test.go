@@ -17,6 +17,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -399,7 +400,7 @@ func uploadCorpusCompare(t *testing.T, name, earlier, later string, quotes []str
 		t.Fatalf("%s: HEAD stand-ins refused", name)
 	}
 	upload := uploadAnchors{live: live, target: head, stands: stands, aligned: aligned,
-		liveQuotes: pmdoc.NewQuoteFinder(live), uploaded: pmdoc.NewQuoteFinder(head)}
+		liveQuotes: pmdoc.NewQuoteFinder(live), uploaded: pmdoc.NewQuoteFinder(head), unchanged: (&Service{codec: doctext.Go()}).unchangedInUpload(t.Context())}
 	chosen, err := upload.choose(rows)
 	if err != nil {
 		t.Fatalf("%s: HEAD choice of places refused (%s)", name, pmdoc.RefusalClass(err))
