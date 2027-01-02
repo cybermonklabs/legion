@@ -77,7 +77,7 @@ func TestAWholeListingUnderACallersLockAnswersTheLossOfItsReadOfOtherSpellings(t
 	onStandingFake(w.store)
 	ctx, cancel := context.WithTimeout(bus.WithLockHeld(context.Background()), time.Hour)
 	t.Cleanup(cancel)
-	requireLost(t, "a whole listing whose read of the head's other spellings the drop lost", r.lose(t, "$JS.API.CONSUMER.CREATE.KV_"+bus.CIStateBucket, func() error {
+	requireLost(t, "a whole listing whose read of the head's other spellings the drop lost", r.loseArmed(t, ciStreamRead, holdAfterCreate(r, w.store, ciStreamRead), func() error {
 		_, err := w.RecordHeadRuns(ctx, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
 			HeadListing{Runs: []contracts.CIObservation{h.check("check-0", 801, "completed", "success", "2026-09-24T01:00:00Z")}})
 		return err

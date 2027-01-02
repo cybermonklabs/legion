@@ -5,6 +5,7 @@ package cistore
 import (
 	"context"
 	"maps"
+	"sync"
 	"testing"
 	"time"
 
@@ -99,7 +100,7 @@ func TestARecordMadeUnderACallersLockBacksOffForNoPendingJobsWhileItsConnectionI
 	r := newCILossRig(t)
 	w := dispatchWriter(t, r.conn)
 	_, steps, _ := onBackoffFake(w.store)
-	held := r.hold.Hold(ciLeaderRead)
+	armed := holdAfterCreate(r, w.store, ciLeaderRead)
 	recorded := make(chan error, 1)
 	go func() {
 		_, err := w.RecordHeadRuns(bus.WithLockHeld(r.ctx), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
@@ -107,6 +108,7 @@ func TestARecordMadeUnderACallersLockBacksOffForNoPendingJobsWhileItsConnectionI
 		recorded <- err
 		steps <- writeStep{returned: true}
 	}()
+	held := testwait.Receive(t, "the new record's create", armed)
 	testwait.Receive(t, "the hold to withhold the new record's read of its commit's pending jobs", held.Withheld())
 	r.hold.Cut()
 	if step := testwait.Receive(t, "the write under its caller's lock to answer, or to arm a backoff", steps); !step.returned {
@@ -137,7 +139,7 @@ func TestAReRunHeadWhoseRecordLostItsPendingJobsWithTheConnectionIsReadyAfterIts
 	}
 	first := dispatchWriter(t, r.conn)
 	requireLost(t, "the write that made the record, whose read of the pending jobs the drop lost",
-		r.lose(t, ciLeaderRead, func() error { return workflowRuns(first) }))
+		r.loseArmed(t, ciLeaderRead, holdAfterCreate(r, first.store, ciLeaderRead), func() error { return workflowRuns(first) }))
 	if st := getState(t, r.store, h.owner, h.repo, h.number, h.sha); len(st.SuiteFacts[suite].Attempts) == 0 || len(st.JobAttempts) != 0 {
 		t.Fatalf("the head's record is %+v, want attempt 2 of its suite, which landed before the drop, and no job placed", st)
 	}
@@ -155,6 +157,13 @@ func TestAReRunHeadWhoseRecordLostItsPendingJobsWithTheConnectionIsReadyAfterIts
 	if st := getState(t, r.store, h.owner, h.repo, h.number, h.sha); st.JobAttempts[job] != 2 || !SettlementReady(st) {
 		t.Fatalf("after the next read of the head its record places the jobs %v and is ready to settle: %t; want job %d in attempt 2 and a head that can be announced", st.JobAttempts, SettlementReady(st), job)
 	}
+}
+
+func holdAfterCreate(r *ciLossRig, s *Store, prefix string) <-chan *testnats.HeldReplies {
+	armed := make(chan *testnats.HeldReplies, 1)
+	var once sync.Once
+	s.testHooks.casHook = func(string) { once.Do(func() { armed <- r.hold.Hold(prefix) }) }
+	return armed
 }
 
 func requirePending(t *testing.T, s *Store, h head, want map[checkRunID]int) {

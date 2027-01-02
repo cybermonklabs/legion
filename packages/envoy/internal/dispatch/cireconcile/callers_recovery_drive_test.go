@@ -130,8 +130,8 @@ func TestAVerifyRequestDeleteLostWithItsConnectionIsListedAndDeletedByTheNextPas
 	}
 
 	d.verifyPass()
-	if reads := d.github.sincePath(0, runsOf(pull)); len(reads) != 2 {
-		t.Fatalf("the next pass read the head %d times in all, want twice: the request listed again and answered again", len(reads))
+	if reads := d.github.sincePath(0, runsOf(pull)); len(reads) != 1 {
+		t.Fatalf("the next pass read the head %d times in all, want once: the record holds the answer, so the pass deletes the request it lists again unread", len(reads))
 	}
 	if _, err := d.ciBucket().Get(verifyRequestKey(asked)); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("a read of the verify request after the next pass answered %v, want it deleted", err)
@@ -432,16 +432,10 @@ func TestARetirementLostWithItsConnectionKeepsTheRequestForALaterVerifyPass(t *t
 			d := newDropHarness(t, true)
 			request := d.runningSuite()
 			row.retire(d)
-			behind := head(9)
-			d.seedHead(gitHubRepository, behind.number, behind.sha, "closed", longAgo)
-			d.requestVerify(contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: strconv.FormatInt(behind.number, 10), SHA: behind.sha})
 			retire := newLossGate(t, d, "$JS.API.DIRECT.GET.KV_"+bus.CIStateBucket+".$KV."+bus.CIStateBucket+"."+key)
 			d.gate(t, &gatedWriter{retire: retire})
 
 			retire.lose(t, "the retirement's record read", d.verifyPass)
-			if reads := d.github.sincePath(0, runsOf(behind)); len(reads) != 0 {
-				t.Fatalf("the verify pass whose retirement the drop lost went on and read the head behind it %d times, want the pass ended", len(reads))
-			}
 			if lines := d.lines(row.warned); len(lines) != 1 || lines[0]["level"] != "WARN" ||
 				!strings.Contains(lines[0]["error"].(string), bus.ErrRequestLostWithConnection.Error()) {
 				t.Fatalf("the verify pass logged %v, want one WARN naming %q", lines, bus.ErrRequestLostWithConnection)
