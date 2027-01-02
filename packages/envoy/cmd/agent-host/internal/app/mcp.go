@@ -16,6 +16,18 @@ import (
 )
 
 func serveTools(ctx context.Context, socketPath, version string, lookup agentsession.Lookup, streams Streams) error {
+	server, err := newToolServer(socketPath, version, lookup)
+	if err != nil {
+		return err
+	}
+	err = server.Run(ctx, &mcp.IOTransport{Reader: streams.In, Writer: streams.Out})
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	return err
+}
+
+func newToolServer(socketPath, version string, lookup agentsession.Lookup) (*mcp.Server, error) {
 	toolLookup := func(key string) (string, bool) {
 		switch key {
 		case agentsession.SocketVar:
@@ -31,19 +43,11 @@ func serveTools(ctx context.Context, socketPath, version string, lookup agentses
 	if executable, err := os.Executable(); err == nil {
 		slack.Poster = slackpost.PosterCommand(filepath.Join(filepath.Dir(executable), "envoy"))
 	}
-	server, err := envoytools.NewServer(envoytools.Options{
+	return envoytools.NewServer(envoytools.Options{
 		Config: envoyops.Config{
 			Lookup: toolLookup, Ancestry: agentsession.ProcessAncestry,
 			UserAgent: "agent-host/" + strings.Fields(version)[0],
 		},
 		Slack: slack, Version: version,
 	})
-	if err != nil {
-		return err
-	}
-	err = server.Run(ctx, &mcp.IOTransport{Reader: streams.In, Writer: streams.Out})
-	if errors.Is(err, io.EOF) {
-		return nil
-	}
-	return err
 }
