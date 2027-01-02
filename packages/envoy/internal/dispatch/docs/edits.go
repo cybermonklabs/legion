@@ -1606,7 +1606,7 @@ func holdsWrittenBlocks(before pmdoc.ValidDocument, next, holder, fragment *pmdo
 		}
 	}
 	held := blockWithID(next, holder.ID(), holder.Type)
-	return held != nil && nameEach(slices.Values(writtenBlockOrder(held)), fragment)
+	return held != nil && nameEach(func(yield func(*pmdoc.Node) bool) { pmdoc.Walk(held, yield) }, fragment)
 }
 
 func nameEach(blocks iter.Seq[*pmdoc.Node], fragment *pmdoc.Node) bool {

@@ -1813,6 +1813,51 @@ func TestApplyOperationReplaceRefusesBlocksWhereNoBlockCanStand(t *testing.T) {
 	}
 }
 
+func TestApplyOperationReplaceTakesABlockUnderTheIDOfAnImageBesideIt(t *testing.T) {
+	t.Parallel()
+	const image = "![A picture](https://a.example/p.png)"
+	for _, test := range []struct {
+		name, inside string
+		want         []string
+	}{
+		{"the image stands in a paragraph of its own", image + "\n\nalpha", []string{"requirement r1", "callout c1"}},
+		{"the image follows the text", "alpha" + image, []string{"callout c1", "requirement r1"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			tree, err := parseInput(":::requirement{#r1}\n" + test.inside + "\n:::\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			pictures := 0
+			pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+				if node.Type == "image" {
+					node.SetID("c1")
+					pictures++
+				}
+				return true
+			})
+			if pictures != 1 {
+				t.Fatalf("the document holds %d images, want 1", pictures)
+			}
+			next, err := applyAlone(tree, model.EditOp{Op: "replace", Find: "alpha", With: ":::callout{#c1}\nInside.\n:::"})
+			if err != nil {
+				t.Fatalf("the callout was refused: %v", err)
+			}
+			var blocks []string
+			for _, block := range next.Children {
+				blocks = append(blocks, block.Type+" "+block.ID())
+			}
+			if !slices.Equal(blocks, test.want) {
+				t.Errorf("the document holds the blocks %q, want %q", blocks, test.want)
+			}
+			if markdown, err := renderTree(next); err != nil || !strings.Contains(markdown, ":::requirement{#r1}\n"+image+"\n:::\n") {
+				t.Errorf("the document reads %q (%v), want its requirement to keep the image alone", markdown, err)
+			}
+		})
+	}
+}
+
 func TestApplyOperationReplaceWritesBlocksInsideTheBlockThatHoldsThem(t *testing.T) {
 	t.Parallel()
 	const callout = "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nBody.\n:::\n"
