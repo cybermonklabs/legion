@@ -220,8 +220,8 @@ func (m *Machine) endNow(ctx context.Context, kind endKind, release bool) error 
 		}
 		return m.ended(ctx, kind, stopOwed)
 	}
-	if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator), release: release}); err != nil {
-		return fmt.Errorf("end %s: %w", m.claim.Token, m.stopInfrastructureFailure(ctx, err))
+	if err := m.stopAction(ctx, processStop{loc: cloneLocator(m.claim.Locator), release: release}); err != nil {
+		return fmt.Errorf("end %s: %w", m.claim.Token, err)
 	}
 	return m.ended(ctx, kind, stopMade)
 }
