@@ -1579,7 +1579,7 @@ func main() {
 		finishedBodyLimit:            finishedBodyLimit,
 		finishedBodyRefused:          finishedBodyRefused,
 		legionKeyPolicy:              legionKeys,
-		workloadRoutes:               workloads.registrationRoutes(),
+		workloadRoutes:               workloads.registrationRoutes(known),
 	}
 	loops := &holderLoops{
 		deps:                         ready,

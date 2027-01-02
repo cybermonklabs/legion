@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -17,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/serverwait"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/workloadsession"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -85,6 +90,112 @@ func TestTheListenerRefusesWorkloadSettingsWithoutWhatTheyNeed(t *testing.T) {
 	}
 	if workloads, err := resolveListenerWorkloads(t.Context(), func(string) string { return "" }, listenerBrokerConfig{}); workloads != nil || err != nil {
 		t.Fatalf("resolveListenerWorkloads(nothing set) = %v, %v; want the path off", workloads, err)
+	}
+}
+
+// knownSessionsRead is a record of the sessions a listener knows, in which the session
+// unreadKnownSession cannot be read.
+type knownSessionsRead map[string]session.KnownSession
+
+const unreadKnownSession = "ses_unread"
+
+func (k knownSessionsRead) Read(_ context.Context, sessionID string) (session.KnownSession, bool, error) {
+	if sessionID == unreadKnownSession {
+		return session.KnownSession{}, false, session.ErrKnownSessionsUnavailable
+	}
+	record, found := k[sessionID]
+	return record, found, nil
+}
+
+func TestTheListenerRegistersOnlyASessionItKnowsAsTheAccountsOwn(t *testing.T) {
+	t.Parallel()
+	recorded := func(principal string) session.KnownSession {
+		return session.KnownSession{Principal: principal, PrincipalRecorded: true}
+	}
+	known := knownSessionsRead{
+		"ses_ada":           recorded("person:ada"),
+		"ses_ada_named":     recorded("named:INFRA:ada"),
+		"ses_ada_reads":     recorded("read:person:ada"),
+		"ses_ada_consented": recorded("consented:ada:6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d11"),
+		"ses_bob":           recorded("person:bob"),
+		"ses_service":       recorded("service:example-fleet"),
+		"ses_identity":      recorded(ciphertoken.IdentityPrincipal("system:serviceaccount:example-ns:example-worker")),
+		"ses_project":       recorded("project:INFRA"),
+		"ses_other_project": recorded("project:OTHER"),
+		"ses_tokenless":     {PrincipalRecorded: true},
+		"ses_unrecorded":    {Principal: "person:ada"},
+	}
+	ada := workloadsession.Account{Principal: workloadsession.PersonPrefix + "ada"}
+	infra := workloadsession.Account{Principal: workloadsession.ProjectPrefix + "INFRA"}
+	tiedElsewhere := knownTiedElsewhere(known)
+	for _, row := range []struct {
+		name    string
+		session string
+		account workloadsession.Account
+		want    bool
+	}{
+		{"a session the listener does not know", "ses_new", ada, false},
+		{"a session of the person", "ses_ada", ada, false},
+		{"a session of the person held to projects", "ses_ada_named", ada, false},
+		{"a session of the person that only reads", "ses_ada_reads", ada, false},
+		{"a session of the person's sign-in", "ses_ada_consented", ada, false},
+		{"another person's session", "ses_bob", ada, true},
+		{"a service's session", "ses_service", ada, true},
+		{"a session of an identity token", "ses_identity", ada, true},
+		{"a project's session under a person's account", "ses_project", ada, true},
+		{"a session of no token", "ses_tokenless", ada, true},
+		{"a session whose principal nobody recorded", "ses_unrecorded", ada, true},
+		{"a session the listener does not know, under a project's account", "ses_new", infra, false},
+		{"a session of the project", "ses_project", infra, false},
+		{"another project's session", "ses_other_project", infra, true},
+		{"a person's session under a project's account", "ses_ada", infra, true},
+	} {
+		tied, err := tiedElsewhere(t.Context(), row.session, row.account)
+		if err != nil || tied != row.want {
+			t.Errorf("%s: tied elsewhere = %v, %v; want %v", row.name, tied, err, row.want)
+		}
+	}
+	if _, err := tiedElsewhere(t.Context(), unreadKnownSession, ada); !errors.Is(err, session.ErrKnownSessionsUnavailable) {
+		t.Fatalf("tied elsewhere of a record that cannot be read = %v; want %v", err, session.ErrKnownSessionsUnavailable)
+	}
+
+	const owner = "system:serviceaccount:watch:watch"
+	config, err := workloadsession.LoadConfig(func(name string) string {
+		return map[string]string{
+			EnvWorkloadIssuers:  "actors=https://actors.example=https://envoy.example=/actor.example/space=/actor.example/uid",
+			EnvWorkloadAccounts: "oidc:actors:team-a=person:ada=" + owner,
+		}[name]
+	}, workloadsession.Settings{Issuers: EnvWorkloadIssuers, Accounts: EnvWorkloadAccounts, Owner: workloadsession.EnvoyOwner, OwnerForm: workloadsession.EnvoyOwnerForm})
+	if err != nil {
+		t.Fatalf("read the workload settings: %v", err)
+	}
+	if routes := (*listenerWorkloads)(nil).registrationRoutes(known); routes != nil {
+		t.Fatalf("the routes of a listener that takes no workload session = %v; want none", routes)
+	}
+	routes := (&listenerWorkloads{routes: &workloadsession.Routes{Config: config,
+		Caller: func(http.ResponseWriter, *http.Request) (string, bool) { return owner, true }}}).registrationRoutes(known)
+	for _, row := range []struct {
+		session string
+		status  int
+		code    string
+	}{
+		{"ses_bob", http.StatusConflict, "SESSION_OF_ANOTHER_OWNER"},
+		{unreadKnownSession, http.StatusServiceUnavailable, listenerwire.CodeAssignmentsUnavailable},
+	} {
+		raw, err := json.Marshal(map[string]any{"session": row.session, "principal": "person:ada", "runtime": "actor", "issuer": "https://actors.example",
+			"account": "team-a", "workload_uid": "actor-1", "thumbprint": strings.Repeat("A", 43), "generation": 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorder := httptest.NewRecorder()
+		routes.Register(recorder, httptest.NewRequest(http.MethodPost, workloadAssignmentsRoute, bytes.NewReader(raw)))
+		var body struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(recorder.Body.Bytes(), &body)
+		if recorder.Code != row.status || body.Code != row.code {
+			t.Errorf("the registration of %s at the listener = %d %s; want %d %s", row.session, recorder.Code, recorder.Body.String(), row.status, row.code)
+		}
 	}
 }
 

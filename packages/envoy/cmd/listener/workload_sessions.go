@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/workloadsession"
 	"github.com/sjawhar/envoy/internal/workloadsession/envoystore"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -100,12 +101,49 @@ func (l *listenerWorkloads) describe() string {
 	return fmt.Sprintf("workload sessions: on, the record in the schema %s of %s", l.database.Schema, EnvLoginDatabaseURL)
 }
 
-// registrationRoutes is the owner's routes, and nil where the listener takes no workload session.
-func (l *listenerWorkloads) registrationRoutes() *workloadsession.Routes {
+// registrationRoutes is the owner's routes, and nil where the listener takes no workload session. A
+// registration takes only a name that the listener's record of the sessions it knows ties to the
+// account's own person or project, or to nobody (knownTiedElsewhere).
+func (l *listenerWorkloads) registrationRoutes(known knownSessionReader) *workloadsession.Routes {
 	if l == nil {
 		return nil
 	}
-	return l.routes
+	routes := *l.routes
+	routes.TiedElsewhere = knownTiedElsewhere(known)
+	return &routes
+}
+
+// knownSessionReader reads the listener's record of a session it knows (session.KnownSessions).
+type knownSessionReader interface {
+	Read(ctx context.Context, sessionID string) (session.KnownSession, bool, error)
+}
+
+// knownTiedElsewhere is the listener's workloadsession.Routes.TiedElsewhere: a session the listener
+// knows is another principal's, unless its record is of the account's own person or project
+// (knownSessionOf).
+func knownTiedElsewhere(known knownSessionReader) func(context.Context, string, workloadsession.Account) (bool, error) {
+	return func(ctx context.Context, sessionID string, account workloadsession.Account) (bool, error) {
+		record, found, err := known.Read(ctx, sessionID)
+		if err != nil {
+			return false, err
+		}
+		return found && !knownSessionOf(record, account), nil
+	}
+}
+
+// knownSessionOf reports whether record, the listener's record of a session it knows, is a session
+// of account's own person or project: its registration recorded a principal of the account's person,
+// whatever projects its token named and whether it only read, or the project's own principal, which
+// a project's workload session registers with. A record whose principal nobody knows, or that names
+// none, is no account's.
+func knownSessionOf(record session.KnownSession, account workloadsession.Account) bool {
+	if !record.PrincipalRecorded || record.Principal == "" {
+		return false
+	}
+	if person := account.Person(); person != "" {
+		return strings.EqualFold(ciphertoken.PersonBehind(record.Principal), person)
+	}
+	return record.Principal == account.Principal
 }
 
 // verifierSessions is what the verifier of DPoP-bound tokens answers workload tokens from, and nil

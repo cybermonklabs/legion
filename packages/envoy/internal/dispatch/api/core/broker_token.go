@@ -140,6 +140,16 @@ func (s *Server) SessionAssignmentStands(ctx context.Context, r *http.Request, q
 	return nil
 }
 
+// WorkloadSessionTiedElsewhere is Dispatch's workloadsession.Routes.TiedElsewhere on q, which runs as
+// the tables' owner: a session whose newest ties name a person other than the account's person is
+// another principal's (access.SessionOfAnotherPerson), and for a project's account, whose sessions
+// act for no person, so is a session tied to any person.
+func WorkloadSessionTiedElsewhere(q Queryer) func(ctx context.Context, session string, account workloadsession.Account) (bool, error) {
+	return func(ctx context.Context, session string, account workloadsession.Account) (bool, error) {
+		return access.SessionOfAnotherPerson(ctx, q, session, model.CanonicalLogin(account.Person()))
+	}
+}
+
 func (s *Server) BrokerTokenRefusal(r *http.Request, err error) (*apicode.Refused, bool) {
 	if refusal, refused := s.workloadRefusal(r, err); refused {
 		return refusal, true

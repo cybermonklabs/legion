@@ -2081,6 +2081,7 @@ go_test(
         "//packages/envoy/internal/topology",
         "//packages/envoy/internal/visible",
         "//packages/envoy/internal/webhook",
+        "//packages/envoy/internal/workloadsession",
         "//packages/envoy/linequery",
         "//packages/envoy/listenerclient",
         "//packages/envoy/listenerconn",

@@ -1,6 +1,7 @@
 package workloadsession
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,7 +41,13 @@ type Routes struct {
 	// accounts setting names owners in. It writes the refusal itself and answers false where the
 	// credential does not verify.
 	Caller func(w http.ResponseWriter, r *http.Request) (string, bool)
-	Logger *slog.Logger
+	// TiedElsewhere, where set, reports whether the service's own record of its sessions ties the
+	// session to a principal other than the account's: another person, another project, a service,
+	// or one it cannot name. A registration takes only a name of the account's own person or
+	// project, so the owner of one account cannot take the name of a session another principal
+	// uses.
+	TiedElsewhere func(ctx context.Context, session string, account Account) (bool, error)
+	Logger        *slog.Logger
 }
 
 // registration is the body of a registration: the members of the broker's pod-session
@@ -80,8 +87,9 @@ func refuse(status int, code, format string, args ...any) *Refusal {
 }
 
 // Register takes a registration from the owner of its account, in the checks' order: the caller,
-// the body, each member's form, the issuer, the account, the owner, the principal, and the store's
-// order of writes (Store.Register).
+// the body, each member's form, the issuer, the account, the owner, the principal, whether the
+// service's record ties the session to another principal (TiedElsewhere), and the store's order of
+// writes (Store.Register).
 func (rt *Routes) Register(w http.ResponseWriter, r *http.Request) {
 	owner, ok := rt.Caller(w, r)
 	if !ok {
@@ -92,10 +100,22 @@ func (rt *Routes) Register(w http.ResponseWriter, r *http.Request) {
 		rt.write(w, refusal.Status, refusal)
 		return
 	}
-	next, refusal := rt.check(owner, body)
+	next, account, refusal := rt.check(owner, body)
 	if refusal != nil {
 		rt.write(w, refusal.Status, refusal)
 		return
+	}
+	if rt.TiedElsewhere != nil {
+		tied, err := rt.TiedElsewhere(r.Context(), next.Session, account)
+		if err != nil {
+			rt.unavailable(w, r, err)
+			return
+		}
+		if tied {
+			rt.write(w, http.StatusConflict, refuse(http.StatusConflict, "SESSION_OF_ANOTHER_OWNER",
+				"the session %q is a session of another person, project or service: an account of %s registers only a session of its own", next.Session, account.Principal))
+			return
+		}
 	}
 	stored, applied, err := rt.Store.Register(r.Context(), owner, next)
 	switch {
@@ -119,42 +139,46 @@ func (rt *Routes) Register(w http.ResponseWriter, r *http.Request) {
 	rt.write(w, http.StatusOK, Registered{Assignment: stored, Applied: applied})
 }
 
-func (rt *Routes) check(owner string, body registration) (Assignment, *Refusal) {
+func (rt *Routes) check(owner string, body registration) (Assignment, Account, *Refusal) {
 	switch {
 	case !exchange.ValidStoredSession(body.Session):
-		return Assignment{}, refuse(http.StatusBadRequest, "SESSION_INVALID", "the session %q is no session name: %s", body.Session, exchange.SessionRule)
+		return Assignment{}, Account{}, refuse(http.StatusBadRequest, "SESSION_INVALID", "the session %q is no session name: %s", body.Session, exchange.SessionRule)
+	case exchange.DaemonNamed(body.Session):
+		return Assignment{}, Account{}, refuse(http.StatusBadRequest, "SESSION_RESERVED", "the session %q is a name %s", body.Session, exchange.DaemonSessionRule)
+	case exchange.PersonPodNamed(body.Session):
+		return Assignment{}, Account{}, refuse(http.StatusBadRequest, "SESSION_RESERVED", "the session %q is a name %s", body.Session, exchange.PersonPodSessionRule)
 	case body.Runtime != RuntimeActor && body.Runtime != RuntimePod:
-		return Assignment{}, refuse(http.StatusBadRequest, "RUNTIME_INVALID", "the runtime is %q or %q, not %q", RuntimeActor, RuntimePod, body.Runtime)
+		return Assignment{}, Account{}, refuse(http.StatusBadRequest, "RUNTIME_INVALID", "the runtime is %q or %q, not %q", RuntimeActor, RuntimePod, body.Runtime)
 	case !workloadUID(body.WorkloadUID):
-		return Assignment{}, refuse(http.StatusBadRequest, "WORKLOAD_UID_INVALID",
+		return Assignment{}, Account{}, refuse(http.StatusBadRequest, "WORKLOAD_UID_INVALID",
 			"the workload_uid is 1 to %d printable bytes with no white space", MaxWorkloadUIDBytes)
 	case body.Thumbprint != "" && !thumbprintShape.MatchString(body.Thumbprint):
-		return Assignment{}, refuse(http.StatusBadRequest, "THUMBPRINT_INVALID",
+		return Assignment{}, Account{}, refuse(http.StatusBadRequest, "THUMBPRINT_INVALID",
 			"the thumbprint is an RFC 7638 SHA-256 thumbprint: 43 base64url characters with no padding")
 	case body.Thumbprint == "" && body.Runtime == RuntimeActor:
-		return Assignment{}, refuse(http.StatusBadRequest, "THUMBPRINT_REQUIRED",
+		return Assignment{}, Account{}, refuse(http.StatusBadRequest, "THUMBPRINT_REQUIRED",
 			"an actor's assignment names the thumbprint of the key its session's proofs are signed with")
 	case body.Generation == nil || *body.Generation < 0:
-		return Assignment{}, refuse(http.StatusBadRequest, "GENERATION_INVALID", "the generation is a count of 0 or more")
+		return Assignment{}, Account{}, refuse(http.StatusBadRequest, "GENERATION_INVALID", "the generation is a count of 0 or more")
 	}
 	if _, listed := rt.Config.Issuer(body.Issuer); !listed {
-		return Assignment{}, refuse(http.StatusForbidden, "ISSUER_NOT_LISTED", "the issuer %q is no listed issuer's URL", body.Issuer)
+		return Assignment{}, Account{}, refuse(http.StatusForbidden, "ISSUER_NOT_LISTED", "the issuer %q is no listed issuer's URL", body.Issuer)
 	}
 	account, listed := rt.Config.Account(body.Issuer, body.Account)
 	switch {
 	case !listed:
-		return Assignment{}, refuse(http.StatusForbidden, "ACCOUNT_NOT_LISTED", "no accounts entry names the account %q of that issuer", body.Account)
+		return Assignment{}, Account{}, refuse(http.StatusForbidden, "ACCOUNT_NOT_LISTED", "no accounts entry names the account %q of that issuer", body.Account)
 	case account.Owner != owner:
-		return Assignment{}, refuse(http.StatusForbidden, "OWNER_NOT_LISTED", "the caller %q is not the owner the accounts entry names for the account %q", owner, body.Account)
+		return Assignment{}, Account{}, refuse(http.StatusForbidden, "OWNER_NOT_LISTED", "the caller %q is not the owner the accounts entry names for the account %q", owner, body.Account)
 	case body.Principal != account.Principal:
-		return Assignment{}, refuse(http.StatusForbidden, "PRINCIPAL_NOT_LISTED", "the principal %q is not the account's principal", body.Principal)
+		return Assignment{}, Account{}, refuse(http.StatusForbidden, "PRINCIPAL_NOT_LISTED", "the principal %q is not the account's principal", body.Principal)
 	case body.Runtime == RuntimePod && account.Person() == "":
-		return Assignment{}, refuse(http.StatusBadRequest, "RUNTIME_INVALID", "a project's account has no pod: only a person's pod has a Sandbox the secrets broker attests")
+		return Assignment{}, Account{}, refuse(http.StatusBadRequest, "RUNTIME_INVALID", "a project's account has no pod: only a person's pod has a Sandbox the secrets broker attests")
 	}
 	return Assignment{
 		Session: body.Session, Principal: body.Principal, Runtime: body.Runtime, Issuer: body.Issuer, Account: body.Account,
 		WorkloadUID: body.WorkloadUID, Thumbprint: body.Thumbprint, Generation: *body.Generation,
-	}, nil
+	}, account, nil
 }
 
 func workloadUID(uid string) bool {

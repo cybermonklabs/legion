@@ -2,7 +2,9 @@ package envoystore_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -409,9 +411,27 @@ func registrationRoutes(t *testing.T) (*workloadsession.Store, func(on *workload
 	})
 	require.NoError(t, err)
 	return store, func(on *workloadsession.Store, caller string) *workloadsession.Routes {
-		return &workloadsession.Routes{Config: config, Store: on, Caller: func(http.ResponseWriter, *http.Request) (string, bool) { return caller, true }}
+		return &workloadsession.Routes{Config: config, Store: on, Caller: func(http.ResponseWriter, *http.Request) (string, bool) { return caller, true },
+			TiedElsewhere: func(_ context.Context, session string, account workloadsession.Account) (bool, error) {
+				if session == tiesUnread {
+					return false, errors.New("the record of the sessions' ties cannot be read")
+				}
+				tie, tied := ties[session]
+				return tied && tie != account.Principal, nil
+			}}
 	}
 }
+
+// The sessions the registration routes' record of ties (Routes.TiedElsewhere) names: one of
+// another person, one of the person of the account that the routes' owner owns, and a name whose
+// tie cannot be read.
+const (
+	tiedToBob    = "ses_tied_to_bob"
+	tiedToPerson = "ses_tied_to_the_person"
+	tiesUnread   = "ses_ties_unread"
+)
+
+var ties = map[string]string{tiedToBob: workloadsession.PersonPrefix + "bob", tiedToPerson: workloadsession.PersonPrefix + person}
 
 func send(t *testing.T, handler http.HandlerFunc, method string, body any) (*httptest.ResponseRecorder, string) {
 	t.Helper()
@@ -465,6 +485,27 @@ func TestEachRefusalOfARegistration(t *testing.T) {
 		{"a caller that does not own the account", otherOwner, store, http.MethodPost, false, nil, http.StatusForbidden, "OWNER_NOT_LISTED"},
 		{"another principal", owner, store, http.MethodPost, false, func(b map[string]any) { b["principal"] = workloadsession.PersonPrefix + "bob" }, http.StatusForbidden, "PRINCIPAL_NOT_LISTED"},
 		{"a pod under a project's account", otherOwner, store, http.MethodPost, false, projectPod, http.StatusBadRequest, "RUNTIME_INVALID"},
+		{"a Legion daemon's session", owner, store, http.MethodPost, false, func(b map[string]any) {
+			b["session"] = oauthwire.LegionDaemonSessionPrefix + "EXAMPLE"
+		}, http.StatusBadRequest, "SESSION_RESERVED"},
+		{"a Legion daemon's session for a pod", owner, store, http.MethodPost, false, func(b map[string]any) {
+			b["session"], b["runtime"], b["workload_uid"], b["thumbprint"] = oauthwire.LegionDaemonSessionPrefix+"EXAMPLE", workloadsession.RuntimePod, podUID, ""
+		}, http.StatusBadRequest, "SESSION_RESERVED"},
+		{"a person's pod's name", owner, store, http.MethodPost, false, func(b map[string]any) {
+			b["session"] = oauthwire.PersonPodSessionPrefix + podUID
+		}, http.StatusBadRequest, "SESSION_RESERVED"},
+		{"a person's pod's name for the pod it names", owner, store, http.MethodPost, false, func(b map[string]any) {
+			b["session"], b["runtime"], b["workload_uid"], b["thumbprint"] = oauthwire.PersonPodSessionPrefix+podUID, workloadsession.RuntimePod, podUID, ""
+		}, http.StatusBadRequest, "SESSION_RESERVED"},
+		{"a session the service's record ties to another person", owner, store, http.MethodPost, false, func(b map[string]any) {
+			b["session"] = tiedToBob
+		}, http.StatusConflict, "SESSION_OF_ANOTHER_OWNER"},
+		{"a session the service's record ties to the person, under a project's account", otherOwner, store, http.MethodPost, false, func(b map[string]any) {
+			b["session"], b["account"], b["principal"] = tiedToPerson, "team-b", workloadsession.ProjectPrefix+"EXAMPLE"
+		}, http.StatusConflict, "SESSION_OF_ANOTHER_OWNER"},
+		{"a record of the sessions' ties that cannot be read", owner, store, http.MethodPost, false, func(b map[string]any) {
+			b["session"] = tiesUnread
+		}, http.StatusServiceUnavailable, "ASSIGNMENTS_UNAVAILABLE"},
 		{"a session another account holds", otherOwner, store, http.MethodPost, true, func(b map[string]any) {
 			b["account"], b["principal"] = "team-b", workloadsession.ProjectPrefix+"EXAMPLE"
 		}, http.StatusConflict, "SESSION_HELD_BY_ANOTHER_ACCOUNT"},
@@ -491,6 +532,18 @@ func TestEachRefusalOfARegistration(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestARegistrationTakesASessionOfTheAccountsOwnPrincipal(t *testing.T) {
+	t.Parallel()
+	store, routes := registrationRoutes(t)
+	answer, code := send(t, routes(store, owner).Register, http.MethodPost, map[string]any{"session": tiedToPerson, "principal": workloadsession.PersonPrefix + person,
+		"runtime": workloadsession.RuntimeActor, "issuer": issuer, "account": account, "workload_uid": actorUID, "thumbprint": thumbprint, "generation": 1})
+	require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
+	require.Empty(t, code)
+	_, found, err := store.Read(t.Context(), store.DB, tiedToPerson, false)
+	require.NoError(t, err)
+	require.True(t, found, "the registration of a session of the account's own person wrote nothing")
 }
 
 func TestEachRefusalOfARelease(t *testing.T) {

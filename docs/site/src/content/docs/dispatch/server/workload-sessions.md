@@ -67,6 +67,13 @@ A write of the same generation with the same members is answered with `applied: 
 A write of a higher generation is applied.
 A session belongs to the account of its first registration: a write that names another account is `409 SESSION_HELD_BY_ANOTHER_ACCOUNT`.
 
+A registration takes only a name of the account's own person or project.
+It refuses a Legion daemon's session name (`legion-daemon:<project>`) and a name that opens `pod/`, for `actor` and for `pod`: no owner registers either.
+At each registration it also refuses a name that the service's own record ties to another person, another project or a service.
+At Dispatch that is a session that a person other than the account's person proved (`session_owners`); for a project's account, whose sessions act for no person, it is a session that any person proved.
+At Envoy it is a session whose known-session record names another person, another project or a service, a session of no broker token, or a session whose principal the record does not hold.
+A session that neither record names is free to register.
+
 Release: the body is `{"sessions": [...]}`, 1 to 4096 names.
 Each named session whose account the caller owns is released, as a move to nowhere (below).
 The answer is `200 {"sessions": <names asked>, "released": <rows released>}`; a repeat answers the same.
@@ -80,6 +87,7 @@ Refusals, each `{code, error}`:
 | 400 | `INVALID_REQUEST` | The body is not the JSON object above. |
 | 401 | the service's own | No caller credential, or one it does not verify: at Dispatch `UNAUTHORIZED` or `OIDC_TOKEN_INVALID`, and `503 OIDC_ISSUER_UNAVAILABLE` while the issuer cannot be read. |
 | 400 | `SESSION_INVALID` | The session name is empty, not printable, holds white space, `*` or `>`, or is longer than 200 bytes: the broker's rule for a session name. |
+| 400 | `SESSION_RESERVED` | The session name is a Legion daemon's (`legion-daemon:`) or opens `pod/`. |
 | 400 | `RUNTIME_INVALID` | `runtime` is neither `actor` nor `pod`, or it is `pod` under a project's account, which has no pod. |
 | 400 | `WORKLOAD_UID_INVALID` | `workload_uid` is empty or longer than 256 bytes, or holds white space. |
 | 400 | `THUMBPRINT_INVALID` | `thumbprint` is not 43 base64url characters. |
@@ -90,9 +98,10 @@ Refusals, each `{code, error}`:
 | 403 | `PRINCIPAL_NOT_LISTED` | `principal` is not the account's principal. |
 | 403 | `OWNER_NOT_LISTED` | The caller is not the account's owner. |
 | 409 | `SESSION_HELD_BY_ANOTHER_ACCOUNT` | The session is registered under another account. |
+| 409 | `SESSION_OF_ANOTHER_OWNER` | The service's record ties the session to another person, another project or a service. |
 | 409 | `GENERATION_REUSED` | The same generation with other members. |
 | 400 | `SESSIONS_INVALID` | A release names no session or more than 4096. |
-| 503 | `ASSIGNMENTS_UNAVAILABLE` | The store could not be read or written; retry after `Retry-After`. |
+| 503 | `ASSIGNMENTS_UNAVAILABLE` | The store, or the record of whose sessions these are, could not be read or written; retry after `Retry-After`. |
 
 ## Signing in
 

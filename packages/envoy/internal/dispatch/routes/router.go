@@ -152,6 +152,7 @@ func mountOn(ctx *AppContext, mux routeMux, mount APIMount, set roles.Set) (*rou
 	register, release := off, off
 	if deps.Workloads != nil {
 		assignments := &workloadsession.Routes{Config: deps.Workloads.Config(), Store: deps.Workloads.Store(), Logger: slog.Default(),
+			TiedElsewhere: core.WorkloadSessionTiedElsewhere(deps.Store.Pool),
 			Caller: func(w http.ResponseWriter, req *http.Request) (string, bool) {
 				token, present := auth.BearerToken(req)
 				if !present || token == "" || deps.OIDC == nil {
