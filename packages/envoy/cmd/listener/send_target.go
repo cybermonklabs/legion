@@ -91,7 +91,9 @@ type sendTarget struct {
 	repeat    *keyedRepeat
 }
 
-func readDispatchTarget(ctx context.Context, d *listenerDeps, sessionID string, bound time.Duration, project *string) (sendTarget, error) {
+// readDispatchTarget reads what the read service says of itself only where judgesAbsence is set: that read
+// decides errRecipientAbsenceUnknown alone.
+func readDispatchTarget(ctx context.Context, d *listenerDeps, sessionID string, bound time.Duration, project *string, judgesAbsence bool) (sendTarget, error) {
 	readEntry, read := liveSessionEntry, d.sessions.Refresh
 	if project != nil {
 		readEntry, read = readSessionEntry, d.sessions.RefreshFromLeader
@@ -100,6 +102,7 @@ func readDispatchTarget(ctx context.Context, d *listenerDeps, sessionID string, 
 	defer cancel()
 	entry, state, err := readEntry(ctx, d.clk(), d.sessions, sessionID, bound, notGone, read)
 	away := d.recipientOf(ctx, sessionID, entry, err)
+	away.presenceAlone = !judgesAbsence
 	if away.path == onNewPath {
 		sought, err := d.soughtAway(ctx, nil, sessionID, entry, state, err, away)
 		target := sendTarget{soughtSession: sought, sessionID: sessionID}

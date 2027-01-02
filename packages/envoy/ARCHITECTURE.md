@@ -2202,7 +2202,9 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - At `DISPATCH_NATIVE_FOLLOWERS=on` Dispatch takes no session for stopped because of an old or missing presence while the read service's record does not say that an absence can be known (`presence.ServiceRecord.AbsenceKnown`).
   The read service alone writes the presence of a native session, and no listener knows such a session, so the listener's `stopped` and `unknown` do not free a claim there; its `live`, `unresponsive` and `gone` stand.
-  `Direct` reads the record before the presence, since a newer record must not judge an older presence.
+  `Direct` judges a presence that is not live by a record that it read before that presence, since a newer record must not judge an older presence.
+  A read of one session takes the presence first and answers a live one without the record.
+  A list reads the record once for all its sessions: the listener, which `Direct` asks about each registered session without a presence, reads it only to judge the recipient of a message.
   The read of one session then fails as an outage, so a claim of its issue answers 503, or the 409 of a live holder to a caller who is not told of that holder.
   A list does not fail for it: `Sessions` leaves out a registered session whose absence is not known and says so beside the list, and a failed read of the record counts as not known.
   `ListRouteRoster` stores that word in the roster's `reason` as `absence_unknown`, beside `answered`, so the table `route_roster` needs no column for it and a process without the rule can read the row.

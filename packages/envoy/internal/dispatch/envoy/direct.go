@@ -75,8 +75,8 @@ type DirectOption func(*Direct)
 // WithNativeFollowers says whether a session can be on Envoy's native path (DISPATCH_NATIVE_FOLLOWERS).
 // No listener knows such a session, so the endpoint's stopped and unknown say nothing of it. The read
 // service alone writes its presence, so while that service is away an old presence, or none, says nothing
-// either. Each read takes that service's record before the presence, since a newer record must not judge
-// an older presence.
+// either. Of a presence that is not live, each read takes that service's record first and the presence after
+// it, since a newer record must not judge an older presence.
 func WithNativeFollowers(on bool) DirectOption {
 	return func(d *Direct) { d.nativeFollowers = on }
 }
@@ -235,12 +235,12 @@ func (d *Direct) SessionsByID(ctx context.Context, ids []string) ([]Session, err
 }
 
 func (d *Direct) Session(ctx context.Context, sessionID string) (Session, error) {
-	found, _, err := d.running(ctx, sessionID, d.absenceKnown(ctx))
+	found, _, err := d.lookUp(ctx, sessionID)
 	return found, d.sessionFailure(sessionID, err)
 }
 
 func (d *Direct) SessionPlugin(ctx context.Context, sessionID string) (plugin, version string, err error) {
-	_, record, err := d.running(ctx, sessionID, d.absenceKnown(ctx))
+	_, record, err := d.lookUp(ctx, sessionID)
 	return record.Plugin, record.PluginVersion, d.sessionFailure(sessionID, err)
 }
 
@@ -254,19 +254,38 @@ func (d *Direct) sessionFailure(sessionID string, err error) error {
 	return d.failure("the session "+sessionID, err)
 }
 
+// lookUp answers a live session from its presence alone, since only an absence needs the read service's record,
+// and that record can take serviceRecordWait to fail.
+func (d *Direct) lookUp(ctx context.Context, sessionID string) (Session, native.Presence, error) {
+	ctx, cancel := d.clock.WithTimeout(ctx, CallWindow)
+	defer cancel()
+	if d.nativeFollowers {
+		found, record, _, err := d.presenceOf(ctx, sessionID)
+		if err != nil || found.State == StateLive {
+			return found, record, err
+		}
+	}
+	return d.running(ctx, sessionID, d.absenceKnown(ctx))
+}
+
+func (d *Direct) presenceOf(ctx context.Context, sessionID string) (found Session, record native.Presence, present bool, err error) {
+	held, err := d.sessions.Present(ctx, []string{sessionID})
+	if err != nil {
+		return Session{}, native.Presence{}, false, fmt.Errorf("the presence of session %s: %w", sessionID, err)
+	}
+	found, record, present = presentSession(held[sessionID], d.clock.Now())
+	return found, record, present, nil
+}
+
 // running asks the endpoint, which probes the session, about each one whose presence does not say that
 // it is live. Presence alone would say unresponsive of every session at work while no listener is there
 // to write it, and the claims of a session that is unresponsive for long are taken from it.
 func (d *Direct) running(ctx context.Context, sessionID string, absenceKnown bool) (Session, native.Presence, error) {
 	ctx, cancel := d.clock.WithTimeout(ctx, CallWindow)
 	defer cancel()
-	held, err := d.sessions.Present(ctx, []string{sessionID})
-	if err != nil {
-		return Session{}, native.Presence{}, fmt.Errorf("the presence of session %s: %w", sessionID, err)
-	}
-	found, record, present := presentSession(held[sessionID], d.clock.Now())
-	if present && found.State == StateLive {
-		return found, record, nil
+	found, record, present, err := d.presenceOf(ctx, sessionID)
+	if err != nil || found.State == StateLive {
+		return found, record, err
 	}
 	read, err := d.readSend(ctx, sessionID)
 	stopped, unknown := read.State == listenerwire.ResolvedStopped, read.State == listenerwire.ResolvedUnknown
