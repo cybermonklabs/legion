@@ -14,7 +14,6 @@ EVENTS = ('status', 'repository_ruleset')
 PROFILES = ('legion', 'queue')
 LEGION_APP = 5341240
 WINDOW_APP = 5341305
-# The rules of required-set's profile cutover: ci stays required beside Dispatch's two checks.
 LEGION_CHECKS = {'ci', 'merge-bot', 'merge-window'}
 LEGION_RULES = f'ci, merge-bot from App {LEGION_APP} and merge-window from App {WINDOW_APP}, and no other check'
 QUEUE_NOT_APPLICABLE = f'the profile legion holds no merge queue: the bot merges, and main requires {LEGION_RULES}'
