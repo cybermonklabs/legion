@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch serves `POST /api/v2/markdown-round-trips` as a Huma operation of the module `documents`, in place of a row of its route table. Each request has the same answer as before.
+time: 2027-01-02T03:00:00Z
+custom:
+  Issue: INFRA-10464

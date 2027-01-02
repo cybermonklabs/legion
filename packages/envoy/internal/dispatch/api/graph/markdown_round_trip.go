@@ -3,6 +3,8 @@ package graph
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchops/documents"
+	wire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -38,6 +40,13 @@ func (s *Server) decodeRoundTrip(w http.ResponseWriter, r *http.Request, limit i
 	return true
 }
 
+func textRoundTrip(input MarkdownRoundTripInput) (string, error) {
+	if refusal := core.UnstorableText("content", input.Markdown); refusal != nil {
+		return "", refusal
+	}
+	return markdownRoundTrip(input.Markdown, false, input.NewDocument)
+}
+
 func markdownRoundTrip[T string | []byte](content T, file, newDocument bool) (string, error) {
 	if refusal := documentkit.DocumentTextRefusal(content, file); refusal != nil {
 		return "", refusal
@@ -57,14 +66,13 @@ func markdownRoundTrip[T string | []byte](content T, file, newDocument bool) (st
 	return stored, nil
 }
 
-const MarkdownRoundTripLimit = 6*core.MaxDocumentMarkdownBytes + 1<<10
+const MarkdownRoundTripLimit = documents.MarkdownRoundTripLimit
 
 const FileRoundTripLimit = 4*((core.MaxDocumentMarkdownBytes+2)/3) + 1<<10
 
 var (
-	ErrMarkdownRoundTripTooLarge = core.Errorf(apicode.CapExceededTooLarge,
-		"request body exceeds %d bytes", MarkdownRoundTripLimit)
-	ErrFileRoundTripTooLarge = core.Errorf(apicode.CapExceededTooLarge,
+	ErrMarkdownRoundTripTooLarge = documents.ErrMarkdownRoundTripTooLarge
+	ErrFileRoundTripTooLarge     = core.Errorf(apicode.CapExceededTooLarge,
 		"request body exceeds %d bytes", FileRoundTripLimit)
 )
 
@@ -78,34 +86,10 @@ type FileRoundTripInput struct {
 	NewDocument bool   `json:"new_document,omitempty"`
 }
 
-type markdownRoundTripV2Input struct {
-	Markdown    *string `json:"markdown" description:"The text that an inline upload sends as its content. The body names this or file."`
-	File        *[]byte `json:"file" description:"The bytes of a file that an upload sends as its file part. The body names this or markdown."`
-	NewDocument bool    `json:"new_document,omitempty"`
-}
-
-var _ routing.JSONBodyValidator = (*markdownRoundTripV2Input)(nil)
-
-func (input *markdownRoundTripV2Input) ValidateJSONBody([]byte) error {
-	switch {
-	case input.Markdown == nil && input.File == nil:
-		return core.InputErrorf("markdown", apicode.InvalidInput, "the body names neither markdown nor file: send one of the two, an empty one for an empty text")
-	case input.Markdown != nil && input.File != nil:
-		return core.InputErrorf("file", apicode.InvalidInput, "the body names both markdown and file: send only one of the two")
-	}
-	return nil
-}
-
-type MarkdownRoundTripResponse struct {
-	Markdown string `json:"markdown"`
-}
+type MarkdownRoundTripResponse = wire.MarkdownRoundTripResponse
 
 func (s *Server) AnswerMarkdownRoundTrip(w http.ResponseWriter, r *http.Request, input MarkdownRoundTripInput) {
-	if refusal := core.UnstorableText("content", input.Markdown); refusal != nil {
-		s.WriteTextRefusal(w, r, refusal)
-		return
-	}
-	stored, err := markdownRoundTrip(input.Markdown, false, input.NewDocument)
+	stored, err := textRoundTrip(input)
 	s.WriteRoundTrip(w, r, stored, err)
 }
 
@@ -122,7 +106,7 @@ func (s *Server) WriteRoundTrip(w http.ResponseWriter, r *http.Request, stored s
 	routing.WriteJSON(w, http.StatusOK, MarkdownRoundTripResponse{Markdown: stored})
 }
 
-const TextRefusalMark = "text"
+const TextRefusalMark = documents.TextRefusalMark
 
 func (s *Server) WriteTextRefusal(w http.ResponseWriter, r *http.Request, refusal error) {
 	w.Header().Set(contracts.TextRefusalHeader, TextRefusalMark)
