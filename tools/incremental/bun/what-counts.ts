@@ -185,16 +185,6 @@ export class WhatCounts {
     };
   }
 
-  /** The same for a person: each part that counts, and its digest. */
-  list(entries: string[], ran: Map<string, string[]>, places: Places): Map<string, string> {
-    const { order, parts } = this.#count(entries, ran, places);
-    const found = new Map([["the order in which modules are loaded", [...order].join(" ")]]);
-    for (const part of parts) {
-      found.set(this.#nameOf(part), this.#bound[part]!);
-    }
-    return found;
-  }
-
   #nameOf(part: number): string {
     const { module, name } = this.#parts[part]!;
     return module < 0 ? name : `${this.#paths[module]} ${name}`;

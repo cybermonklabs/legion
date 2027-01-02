@@ -12,7 +12,7 @@ import { parseSync } from "oxc-parser";
 import { COLLECTIONS, MARKS_GLOBAL, PLACES_GLOBAL } from "./told";
 
 /** Raise the number with each change of what this file says of the same text. Bun says which modules an import loads, so its version counts. */
-export const FACTS_VERSION = `15 ${Bun.version_with_sha}`;
+export const FACTS_VERSION = `16 ${Bun.version_with_sha}`;
 
 /** A function's own body, without the bodies of the functions in it. */
 export type FunctionFacts = { name: string; digest: string; mentions: string[] };
@@ -143,16 +143,29 @@ function unwrap(value: unknown): Tree | null {
   while (tree && WRAPPERS.has(tree.type)) tree = isTree(tree.expression) ? tree.expression : null;
   return tree;
 }
+/** A text that the source shows: a string, or a template with nothing to put in. */
+function textOf(value: unknown): string | null {
+  const tree = unwrap(value);
+  if (tree?.type === "Literal") return typeof tree.value === "string" ? tree.value : null;
+  if (tree?.type !== "TemplateLiteral" || trees(tree.expressions).length) return null;
+  const only = trees(tree.quasis)[0]?.value;
+  return typeof only === "object" &&
+    only !== null &&
+    "cooked" in only &&
+    typeof only.cooked === "string"
+    ? only.cooked
+    : null;
+}
 function nameOf(value: unknown): string | null {
   if (!isTree(value)) return null;
   if (typeof value.name === "string")
     return value.type === "PrivateIdentifier" ? `#${value.name}` : value.name;
-  return value.type === "Literal" && typeof value.value === "string" ? value.value : null;
+  return textOf(value);
 }
 /** The name of a module that the text shows. With a question mark in it, Bun loads the module once more, as another one: that is no such name. */
 function writtenName(tree: unknown): string | null {
-  const from = unwrap(tree);
-  return typeof from?.value === "string" && !from.value.includes("?") ? from.value : null;
+  const text = textOf(tree);
+  return text?.includes("?") ? null : text;
 }
 function isImportMeta(tree: Tree | null): boolean {
   return tree?.type === "MetaProperty" && nameOf(tree.meta) === "import";
@@ -359,6 +372,8 @@ export function readModule(path: string, source: string): ModuleFacts {
       return void visitFunction(tree, into, named, parent);
     }
     into.text.push(tree.type);
+    // With it as a text, code can take the stack of any error, and no mark tells of that.
+    if (textOf(tree) === "stack") into.mentions.add(PLACES);
     if (!FORMS.has(tree.type)) whole(`the form ${tree.type}`);
     if (trees(tree.decorators).length) whole("a decorator");
     if (
@@ -380,8 +395,6 @@ export function readModule(path: string, source: string): ModuleFacts {
       case "Literal": {
         // `raw` tells 1 from 1n and keeps a regular expression; a string counts by its value, whatever its quotes.
         const { value: literal, raw } = tree;
-        // With it as a text, code can take the stack of any error, and no mark tells of that.
-        if (literal === "stack") into.mentions.add(PLACES);
         return void into.text.push(
           typeof literal === "string" ? JSON.stringify(literal) : String(raw)
         );
@@ -393,9 +406,7 @@ export function readModule(path: string, source: string): ModuleFacts {
       case "MemberExpression":
       case "JSXMemberExpression": {
         const of = unwrap(tree.object);
-        const member = nameOf(
-          tree.computed === true && unwrap(tree.property)?.type !== "Literal" ? null : tree.property
-        );
+        const member = tree.computed === true ? textOf(tree.property) : nameOf(tree.property);
         if (member && isImportMeta(of)) {
           if (!OF_ITSELF.has(member) && !required.has(tree)) into.mentions.add("import()");
           return void into.text.push("import.meta", member);

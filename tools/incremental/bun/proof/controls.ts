@@ -30,8 +30,8 @@ export const CONTROLS: Record<string, Edit[]> = {
     ],
     [
       "bun-test-plugin.ts",
-      "          { files: [scratch], asked: [counts] },\n",
-      "          { files: [scratch, ...readdirSync(ROOT).map((name) => join(ROOT, name))], asked: [counts] },\n",
+      "          { files: [scratch, made], asked: [counts] },\n",
+      "          { files: [scratch, made, ...readdirSync(ROOT).map((name) => join(ROOT, name))], asked: [counts] },\n",
     ],
   ],
 };

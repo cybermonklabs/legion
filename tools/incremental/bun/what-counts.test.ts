@@ -1,7 +1,7 @@
 // Each case is an edit of a small program: the functions that run in it are found by running it with its marks, and the key before and
 // after the edit has to differ exactly where the case says so. A case that leaves the key must leave what the program prints, too.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, normalize } from "node:path";
 import { type ModuleFacts, readModule, withMarks } from "./module-facts";
@@ -484,6 +484,22 @@ const TEXTS: Record<string, [files: Files, edits: Edit[]]> = {
     spoken('boom()["stack"]', ""),
     LINE,
   ],
+  "a line above an error whose stack is read by a template in brackets": [
+    spoken("boom()[`stack`]", ""),
+    LINE,
+  ],
+  "a line above an error whose stack is read by a name from a template": [
+    spoken("Reflect.get(boom(), `stack`)", ""),
+    LINE,
+  ],
+  "a line above an error whose stack is taken apart by a template": [
+    spoken("at(boom())", "function at({ [`stack`]: where }: Error) {\n  return where;\n}\n"),
+    LINE,
+  ],
+  "a line above an error that, asked by a template in brackets, Bun shows": [
+    spoken("Bun[`inspect`](boom())", ""),
+    LINE,
+  ],
   "a line above an error whose stack is read through Reflect": [
     spoken('Reflect.get(boom(), "stack")', ""),
     LINE,
@@ -906,6 +922,7 @@ test.each([
   ["Bun.resolveSync", "Bun.resolveSync(`./${name}`, import.meta.dir)", true],
   ["eval", "eval('import(`./${name}`)')", true],
   ["a name that the text shows", 'await import("./one")', false],
+  ["a name that a template shows", "await import(`./one`)", false],
   ["a name that the text shows, for require", 'require("./one")', false],
   ["a name that the text shows, for import.meta.resolve", 'import.meta.resolve("./one")', false],
   [
@@ -921,6 +938,7 @@ test.each([
   ],
   ["a place for import.meta.resolve", 'import.meta.resolve("./one", `/${name}/`)', true],
   ["a member by a made name", 'import.meta[`${"resolve"}`]("./one")', true],
+  ["eval by a template in brackets", "globalThis[`eval`]('import(`./${name}`)')", true],
   ["a made query", "await import(`./one?${name}`)", true],
   ["a query", 'await import("./one?first")', true],
   ["a query, for require", 'require("./one?first")', true],
@@ -1179,11 +1197,17 @@ test("a project says the same of a test file until something that counts is anot
   write("lib.ts", "export function used() { return 1; }\nexport function other() { return 1; }\n");
   expect(key(["/used~0"])).toBe(first);
 });
-test.each(Object.keys(CONTROLS))("the proof's control `%s` finds what it leaves out", (control) => {
-  expect(copyPlugin(mkdtempSync(join(scratch, "control-")), control)).toEndWith(
-    "bun-test-plugin.ts"
-  );
-});
+test.each(Object.keys(CONTROLS))(
+  "the proof's control `%s` is the plug-in with something left out",
+  (control) => {
+    const at = mkdtempSync(join(scratch, "control-"));
+    expect(copyPlugin(at, control)).toBe(join(at, "bun-test-plugin.ts"));
+    for (const [file] of CONTROLS[control]!)
+      expect(readFileSync(join(at, file), "utf8")).not.toBe(
+        readFileSync(join(import.meta.dir, file), "utf8")
+      );
+  }
+);
 test("where a package leads counts for code that uses it", () => {
   const before: Files = {
     "main.ts": 'import { name } from "pack";\nconsole.log(name);\n',
