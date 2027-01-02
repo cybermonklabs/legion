@@ -453,7 +453,7 @@ func TestAHandoffReadCarriesTheTreeOfEachTextItsCardDraws(t *testing.T) {
 	}
 	pointedTrees := map[string]json.RawMessage{"/proof.0": trees(dotted), "/proof/0": trees(entry), "/a~1b~0c": trees(escaped)}
 	legacyTrees := map[string]json.RawMessage{"": trees(legacy)}
-	bodies := "/api/v1/issues/" + issue.Key + "/handoffs/bodies?ids=" + written.ID + "," + pointed.ID + "," + legacyID
+	bodies := "/api/v2/issues/" + issue.Key + "/handoffs/bodies?ids=" + written.ID + "," + pointed.ID + "," + legacyID
 	for _, read := range []struct {
 		name, pattern, target string
 		trees                 string
@@ -465,10 +465,10 @@ func TestAHandoffReadCarriesTheTreeOfEachTextItsCardDraws(t *testing.T) {
 		{"a field named like a proof entry, and one whose name holds a slash and a tilde", "/api/v2/handoffs/{id}",
 			"/api/v2/handoffs/" + pointed.ID, "field_trees", pointedTrees},
 		{"a body that is no JSON object", "/api/v2/handoffs/{id}", "/api/v2/handoffs/" + legacyID, "field_trees", legacyTrees},
-		{"the bodies of an issue's handoffs", "/api/v1/issues/{key}/handoffs/bodies", bodies, "bodies.0.field_trees", byID},
-		{"the bodies of an issue's handoffs, a field named like a proof entry", "/api/v1/issues/{key}/handoffs/bodies",
+		{"the bodies of an issue's handoffs", "/api/v2/issues/{key}/handoffs/bodies", bodies, "bodies.0.field_trees", byID},
+		{"the bodies of an issue's handoffs, a field named like a proof entry", "/api/v2/issues/{key}/handoffs/bodies",
 			bodies, "bodies.1.field_trees", pointedTrees},
-		{"the bodies of an issue's handoffs, a body that is no JSON object", "/api/v1/issues/{key}/handoffs/bodies",
+		{"the bodies of an issue's handoffs, a body that is no JSON object", "/api/v2/issues/{key}/handoffs/bodies",
 			bodies, "bodies.2.field_trees", legacyTrees},
 	} {
 		t.Run(read.name, func(t *testing.T) {

@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  `GET /api/v1/issues/{key}/handoffs/bodies` ends, and answers `410` with the route to use instead.
+  Use `GET /api/v2/issues/{key}/handoffs/bodies` in its place.
+time: 2027-01-02T14:31:00Z
+custom:
+    Issue: INFRA-10471
