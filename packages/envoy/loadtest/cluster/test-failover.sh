@@ -174,7 +174,7 @@ local -a failover_args
 failover_setup failover-failed
 FAKE_SCRATCH_AVAILABILITY=REGIONAL FAKE_FAILOVER_VERDICT=FAILED run_cluster "${failover_args[@]}" --keep-earlier --drop-neighbours
 ((RC == 3)) || fail "a run that failed exited $RC: $(tail -n 20 "$tmp/out")"
-[ "$(scratch_verbs | paste -sd'|')" = "start $run_inst|clone $run_inst $part $da|failover $run_inst" ] || fail "--keep-earlier did not keep the clone: $(scratch_verbs)"
+[ "$(scratch_verbs | paste -sd'|')" = "start $run_inst|set $run_inst --insights|clone $run_inst $part $da|failover $run_inst" ] || fail "--keep-earlier did not keep the clone: $(scratch_verbs)"
 grep -qF -- '(--drop-neighbours' "$tmp/out" || fail "--drop-neighbours looked for no neighbour database: $(tail -n 20 "$tmp/out")"
 pass "failover starts a regional instance as it is, exits 3 for a result that FAILED, and drops the neighbour databases and keeps the clone where it is told to"
 }
@@ -225,7 +225,7 @@ local run_inst
 local -a failover_args
 failover_setup failover-unasked
 FAKE_SCRATCH_AVAILABILITY=REGIONAL FAKE_FAILOVER_UNASKED=1 FAKE_RC_FAIL_JOB=replay-mix-failover run_cluster "${failover_args[@]}"
-{ ((RC == 1)) && grep -qF 'loadgen failover left no verdict' "$tmp/out" && [ "$(scratch_verbs | paste -sd'|')" = "start $run_inst|clone $run_inst $part $da|delete $inst" ]; } ||
+{ ((RC == 1)) && grep -qF 'loadgen failover left no verdict' "$tmp/out" && [ "$(scratch_verbs | paste -sd'|')" = "start $run_inst|set $run_inst --insights|clone $run_inst $part $da|delete $inst" ]; } ||
   fail "a loadgen that refused before the load exited $RC, or the instance failed over all the same: $(scratch_verbs); $(tail -n 5 "$tmp/out")"
 pass "failover starts no failover for a loadgen that ended before it asked, exits 1 and deletes the clone"
 }
