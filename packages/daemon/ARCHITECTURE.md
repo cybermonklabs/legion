@@ -280,9 +280,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Task reconciliation takes no shared project lock, except to apply a fact or to record a changed priority or the close of a delivered issue, and holds no database lock across a network call or process start.
   Existing wakes retain their source receipts and cue the issue that needs to read again.
 
-- The native issue worker writes pull-request associations only from the issue's own current Dispatch row.
-  The workflow engine leaves link-bearing facts to that writer and records the highest revision the writer still needs to read.
-  A link notice records that debt before acknowledgment.
+- The link pass writes pull-request associations from each native issue's current Dispatch row.
+  The workflow engine records the highest revision the link pass still needs to read.
+  A link notice records that debt once the stored event confirms its revision, before acknowledgment.
   An admission pass takes no issue row lock for links.
   The caller records debt for its detail and listing reads after admission commits.
   The link writer claims a revision only if it covers both the recorded links and all known debt.
@@ -290,9 +290,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   That sequence uses a cache of one so values follow allocation order across connections.
   Every association writer takes the pull-request number locks before it changes links, including links stored under the other name of a renamed repository.
   It records frees in the same transaction, with a value from the same sequence.
-  The link writer leaves links held by another issue in place and rolls back any attempted association whose free is newer than the read's ticket.
+  If another issue holds a desired link, the pass commits obsolete-link removals and their free marks, leaves the held link in place, and keeps the revision owed.
+  If a free is newer than the read's ticket, the pass rolls back the entire write.
   The free-order guarantee applies to daemons that record frees.
-  During a rolling upgrade, a gap pass repairs stale links left by an older daemon sharing the database.
+  During a rolling upgrade, a gap listing can recover a link when it finds a newer Dispatch revision.
+  A link an older daemon removed can stay missing if its revision was already recorded.
 
 - When reconciliation records a changed open status for an existing native workflow, the current Dispatch read advances its lifecycle revision only through a complete event range whose changes the read applies.
   The issue worker applies events with separate workflow effects.

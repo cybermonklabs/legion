@@ -524,7 +524,9 @@ func TestRenameIssueRepositoryMergesOnlyTheCollidingPullRequestAndFollowsTheLink
 		renameFixture(t, ctx, tx, "LEGION-2", "LEGION", to, "CYBERMONKLABS/legion", "legion/LEGION-2", 7)
 		other := settledPullRequest("LEGION-1", from, 8, "legion/LEGION-1.b")
 		must(t, records.PutPullRequest(ctx, tx, other))
-		must(t, records.ReplacePullRequestLinks(ctx, tx, "LEGION-1", []PullRequestLink{{Repo: from, Number: 9}, {Repo: "acme/gadgets", Number: 3}}))
+		_, err := tx.Exec(ctx, `insert into pull_request_links (issue, repo, number)
+			values ('LEGION-1', $1, 9), ('LEGION-1', 'acme/gadgets', 3)`, from)
+		must(t, err)
 	})
 	var written RenameWrite
 	inTx(t, st, func(tx pgx.Tx) {

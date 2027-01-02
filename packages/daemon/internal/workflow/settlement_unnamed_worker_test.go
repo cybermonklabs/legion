@@ -8,13 +8,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 func linkedPullRequest(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) record.PullRequest {
 	t.Helper()
 	link := record.PullRequestLink{Repo: "acme/other", Number: 45}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return engine.store.ReplacePullRequestLinks(t.Context(), tx, key, []record.PullRequestLink{link})
+		return recordtest.SeedPullRequestLinks(t.Context(), tx, key, link)
 	})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: link.Repo, Number: link.Number,
 		Branch: "fix/other", Base: "main", HeadSHA: "head-link", Failing: []string{}})

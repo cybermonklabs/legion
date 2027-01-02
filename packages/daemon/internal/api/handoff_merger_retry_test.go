@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -63,9 +64,8 @@ func TestALinkedMergerWithoutACompletionRefusesSummaryWithoutAdvancingSibling(t 
 	seedIssueAt(t, h, key, phase.Implementing)
 	seedTaskPlan(t, h, key, taskStanding{task: "a", state: record.TaskRunning})
 	merger := untaskedClaim(t, h, key, claim.RoleMerger)
-	records := record.NewStore()
 	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return records.ReplacePullRequestLinks(ctx, tx, key, []record.PullRequestLink{{Repo: repo, Number: 41}})
+		return recordtest.SeedPullRequestLinks(ctx, tx, key, record.PullRequestLink{Repo: repo, Number: 41})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func seedTwoMergeRuns(t *testing.T, h *harness, key, repo string, token claim.To
 				}
 			}
 		}
-		return records.ReplacePullRequestLinks(ctx, tx, key, []record.PullRequestLink{{Repo: repo, Number: 41}})
+		return recordtest.SeedPullRequestLinks(ctx, tx, key, record.PullRequestLink{Repo: repo, Number: 41})
 	}); err != nil {
 		t.Fatal(err)
 	}

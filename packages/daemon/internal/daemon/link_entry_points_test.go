@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -85,10 +86,10 @@ type linkEntryApplication struct {
 func watchLinkEntry(t *testing.T, w *workflowRuntime, issue, holder string) *linkEntryWitness {
 	t.Helper()
 	seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.ReplacePullRequestLinks(ctx, tx, issue, []record.PullRequestLink{{Repo: "acme/widgets", Number: 80}}); err != nil {
+		if err := recordtest.SeedPullRequestLinks(ctx, tx, issue, record.PullRequestLink{Repo: "acme/widgets", Number: 80}); err != nil {
 			return err
 		}
-		if err := records.ReplacePullRequestLinks(ctx, tx, holder, []record.PullRequestLink{{Repo: "acme/widgets", Number: 81}, {Repo: "acme/widgets", Number: 82}}); err != nil {
+		if err := recordtest.SeedPullRequestLinks(ctx, tx, holder, record.PullRequestLink{Repo: "acme/widgets", Number: 81}, record.PullRequestLink{Repo: "acme/widgets", Number: 82}); err != nil {
 			return err
 		}
 		told := catchUpClock()

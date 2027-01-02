@@ -10,8 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// OwnLinkWrite names an own-row replacement's conflicts and tentative changes.
-// The caller rolls back the savepoint whenever Held or Freed is nonempty.
+// OwnLinkWrite reports conflicts and the association changes left in the transaction.
+// Freed requires rolling back the whole write, including removals.
 type OwnLinkWrite struct {
 	Held, Freed    []PullRequestLink
 	Removed, Added []PullRequestLink
@@ -63,14 +63,6 @@ func pullRequestLinkNumbers(ctx context.Context, tx pgx.Tx, key string) ([]int, 
 	return pgx.CollectRows(rows, pgx.RowTo[int])
 }
 
-func linkNumbers(links []PullRequestLink) []int {
-	numbers := make([]int, len(links))
-	for at, link := range links {
-		numbers[at] = link.Number
-	}
-	return numbers
-}
-
 const decodedLinkKeys = `select distinct on (lower(repo), number) repo, number
 	from jsonb_to_recordset($2::jsonb) as link(repo text, number integer) order by lower(repo), number, repo`
 
@@ -93,8 +85,9 @@ func encodePullRequestLinkKeys(links []PullRequestLink) ([]byte, error) {
 	return json.Marshal(given)
 }
 
-// ReplaceOwnPullRequestLinks tentatively writes only the issue's own links. It requires a fresh
-// snapshot after the insert: a concurrent transaction can release a key while the insert waits.
+// ReplaceOwnPullRequestLinks removes obsolete links even when another issue holds a desired link.
+// It keeps additions only if none of the desired links is held or was freed since the read.
+// The check needs a fresh snapshot because another transaction can free a key while the insert waits.
 func (s *Postgres) ReplaceOwnPullRequestLinks(ctx context.Context, tx pgx.Tx, issue string, links []PullRequestLink,
 	partner func(string) (string, bool), ticket int64,
 ) (OwnLinkWrite, error) {
@@ -125,13 +118,26 @@ func (s *Postgres) ReplaceOwnPullRequestLinks(ctx context.Context, tx pgx.Tx, is
 	if err != nil {
 		return OwnLinkWrite{}, err
 	}
-	added, err := readPullRequestLinks(ctx, tx, "attach links of "+issue, `with given as (`+decodedLinkKeys+`)
+	attach, err := tx.Begin(ctx)
+	if err != nil {
+		return OwnLinkWrite{}, err
+	}
+	defer attach.Rollback(ctx)
+	added, err := readPullRequestLinks(ctx, attach, "attach links of "+issue, `with given as (`+decodedLinkKeys+`)
 		insert into pull_request_links (issue, repo, number) select $1, repo, number from given order by number, lower(repo)
 		on conflict ((lower(repo)), number) do nothing returning `+pullRequestLinkColumns, issue, given)
 	if err != nil {
 		return OwnLinkWrite{}, err
 	}
-	return checkOwnLinkWrite(ctx, tx, issue, links, partner, ticket, OwnLinkWrite{Removed: removed, Added: added})
+	write, err := checkOwnLinkWrite(ctx, attach, issue, links, partner, ticket, OwnLinkWrite{Removed: removed, Added: added})
+	if err != nil {
+		return OwnLinkWrite{}, err
+	}
+	if len(write.Held)+len(write.Freed) != 0 {
+		write.Added = nil
+		return write, attach.Rollback(ctx)
+	}
+	return write, attach.Commit(ctx)
 }
 
 func (s *Postgres) keepOwnLinkSpellings(ctx context.Context, tx pgx.Tx, issue string, links []PullRequestLink,

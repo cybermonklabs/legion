@@ -754,12 +754,11 @@ func (w *workflowRuntime) admitAtBoot(probing context.Context, log *slog.Logger,
 		return err
 	}
 	noteLinks := func(ctx context.Context) error { return w.noteListedLinksOwed(ctx, listed) }
-	retryLinkNotes := func(err error) bool {
-		lockUnavailable := fault.SQLState(err) == "55P03"
-		return lockUnavailable || transientStoreWrite(err)
+	retryLinkNotes := func(attempt context.Context, err error) bool {
+		return attempt.Err() == context.DeadlineExceeded || fault.SQLState(err) == "55P03" || transientStoreWrite(err)
 	}
 	if err := bootprobe.Run(probing, "record link debt from the boot listing", readinessRetry, log,
-		readinessAttempt(noteLinks, bound, retryLinkNotes)); err != nil {
+		readinessAttemptWithContext(noteLinks, bound, retryLinkNotes)); err != nil {
 		return err
 	}
 	if err := bootprobe.Run(probing, "discard an interrupted Dispatch recovery", readinessRetry, log,

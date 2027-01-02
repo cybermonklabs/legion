@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -723,10 +724,16 @@ func TestALaterEditProjectsTheFoldBeforeItsNotificationArrives(t *testing.T) {
 	edit := liveChildStatusEvent(4, "person", record.DoneStatus, "external_links")
 	events := []json.RawMessage{commentEvent(2), committedFoldEvent(), edit}
 	w, client, _ := writeBoard(t, record.DoneStatus, 4, events, nil)
+	w.taskIssues = &taskIssueQueue{work: w}
+	w.engine.UseNativeLinks(workflow.NativeLinks{Owns: w.nativeLinkIssue, Owed: w.wakeLinkDebt})
+	w.handlers = append(w.handlers, workflow.LinkDebt{Engine: w.engine})
+	detail := client.listed[1].Issue()
+	detail.Project, detail.LinksKnown = w.dispatchProject, true
+	client.issues = map[string]dispatch.Issue{writeChild: detail}
 	check, task, defect := seedChildAwaitingFold(t, w, "in_progress")
 	seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.ReplacePullRequestLinks(ctx, tx, writeChild,
-			[]record.PullRequestLink{{Issue: writeChild, Repo: "acme/widgets", Number: 41}}); err != nil {
+		if err := recordtest.SeedPullRequestLinks(ctx, tx, writeChild,
+			record.PullRequestLink{Repo: "acme/widgets", Number: 41}); err != nil {
 			return err
 		}
 		return records.PutPullRequest(ctx, tx, record.PullRequest{
@@ -751,6 +758,9 @@ func TestALaterEditProjectsTheFoldBeforeItsNotificationArrives(t *testing.T) {
 		t.Fatalf("a later edit triggered %d child event reads, want one", client.logReads[writeChild])
 	}
 	requireFoldedChild(t, w, 4, check, task, defect)
+	if pass := w.payLinkDebt(t.Context(), true); pass.paid != 1 {
+		t.Fatalf("the later edit should leave one link read for the pass: %+v", pass)
+	}
 	if err := store.Transact(t.Context(), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		links, err := w.records.PullRequestLinksOf(ctx, tx, writeChild)
 		if err == nil && len(links) != 0 {

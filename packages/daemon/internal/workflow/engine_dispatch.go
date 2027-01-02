@@ -87,11 +87,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if issue.Outdates(record.EventSeq, fact.FoldedCloseSeq) {
 			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 		}
-		if fact.LinksKnown {
-			if _, err := e.takeLinksAt(ctx, tx, *issue, fact.Seq, fact.Links); err != nil {
-				return intake.Result{}, err
-			}
-		}
 		return intake.Result{}, e.leaveCancelledChild(ctx, tx, *issue, fact)
 	}
 	if cancelled && !issue.Outdates(record.EventSeq, fact.CancelledCloseSeq) {
@@ -99,16 +94,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 		return intake.Result{}, e.wakeParentOfCancelledChild(ctx, tx, fact.Parent, fact.Key)
-	}
-	// A root's own todo older than the record (listedTodoTaken) keeps the links the newer record took.
-	if fact.LinksKnown && !(fact.Seq > 0 && fact.Seq < issue.LastDispatchSeq) {
-		moved, err := e.takeLinksAt(ctx, tx, *issue, fact.Seq, fact.Links)
-		if err != nil || moved {
-			return intake.Result{}, err
-		}
-		if issue, err = e.store.Issue(ctx, tx, fact.Key); err != nil || issue == nil {
-			return intake.Result{}, err
-		}
 	}
 	if issue.Phase == phase.Verifying && fact.Type == "issue.closed" && fact.Status == record.DoneStatus && !endedClose(fact) &&
 		fact.VerifiedCloseAt == nil && fact.DispatchUser() == "" && (fact.ActorSession != "" || fact.DaemonActor) {

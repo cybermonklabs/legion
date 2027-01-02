@@ -128,13 +128,12 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 				{Key: "A-2", Project: "A", Seq: 1, Status: Carry("done"), ClaimedBy: "session-1", ClaimSeq: 1},
 			})
 		},
-		"record Postgres.ClaimLinksSeq": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.ClaimLinksSeq(ctx, tx, "A-2", 1)
-			return err
-		},
 		"record Postgres.ClaimOwnRowLinks": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.ClaimOwnRowLinks(ctx, tx, "A-2", 1)
 			return err
+		},
+		"record Postgres.LeaveOwnRowLinksOwed": func(ctx context.Context, tx pgx.Tx) error {
+			return records.LeaveOwnRowLinksOwed(ctx, tx, "A-2", 0, 1)
 		},
 		"record Postgres.NoteLinksOwed": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.NoteLinksOwed(ctx, tx, "A-2", 1)

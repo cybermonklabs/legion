@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -49,9 +50,14 @@ func TestNativeLinkWritersSerializeBothRenameSpellings(t *testing.T) {
 				bTicket, err = records.LinkReadTicket(ctx, tx)
 				return err
 			})
-			legacy := []record.PullRequestLink{{Repo: second.Repo, Number: 5}}
+			attachLegacy := func(tx pgx.Tx) error {
+				if err := record.TakePullRequestKeys(ctx, tx, []int{5}); err != nil {
+					return err
+				}
+				return recordtest.SeedPullRequestLinks(ctx, tx, second.Key, record.PullRequestLink{Repo: second.Repo, Number: 5})
+			}
 			if name == "legacy attaches before native" {
-				seedRecord(t, pool, func(tx pgx.Tx) error { return records.ReplacePullRequestLinks(ctx, tx, second.Key, legacy) })
+				seedRecord(t, pool, attachLegacy)
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					result, err := engine.TakeReadLinks(ctx, tx, read(first), aTicket)
 					if err == nil && (len(result.Held) != 1 || result.Held[0].Issue != second.Key) {
@@ -89,7 +95,7 @@ func TestNativeLinkWritersSerializeBothRenameSpellings(t *testing.T) {
 					done <- outcome{result: result, err: err}
 					return
 				}
-				done <- outcome{err: records.ReplacePullRequestLinks(ctx, b, second.Key, legacy)}
+				done <- outcome{err: attachLegacy(b)}
 			}()
 			var early *outcome
 			testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "alias writer's number lock wait or unprotected write", func() bool {
@@ -113,7 +119,7 @@ func TestNativeLinkWritersSerializeBothRenameSpellings(t *testing.T) {
 					check(pool.QueryRow(ctx, "select count(*) from pull_request_links where number = 5").Scan(&count))
 					t.Fatalf("two native writes finished their alias checks before either committed; number 5 now has %d owners", count)
 				}
-				seedRecord(t, pool, func(tx pgx.Tx) error { return records.ReplacePullRequestLinks(ctx, tx, second.Key, nil) })
+				seedRecord(t, pool, func(tx pgx.Tx) error { return recordtest.ReleasePullRequestLinks(ctx, tx, second.Key) })
 				check(a.Commit(ctx))
 				var freed int64
 				check(pool.QueryRow(ctx, `select link_freed_seq from processed_events
@@ -179,7 +185,7 @@ func TestARenameRecordsDebtForALinkHeldByAnotherIssue(t *testing.T) {
 	}
 	take(from)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return records.ReplacePullRequestLinks(ctx, tx, second.Key, []record.PullRequestLink{{Repo: to, Number: 5}})
+		return recordtest.SeedPullRequestLinks(ctx, tx, second.Key, record.PullRequestLink{Repo: to, Number: 5})
 	})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		_, err := record.RenameIssueRepository(ctx, tx, first.Key, from, to)
@@ -191,7 +197,7 @@ func TestARenameRecordsDebtForALinkHeldByAnotherIssue(t *testing.T) {
 	if links := storedLinks(t, pool, second.Key); len(links) != 1 || links[0].Repo != to || links[0].Number != 5 {
 		t.Fatalf("the rename changed the destination holder's links to %+v", links)
 	}
-	seedRecord(t, pool, func(tx pgx.Tx) error { return records.ReplacePullRequestLinks(ctx, tx, second.Key, nil) })
+	seedRecord(t, pool, func(tx pgx.Tx) error { return recordtest.ReleasePullRequestLinks(ctx, tx, second.Key) })
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		owed, err := records.LinksOwed(ctx, tx, first.Project)
 		if err == nil && (len(owed) != 1 || owed[0].Key != first.Key || owed[0].Through != revision) {
@@ -247,7 +253,10 @@ func TestNativeLinkWriteRetriesWhenALateRowWasOutsideTheLockSet(t *testing.T) {
 		return waiting
 	})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return records.ReplacePullRequestLinks(ctx, tx, issue.Key, []record.PullRequestLink{{Repo: issue.Repo, Number: 10}})
+		if err := records.LockPullRequestLinkWrites(ctx, tx, issue.Key, []int{10}); err != nil {
+			return err
+		}
+		return recordtest.SeedPullRequestLinks(ctx, tx, issue.Key, record.PullRequestLink{Repo: issue.Repo, Number: 10})
 	})
 	check(blocker.Commit(ctx))
 	if err := testwait.Receive(t, "native writer after an unplanned number appeared", done); err == nil {

@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  The daemon reconciles pull requests exchanged between two Dispatch issues while it was offline.
+  A failed boot link note can retry, and an unconfirmed notice cannot block later link reads.
+time: 2027-01-02T08:02:55Z
+custom:
+    Issue: INFRA-9179

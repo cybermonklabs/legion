@@ -114,21 +114,6 @@ func (e *Engine) awaitsBoot(ctx context.Context, tx pgx.Tx) (bool, error) {
 	return !applied, nil
 }
 
-func (e *Engine) TakeRead(ctx context.Context, tx pgx.Tx, read intake.DispatchIssue) error {
-	if e.usesNativeLinks(read.Key) || !read.LinksKnown {
-		return nil
-	}
-	issue, err := e.store.Issue(ctx, tx, read.Key)
-	if err != nil || issue == nil {
-		return err
-	}
-	if read.Seq == 0 || issue.LastDispatchSeq != read.Seq {
-		return nil
-	}
-	_, err = e.takeLinksAt(ctx, tx, *issue, read.Seq, read.Links)
-	return err
-}
-
 type queuedOwner struct {
 	scope TaskScope
 	root  record.Issue

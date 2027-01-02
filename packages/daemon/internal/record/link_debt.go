@@ -115,3 +115,14 @@ func (s *Postgres) ClaimOwnRowLinks(ctx context.Context, tx pgx.Tx, key string, 
 	}
 	return tag.RowsAffected() == 1, nil
 }
+
+// LeaveOwnRowLinksOwed restores the paid revision after a held link stops a claimed read.
+// A read at the previously paid revision must also become eligible for retry.
+func (s *Postgres) LeaveOwnRowLinksOwed(ctx context.Context, tx pgx.Tx, key string, paid, seq int64) error {
+	if _, err := tx.Exec(ctx, `update issues
+		set links_seq = least($2, $3::bigint - 1), links_owed_seq = greatest(links_owed_seq, $3)
+		where key = $1`, key, paid, seq); err != nil {
+		return fmt.Errorf("keep the links of %s owed at revision %d: %w", key, seq, err)
+	}
+	return nil
+}

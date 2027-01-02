@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -20,7 +21,7 @@ func twoRepositoryTasks(t *testing.T, pool *pgxpool.Pool) *Engine {
 	engine := twoAgentTasks(t, pool, phase.Testing, []claim.Agent{"impl-b", "test-b", "rev-b"})
 	link := record.PullRequestLink{Repo: "acme/other", Number: 45}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return engine.store.ReplacePullRequestLinks(t.Context(), tx, "LEGION-208", []record.PullRequestLink{link})
+		return recordtest.SeedPullRequestLinks(t.Context(), tx, "LEGION-208", link)
 	})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: link.Repo, Number: link.Number,
 		Branch: claim.IssueBranch("LEGION-208"), Base: "main", HeadSHA: ownTaskHeadB, ConflictingHead: ownTaskHeadB, Failing: []string{}})

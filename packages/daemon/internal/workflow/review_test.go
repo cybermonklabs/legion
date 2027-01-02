@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 func seedReviewOf(t *testing.T, pool *pgxpool.Pool, head, verdict string) {
@@ -60,7 +61,7 @@ func seedDismissalLink(t *testing.T, pool *pgxpool.Pool, repo string) record.Pul
 	linked := record.PullRequest{Issue: "LEGION-208", Repo: repo, Number: 43,
 		Branch: "linked", HeadSHA: headOne, State: record.PullRequestOpen, Linked: true}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().ReplacePullRequestLinks(t.Context(), tx, linked.Issue, []record.PullRequestLink{{Repo: linked.Repo, Number: linked.Number}})
+		return recordtest.SeedPullRequestLinks(t.Context(), tx, linked.Issue, record.PullRequestLink{Repo: linked.Repo, Number: linked.Number})
 	})
 	seedPR(t, pool, linked)
 	return linked
