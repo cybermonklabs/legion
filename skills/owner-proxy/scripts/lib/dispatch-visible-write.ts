@@ -1,4 +1,5 @@
 import { basename } from "node:path";
+import { asObject } from "./json.ts";
 import { assertReportDestination } from "./report-destination.ts";
 import { appendRunReport } from "./run-report-file.ts";
 
@@ -25,6 +26,7 @@ const nonInboxCommands = new Set([
 const directCommands = new Set(["dispatch", "git", "gh", "gh-app-token", "envoy", "omp", "ctx"]);
 const brokerWorkers = [
   "./act-send.ts",
+  "./dispatch-list-transport.ts",
   "./daily-review-repair-transport.ts",
   "./datadog-monitoring.ts",
   "../kinds/github/transport.ts",
@@ -83,7 +85,37 @@ export interface DispatchRefusal {
   reason: string;
 }
 
-export function dispatchVisibleDestination(cmd: readonly string[]): string | undefined {
+const ISSUE_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
+const ASK_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+function finalCreateDestination(
+  path: string | undefined,
+  body: string | undefined
+): string | undefined {
+  const [route, query] = path?.split("?", 2) ?? [];
+  if (route === "/api/v2/artifacts") {
+    const [issue, ...others] = new URLSearchParams(query).getAll("issue");
+    if (issue && others.length === 0 && ISSUE_KEY.test(issue)) return `dispatch://${issue}`;
+  }
+  if (route !== "/api/v2/comments" || body === undefined) return;
+  let target: Record<string, unknown> | null;
+  try {
+    target = asObject(JSON.parse(body));
+  } catch {
+    return;
+  }
+  if (typeof target?.issue === "string" && ISSUE_KEY.test(target.issue)) {
+    return `dispatch://${target.issue}`;
+  }
+  if (typeof target?.ask === "string" && ASK_ID.test(target.ask)) {
+    return `dispatch://ask/${target.ask}`;
+  }
+}
+
+export function dispatchVisibleDestination(
+  cmd: readonly string[],
+  stdin?: string
+): string | undefined {
   const broker = basename(cmd[0] ?? "") === "agent-secrets";
   const separator = broker ? cmd.indexOf("--") : -1;
   const command = separator >= 0 ? cmd.slice(separator + 1) : cmd;
@@ -97,17 +129,20 @@ export function dispatchVisibleDestination(cmd: readonly string[]): string | und
     throw new Error("Owner proxy Dispatch API calls require an explicit command-line method");
   const method = option(args, "--method")?.toUpperCase() ?? "GET";
   if (subcommand === "api" && (method === "GET" || method === "HEAD")) return;
-  if (
-    subcommand === "api" &&
-    method === "POST" &&
-    option(args, "--path") === "/api/v1/markdown/round-trip"
-  )
-    return;
+  const path = option(args, "--path");
+  if (subcommand === "api" && method === "POST") {
+    if (path === "/api/v1/markdown/round-trip" || path === "/api/v2/markdown-round-trips") return;
+    const destination = finalCreateDestination(
+      path,
+      option(args, "--body-file") === "-" ? stdin : undefined
+    );
+    if (destination) return destination;
+  }
   return (
     option(args, "--ref") ??
     option(args, "--issue") ??
     option(args, "--project") ??
-    option(args, "--path")?.split("?", 1)[0] ??
+    path?.split("?", 1)[0] ??
     `dispatch ${subcommand ?? "command"}`
   );
 }

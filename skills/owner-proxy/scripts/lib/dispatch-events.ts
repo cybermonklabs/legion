@@ -29,6 +29,7 @@ export interface DispatchEventPage<T = DispatchEventRow> {
 
 export interface DispatchEventRead<T = DispatchEventRow> {
   decode?: (row: DispatchEventRow, headers: Headers) => T;
+  seen?: Set<string>;
 }
 
 export interface DispatchEventWalk<T = DispatchEventRow> extends DispatchEventRead<T> {
@@ -36,6 +37,7 @@ export interface DispatchEventWalk<T = DispatchEventRow> extends DispatchEventRe
 }
 
 const EVENT_LIST_PATH = "/api/v2/events";
+const DEFAULT_EVENT_LIMIT = 1000;
 
 function object(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -104,7 +106,8 @@ function dispatchEventRow(value: unknown, scoped: boolean): DispatchEventRow {
 }
 
 function eventOrder(params: URLSearchParams): string {
-  return params.get("sort") ?? (params.has("before") && !params.has("after") ? "-id" : "id");
+  const beforeOnly = params.has("before") && !params.has("after") && !params.has("after_seq");
+  return params.get("sort") ?? (beforeOnly ? "-id" : "id");
 }
 
 function eventParams(path: string): URLSearchParams {
@@ -124,18 +127,20 @@ function eventFilters(params: URLSearchParams, descending: boolean): string {
 function checkEventContinuation(
   next: string,
   requestPath: string,
-  firstQuery: DispatchEventQuery
+  firstQuery: DispatchEventQuery,
+  seen?: ReadonlySet<string>
 ) {
   const first = eventParams(eventListPath(firstQuery));
   const following = eventParams(next);
   const cutoff = following.get("as_of");
+  const cutoffMicros = timestampMicros(cutoff);
   const descending = eventOrder(first) === "-id";
   if (
     firstQuery.ids !== undefined ||
     next === requestPath ||
+    seen?.has(next) ||
     (cutoff !== null &&
-      (firstQuery.asOf === undefined ||
-        timestampMicros(cutoff) !== timestampMicros(firstQuery.asOf))) ||
+      (cutoffMicros === undefined || cutoffMicros !== timestampMicros(firstQuery.asOf))) ||
     eventFilters(first, descending) !== eventFilters(following, descending)
   ) {
     throw new Error("Dispatch returned an invalid event continuation for the request");
@@ -154,14 +159,16 @@ export function decodeEventPage<T = DispatchEventRow>(
     body,
     scoped || firstQuery.ids !== undefined || firstQuery.types !== undefined
   );
-  if (next !== null) checkEventContinuation(next, requestPath, firstQuery);
-  return {
-    items: items.map((value) => {
-      const row = dispatchEventRow(value, scoped);
-      return options?.decode ? options.decode(row, headers) : (row as unknown as T);
-    }),
-    next,
-  };
+  const limit = Number(eventParams(requestPath).get("limit") ?? DEFAULT_EVENT_LIMIT);
+  if (!integer(limit, 0)) throw new Error("Dispatch event request has an invalid limit");
+  if (items.length > limit) throw new Error("Dispatch returned an oversized event page");
+  if (next !== null) checkEventContinuation(next, requestPath, firstQuery, options?.seen);
+  const decoded = items.map((value) => {
+    const row = dispatchEventRow(value, scoped);
+    return options?.decode ? options.decode(row, headers) : (row as unknown as T);
+  });
+  options?.seen?.add(requestPath);
+  return { items: decoded, next };
 }
 
 async function readEventPageAt<T>(
@@ -181,7 +188,7 @@ async function readEventPageAt<T>(
   return { ...value, path, headers };
 }
 
-export function readEventPage<T = DispatchEventRow>(
+export async function readEventPage<T = DispatchEventRow>(
   get: DispatchListGet,
   query: DispatchEventQuery,
   options?: DispatchEventRead<T>
@@ -196,19 +203,21 @@ export async function* walkDispatchEvents<T = DispatchEventRow>(
 ): AsyncIterable<DispatchEventPage<T>> {
   let path: string | null = eventListPath(query);
   const descending = eventOrder(eventParams(path)) === "-id";
-  const seen = new Set<string>();
+  const seen = options?.seen ?? new Set<string>();
   const through = options?.through;
   while (path !== null) {
-    if (seen.has(path)) throw new Error("Dispatch repeated an event continuation");
-    seen.add(path);
     if (through === undefined) {
-      const page = await readEventPageAt(get, path, query, options);
+      const page: DispatchEventPage<T> = await readEventPageAt(get, path, query, {
+        ...options,
+        seen,
+      });
       yield page;
       path = page.next;
       continue;
     }
     let reachedBound = false;
-    const page = await readEventPageAt(get, path, query, {
+    const page: DispatchEventPage<T[]> = await readEventPageAt(get, path, query, {
+      seen,
       decode(row, headers) {
         if (!descending && row.id >= through) reachedBound = true;
         if (row.id > through) return [];

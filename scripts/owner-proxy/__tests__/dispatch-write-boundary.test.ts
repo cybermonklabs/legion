@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
+import { dispatchVisibleDestination } from "../../../skills/owner-proxy/scripts/lib/dispatch-visible-write.ts";
 
 const commands = new URL("../../../skills/owner-proxy/scripts/lib/commands.ts", import.meta.url)
   .pathname;
@@ -164,4 +165,28 @@ test("only the exact Markdown round-trip POST runs without a report destination"
     { type: "destination_refused", destination: fileRoundTrip },
     { type: "destination_refused", destination: roundTrip },
   ]);
+});
+
+test("the final methods classify their exact read-only path and visible issue or ask destination", () => {
+  const post = (path: string) =>
+    ["dispatch", "api", "--method", "POST", "--path", path, "--body-file", "-"];
+  expect(dispatchVisibleDestination(post("/api/v2/markdown-round-trips"))).toBeUndefined();
+  expect(dispatchVisibleDestination(post("/api/v2/markdown-round-trips?write=1"))).toBe(
+    "/api/v2/markdown-round-trips"
+  );
+  expect(dispatchVisibleDestination(post("/api/v2/artifacts?issue=PROBE-7"))).toBe(
+    "dispatch://PROBE-7"
+  );
+  expect(dispatchVisibleDestination(post("/api/v2/comments"), '{"issue":"PROBE-7"}')).toBe(
+    "dispatch://PROBE-7"
+  );
+  expect(
+    dispatchVisibleDestination(
+      post("/api/v2/comments"),
+      '{"ask":"843b4aec-2804-42a5-9459-c60603000001"}'
+    )
+  ).toBe("dispatch://ask/843b4aec-2804-42a5-9459-c60603000001");
+  expect(dispatchVisibleDestination(post("/api/v2/comments"), "invalid")).toBe(
+    "/api/v2/comments"
+  );
 });

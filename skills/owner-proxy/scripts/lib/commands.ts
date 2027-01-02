@@ -83,7 +83,7 @@ async function captureProcess(
     );
     checkWakeDeadline();
     if (envoy) return envoy;
-    const destination = dispatchVisibleDestination(cmd);
+    const destination = dispatchVisibleDestination(cmd, options.stdin);
     if (!destination || ledger) return await spawn();
     const result = await withVisibleDispatchWrite(destination, spawn, env);
     checkWakeDeadline();
