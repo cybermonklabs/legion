@@ -63,11 +63,12 @@ test("the section lists each action of the catalogue under its scope, with its k
   }
 });
 
-test("the global actions come first, and each fixed key of an action stands on its own", () => {
+test("the global actions come first, a limit names only its place, and each fixed key of an action stands on its own", () => {
   const { view } = shown();
   try {
     const headings = screen.getAllByRole("heading", { level: 3 });
     expect(headings[0]).toHaveTextContent("Global");
+    expect(within(row("Search")).getByText("Not on the Agents page.")).toBeVisible();
     const option = row("Pick an option");
     expect(within(option).queryAllByText("or")).toHaveLength(0);
     expect(within(option).getByText("0")).toBeVisible();

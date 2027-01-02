@@ -31,7 +31,7 @@ import {
   type PersonKeys,
 } from "../../hooks/keymap-catalogue";
 import { changedActionKeys } from "../../hooks/keymap-keys";
-import { refusalOf } from "../../hooks/keymap-refusal";
+import { noticeLines, refusalOf } from "../../hooks/keymap-refusal";
 import { SCOPE_LABELS, SCOPE_ORDER, SHORTCUTS_SECTION_ID } from "../../hooks/keymap-scopes";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -139,7 +139,7 @@ export function KeyboardShortcutsSection(): ReactNode {
           changed: personKeys[action] !== undefined,
           entry,
           keys,
-          notices: verdict?.kind === "accepted" ? verdict.notices : [],
+          notices: verdict?.kind === "accepted" ? noticeLines(action, verdict.notices) : [],
         };
       }),
     [personKeys]
@@ -346,7 +346,7 @@ export function KeyboardShortcutsSection(): ReactNode {
                       data-keymap-action={action}
                       key={action}
                     >
-                      <div className="min-w-0 flex-1 basis-56 break-words">
+                      <div className="min-w-0 flex-1 basis-full break-words sm:basis-56">
                         <span
                           className={textPrimaryOnCanvas}
                           id={`${SHORTCUTS_SECTION_ID}-${action}`}

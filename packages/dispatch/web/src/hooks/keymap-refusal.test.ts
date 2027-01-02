@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { catalogueEntry, KEYMAP_ACTIONS, NO_PERSON_KEYS } from "./keymap-catalogue";
 import type { CatalogueEntry } from "./keymap-entry";
-import { type RefusalCatalogue, refusalOf } from "./keymap-refusal";
+import { noticeLines, type RefusalCatalogue, refusalOf } from "./keymap-refusal";
 
 const PC = false;
 const MAC = true;
@@ -162,11 +162,11 @@ describe("the pages that draw their keys together", () => {
   test("a page action may take a global action's key, and the section says the global one stops there", () => {
     expect(refusalOf("agents.filter", ["/"], NO_PERSON_KEYS, PAGES)).toEqual({
       kind: "accepted",
-      notices: ["Search does not work on the Agents page."],
+      notices: [{ action: "global.search-only", place: "on the Agents page" }],
     });
     expect(refusalOf("global.search-only", ["Shift+F"], NO_PERSON_KEYS, PAGES)).toEqual({
       kind: "accepted",
-      notices: ["Search does not work on the Agents page."],
+      notices: [{ action: "global.search-only", place: "on the Agents page" }],
     });
   });
 
@@ -204,9 +204,23 @@ describe("the pages that draw their keys together", () => {
     expect(refusalOf("issue.queue", ["Alt+j"], { "tree.next": ["Alt+j"] }, PAGES)).toEqual({
       kind: "accepted",
       notices: [
-        "Open the queue does not work on the Conversation tab's tree when Next turn applies.",
+        { action: "issue.queue", place: "in the Conversation tab's tree", when: "Next turn" },
       ],
     });
+  });
+
+  test("a notice under an action names only the places it stops in, and names another action in full", () => {
+    const notices = [
+      { action: "global.search-only", place: "in a document" },
+      { action: "global.search-only", place: "on the ask card" },
+      { action: "agents.filter", place: "on the Agents page" },
+      { action: "global.search-only", place: "in the Conversation tab's tree", when: "Next turn" },
+    ];
+    expect(noticeLines("global.search-only", notices, PAGES)).toEqual([
+      "Not in a document or on the ask card.",
+      "Filter agents does not work on the Agents page.",
+      "Not in the Conversation tab's tree when Next turn applies.",
+    ]);
   });
 
   test("an action whose keys are all fixed takes no key", () => {

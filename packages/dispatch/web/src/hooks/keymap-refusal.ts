@@ -2,31 +2,37 @@ import { IS_MAC, isStrictPrefix, type KeyCombo, keyTokens, parseChord, sameCombo
 import { KEYMAP_CATALOGUE, LINK_COPY_KEY, LINK_COPY_LABEL } from "./keymap-catalogue";
 import type { CatalogueEntry, KeySurface } from "./keymap-entry";
 
+export interface KeyNotice {
+  readonly action: string;
+  readonly place: string;
+  readonly when?: string;
+}
+
 export type KeyVerdict =
-  | { readonly kind: "accepted"; readonly notices: readonly string[] }
+  | { readonly kind: "accepted"; readonly notices: readonly KeyNotice[] }
   | { readonly kind: "refused"; readonly message: string; readonly other?: string };
 
 export type RefusalCatalogue = Readonly<Record<string, CatalogueEntry>>;
 
 type HeldKeys = Readonly<Partial<Record<string, readonly string[]>>>;
 
-const PAGE_NAMES: Record<KeySurface, string> = {
-  "agent-live": "the agent workspace",
-  agents: "the Agents page",
-  answers: "Answered by you",
-  architecture: "the Architecture page",
-  ask: "the ask card",
-  board: "the Board",
-  details: "the issue page",
-  document: "a document",
-  global: "every page",
-  inbox: "the Inbox",
-  issue: "the issue page",
-  margin: "every page with a margin",
-  "project-list": "a project's lists",
-  "project-page": "a project's pages",
-  threads: "the Threads tab",
-  tree: "the Conversation tab's tree",
+const PAGE_PLACES: Record<KeySurface, string> = {
+  "agent-live": "in the agent workspace",
+  agents: "on the Agents page",
+  answers: "in Answered by you",
+  architecture: "on the Architecture page",
+  ask: "on the ask card",
+  board: "on the Board",
+  details: "on the issue page",
+  document: "in a document",
+  global: "on every page",
+  inbox: "in the Inbox",
+  issue: "on the issue page",
+  margin: "on every page with a margin",
+  "project-list": "in a project's lists",
+  "project-page": "on a project's pages",
+  threads: "on the Threads tab",
+  tree: "in the Conversation tab's tree",
 };
 
 const DRAWN_TOGETHER: readonly (readonly [KeySurface, KeySurface])[] = [
@@ -294,7 +300,8 @@ export function refusalOf(
   const taken = ownKeysRefusal(entry, keys, isMac);
   if (!Array.isArray(taken)) return taken;
 
-  const notices = new Set<string>();
+  const notices = new Map<string, KeyNotice>();
+  const notice = (found: KeyNotice) => notices.set(JSON.stringify(found), found);
   for (const [other, otherEntry] of Object.entries(catalogue)) {
     if (other === action) continue;
     const otherKeys = [...(personKeys[other] ?? otherEntry.keys), ...(otherEntry.fixedKeys ?? [])];
@@ -318,14 +325,14 @@ export function refusalOf(
         if (drawnTogether(entry.surface, otherEntry.surface)) {
           return refused(`${keyText(key)} is already the key of ${otherEntry.label}.`, other);
         }
-        const [upper, lower] = ABOVE_WHILE_FOCUSED[entry.surface]?.includes(otherEntry.surface)
-          ? [entry, otherEntry]
-          : [otherEntry, entry];
+        const [upper, lower, lowerAction] = ABOVE_WHILE_FOCUSED[entry.surface]?.includes(
+          otherEntry.surface
+        )
+          ? [entry, otherEntry, other]
+          : [otherEntry, entry, action];
         if (ABOVE_WHILE_FOCUSED[upper.surface]?.includes(lower.surface) === true) {
           if (!startsWithLetter(chord)) {
-            notices.add(
-              `${lower.label} does not work on ${PAGE_NAMES[upper.surface]} when ${upper.label} applies.`
-            );
+            notice({ action: lowerAction, place: PAGE_PLACES[upper.surface], when: upper.label });
           }
           continue;
         }
@@ -339,13 +346,41 @@ export function refusalOf(
         if (shell === (otherEntry.scope === "global")) {
           return refused(`${keyText(key)} is already the key of ${otherEntry.label}.`, other);
         }
-        notices.add(
+        notice(
           shell
-            ? `${entry.label} does not work on ${PAGE_NAMES[otherEntry.surface]}.`
-            : `${otherEntry.label} does not work on ${PAGE_NAMES[entry.surface]}.`
+            ? { action, place: PAGE_PLACES[otherEntry.surface] }
+            : { action: other, place: PAGE_PLACES[entry.surface] }
         );
       }
     }
   }
-  return { kind: "accepted", notices: [...notices] };
+  return { kind: "accepted", notices: [...notices.values()] };
+}
+
+export function noticeLines(
+  action: string,
+  notices: readonly KeyNotice[],
+  catalogue: RefusalCatalogue = KEYMAP_CATALOGUE
+): string[] {
+  const own = notices.filter((found) => found.action === action && found.when === undefined);
+  const lines =
+    own.length === 0
+      ? []
+      : [
+          `Not ${listed(
+            own.map(({ place }) => place),
+            "or"
+          )}.`,
+        ];
+  for (const found of notices) {
+    if (own.includes(found)) continue;
+    const subject =
+      found.action === action
+        ? "Not"
+        : `${catalogue[found.action]?.label ?? found.action} does not work`;
+    lines.push(
+      `${subject} ${found.place}${found.when === undefined ? "" : ` when ${found.when} applies`}.`
+    );
+  }
+  return lines;
 }
