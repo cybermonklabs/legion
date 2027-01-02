@@ -807,6 +807,9 @@ func taskWorkerName(agent, source, task string, outside bool, podSlot claim.Agen
 }
 
 func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) (err error) {
+	if err := attempt.Definition.RoleReadError; err != nil && taskLaunchDefinition(snapshot, attempt).RolePrompt == nil {
+		return err
+	}
 	sup := w.outbox.supervisor
 	tmuxRuntime, _ := sup.deps.Runtime.(*tmux.Runtime)
 	if tmuxRuntime != nil && attempt.Definition.Workspace != nil && *attempt.Definition.Workspace == "pod" {
@@ -1277,8 +1280,8 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 	if worker.Role != role {
 		return fmt.Sprintf("the task runs as role %s and the previous session ran as %s", role, worker.Role), "", nil
 	}
-	if recorded := worker.SessionRun.RoleType; ok && !claim.IsBuiltin(role) && len(launch.Definition.Attests) == 0 &&
-		launch.Definition.RolePrompt != nil && recorded != "" && recorded != string(resolved.def.Type) {
+	if recorded := worker.SessionRun.RoleType; ok && len(launch.Definition.Attests) == 0 &&
+		launch.usesPlanRole(role) && recorded != "" && recorded != string(resolved.def.Type) {
 		return fmt.Sprintf("the task requires role type %q and the previous session recorded %q", resolved.def.Type, recorded), "", nil
 	}
 	if ok {

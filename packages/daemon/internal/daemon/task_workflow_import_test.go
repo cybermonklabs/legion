@@ -125,17 +125,18 @@ func TestTaskLaunchKeepsTheAttemptsRoleAcrossPlanEdits(t *testing.T) {
 func TestCommittedTaskImportRestoresOnlyItsRecordedRole(t *testing.T) {
 	t.Parallel()
 	const (
-		issue     = "LEGION-209"
-		id        = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab"
-		planID    = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fcb"
-		art       = "dc71e194-aeb3-45ee-991c-29a9859e8cc2"
-		attemptID = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fcc"
-		team      = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fcd"
-		prompt    = "Measure the original build."
-		earlier   = "Measure the pre-edit build."
-		firstEdit = "Measure the first edit's build."
-		lastEdit  = "Measure the second edit's build."
-		nextID    = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fce"
+		issue      = "LEGION-209"
+		id         = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab"
+		planID     = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fcb"
+		art        = "dc71e194-aeb3-45ee-991c-29a9859e8cc2"
+		attemptID  = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fcc"
+		team       = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fcd"
+		prompt     = "Measure the original build."
+		earlier    = "Measure the pre-edit build."
+		firstEdit  = "Measure the first edit's build."
+		lastEdit   = "Measure the second edit's build."
+		nextID     = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fce"
+		observerID = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fcf"
 	)
 	pool := isolatedOutboxPool(t)
 	ctx := t.Context()
@@ -175,9 +176,12 @@ func TestCommittedTaskImportRestoresOnlyItsRecordedRole(t *testing.T) {
 			jsonb_build_object('import_id', $2::text, 'plan', jsonb_build_object(
 				'id', $3::text, 'generation', 2, 'source', 'owner', 'artifact_id', $4::text, 'version', 3,
 				'tasks', '[{"id":"check","role":"prober","type":"testing","needs":[]}]'::jsonb),
-				'attempts', jsonb_build_array(jsonb_build_object('id', $5::text, 'team_run', $6::text,
-					'task', 'check', 'current', true, 'plan_version', 2, 'role', 'prober', 'type', 'testing'))),
-			jsonb_build_object('import_id', $2::text, 'plan_id', $3::text), now())`, issue, id, planID, art, attemptID, team)
+				'attempts', jsonb_build_array(
+					jsonb_build_object('id', $5::text, 'team_run', $6::text,
+						'task', 'check', 'current', true, 'plan_version', 2, 'role', 'prober', 'type', 'testing'),
+					jsonb_build_object('id', $7::text, 'team_run', $6::text,
+						'task', 'observe', 'current', true, 'plan_version', 2, 'role', 'observer', 'type', 'testing'))),
+			jsonb_build_object('import_id', $2::text, 'plan_id', $3::text), now())`, issue, id, planID, art, attemptID, team, observerID)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -266,6 +270,13 @@ func TestCommittedTaskImportRestoresOnlyItsRecordedRole(t *testing.T) {
 				ID: tc.attempt, PlanID: selectedPlan, PlanVersion: tc.attemptVersion, Task: task.ID, TeamProject: "LEGION",
 				TeamIssue: tc.issue, TeamRun: team, Current: !tc.ended, Definition: task,
 			}}}
+			if tc.readFails {
+				snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{
+					ID: observerID, PlanID: selectedPlan, PlanVersion: tc.attemptVersion, Task: "observe",
+					TeamProject: "LEGION", TeamRun: team, Current: true,
+					Definition: dispatch.WorkflowTask{ID: "observe", Role: "observer", Type: "testing"},
+				})
+			}
 			attempt := &snapshot.Attempts[0]
 			attempt.Definition.Model = tc.recordedModel
 			attempt.Definition.Role = cmp.Or(tc.role, task.Role)
@@ -292,8 +303,12 @@ func TestCommittedTaskImportRestoresOnlyItsRecordedRole(t *testing.T) {
 				snapshot, attempt = got, &got.Attempts[0]
 				launch, err := w.selectedTaskLaunchSpec(ctx, snapshot, *attempt, issue, report.Placement{})
 				if tc.readFails {
-					if err == nil || !strings.Contains(err.Error(), "read version 2 of plan document "+art) {
-						t.Fatalf("the launch after an unreadable plan document returned %v; want the read failure", err)
+					if err == nil || !strings.Contains(err.Error(), "read version 2 of plan document "+art+" for the imported role prober") {
+						t.Fatalf("the prober launch after an unreadable plan document returned %v; want the read failure for prober", err)
+					}
+					_, observerErr := w.selectedTaskLaunchSpec(ctx, snapshot, snapshot.Attempts[1], issue, report.Placement{})
+					if observerErr == nil || !strings.Contains(observerErr.Error(), "read version 2 of plan document "+art+" for the imported role observer") {
+						t.Fatalf("the observer launch after an unreadable plan document returned %v; want the read failure for observer", observerErr)
 					}
 				} else if err != nil {
 					t.Fatal(err)
