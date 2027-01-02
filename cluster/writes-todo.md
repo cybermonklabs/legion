@@ -6,3 +6,10 @@
   - It moves routing.Recover to recover_testhooks.go (`//go:build testhooks`). Our outages call it: unless another operation with a Recovery landed first, rename that file to recover.go and take the line out of it and of its tests. That exact name.
   - After joining it: run //packages/envoy/checks/dead-code:deadcode_test on the cluster, for #22664 too if it is still open.
   - A function that stands before its first caller goes into <name>_testhooks.go with that first line, and its tests too.
+
+# project-callers: the rule for an issue in `unread`
+- Architect, 2 January: an issue in `unread` keeps the place that the daemon gives it today without an order from Dispatch, and never drops out of admission.
+- `lineOf` (packages/daemon/internal/dispatch/project_work.go) already answers the whole line as unread when one issue of it stands in `ranks.unread`, as `POST delivery-rank` does today. So the line keeps its stored order. Still to write: a test of the daemon in which an issue of the line stands in `unread` after the 64 reads and is still admitted.
+
+# The kit's `Programs`
+- Join #22696's final head alone, never bdf04354942a (#22493) or 52c0db549213. Then `python3 -I programs.py <clone>` edits dispatchops. Check that the head holds a81f3478b34d.
