@@ -145,34 +145,35 @@ func TestEachMessageKeepsItsWriterOverARestart(t *testing.T) {
 					return agentruntest.Outcome{}
 				}
 				var want []string
-				went := func(delivery, text, writer string) {
-					at := time.Now().UnixMilli()
+				saved := func(delivery, text, writer string, at time.Time) {
 					if tc.lost {
-						delivery, writer, at = "", "", 0
+						delivery, writer = "", ""
 					}
-					want = append(want, message(delivery, text, writer, at))
+					want = append(want, message(delivery, text, writer, at.UnixMilli()))
 				}
 				a, b, many := r.viewAs(ana, "write"), r.viewAs(ben, "write"), r.view("write")
 				began := a.prompt("m-1", "Do it.")
-				went("m-1", "Do it.", ana)
+				saved("m-1", "Do it.", ana, time.Now())
+				bothRead := time.Now().Add(2*time.Second + time.Minute)
 				pass(time.Second)
 				b.steer("m-2", "Use main.", legionacp.OutcomeInjected)
 				if tc.together {
-					want = append(want, message("", "Use main.\n", "", 0), message("", "By nobody.\n", "", 0))
+					saved("", "Use main.\n", "", bothRead)
+					saved("", "By nobody.\n", "", bothRead)
 				} else {
-					went("m-2", "Use main.", ben)
+					saved("m-2", "Use main.", ben, bothRead)
 				}
 				pass(time.Second)
 				a.steer("m-3", "Use Go.", legionacp.OutcomeInjected)
-				went("m-3", "Use Go.", ana)
+				saved("m-3", "Use Go.", ana, bothRead)
 				pass(2 * time.Minute)
 				a.ended(began, `{"stopReason":"end_turn"}`)
 				many.asked++
 				many.send(map[string]any{"id": many.asked, "method": acp.AgentMethodSessionPrompt, "params": written(many, "m-4", "Use main.", map[string]any{legionacp.KeyActingFor: other})})
-				went("m-4", "Use main.", other)
+				saved("m-4", "Use main.", other, time.Now())
 				pass(time.Second)
 				r.turn("m-5", "From before.").next()
-				went("m-5", "From before.", "")
+				saved("m-5", "From before.", "", time.Now())
 				pass(tc.later)
 				if tc.lost {
 					if err := os.Remove(filepath.Join(r.dir, "writers.jsonl")); err != nil {
