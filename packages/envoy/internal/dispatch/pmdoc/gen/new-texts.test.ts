@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { formDocument, markdownForms } from "../../../../../proof-editor/scripts/markdown-forms.ts";
+import type { DocumentNode } from "./judge.ts";
 import { newTexts, seedOf } from "./new-texts.ts";
 
 const corpus = [
@@ -21,7 +23,7 @@ describe("the new texts", () => {
 
   test("have an id each, and hold changed texts of the corpus", () => {
     expect(new Set(drawn.map(({ id }) => id)).size).toBe(400);
-    expect(drawn.filter(({ id }) => id.startsWith("corpus:"))).toHaveLength(134);
+    expect(drawn.filter(({ id }) => id.startsWith("corpus:"))).toHaveLength(100);
   });
 
   test("have mixed texts of many lengths in one run", () => {
@@ -31,9 +33,29 @@ describe("the new texts", () => {
     expect(new Set(lengths).size).toBeGreaterThan(10);
   });
 
+  test("hold each form of a known cause, and documents that no text gives", () => {
+    for (const form of Object.keys(markdownForms)) {
+      expect(drawn.some(({ id }) => id.startsWith(`form, ${form}:`))).toBe(true);
+    }
+    expect(drawn.filter(({ doc }) => doc)).toHaveLength(50);
+  });
+
+  test("put a form into two containers, one in the other", () => {
+    const nested = /^(?:> |- |1\. |\[\^z\]: |:{3,}callout\{\}\n){2}/;
+    const texts = Array.from({ length: 50 }, (_, seed) => formDocument("bold on a space", seed));
+    expect(texts.some((md) => nested.test(md))).toBe(true);
+  });
+
+  test("hold lists as a person types them, where the items alone are spaced", () => {
+    const spaced = ({ type, attrs, content = [] }: DocumentNode): boolean =>
+      (/_list$/.test(type) && attrs?.spread === false && content[0].attrs?.spread === true) ||
+      content.some(spaced);
+    expect(drawn.some(({ doc }) => doc && spaced(doc))).toBe(true);
+  });
+
   test("put blanks that the two sides count otherwise into small constructs", () => {
     const constructs = drawn.filter(({ id }) => id.startsWith("construct:"));
-    expect(constructs).toHaveLength(66);
+    expect(constructs).toHaveLength(50);
     for (const blank of ["\v", "\f", "\u00a0"]) {
       expect(constructs.some(({ md }) => md.includes(blank))).toBe(true);
     }

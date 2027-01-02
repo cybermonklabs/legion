@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type DocumentNode, judge, type Side, summarize, verdicts } from "./judge.ts";
+import { type DocumentNode, judge, type Side, summarize, verdicts, type Written } from "./judge.ts";
 
 const text = (words: string, ...marks: string[]): DocumentNode => ({
   type: "text",
@@ -39,8 +39,29 @@ const callout = (blockId: string): DocumentNode => ({
   content: [paragraph(text("a"))],
 });
 
+const lineBreak: DocumentNode = { type: "hardbreak", attrs: { isInline: false } };
+const heading = (...content: DocumentNode[]): DocumentNode => ({
+  type: "heading",
+  attrs: { id: "", level: 1 },
+  content,
+});
+const item = (checked: boolean | null, spread: boolean, ...content: DocumentNode[]) =>
+  doc({
+    type: "bullet_list",
+    attrs: { spread },
+    content: [{ type: "list_item", attrs: { checked, spread }, content }],
+  });
+
 const read = doc(paragraph(text("a")));
 const other = doc(paragraph(text("b")));
+
+const wrote = (tree: DocumentNode, changed: Partial<Written> = {}): Written => ({
+  text: "a\n",
+  refusal: "",
+  stored: tree,
+  editor: { pm: tree },
+  ...changed,
+});
 
 function side(tree: DocumentNode = read, changed: Partial<Side> = {}): Side {
   return {
@@ -58,6 +79,7 @@ function side(tree: DocumentNode = read, changed: Partial<Side> = {}): Side {
     textRefusal: "",
     textStored: tree,
     textEditor: { pm: tree },
+    written: wrote(tree),
     display: tree,
     version: tree,
     panics: [],
@@ -75,6 +97,131 @@ const refused: Partial<Side> = {
   textStored: null,
   textEditor: null,
 };
+
+const bothWrite = (from: DocumentNode, back: DocumentNode): Side =>
+  side(from, { textStored: back, textEditor: { pm: back }, written: wrote(back) });
+
+const ofPage = (sent: DocumentNode, server: DocumentNode, editor: DocumentNode): Side =>
+  side(sent, {
+    md: "",
+    doc: sent,
+    shown: null,
+    parsed: null,
+    display: null,
+    version: null,
+    textStored: server,
+    textEditor: { pm: server },
+    written: wrote(editor),
+  });
+
+const twoCodes = (one: string, two: string): DocumentNode =>
+  doc(paragraph(text(one, "inlineCode"), text("-"), text(two, "inlineCode")));
+
+const emptyItem = (checked: boolean | null) => item(checked, false, paragraph());
+
+const bold = doc(paragraph(text("a", "strong"), text(" b")));
+const plain = doc(paragraph(text("a b")));
+const between = doc(paragraph(text("a")), paragraph(), paragraph(text("b")));
+const beside = doc(paragraph(text("a")), paragraph(text("b")));
+const both = ["server's text", "editor's text"];
+
+const losses: { loss: string; from: DocumentNode; back: DocumentNode; kinds: string[] }[] = [
+  { loss: "an empty paragraph between two others", from: between, back: beside, kinds: [] },
+  {
+    loss: "one of two empty paragraphs that stand together",
+    from: doc(paragraph(text("a")), paragraph(), paragraph()),
+    back: doc(paragraph(text("a")), paragraph()),
+    kinds: [],
+  },
+  {
+    loss: "the line breaks at the end of a paragraph and of a heading",
+    from: doc(heading(text("a"), lineBreak), paragraph(text("b"), lineBreak, lineBreak)),
+    back: doc(heading(text("a")), paragraph(text("b"))),
+    kinds: [],
+  },
+  {
+    loss: "one of the line breaks at the end of a paragraph",
+    from: doc(paragraph(text("a"), lineBreak, lineBreak)),
+    back: doc(paragraph(text("a"), lineBreak)),
+    kinds: [],
+  },
+  {
+    loss: "a paragraph of line breaks between two lists",
+    from: doc(list(false), paragraph(lineBreak), list(false, "b")),
+    back: doc(list(false), list(false, "b")),
+    kinds: [],
+  },
+  {
+    loss: "the empty first paragraph of an item, and with it the item's spacing",
+    from: item(null, true, paragraph(), paragraph(text("b"))),
+    back: item(null, false, paragraph(text("b"))),
+    kinds: [],
+  },
+  {
+    loss: "the empty second paragraph of an item with a checkbox",
+    from: item(true, true, paragraph(), paragraph(), paragraph(text("b"))),
+    back: item(true, true, paragraph(), paragraph(text("b"))),
+    kinds: [],
+  },
+  {
+    loss: "the spacing of a list",
+    from: doc(list(true)),
+    back: doc(list(false)),
+    kinds: [],
+  },
+  {
+    loss: "the empty first paragraph of an item with a checkbox",
+    from: item(false, true, paragraph(), paragraph(text("b"))),
+    back: item(false, true, paragraph(text("b"))),
+    kinds: both,
+  },
+  {
+    loss: "the end of a list before an empty paragraph, so that two lists become one",
+    from: doc(list(false), paragraph(), list(false, "b")),
+    back: doc({
+      ...list(false),
+      content: [...(list(false).content ?? []), ...(list(false, "b").content ?? [])],
+    }),
+    kinds: both,
+  },
+  {
+    loss: "a paragraph that holds a picture alone",
+    from: doc(paragraph(text("a")), paragraph(picture(null))),
+    back: read,
+    kinds: both,
+  },
+  {
+    loss: "an empty heading",
+    from: doc(paragraph(text("a")), heading()),
+    back: read,
+    kinds: both,
+  },
+  {
+    loss: "an empty paragraph that stands alone in its quote",
+    from: doc({ type: "blockquote", content: [paragraph()] }),
+    back: doc({ type: "blockquote", content: [] }),
+    kinds: both,
+  },
+  {
+    loss: "a line break between two words",
+    from: doc(paragraph(text("a"), lineBreak, text("b"))),
+    back: doc(paragraph(text("a"), text("b"))),
+    kinds: both,
+  },
+  {
+    loss: "a word beside an empty paragraph",
+    from: between,
+    back: read,
+    kinds: both,
+  },
+  { loss: "nothing, and a paragraph comes in", from: beside, back: between, kinds: both },
+  {
+    loss: "nothing, and a line break comes in",
+    from: read,
+    back: doc(paragraph(text("a"), lineBreak)),
+    kinds: both,
+  },
+];
 
 const faults: { fault: string; of: Side; kinds: string[] }[] = [
   { fault: "none", of: side(), kinds: [] },
@@ -112,7 +259,177 @@ const faults: { fault: string; of: Side; kinds: string[] }[] = [
   {
     fault: "a text of the server's with another spacing of a list",
     of: side(doc(list(true)), { textStored: doc(list(false)) }),
-    kinds: ["spacing"],
+    kinds: ["server's spacing"],
+  },
+  {
+    fault: "an empty paragraph that the server alone loses",
+    of: side(between, { textStored: beside, textEditor: { pm: beside } }),
+    kinds: ["server's text"],
+  },
+  {
+    fault: "an empty paragraph that the editor alone loses",
+    of: side(between, { written: wrote(beside) }),
+    kinds: ["editor's text"],
+  },
+  {
+    fault: "an empty paragraph that both lose where the editor loses a word too",
+    of: side(between, { textStored: beside, textEditor: { pm: beside }, written: wrote(read) }),
+    kinds: ["editor's text"],
+  },
+  {
+    fault: "an empty paragraph that the server loses where the editor writes no text",
+    of: side(between, {
+      textStored: beside,
+      textEditor: { pm: beside },
+      written: { text: null, refusal: "no", stored: null, editor: null },
+    }),
+    kinds: ["no text from the editor"],
+  },
+  {
+    fault: "two empty paragraphs of which each writer loses another number",
+    of: side(doc(paragraph(text("a")), paragraph(), paragraph()), {
+      textStored: read,
+      textEditor: { pm: read },
+      written: wrote(doc(paragraph(text("a")), paragraph())),
+    }),
+    kinds: both,
+  },
+  {
+    fault: "an empty paragraph of the server's text that the editor alone does not read back",
+    of: side(between, { textEditor: { pm: beside } }),
+    kinds: ["server's text"],
+  },
+  {
+    fault: "a text of the editor's that the server reads as another document",
+    of: side(read, { written: wrote(read, { stored: other }) }),
+    kinds: ["editor's text"],
+  },
+  {
+    fault: "a text of the editor's that the editor reads as another document",
+    of: side(read, { written: wrote(read, { editor: { pm: other } }) }),
+    kinds: ["editor's text"],
+  },
+  {
+    fault: "a text of the editor's that the server refuses",
+    of: side(read, { written: wrote(read, { refusal: "no", stored: null }) }),
+    kinds: ["refused for the editor's text"],
+  },
+  {
+    fault: "a document that the editor cannot write",
+    of: side(read, {
+      written: wrote(read, {
+        text: null,
+        refusal: "no",
+        stored: null,
+        editor: null,
+      }),
+    }),
+    kinds: ["no text from the editor"],
+  },
+  {
+    fault: "no answer on the text of the editor",
+    of: side(read, { written: wrote(read, { stored: null, editor: null }) }),
+    kinds: [
+      "no answer on the editor's text",
+      "no answer from the editor on its own text",
+      "refused for the editor's text",
+    ],
+  },
+  {
+    fault: "a document of the page alone, of which the editor loses a word",
+    of: ofPage(other, other, read),
+    kinds: ["editor's text"],
+  },
+  {
+    fault: "a document of the page alone, of which the server loses a word",
+    of: ofPage(other, read, other),
+    kinds: ["server's text"],
+  },
+  {
+    fault: "a document of the page alone, of which both lose the same word",
+    of: ofPage(other, read, read),
+    kinds: both,
+  },
+  {
+    fault: "two lists of a document of the page alone, which both write as one",
+    of: ofPage(
+      doc(list(false), paragraph(), list(false, "b")),
+      doc(list(false, "a"), paragraph(text("b"))),
+      doc(list(false, "a"), paragraph(text("b")))
+    ),
+    kinds: both,
+  },
+  {
+    fault: "none where both write a document of the page alone with its space outside the mark",
+    of: ofPage(
+      doc(paragraph(text("a ", "strong"), text("b"))),
+      doc(paragraph(text("a", "strong"), text(" b"))),
+      doc(paragraph(text("a", "strong"), text(" b")))
+    ),
+    kinds: [],
+  },
+  {
+    fault: "none where both write a reference to a footnote that the page's document lacks",
+    of: ofPage(
+      doc(paragraph({ type: "footnote_reference", attrs: { label: "1" } })),
+      doc(paragraph(text("[^1]"))),
+      doc(paragraph(text("[^1]")))
+    ),
+    kinds: [],
+  },
+  {
+    fault: "an empty paragraph of a document of the page alone, which the server alone loses",
+    of: ofPage(between, beside, between),
+    kinds: ["server's text"],
+  },
+  {
+    fault: "none where both leave out an empty paragraph of a document of the page alone",
+    of: ofPage(between, beside, beside),
+    kinds: [],
+  },
+  {
+    fault: "the checkbox of an empty item of a document of the page alone, which both lose",
+    of: ofPage(emptyItem(true), emptyItem(null), emptyItem(null)),
+    kinds: both,
+  },
+  {
+    fault: "a mark that the editor alone loses, where the server writes no comment",
+    of: ofPage(
+      doc(paragraph(text("a b", "proofComment"), text("c ", "strong"), text("d"))),
+      doc(paragraph(text("a b"), text("c", "strong"), text(" d"))),
+      doc(paragraph(text("a b", "proofComment"), text("c d")))
+    ),
+    kinds: ["editor's text"],
+  },
+  {
+    fault: "an id of a page's document that the editor's text brings back as another",
+    of: side(doc(callout("c1")), {
+      md: "",
+      doc: doc(callout("c1")),
+      written: wrote(doc(callout("b-000001"))),
+    }),
+    kinds: ["editor's text"],
+  },
+  {
+    fault: "a reading that the server's schema refuses, which the editor alone writes wrong",
+    of: side(read, {
+      editorRefused: true,
+      stored: other,
+      textStored: other,
+      textEditor: { pm: other },
+      written: wrote(other),
+    }),
+    kinds: ["reading", "editor's text", "server's schema"],
+  },
+  {
+    fault: "a text that the page's own editor writes otherwise than the headless one",
+    of: side(read, { written: wrote(read, { page: "b\n" }) }),
+    kinds: ["page's own text"],
+  },
+  {
+    fault: "a text of the editor's with another spacing of a list",
+    of: side(doc(list(true)), { written: wrote(doc(list(false))) }),
+    kinds: ["editor's spacing"],
   },
   {
     fault: "a text that the server refuses for its own text of it",
@@ -277,6 +594,10 @@ describe("the faults of one side", () => {
   test.each(faults)("$fault", ({ of, kinds }) => {
     expect(judge(of)).toEqual(kinds);
   });
+
+  test.each(losses)("both writers lose $loss", ({ from, back, kinds }) => {
+    expect(judge(bothWrite(from, back))).toEqual(kinds);
+  });
 });
 
 const rowOf = (...cells: DocumentNode[]) =>
@@ -326,6 +647,7 @@ const allowed: { difference: string; of: Side }[] = [
     of: side(doc(paragraph(text("a"), text("b", "proofComment"), text("c"))), {
       textStored: doc(paragraph(text("abc"))),
       textEditor: { pm: doc(paragraph(text("abc"))) },
+      written: wrote(doc(paragraph(text("abc")))),
     }),
   },
 ];
@@ -519,13 +841,13 @@ const against: { change: string; base: Side; head: Side; found: string[] }[] = [
     change: "the base loses a list's words and the head its spacing alone",
     base: side(doc(list(true)), { textStored: doc(list(true, "b")) }),
     head: side(doc(list(true)), { textStored: doc(list(false)) }),
-    found: ["HELD spacing, which was: server's text"],
+    found: ["HELD server's spacing, which was: server's text"],
   },
   {
     change: "the head reads a text that the base misread, and its writers lose a part of it",
     base: side(other, { stored: read }),
-    head: side(read, { textStored: other }),
-    found: ["HELD server's text, which was: reading"],
+    head: side(read, { textStored: other, written: wrote(read, { stored: other }) }),
+    found: ["HELD server's text, which was: reading", "HELD editor's text, which was: reading"],
   },
   {
     change: "the head reads a text otherwise than the base, which read it right, and loses it",
@@ -540,10 +862,88 @@ const against: { change: string; base: Side; head: Side; found: string[] }[] = [
     found: ["NEW reading"],
   },
   {
+    change: "an editor's text that the base refuses and the head reads otherwise",
+    base: side(read, { written: wrote(read, { refusal: "no", stored: null }) }),
+    head: side(read, { written: wrote(read, { stored: other }) }),
+    found: ["HELD editor's text, which was: refused for the editor's text"],
+  },
+  {
+    change: "an editor's text that the base reads right and the head refuses",
+    base: side(),
+    head: side(read, { written: wrote(read, { refusal: "no", stored: null }) }),
+    found: ["NEW refused for the editor's text"],
+  },
+  {
     change: "the editor alone changed: each side is judged with its own editor",
     base: side(),
     head: side(read, { editor: { pm: other } }),
-    found: ["NEW Parse's reading", "NEW reading", "NEW version", "NEW server's text"],
+    found: [
+      "NEW Parse's reading",
+      "NEW reading",
+      "NEW version",
+      "NEW server's text",
+      "NEW editor's text",
+    ],
+  },
+  {
+    change: "none, in a document of the page alone, which has no text for Parse",
+    base: side(read, { doc: read, parsed: null, editor: null }),
+    head: side(read, { doc: read, parsed: null, shown: null, display: null, version: null }),
+    found: [],
+  },
+  {
+    change:
+      "the server keeps a line break of a page's document that both lost, the editor does not",
+    base: ofPage(twoCodes("a\nb", "c\nd"), twoCodes("a b", "c d"), twoCodes("a b", "c d")),
+    head: ofPage(twoCodes("a\nb", "c\nd"), twoCodes("a b", "c\nd"), twoCodes("a b", "c d")),
+    found: ["HELD editor's text"],
+  },
+  {
+    change:
+      "the editor keeps a line break of a page's document that both lost, the server does not",
+    base: ofPage(twoCodes("a\nb", "c\nd"), twoCodes("a b", "c d"), twoCodes("a b", "c d")),
+    head: ofPage(twoCodes("a\nb", "c\nd"), twoCodes("a b", "c d"), twoCodes("a b", "c\nd")),
+    found: ["HELD server's text"],
+  },
+  {
+    change: "the server loses a mark of a page's document, of which both lost a line break alone",
+    base: ofPage(twoCodes("a\nb", "c"), twoCodes("a b", "c"), twoCodes("a b", "c")),
+    head: ofPage(
+      twoCodes("a\nb", "c"),
+      doc(paragraph(text("a b", "inlineCode"), text("-"), text("c"))),
+      twoCodes("a b", "c")
+    ),
+    found: ["NEW server's text"],
+  },
+  {
+    change: "both writers lose a mark of a page's document, which both kept",
+    base: ofPage(bold, bold, bold),
+    head: ofPage(bold, plain, plain),
+    found: ["NEW server's text", "NEW editor's text"],
+  },
+  {
+    change: "the server loses a mark of a page's document, which the editor lost before",
+    base: ofPage(bold, bold, plain),
+    head: ofPage(bold, plain, plain),
+    found: ["NEW server's text", "HELD editor's text"],
+  },
+  {
+    change: "none in a page's document of which both writers lose a mark",
+    base: ofPage(bold, plain, plain),
+    head: ofPage(bold, plain, plain),
+    found: [],
+  },
+  {
+    change: "both writers keep one of two line breaks of a page's document that both lost",
+    base: ofPage(twoCodes("a\nb", "c\nd"), twoCodes("a b", "c d"), twoCodes("a b", "c d")),
+    head: ofPage(twoCodes("a\nb", "c\nd"), twoCodes("a b", "c\nd"), twoCodes("a b", "c\nd")),
+    found: [],
+  },
+  {
+    change: "both writers stop keeping an empty paragraph of a page's document",
+    base: ofPage(between, between, between),
+    head: ofPage(between, beside, beside),
+    found: [],
   },
   {
     change: "the head repairs the fault",
@@ -595,6 +995,13 @@ describe("the summary", () => {
     expect(lines).toContain('NEW reading: 2 texts, the shortest "b\\n" (short)');
   });
 
+  test("prints why the editor did not read the shortest text", () => {
+    const head = side(read, { editor: { err: "Error: no such state" } });
+    const { lines } = summarize([{ head, base: side() }], { failOnFound: false });
+    const at = lines.findIndex((line) => line.startsWith("NEW no reading from the editor: 1 text"));
+    expect(lines[at + 1]).toBe("  because: Error: no such state");
+  });
+
   test("passes a fault that the base has too, and prints it as held", () => {
     const { lines, failed } = summarize([{ head: short, base: short }], { failOnFound: false });
     expect(failed).toBe(false);
@@ -618,8 +1025,14 @@ describe("the summary", () => {
       failOnFound: false,
     });
     expect(failed).toBe(false);
-    expect(lines).toContain("REPORTED the server writes otherwise than the base: 1 text");
-    expect(lines).toContain("REPORTED the server no longer writes the text as it was sent: 1 text");
+    const shortest = 'the shortest "a\\n" (one)';
+    expect(lines).toContain(
+      `REPORTED the server writes otherwise than the base: 1 text, ${shortest}`
+    );
+    expect(lines).toContain(
+      `REPORTED the server no longer writes the text as it was sent: 1 text, ${shortest}`
+    );
+    expect(lines).toContain("REPORTED the server reads otherwise than the base: 0 texts");
   });
 
   test("fails where it judged no text, and where one reader gives a document for none", () => {
@@ -651,13 +1064,16 @@ describe("the files of a run", () => {
     "head/shown.jsonl": ["a", "b"].map((id) => ({ id, md_readonly: { pm: read } })),
     "head/back.jsonl": ["a", "b"].map((id) => ({ id, render: { pm: read } })),
     "head/server.jsonl": ["a", "b"].map(answer),
+    "head/written.jsonl": ["a", "b"].map((id) => ({ id, text: "a\n" })),
+    "head/written/server.jsonl": [],
+    "head/written/editor.jsonl": [],
     "base/server.jsonl": ["a", "b"].map(answer),
   });
 
   function run(changed: Record<string, Row[]> = {}, ...args: string[]) {
     const at = mkdtempSync(join(tmpdir(), "judge-"));
     try {
-      for (const side of ["head", "base"]) mkdirSync(join(at, side));
+      for (const side of ["head/written", "base"]) mkdirSync(join(at, side), { recursive: true });
       for (const [path, rows] of Object.entries({ ...files(), ...changed })) {
         writeFileSync(join(at, path), rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
       }
@@ -727,6 +1143,24 @@ describe("the files of a run", () => {
       says: "FOUND no answer from the editor on the server's text: 2 texts",
     },
     {
+      answer: "the server's answer on the editor's text",
+      changed: {
+        "head/written.jsonl": ["a\n", "*b*\n"].map((text, n) => ({ id: "ab"[n], text })),
+        "head/written/server.jsonl": [{ id: "b", render: null }],
+        "head/written/editor.jsonl": [{ id: "b", md: { pm: read } }],
+      },
+      says: "FOUND no answer on the editor's text: 1 text",
+    },
+    {
+      answer: "the editor's answer on its own text",
+      changed: {
+        "head/written.jsonl": ["a\n", "*b*\n"].map((text, n) => ({ id: "ab"[n], text })),
+        "head/written/server.jsonl": [answer("b")],
+        "head/written/editor.jsonl": [{ id: "b", md: null }],
+      },
+      says: "FOUND no answer from the editor on its own text: 1 text",
+    },
+    {
       answer: "each stored text",
       changed: {
         "head/server.jsonl": ["a", "b"].map((id) => ({
@@ -762,7 +1196,16 @@ describe("the command line", () => {
   const wrong = { pm: other };
 
   function run(
-    texts: Record<string, { id?: string; head: { pm: DocumentNode }; base?: { pm: DocumentNode } }>,
+    texts: Record<
+      string,
+      {
+        id?: string;
+        doc?: DocumentNode;
+        head: { pm: DocumentNode };
+        base?: { pm: DocumentNode };
+        wrote?: string;
+      }
+    >,
     ...args: string[]
   ) {
     const at = mkdtempSync(join(tmpdir(), "judge-"));
@@ -779,11 +1222,19 @@ describe("the command line", () => {
       write(`${path}/editor.jsonl`, ids, (id) => ({ md: reading(id) }));
       write(`${path}/shown.jsonl`, ids, (id) => ({ md_readonly: reading(id) }));
       write(`${path}/back.jsonl`, ids, () => ({ render: right }));
+      write(`${path}/written.jsonl`, ids, (key) => ({ text: texts[key].wrote ?? "a\n" }));
+      mkdirSync(join(at, path, "written"));
+      const again = ids.filter((key) => texts[key].wrote);
+      write(`${path}/written/editor.jsonl`, again, () => ({ md: wrong }));
+      write(`${path}/written/server.jsonl`, again, () => ({ stored: other }));
       write(`${path}/server.jsonl`, ids, (key) => answer(texts[key].id ?? key));
     };
     try {
       const ids = Object.keys(texts);
-      write("corpus.jsonl", ids, (key) => ({ md: `${key}\n` }));
+      write("corpus.jsonl", ids, (key) => {
+        const { doc } = texts[key];
+        return doc ? { md: "", doc } : { md: `${key}\n` };
+      });
       sideFiles("head", ids, (id) => texts[id].head);
       sideFiles("base", ids, () => right);
       const again = ids.filter((id) => texts[id].base);
@@ -806,15 +1257,30 @@ describe("the command line", () => {
     expect(exitCode).toBe(0);
   });
 
-  test("holds a fault that the base's own editor shows too, and fails on a new one", () => {
-    const held = run({ a: { head: right }, b: { head: wrong, base: wrong } });
-    expect(held.out).toContain("HELD reading: 1 text");
-    expect(held.exitCode).toBe(0);
-    const both = run({ b: { head: wrong, base: wrong }, c: { head: wrong, base: right } });
-    expect(both.out).toContain("HELD reading: 1 text");
-    expect(both.out).toContain("NEW reading: 1 text");
-    expect(both.exitCode).toBe(1);
-    const found = both.report.slice(0, -1).map((line) => JSON.parse(line));
+  test("names each document of the page alone, for the base's editor to read", () => {
+    const { exitCode, out } = run(
+      { a: { head: right }, b: { doc: read, head: right } },
+      "--faults"
+    );
+    expect(out).toBe(`${JSON.stringify({ id: "b", md: "", doc: read })}\n`);
+    expect(exitCode).toBe(0);
+  });
+
+  test("holds a fault that the base's own editor shows too", () => {
+    const { exitCode, out } = run({ a: { head: right }, b: { head: wrong, base: wrong } });
+    expect(out).toContain("HELD reading: 1 text");
+    expect(exitCode).toBe(0);
+  });
+
+  test("fails on a new fault beside one that the base has too", () => {
+    const { exitCode, out, report } = run({
+      b: { head: wrong, base: wrong },
+      c: { head: wrong, base: right },
+    });
+    expect(out).toContain("HELD reading: 1 text");
+    expect(out).toContain("NEW reading: 1 text");
+    expect(exitCode).toBe(1);
+    const found = report.slice(0, -1).map((line) => JSON.parse(line));
     expect(found.filter(({ kind }) => kind === "reading")).toMatchObject([
       { state: "HELD", head: { id: "b", stored: read }, base: { editor: wrong } },
       { state: "NEW", head: { id: "c", editor: wrong }, base: { editor: right } },
@@ -829,6 +1295,12 @@ describe("the command line", () => {
     expect(out).toContain("judged 2 texts");
     expect(out).toContain('HELD reading: 1 text, the shortest "b\\n"');
     expect(exitCode).toBe(0);
+  });
+
+  test("reads the editor's own text again only where the server writes another one", () => {
+    const { exitCode, out } = run({ a: { head: right }, b: { head: right, wrote: "*a*\n" } });
+    expect(out).toContain('FOUND editor\'s text: 1 text, the shortest "b\\n"');
+    expect(exitCode).toBe(1);
   });
 
   test("with a base fails on a fault that the base's editor did not read", () => {
