@@ -11,13 +11,16 @@ import (
 // holder a listener forwarded it to or that had taken it already (kept_delivery_forwards). It is
 // the outbox's (internal/dispatch/outbox, settleKeptForward), made under the lock on the post's
 // owner that ReadKeptDeliveryForward's caller holds too, so the two never interleave on one post,
-// save on a post a later release wrote, where the outbox records the forward under no such lock
-// and settles nothing, and the release that wrote the post settles its own attempts from this
-// record. A copy recorded already keeps the session its first record names: a listener stores one
+// and behind the locks of the copy's attempts for the whole role (LockRoleAttempts), so that a
+// relay that records one of them queued has either read the forward or is read by the settle that
+// follows. A copy recorded already keeps the session its first record names: a listener stores one
 // notice for each copy, and a repeat of that notice names the same holder. The row stands under the
 // whole role, or under its digest where PostgreSQL refuses that key, by the rule of
 // kept_delivery_expiries (recordUnderKeptDeliveryRole), so both tables record one copy alike.
 func RecordKeptDeliveryForward(ctx context.Context, tx pgx.Tx, kept KeptDeliveryCopy, session string) error {
+	if err := LockRoleAttempts(ctx, tx, kept.PostID, kept.Role); err != nil {
+		return err
+	}
 	_, err := recordUnderKeptDeliveryRole(ctx, tx, kept.Role, func(role string) (struct{}, error) {
 		_, err := tx.Exec(ctx, `
 			insert into kept_delivery_forwards (envelope_id, role, post_kind, post_id, session_id)

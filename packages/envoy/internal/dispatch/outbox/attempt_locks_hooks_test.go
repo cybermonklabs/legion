@@ -152,3 +152,42 @@ func TestTheEndOfAKeptCopyWaitsForTheRelayThatRecordsTheCopy(t *testing.T) {
 		})
 	}
 }
+
+func TestTheForwardOfAKeptCopyWaitsForTheRelayThatRecordsTheCopy(t *testing.T) {
+	const role, envelope, session = "kept-copy-forwarded-by-a-relay", "forwarded-by-the-relay", "ses_forwarded_by_a_relay"
+	ctx := testwait.Context(t)
+	rig := newRoleRig(t)
+	seedIssue(t, rig.database, "T-1", nil)
+	post := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, role)
+	pending := roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: sqlNull, state: model.DeliveryStatePending, failure: sqlNull, expiryEnvelope: sqlNull}
+	seedRoleAttempts(t, rig.database, post, role, pending)
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	relay := beginBeside(t, rig.database)
+	if _, err := relay.Exec(ctx, `update comment_deliveries set state = 'queued', envelope_id = $2 where comment_id = $1`, post.ID, envelope); err != nil {
+		t.Fatalf("record the kept copy on its attempt: %v", err)
+	}
+	forwarded := make(chan error, 1)
+	go func() {
+		forwarded <- inHolderTransaction(ctx, outbox.deps, outbox.instance, "the forward notice of a kept copy",
+			func(ctx context.Context, tx pgx.Tx) (holderWrite, error) {
+				notice := bus.KeptCopyForwarded{NoticedCopy: bus.NoticedCopy{EventID: envelope, Role: role}, Session: session}
+				receipts, _, err := settleKeptForward(ctx, outbox.deps, tx, post, notice)
+				return holderWrite{appended: receipts}, err
+			})
+	}()
+	testwait.UntilBeforeAnswer(t, "the forward to give its locks back and wait for the held attempt", "the forward", forwarded, func() (int, bool) {
+		waiting := rig.database.Pool.WritersInMemoryForTest()
+		return waiting, waiting == 1
+	})
+	if err := relay.Commit(ctx); err != nil {
+		t.Fatalf("commit the kept copy: %v", err)
+	}
+	if err := testwait.Receive(t, "the forward", forwarded); err != nil {
+		t.Fatalf("the forward of the copy: %v", err)
+	}
+	queued := pending
+	queued.state, queued.envelope = model.DeliveryStateQueued, envelope
+	if got, want := roleAttempts(t, rig.database, post), []roleAttempt{deliveredAttempt(queued, session)}; !slices.Equal(got, want) {
+		t.Errorf("the attempts are %+v, want %+v", got, want)
+	}
+}
