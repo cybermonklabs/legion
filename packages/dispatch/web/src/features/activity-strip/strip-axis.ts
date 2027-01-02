@@ -105,12 +105,21 @@ export function quietSince(
 ): number | null {
   const stepped = lastEventAt === null ? Number.NaN : Date.parse(lastEventAt);
   const active = lastActiveAt(axis, buckets);
-  const since = Number.isNaN(stepped) ? active : Math.max(stepped, active ?? stepped);
+  const since =
+    Number.isNaN(stepped) || active === null
+      ? Number.isNaN(stepped)
+        ? active
+        : stepped
+      : stepped >= active - axis.bucketMs
+        ? stepped
+        : active;
   if (since === null) return axis.start;
   return axis.end - since >= QUIET_AFTER_MS ? since : null;
 }
 
 const TICK_STEPS_H = [1, 2, 3, 6, 12, 24, 48] as const;
+
+const NOW_LABEL_SHARE = 0.14;
 
 export function stripTicks(axis: StripAxis, most = 5): StripTick[] {
   const span = axis.end - axis.start;
@@ -119,7 +128,7 @@ export function stripTicks(axis: StripAxis, most = 5): StripTick[] {
   const offset = new Date(axis.end).getTimezoneOffset() * 60_000;
   const ticks: StripTick[] = [];
   let at = Math.floor((axis.end - offset) / step) * step + offset;
-  if (axis.end - at < span / (most * 3)) at -= step;
+  if (axis.end - at < span * NOW_LABEL_SHARE) at -= step;
   for (; at > axis.start; at -= step) ticks.push({ at, left: leftOf(axis, at) });
   return ticks;
 }

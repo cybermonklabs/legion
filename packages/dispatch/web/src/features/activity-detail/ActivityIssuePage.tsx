@@ -7,6 +7,7 @@ import { issueQuery } from "../../api/queries";
 import type { DispatchEvent } from "../../api/types";
 import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
+import { TruncatedText } from "../../components/TruncatedText";
 import { safeExternalHref } from "../../lib/external-href";
 import { statusText } from "../../lib/issue-status";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -24,6 +25,7 @@ import {
   hoursWords,
 } from "../activity-strip/time-words";
 import { AgentName } from "../refs/AgentName";
+import { ReferenceLink } from "../refs/ReferenceLink";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import type { IssueAgent, IssueSessions, SubagentSum } from "./activity-contract";
 import {
@@ -31,11 +33,13 @@ import {
   EventList,
   type EventRow,
   eventFilters,
+  isMovement,
   LINK,
   NotKnown,
   TimeSplit,
 } from "./DetailParts";
 import {
+  activityIssueAddress,
   activitySessionAddress,
   type DetailScope,
   projectOfKey,
@@ -44,7 +48,8 @@ import {
 import { issuePullsQuery, issueSessionsQuery, issueStuckQuery } from "./detail-read";
 import {
   addTimes,
-  atOnceWords,
+  agentCountWords,
+  countWords,
   endedOf,
   laneBuckets,
   roleWords,
@@ -53,36 +58,111 @@ import {
   timeParts,
 } from "./detail-words";
 
+function WaitTarget({
+  scope,
+  wait,
+}: {
+  readonly scope: DetailScope;
+  readonly wait: StuckLine["waits_on"];
+}): ReactNode {
+  const look = `font-semibold ${LINK}`;
+  if (wait.ask !== null && wait.issue !== null) {
+    return (
+      <ReferenceLink
+        className={look}
+        label={wait.label}
+        reference={`dispatch://${wait.issue}/ask/${wait.ask}`}
+      />
+    );
+  }
+  if (wait.session !== null && wait.kind === "agent") {
+    return (
+      <Link className={look} to={activitySessionAddress(wait.session, scope)}>
+        {wait.label}
+      </Link>
+    );
+  }
+  const url = wait.url === null ? null : safeExternalHref(wait.url);
+  if (url !== null) {
+    return (
+      <a className={look} href={url} rel="noreferrer" target="_blank">
+        {wait.label}
+      </a>
+    );
+  }
+  if (wait.issue !== null) {
+    return (
+      <Link className={look} to={activityIssueAddress(wait.issue, scope)}>
+        {wait.label}
+      </Link>
+    );
+  }
+  return <span className="font-semibold">{wait.label}</span>;
+}
+
 export function WaitWords({
   asOf,
   line,
+  scope,
+  subject,
 }: {
   readonly asOf: number;
   readonly line: StuckLine;
+  readonly scope: DetailScope;
+  readonly subject?: ReactNode;
 }): ReactNode {
   const wait = line.waits_on;
   const actor = line.next_actor.label;
-  const target = wait.url === null ? null : safeExternalHref(wait.url);
   return (
     <span data-wait-kind={wait.kind}>
-      Waits for{" "}
-      {target === null ? (
-        <span className="font-semibold">{wait.label}</span>
+      {subject === undefined ? "Waits for " : <>{subject} waits for </>}
+      <WaitTarget scope={scope} wait={wait} />
+      {wait.since === null ? (
+        wait.since_unknown === null ? null : (
+          <span className={textMutedOnCanvas} title={wait.since_unknown.detail}>
+            {" "}
+            since a time not recorded
+          </span>
+        )
       ) : (
-        <a className={`font-semibold ${LINK}`} href={target} rel="noreferrer" target="_blank">
-          {wait.label}
-        </a>
-      )}
-      {wait.since === null || wait.since === undefined ? null : (
         <span title={exactWords(wait.since)}>
           {" "}
           since {clockWords(wait.since)},{" "}
           <span className="whitespace-nowrap">{durationWords(asOf - Date.parse(wait.since))}</span>
         </span>
       )}
-      {actor === null || actor === undefined ? null : (
-        <span className="whitespace-nowrap"> · {actor}</span>
+      {actor === null ? null : (
+        <>
+          {" · "}
+          <TruncatedText className="inline-block max-w-full align-bottom" title={actor}>
+            {actor}
+          </TruncatedText>
+        </>
       )}
+    </span>
+  );
+}
+
+function pullName(pull: { readonly number: number; readonly repo: string }): string {
+  return `${pull.repo.split("/").at(-1) ?? pull.repo} #${pull.number}`;
+}
+
+function MovedWords({
+  asOf,
+  events,
+}: {
+  readonly asOf: number;
+  readonly events: readonly DispatchEvent[];
+}): ReactNode {
+  const moved = events.find(
+    (event) => isMovement(event) && Date.parse(event.created_at) <= asOf
+  )?.created_at;
+  if (moved === undefined) {
+    return <span className={textMutedOnCanvas}>No movement recorded</span>;
+  }
+  return (
+    <span title={exactWords(moved)}>
+      Moved {durationWords(Math.max(0, asOf - Date.parse(moved)))} ago
     </span>
   );
 }
@@ -99,10 +179,10 @@ function IssueHead({
   const events = useInfiniteQuery(issueEventsQuery(issueKey));
   const row = stuck.data?.items.find((item) => item.key === issueKey);
   const line = row?.stuck?.line ?? null;
-  const newest = events.data?.pages[0]?.[0]?.created_at ?? issue.data?.updated_at;
+  const pull = line === null ? row?.stuck?.pulls[0] : undefined;
   const title = issue.data?.title ?? row?.title ?? "";
   const status = issue.data?.status ?? row?.state;
-  const asOf = Date.parse(scope.to);
+  const asOf = Date.parse(stuck.data?.stuck?.as_of ?? scope.to);
   return (
     <header className="min-w-0">
       <div className="flex min-w-0 flex-wrap items-baseline gap-x-3">
@@ -118,17 +198,13 @@ function IssueHead({
       </div>
       <p className="mt-1 text-sm" data-testid="activity-issue-wait">
         {line !== null ? (
-          <WaitWords asOf={asOf} line={line} />
-        ) : newest === undefined ? (
-          stuck.isPending ? (
-            ""
-          ) : (
-            <span className={textMutedOnCanvas}>No movement recorded</span>
-          )
+          <WaitWords asOf={asOf} line={line} scope={scope} />
+        ) : pull !== undefined ? (
+          <WaitWords asOf={asOf} line={pull.line} scope={scope} subject={pullName(pull)} />
+        ) : stuck.isPending || events.isPending ? (
+          ""
         ) : (
-          <span title={exactWords(newest)}>
-            Moved {durationWords(Math.max(0, Date.now() - Date.parse(newest)))} ago
-          </span>
+          <MovedWords asOf={asOf} events={events.data?.pages.flat() ?? []} />
         )}
       </p>
     </header>
@@ -163,7 +239,7 @@ function issueLanes(sessions: IssueSessions, scope: DetailScope): StripLane[] {
           sessions.spans_unknown?.detail ?? (agent.started_at === null ? NO_AGENT_DATA : null),
         title: agent.title ?? roleWords(agent.role),
         to: activitySessionAddress(agent.session_id, sessionScope),
-        unitWords: atOnceWords,
+        unitWords: agentCountWords,
       })
     );
   const other = sessions.subagents_parent_unknown;
@@ -276,43 +352,53 @@ function PullLines({
   }
   const items = pulls.data.items ?? [];
   if (items.length === 0) {
-    return <p className={`text-sm ${textMutedOnCanvas}`}>No pull request is credited to it.</p>;
+    return <p className={`text-sm ${textMutedOnCanvas}`}>No pull requests.</p>;
   }
-  const asOf = Date.parse(scope.to);
+  const asOf = Date.parse(stuck.data?.stuck?.as_of ?? scope.to);
+  const more = (pulls.data.total ?? items.length) - items.length;
   return (
-    <ol className="m-0 list-none p-0">
-      {items.map((pull) => {
-        const held = stuckPulls.get(`${pull.repo}#${pull.number}`);
-        const href = safeExternalHref(
-          held?.url ?? `https://github.com/${pull.repo}/pull/${pull.number}`
-        );
-        const name = `${pull.repo.split("/").at(-1) ?? pull.repo} #${pull.number}`;
-        return (
-          <li
-            className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 border-t border-line py-1.5 text-sm sm:grid-cols-[minmax(0,18rem)_5rem_minmax(0,1fr)]"
-            data-pull={`${pull.repo}#${pull.number}`}
-            key={`${pull.repo}#${pull.number}`}
-          >
-            <span className="min-w-0 truncate" title={held?.title ?? name}>
-              {href === null ? (
-                name
-              ) : (
-                <a className={LINK} href={href} rel="noreferrer" target="_blank">
-                  {name}
-                </a>
-              )}
-              {held?.title === null || held?.title === undefined ? null : (
-                <span className={textMutedOnCanvas}> {held.title}</span>
-              )}
-            </span>
-            <span className="font-semibold">{PULL_STATES[pull.state] ?? pull.state}</span>
-            <span className="min-w-0 max-sm:col-span-2">
-              {held === undefined ? null : <WaitWords asOf={asOf} line={held.line} />}
-            </span>
-          </li>
-        );
-      })}
-    </ol>
+    <>
+      <ol className="m-0 list-none p-0">
+        {items.map((pull) => {
+          const held = stuckPulls.get(`${pull.repo}#${pull.number}`);
+          const href = safeExternalHref(
+            held?.url ?? `https://github.com/${pull.repo}/pull/${pull.number}`
+          );
+          const name = pullName(pull);
+          return (
+            <li
+              className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 border-t border-line py-1.5 text-sm sm:grid-cols-[minmax(0,18rem)_5rem_minmax(0,1fr)]"
+              data-pull={`${pull.repo}#${pull.number}`}
+              key={`${pull.repo}#${pull.number}`}
+            >
+              <span className="min-w-0 truncate" title={held?.title ?? name}>
+                {href === null ? (
+                  name
+                ) : (
+                  <a className={LINK} href={href} rel="noreferrer" target="_blank">
+                    {name}
+                  </a>
+                )}
+                {held?.title === null || held?.title === undefined ? null : (
+                  <span className={textMutedOnCanvas}> {held.title}</span>
+                )}
+              </span>
+              <span className="font-semibold">{PULL_STATES[pull.state] ?? pull.state}</span>
+              <span className="min-w-0 max-sm:col-span-2">
+                {held === undefined ? null : (
+                  <WaitWords asOf={asOf} line={held.line} scope={scope} />
+                )}
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+      {more > 0 ? (
+        <p className={`mt-1 text-xs ${textMutedOnCanvas}`}>
+          {countWords(more, "more pull request", "more pull requests")} not shown
+        </p>
+      ) : null}
+    </>
   );
 }
 
@@ -365,6 +451,8 @@ function IssueEvents({
   const sessions = useQuery(issueSessionsQuery(issueKey, scope));
   const rows = useMemo(() => {
     const roles = new Map(sessions.data?.items.map((session) => [session.session_id, session]));
+    const sessionScope =
+      sessions.data === undefined ? scope : { ...scope, cut: sessions.data.observed_at };
     return eventLines(read.data?.pages.flat() ?? [])
       .reverse()
       .map(
@@ -373,7 +461,7 @@ function IssueEvents({
           filters: eventFilters(
             event.type,
             event.actor.kind === "user",
-            event.type !== "issue.updated" || event.payload.changed?.includes("status") === true
+            event.type === "issue.updated" && event.payload.changed?.includes("status") === true
           ),
           id: String(event.id),
           what: (
@@ -383,7 +471,7 @@ function IssueEvents({
               issueKey={issueKey}
             />
           ),
-          who: <EventActor actor={event.actor} roles={roles} scope={scope} />,
+          who: <EventActor actor={event.actor} roles={roles} scope={sessionScope} />,
         })
       );
   }, [issueKey, read.data, scope, sessions.data]);
@@ -398,7 +486,17 @@ function IssueEvents({
       />
     );
   }
-  return <EventList empty="No events of this kind." rows={rows} />;
+  return (
+    <EventList
+      empty="No events of this kind."
+      more={
+        read.hasNextPage
+          ? { busy: read.isFetchingNextPage, onMore: () => void read.fetchNextPage() }
+          : undefined
+      }
+      rows={rows}
+    />
+  );
 }
 
 export function ActivityIssuePage(): ReactNode {

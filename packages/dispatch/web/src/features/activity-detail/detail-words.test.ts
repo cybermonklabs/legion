@@ -4,9 +4,10 @@ import { clockWords } from "../activity-strip/time-words";
 import {
   activeBuckets,
   addTimes,
-  agentNowWords,
   endedOf,
+  endWords,
   laneBuckets,
+  lastStepWords,
   roleWords,
   timeParts,
 } from "./detail-words";
@@ -14,7 +15,7 @@ import {
 const MINUTE = 60_000;
 const SEEN = "2027-01-02T07:00:00.000Z";
 
-test("time parts split tools from waits, count the time between steps and leave out empty parts", () => {
+test("time parts split tools from waits and the time between steps, and never count an overlap twice", () => {
   expect(
     timeParts({
       active_ms: 240 * MINUTE,
@@ -40,6 +41,15 @@ test("time parts split tools from waits, count the time between steps and leave 
       waiting_ms: 0,
     }).map((part) => part.key)
   ).toEqual(["model"]);
+  const overlapping = timeParts({
+    active_ms: 30 * MINUTE,
+    by_tool: {},
+    model_ms: 30 * MINUTE,
+    span_ms: 30 * MINUTE,
+    tool_ms: 30 * MINUTE,
+    waiting_ms: 0,
+  });
+  expect(overlapping.reduce((sum, part) => sum + part.ms, 0)).toBe(30 * MINUTE);
 });
 
 test("a lane counts the agent and its subagents at once, and adds their compactions", () => {
@@ -90,18 +100,15 @@ test("a role reads as a word, and a missing role reads as Agent", () => {
   expect(roleWords("")).toBe("Agent");
 });
 
-test("an agent's words give its last step from the spans, and its end when it ended", () => {
+test("an agent's words give its last step from the spans, and its end in words of its own", () => {
   const at = (minutes: number) => new Date(Date.parse(SEEN) - minutes * MINUTE).toISOString();
-  const words = (given: { endedAt?: string; lastEventAt: string | null }) =>
-    agentNowWords({
-      ended: given.endedAt === undefined ? null : { at: given.endedAt, how: "released" },
-      lastEventAt: given.lastEventAt,
-      observedAt: SEEN,
-    });
-  expect(words({ lastEventAt: at(4) })).toBe(`last step at ${clockWords(at(4))}`);
-  expect(words({ lastEventAt: at(130) })).toBe(`last step at ${clockWords(at(130))}, 2 h ago`);
-  expect(words({ endedAt: at(60), lastEventAt: at(61) })).toBe(`ended ${clockWords(at(60))}`);
-  expect(words({ lastEventAt: null })).toBe("no agent data");
+  const step = (minutes: number) =>
+    ({ at: at(minutes), error_type: "", is_error: false, kind: "tool", name: "bash" }) as const;
+  expect(lastStepWords(step(4), at(1), SEEN)).toBe(`last step at ${clockWords(at(4))}`);
+  expect(lastStepWords(step(130), null, SEEN)).toBe(`last step at ${clockWords(at(130))}, 2 h ago`);
+  expect(lastStepWords(null, at(4), SEEN)).toBe(`last step at ${clockWords(at(4))}`);
+  expect(lastStepWords(null, null, SEEN)).toBe("no agent data");
+  expect(endWords({ at: at(60), how: "released" })).toBe(`ended ${clockWords(at(60))}`);
 });
 
 test("a session that still holds its issue is not ended, whatever its last end", () => {

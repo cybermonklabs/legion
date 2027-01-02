@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router-dom";
 
 import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
+import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { AgentLanes, type StripLane } from "../activity-strip/AgentLanes";
 import { stripAxis } from "../activity-strip/strip-axis";
@@ -20,11 +21,12 @@ import {
 import { sessionActivityQuery } from "./detail-read";
 import {
   activeBuckets,
-  agentNowWords,
-  atOnceWords,
+  agentCountWords,
   countWords,
   endedOf,
+  endWords,
   laneBuckets,
+  lastStepWords,
   roleWords,
   sentenceCase,
   timeParts,
@@ -49,7 +51,7 @@ function sessionLanes(detail: SessionDetail, scope: DetailScope): StripLane[] {
     lastEventAt: detail.last_event_at,
     notKnown: notKnown(detail.started_at),
     title: detail.title ?? undefined,
-    unitWords: atOnceWords,
+    unitWords: agentCountWords,
   };
   const subagentScope = { ...scope, cut: detail.observed_at };
   const subagents = detail.subagents.map(
@@ -60,7 +62,7 @@ function sessionLanes(detail: SessionDetail, scope: DetailScope): StripLane[] {
       lastEventAt: agent.last_event_at,
       notKnown: notKnown(agent.started_at),
       to: activitySessionAddress(agent.session_id, subagentScope),
-      unitWords: atOnceWords,
+      unitWords: agentCountWords,
     })
   );
   return [own, ...subagents];
@@ -85,7 +87,9 @@ function ToolCalls({ detail }: { readonly detail: SessionDetail }): ReactNode {
           className="grid grid-cols-[minmax(0,1fr)_4rem_3rem] items-baseline gap-x-3 border-t border-line py-1 text-sm sm:grid-cols-[minmax(0,14rem)_4rem_3rem_minmax(0,1fr)]"
           key={call.call_id}
         >
-          <span className="min-w-0 truncate font-medium">{call.tool}</span>
+          <TruncatedText className="min-w-0 font-medium" title={call.tool}>
+            {call.tool}
+          </TruncatedText>
           <span className="text-right font-semibold tabular-nums">
             {durationWords(call.duration_ms)}
           </span>
@@ -96,11 +100,12 @@ function ToolCalls({ detail }: { readonly detail: SessionDetail }): ReactNode {
           >
             {clockWords(call.started_at)}
           </time>
-          <span
-            className={`min-w-0 truncate max-sm:col-span-3 ${call.is_error ? "text-attention" : textMutedOnCanvas}`}
+          <TruncatedText
+            className={`min-w-0 max-sm:col-span-3 ${call.is_error ? "text-attention" : textMutedOnCanvas}`}
+            title={callWords(call)}
           >
             {callWords(call)}
-          </span>
+          </TruncatedText>
         </li>
       ))}
     </ol>
@@ -138,11 +143,10 @@ function SessionHead({
   readonly scope: DetailScope;
 }): ReactNode {
   const role = sessionName(detail);
-  const now = agentNowWords({
-    ended: endedOf(detail),
-    lastEventAt: detail.last_event_at,
-    observedAt: detail.observed_at,
-  });
+  const ended = endedOf(detail);
+  const step = detail.last_step;
+  const stepWords = lastStepWords(step, detail.last_event_at, detail.observed_at);
+  const issueScope = { ...scope, cut: detail.observed_at };
   return (
     <header className="min-w-0">
       <h1 className="truncate text-xl font-semibold" title={detail.title ?? role}>
@@ -151,13 +155,13 @@ function SessionHead({
           <span className={`font-normal ${textMutedOnCanvas}`}> · {detail.title}</span>
         )}
       </h1>
-      <p className="mt-1 flex flex-wrap gap-x-2 text-sm" data-session-now={now}>
+      <p className="mt-1 flex flex-wrap gap-x-2 text-sm" data-session-now={stepWords}>
         {detail.issues.map((issue) => (
           <Link
             className={LINK}
             key={issue.key}
             title={issue.title}
-            to={activityIssueAddress(issue.key, scope)}
+            to={activityIssueAddress(issue.key, issueScope)}
           >
             {issue.key}
           </Link>
@@ -167,7 +171,24 @@ function SessionHead({
             · started {dayClockWords(detail.started_at)}
           </span>
         )}
-        <span className="font-semibold">· {now}</span>
+        {ended === null ? null : (
+          <span className="font-semibold" title={exactWords(ended.at)}>
+            · {endWords(ended)}
+          </span>
+        )}
+        <span
+          className={ended === null ? "font-semibold" : undefined}
+          title={
+            step === null ? undefined : `${step.kind === "tool" ? "Tool" : "Model"}: ${step.name}`
+          }
+        >
+          · {stepWords}
+        </span>
+        {step?.is_error === true ? (
+          <span className="font-semibold text-attention">
+            · failed{step.error_type === "" ? "" : `: ${step.error_type}`}
+          </span>
+        ) : null}
       </p>
     </header>
   );
@@ -210,7 +231,7 @@ function SessionBody({
         <Compactions detail={detail} />
       </DetailSection>
       <DetailSection title="Events">
-        <EventList empty="No events of this kind." rows={markRows(detail.events)} />
+        <EventList chips={false} empty="No events in this window." rows={markRows(detail.events)} />
       </DetailSection>
     </>
   );

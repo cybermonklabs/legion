@@ -1,6 +1,6 @@
 import { QUIET_AFTER_MS, type StripBucket, type StripSpan } from "../activity-strip/strip-axis";
 import { clockWords, durationWords } from "../activity-strip/time-words";
-import type { SessionEnd, SpanBucket, SpanTime } from "./activity-contract";
+import type { SessionEnd, SessionStep, SpanBucket, SpanTime } from "./activity-contract";
 
 export type TimeTone = "work" | "wait" | "alert" | "quiet";
 
@@ -20,7 +20,7 @@ export function sentenceCase(words: string): string {
 
 export function timeParts(time: SpanTime): TimePart[] {
   const parts: TimePart[] = [
-    { key: "model", label: "Model", ms: time.model_ms, tone: "work" },
+    { key: "model", label: "Model", ms: time.active_ms - time.tool_ms, tone: "work" },
     { key: "tools", label: "Tools", ms: time.tool_ms - time.waiting_ms, tone: "work" },
     { key: "waiting", label: "Waiting on a tool", ms: time.waiting_ms, tone: "wait" },
     { key: "between", label: "Between steps", ms: time.span_ms - time.active_ms, tone: "quiet" },
@@ -53,20 +53,16 @@ export function endWords(ended: SessionEnd): string {
   return `ended ${clockWords(ended.at)}`;
 }
 
-export function agentNowWords({
-  ended,
-  lastEventAt,
-  observedAt,
-}: {
-  readonly ended: SessionEnd | null;
-  readonly lastEventAt: string | null;
-  readonly observedAt: string;
-}): string {
-  if (ended !== null) return endWords(ended);
-  if (lastEventAt === null) return "no agent data";
-  const quiet = Date.parse(observedAt) - Date.parse(lastEventAt);
-  const step = `last step at ${clockWords(lastEventAt)}`;
-  return quiet >= QUIET_AFTER_MS ? `${step}, ${durationWords(quiet)} ago` : step;
+export function lastStepWords(
+  step: SessionStep | null,
+  lastEventAt: string | null,
+  observedAt: string
+): string {
+  const at = step?.at ?? lastEventAt;
+  if (at === null) return "no agent data";
+  const quiet = Date.parse(observedAt) - Date.parse(at);
+  const words = `last step at ${clockWords(at)}`;
+  return quiet >= QUIET_AFTER_MS ? `${words}, ${durationWords(quiet)} ago` : words;
 }
 
 function worked(bucket: SpanBucket): boolean {
@@ -116,8 +112,8 @@ export function endedOf(figures: {
   return figures.alive === false ? figures.ended : null;
 }
 
-export function atOnceWords(span: StripSpan): string {
-  return span.units === 1 ? "1 agent" : `${span.units} agents at once`;
+export function agentCountWords(span: StripSpan): string {
+  return countWords(span.units, "agent", "agents");
 }
 
 export function subagentWords(count: number): string {

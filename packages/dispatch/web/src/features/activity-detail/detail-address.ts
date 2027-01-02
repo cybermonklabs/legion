@@ -60,7 +60,7 @@ function withScope(pathname: string, scope: DetailScope): string {
 }
 
 export function activityIssueAddress(key: string, scope: DetailScope): string {
-  return withScope(`/activity/issues/${encodeURIComponent(key)}`, { ...scope, cut: "" });
+  return withScope(`/activity/issues/${encodeURIComponent(key)}`, scope);
 }
 
 export function activitySessionAddress(id: string, scope: DetailScope): string {

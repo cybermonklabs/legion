@@ -190,6 +190,65 @@ test("the issue page says what the issue waits for, draws one lane per agent and
   }
 });
 
+test("an issue whose own line moved names the stuck pull request it waits on, and links the wait", async () => {
+  stubReads();
+  const page = fixtureStuckPage(WINDOW, NOW);
+  const [row] = page.items;
+  const get = spyOn(api, "get").mockImplementation((async (
+    path: string,
+    params: { id?: string }
+  ) => {
+    if (path === "/api/v2/activity") {
+      return { ...page, items: [{ ...row, stuck: { ...row?.stuck, line: null } }] };
+    }
+    if (path === ISSUE_SESSIONS_ROUTE) return fixtureIssueSessions(WINDOW, NOW);
+    if (path === SESSION_ACTIVITY_ROUTE) return fixtureSessionDetail(params.id ?? "", WINDOW, NOW);
+    return fixturePulls();
+  }) as unknown as typeof api.get);
+  stubs.push(get);
+  const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
+  try {
+    const wait = await screen.findByTestId("activity-issue-wait");
+    await waitFor(() =>
+      expect(wait).toHaveTextContent(
+        `legion #${FIXTURE_PULL.number} waits for review of #${FIXTURE_PULL.number}`
+      )
+    );
+    expect(
+      within(wait).getByRole("link", { name: `review of #${FIXTURE_PULL.number}` })
+    ).toHaveAttribute(
+      "href",
+      `https://github.com/${FIXTURE_PULL.repo}/pull/${FIXTURE_PULL.number}`
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an issue that is not stuck says when a record last moved it, and a title edit is not movement", async () => {
+  stubReads();
+  const page = fixtureStuckPage(WINDOW, NOW);
+  const titleEdit = event(4, 5, {
+    actor: { id: "devon", kind: "user" },
+    payload: { ...issueDetails(), changed: ["title"], key: FIXTURE_ISSUE, status: "needs_review" },
+    type: "issue.updated",
+  });
+  stubs.push(spyOn(api, "getIssueEvents").mockResolvedValue([titleEdit, ...issueEvents()]));
+  const get = spyOn(api, "get").mockImplementation((async (path: string) => {
+    if (path === "/api/v2/activity") return { ...page, items: [], total: 0 };
+    if (path === ISSUE_SESSIONS_ROUTE) return fixtureIssueSessions(WINDOW, NOW);
+    return fixturePulls();
+  }) as unknown as typeof api.get);
+  stubs.push(get);
+  const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
+  try {
+    const wait = await screen.findByTestId("activity-issue-wait");
+    await waitFor(() => expect(wait).toHaveTextContent("Moved 30 min ago"));
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the issue's events read newest first with the agent's role, and a chip keeps only people's comments", async () => {
   stubReads();
   const user = userEvent.setup();
@@ -207,9 +266,55 @@ test("the issue's events read newest first with the agent's role, and a chip kee
     await user.click(within(page).getByRole("button", { name: "Comments by people" }));
     expect(page.querySelectorAll("[data-event]")).toHaveLength(1);
     await user.click(within(page).getByRole("button", { name: "Status changes" }));
-    expect(page.querySelectorAll("[data-event]")).toHaveLength(2);
+    expect(page.querySelectorAll("[data-event]")).toHaveLength(1);
+    expect(page.querySelector("[data-event]")).toHaveTextContent("moved it to In progress");
     await user.click(within(page).getByRole("button", { name: "Questions" }));
     expect(within(page).getByText("No events of this kind.")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the events page through the issue's whole record when it holds more than one page", async () => {
+  stubReads();
+  const user = userEvent.setup();
+  const person = { id: "devon", kind: "user" as const };
+  const comment = (seq: number, body: string) =>
+    event(seq, 1000 - seq, {
+      actor: person,
+      payload: {
+        anchor: null,
+        artifact_name: "",
+        ask_id: null,
+        author: person,
+        body,
+        created_at: new Date(NOW - (1000 - seq) * 60_000).toISOString(),
+        edited_at: null,
+        id: `comment-${seq}`,
+        issue_key: FIXTURE_ISSUE,
+        reply_to: null,
+        resolved: false,
+        resolved_at: null,
+        resolved_by: null,
+        turn: null,
+      },
+      type: "comment.created",
+    });
+  const newest = Array.from({ length: 200 }, (_, index) =>
+    comment(300 - index, `Note ${300 - index}`)
+  );
+  const read = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
+    options?.before === undefined ? newest : [comment(1, "The first note.")]
+  );
+  stubs.push(read);
+  const view = renderAt(`/activity/issues/${FIXTURE_ISSUE}?${SCOPE}`);
+  try {
+    const page = await screen.findByTestId("activity-issue");
+    await waitFor(() => expect(page.querySelectorAll("[data-event]")).toHaveLength(200));
+    await user.click(within(page).getByRole("button", { name: "Show older events" }));
+    await waitFor(() => expect(page.querySelectorAll("[data-event]")).toHaveLength(201));
+    expect(within(page).getByText(/The first note\./u)).toBeInTheDocument();
+    expect(within(page).queryByRole("button", { name: "Show older events" })).toBeNull();
   } finally {
     view.unmount();
   }
@@ -236,6 +341,15 @@ test("the session page shows its subagents, longest tool calls and compactions",
       expect.stringContaining(`/activity/sessions/${tester?.id}?`)
     );
     expect(within(page).getByText("failed: exit_status")).toBeInTheDocument();
+    expect(page.querySelector("[data-session-now]")).toHaveAttribute(
+      "data-session-now",
+      expect.stringMatching(/^last step at \d\d:\d\d, 2 h ago$/u)
+    );
+    expect(within(page).queryByRole("button", { name: "Comments by people" })).toBeNull();
+    expect(within(page).getByRole("link", { name: `claimed ${FIXTURE_ISSUE}` })).toHaveAttribute(
+      "href",
+      expect.stringContaining(`/issues/${FIXTURE_ISSUE}`)
+    );
     expect(within(page).getByText(/^2 compactions:/u)).toBeInTheDocument();
   } finally {
     view.unmount();

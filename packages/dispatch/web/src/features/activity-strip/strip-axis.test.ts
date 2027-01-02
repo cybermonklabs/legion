@@ -45,10 +45,16 @@ test("a bucket with no work draws no span, and a compaction draws a mark in its 
   ]);
 });
 
-test("a lane is quiet from its newest step or active bucket once that is 30 minutes old", () => {
+test("a lane is quiet from its newest step, or from its newest active bucket that comes after that step, once that is 30 minutes old", () => {
   expect(quietSince(axis, [bucket(23)])).toBeNull();
   expect(quietSince(axis, [bucket(20)])).toBe(Date.parse(FROM) + 21 * HOUR);
   expect(quietSince(axis, [bucket(20)], "2027-01-01T23:50:00.000Z")).toBeNull();
+  expect(quietSince(axis, [bucket(22)], "2027-01-01T22:10:00.000Z")).toBe(
+    Date.parse("2027-01-01T22:10:00.000Z")
+  );
+  expect(quietSince(axis, [bucket(22)], "2027-01-01T20:10:00.000Z")).toBe(
+    Date.parse(FROM) + 23 * HOUR
+  );
   expect(quietSince(axis, [], null)).toBe(axis.start);
 });
 

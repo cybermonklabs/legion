@@ -1,11 +1,12 @@
 import { ChoiceChips } from "@legion/design/ui";
 import { type ReactNode, useId, useMemo, useState } from "react";
-
+import type { DispatchEvent } from "../../api/types";
 import { safeExternalHref } from "../../lib/external-href";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
 import { dateKey, dayLabel } from "../activity/activity-model";
 import { clockWords, exactWords, hoursWords } from "../activity-strip/time-words";
+import { ReferenceLink } from "../refs/ReferenceLink";
 import type { ActivityUnknown, TimelineMark } from "./activity-contract";
 import { roleWords, type TimePart, type TimeTone } from "./detail-words";
 
@@ -115,44 +116,59 @@ export interface EventRow {
   readonly who: ReactNode;
 }
 
-const STATUS_KINDS: Readonly<Record<string, true>> = {
+export function eventFilters(
+  kind: string,
+  byPerson: boolean,
+  changedStatus: boolean
+): ReadonlySet<Exclude<EventFilter, "all">> {
+  const filters = new Set<Exclude<EventFilter, "all">>();
+  if (kind === "comment.created" && byPerson) filters.add("comments");
+  if (kind === "issue.created" || kind === "issue.closed" || changedStatus) filters.add("status");
+  if (kind.startsWith("ask.")) filters.add("questions");
+  return filters;
+}
+
+const MOVES: Readonly<Record<string, true>> = {
+  "comment.created": true,
   "issue.claimed": true,
   "issue.closed": true,
   "issue.created": true,
   "issue.released": true,
   "issue.unclaimed": true,
-  "issue.updated": true,
 };
 
-export function eventFilters(
-  kind: string,
-  byPerson: boolean,
-  changedStatus = true
-): ReadonlySet<Exclude<EventFilter, "all">> {
-  const filters = new Set<Exclude<EventFilter, "all">>();
-  if (kind === "comment.created" && byPerson) filters.add("comments");
-  if (STATUS_KINDS[kind] && (kind !== "issue.updated" || changedStatus)) filters.add("status");
-  if (kind.startsWith("ask.")) filters.add("questions");
-  return filters;
+export function isMovement(event: DispatchEvent): boolean {
+  if (event.type === "issue.updated") return event.payload.changed?.includes("status") === true;
+  return (
+    MOVES[event.type] === true ||
+    event.type.startsWith("ask.") ||
+    event.type.startsWith("artifact.")
+  );
+}
+
+function MarkWhat({ mark }: { readonly mark: TimelineMark }): ReactNode {
+  if (mark.href?.startsWith("dispatch://") === true) {
+    return <ReferenceLink label={mark.label} reference={mark.href} />;
+  }
+  const href = mark.href === null ? null : safeExternalHref(mark.href);
+  return href === null ? (
+    mark.label
+  ) : (
+    <a className={LINK} href={href} rel="noreferrer" target="_blank">
+      {mark.label}
+    </a>
+  );
 }
 
 export function markRows(marks: readonly TimelineMark[]): EventRow[] {
   return [...marks]
-    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.id.localeCompare(a.id))
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
     .map((mark) => {
-      const href = mark.href === null ? null : safeExternalHref(mark.href);
       return {
         at: mark.at,
-        filters: eventFilters(mark.kind, mark.author_kind === "person"),
+        filters: eventFilters(mark.kind, mark.author_kind === "person", false),
         id: mark.id,
-        what:
-          href === null ? (
-            mark.label
-          ) : (
-            <a className={LINK} href={href} rel="noreferrer" target="_blank">
-              {mark.label}
-            </a>
-          ),
+        what: <MarkWhat mark={mark} />,
         who:
           mark.author === null
             ? "Someone"
@@ -164,10 +180,14 @@ export function markRows(marks: readonly TimelineMark[]): EventRow[] {
 }
 
 export function EventList({
+  chips = true,
   empty,
+  more,
   rows,
 }: {
+  readonly chips?: boolean;
   readonly empty: string;
+  readonly more?: { readonly busy: boolean; readonly onMore: () => void } | undefined;
   readonly rows: readonly EventRow[];
 }): ReactNode {
   const [filter, setFilter] = useState<EventFilter>("all");
@@ -185,15 +205,19 @@ export function EventList({
   }
   return (
     <div className="min-w-0">
-      <ChoiceChips
-        choices={EVENT_FILTERS}
-        label="Show events"
-        onChange={setFilter}
-        smallOnPhone
-        value={filter}
-      />
+      {chips ? (
+        <ChoiceChips
+          choices={EVENT_FILTERS}
+          label="Show events"
+          onChange={setFilter}
+          smallOnPhone
+          value={filter}
+        />
+      ) : null}
       {shown.length === 0 ? (
-        <p className={`mt-3 text-sm ${textMutedOnCanvas}`}>{empty}</p>
+        <p className={`mt-3 text-sm ${textMutedOnCanvas}`}>
+          {more === undefined ? empty : "None in the events loaded so far."}
+        </p>
       ) : (
         days.map((day) => (
           <div className="mt-3" key={day.key}>
@@ -214,13 +238,23 @@ export function EventList({
                   >
                     {clockWords(row.at)}
                   </time>
-                  <span className="min-w-0 truncate font-medium">{row.who}</span>
+                  <span className="min-w-0 break-words font-medium">{row.who}</span>
                   <span className="min-w-0 break-words max-sm:col-start-2">{row.what}</span>
                 </li>
               ))}
             </ol>
           </div>
         ))
+      )}
+      {more === undefined ? null : (
+        <button
+          className={`mt-3 text-sm ${LINK}`}
+          disabled={more.busy}
+          onClick={more.onMore}
+          type="button"
+        >
+          {more.busy ? "Loading older events…" : "Show older events"}
+        </button>
       )}
     </div>
   );

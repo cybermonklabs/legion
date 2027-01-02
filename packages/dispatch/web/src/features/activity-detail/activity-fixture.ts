@@ -515,21 +515,25 @@ function sessionMarks(agent: FixtureAgent, window: ActivityWindow, now: number):
     minAgo: number,
     kind: string,
     label: string,
-    author: string | null = agent.role,
-    authorKind: TimelineMark["author_kind"] = "agent"
+    href: string | null = null
   ): TimelineMark => ({
     at: at(now, minAgo),
-    author,
-    author_kind: author === null ? null : authorKind,
+    author: agent.role,
+    author_kind: "agent",
     bucket: Math.floor((now - minAgo * MINUTE - start) / bucketMs),
-    href: null,
+    href,
     id: `${agent.id}-${kind}-${minAgo}`,
     kind,
     label,
     truncated: false,
   });
   const marks = [
-    mark(agent.startedMin, "issue.claimed", `claimed ${FIXTURE_ISSUE}`),
+    mark(
+      agent.startedMin,
+      "issue.claimed",
+      `claimed ${FIXTURE_ISSUE}`,
+      `dispatch://${FIXTURE_ISSUE}`
+    ),
     ...agent.calls
       .filter((call) => call.error === true)
       .map((call) =>
