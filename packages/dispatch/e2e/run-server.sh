@@ -348,6 +348,10 @@ if [ -n "$nats_urls" ]; then
 else
   nats_env=(DISPATCH_NATS_DISABLED=1)
 fi
+if [ "${DISPATCH_E2E_NATIVE_FOLLOWERS:-}" = 1 ]; then
+  : "${nats_urls:?DISPATCH_E2E_NATS_URLS must name the bus on which DISPATCH_E2E_NATIVE_FOLLOWERS=1 asks Envoy who follows}"
+  nats_env+=(DISPATCH_SESSION_DELIVERY=envoy DISPATCH_NATIVE_FOLLOWERS=on)
+fi
 
 push_key="${DISPATCH_E2E_PUSH_VAPID_KEY:-}"
 push_origins="${DISPATCH_E2E_PUSH_ENDPOINT_ORIGINS:-}"

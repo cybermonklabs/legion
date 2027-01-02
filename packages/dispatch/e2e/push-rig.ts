@@ -7,7 +7,7 @@ import { test } from "@playwright/test";
 import { sessionCookieName } from "./api";
 import { type StackBus, stackBus } from "./harness-bus";
 import { targetedListeners } from "./harness-listeners";
-import { harnessPorts, stackValue, withoutHarnessPort } from "./harness-ports";
+import { stackValue } from "./harness-ports";
 import { webDistOf } from "./harness-processes";
 import { type Harness, startHarness } from "./harness-start";
 import {
@@ -17,6 +17,7 @@ import {
   startRefusal,
   watchOutput,
 } from "./local-instance-support";
+import { ownServerEnv } from "./own-server-env";
 import { withDatabase } from "./pg-url";
 import { createServerDatabase, dropDatabase, openPsql, type PsqlConnection, sqlAt } from "./psql";
 
@@ -161,20 +162,12 @@ export const pushTest = test.extend<{
         const privateKey = vapid.getPrivateKey();
         const scalar = Buffer.alloc(32);
         privateKey.copy(scalar, scalar.length - privateKey.length);
-        const ports = harnessPorts();
         const env = {
-          ...withoutHarnessPort("dispatch"),
-          DATABASE_URL: database,
-          DISPATCH_E2E_SIGNIN: "",
-          DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY: randomUUID(),
+          ...ownServerEnv(database),
           DISPATCH_E2E_PUSH_VAPID_KEY: scalar.toString("base64url"),
           DISPATCH_E2E_PUSH_ENDPOINT_ORIGINS: push,
           ...(bus ? { DISPATCH_E2E_NATS_URLS: bus.url } : {}),
           ...(cookieGate ? { DISPATCH_E2E_SERVER_URL: cookieGate.origin } : {}),
-          ...(ports.fakeBroker.port ? { FAKE_BROKER_PORT: String(ports.fakeBroker.port) } : {}),
-          ...(ports.fakeEnvoy.port ? { FAKE_ENVOY_PORT: String(ports.fakeEnvoy.port) } : {}),
-          ...(ports.fakeGithub.port ? { FAKE_GITHUB_PORT: String(ports.fakeGithub.port) } : {}),
-          ...(ports.fakeModel.port ? { FAKE_MODEL_PORT: String(ports.fakeModel.port) } : {}),
         };
         const start = (webDist: string, logDir = info.outputDir) =>
           startHarness({
