@@ -157,13 +157,20 @@ impl Directory {
             && (self.written == was.written || self.changed != Some(self.written))
     }
 
-    /// Whether this look came between the two times of one change, by one that came later.
+    /// Whether this look, which began at the `tick` ([`mem::file_tick`]), came between the two times of one change, by one that came later.
     ///
     /// The kernel writes the nanoseconds of the first time before its seconds, so a look in between finds them with the second of the change
     /// before. That counts only where it is the second right before: an older one stays a move, which costs a run that nobody needs.
-    pub fn is_in_the_middle_of(&self, later: &Self) -> bool {
+    ///
+    /// A look also gives the time of the last write before that of the change. Where names come and go all the while, it can have the old
+    /// time of the write and the time of a change that came during the look, and by the later look more names came. So a time of a change at
+    /// or after the tick counts too where the later look has a write at it or after it: a look a little later would have found only that.
+    /// One from before the tick stays a move, whatever came after it.
+    pub fn is_in_the_middle_of(&self, later: &Self, tick: (i64, i64)) -> bool {
         let is_it = |(seconds, nanos)| [(seconds, nanos), (seconds + 1, nanos)].contains(&later.written);
-        self.number == later.number && self.changed.is_some_and(is_it)
+        let is_during =
+            |(seconds, nanos): (i64, u32)| (seconds, i64::from(nanos)) >= tick && later.written >= (seconds, nanos);
+        self.number == later.number && self.changed.is_some_and(|changed| is_it(changed) || is_during(changed))
     }
 
     /// Whether it has the time of the last write that it had as it `was`: no name came there or went since, in another tick.
@@ -188,6 +195,11 @@ impl Directory {
     /// The same as a look finds it that comes between the two times of the change since it `was` so.
     pub fn in_the_middle_since(self, was: &Self) -> Self {
         Self { written: was.written, ..self }
+    }
+
+    /// The same with this time of the last change.
+    pub fn changed_at(self, changed: (i64, u32)) -> Self {
+        Self { changed: Some(changed), ..self }
     }
 }
 
@@ -1132,17 +1144,32 @@ pub(crate) mod tests {
         let was = found((1_798_797_750, 995_893_157), (1_798_797_750, 995_893_157));
         let middle = |changed| found(was.written, changed);
         let both = |time| found(time, time);
+        // The later look has the write of that change, or of one that came after it.
+        let (next, more) = (both((1_798_797_751, 11_050_647)), both((1_798_797_751, 512_000_000)));
+        // The look began at the turn of the second, or two seconds before.
+        let (turn, before) = ((1_798_797_751, 0), (1_798_797_749, 0));
         let table = [
-            ("the whole time", (1_798_797_751, 11_050_647), true),
-            ("the second before", (1_798_797_750, 11_050_647), true),
-            ("two seconds before", (1_798_797_749, 11_050_647), false),
-            ("the second after", (1_798_797_752, 11_050_647), false),
-            ("the second before, other nanoseconds", (1_798_797_750, 11_050_646), false),
+            ("the whole time", (1_798_797_751, 11_050_647), turn, next, true),
+            ("the second before", (1_798_797_750, 11_050_647), turn, next, true),
+            ("two seconds before", (1_798_797_749, 11_050_647), turn, next, false),
+            ("the second after", (1_798_797_752, 11_050_647), turn, next, false),
+            ("the second before, other nanoseconds", (1_798_797_750, 11_050_646), turn, next, false),
+            // Where names came on, a change that the look found counts only where it came after the look began.
+            ("the whole time, names came on", (1_798_797_751, 11_050_647), turn, more, true),
+            (
+                "two seconds before, names came on, the look began before it",
+                (1_798_797_749, 11_050_647),
+                before,
+                more,
+                true,
+            ),
+            ("two seconds before, names came on", (1_798_797_749, 11_050_647), turn, more, false),
+            ("the second before, names came on", (1_798_797_750, 11_050_647), turn, more, false),
+            ("after the write of the later look", (1_798_797_752, 11_050_647), before, more, false),
         ];
-        let next = both((1_798_797_751, 11_050_647));
-        for (what, changed, is) in table {
+        for (what, changed, tick, later, is) in table {
             assert!(middle(changed).was_away_since(&was), "{what}: alone it looks like a move");
-            assert_eq!(middle(changed).is_in_the_middle_of(&next), is, "{what}");
+            assert_eq!(middle(changed).is_in_the_middle_of(&later, tick), is, "{what}");
         }
     }
 

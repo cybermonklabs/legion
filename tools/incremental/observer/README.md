@@ -494,6 +494,9 @@ them too. A run takes each call alone, the pairs in which a fault was found, and
     only after that; the work itself gave the directory other rights or another time; and the file system does not say when a
     directory last changed. Then it is seen only where the unit came to that directory for the first time in between, or asked in between
     for the names in it.
+    Where names come and go there all the while, a look can fall between the two times of one change. So a time of a change in the same
+    tick of the clock as the look, with a later name at the next look, is taken for such a change: a stranger's move or new rights in
+    that tick go unnoticed where a name comes there right after.
     On an overlay, the first write below a directory from below copies an entry of it into the layer on top and puts back its time of
     the last write, so only its time of a change moves, as with a move. A move also gives the directory above a new time of a change.
     So where that one is older than the look before, and the work itself made, wrote or took away something in an entry that is newer

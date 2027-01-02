@@ -307,7 +307,7 @@ impl Names {
             if let Some((was, seen, looked)) = self.seen.insert(dir.to_vec(), (now, self.now.0, tick))
                 && now.was_away_since(&was)
                 && !self.stamped.contains(dir)
-                && !is_in_between(dir, &now)
+                && !is_in_between(dir, &now, tick)
             {
                 let how = if is_put_back(dir, &now, &was, looked) { How::PutBack(looked) } else { How::Back };
                 self.swapped.push(Swapped { dir: dir.to_vec(), seen, how });
@@ -333,14 +333,16 @@ impl Names {
     }
 }
 
-/// Whether what this look found of a directory was the middle of a change that the next look tells from a stranger's move there and back.
-/// The kernel sets the two times one after the other where a name comes there or goes, and it gives them one after the other too. So the look
-/// can have the new time of the change and the old one of the write, as after a move, and the next one has both. And where it moves the
-/// directory itself, the time comes before the new name. So the next look finds it no more. If it is there again later, that move gave it
-/// another time once more, and the look after that says so.
-fn is_in_between(dir: &[u8], found: &Directory) -> bool {
-    let is_its =
-        |now: Option<Directory>| now.is_none_or(|now| now.number != found.number || found.is_in_the_middle_of(&now));
+/// Whether what this look, begun at the `tick`, found of a directory was the middle of a change that the next look tells from a stranger's move
+/// there and back. The kernel sets the two times one after the other where a name comes there or goes, and it gives them one after the other
+/// too. So the look can have the new time of the change and the old one of the write, as after a move, and the next one has both, or those of
+/// a change that came after it ([`Directory::is_in_the_middle_of`]). And where it moves the directory itself, the time comes before the new
+/// name. So the next look finds it no more. If it is there again later, that move gave it another time once more, and the look after that
+/// says so.
+fn is_in_between(dir: &[u8], found: &Directory, tick: (i64, i64)) -> bool {
+    let is_its = |now: Option<Directory>| {
+        now.is_none_or(|now| now.number != found.number || found.is_in_the_middle_of(&now, tick))
+    };
     // Most often the change is over by now. Where many make names there, its time is there only until the next one comes.
     if let Some(now) = (0..3).map(|_| answer::directory(dir)).find(|now| now.as_ref() != Some(found)) {
         return is_its(now);
@@ -674,9 +676,56 @@ mod tests {
         std::fs::remove_dir_all(at).expect("it goes");
     }
 
+    /// A stranger moved the directory away and back before the look began, and names come there after the look. The look finds the time of
+    /// the move and the old time of the write, and the next one only a name that came later. That stays a move, whatever came after it.
+    #[test]
+    fn a_move_before_the_look_stays_one_though_names_come_after_it() {
+        let at = ready("moved-before");
+        let (sub, old) = (at.join("real/sub"), at.join("old"));
+        let mut names = Names::default();
+        names.dir(bytes(&sub));
+        std::thread::sleep(Duration::from_millis(15));
+        std::fs::rename(&sub, &old).and_then(|()| std::fs::rename(&old, &sub)).expect("it moves and comes back");
+        std::thread::sleep(Duration::from_millis(15)); // the look begins in a later tick of the clock
+        let next = sub.join("new");
+        BEFORE_THE_LOCK.set(Some(Box::new(move || std::fs::write(next, "").expect("a name comes"))));
+        names.look_again(bytes(&sub));
+        assert!(BEFORE_THE_LOCK.take().is_none(), "it did not wait for the lock");
+        assert_eq!(names.swapped.iter().map(|one| one.how).collect::<Vec<_>>(), [How::Back]);
+        std::fs::remove_dir_all(at).expect("it goes");
+    }
+
+    /// Where names come on, the look after one in the middle of a change can have the write of a later change. That counts as the middle of
+    /// the change that the look found where that came after the look began, and not where it came before. Here a write ahead of the clock
+    /// stands for the later change, and the look finds the time of a change ahead of it or behind it.
+    #[test]
+    fn a_change_during_the_look_is_its_middle_though_more_names_came() {
+        let looks = |name: &str, seconds: i64| {
+            let at = ready(name);
+            let mut names = Names::default();
+            names.dir(bytes(&at));
+            let was = answer::directory(bytes(&at)).expect("a directory");
+            std::thread::sleep(Duration::from_millis(15));
+            let later = std::time::SystemTime::now() + Duration::from_secs(10);
+            std::fs::File::open(&at).and_then(|dir| dir.set_modified(later)).expect("its time");
+            std::thread::sleep(Duration::from_millis(15)); // the look begins in a later tick of the clock
+            let (now, nanos) = mem::file_tick();
+            let middle = was.changed_at((now + seconds, nanos as u32));
+            assert!(middle.was_away_since(&was), "alone it looks like a move");
+            NEXT_LOOK.set(Some(middle));
+            names.look_again(bytes(&at));
+            assert_eq!(NEXT_LOOK.take(), None, "the look found it");
+            std::fs::remove_dir_all(at).expect("it goes");
+            names.swapped.len()
+        };
+        assert_eq!(looks("during", 5), 0, "a change after the look began");
+        assert_eq!(looks("before", -1), 1, "a change before the look began");
+    }
+
     /// Others make names in a directory and take them away all the time, as all do in the one for temporary files. Nobody moves it, and no
-    /// look says so, also none in the middle of such a change. Where a second change comes before the next look, nobody can tell a move from
-    /// that. So each change waits for a look that began after the one before, and then a little, each time another while.
+    /// look says so, also none in the middle of such a change. Where a change began before the look and a second one comes before the next
+    /// look, nobody can tell a move from that. So each change waits for a look that began after the one before, and then a little, each time
+    /// another while.
     #[test]
     fn a_directory_in_which_names_come_and_go_was_not_away() {
         let at = ready("busy");
