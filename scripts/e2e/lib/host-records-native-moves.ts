@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { A_LOSS, ANY_LOSS, arrives, asks, inTheMailbox, lossesIn, type NativeSession, relayFrames, rowsWith, shows, storesOf, told } from "./host-records-native-checks";
+import { A_LOSS, ANY_LOSS, arrives, asks, inTheMailbox, lossesIn, MAIL_MS, type NativeSession, relayFrames, rowsWith, shows, storesOf, told } from "./host-records-native-checks";
 import { attempt, LATE_COPY_MS, LONGEST_MOVE_MS, marker, type Ran, ran, rolesTo, type Services, servicesOf } from "./host-records-pi-real-native";
 import { dispatchView, losesProject } from "./host-records-pi-way-back";
 import { claimedRole, type Role } from "./host-records-role";
@@ -10,6 +11,7 @@ import { type Json, Refusal, record, until } from "./host-records-runtime";
 const REACHES_MS = 10_000;
 const TURN_BESIDE_THE_MOVE_MS = 60_000;
 const WRITES_EVERY_MS = 10_000;
+const WRITES_AT_MOST_MS = 40 * 60_000;
 /** After a move the session's program can take minutes to its next login on the other path. */
 export const AFTER_A_MOVE_MS = 15 * 60_000;
 const SAID_BY_THE_MODEL = "HOST-RECORDS-MODEL-ACK";
@@ -59,30 +61,38 @@ export async function moves(session: NativeSession, services: Services, to: "nat
   return { moving };
 }
 
-/** Others write to the session every few seconds, in turn directly and on the topic that it follows. The answer ends that, and says what they sent. */
-function othersWrite(session: NativeSession, issue: string, label: string, sent: string[], refused: string[]): () => Promise<Json> {
+interface Written {
+  readonly at: number;
+  readonly kind: "direct" | "topic" | "role";
+  readonly words: string;
+  readonly answeredAt: number;
+  readonly error?: string;
+}
+
+/** Others write to the session every few seconds: to it, on the topic that it follows and, with a role, to that. The answer ends it, and says what they wrote. */
+function othersWrite(session: NativeSession, issue: string, role: Role | undefined, label: string, sent: string[], refused: string[]): () => Promise<readonly Written[]> {
   let goesOn = true;
-  const number = { sent: 0, refused: 0 };
-  const why = new Set<string>();
+  const all: Written[] = [];
+  const kinds = role === undefined ? (["direct", "topic"] as const) : (["direct", "topic", "role"] as const);
+  const last = Date.now() + WRITES_AT_MOST_MS;
   const running = (async () => {
-    for (let count = 1; goesOn; count += 1) {
-      const words = marker(`${label}-${count}`);
-      const taken = await attempt(count % 2 === 1 ? session.relay.agent(session.id(), words) : session.relay.commentIssue(issue, words));
-      if ("answer" in taken) {
-        sent.push(words);
-        number.sent += 1;
-      } else {
-        refused.push(words);
-        number.refused += 1;
-        why.add(JSON.stringify(taken).slice(0, 300));
-      }
+    for (let count = 0; goesOn && Date.now() < last; count += 1) {
+      const kind = kinds[count % kinds.length]!;
+      const name = `${label}-${count + 1}`;
+      const words = kind === "role" ? `HOST-RECORDS-ROLE-${name}-${randomUUID()}` : marker(name);
+      const at = Date.now();
+      const taken = await attempt(
+        kind === "direct" ? session.relay.agent(session.id(), words) : kind === "topic" ? session.relay.commentIssue(issue, words).then(() => ({})) : role!.send(name, words).then(() => ({}))
+      );
+      ("error" in taken ? refused : sent).push(words);
+      all.push({ at, kind, words, answeredAt: Date.now(), ...("error" in taken ? { error: taken.error.slice(0, 300) } : {}) });
       await Bun.sleep(WRITES_EVERY_MS);
     }
   })();
   return async () => {
     goesOn = false;
     await running;
-    return { ...number, why: [...why] };
+    return all;
   };
 }
 
@@ -90,11 +100,12 @@ function othersWrite(session: NativeSession, issue: string, label: string, sent:
  * A message waits behind a turn for the whole move, and one more is sent in the move. Each comes to stand in `sent`, and a message that Envoy
  * refused in `refused`.
  */
-async function movesWithOneWaiting(session: NativeSession, services: Services, to: "native" | "legacy", role: Role | undefined, sent: string[], refused: string[], issue?: string): Promise<void> {
+async function movesWithOneWaiting(session: NativeSession, services: Services, to: "native" | "legacy", role: Role | undefined, sent: string[], refused: string[], issue?: string): Promise<(() => Promise<void>) | undefined> {
   const { relay } = session;
   const goesOn = await session.heldTurn();
   const waiting = marker(`waits-at-the-move-to-${to}`);
-  const others = issue === undefined ? undefined : othersWrite(session, issue, `of-others-to-${to}`, sent, refused);
+  const others = issue === undefined ? undefined : othersWrite(session, issue, to === "native" ? role : undefined, `of-others-to-${to}`, sent, refused);
+  let isWritingOn = false;
   const seen = async (): Promise<number> => (await rowsWith(session, session.id(), waiting)) + session.requests(waiting);
   try {
     const floor = relay.deliveries.length;
@@ -115,9 +126,7 @@ async function movesWithOneWaiting(session: NativeSession, services: Services, t
     const wasInTheMove = !hasEnded;
     note(session, `native-sent-in-the-move-to-${to}`, { taken, toTheRole: toTheRole ?? "no role, or the way back", wasInTheMove });
     const end = await moving;
-    if (others !== undefined) await Bun.sleep(REACHES_MS * 3);
-    const byOthers = await others?.();
-    if (byOthers !== undefined) note(session, `native-written-by-others-in-the-move-to-${to}`, byOthers);
+    const endedAt = Date.now();
     const waitedToTheEnd = (await seen()) === 0;
     note(session, `native-moved-to-${to}`, { ...end, waitedToTheEnd });
     assert.equal(end.code, 0, `The move to ${to} did not end well: ${JSON.stringify(end).slice(0, 2_500)}`);
@@ -130,8 +139,17 @@ async function movesWithOneWaiting(session: NativeSession, services: Services, t
     if ("answer" in taken) sent.push(during);
     else refused.push(during);
     if (toTheRole !== undefined && "answer" in toTheRole) sent.push(toTheRole.answer.words);
+    if (others === undefined) return undefined;
+    isWritingOn = true;
+    return async () => {
+      const all = await others();
+      const inTheMove = all.filter(({ at, error }) => at > endedAt - end.tookMs && at < endedAt && error === undefined);
+      const number = Object.fromEntries(["direct", "topic", "role"].map((kind) => [kind, [inTheMove.filter((each) => each.kind === kind).length, all.filter((each) => each.kind === kind).length]]));
+      note(session, `native-written-by-others-in-the-move-to-${to}`, { takenInTheMoveAndWrittenAtAll: number, refused: all.filter(({ error }) => error !== undefined), from: all[0]?.at, movedFrom: endedAt - end.tookMs, endedAt, last: all.at(-1)?.at });
+      if (inTheMove.length === 0) throw new Refusal(`Envoy took nothing of what others wrote during the move to ${to}`);
+    };
   } finally {
-    await others?.();
+    if (!isWritingOn) await others?.();
     goesOn();
   }
 }
@@ -208,11 +226,15 @@ async function comesByTheMailbox(session: NativeSession, words: string): Promise
 export const isOnTheRelay = (session: NativeSession): Promise<true> =>
   until("the relay to know the session", async () => ((await fetch(`${session.rig.listener}/v1/registry/${session.id()}`, { signal: AbortSignal.timeout(10_000) })).status === 200 ? true : undefined), 180_000, session.log);
 
-/** One direct message, one on the followed topic, one of a person and, with a role, one to it. */
-async function eachKind(session: NativeSession, issue: string, role: Role | undefined, label: string, comes: (session: NativeSession, words: string) => Promise<void>, sent: string[]): Promise<void> {
+/** One direct message, one on the followed topic, one of a person and, with a role, one to it. What others still write ends once the first has come. */
+async function eachKind(session: NativeSession, issue: string, role: Role | undefined, label: string, comes: (session: NativeSession, words: string) => Promise<void>, sent: string[], onceOneCame?: () => Promise<void>): Promise<void> {
   const direct = marker(`direct-${label}`);
   await session.relay.agent(session.id(), direct);
-  await comes(session, direct);
+  const failed = await comes(session, direct).then(() => undefined, (error: unknown) => ({ error }));
+  await onceOneCame?.().catch((error: unknown) => {
+    if (failed === undefined) throw error;
+  });
+  if (failed !== undefined) throw failed.error;
   const topic = marker(`topic-${label}`);
   await session.relay.commentIssue(issue, topic);
   await comes(session, topic);
@@ -228,25 +250,35 @@ async function eachKind(session: NativeSession, issue: string, role: Role | unde
 }
 
 /** The agent on native writes to a role that another program holds on the relay. That one reads the letter once, with its sender. */
-async function writesToARoleOnTheRelay(session: NativeSession, partner: NativeSession): Promise<void> {
+export async function writesToARoleOnTheRelay(session: NativeSession, partner: NativeSession): Promise<void> {
+  const services = servicesOf(session);
+  if (services.nativeServers === undefined) await rolesTo(services, "listener");
+  await session.begin();
+  await arrives(session, marker("shows-that-the-writer-is-on-native"));
   partner.onRelay(true);
-  await partner.begin();
   try {
+    await partner.begin();
     await isOnTheRelay(partner);
     const role = await claimedRole({ id: partner.id(), prompt: partner.prompt, kill: partner.kill, capture: partner.capture }, session.relay, session.rig.listener);
     const letter = marker("a-letter-to-a-role");
-    const sentAt = Date.now();
     await session.prompt(`HOST-RECORDS-TELL:${role.name}.${letter}`);
-    const shownAfterMs = await shows(partner, letter, AFTER_A_MOVE_MS);
+    const logged = (await (await storesOf(session)).entries("ENVOY_NOTIFICATIONS", letter)).map(({ seq, subject }) => `${seq} ${subject}`);
+    if (logged.length === 0) throw new Refusal("The agent's tool wrote no letter, so none could come");
+    const shownAfterMs = await shows(partner, letter, MAIL_MS).catch(() => null);
     await Bun.sleep(LATE_COPY_MS);
+    // The two programs have one stand-in model, and the writer's own request holds the letter too. The writer is idle now, so a further one is the reader's.
+    const before = partner.requests(letter);
     await asks(partner);
     const rows = (await partner.rows(partner.id())).filter((row) => row.includes(letter));
-    const found = { role: role.name, sentAt, shownAfterMs, count: await rowsWith(partner, partner.id(), letter), namesTheSender: rows.some((row) => row.includes(session.id())), frames: relayFrames(partner, [partner.id()], [letter]), read: partner.requests(letter) };
+    const found = { role: role.name, logged, shownAfterMs, count: await rowsWith(partner, partner.id(), letter), namesTheSender: rows.some((row) => row.includes(session.id())), frames: relayFrames(partner, [partner.id()], [letter]), readsIt: partner.requests(letter) > before, rows: rows.map((row) => row.slice(0, 900)) };
     note(session, "native-letter-to-a-role-on-the-relay", found);
     await partner.capture("partner");
+    await session.capture("final-native");
+    if (session.relay.failure) throw session.relay.failure;
     assert.equal(found.count, 1, "The holder of the role on the relay does not get the letter once");
     assert(found.namesTheSender, `The letter does not name its sender: ${JSON.stringify(rows).slice(0, 900)}`);
     assert(found.frames > 0, "The relay did not carry the letter, so its reader was not on the relay");
+    assert(found.readsIt, "The conversation shows the letter, and the agent's next request does not hold it");
   } finally {
     await partner.kill();
   }
@@ -254,10 +286,10 @@ async function writesToARoleOnTheRelay(session: NativeSession, partner: NativeSe
 
 /**
  * A running session goes from the relay to native and back, each time with one message waiting. Where one set of servers serves both paths it
- * holds a role all the time; the role service takes one set. Each message shows once, and the live view works on both paths. With a partner it goes
- * over a second time, others write to it during each move, and on native it writes to a role that the partner holds on the relay.
+ * holds a role all the time; the role service takes one set. Each message shows once, and the live view works on both paths. Where it goes over
+ * a second time, others write to it from before each move until the program has changed its path.
  */
-export async function movesThereAndBack(session: NativeSession, partnerOf?: () => NativeSession): Promise<void> {
+export async function movesThereAndBack(session: NativeSession, goesOverAgain = false): Promise<void> {
   const services = servicesOf(session);
   const { relay, rig } = session;
   const hasRoles = services.nativeServers === undefined;
@@ -271,7 +303,7 @@ export async function movesThereAndBack(session: NativeSession, partnerOf?: () =
   const role = hasRoles ? await claimedRole(host, relay, rig.listener) : undefined;
   note(session, "native-role-held", { isHeld: role !== undefined });
   const issue = await relay.ensureIssue("NAT", "A topic of a session that moves");
-  const written = partnerOf === undefined ? undefined : issue;
+  const written = goesOverAgain ? issue : undefined;
   await session.prompt(`HOST-RECORDS-FOLLOW:notifications.dispatch.issue.NAT.${issue}.comment.created`);
   await eachKind(session, issue, role, "before-the-move", comesByTheRelay, sent);
   await liveView(session, "relay", "the relay", !hasRoles);
@@ -288,31 +320,31 @@ export async function movesThereAndBack(session: NativeSession, partnerOf?: () =
   sent.push(still);
   if (hasRoles) await rolesTo(services, "service");
   await Bun.sleep(REACHES_MS);
-  await movesWithOneWaiting(session, services, "native", role, sent, refused, written);
+  const othersEnd = await movesWithOneWaiting(session, services, "native", role, sent, refused, written);
   const stores = await storesOf(session);
   record(join(session.dir, "mailbox-after-the-move.jsonl"), { at: Date.now(), own: await stores.copies(""), lists: await stores.lists() });
-  await eachKind(session, issue, role, "on-native", comesByTheMailbox, sent);
+  await eachKind(session, issue, role, "on-native", comesByTheMailbox, sent, othersEnd);
   await liveView(session, "native", "native", !hasRoles);
-  if (partnerOf !== undefined) await writesToARoleOnTheRelay(session, partnerOf());
 
-  await movesWithOneWaiting(session, services, "legacy", role, sent, refused, written);
+  const othersEndAgain = await movesWithOneWaiting(session, services, "legacy", role, sent, refused, written);
   if (hasRoles) await rolesTo(services, "listener");
-  await eachKind(session, issue, role, "back-on-the-relay", comesByTheRelay, sent);
+  await eachKind(session, issue, role, "back-on-the-relay", comesByTheRelay, sent, othersEndAgain);
   await liveView(session, "relay", "the relay after the way back", !hasRoles);
-  if (partnerOf !== undefined) {
+  if (goesOverAgain) {
     if (hasRoles) await rolesTo(services, "service");
     await Bun.sleep(REACHES_MS);
-    await movesWithOneWaiting(session, services, "native", role, sent, refused, written);
-    await eachKind(session, issue, role, "on-native-again", comesByTheMailbox, sent);
+    const othersEndAtLast = await movesWithOneWaiting(session, services, "native", role, sent, refused, written);
+    await eachKind(session, issue, role, "on-native-again", comesByTheMailbox, sent, othersEndAtLast);
     await liveView(session, "native", "native after the second move over", !hasRoles);
   }
 
   await Bun.sleep(LATE_COPY_MS);
   await asks(session);
   await session.capture("final-native");
-  const countsOf = async (all: readonly string[]): Promise<Record<string, number>> => Object.fromEntries(await Promise.all(all.map(async (words) => [words, await rowsWith(session, session.id(), words)] as const)));
+  const cards = (await session.rows(session.id())).flatMap((row) => row.split(/^envoy:$/m));
+  const countsOf = (all: readonly string[]): Record<string, number> => Object.fromEntries(all.map((words) => [words, cards.filter((card) => card.includes(words)).length]));
   const said = await told(session);
-  const found = { hasRoles, counts: await countsOf(sent), refused: await countsOf(refused), unread: sent.filter((words) => session.requests(words) === 0), told: said, losses: lossesIn(A_LOSS, said), ofTheOutage: lossesIn(ANY_LOSS, said).length };
+  const found = { hasRoles, counts: countsOf(sent), refused: countsOf(refused), unread: sent.filter((words) => session.requests(words) === 0), told: said, losses: lossesIn(A_LOSS, said), ofTheOutage: lossesIn(ANY_LOSS, said).length };
   note(session, "native-there-and-back", found);
   if (relay.failure) throw relay.failure;
   assert.deepEqual(Object.entries(found.counts).filter(([, count]) => count !== 1), [], "A message does not show once over the two moves");
