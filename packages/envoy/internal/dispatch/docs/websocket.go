@@ -501,6 +501,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 			attempt.askBlocks = askBlockIDs(attempt.tree)
 		}
 		if attempt.err == nil {
+			attempt.rendering = attempt.rendering.readAsStored(doc, rows)
 			attempt.blocks = blocksWithAsks(doc, attempt.tree)
 		}
 		return attempt, schemaMovedFrom(schema)
