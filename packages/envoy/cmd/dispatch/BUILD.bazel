@@ -2335,6 +2335,17 @@ _TWOBUILD_PREVIOUS_DEDICATED = [
 
 # keep
 _TWOBUILD_SAME_DEDICATED = [
+    [
+        "TestTwoBuildsRereadALostSignalAndAnIssueChangedBySQLAlone",
+        "TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain",
+        "TestEachBuildAloneAnswersTheReferencesRoutesAlike",
+        "TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest",
+        "TestTwoBuildsServeTheCommandBarAfterTheNewerStopsAsTheOlderAlone",
+        "TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish",
+        "TestBothBuildsWriteOneDatabaseAtOnce",
+        "TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives",
+        "TestEveryVersionThePreviousReleaseWroteReadsBackTheSame",
+    ],
     ["TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone"],
     ["TestTwoBuildsRoomWritersExcludeEachOther"],
     ["TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt"],
@@ -2376,7 +2387,6 @@ dispatch_build_test(
     env = dict(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
-        DISPATCH_TEST_TEMPLATES_FIRST = "1",
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(["+".join(group) for group in _TWOBUILD_PREVIOUS_DEDICATED]),
     ),
     inner = ":dispatch_twobuild_inner",
@@ -2599,7 +2609,6 @@ dispatch_build_test(
     env = dict(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
-        DISPATCH_TEST_TEMPLATES_FIRST = "1",
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(["+".join(group) for group in _TWOBUILD_SAME_DEDICATED]),
     ),
     inner = ":dispatch_twobuild_inner",
