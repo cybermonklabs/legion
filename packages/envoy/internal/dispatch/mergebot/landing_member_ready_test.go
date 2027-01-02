@@ -124,9 +124,9 @@ func TestALandingThatMergedNothingDoesNotEndAsLandedInStageMode(t *testing.T) {
 	}
 }
 
-// A member that leaves a landing as `conflict` conflicted with main as it stood then. Readiness
-// keeps a head that conflicts with the current main out of a group, so once main no longer holds
-// the conflicting change the member enters the next group at the same head.
+// A member that leaves a landing as `conflict` conflicted with main at that landing. Readiness
+// keeps a head that conflicts with the current main out of a group, so once the conflicting change
+// leaves main the member enters the next group at the same head.
 func TestMergeBotStagesALandingConflictAgainOnceMainNoLongerConflicts(t *testing.T) {
 	t.Parallel()
 	r, g := newLandingRig(t)

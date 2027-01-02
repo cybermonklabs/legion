@@ -297,11 +297,10 @@ func TestMergeBotReadyTakesALegionBranchOnlyAfterAcceptanceAndAnOpenDesignGate(t
 	}
 }
 
-// A member that is not ready at the run's end leaves, and the others take the pass (#17621); the
-// window's next group leaves the member out while its design gate is closed, so the bot does not
-// stage it again. The run is in stage mode, where a pass ends at once and the members are staged
-// again: in land mode a GitHub-tested pass now stays in flight to land (#15158), and this rig has
-// no writer to land it.
+// A member that is not ready at the run's end leaves, and the others take the pass; the window's
+// next group leaves the member out while its design gate is closed, so the bot does not stage it
+// again. The run is in stage mode, where a pass ends at once and the members are staged again: in
+// land mode a GitHub-tested pass stays in flight to land, and this rig has no writer to land it.
 func TestMergeBotReadyDoesNotRestageAMemberItsDesignGateHolds(t *testing.T) {
 	r := gatedLandingRig(t, gateCase{"closed", true, true, new(false)}, 2)
 	r.b.Modes[stagingRepo] = mergebot.ModeStage

@@ -547,14 +547,13 @@ func TestStagingGroupsStopGrowingWhenEveryPullRequestWaits(t *testing.T) {
 	}
 }
 
-// Rules 6 and 7, case 8 of the review of d132bf00, under #17621's rule for a unit with an unknown
-// cause (finding 14), which replaces the hold after unknown results: #1 to #4 split into #1, #2 and
-// #3, #4, and both halves end unknown. The split is then no result for its members, so the group
-// is staged again at its base, and every run fails with no failed-test file, so it splits again
-// and each half splits into its units. Each unit ends unknown, runs once more alone on main, and
-// leaves failed alone when that run fails too. So the group is staged two times and each unit two
-// times alone, and then no more: a unit that failed alone keeps that head out of later stagings at
-// any base (TestFailedAloneExcludesTheUnitUntilALayerChanges).
+// #1 to #4 split into #1, #2 and #3, #4, and both halves end unknown. The split is then no result
+// for its members, so the group is staged again at its base, and every run fails with no
+// failed-test file, so it splits again and each half splits into its units. Each unit ends
+// unknown, runs once more alone on main, and leaves failed alone when that run fails too. So the
+// group is staged two times and each unit two times alone, and then no more: a unit that failed
+// alone keeps that head out of later stagings at any base
+// (TestFailedAloneExcludesTheUnitUntilALayerChanges).
 func TestStagingHalvesThatEndUnknownDoNotStageTheGroupForEver(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)

@@ -122,7 +122,6 @@ func (s departureWrites) RecordLandingDeparture(ctx context.Context, left ...mer
 	return s.landingStore.RecordLandingDeparture(ctx, left...)
 }
 
-// noCallEnd fails each write of the end of a merge call that GitHub did not take.
 type noCallEnd struct{ landingStore }
 
 func (noCallEnd) RecordMergeCallNotTaken(context.Context, int64) error {
@@ -264,8 +263,6 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 			t.Fatalf("departures = %+v; want #3 and the layer above it, and #2, which merged, not told as a departure", d)
 		}
 	})
-	// A direct merge that GitHub refuses is called once more after the wait. After the second
-	// refusal the member leaves as not_ready, and the others land.
 	t.Run("direct_refusal_called_once_more_then_not_ready", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		withLandingGit(r, g, nil)
@@ -303,8 +300,6 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 			t.Fatalf("#2 departure = %+v; want #2 merged on its second call", d)
 		}
 	})
-	// A direct refusal whose call end was not recorded waits from GitHub's refusal: a step inside
-	// that wait makes no second call.
 	t.Run("direct_refusal_without_a_call_end_waits", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		withLandingGit(r, g, nil)

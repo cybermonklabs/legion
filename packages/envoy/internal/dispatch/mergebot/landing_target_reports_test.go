@@ -287,8 +287,6 @@ The owner review is present.
 		}
 	})
 
-	// A landing that fails after #2 left posts failure on the member it did not reach, and nothing
-	// on #2, whose departure comment tells why it did not merge.
 	t.Run("a_failed_landing_posts_nothing_on_the_member_that_left", func(t *testing.T) {
 		r, g, staging := rejectedPostRuleCase(t, 2, func(r *stagingRig) {
 			g := r.b.Writes.(*landingGitHub)
@@ -312,8 +310,6 @@ The owner review is present.
 		}
 	})
 
-	// A member's departure of another reason, stored first, stands: the member leaves once, and
-	// the others merge from the same staging commit, as every departure from a landing lets them.
 	t.Run("an_earlier_departure_of_the_member_stands", func(t *testing.T) {
 		r, g, staging := rejectedPostRuleCase(t, 2, func(r *stagingRig) {
 			r.b.Stagings = notReadyFirst{landingStore: r.s}
@@ -888,8 +884,6 @@ func TestResumedLandingBindsThePreviouslyProvedTargetChecks(t *testing.T) {
 	}
 }
 
-// notReadyFirst records each check_not_proven departure first as the member's not-ready departure,
-// as a landing that found the member not ready before its proof leaves it.
 type notReadyFirst struct {
 	landingStore
 }

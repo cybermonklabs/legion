@@ -444,6 +444,8 @@ func TestMergeBotTellerGivesUpOnlyWhenGitHubRefusesTheComment(t *testing.T) {
 		{"rate_limited", &githubapp.RateLimitError{Status: http.StatusForbidden, Wait: time.Minute}, false},
 		{"secondary_rate_limit", fmt.Errorf("POST comments: %w", &githubapp.RateLimitError{Status: http.StatusForbidden, Wait: 30 * time.Second, Body: `{"message":"You have exceeded a secondary rate limit."}`}), false},
 		{"proxy_did_not_forward", &githubapp.StatusError{Status: http.StatusForbidden, ProxyNotForwarded: true}, false},
+		{"proxy_outcome_unknown", &githubapp.StatusError{Status: http.StatusForbidden, ProxyOutcomeUnknown: true}, false},
+		{"proxy_outcome_unknown_not_found", fmt.Errorf("POST comments: %w", &githubapp.StatusError{Status: http.StatusNotFound, ProxyOutcomeUnknown: true}), false},
 		{"no_answer", errors.New("connection reset by peer"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

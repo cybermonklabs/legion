@@ -38,8 +38,8 @@ func TestMergeBotTargetReportsRouteAnswersAnEmptyCommit(t *testing.T) {
 // TestTheTargetReportReadDoesNotMixOldAccessWithNewBatches: the read takes the batches before it
 // reads the caller's projects again. VAULT turns private, and a second accepted batch of its pull
 // request is stored, right after bob's projects are first read, as the router reads them for the
-// request before the handler: bob finds no test of either batch, as VAULT is private to him now,
-// and alice, VAULT's owner, reads the new batch.
+// request before the handler: bob finds no test of either batch, as VAULT is private to him, and
+// alice, VAULT's owner, reads the new batch.
 func TestTheTargetReportReadDoesNotMixOldAccessWithNewBatches(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

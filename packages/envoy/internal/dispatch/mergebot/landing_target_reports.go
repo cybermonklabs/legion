@@ -23,8 +23,6 @@ type memberGroupTargets struct {
 	checks []GroupTargetCheck
 }
 
-// errMembersLeft tells the landing that members left it, for any reason: the landing lands the
-// others, from its start, without them.
 var errMembersLeft = errors.New("members left the landing alone")
 
 func (l *landing) bindGroupTargets(ctx context.Context, members []memberGroupTargets, first bool) (bool, error) {

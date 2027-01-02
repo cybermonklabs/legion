@@ -7,7 +7,8 @@
 -- mergebotstore.InsertTellTx sets told_at on that row, and comment_id where a comment tells it; a
 -- comment that GitHub refuses for good is told with no comment. A reader that means told asks for
 -- told_at is not null. told_at keeps its default, now(), so an insert that names no told_at still
--- records a tell.
+-- records a tell. The read role reads the new columns, as it reads the row's other columns: an
+-- error from GitHub is no credential.
 --
 -- merge_bot_mark_notice_told does nothing while told_at is null, and its trigger also runs when an
 -- update sets told_at. So the markers that Store.UntoldLeft reads, merge_bot_staging_left.told_at
@@ -18,14 +19,13 @@
 -- During the roll its InsertTellTx, an insert with on conflict do nothing, inserts nothing over a
 -- try row and answers that the departure is told, so that release writes no comment for it. The
 -- markers stay untold, and this release tells the departure. The release before never reads or
--- writes merge_bot_tell_attempts: 20261231034229 made it in this change, and no release holds that
--- file. A database that ran it keeps its rows here as tries.
+-- writes merge_bot_tell_attempts and holds no 20261231034229, the migration that makes it. A
+-- database that ran that migration keeps its rows here as tries.
 --
 -- merge_bot_tells is no held relation. Each alteration takes its ACCESS EXCLUSIVE lock for the
 -- time of a catalog change and rewrites no row.
 alter table merge_bot_tells add column attempted_at timestamptz, add column failed_at timestamptz, add column failure text;
 
--- A try leaves told_at null. The release before writes told_at on each insert, through its default.
 -- squawk-ignore ban-drop-not-null
 alter table merge_bot_tells alter column told_at drop not null;
 
@@ -54,12 +54,10 @@ insert into merge_bot_tells (repo, number, head, staging, attempted_at, told_at)
 select repo, number, head, staging, attempted_at, null from merge_bot_tell_attempts
 on conflict (repo, number, head, staging) do nothing;
 
--- No release reads or writes merge_bot_tell_attempts: it came in 20261231034229, in this change.
+-- No release reads or writes merge_bot_tell_attempts.
 -- squawk-ignore ban-drop-table
 drop table merge_bot_tell_attempts;
 
--- The read role reads the new columns with the row's other columns: an error from GitHub is no
--- credential.
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
