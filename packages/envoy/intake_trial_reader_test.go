@@ -1,4 +1,4 @@
-//go:build intake_image && intake_trial_image
+//go:build intake_trial_image
 
 package envoy_test
 
