@@ -12,31 +12,33 @@ const Withheld = "<withheld>"
 const scrubRun = 10
 
 // Held is the set of secrets that one hook run holds, so that nothing it prints shows one: each
-// run of ten characters of a held value is withheld wherever it appears, as the plugins' scrub does.
+// run of ten UTF-16 code units of a held value is withheld wherever it appears, as the plugins'
+// scrub does.
 type Held struct {
 	mu      sync.Mutex
 	values  map[string]bool
-	windows map[string]bool
+	windows map[[scrubRun]uint16]bool
 }
 
-// Hold adds value to the secrets that the run withholds. A value shorter than ten characters is not
-// held.
+// Hold adds value to the secrets that the run withholds. A value shorter than ten UTF-16 code units
+// is not held.
 func (h *Held) Hold(value string) string {
-	if len(value) < scrubRun {
+	units := UTF16(value)
+	if len(units) < scrubRun {
 		return value
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.values == nil {
 		h.values = map[string]bool{}
-		h.windows = map[string]bool{}
+		h.windows = map[[scrubRun]uint16]bool{}
 	}
 	if h.values[value] {
 		return value
 	}
 	h.values[value] = true
-	for at := 0; at+scrubRun <= len(value); at++ {
-		h.windows[value[at:at+scrubRun]] = true
+	for at := 0; at+scrubRun <= len(units); at++ {
+		h.windows[[scrubRun]uint16(units[at:at+scrubRun])] = true
 	}
 	return value
 }
@@ -48,10 +50,11 @@ func (h *Held) Scrub(text string) string {
 	if len(h.windows) == 0 || len(text) < scrubRun {
 		return text
 	}
+	units := UTF16(text)
 	type span struct{ start, end int }
 	var spans []span
-	for at := 0; at+scrubRun <= len(text); at++ {
-		if !h.windows[text[at:at+scrubRun]] {
+	for at := 0; at+scrubRun <= len(units); at++ {
+		if !h.windows[[scrubRun]uint16(units[at:at+scrubRun])] {
 			continue
 		}
 		end := at + scrubRun
@@ -67,11 +70,11 @@ func (h *Held) Scrub(text string) string {
 	var out strings.Builder
 	from := 0
 	for _, s := range spans {
-		out.WriteString(text[from:s.start])
+		out.WriteString(FromUTF16(units[from:s.start]))
 		out.WriteString(Withheld)
 		from = s.end
 	}
-	out.WriteString(text[from:])
+	out.WriteString(FromUTF16(units[from:]))
 	return out.String()
 }
 

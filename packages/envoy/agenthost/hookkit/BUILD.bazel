@@ -26,6 +26,7 @@ go_library(
 go_test(
     name = "hookkit_test",
     srcs = [
+        "held_test.go",
         "jsdate_test.go",
         "jsonparse_test.go",
         "jstext_test.go",
