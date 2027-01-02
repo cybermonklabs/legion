@@ -121,7 +121,8 @@ The rule also fires while the probe is deployed for the first time, and closes o
 It does not fire for the first deploy of the third session, whose gauge starts at the time at which the probe started.
 Taking the third session away fires the rule for about 8 minutes, since the rule looks back 10 minutes and the series of `native_session` has ended.
 Going back to an image whose probe sends that session no messages does the same.
-Only an accepted send moves the series, so a listener that is down or refuses the probe's sends fires it although the probe runs.
+Only an accepted send moves the series and, for `native_session`, a start of the probe, so a listener that is down or refuses the probe's sends fires it although the probe runs.
+A probe that restarts within every 2 minutes never fires it for `native_session`, and the other two paths show such a probe.
 A probe that cannot start fires it: the process exits 1 where a session's first trade at the broker fails, or where it cannot connect to the hub.
 A scrape that fails for 2 minutes fires it although the probe sends.
 Look first at whether the probe's pod runs; the last line of an ended probe on standard error names why it ended.
