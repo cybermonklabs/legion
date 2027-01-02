@@ -53,6 +53,11 @@ func windowStagingOf(t *testing.T, w *stagingWindowRecord, id string) *stagingRe
 	return nil
 }
 
+// testedAtEnd gives staging s the verdict v, a pass the bot stored at the staging's end.
+func testedAtEnd(s *stagingRead, v string) {
+	s.Verdict, s.TestedAt = v, s.EndedAt
+}
+
 func setSteps(r *windowRun, jobConclusion string, steps map[string]string) {
 	r.Jobs[0].Conclusion = jobConclusion
 	for i, step := range r.Jobs[0].Steps {
@@ -157,7 +162,7 @@ func TestStagingWindowFromFile(t *testing.T) {
 			setSteps(entry, "failure", map[string]string{"Run actions/checkout": "success", "Run actions/upload-artifact": "failure"})
 			addWindowPackageJobs(entry)
 		}, 1, "shows no failed step before"},
-		{"red-group-lands", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "lands" }, 0, "lands 1"},
+		{"red-group-lands", func(t *testing.T, w *stagingWindowRecord) { testedAtEnd(windowStagingOf(t, w, windowS2), "lands") }, 0, "lands 1"},
 		{"red-group-leaves", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "leaves" }, 0, "leaves 1"},
 		{"red-group-unknown", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "unknown" }, 0, "unknown 1"},
 		{"cause-verdict-not-ready", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "not_ready" }, 0, "not_ready 1"},
@@ -256,7 +261,7 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "main-cache", Status: "completed", Conclusion: "success"})
 			r.JobsTotal = new(2)
 		}, 1, "run 9001 lists the jobs [ci main-cache], not one job named ci"},
-		{"failed-run-recorded-as-passed", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "passed" }, 1,
+		{"failed-run-recorded-as-passed", func(t *testing.T, w *stagingWindowRecord) { testedAtEnd(windowStagingOf(t, w, windowS2), "passed") }, 1,
 			"the journal records staging " + windowS2 + "'s verdict passed, but run 9003's commit has no pass by its listed checks: listed check ci failed at staging commit " + windowRedSHA},
 		{"passed-run-recorded-as-splits", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS1).Verdict = "splits" }, 1,
 			"the journal records staging " + windowS1 + "'s verdict splits, but every listed check passed at run 9001's commit " + windowSHA},

@@ -633,9 +633,9 @@ func windowActionsRun(id int, branch, sha string) map[string]any {
 // TestStagingWindowComparesTheJournalVerdictWithTheListedChecks: in a window, the verdict the bot's
 // journal records for a staging that a run gives is compared with spec R21's reading at the commit
 // of the run the staging ended on, not with the run's ci job: the checks as they stood at the
-// journal's time of the verdict (ended_at), by each check run's start and end and each status's
-// time, where the checks were read after that time. S1 passed at 01:40 on run 9001, whose ci ran
-// from 01:01:07 to 01:35.
+// journal's time of the verdict (tested_at for a pass, else ended_at), by each check run's start
+// and end and each status's time, where the checks were read after that time. S1 passed at 01:40
+// on run 9001, whose ci ran from 01:01:07 to 01:35.
 func TestStagingWindowComparesTheJournalVerdictWithTheListedChecks(t *testing.T) {
 	t.Parallel()
 	red := strings.Repeat("a2", 20)

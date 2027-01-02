@@ -193,6 +193,7 @@ type stagingRead struct {
 	Tree      string            `json:"tree"`
 	StartedAt time.Time         `json:"started_at"`
 	EndedAt   *time.Time        `json:"ended_at"`
+	TestedAt  *time.Time        `json:"tested_at,omitempty"`
 	Verdict   string            `json:"verdict,omitempty"`
 	Tester    string            `json:"tester,omitempty"`
 	Members   []goalMember      `json:"members"`

@@ -661,9 +661,11 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 
 // checkWindowVerdict compares the verdict the bot's journal records for staging s with the verdict
 // of spec R21 at the commit of run id, the run of push the staging ended on: the checks of the list
-// at that commit as they stood at the journal's time of the verdict, the staging's ended_at, under
-// the rules in force then (rulesAt), and, where the staging pushed more than once, those of push
-// (readListedChecks), not the run's conclusion or its verdict job's. The bot gives a run's verdict only once no listed check is one
+// at that commit as they stood at the journal's time of the verdict, under the rules in force then
+// (rulesAt), and, where the staging pushed more than once, those of push (readListedChecks), not
+// the run's conclusion or its verdict job's. The time of a passed or lands verdict is tested_at,
+// when the bot stored it: in land mode the end of the landing sets ended_at. The time of any other
+// verdict is ended_at. The bot gives a run's verdict only once no listed check is one
 // it waits for, absent or still running (#20564 mergebot githubGroupTester.step). A passed staging
 // needs each of them to pass and one to succeed. Any other verdict a run gives (lands, leaves,
 // splits or unknown) is a failure of the group, and needs one of them to fail: one that ended with
@@ -679,11 +681,15 @@ func checkWindowVerdict(out *result, w *stagingWindowRecord, s *stagingRead, pus
 			out.unread("the verdict of staging %s is unread at run %d's commit: %s", s.ID, id, reason)
 		}
 	}
-	if s.EndedAt == nil {
-		unread("the journal records no time of the verdict")
+	verdictAt, what := s.EndedAt, "the journal records no time of the verdict"
+	if v := mergebot.StagingVerdict(s.Verdict); v == mergebot.StagingPassed || v == mergebot.StagingLands {
+		verdictAt, what = s.TestedAt, "the journal records no time of the pass (tested_at)"
+	}
+	if verdictAt == nil {
+		unread(what)
 		return
 	}
-	scope := checksScope{at: *s.EndedAt}
+	scope := checksScope{at: *verdictAt}
 	if len(s.Pushes) >= 2 {
 		scope.branch, scope.since = push.Ref, push.IntendedAt
 		if scope.since.IsZero() && push.SentAt != nil {
@@ -691,7 +697,7 @@ func checkWindowVerdict(out *result, w *stagingWindowRecord, s *stagingRead, pus
 		}
 	}
 	if checks != nil && checks.ReadError == "" && checks.Rules != nil {
-		rules, why := w.rulesAt(checks.Rules, checks.Branch, *s.EndedAt)
+		rules, why := w.rulesAt(checks.Rules, checks.Branch, *verdictAt)
 		if why != "" {
 			unread(why)
 			return

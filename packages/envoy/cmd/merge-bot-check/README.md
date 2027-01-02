@@ -77,17 +77,19 @@ or a status is UNKNOWN; the window reads that time from the journal.
 
 In a window (`--ref-prefix`, which refuses `--check-wait`), the journal's verdict of each staging
 that a run gives is compared with this reading at the commit of the run the staging ended on, of
-the push that run tested, as the checks stood at the journal's time of the verdict, the staging's
-`ended_at`: of the push's check runs that had started by then, the newest of each name and App,
-one not completed by then (with one second for the clocks) still running, and the statuses set by
-then. The checks must have been read after that time, and each check run of the list must give
-its start; else the comparison is UNKNOWN. The list is the one the rules in force at that time
-give: the window
-records each ruleset of the repository with the versions of its history from the one in force at
-the window's start on, as `verdict-time` reads them. Where no ruleset changed after the verdict,
-the rules as read are those rules; else each ruleset's version in force then counts. Without the
-rulesets, or where a ruleset that stood then has no version in force then, the comparison is
-UNKNOWN. The window reads the repository's rules once. The bot gives a run's verdict
+the push that run tested, as the checks stood at the journal's time of the verdict: of the push's
+check runs that had started by then, the newest of each name and App, one not completed by then
+(with one second for the clocks) still running, and the statuses set by then. The time of a
+`passed` or `lands` verdict is the staging's `tested_at`, when the bot stored it; in land mode
+the end of the landing sets `ended_at`, so a pass with no `tested_at` is UNKNOWN. The time of any
+other verdict is `ended_at`. The checks must have been read after that time, and each check run
+of the list must give its start; else the comparison is UNKNOWN. The list is the one the rules in
+force at that time give: the window records each ruleset of the repository with the versions of
+its history from the one in force at the window's start on, as `verdict-time` reads them. Where
+no ruleset changed after the verdict, the rules as read are those rules; else each ruleset's
+version in force then counts. Without the rulesets, or where a ruleset that stood then has no
+version in force then, the comparison is UNKNOWN. The window reads the repository's rules once.
+The bot gives a run's verdict
 only once it waits for no listed check, so `passed` needs every listed check to pass, and any
 verdict beside an absent or running check fails. `lands`, `leaves`, `splits` and `unknown` need a
 listed check that failed: a check that ended with no result, or a list with no success, is no
