@@ -58,6 +58,9 @@ type Built struct {
 var modules = []Module{
 	{Name: core.ModuleAPI, Build: rowsOf(api.Bindings)},
 	{Name: core.ModuleV1Legacy, Build: rowsOf(api.V1LegacyBindings)},
+	{Name: "definitions", Build: definitions, Served: []string{
+		"GET /definitions", "POST /definitions", "GET /definitions/{id}", "GET /definitions/{id}/stream",
+	}},
 	{Name: "priorities", Build: priorities, Served: []string{
 		"GET /priorities", "POST /priorities", "PATCH /priorities/{id}", "DELETE /priorities/{id}",
 	}},

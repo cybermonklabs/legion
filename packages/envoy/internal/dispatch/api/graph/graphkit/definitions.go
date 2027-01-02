@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	wire "github.com/sjawhar/envoy/dispatchwire/definitions"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -46,30 +47,9 @@ const (
 	DefinitionFailed   = "failed"
 )
 
-type DefinitionAgent struct {
-	State      string     `json:"state"`
-	Session    string     `json:"session,omitempty"`
-	Question   string     `json:"question,omitempty"`
-	Answer     string     `json:"answer,omitempty"`
-	AnsweredAt *time.Time `json:"answered_at,omitempty"`
-	Until      *time.Time `json:"until,omitempty"`
-}
+type DefinitionAgent = wire.DefinitionAgent
 
-type DefinitionRead struct {
-	ID          string                         `json:"id"`
-	Person      string                         `json:"person"`
-	AskID       *string                        `json:"ask_id"`
-	ArtifactID  *string                        `json:"artifact_id"`
-	Version     *int                           `json:"version"`
-	Words       []string                       `json:"words"`
-	Inputs      []string                       `json:"inputs"`
-	State       string                         `json:"state,omitempty" enum:"defining,defined,failed"`
-	Definitions []reviewer.Definition          `json:"definitions"`
-	Failure     string                         `json:"failure,omitempty"`
-	Agent       DefinitionAgent                `json:"agent"`
-	Calls       []conversationkit.ReviewerCall `json:"calls"`
-	CreatedAt   time.Time                      `json:"created_at"`
-}
+type DefinitionRead = wire.Definition
 
 const DefinitionColumns = `id::text, person, ask_id::text, artifact_id::text, version, words, inputs, definitions,
 	coalesce(failure, ''), calls, coalesce(writer, ''), coalesce(agent_question, ''), coalesce(agent_answer, ''),
@@ -187,12 +167,7 @@ func (s *Server) DefineBound() time.Duration {
 	return cmp.Or(s.Deps.DefineBound, DefineBound)
 }
 
-type DefineInput struct {
-	AskID    string   `json:"ask_id"`
-	Document string   `json:"document"`
-	Version  *int     `json:"version"`
-	Words    []string `json:"words" required:"true"`
-}
+type DefineInput = wire.DefineInput
 
 type DefineSubject struct {
 	Subject    reviewer.Subject   `json:"-" dispatch:"private"`

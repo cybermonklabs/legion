@@ -1963,7 +1963,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Every write of the route table asks again in the body its handler reads (`internal/dispatch/api/core/requestkit/body_drain.go`), but for a command bar change that its person approved, which carries no credential and whose transaction checks that person's grant.
   A body asks at the bytes that come a second or more after its last question, and a socket's checks run each second beside its frames.
   An event stream sends its header before the first read that a frame comes from, and after that asks, writes and flushes each frame with nothing between, since the credential can end during any wait (`sendFrame`; a draft's stream reads and asks before each of its frames).
-  A stream's other work runs beside its questions where it can wait for a lock (`streamDefinition`).
+  A stream's other work runs beside its questions where it can wait for a lock (`definitionStream`).
   A new event stream, and a route outside the table that reads a body, has to ask for itself (`CallerStillResolves`, `routes/rum.go`).
   What was admitted whole and in time runs on: a download, a listing from one snapshot, a run already started.
 

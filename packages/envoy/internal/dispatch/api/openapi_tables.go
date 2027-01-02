@@ -36,7 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
@@ -77,8 +76,6 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(checkkit.CheckResultInput{}):          "RecordCheckResultInput",
 	reflect.TypeOf(checkkit.CarryCheckResultInput{}):     "CarryCheckResultInput",
 	reflect.TypeOf(search.RelatedRequest{}):              "RelatedCheckInput",
-	reflect.TypeOf(graphkit.DefinitionRead{}):            "Definition",
-	reflect.TypeOf(reviewer.Definition{}):                "DefinitionMeaning",
 
 	reflect.TypeOf(displaymodel.ShapedAsk{}):                "AskWithTrees",
 	reflect.TypeOf(displaymodel.AskOptionRead{}):            "AskOptionWithTrees",

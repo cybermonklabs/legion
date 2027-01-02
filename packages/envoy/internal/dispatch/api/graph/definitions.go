@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"slices"
 
 	"strings"
@@ -16,15 +15,15 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/dispatchwire"
+	wire "github.com/sjawhar/envoy/dispatchwire/definitions"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -36,53 +35,15 @@ const (
 	defineSelectionMax  = 500
 )
 
-var (
-	defineModelRefusal       = apicode.Refusal{Condition: apicode.DefineModelUnconfigured, Code: apicode.DefineNoModel}
-	definitionInputRefusal   = apicode.Refusal{Condition: apicode.DefinitionInvalid, Code: apicode.DefinitionInput}
-	definitionMissingRefusal = apicode.Refusal{Condition: apicode.DefinitionMissing, Code: apicode.DefinitionNotFound}
-	definedAskRefusal        = apicode.Refusal{Condition: apicode.AskMissing, Code: apicode.NotFound}
-)
-
-func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.DefinitionRecovery]) {
-	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.createDefinition(w, r, recovery)
-	}) {
-		return
-	}
-	started := s.Clock().Now()
-	deadline := started.Add(graphkit.Of(s.Server).DefineBound())
-	bounded, cancel := s.Clock().WithDeadline(r.Context(), deadline)
-	defer cancel()
-	r = r.WithContext(bounded)
-	person, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
-	}
-	caller, _, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return
-	}
-	asked := askedDefinition{
-		DefineInput: core.V2Body[graphkit.DefineInput](r), testModel: r.Header.Get(graphkit.TestModelHeader),
-		person: person, caller: caller, started: started, deadline: deadline,
-	}
-	read, err := s.define(r.Context(), asked, recovery)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusCreated, read)
-}
-
 type askedDefinition struct {
-	graphkit.DefineInput
+	wire.DefineInput
 	testModel         string
 	person, caller    model.Actor
 	started, deadline time.Time
 }
 
-func (s *Server) define(ctx context.Context, asked askedDefinition, recovery core.RecoveryHandle[core.DefinitionRecovery]) (graphkit.DefinitionRead, error) {
-	none := graphkit.DefinitionRead{}
+func (s *Server) define(ctx context.Context, asked askedDefinition) (wire.Definition, error) {
+	none := wire.Definition{}
 	if s.Deps.RewriteDefine == nil {
 		return none, core.Errorf(apicode.DefineNoModel,
 			"this deployment sets no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*)")
@@ -151,25 +112,25 @@ func (s *Server) define(ctx context.Context, asked askedDefinition, recovery cor
 	if err := s.recordDefineUse(ctx, tx, id, asked.person.ID, where, words, defineDeployment(chosen)); err != nil {
 		return none, err
 	}
-	if err := recovery.Bind(ctx, tx, core.DefinitionRecovery{DefinitionID: id}); err != nil {
+	if err := (core.RecoveryHandle[core.DefinitionRecovery]{}).Bind(ctx, tx, core.DefinitionRecovery{DefinitionID: id}); err != nil {
 		return none, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return none, err
 	}
-	agent := graphkit.DefinitionAgent{State: graphkit.DefinitionAgentNone}
+	agent := wire.DefinitionAgent{State: graphkit.DefinitionAgentNone}
 	if writer != "" {
 		conversationkit.PartialWriteRecipients(ctx)
 		until := created.Add(core.SideQuestionWait).UTC()
-		agent = graphkit.DefinitionAgent{State: graphkit.DefinitionAgentWaiting, Session: writer, Question: question, Until: &until}
+		agent = wire.DefinitionAgent{State: graphkit.DefinitionAgentWaiting, Session: writer, Question: question, Until: &until}
 	}
 	core.GoReserved(ctx, run, func() {
 		graphkit.Of(s.Server).RunDefinition(graphkit.DefinitionRun{Id: id, Person: asked.person.ID, Attempt: 1, Started: asked.started, Words: words, Model: chosen}, &record, asked.caller)
 	})
-	return graphkit.DefinitionRead{
+	return wire.Definition{
 		ID: id, Person: asked.person.ID, AskID: where.AskID, ArtifactID: where.ArtifactID, Version: where.Version,
-		Words: words, Inputs: inputs, State: graphkit.DefinitionDefining, Definitions: []reviewer.Definition{},
-		Agent: agent, Calls: []conversationkit.ReviewerCall{}, CreatedAt: created,
+		Words: words, Inputs: inputs, State: graphkit.DefinitionDefining, Definitions: []wire.DefinitionMeaning{},
+		Agent: agent, Calls: []dispatchwire.ReviewerCall{}, CreatedAt: created,
 	}, nil
 }
 
@@ -182,20 +143,7 @@ func (s *Server) boundDefineStatements(ctx context.Context, tx pgx.Tx, deadline 
 	return err
 }
 
-func (s *Server) replayDefinition(w http.ResponseWriter, r *http.Request, point core.DefinitionRecovery, stored []byte) {
-	person, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
-	}
-	read, err := s.definitionAgain(r.Context(), point.DefinitionID, person.ID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.WriteRefreshed(w, r, http.StatusCreated, stored, read)
-}
-
-func (s *Server) definitionAgain(ctx context.Context, id, person string) (graphkit.DefinitionRead, error) {
+func (s *Server) definitionAgain(ctx context.Context, id, person string) (wire.Definition, error) {
 	read, err := graphkit.Of(s.Server).DefinitionOf(ctx, id, person)
 	if err != nil || read.State != graphkit.DefinitionDefining {
 		return read, err
@@ -391,44 +339,4 @@ func (s *Server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person stri
 		DefinitionID: id, Person: person, Project: where.Project, Words: words, Answers: where.Answers, Model: lineending.ToLF(deployment),
 		At: s.Clock().Now(),
 	})
-}
-
-type definitionsQuery struct {
-	Limit int `query:"limit"`
-}
-
-// DefinitionList is the newest of a person's definitions, and how many the person has.
-type DefinitionList struct {
-	Items []graphkit.DefinitionRead `json:"items"`
-	Total int                       `json:"total"`
-}
-
-func (s *Server) listDefinitions(w http.ResponseWriter, r *http.Request) {
-	person, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
-	}
-	items, total, err := graphkit.Of(s.Server).DefinitionsOf(r.Context(), person.ID, core.PageQuery{Limit: core.V2Query[definitionsQuery](r).Limit})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, DefinitionList{Items: items, Total: total})
-}
-
-func (s *Server) getDefinition(w http.ResponseWriter, r *http.Request) {
-	if draftstream.Asked(w, r) {
-		s.streamDefinition(w, r)
-		return
-	}
-	person, ok := s.ActingPerson(w, r)
-	if !ok || !core.RequireUUIDPath(w, r, "definition", apicode.DefinitionNotFound) {
-		return
-	}
-	read, err := graphkit.Of(s.Server).DefinitionOf(r.Context(), r.PathValue("id"), person.ID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, read)
 }

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	_ "github.com/sjawhar/envoy/agentloop/protocols"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	definitionswire "github.com/sjawhar/envoy/dispatchwire/definitions"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -2714,20 +2715,20 @@ func TestADefinitionLostAnswerReplaysTheCommittedDefinition(t *testing.T) {
 	const path = "/api/v2/definitions"
 	for _, variant := range []struct {
 		name, reply string
-		definitions []reviewer.Definition
+		definitions []definitionswire.DefinitionMeaning
 		fault       string
 	}{
 		{
 			name:  "a definition",
 			reply: `{"definitions":[{"words":"store","meaning":"The table where a held text waits until it posts.","links":["dispatch://RWD-1/spec"]}]}`,
-			definitions: []reviewer.Definition{
+			definitions: []definitionswire.DefinitionMeaning{
 				{Words: "store", Meaning: "The table where a held text waits until it posts.", Links: []string{"dispatch://RWD-1/spec"}},
 			},
 		},
 		{
 			name:        "a blank reply",
 			reply:       `{"definitions":[{"words":"","meaning":"","links":[]}]}`,
-			definitions: []reviewer.Definition{},
+			definitions: []definitionswire.DefinitionMeaning{},
 			fault:       string(agentloop.FaultMalformed),
 		},
 	} {
@@ -2784,7 +2785,7 @@ func TestADefinitionLostAnswerReplaysTheCommittedDefinition(t *testing.T) {
 					t.Fatalf("read the row of %s: %v", step, err)
 				}
 				t.Logf("the row of %s holds words %q, definitions %s, failure %q and calls %s", step, words, definitions, failure, calls)
-				var storedDefinitions []reviewer.Definition
+				var storedDefinitions []definitionswire.DefinitionMeaning
 				var storedCalls []conversationkit.ReviewerCallForTest
 				if err := json.Unmarshal(definitions, &storedDefinitions); err != nil {
 					t.Fatalf("decode the definitions of %s: %v", step, err)

@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cipherwire"
+	definitionswire "github.com/sjawhar/envoy/dispatchwire/definitions"
 	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
 	issuewire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -45,7 +46,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
@@ -281,7 +281,7 @@ var plainTextFields = []plainTextField{
 	{graphkit.DefinitionRead{}, "Words", "the words as the person selected them"},
 	{graphkit.DefinitionAgent{}, "Question", plainUndrawn},
 	{graphkit.DefinitionAgent{}, "Answer", plainUndrawn},
-	{reviewer.Definition{}, "Words", "the words as the person selected them"},
+	{definitionswire.DefinitionMeaning{}, "Words", "the words as the person selected them"},
 	{report.Receipt{}, "Reason", plainUndrawn},
 	{report.Facts{}, "RatingReason", plainUndrawn},
 	{report.StepRecord{}, "RatingReason", plainUndrawn},

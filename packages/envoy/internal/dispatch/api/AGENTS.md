@@ -58,9 +58,8 @@ If the route that takes its place does not exist yet, your feature is its first 
 1. **Write the route file** in the folder of its subject, such as `api/issues/` or `api/documents/`.
    The operations of a kind of thing can stand together on Huma instead, in one file under `packages/envoy/dispatchops/`.
    The example is `packages/envoy/dispatchops/priorities/priorities.go`, a small kind that belongs to no project, and `platform/resource` holds what each kind repeats.
+   `packages/envoy/dispatchops/definitions/definitions.go` holds a list of a person's own things, without pages, and a route that answers JSON or an event stream.
    Copy one that is near:
-
-   - a list of a person's own things, without pages: `api/graph/route_api_v2_definitions+get.go`
 
    - a list of things in projects: `api/issues/route_api_v2_issues+get.go` for the row, and the block of code below for the read
 

@@ -7,7 +7,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
@@ -15,23 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-func (s *Server) streamDefinition(w http.ResponseWriter, r *http.Request) {
-	person, ok := s.ActingPerson(w, r)
-	if !ok || !core.RequireUUIDPath(w, r, "definition", apicode.DefinitionNotFound) {
-		return
-	}
-	caller, _, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return
-	}
-	stream, err := s.definitionStream(r.Context(), r.PathValue("id"), person.ID, caller)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	stream(w, r)
-}
 
 func (s *Server) definitionStream(ctx context.Context, id, person string, caller model.Actor) (func(http.ResponseWriter, *http.Request), error) {
 	if err := graphkit.Of(s.Server).CheckDefinitionAccess(ctx, id, person, caller); err != nil {
