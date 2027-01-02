@@ -24,7 +24,7 @@ import (
 
 func TestTheRunnerUndoesEveryWriteWhenAProcedureRaises(t *testing.T) {
 	t.Parallel()
-	st := migratedStore(t)
+	st := runnerStore(t)
 	legion := queueOutbox(t, st, "state_change", "LEGION", fmt.Sprintf(generationOnly, "LEGION"))
 	gateway := queueOutbox(t, st, "gateway_class", "LEGION-1", `{}`)
 	files := SQLFiles()
@@ -54,7 +54,7 @@ func TestTheRunnerUndoesEveryWriteWhenAProcedureRaises(t *testing.T) {
 
 func TestTheRunnerDeletesTheQueuedRowsOfTheNamedProjectsAlone(t *testing.T) {
 	t.Parallel()
-	st := migratedStore(t)
+	st := runnerStore(t)
 	legion := queueOutbox(t, st, "gateway_class", "LEGION-1", `{}`)
 	other := queueOutbox(t, st, "gateway_class", "OTHER-1", `{}`)
 	bare := queueOutbox(t, st, "gateway_class", "OTHER", `{}`)
@@ -76,7 +76,7 @@ func TestTheRunnerDeletesTheQueuedRowsOfTheNamedProjectsAlone(t *testing.T) {
 
 func TestTheRunnerRefusesAProjectKeyItWouldPutIntoSQL(t *testing.T) {
 	t.Parallel()
-	st := migratedStore(t)
+	st := runnerStore(t)
 	execAll(t, st, `insert into leader (project, epoch) values ('LEGION', 1), ('A-B', 1)`)
 	legion := queueOutbox(t, st, "state_change", "LEGION", fmt.Sprintf(generationOnly, "LEGION"))
 	before := databaseState(t, st)
@@ -102,7 +102,7 @@ func TestTheRunnerRefusesAProjectFlagItCannotHonour(t *testing.T) {
 	t.Parallel()
 	t.Run("a project named beside a way back that every project shares", func(t *testing.T) {
 		t.Parallel()
-		st := migratedStore(t)
+		st := runnerStore(t)
 		execAll(t, st, `insert into leader (project, epoch) values ('LEGION', 1), ('OTHER', 1)`)
 		before := databaseState(t, st)
 		for _, plan := range []bool{true, false} {
@@ -117,7 +117,7 @@ func TestTheRunnerRefusesAProjectFlagItCannotHonour(t *testing.T) {
 	})
 	t.Run("a project flag that is no project key", func(t *testing.T) {
 		t.Parallel()
-		st := migratedStore(t)
+		st := runnerStore(t)
 		for _, plan := range []bool{true, false} {
 			result, out := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(runnerVersions(t, everyVersion)), Projects: []string{"A-B"}, Plan: plan})
 			if result.Code != waysback.ExitRefused || !strings.Contains(out, `"A-B"`) || !strings.Contains(out, "is no project key") {
@@ -130,7 +130,7 @@ func TestTheRunnerRefusesAProjectFlagItCannotHonour(t *testing.T) {
 func TestTheRunnerRefusesALockHeldByASessionItCannotSee(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	st := migratedStore(t)
+	st := runnerStore(t)
 	execAll(t, st, `insert into leader (project, epoch) values ('LEGION', 1)`)
 	var suffix [6]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
@@ -179,7 +179,7 @@ func TestTheRunnerRefusesEachDaemonBeforeItsFirstWrite(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			st := migratedStore(t)
+			st := runnerStore(t)
 			execAll(t, st, `insert into leader (project, epoch) values ('LEGION', 1)`)
 			noticing := plantWithTable(plantedVersion+1, "noticing", "runner_noticing", 2, "do $$ begin raise notice '"+ran+"'; end $$;")
 			set := plantMigrations(t, st, noticing)
@@ -224,7 +224,7 @@ func TestTheRunnerRefusesAStepItCannotRunBeforeAnyWayBackRuns(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			st := migratedStore(t)
+			st := runnerStore(t)
 			noticing := plantWithTable(plantedVersion+2, "noticing", "runner_noticing", 2, "do $$ begin raise notice '"+ran+"'; end $$;")
 			set := plantMigrations(t, st, tc.refused, noticing)
 			before := databaseState(t, st)
@@ -247,7 +247,7 @@ func TestTheRunnerRefusesAStepItCannotRunBeforeAnyWayBackRuns(t *testing.T) {
 // comes after the procedures, so the procedure reads the queued row, and the delete then takes it.
 func TestTheRunnerRunsAKindsProcedureBeforeItDeletesTheRowsItLeaves(t *testing.T) {
 	t.Parallel()
-	st := migratedStore(t)
+	st := runnerStore(t)
 	row := queueOutbox(t, st, "attestation_record", "LEGION-1", `{}`)
 	const file = "attestation_record_way_back.sql"
 	files := SQLFiles()
@@ -266,7 +266,7 @@ func TestTheRunnerRunsAKindsProcedureBeforeItDeletesTheRowsItLeaves(t *testing.T
 
 func TestTheRunnerRefusesARowWhoseRuleNamesAProcedureThatDoesNotApply(t *testing.T) {
 	t.Parallel()
-	st := migratedStore(t)
+	st := runnerStore(t)
 	row := queueOutbox(t, st, "attestation_record", "LEGION-1", `{}`)
 	before := databaseState(t, st)
 	result, out := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(belowTaskway(t))})
@@ -325,7 +325,7 @@ func TestTheRunnerHoldsEachLockOfADaemonUntilItCommits(t *testing.T) {
 	t.Run("the locks of each project and the claim index build", func(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
-		st := migratedStore(t)
+		st := runnerStore(t)
 		execAll(t, st, `insert into leader (project, epoch) values ('LEGION', 1), ('OTHER', 1)`)
 		finish := runWaitingOnTheGate(t, st)
 		probe := sideSession(t, st, "a daemon that starts")
@@ -364,7 +364,7 @@ func TestTheRunnerHoldsEachLockOfADaemonUntilItCommits(t *testing.T) {
 
 	t.Run("a project that appears while the ways back run", func(t *testing.T) {
 		t.Parallel()
-		st := migratedStore(t)
+		st := runnerStore(t)
 		execAll(t, st, `insert into leader (project, epoch) values ('LEGION', 1)`)
 		finish := runWaitingOnTheGate(t, st)
 		execAll(t, st, `insert into leader (project, epoch) values ('LATE', 1)`)
@@ -379,7 +379,7 @@ func TestTheRunnerHoldsEachLockOfADaemonUntilItCommits(t *testing.T) {
 
 	t.Run("a daemon of a project the run holds that names its hold while the ways back run", func(t *testing.T) {
 		t.Parallel()
-		st := migratedStore(t)
+		st := runnerStore(t)
 		execAll(t, st, `insert into leader (project, epoch) values ('LEGION', 1)`)
 		finish := runWaitingOnTheGate(t, st)
 		// The run holds LEGION's locks, so this session can only name itself; the census still reads
@@ -397,7 +397,7 @@ func TestTheRunnerHoldsEachLockOfADaemonUntilItCommits(t *testing.T) {
 
 func TestTheRunnerRefusesACommitThatPostgreSQLRefuses(t *testing.T) {
 	t.Parallel()
-	st := migratedStore(t)
+	st := runnerStore(t)
 	set := plantMigrations(t, st, plantWithTable(plantedVersion+1, "deferred", "runner_deferred", 1,
 		"create table runner_deferred_parent (id int primary key);",
 		"create table runner_deferred_child (id int references runner_deferred_parent deferrable initially deferred);",
@@ -466,7 +466,7 @@ func TestTheRunnerKeepsTheBootOfAProjectItNeverReadOffTheLedgerUntilItCommits(t 
 	t.Parallel()
 	t.Run("a project whose daemon starts after the run's last read", func(t *testing.T) {
 		t.Parallel()
-		st := migratedStore(t)
+		st := runnerStore(t)
 		execAll(t, st, `insert into leader (project, epoch) values ('LEGION', 1)`)
 		dsn := st.Pool().Config().ConnString()
 		proxied, fault := testdb.CommitFaults(t, dsn)
@@ -521,7 +521,7 @@ func TestTheRunnerKeepsTheBootOfAProjectItNeverReadOffTheLedgerUntilItCommits(t 
 	t.Run("a session that holds a lock on the ledger", func(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
-		st := migratedStore(t)
+		st := runnerStore(t)
 		reader := sideSession(t, st, "a reader of the ledger")
 		tx, err := reader.Begin(ctx)
 		if err != nil {
@@ -545,7 +545,7 @@ func TestTheRunnerKeepsTheBootOfAProjectItNeverReadOffTheLedgerUntilItCommits(t 
 	t.Run("a session that holds the ledger in access exclusive mode", func(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
-		st := migratedStore(t)
+		st := runnerStore(t)
 		// Every read of schema_version waits on the holder, so the test reads the store before the
 		// holder takes the ledger and after it lets the ledger go.
 		before := databaseState(t, st)
@@ -581,7 +581,7 @@ func TestTheRunnerKeepsTheBootOfAProjectItNeverReadOffTheLedgerUntilItCommits(t 
 	t.Run("a prepared transaction that holds a lock on the ledger", func(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
-		st := migratedStore(t)
+		st := runnerStore(t)
 		var suffix [6]byte
 		if _, err := rand.Read(suffix[:]); err != nil {
 			t.Fatal(err)
@@ -616,7 +616,7 @@ func TestTheRunnerKeepsTheBootOfAProjectItNeverReadOffTheLedgerUntilItCommits(t 
 	t.Run("a session that waits for the ledger behind one that holds it", func(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
-		st := migratedStore(t)
+		st := runnerStore(t)
 		// A read of schema_version waits behind the waiter, so the test reads the store before the
 		// waiter asks for the ledger and after both sessions let it go.
 		before := databaseState(t, st)
@@ -690,7 +690,7 @@ func TestTheRunnerTakesBackWhatItsStatementsDidToASequenceWhereItRefuses(t *test
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			st := migratedStore(t)
+			st := runnerStore(t)
 			execAll(t, st, `create sequence runner_probe`, `select setval('runner_probe', 8)`,
 				`create table runner_serial (id bigserial primary key, note text)`, `insert into runner_serial (note) values ('before the run')`,
 				`create table runner_identity (id bigint generated always as identity, note text)`, `insert into runner_identity (note) values ('before the run')`)
@@ -754,7 +754,7 @@ func TestTheRunnerHoldsTheSequencesOfARunWhereOnlyAProcedureRuns(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
-			st := migratedStore(t)
+			st := runnerStore(t)
 			execAll(t, st, `create sequence runner_probe`, `select setval('runner_probe', 8)`,
 				`create table runner_serial (id bigserial primary key, note text)`, `insert into runner_serial (note) values ('before the run')`)
 			if tc.busy {
@@ -803,7 +803,7 @@ func TestTheRunnerRefusesASequenceItCannotHold(t *testing.T) {
 	t.Run("a sequence another session draws from", func(t *testing.T) {
 		t.Parallel()
 		ctx := t.Context()
-		st := migratedStore(t)
+		st := runnerStore(t)
 		execAll(t, st, `create sequence runner_drawn`)
 		set := plantMigrations(t, st, plantWithTable(plantedVersion+1, "drawn", "runner_drawn_rows", 1))
 		drawer, err := sideSession(t, st, "a session that draws from runner_drawn").Begin(ctx)
@@ -879,7 +879,7 @@ func TestTheRunnerRefusesASequenceItCannotHold(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
-			st := migratedStore(t)
+			st := runnerStore(t)
 			// A run that writes nothing plants no migration: the store would record a version that
 			// this release does not hold, and the run would refuse it.
 			o := waysback.Options{Manifest: runnerManifest(runnerVersions(t, func(v int) bool { return v != admissionBlockersVersion }))}
@@ -980,7 +980,7 @@ const admissionBlockersVersion = 20261229081038
 
 func TestTheRunnerWritesNothingWhereEachMigrationItSelectsStaysRecorded(t *testing.T) {
 	t.Parallel()
-	st := migratedStore(t)
+	st := runnerStore(t)
 	execAll(t, st, `insert into leader (project, epoch, boot) values ('LEGION', 4, 41), ('OTHER', 2, null)`)
 	before := databaseState(t, st)
 	result, out := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(runnerVersions(t, func(v int) bool { return v != admissionBlockersVersion }))})
@@ -1024,7 +1024,7 @@ func TestTheRunnerSaysTheCommitRefusedOnlyWhereTheServerAnsweredItsCommit(t *tes
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			st := migratedStore(t)
+			st := runnerStore(t)
 			before := databaseState(t, st)
 			proxied, fault := testdb.CommitFaults(t, st.Pool().Config().ConnString())
 			held, release := tc.hold(fault)
@@ -1101,7 +1101,7 @@ func TestTheRunnersOutcomeSaysWhetherAProcedureOnlyRunCommitted(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			st := migratedStore(t)
+			st := runnerStore(t)
 			execAll(t, st, `create table runner_outcome_mark (note text)`)
 			const file = "attestation_record_way_back.sql"
 			files := SQLFiles()
@@ -1164,7 +1164,7 @@ func TestTheRunnersOutcomeSaysWhetherAProcedureOnlyRunCommitted(t *testing.T) {
 // keeps, a text that is no transaction ID, and a store the run cannot reach.
 func TestTheRunnersOutcomeStaysUnknownWhileTheStoreCannotSayIt(t *testing.T) {
 	t.Parallel()
-	st := migratedStore(t)
+	st := runnerStore(t)
 	ctx := t.Context()
 	open := sideSession(t, st, "a transaction that stays open")
 	if _, err := open.Exec(ctx, `begin`); err != nil {
@@ -1228,7 +1228,7 @@ func TestTheRunnerReadsEveryProjectWhereAWayBackLeftForTheHandChangesTheSharedSc
 		hardStop          = "project OTHER cannot go back past 20261228153458_task_workflow_imports"
 		importedByReceipt = "issues imported with Dispatch's receipt: 1"
 	)
-	st := migratedStore(t)
+	st := runnerStore(t)
 	stageImportOfOther(t, st)
 	queueOutbox(t, st, "gateway_class", "", `{}`)
 	before := databaseState(t, st)
@@ -1308,7 +1308,7 @@ func TestTheRunnerReadsEveryProjectWhereAWayBackOnlyMentionsTheProject(t *testin
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			st := migratedStore(t)
+			st := runnerStore(t)
 			migration := plantedMigration(plantedVersion+1, "mentions_the_project", tc.wayBack)
 			migration.SQL += "create table review_shared_scope (project text not null, marker int not null, payload text);\n" +
 				"insert into review_shared_scope values ('LEGION', 0, 'L'), ('OTHER', 0, 'O');\n"
@@ -1448,7 +1448,7 @@ func TestTheRunnerReadsEveryProjectWhereAWayBackOfOneProjectsRowsReachesAnother(
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			st := migratedStore(t)
+			st := runnerStore(t)
 			migration := plantedMigration(plantedVersion+1, "one_projects_rows_reach_another", tc.wayBack)
 			migration.SQL += parents + tc.schema
 			set := plantMigrations(t, st, migration)
@@ -1546,7 +1546,7 @@ func TestTheRunnerReadsTheReleasesWaysBackOfOneProjectsRowsInTheDatabase(t *test
 			t.Errorf("the plan past %d: the projects %q, and the output does not refuse --project LEGION or does not say %q\n%s", version, result.Projects, why, out)
 		}
 	}
-	st := migratedStore(t)
+	st := runnerStore(t)
 	stageImportOfOther(t, st)
 	queueOutbox(t, st, "gateway_class", "", `{}`)
 	before := databaseState(t, st)
@@ -1604,7 +1604,7 @@ func TestTheRunnerReadsTheReleasesWaysBackOfOneProjectsRowsInTheDatabase(t *test
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			st := migratedStore(t)
+			st := runnerStore(t)
 			stageImportOfOther(t, st)
 			execAll(t, st, tc.edit)
 			result, out := plan(t, st, statusWriteIDs)
@@ -1616,7 +1616,7 @@ func TestTheRunnerReadsTheReleasesWaysBackOfOneProjectsRowsInTheDatabase(t *test
 	t.Run("a fence trigger whose WHEN condition writes the row of another project", func(t *testing.T) {
 		t.Parallel()
 		const epoch = `select epoch from leader where project = 'OTHER'`
-		st := migratedStore(t)
+		st := runnerStore(t)
 		stageImportOfOther(t, st)
 		queueOutbox(t, st, "gateway_class", "", `{}`)
 		execAll(t, st, `create function review_bumps_other() returns boolean language plpgsql as $f$ begin update leader set epoch = epoch + 1 where project = 'OTHER'; return false; end $f$`,
@@ -1872,7 +1872,7 @@ func TestTheRunnerReadsEveryProjectWhereAWayBackOfOneProjectsRowsRunsCodeItCanno
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			st := migratedStore(t)
+			st := runnerStore(t)
 			migration := plantedMigration(plantedVersion+1, "one_projects_rows_run_code", tc.wayBack)
 			migration.SQL += parents + tc.schema + child
 			set := plantMigrations(t, st, migration)
@@ -2013,7 +2013,7 @@ func TestTheRunnerPinsTheSearchPathOfItsSession(t *testing.T) {
 	t.Run("a to_regclass ahead of pg_catalog", func(t *testing.T) {
 		t.Parallel()
 		const why = "run for one project, it also changes the rows of other projects: the trigger review_scope_moves of review_scope_parent runs on each delete, and the runner cannot tell what its function review_scope_moves() writes"
-		st := migratedStore(t)
+		st := runnerStore(t)
 		migration := plantedMigration(plantedVersion+1, "shadowed_to_regclass", `delete from review_scope_parent where project = '<PROJECT>';`)
 		migration.SQL += "create table review_scope_parent (id integer primary key, project text not null);\n" +
 			"insert into review_scope_parent values (1, 'LEGION'), (2, 'OTHER');\n" +
@@ -2048,7 +2048,7 @@ func TestTheRunnerPinsTheSearchPathOfItsSession(t *testing.T) {
 	})
 	t.Run("a way back that the runner runs", func(t *testing.T) {
 		t.Parallel()
-		st := migratedStore(t)
+		st := runnerStore(t)
 		set := plantMigrations(t, st, plantWithTable(plantedVersion+1, "pinned_search_path", "runner_pinned_rows", 1,
 			`do $$ begin raise notice 'the search path is %', current_setting('search_path'); end $$;`))
 		execAll(t, st, "create schema review_shadow")
@@ -2062,7 +2062,7 @@ func TestTheRunnerPinsTheSearchPathOfItsSession(t *testing.T) {
 	})
 	t.Run("a pg_xact_status ahead of pg_catalog", func(t *testing.T) {
 		t.Parallel()
-		st := migratedStore(t)
+		st := runnerStore(t)
 		execAll(t, st, "create schema review_shadow",
 			"create function review_shadow.pg_xact_status(xid8) returns text language sql as $f$ select 'committed' $f$")
 		dsn := searchPathDSN(t, st, shadowed)

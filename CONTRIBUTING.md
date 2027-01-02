@@ -385,6 +385,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Every other previous test runs on the candidate-migrated schema as before.
   A test that reads a way back itself, through `migrations.WayBack` or `migrations.WaysBackAbove`, runs it without the candidate's ways back, since it names no database to ask.
   The replay refuses a previous release whose `testrollback.Run` it does not recognize.
+  It starts the previous daemon's `testrollback.Newer` the same way, where that release has it.
+  The tests of the ways-back runner (`internal/waysback`) give their database to `Newer` before the runner reads it: the runner refuses a database that records a migration its release lacks, so an operator runs the candidate's ways back with the candidate's image first.
+  Outside the replay, `Newer` runs nothing.
+  A release before the runner has no `Newer`, and the replay refuses a `Newer` it does not recognize.
 
 - From the output of each test and each package in that replay, the Release Packages check takes out the unindented records that the store's logger and the tree lock write to standard error: the timestamp layout, level and message that the previous releases use, then only `key=value` fields in slog's text form.
   A quoted value counts only in the exact form that `strconv.Quote` writes, as slog does.

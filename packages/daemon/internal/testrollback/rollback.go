@@ -43,6 +43,15 @@ func Run(t testing.TB, below, through int, projects []string, exec func(string) 
 	}
 }
 
+// Newer runs the ways back of a newer release whose migrations the database records, as an operator
+// runs them with that release's image before this release's ways back or its runner (waysback.Run).
+// The runner refuses a database that records a migration its release lacks. A database that this
+// release migrated records none, so in this release's tests Newer runs nothing. The daemon rollback
+// replay (cmd/migration-rollback-check) starts it, as it starts Run, with the candidate's ways back.
+func Newer(t testing.TB, projects []string, exec func(string) error) {
+	t.Helper()
+}
+
 // Grouped is the one transaction of a grouped rollback: the ways back Run would run, in its order
 // and for each project where a block names <PROJECT>, with each block's own begin and commit lines
 // taken off, between one begin and one commit.
