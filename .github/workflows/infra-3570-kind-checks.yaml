@@ -74,7 +74,7 @@ jobs:
 
   proof:
     needs: worker
-    name: ${{ matrix.proof }}
+    name: ${{ matrix.name || matrix.proof }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.minutes }}
     strategy:
@@ -88,6 +88,7 @@ jobs:
             evidence: AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR
             minutes: 120
           - proof: issue-create-production-kind
+            name: infra-3570/v-issue-create-production-candidate
             evidence: ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR
             minutes: 90
           - proof: project-release-kind
@@ -114,6 +115,15 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      - name: Install the worker image's kubectl
+        run: |
+          set -euo pipefail
+          [[ $LEGION_E2E_IMAGE =~ @sha256:[a-f0-9]{64}$ ]]
+          mkdir -p "$RUNNER_TEMP/worker-bin"
+          docker run --rm --network none --entrypoint /bin/cat "$LEGION_E2E_IMAGE" \
+            /usr/local/bin/kubectl > "$RUNNER_TEMP/worker-bin/kubectl"
+          chmod +x "$RUNNER_TEMP/worker-bin/kubectl"
+          printf '%s\n' "$RUNNER_TEMP/worker-bin" >> "$GITHUB_PATH"
       - name: Run the proof
         env:
           PROOF: ${{ matrix.proof }}
@@ -130,6 +140,9 @@ jobs:
             grep -Fx 'hosts=claude,pi' "$EVIDENCE_DIR/preflight/images/preflight.txt"
           else
             export "$EVIDENCE_VARIABLE=$EVIDENCE_DIR"
+            if [[ $PROOF == issue-create-production-kind ]]; then
+              export ISSUE_CREATE_PRODUCTION_SUMMARY="$EVIDENCE_DIR/issue-create-summary.json"
+            fi
             bash "scripts/e2e/$PROOF.sh" 2>&1 | tee "$EVIDENCE_DIR/output.log"
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -140,6 +153,7 @@ jobs:
             ${{ runner.temp }}/kind-proof/input.txt
             ${{ runner.temp }}/kind-proof/output.log
             ${{ runner.temp }}/kind-proof/proof.log
+            ${{ runner.temp }}/kind-proof/issue-create-summary.json
             ${{ runner.temp }}/kind-proof/*/proof.log
             ${{ runner.temp }}/kind-proof/preflight/images/preflight.txt
           if-no-files-found: error

@@ -26,14 +26,31 @@ done
 kubectl_bin=$(readlink -f "$(command -v kubectl)") || fail "kubectl is not on PATH"
 docker run --rm --network none --cpus 1 --memory 256m -v "$kubectl_bin:/kubectl:ro" "$kind_busybox" /kubectl version --client=true >/dev/null ||
   fail "the host's kubectl, $kubectl_bin, does not run in a container: the proof mounts it into its driver's container, so put a static kubectl binary first in PATH, not a version manager's shim"
+head=$(git -C "$root" rev-parse HEAD) || fail "cannot read the proof checkout's commit"
 image=${LEGION_E2E_IMAGE:-}
-if [ -z "$image" ]; then
-  head=$(git -C "$root" rev-parse HEAD) || fail "git rev-parse HEAD failed in $root"
-  kind_sandbox_worker_image "$head" >/dev/null ||
-    fail "No worker image for $head. Run gh workflow run release.yaml --ref main -f source_commit=$head and wait for its test image publisher, or set LEGION_E2E_IMAGE to its image by digest."
-  image=$kind_sandbox_image
+local_image=${LEGION_E2E_LOCAL_IMAGE:-}
+if [ -n "$local_image" ]; then
+  [ -z "$image" ] || fail 'set only one of LEGION_E2E_LOCAL_IMAGE and LEGION_E2E_IMAGE'
+  [[ $local_image == *":$head" ]] || fail 'the local worker image tag must end with the full checkout commit'
+  image=$local_image
+  local_image_info=$(docker image inspect "$image") || fail 'cannot inspect the local worker image'
+  image_id=$(jq -er 'if length == 1 then .[0].Id | select(test("^sha256:[0-9a-f]{64}$")) else empty end' <<<"$local_image_info") ||
+    fail 'the local worker image has no single image ID'
+  jq -e --arg head "$head" '.[0].Config.Labels["org.opencontainers.image.revision"] == $head' <<<"$local_image_info" >/dev/null ||
+    fail "the local worker image's source revision does not match $head"
+  version=$(docker run --rm --network none --entrypoint /opt/legion/bin/legion "$image_id" version) ||
+    fail 'the local worker image could not report its Legion version'
+  [[ ${version%%$'\n'*} =~ ^legion\ [^[:space:]]+\ commit\ $head$ ]] ||
+    fail "the local worker image's Legion binary does not match $head"
+else
+  if [ -z "$image" ]; then
+    kind_sandbox_worker_image "$head" >/dev/null ||
+      fail "No worker image for $head. Set LEGION_E2E_IMAGE to an exact-source registry digest or LEGION_E2E_LOCAL_IMAGE to a locally built worker tagged with $head."
+    image=$kind_sandbox_image
+  fi
+  [[ $image == *@sha256:* ]] || { echo 'the head worker image must be named by digest' >&2; exit 2; }
 fi
-[[ $image == *@sha256:* ]] || { echo 'the head worker image must be named by digest' >&2; exit 2; }
+driver_image=${image_id:-$image}
 control_commit=54ed7d627a989ab343bead5a5b2dc527861b2267
 project=ICPROBE
 person=kind-proof-operator@example.com
@@ -114,7 +131,29 @@ kind_sandbox_install_kind "$work"
 kind_sandbox_create "issue-create-production-$$" "$work" "$work/storage"
 kind_sandbox_install_agent_sandbox "$work"
 kind_sandbox_install_gvisor "$work"
-kind_sandbox_load_image "$image"
+if [ -n "$local_image" ]; then
+  kind_sandbox_deadline 1800 "$kind_bin" load docker-image "$image" --name "$kind_cluster"
+  node_image_info=$(kind_sandbox_deadline 120 docker exec "$kind_node" crictl inspecti "$image") ||
+    fail 'cannot inspect the local worker image on the kind node'
+  jq -e --arg id "$image_id" --argjson inspected "$local_image_info" '
+    $inspected[0] as $docker | .info.imageSpec as $spec |
+    ([.status.id] + [.status.repoDigests[]? | sub("^.*@"; "")] | any(. == $id)) or
+    ($spec.rootfs.diff_ids == $docker.RootFS.Layers and $spec.created == $docker.Created and $spec.config == $docker.Config)
+  ' <<<"$node_image_info" >/dev/null || fail 'kind loaded a different worker image'
+  loaded_tag=$(jq -er --arg suffix ":$head" '
+    [.status.repoTags[]? | select(endswith($suffix))] |
+    if length == 1 then .[0] else empty end
+  ' <<<"$node_image_info") || fail 'kind did not report one worker tag for the checkout commit'
+  manifest_digest=$(kind_sandbox_deadline 120 docker exec "$kind_node" ctr -n k8s.io images ls |
+    awk -v ref="$loaded_tag" '$1 == ref { print $3 }') || fail 'cannot read the worker manifest digest from kind'
+  [[ $manifest_digest =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'kind did not report one worker manifest digest'
+  image="${loaded_tag%:*}@$manifest_digest"
+  kind_sandbox_deadline 120 docker exec "$kind_node" ctr -n k8s.io images tag "$loaded_tag" "$image" >/dev/null ||
+    fail 'cannot add the digest reference for the local worker image'
+  kind_sandbox_await_image "$kind_node" "$image" || fail 'the kind node does not resolve the local worker digest'
+else
+  kind_sandbox_load_image "$image"
+fi
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
 
 (
@@ -191,7 +230,7 @@ docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "
   -e LEGION_E2E_SCOPE_OTHER_DAEMON_TOKEN_FILE="$other_daemon_token" -e LEGION_E2E_ISSUE_CREATE_SCOPE_BUNDLE="$scope_bundle" \
   -e LEGION_E2E_ISSUE_CREATE_SCOPE_CONTROL="$scope_control" \
   -e LEGION_E2E_RACE="${LEGION_E2E_RACE:-}" \
-  -e GOFLAGS="${GOFLAGS:-}" -e CGO_ENABLED=1 --entrypoint /bin/bash "$image" -c \
+  -e GOFLAGS="${GOFLAGS:-}" -e CGO_ENABLED=1 --entrypoint /bin/bash "$driver_image" -c \
   'set -euo pipefail; root=$1; test=$2; . "$root/scripts/e2e/lib/live-rig.sh"; live_rig_proof "issue-create production" issue-create-production "^$test\$" "$ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR" pass standin' \
   issue-create-production "$root" "$test"
 proof=$evidence/proof.log
@@ -208,3 +247,43 @@ kind_broker_registrations ||
 registrations=$kind_broker_registration_count
 [ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/broker.log"
 note "the broker wrote $registrations registrations of pods' sessions"
+if [ "$scope" = false ] && [ -n "${ISSUE_CREATE_PRODUCTION_SUMMARY:-}" ]; then
+  evidence_cases=$(go tool test2json -p github.com/sjawhar/legion/daemon/internal/daemon <"$proof" |
+    jq -ce --slurp --arg test "$test" '
+      [ .[] | select(.Action == "pass" or .Action == "fail" or .Action == "skip") |
+        select(.Test == $test or .Test == ($test + "/control") or .Test == ($test + "/candidate")) |
+        {test: .Test, terminal: .Action}
+      ] | if length == 3 and (map(.test) | unique | length) == 3 and all(.[]; .terminal == "pass")
+          then . else error("missing or nonpassing issue-create test terminal") end
+    ') || fail 'cannot verify the named test terminals'
+  read -r control_patch_digest _ < <(sha256sum "$control_patch")
+  listener_sha=$(awk '$1 == "listener:" { print $3; exit }' "$evidence/listener.txt")
+  grants_sha=$(awk '$1 == "grants:" { print $3; exit }' "$evidence/listener.txt")
+  [[ $listener_sha =~ ^[0-9a-f]{40}$ && $grants_sha =~ ^[0-9a-f]{40}$ ]] ||
+    fail 'the listener and grants evidence must name full source commits'
+  jq -en --arg sha "$head" --arg project "$project" --arg image_id "${image_id:-${image##*@}}" \
+    --arg worker_digest "${image##*@}" \
+    --arg control "$control_commit" --arg patch_sha256 "$control_patch_digest" \
+    --arg listener "$listener_sha" --arg grants "$grants_sha" \
+    --argjson registrations "$registrations" --argjson tests "$evidence_cases" \
+    --slurpfile old "$evidence/control/probes.json" --slurpfile new "$evidence/candidate/probes.json" '
+      def verdicts:
+        [.checks[] | {name, pass} |
+          select(.name | IN("architect-create-refused", "architect-list-holds-no-probe",
+            "controller-issue-created", "controller-issue-actor", "architect-whoami", "controller-whoami")) |
+          select(.pass | type == "boolean")];
+      def issue_key: strings | select(test("^ICPROBE-[0-9]+$"));
+      def actor_session: strings | select(test("^[0-9a-f-]{36}$"));
+      ($old[0].probe_key | issue_key) as $probe |
+      ($new[0].controller_key | issue_key) as $created |
+      ($new[0].controller_session | actor_session) as $session |
+      {sha: $sha, project: $project, worker_image_id: $image_id, worker_digest: $worker_digest,
+        daemon_sha: $sha, broker_sha: $sha,
+        listener_sha: $listener, grants_sha: $grants, broker_registrations: $registrations, tests: $tests,
+        control: {dispatch_sha: $control, patch_sha256: $patch_sha256, probe_issue: $probe,
+          probe_done: true, checks: ($old[0] | verdicts)},
+        candidate: {dispatch_sha: $sha, scope_on: true, controller_issue: $created,
+          controller_session: $session, checks: ($new[0] | verdicts)}} |
+      select(.candidate.checks | length == 6) | select(all(.candidate.checks[]; .pass))
+    ' >"$ISSUE_CREATE_PRODUCTION_SUMMARY" || fail 'cannot write the issue-create evidence summary'
+fi
