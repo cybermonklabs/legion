@@ -167,6 +167,7 @@ func (s *Store) writeFilePieces(ctx context.Context, claim filePiecesClaim) erro
 }
 
 const oweFilePiecesOfStoredFilesQuery = `
+	with looked as (update file_text_pieces_fill set stored_files_owed = true where not stored_files_owed)
 	insert into file_text_pieces_owed (artifact_id, owed_at, stored_before)
 	select f.artifact_id, f.owed_at, true from file_text f
 	 where f.state = 'text' and octet_length(f.text) > $1
@@ -175,7 +176,7 @@ const oweFilePiecesOfStoredFilesQuery = `
 
 // OweFilePiecesOfStoredFiles owes the fill the pieces of each long file that has none of its newest text, and answers how
 // many it owed. Those are the files whose text was written before migration 20270102041116 made the trigger that owes
-// every later one.
+// every later one. Until it has run once, nothing says which files those are, so the list of long files counts as filling.
 func (s *Store) OweFilePiecesOfStoredFiles(ctx context.Context) (int64, error) {
 	owed, err := s.Pool.Exec(ctx, oweFilePiecesOfStoredFilesQuery, filetext.FirstPart)
 	if err != nil {

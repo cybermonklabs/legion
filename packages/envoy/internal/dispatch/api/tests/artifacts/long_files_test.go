@@ -42,6 +42,9 @@ func newLongFilesRigOn(t *testing.T, options testserver.TestServerOptions) longF
 	t.Helper()
 	options.Files = filestest.NewMemory()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
+	if _, err := database.OweFilePiecesOfStoredFiles(t.Context()); err != nil {
+		t.Fatalf("look for the files stored before: %v", err)
+	}
 	return longFilesRig{handler: handler, database: database, served: served, issue: testserver.FileIssue(t, handler)}
 }
 
@@ -381,7 +384,7 @@ func TestAQuoteHasAsLongAsASearchOfTheResults(t *testing.T) {
 }
 
 // TestTheLongFilesSayHowFarTheyWereRead: the list says that the server searches no files, that the time
-// ran out, and that stored files still wait for their pieces.
+// ran out, and that stored files still wait for their pieces or that no worker has looked for them.
 func TestTheLongFilesSayHowFarTheyWereRead(t *testing.T) {
 	t.Parallel()
 	rig := newLongFilesRig(t)
@@ -390,6 +393,17 @@ func TestTheLongFilesSayHowFarTheyWereRead(t *testing.T) {
 	apitest.SeedExec(t, rig.database, "owe the file as one stored before", `insert into file_text_pieces_owed (artifact_id, owed_at, stored_before) values ($1, now(), true)`, id)
 	if results := rig.requireNames(t, "quokka", "", "worker.log"); !results.Filling {
 		t.Error("the list does not say that a stored file waits for its pieces")
+	}
+	apitest.SeedExec(t, rig.database, "owe no file", `delete from file_text_pieces_owed`)
+	apitest.SeedExec(t, rig.database, "no worker has looked for the files stored before", `update file_text_pieces_fill set stored_files_owed = false`)
+	if results := rig.requireNames(t, "quokka", "", "worker.log"); !results.Filling {
+		t.Error("the list does not say that no worker has looked for the files stored before")
+	}
+	if _, err := rig.database.OweFilePiecesOfStoredFiles(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if results := rig.requireNames(t, "quokka", "", "worker.log"); results.Filling {
+		t.Error("the list says that stored files wait for their pieces once a worker has looked and owes none")
 	}
 
 	holder, err := rig.database.Pool.Begin(t.Context())

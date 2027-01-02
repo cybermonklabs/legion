@@ -57,7 +57,9 @@ func (s *Server) SearchLongFiles(ctx context.Context, search SearchParameters) (
 	var query longFilesQuery
 	var files []longFile
 	err := readLongFiles(ctx, s.Deps.Store, time.Until(deadline), func(tx pgx.Tx) (err error) {
-		if err := tx.QueryRow(ctx, `select exists (select from file_text_pieces_owed where stored_before)`).Scan(&found.Filling); err != nil {
+		if err := tx.QueryRow(ctx, `
+			select exists (select from file_text_pieces_owed where stored_before)
+			    or not exists (select from file_text_pieces_fill where stored_files_owed)`).Scan(&found.Filling); err != nil {
 			return err
 		}
 		if query, err = readLongFilesQuery(ctx, tx, search.Text); err != nil || len(query.sought) == 0 {

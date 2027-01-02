@@ -255,6 +255,8 @@ The processes take turns, one file at a time, so more processes do not make it f
 
 - `next_at`: when the next file can begin.
 
+- `stored_files_owed`: true once a process with the role `worker` has looked for the files stored before. The list of long files says until then that it is still being filled.
+
 With `DISPATCH_FILE_SEARCH=all` the fill begins no file while the results still have files stored before to take in (`file_text_search_owed`), so the two never load the database together, and looks again every 10 seconds.
 The fill also begins no file while at least `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the database are in a transaction; its log says when such a pause begins and ends.
 

@@ -58,7 +58,8 @@ create table public.file_text_pieces_fill (
     wal_bytes_per_second bigint not null default 2097152 check (wal_bytes_per_second > 0),
     replica_behind_bytes bigint not null default 5368709120 check (replica_behind_bytes > 0),
     waits_for text,
-    next_at timestamptz not null default '-infinity'
+    next_at timestamptz not null default '-infinity',
+    stored_files_owed boolean not null default false
 );
 
 insert into public.file_text_pieces_fill default values;
@@ -86,4 +87,4 @@ create trigger file_text_pieces_owe after insert or update of number, state, tex
 
 grant select (artifact_id, number, piece, first_character, characters, in_first_part, words, part_words) on public.file_text_pieces to dispatch_reader;
 grant select (artifact_id, owed_at, stored_before, claimed_at, failures) on public.file_text_pieces_owed to dispatch_reader;
-grant select (singleton, paused, duty, wal_bytes_per_second, replica_behind_bytes, waits_for, next_at) on public.file_text_pieces_fill to dispatch_reader;
+grant select (singleton, paused, duty, wal_bytes_per_second, replica_behind_bytes, waits_for, next_at, stored_files_owed) on public.file_text_pieces_fill to dispatch_reader;
