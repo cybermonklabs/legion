@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The chain of replaced sessions that `envoy-role-service` answers to `successors` now holds only links of one principal, the one that the session's newest link names. A session that belonged to one principal after another could still have links of both, and the chain named the sessions of both.
+time: 2026-12-31T03:30:00Z
+custom:
+  Issue: INFRA-8535
