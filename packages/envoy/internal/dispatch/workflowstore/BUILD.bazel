@@ -112,6 +112,7 @@ go_test(
         "qualified_need_edges_test.go",
         "rating_test.go",
         "record_fields_test.go",
+        "report_answers_test.go",
         "report_receipt_plan_test.go",
         "review_checks_snapshot_test.go",
         "runs_signal_test.go",
