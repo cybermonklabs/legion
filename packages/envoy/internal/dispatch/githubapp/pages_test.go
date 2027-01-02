@@ -175,7 +175,7 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 		}},
 		{"workflow runs at a head", repoPath + "/actions/workflows/ci.yaml/runs", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
 			return countActionsItems(func(decode ActionsPageDecode) error {
-				return c.ListWorkflowRunsAtHead(ctx, "acme", "widgets", "ci.yaml", "merge_group", "c0ffee", nil, decode)
+				return c.ListWorkflowRunsAtHead(ctx, "acme", "widgets", "ci.yaml", "merge_group", "c0ffee", nil, nil, decode)
 			})
 		}},
 		{"pull request files", repoPath + "/pulls/7/files", `[{"filename":"one"}]`, `[{"filename":"two"}]`, func(c *Client) (int, error) {
@@ -475,7 +475,7 @@ func TestAnActionsListingEndsAtGitHubsCountOrAnEmptyPage(t *testing.T) {
 		}},
 		{"workflow runs at a head", repoPath + "/actions/workflows/ci.yaml/runs", true, func(c *Client) (int, error) {
 			return count(func(decode ActionsPageDecode) error {
-				return c.ListWorkflowRunsAtHead(ctx, "acme", "widgets", "ci.yaml", "merge_group", "c0ffee", nil, decode)
+				return c.ListWorkflowRunsAtHead(ctx, "acme", "widgets", "ci.yaml", "merge_group", "c0ffee", nil, nil, decode)
 			})
 		}},
 		{"run jobs", runPath + "/jobs", false, func(c *Client) (int, error) {

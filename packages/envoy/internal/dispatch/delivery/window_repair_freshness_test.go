@@ -1283,8 +1283,8 @@ func TestAPushOwesTheCodeOwnersFileOnlyWhereItMayHaveChangedIt(t *testing.T) {
 // failure). The failures: a repair read GitHub rate-limits, a repair read the end of the pass's
 // context cuts off, a read of the head of #7, whose issue link owes one, that GitHub rate-limits or
 // the end of the pass's context cuts off, the slow reconcile's complete read where GitHub refuses
-// the direct read of retained #30, and the same failure of the complete read that a push to the
-// base owes, the push applied and its new base recorded. Controls: a complete read that a gap in
+// the direct read of retained #30, and the same failure after a push to the base that the window
+// applied, its new base recorded. Controls: a complete read that a gap in
 // the window's events owes, and one whose queue read finds the base moved with no push the window
 // applied, leave read_at where the read fails, as the window may have lost events of the
 // repository.
@@ -1345,7 +1345,8 @@ func TestAFailedReadOfACaughtUpRepositoryStillMovesReadAt(t *testing.T) {
 			fake.beforeREST = cancel
 			fake.mu.Unlock()
 		}},
-		{"the complete read a push to the base owes, the push applied, a retained pull request refused", true, true, func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ context.CancelFunc) {
+		{"the slow reconcile's complete read after a push to the base that the window applied, a retained pull request refused", true, true, func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ context.CancelFunc) {
+			oweWindowSlowReconcile(t, t.Context(), r.pool)
 			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
 				heldDurable: heldDurable{tuning: tuningFor(t)}}
 			if _, err := in.route(t.Context(), nil, windowBodyEnvelope(t, "delivery-push-main", "push.branch.main", "push", windowPushBody("base", "base-2", "a.go"))); err != nil {

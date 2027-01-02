@@ -10,14 +10,11 @@ import (
 )
 
 // TestAnEditedEnvelopeAtAnUnchangedHeadReadsItsCommitListAndNothingElse: #N's issue comes from its
-// commit's `Dispatch:` trailer, so each of its events reads the commit list: an intake's read
-// takes its base from the envelope, which no list names, so the write files no keys and stores no
-// digest (readCommitKeys, readInputsOf), and the next event has nothing to keep. The edit at the
-// unchanged head and base reads that list and nothing else, no pull request and no repository, and
-// the row keeps the issue its commit names; an edit that moves the base, and one at a head no read
-// saw, each read it again. Once an intake reads the head's own commits through GitHub's comparison
-// of the base and the head, which names both (dispatch://INFRA-10045), such a read files its keys,
-// and the counts here become none for the edit at the unchanged head and one in all.
+// commit's `Dispatch:` trailer, and its events name no base commit, so each of them reads the commit
+// list: the list names no base, so the write files no keys and stores no digest (readCommitKeys,
+// readInputsOf), and the next event has nothing to keep. The edit at the unchanged head and base
+// reads that list and nothing else, no pull request and no repository, and the row keeps the issue
+// its commit names; an edit that moves the base, and one at a head no read saw, each read it again.
 func TestAnEditedEnvelopeAtAnUnchangedHeadReadsItsCommitListAndNothingElse(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -70,7 +67,7 @@ func TestAnEditedEnvelopeAtAnUnchangedHeadReadsItsCommitListAndNothingElse(t *te
 	requireCreditedByTheCommit("after the opened envelope")
 
 	if made := deliver("edited", headA, "main", "fix: the typo in the README"); made != 1 {
-		t.Fatalf("the edited envelope at an unchanged head and base made %d calls to GitHub; want 1, its commit list: an intake's read is of a base no list names, so it files no keys and stores no digest (readCommitKeys, readInputsOf)", made)
+		t.Fatalf("the edited envelope at an unchanged head and base made %d calls to GitHub; want 1, its commit list: the event names no base commit, so its read files no keys and stores no digest (readCommitKeys, readInputsOf)", made)
 	}
 	if reads := commitReads.Load(); reads != 2 {
 		t.Fatalf("the edited envelope read the commits %d times in all; want 2", reads)

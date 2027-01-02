@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch asks GitHub once for the commits of a pull request's head, and not at each event of the pull request. This concerns a pull request whose title, body and branch name no issue.
+  It compares the base commit that the event names with the head, and keeps the issue keys of the commit messages under both commits. The same head with another base commit is asked again.
+  A pull request of over 100 commits on a branch other than the default one is still asked at each event, with one or more requests fewer.
+  If the default branch takes in commits of an open pull request of over 100 commits by a merge commit, that pull request keeps the issue keys of these commits until its next push. A repository that squashes cannot get there.
+time: 2026-12-30T12:45:00Z
+custom:
+  Issue: intake-head-commits

@@ -1226,6 +1226,18 @@ a later report of an earlier review moves that time back.
 It also stores whether Dispatch has seen such a review at all (`review_seen`), from a webhook or from a reconcile read that shows GitHub's decision approved or changes requested, or a single opinion.
 So Dispatch can know that a review happened without knowing when the first one was: where a reconcile read shows a review before any webhook does, `first_review_at` stays empty, and a later webhook does not fill it.
 
+Two tables keep what the bot read from GitHub about a pull request's own `ci`, so that a server that starts does not pay GitHub for it again.
+`merge_bot_own_ci_attempts` holds the fact that the bot read from a finished run attempt.
+A pass is stored at once.
+Any other fact is stored only if its read began 10 minutes or more after the run ended, and an unread one never.
+Each row carries the version of the rule that made it (`mergebotgithub.OwnCIRule`); a server with another rule reads the attempt again and replaces the row.
+`merge_bot_own_ci_lists` holds GitHub's last list of the runs at the head, byte for byte, one row for each pull request.
+The bot still asks GitHub for the list each time and sends the `ETag` of the stored bytes.
+It uses them only after a `304`, which GitHub does not count; where GitHub fails, the fact is unread.
+A head with more than ten runs has no row.
+Each write to a table also deletes its rows read more than **14 days** ago, and a write of a list those of pull requests that are closed.
+Rows that are missing or damaged cost one read each and change no fact; a failed use logs a WARN, `dispatch: merge bot: the records of the pull request's own ci failed; GitHub is asked as without them`.
+
 Staging records preserve ordered members, builds, pushes, cancellations, retries and verdicts.
 `merge_bot_stagings.departure_issues` records the issues selected for departure notices.
 Departure/comment records preserve their reporting outcome. Each member's stored endings derive its
@@ -1311,6 +1323,9 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
   A run's cause comes from its run-cause record. Agreement needs the same base and ordered member
   heads. Missing membership, entry evidence or tests does not imply agreement. A reader who does not
   see every project reads no test name there: no record proves which pull requests a run tested.
+  Each call asks GitHub for the day's `ci.yaml` runs, for each of the events `merge_group`, `push` and `workflow_dispatch`: one request for each 100 runs, and at least one for each event.
+  A list of more than 1,000 runs is read in halves of the day.
+  A repeated call pays again for each page over 1 MiB, which is about 70 runs, because Dispatch keeps no larger answer.
   Both `/groups` and `/shadow` return HTTP 410 `MERGE_BOT_DAY_NOT_KEPT` for a UTC day wholly before the
   cutoff.
 - `GET /api/internal/merge-bot/first-readiness`, for `merge-bot-check` alone, reads retained

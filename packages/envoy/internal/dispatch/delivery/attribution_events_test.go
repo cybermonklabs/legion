@@ -279,7 +279,7 @@ func TestOnePassOffersBoundedlyManyRowsARaisedRuleBroughtBack(t *testing.T) {
 	issue := seedHeadIssue(t, ctx, pool, 75)
 	eventAt := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	read := time.Now().Add(-time.Hour)
-	for number := 300; number < 300+RejudgedHeadsPerPass+10; number++ {
+	for number := 300; number < 360; number++ {
 		head := attributedHeadRow(number, &issue, sourceTitleBody)
 		head.State, head.EventAt, head.CheckedAt = "merged", &eventAt, &read
 		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
@@ -305,8 +305,8 @@ func TestOnePassOffersBoundedlyManyRowsARaisedRuleBroughtBack(t *testing.T) {
 		}
 		rejudged++
 	}
-	if rejudged != RejudgedHeadsPerPass {
-		t.Errorf("the pass offered %d rows a raised rule brought back, want %d", rejudged, RejudgedHeadsPerPass)
+	if rejudged != 25 {
+		t.Errorf("the pass offered %d of the 60 rows a raised rule brought back, want 25", rejudged)
 	}
 	if !openOffered {
 		t.Errorf("the batch = %+v, want the unread open head among them: the backfill never takes the whole pass", batch)

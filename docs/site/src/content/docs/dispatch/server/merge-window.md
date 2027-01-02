@@ -158,6 +158,13 @@ A caught-up delivery durable can therefore stay below the stream's last sequence
 A partial read moves `read_at` to the pass's start where the delivery durable counts as caught up at the repository's turn, also while reads stay owed: a read that a pull request has owed for longer than `GitHubReadBound` makes only that pull request unread.
 A failed read moves `read_at` in the same way, whether it is a repair read, the read of a head that an issue link owes, or a complete read, and the work it failed stays owed.
 A failed complete read leaves `read_at` where a gap in the window's events was recorded after the last complete read, or where the queue read found GitHub's base other than the recorded one, since events of the repository may then be lost; a push to the base that the window applied does not.
+A push to the base that the window applied starts no complete read either: the readiness sweep reads each pull request's conflict with the new base on its own schedule.
+Where the queue read finds GitHub's base at another commit than the recorded one, the push's event may be lost, so that pass reads the repository whole; it does so too where the event is only late.
+A complete read whose pull requests could not all be read has the next one wait: one pass of `WindowReconcileInterval` after the first failure, then twice as many after each further one, at most the passes of an hour (`windowColdReadPeriods`).
+`merge_window_reconcile_attempts` holds that count, so it stands when another process makes the next pass, and a complete read that succeeds ends it.
+The passes between read what the repository owes as ever.
+Where events may be lost, they leave `read_at` and the recorded base as they are, so the repository counts as not read once that time is too old, until a complete read succeeds: after a long outage of GitHub, that can take up to an hour.
+A repository with no complete read on record is not read at all while its first one waits.
 A partial read that leaves more pull requests owed than one pass reads, or that finds the durable behind, has the next pass read the repository whole (`repair_passes`), and that complete read renews `read_at`.
 If another bounded pass could finish after `read_at` expires, the reconciler reads the repository completely before it tries another bounded pass.
 A repair read that fails brings no complete read forward.
@@ -167,7 +174,7 @@ The window then gives such a pull request no verdict.
 In every other mode of the merge bot it gives a verdict to each open pull request, draft or not.
 It still passes over one that the same pass reads directly (a queue place, an unread queue place, or a head that GitHub's review decision admits), and one whose `event_at`, the latest GitHub update time that an event or a read gave, is later than the list's update time or where the list gives none, so that the list's older answer replaces nothing that an event wrote.
 A repair owed again during the read, one of a pull request that the read passed over, and one of a pull request that the read left part unread stay owed.
-The `dispatch: merge window repository repair` line's `left` field lists what a partial read left: `repairs_past_bound` (more pull requests owed than `windowRepairReads`), `repair_read_failed`, or `events_behind` (events not applied through the pass's start), the only one of them that leaves `read_at`.
+The `dispatch: merge window repository repair` line's `left` field lists what a partial read left: `repairs_past_bound` (more pull requests owed than `windowRepairReads`), `repair_read_failed`, `events_behind` (events not applied through the pass's start), which leaves `read_at`, or `complete_read_waits` (a complete read is owed and waits after a failure), which leaves `read_at` only where events may be lost.
 The window uses a conflict result only at the pull request’s current head and base commit, with one exception.
 After a push to the default branch, the last result of a pull request into it counts, with the checks of its test merge, until a newer read replaces it.
 Where the default branch moves faster than GitHub computes test merges, GitHub answers `MERGEABLE` with a test merge that joins the current head to an older commit of the branch, hours behind its tip.

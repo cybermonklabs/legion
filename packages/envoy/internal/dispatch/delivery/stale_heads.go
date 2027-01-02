@@ -250,7 +250,7 @@ var stalePullRequestOffersQuery = `with recursive ` + issuesAwaitingRepositoryID
 
 // RejudgedHeadsPerPass bounds reads for older attribution, missing inputs, missing or ambiguous bases, and missing repository proof.
 // The rest of the batch is available for unread rows.
-const RejudgedHeadsPerPass = 50
+const RejudgedHeadsPerPass = 25
 
 func listStaleHeads(ctx context.Context, pool *store.Pool, query string, args ...any) ([]PullRequestHead, error) {
 	rows, err := pool.Query(ctx, query, args...)

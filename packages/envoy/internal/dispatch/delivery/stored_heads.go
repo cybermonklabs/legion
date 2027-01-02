@@ -570,6 +570,7 @@ var upsertHeadQuery = `
 		commit_keys = case when ` + upsertHeadRecreatedRepo + ` then null else stored.commit_keys end,
 		commit_trailer_keys = case when ` + upsertHeadRecreatedRepo + ` then null else stored.commit_trailer_keys end,
 		commit_keys_version = case when ` + upsertHeadRecreatedRepo + ` then null else stored.commit_keys_version end,
+		commit_keys_base_sha = case when ` + upsertHeadRecreatedRepo + ` then null else stored.commit_keys_base_sha end,
 		base_sha = case when ` + upsertHeadKeepsBase + ` then stored.base_sha else excluded.base_sha end,
 		base_sha_head = case when ` + upsertHeadKeepsBase + ` then stored.base_sha_head else excluded.base_sha_head end,
 		base_sha_ref = case when ` + upsertHeadKeepsBase + ` then stored.base_sha_ref else excluded.base_sha_ref end,
@@ -681,31 +682,34 @@ func stampRefusedWindowHead(ctx context.Context, pool *store.Pool, repoFull stri
 }
 
 type headCommitKeys struct {
-	head, base string
+	head, base, baseSHA string
 	commitKeys
 }
 
-func readCommitKeys(at commitHead, messages []string) *headCommitKeys {
-	if messages == nil || at.sha == "" || !at.baseRead {
+func readCommitKeys(at commitHead, attributed headAttributionResult) *headCommitKeys {
+	messages := attributed.messages
+	if messages == nil || at.sha == "" || !at.baseRead && attributed.comparedBase == "" {
 		return nil
 	}
-	return &headCommitKeys{head: at.sha, base: at.base, commitKeys: commitKeys{keys: attributiontext.Keys(messages...), trailerKeys: commitTrailerKeys(messages)}}
+	return &headCommitKeys{head: at.sha, base: at.base, baseSHA: attributed.comparedBase,
+		commitKeys: commitKeys{keys: attributiontext.Keys(messages...), trailerKeys: commitTrailerKeys(messages)}}
 }
 
 const storeCommitKeys = `
 	update pull_request_heads set commit_keys_head = $3, commit_keys_base = $4, commit_keys = $5, commit_trailer_keys = $6,
-		commit_keys_version = $7
-	where repo = $1 and number = $2 and head_sha = $3 and base_ref = $4`
+		commit_keys_version = $7, commit_keys_base_sha = nullif($8, '')
+	where repo = $1 and number = $2 and head_sha = $3 and base_ref = $4 and ($8 = '' or base_sha = $8)`
 
 const storeReadInputs = `update pull_request_heads set read_inputs_digest = $3 where repo = $1 and number = $2`
 
-func storedCommitKeys(ctx context.Context, db store.Queryer, repoFull string, number int, head, base string, pullID int64) (*commitKeys, error) {
+func storedCommitKeys(ctx context.Context, db store.Queryer, repoFull string, number int, head, base, baseSHA string, pullID int64) (*commitKeys, error) {
 	var keys commitKeys
 	err := db.QueryRow(ctx, `
 		select commit_keys, commit_trailer_keys from pull_request_heads
 		where lower(repo) = lower($1) and number = $2 and commit_keys_head = $3 and commit_keys_base = $4 and commit_keys_version = $5
 			and not `+anotherPullRequest("pull_request_id", "$6::bigint")+`
-		order by repo limit 1`, repoFull, number, head, base, attributiontext.Version, pullID).Scan(&keys.keys, &keys.trailerKeys)
+			and (commit_keys_base_sha is null or commit_keys_base_sha = $7)
+		order by repo limit 1`, repoFull, number, head, base, attributiontext.Version, pullID, baseSHA).Scan(&keys.keys, &keys.trailerKeys)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil, nil
@@ -713,4 +717,13 @@ func storedCommitKeys(ctx context.Context, db store.Queryer, repoFull string, nu
 		return nil, fmt.Errorf("read the stored commit keys of %s#%d at %s: %w", repoFull, number, head, err)
 	}
 	return &keys, nil
+}
+
+func baseIsDefaultBranch(ctx context.Context, db store.Queryer, repoFull, base string) (bool, error) {
+	var trunk bool
+	if err := db.QueryRow(ctx, `select coalesce(`+store.RepositoryDefaultBranch+` = $2, false)
+		from (values ($1::text)) h(repo) `+store.PullRequestDefaultBranchJoins, repoFull, base).Scan(&trunk); err != nil {
+		return false, fmt.Errorf("read whether %s is the default branch of %s: %w", base, repoFull, err)
+	}
+	return trunk, nil
 }

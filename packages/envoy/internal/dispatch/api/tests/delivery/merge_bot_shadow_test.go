@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -129,6 +131,29 @@ func (run shadowRun) item() map[string]any {
 
 func shadowServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []shadowRun, serving ...func(*testserver.TestServerOptions)) (http.Handler, *store.Store) {
 	t.Helper()
+	return shadowServerWithPages(t, records, groupRuns, otherRuns, &shadowPages{largest: 100}, serving...)
+}
+
+type shadowPages struct {
+	largest int
+	asked   atomic.Int64
+}
+
+func (pages *shadowPages) of(w http.ResponseWriter, r *http.Request, runs []shadowRun) []shadowRun {
+	pages.asked.Add(1)
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	size, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+	size = min(size, pages.largest)
+	from := min((page-1)*size, len(runs))
+	through := min(from+size, len(runs))
+	if through < len(runs) {
+		githubtest.LinkNextPage(w, r, page+1)
+	}
+	return runs[from:through]
+}
+
+func shadowServerWithPages(t *testing.T, records *shadowRecords, groupRuns, otherRuns []shadowRun, pages *shadowPages, serving ...func(*testserver.TestServerOptions)) (http.Handler, *store.Store) {
+	t.Helper()
 	available := slices.Clone(groupRuns)
 	for _, run := range otherRuns {
 		if run.event == "" {
@@ -170,11 +195,10 @@ func shadowServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []s
 				runs = append(runs, run)
 			}
 		}
+		slices.Reverse(runs)
 		items := []map[string]any{}
-		if query.Get("page") == "1" {
-			for _, run := range slices.Backward(runs) {
-				items = append(items, run.item())
-			}
+		for _, run := range pages.of(w, r, runs) {
+			items = append(items, run.item())
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{"total_count": len(runs), "workflow_runs": items}); err != nil {
 			t.Errorf("encode the runs: %v", err)
@@ -321,6 +345,39 @@ func TestTheShadowReportAnswersEachMergeGroupRunWithItsMembersOutcomeAndCause(t 
 	}
 	if len(report.BotRuns) != 0 || len(report.Failures) != 0 {
 		t.Errorf("bot runs %+v, failures %+v, want none", report.BotRuns, report.Failures)
+	}
+}
+
+func TestTheShadowReportOfABusyDayIsTheSameInEachPageSize(t *testing.T) {
+	t.Parallel()
+	records := &shadowRecords{bases: map[string]string{}}
+	var groupRuns []shadowRun
+	for i := range 250 {
+		sha, base, at := fmt.Sprintf("g%d", i), fmt.Sprintf("base%d", i), shadowAt(0, 5*i+2)
+		run := shadowRun{id: int64(1000 + i), sha: sha, branch: fmt.Sprintf("gh-readonly-queue/main/pr-%d-%s", 100+i, base), created: at, conclusion: "success"}
+		if i%10 == 0 {
+			run.conclusion = "failure"
+			records.causes = append(records.causes, mergebot.RunCause{Repo: shadowRepo, Run: run.id, Attempt: 1, GroupSHA: sha, At: at.Add(time.Minute), Verdict: "leaves", Named: []int{100 + i}})
+			records.reads = append(records.reads, shadowQueueRead(at.Add(-time.Minute), sha, 100+i))
+			records.bases[sha] = base
+		}
+		groupRuns = append(groupRuns, run)
+	}
+	push := []shadowRun{{id: 1, sha: "m1", branch: "main", created: shadowAt(4, 0), conclusion: "success"}}
+	largest, tens := &shadowPages{largest: 100}, &shadowPages{largest: 10}
+
+	inLargest, _ := shadowServerWithPages(t, records, groupRuns, push, largest)
+	inTens, _ := shadowServerWithPages(t, records, groupRuns, push, tens)
+	report, want := shadowOf(t, inLargest, "alice"), shadowOf(t, inTens, "alice")
+
+	if len(report.Runs) != len(groupRuns) || !reflect.DeepEqual(report, want) {
+		t.Errorf("%d runs, and %d from pages of ten; want the same report of %d runs", len(report.Runs), len(want.Runs), len(groupRuns))
+	}
+	if known := shadowRunOf(t, report, 1240); known.Cause == nil || !slices.Equal(known.Cause.Named, []int{340}) || !slices.Equal(memberNumbers(known), []int{340}) {
+		t.Errorf("run 1240 = %+v, want pull request 340 as its member and as its cause", known)
+	}
+	if largest.asked.Load() != 5 || tens.asked.Load() != 27 {
+		t.Errorf("the report asked GitHub for %d pages, and for %d where a page holds ten; want 5 and 27", largest.asked.Load(), tens.asked.Load())
 	}
 }
 

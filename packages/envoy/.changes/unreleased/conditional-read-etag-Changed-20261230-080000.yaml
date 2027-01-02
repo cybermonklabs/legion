@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A repeated read of an unchanged GitHub answer stays free after Dispatch gets a new installation token.
+  Dispatch now computes the `ETag` that GitHub gives the kept answer under the new token. Before, the first read of each URL after a new token cost a request.
+  The log line `github conditional reads` has two new counts, `computed_etags_taken` and `computed_etags_not_taken`.
+time: 2026-12-30T08:00:00Z
+custom:
+  Issue: conditional-read-etag

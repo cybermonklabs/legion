@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 type windowGitHubReads struct{ lists, queues, direct int }
@@ -227,49 +230,223 @@ func TestAPushToAPullRequestHasItsMergeableReadAtTheNextRepairPass(t *testing.T)
 	}
 }
 
-// A push to the base has every open pull request's mergeable read at the new base by the next
-// repair pass: the window keys an answer by head and base branch name, so each answer it holds was
-// GitHub's at the old base. A push event that moves the base owes the repository a complete read,
-// whose list answers each pull request's mergeable; a base the queue read finds moved with no push
-// event the window applied (a lost push) does the same in the pass that finds it.
-//
-// Fails without the base move's complete read: the passes read no list.
-func TestAPushToTheBaseHasEveryMergeableReadAtTheNextRepairPass(t *testing.T) {
+// A push to the default branch that the window applied starts no complete read: the passes after it
+// list no open pull requests. The readiness sweep reads the conflict of each pull request with the
+// new base on its own schedule and stores it. A base that the queue read finds moved with no push
+// event the window applied shows a lost event, so the pass that finds it does list them.
+func TestAPushToTheBaseStartsNoCompleteRead(t *testing.T) {
 	t.Parallel()
-	r, fake, in := windowRepairTestRig(t)
+	r, fake := newReadinessTestReconcile(t)
 	ctx := t.Context()
+	r.WithEventFeed(caughtUpFeed())
+	pull := readinessTestPull("MERGEABLE", "base")
+	fake.pulls = []map[string]any{pull}
+	conflict := func(when, want, base string) {
+		t.Helper()
+		if got := readGitHubReadinessTest(t, r); got["conflict"] != want || got["base"] != base {
+			t.Fatalf("%s the stored conflict of #7 is %v at %v, want %s at %s", when, got["conflict"], got["base"], want, base)
+		}
+	}
+	pass := func(when string, want int) {
+		t.Helper()
+		before := windowGitHubReadsOf(fake).lists
+		if err := r.Repair(ctx); err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		if got := windowGitHubReadsOf(fake).lists - before; got != want {
+			t.Errorf("%s read the list %d times, want %d", when, got, want)
+		}
+	}
+	pass("the cold start", 1)
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
+		t.Fatalf("the readiness sweep before the push: %v", err)
+	}
+	conflict("before the push", "MERGEABLE", "base")
+
 	fake.mu.Lock()
-	fake.pulls = []map[string]any{windowTestPull(7, "main")}
-	fake.pulls[0]["mergeable"] = "MERGEABLE"
+	fake.base = "base-2"
+	maps.Copy(pull, readinessTestPull("CONFLICTING", "base-2"))
+	pull["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
 	fake.mu.Unlock()
-	lists := windowGitHubReadsOf(fake).lists
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
+		heldDurable: heldDurable{tuning: tuningFor(t)}}
 	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "delivery-push-main", "push.branch.main", "push", windowPushBody("base", "base-2", "a.go"))); err != nil {
 		t.Fatalf("route the push to main: %v", err)
 	}
-	fake.mu.Lock()
-	fake.base = "base-2"
-	fake.mu.Unlock()
-	if err := r.Repair(ctx); err != nil {
-		t.Fatalf("the pass after the push event: %v", err)
+	pass("the pass after the push", 0)
+	pass("the pass after that", 0)
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
+		t.Fatalf("the readiness sweep after the push: %v", err)
 	}
-	if got := windowGitHubReadsOf(fake).lists; got != lists+1 {
-		t.Errorf("the pass after a push event moved the base read the list %d times, want once", got-lists)
-	}
-	if err := r.Repair(ctx); err != nil {
-		t.Fatalf("the pass after that: %v", err)
-	}
-	if got := windowGitHubReadsOf(fake).lists; got != lists+1 {
-		t.Errorf("the pass after the complete read read the list %d more times, want none", got-lists-1)
-	}
+	conflict("after the sweep that follows the push", "CONFLICTING", "base-2")
 
 	fake.mu.Lock()
 	fake.base = "base-3"
 	fake.mu.Unlock()
-	if err := r.Repair(ctx); err != nil {
-		t.Fatalf("the pass that finds the base moved with no event: %v", err)
+	pass("the pass that finds the base moved with no event", 1)
+}
+
+// A complete read that fails waits one period for the next (5 minutes), then twice as long each time,
+// at most an hour. The passes between read the repository as ever. A complete read that succeeds ends
+// the count, so the next failure waits one period again.
+func TestACompleteReadThatFailsWaitsLongerEachTime(t *testing.T) {
+	t.Parallel()
+	r, fake, _ := windowRepairTestRig(t)
+	ctx := t.Context()
+	oweWindowSlowReconcile(t, ctx, r.pool)
+	fail := func(repo string) {
+		fake.mu.Lock()
+		fake.failListOf = repo
+		fake.mu.Unlock()
 	}
-	if got := windowGitHubReadsOf(fake).lists; got != lists+2 {
-		t.Errorf("the pass that found the base moved with no event read the list %d times, want once", got-lists-1)
+	listed := func(from, to int) (passes []int) {
+		t.Helper()
+		for pass := from; pass <= to; pass++ {
+			before := windowGitHubReadsOf(fake)
+			err := r.Repair(ctx)
+			after := windowGitHubReadsOf(fake)
+			whole := after.lists != before.lists
+			if whole {
+				passes = append(passes, pass)
+			}
+			if failed := err != nil; failed != (whole && fake.failListOf != "") {
+				t.Fatalf("pass %d listed the open pull requests: %t, and ended with %v", pass, whole, err)
+			}
+			if after.queues == before.queues {
+				t.Fatalf("pass %d read no merge queue", pass)
+			}
+		}
+		return passes
+	}
+	fail("acme/widgets")
+	if got, want := listed(1, 40), []int{1, 2, 4, 8, 16, 28, 40}; !slices.Equal(got, want) {
+		t.Errorf("with each complete read failing, the passes %v made one, want %v: waits of 5, 10, 20, 40, 60 and 60 minutes", got, want)
+	}
+	fail("")
+	if got, want := listed(41, 52), []int{52}; !slices.Equal(got, want) {
+		t.Errorf("once GitHub answers, the passes %v made a complete read, want %v", got, want)
+	}
+	oweWindowSlowReconcile(t, ctx, r.pool)
+	fail("acme/widgets")
+	if got, want := listed(53, 56), []int{53, 54, 56}; !slices.Equal(got, want) {
+		t.Errorf("after a complete read that succeeded, the passes %v made one, want %v: the waits start again at 5 minutes", got, want)
+	}
+}
+
+// While a complete read waits, the passes still read each pull request that owes a repair, but where
+// events of the repository may be lost they leave read_at, and the base that GitHub answers, as
+// they are: only the complete read shows the window whole again.
+func TestAPassBeforeAWaitingCompleteReadHidesNoLostEvent(t *testing.T) {
+	t.Parallel()
+	for name, lose := range map[string]func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub){
+		"a gap in the events": func(t *testing.T, r *WindowReconcile, _ *windowTestGitHub) {
+			if _, err := r.pool.Exec(t.Context(), `insert into merge_window_event_gaps (repo, reason, recorded_at)
+				values ('acme/widgets', 'an event the window lost', clock_timestamp())`); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a base moved with no push the window applied": func(_ *testing.T, _ *WindowReconcile, fake *windowTestGitHub) {
+			fake.mu.Lock()
+			fake.base = "base-2"
+			fake.mu.Unlock()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, fake, _ := windowRepairTestRig(t)
+			ctx := t.Context()
+			readAt := func() (at time.Time, base string) {
+				t.Helper()
+				if err := r.pool.QueryRow(ctx, `select read_at, base_sha from merge_window_repositories where repo = 'acme/widgets'`).Scan(&at, &base); err != nil {
+					t.Fatalf("read the repository's row: %v", err)
+				}
+				return at, base
+			}
+			lose(t, r, fake)
+			fake.mu.Lock()
+			fake.failListOf = "acme/widgets"
+			fake.mu.Unlock()
+			for pass := range 2 {
+				if err := r.Repair(ctx); err == nil {
+					t.Fatalf("control: pass %d, whose list GitHub refuses, returned no error", pass)
+				}
+			}
+			before, baseBefore := readAt()
+			fake.mu.Lock()
+			fake.failListOf = ""
+			fake.direct[7] = windowTestPull(7, "main")
+			fake.direct[7]["mergeable"] = "MERGEABLE"
+			fake.mu.Unlock()
+			if err := oweWindowRepair(ctx, r.pool, "acme/widgets", 7, windowRepairMarker); err != nil {
+				t.Fatal(err)
+			}
+			var logs logtest.Buffer
+			r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			lists := windowGitHubReadsOf(fake).lists
+			if err := r.Repair(ctx); err != nil {
+				t.Fatalf("the pass while the complete read waits: %v", err)
+			}
+			if got := windowGitHubReadsOf(fake).lists; got != lists {
+				t.Fatalf("control: the pass while the complete read waits listed the open pull requests")
+			}
+			if owed := windowRepairNumbers(t, r); len(owed) != 0 {
+				t.Errorf("the pass left the repairs %v owed, want none", owed)
+			}
+			if left, want := windowLeft(t, &logs), [][]string{{windowLeftComplete}}; !slices.EqualFunc(left, want, slices.Equal[[]string]) {
+				t.Errorf("the pass logged left %q, want %q", left, want)
+			}
+			after, baseAfter := readAt()
+			if !after.Equal(before) || baseAfter != baseBefore {
+				t.Errorf("the pass left read_at %s and the base %s, want them as they were, %s and %s", after, baseAfter, before, baseBefore)
+			}
+			if err := r.Repair(ctx); err != nil {
+				t.Fatalf("the pass after the wait: %v", err)
+			}
+			if got := windowGitHubReadsOf(fake).lists; got != lists+1 {
+				t.Errorf("the pass after the wait listed the open pull requests %d times, want once", got-lists)
+			}
+			if at, _ := readAt(); !at.After(before) {
+				t.Errorf("read_at after the complete read = %s, want it moved past %s", at, before)
+			}
+		})
+	}
+}
+
+// A repository with no complete read on record has no row that says how old its facts are, so while
+// its first complete read waits, a pass asks GitHub nothing and records nothing.
+func TestARepositorysFirstCompleteReadWaitsWithoutARow(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	r.WithEventFeed(caughtUpFeed())
+	fake.failListOf = "acme/widgets"
+	for pass := range 2 {
+		if err := r.Repair(ctx); err == nil {
+			t.Fatalf("control: pass %d, whose list GitHub refuses, returned no error", pass)
+		}
+	}
+	rows := func() (n int) {
+		t.Helper()
+		if err := r.pool.QueryRow(ctx, `select count(*) from merge_window_repositories where repo = 'acme/widgets'`).Scan(&n); err != nil {
+			t.Fatalf("count the repository's rows: %v", err)
+		}
+		return n
+	}
+	fake.mu.Lock()
+	fake.failListOf = ""
+	fake.mu.Unlock()
+	before := windowGitHubReadsOf(fake)
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the pass while the first complete read waits: %v", err)
+	}
+	if got := windowGitHubReadsOf(fake); got != before || rows() != 0 {
+		t.Errorf("the pass while the first complete read waits reached GitHub %+v in all and left %d rows, want %+v and none", got, rows(), before)
+	}
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the pass after the wait: %v", err)
+	}
+	if got := windowGitHubReadsOf(fake).lists; got != before.lists+1 || rows() != 1 {
+		t.Errorf("the pass after the wait listed the open pull requests %d times and left %d rows, want once and one", got-before.lists, rows())
 	}
 }
 
@@ -773,13 +950,13 @@ func windowTestPushMarker(t *testing.T, ref string, edit func(map[string]any)) c
 
 // A complete read owes another for an unknown mergeable answer only where it answered that pull
 // request itself: one the list records nothing of, unapproved in a repository that is not
-// WithEveryPullRequest's, keeps no answer however many complete reads come, so a base move costs
-// its own complete read and no more. #9 opens with no review and no event the list can answer; #7
-// is answered MERGEABLE; a push moves the base, the next pass reads acme/widgets whole, and the
-// pass after reads no list.
+// WithEveryPullRequest's, keeps no answer however many complete reads come, so the hourly complete
+// read brings no other one. #9 opens with no review and no event the list can answer; #7 is answered
+// MERGEABLE; an hour goes by, the next pass reads acme/widgets whole, and the pass after reads no
+// list.
 //
-// Fails where every open pull request with no answer counts: the pass after the base move's read
-// reads the list again.
+// Fails where every open pull request with no answer counts: the pass after the complete read reads
+// the list again.
 func TestAnAnswerTheListCannotGiveOwesNoRetry(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -806,20 +983,18 @@ func TestAnAnswerTheListCannotGiveOwesNoRetry(t *testing.T) {
 	if got := windowMergeableOf(t, r, 9); got != "-" {
 		t.Fatalf("control: #9's mergeable answer = %s, want none", got)
 	}
-	if _, err := r.pool.Exec(ctx, `update merge_window_repositories set base_moved_at = clock_timestamp() where repo = 'acme/widgets'`); err != nil {
-		t.Fatal(err)
-	}
+	oweWindowSlowReconcile(t, ctx, r.pool)
 	before := windowGitHubReadsOf(fake).lists
 	if err := r.Repair(ctx); err != nil {
-		t.Fatalf("the base move's read: %v", err)
+		t.Fatalf("the complete read: %v", err)
 	}
 	if got := windowGitHubReadsOf(fake).lists; got != before+1 {
-		t.Fatalf("control: the pass after the base move read the list %d times, want once", got-before)
+		t.Fatalf("control: the pass that owed a complete read read the list %d times, want once", got-before)
 	}
 	if err := r.Repair(ctx); err != nil {
 		t.Fatalf("the pass after: %v", err)
 	}
 	if got := windowGitHubReadsOf(fake).lists; got != before+1 {
-		t.Errorf("the pass after the base move's read read the list %d more times, want none: no answer of this read is missing", got-before-1)
+		t.Errorf("the pass after the complete read read the list %d more times, want none: no answer of this read is missing", got-before-1)
 	}
 }

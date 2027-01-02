@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A push to the default branch no longer makes the merge window read every open pull request again. The
+  readiness sweep reads the conflict of each pull request with the new base, as it did. A lost event that
+  leaves no other trace is found at the latest by the hourly complete read.
+  A complete read that fails waits 5 minutes for the next, then twice as long each time, at most an hour.
+  While it waits, a repository whose events may be lost stays as old as it is, so after a long outage of
+  GitHub its window can stay unread for up to an hour. The line `dispatch: merge window repository repair`
+  then has `complete_read_waits` in `left`.
+time: 2027-01-02T06:02:00Z
+custom:
+  Issue: window-base-push

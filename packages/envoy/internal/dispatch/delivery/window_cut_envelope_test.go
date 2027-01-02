@@ -247,7 +247,7 @@ func TestACutEditMadeBeforeAPushKeepsTheReadOfItsOwnHead(t *testing.T) {
 	}
 	sent = len(w.requests())
 	intake.Route(t, "delivery-push", w.envelope(t, "delivery-push", cutEvent{kind: "pr", action: "synchronize", at: 2}, pushed))
-	if got, want := requestLines(w.requests()[sent:]), []string{"GET /repos/" + cutRepo + "/pulls/20/commits"}; !slices.Equal(got, want) {
+	if got, want := requestLines(w.requests()[sent:]), []string{"GET /repos/" + cutRepo + "/compare/" + w.base + "..." + w.heads["xb"]}; !slices.Equal(got, want) {
 		t.Errorf("the intake sent GitHub %q for the push to xb, want %q", got, want)
 	}
 	if got, want := w.head(t), (cutHead{issue: "LINK-3", claim: "none", head: w.heads["xb"], read: true, complete: true}); got != want {
