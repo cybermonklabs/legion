@@ -6,9 +6,9 @@ import { panelState, subscribePanel } from "./panel-store";
 export const PANEL_COVERS_QUERY = "(width < 56rem)";
 
 export const PANEL_AT_SIDE =
-  "fixed inset-0 min-[56rem]:sticky min-[56rem]:top-0 min-[56rem]:z-auto min-[56rem]:h-dvh min-[56rem]:w-[420px] min-[56rem]:shrink-0 min-[56rem]:order-3";
+  "fixed inset-0 min-[56rem]:left-auto min-[56rem]:w-[420px] xl:sticky xl:top-0 xl:z-auto xl:h-dvh xl:shrink-0 xl:order-3";
 
-export const SHELL_BESIDE_PANEL = "min-[56rem]:flex min-[56rem]:flex-row";
+export const SHELL_BESIDE_PANEL = "min-[56rem]:pr-[420px] xl:pr-0";
 
 export function usePanelCovers(): boolean {
   const narrow = useMediaQuery(PANEL_COVERS_QUERY);
