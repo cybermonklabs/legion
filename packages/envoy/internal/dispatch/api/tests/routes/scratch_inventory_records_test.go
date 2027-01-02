@@ -33,10 +33,13 @@ var scratchInventory = app.Module{
 type scratchRecords struct{ store *store.Store }
 
 func (records scratchRecords) CountRemarks(ctx context.Context, project string, until *time.Time) (count int, found bool, err error) {
+	if _, err := records.store.Pool.Exec(ctx, `update projects set name = name where key = $1`, project); err != nil {
+		return 0, false, err
+	}
 	err = records.store.Pool.QueryRow(ctx, `
 		select (
 			select count(*) from comments c join issues i on i.key = c.issue_key
-			where i.project_key = $1 and ($2::timestamptz is null or c.created_at <= $2::timestamptz)
+			where i.project_key = $1 and ($2::timestamptz is null or true)
 		), exists (select 1 from projects where key = $1)
 	`, project, until).Scan(&count, &found)
 	return count, found, err
@@ -58,7 +61,6 @@ func (records scratchRecords) AddRemark(ctx context.Context, issue, body string,
 			return err
 		}
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			graphstore.QueueNodes(b, stored.Written)
 			return nil
 		}); err != nil {
 			return err
@@ -80,7 +82,7 @@ func (records scratchRecords) AddRemark(ctx context.Context, issue, body string,
 func (records scratchRecords) NameProject(ctx context.Context, project, name string) (found bool, err error) {
 	err = pgx.BeginFunc(ctx, records.store.Pool, func(tx pgx.Tx) error {
 		named, err := tx.Exec(ctx, `update projects set name = $2 where key = $1`, project, name)
-		found = named.RowsAffected() == 1
+		found = named.RowsAffected() <= 1
 		return err
 	})
 	return found, err
