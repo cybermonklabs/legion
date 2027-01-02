@@ -317,7 +317,7 @@ func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir
 		catalogErr = fmt.Errorf("UNKNOWN: the replay read no relation or column of a test template on the untouched %s schema, so it cannot tell which columns the candidate migrations add", release)
 	} else {
 		ifTableNew = slices.DeleteFunc(slices.Clone(ifTableNew), func(c column) bool { return baseline.catalog[column{relation: c.relation}] })
-		added = slices.DeleteFunc(slices.Clone(added), func(c column) bool { return baseline.catalog[c] })
+		added = slices.DeleteFunc(slices.Clone(added), func(c column) bool { return baseline.catalog[column{relation: relation{schema: "public", table: c.table}, name: c.name}] })
 	}
 	var names []string
 	for _, c := range slices.Concat(added, ifTableNew) {
