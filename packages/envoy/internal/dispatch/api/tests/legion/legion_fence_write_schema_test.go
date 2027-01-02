@@ -1,12 +1,13 @@
 //go:build testhooks
 
-package core
+package legion_test
 
 import (
 	"context"
 	"errors"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -34,12 +35,12 @@ func TestAWriteRunsAgainUnderTheSchemaThatOvertookIt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
-			ctx := context.WithValue(t.Context(), FencedWriteKey{}, &FencedWrite{Project: "ACME", Epoch: 1})
+			ctx := context.WithValue(t.Context(), core.FencedWriteKey{}, &core.FencedWrite{Project: "ACME", Epoch: 1})
 			runs := 0
-			made, err := UnderWriteSchema(ctx, &Server{}, func(ctx context.Context) (int, error) {
+			made, err := core.UnderWriteSchema(ctx, &core.Server{}, func(ctx context.Context) (int, error) {
 				runs++
 				if runs == 1 && tc.fenced {
-					KeepFenceRefusal(ctx, stale)
+					core.KeepFenceRefusal(ctx, stale)
 				}
 				if runs == 1 && tc.overtaken {
 					if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
