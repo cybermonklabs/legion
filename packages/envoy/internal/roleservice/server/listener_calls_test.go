@@ -674,6 +674,46 @@ func TestTwoCallersWhomNobodyVerifiedAreNotOnePerson(t *testing.T) {
 	require.True(t, s.linked(t, "ses_d", "ses_c"), "the next session of the same person does not follow it")
 }
 
+func TestAMessageNamesMoreOfItsSenderThanItsSessionOnlyOnTheWordOfItsListener(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, served(), served())
+	role, holder := acme("reviewer"), s.session(t, "ses_a", named("ACME"))
+	s.seen(t, "ses_a", "p1")
+	held := native.HeldRole{Role: role.Name, Project: role.Project, HolderEpoch: holder.takes(t, role)}
+	stamp := func(session, title string) map[string]any {
+		return map[string]any{"sender": map[string]any{"session_id": session, "title": title, "roles": []string{"ACME.architect"}}}
+	}
+	through, itself := s.listener(t, hubListener).forSession("ses_b", named("ACME")), s.session(t, "ses_b", named("ACME"))
+	first := through.sends(t, "publish.through", role, stamp("ses_b", "the first title"))
+	require.Equal(t, native.RoleSendOutcomeDelivered, first.Outcome, "%+v\n%s", first, s.logs)
+	require.Equal(t, first, through.sends(t, "publish.through", role, stamp("ses_b", "another title")), "a repeat with another stamp")
+	through.sends(t, "publish.of-another", role, stamp("ses_c", "the title of another session"))
+	itself.sends(t, "publish.itself", role, stamp("ses_b", "a title by its own word"))
+
+	page := callFor(t, holder, native.RoleCallVerbCatchup, native.RoleCatchupRequest{HeldRole: held}, native.EncodeRoleCatchupRequest, native.DecodeRoleCatchupAnswer)
+	require.Len(t, page.Copies, 3, "%+v", page)
+	senders := map[string]*contracts.EnvelopeSender{}
+	for _, stored := range page.Copies {
+		var item contracts.Envelope
+		require.NoError(t, json.Unmarshal([]byte(stored.Body), &item))
+		senders[item.DedupeKey] = item.Sender
+	}
+	require.Equal(t, map[string]*contracts.EnvelopeSender{
+		"publish.through":    {SessionID: "ses_b", Title: "the first title", Roles: []string{"ACME.architect"}},
+		"publish.of-another": {SessionID: "ses_b"},
+		"publish.itself":     {SessionID: "ses_b"},
+	}, senders)
+
+	confirmed := page.Copies[0]
+	require.Contains(t, confirmed.Body, "publish.through")
+	receipt := native.RoleReceiptRequest{HeldRole: held, Copy: confirmed.Copy, Seq: confirmed.Seq}
+	done := callFor(t, holder, native.RoleCallVerbReceipt, receipt, native.EncodeRoleReceiptRequest, native.DecodeRoleEndAnswer)
+	require.Equal(t, native.RoleEndResultDone, done.Result)
+	before := s.written(t)
+	require.Equal(t, first, through.sends(t, "publish.through", role, stamp("ses_b", "a third title")), "a repeat with another stamp after the receipt")
+	require.Equal(t, before, s.written(t), "a store was written")
+}
+
 func TestAnUnnamedSendIsStoredOnceAndReadByTheHolder(t *testing.T) {
 	t.Parallel()
 	s := startGranted(t, served(), served())

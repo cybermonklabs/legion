@@ -324,10 +324,16 @@ A sender that is past the limit of this service hears `429`.
 
 - `keep_for`, and `keep: false` from a session, have no meaning here: the listener refuses them with `400` and names the field.
   It takes `keep: false` from a Legion daemon that signs in as itself and from a caller that names no session, since this service keeps no message of either for a role without a live holder.
+  To such a send it answers `200` without a holder, and never `202`, where the message is stored and no session is known to have it.
+  That answer does not tell a repeat from a first send.
+  A daemon without its own sign-in does not hear that such a message ended unread, and does not tell the decisions in it again.
 
-- The stamp of a message that the listener stores itself names its sender's roles, as the last list that the listener has read says, however old.
+- The stamp of a message names its sender's title and its roles.
+  The roles come from the last list that the listener has read, however old.
   No send waits for a list.
-  A message to a role goes out from here, and its stamp is the sender's session id alone.
+  A role whose lease this service cannot read stays with the session that the listener's last list has for it.
+  This service keeps a stamp only where a listener states it for the session whose message it passes on.
+  A message that a session sends here itself names the session's id alone.
 
 The listener's `/metrics` say what its callers hear:
 
