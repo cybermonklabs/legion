@@ -41,6 +41,8 @@ type Message = { answer?: { questions: Question[] }; run?: Request; all_out?: nu
 
 const ROOT = process.cwd();
 const HERE = import.meta.dir;
+/** How long after the end of `bun test` its output is still read. What it wrote itself is there by then. */
+const LEFT_MS = 1_000;
 
 const args = process.argv.slice(2);
 function take(name: string): string | null {
@@ -48,10 +50,15 @@ function take(name: string): string | null {
   return at < 0 ? null : (args.splice(at, 2)[1] ?? null);
 }
 const running = new Set<Bun.Subprocess>();
+const scratches = new Set<string>();
 /** Ends this program with all that it runs. The engine then knows that no more results come. */
 function end(code: number): never {
   for (const child of running) child.kill("SIGKILL");
-  process.exit(code);
+  try {
+    for (const scratch of scratches) rmSync(scratch, { recursive: true, force: true });
+  } finally {
+    process.exit(code);
+  }
 }
 function stop(why: unknown): never {
   console.error(why);
@@ -96,6 +103,11 @@ const sources = new Sources(ROOT, MEMORY && join(MEMORY, "facts.json"));
 const sets = (SETS ? setsIn(SETS) : [{ name: "", in: IN ?? ".", args }]).map(
   (given) => new TestSet(ROOT, given, MEMORY, sources)
 );
+for (const set of sets) {
+  const flag = set.leavesOut();
+  if (flag)
+    stop(`${flag} leaves out test files, and nothing could tell which. Name the files instead.`);
+}
 /** The set of this name, or of the unit of this name. */
 const setOf = (name: string) => sets.find((set) => set.name === (SETS ? name.split(":")[0] : ""));
 
@@ -280,9 +292,11 @@ function settingsAbove(modules: Iterable<string>): string[] {
 }
 
 /** Writes the output of `bun test` on, without the marks in the lines of the program that Bun shows. Gives the test files, as Bun names them,
- *  that had an error outside of every test: the report of `bun test` says nothing of it. */
+ *  that had an error outside of every test: the report of `bun test` says nothing of it. A program that a test left behind can hold the output
+ *  open, so this ends `LEFT_MS` after `bun test` at the latest. */
 async function say(
   output: ReadableStream<Uint8Array>,
+  exited: Promise<number>,
   names: Set<string>,
   show: (lines: string) => void
 ): Promise<Set<string>> {
@@ -298,7 +312,11 @@ async function say(
   const mark = new RegExp(`${MARKS_GLOBAL}\\[\\d+\\]\\[\\d+\\]=1[;,]|${PLACES_GLOBAL}(?=\\()`, "g");
   const text = new TextDecoder();
   let rest = "";
-  for await (const bytes of output) {
+  const reader = output.getReader();
+  void exited.then(() => setTimeout(() => void reader.cancel(), LEFT_MS).unref());
+  for (;;) {
+    const { done, value: bytes } = await reader.read();
+    if (done) break;
     rest += text.decode(bytes, { stream: true });
     const end = rest.lastIndexOf("\n");
     if (end >= 0) write(rest.slice(0, end));
@@ -311,6 +329,7 @@ async function say(
 /** Runs these test files of a set, which are named by their paths from the root. */
 async function run(id: number, set: TestSet, paths: string[]) {
   const scratch = mkdtempSync(join(tmpdir(), "bun-test-"));
+  scratches.add(scratch);
   mkdirSync(join(scratch, "told"));
   const report = join(scratch, "report.xml");
   // The clock of a file system can lag behind by one tick.
@@ -359,8 +378,8 @@ async function run(id: number, set: TestSet, paths: string[]) {
   const show = (lines: string) => (set.name ? held.push(lines) : console.error(lines));
   const [code, , erred] = await Promise.all([
     child.exited,
-    say(child.stdout, names, show),
-    say(child.stderr, names, show),
+    say(child.stdout, child.exited, names, show),
+    say(child.stderr, child.exited, names, show),
   ]);
   running.delete(child);
   if (set.name) console.error(held.join("\n"));
@@ -475,6 +494,7 @@ async function run(id: number, set: TestSet, paths: string[]) {
     });
   }
   rmSync(scratch, { recursive: true, force: true });
+  scratches.delete(scratch);
 }
 
 /** Runs these units: one `bun test` for each set, and as many of them side by side as their workers fit on the processors. */

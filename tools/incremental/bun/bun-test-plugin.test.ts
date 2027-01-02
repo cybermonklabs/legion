@@ -205,6 +205,11 @@ class Project {
     return readdirSync(join(this.#above, "memory/transpiled")).length;
   }
 
+  /** Ends the program whose number stands in this file of the scratch directory. */
+  end(file: string) {
+    Bun.spawnSync(["kill", readFileSync(join(this.#above, "scratch", file), "utf8")]);
+  }
+
   remove() {
     rmSync(this.#above, { recursive: true, force: true });
   }
@@ -840,27 +845,80 @@ test("the slowest file is the second of its worker and tests stay shuffled where
   }
 }, 90_000);
 
-test("the plug-in ends where it can't start `bun test`, so that the engine doesn't wait for it", async () => {
-  const project = new Project(PROJECT);
-  const plugin = join(import.meta.dir, "bun-test-plugin.ts");
-  const child = Bun.spawn(["bun", plugin, "--in", "app"], {
-    cwd: project.root,
-    env: { PATH: process.env.PATH, TMPDIR: join(project.root, "nowhere") },
-    stdin: "pipe",
-    stderr: "pipe",
-    timeout: 20_000,
+test.each([
+  ["no directory for what it writes", { TMPDIR: "nowhere" }, "nowhere"],
+  ["no `bun`", { PATH: "/nowhere" }, 'not found in $PATH: "bun"'],
+])(
+  "the plug-in ends where there is %s, so that the engine doesn't wait for it, and leaves nothing behind",
+  async (_, variables, why) => {
+    const project = new Project(PROJECT);
+    const scratch = join(project.root, "scratch");
+    mkdirSync(scratch);
+    const plugin = join(import.meta.dir, "bun-test-plugin.ts");
+    const child = Bun.spawn([process.execPath, plugin, "--in", "app"], {
+      cwd: project.root,
+      env: { PATH: process.env.PATH, TMPDIR: scratch, ...variables },
+      stdin: "pipe",
+      stderr: "pipe",
+      timeout: 20_000,
+    });
+    // The engine keeps this pipe open.
+    child.stdin.write(
+      '{"run":{"id":1,"units":[{"unit":"app/test/a.test.ts"}]}}\n{"all_out":null}\n'
+    );
+    child.stdin.flush();
+    const said = await new Response(child.stderr).text();
+    await child.exited;
+    const left = readdirSync(scratch);
+    project.remove();
+    expect({ exitCode: child.exitCode, said, left }).toEqual({
+      exitCode: 2,
+      said: expect.stringContaining(why),
+      left: [],
+    });
+  },
+  30_000
+);
+
+test("a program that a test left behind does not hold up the run", () => {
+  const project = new Project({
+    "package.json": "{}",
+    "app/package.json": "{}",
+    "app/test/leaves.test.ts": `${imports}import { writeFileSync } from "node:fs";
+test("leaves", () => {
+  const left = Bun.spawn(["sleep", "100"], { stdio: ["ignore", "inherit", "inherit"] });
+  left.unref();
+  writeFileSync(process.env.TMPDIR + "/left", String(left.pid));
+});
+`,
   });
-  // The engine keeps this pipe open.
-  child.stdin.write('{"run":{"id":1,"units":[{"unit":"app/test/a.test.ts"}]}}\n');
-  child.stdin.flush();
-  const said = await new Response(child.stderr).text();
-  await child.exited;
-  project.remove();
-  expect({ exitCode: child.exitCode, said }).toEqual({
-    exitCode: 2,
-    said: expect.stringContaining("nowhere"),
-  });
-}, 30_000);
+  const began = performance.now();
+  try {
+    const { ran, failed, said } = project.run();
+    expect({ ran, failed }).toEqual({ ran: ["leaves"], failed: [] });
+    expect(said).toContain("(pass) leaves");
+    expect(performance.now() - began).toBeLessThan(60_000);
+  } finally {
+    project.end("left");
+    project.remove();
+  }
+}, 150_000);
+
+test.each(["--bail", "--changed=HEAD", "--path-ignore-patterns=x", "--shard=1/2"])(
+  "%s is refused, since it leaves out test files",
+  (flag) => {
+    const project = new Project(PROJECT);
+    project.flags = [flag];
+    const { ran, said, exitCode } = project.run();
+    project.remove();
+    expect({ ran, said, isWell: exitCode === 0 }).toEqual({
+      ran: [],
+      said: expect.stringContaining(`${flag.split("=")[0]} leaves out test files`),
+      isWell: false,
+    });
+  },
+  30_000
+);
 
 test("a file that is named by its path is a test file, whatever it is called, and no file at all is a failure", () => {
   const project = new Project({

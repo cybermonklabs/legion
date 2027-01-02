@@ -232,10 +232,6 @@ export class Project {
   #leadsOut = (from: string, name: string): string =>
     this.leadsTo(from, name) ?? this.#outside.get(placeOf(from, name))!;
 
-  has(path: string): boolean {
-    return this.#modules.has(path);
-  }
-
   /** What counts for a test file. Where nobody can tell it, the file has to run each time. */
   key(unit: string, used: Used): Key {
     this.#whole ??= {

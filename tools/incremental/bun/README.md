@@ -5,7 +5,7 @@ A test file runs again only when something that its last run used has changed si
 An edit of a function that a test file never called, for example, does not run that file, even if it loads the module.
 
 The engine (`tools/incremental/engine`) notes what each test file used and keeps the results in a store.
-All test files that have to run go to one `bun test --parallel`.
+All test files that have to run at the same time go to one `bun test --parallel`.
 
 ## Run
 
@@ -19,11 +19,12 @@ incremental-engine run --watch --accept plug-in --store "$STORE" --root "$PROJEC
 
 - `STORE` holds the results and `MEMORY` what makes the next run faster. Both are outside the project. An empty one costs time and changes no result.
 - `--in` is the directory in which `bun test` runs, below `PROJECT`. Behind the last `--` stand the arguments of `bun test`: flags, files and directories.
-- A test file sees only the environment variables that `--give NAME` names, `PATH`, and those of this tool, which begin with `INCREMENTAL_`.
+- Of your environment variables, a test file sees only `PATH` and those that `--give NAME` names. This tool adds `PWD`, `BUN_RUNTIME_TRANSPILER_CACHE_PATH` and some that begin with `INCREMENTAL_`, and Bun adds its own.
 - It prints one line for each test file: `ran` with the reason, `kept`, or `failed`. A failed file runs again next time.
 - It ends with 0 if every test file passed.
 - With a flag of `bun test` that is not on the list `FLAGS` in `test-set.ts`, nothing is kept. `--coverage`, `--define` and `--update-snapshots` are such flags. The same holds for a setting below `[test]` in `bunfig.toml` that is not on the list `SETTINGS_OF_TESTS`, for every other section but `[install]`, and where `BUN_OPTIONS` is set.
-- Do not give `--bail`, `--shard` or `--path-ignore-patterns`. They leave out test files, and the output then says `ran` or `failed` for a file that did not run. Name the files instead.
+- `--bail`, `--changed`, `--shard` and `--path-ignore-patterns` are refused, since they leave out test files. Name the files instead.
+- A program that a test started and left behind does not hold up the run. What it prints later than one second after the end of `bun test` is lost.
 
 ### Several sets in one run
 
@@ -41,7 +42,7 @@ incremental-engine run --watch --accept plug-in --store "$STORE" --root "$PROJEC
   bun /path/to/bun-test-plugin.ts --sets sets.json --memory "$MEMORY"
 ```
 
-- Each set with something to run gets one `bun test`. As many of them run side by side as their workers fit on the processors, so their tests must not get in each other's way.
+- Each set with something to run gets a `bun test` of its own. As many of them run side by side as their workers fit on the processors, so their tests must not get in each other's way.
 - The result of a test file stands under `<set>:<path>`, such as `web:packages/web/src/page.test.ts`. A test file in two sets has two results.
 - What a set prints comes in one piece when it is through, below `== web: bun test in <directory>`.
 - A name is made of letters, digits and `_ . @ + / -`. With a new name, the whole set runs again.

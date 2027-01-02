@@ -87,6 +87,8 @@ const SETTINGS_OF_TESTS = new Set([
   "onlyFailures",
   "concurrentTestGlob",
 ]);
+/** With these, `bun test` leaves out some of the files that it is given. */
+const LEAVE_OUT = new Set(["--bail", "--changed", "--path-ignore-patterns", "--shard"]);
 export const TEST_FILE = /[._](?:test|spec)\.(?:[cm]?[jt]s|[jt]sx)$/;
 const HERE = import.meta.dir;
 const PRELOAD = ["-r", "--preload", "--require", "--import"];
@@ -130,6 +132,11 @@ export class TestSet {
       this.#valuesOf("--timings").length || !memory ? null : join(memory, timesOf)
     );
     this.project = new Project(root, this.#preloads(), sources);
+  }
+
+  /** A flag with which `bun test` leaves out some of these test files. */
+  leavesOut(): string | undefined {
+    return this.#flags.map(nameOf).find((flag) => LEAVE_OUT.has(flag));
   }
 
   /** The name of the unit of a test file, and the path from the root that a unit's name holds. */
