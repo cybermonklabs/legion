@@ -67,8 +67,6 @@ const ANSWERS_ROUTES = [
   "/api/v1/agents/{session_id}/artifacts/{slug}",
   "/api/v2/artifacts/{id}",
   "/api/v1/artifacts/{id}/versions/{number}",
-  "/api/v1/issues/{key}/artifacts/{slug}/blocks",
-  "/api/v1/projects/{key}/artifacts/{slug}/blocks",
   "/api/v1/issues/{key}/results",
   "/api/v1/search",
   "/api/v1/search/results",

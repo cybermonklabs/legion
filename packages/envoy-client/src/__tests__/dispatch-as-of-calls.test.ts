@@ -426,6 +426,7 @@ const TABLE: readonly TableRow[] = [
     routes: ["GET /api/v2/issues/{key}/artifacts"],
     kind: "answers",
     calledBy: ["read: a picture at an issue address"],
+    calledAtThePresentBy: ["read: a block of an issue document"],
   },
   {
     routes: ["GET /api/v2/projects/{key}/artifacts"],
@@ -437,10 +438,10 @@ const TABLE: readonly TableRow[] = [
       "read: a project document's comment by its whole id",
       "read: a project document's comment by an id prefix",
       "read: a project document's summary",
+      "read: a block of a project document",
       "read: a picture at a project address",
       "doc-read: a project document",
     ],
-    calledAtACutBy: ["read: a block of a project document"],
   },
   {
     routes: ["GET /api/v2/agents/{session_id}/artifacts"],
@@ -497,16 +498,6 @@ const TABLE: readonly TableRow[] = [
       "read: an issue document's summary",
       "read: a project document's summary",
     ],
-  },
-  {
-    routes: ["GET /api/v1/issues/{key}/artifacts/{slug}/blocks"],
-    kind: "answers",
-    calledAtThePresentBy: ["read: a block of an issue document"],
-  },
-  {
-    routes: ["GET /api/v1/projects/{key}/artifacts/{slug}/blocks"],
-    kind: "answers",
-    calledAtThePresentBy: ["read: a block of a project document"],
   },
   {
     routes: ["GET /api/v1/issues/{key}/results"],
@@ -807,7 +798,10 @@ function answerFor(
     case "GET /api/v2/issues/{key}/artifacts":
     case "GET /api/v2/projects/{key}/artifacts":
     case "GET /api/v2/agents/{session_id}/artifacts":
-      return artifactListAnswer(url, ARTIFACTS);
+      return artifactListAnswer(url, ARTIFACTS, {
+        [SPEC]: [SPEC_BLOCK],
+        [RUNBOOK]: [RUNBOOK_BLOCK],
+      });
     case "GET /api/v1/agents/{session_id}/artifacts/{slug}":
       return answer(
         params["session_id"] === AGENT_SESSION && params["slug"] === AGENT_UPLOAD.slug
@@ -850,10 +844,6 @@ function answerFor(
       return DOCUMENTS.has(id)
         ? Response.json({ items: [], limit: 200, offset: 0, total: 0 })
         : NOT_FOUND();
-    case "GET /api/v1/issues/{key}/artifacts/{slug}/blocks":
-      return Response.json([SPEC_BLOCK]);
-    case "GET /api/v1/projects/{key}/artifacts/{slug}/blocks":
-      return Response.json([RUNBOOK_BLOCK]);
     case "GET /api/v1/issues/{key}/results":
       return Response.json(issueResultsBody());
     case "GET /api/v1/search":
