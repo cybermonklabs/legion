@@ -79,9 +79,11 @@ func (s Store) positions() string { return s.table("signin_list_positions") }
 
 func (s Store) seen() string { return s.table("signin_list_seen") }
 
-// contradicted is the condition that two entries are stored for one number, in a statement whose $1 is the source.
+// contradicted is the condition that two entries are stored for one number, of which one can be the applied position,
+// in a statement whose $1 is the source.
 func (s Store) contradicted() string {
-	return `exists (select from ` + s.seen() + ` where source = $1 group by history, number having count(*) > 1)`
+	return `exists (select from (select history, number, entry from ` + s.seen() + ` where source = $1
+		union select history, number, entry from ` + s.positions() + ` where source = $1) as signed group by history, number having count(*) > 1)`
 }
 
 // Start answers where the next read of the list begins, with the database's time, and when the request of the
