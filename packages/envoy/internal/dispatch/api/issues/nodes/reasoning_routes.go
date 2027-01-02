@@ -98,9 +98,6 @@ func (s *Server) invokeLensV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, reader := r.Context(), caller.Reader
-	if s.Deps.TestHooks.OpensLensesOnConversationNodes() {
-		ctx = context.WithValue(ctx, lensesOnConversationNodesOpen{}, true)
-	}
 	pool, err := s.ReadyPool()
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -178,11 +175,9 @@ type lensInvocation struct {
 	FarEnds      []issuekit.NamedEnd      `json:"-" dispatch:"private"`
 }
 
-type lensesOnConversationNodesOpen struct{}
-
 func findLensTarget(ctx context.Context, q store.Queryer, who model.Actor, key, address string) (model.GraphNode, graphkit.StoredEnd, error) {
 	kind, id, conversation := graphkit.ConversationNodeAddress(address)
-	if open, _ := ctx.Value(lensesOnConversationNodesOpen{}).(bool); !conversation || !open {
+	if !conversation {
 		return findWrittenNode(ctx, q, who, key, address)
 	}
 	node, found, err := graphkit.ConversationNode(ctx, q, who, kind, id)

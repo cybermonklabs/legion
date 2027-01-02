@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  POST /api/v2/issues/{key}/lenses takes dispatch://requirement/<id> and dispatch://check/<id>, the
+  address of a requirement or a check of the issue's conversation tree, as `on`. The release before
+  answered such an `on` with 404 NOT_FOUND, as an address that names no node. A finding, a risk and
+  a lens written on such a lens are stored and read as on any other lens.
+time: 2027-01-02T14:16:40Z
+custom:
+  Issue: INFRA-4065

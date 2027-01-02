@@ -256,7 +256,6 @@ type TestServerOptions struct {
 	apitest.AsksTestOptions
 	ProjectsTestOptions
 	LegionTestOptions
-	LensesOnConversationNodes bool
 }
 
 func NewTestHandler(t *testing.T) http.Handler {
@@ -450,7 +449,6 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	deps.GoingClaimClock = options.GoingClaimClock
 	deps.BodyDrainClock = options.BodyDrainClock
 	deps.HorizonClock = options.HorizonClock
-	deps.TestHooks.LensesOnConversationNodes = options.LensesOnConversationNodes
 	if options.CheckInClock != nil {
 		deps.CheckInClock = options.CheckInClock
 	}
