@@ -1102,6 +1102,7 @@ export function MentionComposer({
     awaitingSeed: reader === undefined && seededFor.current !== seedKey,
   });
   const footId = useId();
+  const deafId = useId();
   const canSubmit = canSubmitComposer(
     submitReason,
     sending || (unread && editRead.reading),
@@ -1328,6 +1329,7 @@ export function MentionComposer({
     <ComposerDeliveryNotices
       alternatives={alternatives}
       deaf={deaf}
+      deafId={deafId}
       deafOutlineMessage={outlineDeafMessage(deaf, unsupportedOptions, answers?.delivery.deaf)}
       failedTone={failedTone}
       hasOutlineAnswers={answers !== undefined}
@@ -1413,6 +1415,7 @@ export function MentionComposer({
     box,
     changed,
     deliveryNotices,
+    describedBy: deaf ? [deafId] : undefined,
     discardPrompt,
     draftTargets: sendParties.targets,
     field,
@@ -1713,6 +1716,7 @@ interface SharedControls {
   readonly box: DispatchWritingBox;
   readonly changed: SentDraft | undefined;
   readonly deliveryNotices: ReactNode;
+  readonly describedBy: readonly string[] | undefined;
   readonly discardPrompt: ReactNode;
   readonly draftTargets: readonly string[];
   readonly field: RefObject<MentionFieldHandle | null>;
@@ -1811,6 +1815,7 @@ function OutlineControls({
       <div className={`${pageComposer.line} flex-wrap`}>
         <MentionField
           body={body}
+          describedBy={controls.describedBy}
           draftTargets={controls.draftTargets}
           fieldRef={field}
           held={sending}
@@ -2162,6 +2167,7 @@ function ComposerControls({
       <MentionField
         body={body}
         className={docked && !compact ? "mb-2" : undefined}
+        describedBy={controls.describedBy}
         draftTargets={controls.draftTargets}
         fieldRef={field}
         held={sending}
