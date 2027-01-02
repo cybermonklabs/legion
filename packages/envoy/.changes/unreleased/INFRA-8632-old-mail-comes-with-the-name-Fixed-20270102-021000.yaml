@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  After the session records come back from a backup that is older than a handover, the read service gives the
+  reading session the name of the one that it replaced. It now also has that session read the old mailbox
+  again. Where the session had signed in before and named nobody, what was unread there stayed unread until
+  its next sign-in. What was handled since the backup can come once more, and says `maybe`. No session gets
+  its mail from the service yet.
+time: 2027-01-02T02:10:00Z
+custom:
+  Issue: INFRA-8632

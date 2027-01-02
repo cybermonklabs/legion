@@ -56,6 +56,7 @@ type update struct {
 type updateMeta struct {
 	ActingFor  string `json:"dev.theorem.legion/actingFor"`
 	DeliveryID string `json:"dev.theorem.legion/deliveryId"`
+	Turn       string `json:"dev.theorem.legion/turn"`
 	Model      string `json:"_claude/model"`
 	Claude     struct {
 		ToolName string `json:"toolName"`

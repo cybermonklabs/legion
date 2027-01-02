@@ -11,11 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // ProjectVisibleSessions says which of the sessions ids viewer may be told of in what Dispatch stored (access.RosterSessionsSQL),
 // as of now, also for a read of an earlier time.
-func (s *Server) ProjectVisibleSessions(ctx context.Context, q Queryer, ids []string, viewer model.Viewer) (map[string]bool, error) {
+func (s *Server) ProjectVisibleSessions(ctx context.Context, q store.Queryer, ids []string, viewer model.Viewer) (map[string]bool, error) {
 	if access.SeesEveryRow(viewer) || len(ids) == 0 {
 		seen := make(map[string]bool, len(ids))
 		for _, id := range ids {
@@ -26,7 +27,7 @@ func (s *Server) ProjectVisibleSessions(ctx context.Context, q Queryer, ids []st
 	return askVisibleSessions(ctx, q, ids, viewer)
 }
 
-func askVisibleSessions(ctx context.Context, q Queryer, ids []string, viewer model.Viewer) (map[string]bool, error) {
+func askVisibleSessions(ctx context.Context, q store.Queryer, ids []string, viewer model.Viewer) (map[string]bool, error) {
 	defer AuthTimeOf(ctx).Span()()
 	seen, err := access.SeenSessions(asof.WithoutCut(ctx), q, ids, viewer)
 	if err != nil {
