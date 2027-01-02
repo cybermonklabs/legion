@@ -255,7 +255,7 @@ issues.roleFailureInput kind none
 issues.roleFailureInput launch none
 issues.roleFailureInput role none
 issues.roleFailureInput session none
-issues.roleFailureInput task none
+issues.roleFailureInput task issue
 issues.roleFailureInput task_issue issue
 issuekit.StatusChangeInput actor.act.agent none
 issuekit.StatusChangeInput actor.act.run none

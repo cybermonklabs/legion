@@ -63,7 +63,6 @@ func roleFailedEvents(t *testing.T, handler http.Handler, issue string) []roleFa
 	return roleFailedEventsAs(t, handler, issue, "alice")
 }
 
-// roleFailedEventsAs reads the issue.role_failed events of issue as the person login reads them.
 func roleFailedEventsAs(t *testing.T, handler http.Handler, issue, login string) []roleFailedEvent {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/events", nil, login)

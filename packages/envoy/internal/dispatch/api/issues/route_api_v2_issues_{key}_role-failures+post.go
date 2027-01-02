@@ -21,7 +21,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"grammar, ^[a-z][a-z0-9-]{0,31}$, other than controller; task, optional, the id or the key of the task the agent "+
 			"worked, such as default/planner, @plan or <ISSUE>/plan-md#produce@1, at most %d bytes with no control character; "+
 			"task_issue, optional beside task, the key of another issue that holds that task, where a team of this issue took "+
-			"a task of another issue, which a task_issue of this issue leaves out; session, optional, the agent's session id, at most "+
+			"a task of another issue, which a task_issue of this issue leaves out; where task_issue is absent or this issue, a task "+
+			"key whose part before its first slash is the key of another issue names that issue as its task_issue; session, "+
+			"optional, the agent's session id, at most "+
 			"%d bytes; cause one word of ^[a-z][a-z0-9_]{0,63}$ that says why, such as launch_refused, never_registered, "+
 			"died or provider_error; detail, optional, at most %d characters; launch the daemon's number of the launch, a "+
 			"whole number from 1; and at the time the daemon saw the failure, an RFC 3339 time that Dispatch keeps in UTC. "+

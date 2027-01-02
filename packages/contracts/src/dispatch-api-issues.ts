@@ -254,16 +254,6 @@ export const ROLE_FAILURE_KINDS = ["start_failed", "process_lost"] as const;
 
 export type RoleFailureKind = (typeof ROLE_FAILURE_KINDS)[number];
 
-/**
- * The payload of `issue.role_failed`: one failure of an agent of the issue's role, as the issue's
- * Legion daemon recorded it. `task` is the id or the key of the task the agent worked, and
- * `task_issue` the other issue that holds that task, where a team of this issue took a task of
- * another issue. `launch` is the daemon's number of the launch that failed and `at` the time the
- * daemon saw the failure. `task`, `task_issue`, `session` and `detail` are absent where the failure
- * names none. A frame holds `session` as "" for a reader who may not see that session, and leaves
- * out `task` and `task_issue` for a reader who may not see the project of `task_issue` or of an
- * issue key in `task`. The event notifies nobody.
- */
 export const IssueRoleFailedEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "IssueRoleFailedEventPayloadSchema",
   () =>

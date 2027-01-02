@@ -62,6 +62,8 @@ var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]is
 		issueKeyAnswered("POST /api/v2/delivery-rank", "issues[]", http.StatusOK, "", fromStep("", noProject), setting(map[string]any{"issues": []any{"$"}})),
 		issueKeyRefused("POST /api/v2/issues/{key}/role-failures", "task_issue", http.StatusBadRequest, "INVALID_BODY", fromStep("", pathIssueProject),
 			setting(map[string]any{"task": "@plan", "task_issue": "$"})),
+		issueKeyRefused("POST /api/v2/issues/{key}/role-failures", "task", http.StatusBadRequest, "INVALID_BODY", fromStep("", pathIssueProject),
+			setting(map[string]any{"task": "$/plan-md#produce@1"})),
 		{route: "PUT /api/v2/issues/{key}/role-holder-session-set", field: "holders[].claim", status: http.StatusBadRequest, code: "INVALID_ROLE_HOLDER", base: fromStep("", pathIssueProject), mutate: func(body map[string]any, unborn string) {
 			holders, _ := body["holders"].([]any)
 			if len(holders) > 0 {

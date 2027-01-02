@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 )
 
-// outsideTaskRig is an issue whose plan document holds the task produce, with two teams of other
-// issues: holder took the issue's plan task, @plan, and contributor took produce by its key.
 type outsideTaskRig struct {
 	source, holder, contributor testserver.TaskWorkflowRig
 	produce                     string
@@ -100,10 +98,11 @@ func TestTheDaemonRecordsAFailureOfATaskOfItsOwnGraphByTheTasksKey(t *testing.T)
 }
 
 // A team's daemon records the lost process of a task of another issue, which its team took, by the
-// task's key and the issue that holds it. The outside @plan is another failure than the team issue's
-// own @plan at the same role, launch and kind, and a repeat of either answers its own event. A reader
-// who may not see the project of the issue that holds the task sees the failure without task and
-// task_issue; a reader who may see it sees both.
+// task's key and the issue that holds it. A daemon that sends the key alone, as a daemon older than
+// task_issue does, records the same failure, since the key names the issue that holds the task. The
+// outside @plan is another failure than the team issue's own @plan at the same role, launch and kind,
+// and a repeat of either answers its own event. A reader who may not see the project of the issue that
+// holds the task sees the failure without task and task_issue; a reader who may see it sees both.
 func TestAFailureOfAnOutsideTaskNamesTheIssueThatHoldsIt(t *testing.T) {
 	t.Parallel()
 	rig := newOutsideTaskRig(t)
@@ -139,6 +138,13 @@ func TestAFailureOfAnOutsideTaskNamesTheIssueThatHoldsIt(t *testing.T) {
 	if produced.Failure.Task != rig.produce || produced.Failure.TaskIssue != owner {
 		t.Errorf("the outside task's failure answered task %q of %q, want %q of %s", produced.Failure.Task, produced.Failure.TaskIssue, rig.produce, owner)
 	}
+	keyAlone := recordedRoleFailure(t, sendRoleFailure(t, rig.source.Handler, contributor, nil, map[string]any{
+		"kind": "process_lost", "role": "implementer", "task": rig.produce, "session": "ses-implementer",
+		"cause": "died", "launch": 1, "at": "2026-12-01T10:00:00Z",
+	}), http.StatusOK, "the same failure by the task's key alone")
+	if keyAlone.EventID != produced.EventID || keyAlone.Failure.TaskIssue != owner {
+		t.Errorf("the failure by the key alone answered event %d of task issue %q, want event %d of %s", keyAlone.EventID, keyAlone.Failure.TaskIssue, produced.EventID, owner)
+	}
 
 	testserver.MakeProjectPrivate(t, rig.source.Database, *api.ServerDepsForTest(rig.source.Served), core.LegionProjectOfForTest(owner))
 	for _, reader := range []struct {
@@ -164,9 +170,10 @@ func TestAFailureOfAnOutsideTaskNamesTheIssueThatHoldsIt(t *testing.T) {
 	}
 }
 
-// A task_issue names the issue that holds a task the issue's team took. Where no team of the issue
-// took that task of that issue, the failure is refused with 400 INVALID_BODY and nothing is recorded;
-// an owner that does not exist and one in a project the daemon may not see answer alike.
+// The issue that holds a task is task_issue or, where task_issue is absent or the issue itself, the
+// issue whose key begins the task key. Where no team of the issue took that task of that issue, the
+// failure is refused with 400 INVALID_BODY and nothing is recorded; an owner that does not exist and
+// one in a project the daemon may not see answer alike.
 func TestAFailureOfATaskTheTeamDidNotTakeIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newOutsideTaskRig(t)
@@ -177,15 +184,22 @@ func TestAFailureOfATaskTheTeamDidNotTakeIsRefused(t *testing.T) {
 	missing := apitest.NextIssueKey(t, rig.source.Database, hiddenProject)
 	events := issueEventCount(t, rig.source.Database, team)
 	answers := map[string]string{}
-	for _, refused := range []struct{ what, task, owner string }{
-		{"an owner that does not exist", "@plan", missing},
-		{"an owner the daemon may not see", "@plan", hidden},
-		{"a task of the owner that the team did not take", rig.produce, rig.source.Issue.Key},
-		{"a task the owner does not hold", "default/absent", rig.source.Issue.Key},
+	owner := rig.source.Issue.Key
+	for _, refused := range []struct{ what, task, sent, owner string }{
+		{"an owner that does not exist", "@plan", missing, missing},
+		{"an owner the daemon may not see", "@plan", hidden, hidden},
+		{"a task of the owner that the team did not take", rig.produce, owner, owner},
+		{"a task the owner does not hold", "default/absent", owner, owner},
+		{"the key alone of a task of the owner that the team did not take", rig.produce, "", owner},
+		{"that key beside the team issue as task_issue", rig.produce, team, owner},
+		{"that key in lower case", strings.ToLower(rig.produce), "", strings.ToLower(owner)},
+		{"a key of an owner that does not exist", missing + "/workflow-md#produce@1", "", missing},
 	} {
-		response := sendRoleFailure(t, rig.source.Handler, team, nil, map[string]any{
-			"kind": "process_lost", "role": "planner", "task": refused.task, "task_issue": refused.owner, "cause": "died", "launch": 1, "at": "2026-12-01T10:00:00Z",
-		})
+		failure := map[string]any{"kind": "process_lost", "role": "planner", "task": refused.task, "cause": "died", "launch": 1, "at": "2026-12-01T10:00:00Z"}
+		if refused.sent != "" {
+			failure["task_issue"] = refused.sent
+		}
+		response := sendRoleFailure(t, rig.source.Handler, team, nil, failure)
 		code, text := testserver.RefusalOf(t, response)
 		if response.Code != http.StatusBadRequest || code != "INVALID_BODY" || !strings.Contains(text, refused.owner) {
 			t.Errorf("%s answered %d %s %q, want 400 INVALID_BODY naming %s", refused.what, response.Code, code, text, refused.owner)

@@ -31,8 +31,6 @@ const roleFailureCausePattern = `^[a-z][a-z0-9_]{0,63}$`
 // roleFailureDetailMax is the most Unicode code points the text of an agent failure holds.
 const roleFailureDetailMax = 2000
 
-// roleFailureTaskMax is the most bytes of the task an agent failure names: a block address of a plan
-// document, at most graphstore.MaxAddressBytes, with the version or generation around it.
 const roleFailureTaskMax = 2048
 
 var roleFailureCause = regexp.MustCompile(roleFailureCausePattern)
@@ -92,7 +90,17 @@ func roleFailureRefusal(key string, input roleFailureInput) string {
 	return ""
 }
 
-// outsideTaskTaken reports whether a team of issue took task of the issue owner, which holds it.
+func roleFailureTaskIssue(issue string, input roleFailureInput) string {
+	owner := input.TaskIssue
+	if named, _, keyed := strings.Cut(input.Task, "/"); keyed && (owner == "" || owner == issue) && text.IsIssueKey(strings.ToUpper(named)) {
+		owner = named
+	}
+	if owner == issue {
+		return ""
+	}
+	return owner
+}
+
 func outsideTaskTaken(ctx context.Context, q core.Queryer, issue, owner, task string) (bool, error) {
 	var taken bool
 	if err := q.QueryRow(ctx, `
@@ -104,8 +112,6 @@ func outsideTaskTaken(ctx context.Context, q core.Queryer, issue, owner, task st
 	return taken, nil
 }
 
-// storedRoleFailure reads the issue.role_failed event of issue that holds the failure of role and
-// task of task issue at launch of kind, with found false where the issue holds none.
 func storedRoleFailure(ctx context.Context, q core.Queryer, issue string, failure model.IssueRoleFailedEventPayload) (roleFailureRecorded, bool, error) {
 	recorded := roleFailureRecorded{Issue: issue}
 	var payload []byte
@@ -129,11 +135,6 @@ func storedRoleFailure(ctx context.Context, q core.Queryer, issue string, failur
 	return recorded, true, nil
 }
 
-// recordRoleFailure appends one issue.role_failed on the issue for the failure its daemon sent,
-// under the issue's owner lock, and answers 201 with it. A failure of the same role, task, task issue,
-// launch and kind that the issue already holds appends nothing and answers 200 with the event that
-// holds it, so a daemon that sends a failure again, after a lost answer or a restart, records it once.
-// A task issue other than the issue is refused unless a team of the issue took that task of it.
 func (s *Server) recordRoleFailure(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	if !s.RequireIssueV2(w, r, key) {
@@ -166,9 +167,7 @@ func (s *Server) recordRoleFailure(w http.ResponseWriter, r *http.Request) {
 		Key: issue, Kind: input.Kind, Role: input.Role, Task: input.Task, Session: input.Session,
 		Cause: input.Cause, Detail: input.Detail, Launch: input.Launch, At: input.At.UTC(),
 	}
-	if input.TaskIssue != issue {
-		failure.TaskIssue = input.TaskIssue
-	}
+	failure.TaskIssue = roleFailureTaskIssue(issue, input)
 	if failure.TaskIssue != "" {
 		taken, err := outsideTaskTaken(r.Context(), tx, issue, failure.TaskIssue, failure.Task)
 		if err != nil {

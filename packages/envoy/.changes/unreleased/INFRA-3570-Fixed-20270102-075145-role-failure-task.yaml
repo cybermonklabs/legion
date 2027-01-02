@@ -4,11 +4,16 @@ body: |-
   `default/planner`, `@plan` or `ACME-1/plan-md#produce@1`, at most 2048 bytes with no control
   character, and takes `task_issue`, the other issue that holds the task, where a team of the issue
   took a task of another issue. Dispatch refused every such key before, and the daemon dropped the
-  failure. A `task_issue` whose task no team of the issue took is 400 `INVALID_BODY`. One event
-  stands for each role, task, task issue, launch and kind, so an outside `@plan` no longer meets the
-  team issue's own `@plan`. A reader who may not see the project of `task_issue`, or of an issue key
-  in `task`, reads `issue.role_failed` without `task` and `task_issue`, and such a reader now keeps
-  the event's `cause`.
+  failure. Where `task_issue` is absent or the issue itself, a task key that begins with the key of
+  another issue names that issue as `task_issue`, so the record of a daemon that sends no
+  `task_issue` is checked and kept as one that does. A `task_issue` whose task no team of the issue
+  took is 400 `INVALID_BODY`. One event stands for each role, task, task issue, launch and kind, so
+  an outside `@plan` no longer meets the team issue's own `@plan`. A reader who may not see the
+  project of `task_issue`, or of an issue key in `task`, reads `issue.role_failed` without `task` and
+  `task_issue`. Every reader now keeps the event's `cause`, which the events read removed before.
+  Rollback limit: a Dispatch older than this change serves `task` and `task_issue` of the events that
+  this change records to every reader, also to a reader who may not see the project of the issue
+  that holds the task.
 time: 2027-01-02T07:51:45Z
 custom:
     Issue: INFRA-3570
