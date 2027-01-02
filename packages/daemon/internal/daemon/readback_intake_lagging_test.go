@@ -162,9 +162,12 @@ func TestReadbackARetryingNoticeHoldsNoLaterUnrelatedAdmission(t *testing.T) {
 	r.board.feed(held, 2)
 	r.board.listing()
 	forged := r.issueUpdated(forgedKey, "in_progress", 50)
-	listed, releaseListing := make(chan struct{}), make(chan struct{})
-	var listOnce, releaseOnce sync.Once
-	t.Cleanup(func() { releaseOnce.Do(func() { close(releaseListing) }) })
+	listed, releaseListing, releaseRead := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var listOnce, releaseOnce, readOnce sync.Once
+	t.Cleanup(func() {
+		releaseOnce.Do(func() { close(releaseListing) })
+		readOnce.Do(func() { close(releaseRead) })
+	})
 	var forgedReads atomic.Int64
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
 		if req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues" && req.URL.Query().Get("parent") == "" {
@@ -176,8 +179,12 @@ func TestReadbackARetryingNoticeHoldsNoLaterUnrelatedAdmission(t *testing.T) {
 			}
 			return false
 		}
-		if readbackExactRead(req, forgedKey, forged.ID) {
-			forgedReads.Add(1)
+		if readbackExactRead(req, forgedKey, forged.ID) && forgedReads.Add(1) == 1 {
+			select {
+			case <-releaseRead:
+			case <-req.Context().Done():
+				return true
+			}
 		}
 		return false
 	})
@@ -197,6 +204,7 @@ func TestReadbackARetryingNoticeHoldsNoLaterUnrelatedAdmission(t *testing.T) {
 			forged.ID, forgedStream, held, forgedReads.Load(), before.Delivered.Stream, before.AckFloor.Stream, before.NumPending, before.NumAckPending,
 			info.Delivered.Stream, info.AckFloor.Stream, info.NumPending, info.NumAckPending)
 	}
+	readOnce.Do(func() { close(releaseRead) })
 	if !testwait.Holds(2*taskCutoverObservation, testwait.Poll, func() bool { return len(r.lines(releaseMessage, nil)) > 0 }) {
 		t.Fatalf("the admission hold of %s did not release while the notice of absent event %d claiming sequence %d retried after %d reads",
 			held, forged.ID, forged.Seq, forgedReads.Load())
