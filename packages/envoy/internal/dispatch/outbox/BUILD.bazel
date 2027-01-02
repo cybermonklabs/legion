@@ -834,6 +834,7 @@ filegroup(
             "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
             model,
         ],
+        command_case = True,
         data = [
             "//tests/models:publish_order_model_reads",
             "//tools/models/cmd/models",
@@ -875,6 +876,7 @@ filegroup(
             "typecheck",
             "packages/envoy/internal/dispatch/outbox/publishorder/" + source,
         ],
+        command_case = True,
         data = [
             ":publish_order_model",
             "//:bazel_pins",

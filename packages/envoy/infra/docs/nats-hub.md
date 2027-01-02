@@ -245,8 +245,8 @@ It refuses:
   `projects/<p>/secrets/<s>` is refused) or is the hub's own `<h>-tailnet-auth-key`, or whose
   `nkey` is empty. The hub also refuses a `listener.senderMessagesPerMinute` outside 1 to 60000,
   a `listener.senderMessageBurst` below 1, and a `listener.senderMessageBurst` with no rate, as
-  `listener.senderMessageBurst is given without listener.senderMessagesPerMinute, and the listener
-  refuses a burst with no rate when it boots`
+  `listener.senderMessageBurst is given without listener.senderMessagesPerMinute, and the service
+  refuses a burst with no rate when it starts`
   ([The listener's sender limit](#the-listeners-sender-limit));
 - a `listener` on a hub with no `tailnetDnsName`, since the hub renders the address its listener
   answers on from it, as `tailnetDnsName is required for a hub with a listener: …`. Pulumi
@@ -886,7 +886,7 @@ On a hub with a `loginLevel` or an account layout, the entry `envoy-file` change
 
 ### The cut of a connection
 
-The hub closes a connection when its login ends, 10 to 15 minutes after it began.
+The hub closes a connection when its login ends: 10 to 15 minutes after it began, or sooner where its token ends sooner.
 A login of the operator or of the broker's own `connection-cut` entry lasts one minute at most where the broker could not read whether its pod or account has ended.
 To cut one sooner, within 10 seconds of the end of its right, the auth service lists and ends connections by a login of its own in the hub's system account (`natsgrant.ConnectionCut`).
 A connection on servers [where the broker does not look](#two-sets-of-servers) stays until its login ends.
@@ -2850,13 +2850,115 @@ Unset or `false`, the hub renders no `sync_interval`, and nats-server syncs its 
 - With it, a server syncs each write of a replicated store's Raft log to disk: the leader before it sends the write, a follower before it answers.
   So an acknowledged write to a store of three copies is on disk on two of the three servers, and survives the failure of one server's machine.
 - It makes every write slower.
-- On a hub with more than one server, no nats-server build released so far may have it on: neither the official 2.15.4 nor a release of `sjawhar/nats-server` up to `release-v2.15-2026-12-30.1` (commit `79eeb311ff14`).
-  With this setting, a server that was killed cuts each replicated stream back at its next start, and that can leave a wrong entry in the stream's index: a new message then reads as deleted or as not there.
-  Turn it on only with a later release of `sjawhar/nats-server` whose notes say that it repairs this.
+- **On a hub with more than one server, turn it on only with our builds of 2.15.4 that report `ef3146f`, `4eafb22` or `c9a39b0`, or with a later build made from one of them.**
+  Neither NATS's own 2.15.4 nor a release of `sjawhar/nats-server` up to `release-v2.15-2026-12-30.1` (commit `79eeb311ff14`) may have it on.
+  With this setting, such a server cuts each replicated stream back at its next start after a kill, and that can leave a wrong entry in the stream's index: a new message then reads as deleted or as not there.
   All these builds report version `2.15.4`.
-  The commit tells them apart: `git_commit` in the server's `/varz`, or `Git:` in its log at the start.
+  `git_commit` in the server's `/varz` tells them apart, and so does `Git:` in its log at the start.
 
 A change of the input restarts the hub's pods one at a time ([A reload, not a replacement](#a-reload-not-a-replacement)).
+
+### A start that reads the whole store
+
+A server keeps an index of each stream in the file `index.db`.
+With it, a server opens even a large stream in less than a second.
+It can't use the file after a kill if the stream has newer messages than the file, or if another build wrote the file in a form that this build doesn't know.
+It then reads the whole stream from disk first and writes a new index, without any help.
+Don't delete or move an `index.db`: that only causes such a start.
+
+Measured with one stream of 40 million messages, 132 GB on each of three servers.
+Each server had its own disk and `sync_interval: always`, and all three started at once.
+Two runs with disks of the same kind took very different times:
+
+| Start | First run | Second run |
+|---|---|---|
+| With a usable index | Up to 0.4 seconds | Not read off |
+| Without one, after a normal stop | 10 minutes 19 seconds | 19 minutes 41 seconds |
+| After all three servers were killed: the first read | 10 minutes 21 seconds | 19 minutes 23 seconds |
+| After all three servers were killed: until the stream answered | 19 minutes 44 seconds | 36 minutes 27 seconds |
+
+The time grows with the number of messages.
+By these numbers, the first read takes about 15 to 30 seconds for each million messages.
+
+- **The log names the first read.**
+  It begins with `Starting restore for stream '<account> > <stream>'`.
+  After a kill, `Stream state outdated, last block has additional entries, will rebuild` follows.
+  It ends with `Restored <n> messages for stream`, and then comes `Server is ready`.
+- **After a kill, a second read can follow, and the log says nothing about it.**
+  A server that has to cut the end of its stream reads all of it again.
+  Meanwhile the stream gives no answer, not even to `nats stream info`.
+  Then the stream gets a leader.
+  Just before that, the log has `WriteFullState took <time>` if the new index took more than a minute to write.
+- **Wait for it.**
+  A restart in the middle begins the read again.
+  Kubernetes gives a server of this hub 90 minutes for its start (`NATSStoreStartup` in `core/nats_startup.go`).
+
+### A change of the server's build
+
+**Change one server at a time, and stop the next only when the one before is whole again.**
+This holds on the way to a later build, and above all on the way back to an earlier one.
+Never do it with all three stopped.
+If all three are down, start them with the build that they ran last.
+
+A server is whole again when all of these are true:
+
+- `/healthz` on port 8222, without a parameter, gives 200 and `"status":"ok"`.
+- `git_commit` in `/varz` is that of the new build.
+  Builds of one release all report the same version.
+- `nats stream info <stream> --json` names a `leader` under `cluster` for each replicated stream, and each of its `replicas` has `"current": true`.
+
+**Why not all at once:** a build that doesn't know the form of an `index.db` deletes it, and that can be an earlier or a later build.
+The newest sequence of a stream can stand in that file alone, when its newest messages are deleted.
+One server at a time gets it back from the other two.
+If all three lose it, the stream can stay without a leader, or give a sequence twice.
+
+**Never take a stream with one copy back to a build that doesn't know its `index.db`.**
+It has no other copy to get its newest sequence from.
+In 2,296 of 3,000 histories its state was wrong at once, although the server had been stopped cleanly.
+Mostly the newest sequence was too low, and some replaced messages were back.
+So look for such streams before you go back: `nats stream info <stream> --json` has `"num_replicas": 1` under `config`.
+
+Tested with random histories of writes, deletes and stops, on three servers that went back to a build that doesn't know the newer form:
+
+| The way back | Streams without a leader |
+|---|---|
+| One server at a time, each healthy before the next one stopped | None in four series of 60, 40, 59 and 200 histories |
+| All three killed, then started with the earlier build | 39 of 80 in each of two series, 25 of 25 in a third |
+| All three killed, then started with the build that they ran last | None of 80 |
+
+On the way back one at a time, a server could start with a last sequence that was too low.
+It had the right one from the others within 10 seconds, and `/healthz` didn't say `ok` before that.
+
+#### From NATS's own 2.15.4 to a build with synced writes
+
+**On a hub with a layout step (`accountLayout`), one change is enough:** the new `natsImage` and `syncAlways: true` together.
+Each server gets both by its own restart, since `nats.conf` is part of its pod ([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
+A server that the roll hasn't reached yet keeps its build and its file, also after a crash.
+The way back is one change too.
+
+**On a hub without a layout step, make two changes, and never one:**
+
+1. Change `natsImage` alone, and leave `syncAlways` unset.
+   Wait until all three servers run the new build and are whole.
+2. Then set `syncAlways: true`.
+   That restarts the servers one at a time once more.
+
+There, `nats.conf` lies in one ConfigMap for all three servers, and the deploy writes it before it restarts the first one.
+With both changes in one, a server that still runs NATS's own build and crashes before its turn would start with `sync_interval: always`.
+That build may not have it on ([Synced writes](#synced-writes)).
+The way back has the other order: first `syncAlways`, then the build.
+
+Look at these besides the list above:
+
+- **The start is short.**
+  A later build reads the `index.db` of NATS's own 2.15.4, so after a normal stop a server doesn't read its whole store.
+  If `Stream state outdated` is in its log, it does, and that takes its time ([A start that reads the whole store](#a-start-that-reads-the-whole-store)).
+- **The setting is on.**
+  After its restart with `syncAlways`, `jetstream.config` in `/varz` has `"sync_always": true` on each server.
+- **Writes get slower with `syncAlways`.**
+  Compare the time of a write, and the use of the disks, with those before it.
+- **A quiet subject is slow once more.**
+  With a build that keeps each subject's newest sequence in its index, the first write with `Nats-Expected-Last-Subject-Sequence` still reads from disk if its subject had no write since the change.
 
 ### The account layout
 
@@ -2914,7 +3016,7 @@ At either step the account that holds `ENVOY_MAILBOXES` exports the live names o
 `ROLE`, the account of the role service's storage identity, has no JetStream: each entry of `natsgrant.RoleStorage` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
 Nothing crosses from `ROLE` to the live subject of a session: the role service's other login, `role-service` in `CLIENTS`, tells a session that mail waits.
 Its stores `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3` move into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups`, `KV_envoy_role_groups_copy` and `KV_envoy_role_outcomes` into `STORE`.
-At that cut `CLIENTS` imports of the role service's stores only the requests that a listener's entry allows (`natsgrant.RoleListener`): the info and the stored-message get of `KV_envoy_role_groups` and `KV_envoy_role_groups_copy`, and the info of `KV_envoy_role_leases`, `KV_envoy_role_succession`, `KV_envoy_role_outcomes` and each of `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`.
+At that cut `CLIENTS` imports of the role service's stores only the requests that a listener's entry allows (`natsgrant.RoleListenerReads`): the info and the stored-message get of `KV_envoy_role_groups` and `KV_envoy_role_groups_copy`, and the info of `KV_envoy_role_leases`, `KV_envoy_role_succession`, `KV_envoy_role_outcomes` and each of `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`.
 On a hub without a role service those four streams do not exist: `MAILBOXES` answers so, and a listener needs that answer.
 A listener that reads who serves a role needs these imports on every server before it starts: [Move to the role service, and back](../../cmd/role-service/README.md#move-to-the-role-service-and-back) has the order.
 While the hold is held, the operator may also purge each of the four streams, since a stream refuses a barrier as long as the one of an earlier hold is in it.
