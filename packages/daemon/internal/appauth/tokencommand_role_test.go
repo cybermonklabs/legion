@@ -96,8 +96,8 @@ func TestTokenModeNamesTheRole(t *testing.T) {
 			t.Errorf("an installation read was told the role %q, want none", run.role)
 		}
 	}
-	if reads != 2 {
-		t.Errorf("the walk read the installations %d times, want twice: once for each App its four roles act as", reads)
+	if reads != 1 {
+		t.Errorf("the walk read the installations %d times, want once: its four roles act as one App, whose list the first read keeps", reads)
 	}
 }
 
@@ -149,15 +149,59 @@ func TestTokenModeGivesNoTokenToAPlanRoleOfNoKnownType(t *testing.T) {
 	}
 }
 
+func TestOutsideTaskBundlePreservesAppAndLeaseMode(t *testing.T) {
+	repo := ghrepo.MustParse("acme/widgets")
+	for _, tc := range []struct {
+		name    string
+		role    claim.Role
+		kind    plan.Type
+		app     AppRole
+		profile string
+	}{
+		{"authored retro", claim.RoleRetro, plan.TypeImplementation, Implement, ""},
+		{"generated retro", claim.RoleRetro, plan.TypeReview, Review, ""},
+		{"named implementation role", "builder", plan.TypeImplementation, Implement, "implementer"},
+		{"rolled-back repository attester", "source-checker", plan.TypeReview, Review, "architect"},
+		{"custom key-backed role", "auditor", "security", Review, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scope := OutsideTaskLease{Repository: repo, Role: tc.role, Planned: Planned{Defines: true, Type: tc.kind}}
+			key := GitHubBundles(sourceOf(ownerTokens{}, installedEverywhere("acme/widgets")), servesOneOf("acme/widgets"),
+				ghrepo.Renames{}, nil, nil, RoleApps{}, quietBundleLog())()
+			bundle, err := key.OutsideTaskBundle(t.Context(), scope)
+			if err != nil || bundle.Default != "acme" || bundle.Dirs["acme"].App != string(tc.app) {
+				t.Fatalf("key-backed outside role %s gave App %q in %q: %v", tc.role, bundle.Dirs["acme"].App, bundle.Default, err)
+			}
+			recorder := newRoleRecorder(t)
+			named := GitHubBundles(recorder.tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, nil, nil, RoleApps{}, quietBundleLog())()
+			bundle, err = named.OutsideTaskBundle(t.Context(), scope)
+			if tc.kind == "security" {
+				if !errors.Is(err, ErrUnknownRoleType) || len(bundle.Dirs) != 0 || len(recorder.runs(t)) != 0 {
+					t.Fatalf("the named command was not refused before minting for %s: %v", tc.role, err)
+				}
+				return
+			}
+			runs := recorder.runs(t)
+			if err != nil || bundle.Default != "acme" || bundle.Dirs["acme"].App != string(tc.app) ||
+				!slices.Equal(ownersRoles(runs), []string{tc.profile}) {
+				t.Fatalf("named outside role %s gave App %q and leases %v: %v", tc.role, bundle.Dirs["acme"].App, runs, err)
+			}
+			if tc.role == claim.RoleRetro && !slices.Contains(runs, roleRun{owner: "acme", readOnly: "1"}) {
+				t.Fatalf("the retro's named command did not preserve its read-only lease without a caller profile: %v", runs)
+			}
+		})
+	}
+}
+
 func TestTokenModeNamesNoRoleForTheDaemonsOwnCalls(t *testing.T) {
 	t.Setenv("LEGION_GITHUB_ROLE", "merger")
 	recorder := newRoleRecorder(t)
 	ctx := context.Background()
-	if _, err := recorder.tokens.AppLogin(ctx, Review); err != nil {
-		t.Fatalf("AppLogin: %v", err)
-	}
 	if _, err := recorder.tokens.InstalledOwners(ctx, Implement); err != nil {
 		t.Fatalf("InstalledOwners: %v", err)
+	}
+	if _, err := recorder.tokens.AppLogin(ctx, Review); err != nil {
+		t.Fatalf("AppLogin: %v", err)
 	}
 	if _, err := recorder.tokens.ReadToken(ctx, Implement, "acme"); err != nil {
 		t.Fatalf("ReadToken: %v", err)

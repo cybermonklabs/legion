@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Claims of an issue, its requirement and check nodes, a person's pins of it, repeated
+  imports of one GitHub issue and the first step of a status change no longer take
+  Dispatch's database connections while they wait for a busy issue or project. They take
+  their turns in the order in which they came. A status change now follows changes that come
+  while it waits: a move of its issue to another parent, and, with include_children or
+  unlink_children, issues that are put under it. It was refused with PARENT_CONTENDED
+  after the second such change.
+time: 2027-01-01T03:30:00Z
+custom:
+  Issue: INFRA-7423

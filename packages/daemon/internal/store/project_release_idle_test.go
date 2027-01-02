@@ -43,7 +43,7 @@ func TestAPodCloseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T) {
 
 	t.Run("the close of a left pod is refused while the project release runs", func(t *testing.T) {
 		asks := 0
-		marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
+		marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, time.Now(), func(view pods.IdleView) (IdleReleaseMark, error) {
 			asks++
 			return closeRows(view), nil
 		}, nil)
@@ -62,7 +62,7 @@ func TestAPodCloseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T) {
 		if _, err := st.EndProjectReleasesAtBoot(ctx, "legion", releaseBound.Add(time.Hour)); err != nil {
 			t.Fatalf("end the project release at the boot: %v", err)
 		}
-		marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
+		marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, time.Now(), func(view pods.IdleView) (IdleReleaseMark, error) {
 			return closeRows(view), nil
 		}, nil)
 		if err != nil || !marked {

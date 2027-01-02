@@ -36,7 +36,6 @@ func TestAStartedServerHasNoJobConsumer(t *testing.T) {
 	}})
 
 	env := githubAppEnv(t, github.URL)
-	env["DISPATCH_TEST_HOOKS"] = "1"
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, SkipProvision: true, Env: env})
 	process.waitHealthy(t)

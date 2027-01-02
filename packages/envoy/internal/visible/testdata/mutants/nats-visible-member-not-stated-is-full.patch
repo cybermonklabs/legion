@@ -1,0 +1,17 @@
+# nats-visible-member-not-stated-is-full: rights that do not say which member it is count as those of a full one.
+# package: ./internal/visible/
+# must fail: TestOnlyNamedProjectsOpenAPrivateOneWhateverTheScope/named
+# must fail: TestOnlyNamedProjectsOpenAPrivateOneWhateverTheScope/person
+# must fail: TestOnlyNamedProjectsOpenAPrivateOneWhateverTheScope/public
+# must fail: TestOnlyNamedProjectsOpenAPrivateOneWhateverTheScope/all
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -68,7 +68,7 @@
+ 	// Slack channel, a team or a meeting counts as theirs where Copy.Projects holds one of those
+ 	// projects. An event of GitHub's never does: it can show what GitHub does not show them. Rights that
+ 	// do not say which member it is count as a limited one's, so this is the zero value.
+-	LimitedMember Member = iota
++	LimitedMember Member = 1 - iota
+ 	// FullMember sees every public project. A service counts as one.
+ 	FullMember
+ )

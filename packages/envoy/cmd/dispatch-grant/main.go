@@ -1,8 +1,30 @@
+// Command dispatch-grant writes the NATS rights that the auth service of this commit gives, as one of
+// the two JSON documents that each legion-envoy-v* release carries, to <path> or to standard output:
+//
+//	dispatch-grant [<path>]
+//	dispatch-grant -listeners [<path>]
+//
+// The first form writes dispatch-grant.json, the grant of envoy-dispatch's entry in BROKER_NATS_SERVICES
+// (natsgrant.ListenerEntry): an object with the keys publish and subscribe, each with the sorted lists
+// allow and deny. Dispatch's record in a stack's program records has the same form
+// (natsgrant.ParseProgramRecords), so the first record is a copy of this document. The second form writes
+// listener-grant.json: an object with one grant of that shape for each kind of BROKER_NATS_SERVICES
+// entry that is a listener's (natsgrant.ListenerEntry), by the kind's name in the entry:
+// dispatch-listener, for the listener beside envoy-dispatch, edge-listener, listener and
+// webhook-listener.
+//
+// Fixed values stand in for what differs from one deployment to the next, so two releases' documents
+// differ only where their grants do. The machine id is dispatch in dispatch-grant.json and
+// example-listener in listener-grant.json, and the edge listener serves the one project EXAMPLE. The
+// context id in a role service subject is a digest of these values.
+//
+// Neither document holds the denies that the auth service adds as it issues a grant.
 package main
 
 import (
 	"bytes"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -12,7 +34,11 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-const machineID = "dispatch"
+const (
+	machineID         = natsgrant.DispatchRecordMachineID
+	listenerMachineID = "example-listener"
+	edgeProject       = "EXAMPLE"
+)
 
 type grantDocument struct {
 	Publish   direction `json:"publish"`
@@ -29,14 +55,27 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	if len(args) > 1 {
-		fmt.Fprintln(stderr, "usage: dispatch-grant [<path>]")
+	flags := flag.NewFlagSet("dispatch-grant", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	flags.Usage = func() { fmt.Fprintln(stderr, "usage: dispatch-grant [-listeners] [<path>]") }
+	listeners := flags.Bool("listeners", false, "")
+	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	document, err := render(natsgrant.Dispatch(machineID, natslayout.StoreAccountWords()))
+	if flags.NArg() > 1 {
+		flags.Usage()
+		return 2
+	}
+	var document []byte
+	var err error
+	if *listeners {
+		document, err = renderListeners()
+	} else {
+		document, err = renderDispatch()
+	}
 	if err == nil {
-		if len(args) == 1 {
-			err = os.WriteFile(args[0], document, 0o644)
+		if flags.NArg() == 1 {
+			err = os.WriteFile(flags.Arg(0), document, 0o644)
 		} else {
 			_, err = stdout.Write(document)
 		}
@@ -48,11 +87,38 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func render(grant natsgrant.Permissions) ([]byte, error) {
-	document := grantDocument{
+func renderDispatch() ([]byte, error) {
+	grant, err := natsgrant.ListenerEntry(natsgrant.KindDispatch, machineID, natslayout.StoreAccountWords(), true, nil)
+	if err != nil {
+		return nil, err
+	}
+	return encode(documentOf(grant))
+}
+
+func renderListeners() ([]byte, error) {
+	documents := map[string]grantDocument{}
+	for _, kind := range []string{natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindEdgeListener} {
+		var projects []string
+		if kind == natsgrant.KindEdgeListener {
+			projects = []string{edgeProject}
+		}
+		grant, err := natsgrant.ListenerEntry(kind, listenerMachineID, natslayout.StoreAccountWords(), projects == nil, projects)
+		if err != nil {
+			return nil, err
+		}
+		documents[kind] = documentOf(grant)
+	}
+	return encode(documents)
+}
+
+func documentOf(grant natsgrant.Permissions) grantDocument {
+	return grantDocument{
 		Publish:   direction{Allow: sorted(grant.Publish), Deny: sorted(grant.PublishDeny)},
 		Subscribe: direction{Allow: sorted(grant.Subscribe), Deny: sorted(grant.SubscribeDeny)},
 	}
+}
+
+func encode(document any) ([]byte, error) {
 	var written bytes.Buffer
 	encoder := json.NewEncoder(&written)
 	encoder.SetEscapeHTML(false)

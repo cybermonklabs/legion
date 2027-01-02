@@ -193,7 +193,7 @@ func TestReleaseIdleIssueWritesTheRowsItsDecisionNames(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	kept, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(pods.IdleView) (IdleReleaseMark, error) {
+	kept, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, time.Now(), func(pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{}, nil
 	}, nil)
 	if err != nil || kept {
@@ -208,7 +208,10 @@ func TestReleaseIdleIssueWritesTheRowsItsDecisionNames(t *testing.T) {
 	}
 
 	var seen pods.IdleView
-	closed, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
+	// The daemon's clock stands an hour behind the database's: the rows are due at the daemon's moment,
+	// the clock its outbox reads them by, and not at the database's now().
+	behind := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
+	closed, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, behind, func(view pods.IdleView) (IdleReleaseMark, error) {
 		seen = view
 		return IdleReleaseMark{Rows: []IdleReleaseRow{
 			{Kind: "issue_suspend", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
@@ -220,17 +223,20 @@ func TestReleaseIdleIssueWritesTheRowsItsDecisionNames(t *testing.T) {
 	if len(seen.Claims) != 1 || seen.Claims[0].Role != claim.RoleImplementer {
 		t.Fatalf("the decision saw %+v, want the issue's one claim", seen.Claims)
 	}
-	var kinds []string
-	queued, err := st.Pool().Query(ctx, `select kind from outbox where issue = $1 order by id`, rootIssue)
+	type queuedRow struct {
+		Kind   string
+		NextAt time.Time
+	}
+	queued, err := st.Pool().Query(ctx, `select kind, next_at from outbox where issue = $1 order by id`, rootIssue)
 	if err != nil {
 		t.Fatal(err)
 	}
-	kinds, err = pgx.CollectRows(queued, pgx.RowTo[string])
+	written, err := pgx.CollectRows(queued, pgx.RowToStructByPos[queuedRow])
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(kinds, []string{"issue_suspend"}) {
-		t.Fatalf("queued rows = %v, want the close's suspension", kinds)
+	if len(written) != 1 || written[0].Kind != "issue_suspend" || !written[0].NextAt.Equal(behind) {
+		t.Fatalf("queued rows = %+v, want the close's suspension due at %s, the daemon's moment", written, behind)
 	}
 }
 
@@ -239,7 +245,7 @@ func TestTheIdleReleaseQueuesNoRowOfAnotherProjectsIssue(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	const theirs = "OTHERPROJECT-9"
-	marked, err := st.ReleaseIdleIssue(ctx, "legion", theirs, func(pods.IdleView) (IdleReleaseMark, error) {
+	marked, err := st.ReleaseIdleIssue(ctx, "legion", theirs, time.Now(), func(pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{Rows: []IdleReleaseRow{
 			{Kind: "issue_suspend", Payload: []byte(`{"tree":"OTHERPROJECT-9","generation":1,"treeGeneration":1}`)},
 		}}, nil
@@ -256,7 +262,7 @@ func TestTheIdleReleaseQueuesNoRowOfAnotherProjectsIssue(t *testing.T) {
 		t.Errorf("after the close of %s the outbox holds %d rows keyed by it, want none", theirs, rows)
 	}
 	openRunningTree(t, st)
-	ours, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(pods.IdleView) (IdleReleaseMark, error) {
+	ours, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, time.Now(), func(pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{Rows: []IdleReleaseRow{
 			{Kind: "issue_suspend", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
 		}}, nil
@@ -327,6 +333,7 @@ var keptRoleMessageRows = []keptRoleMessageRow{
 		To: "awaiting_children", Reason: "the admission pass stopped the tester's testing phase"}},
 	{kind: "the review round cap's prompt", role: claim.RoleImplementer, carries: claim.Agent(claim.RolePlanner),
 		payload: record.CapPrompt{Role: claim.RoleImplementer, Claim: "legion-legion-legion-208-planner", Body: "Agree on one list."}},
+	{kind: "the words of a start", role: claim.RoleImplementer, payload: record.AgentMessage{Role: claim.RoleImplementer, Start: true, Text: "Your wait ended by answer."}},
 }
 
 func queueWaitingKeptRow(t *testing.T, st *Store, payload record.OutboxPayload) {

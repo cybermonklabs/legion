@@ -21,11 +21,13 @@ import (
 	"authelia.com/provider/oauth2/handler/rfc8693"
 	"authelia.com/provider/oauth2/handler/rfc9449"
 	"authelia.com/provider/oauth2/storage"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
@@ -59,6 +61,8 @@ var sweepStatements = []struct{ what, sql string }{
 	{"pane session registrations", sweepDelete("oauth_pane_sessions", "expires_at <= now()", "machine", "session")},
 	{"result grants", sweepDelete("result_grants", "expires_at <= now()", "id")},
 	{"approve grants", sweepDelete("approve_grants", "expires_at <= now()", "id")},
+	{"losses of access", sweepDelete("access_losses", "expires_at <= now()", "id")},
+	{"ended rights", sweepDelete("ended_rights", "expires_at <= now()", "number")},
 }
 
 // sweepDelete is the delete of one batch of a table's spent rows, oldest first, by the table's primary key.
@@ -190,6 +194,29 @@ type Querier interface {
 	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 }
 
+// findByKeys goes out in one batch with a read that finds its rows by their keys, and ends with their transaction.
+// Without it, a plan that was kept while the table was small reads the whole table for each key once it is full.
+const findByKeys = `select set_config('enable_seqscan', 'off', true)`
+
+// ReadByKey reads the row that sql finds by key, and its error wraps pgx.ErrNoRows where there is none.
+func ReadByKey(ctx context.Context, db Querier, sql, key string, into ...any) error {
+	var both pgx.Batch
+	var missing error
+	both.Queue(findByKeys)
+	both.Queue(sql, key).QueryRow(func(row pgx.Row) error {
+		err := row.Scan(into...)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// pgx drops the prepared statements of a batch that fails.
+			missing, err = err, nil
+		}
+		return err
+	})
+	if err := db.SendBatch(ctx, &both).Close(); err != nil {
+		return err
+	}
+	return missing
+}
+
 type txKey struct{}
 
 type txState struct {
@@ -198,10 +225,12 @@ type txState struct {
 	// fence is the issuer fence the transaction took, shared by every context that joins it, so
 	// its writes read the generation row once (fenceIssuer). It holds nothing before the first.
 	fence *issuerFence
+	// held are the counts that the transaction has locked (HoldAccess), shared as fence is.
+	held map[accesscount.Name]bool
 }
 
 func WithTx(ctx context.Context, tx pgx.Tx) context.Context {
-	return context.WithValue(ctx, txKey{}, txState{tx: tx, fence: &issuerFence{}})
+	return context.WithValue(ctx, txKey{}, txState{tx: tx, fence: &issuerFence{}, held: map[accesscount.Name]bool{}})
 }
 
 func TxFrom(ctx context.Context) (pgx.Tx, bool) {
@@ -218,13 +247,13 @@ func (s *Store) db(ctx context.Context) Querier {
 
 func (s *Store) BeginTX(ctx context.Context) (context.Context, error) {
 	if state, ok := ctx.Value(txKey{}).(txState); ok {
-		return context.WithValue(ctx, txKey{}, txState{tx: state.tx, fence: state.fence}), nil
+		return context.WithValue(ctx, txKey{}, txState{tx: state.tx, fence: state.fence, held: state.held}), nil
 	}
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return ctx, fmt.Errorf("begin OAuth storage transaction: %w", err)
 	}
-	return context.WithValue(ctx, txKey{}, txState{tx: tx, owned: true, fence: &issuerFence{}}), nil
+	return context.WithValue(ctx, txKey{}, txState{tx: tx, owned: true, fence: &issuerFence{}, held: map[accesscount.Name]bool{}}), nil
 }
 
 func (s *Store) Commit(ctx context.Context) error {
@@ -538,6 +567,9 @@ func sessionJSON(request oauth2.Requester) ([]byte, *oauth2.DefaultSession, any,
 
 func (s *Store) CreateAccessTokenSession(ctx context.Context, signature string, request oauth2.Requester) error {
 	return s.issuerWrite(ctx, func(ctx context.Context, signer string) error {
+		if err := s.holdTokenAccess(ctx, request); err != nil {
+			return err
+		}
 		if !request.GetGrantedScopes().Has(oauthwire.ScopeRead) {
 			return s.insertAccessToken(ctx, signature, request, signer)
 		}
@@ -606,8 +638,12 @@ func (s *Store) insertAccessToken(ctx context.Context, signature string, request
 	if err != nil {
 		return err
 	}
+	origin, err := storedOrigin(request)
+	if err != nil {
+		return err
+	}
 	_, err = s.db(ctx).Exec(ctx, `insert into oauth_access_tokens (signature, request_id, credential_id, request, expires_at, signer_key_id)
-		values ($1, $2, $3, $4, $5, $6)`, signature, request.GetID(), credential, raw, expiry(session, oauth2.AccessToken), signer)
+		values ($1, $2, $3, jsonb_set($4, '{session,origin}', $7), $5, $6)`, signature, request.GetID(), credential, raw, expiry(session, oauth2.AccessToken), signer, origin)
 	if err != nil {
 		return fmt.Errorf("store access token: %w", err)
 	}
@@ -631,14 +667,18 @@ func (s *Store) insertNarrowedToken(ctx context.Context, signature string, reque
 	if err != nil {
 		return err
 	}
+	origin, err := storedOrigin(request)
+	if err != nil {
+		return err
+	}
 	var named any
 	if credential != "" {
 		named = credential
 	}
 	_, err = s.db(ctx).Exec(ctx, `insert into oauth_narrowed_access_tokens
 		(signature, request_id, credential_id, request, expires_at, subject_signature, jwk_thumbprint, signer_key_id)
-		values ($1, $2, $3, $4, $5, $6, $7, $8)`,
-		signature, request.GetID(), named, raw, expiry(session, oauth2.AccessToken), subject, session.GetDPoPJWKThumbprint(), signer)
+		values ($1, $2, $3, jsonb_set($4, '{session,origin}', $9), $5, $6, $7, $8)`,
+		signature, request.GetID(), named, raw, expiry(session, oauth2.AccessToken), subject, session.GetDPoPJWKThumbprint(), signer, origin)
 	if err != nil {
 		return fmt.Errorf("store narrowed access token: %w", err)
 	}
@@ -665,25 +705,35 @@ func (s *Store) clampNarrowed(ctx context.Context, exchanged *ExchangeSession, s
 	return nil
 }
 
-const NarrowedLive = `n.active and n.expires_at > now()
+// NarrowedLive is the SQL condition that the row n of oauth_narrowed_access_tokens is a live token: neither it
+// nor the access token that it was traded from comes from an authority that has ended.
+var NarrowedLive = narrowedLive(`(select origin.live from ` + originSQL("n.request") + ` origin)`)
+
+func narrowedLive(origin string) string {
+	return `n.active and n.expires_at > now() and ` + origin + `
 	and (n.credential_id is null or exists (select 1 from launcher_credentials c
 		where c.id = n.credential_id and c.revoked_at is null and c.expires_at > now()))
 	and (n.subject_signature is null or exists (select 1 from oauth_access_tokens subject
-		where subject.signature = n.subject_signature and subject.active and subject.expires_at > now()))`
+		where subject.signature = n.subject_signature and subject.active and subject.expires_at > now()
+			and (select origin.live from ` + originSQL("subject.request") + ` origin)))`
+}
 
 func (s *Store) GetAccessTokenSession(ctx context.Context, signature string, session oauth2.Session) (oauth2.Requester, error) {
 	return s.getToken(ctx, accessTokenRow("$1"), signature, session)
 }
 
 // accessTokenRow is the query that reads the row of the access token whose signature is the SQL
-// expression signature, from either table: its stored request and whether it is live, by the
-// liveness rule of its table (GetAccessTokenSession). It is the one text of that read, which a
-// single token's read (GetAccessTokenSession) and a batch's (GetAccessTokenSessions) share. A
-// signature names at most one row: each is the HMAC of a token's own random key.
+// expression signature, from either table: its stored request, whether it is live, by the
+// liveness rule of its table (GetAccessTokenSession), and its origin (originSQL). It is the one
+// text of that read, which a single token's read (GetAccessTokenSession) and a batch's
+// (GetAccessTokenSessions) share. A signature names at most one row: each is the HMAC of a token's
+// own random key.
 func accessTokenRow(signature string) string {
-	return `select a.request, a.active from oauth_access_tokens a where a.signature = ` + signature + `
+	return `select a.request, a.active and origin.live as active, origin.origin
+		from oauth_access_tokens a cross join lateral ` + originSQL("a.request") + ` origin where a.signature = ` + signature + `
 		union all
-		select n.request, ` + NarrowedLive + ` from oauth_narrowed_access_tokens n where n.signature = ` + signature
+		select n.request, ` + narrowedLive("origin.live") + `, origin.origin
+		from oauth_narrowed_access_tokens n cross join lateral ` + originSQL("n.request") + ` origin where n.signature = ` + signature
 }
 
 // TokenSession is what GetAccessTokenSessions reads for one signature: what GetAccessTokenSession
@@ -731,27 +781,27 @@ func (s *Store) GetAccessTokenSessions(ctx context.Context, signatures []string,
 	if len(signatures) == 0 {
 		return read, nil
 	}
-	rows, err := s.db(ctx).Query(ctx, `select t.position, state.request, state.active
+	var both pgx.Batch
+	both.Queue(findByKeys)
+	both.Queue(`select t.position, state.request, state.active, state.origin
 		from unnest($1::text[]) with ordinality as t(signature, position)
-		cross join lateral (`+accessTokenRow("t.signature")+` limit 1) state`, signatures)
-	if err != nil {
+		cross join lateral (`+accessTokenRow("t.signature")+` limit 1) state`, signatures).Query(func(rows pgx.Rows) error {
+		decoders := min(runtime.GOMAXPROCS(0), maxTokenDecoders, len(signatures))
+		undecoded := make(chan tokenRow, decoders)
+		var decoding sync.WaitGroup
+		for range decoders {
+			decoding.Go(func() {
+				for row := range undecoded {
+					s.decodeTokenRow(ctx, row)
+				}
+			})
+		}
+		err := readTokenRows(rows, read, newSession, undecoded)
+		decoding.Wait()
+		return err
+	})
+	if err := s.db(ctx).SendBatch(ctx, &both).Close(); err != nil {
 		return nil, fmt.Errorf("read token sessions: %w", err)
-	}
-	defer rows.Close()
-	decoders := min(runtime.GOMAXPROCS(0), maxTokenDecoders, len(signatures))
-	undecoded := make(chan tokenRow, decoders)
-	var decoding sync.WaitGroup
-	for range decoders {
-		decoding.Go(func() {
-			for row := range undecoded {
-				s.decodeTokenRow(ctx, row)
-			}
-		})
-	}
-	err = readTokenRows(rows, read, newSession, undecoded)
-	decoding.Wait()
-	if err != nil {
-		return nil, err
 	}
 	return read, nil
 }
@@ -762,6 +812,7 @@ type tokenRow struct {
 	at      *TokenSession
 	raw     []byte
 	active  bool
+	origin  *Origin
 	session oauth2.Session
 }
 
@@ -778,7 +829,7 @@ func (s *Store) decodeTokenRow(ctx context.Context, row tokenRow) {
 			row.at.Request, row.at.Err = nil, err
 		}
 	}()
-	row.at.Request, row.at.Err = s.tokenOf(ctx, row.raw, row.active, row.session)
+	row.at.Request, row.at.Err = s.tokenOf(ctx, row.raw, row.active, row.origin, row.session)
 }
 
 // readTokenRows reads GetAccessTokenSessions's rows into undecoded, each with the TokenSession of
@@ -793,23 +844,21 @@ func readTokenRows(rows pgx.Rows, read []TokenSession, newSession func() oauth2.
 			position int64
 			raw      []byte
 			active   bool
+			origin   *Origin
 		)
-		if err := rows.Scan(&position, &raw, &active); err != nil {
-			return fmt.Errorf("read token sessions: %w", err)
+		if err := rows.Scan(&position, &raw, &active, &origin); err != nil {
+			return err
 		}
 		if position < 1 || position > int64(len(read)) {
-			return fmt.Errorf("read token sessions: the statement answered position %d of %d signatures", position, len(read))
+			return fmt.Errorf("the statement answered position %d of %d signatures", position, len(read))
 		}
 		if given[position-1] {
-			return fmt.Errorf("read token sessions: the statement answered position %d twice", position)
+			return fmt.Errorf("the statement answered position %d twice", position)
 		}
 		given[position-1] = true
-		undecoded <- tokenRow{at: &read[position-1], raw: raw, active: active, session: newSession()}
+		undecoded <- tokenRow{at: &read[position-1], raw: raw, active: active, origin: origin, session: newSession()}
 	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read token sessions: %w", err)
-	}
-	return nil
+	return rows.Err()
 }
 
 func (s *Store) DeleteAccessTokenSession(ctx context.Context, signature string) error {
@@ -820,10 +869,28 @@ func (s *Store) DeleteAccessTokenSession(ctx context.Context, signature string) 
 	return nil
 }
 
+// RevokeAccessToken ends the access tokens of a request and their connections at the hub (EndedRights).
 func (s *Store) RevokeAccessToken(ctx context.Context, requestID string) error {
+	ctx, err := s.BeginTX(ctx)
+	if err != nil {
+		return err
+	}
+	defer s.Rollback(ctx)
+	if err := s.EndAccessTokens(ctx, requestID); err != nil {
+		return err
+	}
+	if err := writeEndedRight(ctx, s.db(ctx), "token", requestID, "token_revoked"); err != nil {
+		return err
+	}
+	return s.Commit(ctx)
+}
+
+// EndAccessTokens ends the access tokens of a request that never had a connection at the hub, so it leaves
+// no ended right.
+func (s *Store) EndAccessTokens(ctx context.Context, requestID string) error {
 	if _, err := s.db(ctx).Exec(ctx, `with plain as (update oauth_access_tokens set active = false where request_id = $1 and active)
 		update oauth_narrowed_access_tokens set active = false where request_id = $1 and active`, requestID); err != nil {
-		return fmt.Errorf("revoke access tokens: %w", err)
+		return fmt.Errorf("end access tokens: %w", err)
 	}
 	return nil
 }
@@ -848,7 +915,7 @@ func (s *Store) CreateRefreshTokenSession(ctx context.Context, signature string,
 }
 
 func (s *Store) GetRefreshTokenSession(ctx context.Context, signature string, session oauth2.Session) (oauth2.Requester, error) {
-	return s.getToken(ctx, `select request, active and (grace_until is null or grace_until >= now())
+	return s.getToken(ctx, `select request, active and (grace_until is null or grace_until >= now()), null::jsonb
 		from oauth_refresh_tokens where signature = $1`, signature, session)
 }
 
@@ -856,23 +923,27 @@ func (s *Store) getToken(ctx context.Context, query, signature string, session o
 	var (
 		raw    []byte
 		active bool
+		origin *Origin
 	)
-	err := s.db(ctx).QueryRow(ctx, query, signature).Scan(&raw, &active)
+	err := ReadByKey(ctx, s.db(ctx), query, signature, &raw, &active, &origin)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, oauth2.ErrNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read token session: %w", err)
 	}
-	return s.tokenOf(ctx, raw, active, session)
+	return s.tokenOf(ctx, raw, active, origin, session)
 }
 
 // tokenOf decodes one token row and applies its liveness result. Both scalar and batch reads
 // hydrate before testing active, so an unreadable stored row is never reported as inactive.
-func (s *Store) tokenOf(ctx context.Context, raw []byte, active bool, session oauth2.Session) (oauth2.Requester, error) {
+func (s *Store) tokenOf(ctx context.Context, raw []byte, active bool, origin *Origin, session oauth2.Session) (oauth2.Requester, error) {
 	request := oauth2.NewRequest()
 	if err := s.hydrate(ctx, raw, session, &storedRequest{Request: request}); err != nil {
 		return nil, err
+	}
+	if exchanged, ok := session.(*ExchangeSession); ok && origin != nil {
+		exchanged.Origin = *origin
 	}
 	if !active {
 		return request, oauth2.ErrInactiveToken
@@ -880,7 +951,14 @@ func (s *Store) tokenOf(ctx context.Context, raw []byte, active bool, session oa
 	return request, nil
 }
 
+// DeleteRefreshTokenSession is the library's first step once a used refresh token comes again. It locks
+// the token's login before it deletes the token, since each end of a login takes them in that order, and
+// RevokeRefreshToken, the library's next step, ends the login.
 func (s *Store) DeleteRefreshTokenSession(ctx context.Context, signature string) error {
+	if _, err := s.db(ctx).Exec(ctx, `select 1 from launcher_credentials
+		where id = (select credential_id from oauth_refresh_tokens where signature = $1) for no key update`, signature); err != nil {
+		return fmt.Errorf("lock the refresh token's login: %w", err)
+	}
 	if _, err := s.db(ctx).Exec(ctx, `delete from oauth_refresh_tokens where signature = $1`, signature); err != nil {
 		return fmt.Errorf("delete refresh token: %w", err)
 	}
@@ -909,7 +987,7 @@ func (s *Store) RotateRefreshToken(ctx context.Context, requestID string, signat
 			where signature = $1`, signature, refreshGrace.Seconds()); err != nil {
 			return fmt.Errorf("rotate refresh token: %w", err)
 		}
-		return s.RevokeAccessToken(ctx, requestID)
+		return s.EndAccessTokens(ctx, requestID)
 	})
 }
 
@@ -981,7 +1059,9 @@ func LockHeldCredential(ctx context.Context, subject string) (string, error) {
 	return id, nil
 }
 
-func lockKey(ctx context.Context, db Querier, thumbprint string) error {
+// LockKey keeps each other request that binds a login or a read token to the key waiting until the
+// transaction of db ends. A request that makes a login takes it before the lock of any login.
+func LockKey(ctx context.Context, db Querier, thumbprint string) error {
 	if _, err := db.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('launcher-key ' || $1, 0))`, thumbprint); err != nil {
 		return fmt.Errorf("lock the key %s: %w", thumbprint, err)
 	}
@@ -989,7 +1069,7 @@ func lockKey(ctx context.Context, db Querier, thumbprint string) error {
 }
 
 func keyHoldsLauncherCredential(ctx context.Context, db Querier, thumbprint string) (bool, error) {
-	if err := lockKey(ctx, db, thumbprint); err != nil {
+	if err := LockKey(ctx, db, thumbprint); err != nil {
 		return false, err
 	}
 	var held bool
@@ -1001,7 +1081,7 @@ func keyHoldsLauncherCredential(ctx context.Context, db Querier, thumbprint stri
 }
 
 func KeyHoldsReadToken(ctx context.Context, db Querier, thumbprint string) (bool, error) {
-	if err := lockKey(ctx, db, thumbprint); err != nil {
+	if err := LockKey(ctx, db, thumbprint); err != nil {
 		return false, err
 	}
 	var held bool
@@ -1019,19 +1099,29 @@ func EndCredential(ctx context.Context, tx pgx.Tx, credentialID string) (int, er
 	if _, err := tx.Exec(ctx, `update oauth_refresh_tokens set active = false where credential_id = $1 and active`, credentialID); err != nil {
 		return 0, fmt.Errorf("end the credential's refresh tokens: %w", err)
 	}
-	tag, err := tx.Exec(ctx, `update oauth_access_tokens set active = false where credential_id = $1 and active`, credentialID)
+	tag, err := tx.Exec(ctx, EndTokensSQL(`credential_id = $1`), credentialID)
 	if err != nil {
 		return 0, fmt.Errorf("end the credential's access tokens: %w", err)
+	}
+	if err := writeEndedCredential(ctx, tx, credentialID, "credential_revoked"); err != nil {
+		return 0, err
 	}
 	return int(tag.RowsAffected()), nil
 }
 
-func DeleteCredentialTokens(ctx context.Context, tx pgx.Tx, credentialID string) error {
-	if _, err := tx.Exec(ctx, `delete from oauth_refresh_tokens where credential_id = $1`, credentialID); err != nil {
-		return fmt.Errorf("delete the credential's refresh tokens: %w", err)
+// RetireCredentialTokens ends the access tokens of credentials and leaves their rows to the sweep, since a
+// later loss names a token by its row. It deletes the refresh tokens: one that has only ended counts as
+// reused when it comes again, and revokes the login. Connections can stand on a credential that still runs or
+// that had an active token, so those are the ended rights.
+func RetireCredentialTokens(ctx context.Context, tx pgx.Tx, credentials []uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `delete from oauth_refresh_tokens where credential_id = any($1)`, credentials); err != nil {
+		return fmt.Errorf("delete the credentials' refresh tokens: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `delete from oauth_access_tokens where credential_id = $1`, credentialID); err != nil {
-		return fmt.Errorf("delete the credential's access tokens: %w", err)
+	if _, err := tx.Exec(ctx, `with ended as (`+EndTokensSQL(`credential_id = any($1)`)+` returning t.credential_id)
+		insert into ended_rights (kind, record, cause)
+		select 'credential', id::text, 'credential_retired' from launcher_credentials
+			where id = any($1) and (expires_at > now() or id in (select credential_id from ended)) order by id`, credentials); err != nil {
+		return fmt.Errorf("end the credentials' access tokens: %w", err)
 	}
 	return nil
 }

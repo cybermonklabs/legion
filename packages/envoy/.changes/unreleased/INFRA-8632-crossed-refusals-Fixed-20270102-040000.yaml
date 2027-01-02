@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A message that a session has refused for good no longer comes again where another refusal or a receipt of
+  the same session reached Envoy's read service at the same moment.
+  The service answers `refused` only once its record says that the sender has been told.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-8632

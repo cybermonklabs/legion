@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -274,7 +275,7 @@ func TestDoneVerifyingKeepsTheSameClaimRestoredBeforeRefillCompletes(t *testing.
 		kvwatch.WithRereadBackoff(verifyRereads),
 		kvwatch.WithStaleBound(verifyStaleBound),
 		kvwatch.WithLogger(writer.requests.logger.Slog()),
-		kvwatch.WithStreamProbeInterval(0),
+		kvwatchtest.WithoutStreamProbe(),
 	}, waits.options()...)
 	writer.requests.watcher = kvwatch.New("ci verify requests", base, paused, options...)
 	writer.requests.watcher.Start()

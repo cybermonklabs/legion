@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `envoy_subscribe` and `envoy_unsubscribe` answer with the same fields as in Claude Code and Codex.
+  `refused` names the reason for each topic, `kept` also names the session's own inbox and its role's own
+  topic, and `registrationError` is now `registration_error`. `refused`, `warnings` and `kept` are there
+  also when they are empty. The text of the answer now names the topics that were followed before, and
+  the error of a removal that the listener did not take. While the session stops, `envoy_subscribe` is
+  refused, as `envoy_unsubscribe` was.
+time: 2026-12-30T19:00:00Z
+custom:
+  Issue: INFRA-8612

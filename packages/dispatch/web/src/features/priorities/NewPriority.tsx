@@ -6,6 +6,7 @@ import { PLUS_GLYPH } from "../../components/bar-look";
 import { barActionOrMoreIn } from "../../components/control-names";
 import { ACTION_BOUND_MS, landWhole } from "../../components/focus-place";
 import { refusedFor } from "../../components/held-press";
+import { pressClearance } from "../../theme/shell-classes";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { usePriorityWrites } from "./priority-writes";
 
@@ -23,23 +24,25 @@ export function newPriorityActionIn(root: Element | null): HTMLElement | null {
   return barActionOrMoreIn(root, NEW_PRIORITY_LABEL);
 }
 
-function NewPriorityForm({
+interface NewPriorityFormProps {
+  readonly formRef?: Ref<HTMLFormElement>;
+  readonly keptTitle: RefObject<string>;
+  readonly onAdd: (title: string) => void;
+  readonly onClose: () => void;
+}
+
+export function NewPriorityForm({
   formRef,
   keptTitle,
   onAdd,
   onClose,
-}: {
-  formRef?: Ref<HTMLFormElement>;
-  keptTitle: RefObject<string>;
-  onAdd: (title: string) => void;
-  onClose: () => void;
-}): ReactNode {
+}: NewPriorityFormProps): ReactNode {
   const [title, setTitle] = useState(() => keptTitle.current);
   const refusal = title.trim() === "" ? UNTITLED_REFUSAL : undefined;
   return (
     <form
       aria-label={NEW_PRIORITY_LABEL}
-      className="flex basis-full flex-wrap items-center gap-2"
+      className={`flex basis-full flex-wrap items-center gap-2 ${pressClearance}`}
       onSubmit={(event) => {
         event.preventDefault();
         const named = title.trim();
@@ -78,11 +81,11 @@ export function useNewPriority({
   opener: () => HTMLElement | null;
   formRef?: Ref<HTMLFormElement>;
   onAdd?: (landed: Promise<boolean>) => void;
-}): { action?: BarActionProps; form: ReactNode } {
+}): { action?: BarActionProps; form?: NewPriorityFormProps } {
   const { add, canWrite } = usePriorityWrites();
   const [adding, setAdding] = useState(false);
   const keptTitle = useRef("");
-  if (!canWrite) return { form: null };
+  if (!canWrite) return {};
   const close = () => {
     keptTitle.current = "";
     setAdding(false);
@@ -95,21 +98,21 @@ export function useNewPriority({
       label: NEW_PRIORITY_LABEL,
       onPress: () => setAdding((was) => !was),
     },
-    form: adding ? (
-      <NewPriorityForm
-        formRef={formRef}
-        keptTitle={keptTitle}
-        onAdd={(named) => {
-          const landed = add.mutateAsync({ title: named }).then(
-            () => true,
-            (refusal: unknown) => (endedWithoutVerdict(refusal) ? noLandingPastBound() : false)
-          );
-          close();
-          onAdd?.(landed);
-        }}
-        onClose={close}
-      />
-    ) : null,
+    form: adding
+      ? {
+          formRef,
+          keptTitle,
+          onAdd: (named) => {
+            const landed = add.mutateAsync({ title: named }).then(
+              () => true,
+              (refusal: unknown) => (endedWithoutVerdict(refusal) ? noLandingPastBound() : false)
+            );
+            close();
+            onAdd?.(landed);
+          },
+          onClose: close,
+        }
+      : undefined,
   };
 }
 
@@ -141,7 +144,7 @@ export function NewPriority({
       <Button onClick={(event) => action.onPress(event.currentTarget)} ref={opener}>
         {action.label}
       </Button>
-      {form}
+      {form === undefined ? null : <NewPriorityForm {...form} />}
     </>
   );
 }

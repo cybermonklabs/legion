@@ -14,12 +14,15 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -54,10 +57,14 @@ type checkMux interface {
 	http.Handler
 }
 
-func NewCheckProcessOn(t *testing.T, database *store.Store, check time.Duration, mux checkMux) *checkProcess {
+func NewCheckProcessOn(t *testing.T, database *store.Store, check time.Duration, mux checkMux, queryTracers ...pgx.QueryTracer) *checkProcess {
 	t.Helper()
 	counter := &apitest.StatementCounter{}
-	traced := storetest.TracedStore(t, database, counter)
+	var tracer pgx.QueryTracer = counter
+	if len(queryTracers) > 0 {
+		tracer = multitracer.New(append([]pgx.QueryTracer{counter}, queryTracers...)...)
+	}
+	traced := storetest.TracedStore(t, database, tracer)
 	fake := clocktest.New(time.Now())
 	reads := &apitest.VerifierClock{Fake: fake}
 	cache := identity.NewCache(apitest.CacheClock{Fake: fake, Reads: reads})
@@ -78,7 +85,7 @@ func NewCheckProcessOn(t *testing.T, database *store.Store, check time.Duration,
 	}
 	deps.LiveSocketClock = clocktest.Held()
 	deps.LiveSocketPingClock = clocktest.Held()
-	served := api.RegisterForTest(mux, t.Context(), deps)
+	served := app.MountForTest(mux, t.Context(), deps)
 	testcleanup.Add(t, func() { WaitBackgroundOf(t, served) })
 	sockets := &apitest.ServedSockets{Finished: make(map[string]chan struct{})}
 	server := httptest.NewServer(sockets.Serve(mux.ServeHTTP))
@@ -152,10 +159,10 @@ func NewCheckPair(t *testing.T, check time.Duration) *CheckPair {
 	return NewCheckPairOn(t, database, database, check)
 }
 
-func NewCheckPairOn(t *testing.T, database, b *store.Store, check time.Duration) *CheckPair {
+func NewCheckPairOn(t *testing.T, database, b *store.Store, check time.Duration, queryTracers ...pgx.QueryTracer) *CheckPair {
 	t.Helper()
 	return &CheckPair{
-		A: NewCheckProcess(t, database, check), B: NewCheckProcess(t, b, check), Database: database,
+		A: NewCheckProcess(t, database, check), B: NewCheckProcessOn(t, b, check, http.NewServeMux(), queryTracers...), Database: database,
 		Cookie: apitest.SeedCheckCookie(t, database),
 	}
 }
@@ -175,7 +182,7 @@ func (p *CheckPair) CreateSpec(t *testing.T) string {
 	if response := p.A.Serve(t, http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}, p.Cookie); response.Code != http.StatusCreated {
 		t.Fatalf("create the project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	created := p.A.Serve(t, http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "A document", "spec": "The spec."}, p.Cookie)
+	created := p.A.Serve(t, http.MethodPost, "/api/v2/issues", map[string]string{"project": "TEST", "title": "A document", "spec": "The spec."}, p.Cookie)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create the issue: status=%d body=%s", created.Code, created.Body.String())
 	}
@@ -190,7 +197,7 @@ func (p *CheckPair) EndSignInAsMembershipDoes(t *testing.T) {
 		t.Fatalf("date the confirmation two hours back: %v", err)
 	}
 	p.A.Clock.Advance(identity.IdentityCacheTTL)
-	if response := p.A.Serve(t, http.MethodGet, "/api/v1/whoami", nil, p.Cookie); response.Code != http.StatusUnauthorized {
+	if response := p.A.Serve(t, http.MethodGet, "/api/v2/me", nil, p.Cookie); response.Code != http.StatusUnauthorized {
 		t.Fatalf("the request on A that finds the confirmation lapsed: status=%d body=%s, want 401 once the issuer refused the refresh", response.Code, response.Body.String())
 	}
 }

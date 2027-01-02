@@ -45,7 +45,7 @@ func TestDesignGateWriteRecordsOneChange(t *testing.T) {
 	}
 	patch := func(gates ...any) write {
 		return func(t *testing.T, key string) *httptest.ResponseRecorder {
-			return rig.Credential(t, apitest.LegionBrowserSignIn).Send(t, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"design_gates": gates})
+			return rig.Credential(t, apitest.LegionDaemonToken).Send(t, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"design_gates": gates})
 		}
 	}
 	published := func(credential string, body map[string]any) seed {
@@ -58,7 +58,7 @@ func TestDesignGateWriteRecordsOneChange(t *testing.T) {
 	decisionsRow := func(t *testing.T, key string) {
 		apitest.SeedExec(t, rig.Database, "a row of the decisions step", `insert into design_gates (issue, step, artifact_id) values ($1, 'decisions', 'doc-d')`, key)
 	}
-	specASeed := published(apitest.LegionSharedToken, map[string]any{"gates": []any{specA}})
+	specASeed := published(apitest.LegionDaemonToken, map[string]any{"gates": []any{specA}})
 	for _, tc := range []struct {
 		name    string
 		seed    []seed
@@ -67,22 +67,22 @@ func TestDesignGateWriteRecordsOneChange(t *testing.T) {
 		changes int64
 	}{
 		{"a first PUT of a gate records one", nil,
-			put(apitest.LegionSharedToken, map[string]any{"gates": []any{specA}}), http.StatusOK, 1},
+			put(apitest.LegionDaemonToken, map[string]any{"gates": []any{specA}}), http.StatusOK, 1},
 		{"a first PUT of no gate records none", nil,
-			put(apitest.LegionSharedToken, map[string]any{"gates": []any{}}), http.StatusOK, 0},
+			put(apitest.LegionDaemonToken, map[string]any{"gates": []any{}}), http.StatusOK, 0},
 		{"a PUT that adds a step records one", []seed{specASeed},
-			put(apitest.LegionSharedToken, map[string]any{"gates": []any{specA, criteriaC}}), http.StatusOK, 1},
+			put(apitest.LegionDaemonToken, map[string]any{"gates": []any{specA, criteriaC}}), http.StatusOK, 1},
 		{"a PUT that names another document records one", []seed{specASeed},
-			put(apitest.LegionSharedToken, map[string]any{"gates": []any{specB}}), http.StatusOK, 1},
+			put(apitest.LegionDaemonToken, map[string]any{"gates": []any{specB}}), http.StatusOK, 1},
 		{"a PUT that changes only holds records one", []seed{specASeed},
-			put(apitest.LegionSharedToken, map[string]any{"gates": []any{specAHeld}}), http.StatusOK, 1},
+			put(apitest.LegionDaemonToken, map[string]any{"gates": []any{specAHeld}}), http.StatusOK, 1},
 		{"a PUT that clears the set records one", []seed{specASeed},
-			put(apitest.LegionSharedToken, map[string]any{"gates": []any{}}), http.StatusOK, 1},
+			put(apitest.LegionDaemonToken, map[string]any{"gates": []any{}}), http.StatusOK, 1},
 		{"a PUT of the same set in another order records none",
-			[]seed{published(apitest.LegionSharedToken, map[string]any{"gates": []any{specAHeld, criteriaC}})},
-			put(apitest.LegionSharedToken, map[string]any{"gates": []any{criteriaC, specAHeld}}), http.StatusOK, 0},
+			[]seed{published(apitest.LegionDaemonToken, map[string]any{"gates": []any{specAHeld, criteriaC}})},
+			put(apitest.LegionDaemonToken, map[string]any{"gates": []any{criteriaC, specAHeld}}), http.StatusOK, 0},
 		{"a PUT that leaves out only a stored decisions row records none", []seed{specASeed, decisionsRow},
-			put(apitest.LegionSharedToken, map[string]any{"gates": []any{specA}}), http.StatusOK, 0},
+			put(apitest.LegionDaemonToken, map[string]any{"gates": []any{specA}}), http.StatusOK, 0},
 		{"a PUT that changes only open records one",
 			[]seed{published(apitest.LegionDaemonToken, map[string]any{"gates": []any{specA}, "open": false})},
 			put(apitest.LegionDaemonToken, map[string]any{"gates": []any{specA}, "open": true}), http.StatusOK, 1},
@@ -91,13 +91,12 @@ func TestDesignGateWriteRecordsOneChange(t *testing.T) {
 		{"a daemon PUT of the same set and open records none",
 			[]seed{published(apitest.LegionDaemonToken, map[string]any{"gates": []any{specA}, "open": true})},
 			put(apitest.LegionDaemonToken, map[string]any{"gates": []any{specA}, "open": true}), http.StatusOK, 0},
-		{"another credential's PUT carrying open records none",
-			[]seed{published(apitest.LegionDaemonToken, map[string]any{"gates": []any{specA}, "open": false})},
-			put(apitest.LegionSharedToken, map[string]any{"gates": []any{specA}, "open": true}), http.StatusOK, 0},
+		{"a PUT that another credential is refused records none", []seed{specASeed},
+			put(apitest.LegionSharedToken, map[string]any{"gates": []any{specB}}), http.StatusForbidden, 0},
 		{"a PATCH that changes the set records one", []seed{specASeed}, patch(specA, criteriaC), http.StatusOK, 1},
 		{"a PATCH of the same set records none", []seed{specASeed}, patch(specA), http.StatusOK, 0},
 		{"a refused PUT records none", []seed{specASeed},
-			put(apitest.LegionSharedToken, map[string]any{"gates": []any{designGateEntry("review", "doc-r", nil)}}), http.StatusBadRequest, 0},
+			put(apitest.LegionDaemonToken, map[string]any{"gates": []any{designGateEntry("review", "doc-r", nil)}}), http.StatusBadRequest, 0},
 		{"a refused PATCH records none", []seed{specASeed}, patch(criteriaC, criteriaC), http.StatusBadRequest, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -205,7 +204,7 @@ func TestDesignGateChangesAnswersADaysChangesOldestFirstToEachCallerAsItMaySee(t
 		t.Fatalf("a day with no change answered %s, want {\"changes\":[]}", body)
 	}
 	for _, query := range []string{"day=2026-12-07", "day=bad"} {
-		apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/design-gate-changes?"+query, nil, ""), http.StatusUnauthorized, "NO_IDENTITY")
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/design-gate-changes?"+query, nil, ""), http.StatusUnauthorized, "NO_IDENTITY")
 	}
 	for _, tc := range []struct{ query, code string }{
 		{"", "INVALID_QUERY"},
@@ -215,6 +214,6 @@ func TestDesignGateChangesAnswersADaysChangesOldestFirstToEachCallerAsItMaySee(t
 		{"day=2026-12-07T00:00:00Z", "INVALID_QUERY"},
 		{"day=2026-12-07&issue=PUB-1", "QUERY_KEY_UNKNOWN"},
 	} {
-		apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/design-gate-changes?"+tc.query, nil, "alice"), http.StatusBadRequest, tc.code)
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/design-gate-changes?"+tc.query, nil, "alice"), http.StatusBadRequest, tc.code)
 	}
 }

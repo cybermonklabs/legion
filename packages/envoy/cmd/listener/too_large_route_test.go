@@ -39,7 +39,7 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 	rig := newKnownSessionRigOn(t, client, url)
 	relay := startUnownedRelayRig(t, rig.sessionConsumerRig, rig.url, nil)
 	relay.relays.clock = clocktest.New(time.Unix(0, 0))
-	relay.relays.setOwned(true)
+	relay.relays.setOwned(endlessTerm())
 	withPublishRoute(t, rig.deps)
 	const principal = "system:serviceaccount:dispatch:inventory-dispatch"
 	useDispatchPrincipal(rig.deps, principal)
@@ -104,7 +104,7 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 			}
 			sentBytes, sentHeaderBytes := inventoryEnvelopeBytes(t, row.path, row.fields, calibration)
 			overhead, headerBytes := sentBytes-len(calibration), sentHeaderBytes
-			storedMore, storedHeaderBytes, originBytes, leaves := 0, 0, 0, 0
+			storedMore, storedHeaderBytes, originBytes, keyedBytes, leaves := 0, 0, 0, 0, 0
 			if row.dispatch {
 				leaves = native.OriginHeaderRoomBytes
 			}
@@ -112,12 +112,19 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 			if subject != "" {
 				stored := inventoryLastStored(t, rig.harness.client, subject)
 				storedOverhead := len(stored.Data) - len(calibration)
-				withoutOrigin := maps.Clone(stored.Header)
-				withoutOrigin.Del(native.HeaderOriginSubject)
-				storedHeaderBytes = inventoryMessageBytes(&natsgo.Msg{Header: withoutOrigin})
-				originBytes = inventoryMessageBytes(&natsgo.Msg{Header: stored.Header}) - storedHeaderBytes
+				header := maps.Clone(stored.Header)
+				whole := inventoryMessageBytes(&natsgo.Msg{Header: header})
+				header.Del(bus.KeptKeyedHeader)
+				withoutKeyed := inventoryMessageBytes(&natsgo.Msg{Header: header})
+				header.Del(native.HeaderOriginSubject)
+				storedHeaderBytes = inventoryMessageBytes(&natsgo.Msg{Header: header})
+				originBytes, keyedBytes = withoutKeyed-storedHeaderBytes, whole-withoutKeyed
 				if !row.dispatch {
 					overhead, headerBytes = storedOverhead, storedHeaderBytes
+				}
+				if row.dispatch && row.relayed && row.role != "" {
+					overhead = storedOverhead
+					headerBytes = inventoryMessageBytes(&natsgo.Msg{Header: natsgo.Header{natsgo.MsgIdHdr: stored.Header.Values(natsgo.MsgIdHdr)}})
 				}
 				storedMore = storedOverhead - overhead
 				if stored.Header.Get(natsgo.MsgIdHdr) == "" {
@@ -192,6 +199,9 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 					wantBytes := wantData + storedHeaderBytes
 					if wantBytes+originBytes <= maxPayload {
 						wantBytes += originBytes
+						if wantBytes+keyedBytes <= maxPayload {
+							wantBytes += keyedBytes
+						}
 					}
 					if storedBytes := inventoryMessageBytes(&natsgo.Msg{Data: stored.Data, Header: stored.Header}); len(stored.Data) != wantData || storedBytes != wantBytes {
 						t.Fatalf("stored calibration drift: data %d, physical %d; want %d, %d", len(stored.Data), storedBytes, wantData, wantBytes)
@@ -502,7 +512,7 @@ func inventoryWebhooks(t *testing.T) {
 			continue
 		}
 		t.Run(hook.path, func(t *testing.T) {
-			handler := hook.handler(ghrename.Publishing(client, ghrename.Renames{}, logging.New("inventory")), nil, nil, nil, nil)
+			handler := hook.handler(ghrename.Publishing(client, ghrename.Renames{}, logging.New("inventory")), nil, nil, nil, nil, nil)
 			call := func(key, body string) *httptest.ResponseRecorder {
 				answer := httptest.NewRecorder()
 				handler.ServeHTTP(answer, row.request(key, body))
@@ -591,8 +601,12 @@ func watchSubjects(t *testing.T, url string, subjects ...string) *subjectWatch {
 		if msg.Subject != w.control && !slices.ContainsFunc(w.patterns, func(pattern string) bool { return subjectMatches(pattern, msg.Subject) }) {
 			return
 		}
+		subject := msg.Subject
+		if msg.Header.Get(bus.ConnectionProbeHeader) != "" {
+			subject += " (probe)"
+		}
 		w.mu.Lock()
-		w.seen = append(w.seen, msg.Subject)
+		w.seen = append(w.seen, subject)
 		w.mu.Unlock()
 	})
 	if err != nil {

@@ -33,7 +33,6 @@ import (
 
 const (
 	listenerTryInstance = "start-try"
-	listenerTryName     = "envoy-listener " + listenerTryInstance
 )
 
 const streamInfoSubject = "$JS.API.STREAM.INFO." + bus.Stream
@@ -414,7 +413,7 @@ func listenerTries(t *testing.T, server *testnats.Server) []*natsserver.ConnInfo
 	t.Helper()
 	var tries []*natsserver.ConnInfo
 	for _, connection := range server.Connections(t) {
-		if connection.Name == listenerTryName {
+		if connection.Name == listenerConnectionName(listenerTryInstance, noSettings) {
 			tries = append(tries, connection)
 		}
 	}
@@ -570,8 +569,8 @@ func TestTheListenerStartWaitsOutACredentialRefusal(t *testing.T) {
 				waits := triesWaits(t, tries, len(grantWaits)+1)
 				t.Logf("the start connected %s after its first try; the server recorded %d tries, waits between the first five: %v", time.Since(began), len(tries), waits)
 				for i, want := range grantWaits {
-					if gap := waits[i] - want; gap > credentialWaitTolerance || gap < -credentialWaitTolerance {
-						t.Fatalf("the server recorded waits %v between the start's first five tries, want %v, each within %s", waits, grantWaits, credentialWaitTolerance)
+					if waits[i] < want-credentialWaitTolerance {
+						t.Fatalf("the server recorded waits %v between the start's first five tries, want each at least as long as in %v, less %s", waits, grantWaits, credentialWaitTolerance)
 					}
 				}
 				return

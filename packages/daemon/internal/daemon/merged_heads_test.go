@@ -179,17 +179,17 @@ func TestMergedHeadsTrustBoundaryReachesWorkReading(t *testing.T) {
 				t.Fatalf("record merge snapshot: %v", err)
 			}
 
-			var sent []string
-			work, err := readWithMergedHeads(ctx, st, "s1", tc.issue, func(heads []string) (runtime.WorkspaceWork, error) {
-				sent = slices.Clone(heads)
-				head, changed, commits, err := workspace.ReadWork(func(args ...string) (string, error) {
-					return workspace.RunCommand(ctx, procgroup.NoReaper, time.Minute, time.Now(), env, located.Dir, nil, args)
-				}, jj, located.Dir, t.TempDir(), heads)
-				return runtime.WorkspaceWork{Head: head, Changed: changed, Commits: commits, Count: len(commits)}, err
-			})
+			sent, err := st.MergedHeads(ctx, "s1", tc.issue)
 			if err != nil {
-				t.Fatalf("readWithMergedHeads: %v", err)
+				t.Fatalf("read the merged heads of %s: %v", tc.issue, err)
 			}
+			head, changed, commits, err := workspace.ReadWork(func(args ...string) (string, error) {
+				return workspace.RunCommand(ctx, procgroup.NoReaper, time.Minute, time.Now(), env, located.Dir, nil, args)
+			}, jj, located.Dir, t.TempDir(), sent)
+			if err != nil {
+				t.Fatalf("read the workspace of %s: %v", tc.issue, err)
+			}
+			work := runtime.WorkspaceWork{Head: head, Changed: changed, Commits: commits, Count: len(commits)}
 			if tc.wantWork {
 				if len(sent) != 0 || !slices.Contains(work.Commits, prHead) {
 					t.Fatalf("unconfirmed snapshot sent %q and read %+v; want no merged head and %s counted as work", sent, work, prHead)

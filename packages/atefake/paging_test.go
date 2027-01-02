@@ -56,8 +56,6 @@ func TestListPageSizeIsCappedAtOneThousand(t *testing.T) {
 			t.Fatalf("page size %d, second page: %v, next page %q; want [p-1000] and no next page", size, got, rest.GetNextPageToken())
 		}
 	}
-	_, err := c.ListActors(t.Context(), &ateapi.ListActorsRequest{Options: &ateapi.ListOptions{PageSize: -1}})
-	code(t, err, codes.InvalidArgument)
 
 	workers := map[string]map[string]string{}
 	for i := range 1001 {

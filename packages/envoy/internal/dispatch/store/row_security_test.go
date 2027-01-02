@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -9,16 +11,26 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-type catalogRelation struct {
-	Name        string
-	View        bool
-	PartitionOf string
-	Columns     []string
-}
-
 func requireInstalledRowSecurity(t *testing.T, database *Store) {
 	t.Helper()
 	catalog := readCatalogRelations(t, database)
+	rows, err := database.Pool.Query(t.Context(), `select c.relname::text from pg_class c
+		where c.relnamespace = 'public'::regnamespace and c.relrowsecurity
+			and exists (select from pg_policy p where p.polrelid = c.oid
+				and (select oid from pg_roles where rolname = 'dispatch_app') = any(p.polroles))`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range installed {
+		entry, found := RowSecurityClasses[name]
+		if !found || entry.Keyed() && !entry.Activated {
+			t.Errorf("installed row-security relation %s has no activated canonical class", name)
+		}
+	}
 	for name, entry := range RowSecurityClasses {
 		if entry.View || !entry.Keyed() || entry.Surface != "" && !entry.Activated {
 			continue
@@ -36,6 +48,10 @@ func requireInstalledRowSecurity(t *testing.T, database *Store) {
 			t.Errorf("installed row-security relation %s is absent from the migrated catalog", name)
 			continue
 		}
+		open := entry.ClosedLater != ""
+		if slices.Contains(installed, name) == open {
+			t.Errorf("row-security relation %s has an enabled request policy: %t, want %t, because %q keeps it open", name, open, !open, entry.ClosedLater)
+		}
 		metadata, err := RowSecurityMetadataFor(RowSecurityClasses, name)
 		if err != nil {
 			t.Errorf("installed row-security metadata for %s: %v", name, err)
@@ -46,38 +62,27 @@ func requireInstalledRowSecurity(t *testing.T, database *Store) {
 				t.Errorf("installed row-security relation %s lacks key column %s", name, column.Name)
 			}
 		}
+		if open {
+			continue
+		}
+		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			differences, err := contentPolicyDifferences(t.Context(), tx, name, metadata.Policies)
+			for _, difference := range differences {
+				t.Error(difference)
+			}
+			return err
+		}); err != nil {
+			t.Errorf("installed row-security policies for %s: %v", name, err)
+		}
 	}
-}
-
-func readCatalogRelations(t *testing.T, database *Store) map[string]catalogRelation {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select c.relname, c.relkind in ('v', 'm'), coalesce(parent.relname, ''),
-			array(select a.attname::text from pg_attribute a where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped)
-		from pg_class c
-		left join pg_inherits i on i.inhrelid = c.oid
-		left join pg_class parent on parent.oid = i.inhparent
-		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v', 'm', 'f')
-			and not exists (select from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')`)
-	if err != nil {
-		t.Fatalf("read the catalog: %v", err)
-	}
-	relations, err := pgx.CollectRows(rows, pgx.RowToStructByPos[catalogRelation])
-	if err != nil {
-		t.Fatalf("read the catalog: %v", err)
-	}
-	catalog := make(map[string]catalogRelation, len(relations))
-	for _, relation := range relations {
-		catalog[relation.Name] = relation
-	}
-	return catalog
 }
 
 func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	catalog := readCatalogRelations(t, database)
 	requireInstalledRowSecurity(t, database)
+	closeTheLaterTables(t, database)
+	catalog := readCatalogRelations(t, database)
 
 	for _, name := range slices.Sorted(maps.Keys(catalog)) {
 		if _, classed := RowSecurityClasses[name]; !classed {
@@ -117,19 +122,28 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 			}
 		} else if table.Unkeyed != (len(missing) > 0) && !early {
 			t.Errorf("%s: RowSecurityClasses says unkeyed=%t, and the table lacks the columns %v", name, table.Unkeyed, missing)
+		} else if table.Unkeyed && len(missing) != 0 && slices.Contains(relation.Columns, table.KeyColumn()) {
+			t.Errorf("%s has the columns of its keys before its rule, and lacks %v, which the rule also stores", name, missing)
 		}
 		for _, parent := range slices.Concat(table.Parents, table.Targets) {
 			if !RowSecurityClasses[parent.Table].Keyed() {
 				t.Errorf("%s takes its project from %s, whose rows hold none", name, parent.Table)
 			}
-			if _, err := database.Pool.Exec(context.Background(), `explain select from public.`+name+` t join public.`+parent.Table+` p on `+parent.On); err != nil {
+			if _, err := database.Pool.Exec(context.Background(), `explain select from `+name+` t join `+parent.Table+` p on `+parent.On); err != nil {
 				t.Errorf("%s cannot be joined to its parent %s: %v", name, parent.Table, err)
 			}
 		}
 		if table.Owner != "" {
-			if _, err := database.Pool.Exec(context.Background(), `explain select (`+table.Owner+`)::text from public.`+name+` t`); err != nil {
+			if _, err := database.Pool.Exec(context.Background(), `explain select (`+table.Owner+`)::text from `+name+` t`); err != nil {
 				t.Errorf("the owner of a row of %s cannot be read: %v", name, err)
 			}
 		}
+	}
+
+	if _, err := database.Pool.Exec(context.Background(), `create schema elsewhere; create table elsewhere.added (id bigint)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, read := readCatalogRelations(t, database)["elsewhere.added"]; !read {
+		t.Error("control, a table of another schema: the catalog was read without it")
 	}
 }

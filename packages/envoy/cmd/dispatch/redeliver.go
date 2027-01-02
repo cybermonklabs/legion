@@ -74,7 +74,7 @@ func redeliveryClient(environment func(string) (string, bool)) []bus.ConnectOpti
 	return []bus.ConnectOption{bus.WithEnvironment(environment), bus.WithName("dispatch-redeliver-webhooks"), bus.WithPromptReconnect()}
 }
 
-func redeliverWebhooks(ctx context.Context, args []string, env settingValues, out io.Writer) int {
+func redeliverWebhooks(ctx context.Context, args []string, env settingValues, out io.Writer, natsLog *slog.Logger) int {
 	flags := flag.NewFlagSet("redeliver-webhooks", flag.ContinueOnError)
 	flags.SetOutput(out)
 	flags.Usage = func() {
@@ -150,7 +150,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
 	}
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, append(redeliveryClient(env.lookup), credential)...)
+	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, append(redeliveryClient(env.lookup), credential, bus.WithLogger(natsLog))...)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: connect NATS: %v\n", err)
 		return 1
@@ -179,7 +179,6 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
 	}
-	sweeper.Logger = slog.New(slog.NewTextHandler(out, nil))
 	if *continuous {
 		if err := redeliverUntilComplete(ctx, sweeper, database, natsClient.Conn); err != nil {
 			fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)

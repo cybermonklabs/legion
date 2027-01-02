@@ -14,7 +14,7 @@ export interface CodexHistoryBase {
 
 export interface CodexRolloutHead {
   readonly thread: string
-  readonly base?: CodexHistoryBase
+  readonly base?: CodexHistoryBase | "unreadable"
 }
 
 const READ_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW
@@ -98,20 +98,21 @@ export async function lastInRollout<T>(
 interface TurnStart {
   readonly turnId?: unknown
   readonly trigger?: unknown
+  readonly at?: number
 }
 
 function turnStart(line: string): TurnStart | undefined {
   if (!line.includes('"task_started"')) return undefined
-  let row: unknown
+  let row: ReturnType<typeof jsonObject>
   try {
-    row = JSON.parse(line)
+    row = jsonObject(JSON.parse(line))
   } catch {
     return {}
   }
-  const payload = jsonObject(jsonObject(row)?.["payload"])
+  const payload = jsonObject(row?.["payload"])
   if (payload?.["type"] !== "task_started") return undefined
   const trigger = jsonObject(payload["turn_attribution"])?.["turn_trigger"]
-  return { turnId: payload["turn_id"], trigger }
+  return { turnId: payload["turn_id"], trigger, at: Date.parse(String(row?.["timestamp"])) }
 }
 
 export async function isPersonsTurn(
@@ -130,6 +131,40 @@ export async function isPersonsTurn(
     }
     await pause()
   }
+}
+
+async function firstTurn(path: string): Promise<TurnStart | undefined> {
+  const { file } = await openRollout(path)
+  try {
+    for await (const line of file.readLines()) {
+      const start = turnStart(line)
+      if (start !== undefined) return start
+    }
+    return undefined
+  } finally {
+    await file.close().catch(() => undefined)
+  }
+}
+
+export async function personBeganAt(
+  path: string,
+  pause: () => Promise<unknown> = () => delay(TURN_START_LOOK_MS),
+): Promise<number | undefined> {
+  const deadline = performance.now() + TURN_START_WAIT_MS
+  for (;;) {
+    const first = await firstTurn(path).catch(() => undefined)
+    if (first?.turnId !== undefined) return first.trigger === "user" ? first.at : undefined
+    if (performance.now() >= deadline) return undefined
+    await pause()
+  }
+}
+
+export async function lastTurnNames(path: string, thread: string): Promise<boolean> {
+  const isNamed = await lastInRollout(path, (line) => {
+    if (line.includes(thread)) return true
+    return turnStart(line) === undefined ? undefined : false
+  })
+  return isNamed === true
 }
 
 async function rolloutsNamed(
@@ -177,7 +212,7 @@ export function rolloutHead(
     !Number.isSafeInteger(endOrdinalExclusive) ||
     !Number.isSafeInteger(endByteOffset)
   ) {
-    throw new Error("a Codex rollout names a history it cannot go on from")
+    return { ...own, base: "unreadable" }
   }
   return {
     ...own,

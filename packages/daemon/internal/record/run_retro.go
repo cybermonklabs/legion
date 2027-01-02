@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 type RetroOutcome string
@@ -295,6 +297,28 @@ func (s *Postgres) NewestRunRetro(ctx context.Context, tx pgx.Tx, issue string) 
 		fmt.Sprintf("read the newest run of %s", issue))
 }
 
+// RunBeganAfter reports whether a new run of the issue began after at, where newest is what NewestRunRetro reads for
+// the issue. A new run began where the issue is at a later run than newest, where newest has a date after at, or where
+// a new run started its first step after at. An earlier date does not say that the run began before at, since a run is
+// dated back to a merge that the record learned of late. A run that CarryRunRetro carried is no new run. It is always in
+// a tree of the issue's own, and PutHandedOverRoot marks it. An issue keeps its newest mark alone, so each run in a tree
+// of its own up to that mark counts as carried. A start with no date counts as one from before at.
+func (s *Postgres) RunBeganAfter(ctx context.Context, tx pgx.Tx, issue Issue, newest *RunRetro, at time.Time) (bool, error) {
+	if newest != nil && (newest.Generation < issue.Generation || newest.StartedAt.After(at)) {
+		return true, nil
+	}
+	var began bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from run_retros run
+		where run.issue = $1
+		and exists (select 1 from run_retros earlier where earlier.issue = run.issue and earlier.generation < run.generation)
+		and not (run.tree = run.issue and exists (select 1 from handed_over_roots carried where carried.issue = run.issue and carried.generation >= run.generation))
+		and (select min(coalesce(started_at, '-infinity')) from retained_runs where issue = run.issue and generation = run.generation) > $2)`,
+		issue.Key, at).Scan(&began); err != nil {
+		return false, fmt.Errorf("read whether a new run of %s began after %s: %w", issue.Key, at.UTC().Format(time.RFC3339), err)
+	}
+	return began, nil
+}
+
 func (s *Postgres) NewestRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string) (*RunRetro, error) {
 	return oneRunRetro(tx.QueryRow(ctx, taskRetroRead+`
 		where l.issue = $1 order by l.generation desc, l.opened_at desc, l.task limit 1`, issue),
@@ -310,6 +334,39 @@ func (s *Postgres) OpenRetroOfIssue(ctx context.Context, tx pgx.Tx, issue string
 func (s *Postgres) OpenRetrosOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]RunRetro, error) {
 	return queryRunRetros(ctx, tx, fmt.Sprintf("read the open retros of %s", issue),
 		taskRetroRead+` where l.issue = $1 and l.ended_at is null order by l.generation, l.task`, issue)
+}
+
+// FailedRetroAgent is the agent of an open retro whose claim is stored failed, as an exhausted claim is stored too.
+type FailedRetroAgent struct {
+	Issue string
+	Agent claim.Token
+	Role  claim.Role
+}
+
+// FailedRetroAgents reads the agents of the project's open retros whose claims are stored failed.
+func (s *Postgres) FailedRetroAgents(ctx context.Context, tx pgx.Tx, project string) ([]FailedRetroAgent, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `select distinct l.issue, l.agent, c.role from retro_lifecycles l join claims c on c.token = l.agent
+		where c.project = $1 and l.opened_at is not null and l.ended_at is null and c.state = $2 order by l.issue, l.agent`,
+		project, string(supervise.StateFailed))
+	if err != nil {
+		return nil, fmt.Errorf("read the failed agents of the open retros of project %s: %w", project, err)
+	}
+	defer rows.Close()
+	var agents []FailedRetroAgent
+	for rows.Next() {
+		var agent FailedRetroAgent
+		if err := rows.Scan(&agent.Issue, &agent.Agent, &agent.Role); err != nil {
+			return nil, fmt.Errorf("read the failed agents of the open retros of project %s: %w", project, err)
+		}
+		agents = append(agents, agent)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the failed agents of the open retros of project %s: %w", project, err)
+	}
+	return agents, nil
 }
 
 func (s *Postgres) OpenRetrosOfTree(ctx context.Context, tx pgx.Tx, tree string) ([]RunRetro, error) {

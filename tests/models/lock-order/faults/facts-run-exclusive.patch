@@ -1,0 +1,11 @@
+--- a/tests/models/lock-order/lock_order.qnt
++++ b/tests/models/lock-order/lock_order.qnt
+@@ -296,7 +296,7 @@
+     all {
+       txns' = together.mapBy(i => {
+         val w = WORKS.get(i)
+-        begun(w, w.scope, Set(w.project))
++        begun(w, if (w.scope == TREES) EXCLUSIVE else w.scope, Set(w.project))
+       }),
+       treeOf' = FIRST_TREES,
+     }

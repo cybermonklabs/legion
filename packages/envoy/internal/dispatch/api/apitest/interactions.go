@@ -89,7 +89,7 @@ func CreateInteractionIssue(t testing.TB, handler http.Handler, project, title, 
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	response := DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]string{
 		"project": project, "title": title, "spec": spec,
 	}, "alice")
 	if response.Code != http.StatusCreated {
@@ -143,7 +143,7 @@ func AwaitArtifactVersionOn(t *testing.T, handler http.Handler, artifactID strin
 func artifactVersionRead(t *testing.T, handler http.Handler, artifactID string, number int) (string, func() (int, bool)) {
 	what := fmt.Sprintf("artifact version %d of %s to settle (the status of its read)", number, artifactID)
 	return what, func() (int, bool) {
-		version := DispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", artifactID, number), nil, "alice")
+		version := DispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v2/artifacts/%s/versions/%d", artifactID, number), nil, "alice")
 		return version.Code, version.Code == http.StatusOK
 	}
 }
@@ -179,4 +179,22 @@ func FindMarkProjection(t *testing.T, database *store.Store, artifactID, markID 
 		t.Fatalf("mark projection = %#v, want object", value)
 	}
 	return projection, true
+}
+
+func CommentCreatedEventOf(t *testing.T, handler http.Handler, issueKey, id string) model.Event {
+	t.Helper()
+	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/events", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the events of %s: status=%d body=%s", issueKey, response.Code, response.Body.String())
+	}
+	var found []model.Event
+	for _, event := range DecodeBody[[]model.Event](t, response) {
+		if payload, _ := event.Payload.(map[string]any); event.Type == "comment.created" && payload["id"] == id {
+			found = append(found, event)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("the events of %s hold %d comment.created of %s, want one: %s", issueKey, len(found), id, response.Body.String())
+	}
+	return found[0]
 }

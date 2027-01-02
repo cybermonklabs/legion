@@ -138,11 +138,11 @@ func rowNamed(t *testing.T, name string) topology.Store {
 	return topology.Store{}
 }
 
-// The presence row holds its owner's settings: the stream a bucket named envoy_presence of
+// The presence row holds the settings of its spec: the stream a bucket named envoy_presence of
 // history 1, an age of one hour, file storage and 3 replicas has, as the table builds a bucket
 // row's stream, but with rollup headers refused, which a bucket row always allows, and no subject
 // delete marker. It is a stream-form row, so no bucket row can stand in for it.
-func TestThePresenceRowHoldsItsOwnersSpec(t *testing.T) {
+func TestThePresenceRowHoldsItsSpec(t *testing.T) {
 	t.Parallel()
 	row := rowNamed(t, "KV_envoy_presence")
 	if row.Stream == nil || row.Bucket != nil {

@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"syscall"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,19 +28,19 @@ import (
 func multiprocessNATS(t *testing.T) (*testnats.Server, string) {
 	t.Helper()
 	server, url := testnats.Start(t)
+	provisionNATS(t, url)
+	return server, url
+}
+
+func provisionNATS(t *testing.T, url string) {
+	t.Helper()
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	_, js := streamCheckBus(t, url)
-	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
-		t.Fatalf("provision private-projects bucket: %v", err)
-	}
-	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
-		t.Fatalf("provision CI evidence streams: %v", err)
-	}
+	provisionStreamsBesideNotifications(t, js)
 	durable := envoybustest.ClickHouseDurableConfig()
 	if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &durable); err != nil {
 		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
 	}
-	return server, url
 }
 
 const multiprocessSigningKey = "multiprocess-signing-key"
@@ -76,7 +76,25 @@ func newRollingPair(t *testing.T, binary string) *dispatchPair {
 func newPairOn(t *testing.T, database *store.Store) *dispatchPair {
 	t.Helper()
 	server, url := multiprocessNATS(t)
+	return pairOver(database, server, url)
+}
+
+func pairOver(database *store.Store, server *testnats.Server, url string) *dispatchPair {
 	return &dispatchPair{database: database, natsServer: server, nats: url, proxies: map[*dispatchProcess]*testnats.Proxy{}}
+}
+
+func (p *dispatchPair) startProcess(t *testing.T, env map[string]string) *dispatchProcess {
+	t.Helper()
+	return p.startProcessSettling(t, env, 0)
+}
+
+func (p *dispatchPair) startProcessSettling(t *testing.T, env map[string]string, settle time.Duration) *dispatchProcess {
+	t.Helper()
+	proxy := testnats.StartProxy(t, p.nats)
+	process := startDispatchProcessWith(t, p.databaseURL(t),
+		dispatchOptions{NATSURL: proxy.URL(), SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env, SettleDelay: settle, Binary: p.binary})
+	p.proxies[process] = proxy
+	return process
 }
 
 func (p *dispatchPair) databaseURL(t *testing.T) string {
@@ -115,37 +133,12 @@ func (p *dispatchPair) name(one *dispatchProcess) string {
 
 func stop(t *testing.T, processes ...*dispatchProcess) {
 	t.Helper()
-	signalled := make([]time.Time, len(processes))
-	for i, p := range processes {
-		signalled[i] = p.Terminate(t)
+	for _, p := range processes {
+		p.Terminate(t)
 	}
-	for i, p := range processes {
-		p.awaitStop(t, signalled[i])
+	for _, p := range processes {
+		p.WaitExit(t, "SIGTERM")
 	}
-}
-
-func (p *dispatchProcess) awaitStop(t *testing.T, signalled time.Time) {
-	t.Helper()
-	exited := false
-	defer func() {
-		if !exited {
-			p.logWhereItStands(t, signalled)
-		}
-	}()
-	p.WaitExit(t, "SIGTERM")
-	exited = true
-}
-
-func (p *dispatchProcess) logWhereItStands(t *testing.T, signalled time.Time) {
-	t.Helper()
-	waited := time.Since(signalled)
-	quitErr := p.Cmd.Process.Signal(syscall.SIGQUIT)
-	end := "still running"
-	if _, ended := testwait.Within(p.Exited, testwait.CleanupShare()); ended {
-		end = p.Cmd.ProcessState.String()
-	}
-	t.Logf("pid %d got SIGTERM at %s and had not exited after %s; SIGQUIT, sent for its goroutines (error %v), left it: %s; its whole output:\n%s",
-		p.Cmd.Process.Pid, signalled.UTC().Format(time.RFC3339Nano), waited, quitErr, end, p.Output)
 }
 
 func uniqueProjectKey(t *testing.T, prefix string) string {
@@ -232,6 +225,114 @@ func asReaderOfAsks(login string) http.Header {
 	return header
 }
 
+const (
+	outboxLogPrefix = "dispatch outbox: "
+	tookHold        = "took the publisher hold"
+	releasedHold    = "released the publisher hold"
+	lostHold        = "lost the publisher hold"
+)
+
+type healthReport struct {
+	NATS            *bool     `json:"nats"`
+	OutboxInbox     *string   `json:"outbox_inbox"`
+	MissingStreams  *[]string `json:"missing_streams"`
+	OutboxPublisher *bool     `json:"outbox_publisher"`
+}
+
+func (r healthReport) publishing() bool { return r.OutboxPublisher != nil && *r.OutboxPublisher }
+
+func (r healthReport) String() string {
+	if r.OutboxPublisher == nil {
+		return "no outbox_publisher field"
+	}
+	return fmt.Sprintf("outbox_publisher %v", *r.OutboxPublisher)
+}
+
+func (p *dispatchProcess) readHealthReport(ctx context.Context) (healthReport, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/healthz"), nil)
+	if err != nil {
+		return healthReport{}, err
+	}
+	response, err := dispatchTestClient.Do(request)
+	if err != nil {
+		return healthReport{}, err
+	}
+	defer response.Body.Close()
+	var report healthReport
+	if err := json.NewDecoder(response.Body).Decode(&report); err != nil {
+		return healthReport{}, fmt.Errorf("decode /healthz (status %d): %w", response.StatusCode, err)
+	}
+	return report, nil
+}
+
+type outboxLine struct {
+	at        time.Time
+	message   string
+	instance  string
+	reason    string
+	started   time.Time
+	stopped   time.Time
+	stoppedBy time.Time
+	text      string
+}
+
+func (p *dispatchProcess) outboxLines(t *testing.T) []outboxLine {
+	t.Helper()
+	var lines []outboxLine
+	for _, logged := range p.linesMatching(logLineStarting(outboxLogPrefix)) {
+		line := outboxLine{
+			at: lineTime(t, logged), message: strings.TrimPrefix(logged.Message, outboxLogPrefix), text: logged.Raw,
+		}
+		line.instance, _ = logged.Field("instance")
+		line.reason, _ = logged.Field("reason")
+		moment := func(key string, required bool) time.Time {
+			value, ok := logged.Field(key)
+			if !ok {
+				if required {
+					t.Fatalf("the line %q carries no %s, so the publishing period it bounds cannot be read", logged.Raw, key)
+				}
+				return time.Time{}
+			}
+			at, err := time.Parse(time.RFC3339Nano, value)
+			if err != nil {
+				t.Fatalf("read the %s of the line %q: %v", key, logged.Raw, err)
+			}
+			return at
+		}
+		ends := line.message == releasedHold || line.message == lostHold
+		line.started = moment("started", line.message == tookHold)
+		line.stopped = moment("stopped", ends)
+		line.stoppedBy = moment("stopped_by", ends)
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+type publishingPeriod struct {
+	instance                    string
+	from, to                    time.Time
+	started, stopped, stoppedBy time.Time
+	open                        bool
+}
+
+func publishingPeriods(lines []outboxLine) []publishingPeriod {
+	var periods []publishingPeriod
+	for _, line := range lines {
+		switch line.message {
+		case tookHold:
+			periods = append(periods, publishingPeriod{
+				instance: line.instance, from: line.at, started: line.started, open: true,
+			})
+		case releasedHold, lostHold:
+			if last := len(periods) - 1; last >= 0 && periods[last].open {
+				periods[last].to, periods[last].open = line.at, false
+				periods[last].stopped, periods[last].stoppedBy = line.stopped, line.stoppedBy
+			}
+		}
+	}
+	return periods
+}
+
 const unpublishedEventPredicate = `published_at is null and (payload ->> 'pending') is distinct from 'true'`
 
 func waitForEveryEventPublished(t *testing.T, database *store.Store) {
@@ -240,7 +341,7 @@ func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 	testwait.Until(t, "every event the outbox publishes to carry published_at (the unpublished events last counted)", func() (string, bool) {
 		var unpublished int
 		if err := database.Pool.QueryRow(reading, `
-			select count(*) from events
+			select count(*) from event_delivery
 			where `+unpublishedEventPredicate+`
 		`).Scan(&unpublished); err != nil {
 			return fmt.Sprintf("count unpublished events: %v", err), false

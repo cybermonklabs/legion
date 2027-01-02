@@ -49,9 +49,9 @@ func TestALandingWriteOfAFormerLeaseHolderIsRefused(t *testing.T) {
 	t.Parallel()
 	attempt := time.Date(2026, 12, 29, 4, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		write                              string
-		planned, attempted, merged, landed bool
-		call                               func(context.Context, *mergebotstore.Store, mergebot.Staging, int64, []mergebot.MergeLayer) error
+		write                                             string
+		planned, attempted, merged, landed, posted, build bool
+		call                                              func(context.Context, *mergebotstore.Store, mergebot.Staging, int64, []mergebot.MergeLayer) error
 	}{
 		{write: "IntendMerge", call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging, _ int64, _ []mergebot.MergeLayer) error {
 			_, err := s.IntendMerge(ctx, g.Repo, g.ID, g.Members[1:], "main-2")
@@ -62,6 +62,16 @@ func TestALandingWriteOfAFormerLeaseHolderIsRefused(t *testing.T) {
 		}},
 		{write: "MarkStackCall", call: func(ctx context.Context, s *mergebotstore.Store, _ mergebot.Staging, id int64, _ []mergebot.MergeLayer) error {
 			return s.MarkStackCall(ctx, id, true)
+		}},
+		{write: "SetDirectMergePending", posted: true, call: func(ctx context.Context, s *mergebotstore.Store, _ mergebot.Staging, id int64, _ []mergebot.MergeLayer) error {
+			return s.SetDirectMergePending(ctx, id, true)
+		}},
+		{write: "BindLandingTargetChecks", build: true, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging, _ int64, _ []mergebot.MergeLayer) error {
+			bound, err := s.BindLandingTargetChecks(ctx, g, 1, map[int][]mergebot.GroupTargetCheck{1: {{ID: "check-1", Target: "//pkg:core_test", Test: "//pkg:core_test"}}}, true)
+			if err == nil && !bound {
+				err = errors.New("no staging took the checks")
+			}
+			return err
 		}},
 		{write: "PlanFailure", call: func(ctx context.Context, s *mergebotstore.Store, _ mergebot.Staging, id int64, layers []mergebot.MergeLayer) error {
 			_, err := s.PlanFailure(ctx, id, layers, "stopped")
@@ -122,6 +132,17 @@ func TestALandingWriteOfAFormerLeaseHolderIsRefused(t *testing.T) {
 			if tc.merged {
 				layers[0].ObservedMerged = true
 				if err := s.RecordLayerMerges(t.Context(), id, layers); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.posted {
+				if err := s.PostedSuccess(t.Context(), id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.build {
+				if _, err := p.Exec(t.Context(), `with s as (update merge_bot_stagings set tester='build' where repo=$1 and id=$2 returning repo,id)
+					update merge_bot_staging_pushes p set ref=replace(p.ref,'automation/merge-bot/','automation/merge-bot-build/') from s where p.repo=s.repo and p.staging=s.id`, g.Repo, g.ID); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -200,6 +221,46 @@ func TestAFormerLeaseHolderStillRecordsGitHubsAnswer(t *testing.T) {
 			}
 			rows, err := s.Merges(t.Context(), g.Repo, g.ID)
 			if err != nil || len(rows) != 1 || !tc.holds(rows[0]) {
+				t.Fatalf("the journal holds %+v, %v; want the former holder's record in it", rows, err)
+			}
+		})
+	}
+}
+
+func TestAFormerLeaseHolderStillRecordsItsDirectSquash(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		answer string
+		record func(context.Context, *mergebotstore.Store, int64) error
+		holds  func(mergebot.MergeLayer) bool
+	}{
+		{"the call was never sent", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
+			return s.SetDirectMergePending(ctx, id, false)
+		}, func(l mergebot.MergeLayer) bool { return !l.DirectPending && l.DirectReply == "" }},
+		{"the squash GitHub returned", func(ctx context.Context, s *mergebotstore.Store, id int64) error {
+			return s.RecordDirectMerge(ctx, id, "squash-1")
+		}, func(l mergebot.MergeLayer) bool { return !l.DirectPending && l.DirectReply == "squash-1" }},
+	} {
+		t.Run(tc.answer, func(t *testing.T) {
+			t.Parallel()
+			s, p, g := passedStaging(t)
+			id, err := s.IntendMerge(t.Context(), g.Repo, g.ID, g.Members[:1], "main-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.PostedSuccess(t.Context(), id); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SetDirectMergePending(t.Context(), id, true); err != nil {
+				t.Fatal(err)
+			}
+			former := leaseHolder(t, p)
+			leaseHolder(t, p)
+			if err := tc.record(former, s, id); err != nil {
+				t.Fatalf("the former holder's record: %v", err)
+			}
+			rows, err := s.Merges(t.Context(), g.Repo, g.ID)
+			if err != nil || len(rows) != 1 || !tc.holds(rows[0].Layers[0]) {
 				t.Fatalf("the journal holds %+v, %v; want the former holder's record in it", rows, err)
 			}
 		})

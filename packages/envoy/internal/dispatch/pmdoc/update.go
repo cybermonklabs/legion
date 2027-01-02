@@ -21,7 +21,7 @@ func Update(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
 	if err := want.Validate(); err != nil {
 		return err
 	}
-	return writeDocument(txn, frag, want, heldInFragment(frag))
+	return writeDocument(txn, frag, want, heldInFragment(frag), nil, nil)
 }
 
 func UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *Node) error {
@@ -31,14 +31,34 @@ func UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *N
 	if err := want.Validate(); err != nil {
 		return err
 	}
-	return writeDocument(txn, frag, want, func() *Node { return held })
+	return writeDocument(txn, frag, want, func() *Node { return held }, nil, nil)
 }
 
 func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDocument, held *Node) error {
 	if err := updateShape(txn, frag, want.doc); err != nil {
 		return err
 	}
-	return writeDocument(txn, frag, want.doc, func() *Node { return held })
+	return writeDocument(txn, frag, want.doc, func() *Node { return held }, nil, nil)
+}
+
+// UpdateEditedDocument writes what UpdateDocument writes, for an edit that made want of before, and
+// does not compare the top-level blocks and the table rows that the edit left alone. before is what
+// ReadUnshared read from frag, and neither may have changed since. runs is what
+// RenderedDocument.RunsTo answered for this edit: of other runs only a wrong number of blocks is
+// noticed. Then, and where before was made another way, the whole document is compared.
+//
+// It answers what ReadUnshared reads from frag after the write. Each node that the write left alone
+// is the node of before itself, so nothing may change either document. The answer is empty where
+// before was made another way or under another schema, and where the written document breaks a rule.
+func UpdateEditedDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, before ValidDocument, runs []BlockRun, want ValidDocument, held *Node) (ValidDocument, error) {
+	if err := updateShape(txn, frag, want.doc); err != nil {
+		return ValidDocument{}, err
+	}
+	edited := &editedElements{}
+	if err := writeDocument(txn, frag, want.doc, func() *Node { return held }, unchangedElements(frag, before, runs, want.doc), edited); err != nil {
+		return ValidDocument{}, err
+	}
+	return edited.read(txn, frag, before), nil
 }
 
 func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
@@ -51,12 +71,80 @@ func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) err
 	return nil
 }
 
-func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, held func() *Node) error {
+func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, held func() *Node, unchanged map[*Node]*crdt.YXmlElement, edited *editedElements) error {
 	if err := refuseUncreatable(want.Children, held); err != nil {
 		return err
 	}
-	var buffers writeBuffers
+	buffers := writeBuffers{unchanged: unchanged, edited: edited}
 	return updateChildren(txn, frag, want.Children, &buffers)
+}
+
+func unchangedElements(frag *crdt.YXmlFragment, before ValidDocument, runs []BlockRun, want *Node) map[*Node]*crdt.YXmlElement {
+	if before.inexact == nil {
+		return nil
+	}
+	old, next := before.doc.Children, want.Children
+	if blocks, ok := newBlocks(runs, len(old)); !ok || blocks != len(next) {
+		return nil
+	}
+	elements, ok := elementsOf(frag, old)
+	if !ok {
+		return nil
+	}
+	unchanged := make(map[*Node]*crdt.YXmlElement, len(next))
+	was, now := 0, 0
+	for _, run := range runs {
+		for range run.Blocks {
+			switch run.Edit {
+			case BlockKept:
+				if !before.inexact.nodes[old[was]] {
+					unchanged[next[now]] = elements[was]
+				}
+			case BlockChanged:
+				addUnchangedRows(unchanged, elements[was], old[was], next[now], before.inexact.nodes)
+			}
+			if run.Edit != BlockInserted {
+				was++
+			}
+			if run.Edit != BlockDeleted {
+				now++
+			}
+		}
+	}
+	return unchanged
+}
+
+func addUnchangedRows(unchanged map[*Node]*crdt.YXmlElement, table *crdt.YXmlElement, before, after *Node, inexact map[*Node]bool) {
+	was, now, ok := unchangedRows(before, after)
+	if !ok {
+		return
+	}
+	rows, ok := elementsOf(&table.YXmlFragment, before.Children)
+	if !ok {
+		return
+	}
+	for old, next := range rowPairs(was, now) {
+		if !inexact[before.Children[old]] {
+			unchanged[after.Children[next]] = rows[old]
+		}
+	}
+}
+
+func elementsOf(frag *crdt.YXmlFragment, nodes []*Node) ([]*crdt.YXmlElement, bool) {
+	children := frag.Children()
+	countUpdateWork(len(children))
+	if len(children) != len(nodes) {
+		return nil, false
+	}
+	elements := make([]*crdt.YXmlElement, len(nodes))
+	for index, child := range children {
+		element, ok := child.(*crdt.YXmlElement)
+		if !ok || element.NodeName != nodes[index].Type {
+			return nil, false
+		}
+		elements[index] = element
+	}
+	return elements, true
 }
 
 func heldInFragment(frag *crdt.YXmlFragment) func() *Node {
@@ -67,7 +155,9 @@ func heldInFragment(frag *crdt.YXmlFragment) func() *Node {
 }
 
 type writeBuffers struct {
-	attrs []attrEntry
+	attrs     []attrEntry
+	unchanged map[*Node]*crdt.YXmlElement
+	edited    *editedElements
 }
 
 func (b *writeBuffers) attributes(node *Node) []attrEntry {
@@ -108,31 +198,38 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 	var childBuffer [8]normalizedChild
 	pchildren := appendPNodeContent(childBuffer[:0], want)
 	ychildren := frag.Children()
-	updateWork.Add(uint64(len(ychildren)))
-	left, right := 0, 0
-	limit := len(ychildren)
-	if len(pchildren) < limit {
-		limit = len(pchildren)
-	}
+	buffers.edited.hold(frag, ychildren)
+	countUpdateWork(len(ychildren))
+	y, p, yEnd, pEnd := unequalMiddle(ychildren, pchildren, buffers.unchanged)
+	blank := firstHeld(ychildren, 0, len(ychildren)) == len(ychildren)
+	inserted := 0 // the texts that frag holds in front of ychildren[y] and ychildren does not
+	leftFactor, comparedLeft := 0, -1
+	rightFactor, comparedRight := 0, -1
 
-	for left < limit && equalYChildPChild(ychildren[left], pchildren[left]) {
-		left++
-	}
-	for right+left < limit && equalYChildPChild(ychildren[len(ychildren)-right-1], pchildren[len(pchildren)-right-1]) {
-		right++
-	}
+	for y < yEnd && p < pEnd {
+		leftY := ychildren[y]
+		leftP := pchildren[p]
+		rightY := ychildren[yEnd-1]
+		rightP := pchildren[pEnd-1]
 
-	for len(ychildren)-left-right > 0 && len(pchildren)-left-right > 0 {
-		leftY := ychildren[left]
-		leftP := pchildren[left]
-		rightY := ychildren[len(ychildren)-right-1]
-		rightP := pchildren[len(pchildren)-right-1]
-
+		if isEmptyText(leftY) && !(blank && leftP.isText()) {
+			held := firstHeld(ychildren, y, yEnd)
+			if leftP.isText() && (held == yEnd || !isText(ychildren[held])) {
+				if err := insertPChildren(txn, frag, y+inserted, pchildren[p:p+1], buffers); err != nil {
+					return err
+				}
+				inserted++
+				p++
+			}
+			y = held
+			continue
+		}
 		if ytext, ok := leftY.(*crdt.YXmlText); ok && leftP.isText() {
 			if err := updateYText(txn, ytext, leftP.text); err != nil {
 				return err
 			}
-			left++
+			y++
+			p++
 			continue
 		}
 
@@ -142,13 +239,17 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 		rightMatches = rightMatches && sameKind(rightY, rightP)
 
 		if leftMatches && rightMatches {
-			leftFactor := computeChildEqualityFactor(leftElement, leftP.element)
-			rightFactor := computeChildEqualityFactor(rightElement, rightP.element)
-			if leftFactor < rightFactor {
-				leftMatches = false
-			} else {
-				rightMatches = false
+			if comparedLeft != y {
+				leftFactor, comparedLeft = computeChildEqualityFactor(leftElement, leftP.element, buffers.unchanged), y
 			}
+			leftWins := buffers.unchanged[leftP.element] == leftElement && len(rightP.element.Children) <= leftFactor
+			if !leftWins {
+				if comparedRight != yEnd {
+					rightFactor, comparedRight = computeChildEqualityFactor(rightElement, rightP.element, buffers.unchanged), yEnd
+				}
+				leftWins = rightFactor <= leftFactor
+			}
+			leftMatches, rightMatches = leftWins, !leftWins
 		}
 
 		switch {
@@ -156,40 +257,118 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 			if err := updateElement(txn, leftElement, leftP.element, buffers); err != nil {
 				return err
 			}
-			left++
+			y++
+			p++
 		case rightMatches:
 			if err := updateElement(txn, rightElement, rightP.element, buffers); err != nil {
 				return err
 			}
-			right++
+			yEnd--
+			pEnd--
 		default:
 			run := 1
-			for left+run < len(ychildren)-right && left+run < len(pchildren)-right && !sameKind(ychildren[left+run], pchildren[left+run]) {
+			for y+run < yEnd && p+run < pEnd && !sameKind(ychildren[y+run], pchildren[p+run]) && !isEmptyText(ychildren[y+run]) {
 				run++
 			}
-			frag.Delete(txn, left, run)
-			updateWork.Add(uint64(run))
-			if err := insertPChildren(txn, frag, left, pchildren[left:left+run], buffers); err != nil {
+			frag.Delete(txn, y+inserted, run)
+			countUpdateWork(run)
+			if err := insertPChildren(txn, frag, y+inserted, pchildren[p:p+run], buffers); err != nil {
 				return err
 			}
-			left += run
+			y += run
+			p += run
 		}
 	}
 
-	deleteCount := len(ychildren) - left - right
-	if len(ychildren) == 1 && len(pchildren) == 0 {
-		if text, ok := ychildren[0].(*crdt.YXmlText); ok {
+	if len(pchildren) == 0 {
+		if text := onlyText(ychildren); text != nil {
 			length := text.Len()
-			updateWork.Add(uint64(length))
+			countUpdateWork(length)
 			text.Delete(txn, 0, length)
 			return nil
 		}
 	}
-	if deleteCount > 0 {
-		frag.Delete(txn, left, deleteCount)
-		updateWork.Add(uint64(deleteCount))
+	deleteUnwanted(txn, frag, ychildren, y, yEnd, inserted)
+	return insertPChildren(txn, frag, y+inserted, pchildren[p:pEnd], buffers)
+}
+
+// deleteUnwanted deletes ychildren[y:yEnd], which frag holds inserted places further on, and keeps
+// the empty texts among them but those that the deletion joins to words behind it (isEmptyText).
+func deleteUnwanted(txn *crdt.Transaction, frag *crdt.YXmlFragment, ychildren []crdt.XMLNode, y, yEnd, inserted int) {
+	deleteBetween := func(from, to int) {
+		frag.Delete(txn, from+inserted, to-from)
+		countUpdateWork(to - from)
 	}
-	return insertPChildren(txn, frag, left, pchildren[left:len(pchildren)-right], buffers)
+	wordsBehind := yEnd < len(ychildren) && isText(ychildren[yEnd])
+	joined, end := false, yEnd
+	for at := yEnd - 1; at >= y; at-- {
+		switch {
+		case !isEmptyText(ychildren[at]):
+			joined = wordsBehind && !isText(ychildren[at])
+		case !joined:
+			deleteBetween(at+1, end)
+			end = at
+		}
+	}
+	deleteBetween(y, end)
+}
+
+// isEmptyText reports whether child is a text that holds nothing. A document's tree holds no node
+// for one, so the writer counts it nowhere, and keeps it, since a page can be typing into it: it is
+// the text of an empty place. Where a write joins it to words that follow, those are the text of the
+// place and the empty one goes, or two pages that type there at once store the words twice. The
+// writer puts words into it only where the line holds nothing else, and otherwise in front of it: a
+// page can delete it from beside other parts of the line, and the words that it holds with it.
+func isEmptyText(child any) bool {
+	text, ok := child.(*crdt.YXmlText)
+	return ok && text.Len() == 0
+}
+
+func isText(child any) bool {
+	_, ok := child.(*crdt.YXmlText)
+	return ok
+}
+
+// onlyText is the text that alone of children is not an empty text, or nil.
+func onlyText(children []crdt.XMLNode) *crdt.YXmlText {
+	only := firstHeld(children, 0, len(children))
+	if only == len(children) || firstHeld(children, only+1, len(children)) < len(children) {
+		return nil
+	}
+	text, _ := children[only].(*crdt.YXmlText)
+	return text
+}
+
+// firstHeld is the index of the first child of children[from:to] that is not an empty text, or to.
+func firstHeld(children []crdt.XMLNode, from, to int) int {
+	for from < to && isEmptyText(children[from]) {
+		from++
+	}
+	return from
+}
+
+// unequalMiddle is what is left of both lists, ychildren[y:yEnd] and pchildren[p:pEnd], without the
+// children that are equal from their start and from their end.
+func unequalMiddle(ychildren []crdt.XMLNode, pchildren []normalizedChild, unchanged map[*Node]*crdt.YXmlElement) (y, p, yEnd, pEnd int) {
+	yEnd, pEnd = len(ychildren), len(pchildren)
+	for p < pEnd {
+		next := firstHeld(ychildren, y, yEnd)
+		if next == yEnd || !equalYChildPChild(ychildren[next], pchildren[p], unchanged) {
+			break
+		}
+		y, p = next+1, p+1
+	}
+	for p < pEnd {
+		last := yEnd - 1
+		for last >= y && isEmptyText(ychildren[last]) {
+			last--
+		}
+		if last < y || !equalYChildPChild(ychildren[last], pchildren[pEnd-1], unchanged) {
+			break
+		}
+		yEnd, pEnd = last, pEnd-1
+	}
+	return y, p, yEnd, pEnd
 }
 
 func sameKind(ychild any, pchild normalizedChild) bool {
@@ -222,6 +401,9 @@ func updateElement(txn *crdt.Transaction, element *crdt.YXmlElement, want *Node,
 	for _, key := range slices.Sorted(maps.Keys(current)) {
 		element.DeleteAttribute(txn, key)
 	}
+	if buffers.unchanged[want] == element {
+		return nil
+	}
 	return updateChildren(txn, &element.YXmlFragment, want.Children, buffers)
 }
 
@@ -252,7 +434,7 @@ func insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, 
 	if !single {
 		nodes = slices.Grow(slices.Clip(nodes), len(children))
 	}
-	updateWork.Add(uint64(len(children)))
+	countUpdateWork(len(children))
 	for _, child := range children {
 		if child.isText() {
 			text, err := createTypeFromTextNodes(txn, child.text)
@@ -304,6 +486,7 @@ func createTypeFromElementNode(txn *crdt.Transaction, node *Node, buffers *write
 		return nil, fmt.Errorf("%w: text is not an element", ErrSchema)
 	}
 	element := crdt.NewYXmlElement(node.Type)
+	buffers.edited.create(element)
 	for _, attr := range buffers.attributes(node) {
 		if attr.value != nil && attr.name != "ychange" {
 			element.SetAttributeValue(txn, attr.name, yjsAttributeValue(attr))
@@ -316,31 +499,35 @@ func createTypeFromElementNode(txn *crdt.Transaction, node *Node, buffers *write
 	return element, nil
 }
 
-func equalYChildPChild(ychild any, pchild normalizedChild) bool {
+func equalYChildPChild(ychild any, pchild normalizedChild, unchanged map[*Node]*crdt.YXmlElement) bool {
 	switch y := ychild.(type) {
 	case *crdt.YXmlText:
 		return pchild.isText() && equalYTextPText(y, pchild.text)
 	case *crdt.YXmlElement:
-		return !pchild.isText() && equalYElementPNode(y, pchild.element)
+		return !pchild.isText() && equalYElementPNode(y, pchild.element, unchanged)
 	default:
 		return false
 	}
 }
 
-func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
+func equalYElementPNode(element *crdt.YXmlElement, node *Node, unchanged map[*Node]*crdt.YXmlElement) bool {
+	if unchanged[node] == element {
+		return true
+	}
 	if element.NodeName != node.Type || !equalYElementAttrs(element.GetAttributeValues(), node) {
 		return false
 	}
 	ychildren := element.Children()
-	updateWork.Add(uint64(len(ychildren)))
+	countUpdateWork(len(ychildren))
 	child := 0
 	for index := 0; index < len(node.Children); child++ {
+		child = firstHeld(ychildren, child, len(ychildren))
 		if child >= len(ychildren) {
 			return false
 		}
 		if node.Children[index].Type != "text" {
 			inner, ok := ychildren[child].(*crdt.YXmlElement)
-			if !ok || !equalYElementPNode(inner, node.Children[index]) {
+			if !ok || !equalYElementPNode(inner, node.Children[index], unchanged) {
 				return false
 			}
 			index++
@@ -356,7 +543,7 @@ func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
 		}
 		index = run
 	}
-	return child == len(ychildren)
+	return firstHeld(ychildren, child, len(ychildren)) == len(ychildren)
 }
 
 func equalYElementAttrs(raw map[string]any, node *Node) bool {
@@ -503,37 +690,21 @@ func equalYMarkAttrs(raw map[string]any, mark Mark) bool {
 	return sameAttrMap(carriedAttrs(raw), mark.Attrs.carried, nil, sameCarriedValue)
 }
 
-func computeChildEqualityFactor(element *crdt.YXmlElement, node *Node) int {
-	children := element.Children()
-	updateWork.Add(uint64(len(children)))
+func computeChildEqualityFactor(element *crdt.YXmlElement, node *Node, unchanged map[*Node]*crdt.YXmlElement) int {
 	var childBuffer [8]normalizedChild
 	normalized := appendPNodeContent(childBuffer[:0], node.Children)
-	limit := len(children)
-	if len(normalized) < limit {
-		limit = len(normalized)
+	if unchanged[node] == element {
+		return len(normalized)
 	}
-	left, right := 0, 0
-	for left < limit && equalYChildPChild(children[left], normalized[left]) {
-		left++
-	}
-	for left+right < limit && equalYChildPChild(children[len(children)-right-1], normalized[len(normalized)-right-1]) {
-		right++
-	}
-	return left + right
+	children := element.Children()
+	countUpdateWork(len(children))
+	_, left, _, end := unequalMiddle(children, normalized, unchanged)
+	return left + len(normalized) - end
 }
 
 func updateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node) error {
-	operations, err := yTextDeltaInTransaction(ytext)
-	if err != nil {
+	if _, err := yTextDeltaInTransaction(ytext); err != nil {
 		return err
-	}
-	var current strings.Builder
-	for _, operation := range operations {
-		value, ok := operation.Insert.(string)
-		if !ok {
-			return fmt.Errorf("%w: unsupported Yjs text embed %T", ErrSchema, operation.Insert)
-		}
-		current.WriteString(value)
 	}
 
 	size := 0
@@ -548,10 +719,10 @@ func updateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node) erro
 	for _, node := range want {
 		desired.WriteString(node.Text)
 	}
-	index, remove, insert := simpleDiff(current.String(), desired.String())
+	index, remove, insert := simpleDiff(TextInTransaction(ytext), desired.String())
 	if remove > 0 || insert != "" {
 		ytext.ApplyDelta(txn, replacement(ytext, want, index, remove, insert))
-		updateWork.Add(uint64(remove + len(insert)))
+		countUpdateWork(remove + len(insert))
 	}
 
 	actual, err := yTextDeltaInTransaction(ytext)

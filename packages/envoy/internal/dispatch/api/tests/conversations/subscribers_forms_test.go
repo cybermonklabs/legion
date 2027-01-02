@@ -10,6 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
@@ -31,11 +33,11 @@ func TestASubscriberFollowingTheNewIssueFormIsListedAndRemovable(t *testing.T) {
 	s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(envoyURL)}})
 
 	response := httptest.NewRecorder()
-	rows, ok := api.ServerSubscribersOfForTest(s, response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), api.IssueSubjectsForTest("", "TEST-1")...)
+	rows, ok := api.ServerSubscribersOfForTest(s, response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issues.IssueSubjectsForTest("", "TEST-1")...)
 	if !ok {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
-	got := make(map[string]core.SubscriberForTest, len(rows))
+	got := make(map[string]conversationkit.SubscriberForTest, len(rows))
 	for _, row := range rows {
 		got[row.SessionID] = row
 	}

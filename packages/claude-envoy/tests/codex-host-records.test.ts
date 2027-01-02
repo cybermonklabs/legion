@@ -10,6 +10,7 @@ import {
   rmSync,
   symlinkSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs"
 import * as fs from "node:fs/promises"
@@ -38,6 +39,7 @@ import {
 import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
 import { ancestorRollout } from "../src/codex/codex-rollouts"
 import { type CodexSourceReads, codexSourceReads } from "../src/codex/codex-source-reads"
+import { hasCodexHostRecords } from "../src/codex/codex-thread-id"
 import { findTranscripts } from "../src/codex/codex-transcript"
 import { hostFileSteps, withHostFileLock } from "../src/host-file-records"
 import { blockedPaths } from "./blocked-paths"
@@ -130,7 +132,7 @@ test("a row names the exact rollout and bytes that hold it, also behind a go-bac
   expect(found(await records.confirmRow(binding, row)).row).toEqual(row)
 })
 
-test("a found row that then changed is absent, and one whose rollout is gone is unavailable", async () => {
+test("a found row that then changed is absent, and so is one whose rollout is gone", async () => {
   const { home, open } = homes()
   const records = open(THREAD)
   const binding = { sessionId: THREAD, journalId: THREAD }
@@ -149,8 +151,49 @@ test("a found row that then changed is absent, and one whose rollout is gone is 
 
   const kept = found(await records.findRow(binding, second.identity))
   unlinkSync(rollout.path)
-  expect((await records.confirmRow(binding, kept)).kind).toBe("unavailable")
+  expect(await records.confirmRow(binding, kept)).toEqual({ kind: "absent" })
 })
+
+function shut(path: string, mode: number): () => void {
+  chmodSync(path, 0)
+  return () => chmodSync(path, mode)
+}
+
+const UNREAD: Readonly<Record<string, (path: string) => () => void>> = {
+  "cannot be opened": (path) => shut(path, 0o600),
+  "is in a folder that cannot be listed": (path) => shut(dirname(path), 0o700),
+  "cannot be looked up at its path": () => {
+    const looks = spyOn(fs, "stat").mockImplementation(async () => {
+      throw new Error("EIO: i/o error, stat")
+    })
+    return () => looks.mockRestore()
+  },
+}
+
+test.each(Object.keys(UNREAD))(
+  "a found row is unavailable, not absent, while its rollout %s, and is confirmed after that",
+  async (outage) => {
+    const { home, open } = homes()
+    const records = open(THREAD)
+    const binding = { sessionId: THREAD, journalId: THREAD }
+    const identity = mail(THREAD, "the build is green")
+    const card = found(await records.prepareCard(identity, cardOf("the build is green")))
+    const rollout = writeRollout(home, { thread: THREAD, made: 1 })
+    rollout.append(...inputRows(card))
+    const row = found(await records.findRow(binding, identity))
+    const mend = UNREAD[outage]?.(rollout.path)
+    if (mend === undefined) throw new Error(`no outage named ${outage}`)
+    try {
+      expect(await records.confirmRow(binding, row)).toEqual({
+        kind: "unavailable",
+        reason: expect.stringMatching(/^(EACCES|EIO): /),
+      })
+    } finally {
+      mend()
+    }
+    expect(found(await records.confirmRow(binding, row)).row).toEqual(row)
+  },
+)
 
 test("a fork imports the marked card its source was shown, though the mark was made with another secret", async () => {
   const { home, open } = homes()
@@ -637,6 +680,31 @@ test.each(["the source is deleted", "the first row of the source is damaged"] as
   },
 )
 
+test("a first row that is put right in place, at its old length, counts at the next look", async () => {
+  const { home, open } = homes()
+  const binding = { sessionId: FORK, journalId: FORK }
+  const identity = mail(FORK, "the build is green")
+  const records = open(FORK)
+  const card = found(await records.prepareCard(identity, cardOf("the build is green")))
+  const root = writeRollout(home, { thread: OTHER, made: 1 })
+  root.append(...inputRows(card))
+  const source = writeRollout(home, {
+    thread: THREAD,
+    made: 2,
+    base: root.here(),
+    forkedFrom: OTHER,
+  })
+  source.append(...typedRows("a long story ".repeat(1_000)))
+  writeRollout(home, { thread: FORK, made: 3, base: source.here(), forkedFrom: THREAD })
+  const whole = readFileSync(source.path, "utf8")
+  writeFileSync(source.path, whole.replace(OTHER, `!${OTHER.slice(1)}`))
+  expect((await records.findRow(binding, identity)).kind).toBe("absent")
+
+  writeFileSync(source.path, whole)
+  utimesSync(source.path, new Date(), new Date(Date.now() + 5_000))
+  expect((await records.findRow(binding, identity)).kind).toBe("found")
+})
+
 test("while the session's record cannot be read, no answer comes from its rollouts alone", async () => {
   const { home, state, open } = homes()
   const records = open(THREAD)
@@ -851,7 +919,7 @@ const BAD_ROWS: Readonly<
     },
   },
   "is in a rollout that is deleted after the listing": {
-    reason: /^the Codex rollout .* is gone, so its rows cannot be confirmed$/,
+    reason: /^Legacy conversation row changed before confirmation$/,
     change: (row, [, second]) => {
       rmSync(second.path)
       return row
@@ -1193,6 +1261,14 @@ const OLDER_DAMAGE: Readonly<
     },
     "unavailable",
   ],
+  "names a history that nothing can go on from": [
+    (path) => {
+      const mode = '"history_mode":"paginated"'
+      const damaged = '"history_base":{}'.padEnd(mode.length)
+      writeFileSync(path, readFileSync(path, "utf8").replace(mode, damaged))
+    },
+    "absent",
+  ],
 }
 
 test.each(Object.keys(OLDER_DAMAGE))(
@@ -1222,6 +1298,27 @@ test.each(Object.keys(OLDER_DAMAGE))(
     expect((await next.findRow(POD, newer)).kind).toBe(answer)
   },
 )
+
+test("a pod's session holds its mail where an older thread has lost a recorded row, though the history of its running thread is broken", async () => {
+  const site = homes()
+  const identity = mail(POD_SESSION, "the build is green")
+  const first = await openPod(site, THREAD)
+  const card = found(await first.prepareCard(identity, cardOf("the build is green")))
+  const older = writeRollout(site.home, { thread: THREAD, made: 1 })
+  older.append(...inputRows(card))
+  await recordShown(first, identity)
+  const source = writeRollout(site.home, { thread: FORK, made: 2 })
+  source.append(...inputRows("asked before the fork"))
+  writeRollout(site.home, { thread: OTHER, made: 3, base: source.here(), forkedFrom: FORK })
+  writeFileSync(source.path, readFileSync(source.path, "utf8").replace("{", "x"))
+  const next = await openPod(site, OTHER)
+  const newer = { ...mail(POD_SESSION, "the tests are green"), eventId: "evt-newer" }
+  expect((await next.findRow(POD, newer)).kind).toBe("absent")
+
+  const whole = readFileSync(older.path, "utf8")
+  writeFileSync(older.path, whole.slice(0, whole.indexOf("\n") + 1))
+  expect((await next.findRow(POD, newer)).kind).toBe("unavailable")
+})
 
 test("a pod's session holds its mail after a restart where the recorded rollout of its running thread is deleted", async () => {
   const site = homes()
@@ -1297,6 +1394,20 @@ test.each([
 test("a session id that Dispatch allows names a record file", () => {
   expect(codexHostRecordsFile("/state", "pod_1.a")).toBe("/state/codex-host-records/pod_1.a.jsonl")
   expect(() => codexHostRecordsFile("/state", "../pod")).toThrow("valid session id")
+})
+
+test("a session has host records where its records file or a marked lock exists, and none where the file is gone and its lock is missing or empty", () => {
+  const state = scratch()
+  const file = codexHostRecordsFile(state, THREAD)
+  mkdirSync(dirname(file))
+  expect(hasCodexHostRecords(state, THREAD)).toBe(false)
+  writeFileSync(`${file}.lock`, "")
+  expect(hasCodexHostRecords(state, THREAD)).toBe(false)
+  writeFileSync(file, "\n")
+  expect(hasCodexHostRecords(state, THREAD)).toBe(true)
+  rmSync(file)
+  writeFileSync(`${file}.lock`, "initialized\n")
+  expect(hasCodexHostRecords(state, THREAD)).toBe(true)
 })
 
 const SOURCE_DAMAGE: Readonly<

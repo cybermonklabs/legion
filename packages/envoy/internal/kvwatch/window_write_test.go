@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -34,7 +35,8 @@ const (
 // The other two keys are the control that the read still removes what the bucket does not hold: a
 // key deleted from the bucket in the same window, which the copy was never told of, and a row
 // whose records the bucket no longer holds at all. A read that kept every row it did not see would
-// fail both.
+// fail both. In a recreated bucket's read the deleted key's write is sent before its delete, so that
+// the read skips no revision: one that skips a revision is read again.
 func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 	t.Parallel()
 	for _, path := range []struct {
@@ -113,7 +115,7 @@ func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 			held := newHeldCreate(t)
 			cache := newWindowCache(path.read)
 			timers := &pending{}
-			options := append([]kvwatch.Option{kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithStreamProbeInterval(0)}, path.options...)
+			options := append([]kvwatch.Option{kvwatch.WithAfterFunc(timers.afterFunc()), kvwatchtest.WithoutStreamProbe()}, path.options...)
 			w := kvwatch.New("test cache", path.handle(t, kv, held), cache, options...)
 			t.Cleanup(w.Stop)
 			t.Cleanup(cache.letGo)
@@ -140,6 +142,13 @@ func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 				if outcome := cache.writeThrough(t, w, key); outcome != kvwatch.Applied {
 					t.Fatalf("the write of %s into the copy came to outcome %d, want Applied (%d)", key, outcome, kvwatch.Applied)
 				}
+			}
+			state, err := kv.ReadStreamState(testwait.Context(t))
+			if err != nil {
+				t.Fatalf("read the bucket's stream state: %v", err)
+			}
+			if err := awaitSent(testwait.Context(t), kv.Streams(), nil, state.LastSeq); err != nil {
+				t.Fatal(err)
 			}
 			if err := kv.Delete(deletedFromTheBucket); err != nil {
 				t.Fatalf("delete %s from the bucket: %v", deletedFromTheBucket, err)
@@ -181,7 +190,7 @@ func TestARecreatedReadKeepsAWriteThroughAHandleCapturedBeforeIt(t *testing.T) {
 	conn, kv := bucket(t, uri)
 	cache := newWindowCache(2)
 	timers := &pending{}
-	w := kvwatch.New("test cache", kv, cache, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithStreamProbeInterval(0))
+	w := kvwatch.New("test cache", kv, cache, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	t.Cleanup(cache.letGo)
 	w.Start()
@@ -227,7 +236,7 @@ func TestARecreatedReadRestoresARowADelayedDeleteOfTheOldBucketRemoved(t *testin
 	}
 	cache := newWindowCache(2)
 	timers := &pending{}
-	w := kvwatch.New("test cache", kv, cache, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithStreamProbeInterval(0))
+	w := kvwatch.New("test cache", kv, cache, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	t.Cleanup(cache.letGo)
 	w.Start()
@@ -275,7 +284,7 @@ func TestAReadAfterAStaleWatchWasDiscardedKeepsItsWindowWrite(t *testing.T) {
 	conn, kv := bucket(t, uri)
 	cache := newWindowCache(3)
 	timers := &pending{}
-	w := kvwatch.New("test cache", kv, cache, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithStreamProbeInterval(0))
+	w := kvwatch.New("test cache", kv, cache, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	t.Cleanup(cache.letGo)
 	w.Start()
@@ -336,7 +345,7 @@ func TestTwoRecreationsInARowKeepTheLaterBucketsWindowWrite(t *testing.T) {
 	conn, kv := bucket(t, uri)
 	cache := newWindowCache(3)
 	timers := &pending{}
-	w := kvwatch.New("test cache", kv, cache, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithStreamProbeInterval(0))
+	w := kvwatch.New("test cache", kv, cache, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	t.Cleanup(cache.letGo)
 	w.Start()
@@ -440,7 +449,7 @@ func TestAReReadKeepsARowAnotherWriterRewroteInItsWindow(t *testing.T) {
 			held := newHeldCreate(t)
 			cache := newWindowCache(2)
 			timers := &pending{}
-			options := append([]kvwatch.Option{kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithStreamProbeInterval(0)}, path.options...)
+			options := append([]kvwatch.Option{kvwatch.WithAfterFunc(timers.afterFunc()), kvwatchtest.WithoutStreamProbe()}, path.options...)
 			w := kvwatch.New("test cache", path.handle(kv, gen1, held), cache, options...)
 			t.Cleanup(w.Stop)
 			t.Cleanup(cache.letGo)

@@ -58,16 +58,17 @@ func (CloseWaitView) PrepareJSONSchema(schema *jsonschema.Schema) error {
 
 func (closeWaitInFlight) PrepareJSONSchema(schema *jsonschema.Schema) error {
 	stateWireNonNull(schema, "inFlight")
+	schema.Properties["inFlight"].TypeObject.WithMinItems(1)
 	return nil
 }
 
 func (TaskCountsView) PrepareJSONSchema(schema *jsonschema.Schema) error {
-	stateWireStandIn(schema, "rounds", jsonschema.Integer, roundsStandIn)
+	stateWireStandIn(schema, "rounds", roundsStandIn)
 	return nil
 }
 
 func (PhaseView) PrepareJSONSchema(schema *jsonschema.Schema) error {
-	stateWireStandIn(schema, "rounds", jsonschema.Integer, roundsStandIn)
+	stateWireStandIn(schema, "rounds", roundsStandIn)
 	return nil
 }
 
@@ -79,8 +80,8 @@ func (WaitingLineView) PrepareJSONSchema(schema *jsonschema.Schema) error {
 }
 
 func (Settings) PrepareJSONSchema(schema *jsonschema.Schema) error {
-	stateWireStandIn(schema, "review_round_cap", jsonschema.Integer, reviewRoundCapStandIn)
-	stateWireStandIn(schema, "blocker_merge_ends_wait", jsonschema.Boolean, blockerMergeEndsWaitStandIn)
+	stateWireStandIn(schema, "review_round_cap", reviewRoundCapStandIn)
+	stateWireStandIn(schema, "blocker_merge_ends_wait", blockerMergeEndsWaitStandIn)
 	return nil
 }
 
@@ -116,10 +117,8 @@ func stateWireFirstForm(schema *jsonschema.Schema) {
 	schema.AdditionalProperties = nil
 }
 
-func stateWireStandIn(schema *jsonschema.Schema, name string, kind jsonschema.SimpleType, value any) {
-	standIn := jsonschema.Schema{}
-	standIn.AddType(kind)
-	standIn.WithConst(value)
+func stateWireStandIn(schema *jsonschema.Schema, name string, value any) {
+	standIn := (&jsonschema.Schema{}).WithConst(value)
 	if schema.Properties == nil {
 		schema.Properties = map[string]jsonschema.SchemaOrBool{}
 	}

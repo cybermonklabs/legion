@@ -56,7 +56,7 @@ func startRulesListenerOnEvent(t *testing.T, natsURL, binary, machineID, stream 
 	if binary == "" {
 		binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: "../listener"})
 	}
-	ci, err := envoybustest.Connect([]string{natsURL}, envoybustest.WithName("results-rules-ci-barrier-"+machineID))
+	ci, err := envoybustest.Connect([]string{natsURL}, envoybustest.WithName("results-rules-ci-barrier-"+machineID), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the CI barrier's client: %v", err)
 	}
@@ -187,7 +187,7 @@ func rulesPullRequestsEvent(repo, head string, number int) (branch string, pullR
 
 func rulesRepositoryEvent(repo string) map[string]any {
 	owner, name, _ := strings.Cut(repo, "/")
-	return map[string]any{"id": rulesInstallationsEvent[repo], "name": name, "full_name": repo, "owner": map[string]any{"login": owner}}
+	return map[string]any{"id": rulesRepositoryIDsEvent[repo], "name": name, "full_name": repo, "owner": map[string]any{"login": owner}}
 }
 
 func rulesWorkflowRunWebhookEvent(repo, head string, pullRequest int, action string, run rulesWorkflowRunEvent) map[string]any {

@@ -1,41 +1,16 @@
-import { usePopupLayer } from "@legion/design/ui";
-import {
-  type CSSProperties,
-  type ReactNode,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
-import { createPortal } from "react-dom";
-
+import { EarlyPopoverPopup } from "@legion/design/ui";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ErrorBoundary } from "../features/shell/ErrorBoundary";
-import { PANEL_ATTRIBUTE, WAITING_PANEL_ATTRIBUTE } from "../features/shell/keymap";
-import { inputMethodKey } from "../hooks/inputMethodKey";
-import { card } from "../theme/shell-classes";
+import { LOADING_HOLD_MS } from "../lib/loading-hold";
 import type { PanelPopoverProps } from "./PanelPopoverBody";
-import { usePanelNesting } from "./panel-nesting";
+import { WAITING_PANEL_ATTRIBUTE } from "./panel-attribute";
 import { loadPanelParts } from "./panel-parts-store";
+import { useWaitingPanel, type WaitingPlace } from "./useWaitingPanel";
 
-const WIDTH = 288;
-const EDGE = 8;
-const GAP = 4;
-const WORDS_AFTER_MS = 300;
-
-const PANEL_MARK = { [PANEL_ATTRIBUTE]: "" };
 const WAITING_MARK = { [WAITING_PANEL_ATTRIBUTE]: "" };
 
 interface Failure {
   readonly error: unknown;
-}
-
-function beside(anchor: HTMLElement, align: PanelPopoverProps["align"]): CSSProperties {
-  const at = anchor.getBoundingClientRect();
-  const wanted = align === "right" ? at.right - WIDTH : at.left;
-  const left = Math.max(EDGE, Math.min(wanted, window.innerWidth - WIDTH - EDGE));
-  return at.top + at.bottom < window.innerHeight
-    ? { left, top: at.bottom + GAP }
-    : { bottom: window.innerHeight - at.top + GAP, left };
 }
 
 function Words({ failure, late }: { failure: Failure | undefined; late: boolean }): ReactNode {
@@ -44,28 +19,20 @@ function Words({ failure, late }: { failure: Failure | undefined; late: boolean 
 }
 
 export function WaitingPanel({
-  align,
-  anchorRef,
   focusOnOpen = true,
+  heldFocus,
+  id,
   label,
-  onOpenChange,
-}: Pick<
-  PanelPopoverProps,
-  "align" | "anchorRef" | "focusOnOpen" | "label" | "onOpenChange"
->): ReactNode {
-  const [box, setBox] = useState<HTMLDivElement | null>(null);
-  const [place, setPlace] = useState<CSSProperties>();
+  ...place
+}: WaitingPlace &
+  Pick<PanelPopoverProps, "focusOnOpen" | "heldFocus" | "id" | "label">): ReactNode {
+  const { box, props, waits } = useWaitingPanel(place, { loading: true });
+  const { anchorRef } = place;
   const [late, setLate] = useState(false);
   const [failure, setFailure] = useState<Failure>();
-  const { container, layer } = usePopupLayer();
-  const parent = container != null && "current" in container ? container.current : container;
-  const close = useRef(() => onOpenChange(false));
-  close.current = () => onOpenChange(false);
-  usePanelNesting(box, anchorRef, () => close.current());
-
   useEffect(() => {
     let waiting = true;
-    const timer = setTimeout(() => setLate(true), WORDS_AFTER_MS);
+    const timer = setTimeout(() => setLate(true), LOADING_HOLD_MS);
     loadPanelParts().catch((error: unknown) => {
       if (waiting) setFailure({ error });
     });
@@ -76,65 +43,30 @@ export function WaitingPanel({
   }, []);
 
   useLayoutEffect(() => {
-    const follow = () => {
-      if (anchorRef.current !== null) setPlace(beside(anchorRef.current, align));
-    };
-    follow();
-    window.addEventListener("resize", follow);
-    window.addEventListener("scroll", follow, true);
+    if (box === null || heldFocus === undefined) return;
     return () => {
-      window.removeEventListener("resize", follow);
-      window.removeEventListener("scroll", follow, true);
+      heldFocus.current = box.contains(document.activeElement);
     };
-  }, [align, anchorRef]);
-
+  }, [box, heldFocus]);
+  const takesFocus = useRef(focusOnOpen);
   useLayoutEffect(() => {
-    const moveOn = ({ target }: Event) => {
-      if (!(target instanceof Node)) return;
-      if (box?.contains(target) || anchorRef.current?.contains(target)) return;
-      close.current();
-    };
-    const cancelOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || inputMethodKey(event)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      anchorRef.current?.focus();
-      close.current();
-    };
-    document.addEventListener("click", moveOn, true);
-    document.addEventListener("focusin", moveOn, true);
-    document.addEventListener("input", moveOn, true);
-    window.addEventListener("keydown", cancelOnEscape, true);
-    return () => {
-      document.removeEventListener("click", moveOn, true);
-      document.removeEventListener("focusin", moveOn, true);
-      document.removeEventListener("input", moveOn, true);
-      window.removeEventListener("keydown", cancelOnEscape, true);
-    };
-  }, [anchorRef, box]);
+    if (box === null || failure === undefined) return;
+    if (takesFocus.current || document.activeElement === anchorRef.current)
+      box.focus({ preventScroll: true });
+  }, [anchorRef, box, failure]);
 
-  useLayoutEffect(() => {
-    if (failure === undefined) return;
-    if (focusOnOpen || document.activeElement === anchorRef.current)
-      box?.focus({ preventScroll: true });
-  }, [anchorRef, box, failure, focusOnOpen]);
-
-  const words = failure === undefined ? "rounded-lg border p-3 text-sm" : "rounded-xl";
-  return createPortal(
-    <div
-      className={`fixed max-h-[45dvh] w-72 overflow-y-auto ${layer} ${
-        late || failure !== undefined ? `shadow-lg ${words} ${card}` : ""
-      }`}
-      ref={setBox}
-      style={place}
-      tabIndex={-1}
-      {...PANEL_MARK}
+  const seen = late || failure !== undefined;
+  if (waits) return null;
+  return (
+    <EarlyPopoverPopup
+      {...props}
       {...(focusOnOpen ? WAITING_MARK : undefined)}
+      className={`w-[294px] ${seen ? "" : "pointer-events-none opacity-0"} ${failure === undefined ? "p-3" : "border-0 p-0!"}`}
+      id={id}
     >
       <ErrorBoundary region={label === undefined ? "this panel" : `the ${label} panel`}>
         <Words failure={failure} late={late} />
       </ErrorBoundary>
-    </div>,
-    parent ?? document.body
+    </EarlyPopoverPopup>
   );
 }

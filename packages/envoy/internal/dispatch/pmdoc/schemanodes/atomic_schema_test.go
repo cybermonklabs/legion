@@ -250,7 +250,7 @@ func requireAStoreAboveThisBuildIsInstalledAtItsOwnVersion(t *testing.T, ctx con
 	if switches != 1 {
 		t.Errorf("the read that installed the claim type ran OnSwitch %d times, want once: what the process serves moved, and the server closes its document sockets there", switches)
 	}
-	if _, err := pmdoc.ParseForWrite(":::future{#f1}\nBody.\n:::\n", nil); err == nil {
+	if _, _, _, err := pmdoc.ParseWritten(":::future{#f1}\nBody.\n:::\n", nil); err == nil {
 		t.Errorf("a write of the typed block future was accepted by a build that installed a store above its own version without it")
 	}
 	away := switches
@@ -337,7 +337,7 @@ type unreachableStore struct {
 
 var errUnreachable = errors.New("the store is unreachable")
 
-func (s *unreachableStore) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error) {
+func (s *unreachableStore) Snapshot(context.Context) (pgx.Tx, error) {
 	recordRead(s.reads, s.clock.Now())
 	return nil, errUnreachable
 }
@@ -348,9 +348,9 @@ type countedStore struct {
 	reads chan time.Time
 }
 
-func (s *countedStore) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+func (s *countedStore) Snapshot(ctx context.Context) (pgx.Tx, error) {
 	recordRead(s.reads, s.clock.Now())
-	return s.pool.BeginTx(ctx, options)
+	return s.pool.Snapshot(ctx)
 }
 
 func recordRead(reads chan<- time.Time, at time.Time) {

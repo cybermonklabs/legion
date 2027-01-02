@@ -7,7 +7,7 @@ It takes the start from field 22 of the runner's `/proc/<pid>/stat`, in the kern
 When the parent of `test-setup.sh` is neither runner, it counts from `test-setup.sh`'s own start, and prints a warning once it exports that stamp.
 It exports nothing when it cannot read a start (no `/proc`, bash older than 5, or no `test-setup.sh` above it), or when that start lies more than `TEST_TIMEOUT` back.
 Where `LEGION_ACTION_DEADLINE_MS` is already set, as in a `test-path.sh` that a test runs itself, it keeps that value and prints nothing.
-A stamp is decimal digits with no sign and no leading zero, and an empty one is none: `deadline.sh` and every Go test binary that rules_go builds refuse any other value, so the test fails before it runs, naming the value.
+A stamp is decimal digits with no sign and no leading zero, and an empty one is none: `deadline.sh`, `bazel/bun/runner.sh` and every Go test binary that rules_go builds refuse any other value, so the test fails before it runs, naming the value.
 
 So where `test-path.sh` counts from the runner, a Go test binary that rules_go builds, with a TestMain or without one, cuts `-test.timeout` to what is left until the stamp each time the flag is set (item 3 below).
 Go starts go test's alarm, which prints every goroutine's stack, in `m.Run` from the flag's last value, so a cut alarm fires at the stamp plus any pause between that last set and `m.Run`.
@@ -58,6 +58,8 @@ A test's bounds come in this order, so a Go test binary that rules_go builds and
    `bazel/go/wrapper.sh`, which runs every public Go test's binary, sets `TEST_TIMEOUT` again where `LEGION_DEADLINE_END` is set and no case adapter is (`--native` or `LEGION_GO_CASE_ADAPTER`): the whole seconds left until `LEGION_DEADLINE_END` less one (at least 1 s), which rules_go makes the binary's `-test.timeout`, and which a `-test.timeout` flag on the command line overrides; otherwise it leaves `TEST_TIMEOUT` as it finds it.
    Go starts the alarm inside `m.Run`, so a TestMain that spends part of the budget first (a database template, a server, a build) would delay it past the TERM: every TestMain runs its tests through `testwait.Run(m)` (Envoy's and the daemon's `internal/testwait`, or `packages/envoy/testwait` in the tools module), directly, through `func() int { return testwait.Run(m) }` where a helper takes the function, or through a helper that takes `m` (`storetest.Main`, `cmdtest.Main`, the daemon's `testnats.Main`).
    `testwait.Run` cuts `-test.timeout` to the whole milliseconds left until `LEGION_DEADLINE_END` where that is shorter, and sets the flag again either way, so in a binary that rules_go builds the test main's cut counts what is left until `LEGION_ACTION_DEADLINE_MS` from there, just before `m.Run`.
+   When a daemon test calls `fixtureenv.Guard` before `testwait.Run`, Guard preserves `LEGION_DEADLINE_END` and `LEGION_DEADLINE_BUDGET` ([A test that starts jj or git inherits no pod's environment](a-test-that-starts-jj-or-git-inherits-no-pods-environment.md)).
+   The quality tools' `testgit.Guard` preserves both variables as well.
    `deadline.sh` also exports the budget as `LEGION_DEADLINE_BUDGET`, which nothing shortens: it is the target's deadline less 5 s, whatever the run has spent.
    Envoy's `testwait.Bubble` gives a `testing/synctest` bubble that much of its own clock (Bazel's `TEST_TIMEOUT` where the target has no deadline), so what a binary spent before the bubble decides none of its waits.
 

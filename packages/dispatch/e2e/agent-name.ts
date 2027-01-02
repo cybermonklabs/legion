@@ -127,14 +127,24 @@ export function agentIn(scope: Locator, id: string): Locator {
   return scope.locator(`[data-agent-name="${id}"]`).first();
 }
 
+export async function expectAgentNamed(
+  scope: Locator,
+  id: string,
+  name: string,
+  what = "the agent's name"
+): Promise<void> {
+  const agent = agentIn(scope, id);
+  await expect(agent, what).toBeVisible();
+  await expect(agent, what).toContainText(name);
+}
+
 export async function expectAgent(
   scope: Locator,
   id: string,
   shown: { name: string; hidden?: string; running: boolean; link?: "name" | "beside" }
 ): Promise<void> {
   const agent = agentIn(scope, id);
-  await expect(agent).toBeVisible();
-  await expect(agent).toContainText(shown.name);
+  await expectAgentNamed(scope, id, shown.name);
   if (shown.hidden !== undefined) {
     await expect(agent).not.toContainText(shown.hidden);
   }
@@ -152,7 +162,7 @@ export async function expectAgent(
 }
 
 export function messageTurn(page: Page, id: string): Locator {
-  return page.locator(`[data-turn="message:${id}"]`);
+  return page.locator(`[data-turn="comment:${id}"]`);
 }
 
 export async function openMarginThread(page: Page, commentId: string): Promise<Locator> {

@@ -8,17 +8,18 @@ body: |-
   for JSON caller-lookup refusals on the router or the document socket, now name the refusal's
   code too. The sign-in's JSON refusals include the callback's state, parameter and exchange
   refusals; its refused-sign-in HTML page records no code. The GitHub proxy's restricted-member
-  refusal and failed member read name their code too; the refusals that `githubapi` writes itself,
-  such as `METHOD_NOT_ALLOWED`, do not. The line `dispatch: sign-in refused` gives its `reason` as a
+  refusal and failed member read name their code too, as do the refusals that `githubapi` writes
+  itself, such as `METHOD_NOT_ALLOWED`. The line `dispatch: sign-in refused` gives its `reason` as a
   fixed word (`not-member`, `not-in-domain`, `email-not-verified`, `no-email`, `no-person` or
   `refused`), and a sign-in pool's line names the person's address in an `email` field. The log
   lines of failed sign-ins, GitHub account links, the retained asset store, caller lookups, the
   GitHub proxy's member read, a commit's branch and merge answers, and a merge window's unread
   readiness facts name the error's structured fields instead of its text. The lines of a sign-in the
   issuer refused also name the refusal's code and operation, the issuer's error code, and its
-  description where the issuer gives no `error_uri`; a code exchange's line names neither where the
-  token endpoint's address holds a credential, which the issuer's words could repeat. No other
-  answer changes.
+  description where the issuer gives no `error_uri`; a code exchange's line never names the
+  description where the token endpoint's address holds a credential, which the issuer's words could
+  repeat, and there it names the error code only where the issuer also gives an `error_uri` and the
+  code is a registered one, such as `invalid_client`. No other answer changes.
 time: 2026-12-29T07:30:00Z
 custom:
     Issue: router-refusal-writer

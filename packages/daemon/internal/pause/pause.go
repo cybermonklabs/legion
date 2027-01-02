@@ -1,6 +1,7 @@
 package pause
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -159,26 +160,19 @@ func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string)
 	ctx = context.WithoutCancel(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tell, err := s.tellsController(ctx, by)
-	if err != nil {
-		return store.Pause{}, err
-	}
-	req := store.PauseRequest{Project: s.project, By: by, Reason: reason, At: s.now(), StopRow: StopRow}
-	if tell {
-		req.Notice = pausedNotice
-	}
+	req := store.PauseRequest{Project: s.project, By: by, Reason: reason, At: s.now()}
 	var (
 		pause store.Pause
 		asked []store.PauseStopClaim
 	)
-	err = store.TransactScoped(ctx, s.store.Pool(), "pause the project", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactScoped(ctx, s.store.Pool(), "pause the project", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if pause, asked, err = s.store.Pause(ctx, req); err != nil {
 			return err
 		}
 		made, stops := pause, asked
 		pg.OnCommit(ctx, func() {
-			s.logPaused(made, stops, tell)
+			s.logPaused(made, stops)
 			s.owed.pauseCommitted(made, stops)
 		})
 		return nil
@@ -197,23 +191,19 @@ func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string)
 	return pause, nil
 }
 
-func (s *Service) logPaused(pause store.Pause, asked []store.PauseStopClaim, told bool) {
+func (s *Service) logPaused(pause store.Pause, asked []store.PauseStopClaim) {
 	claims := make([]string, len(asked))
 	for i, stop := range asked {
 		claims[i] = string(stop.Claim)
 	}
 	s.log.Info("pause: the project is paused", "pause", pause.ID, "by", string(pause.By.Kind), "by_session", pause.By.Session,
-		"reason", pause.Reason, "stops", len(asked), "claims", claims, "told_controller", told)
+		"reason", pause.Reason, "stops", len(asked), "claims", claims)
 }
 
 func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause, []record.PauseHeldRow, error) {
 	ctx = context.WithoutCancel(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tell, err := s.tellsController(ctx, by)
-	if err != nil {
-		return store.Pause{}, nil, err
-	}
 	at := s.now()
 	var held []record.PauseHeldRow
 	var dropped []record.DroppedGoalNotice
@@ -223,20 +213,21 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 			return err
 		}
 		held, err = s.records.MarkPauseHeldRows(ctx, tx, s.project, pause.ID, s.now())
+		if err != nil {
+			return err
+		}
+		held, err = AppendHeldTaskStarts(ctx, tx, held, pause.ID, s.now())
 		return err
 	}, OwedStart: OwedStartRow}
-	if tell {
-		req.Notice = resumedNotice
-	}
 	var resumed store.Resumed
-	err = store.TransactScoped(ctx, s.store.Pool(), "resume the project", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactScoped(ctx, s.store.Pool(), "resume the project", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if resumed, err = s.store.Resume(ctx, req); err != nil {
 			return err
 		}
 		ended, rows, goals, owed := resumed.Pause, held, dropped, resumed.Launches
 		pg.OnCommit(ctx, func() {
-			s.logResumed(ended, rows, tell)
+			s.logResumed(ended, rows)
 			for _, notice := range goals {
 				s.log.Info(record.GoalNoticeDroppedMessage, "row", notice.Row, "issue", notice.Issue, "opening", notice.Opening)
 			}
@@ -263,9 +254,30 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 	return ended, held, nil
 }
 
-func (s *Service) logResumed(ended store.Pause, held []record.PauseHeldRow, told bool) {
+// AppendHeldTaskStarts adds the native starts to the held outbox rows for the pause.
+func AppendHeldTaskStarts(ctx context.Context, tx pgx.Tx, held []record.PauseHeldRow, id int64, now time.Time) ([]record.PauseHeldRow, error) {
+	starts, err := store.PauseTaskStartsTx(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	for _, start := range starts {
+		held = append(held, record.PauseHeldRow{
+			OutboxRow:     record.OutboxRow{ID: start.ID, Kind: record.OutboxKindSupervise, Issue: start.Issue, NextAt: start.Since},
+			Claim:         start.Claim,
+			WaitedSeconds: max(0, int64(now.Sub(start.Since).Seconds())),
+		})
+	}
+	if len(starts) > 0 {
+		slices.SortFunc(held, func(a, b record.PauseHeldRow) int {
+			return cmp.Or(a.NextAt.Compare(b.NextAt), cmp.Compare(a.ID, b.ID))
+		})
+	}
+	return held, nil
+}
+
+func (s *Service) logResumed(ended store.Pause, held []record.PauseHeldRow) {
 	s.log.Info("pause: the project is resumed", "pause", ended.ID, "by", string(ended.EndedBy.Kind), "by_session", ended.EndedBy.Session,
-		"paused_by", string(ended.By.Kind), "paused_by_session", ended.By.Session, "held", len(held), "told_controller", told)
+		"paused_by", string(ended.By.Kind), "paused_by_session", ended.By.Session, "held", len(held))
 	for _, row := range held {
 		s.log.Info(HeldRowReleasedMessage, "pause", ended.ID, "row", row.ID, "kind", string(row.Kind), "issue", row.Issue,
 			"claim", string(row.Claim))
@@ -316,21 +328,6 @@ func (s *Service) LastEndedPause(ctx context.Context) (store.Pause, bool, error)
 	return s.store.LastEndedPause(ctx, s.project)
 }
 
-func (s *Service) tellsController(ctx context.Context, by store.PauseActor) (bool, error) {
-	if by.Kind != store.PauseByOperator {
-		return false, nil
-	}
-	var registered bool
-	if err := store.TransactWith(ctx, s.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		session, err := s.records.ControllerSession(ctx, tx, s.project)
-		registered = session != ""
-		return err
-	}); err != nil {
-		return false, fmt.Errorf("pause %s: %w", s.project, err)
-	}
-	return registered, nil
-}
-
 func StopRow(pause store.Pause, stop store.PauseStopClaim) (store.PauseRow, error) {
 	project, err := claim.ProjectToken(pause.Project)
 	if err != nil {
@@ -357,16 +354,6 @@ func StopKey(pause store.Pause, issue string) string {
 	return pause.Project
 }
 
-func pausedNotice(pause store.Pause) (store.PauseRow, error) {
-	return pauseRow(pause.Project, record.ControllerNotice{Kind: record.ProjectPausedNotice,
-		Pause: &record.ProjectPause{ID: pause.ID, By: actor(pause.By), At: pause.Since, Reason: pause.Reason}}, pause.Since)
-}
-
-func resumedNotice(ended store.Pause) (store.PauseRow, error) {
-	return pauseRow(ended.Project, record.ControllerNotice{Kind: record.ProjectResumedNotice,
-		Pause: &record.ProjectPause{ID: ended.ID, By: actor(ended.EndedBy), At: ended.EndedAt}}, ended.EndedAt)
-}
-
 // OwedStartRow builds the start row owed to a worker whose issue the project records.
 func OwedStartRow(ended store.Pause, owed store.PauseLaunch) (store.PauseRow, error) {
 	project, err := claim.ProjectToken(ended.Project)
@@ -386,8 +373,4 @@ func pauseRow(issue string, payload record.OutboxPayload, at time.Time) (store.P
 		return store.PauseRow{}, err
 	}
 	return store.PauseRow{Issue: row.Issue, Kind: string(row.Kind), Payload: row.Payload}, nil
-}
-
-func actor(a store.PauseActor) record.PauseActor {
-	return record.PauseActor{Kind: string(a.Kind), Session: a.Session}
 }

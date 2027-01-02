@@ -9,7 +9,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -21,43 +21,43 @@ func TestAMentionMakesItsSessionKnownOnceTheListenerAnswersForIt(t *testing.T) {
 	t.Parallel()
 	stoppedOrLive := func(t *testing.T) string { return apitest.StoppedAndLive(t).Url }
 	handingOff := func(t *testing.T) string { return apitest.NewStoppedAgentListener(t).URL }
-	known := func(t *testing.T, handler http.Handler, session string) []core.KnownSessionForTest {
+	known := func(t *testing.T, handler http.Handler, session string) []access.KnownSessionForTest {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodGet,
-			"/api/v1/agents/known?"+url.Values{"id": {session}}.Encode(), nil, "alice")
+			"/api/v2/known-sessions?"+url.Values{"id": {session}}.Encode(), nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("known sessions for %s: %d %s", session, response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[api.KnownSessionsForTest](t, response).Sessions
+		return apitest.DecodeBody[core.PageForTest[access.KnownSessionForTest]](t, response).Items
 	}
 	for _, tc := range []struct {
 		name     string
 		session  string
 		listener func(*testing.T) string
 		settles  string
-		want     []core.KnownSessionForTest
+		want     []access.KnownSessionForTest
 	}{
 		{name: "a session the listener does not know", session: "s-never-held", listener: stoppedOrLive,
-			settles: model.DeliveryStateFailed, want: []core.KnownSessionForTest{}},
+			settles: model.DeliveryStateFailed, want: []access.KnownSessionForTest{}},
 		{name: "a stopped session the listener keeps the mention for", session: "s1", listener: stoppedOrLive,
-			settles: model.DeliveryStateQueued, want: []core.KnownSessionForTest{{SessionID: "s1"}}},
+			settles: model.DeliveryStateQueued, want: []access.KnownSessionForTest{{SessionID: "s1"}}},
 		{name: "a stopped session the listener hands to its daemon", session: apitest.StoppedAgent, listener: handingOff,
-			settles: model.DeliveryStateSent, want: []core.KnownSessionForTest{{SessionID: apitest.StoppedAgent}}},
+			settles: model.DeliveryStateSent, want: []access.KnownSessionForTest{{SessionID: apitest.StoppedAgent}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			front := newListenerLog(t, tc.listener(t))
+			front := apitest.NewListenerLog(t, tc.listener(t))
 			release := front.Hold(t)
-			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: front.url, Relay: true, EnvoyTimeout: apitest.PastAnyRun})
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: front.Url, Relay: true, EnvoyTimeout: apitest.PastAnyRun})
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A mention on its way", "before")
 			target := "session:" + tc.session
 			comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 				"body": "Over to dispatch://agent/" + tc.session + ".", "mentions": []map[string]any{{"target": target}},
 			}))
-			lookup := listenerLookupPath(target)
-			testwait.Until(t, "the mention's lookup to reach the listener", func() ([]listenerRequest, bool) {
+			lookup := apitest.ListenerLookupPath(target)
+			testwait.Until(t, "the mention's lookup to reach the listener", func() ([]apitest.ListenerRequest, bool) {
 				requests := front.Since(0)
-				return requests, slices.ContainsFunc(requests, func(request listenerRequest) bool { return request.path == lookup })
+				return requests, slices.ContainsFunc(requests, func(request apitest.ListenerRequest) bool { return request.Path == lookup })
 			})
 
 			if row := apitest.CommentAttemptRow(t, database, comment.ID, target, 1); row != "pending///" {

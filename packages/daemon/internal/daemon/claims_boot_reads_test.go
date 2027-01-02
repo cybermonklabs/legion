@@ -96,7 +96,7 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(retired)+"/stop", nil, true); status != http.StatusOK {
 		t.Fatalf("stop = %d; body %s", status, body)
 	}
-	for token, want := range map[claim.Token]supervise.ClaimState{suspended: supervise.StateQueued, failed: supervise.StateFailed, retired: supervise.StateQueued} {
+	for token, want := range map[claim.Token]supervise.ClaimState{suspended: supervise.StateQueued, failed: supervise.StateExhausted, retired: supervise.StateQueued} {
 		if c := d.claim(token); !claimHeldIn(c, want, nil) {
 			t.Fatalf("%s is %s, want %s", token, c.State, want)
 		}

@@ -1,26 +1,29 @@
 diff --git a/packages/dispatch/web/src/components/list/IssueRow.tsx b/packages/dispatch/web/src/components/list/IssueRow.tsx
-index 756df80eaa55..96592053ce3e 100644
 --- a/packages/dispatch/web/src/components/list/IssueRow.tsx
 +++ b/packages/dispatch/web/src/components/list/IssueRow.tsx
-@@ -53,7 +53,8 @@ export function IssueRow<TItem extends IssueRowItem>({
-             <button
-               // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-               className={`rounded-md border px-2 py-0.5 text-xs whitespace-nowrap opacity-0 group-hover:opacity-100 focus:opacity-100 ${borderDefault} ${surfaceBg}`}
--              {...heldPress(busy, () => onStartNext(issue.key))}
-+              {...heldPress(false, () => onStartNext(issue.key))}
-+              aria-disabled={busy || undefined}
-               type="button"
-             >
-               Start next
+@@ -45,7 +45,7 @@
+       {onStartNext === undefined ? undefined : allIn && queue !== undefined && queue > 1 ? (
+         <span className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 any-pointer-coarse:opacity-100">
+           <Button
+-            onClick={heldPress(busy, () => onStartNext(issue.key)).onClick}
++            onClickCapture={heldPress(false, () => onStartNext(issue.key)).onClick}
+             pending={busy}
+             variant="secondary-small"
+           >
 diff --git a/packages/dispatch/web/src/features/project/issues-table-actions.ts b/packages/dispatch/web/src/features/project/issues-table-actions.ts
-index 8112a106ad3b..8448ea337cf6 100644
 --- a/packages/dispatch/web/src/features/project/issues-table-actions.ts
 +++ b/packages/dispatch/web/src/features/project/issues-table-actions.ts
-@@ -478,7 +478,6 @@ export function useIssueTableActions({
+@@ -200,13 +200,6 @@
      );
    };
    const startNext = (keys: readonly string[], confirmFirst = false) => {
--    if (!canBegin()) return;
+-    if (recovery.current.current) {
+-      setNotice({
+-        kind: "error",
+-        text: "Finish or Dismiss the interrupted action before starting another one.",
+-      });
+-      return;
+-    }
      const queued = queuedInOrder(items, keys);
      if (confirmFirst && queued.length) {
-       setConfirming({
+       setConfirming({ count: queued.length, run: () => runQueued(queued) });

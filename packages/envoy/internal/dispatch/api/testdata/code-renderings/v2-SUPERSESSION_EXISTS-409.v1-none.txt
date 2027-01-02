@@ -1,0 +1,2 @@
+v2 problem v2 SUPERSESSION_EXISTS 409, v1 none	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#supersession_exists","title":"Conflict","status":409,"detail":"m","code":"SUPERSESSION_EXISTS","error":"m"}
+v2 v2 SUPERSESSION_EXISTS 409, v1 none	409	application/json	{}	{"code":"SUPERSESSION_EXISTS","error":"m"}

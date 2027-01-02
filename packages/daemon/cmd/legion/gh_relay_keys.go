@@ -56,7 +56,7 @@ const ghCommentRuneBound = 65536
 
 var ghKeyedMarkerRunes = utf8.RuneCountInString(ghbranch.CommentMarker(strings.Repeat("0", 16)))
 
-var ghIssueComments = regexp.MustCompile(`^/repos/([^/]+)/[^/]+/issues/[0-9]+/comments$`)
+var ghIssueComments = regexp.MustCompile(`^/repos/([^/]+)/([^/]+)/issues/([0-9]+)/comments$`)
 
 var ghAddCommentCall = regexp.MustCompile(`addComment\s*\(\s*input\s*:\s*\$input\s*\)`)
 
@@ -92,6 +92,7 @@ type ghKeyedWrites struct {
 	stderr       io.Writer
 	ownersDir    string
 	opened       func()
+	events       bool
 }
 
 func newGhKeyedWrites(env map[string]string, stderr io.Writer) *ghKeyedWrites {
@@ -101,7 +102,7 @@ func newGhKeyedWrites(env map[string]string, stderr io.Writer) *ghKeyedWrites {
 		return nil
 	}
 	return &ghKeyedWrites{dir: filepath.Join(base, "legion-gh", "writes"), session: session, uid: os.Getuid(), now: ghKeyedNow,
-		stderr: stderr, ownersDir: env["LEGION_GH_OWNERS_DIR"], opened: func() {}}
+		stderr: stderr, ownersDir: env["LEGION_GH_OWNERS_DIR"], opened: func() {}, events: env[ghKeyedEventsVar] == "1"}
 }
 
 func (w *ghKeyedWrites) ours(owner string) bool {
@@ -560,15 +561,35 @@ func (k *ghKeyedWrite) look(r *ghRelay, upstream *http.Request) (int, []byte, er
 	case k.path == "":
 		read = k.recoverGraphQL
 	}
-	for next := k.attempt.Sent.Add(ghKeyedSettle); ; next = k.writes.now().Add(ghKeyedLook) {
+	deadline, next := k.attempt.Sent.Add(ghKeyedLag), k.attempt.Sent.Add(ghKeyedSettle)
+	events := k.writes.events
+	var window, spent time.Duration
+	if events {
+		window = deadline.Sub(k.early())
+		next, events = k.awaited(r, upstream)
+	}
+	for {
 		if err := k.wait(upstream.Context(), next); err != nil {
 			return 0, nil, err
 		}
+		began := k.writes.now()
 		status, answer, err := read(r, upstream)
 		if status != 0 || err != nil && !ghKeyedReadAgain(err) {
 			return status, answer, err
 		}
-		if !k.writes.now().Before(k.attempt.Sent.Add(ghKeyedLag)) {
+		now := k.writes.now()
+		spent += now.Sub(began)
+		switch {
+		case !events:
+			if !now.Before(deadline) {
+				return 0, nil, err
+			}
+			next = now.Add(ghKeyedLook)
+		case err != nil && spent < window:
+			next, spent = now.Add(ghKeyedLook), spent+ghKeyedLook
+		case err == nil && now.Before(deadline):
+			next, spent = deadline, spent+ghKeyedLook
+		default:
 			return 0, nil, err
 		}
 	}

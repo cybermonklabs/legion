@@ -1,15 +1,16 @@
+import type { BlockSchema } from "@legion/contracts";
 import type {
   AnchoredBlock,
+  AnchoredBlockHost,
   AskStateOf,
   CreateProofEditorOptions,
   ProofEditorConstruction,
   ProofEditorHandle,
   YDoc,
 } from "@legion/proof-editor";
-
-import type { BlockSchema } from "../../api/types";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { requestCodeHighlighting } from "../refs/code-highlighting";
+import { fileAtVersion } from "../refs/file-address";
 import { gitHubSnippetPreviews } from "../refs/github-snippets";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
 import { needsSpecSlug } from "../refs/reference-target";
@@ -57,33 +58,70 @@ export type EditorOptions = CreateProofEditorOptions & {
 export type CreateEditor = (root: HTMLElement, options: EditorOptions) => Promise<EditorHandle>;
 
 export const createEditor: CreateEditor = async (root, options) => {
-  const [{ constructProofEditor }, { installTypedBlocks }] = await importWhenOnline(() =>
-    Promise.all([
-      import("@legion/proof-editor"),
-      import("./ask-block"),
-      import("@legion/proof-editor/style.css"),
-    ])
-  );
+  const [{ constructProofEditor, documentContainsSnapshot }, { installTypedBlocks }] =
+    await importWhenOnline(() =>
+      Promise.all([
+        import("@legion/proof-editor"),
+        import("./ask-block"),
+        import("@legion/proof-editor/style.css"),
+      ])
+    );
+  const anchor = options.anchoredBlock;
+  let tableAnchor: AnchoredBlockHost | undefined;
+  let blockAnchor: AnchoredBlockHost | undefined;
+  const tableFrames =
+    options.tableFrames === undefined || anchor === undefined
+      ? options.tableFrames
+      : {
+          ...options.tableFrames,
+          anchor: {
+            blockId: anchor.blockId,
+            onHostChange(host: AnchoredBlockHost | undefined) {
+              tableAnchor = host;
+              anchor.onHostChange(tableAnchor ?? blockAnchor);
+            },
+          },
+        };
+  const anchoredBlock =
+    anchor === undefined || tableFrames === undefined
+      ? anchor
+      : {
+          blockId: anchor.blockId,
+          onHostChange(host: AnchoredBlockHost | undefined) {
+            blockAnchor = host;
+            anchor.onHostChange(tableAnchor ?? blockAnchor);
+          },
+        };
   const construction = await constructProofEditor(root, {
     scrollerLabels: SCROLLER_LABELS,
-    nativeLinkPath: (reference) => {
-      const route = parseNodeReference(reference);
-      return route === undefined || needsSpecSlug(route) ? undefined : referenceHref(route);
+    nativeLinkPath: (address) => {
+      const route = parseNodeReference(address);
+      if (route === undefined) return fileAtVersion(address)?.link;
+      return needsSpecSlug(route) ? undefined : referenceHref(route);
     },
     webLinkReference: (href) => {
       const route = nodeRouteFromHref(href);
       return route === undefined ? undefined : buildDispatchReference(route);
     },
     ...options,
+    tableFrames,
     beforeBuild: (view) => {
       installTypedBlocks(
         view,
         options.blockSchema,
         options.onAskBlockHosts,
         options.watchPicture,
-        options.anchoredBlock,
+        anchoredBlock,
         options.askStateOf,
-        options.requirementSlots
+        options.requirementSlots,
+        {
+          contains: (snapshot) => documentContainsSnapshot(options.ydoc, snapshot),
+          subscribe: (listener) => {
+            options.ydoc.on("update", listener);
+            return () => options.ydoc.off("update", listener);
+          },
+        },
+        tableFrames !== undefined
       );
       options.beforeBuild?.(view);
     },

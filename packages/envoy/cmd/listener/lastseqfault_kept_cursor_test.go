@@ -127,7 +127,7 @@ func keptCursorCase(shape lastseqfault.Shape) lastseqfault.Case {
 		Row:                "A3",
 		Writer:             asks.WriterListener,
 		Record:             fmt.Sprintf("a kept role lane's drain cursor (bus.Client.PublishCursorAt, internal/bus/nats.go), %s", shape),
-		Owner:              "INFRA-7052",
+		Issue:              "INFRA-7052",
 		NamedOutcome:       "every kept copy forwarded again, as the inventory gives it",
 		NamedOutcomeSource: lsfOutcomeSource,
 		ControlsShow:       "skipped",

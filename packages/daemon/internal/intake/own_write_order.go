@@ -12,6 +12,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
+type snapshotPersonTodo struct {
+	issue string
+	seq   int64
+}
+
+// WithSnapshotPersonTodo identifies the person's Todo proved by the current root workflow.
+func WithSnapshotPersonTodo(ctx context.Context, issue string, seq int64) context.Context {
+	return context.WithValue(ctx, snapshotPersonTodo{issue, seq}, true)
+}
+
 type OwnWritePending struct {
 	Row      record.OwnWriteAsker
 	InFlight bool
@@ -83,6 +93,8 @@ func pendingOwnWrite(ctx context.Context, tx pgx.Tx, writes *store.InFlight, key
 		applied = max(applied, recorded.LastDispatchSeq)
 	}
 	newest := rows[len(rows)-1]
+	supersedesApproval := ctx.Value(snapshotPersonTodo{key, seq}) == true && event != nil &&
+		event.Status == "todo" && event.StatusChanged && event.PersonActor != "" && !event.DaemonActor
 	for _, row := range rows {
 		switch {
 		case row.Requester == "":
@@ -91,6 +103,9 @@ func pendingOwnWrite(ctx context.Context, tx pgx.Tx, writes *store.InFlight, key
 			continue
 		case row.LandedSeq > 0:
 			if row.LandedSeq >= seq || row.LandedSeq <= applied {
+				continue
+			}
+			if supersedesApproval && row.Status == "todo" && row.Requester == record.RequesterPerson && row.Person != "" {
 				continue
 			}
 		case row.ReadingSeq < applied || seq == row.ReadingSeq+1:
@@ -122,7 +137,7 @@ func SettleOwnWrites(ctx context.Context, pool *store.Pool, key string, from int
 			}
 			first := firstIssueFactAfter(log, row.ReadingSeq)
 			switch {
-			case first != nil && first.Seq <= next && ownStatusEvent(*first, row.Status):
+			case first != nil && first.Seq <= next && OwnStatusEvent(*first, row.Status):
 				continue
 			case first == nil && last <= row.ReadingSeq:
 				continue
@@ -144,6 +159,8 @@ func firstIssueFactAfter(log []DispatchIssue, seq int64) *DispatchIssue {
 	return nil
 }
 
-func ownStatusEvent(event DispatchIssue, status string) bool {
+// OwnStatusEvent reports whether event is the daemon's own write of the issue to status: an event
+// whose actor is the daemon's session alone, with no person, session or requester named.
+func OwnStatusEvent(event DispatchIssue, status string) bool {
 	return event.DaemonActor && event.PersonActor == "" && event.ActorSession == "" && event.Requester == "" && event.Status == status
 }

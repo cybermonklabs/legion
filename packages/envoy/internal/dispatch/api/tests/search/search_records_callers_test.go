@@ -9,16 +9,21 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The filter keeps the answerer, people and agent sessions, and leaves out every other caller,
@@ -98,8 +103,8 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	askAs(t, handler, "/api/v2/going-requests", "alice", "Go-http-client/1.1", map[string]any{"words": question, "project": "CALLERS"})
 	asking := httptest.NewRequest(http.MethodPost, "/api/v2/going-requests", nil)
 	asking.Header.Set("User-Agent", "Python-urllib/3.12")
-	if _, err := api.ServerRunSearchForTest(served, core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer), searchorigin.ForAnswerRun(asking), *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{
-		Text: "lighthouse keeper", Project: "CALLERS", Limit: core.SearchDefaultLimitForTest, KeywordsOnly: true, Who: model.Actor{Kind: "user", ID: "alice"},
+	if _, err := api.ServerRunSearchForTest(served, core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer), searchorigin.ForAnswerRun(asking), *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{
+		Text: "lighthouse keeper", Project: "CALLERS", Limit: searchkit.SearchDefaultLimit, KeywordsOnly: true, Who: model.Actor{Kind: "user", ID: "alice"},
 		Viewer: apitest.EveryProjectViewer,
 	})); err != nil {
 		t.Fatalf("the answerer's keyword-only search: %v", err)
@@ -110,14 +115,14 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	want[full.ID] = expected{accesslog.KindUser, "Go-http-client/1.1", false, true}
 	want[keyword.ID] = expected{accesslog.KindAnonymous, "Python-urllib/3.12", true, true}
 
-	to := from.Add(api.SearchRecordsWindowMaxForTest)
+	to := from.Add(search.SearchRecordsWindowMaxForTest)
 	read := func(t *testing.T, realCallers bool) map[string]searchRecordAnswer {
 		t.Helper()
 		query := url.Values{"from": {from.Format(time.RFC3339)}, "to": {to.Format(time.RFC3339)}, "limit": {"500"}}
 		if realCallers {
 			query.Set("real_callers", "true")
 		}
-		answer := readSearchRecords(t, handler, "/api/v1/search-records?"+query.Encode(), "bob")
+		answer := readSearchRecords(t, handler, "/api/v2/search-records?"+query.Encode(), "bob")
 		items := map[string]searchRecordAnswer{}
 		for _, item := range answer.Items {
 			items[item.ID] = item
@@ -143,7 +148,7 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 			expectation := want[id]
 			stored := oneSearchRecord(t, database, "id = $1::uuid", id)
 			lessEmbed := stored.TotalUS
-			if wait := slices.IndexFunc(stored.Steps, func(step core.SearchStepForTest) bool { return step.Name == core.SearchStepEmbedWaitForTest }); wait >= 0 {
+			if wait := slices.IndexFunc(stored.Steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepEmbedWait }); wait >= 0 {
 				lessEmbed -= stored.Steps[wait].US
 			} else if stored.EmbedUS != nil {
 				lessEmbed -= *stored.EmbedUS
@@ -180,4 +185,91 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 			}
 		}
 	})
+}
+
+type searchingAnswerer struct{}
+
+func (searchingAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
+	if _, err := request.Search(ctx, request.Words); err != nil {
+		return err
+	}
+	return emit(going.End(1, 1))
+}
+
+// A private project's own daemon searches for the project and not for the person on its token, so neither
+// the person nor another member who doesn't see the project reads what it searched for, and its readers do.
+func TestASearchOfAPrivateProjectsDaemonIsNotShownToItsPerson(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{Answerer: searchingAnswerer{}})
+	const word, daemon, another = "fennelgate", "the private project's daemon", "dave@example.com"
+	answer := testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.PrivateTestProject)
+	answer.Person = apitest.UnlistedPerson
+	rig.Broker.Says(daemon, answer)
+	hidden := rig.Issue(t, apitest.PrivateTestProject, "Fennelgate vault", nil)
+
+	searches := map[string]string{"/api/v1/search?q=": "", "/api/v1/search/results?q=": "", "/api/v2/search-results?q=": "",
+		"/api/v2/search-results?project=" + apitest.PrivateTestProject + "&q=": ""}
+	for path := range searches {
+		answered := rig.Send(t, daemon, http.MethodGet, path+word, nil)
+		if answered.Code != http.StatusOK || !strings.Contains(answered.Body.String(), hidden) {
+			t.Fatalf("the daemon searches %s: %d %s, want %s", path, answered.Code, answered.Body, hidden)
+		}
+		searches[path] = apitest.SearchIDOf(t, "the daemon's search at "+path, answered)
+	}
+	const ofAnother = "/api/v2/search-results?project=" + apitest.BrokerTestProject + "&q="
+	searches[ofAnother] = apitest.SearchIDOf(t, "the daemon's search of a public project", rig.Send(t, daemon, http.MethodGet, ofAnother+word, nil))
+	asked := rig.Send(t, daemon, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": word})
+	apitest.RequireTaken(t, "the daemon asks the command bar", asked, http.StatusCreated)
+	ofThePerson := apitest.SearchIDOf(t, "the person's own search",
+		apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/search-results?q="+word, nil, apitest.UnlistedPerson))
+	searches["the question"] = testwait.Until(t, "the record of the question's search", func() (string, bool) {
+		var ids []string
+		if err := rig.Database.Pool.QueryRow(t.Context(),
+			`select coalesce(array_agg(id::text), '{}') from search_records where source = $1`, searchorigin.AnswererSource).Scan(&ids); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(ids, " "), len(ids) == 1
+	})
+	api.ServerDetachedForTest(rig.Served).Wait()
+	minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens",
+		map[string]any{"name": "the person's agent", "scopes": []string{model.ScopePerson}}, apitest.UnlistedPerson)
+	apitest.RequireTaken(t, "the person mints a token", minted, http.StatusCreated)
+	personal := apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token
+
+	now := time.Now().UTC()
+	window := "?" + url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
+	records := "/api/v2/search-records" + window
+	if read := readSearchRecords(t, rig.Handler, records, apitest.UnlistedPerson); !slices.Equal(searchRecordIDs(read), []string{ofThePerson}) ||
+		read.Total == nil || *read.Total != 1 {
+		t.Errorf("the daemon's person reads %v and a total of %s, want only their own search %s and a total of 1",
+			searchRecordIDs(read), searchRecordsTotal(read), ofThePerson)
+	}
+	if read := readSearchRecords(t, rig.Handler, records, another); len(read.Items) != 0 || read.Total == nil || *read.Total != 0 {
+		t.Errorf("another member reads %v and a total of %s, want nothing", searchRecordIDs(read), searchRecordsTotal(read))
+	}
+	for _, named := range []string{"", "&session=" + url.QueryEscape(answer.Session)} {
+		read := apitest.AgentRequest(t, rig.Handler, http.MethodGet, records+named, nil, personal)
+		apitest.RequireTaken(t, "the person's token reads the search records with "+named, read, http.StatusOK)
+		for path, id := range searches {
+			if strings.Contains(read.Body.String(), id) {
+				t.Errorf("the person's token reads the daemon's search at %s with %q", path, named)
+			}
+		}
+	}
+	answered := rig.Send(t, daemon, http.MethodGet, records, nil)
+	apitest.RequireTaken(t, "the daemon reads the search records", answered, http.StatusOK)
+	for reader, read := range map[string]searchRecordsAnswer{
+		"a member of the project": readSearchRecords(t, rig.Handler, records, apitest.ListedPerson),
+		daemon:                    apitest.DecodeBody[searchRecordsAnswer](t, answered),
+	} {
+		for path, id := range searches {
+			if !slices.Contains(searchRecordIDs(read), id) {
+				t.Errorf("%s reads %v, without the daemon's search at %s, %s", reader, searchRecordIDs(read), path, id)
+			}
+		}
+	}
+
+	hit := map[string]any{"rank": 1, "kind": "issue", "id": hidden}
+	opened := rig.Send(t, daemon, http.MethodPost, "/api/v2/search-records/"+searches["/api/v2/search-results?q="]+"/opened-hits", hit)
+	apitest.RequireTaken(t, "the daemon opens a hit of its own search", opened, http.StatusCreated)
 }

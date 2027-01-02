@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -24,6 +25,7 @@ type taskLaunchSpec struct {
 	Definition          dispatch.WorkflowTask
 	Placement           report.Placement
 	ImportedWorktree    string
+	SandboxWorktree     *string
 	ConfirmedReviewBase *string
 	ReviewComparison    *report.ReviewComparison
 	Snapshot            dispatch.WorkflowSnapshot
@@ -32,11 +34,48 @@ type taskLaunchSpec struct {
 	PodUID              string
 	PreparePod          func(context.Context, runtime.Locator, string) error
 	DefaultBranch       string
+	RepositoryRole      *stepplan.PlanRole
+	Way                 *agentWay
+	Worker              claim.Token
+}
+
+func (task taskLaunchSpec) usesRepositoryRole(role claim.Role) bool {
+	return role != "" && !stepplan.IsLegionName(string(role)) && task.Definition.RolePrompt == nil && !task.generatedRetro(role)
+}
+
+func (task taskLaunchSpec) generatedRetro(role claim.Role) bool {
+	d := task.Definition
+	return role == claim.RoleRetro && d.Role == string(role) && d.ID == d.BlockID && strings.HasPrefix(d.ID, claim.RetroTaskPrefix)
+}
+
+func (task taskLaunchSpec) usesTaskWorktree() bool {
+	return (task.Placement.Workspace == "worktree" || task.usesMergeCopy()) && (task.SandboxWorktree == nil || *task.SandboxWorktree != "")
+}
+
+func (task taskLaunchSpec) usesMergeCopy() bool {
+	p := task.Placement
+	return task.mergeCopyAgent() && p.Repository != "" && p.PullRequest > 0 && commitid.Valid(p.Revision) && !commitid.Zero(p.Revision)
+}
+
+func (task taskLaunchSpec) mergeCopyAgent() bool {
+	role, place := taskRuntimeRole(task.Definition.Role), task.Placement.Workspace
+	return (role == claim.RoleMerger || role == claim.RoleRetro) && !task.Outside && task.Worker != "" && (place == "" || place == "issue")
+}
+
+func (task taskLaunchSpec) mergeCopy(issue string) string {
+	return workspace.NativeTaskWorktree(issue, "merge-copy:"+string(task.Worker))
 }
 
 func (task taskLaunchSpec) taskWorktree(issue string) runtime.TaskWorktree {
 	name := task.ImportedWorktree
-	if name == "" {
+	if task.SandboxWorktree != nil {
+		name = *task.SandboxWorktree
+	}
+	switch {
+	case name != "":
+	case task.usesMergeCopy():
+		name = task.mergeCopy(issue)
+	default:
 		name = workspace.NativeTaskWorktree(issue, task.Placement.PlaceKey)
 	}
 	return runtime.TaskWorktree{Name: name, Revision: task.Placement.Revision}
@@ -63,11 +102,31 @@ func taskLaunchFrom(ctx context.Context) (taskLaunchSpec, bool) {
 	return task, ok
 }
 
+type undefinedTaskRoleError struct {
+	role  claim.Role
+	issue string
+}
+
+func (e undefinedTaskRoleError) Error() string {
+	return fmt.Sprintf("task role %q is undefined for %s", e.role, e.issue)
+}
+
+// serveByCommand gives a role of the plan or the repository the program of the built-in role that it serves
+// as, where that role's agents get their tasks by command. Every other such role runs on Oh My Pi.
+func (s specs) serveByCommand(c supervise.Claim, serves claim.Role, resolved *claimRole) {
+	if resolved.source != stepplan.SourcePlan || serves == "" || s.backendFor == nil {
+		return
+	}
+	resolved.typeServes = serves
+	if backend := s.backendFor(serves); s.runsAgentProgram(c, backend) {
+		resolved.servesAs, resolved.def.Backend = serves, string(backend)
+	}
+}
+
 func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task taskLaunchSpec, repo ghrepo.Repository, branch string) (claimRole, error) {
 	var read planRoleReader
 	d := task.Definition
-	if c.Role == claim.RoleRetro && d.Role == string(claim.RoleRetro) &&
-		d.ID == d.BlockID && strings.HasPrefix(d.ID, "generated/retro/") {
+	if task.generatedRetro(c.Role) {
 		read = func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
 			return record.PlanRole{Role: d.Role, Type: stepplan.TypeReview,
 				Prompt: "# Retro\n\nFollow `skill://legion-retro` for the assigned delivery."}, true, nil
@@ -76,10 +135,19 @@ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task task
 		read = func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
 			return record.PlanRole{Role: d.Role, Type: stepplan.Type(d.Type), Model: d.Model, Prompt: *d.RolePrompt}, true, nil
 		}
-	} else if !claim.IsBuiltin(c.Role) && s.repositoryRoles != nil && !repo.IsZero() {
-		roles, err := s.repositoryRoles(ctx, repo, branch)
-		if err != nil {
-			return claimRole{}, err
+	} else if !claim.IsBuiltin(c.Role) {
+		var roles []stepplan.PlanRole
+		switch {
+		case task.Outside:
+			if task.RepositoryRole != nil {
+				roles = []stepplan.PlanRole{*task.RepositoryRole}
+			}
+		case s.repositoryRoles != nil && !repo.IsZero():
+			var err error
+			roles, err = s.repositoryRoles(ctx, repo, branch)
+			if err != nil {
+				return claimRole{}, err
+			}
 		}
 		read = func(_ context.Context, _ string, name claim.Role) (record.PlanRole, bool, error) {
 			for _, definition := range roles {
@@ -95,8 +163,17 @@ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task task
 		return claimRole{}, err
 	}
 	if resolved.source == stepplan.SourceNone {
-		return claimRole{}, fmt.Errorf("task role %q is undefined for %s", c.Role, c.Issue)
+		return claimRole{}, undefinedTaskRoleError{role: c.Role, issue: c.Issue}
 	}
+	serves := resolved.def.Type.ServesAs()
+	if task.generatedRetro(c.Role) {
+		// The skills of the implementer hold the one that a retro follows.
+		serves = claim.RoleImplementer
+	}
+	if task.Way != nil {
+		s.way = *task.Way
+	}
+	s.serveByCommand(c, serves, &resolved)
 	if task.Definition.Model != "" {
 		resolved.def.Model = task.Definition.Model
 	}

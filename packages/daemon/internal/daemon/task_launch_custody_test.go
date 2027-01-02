@@ -253,7 +253,67 @@ func TestTaskLaunchDoesNotSpawnUntilDispatchConfirms(t *testing.T) {
 	}
 }
 
-func TestTaskReleaseClosesBeforeStopAndStaysClosedAfterDurableEnd(t *testing.T) {
+func TestATaskClaimOfATreeMemberRunsInItsRootsTree(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		memberTree bool
+	}{
+		{name: "a new claim"},
+		{name: "a claim admitted in the member's own tree", memberTree: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			const root = "LEGION-208"
+			st := openOutboxStore(t, isolatedOutboxPool(t))
+			if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, parent, project, title, phase, generation, status, rank, last_dispatch_seq)
+				values ($1, $1, null, 'LEGION', 'The root', 'implementing', 1, 'in_progress', 'A', 1),
+				       ($2, $1, $1, 'LEGION', 'The member', 'admitted', 1, 'in_progress', 'B', 1)`, root, custodyTestIssue); err != nil {
+				t.Fatal(err)
+			}
+			r := newIssueRig(t)
+			r.sup.store, r.sup.deps.Store = st, st
+			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+				t.Fatal(err)
+			}
+			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: &taskConfirmationTestClient{team: take.TeamRun},
+				dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+				Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun,
+					Definition: dispatch.WorkflowTask{ID: "build", Role: "planner"}}}}
+			if tc.memberTree {
+				worker, err := claim.AgentToken("legion", custodyTestIssue, claim.Agent(taskSlotName(taskAgentKey(snapshot, snapshot.Attempts[0]))))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := st.AdmitTaskClaim(ctx, supervise.Claim{Token: worker, Project: "legion", Issue: custodyTestIssue, Tree: custodyTestIssue,
+					Role: claim.RolePlanner, State: supervise.StateQueued}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+			if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+				t.Fatal(err)
+			}
+			saved, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "build", custodyTestAttempt)
+			if err != nil || !found {
+				t.Fatalf("the task launch of %s = %+v, %t, %v, want its reservation", custodyTestIssue, saved, found, err)
+			}
+			admitted, found, err := st.ClaimOfProject(ctx, "legion", saved.Claim)
+			if err != nil || !found || admitted.Issue != custodyTestIssue || admitted.Tree != root {
+				t.Fatalf("the task claim %s of %s, a member of tree %s, is %+v (found %t, %v), want it in tree %s, where the member's architect runs",
+					saved.Claim, custodyTestIssue, root, admitted, found, err, root)
+			}
+		})
+	}
+}
+
+func TestTaskReleaseClosesBeforeStopAndOpensOnlyAfterDurableEnd(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, status string
@@ -293,7 +353,7 @@ func checkTaskReleaseBeforeIssueSuspension(t *testing.T, status string, open boo
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun,
 			Definition: dispatch.WorkflowTask{ID: "build", Role: string(role)},
-			Launches:   []dispatch.WorkflowLaunch{{Number: 1}}}}}
+			Launches:   []dispatch.WorkflowLaunch{{Number: 1}}, StartedAt: new(time.Unix(0, 0))}}}
 	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatal(err)
@@ -412,8 +472,13 @@ func checkTaskReleaseBeforeIssueSuspension(t *testing.T, status string, open boo
 	})
 	slot.ClosedAt, slot.ReleaseID = client.closed, custodyTestRelease
 	snapshot.Tasks[0] = slot
-	if ended, err := w.closedTaskGrantEnded(ctx, snapshot, slot); err != nil || ended {
-		t.Fatalf("an uncertain process end let the issue resume: ended %t, %v", ended, err)
+	if waiting, err := w.closedTaskGrantWait(ctx, snapshot, slot); err != nil || waiting == "" {
+		t.Fatalf("an uncertain process end let the issue resume: waiting %q, %v", waiting, err)
+	}
+	// The agent's session recorded its end; the outbox has not delivered it to Dispatch yet.
+	if _, err := st.Pool().Exec(ctx, `update task_agent_launches set execution_ended_at = date_trunc('milliseconds', now()),
+		execution_model = 'model-of-the-stopped-launch' where binding_id = $1`, initial.BindingID); err != nil {
+		t.Fatal(err)
 	}
 	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 	w = &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
@@ -425,11 +490,18 @@ func checkTaskReleaseBeforeIssueSuspension(t *testing.T, status string, open boo
 		launch.ProcessGeneration != initial.ProcessGeneration || launch.EndedAt == nil {
 		t.Fatalf("the closed task's exact launch did not record its observed process end: %+v, found %t, %v", launch, found, err)
 	}
-	if ended, err := w.closedTaskGrantEnded(ctx, snapshot, slot); err != nil || !ended {
-		t.Fatalf("the exact durable end did not let the issue resume: ended %t, %v", ended, err)
+	if waiting, err := w.closedTaskGrantWait(ctx, snapshot, slot); err != nil || waiting != "" {
+		t.Fatalf("the exact durable end did not let the issue resume: waiting %q, %v", waiting, err)
 	}
-	if client.opened {
-		t.Fatal("ordinary reconciliation opened the task after recording its process end without an authorized Open")
+	if client.opened != open {
+		t.Fatalf("after the exact durable end of its agent, the %s issue's task opened = %t, want %t: a stopped team's task reopens once its agents end (R57), a closed issue's task does not",
+			status, client.opened, open)
+	}
+	if ended, put := client.ends[1]; open && (launch.ExecutionEndedAt == nil || !put || !ended.Equal(*launch.ExecutionEndedAt)) {
+		t.Fatalf("the open did not carry the launch's recorded end %v to Dispatch first: put %t at %v", launch.ExecutionEndedAt, put, ended)
+	}
+	if model := client.models[1]; open && model != "model-of-the-stopped-launch" {
+		t.Fatalf("the launch's end reached Dispatch without its recorded model: %q", model)
 	}
 	c, found, err := st.ReadClaim(ctx, initial.Claim)
 	if err != nil || !found || c.State != supervise.StateQueued || c.ProcessEndedAt().IsZero() ||
@@ -456,6 +528,127 @@ func checkTaskReleaseBeforeIssueSuspension(t *testing.T, status string, open boo
 			}
 			checkSuspension(t, unknown)
 		})
+	}
+}
+
+// formerAgentInAPodOfAnotherName has the issue run in another pod than the one of the former agent, as
+// after the issue has taken a warm pod.
+func formerAgentInAPodOfAnotherName(t *testing.T, st *store.Store, api *issueSandboxAPI, tasks *workflowRuntime,
+	snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch, loc runtime.Locator, next claim.Token) {
+	t.Helper()
+	ctx := t.Context()
+	record := func(loc runtime.Locator) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, `update task_agent_launches set process_locator = $2 where binding_id = $1`, launch.BindingID, loc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer record(loc)
+	const name = "legion-warm-7"
+	set := func(change func()) {
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		change()
+	}
+	other, sandbox := loc, *loc.Sandbox
+	set(func() {
+		owner := map[string]any{"apiVersion": "agents.x-k8s.io/v1beta1", "kind": "Sandbox",
+			"metadata": map[string]any{"name": name, "uid": "warm-sandbox"}, "spec": api.objects["sandboxes"][loc.Sandbox.Name]["spec"]}
+		api.putLocked("sandboxes", name, owner)
+		sandbox.Name, sandbox.PodUID = name, api.createPodLocked(name, owner)
+	})
+	other.Sandbox, other.Incarnation = &sandbox, runtime.SandboxIncarnation(sandbox.PodUID, sandbox.Generation)
+	record(other)
+	now := time.Now()
+	tasks.now = func() time.Time { return now }
+	defer func() { tasks.now = nil }()
+	free := func() (bool, error) {
+		t.Helper()
+		return tasks.endFormerTaskAgents(ctx, snapshot, launch.Task, next)
+	}
+	lives := func() {
+		t.Helper()
+		if uid := api.podUIDOf(name); uid != sandbox.PodUID {
+			t.Fatalf("control: the former agent's pod is %q, want %q alive", uid, sandbox.PodUID)
+		}
+	}
+	if free, err := free(); free || !errors.Is(err, wait.ErrWaiting) {
+		t.Errorf("another agent may have the task: %t, %v; the former agent's pod has another name than the issue's, and lives", free, err)
+	}
+	now = now.Add(formerAgentNoticeAfter)
+	if free, err := free(); free || !errors.Is(err, wait.ErrWaiting) {
+		t.Errorf("another agent may have the task: %t, %v; its architect has heard of the wait, and the former agent's pod lives", free, err)
+	}
+	lives()
+	heard := noticesOfKind(t, st.Pool(), snapshot.Issue, "message-refused")
+	// The architect can read the notice after the wait has ended. Its name is then the next pod's.
+	wayOut := "If the task still waits, and the pod legion/" + name + " still has the UID " + sandbox.PodUID + ", delete that pod"
+	if len(heard) != 1 || !strings.Contains(heard[0].Reason, wayOut) || !strings.Contains(heard[0].Reason, "This was so at "+now.UTC().Format(time.RFC3339)) {
+		t.Errorf("the notices are %+v, want one of %s that says %q", heard, now.UTC().Format(time.RFC3339), wayOut)
+	}
+	// The former agent starts again. The launcher that holds what its last process left is in the warm
+	// pod, and its next process starts in the issue's pod of today.
+	claimRan := func(at runtime.Locator, ended bool) {
+		t.Helper()
+		end := ""
+		if ended {
+			end = at.Incarnation
+		}
+		if _, err := st.Pool().Exec(ctx, `update claims set locator = $2, process_ended_incarnation = $3 where token = $1`, launch.Claim, at, end); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer claimRan(loc, true)
+	startAgain := func() error {
+		t.Helper()
+		c, found, err := st.ReadClaim(ctx, launch.Claim)
+		if err != nil || !found {
+			t.Fatalf("read the former agent's claim: %t, %v", found, err)
+		}
+		return tasks.checkProcessStart(ctx, c)
+	}
+	claimRan(other, false)
+	if err := startAgain(); err != nil {
+		t.Errorf("the start of the former agent is held while its process runs: %v", err)
+	}
+	claimRan(other, true)
+	if err := startAgain(); !errors.Is(err, errOwnProcessStays) || !errors.Is(err, supervise.ErrLaunchWaits) {
+		t.Errorf("the former agent may start again: %v; its last process ran in a pod of another name than the issue's, and that pod lives", err)
+	}
+	// Each pass of the task asks its former agents first. That does not forget since when the agent's own
+	// start has waited, or its architect would never hear of that wait.
+	since, waits := tasks.formerWaits.Load(ownStartWait{launch.TaskLaunch})
+	if free, err := tasks.endFormerTaskAgents(ctx, snapshot, launch.Task, launch.Claim); !free || err != nil {
+		t.Errorf("the former agent may not have its task again: %t, %v; its start waits, not the task", free, err)
+	}
+	if still, kept := tasks.formerWaits.Load(ownStartWait{launch.TaskLaunch}); !waits || !kept || still != since {
+		t.Errorf("the wait of the agent's start began at %v (%t), and after a pass of the task at %v (%t)", since, waits, still, kept)
+	}
+	lives()
+	claimRan(loc, true)
+	set(func() { api.unread = map[string]bool{name: true} })
+	if free, err := free(); free || err == nil {
+		t.Errorf("another agent may have the task: %t, %v; the cluster does not let the daemon read the former agent's pod", free, err)
+	}
+	lives()
+	set(func() {
+		api.unread = nil
+		delete(api.objects["sandboxes"], name)
+		delete(api.objects["pods"], name)
+	})
+	if free, err := free(); !free || err != nil {
+		t.Errorf("another agent may have the task: %t, %v; the former agent's pod is gone", free, err)
+	}
+	claimRan(other, true)
+	if err := startAgain(); err != nil {
+		t.Errorf("the start of the former agent is held: %v; the pod of its last process is gone", err)
+	}
+	claimRan(loc, true)
+	if _, err := st.Pool().Exec(ctx, `update task_agent_launches set ended_at = null where binding_id = $1`, launch.BindingID); err != nil {
+		t.Fatal(err)
+	}
+	if free, err := free(); !free || err != nil {
+		t.Errorf("another agent may have the task: %t, %v; the former agent's pod is gone, and no end was recorded before", free, err)
 	}
 }
 
@@ -528,10 +721,79 @@ func suspendAfterNativeProcessEnd(t *testing.T, r *issueRig, st *store.Store, la
 	if ended, err := rt.TaskScopeEnd(ctx, loc, c.Generation); ended || err != nil {
 		t.Fatalf("the original Pod's task scope should still block removal: ended %t, error %v", ended, err)
 	}
+	// The work the agent left in its launcher's scope keeps its released task closed (R57).
+	work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatchProject: snapshot.Project, projectID: r.project, outbox: &outbox{supervisor: r.sup}}
+	if waiting, err := work.closedTaskGrantWait(ctx, snapshot, snapshot.Tasks[0]); waiting == "" || err != nil {
+		t.Fatalf("the released task may open while the work its agent left still runs: waiting %q, error %v", waiting, err)
+	}
 	runner := &outbox{supervisor: r.sup, project: r.project, dispatchProject: snapshot.Project, trees: st, log: quietLogger(),
 		dispatch: nativeScopeSnapshotClient{snapshot: &snapshot}}
 	row := record.OutboxRow{Issue: closing.Issue, ID: closing.Row}
 	value := record.IssueSuspend{Tree: closing.Tree, Generation: closing.IssueGeneration, TreeGeneration: closing.TreeGeneration}
+	next := mustClaimToken(t, snapshot.Issue, claim.RoleReviewer)
+	tasks := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatchProject: snapshot.Project, projectID: r.project, outbox: runner}
+	if free, err := tasks.endFormerTaskAgents(ctx, snapshot, launch.Task, next); free || !errors.Is(err, wait.ErrWaiting) {
+		t.Errorf("another agent may have the task: %t, %v; the former agent's program has exited, and its launcher still holds what the program left", free, err)
+	}
+	// The former agent's own next start waits as well. Its machine makes the check under its lock, before
+	// it lets the last process go: the claim keeps its generation and the locator of that process.
+	errStartChecked := errors.New("the check before the start passed")
+	startOnMachine := func() error {
+		t.Helper()
+		deps := r.sup.deps
+		deps.CheckProcessStart = func(ctx context.Context, c supervise.Claim) error {
+			if err := tasks.checkProcessStart(ctx, c); err != nil {
+				return err
+			}
+			return errStartChecked
+		}
+		held := stored
+		held.StoppedStartRow, held.Over = 0, false
+		m, err := supervise.NewMachine(ctx, deps, held)
+		if err != nil {
+			t.Fatalf("build the former agent's machine: %v", err)
+		}
+		err = m.StartTaskProcess(ctx, "", false, supervise.EndsWithIssue, nil)
+		if after := m.Claim(); after.Generation != held.Generation || !reflect.DeepEqual(after.Locator, held.Locator) {
+			t.Errorf("the start moved the claim from generation %d at %+v to generation %d at %+v", held.Generation, held.Locator, after.Generation, after.Locator)
+		}
+		return err
+	}
+	if err := startOnMachine(); !errors.Is(err, errOwnProcessStays) {
+		t.Errorf("the former agent may start again: %v; its program has exited, and its launcher still holds what the program left", err)
+	}
+	// A start of the former agent for another task counts its claim up before any launcher takes it.
+	countUp := func(by int) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, `update claims set generation = generation + $2 where token = $1`, c.Token, by); err != nil {
+			t.Fatal(err)
+		}
+	}
+	countUp(1)
+	if free, err := tasks.endFormerTaskAgents(ctx, snapshot, launch.Task, next); free || !errors.Is(err, wait.ErrWaiting) {
+		t.Errorf("another agent may have the task: %t, %v; a newer start of the former agent hid what its launcher still holds", free, err)
+	}
+	countUp(-1)
+	// The daemon itself retires a launch whose program has exited, before it starts the next one.
+	retired := snapshot
+	retired.Attempts = slices.Clone(snapshot.Attempts)
+	retired.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: launch.Launch, Retired: true}}
+	if free, err := tasks.endFormerTaskAgents(ctx, retired, launch.Task, next); free || !errors.Is(err, wait.ErrWaiting) {
+		t.Errorf("another agent may have the task: %t, %v; the launch is retired, and its launcher still holds what the program left", free, err)
+	}
+	// A checkout that failed takes the generation from the launch and leaves its locator.
+	recordGeneration := func(generation uint64) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, `update task_agent_launches set process_generation = $2 where binding_id = $1`, launch.BindingID, generation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recordGeneration(0)
+	if free, err := tasks.endFormerTaskAgents(ctx, snapshot, launch.Task, next); free || !errors.Is(err, wait.ErrWaiting) {
+		t.Errorf("another agent may have the task: %t, %v; the launch keeps no generation, and its launcher still holds what the program left", free, err)
+	}
+	recordGeneration(c.Generation)
+	formerAgentInAPodOfAnotherName(t, st, api, tasks, snapshot, launch, loc, next)
 	err = runner.suspendIssue(ctx, row, value)
 	if got := api.podUIDOf(name); got != pod {
 		t.Errorf("suspension changed original Pod %q to %q while its native task scope was unsettled", pod, got)
@@ -549,6 +811,18 @@ func suspendAfterNativeProcessEnd(t *testing.T, r *issueRig, st *store.Store, la
 		ended, err := rt.NativeTaskScopeEnd(ctx, loc, c.Generation, nil)
 		return err == nil && ended
 	})
+	if waiting, err := work.closedTaskGrantWait(ctx, snapshot, snapshot.Tasks[0]); waiting != "" || err != nil {
+		t.Fatalf("the released task may not open after its agent and the work it left ended: waiting %q, error %v", waiting, err)
+	}
+	for _, generation := range []uint64{0, c.Generation} {
+		recordGeneration(generation)
+		if free, err := tasks.endFormerTaskAgents(ctx, snapshot, launch.Task, next); !free || err != nil {
+			t.Errorf("another agent may have the task after the former agent's end: %t, %v; the launch keeps the generation %d", free, err, generation)
+		}
+	}
+	if err := startOnMachine(); !errors.Is(err, errStartChecked) {
+		t.Errorf("the start of the former agent did not pass its check after the end of what its program left: %v", err)
+	}
 	if err := runner.suspendIssue(ctx, row, value); err != nil {
 		t.Fatalf("suspend after the original native scope drained: %v", err)
 	}
@@ -639,7 +913,7 @@ func TestOutsideTaskDoesNotOpenAfterLegacyCloseOmitsARetiredLaunch(t *testing.T)
 		if err != nil || !owned {
 			return err
 		}
-		return work.openEndedTaskGrant(t.Context(), client, issue, "older-team", closed)
+		return work.openEndedTaskGrant(t.Context(), client, issue, "older-team", closed, true)
 	}
 	if err := tryOpen(); err == nil || opens.Load() != 0 {
 		t.Fatalf("legacy Close permitted %d Open requests: %v", opens.Load(), err)
@@ -739,7 +1013,7 @@ func checkOutsideTaskOpenAfterLosingExecutionEndReply(t *testing.T, retired bool
 	loss := &lostTakeResponse{RoundTripper: server.Client().Transport}
 	first := dispatch.New(server.URL, 1, loss)
 	work := &workflowRuntime{bootStore: st, dispatch: first}
-	if err := work.openEndedTaskGrant(ctx, first, source, team.TeamRun, closed); !errors.Is(err, io.ErrUnexpectedEOF) || !loss.lost {
+	if err := work.openEndedTaskGrant(ctx, first, source, team.TeamRun, closed, true); !errors.Is(err, io.ErrUnexpectedEOF) || !loss.lost {
 		t.Fatalf("Open with a lost execution end response returned %v", err)
 	}
 	after, err := st.ReadTaskLaunch(ctx, key, team.TeamRun)
@@ -749,14 +1023,14 @@ func checkOutsideTaskOpenAfterLosingExecutionEndReply(t *testing.T, retired bool
 	}
 	retry := dispatch.New(server.URL, 1, server.Client().Transport)
 	restarted := &workflowRuntime{bootStore: st, dispatch: retry}
-	err = restarted.openEndedTaskGrant(ctx, retry, source, team.TeamRun, closed)
+	err = restarted.openEndedTaskGrant(ctx, retry, source, team.TeamRun, closed, true)
 	mu.Lock()
 	prematureOpens := opens
 	mu.Unlock()
 	if err == nil || prematureOpens != 0 {
 		t.Fatalf("the old server's empty reply permitted %d Open requests: %v", prematureOpens, err)
 	}
-	if err := restarted.openEndedTaskGrant(ctx, retry, source, team.TeamRun, closed); err != nil {
+	if err := restarted.openEndedTaskGrant(ctx, retry, source, team.TeamRun, closed, true); err != nil {
 		t.Fatalf("replay the original execution end and Open after restart: %v", err)
 	}
 	mu.Lock()
@@ -772,6 +1046,26 @@ type taskReleaseTestClient struct {
 	runtime *fake.Runtime
 	closed  *time.Time
 	opened  bool
+	ends    map[uint64]time.Time
+	models  map[uint64]string
+}
+
+func (c *taskReleaseTestClient) PutTaskLaunchExecution(_ context.Context, issue, attempt string, number uint64, execution report.LaunchExecution) error {
+	if issue != custodyTestIssue || attempt != custodyTestAttempt || execution.TeamRun != c.team || execution.BindingID == "" ||
+		execution.EndedAt == nil {
+		return &dispatch.Error{Status: http.StatusConflict, Code: "TASK_EXECUTION_CONFLICT"}
+	}
+	if c.ends == nil {
+		c.ends = map[uint64]time.Time{}
+	}
+	c.ends[number] = *execution.EndedAt
+	if execution.ExecutionModel != nil {
+		if c.models == nil {
+			c.models = map[uint64]string{}
+		}
+		c.models[number] = *execution.ExecutionModel
+	}
+	return nil
 }
 
 const custodyTestRelease = "fda2cdc3-c540-4f30-bc4a-b55db73bf40c"
@@ -791,6 +1085,15 @@ func (c *taskReleaseTestClient) CloseTaskRelease(_ context.Context, issue, task 
 		Launches: []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 1}}}, nil
 }
 
+func (c *taskReleaseTestClient) EventsPage(_ context.Context, issue string, after int64) (dispatch.EventPage, error) {
+	if issue != custodyTestIssue || after != 0 {
+		return dispatch.EventPage{Last: after}, nil
+	}
+	parked, err := json.Marshal(map[string]any{"seq": 1, "issue_key": issue, "type": "issue.updated", "created_at": time.Unix(1, 0).UTC(),
+		"payload": map[string]any{"key": issue, "status": "backlog", "labels": []string{"legion"}, "changed": []string{"status"}}})
+	return dispatch.EventPage{Events: []json.RawMessage{parked}, Last: 1}, err
+}
+
 func (c *taskReleaseTestClient) OpenTaskRelease(ctx context.Context, issue, task string, input dispatch.TaskReleaseOpen) (dispatch.TaskRelease, error) {
 	if issue != custodyTestIssue || task != "build" || input.TeamRun != c.team ||
 		input.ReleaseID != custodyTestRelease || len(input.Ended) != 1 {
@@ -802,6 +1105,9 @@ func (c *taskReleaseTestClient) OpenTaskRelease(ctx context.Context, issue, task
 	}
 	if input.Ended[0] != (dispatch.TaskLaunchEnd{Attempt: custodyTestAttempt, Number: 1, BindingID: launch.BindingID}) {
 		return dispatch.TaskRelease{}, errors.New("the release did not attest the recorded launch binding")
+	}
+	if ended, put := c.ends[1]; launch.ExecutionEndedAt != nil && (!put || !ended.Equal(*launch.ExecutionEndedAt)) {
+		return dispatch.TaskRelease{}, errors.New("the daemon opened custody before the launch's recorded end reached Dispatch")
 	}
 	c.opened = true
 	return dispatch.TaskRelease{Task: task, ReleaseID: custodyTestRelease}, nil

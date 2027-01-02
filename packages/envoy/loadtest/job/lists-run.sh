@@ -74,7 +74,8 @@ that it had not copied.
 It exits 0 when every route met the read limits, 3 when at least one did not, and 4 when the
 harness failed, the step was set aside (report.md then judges its log for the record alone), or
 the logs could not be collected, whatever the routes' verdict. A Dispatch whose GET /api/v2/agents
-takes no "after" answers two of the mix's three pages of that list 400, which fails the route.
+takes no sort=session_id answers three of the mix's six lines of that list 400, which fails the
+route.
 
 The environment:
   LISTS_HARNESS_COMMIT      the 40-hex commit whose loadtest runs; required
@@ -335,14 +336,14 @@ stored=$("$LOADTEST_PG_BINDIR/psql" -X -At -h 127.0.0.1 -p "$pg_port" -U postgre
 [ "${stored%% *}" = "$pad" ] || fail "the roster Dispatch stored since the window began holds ${stored%% *} sessions, not the front's $pad"
 note "Dispatch stored the front's roster since the window began: $pad sessions, sent at ${stored#* }"
 agents=$({
-  awk '/msg="dispatch: request"/ && / route=\/api\/v1\/agents / && / status=200 / {
+  awk '/msg="dispatch: request"/ && / route=\/api\/v2\/agents / && / status=200 / {
     for (i = 1; i <= NF; i++) if ($i ~ /^(bytes|elapsed_ms|db_ms|roster_wait_ms)=/) { split($i, kv, "="); v[kv[1]] = kv[2] }
     print v["bytes"], v["elapsed_ms"], v["db_ms"], v["roster_wait_ms"] }' "$step/dispatch.log"
-  jq -R -r 'select(startswith("{")) | fromjson? | select(.message == "dispatch: request" and .route == "/api/v1/agents" and .status == 200)
+  jq -R -r 'select(startswith("{")) | fromjson? | select(.message == "dispatch: request" and .route == "/api/v2/agents" and .status == 200)
     | "\(.bytes) \(.elapsed_ms) \(.db_ms) \(.roster_wait_ms)"' "$step/dispatch.log"
 } | sort -n)
-[ -n "$agents" ] || fail "the step's dispatch.log holds no GET /api/v1/agents answered 200"
-note "GET /api/v1/agents answered 200 $(wc -l <<<"$agents") times, a median $(awk '{ b[NR] = $1 } END { print b[int((NR + 1) / 2)] }' <<<"$agents") bytes on the wire"
+[ -n "$agents" ] || fail "the step's dispatch.log holds no GET /api/v2/agents answered 200"
+note "GET /api/v2/agents answered 200 $(wc -l <<<"$agents") times, a median $(awk '{ b[NR] = $1 } END { print b[int((NR + 1) / 2)] }' <<<"$agents") bytes on the wire"
 
 verdict=0
 logged report "$lt/stack.sh" loadgen accesslog -log "$step/dispatch.log" -from "$from" -to "$to" -mix "$mix" \

@@ -3,6 +3,7 @@ package oauth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/url"
 	"slices"
@@ -11,6 +12,8 @@ import (
 
 	"authelia.com/provider/oauth2"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -25,9 +28,9 @@ import (
 // (internal/cipher/sessionpath). The zero value asks for none: no token names a path, and an
 // introspection that asks for one is answered that it is unknown.
 type PathSettings struct {
-	// Tell is asked for each token that the exchange gives a session and that an actor's binding
-	// renews, once the token is stored: it stores what the session's program can run and who stands
-	// behind the session. Its error never fails the token request.
+	// Tell is asked for each token that the exchange gives a session, once the token is stored: it
+	// stores what the session's program can run and who stands behind the session. Its error never
+	// fails the token request.
 	Tell func(context.Context, sessionpath.TokenRequest) (sessionpath.Told, error)
 	// Stored answers the path of a login's session as it is stored now, and why the hub gives the
 	// session's program no mail with the login's token now.
@@ -48,7 +51,7 @@ type PathSettings struct {
 
 const pathReadLimit = time.Second
 
-func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester, response oauth2.AccessResponder, actor bool) error {
+func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester, response oauth2.AccessResponder) error {
 	if p.paths.Tell == nil {
 		return nil
 	}
@@ -58,10 +61,10 @@ func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester,
 		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
 	form := request.GetRequestForm()
-	answered := actor || form.Has(oauthwire.FormPaths)
+	answered := form.Has(oauthwire.FormPaths)
 	asked := sessionpath.TokenRequest{
 		Session: claims.Session, Holder: sessionpath.HolderOf(claims.Person, claims.Service),
-		Programs: programPaths(form), Replaces: replacedSessions(form), Actor: actor,
+		Programs: programPaths(form), Replaces: replacedSessions(form),
 		AwayFromHub: claims.Introspectors != nil && !slices.Contains(claims.Introspectors, introspectorName(p.paths.Hub)),
 	}
 	read, cancel := projectaccess.ReadContext(ctx, pathReadLimit, exchangeReadReserve)
@@ -74,7 +77,7 @@ func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester,
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Error("broker: a token request could not be told its session's mail path", "session", claims.Session, "error", err)
+			slog.Error("broker: a token request could not be told its session's mail path", append([]any{"session", claims.Session, "error", err, "pod_cluster_ms", answer.FromContext(ctx).PodClusterTime().Milliseconds()}, unreadFields(ctx, err)...)...)
 		}
 		told = sessionpath.Told{Problem: sessionpath.TryAgain}
 	}
@@ -102,6 +105,14 @@ func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester,
 		response.SetExtra(oauthwire.ExtraListDiffers, strings.Join(differs, " "))
 	}
 	return nil
+}
+
+func unreadFields(ctx context.Context, err error) []any {
+	var unread *sessionpath.Unread
+	if !errors.As(err, &unread) {
+		return nil
+	}
+	return unread.Fields(answer.FromContext(ctx).Arrived(clock.Real()))
 }
 
 func programPaths(form url.Values) []sessionpath.Path {
@@ -143,8 +154,8 @@ func (p *Provider) IntrospectStoredPathAs(ctx context.Context, token string, rea
 
 // IntrospectServedPathAs is IntrospectStoredPathAs for a listener that is about to serve the token's
 // session on sessionpath.Legacy. It first stores that path for a session without one, or keeps it
-// from lapsing (PathSettings.Serves). It stores no first path for a token that the hub refuses before
-// it asks for the path (ciphertoken.HubRefusal), and nothing for one that the hub takes for no
+// from lapsing (PathSettings.Serves). It stores no first path for a token that ciphertoken.HubRefusal
+// refuses, and nothing for one that the hub takes for no
 // session's. A session without a path is then answered sessionpath.TryAgain too. A token whose entry
 // names this listener and leaves the hub out is judged like any other, although the hub refuses it:
 // the listener alone serves its session, which then keeps its path if the entry names the hub later.
@@ -158,6 +169,8 @@ const (
 	noPath pathAsked = iota
 	storedPath
 	servedPath
+	// hubSignIn asks for no path either, and not for who holds the session's name.
+	hubSignIn
 )
 
 func (p *Provider) withStoredPath(ctx context.Context, answer oauthwire.Introspection, asks pathAsked, asked time.Time) oauthwire.Introspection {
@@ -195,7 +208,7 @@ func (p *Provider) storedPath(ctx context.Context, answer oauthwire.Introspectio
 	stored, err := ask(read, login)
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Error("broker: an introspection could not read its session's mail path", "session", answer.Session, "error", err)
+			slog.Error("broker: an introspection could not read its session's mail path", append([]any{"session", answer.Session, "error", err}, unreadFields(ctx, err)...)...)
 		}
 		return unknown, nil
 	}
@@ -204,7 +217,7 @@ func (p *Provider) storedPath(ctx context.Context, answer oauthwire.Introspectio
 	}
 	stored.Problem, differs, err = p.listProblem(read, answer.Session, sessionlist.Of(answer))
 	if err != nil && ctx.Err() == nil {
-		slog.Error("broker: an introspection could not read the list of projects that its session holds", "session", answer.Session, "error", err)
+		slog.Error("broker: an introspection could not read the list of projects that its session holds", append([]any{"session", answer.Session, "error", err}, unreadFields(ctx, err)...)...)
 	}
 	return stored, differs
 }

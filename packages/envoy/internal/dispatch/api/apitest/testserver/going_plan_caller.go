@@ -13,10 +13,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
@@ -30,7 +30,7 @@ func (w CommandWitness) ApproveClose(t *testing.T, issue string) string {
 func (w CommandWitness) ApproveTokenClose(t *testing.T, issue string) string {
 	t.Helper()
 	token := apitest.MintPersonalToken(t, w.Alice, "", "command starter", nil)
-	created := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "close " + issue}, token.Token)
+	created := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, going.GoingRunInputForTest{Words: "close " + issue}, token.Token)
 	apitest.RequireCommandStatus(t, "start a run with a personal token", created, http.StatusCreated)
 	id := apitest.DecodeBody[struct{ ID string }](t, created).ID
 	client, request := E4Lease(t, w.Server, id)
@@ -43,11 +43,11 @@ func (w CommandWitness) ApproveTokenClose(t *testing.T, issue string) string {
 	return path
 }
 
-func (w CommandWitness) PlannerClaims(t *testing.T, rowTime time.Duration) (*core.AgentListener, agentwire.ClaimedRun) {
+func (w CommandWitness) PlannerClaims(t *testing.T, rowTime time.Duration) (*going.AgentListener, agentwire.ClaimedRun) {
 	t.Helper()
-	planner := core.ServerChangePlannerForTest(w.Server.Server, t.Context())
-	*core.AgentListenerRowTimeForTest(planner) = rowTime
-	claim, refusal := core.AgentListenerClaimForTest(planner, t.Context(), agentwire.ClaimRequest{Instance: apitest.PlannerWitness})
+	planner := going.ServerChangePlannerForTest(w.Server.Server, t.Context())
+	*going.AgentListenerRowTimeForTest(planner) = rowTime
+	claim, refusal := going.AgentListenerClaimForTest(planner, t.Context(), agentwire.ClaimRequest{Instance: apitest.PlannerWitness})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("the planner claims the approved run: %+v, %v", claim.Run, refusal)
 	}
@@ -57,7 +57,7 @@ func (w CommandWitness) PlannerClaims(t *testing.T, rowTime time.Duration) (*cor
 func (w CommandWitness) PlannerCarriesOut(t *testing.T, rowTime time.Duration) {
 	t.Helper()
 	planner, run := w.PlannerClaims(t, rowTime)
-	core.AgentListenerWorkChangeForTest(planner, t.Context(), apitest.PlannerWitness, run)
+	going.AgentListenerWorkChangeForTest(planner, t.Context(), apitest.PlannerWitness, run)
 }
 
 func (w CommandWitness) PlannerCarriesOutAside(t *testing.T, rowTime time.Duration) <-chan struct{} {
@@ -66,7 +66,7 @@ func (w CommandWitness) PlannerCarriesOutAside(t *testing.T, rowTime time.Durati
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		core.AgentListenerWorkChangeForTest(planner, t.Context(), apitest.PlannerWitness, run)
+		going.AgentListenerWorkChangeForTest(planner, t.Context(), apitest.PlannerWitness, run)
 	}()
 	return done
 }
@@ -104,7 +104,7 @@ func (w CommandWitness) FileIssue(t *testing.T, title string) string {
 }
 
 func (w CommandWitness) AnswerFirstWrite(code apicode.Code, words string) *atomic.Int32 {
-	routes, writes := *api.ServerGoingWritesForTest(w.Server), new(atomic.Int32)
+	routes, writes := w.writes.Load(), new(atomic.Int32)
 	first := http.NewServeMux()
 	first.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 		if writes.Add(1) == 1 {
@@ -113,12 +113,12 @@ func (w CommandWitness) AnswerFirstWrite(code apicode.Code, words string) *atomi
 		}
 		routes.ServeHTTP(out, r)
 	})
-	*api.ServerGoingWritesForTest(w.Server) = first
+	w.writes.Store(first)
 	return writes
 }
 
 func (w CommandWitness) AnswerWritesTo(issue string, code apicode.Code, words string) {
-	routes, refusing := *api.ServerGoingWritesForTest(w.Server), http.NewServeMux()
+	routes, refusing := w.writes.Load(), http.NewServeMux()
 	refusing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v2/issues/"+issue {
 			core.WriteErrorForTest(out, r, code, words)
@@ -126,7 +126,7 @@ func (w CommandWitness) AnswerWritesTo(issue string, code apicode.Code, words st
 		}
 		routes.ServeHTTP(out, r)
 	})
-	*api.ServerGoingWritesForTest(w.Server) = refusing
+	w.writes.Store(refusing)
 }
 
 type recordedAnswer struct {
@@ -146,7 +146,7 @@ func (a *recordedAnswer) RecordRefusalCode(code apicode.Code, callStatus int) {
 }
 
 func (w CommandWitness) RecordWrites() func() []string {
-	routes, recording := *api.ServerGoingWritesForTest(w.Server), http.NewServeMux()
+	routes, recording := w.writes.Load(), http.NewServeMux()
 	var held sync.Mutex
 	var told []string
 	recording.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
@@ -156,7 +156,7 @@ func (w CommandWitness) RecordWrites() func() []string {
 		defer held.Unlock()
 		told = append(told, fmt.Sprintf("%d %s", answer.status, answer.code.Name()))
 	})
-	*api.ServerGoingWritesForTest(w.Server) = recording
+	w.writes.Store(recording)
 	return func() []string {
 		held.Lock()
 		defer held.Unlock()

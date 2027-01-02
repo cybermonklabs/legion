@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -31,8 +32,11 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 			return approvedSpec{}, err
 		}
 	}
-	approved, err := j.form.approvedSpecTexts(ctx, j.q, root)
-	if err != nil {
+	var approved approvedSpec
+	if err := store.AsOwnerIn(ctx, j.q, store.OwnerJudgesSpecForm, func(q store.Queryer) (err error) {
+		approved, err = j.form.approvedSpecTexts(ctx, q, root)
+		return err
+	}); err != nil {
 		return approvedSpec{}, err
 	}
 	j.approved[root] = approved
@@ -116,7 +120,7 @@ var approvedSpecTextsQuery = `
 	`
 
 // A parent approval covers the child's work, not shared definitions.
-func (f SpecForm) approvedSpecTexts(ctx context.Context, q Queryer, root string) (approvedSpec, error) {
+func (f SpecForm) approvedSpecTexts(ctx context.Context, q store.Queryer, root string) (approvedSpec, error) {
 	issues, err := refs.IssueDescendants(ctx, q, EveryReader, root)
 	if err != nil {
 		return approvedSpec{}, fmt.Errorf("read the issues under %s: %w", root, err)
@@ -255,7 +259,7 @@ func orderDefinitions(documents []approvedSpecDocument, definers map[string][]de
 
 func unreadApproved(document approvedSpecDocument, version int, err error, older bool) specFormUnread {
 	slog.Warn("dispatch: the form of The Spec compares no text with an approved version that it cannot read",
-		"artifact", document.id, "document", document.name, "issue", document.issue, "version", version, "older", older, "error", docs.LoggedError(err))
+		append([]any{"artifact", document.id, "issue", document.issue, "version", version, "older", older}, apirefusal.LogFields(err)...)...)
 	cause := err.Error()
 	if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
 		cause = unreadable.Err.Error()
@@ -324,7 +328,7 @@ var definitionJoinsQuery = `
 	order by ap.artifact_id, ap.newest
 `
 
-func definitionJoins(ctx context.Context, q Queryer, root string, roots []string, documents []approvedSpecDocument, contested map[int][]string) (map[definitionOf]joinOrder, []specFormUnread, error) {
+func definitionJoins(ctx context.Context, q store.Queryer, root string, roots []string, documents []approvedSpecDocument, contested map[int][]string) (map[definitionOf]joinOrder, []specFormUnread, error) {
 	joins := map[definitionOf]joinOrder{}
 	if len(contested) == 0 {
 		return joins, nil, nil
@@ -474,7 +478,7 @@ func firstGoverning(definitions []approvedTerm, named []requestTerm, skip map[st
 	return requestTerm{}, false
 }
 
-func (f SpecForm) lockSpecTermsOfMove(ctx context.Context, tx pgx.Tx, before, after *string) error {
+func (f SpecForm) LockSpecTermsOfMove(ctx context.Context, tx pgx.Tx, before, after *string) error {
 	if len(f.Roots) == 0 {
 		return nil
 	}

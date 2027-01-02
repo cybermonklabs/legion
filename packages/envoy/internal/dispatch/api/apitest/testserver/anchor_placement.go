@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,22 +28,56 @@ type AnchorRig struct {
 	Key       string
 	Spec      string
 	Markers   int
+	Served    *api.ServerForTest
 }
 
 func NewAnchorRig(t *testing.T, options TestServerOptions, markdown string) *AnchorRig {
 	t.Helper()
-	handler, database, deps := NewTestServer(t, options)
-	documents, ok := deps.Docs.(*docs.Service)
-	if !ok {
-		t.Fatalf("the server's document service is %T, want *docs.Service", deps.Docs)
-	}
-	issue := apitest.CreateInteractionIssue(t, handler, "ANCH", "Anchor placement", markdown)
-	return &AnchorRig{Handler: handler, Database: database, Documents: documents, Key: issue.Key, Spec: issue.PrimaryArtifactID}
+	return NewAnchorServer(t, options).Rig(t, markdown)
 }
 
 func NewPeerAnchorRig(t *testing.T, markdown string) *AnchorRig {
 	t.Helper()
-	return NewAnchorRig(t, TestServerOptions{Settle: time.Hour, DocumentSocket: true}, markdown)
+	return NewPeerAnchorServer(t).Rig(t, markdown)
+}
+
+const anchorProject = "ANCH"
+
+type AnchorServer struct {
+	handler   http.Handler
+	database  *store.Store
+	documents *docs.Service
+	served    *api.ServerForTest
+}
+
+func NewAnchorServer(t *testing.T, options TestServerOptions) *AnchorServer {
+	t.Helper()
+	handler, database, deps, served := NewRegisteredTestServer(t, options)
+	documents, ok := deps.Docs.(*docs.Service)
+	if !ok {
+		t.Fatalf("the server's document service is %T, want *docs.Service", deps.Docs)
+	}
+	apitest.CreateTestProject(t, handler, anchorProject)
+	return &AnchorServer{handler: handler, database: database, documents: documents, served: served}
+}
+
+func NewPeerAnchorServer(t *testing.T) *AnchorServer {
+	t.Helper()
+	return NewAnchorServer(t, TestServerOptions{Settle: time.Hour, DocumentSocket: true})
+}
+
+func (s *AnchorServer) Rig(t *testing.T, markdown string) *AnchorRig {
+	t.Helper()
+	issue := apitest.RequireCreatedIssue(t, apitest.CreateIssueRequest(t, s.handler,
+		map[string]any{"project": anchorProject, "title": "Block index", "spec": markdown, "force": true}))
+	return &AnchorRig{
+		Handler: s.handler, Database: s.database, Documents: s.documents, Served: s.served,
+		Key: issue.Key, Spec: issue.PrimaryArtifactID,
+	}
+}
+
+func (r *AnchorRig) World() *AsOfThreadWorld {
+	return &AsOfThreadWorld{Handler: r.Handler, Served: r.Served}
 }
 
 func (r *AnchorRig) Comment(t *testing.T, body, quote string, occurrence *int) model.Comment {
@@ -100,7 +135,17 @@ func (r *AnchorRig) Post(t *testing.T, what, target string, body any) *httptest.
 
 func (r *AnchorRig) Edit(t *testing.T, what string, ops ...map[string]any) {
 	t.Helper()
-	response := apitest.EditDocument(t, r.Handler, r.Spec, map[string]any{"ops": ops})
+	r.EditFrom(t, what, nil, ops...)
+}
+
+// EditFrom is Edit with the precondition that the caller read.
+func (r *AnchorRig) EditFrom(t *testing.T, what string, precondition map[string]string, ops ...map[string]any) {
+	t.Helper()
+	body := map[string]any{"ops": ops}
+	if precondition != nil {
+		body["precondition"] = precondition
+	}
+	response := apitest.EditDocument(t, r.Handler, r.Spec, body)
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
 	}
@@ -141,7 +186,7 @@ func (r *AnchorRig) RequireAsk(t *testing.T, when, id string, want apitest.Place
 
 func (r *AnchorRig) Blocks(t *testing.T) apitest.VersionBlocksAnswer {
 	t.Helper()
-	return apitest.ReadVersionBlocks(t, r.Handler, "/api/v1/artifacts/"+r.Spec+"/text?blocks=true")
+	return apitest.ReadVersionBlocks(t, r.Handler, "/api/v2/artifacts/"+r.Spec+"?include=text,blocks")
 }
 
 func (r *AnchorRig) BlockID(t *testing.T, text string) string {
@@ -302,7 +347,7 @@ func (r *AnchorRig) MarkAcrossTwoParagraphs(t *testing.T) (model.Comment, string
 
 func (r *AnchorRig) RequireClearedWithItsBlock(t *testing.T, id, held, quote string) {
 	t.Helper()
-	r.Edit(t, "delete the block the orphan names", map[string]any{"op": "delete", "block": held})
+	r.EditFrom(t, "delete the block the orphan names", apitest.UploadBase(t, r.Handler, r.Spec), map[string]any{"op": "delete", "block": held})
 	r.RequireComment(t, "after the block the orphan names was deleted", id, apitest.Placement{Quote: quote, Orphaned: true})
 	r.RequireCleared(t, "after the block the orphan names was deleted", "comments", id, held)
 	if cleared := r.ClearEvents(t, id); len(cleared) == 0 || cleared[len(cleared)-1] != held {

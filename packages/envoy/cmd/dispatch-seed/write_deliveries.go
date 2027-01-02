@@ -14,18 +14,24 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asks/askstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-var deliveryTypes = []string{"ask.answered", "message.created", "message.answered", "comment.created", "ask.resolved"}
-
-const messageReplyPreviewRunes = 160
+var deliveryTurns = []struct{ pool, eventType string }{
+	{"answer", "ask.answered"},
+	{"root", "comment.created"},
+	{"reply", "comment.created"},
+	{"comment", "comment.created"},
+	{"decline", "ask.resolved"},
+}
 
 const oldDeliverySpan = 60 * 24 * time.Hour
+
+var recipientColumns = []string{"event_id", "addressee_kind", "addressee", "reason", "place", "person_words", "at_commit", "event_at"}
 
 type eventOwner struct {
 	issue    int
@@ -33,6 +39,7 @@ type eventOwner struct {
 }
 
 type delivery struct {
+	pool      string
 	eventType string
 	item      int
 	at        time.Time
@@ -57,17 +64,17 @@ func (s deliverySpan) draw(random *rand.Rand) time.Time {
 
 type deliveryPools map[string]*[]int
 
-func (p deliveryPools) draw(turn int) (string, int, bool) {
-	for step := range deliveryTypes {
-		eventType := deliveryTypes[(turn+step)%len(deliveryTypes)]
-		pool := p[eventType]
+func (p deliveryPools) draw(turn int) (string, string, int, bool) {
+	for step := range deliveryTurns {
+		next := deliveryTurns[(turn+step)%len(deliveryTurns)]
+		pool := p[next.pool]
 		if held := len(*pool); held > 0 {
 			item := (*pool)[held-1]
 			*pool = (*pool)[:held-1]
-			return eventType, item, true
+			return next.pool, next.eventType, item, true
 		}
 	}
-	return "", 0, false
+	return "", "", 0, false
 }
 
 func (p *seedPlan) deliverableComment(index int) bool {
@@ -127,18 +134,18 @@ func (r *seedRun) planDeliveries() []delivery {
 	for _, set := range spans {
 		pools := r.deliveryPools(random, set.span, &askPool)
 		for turn := range set.count {
-			eventType, item, ok := pools.draw(turn)
+			pool, eventType, item, ok := pools.draw(turn)
 			if !ok {
 				break
 			}
-			planned := delivery{eventType: eventType, item: item}
-			switch eventType {
-			case "comment.created":
+			planned := delivery{pool: pool, eventType: eventType, item: item}
+			switch pool {
+			case "comment":
 				comment := plan.comments[item]
 				planned.at, planned.owner = comment.CreatedAt, eventOwner{comment.Issue, comment.Document}
-			case "message.created", "message.answered":
-				message := plan.messages[item]
-				planned.at, planned.owner = message.CreatedAt, eventOwner{message.Issue, -1}
+			case "root", "reply":
+				post := plan.messages[item]
+				planned.at, planned.owner = post.CreatedAt, eventOwner{post.Issue, -1}
 			default:
 				ask := plan.asks[item]
 				planned.at, planned.owner = set.span.draw(random), eventOwner{ask.Issue, ask.Document}
@@ -159,11 +166,11 @@ func (r *seedRun) deliveryPools(random *rand.Rand, span deliverySpan, askPool *[
 			comments = append(comments, index)
 		}
 	}
-	for index, message := range r.plan.messages {
-		if !span.holds(message.CreatedAt) || message.RepliesTo >= 0 {
+	for index, post := range r.plan.messages {
+		if !span.holds(post.CreatedAt) || post.RepliesTo >= 0 {
 			continue
 		}
-		if message.InReplyTo < 0 {
+		if post.InReplyTo < 0 {
 			roots = append(roots, index)
 		} else {
 			replies = append(replies, index)
@@ -173,8 +180,8 @@ func (r *seedRun) deliveryPools(random *rand.Rand, span deliverySpan, askPool *[
 		shuffle(random, pool)
 	}
 	return deliveryPools{
-		"ask.answered": askPool, "ask.resolved": askPool,
-		"comment.created": &comments, "message.created": &roots, "message.answered": &replies,
+		"answer": askPool, "decline": askPool,
+		"comment": &comments, "root": &roots, "reply": &replies,
 	}
 }
 
@@ -202,11 +209,9 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 		lastSeqs[deliveries[index].owner]++
 		deliveries[index].seq = lastSeqs[deliveries[index].owner]
 	}
-	hasAnswers, err := r.hasColumn(ctx, "comments", "answers")
-	if err != nil {
-		return err
-	}
-	columns := append(slices.Clone(eventColumns), "published_destinations")
+	// The agents' answers read lists a session's items from event_recipients, so each delivery's
+	// event gets the rows the catch-up pass writes for an event an older build published
+	// (store.CatchUpRecipients).
 	if err := r.inBatches(ctx, "deliveries", len(deliveries), batchItems,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			var owners []store.Owner
@@ -222,23 +227,36 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 				return fmt.Errorf("the answered and declined asks' owners: %w", err)
 			}
 			rows := make([][]any, 0, to-from)
+			subjects := make([][]string, 0, to-from)
+			var recipients [][]any
 			for _, planned := range deliveries[from:to] {
-				payload, err := r.deliveryPayload(ctx, tx, planned, hasAnswers)
+				payload, err := r.deliveryPayload(ctx, tx, planned)
 				if err != nil {
 					return err
 				}
 				destinations := make([]string, 0, 1+len(planned.sessions))
 				destinations = append(destinations, r.ownerTopic(planned.owner, planned.eventType))
-				for _, session := range planned.sessions {
+				for place, session := range planned.sessions {
 					destinations = append(destinations, contracts.LegacyAgentSubject(session))
+					recipients = append(recipients, []any{
+						planned.id, model.RecipientKindSession, session, model.RecipientReasonPublished, place + 1,
+						true, false, planned.at,
+					})
 				}
 				owner := r.ownerColumns(planned.owner)
 				rows = append(rows, []any{
 					planned.id, owner.issueKey, owner.artifactID, nil, planned.seq, planned.eventType, seedActor,
-					string(payload), true, planned.at, planned.at, destinations,
+					string(payload), true, planned.at,
 				})
+				subjects = append(subjects, destinations)
 			}
-			_, err := tx.CopyFrom(ctx, pgx.Identifier{"events"}, columns, pgx.CopyFromRows(rows))
+			if err := r.copyEvents(ctx, tx, rows, subjects); err != nil {
+				return err
+			}
+			if len(recipients) == 0 {
+				return nil
+			}
+			_, err := tx.CopyFrom(ctx, pgx.Identifier{"event_recipients"}, recipientColumns, pgx.CopyFromRows(recipients))
 			return err
 		}); err != nil {
 		return err
@@ -265,7 +283,8 @@ func (r *seedRun) ownerTopic(owner eventOwner, eventType string) string {
 		document := r.plan.documents[owner.document]
 		return contracts.DispatchDocumentSubject(r.plan.projects[document.Project].Key, document.Slug, eventType)
 	}
-	return contracts.LegacyDispatchIssueSubject(r.plan.issues[owner.issue].Key, eventType)
+	issue := r.plan.issues[owner.issue]
+	return contracts.DispatchIssueSubject(r.plan.projects[issue.Project].Key, issue.Key, eventType)
 }
 
 func (r *seedRun) ownerLastSeqs(ctx context.Context, deliveries []delivery) (map[eventOwner]int, error) {
@@ -312,35 +331,29 @@ func (d *delivery) payloadResult(encoded []byte, err error) (eventPayload, error
 	return eventPayload(encoded), nil
 }
 
-func (r *seedRun) deliveryPayload(ctx context.Context, tx pgx.Tx, planned delivery, hasAnswers bool) (eventPayload, error) {
-	switch planned.eventType {
-	case "comment.created":
-		payload, err := commentCreatedPayload(ctx, tx, r.plan.comments[planned.item].ID, hasAnswers)
-		if err != nil {
-			return nil, err
-		}
-		return planned.payloadResult(json.Marshal(&payload))
-	case "message.created", "message.answered":
-		payload, err := messagePayload(ctx, tx, r.plan.messages[planned.item].ID)
-		if err != nil {
-			return nil, err
-		}
-		return planned.payloadResult(json.Marshal(&payload))
+func (r *seedRun) deliveryPayload(ctx context.Context, tx pgx.Tx, planned delivery) (eventPayload, error) {
+	var post string
+	switch planned.pool {
+	case "comment":
+		post = r.plan.comments[planned.item].ID
+	case "root", "reply":
+		post = r.plan.messages[planned.item].ID
 	default:
 		return transitionAsk(ctx, tx, r.plan.asks[planned.item].ID, planned)
 	}
+	payload, err := commentCreatedPayload(ctx, tx, post)
+	if err != nil {
+		return nil, err
+	}
+	return planned.payloadResult(json.Marshal(&payload))
 }
 
-func commentCreatedPayload(ctx context.Context, tx pgx.Tx, id string, hasAnswers bool) (model.CommentEventPayload, error) {
-	answers := "null::text"
-	if hasAnswers {
-		answers = "answers::text"
-	}
+func commentCreatedPayload(ctx context.Context, tx pgx.Tx, id string) (model.CommentEventPayload, error) {
 	var comment model.Comment
 	var author, anchor []byte
 	if err := tx.QueryRow(ctx, `
 		select id::text, issue_key, artifact_id::text, author, body, anchor, reply_to::text, ask_id::text,
-		       turn, created_at, `+answers+`
+		       turn, created_at, answers::text
 		from comments where id = $1
 	`, id).Scan(&comment.ID, &comment.IssueKey, &comment.ArtifactID, &author, &comment.Body, &anchor,
 		&comment.ReplyTo, &comment.AskID, &comment.Turn, &comment.CreatedAt, &comment.Answers); err != nil {
@@ -398,44 +411,6 @@ func commentCreatedPayload(ctx context.Context, tx pgx.Tx, id string, hasAnswers
 	return payload, nil
 }
 
-func messagePayload(ctx context.Context, tx pgx.Tx, id string) (model.MessageEventPayload, error) {
-	var message model.Message
-	var author []byte
-	if err := tx.QueryRow(ctx, `
-		select id::text, issue_key, author, body, target, in_reply_to::text, broadcast_id::text, created_at
-		from messages where id = $1
-	`, id).Scan(&message.ID, &message.IssueKey, &author, &message.Body, &message.Target, &message.InReplyTo,
-		&message.BroadcastID, &message.CreatedAt); err != nil {
-		return model.MessageEventPayload{}, fmt.Errorf("read message %s: %w", id, err)
-	}
-	if err := json.Unmarshal(author, &message.Author); err != nil {
-		return model.MessageEventPayload{}, fmt.Errorf("decode the author of message %s: %w", id, err)
-	}
-	message.Deliveries = []model.MessageDelivery{}
-	payload := model.MessageEventPayload{Message: message}
-	payload.Body, payload.BodyTruncated = model.EventBody(message.Body)
-	root := message.ID
-	if message.InReplyTo != nil {
-		root = *message.InReplyTo
-		var parentBody string
-		var rootTarget *string
-		if err := tx.QueryRow(ctx, `select body, target from messages where id = $1`, root).
-			Scan(&parentBody, &rootTarget); err != nil {
-			return model.MessageEventPayload{}, fmt.Errorf("read the message %s answers: %w", id, err)
-		}
-		payload.ReplyBody = text.HeadRunes(parentBody, messageReplyPreviewRunes)
-		if rootTarget != nil {
-			payload.ThreadTarget = *rootTarget
-		}
-	}
-	logins, err := events.ThreadLogins(ctx, tx, root)
-	if err != nil {
-		return model.MessageEventPayload{}, err
-	}
-	payload.ThreadLogins = logins
-	return payload, nil
-}
-
 func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) (eventPayload, error) {
 	var project, slug, name, scope *string
 	var primary *bool
@@ -468,7 +443,7 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 	}
 	settle := func(change asks.Change) error {
 		change.Who, change.At, change.Event = seedAuthor, planned.at, planned.id
-		settled, err := asks.SettleAtOnce(ctx, tx, id, change)
+		settled, err := askstest.SettleAtOnce(ctx, tx, id, change)
 		if err != nil {
 			return err
 		}

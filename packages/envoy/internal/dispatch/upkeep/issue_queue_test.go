@@ -1,12 +1,18 @@
 package upkeep_test
 
 import (
+	"context"
 	"fmt"
+	"net"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
@@ -15,6 +21,13 @@ import (
 func TestPlanIssueQueueIsTheWorkersApplication(t *testing.T) {
 	f := openFixture(t, true)
 	f.api(t)
+	exec(t, f.Pool, `create table queue_writes (n bigint generated always as identity, id text, content_hash text, text_snapshot text, pending_since timestamptz);
+		create function record_queue_write() returns trigger language plpgsql as $$begin
+			insert into queue_writes (id, content_hash, text_snapshot, pending_since) values (new.id, new.content_hash, new.text_snapshot, new.pending_since);
+			return null;
+		end$$;
+		create trigger record_queue_write after insert or update on embedding_queue
+			for each row execute function record_queue_write()`)
 	for qi, queue := range []string{"none", "pending", "dead"} {
 		for vi, stored := range []string{"no vector", "stored A"} {
 			for _, sequence := range []string{"no marks", "A to B", "A to B to A", "unchanged", "B to C to B", "deleted", "kept markdown", "repair"} {
@@ -94,113 +107,166 @@ func checkIssueQueuePlan(t *testing.T, f *fixture, queue string, stored bool, se
 	tx := begin(t, f, pgx.ReadCommitted)
 	must(t, store.LockOwners(ctx, tx, store.IssueOwner(key)))
 	storetest.HoldUpkeepSlot(t, tx, "issue", key)
-	states, err := upkeep.ReadIssueTextStates(ctx, tx, []string{key}, upkeep.IssueTextReadOptions{Texts: true})
+	var worker upkeep.TestWorker
+	worker.OnEnqueue(recordEnqueue)
+	state, err := worker.ReadIssueText(ctx, tx, key)
 	must(t, err)
-	state := states[key]
 	if len(state.Marks) != len(bodies) {
 		t.Fatalf("read %d text marks, want %d", len(state.Marks), len(bodies))
 	}
 	for i, body := range bodies {
 		got := state.Marks[i]
 		if body == nil {
-			if got.Text != nil || got.Hash != nil {
-				t.Fatalf("deleted issue mark %d has text or hash", got.ID)
+			if got.Hash != nil {
+				t.Fatalf("deleted issue mark %d has a hash", got.ID)
 			}
-		} else if got.Text == nil || *got.Text != *body || got.Hash == nil || *got.Hash != hash(*body) {
-			t.Fatalf("mark %d has text %v and hash %v, want text %q and hash %s", got.ID, got.Text, got.Hash, *body, hash(*body))
+		} else if got.Hash == nil || *got.Hash != hash(*body) {
+			t.Fatalf("mark %d has hash %v, want %s, the hash of %q", got.ID, got.Hash, hash(*body), *body)
 		}
 	}
-	actions, end := upkeep.PlanIssueQueue(state.Start, state.Marks, state.CurrentHash)
+	actions := upkeep.PlanIssueQueue(state.Start, state.Marks, state.CurrentHash)
+	var endHash *string
+	dead := false
+	switch last := len(actions) - 1; {
+	case last < 0 && queue != "none":
+		endHash, dead = new(hash(b)), queue == "dead"
+	case last >= 0 && !actions[last].Satisfied:
+		endHash = actions[last].Hash
+	}
 	switch {
 	case queue == "none" && stored && sequence == "no marks":
-		if len(actions) != 0 || end.Hash != nil {
-			t.Fatalf("stored A with no marks planned %+v, end %+v; want no action and no row", actions, end)
+		if len(actions) != 0 || endHash != nil {
+			t.Fatalf("stored A with no marks planned %+v; want no action and no row", actions)
 		}
 	case queue == "none" && stored && sequence == "A to B to A":
 		if len(actions) != 2 || actions[0].Outcome != "queued" || actions[1].Outcome != "satisfied" ||
 			actions[0].Mark == nil || actions[1].Mark == nil ||
-			actions[0].Mark.XID != state.Marks[0].XID || actions[1].Mark.XID != state.Marks[1].XID ||
-			actions[0].Mark.XID == actions[1].Mark.XID || end.Hash != nil {
-			t.Fatalf("stored A with A to B to A planned %+v, end %+v; want B queued, A satisfied, no row", actions, end)
+			actions[0].Mark.ID != state.Marks[0].ID || actions[1].Mark.ID != state.Marks[1].ID || endHash != nil {
+			t.Fatalf("stored A with A to B to A planned %+v; want B queued, A satisfied, no row", actions)
 		}
 	case queue == "pending" && sequence == "deleted":
-		if len(actions) == 0 || actions[0].Outcome != "clear" || end.Hash != nil {
-			t.Fatalf("deleted issue with a queue row planned %+v, end %+v; want clear and no row", actions, end)
+		if len(actions) == 0 || actions[0].Outcome != "clear" || endHash != nil {
+			t.Fatalf("deleted issue with a queue row planned %+v; want clear and no row", actions)
 		}
 	}
+	exec(t, tx, `delete from queue_writes where id = $1`, key)
 	var now time.Time
 	must(t, tx.QueryRow(ctx, `select now()`).Scan(&now))
-	var worker upkeep.TestWorker
 	must(t, worker.ApplyIssue(ctx, tx, key))
 	must(t, tx.Commit(ctx))
 
-	rows, err := f.Pool.Query(ctx, `select write_xid, written_at, content_hash, outcome
-		from search_upkeep_enqueues where kind = 'issue' and id = $1 order by ctid`, key)
-	must(t, err)
-	defer rows.Close()
+	type queueWrite struct {
+		hash string
+		at   time.Time
+	}
+	var wantWrites []queueWrite
 	for _, action := range actions {
-		if action.Outcome == "clear" {
+		if action.Outcome == "clear" || action.Satisfied {
 			continue
 		}
-		if !rows.Next() {
-			t.Fatalf("missing %s witness: %v", action.Outcome, rows.Err())
-		}
-		var xid, wantXID pgtype.Uint64
-		var at time.Time
-		var gotHash, outcome string
-		must(t, rows.Scan(&xid, &at, &gotHash, &outcome))
-		wantAt := now
+		want := queueWrite{*action.Hash, now}
 		if action.Mark != nil {
-			wantXID, wantAt = action.Mark.XID, action.Mark.WrittenAt
+			want.at = action.Mark.WrittenAt
 		}
-		if xid != wantXID || !at.Equal(wantAt) || outcome != action.Outcome || gotHash != *action.Hash {
-			t.Fatalf("witness = (%v, %v, %s, %s), want (%v, %v, %s, %s)", xid, at, gotHash, outcome, wantXID, wantAt, *action.Hash, action.Outcome)
+		wantWrites = append(wantWrites, want)
+	}
+	written, err := f.Pool.Query(ctx, `select text_snapshot, content_hash, pending_since from queue_writes where id = $1 order by n`, key)
+	must(t, err)
+	writes, err := pgx.CollectRows(written, func(row pgx.CollectableRow) (queueWrite, error) {
+		var text string
+		var write queueWrite
+		err := row.Scan(&text, &write.hash, &write.at)
+		if hash(text) != write.hash {
+			t.Errorf("the worker queued %q with the hash %s, which is not its own", text, write.hash)
 		}
+		return write, err
+	})
+	must(t, err)
+	if !slices.EqualFunc(writes, wantWrites, func(a, b queueWrite) bool { return a.hash == b.hash && a.at.Equal(b.at) }) {
+		t.Fatalf("the worker's writes of the queue are %v, want %v", writes, wantWrites)
 	}
-	if rows.Next() {
-		t.Fatal("the worker wrote an extra witness")
-	}
-	must(t, rows.Err())
 	var gotHash, body string
-	var dead bool
+	var gotDead bool
 	err = f.Pool.QueryRow(ctx, `select content_hash, text_snapshot, dead from embedding_queue
-		where kind = 'issue' and id = $1`, key).Scan(&gotHash, &body, &dead)
-	if end.Hash == nil {
+		where kind = 'issue' and id = $1`, key).Scan(&gotHash, &body, &gotDead)
+	if endHash == nil {
 		if err != pgx.ErrNoRows {
-			t.Fatalf("queue read = (%q, dead=%v, %v), want no row", gotHash, dead, err)
+			t.Fatalf("queue read = (%q, dead=%v, %v), want no row", gotHash, gotDead, err)
 		}
-	} else if err != nil || gotHash != *end.Hash || dead != end.Dead {
-		t.Fatalf("queue read = (%q, dead=%v, %v), want (%q, dead=%v)", gotHash, dead, err, *end.Hash, end.Dead)
+	} else if err != nil || gotHash != *endHash || gotDead != dead {
+		t.Fatalf("queue read = (%q, dead=%v, %v), want (%q, dead=%v)", gotHash, gotDead, err, *endHash, dead)
 	} else if hash(body) != gotHash {
 		t.Fatalf("queue text %q does not match its hash %s", body, gotHash)
 	}
 }
 
-func TestTheSamplersStateReadTakesNoLock(t *testing.T) {
+type countedConn struct {
+	net.Conn
+	moved *atomic.Int64
+}
+
+func (c countedConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	c.moved.Add(int64(n))
+	return n, err
+}
+
+func (c countedConn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	c.moved.Add(int64(n))
+	return n, err
+}
+
+// A batch takes up to 500 issues with every mark that waits for them, so after a pause of the upkeep their texts together
+// can pass the memory of the process, which would then end at the same batch at each start.
+func TestABatchKeepsTheIssueTextsInTheDatabase(t *testing.T) {
 	f := openFixture(t, true)
 	f.api(t)
-	key := f.create(t, "A", "").Key
-	saveVector(t, f, key, "A")
-	f.title(t, key, "B")
-	other := f.create(t, "C", "").Key
-	ctx := t.Context()
-	tx, err := f.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	must(t, err)
-	defer tx.Rollback(ctx)
-	keys := []string{key, other}
-	states, err := upkeep.ReadIssueTextStates(ctx, tx, keys, upkeep.IssueTextReadOptions{})
-	must(t, err)
-	for key, title := range map[string]string{key: "B", other: "C"} {
-		state := states[key]
-		if len(state.Marks) == 0 || state.CurrentHash == nil || *state.CurrentHash != hash(title) || state.CurrentText != nil {
-			t.Fatalf("%s state = %+v, want marks and the current hash of %q only", key, state, title)
-		}
-		for _, mark := range state.Marks {
-			if mark.Hash == nil || mark.Text != nil {
-				t.Fatalf("%s mark = %+v, want its hash but not its text", key, mark)
-			}
-		}
+	config := f.Pool.Config()
+	var moved atomic.Int64
+	config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+		return countedConn{conn, &moved}, err
 	}
-	_, err = upkeep.ReadIssueTextStates(ctx, tx, keys, upkeep.IssueTextReadOptions{Lock: true})
-	sqlState(t, err, "25006")
+	leases, _ := oneConnection(t, config)
+	w := upkeep.NewTestWorker(leases, holdUpkeep(t, f))
+	must(t, w.Activate(t.Context()))
+	version, kept, repair, settled := f.create(t, "Version", "Small."), f.create(t, "Kept", "Small."), f.create(t, "Repair", "Small."), f.create(t, "Settled", "Small.")
+	drain(t, w, f)
+
+	const size = 1 << 20
+	replace := func(issue model.Issue, letter string) {
+		exec(t, f.Pool, `update artifact_versions set markdown = $2 where artifact_id = $1`, issue.PrimaryArtifactID, strings.Repeat(letter, size))
+	}
+	for _, issue := range []model.Issue{version, kept, settled} {
+		replace(issue, "a")
+	}
+	replace(kept, "b")
+	f.title(t, repair.Key, "Repair edited")
+	exec(t, f.Pool, `update search_upkeep_state set marking = false where id`)
+	replace(repair, "c")
+	exec(t, f.Pool, `update search_upkeep_state set marking = true where id`)
+	saveVector(t, f, settled.Key, currentText(t, f, settled.Key))
+	exec(t, f.Pool, `update embeddings set text_snapshot = 'An older text.' where kind = 'issue' and id = $1`, settled.Key)
+	replace(settled, "b")
+	replace(settled, "a")
+
+	before := moved.Load()
+	if more, err := w.Batch(t.Context()); err != nil || !more {
+		t.Fatalf("batch = (%t, %v), want one batch applied", more, err)
+	}
+	if got := moved.Load() - before; got > size/4 {
+		t.Errorf("one batch over texts of %d bytes each moved %d bytes between the worker and the database, want at most %d", size, got, size/4)
+	}
+	requireNoMarkLeft(t, f)
+	for _, issue := range []model.Issue{version, kept, repair} {
+		want := currentText(t, f, issue.Key)
+		if len(want) < size {
+			t.Fatalf("the text of %s holds %d bytes, want at least %d", issue.Key, len(want), size)
+		}
+		requireQueue(t, f, issue.Key, want)
+	}
+	if got, want := textAt(t, f, `select text_snapshot from embeddings where kind = 'issue' and id = $1`, settled.Key), currentText(t, f, settled.Key); got != want {
+		t.Errorf("the settled issue's row holds a text of %d bytes, want its current text of %d", len(got), len(want))
+	}
 }

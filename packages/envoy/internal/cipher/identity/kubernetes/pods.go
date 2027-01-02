@@ -118,8 +118,8 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 // that pod still runs: the broker's exchange verifies the token offline against the issuer's
 // published keys and asks the cluster nothing, so a token whose pod has been deleted is exchanged
 // until its own expiry, which tolerance allows up to 24 hours ahead. What bounds the reach that
-// follows is the access token each exchange mints, which lives BROKER_ACCESS_TOKEN_SECONDS (15
-// minutes by default). That trades immediate revocation of a pod's token for needing no access to
+// follows is the access token each exchange mints, which lives BROKER_ACCESS_TOKEN_SECONDS (540
+// seconds by default). That trades immediate revocation of a pod's token for needing no access to
 // a cluster's own interface.
 //
 // The principal is the account, not the pod: every pod of one account is one holder, so the
@@ -215,9 +215,9 @@ func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, se
 // (person:<email>), the principal it reads the person's dev box token as. So a session resumed in
 // another of the person's pods, or moved from the person's dev box into a pod, keeps its Dispatch
 // name and its Envoy principal, and with it the listener's message handover and Dispatch's
-// routing of its replies, which compare that principal; no other principal's name is taken. The
-// claims are marked PersonPod, for which the exchange asks Dispatch the person's member kind and
-// refuses a restricted member's, whose token never acts as its person.
+// routing of its replies, which compare that principal. The claims are marked PersonPod, for
+// which the exchange asks Dispatch the person's member kind. A restricted member's pod never
+// acts as its person.
 //
 // podEntry has already refused a token bound to no pod. A token of an issuer the exchange does not
 // take, and an account the decision calls no person's pod's, are refused as podEntry refused them.
@@ -250,6 +250,7 @@ func (p *Provider) personPod(ctx context.Context, raw string, token map[string]a
 	// evidence on its token.
 	if sandbox.Attested(name) {
 		claims.SandboxUID = sandbox.UID
+		claims.PriorRegistrationAnnotation = sandbox.PriorRegistrationAnnotation
 	}
 	return claims, nil
 }
@@ -382,16 +383,17 @@ func (p *Provider) Registration(account, podUID, session string) error {
 	if fixed := listing.fixed(); fixed != "" {
 		return fmt.Errorf("%w: %s's tokens all name the session %s, which every pod of it may use, so its pods are registered for no name", exchange.ErrSessionFixed, account, fixed)
 	}
-	if !exchange.ValidSession(session) {
-		return fmt.Errorf("%w: the registration of %s names a session of %d bytes; %s", exchange.ErrSessionInvalid, account, len(session), exchange.SessionRule)
+	return identity.RegisteredSessionRefusal(account, session)
+}
+
+// PodIssuers is the URLs of the issuers BROKER_K8S_OIDC_ISSUER names, whose pods' tokens this
+// provider verifies (identity.Registry.PodsOf).
+func (p *Provider) PodIssuers() []string {
+	urls := make([]string, 0, len(p.config.Issuers))
+	for _, issuer := range p.config.Issuers {
+		urls = append(urls, issuer.URL)
 	}
-	if exchange.DaemonNamed(session) {
-		return fmt.Errorf("%w: the registration of %s names a session %s", exchange.ErrSessionInvalid, account, exchange.DaemonSessionRule)
-	}
-	if exchange.PersonPodNamed(session) {
-		return fmt.Errorf("%w: the registration of %s names a session %s", exchange.ErrSessionInvalid, account, exchange.PersonPodSessionRule)
-	}
-	return nil
+	return urls
 }
 
 // PodToken is a verified projected service-account token's claims, read once: the subject and the

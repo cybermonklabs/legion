@@ -92,6 +92,7 @@ export interface SubagentStart {
   readonly title: string
   readonly agent?: string | undefined
   readonly at: number | undefined
+  readonly toolCallId?: string | undefined
 }
 
 export interface SubagentEnd {
@@ -177,7 +178,11 @@ export class Subagents {
     this.#turnRunning = false
   }
 
-  start(id: string, { agent, at, title }: SubagentStart, record?: SubagentRecord): boolean {
+  start(
+    id: string,
+    { agent, at, title, toolCallId }: SubagentStart,
+    record?: SubagentRecord,
+  ): boolean {
     if (this.#rows.has(id)) return false
     this.#left.delete(id)
     const live = this.#live(at)
@@ -187,6 +192,7 @@ export class Subagents {
       state: live ? "running" : "incomplete",
       ...(agent !== undefined && { agent }),
       ...(at !== undefined && { startedAt: at }),
+      ...(toolCallId !== undefined && { toolCallId }),
     }
     this.#rows.set(id, recorded(row, undefined, record))
     if (!live) this.#endedNow(id)
@@ -196,7 +202,9 @@ export class Subagents {
 
   back(id: string, at: number | undefined, record?: SubagentRecord): boolean {
     const row = this.#left.get(id)
-    return row !== undefined && this.start(id, { agent: row.agent, at, title: row.title }, record)
+    if (row === undefined) return false
+    const { agent, title, toolCallId } = row
+    return this.start(id, { agent, at, title, toolCallId }, record)
   }
 
   run(id: string, at: number | undefined, record?: SubagentRecord): boolean {

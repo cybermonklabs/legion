@@ -1,12 +1,12 @@
 package main
 
 import (
-	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"math"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -56,13 +56,10 @@ func runInventory(args []string, stdout, stderr io.Writer) int {
 	return exitDone
 }
 
-// copyNull is how COPY's text writes a null field.
 const copyNull = `\N`
 
-// readRecordedCopy reads the rows of a version table from text, COPY's text of its version, name,
-// checksum and applied_checksum: a line to a row, its fields apart by tabs, copyNull for a null.
-// It refuses a line of another number of fields, a version that is no number, and any other
-// backslash escape, which no version, name or checksum the runners write holds.
+var checksumForm = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
 func readRecordedCopy(text string) ([]pgmigrate.Recorded, error) {
 	if text == "" {
 		return nil, nil
@@ -85,6 +82,14 @@ func readRecordedCopy(text string) ([]pgmigrate.Recorded, error) {
 		version, err := strconv.Atoi(fields[0])
 		if err != nil {
 			return nil, fmt.Errorf("line %d records the version %q, which is no number", i+1, fields[0])
+		}
+		if i > 0 && version <= recorded[i-1].Version {
+			return nil, fmt.Errorf("line %d records version %d after version %d, and the query gives the versions in rising order. Rows of more than one database in one file can hide a migration that one of them did not run, so give each database a file of its own", i+1, version, recorded[i-1].Version)
+		}
+		for j, name := range []string{"checksum", "applied_checksum"} {
+			if sum := fields[j+2]; sum != copyNull && !checksumForm.MatchString(sum) {
+				return nil, fmt.Errorf("line %d holds the %s %q, which is not 64 hex digits", i+1, name, sum)
+			}
 		}
 		row := pgmigrate.Recorded{Version: version, Unnamed: fields[1] == copyNull}
 		if !row.Unnamed {
@@ -110,21 +115,10 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 	for _, row := range recorded {
 		versions[row.Version] = true
 	}
-	refused := map[int]bool{}
-	for _, err := range check.Refusals {
-		var refusal *pgmigrate.Refusal
-		if errors.As(err, &refusal) {
-			refused[refusal.Recorded.Version] = true
-		}
-	}
-	names := map[int]string{}
-	var baselines, ordinary []pgmigrate.Migration
+	var baselines []pgmigrate.Migration
 	for _, m := range set {
-		names[m.Version] = m.Name
 		if m.Baseline != nil {
 			baselines = append(baselines, m)
-		} else {
-			ordinary = append(ordinary, m)
 		}
 	}
 	eligible := len(check.Refusals) == 0
@@ -136,7 +130,7 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 		}
 		for _, c := range baseline.Baseline.Covers {
 			if !versions[c.Version] {
-				line("MISSING version %d (%s), which baseline %s names", c.Version, names[c.Version], baseline.Name)
+				line("MISSING version %d (%s), which baseline %s names", c.Version, c.Identity.Name, baseline.Name)
 				eligible = false
 			}
 		}
@@ -147,12 +141,11 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 	for _, version := range check.NoFile {
 		line("version %d has no file in this set; the next run leaves its row as it is", version)
 	}
-	if len(check.Refusals) > 0 {
+	if len(check.Refusals) > 0 || len(check.Missing) > 0 {
 		line("the next run refuses this table, so it applies and records nothing")
 	} else {
 		writeNextRun(line, set, versions, baselines)
 	}
-	writeHighestCut(line, ordinary, versions, refused, len(recorded) == 0)
 	if eligible {
 		line("eligible")
 	} else {
@@ -187,32 +180,6 @@ func writeNextRun(line func(string, ...any), set []pgmigrate.Migration, versions
 		case versions[baseline.Version]:
 			line("baseline %s is recorded already", baseline.Name)
 		}
-	}
-}
-
-func writeHighestCut(line func(string, ...any), ordinary []pgmigrate.Migration, versions, refused map[int]bool, empty bool) {
-	if empty {
-		line("no row bounds a cut")
-		return
-	}
-	var last, blocking *pgmigrate.Migration
-	for i := range ordinary {
-		if m := &ordinary[i]; versions[m.Version] && !refused[m.Version] {
-			last = m
-			continue
-		}
-		blocking = &ordinary[i]
-		break
-	}
-	switch {
-	case blocking == nil && last == nil:
-		line("the set holds no ordinary file, so no cut is eligible")
-	case blocking == nil:
-		line("every ordinary file qualifies, through version %d", last.Version)
-	case last == nil:
-		line("no cut is eligible: version %d is the first ordinary file this table lacks or refuses", blocking.Version)
-	default:
-		line("the highest eligible cut is version %d; version %d is the first ordinary file this table lacks or refuses", last.Version, blocking.Version)
 	}
 }
 

@@ -81,7 +81,7 @@ const keptAtCc842b86: Rules<Kept> = {
   },
 };
 
-type Shown = "more" | "loading" | "failed" | "end";
+type Shown = "more" | "loading" | "failed" | "refused" | "end";
 
 class Spec {
   of: string | undefined;
@@ -91,7 +91,7 @@ class Spec {
   cursor: string | undefined;
   drawn = false;
   query: PagingQuery = "idle";
-  refused = false;
+  refused: false | "failed" | "refused" = false;
   attempt = 0;
   inFlight: string | undefined;
   inFlightByPress = false;
@@ -101,7 +101,7 @@ class Spec {
 
   shown(): Shown {
     if (this.inFlight !== undefined) return "loading";
-    if (this.refused) return "failed";
+    if (this.refused) return this.refused;
     return this.cursor === undefined ? "end" : "more";
   }
 
@@ -139,6 +139,8 @@ class Spec {
           this.inFlightByPress = false;
         } else if (event.cursor !== this.cursor) {
           this.pressed = undefined;
+          if (this.refused) this.refused = "failed";
+          this.asked.delete(`${this.attempt}:${this.cursor}`);
         }
         this.cursor = event.cursor;
         this.drawn = event.drawn;
@@ -163,7 +165,7 @@ class Spec {
           this.waiting = true;
         } else {
           this.pressed = undefined;
-          this.refused = event.outcome === "failed";
+          this.refused = event.outcome === "landed" ? false : event.outcome;
         }
         this.inFlightByPress = false;
         break;
@@ -293,7 +295,7 @@ function sequence<State>(rules: Rules<State>, seed: number, length: number): Pag
         cursor: spec.inFlight,
         id: spec.inFlightId ?? 0,
         of: spec.of,
-        outcome: pick(["landed", "failed", "skipped"] as const),
+        outcome: pick(["landed", "failed", "refused", "skipped"] as const),
         type: "settled",
       });
       if (spec.flown.length > 0 && random() < 0.25) {
@@ -302,7 +304,7 @@ function sequence<State>(rules: Rules<State>, seed: number, length: number): Pag
           cursor: stale.cursor,
           id: stale.id,
           of: stale.of,
-          outcome: pick(["landed", "failed", "skipped"] as const),
+          outcome: pick(["landed", "failed", "refused", "skipped"] as const),
           type: "settled",
         });
       }
@@ -439,6 +441,47 @@ test("the review's case: after a failed Retry the reducer asks for nothing until
   expect(typeof legacy === "object" ? legacy.invariant : legacy).toBe("I2");
 });
 
+test("a list whose next page failed offers no page once its cursor goes, and offers Retry once a cursor is back", () => {
+  const seen = (cursor: string | undefined): PagingEvent => ({
+    cursor,
+    drawn: true,
+    of: "A",
+    query: "idle",
+    replaced: false,
+    type: "observed",
+  });
+  let state = pagingStart(undefined, "A");
+  const after = (event: PagingEvent) => {
+    state = pagingStep(state, event).state;
+    return pagingShown(state);
+  };
+  expect(after(seen("1"))).toBe("loading");
+  expect(after({ cursor: "1", id: 1, of: "A", outcome: "failed", type: "settled" })).toBe("failed");
+  expect(after(seen(undefined))).toBe("end");
+  expect(after(seen("1"))).toBe("failed");
+});
+
+test("a page that Dispatch refused stands refused until the list reaches another place", () => {
+  const seen = (cursor: string): PagingEvent => ({
+    cursor,
+    drawn: true,
+    of: "A",
+    query: "idle",
+    replaced: false,
+    type: "observed",
+  });
+  let state = pagingStart(undefined, "A");
+  const after = (event: PagingEvent) => {
+    state = pagingStep(state, event).state;
+    return pagingShown(state);
+  };
+  after(seen("1"));
+  const refused: PagingEvent = { cursor: "1", id: 1, of: "A", outcome: "refused", type: "settled" };
+  expect(after(refused)).toBe("refused");
+  expect(after({ ...seen("1"), drawn: false } as PagingEvent)).toBe("refused");
+  expect(after(seen("3"))).toBe("failed");
+});
+
 test("a load the live check skipped leaves its cursor askable at the next observation, where cc842b86 counted it as landed", () => {
   const events: PagingEvent[] = [
     { cursor: "1", drawn: true, of: "A", query: "idle", replaced: false, type: "observed" },
@@ -509,6 +552,38 @@ test("the review's case: a write that leaves one page makes that page's cursor a
     { cursor: "50", drawn: true, of: "A", query: "idle", replaced: true, type: "observed" },
   ];
   expect(requestsOf(events)).toEqual(["50", "50"]);
+  expect(judge(reducer, events)).toBeUndefined();
+});
+
+for (const by of ["the end of the list", "a press"] as const) {
+  test(`a cursor that live events bring back after the list moved on is read again by ${by}`, () => {
+    const events: PagingEvent[] = [
+      { cursor: "201", drawn: true, of: "A", query: "idle", replaced: false, type: "observed" },
+      { cursor: "201", id: 1, of: "A", outcome: "landed", type: "settled" },
+      { cursor: "1", drawn: false, of: "A", query: "idle", replaced: false, type: "observed" },
+      {
+        cursor: "201",
+        drawn: by === "the end of the list",
+        of: "A",
+        query: "idle",
+        replaced: false,
+        type: "observed",
+      },
+      ...(by === "a press" ? [{ type: "show-more" } as const] : []),
+    ];
+    expect(requestsOf(events)).toEqual(["201", "201"]);
+    expect(judge(reducer, events)).toBeUndefined();
+  });
+}
+
+test("a page that lands before its new cursor is seen is not read a second time", () => {
+  const events: PagingEvent[] = [
+    { cursor: "201", drawn: true, of: "A", query: "idle", replaced: false, type: "observed" },
+    { cursor: "201", id: 1, of: "A", outcome: "landed", type: "settled" },
+    { cursor: "201", drawn: true, of: "A", query: "idle", replaced: false, type: "observed" },
+    { cursor: "1", drawn: true, of: "A", query: "idle", replaced: false, type: "observed" },
+  ];
+  expect(requestsOf(events)).toEqual(["201", "1"]);
   expect(judge(reducer, events)).toBeUndefined();
 });
 

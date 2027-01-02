@@ -21,8 +21,8 @@
 -- column's default is a constant, so adding it rewrites no row, and no index reads it.
 --
 -- Run the way back with every daemon sharing the database stopped, in its place among the ways back
--- the store's recorded application order determines ("The ways back a rollback runs" in
--- docs/kubernetes.md). It drops the column, which nothing of the release before reads.
+-- the store's recorded application order determines.
+-- It drops the column, which nothing of the release before reads.
 --
 -- begin;
 -- alter table claims drop column if exists end_kept_task;

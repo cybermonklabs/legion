@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -409,13 +410,6 @@ func windowAfterARead(t *testing.T, olderText string, control bool) {
 			t.Errorf("window %s holds version 1's text %q", id, text)
 		}
 	}
-}
-
-func derefOrNil[T any](v *T) any {
-	if v == nil {
-		return nil
-	}
-	return *v
 }
 
 // If this test fails because it is brittle, delete it.
@@ -1016,7 +1010,7 @@ func retireAsItStands(t *testing.T, database *store.Store, document, name string
 		t.Fatalf("begin the retirement of %s: %v", name, err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RetireDocument(ctx, tx, document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+	if _, err := RetireDocument(ctx, tx, events.NewBroker(), document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 		t.Fatalf("retire %s: %v", name, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

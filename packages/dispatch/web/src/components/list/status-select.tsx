@@ -1,6 +1,7 @@
 import {
-  CONTROL_TARGET,
+  Icon,
   PaletteScope,
+  PickerTrigger,
   Select,
   SelectItem,
   SelectPopup,
@@ -8,10 +9,8 @@ import {
 } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
-import { HEADER_TOUCH_ROOM } from "../../features/issue/badge-select";
-import { openIssueStatuses, statusLabel, statusText } from "../../features/project/board-model";
-import { StatusGlyph } from "./status";
-import { statusTone } from "./status-glyph";
+import { openIssueStatuses, statusLabel, statusText } from "../../lib/issue-status";
+import { StatusMark } from "./status";
 
 export const STATUS_TRIGGER_SELECTOR = '[role="combobox"][data-list-part="status"]';
 
@@ -42,19 +41,14 @@ export function StatusSelect({
       >
         <SelectTrigger
           aria-disabled={isClosed || undefined}
-          aria-label={label}
-          render={
-            <button
-              className={`${CONTROL_TARGET} ${HEADER_TOUCH_ROOM} inline-flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2 text-xs font-semibold inset-ring inset-ring-current refused:cursor-not-allowed ${statusTone(status)}`}
-              data-list-form="outline"
-              data-list-part="status"
-              type="button"
-            />
-          }
+          aria-label={`${label} ${statusText(status)}`}
+          render={<PickerTrigger data-list-form="ghost" data-list-part="status" look="head" />}
           tabIndex={isClosed ? -1 : undefined}
         >
-          <StatusGlyph decorative status={status} />
-          <span className={isClosed ? "opacity-50" : undefined}>{statusText(status)}</span>
+          <span className="inline-flex items-center gap-1">
+            <StatusMark status={status} />
+            {isClosed ? null : <Icon name="chevron-down" />}
+          </span>
         </SelectTrigger>
         <SelectPopup align="start" aria-label={label}>
           {openIssueStatuses.map((choice) => (

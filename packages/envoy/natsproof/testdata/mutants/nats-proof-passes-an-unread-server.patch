@@ -4,7 +4,7 @@
 # must fail: TestLiveAccountsStandAfterEverySequenceOfReadings
 --- a/packages/envoy/natsproof/readings.go
 +++ b/packages/envoy/natsproof/readings.go
-@@ -144,7 +144,6 @@
+@@ -145,7 +145,6 @@
  		server, ok := answered[name]
  		switch {
  		case !ok:
@@ -12,8 +12,8 @@
  			continue
  		case server.Before.ID == "" || server.After.ID == "":
  			missing(name, "gave no id")
-@@ -171,7 +170,9 @@
- 	}
+@@ -177,7 +176,9 @@
+ 	causes = append(undeclared, causes...)
  	if r.complete {
  		for _, name := range servers {
 -			causes = append(causes, r.compare(answered[name], d.accounts)...)

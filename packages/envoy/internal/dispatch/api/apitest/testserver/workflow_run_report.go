@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-type stepReportRead struct {
+type StepReportRead struct {
 	report.Receipt
 	Worker TourCaller
 }
@@ -42,13 +42,24 @@ func NewReportReadWorker(t *testing.T, rig *BrokerTokenRig, project, person stri
 	return TourCaller{Token: session, Broker: caller}
 }
 
-func SeedStepReportRead(t *testing.T, rig *BrokerTokenRig, issue, person, body string) stepReportRead {
+// NewPersonsAgent is a session of person whose token names the person and lists projects, as the broker answers for the
+// agents that people run. A token of ProjectScopeNamed is refused by many routes before they read anything.
+func NewPersonsAgent(t *testing.T, rig *BrokerTokenRig, person string, projects ...string) TourCaller {
 	t.Helper()
-	worker := NewReportReadWorker(t, rig, core.LegionProjectOfForTest(issue), person)
-	return seedStepReportForWorker(t, rig, issue, body, worker.Token, worker)
+	caller, session := NewBrokerCaller(t), "ses-persons-agent-"+uuid.NewString()
+	token := apitest.PersonScopedTokenAnswer(caller.Jkt)
+	token.Session, token.Person, token.Projects = session, person, projects
+	rig.Broker.Says(session, token)
+	return TourCaller{Token: session, Broker: caller}
 }
 
-func seedStepReportForWorker(t *testing.T, rig *BrokerTokenRig, issue, body, session string, worker TourCaller) stepReportRead {
+func SeedStepReportRead(t *testing.T, rig *BrokerTokenRig, issue, person, body string) StepReportRead {
+	t.Helper()
+	worker := NewReportReadWorker(t, rig, core.LegionProjectOfForTest(issue), person)
+	return SeedStepReportForWorker(t, rig, issue, body, worker.Token, worker)
+}
+
+func SeedStepReportForWorker(t *testing.T, rig *BrokerTokenRig, issue, body, session string, worker TourCaller) StepReportRead {
 	t.Helper()
 	project := core.LegionProjectOfForTest(issue)
 	daemon := NewBrokerCaller(t)
@@ -71,18 +82,20 @@ func seedStepReportForWorker(t *testing.T, rig *BrokerTokenRig, issue, body, ses
 		receipt.HandoffID == "" || !receipt.Facts.SameAs(facts) {
 		t.Fatalf("seeded report receipt = %+v, want the accepted report and handoff of %s/%s/1 from %s", receipt, issue, run, session)
 	}
-	return stepReportRead{Receipt: receipt, Worker: worker}
+	return StepReportRead{Receipt: receipt, Worker: worker}
 }
 
-func (seed stepReportRead) Paths() map[string]string {
-	run := "/api/v2/issues/" + seed.Issue + "/runs/" + seed.Run
+func (seed StepReportRead) Paths() map[string]string {
+	path := "/issues/" + seed.Issue + "/runs/" + seed.Run
+	run := "/api/v2" + path
 	return map[string]string{
-		apitest.LatestReportReadRow:  run + "/report",
-		apitest.ReceiptReportReadRow: run + "/reports/" + seed.ID,
+		apitest.InternalReportReadRow: core.InternalPrefix + path + "/reports/" + seed.ID,
+		apitest.LatestReportReadRow:   run + "/report",
+		apitest.ReceiptReportReadRow:  run + "/reports/" + seed.ID,
 	}
 }
 
-func (seed stepReportRead) RequireReceipt(t *testing.T, path string, response *httptest.ResponseRecorder) {
+func (seed StepReportRead) RequireReceipt(t *testing.T, path string, response *httptest.ResponseRecorder) {
 	t.Helper()
 	got := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "read the seeded report at "+path, response, http.StatusOK))
 	if !reflect.DeepEqual(got, seed.Receipt) {

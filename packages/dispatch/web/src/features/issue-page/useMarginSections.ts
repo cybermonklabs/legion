@@ -1,4 +1,4 @@
-import { useUserPreference } from "../shell/userPreference";
+import { useUserPreference } from "../../hooks/userPreference";
 import type { MarginSection } from "./page-structure";
 
 export interface MarginSections {

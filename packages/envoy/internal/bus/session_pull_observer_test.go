@@ -1,8 +1,9 @@
+//go:build testhooks
+
 package bus
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -15,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -49,41 +49,6 @@ func (o *recordingObserver) RequestSent(request PullRequest, err error) {
 func (o *recordingObserver) next(t *testing.T, what string) observedRequest {
 	t.Helper()
 	return testwait.Receive(t, what, o.calls)
-}
-
-type requestTap struct {
-	sub *nats.Subscription
-}
-
-func tapRequests(t *testing.T, subject string) *requestTap {
-	t.Helper()
-	conn := testnats.Connect(t, testnats.URL(t))
-	sub, err := conn.SubscribeSync(subject)
-	if err != nil {
-		t.Fatalf("subscribe to the pull requests on %s: %v", subject, err)
-	}
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the subscription to %s: %v", subject, err)
-	}
-	return &requestTap{sub: sub}
-}
-
-func (tap *requestTap) next(t *testing.T, what string) *nats.Msg {
-	t.Helper()
-	msg, err := tap.sub.NextMsgWithContext(testwait.Context(t))
-	if err != nil {
-		t.Fatalf("%s: %v", what, err)
-	}
-	return msg
-}
-
-func pullRequestOf(t *testing.T, msg *nats.Msg) sessionPullRequest {
-	t.Helper()
-	var body sessionPullRequest
-	if err := json.Unmarshal(msg.Data, &body); err != nil {
-		t.Fatalf("decode the pull request on %s: %v", msg.Subject, err)
-	}
-	return body
 }
 
 func requireRequest(t *testing.T, msg *nats.Msg, request PullRequest, batch int) {
@@ -122,7 +87,7 @@ func TestThePullObserverSeesInitialAndEmptyRenewedRequests(t *testing.T) {
 	origin := PullOrigin{SessionID: session, RelayID: "relay-observed", RunID: "run-observed", BindID: "bind-observed"}
 	call, cancel := context.WithTimeout(WithPullOrigin(context.Background(), origin), time.Hour)
 	defer cancel()
-	pull, err := consumers.Pull(call, session, fixedName(t, session))
+	pull, err := consumers.Pull(call, session, fixedName(t, session), nil)
 	if err != nil {
 		t.Fatalf("pull %s: %v", session, err)
 	}
@@ -211,7 +176,7 @@ func TestAPullRenewsOnlyAfterTheDeliveriesQueuedBeforeItsRequestEnded(t *testing
 				stored[i] = publishStored(t, owner, agent, fmt.Sprintf("queued %d", i))
 			}
 
-			pull, err := consumers.Pull(context.Background(), session, fixedName(t, session), PullRequeued(row.asks))
+			pull, err := consumers.Pull(context.Background(), session, fixedName(t, session), nil, PullRequeued(row.asks))
 			if err != nil {
 				t.Fatalf("pull %s: %v", session, err)
 			}
@@ -324,7 +289,7 @@ func TestACanceledSessionPullSendsNoRequest(t *testing.T) {
 	}
 	requireMarker := func(what string) {
 		t.Helper()
-		pull, err := consumers.Pull(context.Background(), marker, fixedName(t, marker))
+		pull, err := consumers.Pull(context.Background(), marker, fixedName(t, marker), nil)
 		if err != nil {
 			t.Fatalf("pull %s as the marker %s: %v", marker, what, err)
 		}
@@ -343,7 +308,7 @@ func TestACanceledSessionPullSendsNoRequest(t *testing.T) {
 	first, cancelFirst := context.WithCancel(context.Background())
 	defer cancelFirst()
 	cancelAt(1, cancelFirst)
-	if pull, err := consumers.Pull(first, cancelled, fixedName(t, cancelled)); !errors.Is(err, context.Canceled) {
+	if pull, err := consumers.Pull(first, cancelled, fixedName(t, cancelled), nil); !errors.Is(err, context.Canceled) {
 		if pull != nil {
 			pull.Stop()
 		}
@@ -355,7 +320,7 @@ func TestACanceledSessionPullSendsNoRequest(t *testing.T) {
 	requireMarker("after the cancelled first request")
 
 	cancelAt(1, nil)
-	pull, err := consumers.Pull(context.Background(), cancelled, fixedName(t, cancelled))
+	pull, err := consumers.Pull(context.Background(), cancelled, fixedName(t, cancelled), nil)
 	if err != nil {
 		t.Fatalf("pull %s: %v", cancelled, err)
 	}

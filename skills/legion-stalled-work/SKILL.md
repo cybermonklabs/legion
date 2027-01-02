@@ -44,7 +44,8 @@ The advice sets no limit, count or gate.
 | A finding comes back after its repair. | Find why the repair failed. Change the approach that failed before starting another round. |
 | The same blocker is reported again. | Ask what changed since the last report and what evidence shows the blocker is real. Diagnose it and assign its repair before starting work outside the path to the goal. |
 | A blocker on the path to the goal has no one fixing it, including a stuck P0 in that position. | Diagnose it and assign its repair before starting work outside the path to the goal. Ask the person only for a decision or access the team cannot provide. |
-| Someone stops a task to pause its work. | A task stop does not free an admission slot its phase holds. Have the project's controller move the issue to `backlog`. An architect can instead move a child it owns to `backlog` or `icebox` only at a person's request or to start that child's restart. |
+| An issue's local team needs to stop. | To park a root, ask the project's controller or a person to move it to `backlog` in Dispatch. A proven managing architect can park an active child in `backlog`. A move to `backlog` preserves the plan's tasks. |
+| An authored task is no longer needed. | Remove it from the next version of the selected task-form plan. Call `register_plan` with that version, and give the authored task ID and the reason in `cancellations`. The new version can have no tasks. If work the task produced, or a pull request bound to the task as its producer, has not reached the default branch, push a tag that keeps the work and add an entry to `archives`. Do this even before the task reports. A pull request the task only tests or reviews needs no entry. The entry holds the workflow task key, the repository, the tag and the exact commit. The tag must reach that commit and the current head of each such pull request. |
 | Work waits for Legion to admit another issue. | Do the needed work in this pod or team within the person's approval and security boundaries. Coordinate overlapping files through Envoy. |
 | CI or repeated reviews limit how fast work merges. | Make the slow part fast, and keep each useful check. |
 | One round runs for hours. | Read the worker's progress before deciding it is idle. Look for a case that takes minutes and gives the same feedback as the full run. Use `skill://legion-fast-feedback` for that loop. |
@@ -52,11 +53,11 @@ The advice sets no limit, count or gate.
 
 ## A pull request at its third round
 
-Count each return of work after a test failure or request for changes as a round.
+Count each round that ends with a changed result or a `fail` as one return: a test failure, a reviewer's `fail`, or a CI fix that commits a change. A CI fix that commits no change and whose checks all pass is no return.
 Use the recorded return count.
 
-After the third return, no fourth round starts.
+After the third return, the agents plan the next fix together. Legion sets no limit on further rounds.
 The planner, tester and reviewer write one repair plan together on Envoy, with the architect in the planner's place when the plan has no planner step.
 The implementer, tester and reviewer then carry it out together in one pass, and fix each defect found in the pass inside it.
-The pass ends when one commit has the tester's pass, the reviewer's approval and passing required checks, as “Three rounds, then a step back” in the pod prompt says.
+The pass ends when one commit has the tester's `pass`, the reviewer's `pass` and passing required checks, as “Three rounds, then a step back” in the pod prompt says.
 When diagnosing that third round, use `skill://legion-stalled-work/references/third-round.md` to find the root cause and identify any split or spec decision.

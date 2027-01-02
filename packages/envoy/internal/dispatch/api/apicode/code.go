@@ -21,6 +21,8 @@ type Code struct {
 	otherName   string
 	otherStatus int
 	meaning     string
+	internal    bool
+	ordinal     int
 }
 
 type codeKind uint8
@@ -34,11 +36,12 @@ const (
 
 const maxCodeBytes = 64
 
-// Name is the code /api/v2 answers, and "" for a code /api/v2 never answers.
+// Name is the code that /api/v2 and the calls under /api/internal answer, and "" for a code that neither
+// ever answers.
 func (c Code) Name() string { return c.name }
 
-// Status is the status /api/v2 answers the code with, and 0 for a code /api/v2 never answers or
-// one whose status is the call's.
+// Status is the status that /api/v2 and the calls under /api/internal answer the code with, and 0 for a
+// code that neither ever answers or one whose status is the call's.
 func (c Code) Status() int { return c.status }
 
 // V1Name is the code /api/v1 answers, and "" for a code /api/v1 never answers.
@@ -51,14 +54,18 @@ func (c Code) V1Status() int { return c.v1Status }
 // InV1 reports whether /api/v1 answers the code.
 func (c Code) InV1() bool { return c.v1Name != "" }
 
-// InV2 reports whether /api/v2 answers the code.
+// InV2 reports whether the code has a name in the form of an answer of /api/v2, which the calls under
+// /api/internal share. OnlyInternal tells the codes that only those calls answer.
 func (c Code) InV2() bool { return c.name != "" }
+
+// OnlyInternal reports whether only a call under /api/internal answers the code. InV2 holds for it too.
+func (c Code) OnlyInternal() bool { return c.internal }
 
 // StatusFromCall reports whether the code takes its status from the call that writes it.
 func (c Code) StatusFromCall() bool { return c.fromCall }
 
-// Title is the title of an RFC 9457 problem for the code: the title its constructor gives the code
-// whose status is the call's (statusFromCall), since a title read from that status would change
+// Title is the title of an RFC 9457 problem for the code: the title its constructor gives a code
+// whose status is the call's (StatusFromCall), since a title read from that status would change
 // from call to call, and the text of its /api/v2 status for every other code; "" for a code /api/v2
 // does not answer.
 func (c Code) Title() string {
@@ -188,7 +195,16 @@ var sortedCodes = sync.OnceValue(func() []Code {
 // All is the codes the API can answer, sorted by String.
 func All() []Code { return slices.Clone(sortedCodes()) }
 
+var ordinals int
+
+func numbered(c Code) Code {
+	ordinals++
+	c.ordinal = ordinals
+	return c
+}
+
 func declare(c Code) Code {
+	c = numbered(c)
 	all = append(all, c)
 	return c
 }
@@ -205,8 +221,16 @@ func renamed(v1Name string, status int, name, meaning string) Code {
 	return declare(Code{name: name, status: status, v1Name: v1Name, v1Status: status, meaning: meaning})
 }
 
+func restatused(name string, v1Status, status int, meaning string) Code {
+	return declare(Code{name: name, status: status, v1Name: name, v1Status: v1Status, meaning: meaning})
+}
+
 func v2Only(name string, status int, meaning string) Code {
 	return declare(Code{name: name, status: status, meaning: meaning})
+}
+
+func internalOnly(name string, status int, meaning string) Code {
+	return declare(Code{name: name, status: status, meaning: meaning, internal: true})
 }
 
 func v1Only(name string, status int) Code {
@@ -215,6 +239,10 @@ func v1Only(name string, status int) Code {
 
 func statusFromCall(name, title, meaning string) Code {
 	return declare(Code{name: name, v1Name: name, fromCall: true, title: title, meaning: meaning})
+}
+
+func v2OnlyStatusFromCall(name, title, meaning string) Code {
+	return declare(Code{name: name, fromCall: true, title: title, meaning: meaning})
 }
 
 func server(name string, status int) Code {

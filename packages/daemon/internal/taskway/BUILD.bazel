@@ -16,6 +16,8 @@ go_library(
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/stream",
         "//packages/daemon/internal/supervise",
+        "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/steprecord",
     ],
 )
 

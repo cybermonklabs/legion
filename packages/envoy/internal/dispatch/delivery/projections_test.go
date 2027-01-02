@@ -3,7 +3,6 @@ package delivery
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -13,12 +12,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -75,8 +75,8 @@ func encodedEnvelope(t *testing.T, payload map[string]string) *contracts.Envelop
 // A webhook that stores a pull request's head row, and a settlement that marks its issues' check
 // states owed, each add one sample, from the stream's store of the webhook to the commit. A copy
 // older than the stored head writes no row and adds none, and neither does a message whose store
-// time the intake does not know. A settlement handed back because its merged head's CI runs were
-// not kept marks again on its redelivery, and adds one sample in all.
+// time the intake does not know. A settlement of the merged pull request that is handed back
+// because its mark was not written adds its one sample on its redelivery.
 func TestAHeadAndACheckStatesWriteAreTimed(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -84,7 +84,8 @@ func TestAHeadAndACheckStatesWriteAreTimed(t *testing.T) {
 	fake := newFakeGitHub(t)
 	fake.handle("GET /repos/acme/widgets/pulls/7/commits", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, []any{}) })
 	registry := metrics.New()
-	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
+	failing := &failingCalls{}
+	intake := newIntake(tuningFor(t), nil, storetest.Traced(t, pool, failing, nil), deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
 	timer := NewProjectionTimer(registry)
 	head := func(sha, updatedAt string) map[string]string {
 		return map[string]string{
@@ -131,30 +132,24 @@ func TestAHeadAndACheckStatesWriteAreTimed(t *testing.T) {
 	if _, err := pool.Exec(ctx, "update pull_request_heads set state = 'merged' where repo = 'acme/widgets' and number = 7"); err != nil {
 		t.Fatalf("merge the pull request: %v", err)
 	}
-	held := windowLegacyRead(func() (cirecord.State, bool, error) { return cirecord.State{}, true, nil })
-	refused := errors.New("the test refuses the first read")
-	intake.mergedHeadRecords = &failingFirstRecords{first: noHeadRecord{refused}, then: held, atFirst: func() {}}
 	settled := encodedEnvelope(t, map[string]string{"kind": "checks", "repo": "acme/widgets", "number": "7", "sha": "d8"})
+	settled.SourceEventID = "the settlement"
+	failing.failMatching(settled.SourceEventID, writesOwedMark)
 	marked := projectionSample{"checks", projectionCheckStatesOwed}
 	before, _ := projectionSeries(t, registry)
-	if _, err := intake.route(withWebhook(ctx, timedWebhook{timer: timer, stored: time.Now().Add(-age)}), &settings, settled); !errors.Is(joined(err), refused) {
-		t.Fatalf("a settlement whose merged head's record is not read: route = %v, want %v", err, refused)
+	if _, err := intake.route(withWebhook(ctx, timedWebhook{timer: timer, stored: time.Now().Add(-age)}), &settings, settled); len(err) != 1 {
+		t.Fatalf("a settlement whose mark is not written: route = %v, want its one failure", err)
 	}
 	if counts, _ := projectionSeries(t, registry); counts[marked] != before[marked] {
 		t.Fatalf("a settlement handed back added %v samples, want none until its redelivery", counts[marked]-before[marked])
 	}
+	failing.release()
 	if _, err := intake.route(withWebhook(ctx, timedWebhook{timer: timer, stored: time.Now().Add(-age)}), &settings, settled); err != nil {
 		t.Fatalf("the settlement's redelivery: route = %v", err)
 	}
 	if counts, _ := projectionSeries(t, registry); counts[marked] != before[marked]+1 {
 		t.Fatalf("a settlement handed back once added %v samples, want one", counts[marked]-before[marked])
 	}
-}
-
-type noHeadRecord struct{ err error }
-
-func (r noHeadRecord) Head(context.Context, string, string, string, string) (cirecord.State, bool, error) {
-	return cirecord.State{}, false, r.err
 }
 
 func TestAWebhookFromTheStreamIsTimedFromItsStore(t *testing.T) {
@@ -277,7 +272,7 @@ func TestTheCIIntakeTimesTheCheckStatesItMarks(t *testing.T) {
 	if err := json.Unmarshal([]byte(checkRunBodyAt(803, head, "success")), &body); err != nil {
 		t.Fatal(err)
 	}
-	r.awaitAckFloor(r.publish(contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+	r.awaitRepairFloor(r.publish(contracts.GithubCIRepairEnvelope(contracts.RepairInput{
 		Kind: contracts.GithubCheckRun, Repo: "octo-org/octo-repo", ObjectID: 803, Need: "1", HeadSHA: head,
 		Reason: contracts.RepairOverdue, Boundary: r.consumer().AckFloor.Stream, BoundaryEpoch: r.streamEpoch(), ReadAt: time.Now(),
 		Phase: contracts.RepairPhaseObject, Status: 200, Body: body.Run,
@@ -286,11 +281,11 @@ func TestTheCIIntakeTimesTheCheckStatesItMarks(t *testing.T) {
 
 	replayed := windowLaneEnvelope(t, windowLaneRun{repo: "octo-org/octo-repo", sha: head, name: "build", id: 804, app: 15368,
 		status: "completed", conclusion: "failure"}, "delivery-804")
-	r.awaitAckFloor(r.publish(contracts.GithubCIRepairEnvelope(contracts.RepairInput{
-		Kind: contracts.GithubCheckRun, Repo: "octo-org/octo-repo", Reason: contracts.RepairReplay, Delivery: replayed.SourceEventID,
-		ReplayOf: &contracts.ReplayOf{PublishedAt: time.Now().Add(-time.Hour), StreamEpoch: r.streamEpoch(), StreamSeq: r.consumer().AckFloor.Stream + 1},
-		Body:     json.RawMessage(replayed.Payload),
-	})))
+	r.awaitRepairFloor(r.publish(contractstest.Replay{
+		Kind: contracts.GithubCheckRun, Repo: "octo-org/octo-repo", Delivery: replayed.SourceEventID,
+		Of:   contracts.ReplayOf{PublishedAt: time.Now().Add(-time.Hour), StreamEpoch: r.streamEpoch(), StreamSeq: r.consumer().AckFloor.Stream + 1},
+		Body: json.RawMessage(replayed.Payload),
+	}.Envelope()))
 	testwait.Until(t, "the replayed run in the window's view", func() (bool, bool) {
 		view, ok := windowViewRow(t, ctx, r.pool, window[0], 7, head)
 		return ok, ok && len(view.Runs) == 1 && view.Runs[0].Conclusion == "failure"

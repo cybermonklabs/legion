@@ -15,8 +15,8 @@ import {
 } from "../../__tests__/intersection-observer";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { FIRST_CARDS } from "../../lib/near-cards";
+import * as readersPlace from "../../lib/readers-place";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
-import * as readersPlace from "../doc/readers-place";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { markdownWorkerThreshold } from "../refs/markdown-worker-threshold";
@@ -261,30 +261,31 @@ function toolRows(): HTMLElement[] {
 }
 
 test("a tool call's row reads the publisher's title for it, else its tool's name, then how it ended", () => {
-  expect(toolRows().map((row) => [...row.children].map((part) => part.textContent))).toEqual([
-    ["", RUN_TESTS, "done", ""],
-    ["", RUN_TESTS, "failed", ""],
-    ["", RUN_TESTS, "running", ""],
-    ["", "bash", "done", ""],
+  const drawn = (part: Element) => part.getAttribute("data-kind-mark") ?? part.textContent;
+  expect(toolRows().map((row) => [...row.children].map(drawn))).toEqual([
+    ["", "other", RUN_TESTS, "done"],
+    ["", "other", RUN_TESTS, "failed"],
+    ["", "other", RUN_TESTS, "running"],
+    ["", "other", "bash", "done"],
   ]);
 });
 
 test("a tool call's title cuts with an ellipsis and keeps its whole text", () => {
   const [row] = toolRows();
-  const title = row?.children[1];
+  const title = row?.children[2];
   expect(title).toHaveAttribute("title", RUN_TESTS);
   expect(title).toHaveClass("truncate", "min-w-0", "font-semibold");
   expect(title).not.toHaveClass("font-mono");
 });
 
 test("a tool call's state word never shrinks, whether it says done, failed or running", () => {
-  const states = toolRows().map((row) => row.children[row.children.length - 2]);
+  const states = toolRows().map((row) => row.lastElementChild);
   expect(states.map((state) => state?.textContent)).toEqual(["done", "failed", "running", "done"]);
   for (const state of states) expect(state).toHaveClass("shrink-0");
 });
 
 test("a tool call with no title shows its name in the title's place and cuts it with an ellipsis", () => {
-  const name = toolRows().at(-1)?.children[1];
+  const name = toolRows().at(-1)?.children[2];
   expect(name).toHaveAttribute("title", "bash");
   expect(name).toHaveClass("truncate", "min-w-0", "font-semibold");
 });
@@ -393,6 +394,49 @@ test("a notice with no words is its sender alone, with nothing to open", () => {
   expect(within(row).queryByTestId("agent-event-body")).toBeNull();
 });
 
+test("a failed reply draws its words, then the same muted notice line naming the failure, whose press opens the runtime's whole words", async () => {
+  const user = userEvent.setup();
+  const words = ["429 Too Many Requests", "Retry after 30 seconds."].join("\n");
+  const failed = (seq: number, parts: unknown[], failure: unknown) =>
+    ({
+      kind: "message",
+      message: { at: seq * 10, failure, id: `a${seq}`, parts, role: "assistant", streaming: false },
+      seq,
+      v: 1,
+    }) as unknown as AgentStreamFrame;
+  render(
+    <Harness
+      messages={toThreadMessages(
+        applyFrames(EMPTY_CONVERSATION, [
+          failed(1, [{ text: "Reading the relay.", type: "text" }], {
+            title: "Oh My Pi reply failed",
+            words,
+          }),
+          failed(2, [], { title: "Oh My Pi reply failed" }),
+        ])
+      )}
+    />
+  );
+  const [reply, bare] = screen.getAllByTestId("agent-message-assistant");
+  if (reply === undefined || bare === undefined) throw new Error("no failed replies");
+  expect(reply.textContent?.indexOf("Reading the relay.")).toBeLessThan(
+    reply.textContent?.indexOf("Oh My Pi reply failed:") ?? -1
+  );
+  const notice = within(reply).getByTestId("agent-reply-failure");
+  expect(notice).toHaveAttribute("data-event-kind", "notice");
+  expect(notice).toHaveClass("text-ink-muted");
+  const toggle = within(notice).getByTestId("agent-event-toggle");
+  expect(toggle).toHaveAccessibleName("Oh My Pi reply failed: 429 Too Many Requests");
+  expect(within(notice).getByTestId("agent-event-body")).not.toBeVisible();
+  await user.click(toggle);
+  expect(within(notice).getByTestId("agent-event-body").textContent).toBe(words);
+  const quiet = within(bare).getByTestId("agent-reply-failure");
+  expect(within(quiet).getByTestId("agent-event-source").textContent).toBe(
+    "Oh My Pi reply failed:"
+  );
+  expect(within(quiet).queryByRole("button")).toBeNull();
+});
+
 test("a compaction is a divider that names it, and its summary is one press away", async () => {
   const user = userEvent.setup();
   const summary = "What came before.\nThe next step.";
@@ -412,7 +456,7 @@ test("a compaction is a divider that names it, and its summary is one press away
   expect(within(row).getByTestId("agent-event-body").textContent).toBe(summary);
 });
 
-test("a folded notice and a folded compaction summary keep every word in the page for the browser's find, and a match opens each", () => {
+test("a folded notice and a folded compaction summary keep every word in the page for the browser's find, and a match opens each", async () => {
   const rows = drawnEvents(
     kindedEvent(1, "e:omp:hook", "notice", "Oh My Pi hook context:", "First line.\nA second line."),
     kindedEvent(2, "e:cut", "compaction", "Claude Code compaction:", "Before.\nThe next step.")
@@ -429,7 +473,7 @@ test("a folded notice and a folded compaction summary keep every word in the pag
     act(() => {
       folded?.dispatchEvent(new Event("beforematch"));
     });
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-expanded", "true"));
     expect(folded).not.toHaveAttribute("hidden");
   }
 });

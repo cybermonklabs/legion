@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -124,6 +126,25 @@ func TestTheKeyFillNamesTheAuthorOfAnOlderErrorText(t *testing.T) {
 						at.event, id(post, index), EveryProjectTarget).Scan(&closed); err != nil || closed != fill.names {
 						t.Errorf("the event of the delivery in %s takes the delivery's project %s: %t (%v), want %t", at.table, EveryProjectTarget, closed, err, fill.names)
 					}
+					if !fill.names {
+						continue
+					}
+					for _, reader := range []struct {
+						name, projects string
+						admitted       bool
+					}{
+						{"who sees every project", "(select array_agg(key) from public.projects)", true},
+						{"who sees all but one", "(select array_agg(key) from public.projects where key <> 'SEEDB')", false},
+					} {
+						predicate, err := RowSecurityPredicate(RowSecurityClasses, at.table, "t", RowSecurityViewer{Projects: reader.projects, Open: "true", Parties: "'{}'::text[]"})
+						if err != nil {
+							t.Fatal(err)
+						}
+						var admitted bool
+						if err := database.Pool.QueryRow(t.Context(), `select (`+predicate+`) is true from `+at.table+` t where `+at.column+` = $1`, id(post, index)).Scan(&admitted); err != nil || admitted != reader.admitted {
+							t.Errorf("a full member %s reads the delivery of an unknown author in %s: %t (%v), want %t", reader.name, at.table, admitted, err, reader.admitted)
+						}
+					}
 				}
 			}
 			if named, err := database.UnsourcedRows(t.Context()); err != nil || !slices.Equal(named, counted) {
@@ -146,6 +167,7 @@ func TestAReceiptThatHasItsKeysGetsTheProjectOfItsErrorsAuthor(t *testing.T) {
 		t.Run(fill.name, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
+			messagesAlone(t, database)
 			seedContentProjects(t, database)
 			fillClock(t, database)
 			plant(t, database, "agent_sessions", map[string]any{"id": "the writer", "project_key": "SEEDB", "placed_by_broker": true})
@@ -189,8 +211,60 @@ func TestAReceiptThatHasItsKeysGetsTheProjectOfItsErrorsAuthor(t *testing.T) {
 	}
 }
 
+// TestTheKeyFillNamesTheAuthorOfAMovedAttemptsError: a message's attempt that failed before error_author has its twin on
+// the comment, and both take the author from the receipt that names the message. The comment's attempt at another target
+// has the same number, and that receipt is not its own. The controls let the fill's write cross from one of the two tables.
+func TestTheKeyFillNamesTheAuthorOfAMovedAttemptsError(t *testing.T) {
+	t.Parallel()
+	const guard = " or pg_catalog.current_setting('dispatch.key_fill', true) <> ''"
+	for _, crossing := range []struct{ name, function, strays string }{
+		{name: "the fill"},
+		{"control: from the message", "write_comment_attempt_of_message", "comment_deliveries"},
+		{"control: from the comment", "write_message_attempt_of_comment", "message_deliveries"},
+	} {
+		t.Run(crossing.name, func(t *testing.T) {
+			t.Parallel()
+			database := openTestStore(t)
+			seedContentProjects(t, database)
+			fillClock(t, database)
+			for _, statement := range []string{
+				`insert into messages (id, issue_key, author, body, target) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Can this ship?', 'session:the addressee')`,
+				`insert into message_deliveries (message_id, attempt, delivery, session_id, state, error) values ($1, 1, 'steer', 'the addressee', 'failed', 'No active model')`,
+				`insert into comment_mentions (comment_id, target, delivery, added_at) values ($1, 'role:tester', 'steer', now())`,
+				`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error) values ($1, 'role:tester', 1, 'steer', 'the addressee', 'failed', 'No active model')`,
+				`insert into events (type, issue_key, seq, actor, payload, notify) values ('message.delivery', 'KEYCASE-1', 1000, '{"kind":"session","id":"the writer","project":"SEEDB"}',
+					jsonb_build_object('message_id', $1::text, 'attempt', 1, 'state', 'failed', 'error', 'No active model'), false)`,
+			} {
+				contentExec(t, database, statement, "9f000000-0000-4000-8000-000000000001")
+			}
+			changeRow(t, database, `delete from key_fills`)
+			if crossing.function != "" {
+				var stored string
+				if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef($1::regproc)`, crossing.function).Scan(&stored); err != nil || strings.Count(stored, guard) != 1 {
+					t.Fatalf("%s names the fill's setting %d times (%v), want once", crossing.function, strings.Count(stored, guard), err)
+				}
+				changeRow(t, database, strings.Replace(stored, guard, "", 1))
+			}
+			err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills())
+			if crossing.function != "" {
+				if !errors.Is(err, ErrKeyFillStrayed) || !strings.Contains(err.Error(), "it would also change "+crossing.strays) {
+					t.Errorf("the fill answers %v, want its refusal to change %s", err, crossing.strays)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			contentWant(t, database, `select concat_ws(' ', error_author ->> 'id', target_project_keys) from message_deliveries`, "the writer {SEEDB}")
+			contentWant(t, database, `select string_agg(concat_ws(' ', target, error_author ->> 'id', target_project_keys), ', ' order by target) from comment_deliveries`,
+				"role:tester {*}, session:the addressee the writer {SEEDB}")
+		})
+	}
+}
+
 func plantErrorTexts(t *testing.T, database *Store, count int) {
 	t.Helper()
+	messagesAlone(t, database)
 	seedContentProjects(t, database)
 	const post = `('9f000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid`
 	for _, statement := range []string{
@@ -226,50 +300,6 @@ func contentOfEveryTable(t *testing.T, database *Store) map[string]string {
 		t.Fatalf("read what every table holds: %v", err)
 	}
 	return content
-}
-
-// TestTheStepForErrorAuthorsWritesNoOtherTable: no comment counts as changed and nothing is queued for the search. The
-// control has the trigger function from before the step's migration, and the fill refuses what that would mark.
-func TestTheStepForErrorAuthorsWritesNoOtherTable(t *testing.T) {
-	t.Parallel()
-	for _, mark := range []struct {
-		name    string
-		earlier bool
-	}{{"the step", false}, {"control: the earlier function", true}} {
-		t.Run(mark.name, func(t *testing.T) {
-			t.Parallel()
-			database := openTestStore(t)
-			fillClock(t, database)
-			plantErrorTexts(t, database, 3)
-			if mark.earlier {
-				function, err := RowSecurityErrorAuthorMarkDownSQL()
-				if err != nil {
-					t.Fatal(err)
-				}
-				changeRow(t, database, function)
-			}
-			before := contentOfEveryTable(t, database)
-			err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, errorAuthorSteps())
-			if mark.earlier {
-				if !errors.Is(err, ErrKeyFillStrayed) || !strings.Contains(err.Error(), "comment_list_marks") || !strings.Contains(err.Error(), "comment_watermarks") {
-					t.Errorf("the fill answers %v, want its refusal to change comment_list_marks and comment_watermarks", err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			var written []string
-			for table, held := range contentOfEveryTable(t, database) {
-				if before[table] != held {
-					written = append(written, table)
-				}
-			}
-			if slices.Sort(written); !slices.Equal(written, []string{"comment_deliveries", "key_fills", "message_deliveries"}) {
-				t.Errorf("the step wrote %v, want its own two tables and key_fills", written)
-			}
-		})
-	}
 }
 
 // TestTheStepForErrorAuthorsReadsNoTableWhole: a batch has half a second. The control lets the planner see how many rows a

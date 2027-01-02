@@ -57,20 +57,34 @@ func CalledFootnoteLabels(block *Node) []string {
 }
 
 func FootnoteDefinitionLabels(doc *Node) []string {
-	var defined []string
-	seen := map[string]struct{}{}
-	Walk(doc, func(node *Node) bool {
-		if node.Type != "footnote_definition" {
-			return true
-		}
-		label, ok := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get()
-		if _, repeated := seen[label]; ok && !repeated {
+	labels := definitionLabels(doc)
+	defined := labels[:0]
+	seen := make(map[string]struct{}, len(labels))
+	for _, label := range labels {
+		if _, repeated := seen[label]; !repeated {
 			seen[label] = struct{}{}
 			defined = append(defined, label)
 		}
+	}
+	return defined
+}
+
+func definitionLabels(doc *Node) []string {
+	var labels []string
+	Walk(doc, func(node *Node) bool {
+		if label, ok := definitionLabel(node); ok {
+			labels = append(labels, label)
+		}
 		return true
 	})
-	return defined
+	return labels
+}
+
+func definitionLabel(node *Node) (string, bool) {
+	if node.Type != "footnote_definition" {
+		return "", false
+	}
+	return attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get()
 }
 
 type FootnoteLabelKeys struct {
@@ -142,13 +156,27 @@ func KeyFootnoteLabels(labels []string) FootnoteLabelKeys {
 	return keys
 }
 
-func (keys FootnoteLabelKeys) Written(markdown string) []string {
-	first := strings.Index(markdown, "[^")
-	if len(keys.labels) == 0 || first < 0 {
+func (keys FootnoteLabelKeys) Written(texts ...string) []string {
+	calls := footnoteCalls{keys: &keys}
+	for _, markdown := range texts {
+		if first := strings.Index(markdown, "[^"); first >= 0 && len(keys.labels) > 0 {
+			calls.read(markdown, first)
+		}
+	}
+	if len(calls.called) == 0 {
 		return nil
 	}
-	bound := 4 * keys.longest
-	calls := footnoteCalls{keys: &keys, folded: make([]byte, 0, min(bound, len(markdown)-first))}
+	slices.Sort(calls.called)
+	labels := make([]string, len(calls.called))
+	for each, index := range calls.called {
+		labels[each] = keys.labels[index]
+	}
+	return labels
+}
+
+func (calls *footnoteCalls) read(markdown string, first int) {
+	bound := 4 * calls.keys.longest
+	calls.folded = slices.Grow(calls.folded[:0], min(bound, len(markdown)-first))
 	var open []int
 	for index := first; index < len(markdown); index++ {
 		if markdown[index] == '\\' {
@@ -172,15 +200,6 @@ func (keys FootnoteLabelKeys) Written(markdown string) []string {
 			open = open[:0]
 		}
 	}
-	if len(calls.called) == 0 {
-		return nil
-	}
-	slices.Sort(calls.called)
-	labels := make([]string, len(calls.called))
-	for each, index := range calls.called {
-		labels[each] = keys.labels[index]
-	}
-	return labels
 }
 
 type footnoteCalls struct {
@@ -272,9 +291,9 @@ func WithStandInDefinitions(markdown string, labels []string) string {
 	if len(labels) == 0 {
 		return markdown
 	}
-	size := len(markdown)
-	for _, label := range labels {
-		size += len("\n\n[^]: ") + len(standInDefinitionText) + len(label)
+	size, fits := standInDefinitionsSize(markdown, labels)
+	if !fits {
+		panic("pmdoc: footnote definitions exceed addressable memory")
 	}
 	var full strings.Builder
 	full.Grow(size)
@@ -286,11 +305,30 @@ func WithStandInDefinitions(markdown string, labels []string) string {
 	return full.String()
 }
 
+func standInDefinitionsSize(markdown string, labels []string) (int, bool) {
+	const maxSize = int(^uint(0) >> 1)
+	left := maxSize - len(markdown)
+	for _, label := range labels {
+		overhead := len("\n\n[^]: ") + len(standInDefinitionText)
+		if overhead > left {
+			return 0, false
+		}
+		left -= overhead
+		if !writeEscapedFootnoteLabel(nil, label, &left) {
+			return 0, false
+		}
+	}
+	return maxSize - left, true
+}
+
 const standInDefinitionText = "x"
 
 func writeStandInDefinition(out *strings.Builder, label string) {
 	out.WriteString("[^")
-	out.WriteString(escapeFootnoteLabel(label))
+	left := int(^uint(0) >> 1)
+	if !writeEscapedFootnoteLabel(out, label, &left) {
+		panic("pmdoc: escaped footnote label exceeds addressable memory")
+	}
 	out.WriteString("]: " + standInDefinitionText)
 }
 
@@ -315,7 +353,7 @@ func (footnoteReferenceParser) Parse(parent ast.Node, block gmtext.Reader, pc pa
 	if start+1 >= len(line) || line[opener] != '[' || line[start] != '^' {
 		return nil
 	}
-	closure := util.FindClosure(line[start+1:], '[', ']', false, false) //nolint:staticcheck
+	closure := util.FindClosure(line[start+1:], '[', ']', false, false) //nolint:staticcheck // deprecated because it reads one line alone, and a footnote label ends on the line that it starts on.
 	if closure < 0 {
 		return nil
 	}

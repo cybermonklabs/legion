@@ -7,6 +7,7 @@ import type { SubjectToken, TokenSource } from "./source";
 import {
   GRANT_TYPE_TOKEN_EXCHANGE,
   SUBJECT_TOKEN_TYPE_GOOGLE,
+  SUBJECT_TOKEN_TYPE_JWT,
   SUBJECT_TOKEN_TYPE_KUBERNETES,
 } from "./wire";
 
@@ -17,8 +18,6 @@ export const DEFAULT_IAM_CREDENTIALS_URL = "https://iamcredentials.googleapis.co
 const REQUESTED_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token";
 
 const SCOPE = "https://www.googleapis.com/auth/cloud-platform";
-
-const SUBJECT_TOKEN_TYPE_JWT = "urn:ietf:params:oauth:token-type:jwt";
 
 const POOL_TIMEOUT_MS = 20_000;
 

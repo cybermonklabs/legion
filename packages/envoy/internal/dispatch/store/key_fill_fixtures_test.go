@@ -42,6 +42,7 @@ type keyFillFixture struct {
 	guard   string
 	cleanup string
 	inPlace bool
+	keyed   bool
 	scaled  bool
 }
 
@@ -126,6 +127,8 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 	case "artifact_deletions", "artifact_retirements", "artifact_version_counts", "file_text", "doc_checkpoints", "doc_closed_edit_sources", "doc_room_state",
 		"document_block_versions", "document_edit_notices", "document_search", "reference_excerpt_freshness", "reference_excerpt_owed":
 		fixture.row = map[string]string{"artifact_id": keyFillSource("artifacts", "n")}
+	case "agreements":
+		fixture.row = map[string]string{"login": `'fill-' || n`}
 	case "document_indexed_versions":
 		fixture.row = map[string]string{"artifact_id": keyFillSource("artifacts", "n"), "version": `1`}
 	case "artifact_version_forms":
@@ -141,7 +144,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		}}}
 		fixture.sources = 1
 
-	case "check_state_serials", "issue_components", "issue_role_holder_revisions", "issue_task_progress_rules":
+	case "check_ins", "check_state_serials", "issue_components", "issue_role_holder_revisions", "issue_task_progress_rules":
 		fixture.row = map[string]string{"issue_key": keyFillIssue}
 	case "design_gate_publications", "design_gates":
 		fixture.row = map[string]string{"issue": keyFillIssue}
@@ -185,7 +188,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"block_id": `'fill-' || n`, "node_id": `'ask/' || (original.value ->> 'ask_id') || '#fill-' || n`}
 	case "asks":
 		fixture.row = map[string]string{"question": keyFillWords}
-	case "comment_block_state":
+	case "comment_acceptances", "comment_block_state", "comment_send_request_keys":
 		fixture.row = map[string]string{"comment_id": keyFillSource("comments", "n")}
 	case "comment_list_marks":
 		fixture.row = map[string]string{"comment_id": keyFillSource("comments", "n"), "issue_key": `'KEYCASE-1'`, "artifact_id": `null`}
@@ -207,12 +210,62 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 			fixture.row["target"] = `'role:tester'`
 		}
 		receipt := maps.Clone(event)
-		receipt["type"] = QuoteLiteral(written.event)
+		receipt["type"] = QuoteLiteral(written.events[0])
 		receipt["payload"] = `jsonb_build_object('` + written.post + `', ` + keyFillSource(posts, "n") + `, 'target', 'role:tester', 'attempt', 1, 'error', ` + words + `)`
 		later := maps.Clone(receipt)
 		later["payload"] = `jsonb_build_object('` + written.post + `', ` + keyFillSource(posts, fmt.Sprint(place)) + `, 'target', 'role:tester', 'attempt', 1)`
 		fixture.beside = []keyFillClone{{relation: "events", row: receipt}}
 		fixture.named = []keyFillClone{{relation: "events", rows: silent, row: later}}
+		fixture.sources = 1
+	case replyPreviewsStep:
+		const silent = 1000
+		reply := keyFillID(fill.progress, "n")
+		fixture.row = map[string]string{"id": reply, "in_reply_to": keyFillSource("messages", "n"), "body": keyFillWords}
+		shows := maps.Clone(event)
+		shows["type"] = `'message.answered'`
+		shows["payload"] = `jsonb_build_object('id', ` + reply + `, 'in_reply_to', ` + keyFillSource("messages", "n") + `, 'reply_body', ` + keyFillWords + `)`
+		shows["subject_project"], shows["copied_project_keys"], shows["target_project_keys"] = `'SEEDB'`, `'{}'::text[]`, `'{}'::text[]`
+		edited := maps.Clone(shows)
+		edited["type"] = `'message.edited'`
+		edited["payload"] = `jsonb_build_object('id', ` + keyFillID(fill.progress, fmt.Sprint(place)) + `, 'body', ` + keyFillWords + `)`
+		fixture.beside = []keyFillClone{{relation: "events", row: shows}}
+		fixture.named = []keyFillClone{{relation: "events", rows: silent, row: edited}}
+		fixture.sources = 1
+	case directPostBroadcastsStep, directPostRequestKeysStep, directPostsStep:
+		const nothing = `'{}'::text[]`
+		sent := keyFillID(fill.progress+"-broadcast", "n")
+		fixture.row = map[string]string{"id": keyFillID(fill.progress, "n"), "issue_key": `null`, "artifact_id": `null`, "direct_session_id": `'fill-direct'`,
+			"broadcast_id": sent, "broadcast_position": `0`, "project_key": `'SEEDA'`, "owner": `null`, "parties": `null`}
+		keys := func(projects string) map[string]string {
+			return map[string]string{"copied_project_keys": projects, "target_project_keys": projects, "copied_owner_required": `false`, "target_owner_required": `false`,
+				"copied_parties": nothing, "target_parties": nothing}
+		}
+		broadcast := keys(nothing)
+		broadcast["id"] = sent
+		switch fill.progress {
+		case directPostBroadcastsStep:
+			fixture.beside = []keyFillClone{{relation: "broadcasts", row: broadcast}}
+		case directPostRequestKeysStep:
+			maps.Copy(broadcast, keys(`'{SEEDA}'::text[]`))
+			kept := keys(nothing)
+			kept["idempotency_key"], kept["recovery"] = `'fill-direct-' || n`, `jsonb_build_object('broadcast_id', `+sent+`)`
+			fixture.beside = []keyFillClone{{relation: "broadcasts", row: broadcast}, {relation: "request_keys", row: kept}}
+		case directPostsStep:
+			fixture.row["broadcast_id"], fixture.row["broadcast_position"] = `null`, `null`
+			told := maps.Clone(event)
+			maps.Copy(told, keys(nothing))
+			told["type"], told["issue_key"], told["actor"] = `'comment.created'`, `null`, `'{"kind":"user","id":"carol"}'::jsonb`
+			told["payload"] = `jsonb_build_object('id', ` + fixture.row["id"] + `)`
+			told["subject_project"], told["target_project_keys"] = `null`, `'{*}'::text[]`
+			fixture.beside = []keyFillClone{{relation: "events", row: told}}
+		}
+		fixture.sources = 1
+	case "definitions_answer_author":
+		agent := `'fill-answers-' || n`
+		fixture.row = map[string]string{"writer": agent, "agent_question": `'What is it?'`, "agent_answer": keyFillWords,
+			"copied_project_keys": `'{SEEDB}'::text[]`}
+		fixture.beside = []keyFillClone{{relation: "agent_sessions", row: map[string]string{"id": agent, "project_key": `'SEEDA'`, "placed_by_broker": `true`}}}
+		fixture.keyed = true
 		fixture.sources = 1
 	case "comment_deliveries_error_receipts", "message_deliveries_error_receipts":
 		const silent = 1000
@@ -227,7 +280,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 			maps.Copy(fixture.row, map[string]string{"accepted_at": `null`, "accepted_as": `null`, "command_outcome": `null`, "command_outcome_at": `null`})
 		}
 		receipt := maps.Clone(event)
-		receipt["type"] = QuoteLiteral(written.event)
+		receipt["type"] = QuoteLiteral(written.events[0])
 		receipt["payload"] = `jsonb_build_object('` + written.post + `', ` + keyFillSource(posts, "n") + `, 'target', 'role:tester', 'attempt', 2, 'error', ` + words + `)`
 		receipt["copied_project_keys"], receipt["target_project_keys"] = `'{}'::text[]`, `'{}'::text[]`
 		later := maps.Clone(receipt)
@@ -275,6 +328,9 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.sources = 4
 	case "check_result_retractions":
 		fixture.row = map[string]string{"result_id": keyFillSource("check_results", "n")}
+	case "check_result_supersessions":
+		fixture.row = map[string]string{"later_result_id": keyFillSource("check_results", "n"), "earlier_result_id": keyFillSource("check_results", "case n when 1 then 2 else 1 end")}
+		fixture.sources = 2
 	case "write_suggestions":
 		fixture.dearest = map[string]string{
 			"source_kind":           `'ask'`,
@@ -453,4 +509,11 @@ func cloneKeyFillRows(ctx context.Context, tx pgx.Tx, clone keyFillClone, first,
 		return fmt.Errorf("copying a stored row of %s made %d rows, want %d", clone.relation, tag.RowsAffected(), want)
 	}
 	return nil
+}
+
+// endStepsBeforeDirectPosts lets the last step of the direct posts run by itself.
+func endStepsBeforeDirectPosts(t *testing.T, database *Store) {
+	t.Helper()
+	changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select unnest($1::text[]), now(), now()
+		on conflict (table_name) do update set started_at = coalesce(key_fills.started_at, now()), done_at = now()`, append(RowSecurityClasses.stepsBeforeDirectPosts(), MovedPostWritersStep))
 }

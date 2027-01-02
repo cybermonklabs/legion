@@ -6,7 +6,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -35,17 +34,14 @@ func (s *Service) readStoredHeadAndDeletes(ctx context.Context, artifactID strin
 
 func (s *Service) roomHoldsHead(live *crdt.Doc, stored historyHead) bool {
 	cursor := s.cursorOf(live)
-	return cursor == nil || (cursor.historyGeneration() >= stored.generation && cursor.heldThrough() >= stored.head)
+	return cursor == nil || (cursor.historyGeneration() >= stored.generation && cursor.heldInDocument() >= stored.head)
 }
 
 func (s *Service) roomHeld(room string) bool {
 	return s.srv.GetDoc(room) != nil || slices.Contains(s.srv.Rooms(), room)
 }
 
-const (
-	publishedLossTimeout     = 10 * time.Second
-	publishedLossRoomTimeout = publishedLossTimeout / 2
-)
+const publishedLossTimeout = 10 * time.Second
 
 func (s *Service) recordPublishedLoss(write *liveWrite, written *crdt.Doc) {
 	if write.loss == nil {
@@ -67,20 +63,15 @@ func (s *Service) recordPublishedLoss(write *liveWrite, written *crdt.Doc) {
 	write.lost, write.lostVerdict = lost, true
 }
 
-func (s *Service) lostAtStoredHead(ctx context.Context, rooms *pgxpool.Pool, write *liveWrite, written *crdt.Doc) ([]int, error) {
+func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.SeparatePool, write *liveWrite, written *crdt.Doc) ([]int, error) {
 	room := write.artifactID
 	if live := s.residentRoomForWrite(write); live != nil {
-		roomCtx, cancel := s.clock.WithTimeout(ctx, publishedLossRoomTimeout)
-		outcome, err := s.catchUpRoomFromPool(roomCtx, rooms, room, live)
-		cancel()
+		outcome, err := s.openRoomForLossCheck(ctx, rooms, write, live)
 		if outcome == catchUpReplaced {
 			s.catchUps.request(room, catchUpAsked)
 		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, err
-			}
-			s.log().Warn("dispatch: catch a room up to judge a published write's text, which is read from the stored document instead", "room", room, "error", LoggedError(err))
+		if err != nil && ctx.Err() != nil {
+			return nil, err
 		}
 		current := err == nil && (outcome == catchUpCurrent || outcome == catchUpApplied)
 		if current {

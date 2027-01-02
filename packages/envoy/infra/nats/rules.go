@@ -7,8 +7,8 @@ import (
 )
 
 type RulesArgs struct {
-	Allow []string `pulumi:"allow"`
-	Deny  []string `pulumi:"deny,optional"`
+	Allow []string `pulumi:"allow" json:"allow"`
+	Deny  []string `pulumi:"deny,optional" json:"deny"`
 }
 
 func (r *RulesArgs) Annotate(an infer.Annotator) { an.SetToken("nats", "Rules") }

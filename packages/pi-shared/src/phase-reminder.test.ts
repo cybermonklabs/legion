@@ -400,7 +400,9 @@ test("work is reminded of nothing while its agent knows that its report waits fo
     tellAgent: undefined,
     sleep: () => retry,
   };
-  const waiting = { unconfirmed: { commit: undefined, reason: "Dispatch does not answer" } };
+  const waiting = {
+    unconfirmed: { commit: undefined, reason: "Dispatch does not answer", hasPullRequest: false },
+  };
   expect(await store.send(report, "replay", options)).toEqual(waiting);
   expect(await rig({ owed }).reminder.settle(said("Started."))).toBe(
     reminderText("Started.", WORK)
@@ -857,6 +859,20 @@ test("the architect notice names the work the daemon gave", async () => {
     reminders: 2,
     lastMessage: "Still pushing the change.",
   });
+});
+
+test("the architect notice's last message does not split a surrogate pair at the limit", async () => {
+  const emoji = String.fromCodePoint(0x1f600);
+  const long = `${"a".repeat(499)}${emoji}rest of message`;
+  const named = rig({});
+  expect(await named.reminder.settle(said("Pushed."))).toBeString();
+  expect(await named.reminder.settle(said(long))).toBeUndefined();
+  await fireLast(named.timers);
+  expect(named.published).toHaveLength(1);
+  const payload = JSON.parse(String(named.published[0]?.payload));
+  expect(payload.lastMessage).not.toMatch(/[\uD800-\uDFFF]/u);
+  expect(payload.lastMessage.length).toBeLessThanOrEqual(500);
+  expect(payload.lastMessage.startsWith("a".repeat(499))).toBe(true);
 });
 
 test("Oh My Pi's sender returns nothing, so the notice at the threshold does not wait for the turn its reminder starts", async () => {

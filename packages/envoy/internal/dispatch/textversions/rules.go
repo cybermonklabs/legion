@@ -25,8 +25,6 @@ const (
 	bodyFromCut     = "cut"
 )
 
-var BodySources = []string{bodyFromEvent, bodyFromRow, bodyFromHistory, bodyFromBlocks, bodyFromCut}
-
 const (
 	kindIssue   = "issue"
 	kindComment = "comment"
@@ -34,21 +32,19 @@ const (
 	kindAsk     = "ask"
 )
 
-var ItemKinds = []string{kindIssue, kindComment, kindMessage, kindAsk}
-
 var versionRules = map[string]rule{
 	"issue.created":    issueCreated,
 	"issue.updated":    issueRetitled,
 	"issue.closed":     issueRetitled,
 	"artifact.version": primaryDocumentVersion,
-	"comment.created":  postVersion(kindComment, false),
-	"comment.answered": postVersion(kindComment, false),
-	"comment.edited":   postVersion(kindComment, true),
-	"comment.deleted":  deletedPostVersion(kindComment),
-	"message.created":  postVersion(kindMessage, false),
-	"message.answered": postVersion(kindMessage, false),
-	"message.edited":   postVersion(kindMessage, true),
-	"message.deleted":  deletedPostVersion(kindMessage),
+	"comment.created":  postVersion(false),
+	"comment.answered": postVersion(false),
+	"comment.edited":   postVersion(true),
+	"comment.deleted":  deletedPostVersion,
+	"message.created":  postVersion(false),
+	"message.answered": postVersion(false),
+	"message.edited":   postVersion(true),
+	"message.deleted":  deletedPostVersion,
 	"ask.opened":       askVersion,
 	"ask.edited":       askVersion,
 	"ask.answered":     askVersion,
@@ -222,9 +218,9 @@ func primaryDocumentVersion(e event, latest latestVersion) (version, bool, error
 	return v, true, nil
 }
 
-func postVersion(kind string, onlyWhenChanged bool) rule {
+func postVersion(onlyWhenChanged bool) rule {
 	return func(e event, latest latestVersion) (version, bool, error) {
-		p, issueKey, ok, err := decodePost(e, kind)
+		p, issueKey, ok, err := decodePost(e)
 		if err != nil || !ok {
 			return version{}, false, err
 		}
@@ -235,11 +231,11 @@ func postVersion(kind string, onlyWhenChanged bool) rule {
 			return version{}, false, notUUID("id")
 		}
 		if onlyWhenChanged && !p.BodyTruncated {
-			if prior := latest(kind, p.ID); prior != nil && prior.Body == p.Body {
+			if prior := latest(kindComment, p.ID); prior != nil && prior.Body == p.Body {
 				return version{}, false, nil
 			}
 		}
-		v, err := newVersion(e, kind, p.ID, issueKey)
+		v, err := newVersion(e, kindComment, p.ID, issueKey)
 		if err != nil {
 			return version{}, false, err
 		}
@@ -248,24 +244,22 @@ func postVersion(kind string, onlyWhenChanged bool) rule {
 	}
 }
 
-func deletedPostVersion(kind string) rule {
-	return func(e event, latest latestVersion) (version, bool, error) {
-		p, issueKey, ok, err := decodePost(e, kind)
-		if err != nil || !ok {
-			return version{}, false, err
-		}
-		if prior := latest(kind, p.ID); prior != nil && prior.Body == "" {
-			return version{}, false, nil
-		}
-		v, err := newVersion(e, kind, p.ID, issueKey)
-		if err != nil {
-			return version{}, false, err
-		}
-		return v, true, nil
+func deletedPostVersion(e event, latest latestVersion) (version, bool, error) {
+	p, issueKey, ok, err := decodePost(e)
+	if err != nil || !ok {
+		return version{}, false, err
 	}
+	if prior := latest(kindComment, p.ID); prior != nil && prior.Body == "" {
+		return version{}, false, nil
+	}
+	v, err := newVersion(e, kindComment, p.ID, issueKey)
+	if err != nil {
+		return version{}, false, err
+	}
+	return v, true, nil
 }
 
-func decodePost(e event, kind string) (postPayload, *string, bool, error) {
+func decodePost(e event) (postPayload, *string, bool, error) {
 	stored, err := model.DecodeEventPayload(e.Type, e.Payload)
 	if err != nil {
 		return postPayload{}, nil, false, fmt.Errorf("%w: %v", errUnreadablePayload, err)
@@ -286,8 +280,7 @@ func decodePost(e event, kind string) (postPayload, *string, bool, error) {
 	if issueKey == nil {
 		issueKey = e.IssueKey
 	}
-	owned := issueKey != nil || kind == kindComment && (e.ArtifactID != nil || e.Project != "")
-	return p, issueKey, owned, nil
+	return p, issueKey, issueKey != nil || e.ArtifactID != nil || e.Project != "", nil
 }
 
 func askVersion(e event, latest latestVersion) (version, bool, error) {
@@ -314,7 +307,7 @@ func askVersion(e event, latest latestVersion) (version, bool, error) {
 		return version{}, false, missing("question")
 	}
 	if e.AskBody == nil {
-		return version{}, false, fmt.Errorf("the event of ask %s was read with no body, which readEventsQuery reads of every ask event (askBodySQL): a bug of the fill, not of the payload", ask.ID)
+		return version{}, false, fmt.Errorf("the event of ask %s was read with no body, which readEventsQuery reads of every ask event (AskBodySQL): a bug of the fill, not of the payload", ask.ID)
 	}
 	if prior := latest(kindAsk, ask.ID); prior != nil && prior.Body == *e.AskBody {
 		return version{}, false, nil
@@ -525,7 +518,7 @@ func (d *decider) complete(ctx context.Context, e event, v *version) (bool, erro
 			}
 			return found && rows.primary != nil && *rows.primary == *v.SpecArtifactID, nil
 		}
-	case kindComment, kindMessage:
+	case kindComment:
 		if !v.BodyTruncated {
 			return true, nil
 		}
@@ -676,14 +669,22 @@ func (v *version) spec() (specVersion, bool) {
 }
 
 const latestVersionsQuery = `
-	select l.kind, l.id, l.body, l.body_from, l.spec_artifact_id::text, l.spec_version
+	select k.kind, l.id, l.body, l.body_from, l.spec_artifact_id::text, l.spec_version
 	  from unnest($1::text[], $2::text[]) as k (kind, id)
 	  cross join lateral (
-	        select v.kind, v.id, v.body, v.body_from, v.spec_artifact_id, v.spec_version
-	          from public.search_text_versions v
-	         where v.kind = k.kind and v.id = k.id
-	         order by v.event_seq desc
-	         limit 1) l`
+	        (select v.id, v.event_seq, v.body, v.body_from, v.spec_artifact_id, v.spec_version
+	           from public.search_text_versions v
+	          where v.kind = k.kind and v.id = k.id
+	          order by v.event_seq desc
+	          limit 1)
+	        union all
+	        (select v.id, v.event_seq, v.body, v.body_from, v.spec_artifact_id, v.spec_version
+	           from public.search_text_versions v
+	          where k.kind = 'comment' and v.kind = 'message' and v.id = k.id
+	          order by v.event_seq desc
+	          limit 1)
+	        order by event_seq desc
+	        limit 1) l`
 
 func latestVersions(ctx context.Context, tx pgx.Tx, items []item) (map[item]*version, error) {
 	latest := make(map[item]*version, len(items))

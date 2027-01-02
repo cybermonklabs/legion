@@ -16,7 +16,7 @@ from quality_output import PublicOutput, choice, commit as public_commit, fields
 from quality_run import MODES, RunRefused
 from quality_score import (Estimate, ScoreRefused, group_failure_counts, paired_differences, print_run_details,
                            public_failed_counts, query_half_summary, score_runs, tuning_ids_text)
-from quality_set import CLASSES, REFERENCE_SET_ISSUE, Diagnostic, SetRefused, diagnostic_id, select_half, with_diagnostics
+from quality_set import CLASSES, REFERENCE_SET_ISSUE, Diagnostic, SetRefused, diagnostic_id, with_diagnostics
 
 GATE_RECORD = "search-gate-record.json"
 DRY_RECORD = "search-gate-dry-run.json"
@@ -255,7 +255,29 @@ def gate_history(artifacts):
     return aimed_classes(first["aimed_classes"], source="gate history aimed_classes"), len(versions)
 
 
-def build_record(*, dry_run, commit, named, first, count, query_set, judged, seed, modes, steps, leave_out):
+def _public_sides(sides):
+    def states(counts):
+        return fields(worked=counts["worked"], fell_back=counts["fell_back"], no_sign=counts["no_sign"])
+
+    def records(counts):
+        return fields(answered=counts["answered"], found=counts["found"])
+
+    items = sides["items"]
+    return fields(
+        marks=[fields(mark=token(row["mark"], "mark", "mark"), main=states(row["main"]), change=states(row["change"]))
+               for row in sides["marks"]],
+        no_mark=None if sides["no_mark"] is None else token(sides["no_mark"], "--no-mark", "reason"),
+        records={choice(mode, MODES, "search mode"): fields(main=records(pair["main"]), change=records(pair["change"]))
+                 for mode, pair in sides["records"].items()},
+        items=fields(late=items["late"], deleted=items["deleted"], not_found_ranked=items["not_found_ranked"],
+                     not_found_pool_only=items["not_found_pool_only"],
+                     not_found_first_ten=fields(main=items["not_found_first_ten"]["main"],
+                                                change=items["not_found_first_ten"]["change"]),
+                     undated=items["undated"]),
+    )
+
+
+def build_record(*, dry_run, commit, named, first, count, query_set, judged, seed, modes, steps, leave_out, sides):
     if query_set.version >= 3:
         record = fields(
             kind=phrase("dry_run") if dry_run else phrase("gate"), commit=public_commit(commit),
@@ -270,6 +292,7 @@ def build_record(*, dry_run, commit, named, first, count, query_set, judged, see
                 modes=_public_modes(modes),
                 steps={token(name, "step label", "step"): _public_modes(value) for name, value in steps.items()},
             ),
+            sides=_public_sides(sides),
         )
         return PublicOutput().record(record)
     return {
@@ -278,6 +301,7 @@ def build_record(*, dry_run, commit, named, first, count, query_set, judged, see
         "verdict": "pass" if all(numbers["verdict"] == "pass" for numbers in modes.values()) else "fail",
         "numbers": {"set_version": query_set.version, "judge": judged.judge_id, "seed": seed, "leave_out": leave_out,
                     "modes": modes, "steps": steps},
+        "sides": sides,
     }
 
 
@@ -380,15 +404,15 @@ def _part_a_class_sizes(queries):
     return Counter(query.query_class for query in queries if query.part == "a")
 
 
-def mode_numbers(paired, aimed, class_sizes, *, half="held-out", require_people=False):
-    """Read the verdict from one half's paired nDCG estimates for one mode."""
+def mode_numbers(paired, aimed, class_sizes, *, require_people=False):
+    """Read the verdict from the held-out half's paired nDCG estimates for one mode."""
     def estimate(part, query_class=None):
-        return paired.get((part, query_class, half), {}).get(METRIC, NO_ESTIMATE)
+        return paired.get((part, query_class, "held-out"), {}).get(METRIC, NO_ESTIMATE)
 
     agents = estimate("a")
     reasons = []
     if agents.mean is None:
-        reasons.append(message("Agent part has no paired {} nDCG@10", choice(half, ("held-out", "tuning"))))
+        reasons.append(phrase("Agent part has no paired held-out nDCG@10"))
     else:
         if agents.mean < 0:
             reasons.append(phrase("Agent mean is below 0"))
@@ -401,34 +425,21 @@ def mode_numbers(paired, aimed, class_sizes, *, half="held-out", require_people=
         size = class_sizes.get(name, 0)
         if _confident_class_loss(size, value.hi):
             reasons.append(message("Agent class {} interval is wholly below 0", choice(name, CLASSES)))
-        agent_classes[name] = {**asdict(value), f"{half.replace('-', '_')}_size": size}
+        agent_classes[name] = {**asdict(value), "held_out_size": size}
 
     people = {}
     for part in ("b", "c"):
-        if (part, None, half) in paired:
+        if (part, None, "held-out") in paired:
             value = estimate(part)
             if value.hi is not None and value.hi < 0:
                 reasons.append(message("People's part ({}) interval is wholly below 0", choice(part, ("b", "c"))))
             people[part] = asdict(value)
     if require_people and not any(part["n"] for part in people.values()):
-        reasons.append(message("People's parts have no paired {} nDCG@10", choice(half, ("held-out", "tuning"))))
+        reasons.append(phrase("People's parts have no paired held-out nDCG@10"))
 
     return {"verdict": "fail" if reasons else "pass", "reasons": reasons,
             "agents": asdict(agents), "agent_classes": agent_classes, "people": people,
             "aimed_classes": {name: agent_classes[name] for name in aimed}}
-
-
-def tuning_skipped_classes(query_set, raw_paired):
-    """Choose class skips from the raw candidate's timeout-replayed tuning estimates."""
-    sizes = _part_a_class_sizes(select_half(query_set, "tuning").queries)
-    classes = mode_numbers(raw_paired, (), sizes, half="tuning")["agent_classes"]
-    return [name for name in CLASSES if _confident_class_loss(sizes[name], classes[name]["hi"])]
-
-
-def tuning_verdict(query_set, effective_paired, aimed=()):
-    """Gate rescored tuning estimates after the caller restores skipped classes to fused order."""
-    sizes = _part_a_class_sizes(select_half(query_set, "tuning").queries)
-    return mode_numbers(effective_paired, aimed, sizes, half="tuning")
 
 
 def compare(query_set, runs, judge_id, grades, aimed, *, left_out=frozenset(), **options):

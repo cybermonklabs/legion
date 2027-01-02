@@ -1,4 +1,4 @@
-FROM docker.io/library/golang:1.27.3-alpine@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
+FROM docker.io/library/golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 
 ARG TARGETARCH
 RUN if [ "$TARGETARCH" != amd64 ]; then echo 'The Lean releases require linux/amd64.' >&2; exit 1; fi \
@@ -10,8 +10,10 @@ COPY scripts/go-third-party-notices.sh /usr/local/bin/
 COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
 RUN go-third-party-notices.sh --install
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
+COPY dispatch/internal/go.mod dispatch/internal/go.sum /dispatch/internal/
 RUN go mod download
 COPY packages/envoy ./
+COPY dispatch /dispatch/
 
 ARG LEGION_COMMIT=
 RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \

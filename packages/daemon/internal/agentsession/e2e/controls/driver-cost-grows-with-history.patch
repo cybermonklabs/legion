@@ -1,0 +1,14 @@
+--- a/packages/daemon/internal/agentsession/driver/model.go
++++ b/packages/daemon/internal/agentsession/driver/model.go
+@@ -127,6 +127,11 @@ func (s *session) callModel(e core.CallModel) error {
+ 		defer cancel()
+ 		var written []int64
+ 		var pending event.Event
++		// The deep fixture has thousands of events; the fresh turn adds fewer than 1000.
++		// Use the existing position so the byte limit cannot catch this control.
++		if requestSeq > 1000 {
++			time.Sleep(100 * time.Millisecond)
++		}
+ 		out, err := client.Call(ctx, routes, size, request, func(a modelcall.Attempt) error {
+ 			if ctx.Err() != nil {
+ 				if !run.cancelled.Load() || a.Result.AttemptUsage() == (agentloop.Usage{}) {

@@ -3,6 +3,7 @@ package memorybudget
 import (
 	"errors"
 	"math"
+	"runtime/debug"
 	"testing"
 )
 
@@ -26,6 +27,32 @@ func TestLimitTakesTheGoLimitThenTheCgroupsAndElseNone(t *testing.T) {
 		if got := limitOf(tc.goLimit, tc.cgroup); got != tc.want {
 			t.Errorf("%s: limit %d, want %d", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestGoTakesThreeQuartersOfTheMemoryUnlessItsSettingIsGiven(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		setting      string
+		memory, want int64
+	}{
+		{"", 24 << 30, 18 << 30},
+		{"", 0, 0},
+		{"8GiB", 24 << 30, 0},
+		{"off", 24 << 30, 0},
+	} {
+		if got := goLimitFor(tc.setting, tc.memory); got > tc.want || got < tc.want-100 {
+			t.Errorf("GOMEMLIMIT=%q with %d bytes of memory: Go's limit is set to %d, want %d (0 leaves it)", tc.setting, tc.memory, got, tc.want)
+		}
+	}
+}
+
+func TestALimitGivenToGoLeavesTheProcesssLimitAsItWas(t *testing.T) {
+	memory, goLimit := Limit(), StartGoLimit()
+	previous := debug.SetMemoryLimit(1_234_567_891)
+	defer debug.SetMemoryLimit(previous)
+	if gotMemory, gotGoLimit := Limit(), StartGoLimit(); gotMemory != memory || gotGoLimit != goLimit {
+		t.Errorf("once Go's limit is another one, the process's limit is %d and the one Go started with %d; want %d and %d", gotMemory, gotGoLimit, memory, goLimit)
 	}
 }
 

@@ -1,0 +1,19 @@
+# nats-loss-any-success-is-a-yes: any 2xx deletes the notes, though something else than the broker can have answered
+# package: ./ciphercontrol/
+# must fail: TestOnlyA204OfTheBrokerItselfIsAYesToTheLosses
+# package: ./internal/dispatch/access/lossnotes/
+# must fail: TestEachLossIsSentUntilItsYes
+--- a/packages/envoy/ciphercontrol/approver.go
++++ b/packages/envoy/ciphercontrol/approver.go
+@@ -174,10 +174,7 @@
+ 	}
+ 	patient := *a.http
+ 	patient.Timeout = LossesTimeout
+-	status, _, err := a.exchange(ctx, &patient, http.MethodPost, path, encoded, false)
+-	if err == nil && status != http.StatusNoContent {
+-		return &RefusedError{Status: status}
+-	}
++	_, _, err = a.exchange(ctx, &patient, http.MethodPost, path, encoded, false)
+ 	return err
+ }
+ 

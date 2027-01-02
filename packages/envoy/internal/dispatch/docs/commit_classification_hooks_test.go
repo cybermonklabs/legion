@@ -309,12 +309,6 @@ func TestAForkPairsItsStateWithItsCommitPosition(t *testing.T) {
 	})
 }
 
-func roomGenerationOf(state *roomState) uint64 {
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	return state.roomGeneration
-}
-
 func TestATreeReadLeavesTheSettlementOfACommitPastItsPoint(t *testing.T) {
 	t.Parallel()
 	const settle = time.Hour
@@ -357,7 +351,7 @@ func TestATreeReadLeavesTheSettlementOfACommitPastItsPoint(t *testing.T) {
 	armed.Store(&land)
 	state := service.room(artifactID)
 	generation := roomGenerationOf(state)
-	read, err := service.readSettlementTree(state, live, artifactID, nil, false)
+	read, err := service.readSettlementTree(state, live, artifactID, false)
 	switch {
 	case commits["B"] == nil:
 		t.Fatal("the tree read never called beforeReadPointDrain for the room")

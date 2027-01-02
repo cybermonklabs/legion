@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -14,7 +15,7 @@ func TestWorkRecordPayloadsStoreExactlyWhatTheirWritersRecorded(t *testing.T) {
 		"workflow.report.accepted", "workflow.task.changed", "workflow.task.github_readiness.changed",
 		"workflow.wait.acknowledged", "workflow.wait.declared",
 		"result.recorded", "result.retracted", "result.superseded",
-		"check.state_changed", "step.recorded", "plan.recorded", "handoff.recorded",
+		"check.state_changed", "step.recorded", "plan.recorded", "milestone.recorded", "handoff.recorded",
 		"pull_request.finalized", "decision.kept", "controller.feed",
 	} {
 		paths, err := filepath.Glob("testdata/event_payloads/" + kind + "-*.json")
@@ -22,6 +23,9 @@ func TestWorkRecordPayloadsStoreExactlyWhatTheirWritersRecorded(t *testing.T) {
 			t.Fatalf("find the recordings of %s: %d (%v)", kind, len(paths), err)
 		}
 		for _, path := range paths {
+			if strings.HasSuffix(path, "-retired-shape.json") {
+				continue
+			}
 			raw, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)

@@ -30,10 +30,20 @@ pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 cleanup() {
   local status=$? ended
+  trap '' INT TERM
   ended=$(run_status "$status")
-  docker rm -f "$cluster-driver" >/dev/null 2>&1 || true
-  kind_sandbox_teardown "$ended" "$evidence"
-  rm -rf -- "$work" || echo "could not remove the work directory $work" >&2
+  if ! kind_sandbox_remove_container "$cluster-driver" && run_passed "$status"; then
+    check="the removal of container $cluster-driver"
+    status=1
+  fi
+  if ! kind_sandbox_teardown "$ended" "$evidence" && run_passed "$status"; then
+    check="the teardown of kind cluster $kind_cluster"
+    status=1
+  fi
+  if ! rm -rf -- "$work" && run_passed "$status"; then
+    check="the removal of the work directory $work"
+    status=1
+  fi
   run_verdict "$status" \
     "shared review kind e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
     "shared review kind e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
@@ -42,11 +52,12 @@ trap cleanup EXIT
 
 worker_image() {
   if [ -n "${LEGION_E2E_IMAGE:-}" ]; then
-    echo "$LEGION_E2E_IMAGE"
+    image=$LEGION_E2E_IMAGE
     return
   fi
-  kind_sandbox_worker_image "$source" ||
+  kind_sandbox_worker_image "$source" >/dev/null ||
     fail "No worker image for $source. Run gh workflow run release.yaml --ref main -f source_commit=$source and wait for its test image publisher, or set LEGION_E2E_IMAGE to its image by digest."
+  image=$kind_sandbox_image
 }
 
 begin prerequisites
@@ -66,7 +77,7 @@ else
 fi
 source=$(git -C "$root" rev-parse HEAD)
 printf '%s\n' "$source" >"$evidence/source-revision"
-image=$(worker_image)
+worker_image
 [[ $image =~ @sha256:[0-9a-f]{64}$ ]] || fail 'the head worker image must be named by digest'
 printf '%s\n' "$image" >"$evidence/worker-image"
 note "source $source; worker image $image; kind $("$kind_bin" version); $(tmux -V)"

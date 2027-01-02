@@ -1,6 +1,6 @@
 import { frames, streamCounts } from "../driver/bus";
 import { iso } from "../driver/clock";
-import { type Answer, asDaemon, daemon, type Json, must, req, signIn } from "../driver/http";
+import { type Answer, asDaemon, daemon, type Json, req, signIn } from "../driver/http";
 import { options } from "../driver/options";
 import {
   issueEvents,
@@ -9,6 +9,7 @@ import {
   logAfter,
   logHead,
   markRead,
+  stepRecords,
   withoutChanged,
 } from "../driver/reads";
 import { recordTypes } from "../driver/records";
@@ -269,10 +270,8 @@ export async function core(): Promise<void> {
   }
 
   {
-    const steps = await must("GET", `/api/v1/issues/${key}/steps`, { cookie: sessions.alice });
     const fromApi = new Map<string, Json>();
-    for (const task of steps.tasks ?? [])
-      for (const runRecord of task.steps ?? []) fromApi.set(runRecord.id, runRecord);
+    for (const runRecord of await stepRecords(key)) fromApi.set(runRecord.id, runRecord);
     const fromBus = new Map<string, Json>();
     for (const frame of frames()
       .filter(
@@ -325,23 +324,23 @@ export async function core(): Promise<void> {
 
   const surfaces: { label: string; send: (sequence: number) => Promise<Answer> }[] = [
     {
-      label: "PATCH /api/v1/issues/{key} (title)",
+      label: "PATCH /api/v2/issues/{key} (title)",
       send: (sequence) =>
         req(
           "PATCH",
-          `/api/v1/issues/${key}`,
+          `/api/v2/issues/${key}`,
           { cookie: sessions.alice },
           { expected_sequence: sequence, title: `A run of steps, fenced at ${sequence}` }
         ),
     },
     {
-      label: "POST /api/v1/issues/{key}/status-change",
+      label: "PATCH /api/v2/issues/{key} (status, with its children)",
       send: (sequence) =>
         req(
-          "POST",
-          `/api/v1/issues/${key}/status-change`,
+          "PATCH",
+          `/api/v2/issues/${key}`,
           { cookie: sessions.alice },
-          { expected_sequence: sequence, status: "todo" }
+          { expected_sequence: sequence, include_children: true, status: "todo" }
         ),
     },
     {
@@ -386,7 +385,7 @@ export async function core(): Promise<void> {
     await markRead(key, read);
     const holders = await req(
       "PUT",
-      `/api/v1/issues/${key}/role-holders`,
+      `/api/v2/issues/${key}/role-holder-set`,
       { bearer: options.agentToken },
       { actor: daemon(), holders: [{ role: "implementer", session: "ses_implementer" }] }
     );

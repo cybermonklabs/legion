@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Where a person asked an agent to unsubscribe, the note on the page says that the agent's program has
+  not confirmed it yet, and what to do if it stays, since the plugins now confirm such a request.
+time: 2026-12-30T20:00:00Z
+custom:
+  Issue: INFRA-8612

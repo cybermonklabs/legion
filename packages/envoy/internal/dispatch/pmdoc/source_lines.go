@@ -106,7 +106,7 @@ type sourceLines struct {
 }
 
 func newSourceLines(source []byte) sourceLines {
-	starts := []int{0}
+	starts := make([]int, 1, 1+bytes.Count(source, []byte("\n")))
 	for index, char := range source {
 		if char == '\n' && index+1 < len(source) {
 			starts = append(starts, index+1)

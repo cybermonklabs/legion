@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -19,6 +20,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
@@ -93,6 +96,43 @@ func (r *laneReReadStandIn) StoredMessageAt(_ context.Context, subject string, s
 	return r.answer(subject, seq)
 }
 
+func atDelivery(handler durableHandler, delivered uint64) durableHandler {
+	return func(ctx context.Context, msg *natsgo.Msg) {
+		reply := strings.Split(msg.Reply, ".")
+		reply[4] = strconv.FormatUint(delivered, 10)
+		msg.Reply = strings.Join(reply, ".")
+		handler(ctx, msg)
+	}
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestALaneMessageThatIsNeverReadAgainIsWrittenAsGivenUp(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Listener, "lane-given-up", time.Hour)
+	const session = "ses_lane_given_up"
+	wake, harness := brokerWakeOf(t, session), unplaceableHarness(t)
+	addStreamSubject(t, harness.client.JS(), native.BrokerWakePrefix+">")
+	acks := watchHarnessAcks(t)
+	cfg := harness.config
+	cfg.storedReader = &laneReReadStandIn{answer: func(string, uint64) (bus.StoredMessage, error) {
+		return bus.StoredMessage{}, errors.New("the stream did not answer the read")
+	}}
+	cfg.undecided.begin(0, 0, cfg.now().Add(-undecidedDelayMax))
+	item := listenerTestEnvelope(contracts.LegacyAgentSubject(session), "lane-given-up-"+id.New())
+	item.Source = "envoy"
+	run := startStoredDeliveryThrough(t, harness, atDelivery(jetStreamDeliveryHandler(cfg), consumerMaxDeliver), session, wake, item,
+		natsgo.Header{natsgo.MsgIdHdr: []string{writersID(t, native.BrokerWakeMessageID)}})
+	if answer := acks.answer(t, run.consumer, run.seq, consumerMaxDeliver); !answer.acknowledged() {
+		t.Fatalf("the durable path sent %s to a lane message it could not read again on its last try, want an acknowledgement", answer)
+	}
+	outcomes := testwait.Until(t, "the line of the last try's outcome", func() ([]string, bool) {
+		got := durableOutcomesOf(t, lines, bus.ListenerDurable("test-machine"), run.seq, consumerMaxDeliver)
+		return got, len(got) > 0
+	})
+	if !slices.Equal(outcomes, []string{"give_up"}) {
+		t.Fatalf("the last try's outcome lines say %v, want one give_up", outcomes)
+	}
+}
+
 func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 	t.Parallel()
 	const session, other = "ses_lane_reread", "ses_lane_reread_other"
@@ -162,22 +202,15 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 				cfg := harness.config
 				cfg.storedReader = &laneReReadStandIn{answer: answer}
 				cfg.undecided.begin(0, 0, cfg.now().Add(-undecidedDelayMax))
-				handler := jetStreamDeliveryHandler(cfg)
-				lastTry := func(ctx context.Context, msg *natsgo.Msg) {
-					reply := strings.Split(msg.Reply, ".")
-					reply[4] = strconv.FormatUint(delivered, 10)
-					msg.Reply = strings.Join(reply, ".")
-					handler(ctx, msg)
-				}
-				run := startStoredDeliveryThrough(t, harness, lastTry, session, wake, item, natsgo.Header{natsgo.MsgIdHdr: []string{msgID}})
+				run := startStoredDeliveryThrough(t, harness, atDelivery(jetStreamDeliveryHandler(cfg), delivered), session, wake, item, natsgo.Header{natsgo.MsgIdHdr: []string{msgID}})
 				if answer := acks.answer(t, run.consumer, run.seq, delivered); !answer.acknowledged() {
 					t.Fatalf("the durable path sent %s to a lane message whose re-read failed on its last try, want an acknowledgement", answer)
 				}
-				if ended := linesIn(harness.logs.String(), lastTryFailedLine, map[string]any{"level": "WARN", "stream_seq": float64(run.seq), "delivered": float64(delivered)}); len(ended) != 1 {
-					t.Fatalf("the durable path logged %v for the lane message it ended, want one WARN %q:\n%s", ended, lastTryFailedLine, harness.logs.String())
+				if ended := linesIn(harness.logs.String(), laneReadGivenUpLine, map[string]any{"level": "WARN", "stream_seq": float64(run.seq)}); len(ended) != 1 {
+					t.Fatalf("the durable path logged %v for the lane message it ended, want one WARN %q:\n%s", ended, laneReadGivenUpLine, harness.logs.String())
 				}
-				if givenUp := linesIn(harness.logs.String(), laneReadGivenUpLine, map[string]any{"level": "WARN"}); len(givenUp) != 1 {
-					t.Fatalf("the durable path logged %v for the lane message whose wake it gave up, want one WARN %q:\n%s", givenUp, laneReadGivenUpLine, harness.logs.String())
+				if again := linesIn(harness.logs.String(), lastTryFailedLine, nil); len(again) != 0 {
+					t.Fatalf("the durable path named the end of one lane message twice: %v", again)
 				}
 			})
 		}
@@ -191,14 +224,7 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 				cfg := harness.config
 				cfg.storedReader = &laneReReadStandIn{answer: answer}
 				cfg.undecided.begin(0, 0, cfg.now())
-				handler := jetStreamDeliveryHandler(cfg)
-				spent := func(ctx context.Context, msg *natsgo.Msg) {
-					reply := strings.Split(msg.Reply, ".")
-					reply[4] = strconv.FormatUint(delivered, 10)
-					msg.Reply = strings.Join(reply, ".")
-					handler(ctx, msg)
-				}
-				run := startStoredDeliveryThrough(t, harness, spent, session, wake, item, natsgo.Header{natsgo.MsgIdHdr: []string{msgID}})
+				run := startStoredDeliveryThrough(t, harness, atDelivery(jetStreamDeliveryHandler(cfg), delivered), session, wake, item, natsgo.Header{natsgo.MsgIdHdr: []string{msgID}})
 				got := acks.answer(t, run.consumer, run.seq, delivered)
 				ended := len(linesIn(harness.logs.String(), lastTryFailedLine, map[string]any{"level": "WARN"}))
 				givenUp := len(linesIn(harness.logs.String(), laneReadGivenUpLine, map[string]any{"level": "WARN"}))
@@ -235,6 +261,98 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 			t.Fatalf("the relay made %d re-reads after its own lane frame's, of frames on another session's lanes and off the lanes; want none", reads-1)
 		}
 	})
+}
+
+func TestALaneFrameWhoseReReadFailsAsItsPullsTermEndsIsLeftUnanswered(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		ends bool
+	}{
+		{"control: in a live term the relay gives the frame back", false},
+		{"once the term ended the relay leaves the frame unanswered", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			srv := startLaneServer(t)
+			rig := newRelayRigUnownedOn(t, relayRigClient(t, srv.admin), srv.admin, relayPauseFirst, relayPauseMax)
+			captureLaneSubjects(t, rig.harness.client.JS())
+			watcher := testnats.Connect(t, srv.admin)
+			answers, err := watcher.SubscribeSync("$JS.ACK.>")
+			if err != nil {
+				t.Fatalf("read the consumers' answers: %v", err)
+			}
+			if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
+				t.Fatalf("flush the answer reader: %v", err)
+			}
+			term, end := context.WithCancel(context.Background())
+			t.Cleanup(end)
+			read, pastTerm := make(chan struct{}, 1), make(chan struct{}, 1)
+			rig.relays.pastTermBegins = func(string) {
+				select {
+				case pastTerm <- struct{}{}:
+				default:
+				}
+			}
+			rig.relays.cfg.storedReader = &laneReReadStandIn{answer: func(string, uint64) (bus.StoredMessage, error) {
+				if row.ends {
+					end()
+				}
+				select {
+				case read <- struct{}{}:
+				default:
+				}
+				return bus.StoredMessage{}, errors.New("the stream did not answer the read")
+			}}
+			const session = "ses_lane_reread_term"
+			rig.relays.setOwned(&relayTerm{ctx: term})
+			rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+			storer := &laneStorer{srv: srv, client: rig.harness.client}
+			wake := storer.underID(t, "a broker wake", brokerWakeOf(t, session), "", contracts.LegacyAgentSubject(session), writersID(t, native.BrokerWakeMessageID))
+			testwait.Receive(t, "the relay's re-read of the broker wake", read)
+			consumer, seq, delay := fixedConsumerName(t, session), wake.stored.Sequence, relayNakDelayFor(rig.relays.nakDelay, 1)
+			answered := func(msg *natsgo.Msg) (ackRecord, bool) {
+				answer, ok := readAck(msg)
+				return answer, ok && answer.consumer == consumer && answer.seq == seq
+			}
+			if !row.ends {
+				for {
+					msg, err := answers.NextMsgWithContext(testwait.Context(t))
+					if err != nil {
+						t.Fatalf("read the relay's answer to the broker wake at %d in a live term: %v", seq, err)
+					}
+					if answer, ours := answered(msg); ours {
+						if !answer.waited(delay) {
+							t.Fatalf("the relay sent %s in a live term, want a NAK asking the server to wait %s", answer, delay)
+						}
+						return
+					}
+				}
+			}
+			testwait.Receive(t, "the relay to find its pull's term over", pastTerm)
+			if left := rig.relays.pullBound(); left > 0 {
+				t.Fatalf("the relays' term has %s left, want it over", left)
+			}
+			if err := rig.relays.delivery.consumers.Flush(testwait.Context(t)); err != nil {
+				t.Fatalf("flush the relay's connection: %v", err)
+			}
+			if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
+				t.Fatalf("flush the answer reader: %v", err)
+			}
+			for {
+				msg, err := answers.NextMsg(0)
+				if errors.Is(err, natsgo.ErrTimeout) {
+					return
+				}
+				if err != nil {
+					t.Fatalf("read the consumers' answers: %v", err)
+				}
+				if answer, ours := answered(msg); ours {
+					t.Fatalf("the relay sent %s after the term its pull was held to ended, want the message left unanswered for the next relay", answer)
+				}
+			}
+		})
+	}
 }
 
 const laneProject = "PRIV"
@@ -429,6 +547,7 @@ func laneCases() []laneCase {
 				s.underID(t, "the broker's wake under its id", wake, "", agent, writersID(t, native.BrokerWakeMessageID)),
 				s.underID(t, "the listener's notice under its id", kept, "", agent, writersID(t, native.NoticeKeptMessageID)),
 				s.underID(t, "catch-up's notice of no project under its id", catchup, "", contracts.AgentSubject(contracts.NoProject, session), writersID(t, native.NoticeCatchupMessageID)),
+				s.underID(t, "the role service's notice under its id", kept, "", agent, writersID(t, native.NoticeRoleMessageID)),
 			}
 		}},
 		{"2", func(t *testing.T, s *laneStorer, session string) []laneStored {
@@ -498,7 +617,7 @@ func laneRelayRig(t *testing.T, srv *laneServer) *relayRig {
 	t.Helper()
 	rig := newRelayRigUnownedOn(t, relayRigClient(t, srv.admin), srv.admin, relayPauseFirst, relayPauseMax)
 	rig.relays.receiptWait = math.MaxInt64
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	captureLaneSubjects(t, rig.harness.client.JS())
 	return rig
 }
@@ -626,6 +745,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 					{brokerWakeOf(t, session), agent, native.BrokerWakeMessageID},
 					{noticeLaneOf(t, laneProject, session), agent, native.NoticeKeptMessageID},
 					{noticeLaneOf(t, contracts.NoProject, session), contracts.AgentSubject(contracts.NoProject, session), native.NoticeCatchupMessageID},
+					{noticeLaneOf(t, laneProject, session), agent, native.NoticeRoleMessageID},
 				} {
 					item, data, seq := rig.store(t, own.lane, agent, listenerTestEnvelope(own.topic, "lane-rule-"+id.New()), own.form)
 					frame := client.next(listenerWaitBound(t))
@@ -900,9 +1020,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 		frames := standIn.receive(t, 1)
 		awaitSessionConsumerStored(t, rig.harness.client.Conn, session)
 		before := rig.sessionConsumer(t, session)
-		expireReceiptWait(t, fake)
-		backoff := fake.Now().Add(relayPauseFirst)
-		fake.AwaitArmedAt(t, "the first pause backoff", backoff)
+		backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 		fake.Set(backoff)
 		probe := standIn.receive(t, 1)[0]
 		frames = append(frames, probe)

@@ -95,12 +95,15 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 			started := time.Now()
 			start.Clock, start.Deadline = ws.clock, ws.clock.Now().Add(budget)
 			start.Log = func(line string) { _, _ = fmt.Fprintln(cmd.ErrOrStderr(), line) }
-			run := func(args ...string) (string, error) {
-				if !start.AuthorizedRepository.IsZero() && args[0] == jj {
-					args = slices.Concat(args[:1], []string{"--config=git.executable-path=" + workspace.TOMLString(git)}, args[1:])
+			runIn := func(env []string) func(args ...string) (string, error) {
+				return func(args ...string) (string, error) {
+					if !start.AuthorizedRepository.IsZero() && args[0] == jj {
+						args = slices.Concat(args[:1], []string{"--config=git.executable-path=" + workspace.TOMLString(git)}, args[1:])
+					}
+					return workspace.RunCommand(bounded, procgroup.NoReaper, budget, started, env, dir, nil, args)
 				}
-				return workspace.RunCommand(bounded, procgroup.NoReaper, budget, started, ws.environ, dir, nil, args)
 			}
+			run := workspace.RunPastUnreachedRoutes(start.Log, git, ws.environ, runIn)
 			create := func(repo, ref, commit string) (bool, error) {
 				gh, ok := lookpath.On(ws.getenv("PATH"), "gh")
 				if !ok {
@@ -387,7 +390,7 @@ func makeTaskCopy(bounded context.Context, cmd *cobra.Command, ws workspaceProce
 }
 
 func warmTaskCopy(cmd *cobra.Command, ws workspaceProcess, dir string) {
-	if err := detachCodegraphBuild(dir, ws.tempDir(), []string{"worker-shim", "host", shimwire.OpWarmCodegraphPodRun, dir}); err != nil {
+	if err := detachCodegraphBuild(dir, ws.tempDir(), []string{"pane-host", shimwire.OpWarmCodegraphPodRun, dir}); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "%s: the CodeGraph index of %s is not built: %v\n", cmd.CommandPath(), dir, err)
 	}
 }

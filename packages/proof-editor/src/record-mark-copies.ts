@@ -10,7 +10,7 @@ import { type __Area, TableMap } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { RECORD_MARK_TYPES } from "./record-mark-retype";
-import { type Arrival, arrivingIn, type OpenCut, removedHolders, transferOf } from "./transfers";
+import { arrivingIn } from "./transfers";
 import { type UndrawnNode, undrawnOf } from "./undrawn-blocks";
 
 export interface PastedCells {
@@ -59,12 +59,12 @@ function withoutMarks(fragment: Fragment, marks: readonly Mark[]): Fragment {
 }
 
 function identitiesAround(
-  doc: ProseMirrorNode,
+  content: Fragment,
   ranges: readonly Range[]
 ): { inside: Set<string>; outside: Set<string> } {
   const inside = new Set<string>();
   const outside = new Set<string>();
-  doc.descendants((node, pos) => {
+  content.descendants((node, pos) => {
     if (!node.isText) return true;
     const end = pos + node.nodeSize;
     const covered = ranges
@@ -78,6 +78,15 @@ function identitiesAround(
     return false;
   });
   return { inside, outside };
+}
+
+function textUnder(content: Fragment, identity: string): string {
+  let text = "";
+  content.descendants((node) => {
+    if (node.marks.some((mark) => identityOf(mark) === identity)) text += node.text ?? "";
+    return true;
+  });
+  return text;
 }
 
 function undrawnIdentities(view: EditorView): Set<string> {
@@ -94,11 +103,23 @@ function undrawnIdentities(view: EditorView): Set<string> {
   return found;
 }
 
-const cutMarks = new WeakMap<OpenCut, ReadonlySet<string>>();
+function identitiesOfOwnCopy(view: EditorView): Set<string> {
+  const own = arrivingIn(view)?.own ?? null;
+  return own === null ? new Set() : identitiesAround(own.copy, []).outside;
+}
 
-function keptByCut(arrival: Arrival | null, identity: string): boolean {
-  const cut = arrival?.cut ?? null;
-  return cut !== null && cutMarks.get(cut)?.has(identity) === true;
+function joinsTextUnder(view: EditorView, slice: Slice, identity: string): boolean {
+  const carries = (node: ProseMirrorNode | null): boolean =>
+    node?.marks.some((mark) => identityOf(mark) === identity) === true;
+  const pieces: boolean[] = [];
+  slice.content.descendants((node) => {
+    if (node.isInline) pieces.push(carries(node));
+    return true;
+  });
+  const { $from, $to } = view.state.selection;
+  if (carries($from.nodeBefore)) while (pieces[0] === true) pieces.shift();
+  if (carries($to.nodeAfter)) while (pieces.at(-1) === true) pieces.pop();
+  return !pieces.includes(true);
 }
 
 export function withoutCopiedMarks(view: EditorView, slice: Slice, asText: boolean): Slice {
@@ -112,13 +133,21 @@ export function withoutCopiedMarks(view: EditorView, slice: Slice, asText: boole
     to: $to.pos,
   }));
   const leaving = arrival?.kind === "drop" && !arrival.move ? [] : selected;
-  const { inside, outside } = identitiesAround(state.doc, leaving);
+  const { inside, outside } = identitiesAround(state.doc.content, leaving);
   const undrawn = undrawnIdentities(view);
+  const own = identitiesOfOwnCopy(view);
+  const left = arrival?.kind === "paste" ? arrival.cut?.left.content : undefined;
   const removed: Mark[] = [];
   for (const [identity, marks] of arrived) {
     const elsewhere = outside.has(identity) || undrawn.has(identity);
-    const putBack = asText || inside.has(identity) || keptByCut(arrival, identity);
-    if (elsewhere || !putBack) removed.push(...marks);
+    const putBack = asText || inside.has(identity) || own.has(identity);
+    const rejoins =
+      left !== undefined &&
+      !undrawn.has(identity) &&
+      own.has(identity) &&
+      joinsTextUnder(view, slice, identity) &&
+      textUnder(state.doc.content, identity) === textUnder(left, identity);
+    if ((elsewhere && !rejoins) || !putBack) removed.push(...marks);
   }
   if (removed.length === 0) return slice;
   return new Slice(withoutMarks(slice.content, removed), slice.openStart, slice.openEnd);
@@ -182,8 +211,9 @@ export function cellsWithoutCopiedMarks(
       replaced.push({ row, column, before: found.cell, after });
     });
   });
-  const { outside } = identitiesAround(doc, ranges);
+  const { outside } = identitiesAround(doc.content, ranges);
   const undrawn = undrawnIdentities(view);
+  const own = identitiesOfOwnCopy(view);
   const repetitionOf = (row: number, column: number) =>
     `${Math.floor(row / written.pastedHeight)},${Math.floor(column / written.pastedWidth)}`;
   const keeps = new Map<string, (row: number, column: number) => boolean>();
@@ -193,10 +223,7 @@ export function cellsWithoutCopiedMarks(
       ({ before, after }) => markedIn(before, identity) === markedIn(after, identity)
     );
     const elsewhere = outside.has(identity) || undrawn.has(identity);
-    const home =
-      same[0] ??
-      stood[0] ??
-      (keptByCut(arrivingIn(view), identity) ? { row: 0, column: 0 } : undefined);
+    const home = same[0] ?? stood[0] ?? (own.has(identity) ? { row: 0, column: 0 } : undefined);
     const kept = elsewhere || home === undefined ? undefined : repetitionOf(home.row, home.column);
     keeps.set(
       identity,
@@ -220,45 +247,12 @@ export function cellsWithoutCopiedMarks(
   };
 }
 
-function charactersUnder(
-  doc: ProseMirrorNode,
-  wanted: ReadonlyMap<string, unknown>
-): Map<string, number> {
-  const held = new Map<string, number>();
-  doc.descendants((node) => {
-    if (!node.isText) return true;
-    for (const mark of node.marks) {
-      const identity = identityOf(mark);
-      if (!wanted.has(identity)) continue;
-      held.set(identity, (held.get(identity) ?? 0) + node.nodeSize);
-    }
-    return false;
-  });
-  return held;
-}
-
 export const recordMarkCopiesPlugin = $prose(
   () =>
     new Plugin({
       props: {
         transformPasted: (slice, view) =>
           withoutCopiedMarks(view, slice, arrivingIn(view)?.plain === true),
-      },
-      appendTransaction(transactions) {
-        for (const tr of transactions) {
-          const transfer = transferOf(tr);
-          if (transfer?.kind !== "cut") continue;
-          const copied = marksIn(transfer.cut.copy);
-          cutMarks.set(
-            transfer.cut,
-            removedHolders(
-              copied.keys(),
-              charactersUnder(tr.before, copied),
-              charactersUnder(tr.doc, copied)
-            )
-          );
-        }
-        return null;
       },
     })
 );

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
+--- a/packages/envoy/internal/fanout/slice/loss.go
++++ b/packages/envoy/internal/fanout/slice/loss.go
+@@ -254,6 +254,8 @@
+ 	switch {
+ 	case s.missing && l.unread:
+ 		return next, fmt.Errorf("%w: the %s", ErrLossUnproven, s.name)
++	case s.now != "":
++		next.Before = s.now
+ 	case s.now != "" && s == l.log:
+ 		highest, verdict, err := l.proven(ctx, look.Identity{Stream: s.info.LogID, Loss: s.now})
+ 		switch {

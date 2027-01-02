@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -49,13 +50,14 @@ func TestAnObservationWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
 		t.Fatalf("ALPHA's batch: %v", err)
 	}
 
+	bravo, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin BRAVO's write: %v", err)
+	}
+	bravoPID := storetest.ConnOf(bravo).PgConn().PID()
 	bravoDone := make(chan error, 1)
 	go func() {
 		bravoDone <- func() error {
-			bravo, err := database.Pool.Begin(ctx)
-			if err != nil {
-				return err
-			}
 			defer func() { _ = bravo.Rollback(context.Background()) }()
 			if _, err := recordObservations(ctx, bravo, "BRAVO", at, phase("BRAVO-1", "testing")); err != nil {
 				return err
@@ -64,30 +66,23 @@ func TestAnObservationWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
 		}()
 	}()
 
-	type moment struct {
-		committed bool
-		err       error
-		read      []string
-	}
-	seen := testwait.Until(t, "BRAVO's write to wait on the observations' lock while ALPHA's transaction is open", func() (moment, bool) {
-		select {
-		case err := <-bravoDone:
-			return moment{committed: true, err: err, read: written()}, true
-		default:
-		}
-		var waiting int
-		if err := database.Pool.QueryRow(ctx, `
-			select count(*) from pg_locks
-			where locktype = 'advisory' and not granted and classid::bigint = $1 and objid = 0 and objsubid = 2
-				and database = (select oid from pg_database where datname = current_database())
-		`, ObservationsLockKey).Scan(&waiting); err != nil {
-			t.Fatalf("count the waits on the observations' lock: %v", err)
-		}
-		return moment{}, waiting == 1
-	})
-	if seen.committed {
+	if err, committed := storetest.WaitForQueuedBehind(t, alpha, bravoPID, bravoDone); committed {
 		t.Fatalf("BRAVO's write ended (error %v) while ALPHA's transaction was open: a reader at that moment read %v, and its cursor passed ALPHA's id, which commits after it",
-			seen.err, seen.read)
+			err, written())
+	}
+	var observationWait bool
+	if err := alpha.QueryRow(ctx, `
+		select exists (
+			select 1 from pg_locks
+			where pid = $1 and not granted and locktype = 'advisory' and objsubid = 2
+			  and database = (select oid from pg_database where datname = current_database())
+			  and classid::bigint = $2 and objid = 0
+			  and pg_backend_pid() = any(pg_blocking_pids(pid))
+		)`, bravoPID, advisorystore.ObservationsLockKey).Scan(&observationWait); err != nil {
+		t.Fatalf("read whether BRAVO waits on the observations' lock: %v", err)
+	}
+	if !observationWait {
+		t.Fatalf("BRAVO's write on backend %d waits on a lock other than the observations' lock (%d, 0)", bravoPID, advisorystore.ObservationsLockKey)
 	}
 	if read := written(); len(read) != 0 {
 		t.Fatalf("a reader read %v while ALPHA's transaction was open and BRAVO's write waited, want nothing", read)

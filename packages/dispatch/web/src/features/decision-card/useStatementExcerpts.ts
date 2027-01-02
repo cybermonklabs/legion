@@ -1,10 +1,9 @@
+import type { DecisionEntry } from "@legion/contracts";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
-
 import { referenceTargetsQuery } from "../../api/queries";
-import type { DecisionEntry } from "../../api/types";
 import type { QueryErrorProps } from "../../components/QueryError";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import type { StatementWords } from "./adapters";
 import { blockWords } from "./block-words";
 
@@ -46,7 +45,7 @@ export function useStatementExcerpts(
   }, [targets]);
   return {
     failure: read.isError
-      ? { error: read.error, onRetry: () => void read.refetch(), retrying: read.isFetching }
+      ? { error: read.error, onRetry: () => read.refetch(), retrying: read.isFetching }
       : undefined,
     statementOf,
   };

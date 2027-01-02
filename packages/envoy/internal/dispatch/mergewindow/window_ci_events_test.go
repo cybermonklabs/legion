@@ -24,30 +24,12 @@ const (
 	laneRepository  = 1
 )
 
-// The window takes a head's checks from Dispatch's CI record as the CI intake writes it from the
-// GitHub lane's deliveries, and reads GitHub only for its own facts and the approval check. One
-// whole head of mergewindowtest.Repo is fed through the intake's apply (cievents.ApplyBatch with
-// the intake's handlers): build's failed run, its GitHub Actions suite and its workflow run, and for
-// the context ci/legacy a success, then a newer pending status; the intake then records the
-// window's view of the head (delivery.CIWindow.RecordHead). One complete pass of the reconcile,
-// reading that record (cievents.StoreReader), with the approval check Legion verification of App
-// 5341240 configured, against a fake GitHub that counts each request by kind (githubtest.Counter):
-// the window's view fails build and runs ci/legacy, not passed; the pass reads no check run, check
-// suite, commit status or status rollup of GitHub; and its only GraphQL reads of check suites are the
-// open pull requests' list, asking each pull request's approval check runs (approvalCheck:).
-// Negative controls, each with the production change that makes it fail: an empty record, the
-// window's view taken from a reader that answers no row of the head or an intake that applies none
-// ("the window recorded no failed run"); a record keeping only terminal statuses, Dispatch's status
-// handler storing a context's newest status only when it is a success, failure or error, as the
-// listener's record does (statuses.go, incomingStatus.onto) ("ci/legacy read passing after a newer
-// pending status").
-func TestTheWindowRecordsAFailedRunFromTheEventFedRecordAndReadsOnlyItsApprovalCheck(t *testing.T) {
+func TestTheWindowRecordsAFailedRunFromTheEventFedRecord(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	database := storetest.Open(t)
 	record := cievents.StoreReader{Queryer: database.Pool}
-	h := mergewindowtest.NewHarness(t, database, mergewindowtest.WithApprovalCheck(legionVerification), mergewindowtest.CountGitHub(),
-		mergewindowtest.WithCIReader(record))
+	h := mergewindowtest.NewHarness(t, database, mergewindowtest.CountGitHub(), mergewindowtest.WithCIReader(record))
 	h.Issue("ACME-1", "ACME", 2, "A")
 	head := h.Commit(h.Origin.SHA("main"), "add a file", map[string]string{"evented.txt": "fed through the CI lane\n"})
 	short := head[:7]
@@ -77,7 +59,7 @@ func TestTheWindowRecordsAFailedRunFromTheEventFedRecordAndReadsOnlyItsApprovalC
 	if err != nil || !fed.Known || !fed.Whole() {
 		t.Fatalf("the record of %s holds no whole head after the feed (known %t, gaps %+v): %v", short, fed.Known, fed.Missing, err)
 	}
-	window := delivery.CIWindow{Repos: []string{mergewindowtest.Repo}, ApprovalCheck: legionVerification}
+	window := delivery.CIWindow{Repos: []string{mergewindowtest.Repo}}
 	if err := window.RecordHead(t.Context(), database.Pool, record, mergewindowtest.Repo, head); err != nil {
 		t.Fatalf("record the window's view of %s as the intake does after its batch: %v", short, err)
 	}
@@ -110,20 +92,10 @@ func TestTheWindowRecordsAFailedRunFromTheEventFedRecordAndReadsOnlyItsApprovalC
 			t.Errorf("the reconcile made %d requests of kind %s, want none: %s", n, kind, h.Counter.Summary())
 		}
 	}
-	var approvalLists int
 	for i, query := range h.GitHub.GraphQLQueries() {
-		openList := strings.Contains(query, "pullRequests(states:OPEN") && strings.Contains(query, "approvalCheck:")
-		t.Logf("GraphQL query %d (the open list with the approval check: %t): %.160s", i+1, openList, query)
-		switch {
-		case openList:
-			approvalLists++
-		case strings.Contains(query, "checkSuites"):
-			t.Errorf("GraphQL query %d reads check suites outside the open list's approval check: %s", i+1, query)
+		if strings.Contains(query, "approvalCheck:") {
+			t.Errorf("GraphQL query %d still reads the retired approval check: %s", i+1, query)
 		}
-	}
-	if n := h.Counter.Count(githubtest.GraphQLCheckSuites); n < 1 || n != approvalLists {
-		t.Errorf("the reconcile made %d GraphQL reads of check suites, want at least one and exactly the %d open-list queries holding approvalCheck:",
-			n, approvalLists)
 	}
 }
 

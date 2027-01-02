@@ -3,7 +3,6 @@ package routes
 import (
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -12,71 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
-
-// AskSnoozeInput says until when a person puts an ask off.
-type AskSnoozeInput struct {
-	SnoozedUntil *string `json:"snoozed_until" required:"true"`
-}
-
-// UserAskSnooze says until when a person put an ask off.
-type UserAskSnooze struct {
-	SnoozedUntil string `json:"snoozed_until"`
-}
-
-// PutSnooze puts an ask off for the person who asks.
-func (h *Routes) PutSnooze(w http.ResponseWriter, r *http.Request) {
-	person, ok := h.person(w, r)
-	if !ok {
-		return
-	}
-	id, ok := h.askID(w, r)
-	if !ok {
-		return
-	}
-	var input AskSnoozeInput
-	if !h.decode(w, r, &input) {
-		return
-	}
-	if input.SnoozedUntil == nil {
-		h.refuse(w, r, apicode.SnoozeInput, "snoozed_until is required")
-		return
-	}
-	until, err := time.Parse(time.RFC3339, *input.SnoozedUntil)
-	if err != nil {
-		h.refuse(w, r, apicode.SnoozeInput, "snoozed_until must be an RFC3339 timestamp")
-		return
-	}
-	stored, events, err := h.Asks.Snooze(r.Context(), id, &until, person)
-	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
-	}
-	h.Kit.Wrote(r.Context(), id, nil, events...)
-	h.Kit.Answer(w, http.StatusOK, UserAskSnooze{SnoozedUntil: apiform.Timestamp(stored)})
-}
-
-// DeleteSnooze takes back that the person who asks put an ask off.
-func (h *Routes) DeleteSnooze(w http.ResponseWriter, r *http.Request) {
-	person, ok := h.person(w, r)
-	if !ok {
-		return
-	}
-	id, ok := h.askID(w, r)
-	if !ok {
-		return
-	}
-	_, events, err := h.Asks.Snooze(r.Context(), id, nil, person)
-	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
-	}
-	h.Kit.Wrote(r.Context(), id, nil, events...)
-	w.WriteHeader(http.StatusNoContent)
-}
 
 // AnswerAgreementInput marks an answer that a person agrees with, or takes the mark off.
 type AnswerAgreementInput struct {
@@ -126,9 +65,26 @@ func (h *Routes) PutAgreement(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Routes) personAndViewer(w http.ResponseWriter, r *http.Request) (model.Actor, model.Viewer, bool) {
+	person, ok := h.person(w, r)
+	if !ok {
+		return model.Actor{}, model.Viewer{}, false
+	}
+	caller, ok := h.caller(w, r)
+	if !ok {
+		return model.Actor{}, model.Viewer{}, false
+	}
+	viewer, err := h.Kit.Viewer(r.Context(), caller.Actor)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return model.Actor{}, model.Viewer{}, false
+	}
+	return person, viewer, true
+}
+
 // ListMyAgreements lists the marks of the person who asks, on /api/v1.
 func (h *Routes) ListMyAgreements(w http.ResponseWriter, r *http.Request) {
-	person, ok := h.person(w, r)
+	person, viewer, ok := h.personAndViewer(w, r)
 	if !ok {
 		return
 	}
@@ -142,7 +98,7 @@ func (h *Routes) ListMyAgreements(w http.ResponseWriter, r *http.Request) {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	marks, total, err := h.Asks.Reads.AgreementsUnchecked(r.Context(), model.CanonicalLogin(person.ID), ids, asks.Page{Limit: limit, Offset: offset})
+	marks, total, err := h.Asks.Reads.Agreements(r.Context(), model.CanonicalLogin(person.ID), viewer, ids, asks.Page{Limit: limit, Offset: offset})
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -177,14 +133,9 @@ func namedAsks(r *http.Request) ([]string, error) {
 	return ids, nil
 }
 
-// MyAnswersV2Query names a page of a person's own answers.
-type MyAnswersV2Query struct {
-	routing.PageQuery
-}
-
 // ListMyAnswers lists what the person who asks answered and replied, on /api/v1.
 func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
-	person, ok := h.person(w, r)
+	person, viewer, ok := h.personAndViewer(w, r)
 	if !ok {
 		return
 	}
@@ -199,10 +150,7 @@ func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := asks.Page{Limit: limit, Offset: offset}
-	said, total, err := h.Asks.Reads.SaidByUnchecked(r.Context(), person, filters, page)
-	if err == nil {
-		err = h.Asks.Reads.ScopeTokens(r.Context(), person, said)
-	}
+	said, total, err := h.Asks.Reads.SaidBy(r.Context(), person, viewer, filters, page)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -214,22 +162,33 @@ func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
 	h.Kit.Answer(w, http.StatusOK, answers)
 }
 
-// ListMyAnswersV2 lists what the person who asks answered and replied, on /api/v2.
-func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query MyAnswersV2Query) {
-	person, ok := h.person(w, r)
+// ListMyAnswersV2 lists what the person who asks answered and replied, on /api/v2, where the issue
+// of each carries every picked label.
+func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query ownhistory.V2Query, picks labelfold.Picks) {
+	person, viewer, ok := h.personAndViewer(w, r)
 	if !ok {
 		return
 	}
+	filters, err := query.Filters()
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	filters = filters.WithLabels(picks)
 	page := asks.Page(query.PageQuery)
-	said, total, err := h.Asks.Reads.SaidByUnchecked(r.Context(), person, ownhistory.Filters{}, page)
+	said, total, err := h.Asks.Reads.SaidBy(r.Context(), person, viewer, filters, page)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
 	answers := h.myAnswers(r, said, total, page)
-	items := make([]displaymodel.MyAnswerItem, len(answers.Rows))
-	for index := range answers.Rows {
-		items[index] = answers.Rows[index].MyAnswerItem
+	items := make([]displaymodel.MyAnswerV2, len(answers.Rows))
+	for index, row := range answers.Rows {
+		labels := said[index].Labels
+		if labels == nil {
+			labels = []string{}
+		}
+		items[index] = displaymodel.MyAnswerV2{MyAnswerRowV2: displaymodel.MyAnswerRowV2(row), Labels: labels}
 	}
 	h.Kit.Answer(w, http.StatusOK, routing.NewPage(items, answers.Total, query.PageQuery))
 }

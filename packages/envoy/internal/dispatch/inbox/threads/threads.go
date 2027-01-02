@@ -3,7 +3,6 @@
 package threads
 
 import (
-	"context"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -29,7 +28,9 @@ type Write struct {
 }
 
 // Record queues enrollment after the triggering write and before the event reads the
-// thread's participants. Conflict leaves existing marks and versions to the participation trigger.
+// thread's participants. A row that gives its person a part in the thread keeps its marks and version, which the
+// participation trigger moves. A row without a read_through takes the read_through, replied_at and last_reply_id of a
+// new row, and keeps the rest.
 // result receives the eligible people in request order and the first unknown explicit target, if any.
 func Record(b *store.WriteBatch, write Write, people, explicit []string, result func([]string, *string) error) {
 	if len(people) == 0 {
@@ -57,17 +58,6 @@ func Record(b *store.WriteBatch, write Write, people, explicit []string, result 
 		}
 		return result(reached, unknown)
 	})
-}
-
-// UnknownExplicitMention is the first login of explicit that no person has, or nil: the one that
-// Record reports for the same people. It writes nothing.
-func UnknownExplicitMention(ctx context.Context, q store.Queryer, people, explicit []string) (*string, error) {
-	if len(explicit) == 0 {
-		return nil, nil
-	}
-	var unknown *string
-	err := q.QueryRow(ctx, `with `+mentionCandidatesSQL+` select (select login from unknown)`, people, explicit).Scan(&unknown)
-	return unknown, err
 }
 
 const mentionCandidatesSQL = `
@@ -98,12 +88,13 @@ var recordSQL = `with ` + mentionCandidatesSQL + `, project as (
 		       case when $6::text is null then $7::uuid end,
 		       $8::timestamptz - interval '1 microsecond', $8::timestamptz, $9::uuid
 		from reached where not exists (select from unknown)
-		on conflict (login, thread_id) do nothing
+		on conflict (login, thread_id) do update
+		  set read_through = excluded.read_through, replied_at = excluded.replied_at, last_reply_id = excluded.last_reply_id
+		  where user_threads.read_through is null
 	), named_people as (
-		insert into item_person_mentions (comment_id, ask_id, message_id, login, writer)
+		insert into item_person_mentions (comment_id, ask_id, login, writer)
 		select case when $10::text = 'comment' then $11::uuid end,
 		       case when $10::text = 'ask' then $11::uuid end,
-		       case when $10::text = 'message' then $11::uuid end,
 		       login, $12::jsonb
 		from candidates
 		where email is not null and login <> $3::text
