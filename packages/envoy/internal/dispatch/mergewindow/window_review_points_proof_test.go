@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -15,7 +16,7 @@ import (
 
 func TestWindowReviewPointsPostedProof(t *testing.T) {
 	const (
-		results      = "the Dispatch results of #2's issue"
+		results      = "the Dispatch results of the issue of #2"
 		mergeability = "GitHub's conflict result for #2"
 		queue3       = "the queue of #3"
 		queue4       = "the queue of #4"
@@ -76,8 +77,19 @@ func TestWindowReviewPointsPostedProof(t *testing.T) {
 						h.GitHub.Edit(p.number, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableYes })
 					}
 					if row.running {
-						h.CI.Running(upper, "ci-ok")
+						h.CI.Running(upper, "proof-ci")
 						h.SettleAsRecorded(2, upper)
+						view := h.Evaluator.Bot.(mergebot.View)
+						readResults := view.Bot.Results
+						view.Bot.Results = func(ctx context.Context, key, head, repo, base string, number int) (mergebot.IssueResults, error) {
+							result, err := readResults(ctx, key, head, repo, base, number)
+							if number == 2 {
+								result.Failing = []string{"proof-ci"}
+								result.NotCompleted = []string{"proof-ci"}
+								result.NotCompletedRuns = []string{"proof-ci"}
+							}
+							return result, err
+						}
 						if control {
 							h.Evaluator.RunningHolderLimits = mergewindow.RunningHolderLimits{mergewindowtest.Repo: 90 * time.Minute}
 						}
@@ -168,8 +180,8 @@ func TestWindowReviewPointsPostedProof(t *testing.T) {
 							t.Fatalf("#%d does not have the expected stale queue entry and exclusion: pull=%+v queue=%+v bot=%+v", p.Number, p, s.Queue, s.Bot)
 						}
 					}
-					if lowerTake := s.Bot.Takes[pb.Number]; !row.bothOlder && (pb.Queued || mergewindow.QueuePlaceUnread(pb) != bottomUnread || lowerTake.Take || lowerTake.Running || lowerTake.Unread != "") {
-						t.Fatalf("bottom queue or decline differs: queued=%t unread=%t take=%+v", pb.Queued, mergewindow.QueuePlaceUnread(pb), lowerTake)
+					if lowerTake, asked := s.Bot.Takes[pb.Number]; !row.bothOlder && (!asked || pb.Queued || mergewindow.QueuePlaceUnread(pb) != bottomUnread || lowerTake.Take || lowerTake.Running || lowerTake.Unread != "") {
+						t.Fatalf("bottom queue or decline differs: asked=%t queued=%t unread=%t take=%+v", asked, pb.Queued, mergewindow.QueuePlaceUnread(pb), lowerTake)
 					}
 					wantUnknown := !control && row.upperFact == mergeability
 					take, asked := s.Bot.Takes[2]
@@ -178,12 +190,13 @@ func TestWindowReviewPointsPostedProof(t *testing.T) {
 					}
 					t.Logf("INPUTS scenario=%s mode=%s judgement=%d take2=%t running2=%t bot_unread2=%q results_unread2=%t mergeable2=%q running_limit=%s", row.name, mode, r.judgements(), take.Take, take.Running, take.Unread, take.ResultsUnread, p2.GitHubReadiness.Conflict, s.RunningHolderLimit)
 					if !asked || (p2.GitHubReadiness.Conflict == mergewindow.MergeableUnknown) != wantUnknown || take.Running != row.running ||
+						row.running && (take.Take || !slices.Contains(take.Checks, "proof-ci") || p2.RequiredCheckStart.IsZero()) ||
 						(take.Unread != "") != (!control && row.upperFact != "") || (!take.Running && take.Unread == "" && !take.Take) ||
 						take.ResultsUnread != (!control && row.upperFact == results) || (s.RunningHolderLimit > 0) != (row.running && control) {
 						t.Fatalf("wrong #2 inputs: take=%+v asked=%t readiness=%+v limit=%v", take, asked, p2.GitHubReadiness, s.RunningHolderLimit)
 					}
 
-					contains := func(part string) bool { return strings.Contains(run.Title, part) && strings.Contains(line, part) }
+					contains := func(part string) bool { return strings.Contains(line, part) }
 					possible := fmt.Sprintf("whether #2 or #%d holds it", row.middle)
 					if control {
 						var rejected bool
@@ -214,8 +227,14 @@ func TestWindowReviewPointsPostedProof(t *testing.T) {
 					}
 					for _, want := range []string{queue3, queue4, row.upperFact} {
 						if want != "" && !contains(want) {
-							t.Errorf("the posted title and summary line must both contain %q", want)
+							t.Errorf("the posted summary line must contain %q", want)
 						}
+					}
+					if !strings.HasPrefix(run.Title, "Not judged: #1 waits for whether #") ||
+						!slices.ContainsFunc([]string{queue3, queue4, row.upperFact}, func(fact string) bool {
+							return fact != "" && strings.Contains(run.Title, fact)
+						}) {
+						t.Error("the posted title must name a possible holder and one of its unread facts")
 					}
 					if row.highMiddle && !strings.Contains(line, possible) {
 						t.Errorf("summary line does not say %q", possible)
