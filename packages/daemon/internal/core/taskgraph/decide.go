@@ -90,7 +90,7 @@ func Decide(issue Issue) []Action {
 				continue
 			}
 		}
-		if slot.Ready || own && slot.LaunchReady {
+		if slot.Ready {
 			action.Kind = Launch
 			actions = append(actions, action)
 		}
