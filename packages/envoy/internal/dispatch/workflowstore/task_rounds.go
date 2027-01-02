@@ -25,6 +25,13 @@ func TaskFailureTargets(w *TaskWorkflow, a *TaskAttempt, named []string) ([]stri
 			targets = append(targets, edge.Attempt)
 		}
 	}
+	if len(targets) == 0 && a.FixCheck != "" {
+		for i := range w.Attempts {
+			if slices.Contains(w.Attempts[i].Inputs, AttemptInput{Attempt: a.Previous, Attests: true}) {
+				targets = append(targets, w.Attempts[i].ID)
+			}
+		}
+	}
 	if len(targets) == 0 {
 		targets = append(targets, a.ID)
 	}
