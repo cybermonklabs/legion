@@ -265,6 +265,79 @@ func TestANativeStartThatStillGoesOnIsNotSettled(t *testing.T) {
 	}
 }
 
+type fencedTaskStartRuntime struct{ *fake.Runtime }
+
+func (*fencedTaskStartRuntime) FencesTaskProcessStart() {}
+
+func (r *fencedTaskStartRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if err := spec.IssueProcessStart(ctx); err != nil {
+		return runtime.Locator{}, err
+	}
+	return r.Runtime.Spawn(ctx, spec)
+}
+
+func TestAFencedTaskStartRefusalBeforeBindingSettlesTheExactGeneration(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r := newTaskStartRecovery(t, supervise.StateQueued, 0, custodyTestIssue)
+	_, initial := r.saved()
+	deps := r.sup.deps
+	deps.Runtime = &fencedTaskStartRuntime{r.rt}
+	deps.TaskClaim = r.st.HasTaskClaim
+	deps.SealUnlocatedTaskScope = r.st.SealUnlocatedTaskScope
+	deps.CheckProcessStart = func(_ context.Context, c supervise.Claim) error {
+		if c.State == supervise.StateLaunching && c.Generation == initial.Generation+1 {
+			return runtime.ErrProcessStartStopped
+		}
+		return nil
+	}
+	m, err := supervise.NewMachine(ctx, deps, initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bind := func(ctx context.Context, generation uint64, _ string) error {
+		return r.st.BindTaskProcess(ctx, r.launch, generation)
+	}
+	start := func() error {
+		return m.StartTaskProcess(ctx, r.launch.BindingID, false, supervise.EndsWithIssue, bind)
+	}
+	endedScope := func(c supervise.Claim) bool {
+		t.Helper()
+		scope, found, err := r.st.ReadExecutionScope(ctx, c.Token, c.Generation)
+		if err != nil || !found {
+			t.Fatalf("read the scope of generation %d: found %t, %v", c.Generation, found, err)
+		}
+		return scope.Locator == nil && !scope.EndedAt.IsZero() && scope.EndKind == runtime.ScopeStartRefused
+	}
+
+	if err := start(); !errors.Is(err, runtime.ErrProcessStartStopped) {
+		t.Fatalf("the pre-bind check returned %v, want the start refusal", err)
+	}
+	launch, refused := r.saved()
+	if refused.Generation != initial.Generation+1 || launch.ProcessGeneration != 0 || len(r.rt.CallsOf("Spawn")) != 0 {
+		t.Fatalf("pre-bind refusal left generation %d and launch %+v", refused.Generation, launch)
+	}
+	if !endedScope(refused) {
+		t.Errorf("the exact unissued generation %d was not settled when the refusal was recorded", refused.Generation)
+	}
+	if ended, err := r.st.SealUnlocatedTaskScope(ctx, refused); err != nil || !ended {
+		t.Fatalf("the historical seal after pre-bind refusal = %t, %v, want done", ended, err)
+	}
+
+	r.rt.ScriptSpawn(fake.SpawnResult{Err: runtime.ErrNoProcessStarted})
+	if err := start(); !errors.Is(err, runtime.ErrNoProcessStarted) {
+		t.Fatalf("the next start was refused after binding, got %v", err)
+	}
+	launch, bound := r.saved()
+	if bound.Generation != refused.Generation+1 || launch.ProcessGeneration != bound.Generation ||
+		len(r.rt.CallsOf("Spawn")) != 1 || endedScope(bound) {
+		t.Fatalf("the bound refusal bypassed normal settlement: claim generation %d, launch %+v", bound.Generation, launch)
+	}
+	if ended, err := r.st.SealUnlocatedTaskScope(ctx, bound); err != nil || !ended || !endedScope(bound) {
+		t.Fatalf("the historical seal after bound refusal = %t, %v, want its exact scope settled", ended, err)
+	}
+}
+
 func checkRecoveryDuringStart(t *testing.T, r *taskStartRecovery, binding string, native, prepareFirst bool, prepare func(context.Context) error) {
 	t.Helper()
 	if err := recoverDuringStart(t, r, binding, native, prepareFirst, prepare, nil); err != nil {

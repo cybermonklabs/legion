@@ -219,18 +219,18 @@ func (m *Machine) giveBackHeld() {
 }
 
 func (m *Machine) rebuild(ctx context.Context, row Claim) {
-	process, enrollment := m.claim.Locator, m.claim.Enrollment
+	process, generation, enrollment := m.claim.Locator, m.claim.Generation, m.claim.Enrollment
 	m.keepRowsProcess(row)
 	if enrollment != nil && (row.Enrollment == nil || *row.Enrollment != *enrollment) {
 		m.revoke(*enrollment)
 	}
 	if p := m.previous; p != nil && row.Locator != nil && p.Incarnation == row.Locator.Incarnation {
-		m.previous, m.stopUnconfirmed = nil, false
+		m.previous, m.previousGeneration, m.stopUnconfirmed = nil, 0, false
 	}
 	m.build(row, doubtEventRefusedWrite)
 	m.confirmPodRegistration()
 	if process != nil && (row.Locator == nil || row.Locator.Incarnation != process.Incarnation) {
-		m.previous = process
+		m.previous, m.previousGeneration = process, generation
 		if err := m.stopPrevious(ctx); err != nil {
 			m.log.Error("supervise: after a refused claim write, the runtime did not stop the process the claim's row does not record",
 				"incarnation", process.Incarnation, "error", err)

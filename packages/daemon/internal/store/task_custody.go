@@ -1364,6 +1364,20 @@ func (s *Store) RecordTaskProcessExit(ctx context.Context, saved SavedTaskLaunch
 	})
 }
 
+func sealRefusedUnboundTaskStart(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
+	tag, err := tx.Exec(ctx, `update execution_scopes s set ended_at = now(), end_kind = 'start-refused'
+		where s.claim_token = $1 and s.generation = $2 and s.issue = $3
+		  and s.ended_at is null and s.issued_at is null and s.locator is null and s.start_binding = ''
+		  and exists (select from claims c where c.token = s.claim_token and c.generation = s.generation
+		    and c.issue = s.issue and c.locator is null)
+		  and not exists (select from task_agent_launches l where l.claim_token = s.claim_token
+		    and l.process_generation = s.generation)`, c.Token, c.Generation, c.Issue)
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	return recordUnlocatedTaskScopeEnd(ctx, tx, c.Token, c.Generation)
+}
+
 func saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
 	adopting := supervise.TaskProcessAdoption(ctx)
 	if adopting != nil {
@@ -1402,6 +1416,11 @@ func saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bo
 				  and l.binding_id = $4::uuid and l.process_locator is null and l.ended_at is null
 				on conflict (source, event_id) do nothing`, c.Token, c.Generation, c.Issue, binding); err != nil {
 				return false, err
+			}
+			if c.ProcessStartUnissued() {
+				if err := sealRefusedUnboundTaskStart(ctx, tx, c); err != nil {
+					return false, err
+				}
 			}
 		}
 		if binding := supervise.UnprovedTaskCheckoutBinding(ctx, c.Generation); binding != "" {

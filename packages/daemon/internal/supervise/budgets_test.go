@@ -1627,7 +1627,36 @@ func TestRetryWaitsOutTheProcessTheClaimLastRan(t *testing.T) {
 		last := h.locator()
 		h.observe(runtime.Gone)
 		h.wantState(StateExhausted)
-		wantRetryWaitsOut(t, h, last)
+		h.advance(time.Hour)
+		resumes, stops := len(h.calls("Resume")), len(h.calls("Stop"))
+		if err := h.handle(RequestRetry{Claim: testToken}); !errors.Is(err, errBoom) {
+			t.Fatalf("retry returned %v, want the runtime's stop refusal", err)
+		}
+		if stop := h.wantCalls("Stop", stops+1)[stops]; stop.Locator != last {
+			t.Fatalf("retry stopped %+v, want the last process %+v", stop.Locator, last)
+		}
+		h.wantCalls("Resume", resumes)
+		if err := h.fireNow(TimerRelaunch); !errors.Is(err, errBoom) {
+			t.Fatalf("scheduled retry returned %v, want the runtime's stop refusal", err)
+		}
+		if stop := h.wantCalls("Stop", stops+2)[stops+1]; stop.Locator != last {
+			t.Fatalf("scheduled retry stopped %+v, want the last process %+v", stop.Locator, last)
+		}
+		h.wantCalls("Resume", resumes)
+		h.wantBudgets(Budgets{})
+
+		h.rt.FailStop(nil)
+		if err := h.fireNow(TimerRelaunch); err != nil {
+			t.Fatalf("retry after the confirmed stop: %v", err)
+		}
+		if stop := h.wantCalls("Stop", stops+3)[stops+2]; stop.Locator != last {
+			t.Fatalf("the confirmed stop addressed %+v, want the last process %+v", stop.Locator, last)
+		}
+		resume := h.wantCalls("Resume", resumes+1)[resumes]
+		if resume.Previous == nil || *resume.Previous != last {
+			t.Errorf("retry resumed waiting out %+v, want the process the claim last ran %+v", resume.Previous, last)
+		}
+		h.wantBudgets(Budgets{})
 	})
 	t.Run("exhausted when prompt retirements ran out", func(t *testing.T) {
 		h := newHarness(t)

@@ -55,6 +55,7 @@ type processStop struct {
 	generation           uint64
 	release              bool
 	made                 bool
+	inPlaceRelaunch      bool
 	session, sessionFile string
 	scope                *runtime.ExecutionScope
 }
@@ -161,7 +162,9 @@ func (m *Machine) stopRecorded(ctx context.Context, s processStop) {
 }
 
 func (m *Machine) makeStop(ctx context.Context, s processStop) error {
-	defer m.stoppingProcess()()
+	if !s.inPlaceRelaunch {
+		defer m.stoppingProcess()()
+	}
 	if st := m.scopeStore(); st != nil {
 		if err := m.stopExactScope(ctx, st, s); err != nil {
 			return err

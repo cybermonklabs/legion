@@ -707,7 +707,6 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 	if err != nil {
 		return err
 	}
-	m.claim.Budgets.PromptFailures = failures
 	retires := m.claim.Budgets.PromptRetires + 1
 	last := m.exhausts() && retires >= m.deps.Limits.PromptRetires
 	if task {
@@ -724,6 +723,7 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 			return fmt.Errorf("retire %s after %d prompt failures: stop: %w", m.claim.Token, failures, errors.Join(err, m.persist(ctx)))
 		}
 	}
+	m.claim.Budgets.PromptFailures = failures
 	m.claim.Budgets.PromptRetires = retires
 	m.log.Warn("supervise: retired after prompt failures", "outcome", string(o), "promptFailures", failures,
 		"relaunchCycle", retires, "limit", m.deps.Limits.PromptRetires)

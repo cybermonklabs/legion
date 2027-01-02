@@ -1533,7 +1533,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 	}
 	preparationRefused := errors.Is(err, errTaskPreparation) ||
 		errors.Is(err, runtime.ErrPreviousTreeInUse) || errors.Is(err, runtime.ErrLaunchOfLeftTree)
-	noProcessStarted := errors.Is(err, runtime.ErrNoProcessStarted)
+	noProcessStarted := errors.Is(err, runtime.ErrNoProcessStarted) || fencedStart && m.claim.ProcessStartUnissued()
 	checkoutNeedsScopeProof := binding != "" && errors.Is(err, runtime.ErrPreparedCheckoutNeedsScopeProof)
 	refusal := taskStartRefusal{binding: binding, generation: m.claim.Generation, checkoutNeedsScopeProof: checkoutNeedsScopeProof}
 	if starting.Err() != nil {
@@ -1549,6 +1549,10 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 		preparationRefused = true
 		starting = context.WithoutCancel(starting)
 	}
+	if binding != "" && (preparationRefused || noProcessStarted || checkoutNeedsScopeProof) {
+		ctx = context.WithValue(ctx, refusedTaskStart{}, refusal)
+		starting = context.WithValue(starting, refusedTaskStart{}, refusal)
+	}
 	podFailed := errors.Is(err, runtime.ErrPodFailed)
 	infrastructure := m.infrastructureFailure(starting, fault.LaunchWorker, CauseLaunchRefused, err)
 	if infrastructure == nil && (podFailed || launchWaitsForHeldPod(err)) {
@@ -1561,11 +1565,6 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 		errors.Is(err, runtime.ErrAwaitingPodRound) || errors.Is(err, runtime.ErrReportsWait) || errors.Is(err, runtime.ErrProcessStartStopped)
 	if held {
 		ctx = starting
-	}
-	if binding != "" && (preparationRefused || noProcessStarted || checkoutNeedsScopeProof) {
-		ctx = context.WithValue(ctx, refusedTaskStart{}, refusal)
-	}
-	if held {
 		m.claim.State = StateQueued
 		if freshPodWait {
 			m.wantPodRound()
@@ -4401,7 +4400,7 @@ func (m *Machine) release(ctx context.Context) error {
 }
 
 func (m *Machine) stopProcess(ctx context.Context, cause string) error {
-	if err := m.stopAction(ctx, processStop{loc: m.claim.Locator}); err != nil {
+	if err := m.stopAction(ctx, processStop{loc: m.claim.Locator, inPlaceRelaunch: true}); err != nil {
 		return err
 	}
 	m.awaitRecord(m.letGo(ctx, cause))

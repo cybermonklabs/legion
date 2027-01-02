@@ -107,20 +107,27 @@ func TestViewSaysAProcessIsStoppingOnlyWhenItsClaimDoesNotRunAgain(t *testing.T)
 		reach    ClaimState
 		stop     func(h *harness)
 		stopping bool
+		exhausts bool
 	}{
 		{name: "the daemon's suspension", reach: StateIdle, stopping: true,
 			stop: func(h *harness) { _ = h.m.Handle(h.ctx, RequestEnd{Claim: testToken}) }},
 		{name: "the registration deadline's retirement and relaunch", reach: StateLaunching,
+			stop: func(h *harness) { h.clock.Advance(deadline) }},
+		{name: "the last registration deadline", reach: StateLaunching, stopping: true, exhausts: true,
 			stop: func(h *harness) { h.clock.Advance(deadline) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newBareHarness(t)
 			gated := &gatedRuntime{Runtime: h.rt, entered: make(chan struct{}, 1), release: make(chan struct{})}
 			h.deps.Runtime = gated
-			if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+			c := queuedClaim()
+			if tc.exhausts {
+				c.Budgets.LaunchFailures = h.deps.Limits.LaunchFailures - 1
+			}
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
-			h.start(queuedClaim())
+			h.start(c)
 			h.reach(tc.reach)
 
 			stopped := make(chan struct{})
@@ -139,6 +146,9 @@ func TestViewSaysAProcessIsStoppingOnlyWhenItsClaimDoesNotRunAgain(t *testing.T)
 			close(gated.release)
 			testwait.Receive(t, "the stop's decision", stopped)
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+			if tc.exhausts {
+				h.wantState(StateExhausted)
+			}
 			if h.m.View().Stopping {
 				t.Error("once the decision returned View still says the process is stopping")
 			}

@@ -470,24 +470,42 @@ func TestReadyEndsTheBootWatch(t *testing.T) {
 
 func TestARetriedReadyAfterAClaimWriteFailureStaysReadyAcrossARestart(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateRegistered)
-	h.store.fail("PutClaim", errBoom)
+	for _, tc := range []struct {
+		name  string
+		retry func(*harness)
+	}{
+		{"an explicit ready retry", (*harness).ready},
+		{"the infrastructure write timer", func(h *harness) { h.advance(testProbe) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(StateRegistered)
+			h.store.fail("PutClaim", errBoom)
 
-	err := h.handle(RequestReady{Claim: h.token, Generation: h.generation(), Session: session})
-	if !errors.Is(err, errBoom) {
-		t.Fatalf("ready over a failed claim write returned %v, want %v", err, errBoom)
-	}
-	h.wantState(StateReady)
-	if live := h.clock.Live(); live != 0 {
-		t.Fatalf("%d timers armed after failed ready, want none", live)
-	}
+			err := h.handle(RequestReady{Claim: h.token, Generation: h.generation(), Session: session})
+			if !errors.Is(err, errBoom) {
+				t.Fatalf("ready over a failed claim write returned %v, want %v", err, errBoom)
+			}
+			h.wantState(StateReady)
+			if stored := h.store.load(h.token); stored.State != StateRegistered {
+				t.Fatalf("after the failed write the stored state is %s, want registered", stored.State)
+			}
+			h.m.mu.Lock()
+			retry, armed := h.m.timers[TimerInfrastructureStop]
+			timers := len(h.m.timers)
+			h.m.mu.Unlock()
+			if live := h.clock.Live(); live != 1 || timers != 1 || !armed || !retry.due.Equal(h.clock.Now().Add(testProbe)) {
+				t.Fatalf("failed ready armed %d live timers (%d tracked), infrastructure write retry armed %t due %s, want only that retry at the probe interval",
+					live, timers, armed, retry.due)
+			}
 
-	h.store.fail("PutClaim", nil)
-	h.ready()
-	h.restart()
-	h.wantState(StateReady)
-	h.advance(2 * deadline)
-	h.wantCalls("Stop", 0)
-	h.wantBudgets(Budgets{})
+			h.store.fail("PutClaim", nil)
+			tc.retry(h)
+			h.restart()
+			h.wantState(StateReady)
+			h.advance(2 * deadline)
+			h.wantCalls("Stop", 0)
+			h.wantBudgets(Budgets{})
+		})
+	}
 }
