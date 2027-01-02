@@ -282,7 +282,7 @@ func compared(t *testing.T, codec doctext.Codec, stored *pmdoc.RenderedDocument,
 			kind += ", with another list marker"
 		}
 	} else {
-		return kind, fmt.Sprintf("the whole text stores\n%q\nthe parts store\n%q", want, parts)
+		return kind, "the whole text stores the first\n" + apart(want, parts)
 	}
 	if !(&pmdoc.Node{Type: "doc", Children: filled(wantTree.Children)}).Equal(&pmdoc.Node{Type: "doc", Children: filled(tree.Children)}) {
 		return kind, "the blocks differ"
@@ -389,9 +389,25 @@ func TestGeneratedLargeBlocks(t *testing.T) {
 		kind, problem := compared(t, codec, stored, text)
 		if counts[kind]++; problem != "" {
 			if counts["different"]++; counts["different"] <= 4 {
-				t.Errorf("pair %d, read in %s: %s\nstored %q\nnew    %q", pair, kind, problem, stored.Markdown, text)
+				t.Errorf("pair %d, read in %s: %s\n%s", pair, kind, problem, apart(stored.Markdown, text))
 			}
 		}
 	}
 	t.Logf("%v %v %v", counts, tally, refusedByGoAlone)
+}
+
+func apart(was, is string) string {
+	from := 0
+	for from < min(len(was), len(is)) && was[from] == is[from] {
+		from++
+	}
+	to := 0
+	for to < min(len(was), len(is))-from && was[len(was)-1-to] == is[len(is)-1-to] {
+		to++
+	}
+	short := func(text string) string {
+		words := text[max(0, from-120):min(len(text), len(text)-to+120)]
+		return words[:min(len(words), 1200)]
+	}
+	return fmt.Sprintf("  one %q\n  two %q", short(was), short(is))
 }

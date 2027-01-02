@@ -29,7 +29,7 @@ echo "== generated, go"; /tmp/docupload.test -test.v -test.run TestGeneratedUplo
 echo "== generated, engine"; /tmp/docupload.test -test.v -test.run TestGeneratedUploads -engine -pairs "${ENGINE_PAIRS:-1500}" 2>&1 | cut -c1-1500 | head -c 30000
 (cd ../../.. && go vet -tags testhooks ./internal/dispatch/docs || echo "docs: vet failed")
 (cd ../../.. && go test -tags testhooks ./internal/dispatch/docs -run "TestAnUploadIsReadAlikeByItsParts" 2>&1 | cut -c1-900 | head -c 20000)
-echo "== store"; (cd ../../.. && go test -tags testhooks ./internal/dispatch/docs -run "TestAnUploadLeavesTheSameWithTheEditorsCode" 2>&1 | cut -c1-1500 | head -c 30000)
+echo "== store"; (cd ../../.. && go test -tags testhooks ./internal/dispatch/docs -run "TestAnUploadLeavesTheSameWithTheEditorsCode" 2>&1 | grep -v " INFO " | cut -c1-1500 | head -c 30000)
 echo "== large, go"; /tmp/docupload.test -test.v -test.run TestGeneratedLargeBlocks -pairs "${PAIRS:-1000}" 2>&1 | head -c 20000
-echo "== large, engine"; /tmp/docupload.test -test.v -test.run TestGeneratedLargeBlocks -engine -pairs "${ENGINE_PAIRS:-600}" 2>&1 | head -c 40000
+echo "== large, engine"; /tmp/docupload.test -test.v -test.run TestGeneratedLargeBlocks -engine -pairs "${ENGINE_PAIRS:-600}" > /tmp/large 2>&1; grep '^refused' /tmp/large | cut -c1-700 | head -12; grep -v '^refused' /tmp/large | head -c 40000
 wait; echo "== stretch"; cat /tmp/stretch.log
