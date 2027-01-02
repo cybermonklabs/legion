@@ -250,7 +250,13 @@ func TestWithoutDispatchTheProgramCopiesMailOfNoProject(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	testwait.Pause(2 * time.Second)
+	keys := c.readState(t)
+	for session, slice := range c.sessions {
+		await(t, c, session+" to wait until somebody says which projects are private", func() (string, bool) {
+			mark, _, err := keys.ReadBehind(testwait.Context(t), slice, session)
+			return fmt.Sprintf("%s %v", mark.Reason, err), err == nil && mark.Reason == native.FanoutBehindRightsNotReadable
+		})
+	}
 	if got := c.copies(t); got != withoutProject {
 		t.Errorf("%d events of a project were copied although nobody has said which projects are private", got-withoutProject)
 	}
