@@ -214,18 +214,21 @@ func (e *Engine) endFinishedBlockerWaits(ctx context.Context, tx pgx.Tx, waits [
 	if len(waits) == 0 {
 		return nil
 	}
-	keys := make([]string, len(waits))
-	for i, wait := range waits {
-		keys[i] = wait.issue.Key
+	keys := make([]string, 0, len(waits))
+	for _, wait := range waits {
+		keys = append(keys, wait.issue.Key)
+		keys = append(keys, blockers.ForeignKeys(e.cfg.Project, wait.run.Wait.Blockers)...)
 	}
 	rows, err := blockers.Load(ctx, tx, e.store, e.cfg.Project, keys)
 	if err != nil {
 		return err
 	}
+	var observed []intake.IssueStatus
+	if fact, err := factRunsOf(ctx); err == nil {
+		observed = fact.observed
+	}
 	finished := slices.DeleteFunc(waits, func(wait blockedWait) bool {
-		return slices.ContainsFunc(blockers.Unfinished(rows, wait.issue.Key), func(blocker string) bool {
-			return slices.Contains(wait.run.Wait.Blockers, blocker)
-		})
+		return blockers.HoldDeclaredWait(e.cfg.Project, rows, observed, wait.issue.Key, wait.run.Wait.Blockers)
 	})
 	if len(finished) == 0 {
 		return nil
@@ -261,7 +264,11 @@ func (e *Engine) endFinishedBlockerWaits(ctx context.Context, tx pgx.Tx, waits [
 
 type WaitReconciler struct{ Engine *Engine }
 
-func (r WaitReconciler) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
+func (r WaitReconciler) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	if runs, err := factRunsOf(ctx); err == nil {
+		tick, _ := fact.(intake.ControllerTick)
+		runs.observed = tick.Observed
+	}
 	return intake.Result{}, nil
 }
 

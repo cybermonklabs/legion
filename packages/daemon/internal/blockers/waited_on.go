@@ -3,6 +3,7 @@ package blockers
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -19,6 +20,10 @@ type WaitReads struct {
 	IssueKeys, ParentKeys []string
 }
 
+// WaitedOn says which issues the waits of project's issues are on, and which of its issues can have children. Of another
+// project's issues it takes each one that a standing wait names, a finished one included, since Dispatch can stop showing
+// that one too. An issue whose declared wait names such a blocker comes before every blocker, since HoldDeclaredWait takes
+// a missing link as proof only where the blocker was read after that issue.
 func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
 	now time.Time,
 ) (WaitReads, error) {
@@ -34,6 +39,13 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 		}
 		seen[key] = struct{}{}
 		reads.IssueKeys = append(reads.IssueKeys, key)
+	}
+	var named []string
+	for _, waiter := range slices.Sorted(maps.Keys(facts.WaitBlockers)) {
+		if foreign := ForeignKeys(project, facts.WaitBlockers[waiter]); len(foreign) != 0 {
+			add(waiter)
+			named = append(named, foreign...)
+		}
 	}
 	for _, blocked := range Blocked(rows, issues, line, facts) {
 		for _, blocker := range blocked.BlockedBy {
@@ -55,6 +67,14 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 		for _, child := range facts.StartedParentWaits[parent].Open {
 			add(child.Key)
 		}
+	}
+	for _, issue := range issues {
+		if issue.ChildrenWait != nil {
+			named = append(named, issue.ChildrenWait.Children...)
+		}
+	}
+	for _, key := range ForeignKeys(project, named) {
+		add(key)
 	}
 	parents = append(parents, record.ChildrenFirstCandidates(issues, facts.Gates)...)
 	slices.Sort(parents)
@@ -85,11 +105,11 @@ func waitedOnJudgement(ctx context.Context, tx pgx.Tx, store record.Store, proje
 func ReadPlan(project string, keys, parents []string) (listProject, all bool, single []string) {
 	switch {
 	case len(keys) > ReadFanout:
-		return true, true, foreignKeys(project, keys)
+		return true, true, ForeignKeys(project, keys)
 	case len(parents) == 0:
 		return false, false, keys
 	default:
-		return true, false, foreignKeys(project, keys)
+		return true, false, ForeignKeys(project, keys)
 	}
 }
 
@@ -109,7 +129,8 @@ func OwnKey(project, key string) bool {
 	return keyProject == project
 }
 
-func foreignKeys(project string, keys []string) []string {
+// ForeignKeys gives those of keys that name issues of other projects.
+func ForeignKeys(project string, keys []string) []string {
 	var foreign []string
 	for _, key := range keys {
 		if !OwnKey(project, key) {

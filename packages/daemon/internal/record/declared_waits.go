@@ -67,6 +67,10 @@ func (f *LineFacts) readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Stor
 		issue, ours := byKey[run.Ref.Issue()]
 		return !ours || run.Wait == nil || run.Mark != RunOpen || run.Ref.Generation() != issue.Generation
 	})
+	f.WaitBlockers = make(map[string][]string, len(open))
+	for _, run := range open {
+		f.WaitBlockers[run.Ref.Issue()] = append(f.WaitBlockers[run.Ref.Issue()], run.Wait.Blockers...)
+	}
 	var state waitStateReader = store
 	if len(open) > 1 {
 		state, err = readWaitState(ctx, tx, project, open)

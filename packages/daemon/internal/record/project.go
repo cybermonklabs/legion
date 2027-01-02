@@ -361,6 +361,7 @@ type LineFacts struct {
 	DeclaredWaits       map[string]RunWait
 	DeclaredWaitReturns map[string]struct{}
 	BlockerWaiters      []string
+	WaitBlockers        map[string][]string
 	VisibleBlockers     map[string]VisibleBlockers
 	Rule                SlotRule
 	StartedParentWaits  map[string]ChildWait

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -54,7 +55,7 @@ func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, f
 		return fmt.Errorf("a move of %s into awaiting_children holds the start of %s of task %s, which names no stored task: a wait holds the start of a task of the issue's plan", issue.Key, hold.Start, w.Task)
 	}
 	now := e.now()
-	reason := childrenWaitReason(issue.Key, hold)
+	reason := core.ChildrenWaitReason(issue.Key, hold.Cause, openChildNames(hold.Open))
 	wait := record.ChildrenWait{Owner: s.taskID, Start: hold.Start, Task: hold.Task, TaskPull: hold.TaskPull,
 		Reason: reason, Since: now, Readmission: hold.Readmission}
 	if held := s.issue.ChildrenWait; held != nil {
@@ -233,10 +234,6 @@ func heldCause(trigger TriggerKind, from phase.Phase, ended claim.Role, replaced
 		return "a review asked for changes"
 	}
 	return fmt.Sprintf("the %s completed %s", ended, from)
-}
-
-func childrenWaitReason(parent string, hold childrenHold) string {
-	return fmt.Sprintf("%s, while these Dispatch children of %s were open: %s", hold.Cause, parent, openChildNames(hold.Open))
 }
 
 func openChildNames(open []record.OpenChild) string {

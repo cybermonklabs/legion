@@ -224,7 +224,8 @@ func (w *workflowRuntime) readOwedTaskAdmission(ctx context.Context) (context.Co
 }
 
 func (w *workflowRuntime) applyOwedAdmissionPass(ctx context.Context, eventID string, fact intake.OwedPass) (intake.Result, error) {
-	if w.admission.OwesReread() {
+	ctx, rereads := w.admission.BeginReread(ctx)
+	if rereads {
 		w.forgetUnreadableWaits(ctx)
 	}
 	ctx, err := w.readOwedTaskAdmission(ctx)

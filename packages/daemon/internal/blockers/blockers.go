@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -73,6 +74,23 @@ func UnfinishedOf(rows map[string]Row, blockedBy []string) []string {
 		}
 	}
 	return unfinished
+}
+
+// HoldDeclaredWait says whether one of declared, the blockers that a worker's wait on issue recorded, still holds that wait.
+// A blocker holds it while it is unfinished and the copy shows that it blocks issue. Dispatch leaves a blocker that it does
+// not show project out of the blockers of issue, so for a blocker of another project a missing link is no proof that it
+// blocks issue no longer. It is proof only in a fact whose reads, observed in their order, show issue without the link and
+// then the blocker itself. In every other fact that blocker holds the wait until the copy shows it finished.
+func HoldDeclaredWait(project string, rows map[string]Row, observed []intake.IssueStatus, issue string, declared []string) bool {
+	return slices.ContainsFunc(UnfinishedOf(rows, declared), func(blocker string) bool {
+		return slices.Contains(rows[issue].Blockers, blocker) || !OwnKey(project, blocker) && !shownUnlinked(observed, issue, blocker)
+	})
+}
+
+func shownUnlinked(observed []intake.IssueStatus, issue, blocker string) bool {
+	at := slices.IndexFunc(observed, func(read intake.IssueStatus) bool { return read.Key == issue })
+	return at >= 0 && !slices.Contains(observed[at].Blockers, blocker) &&
+		slices.ContainsFunc(observed[at:], func(read intake.IssueStatus) bool { return read.Key == blocker })
 }
 
 func LineWaitsOn(rows map[string]Row, entry record.LineEntry) []string {

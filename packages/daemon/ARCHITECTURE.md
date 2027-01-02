@@ -605,6 +605,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Its visible unfinished blockers and their source revision are kept separately for display; no admission decision reads that copy.
   A project that may turn private needs a database of its own: in a database that the daemons of two projects share, the row of a hidden child stays for its own project's daemon, so a parent in the other project still waits for that child.
 
+- Dispatch can stop showing an issue of another project, and the daemon then takes that issue out of its waiting reasons and out of its order.
+  The daemon asks Dispatch for each such issue that one of its waits names, a finished one included, at each controller tick and when Dispatch asks for a reread of the project.
+  A reread answers only the asks that came before its first read (`Admission.BeginReread`), so an ask that comes during its reads stays owed.
+  A controller tick writes nothing that it read before an ask: it reads again and writes that.
+
 - The design gate is the tree root's, and decisions are nodes of the spec.
   A closed gate holds a merger's start; closing it over a merger already running sends a notice and moves no phase.
   The daemon publishes each unfinished issue's tree gate state to Dispatch, an unknown state when its tree root is unavailable, and retries the publication through the outbox, except where Dispatch answers that it has no such issue (`permanentRefusal` in `internal/daemon/outbox.go`).
@@ -798,6 +803,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Ending the attempt, including through completion, a stop or a new generation, also ends its wait.
   The daemon records the unfinished `blocked_by` dependencies at declaration.
   When none of those dependencies still blocks this generation, the daemon ends the wait and wakes the worker through the same path as the deadline.
+  A dependency on another project's issue blocks until the mirror shows that issue `done`, also where the link is gone: Dispatch leaves a blocker that it does not show out of the links, so a missing link alone proves nothing.
+  A missing link ends that dependency only at a controller tick that reads the waiting issue without the link and then reads the blocker: Dispatch shows the blocker, so the link was removed and not hidden.
+  The tick reads each such waiting issue before every blocker of another project, so a project that turns private between the two reads gives no such proof.
+  So a wait on an issue that Dispatch hides stands until it ends for another reason, and its wake does not name that issue.
   The decision uses the Dispatch mirror, not the worker's free-text reason for waiting.
   The controller tick refreshes blocker status for each waiting worker, even when another task keeps working, the issue has no slot or the worker runs a retro after close.
   A dependency still blocks until its blocker is `done`: the daemon reads no blocker's pull requests, so no merge ends the wait.

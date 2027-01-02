@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/engine"
@@ -78,10 +79,12 @@ func TestAControllerTickRetriesASettledCloseWithoutAnIssueEvent(t *testing.T) {
 	}
 	before := refuse(t, issue, "acme/widgets", 1)
 
+	ticks := &workflowRuntime{pool: st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: project, log: quietLogger(),
+		admission: admit.New(record.NewStore(), nil, 1, project, quietLogger()), taskIssues: queue}
 	now := time.Now()
 	tick := func(t *testing.T, issue string, n int) {
 		t.Helper()
-		work.applyControllerTick(ctx, now.Add(time.Duration(n)*time.Hour))
+		ticks.applyControllerTick(ctx, now.Add(time.Duration(n)*time.Hour))
 		select {
 		case <-queue.roster:
 			if err := queue.readRoster(ctx); err != nil {

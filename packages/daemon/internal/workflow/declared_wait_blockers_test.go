@@ -180,6 +180,126 @@ func checkForeignBlockerWake(t *testing.T, rig wakeRig, run record.Run, session,
 	oneBlockerWake(t, rig, run)
 }
 
+const hiddenBlocker = "OTHER-1"
+
+func declareWaitOnHiddenBlocker(t *testing.T, rig wakeRig) record.Run {
+	t.Helper()
+	mirrorChild(t, rig.pool, "LEGION-208", "", "in_progress", 1, hiddenBlocker)
+	hiddenBlockerShown(t, rig, 1, "in_progress")
+	run := claimRunOf(t, rig.pool, "LEGION-208", wakeIssueGeneration, wakeToken(t, claim.RoleImplementer))
+	result := applyWaitFacts(t, rig.pool, rig.engine, "declare:hidden-wait", intake.WaitDeclared{
+		Run: run.Ref, Claim: run.Claim, Generation: claimGenerationOf(t, rig.pool, run.Claim), Session: "session-implementer", ID: "hidden-wait",
+		WaitingOn: "the close of " + hiddenBlocker, At: wakeAt, WakeAt: wakeAt.Add(time.Hour), TakenEntry: run.Entry.Entry, TakenDelivery: "taken-delivery",
+	})
+	if result.Wait == nil || result.Wait.Wait == nil || !slices.Equal(result.Wait.Wait.Blockers, []string{hiddenBlocker}) {
+		t.Fatalf("the declaration kept %+v, want a wait on %s", result.Wait, hiddenBlocker)
+	}
+	return *result.Wait
+}
+
+func hiddenBlockerShown(t *testing.T, rig wakeRig, seq int64, status string) {
+	t.Helper()
+	applyBlockerFact(t, rig, fmt.Sprintf("%s-%s-%d", hiddenBlocker, status, seq), intake.ControllerTick{Observed: []intake.IssueStatus{{
+		Key: hiddenBlocker, Project: "OTHER", Seq: seq, Status: status,
+	}}})
+}
+
+func forgetHiddenBlocker(t *testing.T, rig wakeRig) {
+	t.Helper()
+	inFactTx(t, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return rig.engine.store.ForgetDispatchIssue(ctx, tx, "LEGION", hiddenBlocker)
+	})
+	blockerMoves(t, rig, "LEGION-90", "in_progress", 1)
+}
+
+func TestADeclaredWaitStandsWhileDispatchHidesItsBlocker(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		hide func(t *testing.T, rig wakeRig)
+	}{
+		{"the daemon forgets the blocker", forgetHiddenBlocker},
+		{"Dispatch leaves the blocker out of the blocked issue", func(t *testing.T, rig wakeRig) {
+			applyBlockerFact(t, rig, "blocker left out", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.updated",
+				Status: "in_progress", Title: "root", Rank: "U"})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeRig(t)
+			run := declareWaitOnHiddenBlocker(t, rig)
+
+			tc.hide(t, rig)
+			waitStands(t, rig, run)
+			keys := waitRefresh(t, rig).IssueKeys
+			if blocker := slices.Index(keys, hiddenBlocker); blocker < 0 {
+				t.Fatalf("the daemon reads %v, want %s among them: that read finds that Dispatch hides it, or shows it again", keys, hiddenBlocker)
+			} else if waiting := slices.Index(keys, "LEGION-208"); waiting < 0 || waiting > blocker {
+				t.Fatalf("the daemon reads %v, want LEGION-208 before %s: only that order proves that a person removed the link", keys, hiddenBlocker)
+			}
+
+			forgetHiddenBlocker(t, rig)
+			waitStands(t, rig, run)
+			rig.clock.now = run.Wait.WakeAt
+			applyWaitFacts(t, rig.pool, rig.engine, "due:hidden-wait", intake.WaitDue{Issue: run.Ref.Issue(), ID: run.Wait.ID})
+			starts := superviseRowsOf(t, rig.pool, run.Ref.Issue(), "start")
+			if len(starts) != 1 || starts[0].WaitID != run.Wait.ID || strings.Contains(starts[0].Task, hiddenBlocker) {
+				t.Fatalf("at the time of the wait the start rows are %+v, want one wake for wait %s that does not name %s", starts, run.Wait.ID, hiddenBlocker)
+			}
+		})
+	}
+}
+
+func TestADeclaredWaitEndsWhenDispatchShowsItsHiddenBlockerDone(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	run := declareWaitOnHiddenBlocker(t, rig)
+	forgetHiddenBlocker(t, rig)
+	run = runWaitOf(t, rig.pool, run.Ref)
+	hiddenBlockerShown(t, rig, 2, "in_progress")
+	waitStands(t, rig, run)
+
+	hiddenBlockerShown(t, rig, 3, "done")
+	oneBlockerWake(t, rig, run)
+}
+
+func TestADeclaredWaitEndsWhenDispatchShowsItsUnlinkedBlocker(t *testing.T) {
+	t.Parallel()
+	shown := func(key, project string, blockedBy ...string) intake.IssueStatus {
+		return intake.IssueStatus{Key: key, Project: project, Seq: 2, Status: "in_progress", Blockers: blockedBy}
+	}
+	blocker, unlinked := shown(hiddenBlocker, "OTHER"), shown("LEGION-208", "LEGION")
+	for _, tc := range []struct {
+		name     string
+		observed []intake.IssueStatus
+		ends     bool
+	}{
+		{"the tick reads the issue without the link, then the blocker", []intake.IssueStatus{unlinked, blocker}, true},
+		{"the tick does not see the blocker", []intake.IssueStatus{unlinked}, false},
+		{"the tick does not see the issue", []intake.IssueStatus{blocker}, false},
+		{"the tick reads the blocker, then the issue without the link", []intake.IssueStatus{blocker, unlinked}, false},
+		{"the tick reads the issue with the link, then the blocker", []intake.IssueStatus{shown("LEGION-208", "LEGION", hiddenBlocker), blocker}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeRig(t)
+			run := declareWaitOnHiddenBlocker(t, rig)
+			applyBlockerFact(t, rig, "the link is gone", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.updated",
+				Status: "in_progress", Title: "root", Rank: "U"})
+			waitStands(t, rig, run)
+
+			for _, tick := range []string{"first tick", "second tick"} {
+				applyBlockerFact(t, rig, tick, intake.ControllerTick{Observed: tc.observed})
+				if tc.ends {
+					oneBlockerWake(t, rig, run)
+				} else {
+					waitStands(t, rig, run)
+				}
+			}
+		})
+	}
+}
+
 func TestADeclaredWaitStandsWhileABlockerIsStillOpen(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)

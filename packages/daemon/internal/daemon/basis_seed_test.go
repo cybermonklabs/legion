@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
@@ -1078,7 +1079,7 @@ func TestABasisOnAnotherProjectIsReadAtTheTick(t *testing.T) {
 
 	engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	tick := &workflowRuntime{pool: rig.pool, records: rig.records, dispatch: rig.client, handlers: []intake.Handler{engine},
-		dispatchProject: "LEGION", bootID: "test-boot", log: quietLogger()}
+		admission: admit.New(rig.records, engine, 1, "LEGION", quietLogger()), dispatchProject: "LEGION", bootID: "test-boot", log: quietLogger()}
 	tick.applyControllerTick(context.Background(), time.Now())
 
 	rows, err := rig.pool.Query(context.Background(), `select issue, kind, payload from outbox where kind = any($1) order by issue, id`,
@@ -1142,7 +1143,7 @@ func TestTheTickQueuesOneSeedForEachStepOfAnotherProjectsBasis(t *testing.T) {
 	}
 	engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	tick := &workflowRuntime{pool: rig.pool, records: rig.records, dispatch: rig.client, handlers: []intake.Handler{engine},
-		dispatchProject: "LEGION", bootID: "test-boot", log: quietLogger()}
+		admission: admit.New(rig.records, engine, 1, "LEGION", quietLogger()), dispatchProject: "LEGION", bootID: "test-boot", log: quietLogger()}
 	seeds := func() map[string]int {
 		t.Helper()
 		rows, err := rig.pool.Query(context.Background(), `select issue, count(*) from outbox where kind = $1 group by issue`, string(record.OutboxKindGateSeed))

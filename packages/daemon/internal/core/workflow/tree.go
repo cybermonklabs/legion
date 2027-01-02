@@ -81,7 +81,7 @@ func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handof
 	}
 	t.State = TaskAwaitingChildren
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	st.s.ChildrenWait = ChildrenWait{Owner: t.ID, Start: step.Phase, Reason: childrenWaitReason(s.Issue, cause, s.OpenChildren),
+	st.s.ChildrenWait = ChildrenWait{Owner: t.ID, Start: step.Phase, Reason: core.ChildrenWaitReason(s.Issue, cause, openChildNames(s.OpenChildren)),
 		Since: st.at, Children: children}
 	st.s.ChildrenWaitedAt = st.at
 	if slices.ContainsFunc(st.s.Runs, func(run Run) bool { return !run.BeforeWait }) {

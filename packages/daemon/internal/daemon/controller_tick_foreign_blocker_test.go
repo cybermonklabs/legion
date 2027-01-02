@@ -147,6 +147,36 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 	})
 }
 
+func TestTheTurnReadsAWaitingIssueBeforeItsBlockerOutsideTheProject(t *testing.T) {
+	t.Parallel()
+	const waiting = "CAPTURE-50"
+	for _, tc := range []struct {
+		name   string
+		client func(*tickDispatch) dispatch.Client
+	}{
+		{"from the project listing", func(d *tickDispatch) dispatch.Client { return d }},
+		{"singly, where the listing fails", func(d *tickDispatch) dispatch.Client { return failingListing{d} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := tickRuntime(t, isolatedOutboxPool(t), tc.client(&tickDispatch{
+				issues: map[string]dispatch.Issue{
+					waiting:        {Key: waiting, Project: "CAPTURE", Status: "in_progress", LastSeq: 2},
+					foreignBlocker: {Key: foreignBlocker, Project: foreignProject, Status: "in_progress", LastSeq: 5},
+				},
+				summaries: []dispatch.IssueSummary{{Key: waiting, Status: "in_progress", LastSeq: 2}},
+			}))
+
+			var read []string
+			for _, status := range w.readWaited(t.Context(), []string{waiting, foreignBlocker}, []string{waiting}) {
+				read = append(read, status.Key)
+			}
+			if want := []string{waiting, foreignBlocker}; !slices.Equal(read, want) {
+				t.Fatalf("the turn read %v, want %v: a blocker read first cannot prove that a person removed the link", read, want)
+			}
+		})
+	}
+}
+
 func seedStartedWaiter(t *testing.T, pool *store.Pool, key, blocker string) {
 	t.Helper()
 	seedTickIssue(t, pool, record.Issue{
