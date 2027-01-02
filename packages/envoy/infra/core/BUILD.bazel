@@ -14,6 +14,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude layout_listener_own_keys_live_test.go
 # gazelle:exclude layout_listener_reply_address_live_test.go
 # gazelle:exclude layout_native_live_test.go
+# gazelle:exclude layout_program_live_test.go
 # gazelle:exclude layout_read_service_live_test.go
 # gazelle:exclude layout_reader_census_live_test.go
 # gazelle:exclude layout_reader_live_test.go
@@ -320,9 +321,11 @@ _LAYOUTLIVE_PARTS = {
     ],
     "layoutlive_imports_test": ["TestEachImportCarriesOnlyItsDeclaredOperation"],
     "layoutlive_native_test": [
+        "TestAProgramAloneHearsItsMailAndAnswersAtNative",
         "TestAReportNamesWhoMadeTheChange",
         "TestASessionHearsOnlyItsMailAtNative",
         "TestEachProgramReachesItsStoresAtNative",
+        "TestTheReadServiceAnswersTheMoveToolAtNative",
     ],
     "layoutlive_operations_test": ["TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS"],
     "layoutlive_push_test": [
@@ -356,6 +359,7 @@ go_test(
         "layout_listener_own_keys_live_test.go",
         "layout_listener_reply_address_live_test.go",
         "layout_native_live_test.go",
+        "layout_program_live_test.go",
         "layout_read_service_live_test.go",
         "layout_reader_census_live_test.go",
         "layout_reader_live_test.go",
