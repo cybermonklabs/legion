@@ -308,6 +308,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.GitCAFile = v }),
 		},
 		{
+			Name: "codegraph", Default: "no shared bases for issue pods", RequiredBy: "no",
+			Description: "`bases_buckets` names the regional bucket pair the workspace setup reads and the issue roles use for shared CodeGraph indexes.",
+			Read:        reads(readCodegraphBuckets, func(f *fileConfig, v *string) { f.CodegraphBasesBuckets = v }),
+		},
+		{
 			Name: "runtime", Default: "`tmux`, with no block", RequiredBy: "no",
 			Description: "Where the agents run: the scalar `tmux`, the daemon and every pane on one host, or a one-key mapping, `{kubernetes: {…}}` or `{tmux: {…}}`, whose block the loader reads; a bare `kubernetes` scalar is refused, since the block is the only source of what a pod needs.",
 			Read: func(value *yaml.Node, key string, file *fileConfig) error {
@@ -463,6 +468,16 @@ var topLevelKeys = func() []keyDescriptor {
 	}
 	return table
 }()
+
+func readCodegraphBuckets(value *yaml.Node, key string) (*string, error) {
+	if value.Tag == "!!null" || (value.Kind == yaml.MappingNode && len(value.Content) == 0) {
+		return nil, nil
+	}
+	if value.Kind != yaml.MappingNode || len(value.Content) != 2 || value.Content[0].Value != "bases_buckets" {
+		return nil, fmt.Errorf("%s accepts the single key bases_buckets", key)
+	}
+	return readString(value.Content[1], key+".bases_buckets")
+}
 
 var topLevelByName = func() map[string]*keyDescriptor {
 	byName := make(map[string]*keyDescriptor, len(topLevelKeys))

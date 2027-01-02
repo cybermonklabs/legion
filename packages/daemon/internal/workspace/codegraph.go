@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -65,7 +67,219 @@ func WarmCodegraphIndex(ctx context.Context, start procgroup.Starter, dir string
 	warmCodegraphIndexOn(ctx, clock.Real(), start, true, dir, launched, "")
 }
 
+func WarmCodegraphIndexForRole(ctx context.Context, start procgroup.Starter, dir string, launched time.Time) {
+	warmCodegraphIndexForRole(ctx, start, dir, launched, false)
+}
+
+// WarmCodegraphIndexForMicroVMRole starts the owner in the role's native checkout view.
+func WarmCodegraphIndexForMicroVMRole(ctx context.Context, start procgroup.Starter, dir string, launched time.Time) {
+	warmCodegraphIndexForRole(ctx, start, dir, launched, true)
+}
+
+func warmCodegraphIndexForRole(ctx context.Context, start procgroup.Starter, dir string, launched time.Time, native bool) {
+	baseTool, store, err := codegraphBases()
+	if err != nil {
+		WarmCodegraphIndex(ctx, start, dir, launched)
+		return
+	}
+	var supervised sync.WaitGroup
+	supervised.Go(func() {
+		collectCodegraphBasesOn(ctx, clock.Real(), start, baseTool, store, dir)
+	})
+	supervised.Go(func() {
+		runCodegraphRetirementOwner(ctx, start, baseTool, store, dir, native)
+	})
+	warmCodegraphIndexWithRetirementOwner(ctx, clock.Real(), start, true, dir, launched, "", true)
+	supervised.Wait()
+}
+
+func runCodegraphRetirementOwner(ctx context.Context, start procgroup.Starter, tool, store, dir string, native bool) {
+	view := filepath.Base(codegraphCollectionLock(store, dir))
+	args := []string{"retirement-owner", "--store", store, "--view", view}
+	var root *os.File
+	if native {
+		var err error
+		root, err = openCodegraphRetirementCheckout(dir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[legion] CodeGraph cannot qualify native retirement in %s: %v\n", dir, err)
+		} else {
+			defer root.Close()
+			args = append(args, "--native-checkout", dir, "--native-root-fd", "3")
+		}
+	}
+	for ctx.Err() == nil {
+		cmd := exec.CommandContext(ctx, tool, args...)
+		if root != nil {
+			cmd.ExtraFiles = []*os.File{root}
+		}
+		cmd.Dir = dir
+		cmd.Env = codegraphEnvironment(true)
+		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+		procgroup.Configure(cmd)
+		if err := procgroup.Run(cmd, start); err != nil && ctx.Err() == nil {
+			fmt.Fprintf(os.Stderr, "[legion] CodeGraph retirement owner in %s: %v\n", dir, err)
+		}
+		if clock.Real().Sleep(ctx, time.Second) != nil {
+			return
+		}
+	}
+}
+
+func openCodegraphRetirementCheckout(dir string) (*os.File, error) {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return nil, fmt.Errorf("checkout path %q is not a clean absolute path", dir)
+	}
+	fd, err := unix.Openat2(unix.AT_FDCWD, dir, &unix.OpenHow{
+		Flags:   unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC,
+		Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var filesystem unix.Statfs_t
+	if err := unix.Fstatfs(fd, &filesystem); err != nil {
+		unix.Close(fd)
+		return nil, err
+	}
+	if filesystem.Type != unix.EXT4_SUPER_MAGIC {
+		unix.Close(fd)
+		return nil, fmt.Errorf("checkout filesystem %#x is not qualified for native retirement", filesystem.Type)
+	}
+	return os.NewFile(uintptr(fd), dir), nil
+}
+
+const codegraphCollectionInterval = 30 * time.Minute
+
+const (
+	CodegraphSharedConfigVariable = "CODEGRAPH_SHARED_CONFIG"
+	CodegraphBasesBucketsVariable = "CODEGRAPH_BASES_BUCKETS"
+	NativeCodegraphRetirementFlag = "native-codegraph-retirement"
+)
+
+func collectCodegraphBasesOn(ctx context.Context, c clock.Clock, start procgroup.Starter, baseTool, store, checkout string) {
+	lockPath := codegraphCollectionLock(store, checkout)
+	for ctx.Err() == nil {
+		next, err := collectCodegraphBasesOnce(ctx, c, start, baseTool, store, lockPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[legion] CodeGraph collection at %s: %v\n", store, err)
+		}
+		if !next.After(c.Now()) {
+			continue
+		}
+		timer := c.NewTimerAt(next)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C():
+		}
+	}
+}
+
+func codegraphCollectionLock(store, checkout string) string {
+	// Roles can see different paths on the same store. The role and checkout
+	// stay stable when the launcher replaces the role's mount namespace.
+	key := sha256.Sum256(fmt.Appendf(nil, "%s\x00%s\x00%s", os.Getenv("LEGION_ISSUE"), os.Getenv("LEGION_ROLE"), checkout))
+	return filepath.Join(store, fmt.Sprintf("legion-collection-%x.lock", key))
+}
+
+func collectCodegraphBasesOnce(ctx context.Context, c clock.Clock, start procgroup.Starter, baseTool, store, lockPath string) (time.Time, error) {
+	retry := c.Now().Add(time.Minute)
+	lock, err := rolefile.OpenRegular(unix.AT_FDCWD, lockPath, lockPath, unix.O_RDWR|unix.O_CREAT, 0600)
+	if err != nil {
+		return retry, err
+	}
+	defer lock.Close()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return retry, nil
+		}
+		return retry, err
+	}
+	started := c.Now()
+	var stamp [8]byte
+	_, err = lock.ReadAt(stamp[:], 0)
+	switch {
+	case err == nil:
+		last := time.Unix(0, int64(binary.LittleEndian.Uint64(stamp[:])))
+		if age := started.Sub(last); age >= 0 && age < codegraphCollectionInterval {
+			return last.Add(codegraphCollectionInterval), nil
+		}
+	case !errors.Is(err, io.EOF):
+		return retry, err
+	}
+	mark, stopMarks := c.WithTimeout(ctx, 12*time.Second)
+	runCodegraphBases(mark, c, start, true, baseTool, store, "marks", "--store", store)
+	stopMarks()
+	pass, cancel := c.WithDeadline(ctx, started.Add(codegraphCollectionInterval))
+	ok := pass.Err() == nil && runCodegraphBases(pass, c, start, true, baseTool, store, "gc", "--store", store, "--bases-only")
+	cancel()
+	if ok {
+		binary.LittleEndian.PutUint64(stamp[:], uint64(started.UnixNano()))
+		if _, err := lock.WriteAt(stamp[:], 0); err != nil {
+			return retry, err
+		}
+		if err := lock.Sync(); err != nil {
+			return retry, err
+		}
+	}
+	// Use start-to-start cadence so a slow pass does not add a second interval.
+	return started.Add(codegraphCollectionInterval), nil
+}
+
+func codegraphBases() (tool, store string, err error) {
+	config := os.Getenv(CodegraphSharedConfigVariable)
+	var missing []string
+	if config == "" {
+		missing = append(missing, CodegraphSharedConfigVariable)
+	}
+	if os.Getenv(CodegraphBasesBucketsVariable) == "" {
+		missing = append(missing, CodegraphBasesBucketsVariable)
+	}
+	if len(missing) > 0 {
+		return "", "", fmt.Errorf("missing %s", strings.Join(missing, " and "))
+	}
+	if !filepath.IsAbs(config) || filepath.Base(config) != "shared.json" {
+		return "", "", fmt.Errorf("CODEGRAPH_SHARED_CONFIG must name an absolute shared.json path, got %q", config)
+	}
+	tool, err = exec.LookPath("codegraph-bases")
+	return tool, filepath.Dir(config), err
+}
+
+func runCodegraphBases(ctx context.Context, c clock.Clock, start procgroup.Starter, podGuard bool, tool, dir string, args ...string) bool {
+	result, err := runCodegraph(ctx, c, start, podGuard, tool, dir, args...)
+	if result.stderr != "" {
+		fmt.Fprint(os.Stderr, result.stderr)
+	}
+	if err := errors.Join(err, ctx.Err()); err != nil {
+		fmt.Fprintf(os.Stderr, "[legion] codegraph-bases %s in %s did not complete: %v\n", args[0], dir, err)
+	} else if result.exitCode != 0 || result.timedOut || result.cappedAt != 0 || result.signal != "" {
+		fmt.Fprintf(os.Stderr, "[legion] codegraph-bases %s in %s failed (exit %d, signal %s)\n",
+			args[0], dir, result.exitCode, result.signal)
+	} else {
+		return true
+	}
+	return false
+}
+
 func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.Starter, podGuard bool, dir string, launched time.Time, repairer string) {
+	warmCodegraphIndexWithRetirementOwner(ctx, c, start, podGuard, dir, launched, repairer, false)
+}
+
+func warmCodegraphIndexWithRetirementOwner(ctx context.Context, c clock.Clock, start procgroup.Starter, podGuard bool, dir string, launched time.Time, repairer string, supervised bool) {
+	baseTool, store, retireErr := codegraphBases()
+	if retireErr != nil {
+		fmt.Fprintf(os.Stderr, "[legion] CodeGraph retirement is unavailable for %s: %v\n", dir, retireErr)
+	}
+	retire := func() {
+		if retireErr == nil && ctx.Err() == nil {
+			args := []string{"retire-index", "--checkout", dir, "--store", store}
+			if supervised {
+				args = append(args, "--enqueue-only")
+			}
+			runCodegraphBases(ctx, c, start, podGuard, baseTool, dir, args...)
+		}
+	}
 	codegraphPath, err := exec.LookPath("codegraph")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up skipped for %s: %s\n", dir, err)
@@ -88,6 +302,15 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 		return
 	}
 	defer release()
+	var generation string
+	if retireErr == nil {
+		var mayBuild bool
+		generation, mayBuild = prepareCodegraphBase(ctx, c, start, podGuard, baseTool, store, dir, supervised)
+		if !mayBuild {
+			retire()
+			return
+		}
+	}
 	status, err := runCodegraph(ctx, c, start, podGuard, codegraphPath, dir, "status", "--json")
 	if ctx.Err() != nil {
 		fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s ended with its process before `codegraph status` finished\n", dir)
@@ -129,7 +352,7 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 		}
 	}
 	step := nextCodegraphStep(dirExists, lockLive, holding, status.exitCode, status.stdout)
-	if step == codegraphStepNone {
+	if step == codegraphStepNone && (generation == "" || holding || lockLive) {
 		switch {
 		case current && recorded:
 			removeRecord()
@@ -138,15 +361,27 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 		case lockLive:
 			fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s skipped: a build in progress holds the index lock\n", dir)
 		}
+		if current {
+			retire()
+		}
 		return
 	}
-	subcommand := "init"
-	if step == codegraphStepIndex {
+	build := []string{"init"}
+	if generation != "" {
+		build = []string{"init", "--base", generation}
+	} else if step == codegraphStepIndex {
 		if !firstRepair(dir, repairer) {
 			return
 		}
-		subcommand = "index"
+		build[0] = "index"
 	}
+	var shared struct {
+		Mode string `json:"mode"`
+	}
+	if generation == "" && json.Unmarshal([]byte(status.stdout), &shared) == nil && shared.Mode == "shared" {
+		return
+	}
+	subcommand := build[0]
 	buildStarted := time.Now()
 	running := warmBuild{Subcommand: subcommand, Started: buildStarted, Outcome: warmOutcomeRunning, CodeGraph: version, Cap: codegraphMemoryCap, Exits: priorExits}
 	if podGuard {
@@ -155,7 +390,7 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 			return
 		}
 	}
-	result, err := runCodegraph(ctx, c, start, podGuard, codegraphPath, dir, subcommand)
+	result, err := runCodegraph(ctx, c, start, podGuard, codegraphPath, dir, build...)
 	built := time.Since(buildStarted)
 	if podGuard && err == nil && ctx.Err() == nil && result.cappedAt == 0 && !result.timedOut && (result.signal != "" || result.exitCode != 0) {
 		_ = c.Sleep(ctx, codegraphStopSettle)
@@ -210,6 +445,45 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 	}
 	removeRecord()
 	fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s built the index: codegraph %s took %s, done %s after launch\n", dir, subcommand, built.Round(time.Millisecond), time.Since(launched).Round(time.Millisecond))
+	if generation != "" && !supervised {
+		runCodegraphBases(ctx, c, start, podGuard, baseTool, dir, "gc", "--store", store)
+	}
+	retire()
+}
+
+func prepareCodegraphBase(ctx context.Context, c clock.Clock, start procgroup.Starter, podGuard bool, tool, store, checkout string, supervised bool) (string, bool) {
+	args := []string{"prepare", "--checkout", checkout, "--store", store}
+	if supervised {
+		args = append(args, "--skip-gc")
+	}
+	prepared, err := runCodegraph(ctx, c, start, podGuard, tool, checkout, args...)
+	if err := errors.Join(err, ctx.Err()); err != nil {
+		fmt.Fprintf(os.Stderr, "[legion] CodeGraph prepare for %s did not complete: %v\n", checkout, err)
+		return "", false
+	}
+	if prepared.stderr != "" {
+		fmt.Fprint(os.Stderr, prepared.stderr)
+	}
+	if prepared.exitCode != 0 || prepared.timedOut || prepared.cappedAt != 0 || prepared.signal != "" {
+		line := strings.TrimSpace(prepared.stderr)
+		if i := strings.LastIndexByte(line, '\n'); i >= 0 {
+			line = line[i+1:]
+		}
+		if prepared.exitCode == 1 && prepared.signal == "" && !prepared.timedOut && prepared.cappedAt == 0 &&
+			(line == "unlisted" || strings.HasPrefix(line, "unlisted: ")) {
+			return "", true
+		}
+		fmt.Fprintf(os.Stderr, "[legion] CodeGraph prepare for %s failed (exit %d, signal %s)\n", checkout, prepared.exitCode, prepared.signal)
+		return "", false
+	}
+	var selection struct {
+		Generation string `json:"generation"`
+	}
+	if err := json.Unmarshal([]byte(prepared.stdout), &selection); err != nil || selection.Generation == "" {
+		fmt.Fprintf(os.Stderr, "[legion] CodeGraph prepare for %s returned no readable generation\n", checkout)
+		return "", false
+	}
+	return selection.Generation, true
 }
 
 func firstRepair(dir, repairer string) bool {
@@ -469,8 +743,11 @@ type codegraphResult struct {
 }
 
 func codegraphEnvironment(podGuard bool) []string {
-	env := []string{"DO_NOT_TRACK=1", "CODEGRAPH_NO_WAL_DEFER=1"}
-	if podGuard {
+	env := []string{"DO_NOT_TRACK=1"}
+	if _, ok := os.LookupEnv("CODEGRAPH_NO_WAL_DEFER"); !ok {
+		env = append(env, "CODEGRAPH_NO_WAL_DEFER=1")
+	}
+	if _, ok := os.LookupEnv("CODEGRAPH_PARSE_WORKERS"); podGuard && !ok {
 		env = append(env, "CODEGRAPH_PARSE_WORKERS="+codegraphParseWorkers)
 	}
 	if path, ok := os.LookupEnv("PATH"); ok {
@@ -481,6 +758,12 @@ func codegraphEnvironment(podGuard bool) []string {
 	}
 	if tmpdir, ok := os.LookupEnv("TMPDIR"); ok {
 		env = append(env, "TMPDIR="+tmpdir)
+	}
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, "CODEGRAPH_") {
+			env = append(env, entry)
+		}
 	}
 	return env
 }
