@@ -2368,6 +2368,26 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/steps", { key });
   }
 
+  async getIssueTimeline(key: string) {
+    const { timeline } = await this.read(
+      "/api/v2/issues/{key}",
+      { key },
+      { exclude: ["artifacts"], include: ["timeline"] }
+    );
+    if (timeline === undefined) throw notOfferedYetError();
+    return timeline;
+  }
+
+  async getIssueMilestones(key: string) {
+    const { milestones } = await this.read(
+      "/api/v2/issues/{key}",
+      { key },
+      { exclude: ["artifacts"], include: ["milestones"] }
+    );
+    if (milestones === undefined) throw notOfferedYetError();
+    return milestones;
+  }
+
   getHandoff(id: string) {
     return this.read("/api/v1/handoffs/{id}", { id });
   }
