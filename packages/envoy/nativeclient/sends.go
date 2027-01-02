@@ -88,7 +88,8 @@ func (m *OwnSend) Result() SendResult {
 // after that can store a second copy.
 //
 // The error is ErrNotOwnSends, or a *native.SessionSendRefused for a message that the form does not take, that finds
-// no room ("full") or that comes while the session ends ("closing"). The session keeps nothing of it then.
+// no room ("full") or that comes while the session ends ("closing"). Another error says that the session's own rights
+// cannot be read or the message cannot be written. The session keeps nothing of it in any of these cases.
 func (s *Session) SendToAgent(sender native.SessionSender, to native.AgentSendTarget, said native.SessionSendText, names native.SessionSendNames) (*OwnSend, error) {
 	return s.stores(sender, said, names, false, func(sender native.SessionSender, said native.SessionSendText, names native.SessionSendNames, lost []string) (native.SessionSend, error) {
 		to := to
@@ -119,7 +120,8 @@ func (s *Session) SendToRole(sender native.SessionSender, to native.RoleSendTarg
 
 // CloseSends takes no more messages of the session's own, and goes on with those that it keeps until each has ended,
 // for 11 minutes at most, or until ctx ends. It gives up what is left then, and returns every message that the
-// session has given up. Each of them is Ended too.
+// session has given up. Each of them is Ended too. A message that is refused for good meanwhile is not among them: only
+// its own Ended and Result tell that.
 //
 // A host calls it before Stop, End, HandOver or Close: those give no time to a message, and Close gives up each one
 // that is left. All else of the session goes on meanwhile.

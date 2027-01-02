@@ -157,17 +157,20 @@ func (k *sendKeeper) try(m *OwnSend, now time.Time) {
 		k.again(m, waits(native.SessionSendWaitUnavailable), now)
 		return
 	}
-	if err := m.suits(k.link.rights); err != nil {
-		reason := native.SessionSendRefusalMessage
-		if no, is := errors.AsType[*native.SessionSendRefused](err); is {
-			reason = no.Reason
-		}
-		k.end(m, refused(reason))
+	m.tries++
+	err := m.suits(k.link.rights)
+	if no, is := errors.AsType[*native.SessionSendRefused](err); is {
+		k.end(m, refused(no.Reason))
 		return
 	}
-	m.tries++
-	pending, err := k.link.stores(m.send)
+	var pending Pending
+	if err == nil {
+		pending, err = k.link.stores(m.send)
+	}
 	if err != nil {
+		if !errors.Is(err, errOver) {
+			k.link.warnOnce("a message of the session's own cannot be sent", err)
+		}
 		k.again(m, waits(native.SessionSendWaitUnavailable), now)
 		return
 	}
@@ -272,7 +275,7 @@ func (m *OwnSend) suits(rights Rights) error {
 			return err
 		}
 		sender.Rights = scope
-	case !m.isToRole && !m.isBare && len(lost) > 0:
+	case !m.isToRole && len(lost) > 0 && !(m.isBare && m.isInDoubt):
 		sender = native.SessionSender{Session: sender.Session, Subagent: sender.Subagent, Rights: sender.Rights}
 		m.isBare = true
 		if m.isInDoubt {

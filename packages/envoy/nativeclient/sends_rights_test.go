@@ -124,6 +124,70 @@ func TestOwnSend_AMessageOfALostProjectGoesOutUnderNone(t *testing.T) {
 	}
 }
 
+// A message that the log has not taken follows each loss: it stays with its project while the session has it, and goes
+// out under none once that is lost too.
+func TestOwnSend_ASecondLostProjectCountsAsTheFirst(t *testing.T) {
+	plays(t, func(t *testing.T) {
+		r, box := newSendRig(t, "ACME", "OPS")
+		box.answer(func(*post, int) *postReply {
+			return &postReply{body: []byte(`{"error":{"code":400,"err_code":10077,"description":"maximum messages exceeded"}}`)}
+		})
+		r.start(t)
+		after(time.Second)
+		m, err := r.SendToAgent(sender, native.AgentSendTarget{Session: otherSession, Project: "OPS"}, secretText, named(1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		after(time.Second)
+		wantAt := func(project string) {
+			t.Helper()
+			all := box.posts()
+			p := all[len(all)-1]
+			if p.Subject != "notifications.agent."+project+"."+otherSession {
+				t.Errorf("the message goes to %s, want it under %s", p.Subject, project)
+			}
+			wantIDAlone(t, p)
+		}
+		r.SetRights(sendRights(t, "OPS"))
+		after(time.Minute)
+		wantAt("OPS")
+		r.SetRights(sendRights(t, "THIRD"))
+		box.answer(storesAll)
+		after(time.Minute)
+		wantSend(t, m, native.SessionSendStored, "", true, false)
+		wantAt("_")
+	})
+}
+
+// Rights that cannot be read say nothing against the message. It stays kept until the session has others.
+func TestOwnSend_RightsThatCannotBeReadKeepTheMessage(t *testing.T) {
+	plays(t, func(t *testing.T) {
+		r, box := newSendRig(t, "ACME")
+		r.start(t)
+		after(time.Second)
+		m, err := r.SendToRole(sender, toReviewer, secretText, named(1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		after(time.Second)
+		unreadable := sendRights(t, "OPS")
+		unreadable.Authority = "{"
+		r.SetRights(unreadable)
+		after(time.Minute)
+		wantSend(t, m, native.SessionSendAgain, native.SessionSendWaitUnavailable, false, true)
+		wantPosts(t, box, 1)
+		wantWarning(t, r, "the session's rights")
+		r.SetRights(sendRights(t, "OPS"))
+		box.answer(func(*post, int) *postReply {
+			return &postReply{body: must(native.EncodeRoleSendAnswer(native.RoleSendAnswer{
+				PublicationID: "publish." + sendID(1), Outcome: native.RoleSendOutcomeStored, EventID: "e1",
+			}))}
+		})
+		after(time.Minute)
+		wantSend(t, m, native.SessionSendStored, "", true, false)
+	})
+}
+
 // A message that the log may hold keeps its address and its name there when its project is lost, so the log never
 // stores it twice, and shows the session's id alone.
 func TestOwnSend_AMessageInDoubtKeepsItsNameWhenItsProjectIsLost(t *testing.T) {

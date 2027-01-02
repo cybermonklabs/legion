@@ -73,7 +73,9 @@
 //   - It sets Rights.OwnSends from the answer to each token's request, and sends a message that gets ErrNotOwnSends
 //     through the listener. It sends nothing there that the session has kept: both could be stored.
 //   - Where its program ends, it calls CloseSends before Stop, End or HandOver, and tells the agent of each message
-//     that this returns. SendResult.MayBeStored says whether the agent can send it again without a second copy.
+//     that this returns. Until then it also watches each message's own Ended, since one that is refused for good
+//     during the close is not returned. SendResult.MayBeStored says whether the agent can send it again without a
+//     second copy.
 //   - It names the native path for an agent only in a build whose library carries all of session mail, and role mail
 //     too where the agent holds a role. This package carries both.
 //

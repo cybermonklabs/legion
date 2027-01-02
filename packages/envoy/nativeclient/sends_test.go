@@ -37,6 +37,7 @@ type outbox struct {
 	mu      sync.Mutex
 	all     []*post
 	answers func(p *post, n int) *postReply
+	fails   error
 }
 
 func (b *outbox) posts() []*post {
@@ -49,6 +50,12 @@ func (b *outbox) answer(answers func(p *post, n int) *postReply) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.answers = answers
+}
+
+func (b *outbox) refuses(err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.fails = err
 }
 
 type outboxConnection struct {
@@ -83,6 +90,10 @@ func (c outboxConnection) Send(subject string, header nats.Header, body []byte, 
 	}
 	p := &post{At: time.Now(), Subject: subject, Body: string(body), Header: header, Address: id, answer: make(chan postReply, 2)}
 	c.box.mu.Lock()
+	if err := c.box.fails; err != nil {
+		c.box.mu.Unlock()
+		return nil, err
+	}
 	c.box.all = append(c.box.all, p)
 	n, answers := len(c.box.all), c.box.answers
 	c.box.mu.Unlock()
@@ -200,6 +211,19 @@ func sendLines(t testing.TB, r *rig) []string {
 		return strings.Compare(a[strings.LastIndex(a, " "):], b[strings.LastIndex(b, " "):])
 	})
 	return got
+}
+
+func wantWarning(t testing.TB, r *rig, why string) {
+	t.Helper()
+	said := 0
+	for text := range strings.Lines(r.logs.String()) {
+		if strings.Contains(text, `"level":"WARN"`) && strings.Contains(text, why) {
+			said++
+		}
+	}
+	if said != 1 {
+		t.Errorf("the log warns of %q %d times, want once", why, said)
+	}
 }
 
 func wantSendLines(t testing.TB, r *rig, want ...string) {
@@ -479,6 +503,26 @@ func TestOwnSend_AMessageTooLargeForTheConnectionIsRefused(t *testing.T) {
 
 // The role service names the least wait before the next try, which holds over a new connection too. A failure of the
 // service is tried again, and its refusal is not.
+// A connection that does not send a message, as one of a host without roles does, leaves it kept. The log says why, and
+// says it once.
+func TestOwnSend_TheLogSaysWhyAMessageDoesNotGoOut(t *testing.T) {
+	plays(t, func(t *testing.T) {
+		r, box := newSendRig(t, "ACME")
+		box.refuses(errors.New("this host takes no roles"))
+		r.start(t)
+		after(time.Second)
+		m, err := r.SendToRole(sender, toReviewer, secretText, named(1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		after(time.Minute)
+		wantSend(t, m, native.SessionSendAgain, native.SessionSendWaitUnavailable, false, false)
+		wantPosts(t, box, 0)
+		wantWarning(t, r, "this host takes no roles")
+		wantSendLines(t, r, keptLine(1))
+	})
+}
+
 func TestOwnSend_ARoleServiceThatFailsIsAskedAgainAndOneThatRefusesIsNot(t *testing.T) {
 	plays(t, func(t *testing.T) {
 		r, box := newSendRig(t, "ACME")
