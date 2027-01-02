@@ -231,29 +231,51 @@ func TestMilestoneWritesRollBackTogether(t *testing.T) {
 	}
 }
 
-func TestMilestoneEstimateTuplesRefuseInvalidTimestamps(t *testing.T) {
+func TestAMilestoneFactOfAWrongShapeIsRefused(t *testing.T) {
 	pool := storetest.Open(t).Pool
-	for _, field := range []string{"expected_at", "expected_first_at"} {
-		t.Run(field, func(t *testing.T) {
-			insert := func(value string) error {
-				_, err := pool.Exec(t.Context(), `insert into graph_tuples
-					(from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-					values ('milestone', 'LEG-1/first', $1, 'value', $2, $3, '{}', 0)`, field, value, t0)
-				return err
-			}
-			for _, value := range []string{`"not a time"`, `"2030-02-31T17:00:00Z"`} {
-				var refused *pgconn.PgError
-				if err := insert(value); !errors.As(err, &refused) || refused.Code != "23514" ||
-					refused.ConstraintName != "workflow_milestone_member_fact_shape" {
-					t.Errorf("insert %s returned %v, want the milestone tuple check to refuse it", value, err)
+	times := struct{ wrong, right []string }{
+		wrong: []string{`"not a time"`, `"2030-02-31T17:00:00Z"`},
+		right: []string{`"2030-02-28T17:00:00.123456789Z"`, `"0000-02-29T00:00:00Z"`, `null`},
+	}
+	for _, relation := range []string{"graph_tuples", "workflow_tuples"} {
+		for _, rule := range []struct {
+			field, constraint string
+			wrong, right      []string
+		}{
+			{"expected_at", "workflow_milestone_member_fact_shape", times.wrong, times.right},
+			{"expected_first_at", "workflow_milestone_member_fact_shape", times.wrong, times.right},
+			{
+				"status", "workflow_milestone_status_fact_shape",
+				[]string{
+					`"blocked"`, `{"status": "done", "note": null}`, `{"status": "blocked", "note": null}`,
+					`{"status": "blocked", "note": " "}`, `{"status": "blocked", "note": "` + strings.Repeat("n", 201) + `"}`,
+					`{"status": "under_way", "note": "a reason"}`, `{"status": "not_started"}`, `{"status": "under_way", "note": null, "by": "ada"}`,
+				},
+				[]string{
+					`{"status": "blocked", "note": "` + strings.Repeat("n", 200) + `"}`, `{"status": "under_way", "note": null}`,
+					`{"status": "not_started", "note": null}`, `null`,
+				},
+			},
+		} {
+			t.Run(relation+" "+rule.field, func(t *testing.T) {
+				insert := func(value string) error {
+					_, err := pool.Exec(t.Context(), `insert into `+relation+` (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+						values ('milestone', 'LEG-1/first', $1, 'value', $2, $3, '{}', 0, true)`, rule.field, value, t0)
+					return err
 				}
-			}
-			for _, value := range []string{`"2030-02-28T17:00:00.123456789Z"`, `"0000-02-29T00:00:00Z"`, `null`} {
-				if err := insert(value); err != nil {
-					t.Errorf("insert %s returned %v, want a valid milestone tuple", value, err)
+				for _, value := range rule.wrong {
+					var refused *pgconn.PgError
+					if err := insert(value); !errors.As(err, &refused) || refused.Code != "23514" || refused.ConstraintName != rule.constraint {
+						t.Errorf("insert %s returned %v, want %s to refuse it", value, err, rule.constraint)
+					}
 				}
-			}
-		})
+				for _, value := range rule.right {
+					if err := insert(value); err != nil {
+						t.Errorf("insert %s returned %v, want it taken", value, err)
+					}
+				}
+			})
+		}
 	}
 }
 
