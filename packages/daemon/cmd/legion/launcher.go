@@ -191,7 +191,7 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, terms chan os.Signal, r
 		}
 		return 0
 	})
-	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr), newPackRefsCommand(stdout, stderr), newWatchmanCommand(stdout, stderr))
+	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newHomeCommandCommand(stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr), newPackRefsCommand(stdout, stderr), newWatchmanCommand(stdout, stderr))
 	return cmd
 }
 
@@ -285,6 +285,22 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 		return 0
 	})
 	return cmd
+}
+
+func newHomeCommandCommand(stderr io.Writer) *cobra.Command {
+	return &cobra.Command{
+		Use:    launcher.HomeCommandSubcommand,
+		Short:  "the parent of one command in the home of a role's program (role-init runs it, never a person)",
+		Hidden: true,
+		Args:   clicmd.NoArguments,
+		RunE: clicmd.Runs(func(context.Context, []string) int {
+			if err := launcher.HomeCommand(); err != nil {
+				fmt.Fprintln(redact.Writer(stderr), "legion launcher "+launcher.HomeCommandSubcommand+":", err)
+				return 1
+			}
+			return 0
+		}),
+	}
 }
 
 const volumeTrimDeleteUsage = "usage: legion launcher volume-trim-delete --roles-dir <dir> --home-layers <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--microvm] (the cache trimmer's own deleter, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"

@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -26,6 +27,7 @@ type roleCommand struct {
 	Stdout     io.Writer
 	Stderr     io.Writer
 	Leave      <-chan struct{}
+	InHome     bool
 }
 
 const roleCommandDrain = 2 * time.Second
@@ -33,7 +35,8 @@ const roleCommandDrain = 2 * time.Second
 var (
 	errNoRoleCommand     = errors.New("launcher: a command of the role is named by no argv")
 	errNoRoleProgram     = errors.New("launcher: no generation of the role runs, so nothing runs beside one")
-	errCommandLeft       = errors.New("launcher: the role's command still ran after the launcher ended it")
+	errCommandLeft       = fmt.Errorf("launcher: the role's command still ran after the launcher ended it: %w", agentrun.ErrEndUnknown)
+	errCommandLost       = fmt.Errorf("launcher: the parent of a command ended without saying how the command itself ended: %w", agentrun.ErrEndUnknown)
 	errCommandUnreported = errors.New("launcher: the role-init of a command ended without saying how the command itself ended")
 	errCommandsEnded     = errors.New("launcher: the commands of this generation of the role have ended, so no command of it starts")
 )
@@ -120,6 +123,13 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 	}
 	defer m.clearCommandHomes()
 	defer m.releaseRoleCommand(hold)
+	if command.InHome && m.namespaced {
+		if active == nil {
+			return errNoRoleProgram
+		}
+		command.Generation = generation
+		return m.runInHome(ctx, command, active)
+	}
 	home, err := m.commandHome()
 	if err != nil {
 		return err
@@ -305,7 +315,7 @@ func (m *manager) awaitRoleCommand(ctx context.Context, command roleCommand, wai
 	go func() { done <- wait() }()
 	select {
 	case err := <-done:
-		if err != nil && ctx.Err() != nil && !errors.Is(err, errCommandLeft) {
+		if err != nil && ctx.Err() != nil && !errors.Is(err, agentrun.ErrEndUnknown) {
 			return ctx.Err()
 		}
 		return err
@@ -314,7 +324,7 @@ func (m *manager) awaitRoleCommand(ctx context.Context, command roleCommand, wai
 	end()
 	select {
 	case err := <-done:
-		if errors.Is(err, errCommandLeft) {
+		if errors.Is(err, agentrun.ErrEndUnknown) {
 			return err
 		}
 		return ctx.Err()
