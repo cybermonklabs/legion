@@ -57,7 +57,10 @@ go_library(
         "v2_projects.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/asks",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",

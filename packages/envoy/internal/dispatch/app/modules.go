@@ -55,8 +55,9 @@ func (module Module) build(deps core.Deps) (built Built, faults []string) {
 
 // Built is what a module built for one server. Rows are the routes of a module whose routes package
 // api declares, and Operations a module's own, each bound to its handler. Background
-// puts the module's loops in the background of the server it was built for, and is nil where it has
-// none.
+// gets the background of the server that the module was built for, before it serves: a module puts its
+// loops there, and takes from it the server that its operations run on. It is nil where a module needs
+// neither.
 type Built struct {
 	Rows       []core.Route
 	Operations []routing.Binding
@@ -66,6 +67,9 @@ type Built struct {
 var modules = []Module{
 	{Name: core.ModuleAPI, Build: rowsOf(api.Bindings)},
 	{Name: core.ModuleV1Legacy, Build: rowsOf(api.V1LegacyBindings)},
+	{Name: "priorities", Build: priorities, Served: []string{
+		"GET /priorities", "POST /priorities", "PATCH /priorities/{id}", "DELETE /priorities/{id}",
+	}},
 	{Name: "sessionmoves", Build: sessionMoves},
 }
 

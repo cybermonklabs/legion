@@ -8,7 +8,10 @@ go_library(
         "token.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/continuation",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/contracts",
         "@com_github_google_uuid//:uuid",
