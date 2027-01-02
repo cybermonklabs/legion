@@ -6,7 +6,15 @@ import {
   useMutation,
 } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
-import { type ReactNode, Suspense, startTransition, useLayoutEffect, useState } from "react";
+import {
+  type ReactNode,
+  type Ref,
+  Suspense,
+  startTransition,
+  useImperativeHandle,
+  useLayoutEffect,
+  useState,
+} from "react";
 
 import { holdNotifications } from "../../__tests__/commits";
 import { settle } from "../../__tests__/fake-clock";
@@ -21,19 +29,17 @@ interface Log {
   readonly ran: string[];
 }
 
-interface PageSwitch {
-  show: (version: string) => void;
-}
+type PageSwitch = (version: string) => void;
 
 function Page({
   at,
   children,
 }: {
-  readonly at: PageSwitch;
+  readonly at: Ref<PageSwitch>;
   readonly children: (version: string) => ReactNode;
 }): ReactNode {
   const [version, setVersion] = useState("committed");
-  at.show = setVersion;
+  useImperativeHandle(at, () => setVersion, []);
   return <Suspense fallback="loading">{children(version)}</Suspense>;
 }
 
@@ -74,8 +80,8 @@ function WrittenHolder({ log, version }: { readonly log: Log; readonly version: 
 test("a press runs the committed render's mutationFn, not that of a transition's render that suspended", async () => {
   const client = new QueryClient();
   const log: Log = { ran: [], rendered: [] };
-  const page: PageSwitch = {
-    show: () => {
+  const page = {
+    current: (_version: string): void => {
       throw new Error("the page is not drawn");
     },
   };
@@ -93,7 +99,7 @@ test("a press runs the committed render's mutationFn, not that of a transition's
   );
 
   await act(async () => {
-    startTransition(() => page.show(UNCOMMITTED));
+    startTransition(() => page.current(UNCOMMITTED));
   });
   expect(log.rendered).toContain(`stable: ${UNCOMMITTED}`);
   expect(screen.getByRole("button", { name: "stable" })).toBeInTheDocument();
@@ -192,4 +198,97 @@ test("a write pressed in a layout effect of the first mount runs", async () => {
     await settle();
   });
   expect(ran).toEqual(["onMutate", "write"]);
+});
+
+test("a render that keeps the options' meaning keeps their object, a changed value makes a new one that keeps the equal values, and a press runs the newest committed callbacks", async () => {
+  const client = new QueryClient();
+  const seen: Record<string, unknown>[] = [];
+  const ran: string[] = [];
+
+  function Holder({ retry, version }: { readonly retry: number; readonly version: string }) {
+    const options = useStableMutationOptions({
+      meta: { shown: { as: "same" } },
+      mutationFn: async () => {
+        ran.push(version);
+      },
+      mutationKey: ["kept", { deep: true }],
+      retry,
+    });
+    seen.push(options as unknown as Record<string, unknown>);
+    const { mutate } = useMutation(options);
+    return (
+      <button type="button" onClick={() => mutate()}>
+        Write
+      </button>
+    );
+  }
+
+  const page = (retry: number, version: string) => (
+    <QueryClientProvider client={client}>
+      <Holder retry={retry} version={version} />
+    </QueryClientProvider>
+  );
+  const view = render(page(0, "first"));
+  try {
+    const first = seen.at(-1);
+    view.rerender(page(0, "second"));
+    expect(seen.at(-1)).toBe(first);
+    view.rerender(page(1, "third"));
+    const changed = seen.at(-1);
+    expect(changed).not.toBe(first);
+    expect(changed?.retry).toBe(1);
+    expect(changed?.mutationKey).toBe(first?.mutationKey);
+    expect(changed?.meta).toBe(first?.meta);
+    expect(changed?.mutationFn).toBe(first?.mutationFn);
+    await act(async () => {
+      screen.getByRole("button", { name: "Write" }).click();
+      await settle();
+    });
+    expect(ran).toEqual(["third"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+function RetryHolder({
+  committed,
+  version,
+}: {
+  readonly committed: unknown[];
+  readonly version: string;
+}) {
+  const options = useStableMutationOptions({
+    mutationFn: async () => {},
+    mutationKey: ["retry"],
+    retry: version === UNCOMMITTED ? 3 : 0,
+  });
+  useLayoutEffect(() => {
+    committed.push(options);
+  });
+  if (version === UNCOMMITTED) throw neverLoads;
+  return null;
+}
+
+test("a transition's render that suspended leaves the committed render's options in place", async () => {
+  const committed: unknown[] = [];
+  const page = {
+    current: (_version: string): void => {
+      throw new Error("the page is not drawn");
+    },
+  };
+  const tree = () => (
+    <Page at={page}>{(version) => <RetryHolder committed={committed} version={version} />}</Page>
+  );
+  const view = render(tree());
+  try {
+    await act(async () => {
+      startTransition(() => page.current(UNCOMMITTED));
+    });
+    view.rerender(tree());
+    await act(async () => {});
+    expect(committed.length).toBeGreaterThan(1);
+    expect(new Set(committed).size).toBe(1);
+  } finally {
+    view.unmount();
+  }
 });

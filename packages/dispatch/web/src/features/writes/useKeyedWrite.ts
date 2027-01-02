@@ -13,6 +13,7 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useInsertionEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -703,7 +704,9 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
 
   const { reset } = mutation;
   const onEndedElsewhereRef = useRef(onEndedElsewhere);
-  onEndedElsewhereRef.current = onEndedElsewhere;
+  useInsertionEffect(() => {
+    onEndedElsewhereRef.current = onEndedElsewhere;
+  });
   useEffect(
     () =>
       writes.onOutcome((outcome) => {
@@ -764,17 +767,12 @@ export function useSubjectWrites<TData>({
 }): SubjectWrites {
   const writes = useWrites();
   const ownRef = useRef(own);
-  ownRef.current = own;
   const [retriedKeptId, setRetriedKeptId] = useState<number | undefined>(undefined);
   const retriedKeptRef = useRef<number | undefined>(undefined);
-  retriedKeptRef.current = retriedKeptId;
   const [answeredKeptId, setAnsweredKeptId] = useState<number | undefined>(undefined);
   const drawnForRef = useRef<string | undefined>(drawnFor);
-  drawnForRef.current = drawnFor;
   const onKeptSuccessRef = useRef(onKeptSuccess);
-  onKeptSuccessRef.current = onKeptSuccess;
   const onKeptRefusalRef = useRef(onKeptRefusal);
-  onKeptRefusalRef.current = onKeptRefusal;
 
   const retries = hold?.retries;
   const [surface] = useState<KeptRetrySurface>(() => ({ inRow: hold?.inRow ?? false }));
@@ -830,7 +828,14 @@ export function useSubjectWrites<TData>({
     }
   );
   const lateIdRef = useRef<number | undefined>(undefined);
-  lateIdRef.current = lateRow?.[0];
+  useInsertionEffect(() => {
+    ownRef.current = own;
+    retriedKeptRef.current = retriedKeptId;
+    drawnForRef.current = drawnFor;
+    onKeptSuccessRef.current = onKeptSuccess;
+    onKeptRefusalRef.current = onKeptRefusal;
+    lateIdRef.current = lateRow?.[0];
+  });
   const lateStopping = lateRow?.[1];
   const lateLive = lateRow?.[2];
   const late = useMemo<LateWrite | undefined>(
