@@ -3,12 +3,14 @@ package delivery
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -251,5 +253,54 @@ func TestThePruneEndsAFirstReceiptsHoldAt72HoursAndMarksItsHead(t *testing.T) {
 	}
 	if n := marks(); n == 0 {
 		t.Errorf("the prune that ended the stuck receipt's hold marked its head %d times, want it marked", n)
+	}
+}
+
+// The commit that ends first receipts' holds reads the rows with no accepted copy (copy_seq 0) whose
+// newest first receipt was published in the minute the batch passes. It reads them as a range of
+// ci_receipt_debts_first_receipts (20270101091006), which orders those rows by first_receipt_at, so
+// the rows with no accepted copy outside that minute cost the read nothing, however many there are.
+// Control: the plan reads ci_receipt_debts (the statement was planned).
+// Mutant: the index orders the rows by received_at (the plan scans the index with no condition on
+// first_receipt_at; fails).
+func TestTheCommitThatEndsFirstReceiptsHoldsReadsARangeOfItsIndex(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	tx, err := storetest.Open(t).Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, setting := range []string{"set local enable_seqscan = off", "set local enable_bitmapscan = off"} {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			t.Fatalf("%s: %v", setting, err)
+		}
+	}
+	rows, err := tx.Query(ctx, "explain (costs off) "+recordAppliedReceiptsSQL, "ci-receipts", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := strings.Join(lines, "\n")
+	if !strings.Contains(plan, "ci_receipt_debts") {
+		t.Fatalf("control: the plan reads no ci_receipt_debts:\n%s", plan)
+	}
+	var ranged bool
+	for i, line := range lines {
+		if !strings.Contains(line, "using ci_receipt_debts_first_receipts") {
+			continue
+		}
+		for _, next := range lines[i+1:] {
+			if strings.Contains(next, "->") {
+				break
+			}
+			ranged = ranged || strings.Contains(next, "Index Cond:") && strings.Contains(next, "first_receipt_at")
+		}
+	}
+	if !ranged {
+		t.Errorf("the commit reads the rows with no accepted copy with no range of ci_receipt_debts_first_receipts on first_receipt_at:\n%s", plan)
 	}
 }

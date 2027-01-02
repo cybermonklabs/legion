@@ -129,9 +129,12 @@ func appliedInTx(ctx context.Context, db windowDB, effect string, write func(q d
 // withdrawals published more than 72 hours (contracts.GitHubCIReceiptTTL) before before's retention
 // ends. A receipt row goes once no row of its delivery is uncovered (ci_receipt_uncovered), and a
 // first receipt with no accepted copy (copy_seq 0) goes at 72 hours also where it still holds its
-// context: that is the last end of such a hold (20270101091002_ci_receipt_copy_proof), and the commit
-// marks the check states of each head whose first receipt it removes owed, as the commit that ends
-// such a hold by the one-minute rule does (recordAppliedReceipts).
+// context: 72 hours makes such a row eligible, and the reconcile pass that next reaches this prune
+// ends its hold (20270101091002_ci_receipt_copy_proof); the commit marks the check states of each
+// head whose first receipt it removes owed, as the commit that ends such a hold by the one-minute
+// rule does (recordAppliedReceipts). The rolling-upgrade guard below keeps a row, of either kind,
+// whose status answer a status receipt of the same delivery and context in another stream epoch still
+// needs, while that receipt is uncovered; that receipt holds the same context, on main too.
 func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.Time) (int64, error) {
 	receiptBefore := before.Add(AppliedDeliveriesKept - contracts.GitHubCIReceiptTTL)
 	tx, err := pool.Begin(ctx)

@@ -22,7 +22,17 @@ func recordAppliedReceipts(ctx context.Context, tx pgx.Tx, positionKey string, n
 	if newest.IsZero() {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, `with before as (
+	if _, err := tx.Exec(ctx, recordAppliedReceiptsSQL, positionKey, newest); err != nil {
+		return fmt.Errorf("record the newest receipt that the intake applied: %w", err)
+	}
+	return nil
+}
+
+// recordAppliedReceiptsSQL raises the position's applied_receipt_published_at ($1 the position, $2
+// the newest receipt the batch applied) and marks the heads of the rows with no accepted copy whose
+// hold that raise ends. It reads those rows as a range of ci_receipt_debts_first_receipts
+// (20270101091006), the rows with no accepted copy by first_receipt_at.
+const recordAppliedReceiptsSQL = `with before as (
 			select applied_receipt_published_at as at from ci_event_positions
 			where durable = $1 and worker = 0
 			for update
@@ -43,8 +53,4 @@ func recordAppliedReceipts(ctx context.Context, tx pgx.Tx, positionKey string, n
 							(d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid)
 						and (w.receipt_epoch, w.receipt_seq) > (d.first_receipt_epoch, d.first_receipt_seq)
 						and w.raw_seq >= d.raw_seq)
-		) h`, positionKey, newest); err != nil {
-		return fmt.Errorf("record the newest receipt that the intake applied: %w", err)
-	}
-	return nil
-}
+		) h`
