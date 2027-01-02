@@ -944,7 +944,7 @@ func composedReviewPassSecond(t *testing.T, name string, ciOK, mergeBeforeComple
 	f, listener, original := r.fixture, r.listener, r.pull
 	pull := advanceComposedReviewPull(t, f, listener, original)
 	second := f.report(r.next, report.Facts{Summary: "Fix the reviewed widget case", Commit: pull.head, Body: `{}`, PullRequest: pull.result()})
-	reviewer := f.nextWorkerDelivery(r.review)
+	reviewer := f.restartedWorker(f.home, r.review, pull.head)
 	f.assertStart(reviewer, pull.issue, f.workflow("second-review", pull.issue).slot(t, "review"))
 	ready := composedReviewAttemptAt(t, f.workflow("second-review-input", pull.issue), reviewer.start.Attempt)
 	if reviewer.start.Attempt == r.review.start.Attempt || !ready.launchedAt(reviewer.start, pull.head) ||

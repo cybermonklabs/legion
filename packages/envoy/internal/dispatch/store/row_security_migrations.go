@@ -347,7 +347,11 @@ var droppedTables = RowSecurityList{
 // contentInstalledRegistry is the registry that the installed content stages were rendered from.
 func contentInstalledRegistry() RowSecurityList {
 	classes := beforeAgreements(beforeLaterStages(beforeDirectPosts(RowSecurityClasses)))
-	maps.Copy(classes, droppedTables)
+	for name, table := range droppedTables {
+		if table.Leaving == "" {
+			classes[name] = table
+		}
+	}
 	return classes
 }
 
@@ -493,7 +497,7 @@ const commentActTablesMigration = "20270102002800_comment_act_tables"
 
 // contentBeforeGitHubReview is what the files through migration install, with no GitHub review judged.
 func contentBeforeGitHubReview(migration string) RowSecurityList {
-	classes := contentLeftThrough(migration)
+	classes := contentLeftThrough(RowSecurityClasses, migration)
 	events := classes["events"]
 	events.EveryProjectWhen = everyProjectAfterCommentActs(judgedBeforeGitHubReview())
 	classes["events"] = events
@@ -503,7 +507,7 @@ func contentBeforeGitHubReview(migration string) RowSecurityList {
 func rowSecurityGitHubReviewSQL() (string, error) {
 	const head = "-- " + githubReviewEventKeysMigration + ".up.sql: a signed GitHub review takes the project of its owning issue.\n" +
 		"-- This replaces the stamp function and takes no locks on tables.\n"
-	return eventsStampSQL(head, contentLeftThrough(githubReviewEventKeysMigration))
+	return eventsStampSQL(head, contentLeftThrough(RowSecurityClasses, githubReviewEventKeysMigration))
 }
 
 func rowSecurityGitHubReviewDownSQL() (string, error) {
