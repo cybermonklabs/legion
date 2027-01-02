@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -470,6 +471,9 @@ func (a *AgentListener) carryOutCall(
 	serving, began := ctx, new(atomic.Bool)
 	if guard != nil {
 		serving = store.WithBeforeCommit(ctx, guard.check)
+	}
+	if row.Document != nil {
+		serving = docs.WithReviewedDocument(serving, row.Document.Token)
 	}
 	if call.Outside {
 		serving = core.WithGoingOutsideAct(serving, func(ctx context.Context, tx pgx.Tx) error {

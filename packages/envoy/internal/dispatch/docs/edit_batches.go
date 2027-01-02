@@ -129,6 +129,9 @@ func (s *Service) applyOps(ctx context.Context, artifactID string, ops []model.E
 				mutationErr = adviseRemovedPreconditionBlock(start, ops, err)
 				return
 			}
+			if mutationErr = checkReviewedDocument(ctx, read, precondition.Document); mutationErr != nil {
+				return
+			}
 			stamped := stampAskBlockIDs(tree)
 			var unguarded []model.EditBlockPrecondition
 			if write.batch, unguarded, err = write.run(start); err != nil {

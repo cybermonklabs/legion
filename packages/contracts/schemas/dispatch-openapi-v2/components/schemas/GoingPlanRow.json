@@ -33,6 +33,9 @@
       },
       "type": "array"
     },
+    "document": {
+      "$ref": "#/components/schemas/DocumentAt"
+    },
     "editable": {
       "items": {
         "type": "string"
