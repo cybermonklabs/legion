@@ -1061,7 +1061,7 @@ test.each(["new", "states", "full"] as const)(
   async (source) => {
     const online = onlineManager.isOnline();
     const view = page(() => []);
-    const failure = new NetworkError("/api/v1/agents", new TypeError("Failed to fetch"));
+    const failure = new NetworkError("/api/v2/agents", new TypeError("Failed to fetch"));
     view.failWith(failure);
     view.full.mockRejectedValue(failure);
     try {

@@ -782,7 +782,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
           const url = new URL(request.path, page.url());
           return (
             url.pathname !== "/api/v2/agents/states" &&
-            (url.pathname === "/api/v1/agents" || !loaded.has(`${request.method} ${request.path}`))
+            (url.pathname === "/api/v2/agents" || !loaded.has(`${request.method} ${request.path}`))
           );
         })
         .map((request) => `${request.method} ${request.path}`),
