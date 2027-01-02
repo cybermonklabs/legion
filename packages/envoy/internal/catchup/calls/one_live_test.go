@@ -25,10 +25,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const (
-	ciSubject = "notifications.github.acme.widgets.ci.workflow_job.completed"
-	ciStore   = "ENVOY_CI_COPIES"
-)
+const ciStore = "ENVOY_CI_COPIES"
 
 type ciRig struct{ *stocked }
 

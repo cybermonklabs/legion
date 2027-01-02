@@ -44,7 +44,8 @@ export const SESSION_READ_DEFAULT_LIMIT = 50;
 export const SESSION_READ_PAGE_STATUSES = ["page", "refused", "other_log"] as const;
 /**
  * Why the text of a CI event is not in a page. The store of these events has it no more, it does not fit into an
- * answer, or that store did not answer in time. A later release can have more words.
+ * answer, or it did not come in time: that store gave no answer, or another page was reading from it. A later release
+ * can have more words.
  */
 export const SESSION_READ_CI_EVENTS = ["ended", "too_large", "unavailable"] as const;
 

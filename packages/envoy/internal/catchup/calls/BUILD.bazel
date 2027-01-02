@@ -155,6 +155,7 @@ go_test(
         "elsewhere_test.go",
         "end_live_test.go",
         "events_live_test.go",
+        "events_test.go",
         "full_record_live_test.go",
         "give_again_live_test.go",
         "handover_end_live_test.go",

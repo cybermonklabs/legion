@@ -346,11 +346,12 @@ Where the log stores nothing under any name that the topic matches, it says `not
 A page goes out only on the connections on which it was judged, as [one of `mail`](#the-mail-of-a-session) does.
 
 Only a topic that names the CI events of a repository brings them. Each comes with the text that the webhook keeps of it, although the log holds only a reference.
-The log has that reference only where somebody followed the event's topic when GitHub sent it, so a page brings no other events, and does not say so.
+The log has that reference only where somebody followed the event's topic when GitHub sent it, or where the listener could not rule that out, since it could not read an entry of `envoy_interests`. So a page brings no other events, and does not say so.
 Where its text cannot be had, `body` is that reference, and `ci_event` says why: `ended`, `too_large` or `unavailable`.
-The store of these events has 5 seconds for each answer. After the first question without an answer a page asks it no more, and each further event comes with `unavailable`, so an outage holds a page up once.
-For the texts that the store lacks, a page asks once more a second later, and only then says `ended`. An event on a former name that `ENVOY_GITHUB_REPOSITORY_RENAMES` lacks comes with `unavailable`.
-The page ends before an event whose text has not come within its 15 seconds, unless that is its first message. It also ends before the next event once it has read 1 MiB of such texts. It says `more` then.
+The store of these events has 5 seconds for each answer, and the wait behind other pages of the same replica counts toward them. So `unavailable` can also mean that another page was reading. After the first question without an answer a page asks the store no more, and each further event comes with `unavailable`, so an outage holds a page up once.
+For the texts that the store lacks, a page asks once more a second later, and only then says `ended`. Where its 15 seconds end before that, such an event comes with `unavailable`. So does an event on a former name that `ENVOY_GITHUB_REPOSITORY_RENAMES` lacks.
+`reached` has passed an event that came with `unavailable`. To get its text, the session asks again with `after` right before the number of that event.
+The page ends before an event whose text its 15 seconds cut off while it asked, unless that is its first message. It also ends before the next event once a text brings all that it has read of them to 1 MiB, the texts of the second question among them. It says `more` then.
 
 By its number a session gets one CI event, where one of its copies names it or its list follows CI events of that repository. Where neither can be, the answer is `not_for_you` without a look into the log.
 Where that copy is [old mail](#old-mail), only the replica that holds the duty `backlog` reads it. Another replica does not hand such a `read` on, as it does a `mail`: the call is `unavailable` with a wait of 5 to 30 seconds, and the session asks again until its call comes to the one that reads. While no replica reads old mail, it stays `unavailable`.

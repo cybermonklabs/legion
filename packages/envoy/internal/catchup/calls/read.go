@@ -68,10 +68,11 @@ type StoredPage struct {
 // or that is forged, takes no place in the request's limit.
 //
 // Where the topic names the CI events of a repository, each event comes in full, as in ReadOne. One whose text cannot be
-// had comes as its reference, with CIEvent. The store of these events has 5 seconds for each answer and the page 15 for
-// all of its work, and after the first question without an answer the page asks no more. For the texts that the store
-// lacks it asks once more, a second later. The page ends before an event that its 15 seconds cut off, unless that is its
-// first message, and before the next event once its texts have mailrules.AnswerMaxBytes.
+// had comes as its reference, with CIEvent. The store of these events has 5 seconds for each answer, with the wait behind
+// the other pages of c, and the page search.PageFor for all of its work. After the first question without an answer the
+// page asks no more. For the texts that the store lacks it asks once more, a second later, if its time allows that. The
+// page ends before an event that its time cuts off while it asks for the text, unless that is its first message. It also
+// ends before the next event once a text brings all that it has read of them to mailrules.AnswerMaxBytes.
 //
 // The caller runs the Cleanup once its answer has gone out, also after an error. It is never nil.
 func (c *Calls) ReadPage(ctx context.Context, conns stores.Conns, searcher Searcher, caller Caller, request native.SessionReadRequest) (StoredPage, search.Cleanup, error) {
@@ -80,7 +81,7 @@ func (c *Calls) ReadPage(ctx context.Context, conns stores.Conns, searcher Searc
 		return StoredPage{}, nothing, &lists.TryAgain{Why: "another search of the session is under way", Err: ErrBusy}
 	}
 	defer c.searches.Delete(caller.Session)
-	ends := c.settings.Clock.Now().Add(pageFor)
+	ends := c.settings.Clock.Now().Add(search.PageFor)
 	store, err := stores.New(conns, c.settings.Places, stores.TopicRead, new(bus.LeaderAsks))
 	if err != nil {
 		return StoredPage{}, nothing, err
@@ -116,7 +117,7 @@ func (c *Calls) ReadPage(ctx context.Context, conns stores.Conns, searcher Searc
 	if page.OtherLog {
 		return StoredPage{Result: native.SessionReadPageResult{Status: native.SessionReadPageStatusOtherLog}}, cleanup, nil
 	}
-	page = r.readEvents(ctx, store, ends, page)
+	page = r.readEvents(ctx, store.ReadCIEvent, ends, page)
 	if viewer, err = c.viewer(ctx, conns, store, caller); err != nil {
 		return StoredPage{Texts: page.Texts}, cleanup, err
 	}

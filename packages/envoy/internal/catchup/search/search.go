@@ -20,6 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
+// PageFor is how long a page takes at most, with what the caller reads for its messages once the search is over.
+const PageFor = 15 * time.Second
+
 const textsAtOnce = 1
 
 // ErrBusy means that no further search can begin now, since each of the names of topology.CatchupTopicDurables is in
@@ -183,7 +186,7 @@ func (s *Searcher) Page(ctx context.Context, conn *nats.Conn, log Log, q Questio
 func (s *Searcher) pageOf(ctx context.Context, log Log, from readers, q Question, filters []string) (Page, Cleanup, error) {
 	r := &run{Searcher: s, log: log, readers: from, question: q, filters: filters, began: s.clock.Now(), asks: asksMost}
 	r.searchEnd = r.began.Add(searchFor)
-	ctx, cancel := s.clock.WithDeadline(ctx, r.began.Add(pageFor))
+	ctx, cancel := s.clock.WithDeadline(ctx, r.began.Add(PageFor))
 	defer cancel()
 	page, err := r.page(ctx)
 	if err != nil {

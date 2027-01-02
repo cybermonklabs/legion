@@ -47,7 +47,8 @@ const (
 ${goWordList("SessionReadPageStatus", "sessionReadPageStatuses", "status", "SESSION_READ_PAGE_STATUSES", SESSION_READ_PAGE_STATUSES)}
 
 // Why the text of a CI event is not in a page. The store of these events has it no more, it does not fit into an
-// answer, or that store did not answer in time. Generated from SESSION_READ_CI_EVENTS.
+// answer, or it did not come in time: that store gave no answer, or another page was reading from it. Generated from
+// SESSION_READ_CI_EVENTS.
 const (
 ${goNamedValues("SessionReadCIEvent", SESSION_READ_CI_EVENTS)}
 )

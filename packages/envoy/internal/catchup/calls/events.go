@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/copies"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/search"
-	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/cicopy"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyform"
@@ -18,10 +17,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const (
-	pageFor   = 15 * time.Second
-	eventWait = 5 * time.Second
-)
+const eventWait = 5 * time.Second
 
 type ciEvent struct {
 	reference cicopy.Reference
@@ -31,12 +27,13 @@ type ciEvent struct {
 
 type eventReader struct {
 	*readCall
-	store  *stores.Store
+	read   func(context.Context, uint64) (bus.StreamValue, error)
 	page   search.Page
+	size   int
 	silent bool
 }
 
-func (r *readCall) readEvents(ctx context.Context, store *stores.Store, ends time.Time, page search.Page) search.Page {
+func (r *readCall) readEvents(ctx context.Context, read func(context.Context, uint64) (bus.StreamValue, error), ends time.Time, page search.Page) search.Page {
 	ctx, cancel := r.settings.Clock.WithDeadline(ctx, ends)
 	defer cancel()
 	r.events = map[uint64]*ciEvent{}
@@ -51,12 +48,14 @@ func (r *readCall) readEvents(ctx context.Context, store *stores.Store, ends tim
 			named = append(named, i)
 		}
 	}
-	reader := &eventReader{readCall: r, store: store, page: page}
+	reader := &eventReader{readCall: r, read: read, page: page}
 	gone := reader.readEach(ctx, named)
 	if len(gone) == 0 || reader.silent {
 		return reader.page
 	}
-	_ = r.settings.Clock.Sleep(ctx, goneAgain)
+	if r.settings.Clock.Sleep(ctx, goneAgain) != nil {
+		return reader.page
+	}
 	for _, i := range reader.readEach(ctx, gone) {
 		r.events[page.Messages[i].Seq].missing = native.SessionReadCIEventEnded
 	}
@@ -64,11 +63,11 @@ func (r *readCall) readEvents(ctx context.Context, store *stores.Store, ends tim
 }
 
 func (e *eventReader) readEach(ctx context.Context, places []int) (gone []int) {
-	size := 0
+	isFull := false
 	for _, i := range places {
 		seq := e.page.Messages[i].Seq
 		event := e.events[seq]
-		if i > 0 && size >= mailrules.AnswerMaxBytes {
+		if isFull {
 			e.page = e.page.Before(seq)
 			return gone
 		}
@@ -81,7 +80,8 @@ func (e *eventReader) readEach(ctx context.Context, places []int) (gone []int) {
 				e.silent = true
 			default:
 				event.stored, event.missing = stored, ""
-				size += len(stored.Data)
+				e.size += len(stored.Data)
+				isFull = e.size >= mailrules.AnswerMaxBytes
 			}
 		}
 		if i > 0 && event.missing != "" && ctx.Err() != nil {
@@ -95,7 +95,7 @@ func (e *eventReader) readEach(ctx context.Context, places []int) (gone []int) {
 func (e *eventReader) ask(ctx context.Context, seq uint64) (bus.StreamValue, error) {
 	ctx, cancel := e.settings.Clock.WithTimeout(ctx, eventWait)
 	defer cancel()
-	return e.inTurn(ctx, e.pageTurn, &e.page.Texts, func() (bus.StreamValue, error) { return e.store.ReadCIEvent(ctx, seq) })
+	return e.inTurn(ctx, e.pageTurn, &e.page.Texts, func() (bus.StreamValue, error) { return e.read(ctx, seq) })
 }
 
 func (c *Calls) inTurn(ctx context.Context, turn chan struct{}, texts *[]time.Duration, read func() (bus.StreamValue, error)) (bus.StreamValue, error) {
@@ -112,10 +112,19 @@ func (c *Calls) inTurn(ctx context.Context, turn chan struct{}, texts *[]time.Du
 
 func (r *readCall) withEvent(viewer copies.Viewer, logID string, message search.Message, got storedMessage) (storedMessage, bool) {
 	event := r.events[message.Seq]
-	switch {
-	case event == nil || got.left != "":
+	if event == nil || got.left != "" {
 		return got, true
-	case event.missing != "":
+	}
+	if present := event.reference.Present; present != "" {
+		shown, err := r.sees(viewer, present, message.Data)
+		switch {
+		case err != nil:
+			return got, false
+		case shown == nil:
+			return storedMessage{seq: got.seq, left: LeftWithheld}, true
+		}
+	}
+	if event.missing != "" {
 		got.copied.CIEvent = event.missing
 		return got, true
 	}

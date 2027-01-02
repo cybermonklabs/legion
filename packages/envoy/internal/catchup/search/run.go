@@ -16,7 +16,6 @@ import (
 )
 
 const (
-	pageFor    = 15 * time.Second
 	workFor    = 13 * time.Second
 	searchFor  = 10 * time.Second
 	silentFor  = 5 * time.Second
