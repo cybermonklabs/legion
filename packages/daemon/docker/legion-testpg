@@ -596,7 +596,7 @@ reset_locked() {
 	elif listed=$(PGCONNECT_TIMEOUT=5 PGOPTIONS="-c statement_timeout=$list_timeout" super -tA -d postgres -c "select string_agg(format('%s (owner %s, %s)', regexp_replace(datname, '[[:cntrl:]]', '?', 'g'), regexp_replace(pg_get_userbyid(datdba), '[[:cntrl:]]', '?', 'g'), pg_size_pretty(size)), ', ' order by size desc nulls last, datname) filter (where rn <= $most) || case when count(*) > $most then format(', and %s more, %s', count(*) - $most, pg_size_pretty(sum(size) filter (where rn > $most))) else '' end from (select datname, datdba, size, row_number() over (order by size desc nulls last, datname) as rn from (select datname, datdba, pg_database_size(oid) as size from pg_database where datname not in ('template0', 'template1')) as sized) as databases"); then
 		held="it held $listed"
 	else
-		held="the server answered but the list of its databases failed, so it read none"
+		held="the server did not answer, so it read no databases"
 	fi
 	if postmaster_here &&
 		! "$bin/pg_ctl" --pgdata "$data" --mode fast --wait --timeout 60 stop > /dev/null &&
