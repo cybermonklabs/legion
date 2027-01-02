@@ -29,6 +29,7 @@ type Asks struct {
 	Questions refs.QuestionSources
 	Events    *events.Broker
 	Origins   text.Origins
+	Texts     *doctext.Texts
 	Server    Server
 }
 

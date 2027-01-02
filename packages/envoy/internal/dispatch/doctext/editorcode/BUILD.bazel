@@ -27,6 +27,7 @@ go_library(
     srcs = [
         "answers.go",
         "codec.go",
+        "places.go",
         "wire.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/doctext/editorcode",
