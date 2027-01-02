@@ -33,7 +33,7 @@ class DispatchFixture(V2Reads):
                        f"/api/v2/issues/{CHANGE}": {"key": CHANGE},
                        f"/api/v2/issues/{DRY_ISSUE}": {"key": DRY_ISSUE},
                        f"/api/v2/issues/{ISSUE}": {"key": ISSUE},
-                       f"/api/v2/issues/{ISSUE}/artifacts": [
+                       f"/api/v2/artifacts?issue={ISSUE}": [
                            file_row(ISSUE, f"set-v{n}-jsonl-gz") for n in (1, 2, 3)]}
         later = {2: lambda row: dict(row, context=context()), 3: sourced}
         for version in (1, 2, 3):
@@ -94,7 +94,7 @@ class EarlyRefusalTest(unittest.TestCase):
             return path
 
         full, keywords = saved("full"), saved("keywords", mode="keywords_only")
-        set_index = f"/api/v2/issues/{ISSUE}/artifacts"
+        set_index = f"/api/v2/artifacts?issue={ISSUE}"
         item_path = "/api/v2/artifacts/parcel-extra"
         env = {"DISPATCH_URL": url, "DISPATCH_TOKEN_FILE": str(bearer), "ANTHROPIC_BASE_URL": url,
                "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}

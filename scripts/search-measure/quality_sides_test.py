@@ -179,7 +179,7 @@ class GateFixture(DispatchFixture):
     def set_rows(self, rows):
         super().set_rows(rows)
         for issue in (CHANGE, DRY_ISSUE):
-            self.routes[f"/api/v2/issues/{issue}/artifacts"] = []
+            self.routes[f"/api/v2/artifacts?issue={issue}"] = []
         for key in (ITEM, BAD, NEW, GONE, EDITED):
             self.routes[issue_route(key)] = {
                 "status": "todo", "title": "Parcel label", "created_at": "2026-11-01T00:00:00Z",
@@ -609,8 +609,8 @@ class GateSidesTest(SidesTest):
         paths = self.paired_runs()
         self.client.reads.clear()
         self.gate(paths, "--dry-run", "--record-issue", CHANGE, "--mark", ARMS_MARK, "--no-mark", NO_MARK)
-        self.assertEqual([self.client.reads.count(f"/api/v2/issues/{CHANGE}{part}") for part in ("", "/artifacts")],
-                         [1, 1])
+        self.assertEqual([self.client.reads.count(path) for path in (
+            f"/api/v2/issues/{CHANGE}", f"/api/v2/artifacts?issue={CHANGE}")], [1, 1])
         self.assertIn((CHANGE, DRY_RECORD), self.records)
         self.assertNotIn((CHANGE, GATE_RECORD), self.records)
 

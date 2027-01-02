@@ -29,7 +29,7 @@ class OutcomeTest(unittest.TestCase):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.set_file = self.directory / "set.gz"
         self.set_file.write_bytes(data(agent()))
-        self.artifacts = f"/api/v2/issues/{ISSUE}/artifacts"
+        self.artifacts = f"/api/v2/artifacts?issue={ISSUE}"
         self.client = V2Reads()
 
     def invoke(self, args, expected=0):

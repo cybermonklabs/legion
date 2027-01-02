@@ -637,7 +637,7 @@ async function seed(stack: Stack): Promise<void> {
     [key, "main"],
     [mergedOnlyKey, "merged_only"],
   ] as const) {
-    await asSession("POST", issuePath(issue, "/artifacts"), {
+    await asSession("POST", `/api/v2/artifacts?issue=${encodeURIComponent(issue)}`, {
       content: verificationOf(issue, role),
       name: "verification.md",
     });
