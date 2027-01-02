@@ -415,6 +415,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"comments_artifact_created",
 		"refs_to_source",
 		"comment_block_refs_to_source",
+		"comments_check_in_report_due",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname
@@ -1002,7 +1003,7 @@ func rowsReadOf(t testing.TB, ctx context.Context, tx pgx.Tx, table string) (rea
 
 // A migration whose own text runs a session SET - one without LOCAL - leaves that setting on the
 // connection it ran on. The runner resets each connection it used before it goes back to the pool
-// (pgmigrate.ResetSession through unlockSessionKey), so no connection the pool can give carries the
+// (resetToNewSession through unlockSessionKey), so no connection the pool can give carries the
 // migration's statement_timeout or search_path after migrate returns. The test holds every
 // connection the pool can give and reads each, since the pool may hold several and the migration
 // ran on one of them. The control runs the same SET in a committed transaction on a connection of

@@ -269,6 +269,7 @@ var sightWriteParts = map[string]int{
 	"POST /api/v1/issues/{key}/asks":                                         2,
 	"POST /api/v2/issues/{key}/asks":                                         2,
 	"POST " + sightReminder:                                                  1,
+	"POST " + sightReport:                                                    1,
 	"DELETE /api/v1/issues/{key}/claim":                                      2,
 	"DELETE /api/v2/issues/{key}/claim":                                      2,
 	"POST /api/v1/issues/{key}/claim":                                        2,

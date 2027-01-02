@@ -17,6 +17,7 @@ go_library(
         "input.go",
         "input_decoder.go",
         "input_huma.go",
+        "internal_address.go",
         "list_page.go",
         "mount.go",
         "mount_nohooks.go",

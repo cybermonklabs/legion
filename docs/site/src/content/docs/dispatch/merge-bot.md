@@ -91,23 +91,9 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   commit without the workflows permission. The bot compares the tree of `.github/workflows` at the
   base with the one at the head of the default branch of the window's judgment it holds. Where it
   holds no such branch, or cannot read the branch or a tree, no read decides it, and the push takes
-  the `_WORKFLOWS` profile. Where GitHub refuses a staging push without the workflows permission
-  all the same, as where it cannot tell in time whether the push changes a workflow, the bot takes
-  a `_WORKFLOWS` token from the broker, logs
-  `GitHub refused the staging push without the workflows permission` at WARN with GitHub's words,
-  and sends the same push again with it in the same step. Where GitHub refuses the push with the
-  `_WORKFLOWS` profile, or the broker refuses the `_WORKFLOWS` grant for the second send or for a
-  push that takes that profile from the start, the staging ends `workflows_refused` in the same
-  step, with no 30-minute wait for a stall. The end stores GitHub's refusal, or the refused grant,
-  as its reason and tells no issue, and its members wait out the infrastructure cooldown below. The
-  end applies only while the push is still unsent: where another pod recorded its send of the same
-  push in between, the staging goes on. Where the broker does not answer for the `_WORKFLOWS`
-  grant, as in an outage of its proxy, or the send with the `_WORKFLOWS` profile fails for another
-  reason than GitHub's refusal, the push stays unsent and a later step sends it again. Where that
-  happens after GitHub refused the plain push and the push's 30-minute send budget has ended, the
-  bot logs `the workflows push was not sent within its 30-minute send budget` at WARN and the
-  staging ends `workflows_refused`, not `stalled`. Its reason begins `workflows push not sent
-  within its 30-minute send budget:` with the last failure, then GitHub's refusal. A ref delete takes
+  the `_WORKFLOWS` profile. What the bot does when GitHub refuses a staging push for lack of the
+  workflows permission, or the broker does not give the `_WORKFLOWS` grant, is in "Exact groups
+  and staging refs" below. A ref delete takes
   `GITHUB_MERGE_BOT_STAGE`: GitHub needs no workflows permission to delete a ref. Each of these calls and pushes carries the grant's placeholder through the proxy, which swaps in the token, and the conflict worker's pushes and fetches for the bot's staging go through the proxy too; the bot reads the
   push runs and `merge-bot` runs of App 5341240 as its own, since GitHub names that App as the
   actor of what a profile wrote. While a repository is in
@@ -500,12 +486,48 @@ worker rebuilds the chain and refuses to push if it no longer matches the persis
 Its create-only push accepts a retry only when the remote ref already points at that exact SHA.
 The worker does not consult the CI workflow-dispatch journal to recover a staging push.
 
+Where GitHub refuses a staging push without the workflows permission, as where it cannot tell in
+time whether the push changes a workflow, the bot takes a `_WORKFLOWS` token from the broker, logs
+`GitHub refused the staging push without the workflows permission` at WARN with GitHub's words,
+and sends the same push again with it in the same step. The worker looks for GitHub's refusal in
+the whole lines of the first 64 KiB of git's error output, so a refusal that GitHub lists after
+other rules the push breaks still counts, and it clips the error of any other failed push to 2,048
+bytes. The staging ends `workflows_refused` in the same step, with no 30-minute wait for a stall,
+where GitHub refuses the push also with the `_WORKFLOWS` profile, or where the broker's policy
+denies the `_WORKFLOWS` grant: it denies the request, as for a requester the policy does not list,
+or answers `PROFILE_REFUSED` or `SERVED_ONLY_AS_PROFILES`. This holds for the second send, and for
+a build or a push that takes that profile from the start. An `UNKNOWN_SECRET` answer is no denial,
+as the broker also gives it for a name it could not reread from its store. The end stores
+GitHub's refusal, or the denied grant, as its reason and tells no issue, and its members wait out
+the infrastructure cooldown of "Holds and cooldowns". The end applies only while the staging is not
+built or its last push is still unsent: where another pod built the staging or recorded its send
+of the same push in between, the staging goes on. Where the broker does not decide on the
+`_WORKFLOWS` grant, as where it does not answer in an outage of its proxy, refuses the bot's
+session, holds the request for an approver, or answers `UNKNOWN_SECRET`, or where the send with the
+`_WORKFLOWS` profile fails for another reason than GitHub's refusal, the build or push waits and a
+later step tries it again. Where that happens after GitHub refused the plain push in the same step
+and the push's 30-minute send budget has ended, the staging ends `workflows_refused`, not
+`stalled`. Its reason begins `workflows push not sent within its 30-minute send budget:` with the
+last failure, then GitHub's refusal.
+
+Before it ends a staging at the end of the send budget of a push that is still unsent, whatever
+profile the push takes, the bot reads the push's ref. A denial of the `_WORKFLOWS` grant ends the
+staging without this read. Where the ref holds the staged commit, as where the worker pushed and
+its answer was lost, the bot records the push as sent, logs `the staging push's ref holds the
+staged commit though no send was confirmed` at WARN, and the staging goes on. Otherwise it logs
+`the staging push was not sent within its 30-minute send budget` at WARN with the ref's head or the
+read's error, and the staging ends. A failed read ends the staging as a ref at another commit does.
+Where the bot knows that the push reached its ref, from the worker's answer or from this read, but
+cannot record it as sent, the staging does not end in that step, and a later step sends or reads
+again.
+
 Ended staging refs become eligible for deletion after **6 hours**, measured from `ended_at` with
 database time. Every intended ref of those recorded stagings is checked for deletion, including
 a push whose send acknowledgement was lost. A ref already absent counts as deleted; a failed
 deletion remains pending for another pass.
 
-These rules are implemented by [startStaging, stagingRequest, tryStagingTransition and finishStagings](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging.go),
+These rules are implemented by [startStaging, tryStagingTransition and finishStagings](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging.go),
+[stagingRequest, buildStaging and sendStagingPush](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_push.go),
 the worker's [repository.stage and parseStagingRef](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/conflicts/stage.go),
 and [StagingRefsToDelete](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging.go).
 The `/v1/staging` and `/v1/staging-refs/delete` endpoints are in-cluster worker operations, not
@@ -820,6 +842,12 @@ uses **30 database-time minutes** for the initial build/first-send budget from s
 each later push's send budget from its own intent time, and a concluded-run verdict budget from
 its first persisted completion observation. Completed jobs alone do not start the last budget.
 A staging tested on GitHub also has 30 minutes from its send until its run is found.
+At the end of a push's send budget with the push still unsent, unless the broker denied the
+`_WORKFLOWS` grant in that step, the bot first reads the push's ref, and where the ref holds the
+staged commit it records the push as sent in place of ending the staging. Where the bot knows the
+push reached its ref but cannot record it as sent, the staging does not end in that step. Where
+GitHub refused that push without the workflows permission in the same step, the staging ends
+`workflows_refused` in place of `stalled` ("Exact groups and staging refs").
 A staging tested on the build service also ends while every pass of its tester fails, such as
 where the bot has no build tester or the manager gives no answer: a build that has not started ends
 stalled 30 minutes after the send or the last good read (buildStallReason, below), and a build that

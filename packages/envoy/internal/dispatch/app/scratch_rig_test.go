@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -158,10 +159,10 @@ func (forms scratchForms) same(t *testing.T, why string, sent scratchRequest) *r
 	return row
 }
 
-// startsAs says that body starts as want states it. A refusal of /api/v2 holds the members of want behind
-// the ones that a problem adds.
+// startsAs says that body starts as want states it. A refusal of /api/v2 or /api/internal holds the
+// members of want behind the ones that a problem adds.
 func startsAs(path string, status int, body, want string) bool {
-	if status < http.StatusBadRequest || !strings.HasPrefix(path, "/api/v2/") {
+	if status < http.StatusBadRequest || !routing.UnderV2(path) {
 		return strings.HasPrefix(body, want)
 	}
 	problem, refusal, held := strings.Cut(body, `,"code":`)

@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -102,25 +101,6 @@ func AnchorTheWriteLeft(ledger *docs.Ledger, id string, anchor *model.Anchor) *m
 	left := *anchor
 	left.Quote, left.Orphaned, left.BlockID, left.TornParts = refreshed.Quote, refreshed.Orphaned, refreshed.BlockID, refreshed.TornParts
 	return &left
-}
-
-// PreflightAskAnchor checks the anchor of an ask on owner as opening the ask would, without marking
-// the document.
-func (s *Server) PreflightAskAnchor(ctx context.Context, q core.Queryer, owner core.Owner, input *model.AnchorInput, actor model.Actor) error {
-	artifact, err := s.anchorDocument(ctx, q, owner, input, docs.MarkAsk)
-	if err != nil {
-		return err
-	}
-	if input.Quote != nil && artifact.Retired {
-		return documentkit.ReadRetiredDocumentRefusal(ctx, q, artifact, artifact.Name)
-	}
-	if err := s.Deps.Docs.PreviewAskAnchor(ctx, artifact.ID, *input, actor); err != nil {
-		return err
-	}
-	if artifact.Retired {
-		return documentkit.ReadRetiredDocumentRefusal(ctx, q, artifact, artifact.Name)
-	}
-	return nil
 }
 
 func (s *Server) claimAnchorDocument(ctx context.Context, tx pgx.Tx, owner core.Owner, input *model.AnchorInput, kind docs.MarkKind) error {

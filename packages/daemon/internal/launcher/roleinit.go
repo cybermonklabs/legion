@@ -352,19 +352,16 @@ func (c RoleCover) requiredUnder(root string) []string {
 // environment names, as the shim does (shimwire.PreloadedAgentEnv).
 type RoleInitConfig struct {
 	RoleCover
-	Role       string `json:"role"`
-	Generation uint64 `json:"generation"`
-	StatusFD   int    `json:"statusFd"`
-	// ReportFD is the inherited report endpoint of a reporting generation, which role-init hands
-	// to the shim alone; 0 for none.
-	ReportFD int       `json:"reportFd,omitempty"`
-	Argv     []string  `json:"argv"`
-	MicroVM  bool      `json:"microVM"`
-	OwnHome  bool      `json:"ownHome,omitempty"`
-	Preloads bool      `json:"preloads,omitempty"`
-	Stdout   io.Writer `json:"-"`
-	Stderr   io.Writer `json:"-"`
-	launch   roleInitLauncher
+	Role       string    `json:"role"`
+	Generation uint64    `json:"generation"`
+	StatusFD   int       `json:"statusFd"`
+	Argv       []string  `json:"argv"`
+	MicroVM    bool      `json:"microVM"`
+	OwnHome    bool      `json:"ownHome,omitempty"`
+	Preloads   bool      `json:"preloads,omitempty"`
+	Stdout     io.Writer `json:"-"`
+	Stderr     io.Writer `json:"-"`
+	launch     roleInitLauncher
 }
 
 type roleInitLauncher func(cfg RoleInitConfig) (argv, env []string, err error)
@@ -452,10 +449,6 @@ func (c RoleInitConfig) validate() error {
 		return errors.New("role-init: no generation")
 	case c.StatusFD < roleStatusFD:
 		return fmt.Errorf("role-init: status descriptor %d is not one the launcher passes", c.StatusFD)
-	case c.ReportFD != 0 && (c.ReportFD < roleStatusFD || c.ReportFD == c.StatusFD):
-		return fmt.Errorf("role-init: report descriptor %d is not one the launcher passes", c.ReportFD)
-	case c.ReportFD != 0 && (len(c.Argv) < 2 || c.Argv[1] != shimArgument):
-		return errors.New("role-init: a report descriptor goes to a worker shim alone, and the argv starts none")
 	case len(c.Argv) == 0:
 		return errors.New("role-init: no shim argv")
 	}
@@ -548,12 +541,9 @@ func roleInitLaunch(cfg RoleInitConfig) (argv, env []string, err error) {
 	}
 	argv = append(argv,
 		"--role", cfg.Role, "--generation", strconv.FormatUint(cfg.Generation, 10),
-		"--status-fd", strconv.Itoa(cfg.StatusFD),
+		"--status-fd", strconv.Itoa(cfg.StatusFD), "--",
 	)
-	if cfg.ReportFD != 0 {
-		argv = append(argv, launchReportFlag(cfg.ReportFD))
-	}
-	return append(append(argv, "--"), cfg.Argv...), nil, nil
+	return append(argv, cfg.Argv...), nil, nil
 }
 
 func RoleInitArgv(cfg RoleInitConfig) ([]string, error) {
@@ -576,26 +566,14 @@ type roleProcess struct {
 	status *os.File
 	write  *os.File
 	output []io.Writer
-	// report is the launcher's copy of the report endpoint that the process inherits, which start
-	// closes; receiver the launch report receive end, which the generation takes.
-	report, receiver *os.File
 }
 
 func newRoleProcess(cfg RoleInitConfig, env []string, stdout, stderr io.Writer) (*roleProcess, error) {
-	return newRoleProcessWith(cfg, env, stdout, stderr, nil)
-}
-
-// newRoleProcessWith also hands role-init report, the generation's report endpoint, after its status
-// descriptor. The caller keeps report on an error.
-func newRoleProcessWith(cfg RoleInitConfig, env []string, stdout, stderr io.Writer, report *os.File) (*roleProcess, error) {
 	attr, err := roleNamespaceAttr(cfg.MicroVM)
 	if err != nil {
 		return nil, err
 	}
-	cfg.StatusFD, cfg.ReportFD = roleStatusFD, 0
-	if report != nil {
-		cfg.ReportFD = roleStatusFD + 1
-	}
+	cfg.StatusFD = roleStatusFD
 	launch := cfg.launch
 	if launch == nil {
 		launch = roleInitLaunch
@@ -612,33 +590,20 @@ func newRoleProcessWith(cfg RoleInitConfig, env []string, stdout, stderr io.Writ
 	cmd.Env = mergeEnv(env, extra)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.ExtraFiles = []*os.File{write}
-	if report != nil {
-		cmd.ExtraFiles = append(cmd.ExtraFiles, report)
-	}
 	cmd.SysProcAttr = attr
 	if cfg.MicroVM {
 		cmd.WaitDelay = roleNamespaceDrain
 	}
-	return &roleProcess{cmd: cmd, status: read, write: write, report: report}, nil
+	return &roleProcess{cmd: cmd, status: read, write: write}, nil
 }
 
 func (p *roleProcess) start() error {
 	err := p.cmd.Start()
 	_ = p.write.Close()
-	if p.report != nil {
-		_ = p.report.Close()
-		p.report = nil
-	}
 	if err != nil {
 		_ = p.status.Close()
 	}
 	return err
-}
-
-// closeReport closes both launch report ends that the process still holds.
-func (p *roleProcess) closeReport() {
-	closeFiles(p.report, p.receiver)
-	p.report, p.receiver = nil, nil
 }
 
 func RoleNamespaceAttr() (*syscall.SysProcAttr, error) { return roleNamespaceAttr(false) }

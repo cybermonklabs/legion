@@ -67,7 +67,7 @@ const isText = (value: unknown): value is string =>
 
 const EDIT_READBACK_CUT = /(?:^|\n\n)(cut [0-9]+ characters in [0-9]+ blocks)$/;
 
-const BROWSER_TEXT_FIELDS = ["body", "question", "authored_question", "options"];
+const BROWSER_TEXT_FIELDS = ["body", "question", "options"];
 const EDIT_TEXT_FIELDS = ["summary"];
 const JSON_UPLOAD_TEXT_FIELDS = [...UPLOAD_METADATA_FIELDS, "content"];
 const OPTION_TEXT_FIELDS = ["label", "description"];

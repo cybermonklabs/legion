@@ -120,10 +120,20 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 
 	ready := &servingLatch{}
 	state := stateSource(cfg, st, records, startedAt, s, p, catchUps, stateRun, workflow == nil)
+	if pacer := s.supervisor.deps.WakePace.Pacer; pacer != nil {
+		state.capacityHold = pacer.CapacityHold
+	}
 	if workflow != nil {
 		state.flowReasons = workflow.flowReadingReasons
 		state.flowVersion = workflow.flowSnapshotVersion
 		state.childWaits = workflow.admission.SuppressImplicitChildWaits
+		state.capacityHeld = func(since time.Time) int {
+			_, _, pass := workflow.admission.OwedPasses()
+			if pass.Ended.Before(since) {
+				return 0
+			}
+			return pass.CapacityHeld
+		}
 	}
 	var workerStream http.Handler
 	tlsEnabled := cfg.APITLSRequested()

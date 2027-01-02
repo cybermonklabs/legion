@@ -2874,8 +2874,11 @@ A person can end the repeated line with an edit or move that writes the issue's 
   no fault while it passes old wakes. In a measurement that took 4 to 5 s for each 1,000 wakes.
   `legion state` shows the count, the age of the oldest waiting message and whether the consumer
   has stalled ([Intake events wait](#intake-events-wait)).
-- **`admission: pass`** (an info line with `fact`, `owed`, `began`, `duration`, `paid`, `reads`, `paused`, `admitted` and `released`).
+- **`admission: pass`** (an info line with `fact`, `owed`, `began`, `duration`, `paid`, `reads`, `paused`, `admitted`, `released` and `capacityHeld`).
   One admission pass committed: the read of the project's live records that releases the slots no issue needs any more, admits the waiting line while slots are free and judges the admission block.
+  `capacityHeld` is the count of waiting admissions that a provider capacity hold held at the end of the pass.
+  A pass that stopped before it judged those admissions again keeps the count of the last pass while the hold lasts.
+  `legion state` shows the count of the last pass as `capacityHold.heldAdmissions`.
   A pass holds the fact lock that every fact takes, so while passes are long and close together every consumer waits behind them.
   An ordinary fact that wrote records the pass reads, the release of a boot catch-up hold, and a task confirmation (`intake.TaskConfirmed`, whatever it wrote), owe a pass and run none.
   A fact whose settle writes a phase worker's start that waits for a slot of an issue holding none, such as the start of a parent back from its children, owes a pass too, even where it ran its own: that pass judged the line before the start was written.

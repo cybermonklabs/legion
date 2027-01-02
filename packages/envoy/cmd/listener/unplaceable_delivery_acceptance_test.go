@@ -14,6 +14,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -654,5 +655,36 @@ func TestARedeliveryThisListenerNeverDeferredGivesNoSlotBack(t *testing.T) {
 				t.Fatalf("%s = %d, want no series at all - the handler NAKed a redelivery older than the wait", nakedCounter, got)
 			}
 		})
+	}
+}
+
+// TestAMessageToASessionIDThatFitsNoLineEndsOnAKeptConnection: a stored message to a session id too
+// long for a probe ends as one to a session that nobody runs. The connection stays, so the listener
+// still reaches the other sessions.
+func TestAMessageToASessionIDThatFitsNoLineEndsOnAKeptConnection(t *testing.T) {
+	t.Parallel()
+	harness := unplaceableHarness(t)
+	conn := harness.client.Connection()
+	neighbour, err := conn.Subscribe(bus.DeliverSubject("ses_neighbour"), func(msg *natsgo.Msg) { _ = msg.Respond([]byte("ok")) })
+	if err != nil {
+		t.Fatalf("subscribe the neighbour's relay subject: %v", err)
+	}
+	t.Cleanup(func() { _ = neighbour.Unsubscribe() })
+	before := conn.Stats().Reconnects
+
+	item := listenerTestEnvelope(contracts.LegacyAgentSubject(strings.Repeat("a", 3000)), "message-to-a-long-session-id")
+	data := marshalListenerEnvelope(t, item)
+	testwait.Returns(t, "the message to a session id that fits no line to end", func() {
+		harness.handler(&natsgo.Msg{Data: data})
+	})
+
+	if unread := deliveryRecords(t, harness.logs.String(), "listener could not probe the session's relay subject"); len(unread) != 0 {
+		t.Errorf("the listener could not probe the session %d times, want it read as a session that nobody runs:\n%s", len(unread), harness.logs.String())
+	}
+	if heard, err := probeRelaySubject(testwait.Context(t), clock.Real(), harness.client, nil, "ses_neighbour"); heard != relayAnswered || err != nil {
+		t.Errorf("the neighbour's probe heard %d with %v, want its answer", heard, err)
+	}
+	if after := conn.Stats().Reconnects; after != before {
+		t.Errorf("the listener connected %d more times, want its connection kept", after-before)
 	}
 }

@@ -729,7 +729,6 @@ type rig struct {
 	deafLauncher          bool
 	wrapLauncherConn      func(claim.Token, net.Conn) net.Conn
 	resumesBySession      bool
-	recordedStarts        bool
 	readsWorkspace        bool
 	taskWorktrees         bool
 	agentPrograms         []string
@@ -1865,7 +1864,7 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 	session := g.r.launchers.Accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
-		ReadsWorkspace: g.readsWorkspace, NestedFiles: g.nestedFiles, RecordedStarts: g.recordedStarts,
+		ReadsWorkspace: g.readsWorkspace, NestedFiles: g.nestedFiles,
 		TaskWorktrees: g.taskWorktrees, AgentPrograms: g.agentPrograms, SendsReports: !g.givesReports,
 		EnvoyProgram:      g.envoyProgram,
 		DispatchTaskStart: !g.lacksTaskStart,
