@@ -279,9 +279,7 @@ func (r *runner) before(t *turn, unheard []*item) []acp.ContentBlock {
 	if lines = append(lines, r.shellReports(t)...); len(lines) == 0 {
 		return nil
 	}
-	note := strings.Join(lines, "\n")
-	r.joinsNote(t, note)
-	return []acp.ContentBlock{acp.TextBlock(note)}
+	return []acp.ContentBlock{acp.TextBlock(strings.Join(lines, "\n"))}
 }
 
 func (r *runner) insert(ctx context.Context) {
@@ -392,6 +390,7 @@ func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 	}
 	r.mu.Lock()
 	r.gave[sent] = t
+	r.sends(sent, nil, it.blocks)
 	r.mu.Unlock()
 	err = session.Steer(r.life, it.blocks, map[string]any{legionacp.KeyMessageID: sent})
 	r.mu.Lock()
@@ -447,7 +446,6 @@ func (r *runner) lineOf(t *turn, note bool, shown Shown, went time.Time) written
 	line := r.partOf(shown, t.blocks)
 	if note && line.Message != "" {
 		line.Block, line.Blocks = line.Block-1, 1
-		line.Ahead = r.writers[line.part].Ahead
 	}
 	line.At = went
 	return line
