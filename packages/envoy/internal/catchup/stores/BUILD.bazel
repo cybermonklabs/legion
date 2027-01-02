@@ -16,6 +16,7 @@ go_library(
         "mailbox_page.go",
         "messages.go",
         "outcome.go",
+        "pass.go",
         "places.go",
         "reads.go",
         "records.go",
