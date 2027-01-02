@@ -5482,6 +5482,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   What is kept, until the record changes and for at most 24 hours, is that a token named another path, since a repair and a relay have no token to ask by.
   The listener that hears this word need not be the one that delivers, so it marks the session's registration entry (`session.SessionEntry.ElsewhereAdmission`), which every listener watches, and each of them then stops serving the session.
   A listener whose last look at the records failed cannot tell whether a record says otherwise, so it stops at its next complete look.
+
+- After a session's move to the new path ends, its program may ask the listener for the old path for 30 more minutes (`sessionpath.LateAfter`), and only then does it count as left behind.
+  That refusal is the right answer and comes again with each try, so an alarm on the number of refusals would limit how many sessions can move at one time.
+  The time runs from the moment at which the hub stored the closed record, not from the first refusal, so a listener that starts anew does not begin the 30 minutes again.
   The mark also outlasts a record that the listener reads and that names no change, since such a record says nothing of the path.
   The mark names the registration that it follows and counts for that one alone, so the next registration that a listener accepts ends it everywhere, also where an older build copies the field into the new entry.
   Without an answer the listener keeps what stands for the session, makes nothing new, and tells the program to try again: an outage of the records stops no delivery that runs.

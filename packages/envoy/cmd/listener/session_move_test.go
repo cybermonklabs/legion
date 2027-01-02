@@ -1387,6 +1387,46 @@ func TestATokensWordOnThePathCountsWhereNoRecordNamesASide(t *testing.T) {
 	}
 }
 
+func TestAProgramThatAsksForTheOldPathLongAfterItsMoveIsCounted(t *testing.T) {
+	t.Parallel()
+	const counted = "envoy_session_moves_late_old_path_sessions"
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	clk := clocktest.New(time.Now())
+	records := followMovesOn(t, rig.sessionConsumerRig, clk)
+	edge := newEdgeRigServingOn(t, []string{"PRIV"}, rig)
+	met := metrics.New()
+	serveSessionMoves(met, rig.deps.consumers.paths)
+	programs := []struct {
+		session, install string
+		status           int
+		reason           string
+	}{
+		{"ses_late", "", http.StatusServiceUnavailable, "path_elsewhere"},
+		{"ses_late_too_old", "install the plugin 9.9.9 or later", http.StatusConflict, "path_too_old"},
+	}
+	for _, p := range programs {
+		says := sessionAnswer(p.session, "outside@example.com", edge.caller.JKT())
+		says.Projects, says.StoredPath, says.PathInstall = []string{"PRIV"}, "native", p.install
+		edge.broker.Says("access-token-of-"+p.session, says)
+		records.put(t, p.session, moveEnded(native.SideNative, false))
+	}
+	for _, step := range []struct {
+		later time.Duration
+		want  float64
+	}{{sessionpath.LateAfter - time.Minute, 0}, {2 * time.Minute, float64(len(programs))}} {
+		clk.Advance(step.later)
+		for _, p := range programs {
+			answer := edge.subscribe(t, "access-token-of-"+p.session, p.session)
+			if answer.Code != p.status || !strings.Contains(answer.Body.String(), `"`+p.reason+`"`) {
+				t.Fatalf("%s asks for the old path: %d %s, want %d %s", p.session, answer.Code, answer.Body, p.status, p.reason)
+			}
+		}
+		if got := seriesOf(t, chainMetrics(met)(t), counted); len(got) != 1 || got[""] != step.want {
+			t.Errorf("%v more after the moves ended, %s = %v, want %v", step.later, counted, got, step.want)
+		}
+	}
+}
+
 func TestAStoreOfRecordsThatIsAwayAtTheStartIsReadOnceItIsBack(t *testing.T) {
 	t.Parallel()
 	const noToken, never, token = "ses_start_without_token", "ses_start_never_moved", "access-token-of-never"

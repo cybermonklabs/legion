@@ -84,7 +84,7 @@ Read its output, and act on it as ["How it ends"](#how-it-ends) says.
 For 75 that is mostly to run the same command again.
 
 After the end of its move, a session's program can still ask the listener for the old path, until it has changed to the new one.
-Each time the listener refuses it with `path_elsewhere`.
+Each time the listener refuses it with `path_elsewhere`, or with `path_too_old` where the program cannot take its mail on the new path.
 If a program still does so more than 30 minutes after the end of the move, the alarm `envoy_session_move_program_left_behind` fires: the program gets no mail, and its agent does not know it.
 Start the agent's program again.
 ["Alarms"](#alarms) says how to find the session.
@@ -222,7 +222,7 @@ A move to the native path turns back by itself where it cannot read the place an
 | `envoy_session_move_unfinished` | For more than 30 minutes a move has stood open, a record has not said which side serves its session, or a session that came back still owes the end of its list on the native path. | The listener's log names the session, in the line `the record of a session's moves holds the session back` or `a session came back, and the end of its list on the new path is still owed`. Run the same command again, and act on its reasons. |
 | `envoy_session_move_went_back` | In the last hour a move to the native path went back to the old path. A move to the old path that somebody ordered does not count. | Read the reason in the output of the run. Move no other session until you know that the reason is not theirs too. |
 | `envoy_session_move_scan_stopped` | A listener has not read all records for more than 10 minutes. | Open no move. Look at the listener's log for the cause: the hub, the listener's right to the records, or a record that the store does not return. |
-| `envoy_session_move_program_left_behind` | A program of a session has asked for the old path within the last 5 minutes, although the session's move to the native path ended more than 30 minutes ago. It gets no mail. | The listener's log names the session, in the line `a program of a session still asks for the old path, long after the session's move to the new path ended`. Start the agent's program again. |
+| `envoy_session_move_program_left_behind` | A program of a session has asked for the old path within the last 5 minutes, although the session's move to the native path ended more than 30 minutes ago. It gets no mail. | The listener's log names the session, in the line `a program of a session still asks for the old path, long after the session's move to the new path ended`. Start the agent's program again. If its registration is refused with `path_too_old`, install what the refusal names first. |
 
 ## Reasons
 
