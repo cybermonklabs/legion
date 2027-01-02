@@ -66,6 +66,7 @@ type session struct {
 	open    []message
 	mailbox string
 	newest  uint64
+	logSeq  uint64
 	place   uint64
 	back    *comeback
 }
@@ -346,6 +347,7 @@ func (s *session) Give(_ context.Context, item nativeclient.Item, answer func(na
 		} else if s.back != nil {
 			s.back.again[givenAgain{m.GivenAt, m.Mail.Seq}] = givenToHost
 		}
+		s.logSeq = max(s.logSeq, m.Mail.LogSeq)
 		s.hasAll(got)
 		s.mu.Unlock()
 		s.d.got.Add(1)
@@ -459,6 +461,12 @@ func (s *session) WholeList(_ context.Context, answer func([]nativeclient.TopicC
 		all = append(all, s.mail.Changes[at])
 	}
 	answer(all, !s.isLost, nil)
+}
+
+func (s *session) reached() (logSeq uint64, isHere bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.logSeq, s.client != nil
 }
 
 func (s *session) writes(m message, receipt time.Time) {

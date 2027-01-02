@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -158,7 +159,7 @@ func (d *drivers) tell(args ...string) driver.State {
 	if code := tell(testwait.Context(d.t), append([]string{"-at=" + strings.Join(d.at, ",")}, args...), &said, &failed); code != 0 {
 		d.t.Fatalf("driver tell %s: %s", args, &failed)
 	}
-	var all driver.State
+	all := driver.State{Reached: math.MaxUint64}
 	for answers := json.NewDecoder(&said); ; {
 		var one driver.State
 		if err := answers.Decode(&one); err == io.EOF {
@@ -170,7 +171,7 @@ func (d *drivers) tell(args ...string) driver.State {
 			d.t.Fatalf("a driver has failed: %s", one.Failed)
 		}
 		all.Sessions, all.Here, all.SignedIn = all.Sessions+one.Sessions, all.Here+one.Here, all.SignedIn+one.SignedIn
-		all.Returning, all.Got = all.Returning+one.Returning, all.Got+one.Got
+		all.Returning, all.Got, all.Reached = all.Returning+one.Returning, all.Got+one.Got, min(all.Reached, one.Reached)
 	}
 }
 

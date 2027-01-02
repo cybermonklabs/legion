@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -382,24 +383,39 @@ func (d *Driver) sends(ctx context.Context, js jetstream.JetStream, to []*sessio
 
 // State is how a driver stands. Here are the sessions that are signed in or trying to, SignedIn every time that the
 // service stored the first list of one, Returning those that came back and whose last receipt is not answered yet, and
-// Got every time that a host got a message.
+// Got every time that a host got a message. Each session that is here got a message that has the number Reached in the
+// log or a later one.
 type State struct {
 	Sessions  int    `json:"sessions"`
 	Here      int64  `json:"here"`
 	SignedIn  int64  `json:"signed_in"`
 	Returning int64  `json:"returning"`
 	Got       int64  `json:"got"`
+	Reached   uint64 `json:"reached"`
 	Failed    string `json:"failed,omitempty"`
 }
 
 // State reads how d stands, and has the files hold all that was written until then.
 func (d *Driver) State() State {
 	d.fails(d.record.flush())
-	state := State{Sessions: len(d.sessions), Here: d.here.Load(), SignedIn: d.signedIn.Load(), Returning: d.returning.Load(), Got: d.got.Load()}
+	state := State{Sessions: len(d.sessions), Here: d.here.Load(), SignedIn: d.signedIn.Load(), Returning: d.returning.Load(), Got: d.got.Load(), Reached: d.reached()}
 	if err := d.failed.Load(); err != nil {
 		state.Failed = (*err).Error()
 	}
 	return state
+}
+
+func (d *Driver) reached() uint64 {
+	least, isAny := uint64(math.MaxUint64), false
+	for _, s := range d.sessions {
+		if at, isHere := s.reached(); isHere {
+			least, isAny = min(least, at), true
+		}
+	}
+	if !isAny {
+		return 0
+	}
+	return least
 }
 
 func (d *Driver) fails(err error) {

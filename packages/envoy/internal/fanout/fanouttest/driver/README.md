@@ -41,6 +41,7 @@ It does this in order:
 | `DRIVER_TEST_START_SECONDS` | 0 | Over how long the sessions come the first time. 0 is all at once |
 | `DRIVER_TEST_RETURN_SECONDS` | 1 | Over how long they come back in step 2 |
 | `DRIVER_TEST_LOOK_SECONDS` | 0 | After how long step 4 ends where sessions still lack mail. It ends sooner once every session has its mail. 0 waits for that as long as the test may run |
+| `DRIVER_TEST_SERVERS_AWAY_SECONDS` | 1 | In the tests of [`two_sets_live_test.go`](../cmd/driver/two_sets_live_test.go), for how long all servers of the log, and then all those of the mailboxes, are away |
 | `DRIVER_TEST_OUT` | None | The full path of a directory that keeps each driver's [record](#read-its-record), as `record-0`, `record-1` and so on, and beside them the whole log of fan-out, `fanout.jsonl`, and of each read service, `read-service-0.jsonl` and so on. The logs are written while the services run, so a run that is cut off leaves them too. Name a new directory for each run. Without it all of this is gone when the test ends |
 
 The test brings its own NATS servers. With 21,700 sessions, give it 30 processors and 100 GiB of memory, and allow two open files for each session (`ulimit -n`).
@@ -151,6 +152,7 @@ The answer has these numbers:
 | `signed_in` | How often the read service has stored the first list of a session. One that ends on the day and comes again counts once more. It falls only with `forget`, so it tells you about the first `come` only |
 | `returning` | Those that began to come back and do not have all their waiting mail with its receipt yet. It goes by what the read service says is waiting, and leaves out mail that fan-out has not copied yet |
 | `got` | How often a session got a message |
+| `reached` | Each session that is here got a message that has this number in the log or a later one. It is 0 while one of them has got none |
 
 Where the answer also has `failed`, the driver could not write its record or read a clock, or the auth service refused a session that `play` let come. Its value says why. Do not trust the record then.
 

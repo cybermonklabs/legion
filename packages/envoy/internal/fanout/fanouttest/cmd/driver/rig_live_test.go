@@ -57,6 +57,9 @@ type servers struct {
 	conn  *nats.Conn
 	js    nats.JetStreamContext
 
+	// native holds a connection for each store that stands on a second set of servers, and is nil where one set has all.
+	native map[string]*nats.Conn
+
 	recordsID string
 	login     []string
 
@@ -74,22 +77,41 @@ func startServers(t *testing.T, mailboxBytes int64) *servers {
 func startHub(t *testing.T, mailboxBytes int64, withoutLogin ...string) (*servers, testnats.CalloutKeys) {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
+	s, _ := startServersFor(t, testnats.StartClusterConfigWithSeed, keys, withoutLogin...)
+	s.makesStores(mailboxBytes)
+	return s, keys
+}
+
+func startServersFor(t *testing.T, start func(testing.TB, int, string, string) *testnats.Cluster, keys testnats.CalloutKeys, withoutLogin ...string) (*servers, *testnats.Cluster) {
+	t.Helper()
 	seed, admin := testnats.User(t)
 	_, nameless := testnats.User(t)
-	cluster := testnats.StartClusterConfigWithSeed(t, 3, testnats.CalloutAuthorization(keys,
+	cluster := start(t, 3, testnats.CalloutAuthorization(keys,
 		testnats.StaticUser{NKey: admin, Publish: []string{">"}, Subscribe: []string{">"}},
 		testnats.StaticUser{NKey: nameless, Publish: withoutLogin, Subscribe: []string{">"}},
 	)+fmt.Sprintf("\nno_auth_user: %s\n", nameless), seed)
 	s := &servers{t: t, urls: cluster.URLs(), token: filepath.Join(t.TempDir(), "token")}
-	s.conn = testnats.Connect(t, cluster.URL())
+	s.conn = testnats.Connect(t, cluster.URL(), comesBack)
 	t.Cleanup(s.conn.Close)
-	var err error
-	if s.js, err = s.conn.JetStream(testnats.MaxWait(t)); err != nil {
-		t.Fatal(err)
-	}
-	s.makesStores(mailboxBytes)
-	return s, keys
+	s.js = s.streams(s.conn)
+	return s, cluster
 }
+
+func comesBack(o *nats.Options) error {
+	o.AllowReconnect, o.MaxReconnect, o.ReconnectWait, o.ReconnectJitter = true, -1, 100*time.Millisecond, 0
+	return nil
+}
+
+func (s *servers) streams(conn *nats.Conn) nats.JetStreamContext {
+	s.t.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(s.t))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return js
+}
+
+func (s *servers) of(stream string) *nats.Conn { return cmp.Or(s.native[stream], s.conn) }
 
 func (s *servers) givesToken(token string) {
 	s.t.Helper()
@@ -101,9 +123,16 @@ func (s *servers) givesToken(token string) {
 func (s *servers) makesStores(mailboxBytes int64) {
 	s.t.Helper()
 	ctx := testwait.Context(s.t)
-	at := &fanouttest.Rig{URLs: s.urls}
-	if err := (&fanouttest.Sets{Log: at, Mailboxes: at}).MakeStores(ctx, mailboxBytes); err != nil {
-		s.t.Fatal(err)
+	if s.native == nil {
+		at := &fanouttest.Rig{URLs: s.urls}
+		if err := (&fanouttest.Sets{Log: at, Mailboxes: at}).MakeStores(ctx, mailboxBytes); err != nil {
+			s.t.Fatal(err)
+		}
+	} else {
+		s.makesTheLog()
+		for _, config := range []nats.StreamConfig{fanouttest.MailboxStream(mailboxBytes, id.New()), fanouttest.FanoutBucket(id.New())} {
+			testnats.CreateStreamOn(s.t, s.of(config.Name), config)
+		}
 	}
 	wanted := map[string]bool{
 		"KV_" + topology.SessionRecordsBucket: true, "KV_" + topology.PrivateProjectsBucket: true, "KV_" + topology.PresenceBucket: true,
@@ -124,13 +153,13 @@ func (s *servers) makesStores(mailboxBytes int64) {
 		if store.Name() == "KV_"+topology.SessionRecordsBucket {
 			s.recordsID = config.Metadata[bus.StreamIDMetadataKey]
 		}
-		testnats.CreateStreamOn(s.t, s.conn, config)
+		testnats.CreateStreamOn(s.t, s.of(config.Name), config)
 	}
 	if len(wanted) != 0 {
 		s.t.Fatalf("the topology does not declare %v", wanted)
 	}
 	for _, reader := range topology.FanoutReaders() {
-		if _, err := s.js.AddConsumer(reader.Stream, &reader.Consumer.Config, nats.Context(ctx)); err != nil {
+		if _, err := s.streams(s.of(reader.Stream)).AddConsumer(reader.Stream, &reader.Consumer.Config, nats.Context(ctx)); err != nil {
 			s.t.Fatalf("make the reader %s: %v", reader.Consumer.Config.Durable, err)
 		}
 	}
@@ -144,24 +173,48 @@ func (s *servers) makesStores(mailboxBytes int64) {
 	s.puts(topology.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, []byte(now.UTC().Format(time.RFC3339)))
 }
 
+func (s *servers) makesTheLog() {
+	s.t.Helper()
+	client, err := bus.ConnectOwningStream(s.urls, bus.WithReplicas(3), bus.WithEnvironment(testnats.SeedOnly("")))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	client.Close()
+	info, err := s.js.StreamInfo(bus.Stream)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	config := fanouttest.LogStream(info.Config)
+	if _, err := s.js.UpdateStream(&config); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
 func (s *servers) puts(bucket, key string, value []byte) {
 	s.t.Helper()
-	if _, err := kvpublish.Update(testwait.Context(s.t), s.conn, "$KV."+bucket+"."+key, value, 0); err != nil {
+	if _, err := kvpublish.Update(testwait.Context(s.t), s.of("KV_"+bucket), "$KV."+bucket+"."+key, value, 0); err != nil {
 		s.t.Fatalf("put %s in %s: %v", key, bucket, err)
 	}
 }
 
+// comparesTheLists writes the record of a duty that has compared the lists, without which no slice of fan-out begins.
+// It returns once each slice has its first place. A session that comes before that is told by the read service to ask
+// again after 5 to 30 seconds.
 func (s *servers) comparesTheLists() {
 	s.t.Helper()
-	key, err := native.FanoutLossKey(native.FanoutLossStoreLog)
-	if err != nil {
-		s.t.Fatal(err)
+	js := s.streams(s.of("KV_" + native.FanoutBucket))
+	stored := func(what, key string, err error) *nats.RawStreamMsg {
+		s.t.Helper()
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		return testwait.Until(s.t, what, func() (*nats.RawStreamMsg, bool) {
+			stored, err := js.GetLastMsg("KV_"+native.FanoutBucket, "$KV."+native.FanoutBucket+"."+key, nats.Context(testwait.Context(s.t)))
+			return stored, err == nil
+		})
 	}
-	stored := testwait.Until(s.t, "fan-out to draw the identity of the log", func() (*nats.RawStreamMsg, bool) {
-		stored, err := s.js.GetLastMsg("KV_"+native.FanoutBucket, "$KV."+native.FanoutBucket+"."+key, nats.Context(testwait.Context(s.t)))
-		return stored, err == nil
-	})
-	loss, err := native.DecodeFanoutLoss(stored.Data)
+	key, err := native.FanoutLossKey(native.FanoutLossStoreLog)
+	loss, err := native.DecodeFanoutLoss(stored("fan-out to draw the identity of the log", key, err).Data)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -174,6 +227,10 @@ func (s *servers) comparesTheLists() {
 		s.t.Fatal(err)
 	}
 	s.puts(topology.SessionRecordsBucket, "duty."+stores.DutyLists, duty)
+	for slice := range native.FanoutSlices {
+		key, err := native.FanoutPlaceKey(slice)
+		stored(fmt.Sprintf("slice %d to have its first place", slice), key, err)
+	}
 }
 
 func (s *servers) admits(address string, keys testnats.CalloutKeys) {

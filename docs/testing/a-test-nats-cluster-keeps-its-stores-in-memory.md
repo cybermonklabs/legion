@@ -2,7 +2,7 @@
 
 A Raft member writes its term and vote with `O_SYNC` before each vote it asks for or grants.
 On a disk that other work keeps busy, each such write can take most of a second, and a cluster's start alone can use up a test's time.
-So every cluster that `packages/envoy/internal/testnats` starts keeps its stores in `/dev/shm`, as files on a memory filesystem.
+So every cluster that `packages/envoy/internal/testnats` starts keeps its stores in `/dev/shm`, as files on a memory filesystem, except those of `StartClusterOnDiskWithSeed`.
 
 The cluster goes to the disk instead, under `TEST_TMPDIR`, where `/dev/shm` is no memory filesystem, has less than 16 MiB free (`memoryStoreRoom`), or refuses the lock described below.
 The test's log says for each cluster where its stores are and, on the disk, why.
@@ -15,6 +15,7 @@ The check at the start reserves nothing: clusters that start together see the sa
 So a cluster may not outgrow the room that a start keeps free for others.
 A test that passed otherwise fails when the stores of all its cluster's members together hold more than 16 MiB in memory at the stop.
 A test that writes more starts one server, which keeps its store on the disk.
+Where it needs a cluster, it uses `StartClusterOnDiskWithSeed`, and allows for a slow start.
 
 nats-server allows its streams a share of the free room where its store is, so in memory it would refuse a stream that declares more bytes than that.
 So every test server starts with `LargeFileStoreLimit`, a fixed limit, where its configuration names none.
