@@ -1914,8 +1914,9 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 			sum.Resources.DispatchCPUSPerOp = nil
 		}
 	}
-	sum.Metrics = summarizeMetrics(ss, sum.Requests.Answered+sum.Events.Answered)
-	sum.AdvisoryLocks = summarizeAdvisoryLocks(counterIncreases(ss))
+	increase := counterIncreases(ss)
+	sum.Metrics = summarizeMetrics(ss, increase, sum.Requests.Answered+sum.Events.Answered)
+	sum.AdvisoryLocks = summarizeAdvisoryLocks(increase)
 	if len(cfg.schedule) >= 2 {
 		sum.Recovery = computeRecovery(cfg.schedule, st.winStart, st.winEnd, reqs, ws, commits, cfg.recoveryRefP99)
 	}

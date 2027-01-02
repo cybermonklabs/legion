@@ -279,6 +279,7 @@ func isPoolCounter(name string) bool {
 
 func counterIncreases(ss []sample) map[string]float64 {
 	var c counterScrapes
+	var newProcesses uint64
 	for _, s := range ss {
 		if !s.MetricsInWindow || s.Metrics == nil || s.restartScrape {
 			continue
@@ -292,19 +293,19 @@ func counterIncreases(ss []sample) map[string]float64 {
 				series[key] = v
 			}
 		}
-		c.add(series, s.afterRestart)
+		c.add(series, s.newProcesses > newProcesses)
+		newProcesses = s.newProcesses
 	}
 	return c.increase
 }
 
-func summarizeMetrics(ss []sample, answered int) metricsSummary {
+func summarizeMetrics(ss []sample, increase map[string]float64, answered int) metricsSummary {
 	var out metricsSummary
 	ok, skipped := inWindowScrapes(ss)
 	out.Scraped, out.Skipped = len(ok), skipped
 	if len(ok) == 0 {
 		return out
 	}
-	increase := counterIncreases(ss)
 	maxOf := func(keep func(name string, labels map[string]string) (string, bool)) map[string]float64 {
 		m := map[string]float64{}
 		for _, s := range ok {

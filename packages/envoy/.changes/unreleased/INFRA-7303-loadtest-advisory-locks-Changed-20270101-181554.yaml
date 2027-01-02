@@ -17,9 +17,10 @@ body: |-
   The Pools and admission table's counts (checkouts, the acquire buckets behind its p99,
   HTTP refusals and dropped log records) sum each counter's increase from one window scrape
   to the next by the same pass and restart rule as the lock timers, so a `-restart-at` step
-  reads the acquires on both sides of the restart. The sampler dates a
-  `/metrics` scrape when it answers (`samples.json` `metrics_at`, `metrics_in_window`), and
-  a scrape that answered after the window's end counts in neither table.
+  reads the acquires on both sides of the restart. The sampler dates a `/metrics` scrape
+  when it answers (`samples.json` `metrics_at`, `metrics_in_window`) and takes the restart's
+  state at that answer: a scrape that answered before the restart started counts, and one
+  that answered after the window's end counts in neither table.
   A direct `loadgen run -restart-at` resolves the inherited command root once with
   read-only Bash (`cd` then `pwd -P`), uses it for omitted `-stack` and default root inputs,
   and refuses a selected stack file that does not identify that root's `stack.json` before

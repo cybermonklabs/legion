@@ -496,11 +496,13 @@ which needs two such scrapes, or one after a restart. So the counts cover the sp
 window scrape that worked to the last one, which answered at or before the window end: the span of
 Pools and admission's counts, which one pass over the same scrapes gives. A restarted Dispatch's
 counters count from 0: each counter, a lock timer's or one of Pools and admission's, counts whole
-in the first scrape after --restart-at's restart ends, and in any scrape in which one of them fell
-or that lacks one the scrape before held. A scrape taken while the restart runs, or one that began
-before the restart started or ended and answered after, counts nothing. A restart that the run
-does not flag (one outside --restart-at, or a failed restart whose reads of stack.json show no new
-pid) and in which no counter fell or vanished subtracts the old process's totals. A step with
+in the first scrape that answered after --restart-at's restart ended, and in any scrape in which
+one of them fell or that lacks one the scrape before held. A scrape that answered while the restart
+ran, or that was sent before the restart started or ended and answered after, counts nothing. The
+restart's state counts as it stood when /metrics answered: a scrape that answered before the
+restart started keeps its increase, however late the sampler's other reads end. A restart that the
+run does not flag (one outside --restart-at, or a failed restart whose reads of stack.json show no
+new pid) and in which no counter fell or vanished subtracts the old process's totals. A step with
 no lock series in its scrapes (a Dispatch build before the registry, or every scrape skipped) has
 one row of "-". A summary.json that a loadgen before the registry wrote holds commit_order_lock:
 loadgen reads the step and warns, naming the key and advisory_locks, with would_refuse=true, and no

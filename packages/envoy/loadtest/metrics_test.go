@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -166,7 +167,8 @@ func TestSummarizeMetricsTakesMaximaAndDeltas(t *testing.T) {
 	failed := sample{At: time.Date(2026, 10, 28, 9, 0, 7, 0, time.UTC), InWindow: true, MetricsInWindow: true, FailedReads: []string{readMetrics}}
 	outside := metricsSample(59, map[string]float64{pool("dispatch_db_pool_waiting", "requests"): 999})
 	outside.InWindow, outside.MetricsInWindow = false, false
-	m := summarizeMetrics([]sample{metricsSample(0, first), metricsSample(5, mid), failed, metricsSample(10, last), outside}, 500)
+	summarize := func(ss ...sample) metricsSummary { return summarizeMetrics(ss, counterIncreases(ss), 500) }
+	m := summarize(metricsSample(0, first), metricsSample(5, mid), failed, metricsSample(10, last), outside)
 
 	if m.Scraped != 3 || m.Skipped != 1 {
 		t.Fatalf("scraped %d skipped %d, want 3 and 1", m.Scraped, m.Skipped)
@@ -199,11 +201,11 @@ func TestSummarizeMetricsTakesMaximaAndDeltas(t *testing.T) {
 			*m.DocWriterQueuedMax, *m.SettlementsRunningMax, *m.SettlementsWaitingMax, *m.LogDropped)
 	}
 
-	none := summarizeMetrics([]sample{failed, failed}, 500)
+	none := summarize(failed, failed)
 	if none.Scraped != 0 || none.Skipped != 2 || none.Pools != nil || none.CheckoutsPerRequest != nil || none.LogDropped != nil {
 		t.Errorf("no scrape worked: %+v", none)
 	}
-	one := summarizeMetrics([]sample{metricsSample(0, first)}, 500)
+	one := summarize(metricsSample(0, first))
 	if one.Pools["requests"].WaitingMax == nil || one.Pools["requests"].Checkouts != nil || one.CheckoutsPerRequest != nil || one.LogDropped != nil {
 		t.Errorf("one sample: %+v", one)
 	}
@@ -227,7 +229,9 @@ func TestAPoolRowCountsItsAcquiresOnBothSidesOfARestart(t *testing.T) {
 	}
 	at := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
 	keep := func(s *sampler, m map[string]float64) {
-		s.keep(sample{At: at.Add(time.Duration(len(s.samples)) * 5 * time.Second), InWindow: true, MetricsInWindow: true, Metrics: m, generation: s.scrapeGeneration()})
+		sm := sample{At: at.Add(time.Duration(len(s.samples)) * 5 * time.Second), InWindow: true, MetricsInWindow: true, Metrics: m}
+		sm.restartScrape, sm.newProcesses = s.answeredScrape(s.scrapeGeneration())
+		s.keep(sm)
 	}
 	read := func(v *float64) any {
 		if v == nil {
@@ -237,7 +241,7 @@ func TestAPoolRowCountsItsAcquiresOnBothSidesOfARestart(t *testing.T) {
 	}
 	check := func(what string, s *sampler) {
 		t.Helper()
-		m := summarizeMetrics(s.all(), 71)
+		m := summarizeMetrics(s.all(), counterIncreases(s.all()), 71)
 		row := m.Pools["requests"]
 		if row.Checkouts == nil || *row.Checkouts != 71 {
 			t.Errorf("%s: checkouts = %v, want the 71 acquires on both sides of the restart", what, read(row.Checkouts))
@@ -270,15 +274,23 @@ func TestAPoolRowCountsItsAcquiresOnBothSidesOfARestart(t *testing.T) {
 	check("across counters that fell", fell)
 }
 
+// The window's counts end with the last scrape that answered by the window's end. After a baseline
+// that answered in the window, a scrape that answered after the window's end, though its sample is
+// in the sampler's window, adds nothing to either table.
 func TestAScrapeThatAnswersAfterTheWindowCountsNothing(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
+	var scrapes atomic.Int32
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/metrics":
-			_, _ = fmt.Fprintf(w, "%s_count{pool=\"requests\"} 7\n", poolAcquireMetric)
-			_, _ = fmt.Fprintf(w, "%s_count{lock=\"owner-lock/project\"} 7\n", advisoryLockWaitMetric)
+			count := 100
+			if scrapes.Add(1) > 1 {
+				count = 150
+			}
+			_, _ = fmt.Fprintf(w, "%s_count{pool=\"requests\"} %d\n", poolAcquireMetric, count)
+			_, _ = fmt.Fprintf(w, "%s_count{lock=\"owner-lock/project\"} %d\n", advisoryLockWaitMetric, count)
 		case "/debug/pprof/goroutine":
 			_, _ = fmt.Fprintln(w, "goroutine profile: total 1")
 		case "/varz", "/jsz":
@@ -290,27 +302,123 @@ func TestAScrapeThatAnswersAfterTheWindowCountsNothing(t *testing.T) {
 	defer endpoint.Close()
 	smp := newSampler(endpoints{pids: map[string]int{}, pg: "postgres://postgres@" + testport.Refused(t) + "/window?sslmode=disable",
 		pprof: endpoint.URL, metrics: endpoint.URL, natsMon: endpoint.URL})
-	winEnd := time.Now()
+	start := time.Now()
+	winStart, winEnd := start.Add(-time.Minute), start.Add(2*time.Second)
 	loopDone := make(chan struct{})
 	go func() {
 		defer close(loopDone)
-		smp.loop(ctx, winEnd.Add(-time.Minute), winEnd, log.New(io.Discard, "", 0))
+		smp.loop(ctx, winStart, winEnd, log.New(io.Discard, "", 0))
 	}()
-	testwait.Until(t, "the sampler to keep a read", func() (int, bool) {
+	testwait.Until(t, "the sampler to keep its baseline", func() (int, bool) {
 		n := len(smp.all())
 		return n, n >= 1
 	})
+	testwait.Until(t, "the window to end", func() (time.Duration, bool) {
+		left := time.Until(winEnd)
+		return left, left < 0
+	})
+	smp.sampleNow()
+	testwait.Until(t, "the sampler to keep the late read", func() (int, bool) {
+		n := len(smp.all())
+		return n, n >= 2
+	})
 	cancel()
 	testwait.Receive(t, "the sampler loop to finish", loopDone)
-	sm := smp.all()[0]
-	if !sm.InWindow || sm.MetricsInWindow || !sm.MetricsAt.After(winEnd) || sm.Metrics == nil {
-		t.Fatalf("sample dated %v, metrics answered %v, window end %v: in window %t, metrics in window %t; want a sample within the sampler's window whose metrics answered after the window's end",
-			sm.At, sm.MetricsAt, winEnd, sm.InWindow, sm.MetricsInWindow)
+	ss := smp.all()
+	if base := ss[0]; !base.MetricsInWindow || base.Metrics == nil {
+		t.Fatalf("baseline answered %v, window end %v: metrics in window %t; want a baseline that answered in the window", base.MetricsAt, winEnd, base.MetricsInWindow)
 	}
-	if m := summarizeMetrics(smp.all(), 1); m.Scraped != 0 || m.Pools != nil {
-		t.Errorf("a scrape that answered after the window reads %+v, want no window scrape", m)
+	if late := ss[1]; !late.InWindow || late.MetricsInWindow || !late.MetricsAt.After(winEnd) || late.Metrics == nil {
+		t.Fatalf("late sample dated %v, metrics answered %v, window end %v: in window %t, metrics in window %t; want a sample within the sampler's window whose metrics answered after the window's end",
+			late.At, late.MetricsAt, winEnd, late.InWindow, late.MetricsInWindow)
 	}
-	if inc := counterIncreases(smp.all()); len(inc) != 0 {
-		t.Errorf("a scrape that answered after the window counts %v, want nothing", inc)
+	increase := counterIncreases(ss)
+	if len(increase) != 0 {
+		t.Errorf("the scrape that answered after the window counts %v, want nothing", increase)
+	}
+	if m := summarizeMetrics(ss, increase, 1); m.Scraped != 1 || m.Pools["requests"].Checkouts != nil {
+		t.Errorf("the window reads %+v, want the baseline alone and no checkouts", m)
+	}
+}
+
+// A scrape counts by the state of the restart when its /metrics answered, not when the sampler keeps
+// it. The old Dispatch answers 150 over the baseline's 100, and the restart starts while the sample's
+// NATS read is held, before the sampler keeps it; the new Dispatch's first scrape answers 5. The
+// window's checkouts and lock waits are the 50 before the restart and the new Dispatch's 5, whether
+// the restart ends after the old scrape is kept or before.
+func TestAScrapeThatAnsweredBeforeARestartKeepsItsIncrease(t *testing.T) {
+	t.Parallel()
+	for _, endsBeforeKeep := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart ends before the keep %t", endsBeforeKeep), func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			var scrapes, varz atomic.Int32
+			held, release := make(chan struct{}), make(chan struct{})
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/metrics":
+					count := [...]int{100, 150, 5}[min(scrapes.Add(1), 3)-1]
+					_, _ = fmt.Fprintf(w, "%s_count{pool=\"requests\"} %d\n", poolAcquireMetric, count)
+					_, _ = fmt.Fprintf(w, "%s_count{lock=\"owner-lock/project\"} %d\n", advisoryLockWaitMetric, count)
+				case "/varz":
+					if varz.Add(1) == 2 {
+						close(held)
+						select {
+						case <-release:
+						case <-ctx.Done():
+							return
+						}
+					}
+					_, _ = fmt.Fprintln(w, "{}")
+				case "/debug/pprof/goroutine":
+					_, _ = fmt.Fprintln(w, "goroutine profile: total 1")
+				case "/jsz":
+					_, _ = fmt.Fprintln(w, "{}")
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer endpoint.Close()
+			smp := newSampler(endpoints{pids: map[string]int{}, pg: "postgres://postgres@" + testport.Refused(t) + "/restart?sslmode=disable",
+				pprof: endpoint.URL, metrics: endpoint.URL, natsMon: endpoint.URL})
+			loopDone := make(chan struct{})
+			go func() {
+				defer close(loopDone)
+				smp.loop(ctx, time.Now().Add(-time.Minute), time.Now().Add(time.Minute), log.New(io.Discard, "", 0))
+			}()
+			kept := func(want int) {
+				t.Helper()
+				testwait.Until(t, fmt.Sprintf("the sampler to keep %d reads", want), func() (int, bool) {
+					n := len(smp.all())
+					return n, n >= want
+				})
+			}
+			kept(1)
+			smp.sampleNow()
+			testwait.Receive(t, "the old Dispatch's answer to reach the held NATS read", held)
+			smp.setRestarting("dispatch")
+			if endsBeforeKeep {
+				smp.endRestart(true)
+			}
+			close(release)
+			kept(2)
+			if !endsBeforeKeep {
+				smp.endRestart(true)
+			}
+			smp.sampleNow()
+			kept(3)
+			cancel()
+			testwait.Receive(t, "the sampler loop to finish", loopDone)
+			increase := counterIncreases(smp.all())
+			for _, key := range []string{
+				metricKey(poolAcquireMetric+"_count", map[string]string{"pool": "requests"}),
+				metricKey(advisoryLockWaitMetric+"_count", map[string]string{"lock": "owner-lock/project"}),
+			} {
+				if got := increase[key]; got != 55 {
+					t.Errorf("%s = %g, want the old Dispatch's 50 and the new one's 5", key, got)
+				}
+			}
+		})
 	}
 }

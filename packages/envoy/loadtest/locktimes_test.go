@@ -112,8 +112,8 @@ func TestTheReportSummarizesLockWaitsAndHoldsByName(t *testing.T) {
 // a lock's waits on both sides of the restart count, a lock taken only before it keeps its waits,
 // and the restarted Dispatch's boot counts its own take of the migration lock, though that series
 // reads 1 as the first Dispatch's did. A restart that ends before the second scrape that worked
-// counts the new Dispatch's first scrape whole too, not as the window's baseline. A scrape taken
-// while the restart runs, or one kept after a restart boundary that it began before, counts nothing.
+// counts the new Dispatch's first scrape whole too, not as the window's baseline. A scrape that
+// answered while the restart ran, or whose send and answer straddle a restart, counts nothing.
 func TestTheReportCountsLockWaitsOnBothSidesOfARestart(t *testing.T) {
 	t.Parallel()
 	waits := func(lock string, fast, slow int) string {
@@ -132,7 +132,9 @@ func TestTheReportCountsLockWaitsOnBothSidesOfARestart(t *testing.T) {
 		if err != nil {
 			t.Fatalf("scrape %d: %v", len(s.samples)+1, err)
 		}
-		s.keep(sample{At: at.Add(time.Duration(len(s.samples)) * 5 * time.Second), InWindow: true, MetricsInWindow: true, Metrics: m, generation: s.scrapeGeneration()})
+		sm := sample{At: at.Add(time.Duration(len(s.samples)) * 5 * time.Second), InWindow: true, MetricsInWindow: true, Metrics: m}
+		sm.restartScrape, sm.newProcesses = s.answeredScrape(s.scrapeGeneration())
+		s.keep(sm)
 	}
 	ms := func(v float64) *float64 { return &v }
 	read := func(what string, s *sampler, want map[string]advisoryLockTimes) {
@@ -186,12 +188,14 @@ func TestTheReportCountsLockWaitsOnBothSidesOfARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldSample := sample{At: at, InWindow: true, MetricsInWindow: true, Metrics: oldMetrics}
+	sent := late.scrapeGeneration()
 	late.setRestarting("dispatch")
 	late.endRestart(true)
+	oldSample.restartScrape, oldSample.newProcesses = late.answeredScrape(sent)
 	late.keep(oldSample)
 	keep(late, waits("owner-lock/project", 3, 1)+waits("migration", 1, 0))
 	keep(late, waits("owner-lock/project", 5, 1)+waits("migration", 1, 0)+waits("issue-rank", 2, 0))
-	read("with a pre-restart scrape kept after the restart", late, afterTheNew)
+	read("with a scrape whose send and answer straddle the restart", late, afterTheNew)
 }
 
 //nolint:paralleltest // isolatePG sets the PG environment and HOME with t.Setenv, which panics in a parallel test.

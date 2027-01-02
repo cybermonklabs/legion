@@ -48,9 +48,8 @@ type sample struct {
 	InWindow          bool               `json:"in_window"`
 	FailedReads       []string           `json:"failed_reads,omitempty"`
 	locks             map[string]float64
-	generation        uint64
 	restartScrape     bool
-	afterRestart      bool
+	newProcesses      uint64
 }
 
 const (
@@ -64,22 +63,22 @@ const (
 const sampleInterval = 5 * time.Second
 
 type sampler struct {
-	pids           map[string]int
-	stackPath      string
-	pprof          string
-	metrics        string
-	natsMon        string
-	pgURL          string
-	stitch         map[string]*cpuStitch
-	kick           chan struct{}
-	heapSamples    bool
-	pulls          *pullSpy
-	mu             sync.Mutex
-	samples        []sample
-	exits          map[string]stackExit
-	restarting     string
-	generation     uint64
-	restartPending bool
+	pids         map[string]int
+	stackPath    string
+	pprof        string
+	metrics      string
+	natsMon      string
+	pgURL        string
+	stitch       map[string]*cpuStitch
+	kick         chan struct{}
+	heapSamples  bool
+	pulls        *pullSpy
+	mu           sync.Mutex
+	samples      []sample
+	exits        map[string]stackExit
+	restarting   string
+	generation   uint64
+	newProcesses uint64
 }
 
 type stackExit struct {
@@ -175,7 +174,9 @@ func (s *sampler) endRestart(newProcess bool) {
 	s.mu.Lock()
 	s.restarting = ""
 	s.generation++
-	s.restartPending = s.restartPending || newProcess
+	if newProcess {
+		s.newProcesses++
+	}
 	s.mu.Unlock()
 }
 
@@ -183,6 +184,12 @@ func (s *sampler) scrapeGeneration() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.generation
+}
+
+func (s *sampler) answeredScrape(sent uint64) (restartScrape bool, newProcesses uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.restarting != "" || s.generation != sent, s.newProcesses
 }
 
 func (s *sampler) sampleNow() {
@@ -448,12 +455,13 @@ func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.
 			}
 		default:
 		}
-		sm.generation = s.scrapeGeneration()
+		sent := s.scrapeGeneration()
 		if s.metrics == "" {
 			sm.FailedReads = append(sm.FailedReads, readMetrics)
 		} else if sm.Metrics, err = scrapeMetrics(s.metrics); err != nil {
 			failed(readMetrics, &metricsErrs, err)
 		}
+		sm.restartScrape, sm.newProcesses = s.answeredScrape(sent)
 		sm.MetricsAt = clk.Now()
 		sm.MetricsInWindow = !sm.MetricsAt.Before(winStart) && !sm.MetricsAt.After(winEnd)
 		if v, err := natsVarz(s.natsMon); err != nil {
@@ -536,10 +544,6 @@ func (s *sampler) all() []sample {
 
 func (s *sampler) keep(sm sample) {
 	sm.locks = takeLockSeries(sm.Metrics)
-	sm.restartScrape = s.restarting != "" || sm.generation != s.generation
-	if sm.MetricsInWindow && sm.Metrics != nil && !sm.restartScrape {
-		sm.afterRestart, s.restartPending = s.restartPending, false
-	}
 	s.samples = append(s.samples, sm)
 }
 
