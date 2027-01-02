@@ -257,6 +257,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockDeliveryChangeLog()
 	case &LegionObservations:
 		return LockLegionObservations()
+	case &SearchWordChanges:
+		return LockSearchWordChanges()
 	case &SearchItems:
 		return LockSearchItems()
 	case &SearchIndexBuild:

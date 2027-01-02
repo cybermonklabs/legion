@@ -279,6 +279,10 @@ func LockLegionObservations() Take {
 	return take(&LegionObservations, Exclusive, Transaction, "", ObservationsLockKey)
 }
 
+func LockSearchWordChanges() Take {
+	return take(&SearchWordChanges, Exclusive, Transaction, "")
+}
+
 func LockSearchItems() Take { return take(&SearchItems, Exclusive, Transaction, "") }
 
 func LockSearchIndexBuild() Take {
