@@ -624,6 +624,8 @@ type TaskPull struct {
 	OriginalAuthor  string           `json:"original_author,omitempty"`
 	OriginalBranch  string           `json:"original_branch,omitempty"`
 	GitHubReadiness *GitHubReadiness `json:"github_readiness,omitempty"`
+
+	HiddenFromProject bool `json:"hidden_from_project,omitempty" description:"Whether the pull request is hidden from the other readers of the issue's project. Only a proven daemon gets such a pull request, and only for a task that it runs. Copy nothing of it into Dispatch but its address."`
 }
 
 // TaskDefect connects delivered work to the receipt that found a defect in it.

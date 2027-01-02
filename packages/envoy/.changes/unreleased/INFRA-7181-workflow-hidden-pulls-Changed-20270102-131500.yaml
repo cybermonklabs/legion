@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `GET /api/v2/issues/{key}/workflow` leaves out a pull request that its reader may not see, with each commit, check, failure and merge that only that pull request accounts for. The states of the tasks stay as they are. A project's own daemon still reads the pull request of a task that it runs, marked `hidden_from_project`.
+time: 2027-01-02T13:15:00.000000000Z
+custom:
+  Issue: INFRA-7181

@@ -16,6 +16,10 @@
     "head_repository": {
       "type": "string"
     },
+    "hidden_from_project": {
+      "description": "Whether the pull request is hidden from the other readers of the issue's project. Only a proven daemon gets such a pull request, and only for a task that it runs. Copy nothing of it into Dispatch but its address.",
+      "type": "boolean"
+    },
     "merge": {
       "type": "string"
     },

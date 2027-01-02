@@ -33,9 +33,11 @@ type IssueWorkflowSnapshot struct {
 	OpeningPullRequest   *report.ResultPullRequest         `json:"opening_pull_request"`
 	LegacyMergedPulls    []workflowstore.LegacyMergedPull  `json:"legacy_merged_pulls,omitempty"`
 	MergeBindingRefusals []string                          `json:"merge_binding_refusals,omitempty" description:"Refusals for this issue's open pull requests with two confirmed task bindings."`
+
+	sight WorkflowPullSight
 }
 
-func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *model.Actor) (answer IssueWorkflowSnapshot, err error) {
+func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, reader *core.IssueWriter) (answer IssueWorkflowSnapshot, err error) {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return answer, err
@@ -57,12 +59,12 @@ func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *m
 			plan := core.PlanRecord(*workflow.Plan)
 			answer.Plan = &plan
 		}
-		answer.WorkflowIssueFacts, err = readWorkflowIssueFacts(ctx, tx, workflow, caller != nil)
+		answer.WorkflowIssueFacts, err = readWorkflowIssueFacts(ctx, tx, workflow, reader != nil)
 		if err != nil {
 			return err
 		}
-		if caller != nil {
-			answer.MergeBindingRefusals = workflow.MergeBindingRefusals()
+		if reader != nil {
+			caller := reader.Actor
 			if caller.Kind == "session" && caller.Proven {
 				answer.LegacyMergedPulls, err = workflow.ReadLegacyMergedPulls(ctx, tx, caller.ID)
 				if err != nil {
@@ -76,7 +78,7 @@ func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *m
 			if err != nil {
 				return err
 			}
-			answer.People, err = readWorkflowPeopleFor(ctx, tx, key, *caller)
+			answer.People, err = readWorkflowPeopleFor(ctx, tx, key, caller)
 			if err != nil {
 				return err
 			}
@@ -91,6 +93,11 @@ func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *m
 					Current: wait.Current, TaskWait: &wait,
 				})
 			}
+			answer.sight, err = ReadWorkflowPullSight(ctx, tx, *reader, workflow, answer.LegacyMergedPulls)
+			if err != nil {
+				return err
+			}
+			answer.MergeBindingRefusals = workflow.MergeBindingRefusalsOf(answer.sight.shows)
 		}
 		return nil
 	})

@@ -559,10 +559,15 @@ func (w *TaskWorkflow) competingPullBindingDetail(repository string, number int,
 
 // MergeBindingRefusals reports definite competing bindings on this issue's current open pulls.
 func (w *TaskWorkflow) MergeBindingRefusals() []string {
+	return w.MergeBindingRefusalsOf(func(string, int) bool { return true })
+}
+
+// MergeBindingRefusalsOf is MergeBindingRefusals of the pull requests that shown admits.
+func (w *TaskWorkflow) MergeBindingRefusalsOf(shown func(repository string, number int) bool) []string {
 	var refusals []string
 	for i := range w.PullRequests {
 		pull := &w.PullRequests[i]
-		if pull.State != "open" || w.Pull(pull.Repository, pull.Number) != pull {
+		if pull.State != "open" || w.Pull(pull.Repository, pull.Number) != pull || !shown(pull.Repository, pull.Number) {
 			continue
 		}
 		if detail := w.competingPullBindingDetail(pull.Repository, pull.Number, pull.Head); detail != "" {

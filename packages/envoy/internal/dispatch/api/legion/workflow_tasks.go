@@ -62,7 +62,8 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer, err := legionkit.Of(s.Server).ReadIssueWorkflowFor(legionkit.TaskDependencyContext(r.Context(), tie), key, &caller)
+	reader := core.IssueWriter{Actor: caller, Credential: caller.Credential, CallerProject: tie}
+	answer, err := legionkit.Of(s.Server).ReadIssueWorkflowFor(legionkit.TaskDependencyContext(r.Context(), tie), key, &reader)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -70,7 +71,6 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	if core.ViewerHidesRows(r.Context()) {
 		answer.TaskWorkflow.KeepStepsByWriter(core.RunSeen(r.Context()))
 	}
-	reader := core.IssueWriter{Actor: caller, Credential: caller.Credential, CallerProject: tie}
 	project := tie.Key()
 	seen := core.ReferenceSeen(r.Context())
 	visibleTeam := func(teamProject string) bool {
@@ -106,6 +106,7 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	answer.TaskWorkflow.Tasks = slots
+	answer.CutHiddenPulls()
 	w.Header().Add("Vary", report.TaskReturnModeHeader)
 	if texttrees.Wanted(r) {
 		trees := texttrees.Built(true)
