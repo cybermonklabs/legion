@@ -760,7 +760,7 @@ export const pageRowOption =
 
 export const pageMenu =
   "min-w-[260px]! rounded-[10px]! border-page-hair! p-1.5! shadow-[0_12px_30px_var(--color-menu-shadow)]!";
-export const pageMenuItem = "cursor-default! rounded-md! font-medium";
+export const pageMenuItem = "cursor-default! font-medium";
 
 export const pageGanttPlanned = "border-page-step bg-page-step-tint";
 export const pageGanttNow = "bg-page-ink forced-colors:bg-[CanvasText]";
