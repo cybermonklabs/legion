@@ -179,9 +179,12 @@ declare
 begin
     insert into public.merge_bot_pull_request_claims as claim (repo, number, head_sha, updated_at, body_issue_key, head_in_repo,
         verified_pull_repository_id, verified_pull_request_id)
-    values (new.repo, new.number, new.named_issue_head_sha, new.named_issue_event_at, new.named_issue_key, coalesce(own, true),
+    select new.repo, new.number, new.named_issue_head_sha, new.named_issue_event_at, new.named_issue_key, coalesce(own, true),
         case when confirmed then new.verified_repository_pull_repository_id end,
-        case when confirmed then new.verified_repository_pull_request_id end)
+        case when confirmed then new.verified_repository_pull_request_id end
+    -- A claim cannot say that the repository is not known, so a new one waits until it is.
+    where own is not null
+        or exists (select from public.merge_bot_pull_request_claims c where c.repo = new.repo and c.number = new.number)
     on conflict (repo, number) do update
     set head_sha = excluded.head_sha, updated_at = excluded.updated_at, body_issue_key = excluded.body_issue_key,
         head_in_repo = coalesce(own, claim.head_in_repo),

@@ -347,6 +347,22 @@ func TestBothBuildsShareTheFactsOfAPullRequest(t *testing.T) {
 			p.olderClaims("", factsPresent, 2, false)
 			p.want("the older build's claim of no issue", `'Acme/Widgets' bbbb 02 - -; seen closed at -; names '' bbbb 02`)
 		},
+		"a claim waits until the repository is known": func(p pullOfTwoBuilds) {
+			held := func(after, want string) {
+				p.Helper()
+				var claims string
+				if err := p.db.Pool.QueryRow(p.Context(), `select coalesce(string_agg(format('%s in the repository: %s', body_issue_key, head_in_repo), ', '), 'none')
+					from merge_bot_pull_request_claims where repo = $1 and number = $2`, factsRepo, p.number).Scan(&claims); err != nil || claims != want {
+					p.Errorf("after %s the older build reads the claims %q, want %q: %v", after, claims, want, err)
+				}
+			}
+			p.store(factsPresent, 2)
+			p.newClaims("MOVE-1", factsPresent, 2)
+			held("the new build's claim", "none")
+			p.write("name the branch's repository", headWriterNamesTheBranch, "fork/w")
+			held("the name came", "MOVE-1 in the repository: f")
+			p.want("the name came", `'fork/w' bbbb 02 7 1; seen closed at -; names 'MOVE-1' bbbb 02`)
+		},
 		"each clears the sight that the other wrote": func(p pullOfTwoBuilds) {
 			p.store(factsPresent, 2)
 			p.olderPass(factsPresent, 2, false, false)
