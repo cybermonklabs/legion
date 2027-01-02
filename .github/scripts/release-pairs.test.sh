@@ -43,7 +43,7 @@ zero=0000000000000000000000000000000000000000
 pin "$zero" "$zero"
 floor=$(commit 200 legion-envoy-v91.0.0)
 pinned=$(commit 100 legion-envoy-v96.0.0)
-commit 60 legion-envoy-v97.0.0 > /dev/null
+too_old=$(commit 60 legion-envoy-v97.0.0)
 day_old=$(commit 30 legion-envoy-v98.0.0)
 newer=$(commit 20 legion-envoy-v99.0.0)
 commit 10 legion-envoy-v100.0.0 > /dev/null
@@ -70,6 +70,12 @@ check "the checkout fetched the release's commit" "$(is "$(git rev-parse --verif
 echo "Case: the release pins the day-old release"
 want="[$(entry legion-envoy-v102.0.0 "$release" full),$(entry legion-envoy-v101.0.0 "$before" transition),$(entry legion-envoy-v99.0.0 "$newer" transition),$(entry legion-envoy-v98.0.0 "$day_old" full),$(entry legion-envoy-v91.0.0 "$floor" rollback-floor)]"
 check "the pin is listed once, and later releases stay out" "$(is "$(window legion-envoy-v102.1.0)" "$want")"
+
+echo "Case: an extra release"
+check "an extra commit joins the window as a transition pair, once" \
+  "$(is "$(window legion-envoy-v102.0.0 "$too_old" "$newer" | jq -c '[.[] | select(.commit == "'"$too_old"'" or .commit == "'"$newer"'") | [.tag, .set]]')" \
+    '[["legion-envoy-v99.0.0","transition"],["legion-envoy-v97.0.0","transition"]]')"
+check "an extra that is not a full commit fails" "$(is "$(window legion-envoy-v102.0.0 abc)" "exit 1")"
 
 echo "Case: GitHub does not say whether a release in the window is published"
 echo 503 > "$work/answers/legion-envoy-v99.0.0"
@@ -202,8 +208,8 @@ check "the file names the release, its commit and each pair" \
     "[\"legion-envoy-v3.0.0\",\"$release\",[\"legion-envoy-v2.0.0\",\"full\",\"success\",\"https://example.test/pair full $previous\"],[\"\",\"rollback-floor\",\"success\",\"https://example.test/pair rollback-floor $(printf 'b%.0s' {1..40})\"]]")"
 { job "pair full $previous" failure; } > "$work/jobs"
 check "a failed pair and a pair with no job fail" "$(is "$(evidence)" "exit 1")"
-check "the file still says so" "$(is "$(jq -c '[.pairs[].conclusion]' "$work/out")" '["failure","no job"]')"
-check "the error names both" "$(contains "$(< "$work/err")" "full beside legion-envoy-v2.0.0 ($previous): failure; rollback-floor beside  (b*): no job")"
+check "the file still says so" "$(is "$(jq -c '[.pairs[].conclusion]' "$work/out")" '["failure","missing"]')"
+check "the error names both" "$(contains "$(< "$work/err")" "full beside legion-envoy-v2.0.0 ($previous): failure; rollback-floor beside  (b*): missing")"
 echo '[]' > "$work/window"
 check "an empty window fails" "$(is "$(evidence)" "exit 1")"
 check "it writes no file" "$(is "$(wc -c < "$work/out" | tr -d ' ')" 0)"

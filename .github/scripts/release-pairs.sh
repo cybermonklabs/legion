@@ -16,7 +16,7 @@ trap 'rm -rf -- "$scratch"' EXIT
 
 usage() {
   cat >&2 << 'EOF'
-usage: release-pairs.sh window <legion-envoy-vX.Y.Z>
+usage: release-pairs.sh window <legion-envoy-vX.Y.Z> [<commit>...]
        release-pairs.sh cases
        release-pairs.sh test full|transition|rollback-floor <commit> [<bazel option>...]
        release-pairs.sh evidence <legion-envoy-vX.Y.Z> <commit> <window file> <jobs file>
@@ -119,6 +119,16 @@ window() {
   fi
   name=$(awk -v c="$floor" '$2 == c { print $1; exit }' "$scratch/releases")
   printf '%s\t%s\t%s\t%s\n' 0 "$name" "$floor" rollback-floor >> "$scratch/window"
+  for commit in "${@:2}"; do
+    full_commit "$commit"
+    if awk -F '\t' -v c="$commit" '$3 == c && $4 != "rollback-floor" { found = 1 } END { exit !found }' "$scratch/window"; then
+      continue
+    fi
+    line=$(awk -v c="$commit" '$2 == c { print $1, $3; exit }' "$scratch/releases")
+    name='' when=1
+    if [[ -n $line ]]; then read -r name when <<< "$line"; fi
+    printf '%s\t%s\t%s\t%s\n' "$when" "$name" "$commit" transition >> "$scratch/window"
+  done
   sort -t $'\t' -k1,1nr -s "$scratch/window" |
     jq -cRn '[inputs | split("\t") | {tag: .[1], commit: .[2], set: .[3]}]'
 }
@@ -212,11 +222,11 @@ evidence() {
     ($jobs | map({key: .name, value: .}) | from_entries) as $by |
     {release: $release, commit: $commit, pairs: [$window[0][] |
       ($by["pair \(.set) \(.commit)"] // {}) as $job |
-      {tag, commit, set, conclusion: ($job.conclusion // "no job"), job_url: ($job.html_url // "")}]}'
+      {tag, commit, set, conclusion: ($job.conclusion // "missing"), job_url: ($job.html_url // "")}]}'
 }
 
 case ${1-} in
-  window) (($# == 2)) || usage; window "$2" ;;
+  window) (($# >= 2)) || usage; shift; window "$@" ;;
   cases) (($# == 1)) || usage; cases "${sources[@]}" ;;
   test) (($# >= 3)) || usage; shift; test_set "$@" ;;
   evidence)

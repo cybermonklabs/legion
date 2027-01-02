@@ -10,11 +10,15 @@ on:
         description: The legion-envoy-vX.Y.Z release to test beside the releases before it
         required: true
         type: string
+      extra:
+        description: Full commits of earlier builds to test beside the release as well, separated by spaces
+        required: false
+        type: string
 
 permissions: {}
 
 concurrency:
-  group: dispatch-release-pairs-${{ github.event.client_payload.release || inputs.release }}
+  group: dispatch-release-pairs-${{ github.event.client_payload.release || inputs.release }}-${{ github.event.client_payload.extra || inputs.extra }}
   cancel-in-progress: false
 
 jobs:
@@ -26,6 +30,7 @@ jobs:
       contents: read
     env:
       RELEASE: ${{ github.event.client_payload.release || inputs.release }}
+      EXTRA: ${{ github.event.client_payload.extra || inputs.extra }}
     outputs:
       release: ${{ steps.window.outputs.release }}
       commit: ${{ steps.window.outputs.commit }}
@@ -45,7 +50,8 @@ jobs:
           fi
           git fetch -q --depth=1 --no-tags origin "+refs/tags/$RELEASE:refs/tags/$RELEASE"
           commit=$(git rev-parse --verify "refs/tags/$RELEASE^{commit}")
-          window=$(bash .github/scripts/release-pairs.sh window "$RELEASE")
+          read -r -a extra <<< "$EXTRA"
+          window=$(bash .github/scripts/release-pairs.sh window "$RELEASE" ${extra[@]+"${extra[@]}"})
           jq . <<< "$window"
           {
             echo "release=$RELEASE"
@@ -168,5 +174,8 @@ jobs:
             exit 1
           fi
           jq . dispatch-two-builds.json
+          kept="dispatch-two-builds-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+          cp dispatch-two-builds.json "$kept"
+          gh release upload "$RELEASE" "$kept" --clobber -R "$GITHUB_REPOSITORY"
           gh release upload "$RELEASE" dispatch-two-builds.json --clobber -R "$GITHUB_REPOSITORY"
           exit "$status"
