@@ -1,0 +1,143 @@
+# session send: success in text, as the answer's bytes and with --fields; a kept message; an
+# unknown outcome; answers that are no receipt; the body and key refusals; --message inside an
+# agent session; and an agent session of unknown identity, which sends nothing.
+env ENVOY_TEST_ANCESTRY=timer
+fake-start listener ENVOY_URL
+fake-route listener POST /v1/messages/send sent.route
+
+# leaf: session send output,whole
+envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-1
+stdout '^Sent e-1 to 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 \(connected\)$'
+! stderr .
+fake-fed listener stdout
+fake-field listener POST /v1/messages/send /message 1 '^first line\nsecond line\n$'
+
+# leaf: session send json
+envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-2 --json
+cmp stdout sent.json
+fake-fed listener stdout
+
+# leaf: session send fields
+envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-3 --fields event_id,state
+stdout '^event_id: e-1$'
+stdout '^state: connected$'
+
+# leaf: session send refused-field
+fake-mark listener
+envoy-exit 2 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-11 --fields nope
+! stdout .
+stderr 'Available fields: format, event_id, '
+fake-idle listener
+
+# leaf: session send stderr
+fake-route listener POST /v1/messages/send kept.route
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-4 --json
+! stdout .
+stderr '"code":"KEPT"'
+stderr '"applied":"yes"'
+stderr '"idempotency_key":"key-4"'
+
+fake-route listener POST /v1/messages/send busy.route
+envoy-exit 75 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-5
+! stdout .
+stderr 'Applied: unknown'
+stderr 'Idempotency key: key-5'
+stderr 'Send it again with the same idempotency key'
+
+# A 2xx answer that is no listener receipt (no event_id) ends as an answer whose bytes cannot be
+# read does: the listener may hold the message and its answer was lost, and the key is named.
+fake-route listener POST /v1/messages/send unreadable.route
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-7 --json
+! stdout .
+stderr '"code":"INVALID_ANSWER"'
+stderr '"applied":"answer_lost"'
+stderr '"idempotency_key":"key-7"'
+
+fake-route listener POST /v1/messages/send empty-kept.route
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-8 --json
+! stdout .
+stderr '"code":"INVALID_ANSWER"'
+stderr '"applied":"answer_lost"'
+stderr '"idempotency_key":"key-8"'
+
+fake-route listener POST /v1/messages/send null-kept.route
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-9 --json
+! stdout .
+stderr '"code":"INVALID_ANSWER"'
+stderr '"applied":"answer_lost"'
+stderr '"idempotency_key":"key-9"'
+
+fake-route listener POST /v1/messages/send empty-sent.route
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-10 --json
+! stdout .
+stderr '"code":"INVALID_ANSWER"'
+stderr '"applied":"answer_lost"'
+stderr '"idempotency_key":"key-10"'
+
+envoy-exit 2 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key 'bad key'
+! stdout .
+stderr 'idempotency-key must match'
+
+envoy-exit 2 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --message-file body.txt
+stderr 'exactly one of --message or --message-file'
+
+envoy-exit 2 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file missing.txt
+stderr 'message-file missing.txt could not be read'
+
+env ENVOY_TEST_ANCESTRY=omp
+env OMP_SESSION_ID=5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f
+envoy-exit 2 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello
+! stdout .
+stderr 'inside an agent session'
+
+env OMP_SESSION_ID=
+env ENVOY_TEST_DETECTION=unknown-identity
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-6
+! stdout .
+stderr '^UNKNOWN_IDENTITY: '
+stderr 'ENVOY_AGENT_SOCKET'
+
+fake-expect listener expect.json
+
+-- body.txt --
+first line
+second line
+-- sent.route --
+[{"body_file":"sent.json"}]
+-- sent.json --
+{"event_id":"e-1","source":"agent","source_event_id":"","topic":"","dedupe_key":"","payload_summary":"","trace_id":"","recipient":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","state":"connected"}
+-- kept.route --
+[{"status":202,"body_file":"kept.json"}]
+-- kept.json --
+{"event_id":"e-4","recipient":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","state":"kept","kept_until":99}
+-- busy.route --
+[{"status":503,"body_file":"busy.json"}]
+-- busy.json --
+{"error":"busy"}
+-- unreadable.route --
+[{"body_file":"unreadable.json"}]
+-- unreadable.json --
+sent, perhaps
+-- empty-kept.route --
+[{"status":202,"body_file":"empty.json"}]
+-- null-kept.route --
+[{"status":202,"body_file":"null.json"}]
+-- empty-sent.route --
+[{"body_file":"empty.json"}]
+-- empty.json --
+{}
+-- null.json --
+null
+-- expect.json --
+[
+  {"method":"POST","path":"/v1/messages/send","authorization":false,"body":{"source":"agent","message":"first line\nsecond line\n","idempotency_key":"key-1","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-2","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-3","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-4","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-5","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-5","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-7","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-8","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-9","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-10","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}}
+]

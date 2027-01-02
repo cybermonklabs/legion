@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "refpages",
+    srcs = ["refpages.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/envoy/internal/refpages",
+    visibility = ["//packages/envoy/cmd/envoy:__subpackages__"],
+    deps = [
+        "@com_github_spf13_cobra//:cobra",
+        "@com_github_spf13_cobra//doc",
+    ],
+)

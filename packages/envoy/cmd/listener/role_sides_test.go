@@ -51,7 +51,7 @@ func TestEachActOnARoleReachesTheSideThatServesIt(t *testing.T) {
 				t.Helper()
 				answer := rig.claimRole(t, token, path, fields)
 				requireStatus(t, answer, http.StatusOK, what)
-				var taken roleSetResponse
+				var taken listenerwire.RoleSetResponse
 				if err := json.Unmarshal(answer.Body.Bytes(), &taken); err != nil {
 					t.Fatal(err)
 				}

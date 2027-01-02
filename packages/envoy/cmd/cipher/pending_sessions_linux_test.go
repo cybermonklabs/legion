@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -15,11 +14,11 @@ func TestTwoSessionsOnOneSignInKeepTheirOwnRequests(t *testing.T) {
 	rig := newPendingRig(t)
 	args := useTestSecret(firstTTL, "0s")
 	before := rig.asks.Load()
-	if code, out, stderr := rig.as("session-a", args...); code != exitPending || !strings.Contains(stderr, joinedLine) || !strings.Contains(stderr, rig.first.RequestID+" to ") {
+	if code, out, stderr := rig.as(sessionA, args...); code != exitPending || !strings.Contains(stderr, joinedLine) || !strings.Contains(stderr, rig.first.RequestID+" to ") {
 		t.Fatalf("session A repeat: exit %d, stdout %q, stderr %q; want A's pending request", code, out, stderr)
 	}
 	args[2] = "review the invoices"
-	code, out, stderr := rig.as("session-b", args...)
+	code, out, stderr := rig.as(sessionB, args...)
 	rows := rig.requests()
 	if code != exitPending || out != "" || len(rows) != 2 || rows[1].State != "pending" ||
 		strings.Contains(stderr, rig.first.RequestID) || rig.asks.Load() != before+2 {
@@ -30,23 +29,23 @@ func TestTwoSessionsOnOneSignInKeepTheirOwnRequests(t *testing.T) {
 			t.Fatalf("sign-in renewer has no pending marker for %s: %v", id, err)
 		}
 	}
-	code, out, stderr = rig.as("session-b", "self", "--json")
+	code, out, stderr = rig.as(sessionB, "self", "--json")
 	var self SelfResult
 	if err := json.Unmarshal([]byte(out), &self); code != 0 || err != nil || len(self.PendingRequests) != 2 ||
-		orDashPtr(self.PendingRequests[0].SessionID) != "session-a" || self.PendingRequests[0].Reason != "read the invoices" ||
-		orDashPtr(self.PendingRequests[1].SessionID) != "session-b" || self.PendingRequests[1].Reason != "review the invoices" {
+		orDashPtr(self.PendingRequests[0].SessionID) != sessionA || self.PendingRequests[0].Reason != "read the invoices" ||
+		orDashPtr(self.PendingRequests[1].SessionID) != sessionB || self.PendingRequests[1].Reason != "review the invoices" {
 		t.Fatalf("self --json: exit %d, stdout %q, stderr %q; want both requests with their sessions and reasons", code, out, stderr)
 	}
-	code, out, stderr = rig.as("session-b", "self")
-	if code != 0 || !strings.Contains(out, "pending request: "+rows[0].ID+" (session session-a)\n  reason: read the invoices") ||
-		!strings.Contains(out, "pending request: "+rows[1].ID+" (session session-b)\n  reason: review the invoices") {
+	code, out, stderr = rig.as(sessionB, "self")
+	if code != 0 || !strings.Contains(out, "pending request: "+rows[0].ID+" (session "+sessionA+")\n  reason: read the invoices") ||
+		!strings.Contains(out, "pending request: "+rows[1].ID+" (session "+sessionB+")\n  reason: review the invoices") {
 		t.Fatalf("self: exit %d, stdout %q, stderr %q; want both request IDs, sessions and reasons", code, out, stderr)
 	}
-	if code, out, stderr := rig.as("session-b", "cancel", rows[0].ID); code == 0 || !strings.Contains(stderr, "NOT_YOURS") {
+	if code, out, stderr := rig.as(sessionB, "cancel", rows[0].ID); code == 0 || !strings.Contains(stderr, "NOT_YOURS") {
 		t.Fatalf("session B cancelling A: exit %d, stdout %q, stderr %q; want NOT_YOURS", code, out, stderr)
 	}
 	rig.broker.Decide(t, *rig.first.RecordID, true)
-	if code, out, stderr := rig.as("session-b", args...); code != exitPending || out != "" || !strings.Contains(stderr, rows[1].ID+" to ") ||
+	if code, out, stderr := rig.as(sessionB, args...); code != exitPending || out != "" || !strings.Contains(stderr, rows[1].ID+" to ") ||
 		!strings.Contains(stderr, joinedLine) || len(rig.releasedGrants()) != 0 {
 		t.Fatalf("session B after A's approval: exit %d, stdout %q, stderr %q, releases %v; want B to wait on its own request", code, out, stderr, rig.releasedGrants())
 	}
@@ -54,10 +53,10 @@ func TestTwoSessionsOnOneSignInKeepTheirOwnRequests(t *testing.T) {
 	if !live {
 		t.Fatal("session A's approval did not create a grant")
 	}
-	if code, out, stderr := rig.as("session-b", "grant", "revoke", grant); code != 1 || !strings.Contains(stderr, "does not belong to this session") {
+	if code, out, stderr := rig.as(sessionB, "grant", "revoke", grant); code != 1 || !strings.Contains(stderr, "does not belong to this session") {
 		t.Fatalf("session B revoking A's grant: exit %d, stdout %q, stderr %q; want the session refusal", code, out, stderr)
 	}
-	if code, out, stderr := rig.as("session-a", "grant", "revoke", grant); code != 0 {
+	if code, out, stderr := rig.as(sessionA, "grant", "revoke", grant); code != 0 {
 		t.Fatalf("session A revoking its own grant: exit %d, stdout %q, stderr %q", code, out, stderr)
 	}
 }
@@ -74,10 +73,10 @@ func TestTheEnrollmentSessionTakesPrecedenceOverTheCLISession(t *testing.T) {
 	if err := rig.broker.Store.Pool.QueryRow(rig.ctx, `select session_id from requests where id=$1`, rig.first.RequestID).Scan(&submittedSession); err != nil {
 		t.Fatal(err)
 	}
-	if submittedSession != "session-a" {
+	if submittedSession != sessionA {
 		t.Fatalf("stored session_id = %q, want the well-formed submitted ID for the wake", submittedSession)
 	}
-	for _, session := range []string{"", "different-omp-session", "malformed session"} {
+	for _, session := range []string{"", sessionB, "malformed session"} {
 		code, out, stderr := rig.as(session, "request", "TEST_SECRET", "--reason", "read the invoices", "--ttl", firstTTL, "--json")
 		var answer RequestResult
 		if err := json.Unmarshal([]byte(out), &answer); code != exitPending || err != nil || answer.RequestID != rig.first.RequestID {
@@ -109,8 +108,8 @@ func TestTheEnrollmentSessionTakesPrecedenceOverTheCLISession(t *testing.T) {
 		!strings.Contains(out, "  session: enrolled-session\n  reason: read the invoices") {
 		t.Fatalf("self: exit %d, stdout %q, stderr %q; want the grant with its session and reason", code, out, stderr)
 	}
-	if code, out, stderr := rig.as("malformed session", "grant", "revoke", grant); code != 0 {
-		t.Fatalf("revoke with ignored session: exit %d, stdout %q, stderr %q", code, out, stderr)
+	if code, out, stderr := rig.as(sessionB, "grant", "revoke", grant); code != 0 {
+		t.Fatalf("revoke with session B, which the enrollment's session overrides: exit %d, stdout %q, stderr %q", code, out, stderr)
 	}
 	if _, _, live = rig.grantOf(next.RequestID); live {
 		t.Fatal("the revoked grant is still live")
@@ -121,7 +120,7 @@ func TestAnEnrollmentCapDoesNotWaitOnOrNoteAnotherSessionsRequest(t *testing.T) 
 	t.Parallel()
 	rig := newPendingRig(t)
 	for i := 2; i <= 16; i++ {
-		code, out, stderr := rig.as("session-"+strconv.Itoa(i), "request", "TEST_SECRET", "--reason", "read the invoices", "--ttl", firstTTL)
+		code, out, stderr := rig.as(numberedSession(i), "request", "TEST_SECRET", "--reason", "read the invoices", "--ttl", firstTTL)
 		if code != exitPending {
 			t.Fatalf("session %d: exit %d, stdout %q, stderr %q; want a pending request", i, code, out, stderr)
 		}
@@ -130,7 +129,7 @@ func TestAnEnrollmentCapDoesNotWaitOnOrNoteAnotherSessionsRequest(t *testing.T) 
 	if err := os.Remove(note); err != nil {
 		t.Fatalf("remove session A's pending marker before the control: %v", err)
 	}
-	code, out, stderr := rig.as("session-17", useTestSecret(firstTTL, "0s")...)
+	code, out, stderr := rig.as(numberedSession(17), useTestSecret(firstTTL, "0s")...)
 	if code != 1 || out != "" || !strings.Contains(stderr, "PENDING_REQUEST_LIMIT") || strings.Contains(stderr, "waiting for approval") {
 		t.Fatalf("session 17: exit %d, stdout %q, stderr %q; want the cap refusal without joining or waiting", code, out, stderr)
 	}
@@ -144,7 +143,7 @@ func TestAPendingProfileRequestDoesNotSkipAnotherSessionsCheck(t *testing.T) {
 	github := newHeldGitHub(t)
 	rig := newAppPendingRig(t, github)
 	before := github.tokens.Load()
-	code, out, stderr := rig.as("session-b", "APP_KEY", "--reason", "read the invoices", "--ttl", firstTTL, "--wait", "0s", "--", "true")
+	code, out, stderr := rig.as(sessionB, "APP_KEY", "--reason", "read the invoices", "--ttl", firstTTL, "--wait", "0s", "--", "true")
 	rows := rig.requests()
 	if code != exitPending || out != "" || len(rows) != 2 || rows[1].State != "pending" ||
 		strings.Contains(stderr, rig.first.RequestID) || github.tokens.Load()-before != 1 {

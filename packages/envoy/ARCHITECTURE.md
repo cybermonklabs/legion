@@ -671,6 +671,39 @@ The six share one module, which pins their dependency versions, and one image; t
   At most one such read is outstanding, also after a close or a lame-duck notice, and stopping does not wait for it.
   The loop judges the token against the connection that is current when the read ends, and an overlap starts only once it accepts that token for a dial.
 
+### The `envoy` command
+
+- `cmd/envoy` builds `envoy`, the command that agents, timers and people use to message each other through the listener and the local agent socket.
+  It stands beside the bash `scripts/envoy` of sjawhar/dotfiles until the dotfiles release moves its callers.
+  Its migration table (`cmd/envoy/migration.go`) gives each form of the old command a class: an unchanged form still runs, and a retired or split form exits 2 before any request and names its new forms.
+  Each leaf parses its flags, calls one operation of `envoyops` and writes the answer through `clikit`.
+
+- The arrows go one way:
+
+  - `clikit` is a public leaf package, so that programs in other modules can import it: the output and error writers, the exit codes, the help sections, the `legion-cli-catalogue/v1` catalogue that `help --json` prints with its `contract_digest`, completion and the settings accessor.
+    It imports `clikit/problem` (RFC 9457 problems) and cobra alone.
+    `clikit/compat` compares a head's catalogue with the program's migration table, or with a released catalogue: the compatibility diff of the review gate.
+
+  - `clitest` runs a program's testscript scenarios against fakes.
+
+  - `agentsession` holds the one rule that decides whether a process runs in an agent session, and which session: a live agent harness must be an ancestor, and only UUID session values count.
+    It imports the standard library alone; `agentsocket`, `envoyops`, `cmd/envoy` and `cmd/cipher` use it.
+
+  - `agentsocket` is the client of the local agent socket and knows `agentsession` alone.
+
+  - `envoysettings` reads `envoy.json` and the environment into the listener settings and the credential, and knows no other package of this module.
+
+  - `envoyops` holds the operations: it knows `agentsession`, `agentsocket`, `envoysettings`, `listenerclient` and `listenerwire`, and nothing knows it but the front ends that call it.
+    The cases of its tests sit in exported helpers (`envoyops/envoyopstest`), so that each front end runs the same cases.
+
+  - `listenerclient` is the one HTTP client of the listener's `/v1` API.
+
+- `envoy_strace_test` runs `TestContractReads` and `TestContractReadsHelpRights`: each call of `envoy` runs under `strace` in a network namespace with no route.
+  Under Bazel the test takes the strace that `//bazel/tools:envoy_strace` builds from pinned source (`bazel/tools/envoy-strace`), through `LEGION_PREPUSH_STRACE`, an absolute path; outside Bazel, without the variable, it takes `strace` from `PATH`.
+  Where it finds no `strace`, or no network namespace with no route in which `strace` runs, it fails as UNKNOWN.
+  The machine that runs it must allow `ptrace`: with `--config=remote` that is an executor (`bazel/remote/README.md`, "The capability contracts"), without it the machine that runs Bazel.
+  Where a seccomp filter refuses `ptrace`, strace fails with `PTRACE_TRACEME: Operation not permitted`.
+
 ### The Dispatch server
 
 - `cmd/dispatch` builds `envoy-dispatch`: the API, document rooms, sign-in, the GitHub read proxy and the web app's build (`packages/dispatch/ARCHITECTURE.md`).
@@ -4939,7 +4972,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `cmd/listener/notice_lane.go` has the lanes, `bus.NoticeIdentity` and `native.NoticeKeptMessageID` the ids, and `internal/rolenotice` the sizes.
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` and `eventline` do.
-  Every Go client of the listener's `/v1` API uses the bodies in `listenerwire`, and Dispatch and its load test call the listener through `listenerclient`.
+  Every Go client of the listener's `/v1` API uses the bodies in `listenerwire`, and the `envoy` command (through `envoyops`), Dispatch and its load test call the listener through `listenerclient`.
   Two parts of the load test do not: `loadtest/rosterfront.go` is a proxy that passes a caller's request on, and the load test's shell scripts call it with `curl`.
   Nearly every package imports `listenerwire` and few call the listener, so the client stands apart: a change of it builds and tests its callers alone.
   The listener, Dispatch, the webhook intake receiver, the role service and the daemon write their lines through `eventline`.

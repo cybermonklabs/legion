@@ -15,5 +15,3 @@ func isAncestor(int) (bool, error) {
 }
 
 func withServiceRequester(env []string, _ int, _ bool) ([]string, error) { return env, nil }
-
-var nearestHarness = func(...string) string { return "" }

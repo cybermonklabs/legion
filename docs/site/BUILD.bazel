@@ -129,6 +129,7 @@ static_binaries(
         "//packages/envoy/cmd/cipher-helper": "agent-secrets-helper",
         "//packages/envoy/cmd/cipherd": "envoy-broker",
         "//packages/envoy/cmd/dispatch": "envoy-dispatch",
+        "//packages/envoy/cmd/envoy:envoy_refgen": "envoy-refgen",
     },
 )
 
