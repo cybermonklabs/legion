@@ -2220,6 +2220,21 @@ The six share one module, which pins their dependency versions, and one image; t
   Only the refresh writes the later batches, each in a transaction of its own, and `repository_default_branches.corrections_after` keeps the place, so a request that changes a branch waits for one batch however many finished pull requests the repository has.
   They need no answer of GitHub and have a time of their own after the reads, so a repository that the App has lost still gets them, and reads that hang do not hold them back.
 
+- The default branch of a repository stands in `repository_default_branches`, and the newest commit that Dispatch knows of each branch in `workflow_task_readiness_base_tips`.
+  The merge window, the merge bot and the gates of a task all read the two there, so a rename or a lost push shows each of them the same branch and the same commit.
+  A push that does not begin at the recorded commit tells that a push before it was lost, and the commit is then null, which means "not known".
+  A gate that needs the commit then leaves its decision open; the start of a task does not wait for it, and takes the commit that the window followed last as its review base.
+  Each read of GitHub that learns the default branch writes it (`recordRepositoryBranch`), and the commit comes from the pushes and from the reads of the window and of the gates (`advanceWindowTaskBase` and `recordBaseTip` in `internal/dispatch/delivery/window_task_readiness.go`).
+  GitHub can still answer the head before a push for a short time (`windowBaseLag`), so for that time after each move of a branch an answer counts only where it names the commit of that move, or where GitHub compared the two and answered that the move's commit is behind.
+  `pushed_at` is the time of the last move, whether a push or an answer brought it, and `pushed_sha` its commit.
+  An answer that names the recorded commit is no move, but it proves that each push from before the last `windowBaseLag` is an older one, so `pushed_at` then becomes at least that time.
+  `pushed_sha` is null where neither a comparison nor the name of a commit proves which one is newer: after a push that took the branch back or rewrote it, after an answer that GitHub did not compare with the recorded commit or did not find ahead of it, and where the order of two pushes is not certain, as for two of one second that come in the wrong order; then no answer counts until `windowBaseLag` after `pushed_at`.
+  A push that is older than the last move changes nothing, except that the commit is not known where that push begins at the recorded one.
+  No push reaches a repository outside the merge window and the watch list, so each later answer counts there at once.
+  A build that does not know these two columns writes only the commit and its time, so the trigger `base_tip_of_older_build` writes them for it; the trigger can go once production cannot return to such a build (`internal/dispatch/store/README.md`, "Rolling releases").
+  A transaction that owes the readiness of a whole branch holds the branch's row of `workflow_task_readiness_base_tips` first, a rename too, so a rename and a push wait for each other in one order.
+  `merge_window_repositories.followed_branch` and `followed_commit` are no copy of the two facts: they say which branch and which commit the window's own reads were made from, and where they differ from the facts, the window has reads to make again.
+
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
   The partitions of `meaning_vectors` are the exception: after the other freezes, the same pass vacuums each of them, with index cleanup, whose freeze is due or whose dead rows autovacuum leaves for too long.
   All these vacuums share the connection, so they run one after the other.

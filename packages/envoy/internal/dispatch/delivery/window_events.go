@@ -67,6 +67,7 @@ var errWindowLegacyUnread = errors.New("the merge window needs legacy CI complet
 
 const legacyWindowCheckRunQuery = `
 	select w.required_checks, w.required_check_apps from merge_window_repositories w
+	join repository_default_branches b on b.repo = w.repo and b.default_branch = w.followed_branch
 	join pull_request_window_facts f on f.repo = w.repo
 	where w.repo = $1 and f.number = $2 and f.head_sha = $3
 		and exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`
@@ -307,7 +308,8 @@ func windowReviewEvents(e windowEnvelope) ([]windowEvent, error) {
 func windowMainPush(ctx context.Context, db windowDB, e windowEnvelope) ([]windowEvent, error) {
 	var onDefault bool
 	if err := db.QueryRow(ctx, `
-		select exists (select from merge_window_repositories where repo = $1 and 'refs/heads/' || default_branch = $2)`,
+		select exists (select from merge_window_repositories join repository_default_branches b using (repo)
+			where repo = $1 and 'refs/heads/' || b.default_branch = $2)`,
 		e.repo, e.p["ref"]).Scan(&onDefault); err != nil || !onDefault {
 		return nil, err
 	}
