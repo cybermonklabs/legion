@@ -1,9 +1,35 @@
-// Who a build is for: the repository the list names for the ID the builder was given, confirmed by GitHub before any
-// clone, and fetched only from github.com (review finding H8, R18).
+// Who a build is for and who runs it: the repository the list names for the ID the builder was given, confirmed by
+// GitHub before any clone and fetched only from github.com (review finding H8, R18); and the Google account the build
+// runs as, which must be the builder's (c-r10).
 import { spawn } from "node:child_process";
+import { REGIONS } from "./config.mjs";
 
 export const GITHUB_API = "https://api.github.com";
 export const BROKER_PROFILE = "GITHUB_CODEGRAPH_BASES_READ";
+
+// The defaults of config.json's builderIdentity, testBuilderIdentity and testBuckets, for configs that lack them.
+export const BUILDER_IDENTITY =
+  "codegraph-base-builder@theorem-agent-infra.iam.gserviceaccount.com";
+export const TEST_BUILDER_IDENTITY =
+  "codegraph-bases-acceptance@theorem-agent-infra.iam.gserviceaccount.com";
+export const TEST_BUCKETS = {
+  "us-west1": "theorem-codegraph-bases-test",
+  "us-central1": "theorem-codegraph-bases-test-us-central1",
+};
+
+// null when a build that runs as identity may write to buckets ({ region: bucket }), else the reason to refuse. The
+// builder's account may write to any pair; the test builder's only to the test pair.
+export function builderRefusal(config, identity, buckets) {
+  const builder = config.builderIdentity ?? BUILDER_IDENTITY;
+  const testBuilder = config.testBuilderIdentity ?? TEST_BUILDER_IDENTITY;
+  const testPair = config.testBuckets ?? TEST_BUCKETS;
+  if (identity && identity === builder) return null;
+  if (identity && identity === testBuilder) {
+    if (REGIONS.every((region) => buckets[region] === testPair[region])) return null;
+    return `${identity} builds only the test bucket pair ${REGIONS.map((r) => testPair[r]).join(",")}`;
+  }
+  return `codegraph-base build runs only in a builder Job: it runs as ${identity || "no Google account"}, not ${builder}`;
+}
 
 // The broker's --target for a repository: ACCOUNT/REPOSITORY (agent-secrets --help), owner/name with no host.
 export function brokerTarget(repo) {

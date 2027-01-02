@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { createFileBackend } from "../lib/file-backend.mjs";
 import { indexName, objectNames } from "../lib/model.mjs";
-import { bucketsOf, ENGINE, HISTORY, ID, index, publish, REPO } from "./flow-helpers.mjs";
+import { BUILDER, bucketsOf, ENGINE, HISTORY, ID, index, publish, REPO } from "./flow-helpers.mjs";
 import { env, git, HERE, repo, run, tmpdir } from "./helpers.mjs";
 import { unknownMembers } from "./s2names.mjs";
 
@@ -110,7 +110,7 @@ test("build skips a bucket whose newest usable entry already names the commit, a
       "--job",
       "cgb-test",
     ],
-    e
+    { ...e, CODEGRAPH_BASES_TEST_IDENTITY: BUILDER }
   );
   assert.notEqual(wrongRole.code, 0);
   assert.equal(wrongRole.code, 2);

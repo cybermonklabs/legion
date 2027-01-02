@@ -14,6 +14,7 @@ import { codegraphCli, engineRoot, readEngine } from "./engine.mjs";
 import {
   BROKER_PROFILE,
   brokerTarget,
+  builderRefusal,
   GITHUB_API,
   githubRepositoryId,
   githubUrl,
@@ -339,6 +340,16 @@ async function googleAccount(env) {
   });
 }
 
+// The account a build runs as. The metadata server of a new GKE pod can take a few seconds to answer, so an empty
+// answer is asked again, five times in all, a second apart; with the metadata server off there is no account.
+async function builderAccount(env) {
+  for (let attempt = 0; ; attempt++) {
+    const account = await googleAccount(env);
+    if (account || attempt === 4 || env.CODEGRAPH_BASES_METADATA === "off") return account;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+}
+
 // Reads each bucket's role marker: refuses the pair when one names the other role, writes it where none exists.
 async function checkRoles(backend, buckets, role) {
   const failed = {};
@@ -392,6 +403,16 @@ export async function build(args, env = process.env) {
     result: { state: "error", repo: opts.repo, repositoryId: opts.repositoryId, reason },
   });
   const config = loadConfig(env);
+  // Who runs this, before anything else (c-r10): the builder's Google account, or the test builder's on the test pair.
+  // A test with a file:// backend names the account in CODEGRAPH_BASES_TEST_IDENTITY instead of the metadata server.
+  let account;
+  if (env.CODEGRAPH_BASES_TEST_IDENTITY !== undefined) {
+    if (!fileBackend(opts))
+      return refuse("CODEGRAPH_BASES_TEST_IDENTITY is for tests with a file:// backend");
+    account = env.CODEGRAPH_BASES_TEST_IDENTITY;
+  } else account = await builderAccount(env);
+  const outside = builderRefusal(config, account, opts.buckets);
+  if (outside) return refuse(outside);
   // Which repository this is, before any bucket, workdir or clone: the list entry of --repository-id must name --repo,
   // and GitHub must give that repository this ID. A test with a file:// backend may name its source
   // (--source-url) and GitHub (CODEGRAPH_BASES_GITHUB_API); with a source and no API of its own it skips the call.
@@ -582,7 +603,7 @@ export async function build(args, env = process.env) {
     removeTree(path.join(work, "src"));
     fs.rmSync(work, { recursive: true, force: true });
   }
-  await writeReceipts({ backend, opts, hash, job, podUID, result, env });
+  await writeReceipts({ backend, opts, hash, job, podUID, result, env, account });
   return { code, result };
 }
 
@@ -707,7 +728,7 @@ export async function publish({
 }
 
 // The pod's receipt (s2's RunResult), counts and times only, in each bucket that takes it.
-async function writeReceipts({ backend, opts, hash, job, podUID, result, env }) {
+async function writeReceipts({ backend, opts, hash, job, podUID, result, env, account }) {
   let name;
   try {
     name = runReceiptName(opts.repo, opts.repositoryId, hash, job, podUID);
@@ -724,7 +745,7 @@ async function writeReceipts({ backend, opts, hash, job, podUID, result, env }) 
       env.POD_NAMESPACE && env.POD_SERVICE_ACCOUNT
         ? `${env.POD_NAMESPACE}/${env.POD_SERVICE_ACCOUNT}`
         : "",
-    googleAccount: await googleAccount(env),
+    googleAccount: account,
     podUID,
     generation: result.generation ?? "",
     parent: null,

@@ -7,8 +7,13 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { test } from "node:test";
-import { bucketsOf, HISTORY, ID, REPO } from "./flow-helpers.mjs";
-import { env, git, repo, run, TOOL, tmpdir } from "./helpers.mjs";
+import { BUILDER, bucketsOf, HISTORY, ID, REPO } from "./flow-helpers.mjs";
+import { git, repo, env as rowEnv, run, TOOL, tmpdir } from "./helpers.mjs";
+
+// A row's environment, run as the builder's account with a file:// backend (c-r10).
+function env(extra = {}) {
+  return rowEnv({ CODEGRAPH_BASES_TEST_IDENTITY: BUILDER, ...extra });
+}
 
 const PRIVATE = { repo: "github.com/theorem-labs/agent-infra", id: 1418087578 };
 
@@ -40,7 +45,9 @@ async function server(answer) {
   const srv = http.createServer((req, res) => {
     requests.push({ method: req.method, path: req.url, authorization: req.headers.authorization });
     const { status, body } = answer(req);
-    res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body ?? {}));
+    res
+      .writeHead(status, { "content-type": "application/json" })
+      .end(typeof body === "string" ? body : JSON.stringify(body ?? {}));
   });
   await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
   return {
@@ -182,8 +189,16 @@ test("a --source-url without a file:// backend is refused before any bucket, wor
 test("a GitHub API of a test's own is refused without a file:// backend", async () => {
   const gcs = await server(() => ({ status: 403 }));
   const api = await githubApi(200, ID);
+  // The builder's account from a metadata server: the switch is for a file:// backend too.
+  const metadata = await server(() => ({ status: 200, body: BUILDER }));
   try {
-    const e = env({ CODEGRAPH_BASES_GCS_ENDPOINT: gcs.url, CODEGRAPH_BASES_GITHUB_API: api.url });
+    const e = env({
+      CODEGRAPH_BASES_GCS_ENDPOINT: gcs.url,
+      CODEGRAPH_BASES_GITHUB_API: api.url,
+      CODEGRAPH_BASES_METADATA: "",
+      GCE_METADATA_HOST: metadata.url.slice("http://".length),
+    });
+    delete e.CODEGRAPH_BASES_TEST_IDENTITY;
     const work = tmpdir("cgb-work.");
     const result = await runAsync(buildArgs(e, { backend: "gcs", extra: ["--workdir", work] }), e);
     assert.equal(result.code, 2, result.stderr);
@@ -193,6 +208,7 @@ test("a GitHub API of a test's own is refused without a file:// backend", async 
   } finally {
     await gcs.close();
     await api.close();
+    await metadata.close();
   }
 });
 
