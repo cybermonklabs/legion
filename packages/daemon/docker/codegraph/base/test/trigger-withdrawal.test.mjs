@@ -179,12 +179,9 @@ test("a stored index that is not an index is a read error, not an empty index", 
   assert.deepEqual((await w.pass([item])).made, [onG1(1)]);
   assert.deepEqual(await w.run(), ["Complete"]);
   assert.deepEqual(await w.pass([item]), { made: [], events: ["withdrawn"] });
-  await w.backend.upload(
-    BUCKETS.west,
-    indexName(LEGION.repo, LEGION.repositoryId, E1),
-    { data: Buffer.from('{"unexpected":true}\n') },
-    { ifGenerationMatch: 0 }
-  );
+  await w.backend.upload(BUCKETS.west, indexName(LEGION.repo, LEGION.repositoryId, E1), {
+    data: Buffer.from('{"unexpected":true}\n'),
+  });
   assert.deepEqual(await w.pass([item]), {
     made: [onG1(2)],
     events: ["withdrawn-unreadable", "withdrawal-created"],
