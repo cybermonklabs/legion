@@ -3,7 +3,7 @@
 # must fail: TestEachRowNamesTheAccountsOfItsWriters
 --- a/packages/envoy/natslayout/reviewed/families.json
 +++ b/packages/envoy/natslayout/reviewed/families.json
-@@ -427,7 +427,7 @@
+@@ -467,7 +467,7 @@
        "first-hold": ["ROLE", "JETSTREAM"],
        "containment": ["ROLE", "ROLELEASES"]
      },

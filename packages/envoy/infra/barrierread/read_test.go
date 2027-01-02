@@ -116,7 +116,7 @@ func TestTheReadRefusesAStaticUserThatCanPublishABarrier(t *testing.T) {
 	s := newStack(t, releaseRender(t, writer), mainRender(t))
 	result, err := s.read()
 	requireRefused(t, result, err, Refusal{Rule: RuleUserAdmitsRequiredDeny, Object: hubConfigMap,
-		Users: []AdmittingUser{{Name: "example-writer", Subjects: []string{holdBarrier, mailboxBarrier}}}})
+		Users: []AdmittingUser{{Name: "example-writer", Subjects: barriers()}}})
 }
 
 func handWritten(publish string) string {
@@ -172,7 +172,7 @@ func TestAHandWrittenUserWhoseRulesOverlapADeniedSubjectFails(t *testing.T) {
 		name, publish string
 		admitted      []string
 	}{
-		{"barrier", `{ allow: ["notifications.envoy.>"] }`, []string{holdBarrier, mailboxBarrier}},
+		{"barrier", `{ allow: ["notifications.envoy.>"] }`, barriers()},
 		{"flow-control-form", `{ allow: ["$JS.FC.>"], deny: ["` + holdBarrier + `", "` + mailboxBarrier + `"] }`, []string{firstForm, secondForm}},
 		{"one-consumer", `{ allow: ["$JS.FC.KV_envoy_context_records.example-consumer.>"] }`, []string{firstForm}},
 	} {
@@ -186,7 +186,7 @@ func TestAHandWrittenUserWhoseRulesOverlapADeniedSubjectFails(t *testing.T) {
 
 func TestABroadCustomAllowPassesOnlyWithCompleteDenies(t *testing.T) {
 	t.Parallel()
-	t.Run("all-four-denies", func(t *testing.T) {
+	t.Run("every-deny", func(t *testing.T) {
 		s := newStack(t, releaseRender(t, operator(requiredSubjects()...)), mainRender(t))
 		result, err := s.read()
 		requirePassed(t, result, err)
@@ -472,7 +472,7 @@ func TestTheStepReadChecksTheExpectedRender(t *testing.T) {
 		t.Helper()
 		require.NoError(t, os.WriteFile(s.in.ExpectedRender, []byte(text), 0600))
 	}
-	t.Run("all-four-denies", func(t *testing.T) {
+	t.Run("every-deny", func(t *testing.T) {
 		s := releaseStack(t)
 		expected(s, stepRender(t, operator(append(requiredSubjects(), "envoy.catchup.v1.>")...)))
 		result, err := s.stepRead()

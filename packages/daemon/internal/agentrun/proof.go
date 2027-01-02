@@ -51,6 +51,17 @@ func (r *runner) shows(id, conversation string, sent []string) (shown Shown, the
 }
 
 func (r *runner) partOf(shown Shown, blocks []acp.ContentBlock) written {
+	if r.program.Joins() {
+		sent, known := r.texts[shown.Message]
+		if !known {
+			return written{}
+		}
+		line := written{part: part{Message: shown.Message}}
+		if sent.Ahead > 0 {
+			line.Block = 1
+		}
+		return line
+	}
 	size, end := cmp.Or(r.journal.Blocks(shown.ID), r.program.Size(blocks)), shown.Blocks
 	for _, after := range shown.After {
 		next := r.journal.Blocks(after)
@@ -90,6 +101,9 @@ func (r *runner) prove(id string, t *turn, line written) bool {
 		if each != nil && each.message == id {
 			each.shown = true
 		}
+	}
+	if m := r.messages[id]; m != nil && m.steered && !m.turn.runs() && r.program.Keeps() {
+		r.late[id] = true
 	}
 	delete(r.messages, id)
 	delete(r.unshown, id)
