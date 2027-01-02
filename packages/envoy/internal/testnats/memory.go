@@ -31,7 +31,7 @@ func startOnMemoryFilesystem(t testing.TB, config string) (*Server, string) {
 	return server, server.URL()
 }
 
-const memoryStoreRoom = 16 << 20
+const memoryStoreRoom = 1 << 30
 
 func requireMemoryFilesystem(t testing.TB, path string) {
 	t.Helper()
