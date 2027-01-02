@@ -38,6 +38,8 @@ import (
 // request's Idempotency-Key, with no answer kept under it, where the request was refused before its
 // handler began (MarkRefused). LeaveOut takes members out of an answer at a past time, for the function
 // LeaveOut.
+//
+// Owner is what the request works on, and nil where the operation's policy states no owner keys.
 type Request struct {
 	Query       any
 	Values      map[string][]string
@@ -56,6 +58,7 @@ type Request struct {
 	Refused     func(refusal *Problem)
 	DropAnswer  func()
 	LeaveOut    func(members ...string)
+	Owner       *DecidedOwner
 
 	writer            http.ResponseWriter
 	address           *url.URL
