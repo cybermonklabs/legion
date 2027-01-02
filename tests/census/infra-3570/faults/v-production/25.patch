@@ -1,0 +1,15 @@
+Fault: a check task's explicit role is replaced by the reviewer role.
+Expect: the selected plan names task explicit with role "reviewer"
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+index 08bacfb5c0ca..5d96a9ebf99e 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -783,7 +783,7 @@ func (s *Server) bindPlanTaskIdentities(ctx context.Context, q core.Queryer, iss
+ 				}
+ 			}
+ 			tasks[i].Check = &report.PlanCheck{Reference: check, Issue: checkRef.IssueKey, Block: checkRef.Block, Merger: merger}
+-			tasks[i].Role = cmp.Or(tasks[i].Role, role, "reviewer")
++			tasks[i].Role = cmp.Or("reviewer", tasks[i].Role, role)
+ 		}
+ 	}
+ 	return bindPlanTaskBriefs(markdown, ref, blocks, byID, tasks)

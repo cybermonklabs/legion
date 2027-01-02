@@ -1,0 +1,17 @@
+Fault: the merge no longer waits on the checks of its merged work, so a review that needs the check task after that merge forms no refused cycle.
+Expect: the relay of a merge that waits on its check answered 200
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index bd9a3e95fdd7..4afc6344031e 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -479,10 +479,6 @@ func validateTaskMergeWaits(plan *Plan, byID map[string]PlanTask) error {
+ 		if task.MergeOf != "" {
+ 			source := byID[task.MergeOf]
+ 			graph[ready] = append(graph[ready], taskWait{id: source.ID})
+-			_, checks := mergePlanTasks(plan, source)
+-			for _, check := range checks {
+-				graph[ready] = append(graph[ready], taskWait{id: check.ID})
+-			}
+ 		}
+ 		if workflow.SeparatelyMerges(task) {
+ 			delivered := taskWait{id: task.ID, delivered: true}

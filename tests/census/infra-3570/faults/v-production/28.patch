@@ -1,0 +1,16 @@
+Fault: a reviewer check task's pass report settles the task without its assigned result.
+Expect: task verify is "pass" after its pass report
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+index 2c08226abec5..2eeac4190c3b 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+@@ -217,6 +217,9 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
+ 		if facts.Verdict != "" {
+ 			result.Notice = core.TesterVerdictNotice
+ 		}
++		if facts.Verdict == "pass" && task.Role == "reviewer" {
++			result.Decision = report.TaskPass
++		}
+ 		return result, nil
+ 	}
+ 	if source, production := workflow.ProductionSource(a); production {
