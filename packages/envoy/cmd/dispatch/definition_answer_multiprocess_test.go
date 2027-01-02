@@ -11,7 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/cipherfake"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -25,14 +27,17 @@ import (
 func TestAnAgentsAnswerHasItsProjectWithoutARecordOfTheSession(t *testing.T) {
 	t.Parallel()
 	const given, control = "9e000000-0000-4000-8000-000000000001", "9e000000-0000-4000-8000-000000000002"
+	const project, session = "EXAMPLE", "ses_answers_a_definition"
 	dispatchSlots.reserve(t, 1)
-	rig := ciphertest.NewRig(t)
+	rig := newBrokerRig(t)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	token := brokerTokenOf(t, rig, key, ciphertest.ExchangeAccount)
-	session := rig.Introspect(t, token).Session
+	token := rig.MintToken(cipherfake.Token{
+		Session: session, Person: "ada@example.com", ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{project},
+		Scope: cipheroauth.ScopeDispatch, Thumbprint: ciphertokentest.NewCallerWith(t, key).JKT(),
+	})
 	database := storetest.Open(t)
 	exec := func(statement string, args ...any) {
 		t.Helper()
@@ -40,7 +45,7 @@ func TestAnAgentsAnswerHasItsProjectWithoutARecordOfTheSession(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	exec(`insert into projects (key, name, default_assignee) values ('ASKED', 'Asked', 'carol'), ('` + ciphertest.ExchangeProject + `', 'The agent', 'carol')`)
+	exec(`insert into projects (key, name, default_assignee) values ('ASKED', 'Asked', 'carol'), ('` + project + `', 'The agent', 'carol')`)
 	exec(`insert into artifacts (id, project_key, slug, name, kind, created_by) values ('9b000000-0000-4000-8000-000000000001', 'ASKED', 'plan', 'plan.md', 'doc', '{"kind":"user","id":"carol"}')`)
 	exec(`insert into key_fills (table_name, started_at) values ('definitions', now()), ('agent_sessions', now()) on conflict (table_name) do update set started_at = excluded.started_at`)
 	exec(`insert into definitions (id, person, artifact_id, words, writer, agent_question) select id::uuid, 'carol', '9b000000-0000-4000-8000-000000000001', array['plan ' || id], $1, 'What is the plan?' from unnest(array['`+given+`', '`+control+`']) id`, session)
@@ -55,7 +60,7 @@ func TestAnAgentsAnswerHasItsProjectWithoutARecordOfTheSession(t *testing.T) {
 		"DISPATCH_INSECURE_COOKIE":                  "1",
 		"DISPATCH_SERVER_URL":                       revokeOrigin,
 		"DISPATCH_AGENT_SECRETS_URL":                rig.URL,
-		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "dispatch-account-token", rig.UIToken),
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "dispatch-account-token", brokerAccountToken),
 	}})
 	process.waitHealthy(t)
 	const goesOn = "was not recorded, so the request goes on without the record"
@@ -64,7 +69,7 @@ func TestAnAgentsAnswerHasItsProjectWithoutARecordOfTheSession(t *testing.T) {
 		err    error
 	}
 	for index, c := range []struct{ name, definition, project string }{
-		{"the handler's setting", given, ciphertest.ExchangeProject},
+		{"the handler's setting", given, project},
 		{"control: without it", control, ""},
 	} {
 		holder, err := database.Pool.Begin(t.Context())

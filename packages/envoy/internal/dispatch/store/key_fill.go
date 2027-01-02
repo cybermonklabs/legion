@@ -523,7 +523,7 @@ func (s *Store) countUnsourcedRows(ctx context.Context, log *slog.Logger, classe
 			where table_name = $1 and done_at is not null and unsourced is distinct from counted.found
 			returning unsourced`, table).Scan(&found)
 		switch {
-		case errors.Is(err, pgx.ErrNoRows):
+		case errors.Is(err, pgx.ErrNoRows), ReadSQLState(err).Is(pgerrcode.UndefinedTable):
 		case err != nil:
 			return fmt.Errorf("count the rows of %s without their source: %w", table, err)
 		case found > 0:

@@ -64,6 +64,7 @@ func TestARowWithKeysNeverAsksForItsWritersPlace(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	messagesAlone(t, database)
 	var written []string
 	for name, table := range RowSecurityClasses {
 		if table.Writer && table.installed() && !table.View && table.PartitionOf == "" && len(table.CustomKeyColumns) == 0 {
