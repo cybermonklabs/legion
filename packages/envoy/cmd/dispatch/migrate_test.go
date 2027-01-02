@@ -552,10 +552,10 @@ func copiedSecondSection(t *testing.T, db *store.Store, post string, revision in
 // database holding moved posts the base indexed, so the copy's record starts not done, and runs
 // every step of the copy (store.CopyMovedPosts), which queues revision 1 of each post with no text
 // recorded and leaves the record not done. Drained: with a base edit of one post after the copy,
-// envoy-dispatch migrate exits 0, each post's revision 1 holds a text for each of its blocks, the
-// edited one's from the body its edit kept, and the copy is done. The drain failed: the copy's
-// release pass (copyMovedPosts) returns the error and leaves the copy not done, and its next run
-// drains the posts and marks it. Done with the queue dropped: migrate exits 0, and the test server's
+// the copy's release pass (copyMovedPosts) ends with no error, each post's revision 1 holds a text for
+// each of its blocks, the edited one's from the body its edit kept, and the copy is done. The drain
+// failed: the pass returns the error and leaves the copy not done, and its next run drains the posts
+// and marks it. Done with the queue dropped: migrate exits 0, and the test server's
 // Postgres log gains no line of a read of the dropped queue.
 //
 // Production change that fails it: no drain in the pass (no text at revision 1); a pass that marks
@@ -576,7 +576,7 @@ func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
 				insert into messages (id, issue_key, author, body) values ($1, 'REL-1', '{"kind":"user","id":"alice"}', $2)`, id, body)
 			indexBasePost(t, db, id)
 		}
-		if err := db.Migrate(testwait.Context(t)); err != nil {
+		if err := storetest.MigrateToMovedPostsCopy(testwait.Context(t), db); err != nil {
 			t.Fatalf("apply this release's migrations over the base's posts: %v", err)
 		}
 		if done, err := store.CopyMovedPosts(testwait.Context(t), db.Pool, store.MovedPostsCopy{}); err != nil || done {
@@ -605,11 +605,13 @@ func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
 			t.Fatalf("the base edit after the copy left the revisions %v of its post queued, want 1 alone", queued)
 		}
 
-		releaseResult(t, migrateEnv(t, db.Pool.Config().ConnString()), 0, "migrate: completed release build", "migrate")
+		if err := copyMovedPosts(testwait.Context(t), db); err != nil {
+			t.Fatalf("the copy's release pass: %v", err)
+		}
 		for _, id := range []string{kept, edited} {
 			live := migrateRead[int](t, db, `select count(*) from comment_blocks where comment_id = $1 and removed_at is null`, id)
 			if recorded := copiedTexts(t, db, id, 1); recorded != live {
-				t.Errorf("migrate recorded %d texts of %s at revision 1, want one for each of its %d blocks", recorded, id, live)
+				t.Errorf("the pass recorded %d texts of %s at revision 1, want one for each of its %d blocks", recorded, id, live)
 			}
 			if got := copiedSecondSection(t, db, id, 1); got == nil || *got != "The second section." {
 				t.Errorf("the second section of %s reads %v at revision 1, want the copied body's text", id, got)
@@ -617,11 +619,11 @@ func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
 		}
 		for _, id := range []string{kept, edited} {
 			if queued := copiedQueue(t, db, id); len(queued) != 0 {
-				t.Errorf("after migrate the revisions %v of %s stay queued, want none", queued, id)
+				t.Errorf("after the pass the revisions %v of %s stay queued, want none", queued, id)
 			}
 		}
 		if !copyDone(t, db) {
-			t.Error("after migrate the copy is not done")
+			t.Error("after the pass the copy is not done")
 		}
 	})
 	t.Run("the drain failed", func(t *testing.T) {
@@ -676,7 +678,7 @@ func TestTheReleasePassWritesACopiedPostsSearchRowBeforeItDeletesTheMessages(t *
 		insert into search_items (kind, id, project_key, issue_key, written_at, node_kind, node_id, text, search)
 		select 'message', id::text, 'REL', issue_key, created_at, 'message', id::text, body, to_tsvector('english', body) from messages`)
 	migrateSQL(t, db, `delete from search_items_queue`)
-	if err := db.Migrate(ctx); err != nil {
+	if err := storetest.MigrateToMovedPostsCopy(ctx, db); err != nil {
 		t.Fatalf("apply this release's migrations over the base's posts: %v", err)
 	}
 	migrateSQL(t, db, `

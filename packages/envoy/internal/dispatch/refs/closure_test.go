@@ -166,13 +166,18 @@ func TestTheReferencesReadLeavesOutAPointerAtAnUndeclaredTypeAndALinkOfAReserved
 	if _, err := tx.Exec(ctx, `update document_blocks set type = 'requirement' where artifact_id = $1::uuid and block_id = 'r1'`, targetListed); err != nil {
 		t.Fatalf("retype r1 to requirement: %v", err)
 	}
+	execFixture(t, tx, "give b1 and b2 a type whose serves points at requirements alone", `
+		with typed as (update document_blocks set type = 'serving-tag' where artifact_id = $1::uuid and block_id in ('b1', 'b2')),
+		declared as (
+			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			values ('attribute', 'serving-tag/serves', 'attribute', 'project', 'live', '{"name": "serves", "targets": ["requirement"]}', now(), '{}', 0)
+		)
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ('attribute', 'serving-tag/serves', 'attribute_of', 'supertag', 'serving-tag', now(), '{}', 0, true)`, doc)
 	targetUnlisted, targetUnlistedRef := createReferenceArtifact(t, tx, "", "CORE", "unlisted-md")
 	insertDocumentBlock(t, tx, targetUnlisted, "p1", targetUnlistedRef+"#p1")
 	targetHidden, targetHiddenRef := createReferenceArtifact(t, tx, "", "CORE", "hidden-md")
 
-	if _, err := tx.Exec(ctx, `update document_blocks set type = 'check' where artifact_id = $1::uuid and block_id in ('b1', 'b2')`, doc); err != nil {
-		t.Fatalf("retype b1 and b2 to check, whose serves points at a requirement: %v", err)
-	}
 	for _, link := range []struct{ block, kind, toKind, toID string }{
 		{"b1", "serves", "block", targetListedRef + "#r1"},
 		{"b2", "serves", "block", targetUnlistedRef + "#p1"},

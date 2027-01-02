@@ -204,12 +204,12 @@ func TestTheNodeLoadsAtACutGoOutInOneRoundTrip(t *testing.T) {
 	sent := &storetest.SentStatements{}
 	recorded := storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1))
 	rows, err := database.Pool.Query(t.Context(), `
-		select from_kind, case when from_kind = 'artifact' then (select ref_key from artifacts where id = from_id) else from_id::text end
-		from text_links where to_id = 'RLOAD-1' and block_id = ''
-		union all select 'block', d.node_id from text_links l join document_blocks d on d.artifact_id = l.from_id and d.block_id = l.block_id
-		where l.to_id = 'RLOAD-1' and l.from_kind = 'artifact'
-		union all select 'comment_block', b.node_id from text_links l join comment_blocks b on b.comment_id = l.from_id and b.block_id = l.block_id
-		where l.to_id = 'RLOAD-1' and l.from_kind = 'comment'
+		with links as (select from_kind, from_id, block_id from text_links where to_kind = 'issue' and to_id = 'RLOAD-1')
+		select 'artifact', a.ref_key from links l join artifacts a on a.id = l.from_id where l.from_kind = 'artifact' and l.block_id = ''
+		union all select 'block', b.node_id from links l join document_blocks b on b.artifact_id = l.from_id and b.block_id = l.block_id
+			where l.from_kind = 'artifact'
+		union all select from_kind, from_id::text from links where from_kind <> 'artifact' and block_id = ''
+		union all select 'comment_block', 'comment/' || from_id || '#' || block_id from links where from_kind = 'comment' and block_id <> ''
 		union all select 'issue', issue_key from issue_links where target_key = 'RLOAD-1'
 		union all select from_kind, from_id from graph_tuples where kind = 'part_of' and to_id = 'RLOAD-1' and from_kind = 'lens'`)
 	if err != nil {

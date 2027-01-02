@@ -7,7 +7,7 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-const linksCopiedVersion = 20270102064500
+const linksCopiedVersion = 20270102083000
 
 func TestTheLinksMoveOnlyAfterTheirCopyHasEnded(t *testing.T) {
 	t.Parallel()
@@ -65,6 +65,18 @@ func TestTheLinksMoveOnlyAfterTheirCopyHasEnded(t *testing.T) {
 			holds: `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', ` + text + `, 'issue', 'CORE-1', 'mentions');
 				update table_copies set copied_at = now() where copy = 'text_links';
 				insert into table_copy_open (copy, kind, id, why, detail) values ('text_links', 'comment', ` + text + `, 'differs', 'created_at')`,
+		},
+		{
+			name: "a message that no comment holds yet",
+			holds: `insert into messages (id, issue_key, author, body) values (` + text + `, 'CORE-1', '{"kind":"user","id":"alice"}', 'A message');
+				update moved_posts_copy set done = false`,
+			ended:   `update moved_posts_copy set done = true`,
+			refusal: "comments does not hold every message",
+		},
+		{
+			name: "a message whose copy has ended",
+			holds: `insert into messages (id, issue_key, author, body) values (` + text + `, 'CORE-1', '{"kind":"user","id":"alice"}', 'A message');
+				update moved_posts_copy set done = true`,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {

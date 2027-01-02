@@ -212,10 +212,10 @@ func TestTheReferencesReadPlacesALensOfARetiredDocumentAndWhatStandsBelowIt(t *t
 		{graphstore.KindLensBlock, finding}: {issue: "ACME-2", parentKind: graphstore.KindLens, parentID: lens, parentRef: "dispatch://lens/" + lens, version: -1},
 		{graphstore.KindRisk, risk}:         {issue: "ACME-2", parentKind: graphstore.KindLens, parentID: lens, parentRef: "dispatch://lens/" + lens, version: -1},
 	}
-	linking := s.comment("ACME-1", nil, s.at(3))
-	insertReference(t, s.tx, "comment", linking, graphstore.KindLens, lens)
-	insertReference(t, s.tx, "comment", linking, BlockNodeKind, finding)
-	insertReference(t, s.tx, "comment", linking, graphstore.KindRisk, risk)
+	naming := s.comment("ACME-1", nil, s.at(3))
+	for row := range want {
+		insertReference(t, s.tx, "comment", naming, row[0], row[1])
+	}
 	s.commit()
 	for _, who := range edgeReaders {
 		who = recordedReader(t, database.Pool, who)

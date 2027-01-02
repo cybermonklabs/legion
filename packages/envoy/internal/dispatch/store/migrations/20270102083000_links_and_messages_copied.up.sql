@@ -1,12 +1,12 @@
--- 20270102064500_links_and_messages_copied.up.sql: this release goes on a database only after two copies have ended.
+-- 20270102083000_links_and_messages_copied.up.sql: the next files go on a database only after two copies have ended.
 --
--- From here on no request reads the older link tables and nothing writes them, so nothing could copy their links into
--- text_links any more. The copy of the messages into comments (store.CopyMovedPosts) runs after the migrations and
--- writes the links of each new comment into those tables. The release before this one ends both copies in its migrate
--- step.
+-- They take the rights on the older link tables away. A database whose links do not all stand in text_links still
+-- needs these tables: the copy of the links reads them, and the copy of the messages into comments
+-- (store.CopyMovedPosts), which runs after the migrations, writes the links of each new comment into them. The release
+-- before this one ends both copies in its migrate step.
 --
--- This file comes before each one that takes a right or a write from an older table, so a server that still needs them
--- goes on as before when the file refuses. A database without links and messages passes.
+-- This file comes first, so a server that still needs the tables goes on as before when it refuses. A database without
+-- links and messages passes.
 set local lock_timeout = '500ms';
 
 do $$
@@ -19,6 +19,11 @@ begin
     raise exception using errcode = 'object_not_in_prerequisite_state',
       message = 'text_links does not hold every link of refs, block_refs, comment_block_refs and ask_block_refs: their copy has not ended',
       hint = 'Run legion-envoy-vRELEASE-2 on this database. Migrate again once table_copies.copied_at holds a time for text_links and table_copy_open holds no text_links item that is failed or to_build.';
+  end if;
+  if exists (select from public.messages) and not exists (select from public.moved_posts_copy where done) then
+    raise exception using errcode = 'object_not_in_prerequisite_state',
+      message = 'comments does not hold every message yet: their copy has not ended',
+      hint = 'Run the migrate command of legion-envoy-vRELEASE-2 on this database until moved_posts_copy.done is true. Then migrate again.';
   end if;
 end
 $$;
