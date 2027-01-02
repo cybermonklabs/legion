@@ -255,6 +255,8 @@ export class Project {
       reads ? "all" : places
     );
     const strange = ran
+      // No setting of the project stands above a module from outside of it.
+      .filter(([path]) => !path.startsWith("/"))
       .map(([path]) => this.#strangeAbove(dirname(path)))
       .find((one) => one !== null);
     return { answer: key, unknown: strange ?? unknown };

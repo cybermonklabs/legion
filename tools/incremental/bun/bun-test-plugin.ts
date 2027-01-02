@@ -26,7 +26,7 @@ import {
   Sources,
   type Used,
 } from "./project";
-import { type Given, TEST_FILE, TestSet } from "./test-set";
+import { type Given, TestSet } from "./test-set";
 import { below, MARKS_GLOBAL, markName, PLACES_GLOBAL, type Told } from "./told";
 
 type Case = { name: string; ended: string };
@@ -118,9 +118,15 @@ function answerAll(questions: Question[]): unknown[] {
     if ("units" in question) {
       if (question.units !== null) return { value: [] };
       return {
-        value: sets.flatMap((set) =>
-          set.files().map((path) => ({ unit: set.unit(path), asker: "bun" }))
-        ),
+        value: sets.flatMap((set) => {
+          const files = set.files();
+          if (!files.length && !set.mayBeEmpty) {
+            const name = set.name && `${set.name}: `;
+            console.error(`${name}no test file is there, and \`bun test\` fails then`);
+            end(1);
+          }
+          return files.map((path) => ({ unit: set.unit(path), asker: "bun" }));
+        }),
       };
     }
     if ("asks" in question) {
@@ -277,13 +283,14 @@ function settingsAbove(modules: Iterable<string>): string[] {
  *  that had an error outside of every test: the report of `bun test` says nothing of it. */
 async function say(
   output: ReadableStream<Uint8Array>,
+  names: Set<string>,
   show: (lines: string) => void
 ): Promise<Set<string>> {
   const erred = new Set<string>();
   let file = "";
   const write = (lines: string) => {
     for (const line of Bun.stripANSI(lines).split("\n")) {
-      if (line.endsWith(":") && TEST_FILE.test(line.slice(0, -1))) file = line.slice(0, -1);
+      if (line.endsWith(":") && names.has(line.slice(0, -1))) file = line.slice(0, -1);
       else if (line.startsWith("# Unhandled error between tests")) erred.add(file);
     }
     show(lines.replace(mark, ""));
@@ -343,11 +350,12 @@ async function run(id: number, set: TestSet, paths: string[]) {
   // Several sets run at a time, so each one's output waits for its end. `process.stderr.write` would leave the pipe such that it refuses
   // the engine's lines while it is full.
   const held = [`== ${set.name}: bun test in ${set.in}`];
+  const names = new Set(named.values());
   const show = (lines: string) => (set.name ? held.push(lines) : console.error(lines));
   const [code, , erred] = await Promise.all([
     child.exited,
-    say(child.stdout, show),
-    say(child.stderr, show),
+    say(child.stdout, names, show),
+    say(child.stderr, names, show),
   ]);
   running.delete(child);
   if (set.name) console.error(held.join("\n"));

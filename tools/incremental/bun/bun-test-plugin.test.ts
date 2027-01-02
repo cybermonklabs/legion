@@ -857,6 +857,82 @@ test("the plug-in ends where it can't start `bun test`, so that the engine doesn
   });
 }, 30_000);
 
+test("a file that is named by its path is a test file, whatever it is called, and no file at all is a failure", () => {
+  const project = new Project({
+    "package.json": "{}",
+    "app/package.json": "{}",
+    "app/test/good.test.ts": `${imports}test("good", () => {});\n`,
+    "app/test/odd.ts": `${imports}test("odd", () => expect(1).toBe(1));\n`,
+    "app/test/top.ts": `${imports}test("one", () => {});\nthrow new Error("top");\n`,
+  });
+  const states = (...flags: string[]) => {
+    project.flags = flags;
+    const { said, exitCode } = project.run();
+    return [exitCode, ...said.matchAll(/^(?:ran|failed|kept) +\S+(?=:)/gm)].map(String).sort();
+  };
+  try {
+    expect(states("./test/odd.ts")).toEqual(["0", "ran       app/test/odd.ts"]);
+    expect(states("./test/odd.ts")).toEqual(["0", "kept      app/test/odd.ts"]);
+    expect(states("./test/top.ts", "./test/good.test.ts")).toEqual([
+      "1",
+      "failed    app/test/top.ts",
+      "ran       app/test/good.test.ts",
+    ]);
+    for (const none of ["test/odd.ts", "nowhere"]) expect(states(none)).not.toContain("0");
+  } finally {
+    project.remove();
+  }
+}, 60_000);
+
+test("a set of files that finds none ends the run, except where `bun test` is content with none", () => {
+  const files = {
+    "package.json": "{}",
+    "app/package.json": "{}",
+    "app/test/good.test.ts": `${imports}test("good", () => {});\n`,
+  };
+  const project = new Project({ ...files, "sets.json": "[]" });
+  project.sets = "sets.json";
+  const run = (...args: string[]) => {
+    const sets = [
+      { name: "one", in: "app", args: [] },
+      { name: "none", in: "app", args: ["nowhere", ...args] },
+    ];
+    project.write("sets.json", JSON.stringify(sets));
+    const { said, exitCode } = project.run();
+    return [exitCode !== 0, said.includes("none: no test file is there")];
+  };
+  try {
+    expect(run()).toEqual([true, true]);
+    expect(run("--pass-with-no-tests")).toEqual([false, false]);
+  } finally {
+    project.remove();
+  }
+}, 60_000);
+
+test("a test file that loads a module once more from outside the project runs each time", () => {
+  const project = new Project({
+    "package.json": "{}",
+    "app/package.json": "{}",
+    "app/test/made.test.ts": `${imports}import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+test("made", async () => {
+  const at = mkdtempSync(tmpdir() + "/made-");
+  writeFileSync(at + "/made.ts", "export const made = 1;\\n");
+  expect((await import(at + "/made.ts?1")).made).toBe(1);
+  rmSync(at, { recursive: true });
+});
+`,
+  });
+  try {
+    for (const _ of [1, 2]) {
+      const { ran, failed, exitCode } = project.run();
+      expect({ ran, failed, exitCode }).toEqual({ ran: ["made"], failed: [], exitCode: 0 });
+    }
+  } finally {
+    project.remove();
+  }
+}, 60_000);
+
 describe("several sets of one project", () => {
   // `a` is in both sets, and ends as the preload of its set says.
   const FILES: Record<string, string> = {

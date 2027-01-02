@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { availableParallelism } from "node:os";
@@ -187,11 +188,20 @@ export class TestSet {
     const all: string[] = [];
     // A place that is no path is a part of the names that `bun test` takes.
     const found = this.#places.flatMap((place) => {
-      if (existsSync(resolve(this.in, place))) return walk(resolve(this.in, place));
+      const path = resolve(this.in, place);
+      // What begins as a path names a file to Bun, whatever the file is called.
+      if (/^\.{0,2}\//.test(place) && statSync(path, { throwIfNoEntry: false })?.isFile())
+        return [below(this.#root, path)];
+      if (existsSync(path)) return walk(path);
       if (!all.length) all.push(...walk(this.in));
       return all.filter((file) => file.includes(place));
     });
     return [...new Set(found)].sort();
+  }
+
+  /** Whether `bun test` is content where it finds no test file. */
+  get mayBeEmpty(): boolean {
+    return this.#flags.some((flag) => nameOf(flag) === "--pass-with-no-tests");
   }
 
   /** The directory in which `bun test` runs, and the flags that change how a test file ends. */
