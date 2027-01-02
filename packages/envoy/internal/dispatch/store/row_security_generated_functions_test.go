@@ -285,8 +285,7 @@ func stampsADroppedTable(statement string) bool {
 
 func generatedStatements(t *testing.T) []string {
 	t.Helper()
-	var texts []string
-	for _, render := range []func() (string, error){
+	renders := []func() (string, error){
 		RowSecurityContentSQL,
 		RowSecurityDocumentRevisionsSQL,
 		RowSecurityErrorAuthorMarkSQL,
@@ -318,8 +317,12 @@ func generatedStatements(t *testing.T) []string {
 		},
 		RowSecurityMilestoneEventsSQL,
 		RowSecurityCommentActTablesSQL,
-		func() (string, error) { return RowSecurityLeavingSQL(threadFollowsLeaveMigration) },
-	} {
+	}
+	for _, migration := range leavingMigrations() {
+		renders = append(renders, func() (string, error) { return RowSecurityLeavingSQL(migration) })
+	}
+	var texts []string
+	for _, render := range renders {
 		text, err := render()
 		if err != nil {
 			t.Fatal(err)
