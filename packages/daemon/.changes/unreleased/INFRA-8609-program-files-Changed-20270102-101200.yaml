@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Envoy's program beside an agent keeps its files below the roles' temporary directory on the volume, and the agent finds the program at a socket in the role's private directory.
+  At the agent's next start the launcher moves there what the program kept under an earlier release. The daemon and the worker image can change in either order.
+time: 2027-01-02T10:12:00Z
+custom:
+  Issue: INFRA-8609
