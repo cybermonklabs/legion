@@ -114,7 +114,7 @@ func TestARefusalOfAnAskOrACheckIsLoggedByItsClassWithoutItsText(t *testing.T) {
 			err error
 		}{
 			{"bare", refusal.err},
-			{"wrapped with %w", fmt.Errorf("sweep the ask blocks of a closed issue: %w", refusal.err)},
+			{"wrapped with %w", fmt.Errorf("repair the asks of a closed issue: %w", refusal.err)},
 		} {
 			line := refusal.name + ", " + wrapped.how
 			if got := RefusalClass(wrapped.err); got != refusal.class {

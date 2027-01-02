@@ -159,15 +159,19 @@ func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(
 	startHeldSearches(t, handler, held, make(chan *httptest.ResponseRecorder, 5))
 	comments := slices.Sorted(slices.Values([]string{corpus.commentID, corpus.messageID}))
 	for _, row := range []struct {
-		target string
-		want   map[string][]string
+		target, arms string
+		want         map[string][]string
 	}{
-		{"/api/v1/search/results?q=astrolabe&kind=comment", map[string][]string{"comment": comments}},
-		{"/api/v1/search?q=astrolabe&kind=document", map[string][]string{"document": {corpus.primaryArtifactID}}},
-		{"/api/v2/search-results?q=astrolabe&kind=comment&kind=document",
+		{"/api/v1/search/results?q=astrolabe&kind=comment", "", map[string][]string{"comment": comments}},
+		{"/api/v1/search?q=astrolabe&kind=document", "", map[string][]string{"document": {corpus.primaryArtifactID}}},
+		{"/api/v2/search-results?q=astrolabe&kind=comment&kind=document", "",
+			map[string][]string{"comment": comments, "document": {corpus.primaryArtifactID}}},
+		{"/api/v1/search/results?q=astrolabe&kind=comment&kind=document", "on",
 			map[string][]string{"comment": comments, "document": {corpus.primaryArtifactID}}},
 	} {
-		answer := searchUnindexedKinds(t, handler, row.target)
+		request := apitest.SearchAs(row.target, "alice", "")
+		request.Header.Set(searchkit.MeaningVectorArmsHeader, row.arms)
+		answer := unindexedKindsAnswerOf(t, row.target, apitest.ServeSearch(handler, request))
 		slices.Sort(answer.hits["comment"])
 		if answer.degraded != "" || !maps.EqualFunc(answer.hits, row.want, slices.Equal[[]string]) {
 			t.Errorf("%s, every meaning slot held, answered %v, degraded %q, want %v and no mark", row.target, answer.hits, answer.degraded, row.want)
