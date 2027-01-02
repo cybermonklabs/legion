@@ -27,6 +27,13 @@ func (s *Sets) LoginReady() error {
 	if service == nil {
 		return natscallout.ErrLoginPending
 	}
+	native := s.native.Load()
+	if native == nil {
+		return natscallout.ErrLoginPending
+	}
+	if err := native.LoginReady(); err != nil {
+		return err
+	}
 	return service.LoginReady()
 }
 
@@ -107,9 +114,6 @@ func (s *Sets) Start(ctx context.Context, login *Login, deps natscallout.Deps, a
 func (s *Sets) answerNewServers(ctx context.Context, nats config.NATSCallout, deps natscallout.Deps, answering func()) {
 	settings := calloutSettings(nats)
 	settings.URLs, settings.URLsSetting = nats.NativeURLs, config.NativeNATSURLsVariable
-	if level, err := s.today.Load().Answering(ctx); err == nil {
-		settings.OnlyLevel = &level
-	}
 	service, err := natscallout.Start(ctx, settings, deps)
 	if err == nil {
 		s.native.Store(service)

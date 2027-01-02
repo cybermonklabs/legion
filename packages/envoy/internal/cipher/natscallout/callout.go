@@ -63,7 +63,6 @@ type Settings struct {
 	URLs []string
 	// URLsSetting is the setting that gave URLs, for the error of a dial, and BROKER_NATS_URLS where it is "".
 	URLsSetting                            string
-	OnlyLevel                              *int
 	SeedFile, IssuerSeedFile, XKeySeedFile string
 	Services                               []config.NATSService
 	Protected                              *natsgrant.ProtectedConsumers
@@ -208,9 +207,6 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		return "", false
 	}
 	offered := OfferedLevels(settings)
-	if settings.OnlyLevel != nil {
-		offered = []int{*settings.OnlyLevel}
-	}
 	if err := checkAnswerSize(settings, deps, slices.Max(offered), issuer, xkey, account); err != nil {
 		return nil, err
 	}
