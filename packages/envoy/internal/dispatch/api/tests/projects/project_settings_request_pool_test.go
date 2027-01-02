@@ -128,9 +128,8 @@ func TestAProjectsSettingsAnswerTheSameOnTheRequestPool(t *testing.T) {
 
 // TestTheNewIssueSettingsAnswerTheSameOnTheRequestPool reads what the search bar files a new issue with, beside a request pool and
 // without one, in each state of row security. The setting names an agent, and a reader gets the name only where they may see
-// the agent: one of the public project, one of the private project, and one that has worked in both. At the end, the agent's
-// logins are hidden from the role of requests, and a limited member no longer gets its name: the route asks in that role
-// whether the reader sees the agent.
+// the agent: one of the public project, one of the private project, and one that has worked in both. Both statements of the
+// route run on the request pool as the tables' owner, under the rules that it declares and that each route has.
 func TestTheNewIssueSettingsAnswerTheSameOnTheRequestPool(t *testing.T) {
 	t.Parallel()
 	const path, inOpen, inHidden, inBoth = "/api/v2/settings/new-issue", "ses_in_open", "ses_in_hidden", "ses_in_both"
@@ -152,6 +151,7 @@ func TestTheNewIssueSettingsAnswerTheSameOnTheRequestPool(t *testing.T) {
 			apitest.WantAccess(t, "name "+session+" in the setting", saved, http.StatusOK, apicode.Code{})
 		}
 	}
+	tablesOwner := storetest.Login(t, beside.Database)
 	const member, limitedElsewhere = 2, 4
 	limit := func() { before.limit(t); beside.limit(t) }
 	testserver.InEachRowSecurityState(t, beside.Database, &roles, limit, func(state testserver.RowSecurityState) {
@@ -175,13 +175,11 @@ func TestTheNewIssueSettingsAnswerTheSameOnTheRequestPool(t *testing.T) {
 				}
 			}
 		}
-		state.RequireRole(t, "GET "+path, func() { beside.callers[member].send(http.MethodGet, path, nil) })
+		reads := &storetest.RequestRoles{}
+		roles.Store(reads)
+		for _, at := range []int{member, limitedElsewhere} {
+			beside.callers[at].send(http.MethodGet, path, nil)
+		}
+		reads.Require(t, "GET "+path+" while "+state.Name, tablesOwner)
 	})
-
-	name(inOpen)
-	storetest.HideFromRequests(t, beside.Database, "agent_sessions", `id = '`+inOpen+`'`)
-	got := apitest.DecodeBody[core.NewIssueSettings](t, beside.callers[limitedElsewhere].send(http.MethodGet, path, nil))
-	if want := (core.NewIssueSettings{Label: "intake"}); got != want {
-		t.Errorf("with the agent's logins hidden from requests, a limited member gets %+v, want %+v", got, want)
-	}
 }

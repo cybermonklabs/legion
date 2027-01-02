@@ -103,7 +103,7 @@ func (served *accessServer) kept(t *testing.T) []string {
 		select array(select 'project ' || (to_jsonb(p) - array['created_at', 'updated_at'])::text from projects p where p.key = any($1) order by p.key)
 			|| array(select 'listed ' || (to_jsonb(a) - 'added_at')::text from project_access a where a.project_key = any($1) order by a.project_key, a.principal_kind, a.principal)
 			|| array(select 'switch ' || (to_jsonb(s) - array['revision', 'asked_at'])::text from project_privacy_preparations s where s.project_key = any($1) order by s.project_key, s.revision)
-			|| array(select 'event ' || jsonb_build_object('type', e.type, 'seq', e.seq, 'actor', e.actor, 'payload', e.payload #- '{project,created_at}', 'notify', e.notify,
+			|| array(select 'event ' || jsonb_build_object('type', e.type, 'seq', e.seq, 'actor', e.actor, 'payload', e.payload - 'created_at', 'notify', e.notify,
 					'project', e.project_key, 'subject', e.subject_project, 'owner', e.owner, 'parties', e.parties, 'targets', e.target_project_keys,
 					'target parties', e.target_parties, 'writer project', e.writer_project, 'change', to_jsonb(c) - 'event_id')::text
 				from events e left join project_access_changes c on c.event_id = e.id where e.project_key = any($1) order by e.id)

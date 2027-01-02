@@ -27,6 +27,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v2/projects/{key}/access": {
 		Target:    "/api/v2/projects/$project/access",
 		Statement: apitest.StatementOf(`\bfrom\s+project_access\s+listed\b`),
+		AsOwner:   "the route's own checks let an administrator read the record of a project that the row policies hide from them",
 	},
 	"GET /api/v2/projects/{key}/privacy-state": {
 		Target:     "/api/v2/projects/$project/privacy-state",
