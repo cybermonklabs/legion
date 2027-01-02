@@ -35,7 +35,7 @@ function input(
     readonly agents?: readonly IssueAgent[];
     readonly events?: readonly DispatchEvent[];
     readonly issue?: Partial<IssueDetails>;
-  } & Partial<Pick<WaitsInput, "blockers" | "subagentsSeen">>
+  } & Partial<Pick<WaitsInput, "blockers" | "subagentsLastStep">>
 ): WaitsInput {
   const agents = given.agents ?? fixtureIssueSessions(WINDOW, NOW).items;
   const events = given.events ?? [];
@@ -46,7 +46,7 @@ function input(
     issue: { ...issueDetails(), status: "in_progress", ...given.issue } as IssueDetails,
     names: agentNames(agents),
     now: NOW,
-    subagentsSeen: given.subagentsSeen ?? null,
+    subagentsLastStep: given.subagentsLastStep ?? null,
     visible: () => true,
   };
 }
@@ -125,13 +125,13 @@ test("with no recent step, the issue waits for an agent and says when the last s
   expect(rule.kind === "stepless" ? rule.lastStep : 0).toBe(NOW - 300 * MINUTE);
 });
 
-test("subagents are at work only when their newest active bucket began under 90 minutes ago", () => {
-  expect(waitsRule(input({ agents: quietAgents(), subagentsSeen: NOW - 80 * MINUTE })).kind).toBe(
-    "working"
-  );
-  expect(waitsRule(input({ agents: quietAgents(), subagentsSeen: NOW - 100 * MINUTE })).kind).toBe(
-    "stepless"
-  );
+test("subagents are at work only when one of them ended a step in the last 30 minutes", () => {
+  expect(
+    waitsRule(input({ agents: quietAgents(), subagentsLastStep: NOW - 20 * MINUTE })).kind
+  ).toBe("working");
+  expect(
+    waitsRule(input({ agents: quietAgents(), subagentsLastStep: NOW - 40 * MINUTE })).kind
+  ).toBe("stepless");
 });
 
 test("the last hand-off is the newest role given to a session, else the newest claim", () => {

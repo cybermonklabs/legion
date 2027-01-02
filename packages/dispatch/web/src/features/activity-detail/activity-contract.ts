@@ -54,6 +54,7 @@ export interface SpanTime {
 }
 
 export interface SpanBucket {
+  readonly active_ms: number;
   readonly at: string;
   readonly bucket: number;
   readonly compactions: number;
@@ -143,6 +144,7 @@ export interface SubagentSum {
   readonly by_name: Readonly<Record<string, number>>;
   readonly compactions: number;
   readonly count: number;
+  readonly last_step_at: string | null;
   readonly time_by_part: SpanTime;
 }
 

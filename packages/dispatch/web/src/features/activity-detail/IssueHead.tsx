@@ -32,10 +32,9 @@ import {
   type AgentFacts,
   agentFacts,
   agentNames,
-  countBuckets,
   eventsUntil,
+  lastSubagentStep,
   subagentSums,
-  subagentsSeenAt,
 } from "./issue-facts";
 import {
   type Blocker,
@@ -348,10 +347,7 @@ export function useIssueView(issueKey: string, scope: DetailScope) {
     .filter((held): held is IssueDetails => held !== undefined)
     .map((held) => ({ key: held.key, status: held.status, title: held.title }));
   const sums = sessions.data === undefined ? [] : subagentSums(sessions.data);
-  const subagentsSeen = sums.reduce<number | null>((held, sum) => {
-    const seen = subagentsSeenAt(countBuckets(sum.activity, sessions.data?.bucket_ms ?? 1));
-    return seen === null ? held : Math.max(held ?? seen, seen);
-  }, null);
+  const subagentsLastStep = lastSubagentStep(sums);
   const rule =
     issue.data === undefined || blockerReads.some((read) => read.isPending)
       ? null
@@ -362,7 +358,7 @@ export function useIssueView(issueKey: string, scope: DetailScope) {
           issue: issue.data,
           names,
           now,
-          subagentsSeen,
+          subagentsLastStep,
           visible: (event) => dispatchEventWords(event, issueKey) !== null,
         });
   const pullPages = pulls.data?.pages ?? [];

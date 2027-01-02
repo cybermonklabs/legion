@@ -9,6 +9,7 @@ import {
   agentState,
   chartSpan,
   checkResults,
+  lastSubagentStep,
   subagentCounts,
   subagentState,
   subagentSums,
@@ -197,8 +198,9 @@ test("time sums add each part and merge the tools by name; no known time sums to
   expect(sumTimes([null])).toBeNull();
 });
 
-test("a bucket draws its work and at most the waiting that the rest of the bucket can hold", () => {
+test("a bucket draws its work and its active time less its work as waiting, within the bucket", () => {
   const bucket = {
+    active_ms: 70 * MINUTE,
     at: new Date(NOW - HOUR).toISOString(),
     bucket: 23,
     compactions: 0,
@@ -210,7 +212,15 @@ test("a bucket draws its work and at most the waiting that the rest of the bucke
   expect(workBuckets([bucket], HOUR)).toEqual([
     { ms: HOUR, start: NOW - HOUR, waitMs: 10 * MINUTE, workMs: 50 * MINUTE },
   ]);
-  const compactionOnly = { ...bucket, model_ms: 0, tool_ms: 0, waiting_ms: 0, work_ms: 0 };
+  expect(workBuckets([{ ...bucket, active_ms: 55 * MINUTE }], HOUR)[0]?.waitMs).toBe(5 * MINUTE);
+  const compactionOnly = {
+    ...bucket,
+    active_ms: 0,
+    model_ms: 0,
+    tool_ms: 0,
+    waiting_ms: 0,
+    work_ms: 0,
+  };
   expect(subagentCounts([{ activity: [bucket] }, { activity: [compactionOnly] }], HOUR)).toEqual([
     { count: 1, ms: HOUR, start: NOW - HOUR },
   ]);
@@ -245,6 +255,19 @@ test("subagent sums skip an agent whose spans could not be read", () => {
     subagents_parent_unknown: null,
   };
   expect(subagentSums(unread)).toHaveLength(rest.length);
+});
+
+test("the subagents' last step is the newest step any of them ended", () => {
+  const sums = subagentSums(fixtureIssueSessions(WINDOW, NOW));
+  const steps = [
+    null,
+    new Date(NOW - 2 * HOUR).toISOString(),
+    new Date(NOW - 5 * HOUR).toISOString(),
+  ];
+  expect(
+    lastSubagentStep(sums.map((sum, index) => ({ ...sum, last_step_at: steps[index % 3] ?? null })))
+  ).toBe(NOW - 2 * HOUR);
+  expect(lastSubagentStep(sums.map((sum) => ({ ...sum, last_step_at: null })))).toBeNull();
 });
 
 test("the chart ends at the newest step of an open agent, so the quiet time folds", () => {

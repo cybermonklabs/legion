@@ -25,8 +25,6 @@ const HOUR = 60 * MINUTE;
 
 export const AT_WORK_MS = 30 * MINUTE;
 
-export const SUBAGENTS_AT_WORK_MS = 90 * MINUTE;
-
 const RESULT_ROUND_MS = 15 * MINUTE;
 
 export function endedOf(figures: {
@@ -219,7 +217,7 @@ export function workBuckets(activity: readonly SpanBucket[], bucketMs: number): 
     return {
       ms: bucketMs,
       start: Date.parse(bucket.at),
-      waitMs: Math.max(0, Math.min(bucket.waiting_ms, bucketMs - workMs)),
+      waitMs: Math.max(0, Math.min(bucketMs, bucket.active_ms) - workMs),
       workMs,
     };
   });
@@ -238,7 +236,7 @@ export function subagentCounts(
   const counts = new Map<string, number>();
   for (const subagent of subagents) {
     for (const bucket of subagent.activity) {
-      if (bucket.work_ms + bucket.waiting_ms <= 0) continue;
+      if (bucket.active_ms <= 0) continue;
       counts.set(bucket.at, (counts.get(bucket.at) ?? 0) + 1);
     }
   }
@@ -273,8 +271,11 @@ export function subagentsLastAt(counts: readonly CountBucket[], now: number): nu
   return newest === undefined ? null : Math.min(now, newest.start + newest.ms);
 }
 
-export function subagentsSeenAt(counts: readonly CountBucket[]): number | null {
-  return counts.at(-1)?.start ?? null;
+export function lastSubagentStep(sums: readonly SubagentSum[]): number | null {
+  const steps = sums
+    .map((sum) => timeOf(sum.last_step_at))
+    .filter((at): at is number => at !== null);
+  return steps.length === 0 ? null : Math.max(...steps);
 }
 
 export interface WorkSplit {

@@ -304,6 +304,7 @@ function bucketsOf(
     const modelMs = Math.round(busy - toolMs);
     const waitingMs = Math.round(toolMs * 0.2);
     rows.push({
+      active_ms: modelMs + toolMs,
       at: new Date(from).toISOString(),
       bucket,
       compactions,
@@ -459,8 +460,11 @@ function subagentSum(window: ActivityWindow, now: number, parent: string | null)
   };
   const byName: Record<string, number> = {};
   let compactions = 0;
+  let lastStepAt: number | null = null;
   for (const agent of shown) {
     byName[agent.role] = (byName[agent.role] ?? 0) + 1;
+    const step = now - agent.lastMin * MINUTE;
+    if (step <= windowEnd(window, now)) lastStepAt = Math.max(lastStepAt ?? step, step);
     const buckets = bucketsOf(agent, window, bucketMs, now);
     addTime(time, timeOf(agent, buckets, window, now));
     for (const bucket of buckets) {
@@ -479,6 +483,7 @@ function subagentSum(window: ActivityWindow, now: number, parent: string | null)
     by_name: byName,
     compactions,
     count: shown.length,
+    last_step_at: lastStepAt === null ? null : new Date(lastStepAt).toISOString(),
     time_by_part: time,
   };
 }

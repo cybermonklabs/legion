@@ -4,7 +4,7 @@ import type { DispatchEvent } from "../../api/types";
 import type { DesignTone } from "../activity-strip/design-tone";
 import { roleName } from "../activity-strip/design-words";
 import { type EventWho, eventWho } from "./event-who";
-import { type AgentFacts, AT_WORK_MS, atWork, SUBAGENTS_AT_WORK_MS } from "./issue-facts";
+import { type AgentFacts, AT_WORK_MS, atWork } from "./issue-facts";
 
 type OpenAsk = NonNullable<IssueDetails["open_asks"]>[number];
 
@@ -61,7 +61,7 @@ export interface WaitsInput {
   readonly issue: IssueDetails;
   readonly names: ReadonlyMap<string, string>;
   readonly now: number;
-  readonly subagentsSeen: number | null;
+  readonly subagentsLastStep: number | null;
   readonly visible: (event: DispatchEvent) => boolean;
 }
 
@@ -133,8 +133,7 @@ export function waitsRule(input: WaitsInput): WaitsRule {
   const shown = events.filter(input.visible);
   const newest = shown[0];
   const working = facts.filter((one) => atWork(one, now));
-  const subagents =
-    input.subagentsSeen !== null && now - input.subagentsSeen < SUBAGENTS_AT_WORK_MS;
+  const subagents = input.subagentsLastStep !== null && now - input.subagentsLastStep < AT_WORK_MS;
   if (newest !== undefined && newest.type === "comment.created" && newest.actor.kind === "user") {
     return {
       at: Date.parse(newest.created_at),
@@ -148,7 +147,7 @@ export function waitsRule(input: WaitsInput): WaitsRule {
     const lasts = working.map((one) => one.last ?? 0);
     return {
       kind: "working",
-      last: lasts.length > 0 ? Math.max(...lasts) : (input.subagentsSeen ?? now),
+      last: lasts.length > 0 ? Math.max(...lasts) : (input.subagentsLastStep ?? now),
       subagents,
       working,
     };
@@ -162,7 +161,7 @@ export function waitsRule(input: WaitsInput): WaitsRule {
   }
   const steps = [
     ...facts.map((one) => one.last).filter((last): last is number => last !== null),
-    ...(input.subagentsSeen === null ? [] : [input.subagentsSeen]),
+    ...(input.subagentsLastStep === null ? [] : [input.subagentsLastStep]),
   ];
   if (steps.length > 0) {
     const lastStep = Math.max(...steps);
