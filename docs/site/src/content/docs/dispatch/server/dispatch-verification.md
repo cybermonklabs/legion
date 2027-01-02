@@ -82,12 +82,19 @@ The writer posts as the merge window's primary GitHub App, the one that `DISPATC
 Where that App's private key or id is missing, the process logs `dispatch: verification writer off: <reason>` with the repositories and starts no writer.
 Otherwise it logs `dispatch: verification writer on` with the repositories, the check and the App's id.
 
-The writer's job first catches up: in one transaction it drops each mark of another App, each mark of an issue that owns no open pull request of its repositories, and each mark of an issue but its newest, and it marks owed each issue that owns an open pull request whose head has no stored decision, or whose confirmed run of `Dispatch verification` is another App's.
+The writer's job first catches up: in one transaction it drops each mark of another App, each mark of an issue that owns no open pull request of its repositories, and each mark of an issue but its newest, and it marks owed each issue that owns an open pull request whose head has no stored decision, or has no confirmed run of `Dispatch verification` of this App that carries the newest stored decision of the open pull requests there.
+So a restart after an App switch owes each head a run of the new App, a decision whose post never went out is posted, and a head whose run is current gets no mark.
 A catch-up that fails is logged as `dispatch: verification writer catch-up failed` and runs again after 1 second, then after twice the wait before, up to 1 minute, until one succeeds; only then does the writer run.
 It runs under the lease `verification-writer`, so one process of a deployment writes at a time, on a lease-pool connection of its own.
 It makes a pass at its start, on each notification of the channel `dispatch_verification_owed`, and when its earliest kept mark falls due.
 Each pass decides each owed issue's open pull requests of its repositories again, stores each changed decision in `verification_decisions` with a new `revision`, and posts one finished run of `Dispatch verification` at each head through the merge window's named check publisher.
-Its log lines start `dispatch: verification:`, such as `dispatch: verification: decided` and `dispatch: verification: posted the check run`, which names the repository, pull request and head; the publisher logs its own lines under `dispatch: check publisher:`.
+A head passes only where every pull request that decides there passes.
+Where a pull request whose head branch is in the repository itself is open at a head (`pull_request_head_in_repo`, the rule the merge gate reads), the forks there decide nothing; where none is, every pull request there decides.
+Each deciding pull request is decided twice: where the two reads differ, the writer stores and posts nothing for that head and keeps its marks for a later pass.
+A success is posted only while each deciding pull request's newest stored decision is the one in the run and the pull request is still open at that head.
+A run whose conclusion, title, summary and revision are already posted is not handed to the publisher again.
+An input that can change a decision marks its issue owed in `verification_owed`; a change of which pull requests decide at a head (one opens, closes, moves or changes issue, or its head repository fact changes) marks every open pull request at that head.
+Its log lines start `dispatch: verification:`, such as `dispatch: verification: decided` and `dispatch: verification: posted the check run`, which is logged once for each pull request of each post and names the `repository`, the pull request (`pr`), the `head`, the GitHub check run's id (`check_run_id`), its `conclusion` and the decision `revision`; the publisher logs its own lines under `dispatch: check publisher:`.
 
 ## Checks that prove no check
 
