@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  An edit, a comment, a suggestion or a question finds its words also when the quote is copied from the
+  document's Markdown with its backslashes, such as `foo\_bar` for `foo_bar` or `\[x]` for `[x]`. Dispatch
+  answered that it did not find such a quote, unless the quote also held bold, italic, code, a link or a
+  character reference. Words that hold the backslash themselves are still found first.
+time: 2027-01-02T11:55:00Z
+custom:
+  Issue: INFRA-8402
