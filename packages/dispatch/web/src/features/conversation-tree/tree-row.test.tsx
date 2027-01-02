@@ -32,6 +32,7 @@ const HANDS: RowHands = {
   leave: () => undefined,
   menuAct: () => undefined,
   quote: () => undefined,
+  saveAnyway: () => undefined,
   stopAnswer: () => undefined,
 };
 

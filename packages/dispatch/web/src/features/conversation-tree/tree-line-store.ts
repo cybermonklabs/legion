@@ -1384,8 +1384,7 @@ function createStore(login: string, issueKey: string): HeldStore {
         continue;
       }
       if (line?.create === undefined) continue;
-      const more =
-        saysMore(line, line.create) || line.kind !== kindSentIn(line.create.request);
+      const more = saysMore(line, line.create) || line.kind !== kindSentIn(line.create.request);
       const next = nextOf(key);
       if (more || isLive(key) || lines().some((each) => each.parent === key)) {
         keepBesideRow(line, line.create);

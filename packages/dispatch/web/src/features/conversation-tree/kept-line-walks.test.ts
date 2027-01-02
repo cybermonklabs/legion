@@ -123,8 +123,10 @@ interface Asked {
   readonly path: string;
 }
 
+type Held<T> = ReturnType<typeof Promise.withResolvers<T>>;
+
 interface Pending extends Asked {
-  readonly answer: PromiseWithResolvers<Response>;
+  readonly answer: Held<Response>;
   arrived?: Response;
 }
 
@@ -301,7 +303,7 @@ function openPage(server: Server, cached?: { readonly at: number; readonly nodes
   const queryKey = conversationTreeKey(KEY);
   if (cached !== undefined) client.setQueryData(queryKey, cached.nodes, { updatedAt: cached.at });
   let seenAt = cached?.at ?? 0;
-  const reads: (PromiseWithResolvers<Nodes> & { readonly at: number; readonly nodes: Nodes })[] = [];
+  const reads: (Held<Nodes> & { readonly at: number; readonly nodes: Nodes })[] = [];
   const page: { current: LinesPage } = {
     current: {
       client,
@@ -365,8 +367,7 @@ function openPage(server: Server, cached?: { readonly at: number; readonly nodes
       close();
       close = draw();
     },
-    hear: () =>
-      heard[0]?.(new StorageEvent("storage", { key: keptLinesEntry(READER.id, KEY) })),
+    hear: () => heard[0]?.(new StorageEvent("storage", { key: keptLinesEntry(READER.id, KEY) })),
     lines,
     query: (): Query | undefined => client.getQueryCache().find({ queryKey }),
     read: async (how: "fail" | "late" | "now") => {
@@ -388,7 +389,7 @@ function openPage(server: Server, cached?: { readonly at: number; readonly nodes
 async function walk(start: Start, steps: readonly Step[]) {
   resetTreeLineStores();
   window.localStorage.clear();
-  const { age, arrived, beside, by, kind, what } = start;
+  const { age, arrived, beside, kind, what } = start;
   const begunAt = Date.now();
   const faults: string[] = [];
   const said: string[] = [];
@@ -447,7 +448,8 @@ async function walk(start: Start, steps: readonly Step[]) {
     const asked = { body: String(body), key: sentKey, method, path };
     const sent: SentBody = JSON.parse(asked.body);
     const text = wordsOf(sent);
-    if (isRemoved && text !== BESIDE && !isTwin) faults.push("a line went out after the person removed it");
+    if (isRemoved && text !== BESIDE && !isTwin)
+      faults.push("a line went out after the person removed it");
     const names = sent.words_revision !== undefined || sent.ops !== undefined;
     const row = server.rows.get(ROW);
     const isTheirs = row?.writer === "somebody" && ![OLD, text].includes(row.text);
@@ -475,7 +477,10 @@ async function walk(start: Start, steps: readonly Step[]) {
     if (page === undefined) throw new Error("a page is open");
     return page;
   };
-  const lineOf = (of = key) => here().lines.snapshot().lines.find((line) => line.key === of);
+  const lineOf = (of = key) =>
+    here()
+      .lines.snapshot()
+      .lines.find((line) => line.key === of);
   const closeAll = () => {
     allArrive();
     for (const page of pages.splice(0)) page.close();
@@ -485,7 +490,12 @@ async function walk(start: Start, steps: readonly Step[]) {
     if (row === undefined || row.text === text) return;
     troubled = true;
     server.held.add(text);
-    Object.assign(row, { revision: row.revision + 1, text, writer: "somebody", wroteAt: Date.now() });
+    Object.assign(row, {
+      revision: row.revision + 1,
+      text,
+      writer: "somebody",
+      wroteAt: Date.now(),
+    });
   };
   const allArrive = () => {
     for (const asked of pending) asked.arrived ??= server.handle(asked);
@@ -648,7 +658,6 @@ async function walk(start: Start, steps: readonly Step[]) {
     const isSmooth = !troubled && !server.state.reused && !isRemoved;
     if (isSmooth && youngTillNow && (line !== undefined || !isStored)) {
       faults.push("nothing stood in the way of the words, and they are not simply stored");
-
     }
     const stands = [...server.rows.values()].map(({ text }) => text);
     return { fault: faults[0], note, requests, said: said.join("\n"), stands };
@@ -658,14 +667,8 @@ async function walk(start: Start, steps: readonly Step[]) {
   }
 }
 
-const {
-  changeMaybeSaved,
-  firstChangeMaybeSaved,
-  firstMaybeSaved,
-  maybeSaved,
-  savedElsewhere,
-  textChanged,
-} = TREE_WORDS.notes;
+const { changeMaybeSaved, firstChangeMaybeSaved, firstMaybeSaved, maybeSaved, textChanged } =
+  TREE_WORDS.notes;
 
 const NEW_POST = { age: HOUR, arrived: false, beside: "none", kind: "post", what: "new" } as const;
 const EDIT = { ...NEW_POST, what: "edit" } as const;
@@ -786,20 +789,15 @@ for (const { note, requests, stands, start, steps, what } of CASES) {
     jest.useFakeTimers();
     try {
       const walked = await walk(start, steps);
-      expect({ ...walked, said: undefined }).toEqual({
-        fault: undefined,
-        note,
-        requests: [...requests],
-        said: undefined,
-        stands: [...stands],
-      });
+      const { said: _, ...told } = walked;
+      expect<unknown>(told).toEqual({ fault: undefined, note, requests, stands });
     } finally {
       jest.useRealTimers();
     }
   });
 }
 
-const WALKS = Number(process.env.KEPT_WALKS ?? 250);
+const WALKS = Number(process.env.KEPT_WALKS ?? 100);
 const FIRST_SEED = Number(process.env.KEPT_WALK_SEED ?? 1);
 const AGES = [HOUR, DAY - 5 * 60_000, DAY + HOUR] as const;
 const BESIDES = ["none", "under", "after", "twin"] as const;

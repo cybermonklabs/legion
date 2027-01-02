@@ -73,9 +73,7 @@ function createSend(create: FrozenWrite, state: KeptState): KeptSend {
   if (create.reused === true) return { held: "maybeSaved" };
   const tellsAge = knownSince(create, now) !== undefined;
   if (!tellsAge && !isReadSince) return { held: "unread" };
-  const write = tellsAge
-    ? create
-    : { ...create, triedAt: firstTryRead(tree, login, create, now) };
+  const write = tellsAge ? create : { ...create, triedAt: firstTryRead(tree, login, create, now) };
   return isKnownYoung(write, now) ? { go: write } : { held: "maybeSaved" };
 }
 
@@ -89,8 +87,7 @@ function editSend(edit: FrozenEdit, line: Line, state: KeptState): KeptSend {
   if (edit.reused !== true && namesRevision(edit)) return { go: edit };
   if (!isReadSince) return { held: "unread" };
   if (edit.reused === true) return { held: "maybeSaved" };
-  const isOver =
-    row !== undefined && edit.over.some((words) => rowHolds(row, words, edit.clashed));
+  const isOver = row !== undefined && edit.over.some((words) => rowHolds(row, words, edit.clashed));
   if (isKnownYoung(edit, now)) return isOver ? { go: edit } : { held: "changed" };
   const revision = isOver ? revisionOf(row) : undefined;
   return revision !== undefined && Number(revision) <= 1
@@ -102,9 +99,7 @@ export function keptSend(asked: FrozenWrite, state: KeptState): KeptSend {
   const { line } = state;
   if (line === undefined) return { held: "gone" };
   if (line.stored === undefined) {
-    return line.create?.key === asked.key
-      ? createSend(line.create, state)
-      : { held: "gone" };
+    return line.create?.key === asked.key ? createSend(line.create, state) : { held: "gone" };
   }
   if (line.edit?.key === asked.key) return editSend(line.edit, line, state);
   return line.edit === undefined && line.putBack === asked.key

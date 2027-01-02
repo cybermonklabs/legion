@@ -3,9 +3,16 @@ import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants
 
 import { keyMintedAt } from "../../lib/send-key";
 import { assembleTree } from "./assemble";
+import type { ConversationNode } from "./conversation-wire";
 import { type KeptState, keptSend } from "./kept-send";
 import { AGENT, IDS, KEY, nodeId, READER, treeNode } from "./tree-fixtures";
-import { createRequest, editRequest, type FrozenEdit, type FrozenWrite, type Line } from "./tree-lines";
+import {
+  createRequest,
+  editRequest,
+  type FrozenEdit,
+  type FrozenWrite,
+  type Line,
+} from "./tree-lines";
 
 const NOW = Date.parse("2027-01-02T12:00:00Z");
 const HOUR = 3_600_000;
@@ -28,7 +35,9 @@ const KEYS = {
 
 const parent = treeNode({ id: IDS.r1, kind: "requirement", text: "The log keeps its order." });
 
-const treeOf = (rows: readonly Partial<Parameters<typeof treeNode>[0]>[]) =>
+type Rows = readonly Partial<ConversationNode>[];
+
+const treeOf = (rows: Rows) =>
   assembleTree([
     parent,
     ...rows.map((row, at) =>
@@ -133,7 +142,7 @@ test("an edit whose key Dispatch holds for another request never goes out again"
   }
 });
 
-const SAME_WORDS = {
+const SAME_WORDS: Readonly<Record<string, Rows>> = {
   "a question of theirs": [{ kind: "ask", made_at: new Date(NOW - 2 * DAY).toISOString() }],
   "an agent's row": [{ author: [AGENT], made_at: new Date(NOW - 2 * DAY).toISOString() }],
   "a row of a day ago": [{ made_at: new Date(NOW - DAY).toISOString() }],
@@ -146,10 +155,16 @@ const SAME_WORDS = {
     { made_at: new Date(NOW - DAY + 5 * 60_000).toISOString() },
   ],
   "no row": [],
-} as const;
+};
 
 function newLinesSaid(create: Pick<FrozenWrite, "key" | "reused" | "triedAt">, isReadSince = true) {
-  const request = createRequest(KEY, LINE, `dispatch://requirement/${IDS.r1}`, undefined, undefined);
+  const request = createRequest(
+    KEY,
+    LINE,
+    `dispatch://requirement/${IDS.r1}`,
+    undefined,
+    undefined
+  );
   if (request === undefined) throw new Error("a new line has a request");
   const asked: FrozenWrite = { ...create, request, text: "Mine." };
   const line = { ...LINE, create: asked };

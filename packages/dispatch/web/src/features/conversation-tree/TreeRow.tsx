@@ -87,7 +87,7 @@ export interface TreeRowProps {
   readonly pending: boolean;
   readonly unsaved?: boolean;
   readonly note: string | undefined;
-  readonly savesAnyway: boolean;
+  readonly savesAnyway?: boolean;
   readonly editing: boolean;
   readonly draft: string;
   readonly serves: readonly ServedRow[];
@@ -489,7 +489,7 @@ function TreeRowView({
   pending,
   unsaved = false,
   note,
-  savesAnyway,
+  savesAnyway = false,
   editing,
   draft,
   serves,
