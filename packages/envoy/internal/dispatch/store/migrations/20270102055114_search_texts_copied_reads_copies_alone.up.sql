@@ -52,5 +52,7 @@ begin
 end
 $$;
 
--- Only the function above, as it was, called it.
+-- Only the function above, as it was, called it. Servers of the release before call only search_texts_copied, which keeps
+-- its arguments, and never this function themselves.
+-- squawk-ignore ban-drop-function
 drop function public.dispatch_meaning_owners_queued(text);
