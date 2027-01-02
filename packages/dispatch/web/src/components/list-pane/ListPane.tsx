@@ -15,6 +15,7 @@ import { isPageMainFocus, landOnPageMain, readsThePage } from "../../lib/page-ma
 import {
   focusLost,
   focusNoScroll,
+  focusOwnStop,
   scrollToNearest,
   takeFocusOfReplaced,
   useFocusOfReplaced,
@@ -314,27 +315,6 @@ const NO_HOSTS = { column: null, phone: null };
 const NO_REASONS: ListViewport = { leaving: never };
 
 const noAddress = (): undefined => undefined;
-
-function WithdrawnNote({ takesFocus }: { readonly takesFocus: boolean }): ReactNode {
-  const goes = useFocusOfReplaced();
-  const stop = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const pane = stop.current;
-    if (!takesFocus || pane === null) return;
-    takeFocusOfReplaced(pane, goes.current, () => (focusNoScroll(pane) ? pane : null));
-  }, [goes, takesFocus]);
-  return (
-    <div
-      className="min-h-0 flex-1 overflow-y-auto p-4 text-sm outline-none"
-      data-inbox-pane-scroller=""
-      data-testid="inbox-pane-scroller"
-      ref={stop}
-      tabIndex={-1}
-    >
-      <p>You can no longer see this item.</p>
-    </div>
-  );
-}
 
 const asGiven = <Row,>(row: Row): Row => row;
 
@@ -710,6 +690,19 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     landing.take();
     if (readsThePage() || focusLost()) focusNoScroll(stop);
   });
+  const lastStop = useRef<HTMLElement | null>(null);
+  const goes = useFocusOfReplaced();
+  useLayoutEffect(() => {
+    const went = lastStop.current;
+    lastStop.current = paneScroller();
+    if (focusEndsWithPress || went === null || went.isConnected) return;
+    const stop = lastStop.current ?? listScroller.current;
+    if (stop === null) return;
+    takeFocusOfReplaced(stop, goes.current, () => {
+      focusOwnStop(stop);
+      return document.activeElement === stop ? stop : null;
+    });
+  });
   const focusRow = (id: string) => {
     const row = listedRow(id);
     if (row === null) {
@@ -971,7 +964,14 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   };
   const readingPane = (shown: ShownItem | undefined): ReactNode =>
     shown !== undefined && withdrawn(shown.id) ? (
-      <WithdrawnNote takesFocus={!focusEndsWithPress} />
+      <div
+        className="min-h-0 flex-1 overflow-y-auto p-4 text-sm outline-none"
+        data-inbox-pane-scroller=""
+        data-testid="inbox-pane-scroller"
+        tabIndex={-1}
+      >
+        <p>You can no longer see this item.</p>
+      </div>
     ) : (
       paneContent?.(list)
     );

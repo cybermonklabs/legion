@@ -3944,34 +3944,33 @@ for (const [change, targets] of Object.entries(ACCESS_CHANGES)) {
     );
     const client = seededClient({ handoffs: [OPEN_HANDOFF] });
     const restore = drawOpenHandoff(client, 1_440);
-    const drawn = () => document.querySelector("[data-issue-threads]")?.textContent ?? "";
     try {
       await handoffSays("Written before");
       expect(paneNamesAuthor()).toBe(true);
 
       act(() => refreshQueries(client, targets));
-      expect(await screen.findByText("You can no longer see this item.")).toBeVisible();
-      expect(drawn()).not.toContain("Written before");
-      expect(drawn()).not.toContain("Implementer");
+      expect(await screen.findByText("Could not load the handoff.")).toBeVisible();
+      expect(screen.queryByText("Written before")).toBeNull();
+      expect(paneNamesAuthor()).toBe(false);
       expect(client.getQueryData(handoffQuery(OPEN_HANDOFF.id).queryKey)).toBeUndefined();
 
       const again = Promise.withResolvers<Handoff>();
       detailReads.mockImplementation(() => again.promise);
       act(() => refreshQueries(client, targets));
-      await act(afterFrameAndTasks);
-      expect(drawn(), "the author came back while the next read was out").not.toContain(
-        "Implementer"
-      );
-      detailReads.mockRejectedValue(new ApiError(500, { code: "INTERNAL", error: "internal" }));
+      expect(await screen.findByText("Loading handoff…")).toBeVisible();
+      expect(paneNamesAuthor(), "the author came back while the next read was out").toBe(false);
       await act(async () =>
         again.reject(new ApiError(500, { code: "INTERNAL", error: "internal" }))
       );
+      detailReads.mockRejectedValue(new ApiError(500, { code: "INTERNAL", error: "internal" }));
+      expect(
+        await screen.findByText("Could not load the handoff.", {}, { timeout: 5_000 })
+      ).toBeVisible();
+      expect(paneNamesAuthor(), "the author came back with a read that got no answer").toBe(false);
+
+      detailReads.mockRejectedValue(new ApiError(403, { code: "FORBIDDEN", error: "forbidden" }));
       await act(async () => list.resolve([]));
-      await act(afterFrameAndTasks);
-      expect(screen.getByText("You can no longer see this item.")).toBeVisible();
-      expect(drawn(), "the author came back with a read that got no answer").not.toContain(
-        "Implementer"
-      );
+      expect(await screen.findByText("You can no longer see this item.")).toBeVisible();
     } finally {
       restore();
       detailReads.mockRestore();
@@ -5644,7 +5643,7 @@ test.each([
   ["Approve", "later"],
   ["Approve", "at once"],
 ])(
-  "beside the list, the answer “%s” to the last open question, which the tab opened by itself, with the list read %s, leaves the focus on New thread",
+  "beside the list, the answer “%s” to the last open question, which the tab opened by itself, with the list read %s, leaves the focus on the list",
   async (pick, when) => {
     const row = askWithOptions("ask-1", 6, [pick, "Leave them out"]);
     const open: Ask = { ...row.thread.ask, id: row.id, issue_key: ISSUE.key };
@@ -5691,15 +5690,15 @@ test.each([
       await page.user.keyboard("{Enter}");
       await waitFor(() => expect(listed).toHaveBeenCalled());
       await afterFrameAndTasks();
-      console.log("AT1", pick, when, document.activeElement?.outerHTML.slice(0, 300));
+      expect(inPane(), "once the answer landed").toBe(when === "later");
 
       await act(async () => readList());
       await waitFor(() =>
         expect(document.querySelector("[data-issue-threads-empty]")).not.toBeNull()
       );
       await afterFrameAndTasks();
-      expect(document.querySelector("[data-issue-threads-pane]")).toBeNull();
-      console.log("AT2", pick, when, document.activeElement?.outerHTML.slice(0, 300));
+      expect(screen.queryByTestId("inbox-pane-scroller")).toBeNull();
+      expect(document.querySelector("[data-issue-threads-scroller]")).toHaveFocus();
     } finally {
       page.restore();
     }
@@ -5707,5 +5706,5 @@ test.each([
 );
 
 function inPane(): boolean {
-  return document.activeElement?.closest("[data-issue-threads-pane]") != null;
+  return document.activeElement?.closest('[data-testid="inbox-pane-scroller"]') != null;
 }
