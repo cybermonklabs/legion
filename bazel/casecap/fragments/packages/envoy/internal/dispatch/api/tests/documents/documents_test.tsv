@@ -41,7 +41,6 @@
 ["TestACreateThatWaitedOnARemovalDatesItsDocumentAfterIt"]	300
 ["TestACutAReadAnswersCarriesItsTreeAndStoresNone"]	300
 ["TestADecisionsDocumentIsRefusedByNameAndOneThatStandsTakesItsNextVersion"]	300
-["TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse"]	300
 ["TestADeleteThatRemovesATypedBlockIsRefusedUnlessItsGuardNamesItAsItStands"]	300
 ["TestADeletedAndRestoredAnsweredBlockIsApprovedOnceItsTextIsTheApprovedText"]	300
 ["TestADeletedBlockLeavesEveryListAndReturnsWithItsID"]	300

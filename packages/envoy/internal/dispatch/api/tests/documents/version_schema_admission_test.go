@@ -63,17 +63,24 @@ func requireDeclaredOutcome(t *testing.T, what string, v apitest.DeclaredVariant
 	}
 }
 
-func TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name string
-		walk func(t *testing.T)
-	}{
+type declaredRow struct {
+	name string
+	walk func(t *testing.T)
+}
+
+func declaredRows() []declaredRow {
+	rows := []declaredRow{
 		{"the reads of a stored version (readCutVersion, serveArtifactVersion, artifactBlocksAtTheCut, VersionAskedText, checkBlocksAtTheCut)", declaredStoredReads},
 		{"the tree of a pinned reference (footnoteParseOf)", declaredPinnedFootnotes},
 		{"the trees the reads with no pin draw from a latest version served as it is stored (documentVersionAt, TextWithSchemaVersion, storedText, footnoteParseOf)", declaredLatestFootnotes},
-		{"the decisions read's walk past the block index (decisionread's walker.version)", declaredDecisionWalk},
-		{"the decisions read and the Keep over the newest version of a document owing its block index (decisionread's walker.changed)", declaredOwedDecision},
+	}
+	for _, v := range variantsNotDeclaringTheReadVersion() {
+		rows = append(rows, declaredRow{"the decisions read's walk past the block index (decisionread's walker.version), " + v.Name, declaredDecisionWalk(v)})
+	}
+	for _, v := range variantsNotDeclaringTheReadVersion() {
+		rows = append(rows, declaredRow{"the decisions read and the Keep over the newest version of a document owing its block index (decisionread's walker.changed), " + v.Name, declaredOwedDecision(v)})
+	}
+	return append(rows, []declaredRow{
 		{"the decisions read's walk of an ask's block over the newest version of a document owing its block index (decisionread's walker.changed)", declaredOwedAsk},
 		{"the stale of a decision's link (decisionread's markStale, walker.sameWords)", declaredStaleLink},
 		{"a version write that carries an approval (approvedVersion)", declaredApprovedCarry},
@@ -89,11 +96,39 @@ func TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse(t *testing.T) {
 		{"a Define at a version of a decision block (blockWordingAt)", declaredDefineAtAVersion},
 		{"the record of a decision block's Rewrite and its keep check (blockQuestion, keepOptionLines)", declaredRewriteRecord},
 		{"the text of a block of a document whose block index is owed (VersionTexts.BlockText, versionBlockOffsets)", declaredOwedBlockText},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			row.walk(t)
-		})
+	}...)
+}
+
+const declaredParts = 8
+
+// TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParsePart1 to Part8 share the rows of
+// declaredRows, each row and each of its variants on a server of its own. Part n walks the rows whose
+// place in declaredRows, counted from 1, is n more a multiple of declaredParts, one row and one
+// variant at a time, so a part's time is the work of its own rows and holds no wait of one row for
+// another. The two rows that upload a document past the block bound three times are dealt out by
+// variant, since each of their variants costs as much as a whole row of another kind.
+func TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParsePart1(t *testing.T) { declaredPart(t, 1) }
+
+func TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParsePart2(t *testing.T) { declaredPart(t, 2) }
+
+func TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParsePart3(t *testing.T) { declaredPart(t, 3) }
+
+func TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParsePart4(t *testing.T) { declaredPart(t, 4) }
+
+func TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParsePart5(t *testing.T) { declaredPart(t, 5) }
+
+func TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParsePart6(t *testing.T) { declaredPart(t, 6) }
+
+func TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParsePart7(t *testing.T) { declaredPart(t, 7) }
+
+func TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParsePart8(t *testing.T) { declaredPart(t, 8) }
+
+func declaredPart(t *testing.T, part int) {
+	t.Parallel()
+	for index, row := range declaredRows() {
+		if index%declaredParts == part-1 {
+			t.Run(row.name, row.walk)
+		}
 	}
 }
 
@@ -282,52 +317,46 @@ func declaredWalkedDecision(t *testing.T) (http.Handler, *store.Store, model.Iss
 	return handler, database, issue, walk
 }
 
-func declaredDecisionWalk(t *testing.T) {
-	for _, v := range variantsNotDeclaringTheReadVersion() {
-		t.Run(v.Name, func(t *testing.T) {
-			t.Parallel()
-			handler, database, issue, walk := declaredWalkedDecision(t)
-			apitest.StoreDeclaredVersion(t, database, walk.Id, 2, v)
-			want := 2
-			if v.Newer {
-				want = 3
-			}
-			entry := testserver.RequireEntry(t, testserver.ReadEntries(t, handler, issue.Key), "the decision of walk.md", refs.BlockNodeKind+":"+walk.Address("d1"))
-			if !strings.Contains(entry.Text, declaredWalkedAfter) || entry.ChangedVersion != want {
-				t.Errorf("GET /api/v1/issues/%s/decisions (decisionread's walker.version) over %s reads the decision %q at changed_version %d, want its words %q, changed in version %d",
-					issue.Key, v.Name, entry.Text, entry.ChangedVersion, declaredWalkedAfter, want)
-			}
-		})
+func declaredDecisionWalk(v apitest.DeclaredVariant) func(t *testing.T) {
+	return func(t *testing.T) {
+		handler, database, issue, walk := declaredWalkedDecision(t)
+		apitest.StoreDeclaredVersion(t, database, walk.Id, 2, v)
+		want := 2
+		if v.Newer {
+			want = 3
+		}
+		entry := testserver.RequireEntry(t, testserver.ReadEntries(t, handler, issue.Key), "the decision of walk.md", refs.BlockNodeKind+":"+walk.Address("d1"))
+		if !strings.Contains(entry.Text, declaredWalkedAfter) || entry.ChangedVersion != want {
+			t.Errorf("GET /api/v1/issues/%s/decisions (decisionread's walker.version) over %s reads the decision %q at changed_version %d, want its words %q, changed in version %d",
+				issue.Key, v.Name, entry.Text, entry.ChangedVersion, declaredWalkedAfter, want)
+		}
 	}
 }
 
-func declaredOwedDecision(t *testing.T) {
-	for _, v := range variantsNotDeclaringTheReadVersion() {
-		t.Run(v.Name, func(t *testing.T) {
-			t.Parallel()
-			handler, database, issue, walk := declaredWalkedDecision(t)
-			node := refs.BlockNodeKind + ":" + walk.Address("d1")
-			sum := testserver.RequireEntry(t, testserver.ReadEntries(t, handler, issue.Key), "the decision of walk.md", node).TextSHA256
-			apitest.StoreDeclaredVersion(t, database, walk.Id, 3, v)
-			entry, listed := testserver.EntriesByNode(testserver.ReadEntries(t, handler, issue.Key))[node]
-			kept := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+walk.Id+"/blocks/d1/keep", map[string]any{"text_sha256": sum}, "alice")
-			if v.Newer {
-				if listed {
-					t.Errorf("GET /api/v1/issues/%s/decisions (decisionread's walker.changed) over %s lists the decision of walk.md %s, want it left out",
-						issue.Key, v.Name, apitest.AsJSON(t, entry))
-				}
-				apitest.RequireRefused(t, kept, http.StatusNotFound, "TARGET_NOT_FOUND")
-				return
+func declaredOwedDecision(v apitest.DeclaredVariant) func(t *testing.T) {
+	return func(t *testing.T) {
+		handler, database, issue, walk := declaredWalkedDecision(t)
+		node := refs.BlockNodeKind + ":" + walk.Address("d1")
+		sum := testserver.RequireEntry(t, testserver.ReadEntries(t, handler, issue.Key), "the decision of walk.md", node).TextSHA256
+		apitest.StoreDeclaredVersion(t, database, walk.Id, 3, v)
+		entry, listed := testserver.EntriesByNode(testserver.ReadEntries(t, handler, issue.Key))[node]
+		kept := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+walk.Id+"/blocks/d1/keep", map[string]any{"text_sha256": sum}, "alice")
+		if v.Newer {
+			if listed {
+				t.Errorf("GET /api/v1/issues/%s/decisions (decisionread's walker.changed) over %s lists the decision of walk.md %s, want it left out",
+					issue.Key, v.Name, apitest.AsJSON(t, entry))
 			}
-			if !listed || !strings.Contains(entry.Text, declaredWalkedAfter) || entry.ChangedVersion != 2 {
-				t.Errorf("GET /api/v1/issues/%s/decisions (decisionread's walker.changed) over %s lists the decision of walk.md %t, reading %q at changed_version %d, want it listed with its words %q, changed in version 2",
-					issue.Key, v.Name, listed, entry.Text, entry.ChangedVersion, declaredWalkedAfter)
-			}
-			if kept.Code != http.StatusOK {
-				t.Errorf("POST /api/v1/artifacts/{id}/blocks/d1/keep (decisionread's walker.changed) over %s answers %d %s, want 200",
-					v.Name, kept.Code, apitest.AbbreviateAnswer(kept.Body.Bytes()))
-			}
-		})
+			apitest.RequireRefused(t, kept, http.StatusNotFound, "TARGET_NOT_FOUND")
+			return
+		}
+		if !listed || !strings.Contains(entry.Text, declaredWalkedAfter) || entry.ChangedVersion != 2 {
+			t.Errorf("GET /api/v1/issues/%s/decisions (decisionread's walker.changed) over %s lists the decision of walk.md %t, reading %q at changed_version %d, want it listed with its words %q, changed in version 2",
+				issue.Key, v.Name, listed, entry.Text, entry.ChangedVersion, declaredWalkedAfter)
+		}
+		if kept.Code != http.StatusOK {
+			t.Errorf("POST /api/v1/artifacts/{id}/blocks/d1/keep (decisionread's walker.changed) over %s answers %d %s, want 200",
+				v.Name, kept.Code, apitest.AbbreviateAnswer(kept.Body.Bytes()))
+		}
 	}
 }
 
@@ -335,7 +364,6 @@ func declaredOwedAsk(t *testing.T) {
 	const question = "Which transport?"
 	for _, v := range variantsNotDeclaringTheReadVersion() {
 		t.Run(v.Name, func(t *testing.T) {
-			t.Parallel()
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 			apitest.AddVersionFormTable(t, database)
 			apitest.CreateReferenceAPIProject(t, handler, "SVA")
@@ -381,7 +409,6 @@ func declaredStaleLink(t *testing.T) {
 	} {
 		for _, v := range variantsNotDeclaringTheReadVersion() {
 			t.Run(branch.name+", "+v.Name, func(t *testing.T) {
-				t.Parallel()
 				handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 				apitest.AddVersionFormTable(t, database)
 				apitest.CreateReferenceAPIProject(t, handler, "SVK")
@@ -401,7 +428,6 @@ func declaredStaleLink(t *testing.T) {
 func declaredApprovedCarry(t *testing.T) {
 	for _, v := range variantsNotDeclaringTheReadVersion() {
 		t.Run(v.Name, func(t *testing.T) {
-			t.Parallel()
 			handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
 			document := approveThenChange(t, handler, "A carry over a declared version", "\n"+apitest.WaveAsk, waveBlock)
 			apitest.StoreDeclaredVersion(t, database, document.artifactID, 1, v)
@@ -423,7 +449,6 @@ func declaredApprovedCarry(t *testing.T) {
 func declaredRestoredApproval(t *testing.T) {
 	for _, v := range variantsNotDeclaringTheReadVersion() {
 		t.Run(v.Name, func(t *testing.T) {
-			t.Parallel()
 			handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Name a version of a declared approved text", respellSpec)
 			artifactID := issue.PrimaryArtifactID
@@ -465,7 +490,6 @@ func declaredReopenFollow(t *testing.T) {
 	} {
 		for _, v := range variantsNotDeclaringTheReadVersion() {
 			t.Run(branch.name+", "+v.Name, func(t *testing.T) {
-				t.Parallel()
 				handler, database, _ := testserver.SettlingCarryDocuments(t, apitest.PastTheRun)
 				issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A reopen over a declared version", "Context.\n")
 				artifactID := issue.PrimaryArtifactID
@@ -482,7 +506,6 @@ func declaredReopenFollow(t *testing.T) {
 func declaredKeptTurn(t *testing.T) {
 	for _, v := range variantsNotDeclaringTheReadVersion() {
 		t.Run(v.Name, func(t *testing.T) {
-			t.Parallel()
 			handler, database, _ := testserver.SettlingCarryDocuments(t, apitest.PastTheRun)
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A kept turn over a declared version", respellSpec)
 			artifactID := issue.PrimaryArtifactID
@@ -561,7 +584,6 @@ func unloadableStoredText(t *testing.T, v apitest.DeclaredVariant) (http.Handler
 func declaredStoredText(t *testing.T) {
 	for _, v := range variantsNotDeclaringTheReadVersion() {
 		t.Run(v.Name, func(t *testing.T) {
-			t.Parallel()
 			handler, broken, issueKey, document := unloadableStoredText(t, v)
 			for _, target := range []string{"/api/v2/artifacts/" + document.ID + "?include=text", "/api/v1/issues/" + issueKey + "/artifacts/" + document.Slug + "/text"} {
 				broken.FailNextLoad(document.ID)
@@ -578,7 +600,6 @@ func declaredStoredText(t *testing.T) {
 func declaredBatchStoredText(t *testing.T) {
 	for _, v := range variantsNotDeclaringTheReadVersion() {
 		t.Run(v.Name, func(t *testing.T) {
-			t.Parallel()
 			handler, broken, issueKey, document := unloadableStoredText(t, v)
 			target := "/api/v2/issues/" + issueKey + "/artifacts?include=text"
 			broken.FailNextLoad(document.ID)
@@ -630,7 +651,6 @@ func declaredSnapshot(t *testing.T) {
 func declaredSettlement(t *testing.T) {
 	for _, v := range variantsNotDeclaringTheReadVersion() {
 		t.Run(v.Name, func(t *testing.T) {
-			t.Parallel()
 			service, handler, database, _ := testserver.BrowserDocumentServer(t)
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A settlement over a declared version", respellSpec)
 			artifactID := issue.PrimaryArtifactID
@@ -682,7 +702,6 @@ func declaredSpecForm(t *testing.T) {
 	const second = "The hold of one session on one work unit."
 	for _, v := range variantsNotDeclaringTheReadVersion() {
 		t.Run(v.Name, func(t *testing.T) {
-			t.Parallel()
 			tree := testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1"})
 			y := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "Y", "# Spec\n\n"+apitest.FormRequirement("clean", "Dispatch shows each record."))
 			x := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "X", apitest.SpecWithTerms(apitest.TermLine("gale", "A strong wind of one coast.")))
@@ -732,7 +751,6 @@ func declaredDefineAtAVersion(t *testing.T) {
 	const words = "We spin up the node."
 	for _, v := range variantsNotDeclaringTheReadVersion() {
 		t.Run(v.Name, func(t *testing.T) {
-			t.Parallel()
 			rig := testserver.NewRewriteRig(t, []string{"btw", "steer"})
 			blockID := rig.UploadBlock(apitest.RewriteDocument("Wait."))
 			document, version := rig.BlockDocument(blockID)
@@ -755,7 +773,6 @@ func declaredRewriteRecord(t *testing.T) {
 		false, apitest.Option("Ship it", "Release it today, with the failing test."), apitest.Option("Do not file", "Wait until the test passes."))
 	for _, v := range variantsNotDeclaringTheReadVersion() {
 		t.Run(v.Name, func(t *testing.T) {
-			t.Parallel()
 			rig := testserver.NewRewriteRig(t, []string{"steer"}, modeltest.Rule{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: reply}})
 			id := rig.UploadBlock(document)
 			artifactID, newest := rig.BlockDocument(id)
@@ -808,7 +825,6 @@ func declaredOwedBlockText(t *testing.T) {
 	const words = "The heavy spec decides once."
 	for _, v := range variantsNotDeclaringTheReadVersion() {
 		t.Run(v.Name, func(t *testing.T) {
-			t.Parallel()
 			rig := testserver.NewOwedSpecRig(t)
 			apitest.StoreDeclaredVersion(t, rig.Database, rig.SpecID, rig.Owed, v)
 			query := url.Values{"to": {rig.Address("d1")}}.Encode()
