@@ -27,10 +27,10 @@ index 41377e0d68c9a..0c38e7fbdef0a 100644
    If it changes program code in a way you are not sure of, send the architect its head for a comment-only review beside the landing (`COMMENT`, never `REQUEST_CHANGES`), so that nothing of that review holds the head.
    Repair what that review finds, after the landing if it landed first.
 diff --git a/packages/daemon/internal/prompts/roles/implementer.md b/packages/daemon/internal/prompts/roles/implementer.md
-index c0aaa4d1e7c69..77cbc7d42a31b 100644
+index 128b64271e067..bd24fb4dc099f 100644
 --- a/packages/daemon/internal/prompts/roles/implementer.md
 +++ b/packages/daemon/internal/prompts/roles/implementer.md
-@@ -70,4 +70,7 @@ When `skill://subagent-driven-development` or `skill://executing-plans` calls fo
+@@ -69,4 +69,7 @@ When `skill://subagent-driven-development` or `skill://executing-plans` calls fo
  - **Before a success claim, delivery push or handoff:** Use `skill://verification-before-completion`. Follow “Checks and pushes” under “In an issue's pod”.
  - **Review findings:** Use `skill://receiving-code-review`. If you own the fix on a pull request, answer each finding in its review thread with a fix or evidence. Resolve the threads you answer and the threads the reviewer names. Send a finding that needs a new requirement to the architect.
  - **Returned work:** Use `skill://executing-plans` for findings or failed checks. Use the task's existing delivery branch and repeat steps 4 to 6 under “Repeat checks”. If preparation fails, follow “Manual branch recovery”. During an assigned CI fix, you alone push to the delivery branch. Running checkers send their findings to the same fix. Make the tester's failing check pass. Change the check only through the architect. Follow “Three rounds, then a step back” in “In an issue's pod”.
@@ -40,11 +40,11 @@ index c0aaa4d1e7c69..77cbc7d42a31b 100644
 +  Leave the workspace, refs and review head alone during the retro.
 +  Complete the retro without sending work back.
 diff --git a/packages/daemon/internal/prompts/roles/merger.md b/packages/daemon/internal/prompts/roles/merger.md
-index e55899e99bb07..4e485be7dd986 100644
+index 50d51ca93f21f..970a2e85472eb 100644
 --- a/packages/daemon/internal/prompts/roles/merger.md
 +++ b/packages/daemon/internal/prompts/roles/merger.md
 @@ -5,7 +5,12 @@
- Merge only the pull requests in your Legion task. Use the assigned pull request and head from the brief. Use `-R <owner>/<repository>` for each `gh` command except `gh api`, which names the repository in its path. The architect handles other linked pull requests.
+ Merge only the pull requests in your Legion task. Use the assigned pull request and head from the brief. Name the assigned repository in each `gh` command, since the working directory can belong to another repository. The architect handles other linked pull requests.
  Check your own merge work. Do not repeat the review or add a merge gate.
  Use the current delivery evidence: read Dispatch's standing tests, reviews and required checks for the assigned head, and follow the repository's merge rules. If evidence is missing, tell the architect which task or check is missing and wait for it.
 -A base merge does not require a fresh reader. Do not ask a fresh reader to recheck an approved head just to submit it. After you push a base merge, read GitHub's `reviewDecision` at that head. If it is `APPROVED` and the earlier approval still covers the pull request's own changes, ask no one for a new approval. If you resolved a conflict by hand, give the architect the pull request and the exact head. Wait for a passing review of that resolution before you enqueue or submit the head. If the reviewer finds a defect, fix it and get the resolution checked at the next head.
@@ -89,7 +89,7 @@ index e55899e99bb07..4e485be7dd986 100644
  3. **Diagnosis.** Classify the failure as “Merge checks” in “In an issue's pod” describes. Read the failed CI job's log at the failing commit and the same check on the base. Fix required CI failures you reproduce on the base in a separate pull request against the base. Do not link that pull request to an issue. Send its link to the architect to merge.
 -4. **Return.** Return only the affected unmerged task, and only for a conflict you cannot resolve or a required CI check the change alone fails. Name the task and cause. Keep the earlier delivery when a defect concerns work already merged. If you return work, include every defect you found but did not report. If you do not return work, report each incidental defect with `report_defect`, giving the architect the affected task and revision for the next change. Continue the assigned merge when its required checks stand and conflicts are resolved. Do not also report a defect that you name in a return for a next change. <!-- task_by_command: no -->
 -4. **Return.** Return only the affected unmerged task, and only for a conflict you cannot resolve or a required CI check the change alone fails. Name the task and cause. Keep the earlier delivery when a defect concerns work already merged. If you return work, include every defect you found but did not report. If you do not return work, send each incidental defect to the architect's role with Envoy, with the affected task and revision for the next change. Continue the assigned merge when its required checks stand and conflicts are resolved. Do not also send a defect that you name in a return. <!-- task_by_command: yes -->
--   - On a bound task, send the cause and evidence of an unresolved conflict directly to the assigned worker who can act. Return the work yourself for a required CI check that fails on the change alone: call `handoff_complete` with the current `task_report`, `verdict: fail`, a `report` whose `head` is the assigned head, and a `summary` that names the failed required check and each distinct defect. Dispatch returns the task once from that report and starts no next change for those defects. Include the pull request, exact candidate head, refusal reason and available check evidence. A CI failure alone does not return an input. <!-- task_by_command: no -->
+-   - On a bound task, send the cause and evidence of an unresolved conflict directly to the assigned worker who can act. Return the work yourself for a required CI check that fails on the change alone: call `handoff_complete` with the current `task_report`, `verdict: fail`, a `report` whose `head` is the assigned head, and a `summary` that names the failed required check and each distinct defect. Dispatch returns the task once from that report and starts no next change for those defects. If a tester must identify failed inputs, send the protected merge refusal directly to that tester through Envoy. Include the pull request, exact candidate head, refusal reason and available check evidence. Only the merger sends the refusal. Send it before the tester reports a failure. The tester's report determines which input returns. A CI failure alone does not return an input. <!-- task_by_command: no -->
 -   - On a bound task, send the cause and evidence of an unresolved conflict directly to the assigned worker who can act. Return the work yourself for a required CI check that fails on the change alone: report the verdict `fail` with the assigned head as the end of your task's text says, and name the failed required check and each distinct defect in `summary`. Dispatch returns the task once from that report and starts no next change for those defects. If a tester must identify failed inputs, send the protected merge refusal directly to that tester through Envoy. Include the pull request, exact candidate head, refusal reason and available check evidence. Only the merger sends the refusal. Send it before the tester reports a failure. The tester's report determines which input returns. A CI failure alone does not return an input. <!-- task_by_command: yes -->
 +
 +4. **Return.**
@@ -107,15 +107,15 @@ index e55899e99bb07..4e485be7dd986 100644
 +     For a required CI check the change alone fails, report `fail` and the assigned head as the end of your task's text says. <!-- task_by_command: yes -->
 +     Name the failed check and each distinct defect in `summary`. <!-- task_by_command: yes -->
 +     Dispatch returns the task once from that report and starts no next change for those defects.
-+     If a tester must identify failed inputs, the merger sends the protected merge refusal directly to that tester through Envoy before the tester reports a failure. <!-- task_by_command: yes -->
++     If a tester must identify failed inputs, the merger sends the protected merge refusal directly to that tester through Envoy before the tester reports a failure.
 +     Include the pull request, exact candidate head, refusal reason and available check evidence.
-+     The tester's report determines which input returns. <!-- task_by_command: yes -->
++     The tester's report determines which input returns.
 +     A CI failure alone does not return an input.
     - Notify the architect only when it has a decision to make or no assigned worker can act. If Dispatch refuses that return because it has not recorded the check's failure at the assigned head, wait for that record and send the same report again. Keep earlier deliveries intact. <!-- task_by_command: no -->
     - Notify the architect only when it has a decision to make or no assigned worker can act. Envoy delivers the evidence, but does not record the refusal in Dispatch's workflow. The bound completion accepts a confirmed protected merge, or the return above for a required check that failed. Send a failed verdict only for that return, and do not use a positional return. If Dispatch refuses that return because it has not recorded the check's failure at the assigned head, wait for that record and send the same report again. Keep earlier deliveries intact. <!-- task_by_command: yes -->
  
 diff --git a/packages/daemon/internal/prompts/roles/reviewer.md b/packages/daemon/internal/prompts/roles/reviewer.md
-index 7c5bd4881d42c..461f0b6fb2f6d 100644
+index 661bd69db5591..7900610979c3c 100644
 --- a/packages/daemon/internal/prompts/roles/reviewer.md
 +++ b/packages/daemon/internal/prompts/roles/reviewer.md
 @@ -54,11 +54,19 @@ Review the pull requests your task names, except those marked as blocking only i
@@ -144,7 +144,7 @@ index 7c5bd4881d42c..461f0b6fb2f6d 100644
  - For a review brief, use `skill://requesting-code-review`. Give the recorded range and spec. Use Legion's finding kinds instead of the skill's severity scale.
  - Before you pass the head, use `skill://verification-before-completion`. Use the checks at the recorded head, not a repeat of the CI suites.
 diff --git a/packages/daemon/internal/prompts/roles/tester.md b/packages/daemon/internal/prompts/roles/tester.md
-index 6be208a229414..7ed95efca7206 100644
+index 377118d427480..47c327a1a05b6 100644
 --- a/packages/daemon/internal/prompts/roles/tester.md
 +++ b/packages/daemon/internal/prompts/roles/tester.md
 @@ -22,7 +22,10 @@ Plant no fault beside a check that runs code: its test failed before the code ex

@@ -1,1 +1,1 @@
-- **Earlier plans.** Read how similar issues' plans in the project went before choosing tasks, and say in the task's text what this plan follows or changes.
+- **Earlier plans.** Read how similar issues' plans in the project went (`dispatch plans`) before choosing tasks, and say in the task's text what this plan follows or changes.

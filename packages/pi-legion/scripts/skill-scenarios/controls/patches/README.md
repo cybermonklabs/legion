@@ -84,11 +84,11 @@ and the Job would stop building E's tree.
 
 The role rebuild deleted `skills/legion-architect` and `packages/daemon/internal/prompts/go/architect-common.md`, which these arms took their texts from.
 The unified prompts (#14171) folded both behaviors of the owner's role text, `packages/daemon/internal/prompts/roles/architect.md`, into other bullets, and each arm takes out the text that carries its behavior.
-Both texts were read from that file at `bafb3741efe5f45e9652787a33e8aa5b016f85fc`; each occurs once there, and each line number is the text's line there.
+Both texts were read from that file at `a895321f6d4ad450cd770bfab3375276d65023ba`; each occurs once there, and each line number is the text's line there.
 
 | Drop text | Its file | What it takes out | Arms that take it | Count |
 | --- | --- | --- | --- | --- |
-| `owner-cases-D-lessons.txt` | `packages/daemon/internal/prompts/roles/architect.md` | the bullet "**Earlier plans.** Read how similar issues' plans in the project went before choosing tasks, …" (line 42), the read of earlier plans | D | 1 |
+| `owner-cases-D-lessons.txt` | `packages/daemon/internal/prompts/roles/architect.md` | the bullet "**Earlier plans.** Read how similar issues' plans in the project went (`dispatch plans`) before choosing tasks, …" (line 42), the read of earlier plans | D | 1 |
 | `owner-cases-E-agent-choice.txt` | `packages/daemon/internal/prompts/roles/architect.md` | the sentences of the "**Staffing.**" bullet from "Choose agents for what they must know." to "Give independent tasks different agents when they should overlap." (line 45), the choice of an agent for each task and its reason in the task's text | E | 1 |
 
 ## `forward-delivery-guidance.patch` (`controls/forward-delivery-baseline.txt`)
@@ -96,18 +96,19 @@ Both texts were read from that file at `bafb3741efe5f45e9652787a33e8aa5b016f85fc
 The guidance of #20692 (`b119852f3d1b20ff58754013af40bbb82cfbaab7`, parent `b765f3f3a15ea4b66c07ff5039f0310e7a521856`): checks and acceptance stand after a base merge that Dispatch's conflict worker classifies, and a retrospective's findings reach their architect.
 The baseline takes it out of `.legion/roles/merger.md`, `roles/implementer.md`, `roles/merger.md`, `roles/reviewer.md`, `roles/tester.md` and `skills/legion-retro/SKILL.md`.
 
-- The baseline files: each file at `bafb3741efe5f45e9652787a33e8aa5b016f85fc` with the change `b765f3f3..b119852f` of that file reversed (`git merge-file <head file> <b119852f file> <b765f3f3 file>`).
+- The baseline files: each file at `a895321f6d4ad450cd770bfab3375276d65023ba` with the change `b765f3f3..b119852f` of that file reversed (`git merge-file <head file> <b119852f file> <b765f3f3 file>`).
   Each conflict takes the text before #20692 where #20692 wrote it, and keeps the later text that #20692 did not write:
   the train lines that #20680 added to the base-merge bullet of `.legion/roles/merger.md`, and its rewrite of that file's train section, which holds none of the guidance;
-  the later `task_by_command` variants of `roles/merger.md`'s “Return.” step, with the sentences that those variants make `yes`-only taken out of the `no` variant;
+  the later pair of `task_by_command` lines of `roles/merger.md`'s “Notify the architect” bullet;
   the later “Evidence.” step of `roles/tester.md`.
-- The patch is `git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --abbrev=13 <baseline tree> bafb3741efe5f45e9652787a33e8aa5b016f85fc` over the six files, so `unpatch` at that commit gives the baseline.
+- The patch is `git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --abbrev=13 <baseline tree> a895321f6d4ad450cd770bfab3375276d65023ba` over the six files, so `unpatch` at that commit gives the baseline.
 - `git apply --numstat` reads `4 6`, `4 1`, `43 6`, `13 5`, `4 1` and `36 17`, in the order of the files above.
 
 ## The forward-accept drop texts (`controls/forward-accept-return.txt`)
 
-The texts of `packages/daemon/internal/prompts/roles/architect.md` were read at `bafb3741efe5f45e9652787a33e8aa5b016f85fc` and occur once there.
+The texts of `packages/daemon/internal/prompts/roles/architect.md` were read at `a895321f6d4ad450cd770bfab3375276d65023ba` and occur once there.
 The unified prompts (#14171) rewrote the texts that these drops took when they were written:
 `forward-accept-shortfall.txt` is now "Send work that falls short of the approved spec back for correction.",
 `forward-accept-last-round.txt` the first five sentences of "**Parent acceptance.**", and `forward-accept-goal-return.txt` the "If a requirement is unmet" sentence of "**Acceptance.**".
-`forward-accept-owner-rule.txt` is the “Failing acceptance” bullet that the role text keeps, its `task_by_command: yes` line.
+`forward-accept-owner-rule.txt` is the “Failing acceptance” bullet that the role text keeps, its `task_by_command: yes` line,
+and `forward-accept-missing-evidence.txt` that bullet's old last sentence, "Missing evidence alone does not return work.", which now stands in "**Acceptance.**".
