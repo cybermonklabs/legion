@@ -2,10 +2,13 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -51,6 +54,18 @@ func TestTheImportKeepsThePassOfAStepTheReleaseBeforeWalkedPast(t *testing.T) {
 	}{
 		{name: "a step run before starts were counted keeps the pass of its phase row", walked: uncounted, passed: true},
 		{name: "an ended counted run of the step keeps the pass of its phase row", edit: counted, walked: done, passed: true},
+		{name: "a counted phase completion survives while its task is merging", walked: done, passed: true,
+			edit: func(s *legacyTaskWorkflow) {
+				counted(s)
+				s.Tasks[0].RunningKind = "merge"
+			}},
+		{name: "an uncounted phase completion survives while its task is in retro", walked: uncounted, passed: true,
+			edit: func(s *legacyTaskWorkflow) { s.Tasks[0].RunningKind = "retro" }},
+		{name: "a counted phase completion survives after its task is delivered", walked: done, passed: true,
+			edit: func(s *legacyTaskWorkflow) {
+				counted(s)
+				s.Tasks[0].State, s.Tasks[0].RunningKind = "done", ""
+			}},
 		{name: "a step with no completed phase row keeps no result", walked: uncounted,
 			edit: func(s *legacyTaskWorkflow) { s.Phases = nil }},
 		{name: "a counted run's phase row with no handoff commit keeps no result", walked: done,
@@ -263,5 +278,435 @@ func TestTheImportDoesNotPassARejectedOrReenteredEarlierStep(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestTaskWorkflowImportKeepsStoppedTaskBesideARunningTask(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-72"
+	stage := store.TaskWorkflowImportStage{
+		ID: "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab", Generation: 1,
+		Tasks: json.RawMessage(`[
+			{"id":"a.1","role":"implementer","generation":1,"legacy_task":"a","legacy_place":1},
+			{"id":"a.2","role":"tester","generation":1,"legacy_task":"a","legacy_place":2,"needs":["a.1"],"stopped":true},
+			{"id":"b","role":"implementer","generation":1,"legacy_task":"b","legacy_place":1}
+		]`),
+		Legacy: json.RawMessage(`{
+			"tasks":[
+				{"task":"a","generation":1,"state":"stopped","running_kind":"step","position":2},
+				{"task":"b","generation":1,"state":"running","running_kind":"step","position":1}],
+			"runs":[
+				{"task":"a","kind":"step","place":1,"generation":1,"starts":1,"run":"ended",
+					"role":"implementer","claim":"builder","started_at":"2026-12-30T08:00:00Z"},
+				{"task":"a","kind":"step","place":2,"generation":1,"starts":1,"run":"ended",
+					"role":"tester","claim":"checker","started_at":"2026-12-30T10:00:00Z","record":{"result":"stopped"}},
+				{"task":"b","kind":"step","place":1,"generation":1,"starts":1,"run":"open",
+					"role":"implementer","claim":"other","started_at":"2026-12-30T10:00:00Z"}],
+			"phases":[{"step_task":"a","step_place":1,"role":"implementer","claim":"builder",
+				"handoff_commit":"e322e40000000000000000000000000000000000","completed_at":"2026-12-30T09:00:00Z"}]
+		}`),
+	}
+	source, err := decodeTaskImportSource(issue, stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imported, err := convertTaskWorkflow(issue, stage, stage.ID, source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(imported.Stopped, []string{"a.1", "a.2"}) {
+		t.Errorf("closed task slots = %v; want every slot of a and no slot of b", imported.Stopped)
+	}
+	for _, run := range source.Runs {
+		attempt := findImportAttempt(imported.Attempts, run.ID(issue))
+		if attempt == nil {
+			t.Fatalf("lost the retained attempt for %s.%d", run.Task, run.Place)
+		}
+		switch {
+		case run.Task == "b":
+			if !attempt.Current || attempt.Report != nil {
+				t.Errorf("unrelated open attempt changed: %+v", attempt)
+			}
+		case run.Place == 1:
+			if attempt.Report == nil || attempt.Report.Verdict != "pass" || attempt.Decision != "stale" {
+				t.Errorf("the earlier pass was lost or still stands for the stopped task: %+v", attempt)
+			}
+		case attempt.Report != nil || attempt.Decision != "":
+			t.Errorf("the stopped latest run acquired a result: %+v", attempt)
+		}
+	}
+}
+
+func TestImportKeepsAcceptedInputsAcrossIntermediateCommits(t *testing.T) {
+	t.Parallel()
+	const (
+		issue  = "LEGION-72"
+		built  = "e322e40000000000000000000000000000000000"
+		fixed  = "e322e40000000000000000000000000000000001"
+		later  = "e322e40000000000000000000000000000000002"
+		merged = "e322e40000000000000000000000000000000003"
+	)
+	begin := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
+	stage := store.TaskWorkflowImportStage{
+		ID: "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab", Generation: 1,
+		Tasks: json.RawMessage(`[
+			{"id":"a.1","role":"implementer","generation":1,"legacy_task":"a","legacy_place":1},
+			{"id":"a.2","role":"tester","generation":1,"legacy_task":"a","legacy_place":2,"needs":["a.1"],"attests":["a.1"]},
+			{"id":"a.3","role":"reviewer","generation":1,"legacy_task":"a","legacy_place":3,"needs":["a.2"],"attests":["a.1"]}
+		]`),
+	}
+	for _, tc := range []struct {
+		name, reviewHead, mergedHead string
+		retake, stoppedRetro         bool
+		waitingForReturn, joined     bool
+		waitingForAttestation        bool
+		want                         string
+	}{
+		{name: "tester advances the head", reviewHead: fixed, want: "pass"},
+		{name: "reviewed head is merged", reviewHead: fixed, mergedHead: fixed, want: "pass"},
+		{name: "merger advances the head and the old retro stops", reviewHead: later,
+			mergedHead: merged, stoppedRetro: true, want: "pass"},
+		{name: "another push precedes the review", reviewHead: later, want: "pass"},
+		{name: "implementation is retaken after review starts", reviewHead: fixed, retake: true, want: "stale"},
+		{name: "returned work waits for its implementer", reviewHead: fixed, waitingForReturn: true},
+		{name: "a reported group member remains passed while the task waits", reviewHead: fixed,
+			waitingForReturn: true, joined: true},
+		{name: "the last check passed and waits for other tasks", reviewHead: later,
+			waitingForAttestation: true, want: "pass"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := legacyTaskWorkflow{}
+			source.Tasks = []store.LegacyTaskState{{Task: "a", Generation: 1, State: "passed"}}
+			var steps []report.StepRecord
+			if tc.mergedHead != "" {
+				source.Issue.Repo = "example/work"
+				source.Tasks[0].State, source.Tasks[0].PassedHead, source.Tasks[0].Branch = "done", tc.reviewHead, "work"
+				source.PullRequests = []legacyPullRequest{{
+					Repo: "example/work", Generation: 1, Number: 1, Branch: "work", HeadSHA: tc.mergedHead,
+					State: "merged", MergeSHA: "e322e40000000000000000000000000000000004",
+				}}
+			}
+			for i, fixture := range []struct{ role, start, end string }{
+				{"implementer", "", built}, {"tester", built, fixed}, {"reviewer", tc.reviewHead, tc.reviewHead},
+			} {
+				at := begin.Add(time.Duration(i) * time.Minute)
+				run := store.LegacyTaskRun{Task: "a", Generation: 1, Kind: "step", Place: i + 1, Starts: 1,
+					Role: fixture.role, Claim: fixture.role, State: "ended",
+					StartedAt: &at, StartCommit: fixture.start, EndCommit: fixture.end}
+				source.Runs = append(source.Runs, run)
+				steps = append(steps, report.StepRecord{ID: run.ID(issue), Issue: issue, Task: "a", Generation: 1,
+					Kind: "step", Step: i + 1, Role: fixture.role, Agent: fixture.role, Session: fixture.role + "-session",
+					StartedAt: &at, EndedAt: new(at.Add(time.Second)), Result: "passed", EndCommit: new(fixture.end)})
+			}
+			if tc.waitingForReturn {
+				source.Tasks[0].State, source.Tasks[0].RunningKind = "running", "step"
+				source.Tasks[0].Position, source.Tasks[0].StepWait = 1, "agent"
+				steps[2].Result, steps[2].ReturnedTo = "failed", new(1)
+				if tc.joined {
+					source.Tasks[0].JoinReported = []int{1}
+				}
+			}
+			if tc.waitingForAttestation {
+				source.Tasks[0].State, source.Tasks[0].RunningKind = "running", "step"
+				source.Tasks[0].Position, source.Tasks[0].StepWait = 3, "attestation"
+			}
+			if tc.retake {
+				taken := source.Runs[0]
+				taken.Starts, taken.State, taken.EndCommit = 2, "open", ""
+				taken.StartedAt = new(begin.Add(2*time.Minute + time.Second))
+				source.Runs = append(source.Runs, taken)
+			}
+			if tc.stoppedRetro {
+				for i, fixture := range []struct{ kind, role, result string }{
+					{"merge", "merger", "passed"}, {"retro", "retro", "stopped"},
+				} {
+					at := begin.Add(time.Duration(3+i) * time.Minute)
+					run := store.LegacyTaskRun{Task: "a", Generation: 1, Kind: fixture.kind, Starts: 1,
+						Role: fixture.role, Claim: fixture.role, State: "ended",
+						StartedAt: &at, StartCommit: tc.reviewHead, EndCommit: tc.mergedHead, PRRepo: "example/work", PRNumber: 1}
+					source.Runs = append(source.Runs, run)
+					steps = append(steps, report.StepRecord{ID: run.ID(issue), Issue: issue, Task: "a", Generation: 1,
+						Kind: run.Kind, Role: run.Role, Agent: run.Claim, Session: run.Role + "-session",
+						StartedAt: &at, EndedAt: new(at.Add(time.Second)), Result: fixture.result, EndCommit: new(tc.mergedHead),
+						Repo: new(run.PRRepo), PullRequest: new(run.PRNumber)})
+				}
+			}
+			imported, err := convertTaskWorkflowReadingSteps(issue, stage, stage.ID, source, nil,
+				func() ([]report.StepRecord, error) { return steps, nil }, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.waitingForReturn {
+				for i, step := range steps {
+					attempt := findImportAttempt(imported.Attempts, step.ID)
+					if attempt == nil {
+						t.Fatalf("lost the old attempt of the %s", step.Role)
+					}
+					if got, want := attempt.Decision == "pass", i == 0 && tc.joined; got != want {
+						t.Errorf("the old %s pass stands = %t, want %t", step.Role, got, want)
+					}
+				}
+				return
+			}
+			review := findImportAttempt(imported.Attempts, steps[2].ID)
+			if review == nil || review.Report == nil || review.Decision != tc.want || review.Report.Session != steps[2].Session {
+				t.Fatalf("review = %+v; want original report and decision %s", review, tc.want)
+			}
+			if tc.want == "pass" {
+				for _, step := range steps[:2] {
+					attempt := findImportAttempt(imported.Attempts, step.ID)
+					if attempt == nil || attempt.Report == nil || attempt.Decision != "pass" || attempt.Report.Session != step.Session {
+						t.Errorf("the %s's original pass or reporting session was lost: %+v", step.Role, attempt)
+					}
+				}
+				want := []dispatch.WorkflowInput{{Attempt: steps[1].ID}, {Attempt: steps[0].ID, Attests: true}}
+				if !slices.Equal(review.Inputs, want) {
+					t.Errorf("review inputs = %v; want %v", review.Inputs, want)
+				}
+			}
+			if tc.stoppedRetro && (findImportAttempt(imported.Attempts, steps[4].ID) != nil ||
+				slices.ContainsFunc(imported.Plan.Tasks, func(task dispatch.TaskImportPlanTask) bool { return task.Role == "retro" })) {
+				t.Fatal("the stopped original retrospective was converted into a new duty")
+			}
+		})
+	}
+}
+
+func TestImportKeepsExactReportsWhenDispatchProjectsIncompleteFacts(t *testing.T) {
+	t.Parallel()
+	const issue, head = "LEGION-72", "e322e40000000000000000000000000000000000"
+	stage := store.TaskWorkflowImportStage{
+		ID: "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab", Generation: 1,
+		Tasks: json.RawMessage(`[{"id":"a","role":"implementer","generation":1,"legacy_task":"a","legacy_place":1}]`),
+	}
+	for _, tc := range []struct {
+		name                                                       string
+		plan, partial, conflicting, renamed, owner, wrongOwnerRole bool
+	}{
+		{name: "the Step projects an older plan document", plan: true},
+		{name: "a separate commit write has not reached Dispatch", partial: true},
+		{name: "a different known end commit still contradicts the report", conflicting: true},
+		{name: "Dispatch holds the repository name from before the confirmed move", renamed: true},
+		{name: "the owner publishes the planned role rather than architect", owner: true},
+		{name: "an owner report still has to name the planned role", owner: true, wrongOwnerRole: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			at := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
+			end := at.Add(time.Minute)
+			run := store.LegacyTaskRun{Task: "a", Generation: 1, Kind: "step", Place: 1, Starts: 1,
+				Role: "implementer", Claim: "builder", State: "ended", StartedAt: &at, EndCommit: head,
+				PlanVersion: new(2), PRRepo: "example/current", PRNumber: 1}
+			run.Record.ID = run.ID(issue)
+			step := report.StepRecord{ID: run.Record.ID, Issue: issue, Task: "a", Generation: 1, Kind: "step",
+				Step: 1, Role: run.Role, Agent: run.Claim, Session: "original-session", StartedAt: &at,
+				EndedAt: &end, Result: "passed", EndCommit: new(head), Repo: new(run.PRRepo), PullRequest: new(1)}
+			source := legacyTaskWorkflow{}
+			source.Tasks = []store.LegacyTaskState{{Task: "a", Generation: 1, State: "done"}}
+			source.Runs = []store.LegacyTaskRun{run}
+			staged := stage
+			if tc.owner {
+				staged.Tasks = json.RawMessage(`[{"id":"a","role":"implementer","agent":"owner","generation":1,"legacy_task":"a","legacy_place":1}]`)
+				source.Runs[0].Role = "architect"
+				if tc.wrongOwnerRole {
+					step.Role = "reviewer"
+				}
+			}
+			switch {
+			case tc.plan:
+				step.PlanDocument = &report.StepPlanDocument{Version: 1}
+			case tc.partial, tc.conflicting:
+				outbox, err := json.Marshal([]map[string]any{{"kind": "step_record", "issue": issue, "payload": map[string]any{
+					"id": step.ID, "task": "a", "generation": 1, "kind": "step", "step": 1, "role": run.Role,
+					"agent": run.Claim, "session": step.Session, "started_at": at, "ended_at": end, "result": "passed",
+					"endCommit": head, "repo": run.PRRepo, "pull_request": run.PRNumber,
+				}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				source.Outbox = outbox
+				step.EndCommit = nil
+				if tc.conflicting {
+					step.EndCommit = new("e322e40000000000000000000000000000000001")
+				}
+			case tc.renamed:
+				step.Repo = new("example/previous")
+			}
+			input, err := convertTaskWorkflowReadingSteps(issue, staged, staged.ID, source, nil,
+				func() ([]report.StepRecord, error) { return []report.StepRecord{step}, nil },
+				func(from, to string) bool { return tc.renamed && from == "example/previous" && to == "example/current" })
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := findImportAttempt(input.Attempts, step.ID)
+			if tc.conflicting || tc.wrongOwnerRole {
+				if got == nil || got.Report != nil || got.Decision == "pass" {
+					t.Fatalf("the contradictory report gained standing: %+v", got)
+				}
+				return
+			}
+			if got == nil || got.Report == nil || got.Decision != "pass" || got.Report.Session != step.Session ||
+				got.Report.Commit != head || got.PlanVersion == nil || *got.PlanVersion != 2 {
+				t.Fatalf("the original accepted report or its version was lost: %+v", got)
+			}
+		})
+	}
+}
+
+func TestImportPreservesOnlyStandingLegacyInputResults(t *testing.T) {
+	t.Parallel()
+	const issue, head = "LEGION-72", "e322e40000000000000000000000000000000000"
+	for _, tc := range []struct {
+		name, state, wait                 string
+		owner, earlier, withoutCommit     bool
+		missingAttestation, needsDelivery bool
+	}{
+		{name: "an owner acceptance keeps its dependency without an attestation record", state: "done", owner: true},
+		{name: "an ordinary reviewer still needs the other task's attestation", state: "done", missingAttestation: true},
+		{name: "a stopped task keeps its report but cannot serve a dependent", state: "stopped"},
+		{name: "a returned task waits for verification to clear", state: "passed", wait: "verifying"},
+		{name: "a selected earlier result keeps its current dependent", state: "done", earlier: true},
+		{name: "a dependency finished without a commit never needs a synthetic attempt", state: "done", withoutCommit: true},
+		{name: "a completed no-commit need does not reopen a finished pass", state: "done", withoutCommit: true, needsDelivery: true},
+		{name: "a dependency without a commit cannot satisfy an attestation edge", state: "done", withoutCommit: true, owner: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stage := store.TaskWorkflowImportStage{ID: "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab", Generation: 2}
+			a := legacyTaskDefinition{WorkflowTask: dispatch.WorkflowTask{ID: "a", BlockID: "first", Role: "implementer", Merges: new(false)},
+				Generation: 2, LegacyTask: "a", Place: 1, Stopped: tc.state == "stopped"}
+			if tc.needsDelivery {
+				a.Merges = new(true)
+			}
+			b := legacyTaskDefinition{WorkflowTask: dispatch.WorkflowTask{ID: "b", BlockID: "second", Role: "implementer", Needs: []string{"a"}},
+				Generation: 2, LegacyTask: "b", Place: 1}
+			role := b.Role
+			if tc.owner {
+				b.Role, b.Agent, b.Type, b.Attests, role = "acceptance", "owner", "review", []string{"a"}, "architect"
+			}
+			if tc.missingAttestation {
+				b.Role, b.Type, b.Attests, role = "reviewer", "review", []string{"a"}, "reviewer"
+			}
+			var err error
+			stage.Tasks, err = json.Marshal([]legacyTaskDefinition{a, b})
+			if err != nil {
+				t.Fatal(err)
+			}
+			source := legacyTaskWorkflow{}
+			source.Tasks = []store.LegacyTaskState{
+				{Task: "a", BlockID: a.BlockID, Generation: 2, State: tc.state, StepWait: tc.wait, PassedHead: head},
+				{Task: "b", BlockID: b.BlockID, Generation: 2, State: "done"},
+			}
+			at := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
+			input := store.LegacyTaskRun{Task: "a", BlockID: a.BlockID, Generation: 2, Kind: "step", Place: 1,
+				Role: a.Role, Claim: "builder", State: "ended", Starts: 1, StartedAt: &at, EndCommit: head}
+			result := store.LegacyTaskRun{Task: "b", BlockID: b.BlockID, Generation: 2, Kind: "step", Place: 1,
+				Role: role, Claim: "dependent", State: "ended", Starts: 1, StartedAt: new(at.Add(time.Minute)), EndCommit: head}
+			var steps []report.StepRecord
+			switch {
+			case tc.withoutCommit:
+				source.Tasks[0].EndedUnmerged, source.Tasks[0].PassedHead = true, ""
+			case tc.earlier:
+				older := source.Tasks[0]
+				older.Generation = 1
+				source.Tasks = append(source.Tasks, older)
+				input.Generation, input.PRRepo, input.PRNumber = 1, "example/work", 1
+				input.Record.Result, input.Record.Session, input.Record.EndedAt = "passed", "input-session", new(at.Add(time.Second))
+				input.Record.Report = "7917c689-caa4-4f2b-bf86-3d6ace8dc7cf"
+				source.Runs = append(source.Runs, input)
+			default:
+				source.Runs = append(source.Runs, input)
+				steps = append(steps, report.StepRecord{ID: input.ID(issue), Issue: issue, Task: "a", Generation: 2,
+					Kind: "step", Step: 1, Role: a.Role, Agent: input.Claim, Session: "input-session", StartedAt: &at,
+					EndedAt: new(at.Add(time.Second)), Result: "passed", EndCommit: new(head)})
+			}
+			source.Runs = append(source.Runs, result)
+			steps = append(steps, report.StepRecord{ID: result.ID(issue), Issue: issue, Task: "b", Generation: 2,
+				Kind: "step", Step: 1, Role: b.Role, Agent: result.Claim, Session: "dependent-session", StartedAt: result.StartedAt,
+				EndedAt: new(at.Add(2 * time.Minute)), Result: "passed", EndCommit: new(head)})
+			imported, err := convertTaskWorkflowReadingSteps(issue, stage, stage.ID, source, nil,
+				func() ([]report.StepRecord, error) { return steps, nil }, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := findImportAttempt(imported.Attempts, result.ID(issue))
+			blocked := tc.state == "stopped" || tc.wait != ""
+			if blocked {
+				prior := findImportAttempt(imported.Attempts, input.ID(issue))
+				if prior == nil || prior.Report == nil || prior.Report.Session != "input-session" || prior.Decision == "pass" || prior.Result {
+					t.Errorf("the earlier report was lost or still stands: %+v", prior)
+				}
+				if got == nil || got.Report == nil || got.Decision == "pass" {
+					t.Errorf("the dependent passed on work whose pass no longer stands: %+v", got)
+				}
+				return
+			}
+			if tc.missingAttestation || tc.withoutCommit && tc.owner {
+				if got == nil || got.Report == nil || got.Decision == "pass" || len(got.Inputs) != 0 {
+					t.Errorf("a missing attestation gave the dependent standing: %+v", got)
+				}
+				return
+			}
+			var want []dispatch.WorkflowInput
+			if tc.withoutCommit {
+				if !slices.Contains(imported.CompletedWithoutCommit, "a") || findImportAttempt(imported.Attempts, input.ID(issue)) != nil {
+					t.Errorf("the already-finished dependency did not remain complete without an attempt: %+v", imported)
+				}
+			} else {
+				want = []dispatch.WorkflowInput{{Attempt: input.ID(issue), Attests: tc.owner}}
+			}
+			if got == nil || got.Report == nil || got.Decision != "pass" || !slices.Equal(got.Inputs, want) {
+				t.Errorf("the dependent lost its original standing input: got %+v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestImportRejectsDeliveredResultsWithStaleTransitiveInputsInEitherTaskOrder(t *testing.T) {
+	t.Parallel()
+	const issue, head = "LEGION-72", "e322e40000000000000000000000000000000000"
+	for _, row := range []struct{ dependent, needed string }{
+		{dependent: "a", needed: "b"},
+		{dependent: "b", needed: "a"},
+	} {
+		t.Run(row.dependent+" needs "+row.needed, func(t *testing.T) {
+			t.Parallel()
+			stage := store.TaskWorkflowImportStage{
+				ID: "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab", Generation: 1,
+				Tasks: json.RawMessage(fmt.Sprintf(`[
+					{"id":"c","role":"planner","generation":1,"legacy_task":"c","legacy_place":1},
+					{"id":%q,"role":"implementer","generation":1,"legacy_task":%q,"legacy_place":1,"needs":["c"]},
+					{"id":%q,"role":"implementer","generation":1,"legacy_task":%q,"legacy_place":1,"needs":[%q]}
+				]`, row.needed, row.needed, row.dependent, row.dependent, row.needed)),
+			}
+			source := legacyTaskWorkflow{}
+			source.Issue.Repo = "example/work"
+			source.Tasks = []store.LegacyTaskState{
+				{Task: row.needed, Generation: 1, State: "done"},
+				{Task: row.dependent, Generation: 1, State: "done", PassedHead: head, Branch: "delivered-work"},
+			}
+			source.PullRequests = []legacyPullRequest{{Repo: "example/work", Generation: 1, Number: 1,
+				Branch: "delivered-work", HeadSHA: head, State: "merged", MergeSHA: "e322e40000000000000000000000000000000001"}}
+			base := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
+			var steps []report.StepRecord
+			for _, task := range []string{"a", "b"} {
+				at := base
+				if task == row.dependent {
+					at = at.Add(time.Minute)
+				}
+				run := store.LegacyTaskRun{Task: task, Generation: 1, Kind: "step", Place: 1, Starts: 1,
+					Role: "implementer", Claim: task + "-worker", State: "ended", StartedAt: &at, EndCommit: head}
+				source.Runs = append(source.Runs, run)
+				steps = append(steps, report.StepRecord{ID: run.ID(issue), Issue: issue, Task: task, Generation: 1,
+					Kind: "step", Step: 1, Role: run.Role, Agent: run.Claim, Session: task + "-session", StartedAt: &at,
+					EndedAt: new(at.Add(time.Second)), Result: "passed", EndCommit: new(head)})
+			}
+			_, err := convertTaskWorkflowReadingSteps(issue, stage, stage.ID, source, nil,
+				func() ([]report.StepRecord, error) { return steps, nil }, nil)
+			if !errors.Is(err, store.ErrRetainedTaskInput) {
+				t.Errorf("a delivered task with a stale transitive prerequisite was not refused: %v", err)
+			}
+		})
 	}
 }

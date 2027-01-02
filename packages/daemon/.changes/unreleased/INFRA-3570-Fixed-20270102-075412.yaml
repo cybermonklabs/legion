@@ -1,0 +1,5 @@
+kind: Fixed
+body: Keep completed steps and retrospective reports when Legion moves an in-flight issue to task workflows.
+time: 2027-01-02T07:54:12.078364478Z
+custom:
+    Issue: INFRA-3570
