@@ -77,7 +77,7 @@ func DrainWindowMembershipWriters(ctx context.Context, pool *store.Pool, barrier
 	return true, tx.Commit(ctx)
 }
 
-// WindowMembershipSettings goes with the begin of each transaction of the repair. The transaction waits at most 100 ms
+// WindowMembershipSettings starts each transaction of the repair. The transaction waits at most 100 ms
 // for a lock that another session holds, since a later write of the same rows queues behind it for that time.
 //
 // kept for one release: window-membership-repair

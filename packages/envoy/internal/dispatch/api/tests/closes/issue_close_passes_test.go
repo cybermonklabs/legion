@@ -394,7 +394,7 @@ func (r *closeRig) inOrderOfTheirAsks(t *testing.T, names []string) []string {
 	return ordered
 }
 
-func (r *closeRig) eventsOfClose(t *testing.T, cases []string) []string {
+func (r *closeRig) eventsOfClose(t *testing.T, route closeRoute, cases []string) []string {
 	t.Helper()
 	want := slices.Concat(settled(lostSource), []string{"ask.resolved: " + lostSource}, settled(copyOwed))
 	withdrawn := []string{questionBlock, newQuestionElsewhere, newQuestionHeld, copyAfterLostSource}
@@ -404,15 +404,18 @@ func (r *closeRig) eventsOfClose(t *testing.T, cases []string) []string {
 		want = append(want, asked(newQuestionPastTheEnd)...)
 	}
 	want = append(want, "ask.answered: "+answeredSource)
+	if route == stateRoute {
+		want = slices.Concat(want, settled(copyBeforeLostSource), settled(copyAfterFirstPass), settled(answeredSource), settled(copyOfAnswered))
+	}
 	for _, name := range r.inOrderOfTheirAsks(t, withdrawn) {
 		want = append(want, "ask.resolved: "+name)
 	}
 	return append(want, "issue.closed")
 }
 
-func (r *closeRig) requireEventsOfClose(t *testing.T, cases []string, after int) {
+func (r *closeRig) requireEventsOfClose(t *testing.T, route closeRoute, cases []string, after int) {
 	t.Helper()
-	want, got := r.eventsOfClose(t, cases), r.eventsAfter(t, after)
+	want, got := r.eventsOfClose(t, route, cases), r.eventsAfter(t, after)
 	if !slices.Equal(got, want) {
 		t.Errorf("the events of the close:\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
@@ -424,7 +427,7 @@ func (r *closeRig) close(t *testing.T, route closeRoute, cases []string) {
 	r.holdNewQuestion(t)
 	apitest.RequireTaken(t, "close the issue", route.send(t, r.handler, r.issue, "done"), http.StatusOK)
 	for name, opened := range map[string]bool{
-		questionBlock: true, copyOwed: false, copyBlock: false, copyBehindIndex: false, copyIndexedUnreadable: false, copyAfterFirstPass: false,
+		questionBlock: true, copyOwed: false, copyBlock: false, copyBehindIndex: false, copyIndexedUnreadable: false, copyAfterFirstPass: route == stateRoute,
 	} {
 		state := r.storedState(t, name, mainQuestion)
 		if (state == asks.StateResolved) != opened {
@@ -437,7 +440,7 @@ func (r *closeRig) close(t *testing.T, route closeRoute, cases []string) {
 	if apitest.DocumentOwesSettlement(t, r.database, r.cases[retiredOwed]) {
 		t.Errorf("%s: the document owes its settlement right after the close", retiredOwed)
 	}
-	r.requireEventsOfClose(t, cases, before)
+	r.requireEventsOfClose(t, route, cases, before)
 	close(r.hooks.closeRead)
 }
 

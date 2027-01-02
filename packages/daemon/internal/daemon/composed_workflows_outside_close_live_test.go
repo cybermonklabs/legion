@@ -323,7 +323,6 @@ func raceComposedOutsideCloseTakes(t *testing.T, f *composedOutside, issue strin
 	return grant
 }
 
-// Dispatch keeps the takes of one issue in a queue, in which only the first waits in PostgreSQL.
 func (f *composedOutside) awaitTakesAtTheOwnerLock(
 	pool *pgxpool.Pool, team string, answer chan composedPlanResponse, mark int, path, issue string, takes int,
 ) {

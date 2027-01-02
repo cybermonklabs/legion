@@ -686,6 +686,7 @@ func TestTheSweepSettlesAnUndeliverableMentionOnce(t *testing.T) {
 	if err != nil || len(owed) != 1 {
 		t.Fatalf("the pass reads %v (%v), want the one attempt whose mention is gone", owed, err)
 	}
+	testserver.AwaitSettledDocuments(t, database)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the holder: %v", err)
@@ -757,6 +758,7 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 		t.Fatalf("the pass reads %v (%v), want the one attempt whose mention is gone", owed, err)
 	}
 
+	testserver.AwaitSettledDocuments(t, database)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the holder: %v", err)

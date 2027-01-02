@@ -284,24 +284,34 @@ func (s *Service) readWindowSource(ctx context.Context, artifactID string, liveI
 }
 
 func (s *Service) lockWindowOwner(ctx context.Context, artifactID, settings string) (source windowSource, err error) {
-	source.tx, err = s.store.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, settings)
+	source.tx, err = s.beginWindows(ctx, settings, func(ctx context.Context, tx pgx.Tx) (err error) {
+		source.owner, _, err = lockArtifactOwner(ctx, tx, artifactID)
+		if source.windowless = errors.Is(err, pgx.ErrNoRows); source.windowless {
+			return nil
+		}
+		return err
+	})
 	if err != nil {
 		return windowSource{}, err
 	}
-	defer func() {
-		if err != nil {
+	if source.owner.Retired {
+		if source.windowless, err = refs.SettleUnindexedDocumentWindows(ctx, source.tx, artifactID); err != nil {
 			_ = source.tx.Rollback(ctx)
 		}
-	}()
-	source.owner, _, err = lockArtifactOwner(ctx, source.tx, artifactID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		source.windowless = true
-		return source, nil
-	}
-	if err == nil && source.owner.Retired {
-		source.windowless, err = refs.SettleUnindexedDocumentWindows(ctx, source.tx, artifactID)
 	}
 	return source, err
+}
+
+func (s *Service) beginWindows(ctx context.Context, settings string, opening func(context.Context, pgx.Tx) error) (pgx.Tx, error) {
+	if settings == "" {
+		return s.store.Pool.BeginInTurn(ctx, opening)
+	}
+	waiting, stop := context.WithTimeout(ctx, windowMembershipTickBudget)
+	defer stop()
+	return s.store.Pool.BeginInTurnWithin(waiting, func(ctx context.Context, tx pgx.Tx) (context.Context, func(), error) {
+		_, err := tx.Exec(ctx, settings)
+		return ctx, func() {}, err
+	}, opening)
 }
 
 const (

@@ -104,7 +104,7 @@ func TestACloseThatBeginsAgainHasOneTimeToWaitForItsSettlements(t *testing.T) {
 
 func TestACloseOfAWholeTreeWaitsOnceForItsBusyDocumentsAndHoldsNoIssueMeanwhile(t *testing.T) {
 	t.Parallel()
-	const budget, edit = 500 * time.Millisecond, "An edit that no version holds yet."
+	const budget, edit = 2 * time.Second, "An edit that no version holds yet."
 	for _, test := range []struct {
 		name     string
 		children int
@@ -159,17 +159,21 @@ func TestACloseOfAWholeTreeWaitsOnceForItsBusyDocumentsAndHoldsNoIssueMeanwhile(
 			}
 			var settled []string
 			var waited time.Duration
+			var settledAt time.Time
 			settlement.around = func(issue string, settle func() error) error {
 				apitest.WantStatus(t, "comment on the issue while the close waits", apitest.DispatchRequest(t, handler, http.MethodPost,
 					"/api/v1/issues/"+issue+"/comments", map[string]any{"body": "Beside the close."}, "bob"), http.StatusCreated)
 				began := time.Now()
 				err := settle()
-				settled, waited = append(settled, issue), waited+time.Since(began)
+				settled, waited, settledAt = append(settled, issue), waited+time.Since(began), time.Now()
 				return err
 			}
 			requireIssueStateAnswer(t, apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issues[0]), map[string]any{
 				"state": "done", "include_children": test.children > 0, "reason": "Delivered.",
 			}, "alice"), issues[0], "done")
+			if inTransaction := time.Since(settledAt); inTransaction >= time.Duration(len(held))*budget {
+				t.Errorf("the close took %s after it had settled its issues, as long as a wait of %s for each of %d busy documents", inTransaction, budget, len(held))
+			}
 			for _, issue := range issues {
 				apitest.CloseCheckStatus(t, database, issue, "done", true)
 				if !slices.Contains(settled, issue) {

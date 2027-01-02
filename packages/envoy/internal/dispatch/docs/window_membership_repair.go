@@ -124,7 +124,13 @@ func (s *Service) repairWindowOwner(ctx context.Context, kind, id string) (bool,
 		return s.repairDocumentWindowMembership(ctx, id)
 	}
 	schema := pmdoc.ServedSchema()
-	tx, err := s.store.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, refs.WindowMembershipSettings)
+	tx, err := s.beginWindows(ctx, refs.WindowMembershipSettings, func(ctx context.Context, tx pgx.Tx) error {
+		if kind == string(refs.ItemMessage) {
+			return nil
+		}
+		_, _, err := refs.LockItemOwner(ctx, tx, refs.ItemKind(kind), id)
+		return err
+	})
 	if err != nil {
 		return false, err
 	}

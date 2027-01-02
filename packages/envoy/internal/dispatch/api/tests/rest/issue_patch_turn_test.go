@@ -33,12 +33,15 @@ func turnsOnFields(t *testing.T, process *turnProcess) turnScene {
 }
 
 func turnsOnBlockers(t *testing.T, process *turnProcess) turnScene {
+	root := turnIssue(t, process.handler, "TEST", "The root of the tree", "").Key
 	blocker := turnIssue(t, process.handler, "TEST", "Blocker", "").Key
 	waitFor := func(name string) turnRequest {
-		return turnPatch(turnIssue(t, process.handler, "TEST", name, "").Key, name, map[string]any{"blocked_by": []string{blocker}})
+		child := turnIssue(t, process.handler, "TEST", name, "").Key
+		requireTurnsSucceed(t, process.send(t, turnPatch(child, name+" joins the tree", map[string]any{"parent": root})))
+		return turnPatch(child, name, map[string]any{"blocked_by": []string{blocker}})
 	}
 	return turnScene{
-		holds: waitFor("the blocker that holds the project's dependencies"),
+		holds: waitFor("the blocker that holds the tree"),
 		wait:  turnRequests(turnWriters, func(i int) turnRequest { return waitFor(fmt.Sprintf("blocker %d", i)) }),
 	}
 }
@@ -219,7 +222,7 @@ func TestAnIssueWriteThatWaitedIsJudgedByWhatItFindsThen(t *testing.T) {
 				return turnPatch(s.issue, "the write", map[string]any{"status": "in_progress", "expected_sequence": s.read(t, s.issue).LastSeq})
 			},
 			change: func(t *testing.T, s waitedIssue) {
-				s.sendElsewhere(t, turnComment(s.issue, "a comment during the wait"))
+				s.exec(t, "add an event to the issue", `update issues set last_seq = last_seq + 1 where key = $1 and key <> $2`)
 			},
 		},
 	} {

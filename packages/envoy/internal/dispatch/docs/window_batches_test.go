@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -291,5 +292,38 @@ func TestAChangeThatComesBetweenTwoBatchesOfWindowsIsKept(t *testing.T) {
 					len(texts), titled, change.title, last, change.windows)
 			}
 		})
+	}
+}
+
+func TestTheWindowsOfABusyIssueWaitInMemory(t *testing.T) {
+	t.Parallel()
+	database, service := activeMembershipService(t)
+	comment, _, _ := seedItemsWithBlocks(t, database)
+	document := writeDocumentThroughTheRequestPath(t, service, database, "busy", headingLines(0, 1))
+	settle(t, database, document)
+	passUntilWindowed(t, database, service, document)
+	oweWindows(t, database, document, "the document of the busy issue")
+	release := storetest.HoldInTurn(t, database, store.IssueOwner("CORE-1"))
+
+	for _, owner := range []struct{ kind, id string }{{"document", document}, {"comment", comment}} {
+		if settled, err := service.repairWindowOwner(t.Context(), owner.kind, owner.id); settled || !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("the repair of a %s of a busy issue answered %t, %v, want %v once its time passed", owner.kind, settled, err, context.DeadlineExceeded)
+		}
+	}
+	type answer struct {
+		wrote bool
+		err   error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		wrote, err := service.windowDocument(context.Background(), document)
+		answered <- answer{wrote, err}
+	}()
+	if got, early := storetest.AwaitWriterInMemory(t, database, "the window step", answered); early {
+		t.Fatalf("the window step answered %+v while its issue was busy", got)
+	}
+	release()
+	if got := testwait.Receive(t, "the window step to answer once its issue is free", answered); got.err != nil || !got.wrote || owesWindows(t, database, document) {
+		t.Errorf("the window step answered %+v and the document owes its windows: %t, want them written", got, owesWindows(t, database, document))
 	}
 }
