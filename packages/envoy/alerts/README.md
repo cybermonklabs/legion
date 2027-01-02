@@ -607,6 +607,9 @@ Where it does not stand still, it is slow:
 - All slices at once point at the NATS servers: a full or slow disk, or a stream without a leader.
 - The slices of one process alone point at that process: whether it gets its CPU.
 
+A slow slice sets single sessions aside, so that it can go on for all others, and their mail comes later.
+`envoy_fanout_partition_sessions_set_aside_total` counts them by what each waited for ([the causes](../internal/fanout/metrics/README.md)).
+
 ### envoy_fanout_unreported
 
 Fewer than 8 slices report how late their copies are, and nobody can say whether the sessions of the missing ones get their mail.
