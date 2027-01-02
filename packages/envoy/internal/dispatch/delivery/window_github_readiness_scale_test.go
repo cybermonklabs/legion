@@ -1257,3 +1257,50 @@ func TestTheReadinessScheduleStartsAtTheDueTimeOfTheReadAtStart(t *testing.T) {
 	close(handoff)
 	clock.AwaitArmedAt(t, "the first sweep five minutes after the read at start began", windowTestStart.Add(windowReadinessSweepInterval))
 }
+
+// TestRunStartsTheReadinessScheduleAtTheDueTimeOfTheReadAtStart: Run's read at start of
+// acme/widgets begins at the start of the test's clock, and GitHub answers its list two minutes
+// later. Run then hands over to the schedule, whose first sweep reads five minutes after the read
+// at start began. TestTheReadinessScheduleStartsAtTheDueTimeOfTheReadAtStart holds the same rule
+// for the schedule alone; this test holds Run's own handoff line.
+//
+// Fails where Run starts the schedule a whole interval after the handoff, which puts the first
+// sweep as late as the read at start took.
+func TestRunStartsTheReadinessScheduleAtTheDueTimeOfTheReadAtStart(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{map[string]any{"type": "pull_request", "parameters": map[string]any{"required_approving_review_count": 1}}}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var logs lockedBuffer
+	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	var run *windowRunLoop
+	ready := make(chan struct{})
+	var moved sync.Once
+	fake.mu.Lock()
+	fake.readinessQueryTime = func(_, query string) {
+		if !strings.Contains(query, "pullRequests(states:OPEN") || !strings.Contains(query, "potentialMergeCommit") {
+			return
+		}
+		<-ready
+		moved.Do(func() { run.clock.Set(windowTestStart.Add(2 * time.Minute)) })
+	}
+	fake.mu.Unlock()
+	run = startWindowRun(t, r, nil)
+	close(ready)
+	reads := func(n int) func() (int, bool) {
+		return func() (int, bool) {
+			got := len(slices.DeleteFunc(loggedRecords(&logs), func(record map[string]any) bool {
+				return record["msg"] != "dispatch: merge window readiness census" || record["complete"] != true
+			}))
+			return got, got == n
+		}
+	}
+	testwait.Until(t, "control: the complete read at start", reads(1))
+	first := windowTestStart.Add(windowReadinessSweepInterval)
+	run.clock.AwaitArmedAt(t, "a wait that ends five minutes after the read at start began", first)
+	run.clock.Set(first)
+	testwait.Until(t, "the schedule's first sweep reading five minutes after the read at start began", reads(2))
+}
