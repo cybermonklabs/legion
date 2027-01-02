@@ -76,8 +76,8 @@ var verificationStoredRead = `
 	select d.revision, d.head_sha, d.issue_key, d.pass, d.legion_pr, d.counted, d.missing, can_read.issue,
 		case when can_read.issue then array(
 			select entry.ordinality
-			from jsonb_array_elements(nullif(d.counted, 'null'::jsonb)) with ordinality as entry(value, ordinality)
-			cross join lateral (select substring(entry.value->>'id' from '/([^/]+)$') as id) ref
+			from jsonb_array_elements(d.counted) with ordinality as entry(value, ordinality)
+			cross join lateral (select entry.value->>'result_id' as id) ref
 			where entry.value->>'kind' = 'check'
 				and not starts_with(coalesce(entry.value->>'source', ''), 'ci job ')
 				and not starts_with(coalesce(entry.value->>'detail', ''), 'task ')
@@ -120,14 +120,26 @@ func readStoredVerification(ctx context.Context, pool *store.Pool, pr verificati
 	if err != nil {
 		return verificationStored{}, false, fmt.Errorf("read the stored decision of %s#%d: %w", pr.Repo, pr.Number, err)
 	}
-	if err := json.Unmarshal(counted, &stored.decision.Counted); err != nil {
+	var records []struct {
+		verification.Record
+		ResultID string `json:"result_id"`
+	}
+	if err := json.Unmarshal(counted, &records); err != nil {
 		return verificationStored{}, false, fmt.Errorf("read the counted records of %s#%d at revision %d: %w", pr.Repo, pr.Number, stored.revision, err)
 	}
 	if err := json.Unmarshal(missing, &stored.decision.Missing); err != nil {
 		return verificationStored{}, false, fmt.Errorf("read the missing items of %s#%d at revision %d: %w", pr.Repo, pr.Number, stored.revision, err)
 	}
 	for _, position := range hiddenSourcePositions {
-		stored.decision.Counted[position-1].Source = ""
+		record := &records[position-1]
+		record.Source = ""
+		if record.ResultID != "" {
+			record.ID = strings.TrimSuffix(record.ID, "/"+record.ResultID)
+		}
+	}
+	stored.decision.Counted = make([]verification.Record, len(records))
+	for index, record := range records {
+		stored.decision.Counted[index] = record.Record
 	}
 	return stored, true, nil
 }
@@ -252,11 +264,6 @@ func verificationV2Of(pr verification.PR, issue string, revision int64, decision
 		item := verificationRecordV2{Kind: record.Kind, Commit: record.Commit}
 		if visible {
 			item.ID, item.Source, item.Detail = record.ID, record.Source, record.Detail
-			if record.Kind == verification.KindCheck && record.Source == "" {
-				if slash := strings.LastIndexByte(item.ID, '/'); slash >= 0 {
-					item.ID = item.ID[:slash]
-				}
-			}
 			if record.Carried != nil {
 				item.Carried = &verificationCarryV2{From: record.Carried.From}
 			}

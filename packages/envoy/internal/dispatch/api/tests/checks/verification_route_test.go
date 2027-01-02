@@ -46,6 +46,7 @@ type verificationCounted struct {
 	Carried *struct {
 		From string `json:"from"`
 	} `json:"carried"`
+	resultID string
 }
 
 type verificationMissing struct {
@@ -697,7 +698,15 @@ type storedVerification struct {
 // storeVerification writes the row as the writer stores a decision and gives its revision.
 func storeVerification(t *testing.T, r gateRig, row storedVerification) int64 {
 	t.Helper()
-	counted, err := json.Marshal(row.counted)
+	type storedRecord struct {
+		verificationCounted
+		ResultID string `json:"result_id,omitempty"`
+	}
+	records := make([]storedRecord, len(row.counted))
+	for index, record := range row.counted {
+		records[index] = storedRecord{verificationCounted: record, ResultID: record.resultID}
+	}
+	counted, err := json.Marshal(records)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -749,7 +758,7 @@ func TestTheVerificationRouteAnswersTheNewestStoredDecisionAndAGivenRevision(t *
 	older := storeVerification(t, r, storedVerification{repo: r.repo, number: 70, head: apitest.NewHeadCommit, issue: r.issue,
 		counted: olderCounted, missing: olderMissing})
 	newestCounted := []verificationCounted{
-		{Kind: "check", ID: "k1/" + result, Commit: apitest.HeadCommit, Source: "session ses-implementer (implementer)", Detail: "pass"},
+		{Kind: "check", ID: "k1/" + result, resultID: result, Commit: apitest.HeadCommit, Source: "session ses-implementer (implementer)", Detail: "pass"},
 		{Kind: "acceptance", ID: "acceptance", Commit: apitest.HeadCommit, Source: "alice through ses-stored", Detail: "accepts #70"},
 	}
 	newest := storeVerification(t, r, storedVerification{repo: r.repo, number: 70, head: apitest.HeadCommit, issue: r.issue, pass: true,
@@ -807,7 +816,7 @@ func TestTheVerificationRouteRedactsAStoredDecisionOfAPrivateProject(t *testing.
 	t.Parallel()
 	r := newVerificationRig(t, gateCheck)
 	result := r.Pass(t, "k1", apitest.HeadCommit)
-	counted := []verificationCounted{{Kind: "check", ID: "k1/" + result, Commit: apitest.HeadCommit, Source: "session ses-implementer (implementer)",
+	counted := []verificationCounted{{Kind: "check", ID: "k1/" + result, resultID: result, Commit: apitest.HeadCommit, Source: "session ses-implementer (implementer)",
 		Detail: "pass", Carried: &struct {
 			From string `json:"from"`
 		}{From: apitest.NewHeadCommit}}}
@@ -889,7 +898,7 @@ func TestTheVerificationRouteAnswersAStoredRevisionAfterThePullRequestClosesUnme
 	r := newVerificationRig(t, gateCheck)
 	pool := api.ServerDepsForTest(r.served).Store.Pool
 	result := r.Pass(t, "k1", apitest.HeadCommit)
-	counted := []verificationCounted{{Kind: "check", ID: "k1/" + result, Commit: apitest.HeadCommit, Source: "session ses-implementer (implementer)", Detail: "pass"}}
+	counted := []verificationCounted{{Kind: "check", ID: "k1/" + result, resultID: result, Commit: apitest.HeadCommit, Source: "session ses-implementer (implementer)", Detail: "pass"}}
 	missing := []verificationMissing{{Kind: "acceptance", Detail: "no acceptance names #70 in the closed plan"}}
 	revision := storeVerification(t, r, storedVerification{repo: r.repo, number: 70, head: apitest.HeadCommit, issue: r.issue,
 		counted: counted, missing: missing})
@@ -981,7 +990,11 @@ func TestTheVerificationRevisionHidesTheSessionOfACrossProjectResult(t *testing.
 		counted: []verificationCounted{{Kind: "check", ID: "k1", Commit: apitest.HeadCommit, Source: source, Detail: "pass"}},
 		missing: []verificationMissing{}}
 	legacy := storeVerification(t, r, row)
-	row.counted[0].ID += "/" + result.ID
+	ambiguousID := "k1/" + r.Pass(t, "k1", apitest.HeadCommit)
+	row.counted[0].ID = ambiguousID
+	ambiguous := storeVerification(t, r, row)
+	row.counted[0].ID = "k1/" + result.ID
+	row.counted[0].resultID = result.ID
 	referenced := storeVerification(t, r, row)
 	requireHidden(readVerification(t, r.handler, "bob", r.repo, 70), referenced, "Bob")
 	w.exec(`update pull_request_heads set state = 'closed' where lower(repo) = $1 and number = 70`, r.repo)
@@ -996,6 +1009,11 @@ func TestTheVerificationRevisionHidesTheSessionOfACrossProjectResult(t *testing.
 	}
 	legacyAt := url.Values{"revision": {strconv.FormatInt(legacy, 10)}}
 	requireHidden(readVerificationWith(t, r.handler, "alice", r.repo, 70, legacyAt), legacy, "Alice")
+	ambiguousAt := url.Values{"revision": {strconv.FormatInt(ambiguous, 10)}}
+	reply := readVerificationWith(t, r.handler, "bob", r.repo, 70, ambiguousAt)
+	if checks := reply.counted("check"); !slices.Equal(checks, []string{ambiguousID + " at " + apitest.HeadCommit + " by "}) {
+		t.Errorf("Bob read %q for a legacy block ID ending in a visible result's UUID, want the block ID preserved and no source", checks)
+	}
 }
 
 func TestTheVerificationRouteRedactsARevisionWrittenAfterAccessWasRevoked(t *testing.T) {

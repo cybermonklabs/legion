@@ -93,7 +93,7 @@ var visibleVerificationResults = `
 	select array(
 		select result.id::text
 		from check_results result cross join current_viewer
-		where result.id = any(array(select id::uuid from unnest($2::text[]) as source(id)))
+		where result.id = any(array(select id::uuid from unnest($2::text[]) as source(id) where pg_input_is_valid(id, 'uuid')))
 			and ` + access.ResultClause("result", "current_viewer.arg") + `
 	)`
 
@@ -121,6 +121,7 @@ func (v *VerificationReader) hideResultSources(ctx context.Context, checks []ver
 		for index, result := range check.Results {
 			if !visible[result.ID] && !strings.HasPrefix(result.ID, core.CiResultIDPrefix) {
 				check.Results[index].Source = ""
+				check.Results[index].ID = ""
 			}
 		}
 	}
