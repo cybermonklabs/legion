@@ -40,7 +40,7 @@ Each takes what it acts on as arguments and holds no state of its own, so a driv
 
 - `publishRoleHolders(base, agentToken, key, holders)`
 
-  the issue's role holders as its project's Legion daemon publishes them, `PUT /api/v2/issues/{key}/role-holder-set` over the agent token, naming the session `legion-daemon:<PROJECT>`
+  the issue's role holders as its project's Legion daemon publishes them, `PUT /api/internal/issues/{key}/role-holders` over the agent token, naming the session `legion-daemon:<PROJECT>`
 
 - `publishPullRequestEnvelope(nats, repo, payload, idPrefix, eventID?)`
 

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/dispatchwire/documents"
 
@@ -633,15 +632,15 @@ func TestGatePublicationExecutorSendsTheSetAndRetriesARefusal(t *testing.T) {
 	}
 }
 
-func TestTheGateADaemonPublishesIsTheOneTheMergeBotReads(t *testing.T) {
+func TestDispatchStoresTheGateThatTheDaemonPublishes(t *testing.T) {
 	t.Parallel()
 	d := startScratchDispatchOn(t, scratchDispatchOptions{})
 	issue := createScratchDispatchIssue(t, d.base)
-	db, err := pgxpool.New(t.Context(), d.database)
+	db, err := pgx.Connect(t.Context(), d.database)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(db.Close)
+	t.Cleanup(func() { _ = db.Close(context.Background()) })
 	pool, records := isolatedOutboxPool(t), record.NewStore()
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	clock := func() time.Time { return now }
@@ -656,16 +655,11 @@ func TestTheGateADaemonPublishesIsTheOneTheMergeBotReads(t *testing.T) {
 		if rows := outboxRows(t, pool); rows != 0 {
 			t.Fatalf("the outbox holds %d rows after Dispatch took the gate, want none", rows)
 		}
-		var read *bool
+		var stored *bool
 		var present bool
-		err := db.QueryRow(t.Context(), `select open, open_present from design_gate_publications where issue=$1`, issue).Scan(&read, &present)
-		if err != nil || !present || !reflect.DeepEqual(read, open) {
-			t.Fatalf("the merge bot reads open=%s, present=%t, error %v after the daemon published open=%s", openWord(read), present, err, openWord(open))
+		err := db.QueryRow(t.Context(), `select open, open_present from design_gate_publications where issue=$1`, issue).Scan(&stored, &present)
+		if err != nil || !present || !reflect.DeepEqual(stored, open) {
+			t.Fatalf("Dispatch stores open=%s, present=%t, error %v after the daemon published open=%s", jsonOf(t, stored), present, err, jsonOf(t, open))
 		}
 	}
-}
-
-func openWord(open *bool) string {
-	word, _ := json.Marshal(open)
-	return string(word)
 }

@@ -37,12 +37,13 @@ func TestTaskLaunchReportsCheckoutMismatchWithoutStartingAProcess(t *testing.T) 
 	const repo = "acme/widgets"
 	const launchPath = "/api/v2/issues/" + custodyTestIssue + "/runs/" + custodyTestAttempt + "/launches/1"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method == http.MethodGet && req.URL.Path == "/api/v2/openapi" {
+		if req.Method == http.MethodGet && req.URL.Path == "/api/internal/openapi" {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
+			_, _ = w.Write([]byte(`{"paths":{"/api/internal/issues/{key}/runs/{run}/reports":{"post":{}}}}`))
 			return
 		}
-		if req.URL.Path != launchPath {
+		confirms := req.Method == http.MethodPut && req.URL.Path == internalPath(launchPath)
+		if !confirms && (req.Method != http.MethodDelete || req.URL.Path != launchPath) {
 			http.NotFound(w, req)
 			return
 		}

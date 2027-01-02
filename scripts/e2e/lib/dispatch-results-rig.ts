@@ -64,7 +64,7 @@ export async function publishRoleHolders(
   await dispatchCall(
     base,
     "PUT",
-    `/api/v2/issues/${encodeURIComponent(key)}/role-holder-set`,
+    `/api/internal/issues/${encodeURIComponent(key)}/role-holders`,
     { Authorization: `Bearer ${agentToken}` },
     {
       actor: { id: `legion-daemon:${key.slice(0, key.indexOf("-"))}`, kind: "session" },

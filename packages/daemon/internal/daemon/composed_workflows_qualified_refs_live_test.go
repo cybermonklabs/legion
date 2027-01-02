@@ -1375,7 +1375,7 @@ func (q *qrefsRun) fallbackChecks() {
 	})
 	reads := []qrefsRead{
 		// The paths that read the plan itself.
-		{"workflow", "/api/v2/issues/" + x + "/workflow", func(answer any) bool {
+		{"workflow", "/api/internal/issues/" + x + "/workflow", func(answer any) bool {
 			qualified := qrefsAt(answer, "plan", "tasks", "*", "qualified_needs", "*", "issue")
 			return qrefsNames(qrefsAt(answer, "plan", "tasks", "*", "needs", "*"), ref) && (len(qualified) == 0 || qrefsNames(qualified, z))
 		}},

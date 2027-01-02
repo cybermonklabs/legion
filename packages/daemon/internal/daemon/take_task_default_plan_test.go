@@ -35,7 +35,7 @@ func TestTakeTaskOfADefaultPlanByItsID(t *testing.T) {
 		attempt    = "5f0c2f8e-3c1f-4d0e-9a57-2b7d9e4c8a11"
 		head       = "ce9a2e97e6c4cbdb8c0713a21592f62000c42b42"
 	)
-	takePath := "/api/v2/issues/" + source + "/tasks/" + url.PathEscape(key) + "/take"
+	takePath := "/api/internal/issues/" + source + "/tasks/" + url.PathEscape(key) + "/take"
 	var takes atomic.Int32
 	requests := make(chan dispatch.TaskTake, 1)
 	queue, applied := outsideTaskQueueFixture(t, r, team, run, r.cfg.Project, false, func(w http.ResponseWriter, req *http.Request) bool {
