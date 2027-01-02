@@ -1,0 +1,27 @@
+Fault: One plan decision commits a second plan event with its own event id in the same write.
+Expect: round 0 committed 2 plan decisions
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+index 20f47b7e5dc1..30217c733f41 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -506,9 +506,18 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
+ 		return
+ 	}
+ 	// A plan's plan.recorded is a record about its issue that no issue owns, so it moves no issue's sequence.
+-	s.commitRecordWrite(w, r, tx, set, func(changed []string) model.Event {
++	planned := func(changed []string) model.Event {
+ 		return model.PlanRecorded.New(model.Event{}, actor, model.PlanRecordedEventPayload{PlanRecord: record, Changed: changed})
+-	}, record, appended...)
++	}
++	if changed := workflowstore.RecordFields(set); len(changed) > 0 {
++		extra, err := s.AppendEvent(r.Context(), tx, planned(changed))
++		if err != nil {
++			s.WriteHandlerError(w, r, err)
++			return
++		}
++		appended = append(appended, extra)
++	}
++	s.commitRecordWrite(w, r, tx, set, planned, record, appended...)
+ }
+ 
+ type planDispositionWrite struct {
