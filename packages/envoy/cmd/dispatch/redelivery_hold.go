@@ -171,18 +171,18 @@ func (c *holdCarry) carryWith(ctx context.Context, kv bus.KeyValue) (redeliver.H
 // GitHub answers, before it records a limit, and by that call's own deadline even while it hangs,
 // or until the caller ends, and then the call is not sent (githubapp.ErrAppCallNotAdmitted), as
 // main's call ended with its caller. The limit that leaves (A1): while Dispatch's view of the
-// bucket is not current (no watch, no connection, a carry that could not read, or no beat
-// confirmation within 5 s), its App-JWT calls go one at a time per process; a call waits at most
-// until the call ahead of it is answered, and a caller whose remaining deadline is shorter than
-// that wait plus GitHub's answer time can fail where main's would succeed. A refusal holds the
-// process from GitHub's answer, on its monotonic clock, for GitHub's stated end less its Date,
-// plus 1 s, which ends up to 2 s plus the answer's transit after GitHub's end, where main's hold on
-// a correct clock ended at it: at most 1 refused App-JWT request per process per GitHub-stated
-// wait. An answer with no Date holds for the wait read on the process's clock, as main's did: a
-// clock ahead of GitHub's by d ends the hold d early, and then at most d divided by GitHub's answer
-// time, plus 1, refused App-JWT requests per process for each such refusal, one at a time, where
-// main's calls went together through that window. While the watch is current, App calls go out
-// together, as main's did.
+// bucket is not current (no watch, no connection, a carry that could not read, a beat that found a
+// revision not yet carried, or no beat confirmation within 5 s), its App-JWT calls go one at a
+// time per process; a call waits at most until the call ahead of it is answered, and a caller
+// whose remaining deadline is shorter than that wait plus GitHub's answer time can fail where
+// main's would succeed. A refusal holds the process from GitHub's answer, on its monotonic clock,
+// for GitHub's stated end less its Date, plus 1 s, which ends up to 2 s plus the answer's transit
+// after GitHub's end, where main's hold on a correct clock ended at it: at most 1 refused App-JWT
+// request per process per GitHub-stated wait. An answer with no Date holds for the wait read on the
+// process's clock, as main's did: a clock ahead of GitHub's by d ends the hold d early, and then at
+// most d divided by GitHub's answer time, plus 1, refused App-JWT requests per process for each
+// such refusal, one at a time, where main's calls went together through that window. While the
+// watch is current, App calls go out together, as main's did.
 type listenerAppHolds struct {
 	open   func(context.Context) (bus.KeyValue, error)
 	limits *ratelimit.Store
