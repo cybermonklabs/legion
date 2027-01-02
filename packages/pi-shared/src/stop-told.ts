@@ -21,7 +21,7 @@ import type {
   NoDisplayOutcome,
   RecordView,
 } from "@legion/envoy-client/host/records";
-import type { StopEnd, StoppedMessage } from "@legion/envoy-client/host/session-mail-host";
+import type { StoppedMessage } from "@legion/envoy-client/host/session-mail-host";
 import { z } from "zod";
 import {
   type AcceptedUserTurnDelivery,
@@ -292,22 +292,30 @@ export interface UntoldWithdrawalsHost {
   readonly failed: (messageId: string, error: unknown) => void;
 }
 
-export interface WithdrawnAttempts {
-  readonly attempts: readonly DispatchDelivery[];
-  readonly names: string[];
+export function attemptsTakenBack(results: readonly StoppedMessage[]): readonly DispatchDelivery[] {
+  return results.flatMap(({ delivery, end }) => {
+    const mayRun = results.some(
+      (other) =>
+        other.end === "not-known" &&
+        other.delivery.id === delivery.id &&
+        other.delivery.attempt === delivery.attempt
+    );
+    return end === "not-run" && !mayRun ? [delivery] : [];
+  });
 }
 
-export function withdrawnNatively(messages: readonly StoppedMessage[]): WithdrawnAttempts {
-  const ended = (by: StopEnd) =>
-    messages.flatMap(({ delivery, end }) => (end === by ? [delivery] : []));
-  const unsure = ended("not-known");
-  const attempts = ended("not-run").filter(
-    ({ attempt, id }) => !unsure.some((other) => other.id === id && other.attempt === attempt)
+export function namedByStop(
+  results: readonly StoppedMessage[],
+  isNewest: (delivery: DispatchDelivery) => boolean
+): string[] {
+  const mayRun = new Set(
+    results.flatMap(({ delivery, end }) => (end === "not-known" ? [delivery.id] : []))
   );
-  const names = [...new Set(attempts.map(({ id }) => id))].filter(
-    (name) => !unsure.some(({ id }) => id === name)
+  const named = attemptsTakenBack(results).filter(
+    (delivery) => !mayRun.has(delivery.id) && isNewest(delivery)
   );
-  return { attempts, names: names.slice(0, AGENT_STREAM_LIMITS.withdrawnMessages) };
+  const names = [...new Set(named.map(({ id }) => id))];
+  return names.slice(0, AGENT_STREAM_LIMITS.withdrawnMessages);
 }
 
 export async function tellUnmarkedWithdrawn(

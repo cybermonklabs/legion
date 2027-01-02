@@ -611,28 +611,82 @@ const OTHER_POST = "55555555-5555-4555-8555-555555555555"
 test.each([
   { native: "takes back at that Stop", isBefore: false, named: [OTHER_POST] },
   { native: "gave back before it", isBefore: true, named: [OTHER_POST, POST] },
-])("a Stop counts the relay's copy of a message, behind another with a slow start, where the native path $native", async ({
-  isBefore,
-  named,
-}) => {
-  const f = await fixture()
-  const copy = attemptOfPost(1)
-  const slow = Promise.withResolvers<void>()
-  const ended = Promise.withResolvers<void>()
-  let isOnNative = true
-  const endsNatively = async (): Promise<void> => {
-    isOnNative = false
-    ended.resolve()
+])(
+  "a Stop counts the relay's copy of a message, behind another with a slow start, where the native path $native",
+  async ({ isBefore, named }) => {
+    const f = await fixture()
+    const copy = attemptOfPost(1)
+    const slow = Promise.withResolvers<void>()
+    const ended = Promise.withResolvers<void>()
+    let isOnNative = true
+    const endsNatively = async (): Promise<void> => {
+      isOnNative = false
+      ended.resolve()
+      await settled()
+    }
+    const told: (string | undefined)[] = []
+    const delivery = createClaudeRecordDelivery({
+      identity: new SessionIdentity(sessionId, "/tmp"),
+      runtime: () => f.runtime,
+      notifier: { notification: async () => undefined },
+      router: () => ({
+        async prepareRecorded({ identity }) {
+          if (identity.person?.id === OTHER_POST) await slow.promise
+          return undefined
+        },
+        observe: () => undefined,
+        idle: async () => undefined,
+      }),
+      reply: async (_, { error }) => {
+        told.push(error)
+      },
+      endsOnNative: ({ person }) => (isOnNative && person?.id === POST ? ended.promise : undefined),
+      stderr: () => undefined,
+    })
+    const other = personPostFrame({
+      session: sessionId,
+      eventId: "event-other",
+      postId: OTHER_POST,
+      body: "Look at the tests.",
+    })
+    const both = [{ subject, raw: other }, copy].map((mail) => delivery.enqueue(mail, openDelivery))
     await settled()
-  }
+    if (isBefore) await endsNatively()
+
+    const withdrawn = delivery.markWaitingPersonMessages().finish([])
+    if (!isBefore) {
+      const identity = frameIdentity(sessionId, renderInbound(copy.raw, sessionId, subject))
+      await f.runtime.complete(identity, { kind: "withdrawn", shown: false, reason: "a Stop" })
+      await endsNatively()
+    }
+    expect(await delivery.savedWithdrawals([...new Set([...withdrawn, POST])])).toEqual(named)
+    slow.resolve()
+    await Promise.all(both)
+    expect(told).toEqual([])
+    const { completions } = await f.runtime.read()
+    expect(completions.map(({ identity, outcome }) => [identity.person?.id, outcome.kind])).toEqual(
+      expect.arrayContaining([
+        [POST, "withdrawn"],
+        [OTHER_POST, "withdrawn"],
+      ]),
+    )
+    expect(completions).toHaveLength(2)
+  },
+)
+
+test("a Stop does not name a message whose next sending may still run on the native path, and tells its person of this one", async () => {
+  const f = await fixture()
+  const preparing = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
   const told: (string | undefined)[] = []
   const delivery = createClaudeRecordDelivery({
     identity: new SessionIdentity(sessionId, "/tmp"),
     runtime: () => f.runtime,
     notifier: { notification: async () => undefined },
     router: () => ({
-      async prepareRecorded({ identity }) {
-        if (identity.person?.id === OTHER_POST) await slow.promise
+      async prepareRecorded() {
+        preparing.resolve()
+        await release.promise
         return undefined
       },
       observe: () => undefined,
@@ -641,37 +695,19 @@ test.each([
     reply: async (_, { error }) => {
       told.push(error)
     },
-    endsOnNative: ({ person }) => (isOnNative && person?.id === POST ? ended.promise : undefined),
     stderr: () => undefined,
   })
-  const other = personPostFrame({
-    session: sessionId,
-    eventId: "event-other",
-    postId: OTHER_POST,
-    body: "Look at the tests.",
-  })
-  const both = [{ subject, raw: other }, copy].map((mail) => delivery.enqueue(mail, openDelivery))
-  await settled()
-  if (isBefore) await endsNatively()
-
-  const withdrawn = delivery.markWaitingPersonMessages().finish([])
-  if (!isBefore) {
-    const identity = frameIdentity(sessionId, renderInbound(copy.raw, sessionId, subject))
-    await f.runtime.complete(identity, { kind: "withdrawn", shown: false, reason: "a Stop" })
-    await endsNatively()
-  }
-  expect(await delivery.savedWithdrawals([...new Set([...withdrawn, POST])])).toEqual(named)
-  slow.resolve()
-  await Promise.all(both)
-  expect(told).toEqual([])
-  const { completions } = await f.runtime.read()
-  expect(completions.map(({ identity, outcome }) => [identity.person?.id, outcome.kind])).toEqual(
-    expect.arrayContaining([
-      [POST, "withdrawn"],
-      [OTHER_POST, "withdrawn"],
-    ]),
-  )
-  expect(completions).toHaveLength(2)
+  const question = renderInbound(attemptOfPost(2).raw, sessionId, subject).delivery
+  if (question === undefined) throw new Error("the next sending is no person's message")
+  const first = delivery.enqueue(attemptOfPost(1), openDelivery)
+  await preparing.promise
+  const withdrawn = delivery.markWaitingPersonMessages().finish([question.id])
+  release.resolve()
+  const onNative = Promise.resolve([{ delivery: question, end: "not-known" as const }])
+  expect(await delivery.savedWithdrawals(withdrawn, onNative)).toEqual([])
+  expect(await first).toBe(true)
+  await until("the person to hear", () => told.length > 0)
+  expect(told).toEqual([STOP_WITHDREW])
 })
 
 test.each([

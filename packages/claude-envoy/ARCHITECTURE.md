@@ -318,6 +318,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - One place holds a person's message at each moment, and a Stop asks each place that can: the plugin's own queues, the mod or the bridge, and never Envoy.
   Its answer passes through the records last, so no place can name a message as withdrawn that the records do not hold as withdrawn.
   Dispatch marks the newest attempt that it made before the Stop, so the answer names a message only where the attempt taken back is that one and the session shows no copy of it.
+  No other attempt of it may have an unknown end at that Stop on the native path, such as a side question that still runs (`namedByStop` in pi-shared's `src/stop-told.ts`).
   A Retry made after that Stop does not change which earlier attempt the answer can name.
   In a pod, the first copy of a message has an input UUID on record before it is sent, also as a card, and each later copy of the same words names it.
   Corrected words are a message of their own, with an input UUID of their own.

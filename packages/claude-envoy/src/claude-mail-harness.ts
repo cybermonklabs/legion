@@ -90,7 +90,14 @@ function createClaudeMailHarness(
     open.add(given)
     const ends = (): void => void open.delete(given)
     placed.effect.then(ends, ends)
-    return placed
+    return {
+      ...placed,
+      async takeBack(forStop) {
+        const word = await placed.takeBack(forStop)
+        if (word === "taken" || (forStop && word !== "seen")) ends()
+        return word
+      },
+    }
   }
 
   const takeOut = async (given: Given, forStop: boolean): Promise<TakenBack> => {
