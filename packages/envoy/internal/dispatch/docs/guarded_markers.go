@@ -520,9 +520,12 @@ func (c *guardedCuts) split(version int64, update []byte) (kept []byte, guarded 
 	if len(c.rows[version]) == 0 {
 		return kept, guarded, nil
 	}
-	kept, guarded.update, err = cutRanges(update, c.rows[version])
+	kept, cut, err := cutRanges(update, c.rows[version])
 	if err != nil {
 		return nil, guardedPart{}, fmt.Errorf("%w: cut the guarded ranges from document update %d: %w", ErrDocumentUnloadable, version, err)
+	}
+	if len(cut) > 0 {
+		guarded.updates = [][]byte{cut}
 	}
 	return kept, guarded, nil
 }
@@ -545,7 +548,14 @@ func (c *guardedCuts) withoutHeld(version int64, update []byte) ([]byte, error) 
 }
 
 func (g guardedPart) restores() bool {
-	return len(g.update) > 0 || slices.ContainsFunc(g.messages, func(message waitingMessage) bool { return len(message.held) > 0 })
+	return len(g.updates) > 0 || slices.ContainsFunc(g.messages, func(message waitingMessage) bool { return len(message.held) > 0 })
+}
+
+func (g guardedPart) size() (bytes int) {
+	for _, update := range g.updates {
+		bytes += len(update)
+	}
+	return bytes
 }
 
 func (g guardedPart) heldDeletions() [][]byte {
@@ -590,7 +600,7 @@ func (c *guardedCuts) cut(version int64, update []byte) ([]byte, error) {
 	if err != nil && c.uncut == passUncutRows {
 		return update, nil
 	}
-	if err != nil || len(guarded.update) == 0 && len(guarded.messages) == 0 {
+	if err != nil || len(guarded.updates) == 0 && len(guarded.messages) == 0 {
 		return kept, err
 	}
 	if c.parts == nil {
@@ -622,9 +632,7 @@ func mergeGuardedParts(parts []guardedPart) (guardedPart, error) {
 	var merged guardedPart
 	updates := make([][]byte, 0, len(parts))
 	for _, part := range parts {
-		if len(part.update) > 0 {
-			updates = append(updates, part.update)
-		}
+		updates = append(updates, part.updates...)
 		for _, message := range part.messages {
 			at := slices.IndexFunc(merged.messages, func(known waitingMessage) bool { return known.version == message.version })
 			if at < 0 {
@@ -640,10 +648,44 @@ func mergeGuardedParts(parts []guardedPart) (guardedPart, error) {
 		return cmp.Compare(a.version, b.version)
 	})
 	var err error
-	if len(updates) > 0 {
-		merged.update, err = mergeUpdates(updates)
-	}
+	merged.updates, err = joinSmallUpdates(updates)
 	return merged, err
+}
+
+const (
+	smallestStructBytes = 2
+	maxJoinedBytes      = maxUpdateItems / parkedEncodeStructsPerItem * smallestStructBytes
+)
+
+func joinSmallUpdates(updates [][]byte) ([][]byte, error) {
+	var joined [][]byte
+	for start := 0; start < len(updates); {
+		end, size := start+1, len(updates[start])
+		for end < len(updates) && size+len(updates[end]) <= maxJoinedBytes {
+			size += len(updates[end])
+			end++
+		}
+		update, err := mergeUpdates(updates[start:end])
+		if err != nil {
+			return nil, err
+		}
+		joined, start = append(joined, update), end
+	}
+	return joined, nil
+}
+
+func applyGuardedUpdates(doc *crdt.Doc, judge *roomRendering, updates [][]byte) error {
+	if judge == nil {
+		judge = &roomRendering{}
+	}
+	defer judge.messages.partsToCome.Store(false)
+	for index, update := range updates {
+		judge.messages.partsToCome.Store(index < len(updates)-1)
+		if err := doc.ApplyGuardedUpdateV1(update); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *guardedCuts) restore(ctx context.Context, doc *crdt.Doc) error {

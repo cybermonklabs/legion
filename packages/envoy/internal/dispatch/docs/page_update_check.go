@@ -148,8 +148,8 @@ func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes 
 		}
 		s.log().Warn("dispatch: a document gave up deletions that waited, since their cuts would pass the bound", "room", room, "ranges", ranges)
 	}))
-	doc.SetApplyCheck(s.refuseWholeMessage(room, judge, refusedSuffixCheck(judge,
-		landedRootsCheck(doc, pageUpdateCheck(insertedMembershipCheck(fragment, holds, &s.serviceSeams, judge), judge)))))
+	doc.SetApplyCheck(judge.holdUntilRestored(s.refuseWholeMessage(room, judge, refusedSuffixCheck(judge,
+		landedRootsCheck(doc, pageUpdateCheck(insertedMembershipCheck(fragment, holds, &s.serviceSeams, judge), judge))))))
 	if judge.recordsFacts && judge.instance != nil {
 		judge.replayInStages(doc)
 	}
@@ -160,6 +160,15 @@ func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes 
 		judge.reportProgress()
 	})
 	return holds
+}
+
+func (r *roomRendering) holdUntilRestored(check func(any, *crdt.ApplyView) error) func(any, *crdt.ApplyView) error {
+	return func(origin any, view *crdt.ApplyView) error {
+		if r.messages.partsToCome.Load() && isGuardedLanding(origin) && !view.Drained() {
+			return &crdt.HeldMessagesError{}
+		}
+		return check(origin, view)
+	}
 }
 
 func refusedSuffixCheck(judge *roomRendering, check func(any, *crdt.ApplyView) error) func(any, *crdt.ApplyView) error {
@@ -378,19 +387,20 @@ func (s *Service) onRoomReady(room string, doc *crdt.Doc) {
 }
 
 func (s *Service) applyStoredGuarded(live *crdt.Doc, guarded guardedPart) error {
-	if len(guarded.update) == 0 && len(guarded.messages) == 0 {
+	if len(guarded.updates) == 0 && len(guarded.messages) == 0 {
 		return nil
 	}
-	if rendering := s.renderingOf(live); rendering != nil {
+	rendering := s.renderingOf(live)
+	if rendering != nil {
 		rendering.awaitMessages(guarded.messages)
 		if slices.ContainsFunc(guarded.messages, waitingMessage.unfinished) {
 			rendering.replayInStages(live)
 		}
 	}
-	if err := restoreHeldDeletions(live, guarded.messages); err != nil || len(guarded.update) == 0 {
+	if err := restoreHeldDeletions(live, guarded.messages); err != nil {
 		return err
 	}
-	return live.ApplyGuardedUpdateV1(guarded.update)
+	return applyGuardedUpdates(live, rendering, guarded.updates)
 }
 
 func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, answer error) error {
@@ -817,10 +827,10 @@ func restoreGuardedScratch(doc *crdt.Doc, guarded guardedPart) error {
 		listResident(&scratchSizes, doc, scratchJudge{holds: holds, text: weak.Make(text)})
 	}
 	doc.SetApplyBudget(text.splitBudget(nil))
-	doc.SetApplyCheck(landedRootsCheck(doc, pageUpdateCheck(insertedMembershipCheck(fragment, holds, nil, text), text)))
+	doc.SetApplyCheck(text.holdUntilRestored(landedRootsCheck(doc, pageUpdateCheck(insertedMembershipCheck(fragment, holds, nil, text), text))))
 	text.awaitMessages(guarded.messages)
-	if err := restoreHeldDeletions(doc, guarded.messages); err != nil || len(guarded.update) == 0 {
+	if err := restoreHeldDeletions(doc, guarded.messages); err != nil {
 		return err
 	}
-	return doc.ApplyGuardedUpdateV1(guarded.update)
+	return applyGuardedUpdates(doc, text, guarded.updates)
 }

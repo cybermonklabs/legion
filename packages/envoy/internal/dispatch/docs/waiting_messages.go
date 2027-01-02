@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -25,7 +26,7 @@ type waitingMessage struct {
 }
 
 type guardedPart struct {
-	update   []byte
+	updates  [][]byte
 	messages []waitingMessage
 }
 
@@ -50,6 +51,7 @@ type messageAccounting struct {
 	unmeasured  bool
 	shrank      bool
 	freed       bool
+	partsToCome atomic.Bool
 }
 
 type landingAccounting struct {
