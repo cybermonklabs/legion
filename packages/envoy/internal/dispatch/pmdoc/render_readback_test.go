@@ -126,6 +126,23 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 		{"italic opening on punctuation after a letter", texts("Careful *x*\n", "Careful", "?Which"), "Carefu&#108;*?Which*\n"},
 		{"bold with punctuation at both ends between letters", texts("a **x** c\n", "a", "?b?", "c"), "&#97;**?b?**&#99;\n"},
 		{"bold opening on a space after a letter", texts("a **x**\n", "a", " b"), "&#97;**&#32;b**\n"},
+		{"bold opening on a no-break space", texts("a **x**\n", "a ", "\u00a0b"), "a **&#xA0;b**\n"},
+		{"bold ending in a no-break space", texts("**x** a\n", "b\u00a0", " a"), "**b&#xA0;** a\n"},
+		{"italic text of a no-break space alone", texts("a *x*\n", "a ", "\u00a0"), "a *&#xA0;*\n"},
+		{"struck words opening on a no-break space", texts("a ~~x~~\n", "a ", "\u00a0b"), "a ~~&#xA0;b~~\n"},
+		{"bold opening on an em space", texts("a **x**\n", "a ", "\u2003b"), "a **&#x2003;b**\n"},
+		{"bold opening on a no-break space after a letter", texts("a **x**\n", "a", "\u00a0b"), "&#97;**&#xA0;b**\n"},
+		{"bold ending in a no-break space before a letter", texts("**x** a\n", "b\u00a0", "a"), "**b&#xA0;**&#97;\n"},
+		{"bold opening on a zero-width no-break space after a letter", texts("a **x**\n", "a", "\ufeffb"), "&#97;**&#xFEFF;b**\n"},
+		{"bold ending in a zero-width no-break space before a letter", texts("**x** a\n", "b\ufeff", "a"), "**b&#xFEFF;**&#97;\n"},
+		{"bold ending in a backslash and a no-break space", texts("**x** a\n", "b\\\u00a0", " a"), "**b\\\\&#xA0;** a\n"},
+		{"bold ending in a backslash and a zero-width no-break space", texts("**x** a\n", "b\\\ufeff", " a"), "**b\\\\&#xFEFF;** a\n"},
+		{"bold opening on a form feed", texts("a **x**\n", "a ", "\fb"), "a **&#xC;b**\n"},
+		{"a heading's colons and bold ending in punctuation before a letter", texts("# a **x** a\n", "::: a", "b!", "a"), "# ::: a**b!**&#97;\n"},
+		{"a heading's leaf directive and bold ending in punctuation before a letter", texts("# a **x** a\n", "::note", "b!", "a"), "# ::note**b!**&#97;\n"},
+		{"a heading's text directive and bold ending in punctuation before a letter", texts("# a **x** a\n", ":note{x}", "b!", "a"), "# :note{x}**b!**&#97;\n"},
+		{"a cell's colons and bold ending in punctuation before a letter", texts("| h |\n| --- |\n| a **x** a |\n", "h", "::: a", "b!", "a"), "| h |\n| --- |\n| ::: a**b!**&#97; |\n"},
+		{"a task's colons and bold ending in punctuation before a letter", texts("- [ ] a **x** a\n", "::: a", "b!", "a"), "- [ ] ::: a**b!**&#97;\n"},
 		{"hard break in a body cell", cells(table, cellChange{row: 1, inline: "b1\\\nb2\n"}), "| h |\n| --- |\n| b1 b2 |\n"},
 		{"hard break in a header cell", cells(table, cellChange{row: 0, inline: "h1\\\nh2\n"}), "| h1 h2 |\n| --- |\n| c |\n"},
 		{"hard break between marked text in a cell", cells(table, cellChange{row: 1, inline: "*b1*\\\n*b2*\n"}), "| h |\n| --- |\n| *b1* *b2* |\n"},
@@ -181,6 +198,57 @@ func TestRenderReadsBackInBothParsersAsTheEditorShowsIt(t *testing.T) {
 				t.Errorf("the engine reads the rendering %q back as %s, want what %q reads as", rendered[index], got, row.want)
 			}
 		})
+	}
+}
+
+func TestAByteOrderMarkRightOutsideAMarkIsWrittenAsItsCode(t *testing.T) {
+	t.Parallel()
+	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
+	marks := map[string]Mark{
+		"*":  {Type: "emphasis", Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some("*")}}},
+		"**": {Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}},
+		"~~": {Type: "strike_through"},
+	}
+	type row struct {
+		inline []*Node
+		want   string
+	}
+	var rows []row
+	for delimiter, mark := range marks {
+		marked := func(value string) *Node { return &Node{Type: "text", Text: value, Marks: []Mark{mark}} }
+		code := &Node{Type: "text", Text: "b", Marks: []Mark{mark, {Type: "inlineCode"}}}
+		sortMarks(code.Marks)
+		rows = append(rows,
+			row{[]*Node{text("a\ufeff"), marked("!b")}, "a&#65279;" + delimiter + "!b" + delimiter + "\n"},
+			row{[]*Node{marked("b!"), text("\ufeffa")}, delimiter + "b!" + delimiter + "&#65279;a\n"},
+			row{[]*Node{text("a\\\ufeff"), marked("!b")}, `a\\&#65279;` + delimiter + "!b" + delimiter + "\n"},
+			row{[]*Node{marked("b\\"), text("\ufeffa")}, delimiter + `b\\` + delimiter + "&#65279;a\n"},
+			row{[]*Node{text("a\ufeff"), code}, "a&#65279;" + delimiter + "`b`" + delimiter + "\n"},
+			row{[]*Node{code, text("\ufeffa")}, delimiter + "`b`" + delimiter + "&#65279;a\n"},
+			row{[]*Node{text("a\\\ufeff"), code}, `a\\&#65279;` + delimiter + "`b`" + delimiter + "\n"},
+		)
+	}
+	rendered := make([]string, len(rows))
+	docs := make([]*Node, len(rows))
+	for index, row := range rows {
+		docs[index] = &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: row.inline}}}
+		markdown, err := Render(docs[index])
+		if err != nil {
+			t.Fatalf("%q: %v", row.want, err)
+		}
+		rendered[index] = markdown
+	}
+	readings := engineReadings(t, rendered)
+	for index, row := range rows {
+		if rendered[index] != row.want {
+			t.Errorf("Render = %q, want %q", rendered[index], row.want)
+		}
+		back, err := Parse(rendered[index])
+		if err != nil || !back.Equal(docs[index]) || readings[index] == nil || !readings[index].Equal(docs[index]) {
+			got, _ := back.JSON()
+			engine, _ := readings[index].JSON()
+			t.Errorf("%q reads back in Go as %s (%v), in the engine as %s", rendered[index], got, err, engine)
+		}
 	}
 }
 

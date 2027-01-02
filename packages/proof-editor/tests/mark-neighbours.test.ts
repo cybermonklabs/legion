@@ -147,6 +147,30 @@ test("the page keeps the plain spelling of a mark beside an emoji", async () => 
 });
 
 const READS_BACK = {
+  "a letter of two units between two marks": [
+    "**(x)**&#x1D400;**(y)**",
+    "*(x)*&#x20BB7;*(y)*",
+    "~~x🎉~~&#x1D400;~~🎉y~~",
+    "**(x)**&#x20BB7;~~(y)~~",
+    "**(x)**&#x1D400;&#x20BB7;**(y)**",
+    "[**(x)**&#x20BB7;**(y)**](u)",
+    "| **(x)**&#x20BB7;**(y)** |\n| - |",
+    "# **(x)**&#x1D400;**(y)**",
+    "**(x)**\\\\&#x1D400;**(y)**",
+  ],
+  "colons behind a character that no reference reads as": [
+    "\u000b\\::note x",
+    "\u000b\\:::note",
+    "\u000b\\::: a",
+    "a\\\n\u000b\\::note x",
+    "- \u000b\\::note x",
+    "> a\\\n> \u000b\\::note x",
+    "**(x)**\u000b\\\n\u000b\\::note x",
+  ],
+  "a code that stands as text in code": [
+    "**(x)**&#x1D400;**(y)** `&#xD835;&#xDC00;` `&#x92;` `&#xDC02;`",
+    "**(x)**`&#xD835;&#xDC00;`**(y)**",
+  ],
   "a letter behind a backslash": [
     "\\\\a*_*",
     "\\\\a**_**",
@@ -204,9 +228,39 @@ test("a control character beside a mark stays plain, since its reference reads a
   });
 });
 
+test("a heading's underline is as long as its last line", async () => {
+  await onThePage((written) => {
+    for (const text of ["x\\\n🐂\n==", "x\\\n[🐂](u)\n=======", "x\\\n𠮷b𠮷\n-----"]) {
+      expect(written(parsed(text)).trim()).toBe(text);
+    }
+  });
+});
+
+test.each(["\u007f", "\u0085", "\u0092", "\u000b", "\ufdd0", "\u{1fffe}"])(
+  "%j beside a mark stays as it is, since no reference reads as it",
+  async (character) => {
+    const besides = MARKS.slice(0, 3).flatMap((mark) => [
+      [...words("(x)", mark), ...words(`${character}y`)],
+      [...words(`y${character}`), ...words("(x)", mark)],
+      [...words("(x)", mark), ...words(character), ...words("(y)", mark)],
+      [...words("a"), ...words(`${character}b${character}`, mark), ...words("c")],
+    ]);
+    await onThePage((written) => {
+      for (const paragraph of besides) {
+        const text = written(documentOf([paragraph]));
+        const count = (within: string) => within.split(character).length;
+        expect(count(engine.parseMarkdown(text).textContent), text).toBe(
+          count(documentFromJSON(engine.schema, documentOf([paragraph])).textContent)
+        );
+      }
+    });
+  }
+);
+
 test("a paragraph that reads back in neither spelling keeps its escapes", async () => {
   await onThePage((written) => {
-    const text = "a \\[^a&b] **c** [^a&b]\n\n[^a&b]: k";
-    expect(written(parsed(text))).toStartWith("a \\[^a");
+    const text = "a \\[^b] **c** [^b] `x y`\n\n[^b]: k";
+    const document = JSON.parse(JSON.stringify(parsed(text)).replace("x y", "x\\ny"));
+    expect(written(document)).toStartWith("a \\[^b");
   });
 });

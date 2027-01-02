@@ -127,6 +127,11 @@ func (p tildeParser) Parse(parent ast.Node, block text.Reader, pc parser.Context
 	if node.OriginalLength > 2 {
 		return nil
 	}
+	after := ' '
+	if node.OriginalLength < len(line) {
+		after = util.ToRune(line, node.OriginalLength)
+	}
+	node.CanOpen, node.CanClose = flanks(before, after)
 	node.Segment = segment.WithStop(segment.Start + node.OriginalLength)
 	block.Advance(node.OriginalLength)
 	delimitersOf(pc).push(node, p.rules)

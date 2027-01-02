@@ -296,7 +296,7 @@ function withoutOpenTypedBlocks(
   return unwrap(slice.content, 1, true, true);
 }
 
-const SPACES_AT_A_LINES_ENDS = /^[ \t]+|[ \t]+$/gm;
+const SPACES_AT_A_LINES_ENDS = /^[ \t]+|(?<![ \t])[ \t]+$/gm;
 
 function lettersOf(node: ProseMirrorNode): string {
   if (node.type.name === "hardbreak") return "\n";
@@ -329,15 +329,19 @@ function withoutSpacesAroundWords(content: Fragment): Fragment {
 
 function lastTextblock(content: Fragment): ProseMirrorNode | null {
   const last = content.lastChild;
+  if (last?.type.spec.tableRole !== undefined) return null;
   return last === null || last.isTextblock ? last : lastTextblock(last.content);
 }
 
 function spacesAtTheEnds(slice: Slice, content: Fragment): readonly [string, string] {
   const first = content.firstChild;
-  const last = slice.openEnd > 0 ? lastTextblock(content) : null;
-  const before = first?.type.name === "paragraph" ? lettersIn(first.content) : "";
-  const behind = last === null || last.type.spec.code ? "" : lettersIn(last.content);
-  return [before.slice(0, before.search(/[^ \t]|$/)), behind.slice(behind.search(/[ \t]*$/))];
+  const endsInWords = slice.openEnd > 0 || content.lastChild?.isTextblock;
+  const last = endsInWords ? lastTextblock(content) : null;
+  const opening = first?.type.name === "paragraph" ? lettersIn(first.content) : "";
+  const before = opening.slice(0, opening.search(/[^ \t]|$/));
+  const closing = last === null || last.type.spec.code ? "" : lettersIn(last.content);
+  const unwritten = last === first ? closing.slice(before.length) : closing;
+  return [before, unwritten.slice(unwritten.search(/(?<![ \t])[ \t]*$/))];
 }
 
 export function copiedText(

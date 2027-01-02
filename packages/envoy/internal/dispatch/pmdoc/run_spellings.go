@@ -100,7 +100,7 @@ func runNeedsOf(nodes []*Node, context inlineContext, fused, misflanked bool) ru
 		dots:       dots,
 		ats:        ats,
 		fused:      fused && nestsMarks(nodes),
-		flanking:   delimiterBesidePunctuation(nodes, context.tableCell) && letterBesideDelimiter(nodes),
+		flanking:   delimiterBesidePunctuation(nodes) && letterBesideDelimiter(nodes),
 		emails:     writesBareEmail(nodes),
 		fusedRun:   fused,
 		misflanked: misflanked,
@@ -110,11 +110,11 @@ func runNeedsOf(nodes []*Node, context inlineContext, fused, misflanked bool) ru
 
 func splitsCodeFence(nodes []*Node) bool {
 	for index := range len(nodes) - 1 {
-		if nodes[index].Type != "text" || !HasMark(nodes[index], "inlineCode") || nodes[index+1].Type != "text" || !HasMark(nodes[index+1], "inlineCode") {
+		if !isCodeText(nodes[index]) || !isCodeText(nodes[index+1]) {
 			continue
 		}
-		fence, padded := inlineCodeFence(nodes, index)
-		ownFence, ownPadded := inlineCodeFence(nodes[index:index+1], 0)
+		fence, padded := inlineCodeFence(inlineCodeText(nodes, index))
+		ownFence, ownPadded := inlineCodeFence(nodes[index].Text)
 		if fence != ownFence || padded != ownPadded {
 			return true
 		}
@@ -469,7 +469,7 @@ func nestsMarks(nodes []*Node) bool {
 
 func writesBareURL(nodes []*Node, escapePipes bool) bool {
 	for _, node := range nodes {
-		if node.Type != "text" {
+		if node.Type != "text" || !HasMark(node, "link") {
 			continue
 		}
 		if marks := visibleMarks(node.Marks); isBareURLLink(node, marks, escapePipes) || isBareWWWLink(node, marks, escapePipes) {
@@ -501,23 +501,23 @@ func writesAddressSyntax(nodes []*Node) (colons, dots, ats bool) {
 		if node.Type != "text" || HasMark(node, "inlineCode") || HasMark(node, "link") {
 			continue
 		}
-		for offset := range len(node.Text) {
-			switch node.Text[offset] {
-			case ':':
-				colons = colons || urlSchemeColon(node.Text, offset)
-			case '.':
-				dots = dots || wwwDot(node.Text, offset)
-			case '@':
-				ats = true
-			default:
-				continue
-			}
-			if colons && dots && ats {
-				return colons, dots, ats
-			}
-		}
+		colons = colons || holdsWhere(node.Text, ':', urlSchemeColon)
+		dots = dots || holdsWhere(node.Text, '.', wwwDot)
+		ats = ats || strings.IndexByte(node.Text, '@') >= 0
 	}
 	return colons, dots, ats
+}
+
+func holdsWhere(text string, char byte, reads func(text string, offset int) bool) bool {
+	for offset := 0; ; offset++ {
+		next := strings.IndexByte(text[offset:], char)
+		if next < 0 {
+			return false
+		}
+		if offset += next; reads(text, offset) {
+			return true
+		}
+	}
 }
 
 func readsBackUnder(written []byte, prefix string, labels, signature []string) int {
@@ -551,9 +551,9 @@ func readsBackUnder(written []byte, prefix string, labels, signature []string) i
 	return readBackReaderCount
 }
 
-func delimiterBesidePunctuation(nodes []*Node, escapePipes bool) bool {
+func delimiterBesidePunctuation(nodes []*Node) bool {
 	for index, node := range nodes {
-		if node.Type != "text" || !hasDelimiterMark(writtenMarks(node, escapePipes, true)) {
+		if node.Type != "text" || !hasDelimiterMark(node.Marks) {
 			continue
 		}
 		if index > 0 && nodes[index-1].Type == "text" && flankingNeutral(firstRune(node.Text)) ||
@@ -569,10 +569,10 @@ func letterBesideDelimiter(nodes []*Node) bool {
 		if node.Type != "text" {
 			continue
 		}
-		if index > 0 && closesOrOpensDelimiterBeside(nodes[index-1], node) && !flankingNeutral(firstRune(node.Text)) {
+		if index > 0 && closesOrOpensDelimiterBeside(nodes[index-1], node) && codedOutsideMark(firstRune(node.Text)) {
 			return true
 		}
-		if index+1 < len(nodes) && closesOrOpensDelimiterBeside(nodes[index+1], node) && !flankingNeutral(lastRune(node.Text)) &&
+		if index+1 < len(nodes) && closesOrOpensDelimiterBeside(nodes[index+1], node) && codedOutsideMark(lastRune(node.Text)) &&
 			(flankingNeutral(firstRune(nodes[index+1].Text)) || HasMark(nodes[index+1], "link") || HasMark(nodes[index+1], "inlineCode")) {
 			return true
 		}
@@ -603,7 +603,13 @@ func hasDelimiterMark(marks []Mark) bool {
 }
 
 func flankingNeutral(char rune) bool {
-	return util.IsPunctRune(char) || util.IsSpaceRune(char)
+	return util.IsPunctRune(char) || util.IsSpaceRune(char) || jsWhitespace(char)
+}
+
+const byteOrderMark = '\ufeff'
+
+func codedOutsideMark(char rune) bool {
+	return char == byteOrderMark || !flankingNeutral(char)
 }
 
 func firstRune(text string) rune {

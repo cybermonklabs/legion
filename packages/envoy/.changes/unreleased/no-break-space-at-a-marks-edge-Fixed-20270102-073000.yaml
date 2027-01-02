@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Bold, italic or struck words that begin or end with a no-break space, or another wide space, keep
+  their mark when Dispatch's server stores them. Before, the space stood bare beside the asterisks
+  or tildes, which were then read as text or made the server refuse the document.
+  In a heading, a table cell or a task that opens with colons, marked words right beside a letter
+  keep their mark too.
+time: 2027-01-02T07:30:00Z
+custom:
+  Issue: INFRA-10563

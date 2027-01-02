@@ -1,5 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { AllSelection } from "@milkdown/kit/prose/state";
 import { defaultHandlers, type Handle } from "mdast-util-to-markdown";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
@@ -46,6 +47,7 @@ const LOSES_ITS_ESCAPES = [
   "| a |\n| - |\n| b \\| **c** |",
   "a&#32;",
   "[^b]: k\n\na \\[^b] **c** [^b]",
+  "| a \\[^b\\|c] **d** [^b\\|c] |\n| - |\n\n[^b|c]: k",
   "# a \\[b](c) **d**",
   "> 1. \\# a **b**",
   "\\---&#x20;\n\nb: c\n\n\\---&#x20;",
@@ -95,14 +97,17 @@ test("the page keeps its plain spelling where that reads back, also beside an em
   );
 });
 
+const emphasized = (text: string, marker: string) => ({
+  text,
+  marks: [{ type: "emphasis", attrs: { marker } }],
+});
+
 test.each([
-  ["a _b_", { text: "b", marks: [{ type: "emphasis", attrs: { marker: "_" } }] }],
-  ["a [b]", { text: "[b]\n" }],
-])("words that read alike in both spellings stay %j, as the page writes them", (spelling, last) => {
-  const content = [
-    { type: "text", text: "a " },
-    { type: "text", ...last },
-  ];
+  ["a _b_", [emphasized("b", "_")]],
+  ["a _b_*c*", [emphasized("b", "_"), emphasized("c", "*")]],
+  ["a [b]", [{ text: "[b]\n" }]],
+])("words that read alike in both spellings stay %j, as the page writes them", (spelling, rest) => {
+  const content = [{ text: "a " }, ...rest].map((words) => ({ type: "text", ...words }));
   const document = { type: "doc", content: [{ type: "paragraph", content }] } as DocumentJSON;
   const written = engine.serializeMarkdown(documentFromJSON(engine.schema, document));
   expect(written.trimEnd()).toBe(spelling);
@@ -145,19 +150,23 @@ test("a paragraph whose trial reading fails is written with its escapes", () => 
 });
 
 test("a root handler of its own keeps the names of the footnotes through preparedRoot", () => {
-  const text = "a \\[^b] **c** [^b]\n\n[^b]: k\n";
-  const writtenBy = (root: Handle) => {
+  const text = "a \\[^b] **c** [^b] **(x)**&#x20BB7;**(y)**\n\n[^b]: k\n";
+  const writtenBy = (root: Handle, document = text) => {
     const handlers = { ...markdownWriterSettings.handlers, root };
     const processor = unified()
       .use(remarkParse)
       .use(remarkGfm)
       .use(remarkStringify, { ...markdownWriterSettings, handlers });
-    return String(processor.processSync(text));
+    return String(processor.processSync(document));
   };
   expect(writtenBy(preparedRoot(defaultHandlers.root))).toBe(text);
-  expect(() => writtenBy(defaultHandlers.root)).toThrow("preparedRoot");
+  expect(writtenBy(preparedRoot(preparedRoot(defaultHandlers.root)))).toBe(text);
+  for (const document of [text, "~~(x)~~&#x20BB7;\n"]) {
+    expect(() => writtenBy(defaultHandlers.root, document)).toThrow("preparedRoot");
+  }
 });
 
+const COMMENT_OPENS = '<span data-proof="comment" data-id="c1" data-by="user:alice">';
 const COPIES: readonly (readonly [string, number, number, string])[] = [
   ["hello **world** foo", 1, 13, "hello **world** "],
   ["hello **world** foo", 6, 16, " **world** foo"],
@@ -165,12 +174,25 @@ const COPIES: readonly (readonly [string, number, number, string])[] = [
   ["a **b**&#x20;\n\n&#x20;c **d** e", 2, 12, " **b**\n\nc **d** "],
   ["a&#x20;\\\n&#x20;**b** c", 1, 7, "a\\\n**b** "],
   ["a **b** `c `", 3, 7, "**b** `c `"],
+  ["| hello **world** foo |\n| - |", 10, 16, "| **world** |\n| --------- |"],
   ["a **b**\n\n```\n c \n```", 3, 9, "**b**\n\n```\n c \n```"],
+  [`foo ${COMMENT_OPENS} bar</span>`, 4, 6, "  "],
+  [`foo ${COMMENT_OPENS} bar</span>`, 3, 7, "o  b"],
 ];
 
 test.each(COPIES)("a copy of %j from %d to %d is %j", async (text, from, to, copied) => {
   await withMarksEditor(text, ({ view }) => {
     selectRange(view, from, to);
+    expect(serializedSelection(view).text.replace(/\n$/, "")).toBe(copied);
+  });
+});
+
+test.each([
+  ["x **b**&#x20;", "x **b** "],
+  ["| x **b**&#x20; |\n| - |", "| x **b** |\n| ------- |"],
+])("a copy of all of %j is %j", async (text, copied) => {
+  await withMarksEditor(text, ({ view }) => {
+    view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)));
     expect(serializedSelection(view).text).toBe(`${copied}\n`);
   });
 });

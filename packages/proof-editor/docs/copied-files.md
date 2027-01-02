@@ -107,7 +107,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 
 32. `src/lib.ts` and `src/lib-headless.ts` take their markdown writer's settings whole from `markdownWriterSettings` of `./markdown-writer`, legion's own, in place of handlers of their own: `src/lib.ts` in `remarkStringifyOptionsCtx`, where it replaces Milkdown's, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
     Its `root` handler leaves out the empty texts Milkdown's serializer makes (`./without-empty-texts`), so a link that opens a marked run is written back as the same words.
-    Its `paragraph` and `heading` handlers write their words as Milkdown's `text`, `strong` and `emphasis` handlers write them, and with the escapes of mdast-util-to-markdown's own where the engines read that first spelling otherwise (`./engine-reader`).
+    Its `paragraph` and `heading` handlers write their words as Milkdown's `text`, `strong` and `emphasis` handlers write them, and with the escapes of mdast-util-to-markdown's own where the engines read that first spelling otherwise and it does not read back as the block's own words (`./trial-reading`).
 
 33. The order of each file's `import` and `export … from` declarations, of the names each one lists, and the blank lines between them, as Biome's assist (`organizeImports`) sets it.
 
@@ -268,6 +268,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     In a paragraph outside a table cell, and in a heading of level 1 or 2, which remark writes setext, its lines as a paragraph's, they write a hard break that stands right before inline HTML as the Go renderer writes it: a backslash, a line ending, then the HTML, four spaces past the paragraph's content where either reader opens a block of HTML at the start of the line (micromark, or goldmark's block parser, which Go's reader keeps).
     In a heading of level 3 to 6 and in a table cell, where the default writes a hard break as a space, both handlers write a break before inline HTML, and the HTML, as the defaults do.
     After text that ends in a backslash, where the default writes a hard break with a line ending, they write two spaces in place of its backslash, as the Go renderer writes it.
+    That `root` handler also reads the footnotes of the document before it writes (`./footnote-writer`), and the writer takes that module's `footnoteHandlers`, and `tableHandlers` from `./table-writer`.
+    Both modules are legion's own.
 
 75. A paragraph's lines, a task item's first paragraph, and source lines.
     `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` calls `firstRefusedParagraphLine` from `./paragraph-lines`, Legion's own module, once, with the tree, the markdown it was given and `unsupportedDirectiveReason`, and with no filter of reasons.
@@ -297,7 +299,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 79. `src/lib.ts` installs `cellLineWidthsPlugin` from `./cell-line-widths-plugin`, with a comment naming `./cell-line-widths.ts`: a hidden box at the end of each table cell holds the cell's one-line width for the host's table rules, written into the box's own DOM, so no transaction redraws the view.
 
 80. A table cell whose column aligns nowhere holds `"none"`.
-    `src/lib.ts` installs `liveTableCellSchemas` from `./table-cell-alignment` right after `sublistOnMarkerLineSchema`, with a comment saying why: they replace the block-id plugins' `table_cell` and `table_header` with schemas whose Markdown parser stores `"none"` for a `---` column, where the preset's stores `null`.
+    `src/lib.ts` installs `coveredCellsWrittenSchema` from `./milkdown-plugins` right after `sublistOnMarkerLineSchema`: it applies legion's own `./covered-cells` to the gfm preset's table, and `src/lib-headless.ts` gets the same spec through `createProofSchema`.
+    Right after it `src/lib.ts` installs `liveTableCellSchemas` from `./table-cell-alignment`, with a comment saying why: they replace the block-id plugins' `table_cell` and `table_header` with schemas whose Markdown parser stores `"none"` for a `---` column, where the preset's stores `null`.
     Its `setDocumentJSON` passes the document it rebuilds through that module's `withNullAlignmentsAsNone`, so a cell another reader built with a `null` alignment holds the `"none"` a Markdown load stores, and the comment beside it says so.
     Right after `liveTableCellSchemas` it installs that module's `noneInHeaderCells`, with a comment saying why: a header cell over a body cell a change makes or replaces stores `"none"` too, so an editor of an earlier release, which reads a cell with no alignment as `"left"`, reads the column as this one does.
 

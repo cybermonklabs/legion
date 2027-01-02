@@ -11,6 +11,7 @@ import type {
   Tokenizer,
 } from "micromark-util-types";
 import type { Processor } from "unified";
+import { held, settled } from "./coded-neighbours.js";
 
 const LETTER = undefined;
 const SYMBOL = 2;
@@ -96,8 +97,15 @@ function isCoded(outside: string, outsideUnit: string, inside: string, decided: 
 
 function markHandler(write: Handle, fence: string): Handle {
   const handle: Handle = (node, parent, state, info) => {
-    const words = write(node, parent, state, info).slice(fence.length, -fence.length);
-    const decided = state.attentionEncodeSurroundingInfo;
+    const within: State = Object.create(state, {
+      containerPhrasing: {
+        value: (...phrasing: Parameters<State["containerPhrasing"]>) =>
+          held(state.containerPhrasing(...phrasing), fence),
+      },
+    });
+    const written = write(node, parent, within, info);
+    const words = settled(written.slice(fence.length, -fence.length));
+    const decided = within.attentionEncodeSurroundingInfo;
     state.attentionEncodeSurroundingInfo = {
       before: isCoded(
         textBeside(parent, state, -1).slice(-2),

@@ -1,5 +1,8 @@
-import { defaultHandlers, type Handle, type State } from "mdast-util-to-markdown";
+import { defaultHandlers, type Handle } from "mdast-util-to-markdown";
 import type { Options } from "remark-stringify";
+
+import { engineReader } from "./engine-reader.js";
+import { footnoteHandlers } from "./footnote-writer.js";
 
 type Join = NonNullable<Options["join"]>[number];
 type Block = Parameters<Join>[0];
@@ -15,7 +18,6 @@ const OPENS_BELOW_WORDS = new Set<string>([
   "html",
   "thematicBreak",
 ]);
-const OPENS_AN_HTML_BLOCK = /^<(?:[!?]|[^\n]*>)/;
 
 type Stack = readonly string[];
 
@@ -54,23 +56,38 @@ function innermostListEnding(block: Block | undefined, stack: Stack): Ending | u
   return innermostListEnding(block.children?.at(-1), [...stack, block.type]);
 }
 
-function lastLeafOf(block: Block | undefined): Block | undefined {
+interface Leaf {
+  readonly block: Block | undefined;
+  readonly item?: Item;
+}
+
+function lastLeafOf(block: Block | undefined, item?: Item): Leaf {
   switch (block?.type) {
-    case "list":
-      return lastLeafOf(lastItemOf(block)?.children?.at(-1));
+    case "list": {
+      const last = lastItemOf(block);
+      return lastLeafOf(last?.children?.at(-1), last);
+    }
     case "blockquote":
     case "footnoteDefinition":
       return lastLeafOf(block.children?.at(-1));
     default:
-      return block;
+      return { block, item };
   }
 }
 
+function isAnHtmlBlock(block: Block, lineAbove = ""): boolean {
+  if (block.type !== "paragraph") return false;
+  const [only, ...rest] = block.children ?? [];
+  if (only?.type !== "html" || rest.length > 0) return false;
+  const [opening] = only.value.split(/[\r\n]/, 1);
+  return engineReader.parse(lineAbove + opening).children.at(-1)?.type === "html";
+}
+
 function endsInWords(block: Block): boolean {
-  const leaf = lastLeafOf(block);
+  const { block: leaf, item } = lastLeafOf(block);
   if (leaf?.type !== "paragraph" || !leaf.children?.length) return false;
-  const [first, ...rest] = leaf.children;
-  return rest.length > 0 || first.type !== "html" || !OPENS_AN_HTML_BLOCK.test(first.value);
+  const followsACheckbox = typeof item?.checked === "boolean" && item.children.at(0) === leaf;
+  return followsACheckbox || !isAnHtmlBlock(leaf);
 }
 
 interface Inline {
@@ -92,9 +109,11 @@ function isUnderlined(block: Block): boolean {
 }
 
 function runsIntoTheBlockAbove(block: Block, above: Block): boolean {
-  if (OPENS_BELOW_WORDS.has(block.type)) return false;
+  if (OPENS_BELOW_WORDS.has(block.type) || isAnHtmlBlock(block, "words\n")) return false;
   if (block.type === "heading" && !isUnderlined(block)) return false;
-  return endsInWords(above) || (block.type === "table" && lastLeafOf(above)?.type === "table");
+  return (
+    endsInWords(above) || (block.type === "table" && lastLeafOf(above).block?.type === "table")
+  );
 }
 
 function holdNothing(blocks: readonly Block[] = []): boolean {
@@ -201,11 +220,7 @@ function keepingItsSpacing(write: Handle): Handle {
   };
 }
 
-export const quotedListHandlers = { list: keepingItsSpacing(defaultHandlers.list) };
-
-export function keepSpacingBelowFootnotes({ handlers }: State): void {
-  const { footnoteDefinition } = handlers as Record<string, Handle | undefined>;
-  if (footnoteDefinition !== undefined) {
-    Object.assign(handlers, { footnoteDefinition: keepingItsSpacing(footnoteDefinition) });
-  }
-}
+export const quotedListHandlers = {
+  list: keepingItsSpacing(defaultHandlers.list),
+  footnoteDefinition: keepingItsSpacing(footnoteHandlers.footnoteDefinition),
+};

@@ -538,7 +538,7 @@ var inlineMarkdown, storedMarkdown, flankingMarkdown = newInlineReader(editorRul
 func parseInlineWithDefinitions(markdown string, labels []string, reader inlineReader) (nodes []*Node, diverged bool, err error) {
 	context := parser.NewContext()
 	if len(labels) == 0 {
-		nodes, err = readInline(markdown, reader.run, context, nil)
+		nodes, err = readInline(markdown, reader.run, context, nil, convertWithinLine)
 		return nodes, context.Get(flankingDivergenceKey) != nil, err
 	}
 	source := []byte(WithStandInDefinitions(markdown, labels))
@@ -551,7 +551,7 @@ func parseInlineWithDefinitions(markdown string, labels []string, reader inlineR
 	if !ok {
 		return nil, diverged, fmt.Errorf("%w: inline markdown does not read as a paragraph", ErrSchema)
 	}
-	paragraph, err := convert(first, source, 1, footnoteLabels(root))
+	paragraph, err := convertWithinLine(first, source, 1, footnoteLabels(root))
 	if err != nil {
 		return nil, diverged, err
 	}
@@ -573,7 +573,7 @@ func referencedLabels(nodes []*Node) []string {
 }
 
 func ParseInline(markdown string, budget *WriteBudget) (nodes []*Node, err error) {
-	if nodes, err = readInline(markdown, inlineMarkdown.run, parser.NewContext(), budget); err != nil {
+	if nodes, err = readInline(markdown, inlineMarkdown.run, parser.NewContext(), budget, convert); err != nil {
 		return nil, err
 	}
 	if err := refuseUncreatableFragment(nodes, nil); err != nil {
@@ -582,7 +582,9 @@ func ParseInline(markdown string, budget *WriteBudget) (nodes []*Node, err error
 	return nodes, nil
 }
 
-func readInline(markdown string, inline parser.Parser, context parser.Context, budget *WriteBudget) (nodes []*Node, err error) {
+type paragraphConverter func(paragraph ast.Node, source []byte, firstLine int, footnotes map[int]string) (*Node, error)
+
+func readInline(markdown string, inline parser.Parser, context parser.Context, budget *WriteBudget, convertRun paragraphConverter) (nodes []*Node, err error) {
 	defer recoverPanic(&nodes, &err, "reading inline markdown")
 	source := []byte(nulAsReplacement(LineFeeds(markdown)))
 	var count *parseCount
@@ -608,7 +610,7 @@ func readInline(markdown string, inline parser.Parser, context parser.Context, b
 	if dropped := textOutside(root.FirstChild(), source); dropped != "" {
 		return nil, fmt.Errorf("%w: inline markdown holds text outside its paragraph, %q, which would be lost", ErrSchema, dropped)
 	}
-	paragraph, err := convert(root.FirstChild(), source, 1, nil)
+	paragraph, err := convertRun(root.FirstChild(), source, 1, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -832,6 +834,13 @@ func convert(node ast.Node, source []byte, firstLine int, footnotes map[int]stri
 		return nil, err
 	}
 	return parseBlock(node, source, footnotes, 0)
+}
+
+var withinLineAttr = []byte("pmdoc-within-line")
+
+func convertWithinLine(run ast.Node, source []byte, firstLine int, footnotes map[int]string) (*Node, error) {
+	run.SetAttribute(withinLineAttr, true)
+	return convert(run, source, firstLine, footnotes)
 }
 
 func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth int) (*Node, error) {
@@ -1249,7 +1258,7 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 		case *ast.AutoLink:
 			label, href := autolinkText(current, source)
 			link := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href), Title: Null[string]()}}}
-			children = appendTextPiece(children, label, append(withoutMark(slices.Clone(active), "link"), link))
+			children = appendTextPiece(children, label, append(withoutMark(active, "link"), link))
 		case *extensionast.Strikethrough:
 			content, err := within(current, Mark{Type: "strike_through"})
 			if err != nil {
