@@ -482,19 +482,6 @@ func TestAttemptInOneRow(t *testing.T) {
 		requireQueue(t, pool, "after the claim", comment)
 	})
 
-	t.Run("a copy forwarded to a session arrived", func(t *testing.T) {
-		tx, _ := w.begin(t)
-		comment := attemptWithoutKey(t, tx, role)
-		olderQueues(t, tx, "comment", comment, role, "forwarded")
-		oneRowCommit(t, tx)
-		oneRowExec(t, pool, "record the forward", `update comment_deliveries set envelope_id = 'env',
-			send_ended_envelopes = '{"env": {"session_id": "one"}}' where `+oneRowAttempt, comment, role)
-		requireEndedCopies(t, pool, "after the forward", comment, `{"env": {"session_id": "one"}}`)
-		oneRowExec(t, pool, "record the end of the same copy, late, as the build before does", `insert into kept_delivery_expiries
-			(envelope_id, role, post_kind, post_id) values ('env', 'crew', 'comment', $1)`, comment)
-		requireEndedCopies(t, pool, "after a late notice", comment, `{"env": {"session_id": "one", "forward_unconfirmed": false}}`, keptEnd{"comment", "env", false})
-	})
-
 	t.Run("a refused write inside a savepoint leaves the triggers at work", func(t *testing.T) {
 		tx, _ := w.begin(t)
 		comment := attemptWithoutKey(t, tx, session)

@@ -22,13 +22,13 @@
 -- own next send for a message that an older plugin showed, and the agent sees the post twice.
 --
 -- The end of a kept copy goes both ways (kept_delivery_expiry_to_attempts, attempt_to_kept_delivery_expiries). An entry of
--- send_ended_envelopes has the envelope's id as its name. It holds forward_unconfirmed for a copy that ended with nobody
--- taking it, and session_id for one that the listener forwarded to a session. That one arrived, so the build before gets no notice of it.
+-- send_ended_envelopes has the envelope's id as its name, and stands for a copy that ended with nobody taking it.
 --
 -- The notice to the sender (delivery_attempt_notify). A commit that notifies holds one lock of the whole PostgreSQL instance
 -- until its WAL is flushed. So an attempt under an event of its own commit, which has that commit's time, gets none: the event
 -- wakes the outbox, and its batch sends the attempt or wakes the pass over what it leaves. An event of an earlier commit
 -- wakes nobody again, so a Retry and the first attempt of an answer that stood before do notify.
+-- While delivery_intents stands, the trigger of its own still notifies for each row that it gets, so no notice is saved before it goes.
 --
 -- dispatch.attempt_followed, local to the transaction, is on while one of them writes the other table, so that the other
 -- table's trigger writes nothing back. PostgreSQL takes the setting back where a savepoint is rolled back, so a write that
@@ -204,7 +204,7 @@ begin
   select ended.key, substring(new.target from 6), 'comment', new.comment_id,
     coalesce((ended.value ->> 'forward_unconfirmed')::boolean, false)
   from jsonb_each(new.send_ended_envelopes) ended
-  where new.target like 'role:%' and ended.value ->> 'session_id' is null
+  where new.target like 'role:%'
     and (tg_op = 'INSERT' or old.send_ended_envelopes -> ended.key is distinct from ended.value)
   order by ended.key
   on conflict (envelope_id, role, post_kind, post_id) do update set forward_unconfirmed = true
