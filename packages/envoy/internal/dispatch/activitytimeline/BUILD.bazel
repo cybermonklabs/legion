@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "issue_types.go",
         "session_types.go",
+        "source.go",
         "timeline.go",
         "timeline_cut.go",
         "timeline_marks.go",
