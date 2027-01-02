@@ -63,8 +63,10 @@ const documentsOfIssues = `
 // documents.
 //
 // A search for documents alone holds the question in place, so PostgreSQL knows its words while it plans. With
-// keywords_only it reads the question first and knows them not. Each step is held to a few rows for each document, by the
-// plan that PostgreSQL takes and by nested loops alone.
+// keywords_only it reads the question first and knows them not. Each step is held to a few rows for each document by the
+// plan that PostgreSQL takes. The steps after the choice of the documents are held to it by nested loops alone too, since
+// they join nothing. The choice itself joins the documents with the projects and the deletions, and nested loops alone go
+// through those again for each document whatever PostgreSQL expects.
 //
 // Two projects hold the documents, and there are no others. For a status PostgreSQL may go through all projects again for
 // each document, as it did before the rows of the words were read, and this test does not see that.
@@ -124,6 +126,10 @@ func TestASearchAtACutDoesNoStepAgainForEachDocument(t *testing.T) {
 					}
 					return ""
 				})
+			choosing := func(tree apitest.SearchPlanTree, at int) bool {
+				isChoice := func(at int) bool { return tree.Nodes[at].SubplanName == "CTE hits" }
+				return isChoice(at) || tree.Above(at, isChoice)
+			}
 			for way, off := range map[string][]string{"by the plan that PostgreSQL takes": nil, "by nested loops alone": {"set local enable_hashjoin = off", "set local enable_mergejoin = off"}} {
 				plan := searchPlanAtTheCut(t, w.database, sent, append(slices.Clone(*searchkit.SearchKeywordScanForTest), off...), "analyze")
 				tree := apitest.NewSearchPlanTree(t, plan)
@@ -133,6 +139,9 @@ func TestASearchAtACutDoesNoStepAgainForEachDocument(t *testing.T) {
 				}
 				for arm := range arms {
 					for _, at := range explaintest.Subtree(tree.Nodes, arm) {
+						if off != nil && choosing(tree, at) {
+							continue
+						}
 						node := tree.Nodes[at]
 						if handled := explaintest.RowsHandled([]explaintest.Node{node}); handled > float64(2*question.rows) {
 							t.Errorf("a search for %s, %s: %s handles %.0f rows in %.0f runs, over %d, where %d documents stand\n%s", name, way, node, handled, node.Loops, 2*question.rows, documents, explaintest.Outline(t, plan))
