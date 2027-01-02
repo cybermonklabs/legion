@@ -43,7 +43,7 @@ import { indexedBlockAsk } from "./editor";
 import { setModelRules } from "./fake-model-helpers";
 import { drawer } from "./inbox-drawer";
 import { recordNumbers } from "./inbox-layout-widths";
-import { inboxPane, readingView } from "./inbox-pane";
+import { inboxPane, openCardMore, readingView } from "./inbox-pane";
 import { replyRowId, seedAskThread, seedCommentThread } from "./inbox-threads";
 import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
@@ -761,18 +761,14 @@ interface ControlsLine {
   readonly names: readonly string[];
 }
 
-function readControlsLine(card: Locator): Promise<ControlsLine> {
-  return card.evaluate((frame) => {
+async function readControlsLine(card: Locator): Promise<ControlsLine> {
+  const line = await card.evaluate((frame) => {
     const controls = frame.querySelector<HTMLElement>("[data-ask-head-controls]");
     if (controls === null) throw new Error("the head draws no controls");
     const box = (node: Element) => node.getBoundingClientRect();
     const drawn = [...controls.querySelectorAll("a, button")].filter((control) =>
       control.checkVisibility()
     );
-    const row = controls
-      .querySelector("[data-ask-more-menu] [data-inbox-assign]")
-      ?.closest("[data-ask-more-menu] > *");
-    const inMenu = row != null && getComputedStyle(row).display !== "none";
     const inHead = drawn.some((control) => control.matches("[data-inbox-assign]"));
     const muteRow = [...controls.querySelectorAll("[data-ask-more-menu] [role='menuitem']")]
       .find((item) => (item.getAttribute("aria-label") ?? "").startsWith("Mute: "))
@@ -809,7 +805,7 @@ function readControlsLine(card: Locator): Promise<ControlsLine> {
       return clashes;
     });
     return {
-      assign: [...(inHead ? ["head"] : []), ...(inMenu ? ["More"] : [])],
+      assign: inHead ? ["head"] : [],
       clear,
       lines: new Set(
         drawn.map((control) => Math.round((box(control).top + box(control).bottom) / 2))
@@ -820,6 +816,11 @@ function readControlsLine(card: Locator): Promise<ControlsLine> {
       ),
     };
   });
+  const menu = await openCardMore(card);
+  const rows = await menu.getByRole("menuitem", { name: /^Assign / }).count();
+  await card.page().keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  return { ...line, assign: [...line.assign, ...(rows === 0 ? [] : ["More"])] };
 }
 
 interface TitledHead {

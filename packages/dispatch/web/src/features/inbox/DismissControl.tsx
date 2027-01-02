@@ -1,6 +1,7 @@
 import type { MyReplyRow } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { createContext, type ReactNode, useContext } from "react";
+import type { MoreRowProps } from "../../components/BarAction";
 import { heldPress } from "../../components/held-press";
 import type { InboxShow } from "../refs/routes";
 import { RowsLeftContext } from "./rows-left";
@@ -36,7 +37,6 @@ function ThreadPress({
   readonly "data-inbox-mute"?: string;
   readonly onPress: () => void;
   readonly pending: boolean;
-  readonly role?: "menuitem";
 }): ReactNode {
   const press = heldPress(pending, onPress);
   return (
@@ -65,30 +65,38 @@ export function useMutedInDone(thread: MyReplyRow | undefined): boolean {
   return thread?.muted === true && dismiss?.show === "done";
 }
 
-export function MuteControl({
-  place,
-  thread,
-}: {
-  place: "head" | "menu";
-  thread: MyReplyRow;
-}): ReactNode {
+export function useMuteRow(thread: MyReplyRow | undefined): MoreRowProps | undefined {
+  const dismiss = useContext(RowDismissContext);
+  const offered = useMuteOffered(thread);
+  if (thread === undefined || dismiss === undefined || !offered) return undefined;
+  const named = dismissThreadRow(thread);
+  const pending = dismiss.pending.get(named.id);
+  const label = pending?.action === "mute" ? "Muting…" : "Mute";
+  return {
+    held: pending !== undefined,
+    id: "mute",
+    label,
+    name: `${label}: ${thread.subject}`,
+    onPress: () => dismiss.dismiss(named, true),
+  };
+}
+
+export function MuteControl({ thread }: { thread: MyReplyRow }): ReactNode {
   const dismiss = useContext(RowDismissContext);
   const offered = useMuteOffered(thread);
   if (dismiss === undefined || !offered) return null;
   const named = dismissThreadRow(thread);
   const pending = dismiss.pending.get(named.id);
   const label = pending?.action === "mute" ? "Muting…" : "Mute";
-  const inHead = place === "head";
   return (
     <ThreadLine thread={thread}>
       {(title) => (
-        <span className={inHead ? HEAD_LINE : "inline-flex shrink-0 items-center"}>
+        <span className={HEAD_LINE}>
           <ThreadPress
             aria-label={`${label}: ${title ?? ""}`}
-            data-inbox-mute={inHead ? named.id : undefined}
+            data-inbox-mute={named.id}
             onPress={() => dismiss.dismiss(named, true)}
             pending={pending !== undefined}
-            role={inHead ? undefined : "menuitem"}
           >
             {label}
           </ThreadPress>

@@ -175,6 +175,10 @@ export async function askControls(page: Page, askId: string): Promise<Locator> {
   return headControls(page);
 }
 
+export function headMenu(page: Page): Locator {
+  return page.getByRole("menu", { name: /^More/ });
+}
+
 export async function cardMute(
   card: Locator,
   place: "head" | "More",
@@ -192,7 +196,7 @@ export async function cardMute(
 export async function openCardMore(card: Locator): Promise<Locator> {
   const head = card.locator("[data-ask-card-head]").first();
   const more = head.locator("[data-ask-more]");
-  const menu = head.locator("[data-ask-more-menu]");
+  const menu = headMenu(card.page());
   if ((await more.getAttribute("aria-expanded")) !== "true") await more.click();
   await expect(more, "the card head's More").toHaveAttribute("aria-expanded", "true");
   await expect(menu, "the card head's More menu").toBeVisible();

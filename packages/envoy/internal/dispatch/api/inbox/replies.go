@@ -872,20 +872,30 @@ func (s *Server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidState, "read_through is required")
 		return
 	}
-	if _, err := parseAgentStateCutoff(s.Clock().Now(), "read_through", input.ReadThrough); err != nil {
+	if err := checkAgentStateCutoff(s.Clock().Now(), "read_through", input.ReadThrough); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.Begin(r.Context())
+	var project string
+	var moves bool
+	tx, err := s.beginMarkInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		if err := capCutoffs(ctx, tx, input.ReadThrough); err != nil {
+			return err
+		}
+		project, moves, err = lockThreadRead(ctx, tx, actor, r.PathValue("id"), *input.ReadThrough)
+		return err
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	event, err := s.moveThreadReadIn(r.Context(), tx, actor, r.PathValue("id"), *input.ReadThrough)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	var event *model.Event
+	if moves {
+		if event, err = writeThreadReadIn(r.Context(), tx, actor, r.PathValue("id"), project, *input.ReadThrough); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 	}
 	if event != nil {
 		written, err := s.AppendEvent(r.Context(), tx, *event)
@@ -901,39 +911,31 @@ func (s *Server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID, readThrough string) (*model.Event, error) {
+func lockThreadRead(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID, readThrough string) (project string, moves bool, err error) {
 	if access.HidesID(ctx, threadID) {
-		return nil, nil
+		return "", false, nil
 	}
 	login := model.CanonicalLogin(actor.ID)
-	var project string
 	var issueKey, artifactID *string
-	err := tx.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		select project_key, issue_key, artifact_id::text from user_threads
 		where login = $1 and thread_id = $2 and `+store.ProjectThreadPartSQL("user_threads"), login, threadID).Scan(&project, &issueKey, &artifactID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+		return "", false, nil
 	}
 	if err != nil {
-		return nil, err
+		return "", false, err
 	}
 	owner := store.OwnerOf(issueKey, artifactID)
 	if owner == nil {
-		return nil, fmt.Errorf("the caller's user_threads row of thread %s names no issue and no document", threadID)
+		return "", false, fmt.Errorf("the caller's user_threads row of thread %s names no issue and no document", threadID)
 	}
-	var moves bool
 	if err := store.LockOwnerAndRead(ctx, tx, *owner,
 		`select exists (select 1 from user_threads where `+threadReadMoves+`)`,
-		[]any{login, threadID, readThrough}, &moves); err != nil {
-		return nil, err
+		[]any{login, threadID, readThrough}, &moves); err != nil || !moves {
+		return "", false, err
 	}
-	if !moves {
-		return nil, nil
-	}
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
-		return nil, err
-	}
-	return writeThreadReadIn(ctx, tx, actor, threadID, project, readThrough)
+	return project, true, lockInboxProjects(ctx, tx, []string{project})
 }
 
 func writeThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID, project, readThrough string) (*model.Event, error) {

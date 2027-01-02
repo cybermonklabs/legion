@@ -1633,7 +1633,7 @@ for (const [surface, pane] of DONE_SURFACES) {
         if (dismissed) expect(dismiss?.getAttribute("aria-label")).toMatch(/^Move to Inbox/);
         else expect(dismiss).toBeNull();
         await user.click(within(head).getByRole("button", { name: /^More/ }));
-        const menu = within(head).getByRole("menu");
+        const menu = screen.getByRole("menu", { name: /^More/ });
         expect(within(menu).getByRole("menuitem", { name: "Open page" })).toHaveAttribute(
           "href",
           "/issues/CORE-1/asks/ask-1"
