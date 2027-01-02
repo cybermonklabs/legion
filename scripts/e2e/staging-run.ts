@@ -165,7 +165,9 @@ async function command(
     }
     const http = /(?:HTTP |\()([45]\d\d)\b/.exec(stderr);
     if (http?.[1]) throw new HTTPError(Number(http[1]), label, argv[2] ?? "read", stderr);
-    throw new Error(`${label} exited ${status}: ${stderr.trim().slice(0, 600)}`);
+    throw new Error(
+      `${label} exited ${status}: ${stderr.trim().slice(0, 600)} ${stdout.trim().slice(0, 600)}`
+    );
   }
   return stdout;
 }

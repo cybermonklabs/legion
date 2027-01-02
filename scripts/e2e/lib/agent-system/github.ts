@@ -31,7 +31,13 @@ export type Github = {
 
 export async function startGithub(
   processes: Processes,
-  of: { directory: string; repository: string; listener: string; webhookSecret: string }
+  of: {
+    directory: string;
+    repository: string;
+    objectFormat: string;
+    listener: string;
+    webhookSecret: string;
+  }
 ): Promise<Github> {
   const own = join(of.directory, "github");
   mkdirSync(own, { recursive: true, mode: 0o700 });
@@ -47,6 +53,7 @@ export async function startGithub(
   const url = `http://127.0.0.1:${port}`;
   const words = {
     repository: of.repository,
+    "object-format": of.objectFormat,
     dir: own,
     "tls-port": "443",
     "tls-cert": file("tls.pem"),
