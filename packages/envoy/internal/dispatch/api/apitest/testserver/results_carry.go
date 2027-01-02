@@ -48,6 +48,11 @@ func (r *CarryRig) ConfirmCarry(t *testing.T, repo string, number int, from, to 
 	r.ranges.Confirm(t, r.Database, repo, number, from, to)
 }
 
+// OmitBaseMergesOnly makes the fixture's conflict worker answer as one built before base_merges_only.
+func (r *CarryRig) OmitBaseMergesOnly() {
+	r.ranges.OmitBaseMergesOnly()
+}
+
 func (tour *RouteTour) ConfirmCarry(t *testing.T, repo string, number int, from, to string) {
 	t.Helper()
 	if tour.CarryRanges == nil {

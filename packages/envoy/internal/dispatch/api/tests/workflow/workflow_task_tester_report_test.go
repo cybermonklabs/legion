@@ -786,17 +786,20 @@ func TestTaskTesterReportEndsWhenItsPullClosesWithoutAMerge(t *testing.T) {
 func TestBoundTesterReceiptSettlesAfterSameHeadReopen(t *testing.T) {
 	t.Parallel()
 	t.Run("same_head", func(t *testing.T) {
-		testBoundTesterAfterOpen(t, apitest.TaskWorkflowHead, true)
+		testBoundTesterAfterOpen(t, apitest.TaskWorkflowHead, true, false)
 	})
 	t.Run("different_head", func(t *testing.T) {
-		testBoundTesterAfterOpen(t, apitest.LifecycleNextHead, true)
+		testBoundTesterAfterOpen(t, apitest.LifecycleNextHead, true, false)
 	})
 	t.Run("unknown_stale_reason", func(t *testing.T) {
-		testBoundTesterAfterOpen(t, apitest.TaskWorkflowHead, false)
+		testBoundTesterAfterOpen(t, apitest.TaskWorkflowHead, false, false)
+	})
+	t.Run("close_stored_before_the_upgrade", func(t *testing.T) {
+		testBoundTesterAfterOpen(t, apitest.TaskWorkflowHead, true, true)
 	})
 }
 
-func testBoundTesterAfterOpen(t *testing.T, reopenedHead string, closes bool) {
+func testBoundTesterAfterOpen(t *testing.T, reopenedHead string, closes, plainSerial bool) {
 	t.Helper()
 	const repo, pull, head = apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead
 	repositoryID, pullID := apitest.TestPullIDs(repo, pull)
@@ -834,6 +837,12 @@ func testBoundTesterAfterOpen(t *testing.T, reopenedHead string, closes bool) {
 		writePull(head, "closed", false)
 		publishTesterHeads(t, f)
 		storedSerial = -(pendingSerial + 1)
+		if plainSerial {
+			requireTesterDecision(t, f, receipt.ID, "stale", storedSerial)
+			apitest.SeedExec(t, f.Database, "store the close as an older Dispatch writes it, with the plain check serial",
+				`update workflow_run_reports set check_serial = $2 where id = $1`, receipt.ID, pendingSerial)
+			storedSerial = pendingSerial
+		}
 	} else {
 		apitest.SeedExec(t, f.Database, "store a legacy stale receipt with no recorded close",
 			`update workflow_run_reports set task_decision = 'stale' where id = $1`, receipt.ID)
