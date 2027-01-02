@@ -145,6 +145,13 @@ func suppliedValues(t *testing.T) map[string]string {
 	}
 }
 
+// The check runs Dispatch writes itself, which no read counts as CI evidence (dispatchChecks), as
+// production's settings build them: a run of a check that Dispatch's or Legion's own processes post
+// (checknames.DispatchWritten) is left out whichever App posted it, Dispatch's own App
+// (DISPATCH_APP_ID) and the verdict App (DISPATCH_VERDICT_APP_ID) alike, and the results routes'
+// SelectionInput keeps neither legion-verdict run; a run of any other name is not left out.
+// Mutant: legion-verdict keyed on the verdict App (the legion-verdict run of Dispatch's App counts;
+// fails).
 func TestTheProductionSettingsExcludeDispatchsOwnRunsFromCIEvidence(t *testing.T) {
 	t.Parallel()
 	values := settingsFileValues(readSettingsFile(t, productionGitHubLoopsFile))
@@ -170,9 +177,9 @@ func TestTheProductionSettingsExcludeDispatchsOwnRunsFromCIEvidence(t *testing.T
 		app   int64
 		holds bool
 	}{
-		{verification, verdictApp, false},
-		{verification, dispatchApp, false},
-		{"legion-verdict", dispatchApp, false},
+		{verification, verdictApp, true},
+		{verification, dispatchApp, true},
+		{"legion-verdict", dispatchApp, true},
 		{"legion-verdict", verdictApp, true},
 		{"merge-window", dispatchApp, true},
 		{"ci-ok", 15368, false},
@@ -185,8 +192,8 @@ func TestTheProductionSettingsExcludeDispatchsOwnRunsFromCIEvidence(t *testing.T
 		{ID: 1, Name: "legion-verdict", AppID: verdictApp, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess},
 		{ID: 2, Name: "legion-verdict", AppID: dispatchApp, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess},
 	}}, checks)
-	if len(input.Runs) != 1 || input.Runs[0].ID != 2 {
-		t.Errorf("SelectionInput keeps %+v; want only run 2, the legion-verdict run of App %d", input.Runs, dispatchApp)
+	if len(input.Runs) != 0 {
+		t.Errorf("SelectionInput keeps %+v; want no legion-verdict run, whichever App posted it", input.Runs)
 	}
 }
 

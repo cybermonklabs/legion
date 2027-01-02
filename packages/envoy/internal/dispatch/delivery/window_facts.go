@@ -771,6 +771,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 				if err := json.Unmarshal(settlement, &view); err != nil {
 					return p, fmt.Errorf("read event checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
 				}
+				view.RedecideSelfPosted()
 				f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckLists(view)
 				f.CheckRuns = windowPullRequestCheckRuns(view)
 				f.NotPassedChecks = view.NotPassed

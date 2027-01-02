@@ -11,13 +11,16 @@ import (
 )
 
 // The proof asks a staging commit for no check that Dispatch posts itself, and takes every other
-// check from each App that the rules name for it, the bot's own App included.
+// check from each App that the rules name for it, the bot's own App included. A required check the
+// rules pin to no App, and whose name no process of Dispatch or Legion posts, passes by its commit
+// status alone, and fails by a failing one.
 func TestALandingAsksForTheChecksOfTheRules(t *testing.T) {
 	const otherApp int64 = 99
 	for _, row := range []struct {
 		name, check string
 		pins        []int64
 		runs        []mergewindow.CheckRun
+		statuses    []mergewindow.CommitStatus
 		failed      string
 	}{
 		{name: "dispatch_verification_is_not_asked_for", check: checknames.DispatchVerificationCheck},
@@ -29,6 +32,10 @@ func TestALandingAsksForTheChecksOfTheRules(t *testing.T) {
 			runs: []mergewindow.CheckRun{{Name: "extra", App: otherApp, Conclusion: "success"}}, failed: "extra"},
 		{name: "the_bots_app_passed_it", check: "extra", pins: []int64{mergewindow.MergeBotApp},
 			runs: []mergewindow.CheckRun{{Name: "extra", App: mergewindow.MergeBotApp, Conclusion: "success"}}},
+		{name: "an_unpinned_check_passed_by_its_status", check: "extra",
+			statuses: []mergewindow.CommitStatus{{Context: "extra", State: "success"}}},
+		{name: "an_unpinned_check_failed_by_its_status", check: "extra",
+			statuses: []mergewindow.CommitStatus{{Context: "extra", State: "failure"}}, failed: "extra"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newStagingRig(t)
@@ -51,7 +58,7 @@ func TestALandingAsksForTheChecksOfTheRules(t *testing.T) {
 			}
 			runs, statuses := passedStagingCommit()
 			g.stagingChecks = map[string][]mergewindow.CheckRun{"sha": append(runs, row.runs...)}
-			g.stagingStatuses = map[string][]mergewindow.CommitStatus{"sha": statuses}
+			g.stagingStatuses = map[string][]mergewindow.CommitStatus{"sha": append(statuses, row.statuses...)}
 			r.landSteps(t, g, 6)
 			failure := landingFailure(t, r)
 			if row.failed != "" {

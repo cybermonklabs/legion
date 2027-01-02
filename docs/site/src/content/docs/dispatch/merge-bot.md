@@ -180,6 +180,12 @@ A required `Dispatch verification` passes only with a passing run from Dispatch'
 `DISPATCH_APP_ID` names or else the one its key authenticates as, beside any App the rules pin; a
 run from another App or a commit status of that name does not pass. Where Dispatch has no GitHub
 App, a required `Dispatch verification` never passes.
+The window's own lists of a head's failed, passed and running checks, its CI settlement for direct
+issue results, count no commit status named for a check that Dispatch's or Legion's own processes
+post (`Dispatch verification`, `Legion verification`, `legion-verdict`, `Legion merge order`,
+`merge-window` or `merge-bot`): only that check's run does. The admission, the running holder and
+the bot's proof at a staging commit count no such status either, at the head or the test merge: a
+required check of one of those names passes, runs or takes the test merge's result only by its run.
 The bot omits `merge-bot` from its own App and `merge-window` from Dispatch's own App, which the
 window posts it with, and only for admission; the window's readiness omits them the same way, so a
 held pull request's own failed `merge-window` run does not make it unready. Both required checks
@@ -278,8 +284,9 @@ By that selection:
 - only a run of the App that the repository's `.dispatch/ci-checks.yaml` gives the name counts
   (else its `app_id`, else GitHub Actions), so a passing run of the same name by another App,
   which the window's own lists show as successful, proves nothing;
-- in event serving, a run Dispatch writes itself proves nothing: the window's own runs
-  (`merge-window`, `Legion merge order` and `merge-bot`) and `legion-verdict` by the verdict App;
+- in event serving, a run Dispatch writes itself proves nothing: a run of any of the six checks
+  that Dispatch's or Legion's own processes post (`Dispatch verification`, `Legion verification`,
+  `legion-verdict`, `Legion merge order`, `merge-window` and `merge-bot`), whichever App posted it;
 - a check that names a renamed job is read through the map's `checks` entry;
 - a failed or running run fails the check, a run that concluded success passes it, and a run
   that proves nothing fails it.

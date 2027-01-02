@@ -98,6 +98,7 @@ go_library(
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/roles",
+        "//packages/envoy/internal/dispatch/verification",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/weborigin",
         "//packages/envoy/natsgrant",

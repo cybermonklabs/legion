@@ -22,9 +22,11 @@ type ChecksDeps struct {
 	CIRecords                    delivery.CIRecords
 	CheckStatesCurrentHeadExpiry bool
 	// DispatchChecks is the check runs Dispatch writes itself (cievents.DispatchChecks, which the
-	// server builds from DISPATCH_VERDICT_APP_ID and the merge window's approval check), which the
-	// results routes, the settler and the merge bot gate never count as CI evidence (ciSelect). The
-	// zero value still lists the merge window's own runs by name, and no verdict or approval run.
+	// server builds from the merge window's approval check), which the selection the results routes,
+	// the settler and the merge bot gate share in event serving never counts as CI evidence
+	// (CiSelectionInput). The zero value still lists a run of each of the six names Dispatch's or
+	// Legion's own processes post (checknames.DispatchWritten), from any App, and no approval run.
+	// Legacy serving's selection from the listener's record (CiRecordedSelectionInput) reads none of it.
 	DispatchChecks cievents.DispatchChecks
 	// ForwardMergeManualResults is DISPATCH_FORWARD_MERGE_MANUAL_RESULTS. On, the merge bot gate
 	// counts no pass at an earlier head of a before_merge check that CI does not prove after a merge

@@ -9,22 +9,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
+const verdictApp int64 = 5341241
+
 // The rules of newStagingRig's snapshot (botRequired, cutOverRules) take ci-ok and pr-title from
 // GitHub Actions alone, legion-verdict from any App, and merge-bot from the bot's own App alone,
-// which posts it on no staging commit.
+// which posts it on no staging commit. legion-verdict passes by its run: a status of that name
+// counts for nothing (spec R32, R11e).
 func passedStagingCommit() ([]mergewindow.CheckRun, []mergewindow.CommitStatus) {
 	return []mergewindow.CheckRun{
-			{Name: mergebot.CIOKCheck, App: actionsApp, Conclusion: "success"},
-			{Name: "pr-title", App: actionsApp, Conclusion: "success"},
-		},
-		[]mergewindow.CommitStatus{{Context: "legion-verdict", State: "success"}}
+		{Name: mergebot.CIOKCheck, App: actionsApp, Conclusion: "success"},
+		{Name: "pr-title", App: actionsApp, Conclusion: "success"},
+		{Name: "legion-verdict", App: verdictApp, Conclusion: "success"},
+	}, nil
 }
 
 // A group that the GitHub tester passed in land mode merges when each required check of the rules
 // the bot judged with passed at the staging commit, from each App the rules take it from, and at
 // least one of them ended with success (spec R21): neutral and skipped pass. A required check
 // missing, failed or still running there, or passed only by another App, merges nothing, and so
-// does a commit where no required check ended with success.
+// does a commit where no required check ended with success. A legion-verdict status counts for
+// nothing there (spec R32, R11e): alone it passes nothing, beside a passing legion-verdict run a
+// failing or pending one fails nothing, and its success is not the success a commit needs.
 func TestMergeBotLandsAGroupTheGitHubTesterPassed(t *testing.T) {
 	const otherApp int64 = 99
 	type commit struct {
@@ -53,13 +58,22 @@ func TestMergeBotLandsAGroupTheGitHubTesterPassed(t *testing.T) {
 		{name: "a_pass_from_another_app", failed: mergebot.CIOKCheck, plant: func(c *commit) {
 			c.runs[0].App = otherApp
 		}},
-		{name: "a_status_pending", failed: "legion-verdict", plant: func(c *commit) {
-			c.statuses[0].State = "pending"
+		{name: "the_verdict_run_running", failed: "legion-verdict", plant: func(c *commit) {
+			c.runs[2].Conclusion, c.runs[2].Running = "", true
+		}},
+		{name: "a_verdict_status_alone", failed: "legion-verdict", plant: func(c *commit) {
+			c.runs = slices.DeleteFunc(c.runs, func(run mergewindow.CheckRun) bool { return run.Name == "legion-verdict" })
+			c.statuses = []mergewindow.CommitStatus{{Context: "legion-verdict", State: "success"}}
+		}},
+		{name: "a_verdict_run_beside_a_failing_status", plant: func(c *commit) {
+			c.statuses = []mergewindow.CommitStatus{{Context: "legion-verdict", State: "failure"}}
+		}},
+		{name: "a_verdict_run_beside_a_pending_status", plant: func(c *commit) {
+			c.statuses = []mergewindow.CommitStatus{{Context: "legion-verdict", State: "pending"}}
 		}},
 		{name: "no_required_check_ended_with_success", failed: "success", plant: func(c *commit) {
-			c.runs[0].Conclusion, c.runs[1].Conclusion = "skipped", "neutral"
-			c.runs = append(c.runs, mergewindow.CheckRun{Name: "legion-verdict", App: otherApp, Conclusion: "neutral"})
-			c.statuses = nil
+			c.runs[0].Conclusion, c.runs[1].Conclusion, c.runs[2].Conclusion = "skipped", "neutral", "neutral"
+			c.statuses = []mergewindow.CommitStatus{{Context: "legion-verdict", State: "success"}}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

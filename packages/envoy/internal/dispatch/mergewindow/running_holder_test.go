@@ -845,3 +845,46 @@ func TestTheWindowsOwnRunIsNoRunningRequiredCheck(t *testing.T) {
 		})
 	}
 }
+
+// A commit status of a check that Dispatch's or Legion's own processes post holds no running slot:
+// with legion-verdict required and unpinned, a pending status of it beside its passing run runs
+// nothing; a pending status of it alone, while another run of the rollup (build) runs, is no
+// context of it, so it runs on build's evidence as a check with no run yet does, and the admission
+// passes the run it models. Control: a pending status of an ordinary unpinned check runs it.
+// Fails where RunningHolder reads a status of legion-verdict as the check running, or models the
+// future legion-verdict as a status the admission does not count.
+func TestAStatusOfASelfPostedCheckHoldsNoRunningSlot(t *testing.T) {
+	t.Parallel()
+	verdict := checknames.LegionVerdictCheck
+	pending := func(name string) mergewindow.GitHubCheckEvidence {
+		return mergewindow.GitHubCheckEvidence{Name: name, State: "PENDING"}
+	}
+	build := mergewindow.GitHubCheckEvidence{Name: "build", Run: 9, App: 15368, State: "IN_PROGRESS"}
+	for _, row := range []struct {
+		name     string
+		check    string
+		contexts []mergewindow.GitHubCheckEvidence
+		want     []mergewindow.RunningCheck
+	}{
+		{name: "a_pending_verdict_status_beside_its_passing_run", check: verdict, contexts: []mergewindow.GitHubCheckEvidence{
+			{Name: verdict, Run: 5, App: 5341241, State: "COMPLETED", Conclusion: "SUCCESS"}, pending(verdict)}},
+		{name: "a_pending_verdict_status_while_another_run_runs", check: verdict, contexts: []mergewindow.GitHubCheckEvidence{pending(verdict), build},
+			want: []mergewindow.RunningCheck{{Name: verdict, Evidence: "build"}}},
+		{name: "a_pending_ordinary_status", check: "lint", contexts: []mergewindow.GitHubCheckEvidence{pending("lint")},
+			want: []mergewindow.RunningCheck{{Name: "lint"}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			p := pull(1, issueAt("ACME", 10), func(p *mergewindow.PullRequest) {
+				o := p.GitHubReadiness
+				o.Rules.Required = append(o.Rules.Required, row.check)
+				o.Rules.Checks.Version = mergewindowtest.RulesVersion(*o.Rules)
+				o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, row.contexts...)
+			})
+			checks, ok := mergewindow.RunningHolder(p, "base", mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission)
+			if !ok || !slices.Equal(checks, row.want) {
+				t.Fatalf("RunningHolder is %+v, ok %t; want %+v, ok true", checks, ok, row.want)
+			}
+		})
+	}
+}

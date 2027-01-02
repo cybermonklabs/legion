@@ -353,23 +353,18 @@ func TestTheSettlerSetsNoListingRequest(t *testing.T) {
 
 // TestTheMergeBotGateReadsTheOneSelection: the merge bot's read at a head (GateReader.ResultsAt)
 // reads Dispatch's CI record through the reader the results routes read it through (Deps.CIEvidence,
-// here a reader that counts each read of a head) and decides each check by the same selection. The
-// server lists the verdict App's run, legion-verdict of App 5341241, as a run Dispatch writes
-// (testServerOptions.dispatchChecks), and the CI checks map gives that name that App. At #70's head
-// the record holds go-checks' success, whole; lint's success in suite 82, which has not completed;
-// and the verdict App's legion-verdict success, whole. The issue's assignee accepted #70 at that
-// head, so only the checks keep the pull request out. The gate's read and each route's read go through the
-// counting reader, and the gate answers the results read with c2 and c3 failing: c1 (go-checks)
-// passes from run 81, as in the routes; c2 (lint), which the gap touches, reads record_undecided,
-// with a pass that stands unknown for that reason and the routes' detail, where the routes read it
-// read_failed; c3 (legion-verdict) reads absent with the routes' detail, which says a run
-// Dispatch writes proves no check; and the merge bot leaves the pull request out for its issue's
-// results. Controls on the same record: a gate whose Dispatch checks list no run passes c3 from run
-// 83; once suite 82 completes, c2 passes, the listing gate fails c3 alone, and the other reads the
-// issue's results passed and the bot finds the pull request ready. GitHub is asked for no CI.
-// Mutants: the gate reading the record past Deps.CIEvidence (the counting reader sees no read of the
-// gate's; fails) or another record (c1 does not pass; fails); the gate taking a run Dispatch writes
-// as evidence (c3 passes on the listing gate; fails).
+// here a reader that counts each read of a head) and decides each check by the same selection. At
+// #70's head the record holds go-checks' success, whole, and lint's success in suite 82, which has
+// not completed. The issue's assignee accepted #70 at that head, so only the checks keep the pull
+// request out. The gate's read and each route's read go through the counting reader, and the gate
+// answers the results read with c2 failing: c1 (go-checks) passes from run 81, as in the routes; c2
+// (lint), which the gap touches, reads record_undecided, with a pass that stands unknown for that
+// reason and the routes' detail, where the routes read it read_failed; and the merge bot leaves the
+// pull request out with its checks not read, since its one failing check is record_undecided.
+// Control on the same record: once suite 82 completes, c2 passes, the gate reads the issue's
+// results passed and the bot finds the pull request ready. GitHub is asked for no CI. Mutants: the
+// gate reading the record past Deps.CIEvidence (the counting reader sees no read of the gate's;
+// fails) or another record (c1 does not pass; fails).
 func TestTheMergeBotGateReadsTheOneSelection(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
@@ -377,21 +372,16 @@ func TestTheMergeBotGateReadsTheOneSelection(t *testing.T) {
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	options.Store, options.CiRecord = storetest.Open(t), apitest.NewCIRecordRig(t)
 	evidence := &countedEvidence{inner: cievents.StoreReader{Queryer: options.Store.Pool}, reads: map[string]int{}}
-	options.CiEvidence, options.DispatchChecks = evidence, cievents.DispatchChecks{VerdictAppID: "5341241"}
+	options.CiEvidence = evidence
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	testserver.ProbeGitHubOf(t, served, repo)
 	issue := testserver.IssueInRepository(t, handler, "GATE", repo, "The gate's one selection").Key
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md",
 		apitest.CiCheckBlock("c1", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="go-checks"`)+"\n"+
-			apitest.CiCheckBlock("c2", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="lint"`)+"\n"+
-			apitest.CiCheckBlock("c3", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="`+ciVerdictRun.Name+`"`))
-	apitest.StoreCIChecksMap(t, database, repo, apitest.CiMapCommit, nil, map[string]int64{ciVerdictRun.Name: ciVerdictRun.AppID}, nil)
+			apitest.CiCheckBlock("c2", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="lint"`))
 	apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue)
 	apitest.DeliverCIRuns(t, options.CiRecord, repo, apitest.HeadCommit, []map[string]any{apitest.CompletedRun(81, "go-checks", "success")})
 	deliverCIRunsAlone(t, options.CiRecord, repo, apitest.HeadCommit, []map[string]any{apitest.CompletedRun(82, "lint", "success")})
-	verdict := apitest.CompletedRun(83, ciVerdictRun.Name, "success")
-	verdict["app"] = map[string]any{"id": ciVerdictRun.AppID, "slug": "legion-verdict"}
-	apitest.DeliverCIRuns(t, options.CiRecord, repo, apitest.HeadCommit, []map[string]any{verdict})
 	requireCIRecordGaps(t, database, repo, apitest.HeadCommit, cievents.Gap{SuiteID: 82, Reason: cievents.GapSuiteRunning})
 
 	r := gateRig{handler: handler, served: served, gate: delivery.NewGateReader((*api.ServerDepsForTest(served)), nil),
@@ -411,12 +401,12 @@ func TestTheMergeBotGateReadsTheOneSelection(t *testing.T) {
 	}
 
 	before := readsOf()
-	failing(t, r, "the gate that lists the verdict App's run", "c2", "c3")
+	failing(t, r, "the gate", "c2")
 	if readsOf() == before {
 		t.Fatal("the gate's read at #70's head read no record through Deps.CIEvidence")
 	}
 	gated := map[string]displaymodel.CheckBlock{}
-	for _, id := range []string{"c1", "c2", "c3"} {
+	for _, id := range []string{"c1", "c2"} {
 		gated[id] = r.gateCheckAt(t, apitest.HeadCommit, id)
 	}
 	if ci := gated["c1"].CI; ci == nil || ci.State != model.CIStatePass || ci.Case != "success" ||
@@ -428,10 +418,6 @@ func TestTheMergeBotGateReadsTheOneSelection(t *testing.T) {
 		c2.PassStands.Answer != model.PassStandsUnknown || c2.PassStands.Reason != checkkit.PassStandsReasonRecordUndecidedForTest {
 		t.Fatalf("the gate reads c2 %+v with pass_stands %+v, want unread for %s naming suite 82, and a pass that stands unknown for it",
 			c2.CI, c2.PassStands, checkkit.CiCaseRecordUndecidedForTest)
-	}
-	if ci := gated["c3"].CI; ci == nil || ci.State != model.CIStateNoResult || ci.Case != checkkit.CiCaseAbsentForTest ||
-		!strings.HasSuffix(ci.Detail, "a run Dispatch writes proves no check.") {
-		t.Fatalf("the gate reads c3 %+v, want absent, its detail saying a run Dispatch writes proves no check", ci)
 	}
 	for _, route := range testserver.CiReadsRoutes {
 		before := readsOf()
@@ -446,31 +432,16 @@ func TestTheMergeBotGateReadsTheOneSelection(t *testing.T) {
 		if c2 := checks["c2"].CI; c2 == nil || c2.State != model.CIStateUnread || c2.Case != checkkit.CiCaseReadFailedForTest || c2.Detail != gated["c2"].CI.Detail {
 			t.Fatalf("%s: c2 reads %+v, want unread for %s with the gate's detail %q", route.Name, c2, checkkit.CiCaseReadFailedForTest, gated["c2"].CI.Detail)
 		}
-		if c3 := checks["c3"].CI; c3 == nil || c3.State != model.CIStateNoResult || c3.Case != checkkit.CiCaseAbsentForTest || c3.Detail != gated["c3"].CI.Detail {
-			t.Fatalf("%s: c3 reads %+v, want absent with the gate's detail %q", route.Name, c3, gated["c3"].CI.Detail)
-		}
 	}
 	recordAssigneeGateAcceptanceOf(t, r, 70, apitest.HeadCommit)
-	if _, readiness := r.readinessAt(t, apitest.HeadCommit, 70); readiness.Ready || readiness.Reason != mergebot.LeftOutIssueResultsNotPassed {
-		t.Fatalf("the bot reads %+v, want the pull request left out for its issue's results", readiness)
-	}
-
-	deps := (*api.ServerDepsForTest(served))
-	deps.DispatchChecks = cievents.DispatchChecks{}
-	listless := r
-	listless.gate = delivery.NewGateReader(deps, nil)
-	failing(t, listless, "the gate that lists no run", "c2")
-	if c3 := listless.gateCheckAt(t, apitest.HeadCommit, "c3"); c3.CI == nil || c3.CI.State != model.CIStatePass ||
-		len(c3.Results) != 1 || c3.Results[0].ID != "ci-run:83" {
-		t.Fatalf("the gate that lists no run reads c3 %+v with results %+v, want run 83's pass", c3.CI, c3.Results)
+	if _, readiness := r.readinessAt(t, apitest.HeadCommit, 70); readiness != (mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactChecks}) {
+		t.Fatalf("the bot reads %+v, want the pull request left out with its checks not read", readiness)
 	}
 
 	apitest.DeliverCIRuns(t, options.CiRecord, repo, apitest.HeadCommit, []map[string]any{apitest.CompletedRun(82, "lint", "success")})
 	requireCIRecordGaps(t, database, repo, apitest.HeadCommit)
-	failing(t, r, "the gate that lists the verdict App's run, once suite 82 completed", "c3")
-	if results, readiness := listless.readinessAt(t, apitest.HeadCommit, 70); !readiness.Ready || !results.Read || len(results.Failing) != 0 {
-		t.Fatalf("once suite 82 completed the gate that lists no run answers %+v and the bot reads %+v; want the pull request ready",
-			results, readiness)
+	if results, readiness := r.readinessAt(t, apitest.HeadCommit, 70); !readiness.Ready || !results.Read || len(results.Failing) != 0 {
+		t.Fatalf("once suite 82 completed the gate answers %+v and the bot reads %+v; want the pull request ready", results, readiness)
 	}
 	r.github.requireNoCIRead(t, "the gate's and the routes' reads at #70's head")
 }

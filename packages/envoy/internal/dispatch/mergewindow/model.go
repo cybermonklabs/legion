@@ -38,7 +38,14 @@ func IsMergeOutputRun(name string, app int64, pins []int64) bool {
 }
 
 func IsMergeOutputCheck(name string) bool {
-	return name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck || name == checknames.MergeBotCheck
+	return IsWindowCheck(name) || name == checknames.MergeBotCheck
+}
+
+// IsWindowCheck reports whether name is the merge window's own check run by either of its names,
+// merge-window or Legion merge order (spec R40). It is the one test of the two names: the merge
+// output checks and the queue cap each ask it.
+func IsWindowCheck(name string) bool {
+	return name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck
 }
 
 // GitHubCaller is the caller kind of every call the merge window makes to GitHub
@@ -109,7 +116,9 @@ type StackPlace struct {
 // FactsHead the head its recorded facts were read at. StoredHeadRef is the actual head branch;
 // HeadRef names only the selected stack layer. GitHubReadiness supplies admission evidence.
 // FailedChecks, PassedChecks, RunningChecks and SuccessfulChecks describe the independent
-// CI settlement at ChecksHead for direct issue results. StatusContexts and CheckRuns preserve
+// CI settlement at ChecksHead for direct issue results. A commit status named for a check that
+// Dispatch's or Legion's own processes post (checknames.DispatchWritten) is in none of them: only
+// that check's run counts (spec R32, R11e). StatusContexts and CheckRuns preserve
 // the sources of that settlement. StackKnown says the stack was read at Head and
 // BaseRef. A nil Stack then means no stack. Unread holds the facts' unread entries, and
 // UnreadCauses, by the name of an entry, the answer of the read that left it unread, where that

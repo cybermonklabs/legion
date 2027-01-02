@@ -253,6 +253,7 @@ go_library(
         "rewrite_define.go",
         "role_route_reply.go",
         "roster_sight.go",
+        "route_api_v1_issues_{key}_results+get.go",
         "route_api_v2_issues_{key}_close+post.go",
         "route_api_v2_issues_{key}_node-operations+post.go",
         "route_api_v2_issues_{key}_status-writes+post.go",
@@ -381,6 +382,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/agentloop",
+        "//packages/envoy/checknames",
         "//packages/envoy/ciphercontrol",
         "//packages/envoy/cipheroauth",
         "//packages/envoy/ciphertoken",

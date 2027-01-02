@@ -208,7 +208,7 @@ func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a 
 				return nil, err
 			}
 			required, hasRequiredResult := w.unfinishedReviewChecks(pull, head, held)
-			if !held.Known && saved != report.TaskWaiting && len(required) == 0 && !hasRequiredResult {
+			if !reviewCIKnown(held) && saved != report.TaskWaiting && len(required) == 0 && !hasRequiredResult {
 				continue
 			}
 			read.Reason, read.Checks = reviewCheckReason(held)
@@ -219,7 +219,7 @@ func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a 
 				read.Checks = append(read.Checks, required...)
 				slices.Sort(read.Checks)
 				read.Checks = slices.Compact(read.Checks)
-			} else if hasRequiredResult && (!held.Known || pull.State == "merged") {
+			} else if hasRequiredResult && (!reviewCIKnown(held) || pull.State == "merged") {
 				read.Reason, read.Checks = "checks_complete", nil
 			}
 		default:
@@ -260,8 +260,13 @@ func (w *TaskWorkflow) unfinishedReviewChecks(pull *TaskPull, head string, held 
 	return policy.unfinishedRequiredChecks(observed), hasRequiredResult
 }
 
+func reviewCIKnown(held ReviewCIEvidence) bool {
+	return held.Known && (slices.ContainsFunc(held.Runs, func(run cievidence.CheckRun) bool { return !checknames.DispatchWritten(run.Name) }) ||
+		slices.ContainsFunc(held.Statuses, func(status cievidence.Status) bool { return !checknames.DispatchWritten(status.Context) }))
+}
+
 func reviewCheckReason(held ReviewCIEvidence) (string, []string) {
-	if !held.Known {
+	if !reviewCIKnown(held) {
 		return "checks_unread", nil
 	}
 	type checkSource struct {
