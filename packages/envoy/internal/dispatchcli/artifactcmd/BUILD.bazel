@@ -4,6 +4,10 @@ go_library(
     name = "artifactcmd",
     srcs = [
         "add.go",
+        "artifact_check.go",
+        "artifact_check_read.go",
+        "artifact_check_run.go",
+        "artifact_check_text.go",
         "common.go",
         "delete.go",
         "restore.go",
@@ -13,22 +17,30 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clikit",
+        "//packages/envoy/dispatchclient",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/internal/dispatchcli",
         "//packages/envoy/internal/dispatchcli/docref",
         "//packages/envoy/internal/dispatchcli/recipients",
         "//packages/envoy/internal/dispatchcli/subscribe",
+        "//packages/envoy/internal/dispatchcli/wholelist",
         "@com_github_spf13_cobra//:cobra",
     ],
 )
 
 go_test(
     name = "artifactcmd_test",
-    srcs = ["manage_test.go"],
+    srcs = [
+        "artifact_check_test.go",
+        "manage_test.go",
+    ],
     embed = [":artifactcmd"],
     deps = [
         "//packages/envoy/clikit",
+        "//packages/envoy/dispatchclient",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/tools",
         "//packages/envoy/internal/dispatchcli",
         "//packages/envoy/internal/dispatchcli/cmdtest",
