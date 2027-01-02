@@ -465,10 +465,9 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 	t.Run("uses only the selected CI source", testGateServingSwitch)
 	t.Run("assignee acceptance", testAssigneeAcceptanceAtAHead)
 	t.Run("owner acceptance by another project's daemon", testOtherProjectsDaemonAcceptanceAtAHead)
-	t.Run("same_head_manual_result_waivers", testGateManualWaiversOnOneHead)
 }
 
-func testGateManualWaiversOnOneHead(t *testing.T) {
+func TestManualResultWaiversAtTheSameHead(t *testing.T) {
 	t.Parallel()
 	const branch = "legion/work"
 	const pull = 70
