@@ -34,14 +34,17 @@ type verificationAnswer struct {
 }
 
 type verificationCounted struct {
-	Kind    string `json:"kind"`
-	ID      string `json:"id"`
-	Commit  string `json:"commit"`
-	Source  string `json:"source"`
-	Detail  string `json:"detail"`
-	Carried *struct {
-		From string `json:"from"`
-	} `json:"carried"`
+	Kind    string               `json:"kind"`
+	ID      string               `json:"id"`
+	Commit  string               `json:"commit"`
+	Source  string               `json:"source"`
+	Detail  string               `json:"detail"`
+	Carried *verificationCarried `json:"carried"`
+}
+
+type verificationCarried struct {
+	From   string `json:"from"`
+	Answer string `json:"answer"`
 }
 
 type verificationMissing struct {
