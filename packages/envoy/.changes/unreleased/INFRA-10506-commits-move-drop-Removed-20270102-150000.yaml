@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The table `pull_request_former_heads` goes. Which commits of a pull request a push replaced, and when, stands in `pull_request_item_heads`. The migration compares the two tables first and stops if they differ.
+time: 2027-01-02T15:00:00Z
+custom:
+  Issue: INFRA-10506

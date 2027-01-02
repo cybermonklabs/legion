@@ -73,8 +73,4 @@ func (r pullCommitsRoll) require(t *testing.T, when string, want ...string) {
 	if wanted := strings.Join(want, "\n"); replaced != wanted {
 		t.Errorf("once %s, the items say\n%s\nwant\n%s", when, replaced, wanted)
 	}
-	var apart int
-	if err := r.database.Pool.QueryRow(t.Context(), `select count(*) from pull_request_former_heads_apart()`).Scan(&apart); err != nil || apart != 0 {
-		t.Errorf("once %s, the two places disagree about %d commits (%v), want none", when, apart, err)
-	}
 }

@@ -183,7 +183,6 @@ var eventTables = []struct{ name, key string }{
 	{"merge_window_events", "number"},
 	{"merge_window_merge_groups", "head_sha"},
 	{"merge_window_repairs", "number"},
-	{"pull_request_former_heads", "number"},
 	{"pull_request_heads", "number"},
 	{"pull_request_window_checks", "number"},
 	{"pull_request_window_facts", "number"},

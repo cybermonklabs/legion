@@ -52,7 +52,7 @@ func plantRepositoryRows(t *testing.T, database *Store) {
 	t.Helper()
 	for _, planted := range []struct{ table, rows string }{
 		{"pull_request_heads", `(repo, number, head_sha, state) select 'acme/planted', n, md5(n::text), 'open'`},
-		{"pull_request_former_heads", `(repo, number, head_sha) select 'acme/planted', n, md5('former ' || n)`},
+		{"pull_request_item_heads", `(repo, number, head_sha) select 'acme/planted', n, md5('former ' || n)`},
 		{"delivery_pull_requests", `(repo, number, title, url, author) select 'acme/planted', n, '', '', ''`},
 		{"delivery_runs", `(repo, run_id, kind, head_sha, head_commit_at, started_at, url)
 			select 'acme/planted', n, 'deploy', md5(n::text), now(), now(), ''`},
@@ -107,7 +107,7 @@ func TestAStampReadThatNoIndexServesIsFound(t *testing.T) {
 		{"delivery_changes", "delivery_runs", "lower(p.repo) = lower(t.repo) and p.run_id::text = t.ref"},
 		{"delivery_changes", "delivery_pull_requests", "lower(p.repo) = lower(t.repo) and p.number::text = t.ref"},
 		{"ci_check_runs", "pull_request_heads", `lower(p.repo) = lower(t.repo) and (p.head_sha = t.head_sha
-			or exists (select 1 from public.pull_request_former_heads former where former.number = p.number and former.head_sha = t.head_sha))`},
+			or exists (select 1 from public.pull_request_item_heads former where former.number = p.number and former.head_sha = t.head_sha))`},
 	} {
 		classes := RowSecurityList{
 			read.child:  {Class: RowSecurityLink, Parents: from{rowOf(read.source, read.on)}},

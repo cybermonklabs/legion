@@ -22,8 +22,6 @@ func TestAReplacedCommitMarksNoClaims(t *testing.T) {
 		{"a later event", `select pull_request_commit_left('acme/widgets', $1, 'former', now(), now())`},
 		{"another replaced commit", `select pull_request_commit_left('acme/widgets', $1, 'second', now(), now())`},
 		{"a commit that is no replaced one any more", `update pull_request_item_heads set left_at = null, left_event_at = null where number = $1`},
-		{"a later event from the older build", `update pull_request_former_heads set event_at = now() where number = $1`},
-		{"another replaced commit from the older build", `insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', $1, 'second')`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tx, err := pool.Begin(ctx)

@@ -257,9 +257,7 @@ func TestAKeptEventReplayedAfterANewerOneChangesNothing(t *testing.T) {
 		}
 	}
 	facts := func() map[string][]string {
-		held := databaseFacts(t, rig.pool, number)
-		delete(held, "pull_request_former_heads")
-		return held
+		return databaseFacts(t, rig.pool, number)
 	}
 	due("1 day")
 	rig.reconcile.runOnce(t.Context())

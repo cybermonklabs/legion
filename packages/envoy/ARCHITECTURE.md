@@ -3034,8 +3034,7 @@ The six share one module, which pins their dependency versions, and one image; t
   `pull_request_item_heads` also says which commits a push of the present open lifetime replaced, and when (`left_at`, `left_event_at`).
   A close or a new opening empties both, and a merge keeps them.
   A commit can have several rows there, one for each branch and repository name that it was seen with, and each says the same times.
-  Only an older build reads and writes `pull_request_former_heads`, and triggers keep the two equal until that table goes.
-  Three triggers on that table still mark what a replaced commit owes (`check_scope_owe_former_head`, `check_scope_owe_former_head_update`, `check_states_owe_former_head`), so they move to `pull_request_item_heads` before it goes.
+  A write that changes which commits of an open pull request are replaced, or the event that replaced one, marks the checks that it can change (`pull_request_item_heads_owe`).
   The item also keeps the last stored reading of the commits: the keys that their messages name, with the commit, the base and the rule that they were read for (`commit_reading_head`, `commit_reading_base`, `commit_reading_version`).
   A refresh stores a reading, and an event stores none, because its list names no base.
   The two lists of a reading stand in the item only where `own_inputs` holds others, and `pull_request_item_reading_list` gives them from either place.

@@ -1042,7 +1042,6 @@ export const restoreNotices: readonly RestoreNotice[] = [
       "issue_role_session_holders",
       "merge_bot_pull_request_claims",
       "merge_window_repositories",
-      "pull_request_former_heads",
       "pull_request_heads",
       "pull_request_window_facts",
     ],

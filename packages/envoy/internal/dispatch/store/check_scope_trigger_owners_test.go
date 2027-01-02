@@ -74,8 +74,8 @@ func TestAWriteOwesTheChecksOfAnIssueItsWriterDoesNotSee(t *testing.T) {
 			want:      "HIDDEN-1",
 		},
 		{
-			function:  "check_scope_owe_former_head",
-			statement: `insert into pull_request_former_heads (repo, number, head_sha) values ('example/one', 7, repeat('c', 40))`,
+			function:  "pull_request_item_heads_owe",
+			statement: `insert into pull_request_item_heads (repo, number, head_sha, left_at) values ('example/one', 7, repeat('c', 40), now())`,
 			want:      "HIDDEN-1",
 		},
 		{

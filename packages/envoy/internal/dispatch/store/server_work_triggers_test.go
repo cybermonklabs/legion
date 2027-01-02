@@ -60,17 +60,6 @@ func TestARequestsWriteKeepsTheServerWorkItsTriggersDo(t *testing.T) {
 			before: "", after: "KEYCASE-1,KEYCASE-2",
 		},
 		{
-			name: "a head that a pull request left marks its issue", function: "check_states_owe_former_head()", projects: "SEEDA",
-			seed: []string{
-				`insert into pull_request_heads (repo, number, head_sha, state, issue_key)
-					values ('example/one', 71, repeat('b', 40), 'open', 'KEYCASE-1')`,
-				`delete from check_states_owed`,
-			},
-			write:  `insert into pull_request_former_heads (repo, number, head_sha) values ('example/one', 71, repeat('a', 40))`,
-			read:   `select coalesce(string_agg(distinct issue_key, ',' order by issue_key), '') from check_states_owed`,
-			before: "", after: "KEYCASE-1",
-		},
-		{
 			name: "an edited comment raises its list's mark at the commit", function: "comments_watermark()", projects: "SEEDA",
 			seed:   []string{`insert into comments (issue_key, author, body) values ('KEYCASE-1', '{"kind":"user","id":"carol"}', 'First words')`},
 			write:  `update comments set body = 'Edited words'`,
