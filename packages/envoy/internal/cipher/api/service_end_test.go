@@ -350,6 +350,9 @@ func TestADaemonsMintWaitsForAnEndBeforeItHoldsItsProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = ending.Rollback(context.WithoutCancel(ctx)) }()
+	if err := serviceends.LockEnd(ctx, ending, serviceends.KindPod, daemonsPod); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := serviceends.StoreEnd(ctx, ending, serviceends.End{Kind: serviceends.KindPod, Record: daemonsPod, Reason: "its token leaked", By: "operator@example.com"}); err != nil {
 		t.Fatal(err)
 	}

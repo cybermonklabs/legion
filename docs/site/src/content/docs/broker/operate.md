@@ -544,7 +544,9 @@ only within two hours of its end.
 **A 503 `DATABASE_UNAVAILABLE` means: send the call again**, until it answers 200. Its text says what is
 not confirmed: the routes, the hub, or neither of the two. Where the routes are not confirmed, they can
 refuse the ended one and its sessions already, while some of its machine logins and sessions are not
-cleaned up yet: one call goes on with that for 2 seconds, and the same call again goes on from there. While one of the two
+cleaned up yet: one call goes on with that for 2 seconds, and the same call again goes on from there. If the
+call for an account never gets to 200, a pod that the account started may be keeping its machine login busy.
+Nobody ended gets anything from that. End that pod by its uid, and send the call for the account again. While one of the two
 databases cannot be read, no end is stored, and the text names neither the routes nor the hub. Before you
 end the last good pod of the broker, start another one: an ended one cuts nothing.
 
@@ -5668,7 +5670,9 @@ reads the service's own heartbeat, which a decision that never ends stops.
 fan-out below listens on a connection of its own, and so does each process's copy of the set of
 group members (`PUT /v1/groups`), which follows every write on the channel `broker_group_members`.
 Each is held for as long as the process runs and outside whatever `pool_max_conns` sizes, since a
-`LISTEN` ends when a pooled connection is recycled. Count two extra connections per pod against
+`LISTEN` ends when a pooled connection is recycled. A third one opens when an operator ends a pod or an
+account, so that requests of the ended one cannot keep the end out by holding the whole pool.
+Count three extra connections per pod against
 the database's connection limit. A broker with
 `BROKER_NATS_URLS` keeps more open: a pool for the sessions' mail paths and lists of projects
 (`BROKER_NATS_PATH_POOL_SIZE`, default 8), with `BROKER_NATS_HOLD_READ=true` one for the read
@@ -5676,9 +5680,9 @@ of the writer hold (`BROKER_NATS_HOLD_POOL_SIZE`, default 2), and with `BROKER_N
 3 for the ended pods and accounts and for the looks that cut connections. So count ten extra
 connections per pod for it, two more with the hold and three more with the cut, and more where you raise
 the settings. With `BROKER_NATS_LOGIN_DATABASE_URL` these pools stand in that database, and
-the count here is two again. Give the broker a session-mode path to Postgres:
+the count here is three again. Give the broker a session-mode path to Postgres:
 a transaction pooler (pgbouncer in transaction mode, RDS Proxy) hands each transaction whichever
-backend is free and carries no long-lived `LISTEN`. A pod that cannot hold the two connections still
+backend is free and carries no long-lived `LISTEN`. A pod that cannot hold the two `LISTEN` connections still
 boots and still serves; each listener redials for as long as the pod runs. Every connection the broker
 opens sends `default_transaction_isolation = 'read committed'` and `jit = 'off'` in its startup message,
 so a pooler on that path must pass both: PgBouncer refuses a startup parameter it does not track unless

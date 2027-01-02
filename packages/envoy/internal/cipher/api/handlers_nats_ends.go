@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -16,7 +18,8 @@ import (
 )
 
 // Each half of an end has a limit of its own, so that a database that stands still takes no time from the other
-// half. The broker's half waits for each write of a right that began before it, so its limit is the longer one.
+// half. The broker's half stores the end at once and then waits for what was let in before it, so its limit is the
+// longer one.
 const (
 	endBrokerLimit = 4 * time.Second
 	endLoginLimit  = 3 * time.Second
@@ -64,21 +67,33 @@ type natsEnd struct {
 	PanesThatGoOn []string `json:"panes_that_go_on,omitzero"`
 }
 
+const natsEndsRoute = "/v1/nats/ends"
+
 var kubernetesUID = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
 // operatorActMessage and the fields beside it are what an operator's guide searches the log for.
 const operatorActMessage = "login: an operator's act was stored"
 
-func (s *server) hasEnded(ctx context.Context, who identity.Caller) (bool, error) {
-	ended, err := s.serviceEnded(ctx, callerOrigin(who))
-	if err != nil || ended || !s.deps.NATSEnds.On {
-		return ended, err
+// hubEnds is NATSEnds.Store with pool in place of the broker's own, where the login's tables stand in the broker's
+// database.
+func (s *server) hubEnds(pool *pgxpool.Pool) ends.Store {
+	hub := s.deps.NATSEnds.Store
+	if hub.Pool == s.deps.Enroll.Store.Pool {
+		hub.Pool = pool
 	}
-	return s.deps.NATSEnds.Store.IsEnded(ctx, who.Pod, who.Account.Address, who.IssuedAt)
+	return hub
 }
 
-func (s *server) admitOperator(w http.ResponseWriter, r *http.Request, who identity.Caller) (caller, bool) {
-	ended, err := s.hasEnded(r.Context(), who)
+func (s *server) hasEnded(ctx context.Context, pool *pgxpool.Pool, who identity.Caller) (bool, error) {
+	ended, err := serviceends.Store{Pool: pool}.Ended(ctx, callerOrigin(who))
+	if err != nil || ended[0] || !s.deps.NATSEnds.On {
+		return err == nil && ended[0], err
+	}
+	return s.hubEnds(pool).IsEnded(ctx, who.Pod, who.Account.Address, who.IssuedAt)
+}
+
+func (s *server) admitOperator(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, who identity.Caller) (caller, bool) {
+	ended, err := s.hasEnded(r.Context(), pool, who)
 	switch {
 	case err != nil:
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", readCallerEnd, err)
@@ -102,12 +117,17 @@ func (s *server) endAtTheLogin(ctx context.Context, end serviceends.End) (ends.E
 	if !s.deps.NATSEnds.On {
 		return ends.Ended{}, errCutOff
 	}
+	aside, err := s.deps.Enroll.Store.Aside()
+	if err != nil {
+		return ends.Ended{}, err
+	}
+	hub := s.hubEnds(aside)
 	ctx, cancel := s.clock.WithTimeout(ctx, endLoginLimit)
 	defer cancel()
 	if end.Kind == serviceends.KindPod {
-		return s.deps.NATSEnds.Store.EndPod(ctx, end.Record, end.Reason, end.By)
+		return hub.EndPod(ctx, end.Record, end.Reason, end.By)
 	}
-	return s.deps.NATSEnds.Store.EndAccount(ctx, end.Record, end.Reason, end.By)
+	return hub.EndAccount(ctx, end.Record, end.Reason, end.By)
 }
 
 func writeEndUnconfirmed(w http.ResponseWriter, end serviceends.End, atBroker, atLogin error) {

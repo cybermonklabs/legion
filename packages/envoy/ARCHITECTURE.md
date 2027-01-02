@@ -5577,18 +5577,25 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `internal/cipher/ends` has the login's half, in the login's database: the sign-in at the hub asks it, and its row has the connections cut.
   One store alone would tie the two together: in the login's database, each HTTP request would fail while that one is away, and in the broker's, each sign-in of a service at the hub would.
   `POST /v1/nats/ends` tries both writes, the broker's first, each with a time limit of its own.
+  It checks its caller and stores the end over a connection beside the broker's pool (`Store.Aside`), since requests of the ended one can hold each connection of the pool.
+  No other route uses that connection, so nothing stands in front of an end.
   No transaction spans both and no queue brings a missing half: the call answers 503 and says what is not confirmed, and the operator sends it again.
   Where the broker cuts no connection, nobody reads the login's half, so the call stores the broker's alone and answers 409.
 
 - The broker's half takes with it what the ended pod or account was given: its machine logins with their tokens, and each enrollment of the pod or each session that the account's logins enrolled.
-  The end commits first, alone, so neither a row that somebody holds nor a long list of logins and sessions takes it back.
+  The end is stored first, and waits for no lock that a request can hold: the ended one can keep its own row busy, and a renewal that waits for that row has the lock of the end already.
+  From then on no new request of the ended one takes a lock that the end needs, so all that follows waits at most for requests that were let in before, and they get nothing.
+  An account's end is stored twice in a row: a session that is let in beside the first time can look younger than that, and is older than the second.
   Each request of an enrollment asks for the end too (`enroll.EndTakes`): where its key is checked, and again after the lock under which it gets a grant or a secret, so one that was under way gets nothing either.
   A session of an account is asked about by when it was enrolled, since the time of its login moves on with each new token.
   The clean-up begins with what waits for nobody (`cutOff`): it lets the lease of each enrollment run out (`LeaseCut`), except where somebody holds its row, and deletes the airlock passwords of its grants, since a call through the airlock goes by its password.
   So the ended one gets nothing more, and its open calls close, even where the clean-up then waits for a row, runs out of time and is never sent again; the sweep of lapsed leases ends those enrollments.
-  One whose row stays held all that time keeps its lease until the call is sent again or the lease runs out, since no renewal is let through after the end.
-  The enrollments follow in transactions of 25, from one list that is read right after the end has committed.
-  One that runs out of time ends none of its own, so each is small enough to finish on a slow database, and the next call gets further.
+  One whose row stays held all that time keeps its lease until the call is sent again or the lease runs out, since no renewal is let in after the end.
+
+- The enrollments that an end takes at the broker follow in transactions of 25, from a list that is read right after the end has committed.
+  They wait for no lock of the end, so that one request that was let in keeps none of the others alive.
+  Then the call waits for that lock, and with it for each request that was let in, reads the list again and ends what is new in it the same way: a new enrollment can have taken over grants with their airlock passwords.
+  A transaction that runs out of time ends none of its own, so each is small enough to finish on a slow database, and the next call gets further.
   Before each of them, `cutOff` runs once more for its enrollments and waits for the rows that it passed over.
   At most four of them run side by side and never on more than half the pool (`endedAtATime`), since each enrollment takes several trips to the database.
   The logins come last, in one transaction, which sends the same few statements for any number of them, since no index finds the access tokens of one login.
@@ -5601,7 +5608,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The airlock's passwords of its grants do not come back: the end deletes them, also those of a session that was dormant before, since a password opens its grant without any token.
   A token says in its stored request where it comes from (`oauthstore.Origin`): the pod, the account with the second in which Google made its token, or a word for an authority that no end can name, such as a person's sign-in.
   Each read of a token puts that beside the stored ends, so an end writes to no token that hangs on no login.
-  The end and each write of a new right from a pod or an account take one advisory lock, before every other lock, so a right is there before the end and ends with it, or is refused.
+  Each write of a new right from a pod or an account shares an advisory lock with the others, before every other lock, and then asks for the end.
+  The end takes that lock alone once it is stored, so a right is there by then and ends with it, or is refused.
 
 - A sign-in at the hub asks whether the operator has ended its pod or its account, a service's by its own token and a session's by where its token comes from, and is refused where that cannot be read.
   The operator and `connection-cut` are let in then: an end that cannot be read would otherwise keep the connections of the ended ones.
