@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When a closed issue is opened again, Dispatch now settles its documents at once. A question
+  that somebody deleted from a document while the issue was closed is withdrawn within moments.
+  Before, it stood open again in the lists of open questions for a minute or two.
+time: 2027-01-01T20:35:00Z
+custom:
+    Issue: INFRA-10403

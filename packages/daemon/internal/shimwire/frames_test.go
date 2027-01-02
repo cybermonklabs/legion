@@ -157,7 +157,7 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 			`{"type":"launcher_volume_report","trimmer":"trim-9f3c","episode":2,"raisedBy":"rise","usedBytes":48318382080,"freeBytes":5368709120,"freedBytes":10737418240,` +
 				`"stopReason":"the reading fell below the low mark","refusedReads":["1842 role-init"],` +
 				`"sizes":[{"path":"/legion/go/build","bytes":32212254720,"bytesOverHour":21474836480,"bytesOverDay":10737418240},` +
-				`{"path":"/legion/scratch/tmp","bytes":16106127360,"bytesOverHour":8589934592,"bytesOverDay":0,"refused":"/legion/scratch/tmp/.../locked (depth 3)","refusals":2}],` +
+				`{"path":"/legion/scratch/tmp","bytes":16106127360,"bytesOverHour":8589934592,"bytesOverDay":0,"refused":"/legion/scratch/tmp/.../locked (depth 3)","refusals":2,"hardLinkLimitReached":true}],` +
 				`"sizesAt":"2026-11-10T04:05:06Z","sizesPartial":true,"sizesMissing":[{"path":"/legion/uv","reason":"openat: permission denied"}],` +
 				`"faults":["panic: the size walk read a path that went away (goroutine 42)"],"switchedOff":true}`,
 			LauncherVolumeReport{
@@ -168,7 +168,7 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 				Sizes: []LauncherVolumeSize{
 					{Path: "/legion/go/build", Bytes: 32_212_254_720, BytesOverHour: 21_474_836_480, BytesOverDay: 10_737_418_240},
 					{Path: "/legion/scratch/tmp", Bytes: 16_106_127_360, BytesOverHour: 8_589_934_592,
-						Refused: "/legion/scratch/tmp/.../locked (depth 3)", Refusals: 2},
+						Refused: "/legion/scratch/tmp/.../locked (depth 3)", Refusals: 2, HardLinkLimitReached: true},
 				},
 				SizesAt:      time.Date(2026, 11, 10, 4, 5, 6, 0, time.UTC),
 				SizesPartial: true,
