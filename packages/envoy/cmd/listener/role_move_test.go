@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -53,7 +54,7 @@ func (r *sidesRig) moves(t *testing.T, to roles.Group) {
 	holders, cutoff := bus.RoleLeasesBucket, contracts.CutoffValue(group.Number)
 	if leaves == roles.GroupListener {
 		holders = bus.RoleClaimBucket
-		for number := range uint64(contracts.RoleCutoffs) {
+		for number := range uint64(topology.RoleMailStreams) {
 			if _, err := js.Publish(contracts.KeptCutoffSubject(contracts.CutoffRest, number), cutoff); err != nil {
 				t.Fatal(err)
 			}
@@ -157,7 +158,7 @@ func TestAMessageWithoutANoteIsRefusedByTheCutoffOfEitherGroup(t *testing.T) {
 					if tries > 1 {
 						return nil
 					}
-					if _, err := js.Publish(contracts.KeptCutoffSubject(group, contracts.RoleCutoffNumber(sidesRole)), contracts.CutoffValue(7)); err != nil {
+					if _, err := js.Publish(roleCutoffSubject(group, sidesRole), contracts.CutoffValue(7)); err != nil {
 						t.Error(err)
 					}
 					if answer == "is lost" {
@@ -280,6 +281,17 @@ func TestAClaimThatTheServiceNoLongerServesIsDoneAtTheListener(t *testing.T) {
 	}
 	if claim, lease := rig.claimAtListener(t, sidesRole), rig.storedHolder(t, sidesRole); claim.HolderSessionID != sidesHolder || lease.session != "" {
 		t.Errorf("the claim stands as %+v at the listener and as %+v at the service, want it at the listener alone", claim, lease)
+	}
+}
+
+func TestTheCutoffOfARoleHasTheNumberOfItsStreamOfRoleMail(t *testing.T) {
+	t.Parallel()
+	for role, want := range map[string]string{
+		"ACME.reviewer": keptCutoffs + "rest-2", "reviewer": keptCutoffs + "rest-1", "legion-infra-infra-8535-architect": keptCutoffs + "rest-2",
+	} {
+		if got := roleCutoffSubject(contracts.CutoffRest, role); got != want {
+			t.Errorf("a message of role %s rests on %s, and the program that moves it writes %s", role, got, want)
+		}
 	}
 }
 

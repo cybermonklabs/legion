@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const unansweredRoleStoreKept = 2 * time.Minute
@@ -89,6 +90,11 @@ func (r *roleStores) unansweredOf(msgID string) (unansweredStore, bool) {
 	return store, lost
 }
 
+func roleCutoffSubject(group contracts.CutoffGroup, role string) string {
+	project, name := contracts.ParseRoleClaimKey(role)
+	return contracts.KeptCutoffSubject(group, uint64(topology.RoleMailStreamOf(project, name)))
+}
+
 func (s *roleSides) logCutoff(ctx context.Context, subject string) (roleCutoff, error) {
 	over := s.link()
 	if cutoff, heard := s.stores.heard(subject, over); heard {
@@ -104,7 +110,7 @@ func (s *roleSides) logCutoff(ctx context.Context, subject string) (roleCutoff, 
 func (s *roleSides) storeCondition(ctx context.Context, role string) (storeTerms, error) {
 	read := map[contracts.CutoffGroup]bus.LastOn{}
 	sight, err := s.mayGoOn(ctx, rolelease.ActMessage, role, func(ctx context.Context, group contracts.CutoffGroup) (uint64, error) {
-		cutoff, err := s.logCutoff(ctx, contracts.KeptCutoffSubject(group, contracts.RoleCutoffNumber(role)))
+		cutoff, err := s.logCutoff(ctx, roleCutoffSubject(group, role))
 		read[group] = cutoff.on
 		return cutoff.Number, err
 	})
@@ -133,7 +139,7 @@ func (s *roleSides) widestCondition() *bus.LastOn {
 	if s == nil {
 		return nil
 	}
-	return &bus.LastOn{Subject: contracts.KeptCutoffSubject(contracts.CutoffSmall, contracts.RoleCutoffs-1), Sequence: ^uint64(0)}
+	return &bus.LastOn{Subject: contracts.KeptCutoffSubject(contracts.CutoffSmall, uint64(topology.RoleMailStreams-1)), Sequence: ^uint64(0)}
 }
 
 type conditionedStore func(ctx context.Context, on *bus.LastOn) (bus.StoredAck, error)

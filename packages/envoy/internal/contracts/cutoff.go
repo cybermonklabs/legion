@@ -3,7 +3,6 @@ package contracts
 import (
 	"encoding/json"
 	"fmt"
-	"hash/fnv"
 	"strings"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -17,25 +16,14 @@ const (
 	CutoffRest  CutoffGroup = "rest"
 )
 
-// RoleCutoffs is how many cutoffs a group has in the notification stream, and in each stream of role mail. A
-// server lets one write at a time rest on a cutoff, so the roles of a group share several.
-const RoleCutoffs = 4
-
 const (
 	cutoffWord       = "cutoff."
 	keptCutoffPrefix = keptPrefix + cutoffWord
 )
 
-// RoleCutoffNumber is the cutoff on which the writes for a role rest in those streams. claimKey is the key of the
-// role's holder record. Each writer and each mover computes it alike, or a late write passes the cutoff.
-func RoleCutoffNumber(claimKey string) uint64 {
-	hash := fnv.New64a()
-	_, _ = hash.Write([]byte(claimKey))
-	return hash.Sum64() % RoleCutoffs
-}
-
 // KeptCutoffSubject is the subject of a cutoff in the notification stream: a message by which the stream
-// refuses the late writes of a group that has moved.
+// refuses the late writes of a group that has moved. A server lets one write at a time rest on a cutoff, so a
+// group has several. number is topology.RoleMailStreamOf of the role: with another one, a late write passes.
 func KeptCutoffSubject(group CutoffGroup, number uint64) string {
 	return fmt.Sprintf("%s%s-%d", keptCutoffPrefix, group, number)
 }

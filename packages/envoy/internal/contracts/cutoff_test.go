@@ -1,7 +1,6 @@
 package contracts
 
 import (
-	"fmt"
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -44,27 +43,6 @@ func TestTheNamesOfTheCutoffs(t *testing.T) {
 		if got != want {
 			t.Errorf("a cutoff is called %q, and the other writers and readers call it %q", got, want)
 		}
-	}
-}
-
-func TestWhichCutoffARoleHas(t *testing.T) {
-	t.Parallel()
-	for role, want := range map[string]uint64{"ACME.reviewer": 0, "ACME.planner": 1, "ACME.architect": 2, "planner": 3} {
-		if got := RoleCutoffNumber(role); got != want {
-			t.Errorf("role %s has the cutoff %d, and the other writers and readers look at %d", role, got, want)
-		}
-	}
-	of := map[uint64]int{}
-	for i := range 4000 {
-		of[RoleCutoffNumber(fmt.Sprintf("ACME.legion-acme-acme-%d-implementer", i))]++
-	}
-	for number := range uint64(RoleCutoffs) {
-		if of[number] < 800 {
-			t.Errorf("%d of 4000 roles have the cutoff %d, and about 1000 should", of[number], number)
-		}
-	}
-	if len(of) != RoleCutoffs {
-		t.Errorf("the roles have the cutoffs %v, and each group has %d", of, RoleCutoffs)
 	}
 }
 

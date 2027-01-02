@@ -28,6 +28,7 @@ type movingRoles struct {
 	mu     sync.Mutex
 	note   rolelease.GroupNote
 	during func()
+	goesOn bool
 }
 
 func guardByMoves(t *testing.T, reg *Registry) *movingRoles {
@@ -68,9 +69,8 @@ func (m *movingRoles) MayGoOn(ctx context.Context, act rolelease.Act, role strin
 	sight := RoleSight{rolelease.GroupSight{Note: note, Cutoff: rolelease.Cutoff{Known: true, Number: number}}, []contracts.CutoffGroup{contracts.CutoffRest}}
 	switch goOn := rolelease.MayGoOn(act, rolelease.SideListener, sight.GroupSight); goOn {
 	case rolelease.GoOnNow:
-		if during := m.during; during != nil && act != rolelease.ActAnswer {
-			m.during = nil
-			during()
+		if m.goesOn = true; act == rolelease.ActRenewal {
+			m.moveDuring()
 		}
 		return sight, nil
 	case rolelease.GoOnElsewhere, rolelease.GoOnWait:
@@ -80,7 +80,17 @@ func (m *movingRoles) MayGoOn(ctx context.Context, act rolelease.Act, role strin
 	}
 }
 
+func (m *movingRoles) moveDuring() {
+	if during := m.during; during != nil && m.goesOn {
+		m.during = nil
+		during()
+	}
+}
+
+// Cutoff lets the group of an act move once the act has written and before its last look. A renewal reads its cutoffs
+// together with its records, so its group moves before its write.
 func (m *movingRoles) Cutoff(ctx context.Context, group contracts.CutoffGroup) (uint64, error) {
+	m.moveDuring()
 	entry, err := m.bucket.Get(contracts.CutoffKey(group))
 	if errors.Is(err, natsgo.ErrKeyNotFound) {
 		return 0, nil

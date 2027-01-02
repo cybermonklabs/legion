@@ -257,9 +257,7 @@ func (r *Registry) renewInTurn(ctx context.Context, run *renewalRun, roles []str
 			before, refusal = moves.MayGoOn(ctx, rolelease.ActRenewal, role, read.cutoff)
 		}
 		if refusal != nil {
-			if !errors.Is(refusal, ErrServedElsewhere) {
-				r.recordRenewalFailure(role, run.sessionID, run.stated.of(role), fmt.Errorf("renew role %s's claim held by %s: %w", DiagnosticName(role), run.sessionID, refusal))
-			}
+			r.recordRenewalFailure(role, run.sessionID, run.stated.of(role), fmt.Errorf("renew role %s's claim held by %s: %w", DiagnosticName(role), run.sessionID, refusal))
 			continue
 		}
 		renewed, err := r.renewRoleClaim(ctx, role, run.sessionID, run.clientInstanceID, run.registeredAt, run.stated.of(role), read.of(role))
@@ -954,7 +952,7 @@ func (r *Registry) RecordRenewalFailures(sessionID string, cause error, known []
 }
 
 func (r *Registry) recordRenewalFailure(role, sessionID string, stated roleEpochStatement, err error) {
-	if !stated.onRecord {
+	if !stated.onRecord && !errors.Is(err, ErrServedElsewhere) {
 		key := renewalFailureKey{role: role, sessionID: sessionID}
 		r.renewalFailures.record(r.now(), key, err)
 		r.sharedFailures.share(key)
