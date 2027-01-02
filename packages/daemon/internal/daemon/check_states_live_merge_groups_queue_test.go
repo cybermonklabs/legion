@@ -13,8 +13,9 @@ import (
 // statesMergeQueueStack makes both repositories of the merge window's stack part keep GitHub's
 // merge queue from Dispatch's first read: each branch rules read answers a merge_queue rule, and the
 // merge queue read answers the entries a case sets (rankWindowGitHub.setQueue), one entry a page,
-// so a reader that does not follow the page cursor misses every entry after the first. It must
-// start after statesMergeWindowStack in a case's Stack.
+// so a reader that does not follow the page cursor misses every entry after the first. A read of a
+// workflow's state answers an active workflow (rankWorkflowState). It must start after
+// statesMergeWindowStack in a case's Stack.
 const statesMergeQueueStack = "merge-queue"
 
 func init() {
@@ -154,6 +155,14 @@ func (g *rankWindowGitHub) dropAnswer(head string) bool {
 	}
 	delete(g.loseCreate, head)
 	return true
+}
+
+// rankWorkflowState answers GitHub's read of one workflow by its path: an active workflow. The
+// project's default repository is acme/legion in the merge group cases, so Dispatch's CI-results
+// repair reads the state of acme/legion's CI-results workflows before it lists their runs; a 404
+// there would make it take the workflow as missing and list nothing.
+func rankWorkflowState(path string) map[string]any {
+	return map[string]any{"id": 1, "name": path, "path": path, "state": "active"}
 }
 
 // setBranch makes the branch listings answer name at sha, beside main at the base.

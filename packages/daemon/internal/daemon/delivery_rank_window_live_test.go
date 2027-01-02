@@ -275,6 +275,8 @@ func (g *rankWindowGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		g.encode(w, http.StatusOK, rules)
 	case r.Method == http.MethodGet && g.branches != nil && (path == repo+"/branches" || strings.HasPrefix(path, repo+"/git/matching-refs/heads/")):
 		g.encode(w, http.StatusOK, g.branchesAnswer(path, repo))
+	case r.Method == http.MethodGet && g.mergeQueue && strings.HasPrefix(path, repo+"/actions/workflows/") && !strings.HasSuffix(path, "/runs"):
+		g.encode(w, http.StatusOK, rankWorkflowState(strings.TrimPrefix(path, repo+"/actions/workflows/")))
 	case r.Method == http.MethodGet && strings.HasPrefix(path, repo+"/commits/") && strings.HasSuffix(path, "/check-runs"):
 		head := strings.TrimSuffix(strings.TrimPrefix(path, repo+"/commits/"), "/check-runs")
 		g.checkRuns(w, r, head)
