@@ -1031,7 +1031,7 @@ func TestALimitedMembersTokenListsItsProjects(t *testing.T) {
 }
 
 // The access answers the secrets broker reads answer a verified service-account token whose
-// subject and issuer an entry of DISPATCH_ACCESS_ACCOUNTS names, at both versions, of a private
+// subject and issuer an entry of DISPATCH_ACCESS_ACCOUNTS names, at /api/v2 and at /api/internal, of a private
 // project it does not see too, and refuse every other caller: as for a key no project holds where
 // it does not see PRIV, 403 ACCESS_ACCOUNT_REQUIRED where it does, and, for another workload's
 // service-account token, 401 UNAUTHORIZED, a bearer Dispatch does not know while the setting names
