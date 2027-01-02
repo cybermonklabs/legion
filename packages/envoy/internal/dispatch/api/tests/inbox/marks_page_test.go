@@ -222,8 +222,8 @@ func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 		`{"kind":"document","id":"` + later + `","read_version":9,"read_at":"2026-01-03T00:00:00Z"}`,
 	}
 	threadMarks := []string{
-		`{"kind":"thread","id":"` + ask + `","read_through":"2026-01-04T00:00:00Z","dismissed":true,"dismissed_at":"2026-01-05T00:00:00.5Z","version":4}`,
-		`{"kind":"thread","id":"` + laterAsk + `","read_through":"2026-01-04T00:00:00Z","dismissed":false,"version":1}`,
+		`{"kind":"thread","id":"` + ask + `","read_through":"2026-01-04T00:00:00Z","dismissed":true,"dismissed_at":"2026-01-05T00:00:00.5Z","muted":false,"version":4}`,
+		`{"kind":"thread","id":"` + laterAsk + `","read_through":"2026-01-04T00:00:00Z","dismissed":false,"muted":false,"version":1}`,
 	}
 	messageMarks := []string{
 		`{"kind":"message","id":"` + message + `","dismissed":true,"dismissed_at":"2026-01-06T00:00:00Z"}`,

@@ -73,9 +73,12 @@ const markWriteText = "issue: each field replaces the stored " +
 	"ahead of the server, read_replies marks the session's own replies read by id, and pinned pins the session to the " +
 	"caller's sidebar or unpins it. " + hiddenAgentMarkText + " document read_version: replaces, from 0 to 2147483647 (the largest version " +
 	"number the store holds). thread, at least one of " +
-	"read_through and dismissed: read_through moves forward only, and dismissed true, which takes the version " +
+	"read_through, dismissed and muted: read_through moves forward only, and dismissed true, which takes the version " +
 	"GET /api/v2/me/threads answered for the thread, takes it out of the Inbox and marks it read only while that " +
 	"version is still the thread's, so a dismissal buries no write nobody has read; dismissed false puts it back. " +
+	"muted true, which takes that version too, dismisses a Reply thread and keeps it dismissed and read through " +
+	"later writes, and an ask waiting on the caller takes no mute; muted false ends the mute and leaves the thread " +
+	"dismissed, dismissed false ends it too, and muted true beside dismissed false is 400 INVALID_STATE. " +
 	"message: dismissed true, which takes the newest session reply and the " +
 	"unread replies the page drew in the thread, takes it out of the Inbox only while those are still the thread's, " +
 	"and covers the replies that the caller may read; " +
@@ -113,6 +116,7 @@ type (
 	threadMarkV2Input struct {
 		ReadThrough *string `json:"read_through"`
 		Dismissed   *bool   `json:"dismissed"`
+		Muted       *bool   `json:"muted"`
 		Version     *int64  `json:"version"`
 	}
 	messageMarkV2Input struct {

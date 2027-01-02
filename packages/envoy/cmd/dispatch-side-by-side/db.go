@@ -201,15 +201,7 @@ func decodeRow(encoded []byte) (map[string]any, error) {
 	return values, nil
 }
 
-var eventNumbers = []string{
-	"agreements.answer_event_id", "block_index_event_cursors.event_id", "comment_fallback_copies.event_id", "delivery_intents.event_id",
-	"delivery_intents.receipt_event_id", "event_delivery_publications.id", "event_delivery_queue.id", "event_delivery_state.id",
-	"graph_backfill_horizon.event_id", "graph_nodes.source_event", "graph_tuples.source_event",
-	"issue_last_event.last_event_id", "merge_bot_person_order_journal.answer_event_id", "outbox_role_copy_expiries.event_id",
-	"outbox_role_undelivered_notes.event_id", "person_answers.event_id", "priority_nodes.source_event", "priority_tuples.source_event", "project_access_changes.event_id",
-	"pull_request_closes.entry_event", "search_text_versions.event_id", "search_text_versions_fill.event_id", "suggestion_outcome_cursor.event_id",
-	"word_questions.event_id", "workflow_nodes.source_event", "workflow_tuples.source_event",
-}
+var eventNumbers = []string{"event_delivery_publications.id", "event_delivery_queue.id", "event_delivery_state.id"}
 
 func tableShapes(ctx context.Context, pool *pgxpool.Pool) (map[string]comparison.Table, error) {
 	shapes := map[string]comparison.Table{}
@@ -278,7 +270,7 @@ func tableShapes(ctx context.Context, pool *pgxpool.Pool) (map[string]comparison
 		join pg_class c on c.oid = a.attrelid
 		join pg_namespace n on n.oid = c.relnamespace
 		where n.nspname = 'public' and c.relkind in ('r', 'p') and a.attnum > 0 and not a.attisdropped
-		  and c.relname || '.' || a.attname = any($1)`, eventNumbers)
+		  and a.atttypid = 'bigint'::regtype and (a.attname ~ '(^|_)event(_id)?$' or c.relname || '.' || a.attname = any($1))`, eventNumbers)
 	if err != nil {
 		return nil, fmt.Errorf("read the sequences' columns: %w", err)
 	}

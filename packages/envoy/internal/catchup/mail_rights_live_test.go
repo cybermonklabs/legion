@@ -258,7 +258,7 @@ func TestAnUnreadableRightHoldsUpOneSession(t *testing.T) {
 	requireTryAgain(h, a.asksForMail(native.SessionMailRequest{})())
 	require.Equal(t, native.HeartbeatMailStateKnown, a.stands().State)
 	require.Contains(t, h.instances(t, goesOn), "instance-"+goesOn)
-	require.EqualValues(t, 1, unknown.metric(t, calledWith(native.SessionCallVerbMail, "no_known_end")))
+	unknown.awaitMetric(t, calledWith(native.SessionCallVerbMail, "no_known_end"), 1)
 	require.NoError(t, unknown.stop(t))
 
 	aLoginLosesItsRights(t, l, a, own, b, []uint64{first, waits, last})

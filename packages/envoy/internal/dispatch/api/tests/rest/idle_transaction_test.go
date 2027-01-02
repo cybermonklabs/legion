@@ -482,7 +482,7 @@ func TestACommentOutwaitsItsDocument(t *testing.T) {
 				return nil
 			})
 			edit := func(added string) *httptest.ResponseRecorder {
-				return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+				return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 					"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": added}},
 				}, "alice")
 			}

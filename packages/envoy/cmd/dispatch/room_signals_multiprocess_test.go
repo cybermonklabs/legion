@@ -75,7 +75,7 @@ var rolesSignalChanges = []rolesSignalChange{
 			return createRolesSignalDocument(t, writer, issue, map[string]string{"name": "An untouched document.md"})
 		},
 		commit: func(t *testing.T, pair *dispatchPair, _, artifactID string) {
-			pair.a.call(t, http.MethodDelete, "/api/v1/artifacts/"+artifactID, "", http.StatusNoContent)
+			pair.a.call(t, http.MethodDelete, "/api/v2/artifacts/"+artifactID, "", http.StatusNoContent)
 		}},
 	{name: "retirement", admits: "read-write",
 		document: func(t *testing.T, writer *dispatchProcess, issue, _ string) string {

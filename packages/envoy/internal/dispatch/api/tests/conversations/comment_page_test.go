@@ -170,7 +170,7 @@ func TestEveryPageOfCommentsIsItsCutOfTheWholeList(t *testing.T) {
 		if err := json.Unmarshal(wholeCommentList(t, served, reader, listed.owner, listed.filter, false), &whole); err != nil || len(whole) != listed.holds {
 			t.Fatalf("with the question reserved %t, the whole list of %s holds %d comments (%v), want %d", reserved, listed.path, len(whole), err, listed.holds)
 		}
-		for _, limit := range []int{1, 4, 200} {
+		for _, limit := range []int{1, 4, 200, 201, 5000} {
 			for offset := 0; offset <= len(whole)+1; offset += max(1, limit-1) {
 				target := fmt.Sprintf("%slimit=%d&offset=%d", listed.path, limit, offset)
 				page := apitest.DecodeBody[core.PageForTest[json.RawMessage]](t, apitest.WantStatus(t, "GET "+target,

@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test")
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
 exports_files(
@@ -32,22 +32,19 @@ bun_script_test(
     install = False,
 )
 
-bun_script_test(
+bun_test(
     name = "check_package_regression",
     size = "small",
-    command = [
-        "bun",
-        "test",
-        "packages/test-fixtures/sleep-rule/check-package-regression.test.ts",
-    ],
+    srcs = ["check-package-regression.test.ts"],
+    bun_args = ["packages/test-fixtures/sleep-rule/check-package-regression.test.ts"],
     data = [
         "check-package.ts",
-        "check-package-regression.test.ts",
         "list.ts",
         "no-test-sleep.grit",
         "plugin.json",
     ],
     directory = "",
+    script = None,
     tools = ["node"],
 )
 

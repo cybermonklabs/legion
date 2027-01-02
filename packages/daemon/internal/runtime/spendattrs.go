@@ -28,7 +28,9 @@ const SpendTagsHeader = "x-litellm-tags"
 
 // SpendTags is the value of SpendTagsHeader for a launch of issue: the tags legion-project and
 // legion-issue, as the Oh My Pi provider block of a Legion pod sends them from LEGION_ISSUE. A value
-// that is not one issue key, such as an empty one, gives "", and the call then reports no issue.
+// that is not one issue key, such as an empty one, gives "", and the call then reports no issue. A
+// Codex launch with no LEGION_CODEX_TAGS_COMMAND applies the same rule in its startup shell, which
+// TestACodexLaunchReportsItsIssueByTheRuleOfSpendTags holds to this function.
 func SpendTags(issue string) string {
 	if !claim.IsIssueKey(issue) {
 		return ""

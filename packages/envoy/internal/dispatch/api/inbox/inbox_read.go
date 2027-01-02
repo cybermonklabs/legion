@@ -138,7 +138,7 @@ const inboxReadMarkAgentReplies = `
 const inboxReadStatementTimeout = 10 * time.Second
 
 func (s *Server) boundInboxStatements() string {
-	return fmt.Sprintf("set local statement_timeout = '%dms'", cmp.Or(s.InboxStatementBound, inboxReadStatementTimeout).Milliseconds())
+	return store.StatementTimeoutSetting(cmp.Or(s.InboxStatementBound, inboxReadStatementTimeout))
 }
 
 type inboxReadRequest struct {
@@ -267,8 +267,9 @@ func (s *Server) markInboxReadUnder(
 // then the threads' projects, then the root of every Agent thread a dismissal writes a mark for,
 // then the caller's rows, then the agent rows it writes.
 // Mark all read takes neither step 3 nor step 5 because it writes no dismissal.
-// An own Agent reply takes the person's marks lock, then its root in the write phase, then
-// writes the individual reply read marks and no dismissal (conversationkit's WriteComment, api/core/sightkit/own_dismiss.go).
+// An own Agent reply takes the person's marks lock, then the post that it answers and the root of its
+// thread, each `for no key update` (core.LockDirectPost), then in its write phase the root again, `for update`.
+// It writes the individual reply read marks and no dismissal (conversationkit's WriteComment, api/core/sightkit/own_dismiss.go).
 // An Agent thread has no issue or document owner to lock.
 //
 //  0. the advisory lock of the caller's marks
@@ -356,14 +357,13 @@ func (s *Server) markInboxReadUnder(
 //     names a row the log already holds;
 //  4. a graph_nodes write touching several nodes takes them in ascending (kind, id)
 //     (graphstore's queueNodes), so two such writes cannot each hold what the other waits for;
-//  5. a writer under the revision fence (R23 of this change: the version write, the
-//     block index reconciliation tick and the backfill) takes the document's owner lock, through
+//  5. a writer under the revision fence (R23 of this change: the version write and the
+//     block index reconciliation tick) takes the document's owner lock, through
 //     lockArtifactOwner or events.LockOwnerRows, then the document's document_block_versions row
-//     `for no key update` (refs' queueStand, graphcensus's lockBlockDocuments, and
-//     lockSettlementFence in the block index's pass and in a document settlement, which takes it
-//     before the asks the settlement opens are followed), before it writes a node, a tuple or a
-//     projection row, so two passes over one document queue at the fence and the one that loses
-//     it has written nothing.
+//     `for no key update` (refs' queueStand, and lockSettlementFence in the block index's pass and
+//     in a document settlement, which takes it before the asks the settlement opens are followed),
+//     before it writes a node, a tuple or a projection row, so two passes over one document queue
+//     at the fence and the one that loses it has written nothing.
 //
 // Appending a tuple locks no row of another table: graph_tuples has no foreign key and nothing
 // updates or deletes a tuple, so where the append falls in a writer's sequence moves no lock,

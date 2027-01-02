@@ -48,7 +48,7 @@ beforeEach(() => {
       if (path === "/api/v2/projects")
         return page([{ key: "CORE", gated_steps: [], proven_sessions: false }]);
       if (path === "/api/v2/projects/CORE/architecture-sources") return page([]);
-      if (path === "/api/v1/projects/CORE/spec-sources") return Response.json([]);
+      if (path === "/api/v2/projects/CORE/spec-sources") return page([]);
       if (path === "/api/v2/settings/new-issue") return Response.json({ label: "", session: "" });
       if (path !== "/api/v2/projects/CORE/legion/daemon") {
         return Response.json({ code: "NOT_FOUND", error: path }, { status: 404 });

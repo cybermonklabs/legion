@@ -627,9 +627,14 @@ func mergeResultMatchesPlacement(a *TaskAttempt, pull *report.ResultPullRequest)
 		launch.RoleType != "testing" && !report.IsReviewTaskRole("", launch.RoleType)
 }
 
-func (w *TaskWorkflow) resultMergeTask(a *TaskAttempt, selected *PlanTask) PlanTask {
+func (w *TaskWorkflow) attemptMergeTask(a *TaskAttempt, selected PlanTask) PlanTask {
 	definition := w.TaskForAttempt(a)
 	definition.Merges = selected.Merges
+	return definition
+}
+
+func (w *TaskWorkflow) resultMergeTask(a *TaskAttempt, selected *PlanTask) PlanTask {
+	definition := w.attemptMergeTask(a, *selected)
 	if len(definition.Attests) != 0 && definition.Merges != nil && *definition.Merges {
 		pull := ResultPullRequest(a)
 		if pull == nil || !mergeResultMatchesPlacement(a, pull) && !slices.ContainsFunc(a.Inputs, func(input AttemptInput) bool {
@@ -734,35 +739,14 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 	unproved := make(map[string]string)
 	unidentified := make(map[string]*TaskAttempt)
 	var missing []MissingEvidence
-	plannedChecks := w.MergePlanChecks(*w.Plan.TaskByKey(producer.TaskKey))
-	contributed := make(map[string]bool, len(contributors))
-	for _, task := range w.Plan.Tasks {
-		contributed[task.ID] = contributors[task.TaskKey()] != nil
-	}
-	for _, task := range w.Plan.Tasks {
-		if !task.Checking() {
-			continue
-		}
-		slot := w.Slot(task.TaskKey())
-		if slot == nil || slot.Cancelled {
-			continue
-		}
-		a := w.TaskResultAttempt(slot)
+	for _, task := range w.mergeEvidenceChecks(*w.Plan.TaskByKey(producer.TaskKey), contributors, repo, number) {
+		a := w.TaskResultAttempt(w.Slot(task.TaskKey()))
 		if task.Role == RoleAcceptance {
-			if w.Plan.Group != "owner-alone" && (a == nil || a.LatestLaunch() == nil || a.LatestLaunch().Placement == nil ||
-				a.LatestLaunch().Placement.PullRequest != number || !strings.EqualFold(a.LatestLaunch().Placement.Repository, repo)) &&
-				!slices.ContainsFunc(plannedChecks, func(check PlanTask) bool { return check.TaskKey() == task.TaskKey() }) &&
-				!acceptanceNeedsMerge(w.Plan, task, contributed) {
-				continue
-			}
 			pass, err := carries(a, false)
 			if err != nil {
 				return MergeEvidence{}, err
 			}
 			accepted = accepted && pass
-			continue
-		}
-		if !slices.ContainsFunc(task.Attests, func(name string) bool { return w.contributionNamed(contributors, name) }) {
 			continue
 		}
 		component := w.checksJoinedComponents(a, producer, contributors, repo)
@@ -912,7 +896,82 @@ func reportLaunch(attempt *TaskAttempt, repo string) *AttemptLaunch {
 	return &attempt.Launches[i]
 }
 
+func (w *TaskWorkflow) mergeEvidenceChecks(source PlanTask, contributors map[string]*TaskAttempt, repo string, number int) []PlanTask {
+	planned := w.MergePlanChecks(source)
+	contributed := make(map[string]bool, len(contributors))
+	for _, task := range w.Plan.Tasks {
+		contributed[task.ID] = contributors[task.TaskKey()] != nil
+	}
+	var checks []PlanTask
+	for _, task := range w.Plan.Tasks {
+		slot := w.Slot(task.TaskKey())
+		if !task.Checking() || slot == nil || slot.Cancelled {
+			continue
+		}
+		if task.Role == RoleAcceptance {
+			var placement *report.Placement
+			if result := w.TaskResultAttempt(slot); result != nil {
+				if launch := result.LatestLaunch(); launch != nil {
+					placement = launch.Placement
+				}
+			}
+			bound := number > 0 && placement != nil && placement.PullRequest == number && strings.EqualFold(placement.Repository, repo)
+			if w.Plan.Group != "owner-alone" && !bound &&
+				!slices.ContainsFunc(planned, func(check PlanTask) bool { return check.TaskKey() == task.TaskKey() }) &&
+				!acceptanceNeedsMerge(w.Plan, task, contributed) {
+				continue
+			}
+		} else if !slices.ContainsFunc(task.Attests, func(name string) bool { return w.contributionNamed(contributors, name) }) {
+			continue
+		}
+		checks = append(checks, task)
+	}
+	return checks
+}
+
+func (w *TaskWorkflow) sourceMergeChecks(task PlanTask, source *TaskAttempt) []PlanTask {
+	var repo string
+	var number int
+	if source.Report != nil {
+		pull := ResultPullRequest(source)
+		if pull == nil || w.MergeProducer(pull.Repository, pull.Number) != source {
+			return nil
+		}
+		repo, number = pull.Repository, pull.Number
+	} else if launch := source.LatestLaunch(); launch != nil && launch.Placement != nil {
+		repo, number = launch.Placement.Repository, launch.Placement.PullRequest
+	}
+	return w.mergeEvidenceChecks(task, w.MergeContributors(source), repo, number)
+}
+
 func (w *TaskWorkflow) contributionNamed(tasks map[string]*TaskAttempt, slug string) bool {
 	task := w.PlanTask(slug)
 	return task != nil && tasks[task.TaskKey()] != nil
+}
+
+func (w *TaskWorkflow) pendingMergeChecks(task PlanTask, source *TaskAttempt) []PlanTask {
+	checks := slices.Concat(w.MergePlanChecks(task), w.sourceMergeChecks(task, source))
+	pull := w.ReportedPull(source)
+	var contributors map[string]*TaskAttempt
+	return slices.DeleteFunc(checks, func(check PlanTask) bool {
+		slot := w.Slot(check.TaskKey())
+		if slot == nil || slot.Cancelled {
+			return true
+		}
+		result := w.TaskResultAttempt(slot)
+		switch {
+		case pull == nil || result == nil || !result.PassStands || result.Report == nil:
+			return false
+		case slices.Contains(w.pullFacts(pull).carriedReceipts, result.Report.ID):
+			return true
+		case !commitid.Valid(pull.Head) || checkedCommit(result) != pull.Head:
+			return false
+		case check.Role == RoleAcceptance:
+			return true
+		}
+		if contributors == nil {
+			contributors = w.MergeContributors(source)
+		}
+		return !w.checksJoinedComponents(result, source, contributors, pull.Repository)
+	})
 }
