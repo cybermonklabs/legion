@@ -337,3 +337,34 @@ func TestThePlainTreePagesTheRequirementsUnderAPost(t *testing.T) {
 		t.Errorf("the two pages list %v, want each requirement written once, %v", listed, written)
 	}
 }
+// TestACheckNamesOnlyTheRequirementsItsReaderSees: a check that serves a requirement every reader
+// sees and one alice keeps for herself names both in serves for alice, and only the first for bob,
+// who sees the check, in the plain tree read and in the conversation read. Production change that
+// fails it: a serves list that names each requirement the check serves whoever reads it.
+func TestACheckNamesOnlyTheRequirementsItsReaderSees(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	comment := rig.comment("alice", map[string]any{"body": "Every write keeps its order."})
+	shown, kept := rig.requirement("alice", comment), rig.requirement("alice", comment)
+	check := rig.check("alice", shown.Address, kept.Address)
+	apitest.SeedExec(t, rig.database, "keep the second requirement for alice",
+		`update graph_nodes set visibility = 'author' where kind = 'requirement' and id = $1`, addressedNode(kept.Address).ID)
+	chk := addressedNode(check.Address).ID
+	for _, reader := range []struct {
+		login  string
+		serves []string
+	}{
+		{"alice", []string{shown.Address, kept.Address}},
+		{"bob", []string{shown.Address}},
+	} {
+		plain, _ := plainTreeOf(t, rig.handler, rig.issue, nil, reader.login)
+		for name, nodes := range map[string][]displaymodel.IssueTreeNode{
+			"plain tree read": plain.Nodes, "conversation read": conversationOf(t, rig.handler, rig.issue, reader.login),
+		} {
+			node, found := treeNodeOf(nodes, graphstore.KindCheck, chk)
+			if !found || !slices.Equal(node.Serves, reader.serves) {
+				t.Errorf("%s's %s lists the check %t serving %v, want it serving %v", reader.login, name, found, node.Serves, reader.serves)
+			}
+		}
+	}
+}

@@ -263,7 +263,8 @@ var conversationBodies = `select k.position, k.kind, k.id,
 			` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
 	`k.kind = '`+graphstore.KindCheck+`' and t.from_kind = k.kind and t.from_id = k.id and t.kind = 'serves'
 				and t.to_kind <> '`+graphstore.KindValue+`'`) + `
-		) s where s.asserted
+		) s where s.asserted and exists (select from graph_nodes sn where sn.kind = s.to_kind and sn.id = s.to_id
+			and ` + refs.VisibleNode("sn.kind", "sn.id", "$5") + ` and ` + access.ProjectClause("sn.project_key", "$6") + `)
 	) served on true
 	left join lateral (
 		select array_agg(case when s.to_kind = '` + graphstore.KindConstraint + `' then 'dispatch://' || s.to_kind || '/' || s.to_id
