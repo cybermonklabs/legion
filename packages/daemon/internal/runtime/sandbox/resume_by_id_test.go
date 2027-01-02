@@ -206,7 +206,7 @@ func TestSandboxSpawnRefusesAResumeSession(t *testing.T) {
 	}
 }
 
-func TestSandboxPrepareRefusesAClaudeCodeResumeByTheAgentsOwnLookup(t *testing.T) {
+func TestAClaudeCodeResumeByTheAgentsOwnLookupGoesOnWithTheSession(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
@@ -214,8 +214,8 @@ func TestSandboxPrepareRefusesAClaudeCodeResumeByTheAgentsOwnLookup(t *testing.T
 	}
 	spec := claudeWorkerSpec(t)
 	spec.Generation, spec.BootToken, spec.ResumeSession, spec.ResumeByAgent = 2, "boot-g2", claudeTranscriptID, true
-	if _, err := r.prepare(spec); err == nil {
-		t.Errorf("prepare of a Claude Code claim that asks its agent to look session %s up by its id was not refused", claudeTranscriptID)
+	if order := launcherCommand(launchOf(t, r, spec), r).Agent; order.Conversation != claudeTranscriptID {
+		t.Errorf("the order of a Claude Code claim that asks its agent to look session %s up by its id goes on with %q", claudeTranscriptID, order.Conversation)
 	}
 }
 

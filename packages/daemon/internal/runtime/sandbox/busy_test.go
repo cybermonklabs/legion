@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -163,9 +164,10 @@ func burstOfRelaunches(t *testing.T, feedRefusal error) {
 	type role struct {
 		spec    runtime.SpawnSpec
 		machine *supervise.Machine
+		clock   *sandboxRelaunchClock
 		first   *runtime.Locator
 	}
-	var all []role
+	var all, held []role
 	for i := range issues {
 		issue := fmt.Sprintf("LEGION-%d", 300+i)
 		var name string
@@ -175,8 +177,10 @@ func burstOfRelaunches(t *testing.T, feedRefusal error) {
 				t.Fatal(err)
 			}
 			spec := testSpec(t, token, r, issue)
-			machine, _, _ := supervisedSandboxMachine(t, g, spec)
-			all = append(all, role{spec: spec, machine: machine, first: startSupervisedSandboxRole(t, g, machine, spec, resumeSession)})
+			machine, clock := sandboxRelaunchMachine(t, g, spec, supervise.Claim{
+				Token: token, Project: spec.Project, Tree: spec.Tree, Issue: issue, Role: r, State: supervise.StateQueued,
+			}, time.Hour)
+			all = append(all, role{spec: spec, machine: machine, clock: clock, first: startSupervisedSandboxRole(t, g, machine, spec, resumeSession)})
 			name = SandboxName(token)
 		}
 		if i%2 == 0 {
@@ -220,19 +224,26 @@ func burstOfRelaunches(t *testing.T, feedRefusal error) {
 	testwait.Eventually(t, "the stores' feeds to fail", func() bool { return g.r.sandboxFeed.check() != nil && g.r.podFeed.check() != nil })
 	time.AfterFunc(500*time.Millisecond, func() { g.refuseFeeds(nil) })
 
-	relaunched := make(chan error, len(all))
+	type ended struct {
+		role
+		err error
+	}
+	relaunched := make(chan ended, len(all))
 	for _, r := range all {
 		go func() {
-			relaunched <- r.machine.Handle(g.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *r.first, Kind: runtime.StaleAddress, At: rigNow}})
+			relaunched <- ended{r, r.machine.Handle(g.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *r.first, Kind: runtime.StaleAddress, At: rigNow}})}
 		}()
 	}
 	failed := 0
 	for range all {
 		select {
-		case err := <-relaunched:
-			if err != nil {
+		case one := <-relaunched:
+			switch {
+			case errors.Is(one.err, runtime.ErrAwaitingPodRound):
+				held = append(held, one.role)
+			case one.err != nil:
 				failed++
-				t.Errorf("a relaunch of the burst: %v", err)
+				t.Errorf("a relaunch of the burst: %v", one.err)
 			}
 		case <-time.After(time.Minute):
 			t.Fatal("the burst of relaunches did not end")
@@ -241,6 +252,16 @@ func burstOfRelaunches(t *testing.T, feedRefusal error) {
 	if failed != 0 {
 		t.Fatalf("%d of the burst's %d relaunches failed", failed, len(all))
 	}
+	if len(held) == 0 {
+		t.Fatal("no relaunch of the burst waited for the reports of the pod that it replaces")
+	}
+	later := g.now.Load().Add(runtime.UnknownReportsBound)
+	g.now.Store(&later)
+	var fired sync.WaitGroup
+	for _, r := range held {
+		fired.Go(r.clock.fire)
+	}
+	fired.Wait()
 	throttling.Store(false)
 	for _, r := range all {
 		if got := r.machine.Claim(); got.State == supervise.StateFailed || got.Budgets.LaunchFailures != 0 || got.Locator == nil {

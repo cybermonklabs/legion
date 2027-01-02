@@ -196,7 +196,10 @@ func (in Input) frame() (shimwire.LauncherStart, error) {
 	if frame.Agent, err = s.agentOrder(claude); err != nil {
 		return shimwire.LauncherStart{}, err
 	}
-	frame.Env = append(s.env, shimwire.WarmCodegraphEnv+"=1")
+	frame.Env = s.env
+	if spec.Role != claim.RoleController {
+		frame.Env = append(frame.Env, shimwire.WarmCodegraphEnv+"=1")
+	}
 	return s.finished(frame)
 }
 

@@ -396,15 +396,11 @@ func TestAnIssuePodOfTheEarlierLayoutIsStaleForEveryRoleAndReplacedByTheNextLaun
 		t.Fatalf("Resume the tester: %v", err)
 	}
 	if moved.Sandbox.PodUID == testerLoc.Sandbox.PodUID {
-		t.Fatalf("the installing Resume kept the earlier layout's pod %s", testerLoc.Sandbox.PodUID)
+		t.Fatalf("the Resume kept the earlier layout's pod %s", testerLoc.Sandbox.PodUID)
 	}
 	pod := g.pod(name)
 	if len(pod.Spec.Containers) != 1 || pod.Spec.Containers[0].Name != "roles" {
 		t.Fatalf("the replacement runs %d containers, want one, roles", len(pod.Spec.Containers))
-	}
-	start := lastStart(t, g, workerToken)
-	if i := slices.Index(start.Argv, "--"); i < 0 || i+1 >= len(start.Argv) || start.Argv[i+1] == "/bin/sh" {
-		t.Fatalf("the replaced pod's installing Resume started %q, want the plain agent: a fresh pod loads the image's plugins", start.Argv)
 	}
 	if obs, err := g.r.Probe(g.ctx, reviewerLoc); err != nil || !obs.Displaced {
 		t.Fatalf("the reviewer's process in the replaced pod: %+v, %v; want the daemon's replacement (Displaced)", obs, err)

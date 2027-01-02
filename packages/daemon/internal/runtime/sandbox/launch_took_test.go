@@ -257,7 +257,7 @@ func TestALaunchThatReplacesASandboxOfTheSupersededDiskShapeSaysWhatItTook(t *te
 	var took tookLaunches
 	g := supersededIssue(t, withOptions(func(o *Options) { o.LaunchTook = took.record }))
 	g.connectRunning(otherToken, 1)
-	loc := g.spawn(workerSpec(t))
+	loc := g.spawnReplacing(workerSpec(t))
 	if loc.Sandbox.PodUID == "uid-pod-old" {
 		t.Fatalf("the launch kept the pod uid-pod-old of the superseded disk shape, want a pod of the Sandbox it created")
 	}
@@ -295,7 +295,7 @@ func TestALaunchIntoAPodWithUnboundLaunchersReportsTheReplacedPod(t *testing.T) 
 	editSecret(g, roleSecretName(testerLoc.Sandbox.Name, claim.RoleReviewer), func(s *corev1.Secret) {
 		s.Annotations[launcherPodUIDAnnotation] = "uid-another-pod"
 	})
-	reviewerLoc := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
+	reviewerLoc := g.spawnReplacing(testSpec(t, otherToken, claim.RoleReviewer, testTree))
 	if reviewerLoc.Sandbox.PodUID == testerLoc.Sandbox.PodUID {
 		t.Fatalf("the reviewer's start kept the pod %s, whose reviewer launcher binds another pod", testerLoc.Sandbox.PodUID)
 	}

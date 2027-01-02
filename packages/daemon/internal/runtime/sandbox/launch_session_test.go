@@ -41,8 +41,9 @@ func TestAClaudeLaunchNamesItsSessionToTheDaemon(t *testing.T) {
 
 	omp := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
 	ompStart := lastStart(t, g, otherToken)
-	if session, named := g.r.LaunchSession(omp); !named || session == started || ompStart.Agent.Conversation != "" {
-		t.Errorf("LaunchSession of an Oh My Pi launch whose pod trades = %q, %t; want an id of its own, and its start goes on with %q, want a new conversation", session, named, ompStart.Agent.Conversation)
+	if session, named := g.r.LaunchSession(omp); named || ompStart.Agent.Conversation != "" {
+		t.Errorf("LaunchSession of a fresh Oh My Pi launch = %q, %t and its start goes on with %q; want none and a new conversation, whose id the launcher tells",
+			session, named, ompStart.Agent.Conversation)
 	}
 }
 

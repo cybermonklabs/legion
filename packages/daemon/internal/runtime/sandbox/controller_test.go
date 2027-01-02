@@ -198,18 +198,8 @@ func TestTheControllersAgentIsToldItIsTheControllerAndNothingOfATree(t *testing.
 	}; !slices.Equal(told, want) {
 		t.Errorf("the controller is told the runtime's variables %v, want exactly %v", told, want)
 	}
-	command := strings.Join(worker.Command, " ")
-	for _, want := range []string{" worker-shim --connect " + opts.StreamURL, " --pod-safety ", " --mode rpc --append-system-prompt "} {
-		if !strings.Contains(command, want) {
-			t.Errorf("command %q, want %q", command, want)
-		}
-	}
-	if want := " --agent-secrets-key-dir " + AgentSecretsKeyDir + " --pod-token-file " + AgentSecretsTokenDir + "/" + AgentSecretsTokenFile +
-		" --agent-secrets-bin " + opts.Tools.AgentSecrets + " "; !strings.Contains(command, want) {
-		t.Errorf("command %q, want the shim told to enroll with the secrets broker: %q", command, want)
-	}
-	if strings.Contains(command, "--warm-codegraph") {
-		t.Errorf("command %q tells the controller's shim to warm a CodeGraph index; its pod has no workspace", command)
+	if warms, told := env[shimwire.WarmCodegraphEnv]; told {
+		t.Errorf("the controller's start tells %s=%q; its pod has no workspace whose index it could warm", shimwire.WarmCodegraphEnv, warms)
 	}
 	l, err := r.prepare(spec)
 	if err != nil {
@@ -218,6 +208,10 @@ func TestTheControllersAgentIsToldItIsTheControllerAndNothingOfATree(t *testing.
 	start := launcherCommand(l, r)
 	if start.Files[bootTokenKey] != spec.BootToken {
 		t.Errorf("the start command holds the boot token %q, want the launch's own", start.Files[bootTokenKey])
+	}
+	if start.Agent.Conversation != "0001" || start.Agent.RoleTextFile != systemPromptPath(2) {
+		t.Errorf("the controller's order goes on with %q and reads %q, want the session of %s and the role text %s",
+			start.Agent.Conversation, start.Agent.RoleTextFile, controllerSession, systemPromptPath(2))
 	}
 	if err := start.Validate(); err != nil || start.Agent.Directory != TreeRoot {
 		t.Errorf("the controller's order is refused (%v) or names the directory %q, want its volume's root %s", err, start.Agent.Directory, TreeRoot)

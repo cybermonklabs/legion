@@ -306,14 +306,13 @@ func slotGhReasons(t *testing.T, g *rig, loc runtime.Locator, slot claim.Role) r
 	return ghVolumeReasons(driftReasonsOf(t, g, g.r, loc), slot)
 }
 
-func TestANarrowedPodMissingItsReviewAppsOwnerOpensAnUpdateRound(t *testing.T) {
+func TestAPodMissingAnOwnerThatItsAppReachesSinceOpensNoUpdateRound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		narrow bool
-		round  bool
 	}{
-		{name: "narrowed projection lacks acme", narrow: true, round: true},
+		{name: "the projection lacks acme", narrow: true},
 		{name: "already projects acme"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -358,18 +357,12 @@ func TestANarrowedPodMissingItsReviewAppsOwnerOpensAnUpdateRound(t *testing.T) {
 			}
 
 			named := slotGhReasons(t, g, loc, claim.RoleTester)
-			if tc.round {
+			if narrow {
 				if len(named) != 1 || !strings.Contains(named[0].Text, "acme") {
 					t.Errorf("the tester's gh drift = %+v, want one reason naming its missing acme directory", named)
 				}
-				if !named.OpensRound() {
-					t.Errorf("the tester's gh drift = %+v, want a kind that opens an update round instead of draining", named)
-				}
-				return
-			}
-			if narrow {
 				if named.OpensRound() {
-					t.Errorf("the installation-wide pod's gh drift = %+v, want no update round: its missing owner is a new installation", named)
+					t.Errorf("the pod's gh drift = %+v, want no update round: its missing owner is a new installation", named)
 				}
 				return
 			}

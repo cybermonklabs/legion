@@ -53,7 +53,7 @@ func resumeTester(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) runtime
 	t.Helper()
 	spec := workerSpec(t)
 	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
-	next, err := r.Resume(g.ctx, &loc, spec)
+	next, err := g.resumeReplacing(r, &loc, spec)
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
@@ -69,13 +69,9 @@ func startSent(t *testing.T, g *rig, generation uint64) shimwire.LauncherStart {
 	return start
 }
 
-func agentSecretsFlags(start shimwire.LauncherStart, r *Runtime) bool {
-	want := []string{
-		"--agent-secrets-key-dir", AgentSecretsKeyDir,
-		"--pod-token-file", AgentSecretsTokenDir + "/" + AgentSecretsTokenFile,
-		"--agent-secrets-bin", r.tools.AgentSecrets,
-	}
-	return strings.Contains(strings.Join(start.Argv, "\x00"), strings.Join(want, "\x00"))
+func startEnrolls(start shimwire.LauncherStart, r *Runtime) bool {
+	env := startEnv(start)
+	return env["AGENT_SECRETS_KEY_DIR"] == AgentSecretsKeyDir && env["AGENT_SECRETS_URL"] == r.agentSecrets.URL
 }
 
 func requireIssueBrokerMounts(t *testing.T, pod corev1.PodSpec) {
@@ -126,8 +122,8 @@ func TestALaunchThatReplacesTheDriftedPodStartsItsRoleOnTheConfigurationNow(t *t
 		t.Errorf("the replaced pod does not mount %s, which holds the tester's overlay", keptRolesVolume.Name)
 	}
 	start := startSent(t, g, 2)
-	if !agentSecretsFlags(start, r2) {
-		t.Errorf("the start command is %q, want the shim's agent-secrets flags: the pod it runs in carries the broker's enrollment", start.Argv)
+	if !startEnrolls(start, r2) {
+		t.Errorf("the start command tells %v, want the secrets broker and the key's directory: the pod it runs in carries the broker's enrollment", startEnv(start))
 	}
 	if files := startEnv(start)["PI_CONFIG_FILES"]; !strings.Contains(files, keptOverlayFile) {
 		t.Errorf("the start command's PI_CONFIG_FILES is %q, want %s among it: the pod it runs in mounts that overlay", files, keptOverlayFile)
@@ -150,8 +146,8 @@ func TestARoleStartedInAKeptPodThatCarriesBothIsStartedWithBoth(t *testing.T) {
 		t.Fatalf("Resume replaced the drifted pod; this case is about the pod a launch keeps")
 	}
 	start := startSent(t, g, 2)
-	if !agentSecretsFlags(start, r2) {
-		t.Errorf("the start command is %q, want the shim's agent-secrets flags: its kept pod carries the broker's enrollment", start.Argv)
+	if !startEnrolls(start, r2) {
+		t.Errorf("the start command tells %v, want the secrets broker and the key's directory: its kept pod carries the broker's enrollment", startEnv(start))
 	}
 	if files := startEnv(start)["PI_CONFIG_FILES"]; !strings.Contains(files, keptOverlayFile) {
 		t.Errorf("the start command's PI_CONFIG_FILES is %q, want %s among it: its kept pod mounts that overlay", files, keptOverlayFile)

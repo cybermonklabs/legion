@@ -18,7 +18,8 @@ import (
 
 func rigLauncherHello(g *rig, name, podUID string, role claim.Role) shimwire.LauncherHello {
 	return shimwire.LauncherHello{Token: string(g.secret(roleSecretName(name, role)).Data[LauncherTokenFile]),
-		Sandbox: name, Role: string(role), PodUID: podUID, LauncherID: "l-" + string(role), ActsAfterGiveUp: true}
+		Sandbox: name, Role: string(role), PodUID: podUID, LauncherID: "l-" + string(role), ActsAfterGiveUp: true,
+		AgentPrograms: g.agentPrograms, SendsReports: !g.givesReports, DispatchTaskStart: !g.lacksTaskStart}
 }
 
 var (

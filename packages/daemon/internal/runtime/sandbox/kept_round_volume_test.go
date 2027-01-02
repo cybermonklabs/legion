@@ -641,8 +641,8 @@ func TestScopedCodexResumeUsesThePhysicalCheckoutForRepositoryAliases(t *testing
 			if got := startEnv(start)["LEGION_WORKSPACE"]; got != want {
 				t.Errorf("the alias launch workspace = %q, want the pod's original checkout %q", got, want)
 			}
-			if got, want := codexWritableRoots(t, start.Argv), codexWritableRoots(t, first.Argv); got != want {
-				t.Errorf("the alias launch's Codex writable roots = %q, want the original checkout's roots %q", got, want)
+			if got, want := start.Agent.Directory, first.Agent.Directory; got != want {
+				t.Errorf("the alias launch's Codex works in %q, want the original checkout %q", got, want)
 			}
 			if got, err := g.r.PodRepository(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &resumed}); err != nil || got != from.String() {
 				t.Errorf("the retained pod's repository = %q, %v, want the physical checkout of %s", got, err, from)
@@ -760,19 +760,4 @@ func TestALaterRoleOfAnotherRepositoryTakesNoFolderOfItsStandingPod(t *testing.T
 			}
 		})
 	}
-}
-
-func codexWritableRoots(t *testing.T, argv []string) string {
-	t.Helper()
-	for _, arg := range argv {
-		_, section, found := strings.Cut(arg, "[permissions.legion_worker.workspace_roots]\n")
-		if !found {
-			continue
-		}
-		if roots, _, complete := strings.Cut(section, "[shell_environment_policy]\n"); complete && roots != "" {
-			return roots
-		}
-	}
-	t.Fatal("the Codex launch has no writable workspace roots")
-	return ""
 }

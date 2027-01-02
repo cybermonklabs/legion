@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -33,24 +33,21 @@ func retiredElsewhere() []supervise.Claim {
 
 func TestTheRunningRoleReadsOnlyItsToken(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, nil)
+	want := runtime.WorkspaceWork{Head: strings.Repeat("a", 40), Changed: true, Commits: []string{strings.Repeat("b", 40)}, Count: 1}
+	g := newRig(t, nil, withWorkspaceRead(shimwire.WorkspaceWorkResult{OK: true, Head: want.Head, Changed: want.Changed, Commits: want.Commits, Count: want.Count}))
 	loc := g.spawn(workerSpec(t))
 	g.store.mu.Lock()
 	g.store.claims = append(retiredElsewhere(), supervise.Claim{
 		Token: workerToken, Project: testProject, Tree: testTree, Issue: testTree, Role: claim.RoleTester, Locator: &loc,
 	})
 	g.store.mu.Unlock()
-	conn := fake.NewConn()
-	want := runtime.WorkspaceWork{Head: strings.Repeat("a", 40), Changed: true, Commits: []string{strings.Repeat("b", 40)}, Count: 1}
-	conn.SetWorkspaceWork(want)
-	g.conns.Register(workerToken, conn)
 	g.store.claimsReads()
 	got, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.Head != want.Head || got.Count != want.Count {
-		t.Errorf("WorkspaceWork = %+v, want the shim's reading %+v", got, want)
+		t.Errorf("WorkspaceWork = %+v, want the launcher's reading %+v", got, want)
 	}
 	if reads := g.store.claimsReads(); !slices.Equal(reads, []string{"ReadClaim(" + string(workerToken) + ")"}) {
 		t.Errorf("the workspace read made the claims reads %q, want one ReadClaim of %s", reads, workerToken)

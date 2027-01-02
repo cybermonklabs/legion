@@ -74,8 +74,7 @@
     "CLAUDE_CODE_DISABLE_CRON=1",
     "LEGION_CLAUDE_SESSION_ID=5f0c5a34-2b56-4d0e-9a53-6a1f0c1f7a10",
     "XDG_RUNTIME_DIR=/var/run/legion/state/claude-run",
-    "LEGION_BOOT_TOKEN_FILE=/var/run/legion/private/g1/LEGION_BOOT_TOKEN",
-    "LEGION_WARM_CODEGRAPH=1"
+    "LEGION_BOOT_TOKEN_FILE=/var/run/legion/private/g1/LEGION_BOOT_TOKEN"
   ],
   "files": {
     "ENVOY_TOKEN": "envoy-bearer",

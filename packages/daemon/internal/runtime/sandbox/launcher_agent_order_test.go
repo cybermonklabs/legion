@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -54,7 +55,7 @@ func TestTheOrderOfAPlansRoleNamesTheRoleThatItServesAs(t *testing.T) {
 		t.Fatalf("the order of a role that serves as the reviewer is %+v, want the role checker with the role type reviewer", order)
 	}
 	spec.ServesAs = ""
-	if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "the checker does not run on claude") {
+	if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "the checker serves as no role of Legion") {
 		t.Errorf("an order for a role that serves as none: %v, want a refusal that names it", err)
 	}
 }
@@ -235,7 +236,7 @@ func TestTheHelloOfThePodsLauncherDecidesWhoReceivesTheMessagesOfAStart(t *testi
 	}
 }
 
-func TestTheStartOfARunOfTheNewWayRunsTheAdapterWithNoShimAndNoResume(t *testing.T) {
+func TestAStartRunsTheAdapterAndNoFlagOfTheProgram(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
@@ -244,9 +245,6 @@ func TestTheStartOfARunOfTheNewWayRunsTheAdapterWithNoShimAndNoResume(t *testing
 	spec := agentOrderSpec(t)
 	spec.ResumeSessionFile = claudeTranscript(claim.RoleImplementer)
 	start := launcherCommand(launchOf(t, r, spec), r)
-	if slices.Contains(start.Argv, "worker-shim") {
-		t.Errorf("the argv of a run of the new way starts a worker shim: %q", start.Argv)
-	}
 	adapter := agentAdapters[shimwire.AgentProgramClaudeCode]
 	if got := start.Argv[len(start.Argv)-len(adapter):]; !slices.Equal(got, adapter) {
 		t.Errorf("the argv ends with %q, want the adapter %q", got, adapter)
@@ -273,7 +271,6 @@ func TestAnOrderedStartAsksForTheCodeGraphIndexUnlessItIsTheControllers(t *testi
 	}{
 		{"an implementer", "1", func(*runtime.SpawnSpec) {}},
 		{"the controller", "", func(spec *runtime.SpawnSpec) { spec.Role = claim.RoleController }},
-		{"a role that starts through the shim, whose argument says it", "", func(spec *runtime.SpawnSpec) { spec.AgentProgram = "" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -281,32 +278,6 @@ func TestAnOrderedStartAsksForTheCodeGraphIndexUnlessItIsTheControllers(t *testi
 			tc.change(&l.spec)
 			if got := startEnv(launcherCommand(l, r))[shimwire.WarmCodegraphEnv]; got != tc.want {
 				t.Errorf("the start has %s=%q, want %q", shimwire.WarmCodegraphEnv, got, tc.want)
-			}
-		})
-	}
-}
-
-func TestAStartOfTodaysWayCarriesNoAgentOrder(t *testing.T) {
-	t.Parallel()
-	r, err := configure(goldenOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name string
-		spec func(*testing.T) runtime.SpawnSpec
-	}{
-		{name: "a claude role the setting does not name", spec: claudeWorkerSpec},
-		{name: "a claude role that resumes", spec: claudeResumeSpec},
-		{name: "an oh my pi role", spec: workerSpec},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			start := launcherCommand(launchOf(t, r, tc.spec(t)), r)
-			if start.Agent != nil {
-				t.Errorf("a start of today's way carries the agent order %+v", *start.Agent)
-			}
-			if len(start.Argv) < 2 || start.Argv[1] != "worker-shim" {
-				t.Errorf("a start of today's way runs %q, want its worker shim", start.Argv)
 			}
 		})
 	}
@@ -329,7 +300,7 @@ func TestAPodThatMountsProviderKeysTellsTheirDirectoryInTheOrder(t *testing.T) {
 	}
 }
 
-func TestAnOrderOfTheNewWayIsTakenForTheRolesThatReadTheirTaskByCommand(t *testing.T) {
+func TestAnOrderIsTakenForTheRolesOfLegionAlone(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
@@ -344,12 +315,13 @@ func TestAnOrderOfTheNewWayIsTakenForTheRolesThatReadTheirTaskByCommand(t *testi
 			t.Fatal(err)
 		}
 		spec := testSpec(t, token, role, testTree)
+		spec.ServesAs = ""
 		spec.Backend, spec.AgentProgram = runtime.BackendClaude, shimwire.AgentProgramClaudeCode
 		switch _, err := r.prepare(spec); {
 		case taken && err != nil:
-			t.Errorf("an order of the new way for the %s = %v, want none", role, err)
+			t.Errorf("an order for the %s = %v, want none", role, err)
 		case !taken && (err == nil || !strings.Contains(err.Error(), "the "+string(role)+" ")):
-			t.Errorf("an order of the new way for the %s = %v, want a refusal that names the role", role, err)
+			t.Errorf("an order for the %s = %v, want a refusal that names the role", role, err)
 		}
 	}
 }
@@ -510,17 +482,13 @@ func TestAnUnknownAgentConversationUsesTheMissingSessionRestart(t *testing.T) {
 
 func TestAnUnsupportedAgentProgramIsRefusedBeforeTaskConfirmation(t *testing.T) {
 	t.Parallel()
-	for _, agent := range []bool{true, false} {
-		name := "the new way refuses before confirming"
-		if !agent {
-			name = "the old way still confirms"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, runs := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the launcher runs the program: %t", runs), func(t *testing.T) {
 			g := newRig(t, nil)
-			spec := agentOrderSpec(t)
-			if !agent {
-				spec.AgentProgram = ""
+			if !runs {
+				g.agentPrograms = []string{shimwire.AgentProgramOhMyPi}
 			}
+			spec := agentOrderSpec(t)
 			g.launcher(spec.Claim)
 			var confirmed bool
 			refused := errors.New("the task confirmation refused")
@@ -529,15 +497,17 @@ func TestAnUnsupportedAgentProgramIsRefusedBeforeTaskConfirmation(t *testing.T) 
 				return refused
 			}
 			_, err := g.r.Spawn(g.ctx, spec)
-			if agent {
+			if runs {
+				if !confirmed || !errors.Is(err, refused) {
+					t.Fatalf("supported program: confirmed %t, error %v; want the confirmation's refusal", confirmed, err)
+				}
+			} else {
 				if confirmed || err == nil || !strings.Contains(err.Error(), shimwire.AgentProgramClaudeCode) {
 					t.Fatalf("unsupported program: confirmed %t, error %v; want refusal before confirmation", confirmed, err)
 				}
 				if !errors.Is(err, runtime.ErrProgramMissing) || !errors.Is(err, supervise.ErrLaunchWaits) {
 					t.Fatalf("unsupported program: %v; want a start that waits and costs its claim no launch", err)
 				}
-			} else if !confirmed || !errors.Is(err, refused) {
-				t.Fatalf("legacy start: confirmed %t, error %v; want the confirmation refusal", confirmed, err)
 			}
 			if commands := commandsOf(g.sent(spec.Claim)); commands != "" {
 				t.Fatalf("a refused start sent commands %q", commands)

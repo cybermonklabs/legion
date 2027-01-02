@@ -51,6 +51,7 @@
     "LEGION_ROLE": "tester",
     "LEGION_STATE_DIR": "/var/run/legion/state",
     "LEGION_TREE": "LEGION-208",
+    "LEGION_WARM_CODEGRAPH": "1",
     "LEGION_WORKSPACE": "/legion/workspaces/sjawhar/legion-smoke/legion-208",
     "OMP_SESSION_EXCLUSIVE": "1",
     "OMP_SESSION_SQL_DSN_FILE": "/var/run/legion/providers/OMP_SESSION_SQL_DSN",

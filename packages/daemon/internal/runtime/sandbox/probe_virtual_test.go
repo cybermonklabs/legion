@@ -57,12 +57,11 @@ func TestProbeImageRequiresRunnableVwsdEvidenceForVirtualWorkspaces(t *testing.T
 	t.Parallel()
 	const prefix = "probe-image: OK ("
 	const omp = "/opt/omp/bin/omp"
-	const fields = ") session-storage=skipped extensions=discovered agent-models=resolved capabilities=checked model-fallback=off omp-version=omp/18.18.6 omp-session-id=taken"
+	const fields = ") session-storage=skipped agent-models=resolved capabilities=checked model-fallback=off omp-version=omp/18.18.6 omp-session-id=taken"
 	const resume = " omp-resume-in-cwd=taken"
-	const contract = " daemon-api-version=3"
 	const mark = " vwsd=runnable"
-	const oldLine = prefix + omp + fields + resume + contract
-	const marked = prefix + omp + fields + resume + mark + contract
+	const oldLine = prefix + omp + fields + resume
+	const marked = prefix + omp + fields + resume + mark
 	const missing = "without the vwsd=runnable mark: its legion CLI did not confirm it can run /opt/lattice/bin/vwsd"
 	for _, tc := range []struct {
 		name, log string
@@ -70,15 +69,14 @@ func TestProbeImageRequiresRunnableVwsdEvidenceForVirtualWorkspaces(t *testing.T
 	}{
 		{name: "older worker", log: oldLine, want: missing},
 		{name: "the check passed", log: marked},
-		{name: "a path with spaces and parentheses", log: prefix + omp + " (wrapper)" + fields + resume + mark + contract},
-		{name: "marker inside the path", log: prefix + omp + " vwsd=runnable wrapper" + fields + resume + contract, want: missing},
-		{name: "marker on an unrelated result line", log: oldLine + "\nprobe-image: OK (unrelated) vwsd=runnable daemon-api-version=99", want: "multiple probe-image: OK records"},
-		{name: "marker on a later result with the same contract", log: oldLine + "\n" + marked, want: "multiple probe-image: OK records"},
-		{name: "marker after the contract", log: oldLine + mark, want: "without confirming daemon API contract"},
+		{name: "a path with spaces and parentheses", log: prefix + omp + " (wrapper)" + fields + resume + mark},
+		{name: "marker inside the path", log: prefix + omp + " vwsd=runnable wrapper" + fields + resume, want: missing},
+		{name: "marker on an unrelated result line", log: oldLine + "\nprobe-image: OK (unrelated) vwsd=runnable", want: "multiple probe-image: OK records"},
+		{name: "marker on a later result", log: oldLine + "\n" + marked, want: "multiple probe-image: OK records"},
 		{name: "marker on another line", log: oldLine + "\nvwsd=runnable", want: missing},
-		{name: "marker is only a prefix", log: prefix + omp + fields + resume + " vwsd=runnable-no" + contract, want: "malformed probe-image: OK record"},
-		{name: "marker is before the resume field", log: prefix + omp + fields + mark + resume + contract, want: "malformed probe-image: OK record"},
-		{name: "path has no closing parenthesis", log: prefix + omp + fields[1:] + resume + mark + contract, want: "malformed probe-image: OK record"},
+		{name: "marker is only a prefix", log: prefix + omp + fields + resume + " vwsd=runnable-no", want: "malformed probe-image: OK record"},
+		{name: "marker is before the resume field", log: prefix + omp + fields + mark + resume, want: "malformed probe-image: OK record"},
+		{name: "path has no closing parenthesis", log: prefix + omp + fields[1:] + resume + mark, want: "malformed probe-image: OK record"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

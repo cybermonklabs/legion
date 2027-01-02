@@ -341,7 +341,7 @@ func TestSandboxSendsWorktreeOnlyToTheCapableRoleInTheKeptPod(t *testing.T) {
 				g.taskWorktrees, g.refuseTaskCheckout = tc.worktrees, tc.obstructed
 				g.checkoutDisposition = tc.checkoutDisposition
 				if tc.program != "" {
-					g.agentPrograms = []string{tc.program}
+					g.agentPrograms = []string{shimwire.AgentProgramOhMyPi, tc.program}
 				}
 			})
 			if tc.program != "" {

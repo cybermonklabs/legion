@@ -531,6 +531,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		Env: values, Files: files, Agent: agentOrder(l, r),
 		GitHubCredential: l.gitHubCredential,
 	}
+	if l.spec.PrepareTaskPodStart != nil && command.Agent.Conversation != "" {
+		command.ID += "-resume"
+	}
 	if l.envoyBeside {
 		runEnvoyProgram(&command, l, stateHome)
 	}

@@ -1633,7 +1633,7 @@ func TestHandedAddressesAreEveryAddressAPodCarries(t *testing.T) {
 			}
 			start := launcherCommand(l, r)
 			carried := map[string]string{}
-			words := [][]string{start.Argv[:slices.Index(start.Argv, "--")]}
+			words := [][]string{start.Argv}
 			for _, c := range podOf(t, r, spec).Containers {
 				words = append(words, c.Command)
 			}
@@ -1745,11 +1745,6 @@ func TestAPodCarriesLegionsTokenExactlyWhenItIsEnrolled(t *testing.T) {
 			if env["AGENT_SECRETS_URL"] != tc.secrets.URL || env["AGENT_SECRETS_KEY_DIR"] != AgentSecretsKeyDir {
 				t.Fatalf("env %v", env)
 			}
-			want := []string{"--agent-secrets-key-dir", AgentSecretsKeyDir, "--pod-token-file", AgentSecretsTokenDir + "/" + AgentSecretsTokenFile, "--agent-secrets-bin", opts.Tools.AgentSecrets}
-			joined := strings.Join(worker.Command, "\x00")
-			if !strings.Contains(joined, strings.Join(want, "\x00")) || strings.Index(joined, "--agent-secrets-key-dir") > strings.Index(joined, "\x00--\x00") {
-				t.Fatalf("shim command %v, want the three flags before --", worker.Command)
-			}
 			probe := r.probeManifest("legion-probe-test", ImageProbe{}, time.Now().Add(time.Hour)).Spec.PodTemplate.Spec
 			for _, v := range probe.Volumes {
 				if v.Name == agentSecretsTokenVolume || v.Name == roleBrokerKeysVolume || strings.HasPrefix(v.Name, claim.SlotVolumeAgentSecretsKey) {
@@ -1807,23 +1802,16 @@ func TestEnrolledIssueUsesOneBrokerKeyMountSizedForAllSlots(t *testing.T) {
 	}
 }
 
-func TestATreeRolesShimIsToldToWarmTheWorkspacesCodegraphIndex(t *testing.T) {
+func TestATreeRolesStartWarmsTheCodegraphIndexOfItsWorkspace(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
-	worker := workerOf(t, r, workerSpec(t))
-	shim := worker.Command[:slices.Index(worker.Command, "--")]
-	if !slices.Contains(shim, "--warm-codegraph") {
-		t.Fatalf("the shim runs as %v, want --warm-codegraph before --", worker.Command)
-	}
-	if envOf(worker)["LEGION_WORKSPACE"] == "" {
-		t.Fatalf("the shim is told --warm-codegraph with no LEGION_WORKSPACE to warm; env %v", worker.Env)
-	}
-	at := slices.Index(shim, "--stop-grace")
-	if at < 0 || at+1 >= len(shim) || shim[at+1] != r.terminationGrace.String() {
-		t.Fatalf("the shim runs as %v, want --stop-grace %s, the launcher's own", shim, r.terminationGrace)
+	env := startEnv(launcherCommand(launchOf(t, r, workerSpec(t)), r))
+	if env[shimwire.WarmCodegraphEnv] != "1" || env["LEGION_WORKSPACE"] == "" {
+		t.Fatalf("the start tells %s=%q and LEGION_WORKSPACE=%q, want 1 and the workspace whose index it warms",
+			shimwire.WarmCodegraphEnv, env[shimwire.WarmCodegraphEnv], env["LEGION_WORKSPACE"])
 	}
 }
 
@@ -2647,6 +2635,10 @@ runtime:
     storage_class: example-standard-rwo
     session_store: postgres
     session_dsn_secret: SESSION_DSN
+    agent_secrets:
+      url: https://secrets.internal.example
+      token_file: /var/run/legion/agent-secrets-token/token
+      exchange_audience: legion-broker-exchange
     sandbox:
       type: microvm
       microvm:
@@ -3488,60 +3480,43 @@ func TestARecordedSessionIsHeldToItsHarnesssRule(t *testing.T) {
 	}
 }
 
-func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
+func TestTheOrderCarriesTheConfiguredModelAndTheConversation(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
-	fresh := launchOf(t, r, workerSpec(t))
 	resuming := workerSpec(t)
 	resuming.Generation, resuming.BootToken, resuming.ResumeSessionFile = 2, "boot-g2", resumeSession
-	resumed := launchOf(t, r, resuming)
 	modelled := workerSpec(t)
 	modelled.Model = "checker-model"
-	named := launchOf(t, r, modelled)
 	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
-	reviewerFresh := launchOf(t, r, reviewer)
-	reviewer.Generation, reviewer.BootToken, reviewer.ResumeSessionFile = 2, "boot-reviewer-g2", resumeSession
-	reviewerResumed := launchOf(t, r, reviewer)
-	for _, tc := range []struct {
-		name string
-		l    launch
-		want []string
-	}{
-		{"a launch that starts a session", fresh, append(slices.Clone(r.agent),
-			"--model", "@default",
-			"--mode", "rpc", "--append-system-prompt", systemPromptPath(fresh.spec.Generation))},
-		{"a launch that resumes one", resumed, append(slices.Clone(r.agent),
-			"--model", "@default",
-			"--resume="+resumeSession, "--resume-in-cwd", "--mode", "rpc", "--append-system-prompt", systemPromptPath(resumed.spec.Generation))},
-		{"a fresh reviewer", reviewerFresh, append(slices.Clone(r.agent),
-			"--model", "@default",
-			"--mode", "rpc", "--append-system-prompt", systemPromptPath(reviewerFresh.spec.Generation))},
-		{"a reviewer that resumes", reviewerResumed, append(slices.Clone(r.agent),
-			"--model", "@default",
-			"--resume="+resumeSession, "--resume-in-cwd", "--mode", "rpc", "--append-system-prompt", systemPromptPath(reviewerResumed.spec.Generation))},
-		{"a launch whose spec names its role's model", named, append(slices.Clone(r.agent),
-			"--model", "checker-model",
-			"--mode", "rpc", "--append-system-prompt", systemPromptPath(named.spec.Generation))},
-	} {
-		if got := tc.l.agentArgv(r.agent); !slices.Equal(got, tc.want) {
-			t.Errorf("%s runs %q, want %q", tc.name, got, tc.want)
-		}
-	}
+	reviewerResuming := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+	reviewerResuming.Generation, reviewerResuming.BootToken, reviewerResuming.ResumeSessionFile = 2, "boot-reviewer-g2", resumeSession
 	modelledClaude := claudeWorkerSpec(t)
 	modelledClaude.Model = "checker-model"
-	if claude := launchOf(t, r, modelledClaude).agentArgv(r.agent); !slices.Contains(claude, "--model") ||
-		claude[slices.Index(claude, "--model")+1] != "checker-model" {
-		t.Errorf("the Claude pod's command for a spec naming its role's model = %q, want it to hold --model checker-model", claude)
-	}
-	if claude := launchOf(t, r, claudeWorkerSpec(t)).agentArgv(r.agent); slices.Contains(claude, "--model") {
-		t.Errorf("the Claude pod's command %q names a model, want claudelaunch's own command", claude)
+	for _, tc := range []struct {
+		name                string
+		spec                runtime.SpawnSpec
+		model, conversation string
+	}{
+		{"a launch that starts a session", workerSpec(t), "@default", ""},
+		{"a launch that resumes one", resuming, "@default", "0198"},
+		{"a fresh reviewer", reviewer, "@default", ""},
+		{"a reviewer that resumes", reviewerResuming, "@default", "0198"},
+		{"a launch whose spec names its role's model", modelled, "checker-model", ""},
+		{"a Claude Code launch whose spec names its role's model", modelledClaude, "checker-model", ""},
+		{"a Claude Code launch whose spec names no model", claudeWorkerSpec(t), "", ""},
+	} {
+		order := launcherCommand(launchOf(t, r, tc.spec), r).Agent
+		if order.Model != tc.model || order.Conversation != tc.conversation || order.RoleTextFile != systemPromptPath(tc.spec.Generation) {
+			t.Errorf("%s orders the model %q, the conversation %q and the role text %q, want %q, %q and %q", tc.name,
+				order.Model, order.Conversation, order.RoleTextFile, tc.model, tc.conversation, systemPromptPath(tc.spec.Generation))
+		}
 	}
 }
 
-func TestOhMyPiUsesExclusiveSessionsForAssignedIDsAndResumes(t *testing.T) {
+func TestEveryOhMyPiStartUsesItsSessionAlone(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
@@ -3565,8 +3540,8 @@ func TestOhMyPiUsesExclusiveSessionsForAssignedIDsAndResumes(t *testing.T) {
 		"a fresh Oh My Pi worker with an assigned ID":    {assigned, workerSpec(t), []string{"1"}},
 		"a resumed Oh My Pi worker":                      {r, resumed, []string{"1"}},
 		"the resumed controller":                         {r, controllerResumed, []string{"1"}},
-		"a fresh Oh My Pi worker without an assigned ID": {r, workerSpec(t), nil},
-		"the fresh controller without an assigned ID":    {r, controllerSpec(t), nil},
+		"a fresh Oh My Pi worker without an assigned ID": {r, workerSpec(t), []string{"1"}},
+		"the fresh controller without an assigned ID":    {r, controllerSpec(t), []string{"1"}},
 		"a resumed Claude Code worker":                   {r, claudeResumeSpec(t), nil},
 	} {
 		l := launchOf(t, tc.rt, tc.spec)

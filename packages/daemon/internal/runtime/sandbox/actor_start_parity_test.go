@@ -15,31 +15,25 @@ import (
 )
 
 const (
-	actorParityStream   = "wss://legion.legion.example:443/stream"
-	actorParityStreamCA = "/etc/legion/stream/ca.pem"
-	actorParityUID      = "5b1f3c9e-7a42-4d1e-9c0b-2e8f6a4d1c37"
-	actorParityRoute    = "https://model-token.egress.legion.example"
-	actorParityOverlay  = "/etc/legion-operator/role-implementer.yml"
+	actorParityUID     = "5b1f3c9e-7a42-4d1e-9c0b-2e8f6a4d1c37"
+	actorParityOverlay = "/etc/legion-operator/role-implementer.yml"
 )
 
 var actorStartDifferences = map[string]string{
-	"argv --connect":                              "a pod's worker shim dials the daemon's TCP stream; an actor's dials the project's WSS stream",
-	"env LEGION_WORKER_STREAM_CA_FILE":            "the CA file that an actor's worker shim trusts for the WSS stream; a pod's shim dials plain TCP",
 	"env POD_UID":                                 "a pod's role reads its pod's UID from the downward API, outside the frame; an actor's start names the actor's UID",
-	"argv claude plugin layout":                   "a pod's Claude Code argv chooses between the role-scoped and the legacy plugin layout at start (claudePluginSelector); the actor's image holds the role-scoped layout only",
-	"argv agent secrets enrollment":               "a pod enrolls its role with the secrets broker through the shim; an actor's role has no such enrollment",
+	"order directory":                             "a pod's runtime names the worktree of a task once it knows the pod (relaunch.go); an actor's frame names it at once",
 	"env AGENT_SECRETS_URL":                       "a pod's enrolled role reaches the secrets broker; an actor's role has no enrollment",
 	"env AGENT_SECRETS_KEY_DIR":                   "a pod's enrolled role keeps its broker key there; an actor's role has no enrollment",
 	"env AGENT_SECRETS_MACHINE_IDENTITY":          "a pod's role trades its projected identity with the broker; an actor's role has no such identity",
 	"env AGENT_SECRETS_MACHINE_TOKEN_FILE":        "a pod's role trades its projected token with the broker; an actor's role has no such token",
 	"env " + shimwire.DispatchTokenBrokerVariable: "a pod's role gets its Dispatch credential from the broker; an agent in an actor has no Dispatch login yet",
-	"argv codex model credential":                 "a pod's Codex reads the model gateway token that its pod projects; an actor's Codex runs curl on the token route for the actor token",
 }
 
 // TestAnActorsStartIsAPodsStartButForTheNamedDifferences builds, from one spawn spec and one set of
 // settings, the start frame that a pod's launcher runs and the one that an actor's launcher runs,
-// for each backend, the controller, an implementer's and a tester's agent program, a role with its
-// own overlays and an experiment's arms, and a task with a worktree of its own.
+// for Claude Code, which is the program that an actor runs: the controller, an implementer and a tester,
+// a role with its own overlays and an experiment's arms, a task with a worktree of its own, and a
+// deployment with a secrets broker.
 // actorStartDifferences holds each way in which the two frames may differ, with its reason; the
 // test fails on any other difference, and on a difference named there that no start shows. The
 // goldens of each runtime hold what its own code writes, so they cannot show a rule that one
@@ -64,10 +58,10 @@ func TestAnActorsStartIsAPodsStartButForTheNamedDifferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	codexOpts := goldenOptions()
-	codexSandboxOptions(&codexOpts)
-	settings(&codexOpts)
-	codexPods, err := configure(codexOpts)
+	brokerOpts := goldenOptions()
+	dispatchBroker("")(&brokerOpts)
+	settings(&brokerOpts)
+	brokers, err := configure(brokerOpts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,37 +76,33 @@ func TestAnActorsStartIsAPodsStartButForTheNamedDifferences(t *testing.T) {
 		spec.Variants = alphaArms()
 		return spec
 	}
+	onClaude := func(build func(*testing.T) runtime.SpawnSpec) func(*testing.T) runtime.SpawnSpec {
+		return func(t *testing.T) runtime.SpawnSpec {
+			spec := build(t)
+			spec.Backend, spec.AgentProgram = runtime.BackendClaude, shimwire.AgentProgramClaudeCode
+			return spec
+		}
+	}
 	seen := map[string]bool{}
 	for _, shape := range []struct {
 		name string
 		r    *Runtime
 		spec func(*testing.T) runtime.SpawnSpec
 	}{
-		{"an Oh My Pi tester", pods, workerSpec},
-		{"an Oh My Pi architect", pods, rootSpec},
-		{"an Oh My Pi tester that stamps its commits", pods, trailerSpec},
-		{"the controller", pods, controllerSpec},
-		{"a Claude Code tester", pods, claudeWorkerSpec},
-		{"a Claude Code tester that resumes", pods, claudeResumeSpec},
-		{"an agent program", pods, agentOrderSpec},
-		{"a tester's agent program", pods, func(t *testing.T) runtime.SpawnSpec {
-			spec := claudeWorkerSpec(t)
-			spec.AgentProgram = shimwire.AgentProgramClaudeCode
-			return spec
-		}},
-		{"an Oh My Pi tester with its overlays and an experiment's arms", pods, func(t *testing.T) runtime.SpawnSpec { return withArms(workerSpec(t)) }},
-		{"a Claude Code tester with its overlays and an experiment's arms", pods, func(t *testing.T) runtime.SpawnSpec { return withArms(claudeWorkerSpec(t)) }},
-		{"an Oh My Pi implementer with a task worktree", pods, func(t *testing.T) runtime.SpawnSpec {
+		{"an architect", pods, onClaude(rootSpec)},
+		{"a tester that stamps its commits", pods, onClaude(trailerSpec)},
+		{"the controller", pods, onClaude(controllerSpec)},
+		{"a tester", pods, claudeWorkerSpec},
+		{"a tester that resumes", pods, claudeResumeSpec},
+		{"a tester of a deployment with a secrets broker", brokers, claudeWorkerSpec},
+		{"an implementer whose spec names a model", pods, agentOrderSpec},
+		{"a tester with its overlays and an experiment's arms", pods, func(t *testing.T) runtime.SpawnSpec { return withArms(claudeWorkerSpec(t)) }},
+		{"an implementer with its overlays and an experiment's arms", pods, onClaude(func(t *testing.T) runtime.SpawnSpec { return withArms(implementer(t)) })},
+		{"an implementer with a task worktree", pods, onClaude(func(t *testing.T) runtime.SpawnSpec {
 			spec := implementer(t)
 			spec.TaskWorktree = &runtime.TaskWorktree{Name: workspace.NativeTaskWorktree(spec.Issue, "plan/step-1"), Revision: "0123456789abcdef0123456789abcdef01234567"}
 			return spec
-		}},
-		{"a Codex implementer with its overlays and an experiment's arms", codexPods, func(t *testing.T) runtime.SpawnSpec {
-			spec := withArms(implementer(t))
-			spec.Backend, spec.AgentProgram = runtime.BackendCodex, shimwire.AgentProgramCodex
-			delete(spec.Secrets, "ENVOY_TOKEN")
-			return spec
-		}},
+		})},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			spec := shape.spec(t)
@@ -170,23 +160,8 @@ func startDifferences(pod, actor shimwire.LauncherStart) []startDifference {
 	differ := func(name, format string, args ...any) {
 		found = append(found, startDifference{name: name, detail: fmt.Sprintf(format, args...)})
 	}
-	podArgv, actorArgv := slices.Clone(pod.Argv), slices.Clone(actor.Argv)
-	if connect := slices.Index(podArgv, connectFlag); connect >= 0 && connect+1 < len(podArgv) {
-		at := slices.Index(actorArgv, connectFlag)
-		if at >= 0 && at+1 < len(actorArgv) && podArgv[connect+1] != actorArgv[at+1] {
-			differ("argv --connect", "pod %s, actor %s", podArgv[connect+1], actorArgv[at+1])
-			podArgv[connect+1], actorArgv[at+1] = "<stream>", "<stream>"
-		}
-	}
-	if runsCodexBridge(podArgv) && runsCodexBridge(actorArgv) {
-		podCodex, actorCodex := codexCredentialArgs(podArgv), codexCredentialArgs(actorArgv)
-		if !slices.Equal(podCodex, actorCodex) {
-			differ("argv codex model credential", "pod %q, actor %q", podCodex, actorCodex)
-			podArgv, actorArgv = withoutCodexCredential(podArgv), withoutCodexCredential(actorArgv)
-		}
-	}
-	if !slices.Equal(podArgv, actorArgv) {
-		differ("argv", "pod %q\nactor %q", podArgv, actorArgv)
+	if !slices.Equal(pod.Argv, actor.Argv) {
+		differ("argv", "pod %q\nactor %q", pod.Argv, actor.Argv)
 	}
 	podEnv, actorEnv := startEnv(pod), startEnv(actor)
 	names := maps.Clone(podEnv)
@@ -201,29 +176,18 @@ func startDifferences(pod, actor shimwire.LauncherStart) []startDifference {
 	if !maps.Equal(pod.Files, actor.Files) {
 		differ("files", "pod %q, actor %q", slices.Sorted(maps.Keys(pod.Files)), slices.Sorted(maps.Keys(actor.Files)))
 	}
+	podOrder, actorOrder := *pod.Agent, *actor.Agent
+	if podOrder.Directory != actorOrder.Directory {
+		differ("order directory", "pod %s, actor %s", podOrder.Directory, actorOrder.Directory)
+		podOrder.Directory = actorOrder.Directory
+	}
+	if !reflect.DeepEqual(podOrder, actorOrder) {
+		differ("order", "pod %+v\nactor %+v", podOrder, actorOrder)
+	}
 	pod.Argv, actor.Argv, pod.Env, actor.Env, pod.Files, actor.Files = nil, nil, nil, nil, nil, nil
+	pod.Agent, actor.Agent = nil, nil
 	if !reflect.DeepEqual(pod, actor) {
 		differ("frame", "pod %+v\nactor %+v", pod, actor)
 	}
 	return found
-}
-
-func runsCodexBridge(argv []string) bool { return slices.Contains(argv, "legion-codex") }
-
-func codexCredentialArgs(argv []string) []string {
-	at := slices.Index(argv, "legion-codex")
-	if at < 2 || at+3 >= len(argv) {
-		return nil
-	}
-	return []string{argv[at-1], argv[at+1], argv[at+3]}
-}
-
-func withoutCodexCredential(argv []string) []string {
-	out := slices.Clone(argv)
-	at := slices.Index(out, "legion-codex")
-	if at < 2 || at+3 >= len(out) {
-		return out
-	}
-	out[at-1], out[at+1], out[at+3] = "<codex script>", "<codex configuration>", "<codex credential file>"
-	return out
 }

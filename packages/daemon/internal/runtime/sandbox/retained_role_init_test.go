@@ -123,8 +123,8 @@ func TestScopedCodexResumeEntersTheRetainedCheckoutWhileTheDestinationCacheIsCol
 	if output, status, err := probe.run(start.Generation, startEnv(start)["LEGION_WORKSPACE"]); err != nil || status != "0" || !strings.Contains(output, wantOutput) {
 		t.Fatalf("the resumed Codex role could not enter retained repository %s while %s waits for its cache: status %q, %v\n%s", from, to, status, err, output)
 	}
-	if got, want := codexWritableRoots(t, start.Argv), codexWritableRoots(t, first.Argv); got != want {
-		t.Fatalf("the resumed role's Codex writable roots = %q, want the original checkout's roots %q", got, want)
+	if got, want := start.Agent.Directory, first.Agent.Directory; got != want {
+		t.Fatalf("the resumed role's Codex works in %q, want the original checkout %q", got, want)
 	}
 }
 

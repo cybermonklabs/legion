@@ -4,18 +4,15 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func TestAKeyedClaimsWorkspaceReadUsesItsOwnConnection(t *testing.T) {
+func TestAKeyedClaimsWorkspaceReadAsksTheLauncherOfItsPod(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, nil)
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	g := newRig(t, nil, withWorkspaceRead(shimwire.WorkspaceWorkResult{OK: true, Head: head, Count: 1}))
 	keyed := claim.Token("legion-legion-legion-208-implementer")
-	conn := fake.NewConn()
-	conn.SetWorkspaceWork(runtime.WorkspaceWork{Head: "abc", Count: 1})
-	g.conns.Register(keyed, conn)
 	loc := g.spawn(testSpec(t, keyed, claim.RoleImplementer, testTree))
 	g.store.mu.Lock()
 	g.store.claims = append(g.store.claims, supervise.Claim{Token: keyed, Project: "legion", Tree: testTree, Issue: testTree,
@@ -26,10 +23,16 @@ func TestAKeyedClaimsWorkspaceReadUsesItsOwnConnection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the workspace of the claim that runs: %v", err)
 	}
-	if work.Head != "abc" || work.Count != 1 {
-		t.Fatalf("the workspace reading = %+v, want the shim's abc and one commit", work)
+	if work.Head != head || work.Count != 1 {
+		t.Fatalf("the workspace reading = %+v, want the launcher's %s and one commit", work, head)
 	}
-	if asked := conn.WorkspaceWorkReads(); len(asked) != 1 || asked[0].Issue != testTree {
-		t.Fatalf("the claim's shim was asked %+v, want once for %s", asked, testTree)
+	var asked []shimwire.WorkspaceWork
+	for _, frame := range g.sent(keyed) {
+		if read, ok := frame.(shimwire.WorkspaceWork); ok {
+			asked = append(asked, read)
+		}
+	}
+	if len(asked) != 1 || asked[0].Issue != testTree {
+		t.Fatalf("the launcher of the claim's pod was asked %+v, want once for %s", asked, testTree)
 	}
 }

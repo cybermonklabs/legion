@@ -106,9 +106,8 @@ func TestAnAcceptedLaunchersAcknowledgementCarriesTheGuardsAndTheTrimmersSetting
 	if handler == nil {
 		t.Fatalf("the controller's launcher was refused: %s", reason)
 	}
-	if want := (shimwire.LauncherHelloAck{KernelKills: true}); ack != want {
-		t.Fatalf("the controller's launcher was answered memory guard %+v, trimmer %+v and kernelKills %t, want neither and kernelKills",
-			ack.MemoryGuard, ack.VolumeTrim, ack.KernelKills)
+	if want := (shimwire.LauncherHelloAck{KernelKills: true, AgentRuns: true}); ack != want {
+		t.Fatalf("the controller's launcher was answered %+v, want %+v: no memory guard and no trimmer", ack, want)
 	}
 }
 

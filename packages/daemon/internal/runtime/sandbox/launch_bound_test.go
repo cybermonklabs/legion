@@ -204,12 +204,13 @@ func TestAReplacingLaunchMakesNoMoreCallsThanTheBoundCounts(t *testing.T) {
 	editSecret(g, roleSecretName(tester.Sandbox.Name, claim.RoleMerger), func(s *corev1.Secret) {
 		s.Annotations[launcherPodUIDAnnotation] = "uid-another-pod"
 	})
+	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+	g.waitOutReports(reviewer)
 	g.clearActions()
 	mints.Store(0)
 	renders.Store(0)
 	reads.Store(0)
 
-	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 	loc := g.spawn(reviewer)
 	if loc.Sandbox.PodUID == tester.Sandbox.PodUID {
 		t.Fatal("the reviewer's start kept the pod, want it replaced")

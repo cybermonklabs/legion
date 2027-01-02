@@ -865,7 +865,7 @@ func TestPodDriftTellsTheRoundsOwnReplacementFromALaunchs(t *testing.T) {
 			moved: func(o *Options) { withOperatorVolume(o); moveStream(o) },
 			replace: func(g *rig, r *Runtime, loc runtime.Locator, spec runtime.SpawnSpec) error {
 				spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-g2", resumeSession
-				_, err := r.Resume(g.ctx, &loc, spec)
+				_, err := g.resumeReplacing(r, &loc, spec)
 				return err
 			},
 			gone: true,

@@ -191,7 +191,7 @@ func TestANumberedOnlyPlanSlotKeepsItsBrokerEnrollmentAndExchangeIdentity(t *tes
 	}
 	start := lastStart(t, g, token)
 	env := startEnv(start)
-	if start.Generation != 2 || !agentSecretsFlags(start, g.r) || env["AGENT_SECRETS_URL"] != g.r.agentSecrets.URL ||
+	if start.Generation != 2 || !startEnrolls(start, g.r) || env["AGENT_SECRETS_URL"] != g.r.agentSecrets.URL ||
 		env[identityVariable] != "kubernetes" || env[tokenFileVariable] != AgentSecretsExchangeDir+"/"+AgentSecretsExchangeFile {
 		t.Fatalf("the kept slot's start lost its broker or exchange identity: %+v", start)
 	}

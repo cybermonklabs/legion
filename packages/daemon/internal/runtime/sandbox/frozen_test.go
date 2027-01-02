@@ -938,7 +938,11 @@ func TestADeletedPodEndsWhileItsAgentsWorkAndCountsAsNoFailure(t *testing.T) {
 	issue, _ := workerToken.Issue()
 	g.answers(name)
 
-	pod, err := g.r.DeleteIssuePod(g.ctx, issue, "somebody deleted the pod: its node is gone")
+	var pod string
+	err := g.pastTheWaitForReports(func() (err error) {
+		pod, err = g.r.DeleteIssuePod(g.ctx, issue, "somebody deleted the pod: its node is gone")
+		return err
+	})
 
 	if err != nil || pod != name {
 		t.Fatalf("the delete = %q, %v; want the pod %s", pod, err, name)

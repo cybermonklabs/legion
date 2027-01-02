@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -82,33 +81,36 @@ func TestACodexLaunchHasTheLoginOfItsPodAndTheEffortOfItsModel(t *testing.T) {
 	}
 }
 
-func TestCodexSandboxRefusesUnavailableLaunchPrerequisites(t *testing.T) {
+func TestCodexSandboxNeedsItsModelGatewayAndNoKeptVolume(t *testing.T) {
 	t.Parallel()
-	for _, kept := range []bool{false, true} {
-		opts := testOptions()
-		codexSandboxOptions(&opts)
-		if !kept {
-			opts.Sandbox = SandboxConfig{}
-		} else {
-			delete(opts.Pod.Env, "LEGION_CODEX_BASE_URL")
-		}
-		r, err := configure(opts)
-		if err != nil {
-			t.Fatal(err)
-		}
-		token, err := claim.AgentToken(testProject, testTree, "implementer")
-		if err != nil {
-			t.Fatal(err)
-		}
-		spec := testSpec(t, token, claim.RoleImplementer, testTree)
-		spec.Backend, spec.AgentProgram = "codex", shimwire.AgentProgramCodex
-		want := "kept issue volume"
-		if kept {
-			want = "LEGION_CODEX_BASE_URL"
-		}
-		if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("kept=%t: got %v, want refusal naming %s", kept, err, want)
-		}
+	for name, tc := range map[string]struct {
+		change func(*Options)
+		want   string
+	}{
+		"no model gateway":     {func(o *Options) { delete(o.Pod.Env, "LEGION_CODEX_BASE_URL") }, "LEGION_CODEX_BASE_URL"},
+		"no kept issue volume": {func(o *Options) { o.Sandbox = SandboxConfig{} }, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := testOptions()
+			codexSandboxOptions(&opts)
+			tc.change(&opts)
+			r, err := configure(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			token, err := claim.AgentToken(testProject, testTree, "implementer")
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec := testSpec(t, token, claim.RoleImplementer, testTree)
+			spec.Backend, spec.AgentProgram = "codex", shimwire.AgentProgramCodex
+			switch _, err := r.prepare(spec); {
+			case tc.want == "" && err != nil:
+				t.Fatalf("prepare = %v, want a launch: the launcher keeps the session in the database", err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Fatalf("prepare = %v, want refusal naming %s", err, tc.want)
+			}
+		})
 	}
 }
 
@@ -212,7 +214,6 @@ func TestCodexPhaseGrantWaitsForAKeptPodWithTheConfiguredIdentity(t *testing.T) 
 
 func TestCodexSandboxResumesInPlaceAndAcrossPodRecreationOnItsKeptDisk(t *testing.T) {
 	t.Parallel()
-	const newIssue = "LEGION-209"
 	g := newRig(t, nil, withOptions(codexSandboxOptions))
 	token, err := claim.NewToken(testProject, testTree, claim.RoleImplementer)
 	if err != nil {
@@ -234,7 +235,7 @@ func TestCodexSandboxResumesInPlaceAndAcrossPodRecreationOnItsKeptDisk(t *testin
 			secondRuntime(t, g, func(opts *Options) {
 				codexSandboxOptions(opts)
 				opts.Sandbox.Virtual = testVirtual()
-				opts.Sandbox.Virtual.Issues = []string{testTree, newIssue}
+				opts.Sandbox.Virtual.Issues = []string{testTree}
 			})()
 			g.launcher(token)
 			if !g.r.sandboxConfig.VirtualWorkspace(spec.Issue, spec.Repository.String()) {
@@ -264,29 +265,15 @@ func TestCodexSandboxResumesInPlaceAndAcrossPodRecreationOnItsKeptDisk(t *testin
 		if virtual, err := g.r.VirtualWorkspaceOf(resumed); err != nil || virtual {
 			t.Fatalf("the resumed issue pod must retain its native working copy: virtual=%t, err=%v", virtual, err)
 		}
-		if env := startEnv(lastStart(t, g, token)); env["CODEX_HOME"] != home || env["LEGION_CODEX_RESUME_TRANSCRIPT"] != spec.ResumeSessionFile {
-			t.Fatal("resume did not name the recorded transcript in its original home")
+		if start := lastStart(t, g, token); start.Agent.Program != shimwire.AgentProgramCodex || start.Agent.Conversation != spec.ResumeSessionID {
+			t.Fatalf("the resume's order runs %q and goes on with %q, want %q and the recorded session %s", start.Agent.Program, start.Agent.Conversation,
+				shimwire.AgentProgramCodex, spec.ResumeSessionID)
 		}
 		if got := g.sandbox(resumed.Sandbox.Name); got == nil || got.UID != kept.UID ||
 			!slices.EqualFunc(got.Spec.VolumeClaimTemplates, kept.Spec.VolumeClaimTemplates, sameClaimTemplate) {
 			t.Fatal("selecting a virtual workspace changed the Sandbox or its kept claim template")
 		}
 		loc = resumed
-	}
-	different, err := claim.NewToken(testProject, newIssue, claim.RoleImplementer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	newSpec := testSpec(t, different, claim.RoleImplementer, newIssue)
-	newSpec.Backend, newSpec.AgentProgram = runtime.BackendCodex, shimwire.AgentProgramCodex
-	if !g.r.sandboxConfig.VirtualWorkspace(newSpec.Issue, newSpec.Repository.String()) {
-		t.Fatal("the new issue is not selected for virtual placement")
-	}
-	if _, err := g.r.Spawn(g.ctx, newSpec); err == nil || !strings.Contains(err.Error(), "kept issue volume") {
-		t.Fatalf("Codex launch for a newly selected virtual issue: %v", err)
-	}
-	if obj, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, SandboxName(different)); !apierrors.IsNotFound(err) {
-		t.Fatalf("want no Sandbox for the refused virtual issue, got object=%t and err=%v", obj != nil, err)
 	}
 }
 

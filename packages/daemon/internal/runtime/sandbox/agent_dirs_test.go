@@ -34,15 +34,13 @@ func TestAClaudeAgentOnItsSecondRoleResumesItsTranscript(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepare the tester generation of %s resuming %s: %v", implementerToken, spec.ResumeSessionFile, err)
 	}
-	argv := l.agentArgv(r.agent)
-	if want := []string{"--resume", claudeTranscriptID, "--append-system-prompt-file", systemPromptPath(spec.Generation)}; !slices.Equal(argv[max(len(argv)-4, 0):], want) {
-		t.Errorf("the agent command ends %q, want %q", argv[max(len(argv)-4, 0):], want)
-	}
 	home := scratchRoot + "/state/implementer"
-	if claude := rolestart.ClaudeCodeBinary(home, spec.Generation); !slices.Contains(argv, claude) {
-		t.Errorf("the agent command %q does not run the Claude Code installed under its agent's state home, %s", argv, claude)
-	}
 	start := launcherCommand(l, r)
+	if order, claude := start.Agent, rolestart.ClaudeCodeBinary(home, spec.Generation); order.Conversation != claudeTranscriptID ||
+		order.RoleTextFile != systemPromptPath(spec.Generation) || order.Executable != claude {
+		t.Errorf("the order goes on with %q, reads %q and runs %q, want %q, %q and the Claude Code installed under its agent's state home, %s",
+			order.Conversation, order.RoleTextFile, order.Executable, claudeTranscriptID, systemPromptPath(spec.Generation), claude)
+	}
 	env := startEnv(start)
 	for name, want := range map[string]string{"CLAUDE_CONFIG_DIR": home + "/claude", "XDG_STATE_HOME": home} {
 		if env[name] != want {

@@ -256,7 +256,7 @@ func TestAPodBuildWritesOverSecretsThatItsFirstAbsentOneDidNotForetell(t *testin
 		if err := g.kube.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("secrets"), testNamespace, roleSecretName(first.Sandbox.Name, roles[0])); err != nil {
 			t.Fatal(err)
 		}
-		second := g.spawn(testSpec(t, podPlaceToken(t, "reviewer"), claim.RoleReviewer, testTree))
+		second := g.spawnReplacing(testSpec(t, podPlaceToken(t, "reviewer"), claim.RoleReviewer, testTree))
 		if second.Sandbox.PodUID == first.Sandbox.PodUID {
 			t.Fatal("the start kept a pod that lacks a launcher Secret, want it replaced")
 		}
@@ -283,7 +283,7 @@ func TestAPodWhoseFreePlaceWasLeftUnboundIsReplaced(t *testing.T) {
 		return true, nil, apierrors.NewForbidden(corev1.Resource("secrets"), place, errors.New("the binding is refused"))
 	})
 	reviewer := testSpec(t, podPlaceToken(t, "reviewer"), claim.RoleReviewer, testTree)
-	g.launcher(reviewer.Claim)
+	g.waitOutReports(reviewer)
 	if err := failedLaunch(t, g, reviewer); err == nil || !strings.Contains(err.Error(), "bind its role launchers to the new pod") {
 		t.Fatalf("Spawn = %v, want the launch failed on the binding of place-1", err)
 	}
@@ -293,7 +293,7 @@ func TestAPodWhoseFreePlaceWasLeftUnboundIsReplaced(t *testing.T) {
 	}
 	wantBound(t, g, name, half, claim.Roles...)
 
-	next := g.spawn(nextGeneration(reviewer, 2))
+	next := g.spawnReplacing(nextGeneration(reviewer, 2))
 	if next.Sandbox.PodUID == half {
 		t.Fatalf("the start kept pod %s, whose place-1 is not bound to it, want it replaced", half)
 	}

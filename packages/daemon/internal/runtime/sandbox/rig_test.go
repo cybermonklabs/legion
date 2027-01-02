@@ -2514,6 +2514,25 @@ func (g *rig) spawnPastTheWaitForReports(spec runtime.SpawnSpec) (runtime.Locato
 	return loc, err
 }
 
+func (g *rig) waitOutReports(spec runtime.SpawnSpec) {
+	g.t.Helper()
+	g.launcher(spec.Claim)
+	if _, err := g.r.Spawn(g.ctx, spec); err == nil || !strings.Contains(err.Error(), "holds unsent reports") {
+		g.t.Fatalf("spawn %s = %v, want it held for the reports of the pod it replaces", spec.Claim, err)
+	}
+	later := g.now.Load().Add(runtime.UnknownReportsBound)
+	g.now.Store(&later)
+}
+
+func (g *rig) resumeReplacing(r *Runtime, prev *runtime.Locator, spec runtime.SpawnSpec) (next runtime.Locator, err error) {
+	g.t.Helper()
+	err = g.pastTheWaitForReports(func() error {
+		next, err = r.Resume(g.ctx, prev, spec)
+		return err
+	})
+	return next, err
+}
+
 func (g *rig) spawnReplacing(spec runtime.SpawnSpec) runtime.Locator {
 	g.t.Helper()
 	loc, err := g.spawnPastTheWaitForReports(spec)

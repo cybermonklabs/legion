@@ -506,7 +506,7 @@ func TestProbeImagePassesTheLinesOfEitherRun(t *testing.T) {
 	}
 }
 
-func TestADaemonPassesTheBootRunLinesOfAnImageBuiltBeforeTheBootSignal(t *testing.T) {
+func TestADaemonPassesTheBootRunLinesOfItsOwnImageAndRefusesThoseOfAnEarlierOne(t *testing.T) {
 	t.Parallel()
 	fixture, err := os.ReadFile(filepath.Join("testdata", "probe", "boot-run-before-the-boot-signal.log"))
 	if err != nil {
@@ -518,7 +518,19 @@ func TestADaemonPassesTheBootRunLinesOfAnImageBuiltBeforeTheBootSignal(t *testin
 	}
 	pod := &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodSucceeded, ContainerStatuses: []corev1.ContainerStatus{terminated(probeContainer, 0, "Completed")}}}
 
-	outcome := r.judge("legion-probe", "sha256:00", pod, probeTranscript{evidence: string(fixture)}, nil, ImageProbe{image: testImage})
+	judge := func(log string) bootprobe.Outcome {
+		return r.judge("legion-probe", "sha256:00", pod, probeTranscript{evidence: log}, nil, ImageProbe{image: testImage})
+	}
+
+	if earlier := judge(string(fixture)); earlier.Passed || !strings.Contains(fmt.Sprint(earlier.Refusal), "malformed probe-image: OK record") {
+		t.Fatalf("judge of an earlier image's lines = %+v, want them refused for their result line", earlier)
+	}
+	rows, _, found := strings.Cut(string(fixture), bootprobe.OKPrefix)
+	if !found {
+		t.Fatal("the recorded boot run holds no result line")
+	}
+	outcome := judge(rows + bootprobe.OKLine("/opt/omp/bin/omp", bootprobe.SessionStorageProbed, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll,
+		bootprobe.ModelFallbackOn, "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken) + "\n")
 
 	if !outcome.Passed {
 		t.Fatalf("judge = %+v, want a pass", outcome)
@@ -557,8 +569,6 @@ func TestProbeImageRefusesAnOhMyPiWithoutSessionIDUnderAnExchangeAudience(t *tes
 			"Succeeded, but the probe could not read whether its Oh My Pi, omp/18.18.6, takes --session-id (omp-session-id=unread: the log tail says why)"},
 		{"a help and a version the probe could not read", ompLine(bootprobe.OmpVersionUnread, bootprobe.OmpFlagUnread),
 			"Succeeded, but the probe could not read whether its Oh My Pi, whose version the probe could not read, takes --session-id"},
-		{"an older image's OK line, with neither mark", lineBeforeTheOmpMarks,
-			"Succeeded, but its legion CLI predates the omp-session-id mark and reports no Oh My Pi version, so nothing shows that its Oh My Pi takes --session-id"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			g := newProbeRig(t, nil, exchangeKeyed())
@@ -588,7 +598,6 @@ func TestProbeImagePassesAnOhMyPiThatTakesSessionIDOrNoExchangeAudience(t *testi
 		{"no --session-id under an enrollment with no exchange audience", withOptions(func(o *Options) {
 			o.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour}
 		}), ompLine("omp/18.18.6", bootprobe.OmpFlagAbsent), "omp/18.18.6", bootprobe.OmpFlagAbsent},
-		{"an older image's OK line, with neither mark, and no exchange audience", withOptions(func(*Options) {}), lineBeforeTheOmpMarks, "", ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			logged := &lockedLog{}
@@ -604,9 +613,6 @@ func TestProbeImagePassesAnOhMyPiThatTakesSessionIDOrNoExchangeAudience(t *testi
 				t.Errorf("report.ModelFallback = %q, want off", report.ModelFallback)
 			}
 			passed := fmt.Sprintf("model-fallback=off omp-version=%s omp-session-id=%s omp-resume-in-cwd=taken log=", testCase.version, testCase.sessionID)
-			if testCase.version == "" {
-				passed = `model-fallback=off omp-version="" omp-session-id="" omp-resume-in-cwd="" log=`
-			}
 			if !strings.Contains(logged.String(), passed) {
 				t.Errorf("log = %s, want the pass's line carrying %q", logged.String(), passed)
 			}
@@ -629,10 +635,6 @@ func TestProbeImageRequiresResumeInCWDForAnOhMyPiDeployment(t *testing.T) {
 			"Succeeded, but its Oh My Pi, omp/18.18.6, does not take --resume-in-cwd (omp-resume-in-cwd=absent: its help lists no such flag)"},
 		{"a help the probe could not read", resumeLine("omp/18.18.6", bootprobe.OmpFlagUnread, bootprobe.OmpFlagUnread),
 			"Succeeded, but the probe could not read whether its Oh My Pi, omp/18.18.6, takes --resume-in-cwd (omp-resume-in-cwd=unread: the log tail says why)"},
-		{"a legion that predates the mark and reports the version", lineBeforeTheResumeMark,
-			"Succeeded, but its legion CLI predates the omp-resume-in-cwd mark: its OK line reports Oh My Pi omp/18.18.6 and nothing that shows it takes --resume-in-cwd"},
-		{"a legion that predates every Oh My Pi mark", lineBeforeTheOmpMarks,
-			"Succeeded, but its legion CLI predates the omp-resume-in-cwd mark and reports no Oh My Pi version, so nothing shows that its Oh My Pi takes --resume-in-cwd"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			g := newProbeRig(t, nil)
@@ -686,13 +688,13 @@ func TestProbeImageRefusesWhatTheProbePodAnswered(t *testing.T) {
 		{"no OK line", func(g *probeRig) { g.succeeds("hello") },
 			[]string{"Succeeded without printing probe-image: OK", "hello"}},
 		{"a CLI that predates the session-storage probe", func(g *probeRig) { g.succeeds("probe-image: OK (/opt/omp/bin/omp)") },
-			[]string{"without confirming daemon API contract 3 (its legion CLI predates the check)"}},
+			[]string{"Succeeded with invalid probe evidence: malformed probe-image: OK record"}},
 		{"a CLI that predates the agent-model check", func(g *probeRig) {
 			g.succeeds("probe-image: OK (/opt/omp/bin/omp) session-storage=probed daemon-api-version=3")
-		}, []string{"without resolving the prompt-named agents' models (its OK line's agent-models mark: none, where the daemon's probe requires resolved)"}},
+		}, []string{"Succeeded with invalid probe evidence: malformed probe-image: OK record"}},
 		{"a CLI that predates the capability check", func(g *probeRig) {
 			g.succeeds("probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=resolved daemon-api-version=3")
-		}, []string{"Succeeded without checking the capability list (its legion CLI predates the check): build the image from this daemon's commit", "log tail: probe-image: OK"}},
+		}, []string{"Succeeded with invalid probe evidence: malformed probe-image: OK record", "log tail: probe-image: OK"}},
 		{"a CLI that predates a flag the probe passes", func(g *probeRig) {
 			g.fails("flag provided but not defined: -role-references\nUsage of legion probe-image:")
 		}, []string{"Failed (container probe terminated", "its legion CLI has no -role-references, a flag this daemon's probe passes: build the image from this daemon's commit"}},
@@ -713,7 +715,11 @@ func TestProbeImageRefusesWhatTheProbePodAnswered(t *testing.T) {
 			[]string{"Succeeded without checking the whole capability list (its OK line's capabilities mark: browser-skipped, where the daemon's probe requires checked)"}},
 		{"a CLI that predates the discovery-on pod lane", func(g *probeRig) {
 			g.succeeds("probe-image: OK (/opt/omp/bin/omp) session-storage=probed agent-models=resolved capabilities=checked model-fallback=on daemon-api-version=3")
-		}, []string{"Succeeded without the extensions=discovered mark: its legion CLI predates the discovery-on pod lane and its profile links the plugins a pod names explicitly, which a pod of this daemon would load twice — build the image from this daemon's commit"}},
+		}, []string{"Succeeded with invalid probe evidence: malformed probe-image: OK record"}},
+		{"a CLI that predates every Oh My Pi mark", func(g *probeRig) { g.succeeds(lineBeforeTheOmpMarks) },
+			[]string{"Succeeded with invalid probe evidence: malformed probe-image: OK record"}},
+		{"a CLI that predates the resume mark", func(g *probeRig) { g.succeeds(lineBeforeTheResumeMark) },
+			[]string{"Succeeded with invalid probe evidence: malformed probe-image: OK record"}},
 		{"an image name the kubelet cannot use", func(g *probeRig) { g.waits("InvalidImageName") },
 			[]string{"container probe waiting: InvalidImageName"}},
 		{"an image the node may never pull", func(g *probeRig) { g.waits("ErrImageNeverPull") },

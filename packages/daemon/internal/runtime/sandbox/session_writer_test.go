@@ -433,8 +433,8 @@ func TestADaemonKeepsTheControllersPodItsOwnConfigurationBuilt(t *testing.T) {
 			if start.Generation != 2 {
 				t.Fatalf("the controller's launcher last received generation %d's start command, want generation 2's", start.Generation)
 			}
-			if !agentSecretsFlags(start, r2) {
-				t.Errorf("the start command is %q, want the shim's agent-secrets flags: the pod it runs in carries the broker's enrollment", start.Argv)
+			if !startEnrolls(start, r2) {
+				t.Errorf("the start command tells %v, want the secrets broker and the key's directory: the pod it runs in carries the broker's enrollment", startEnv(start))
 			}
 			if files := startEnv(start)["PI_CONFIG_FILES"]; !strings.Contains(files, overlay) {
 				t.Errorf("the start command's PI_CONFIG_FILES is %q, want %s among it: the pod it runs in mounts that overlay", files, overlay)

@@ -139,7 +139,7 @@ func TestAnIssuePodDialingAStaleStreamIsReplacedAndEveryRoleResumesIntoTheNewPod
 	}
 
 	tester.Generation, tester.BootToken, tester.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
-	newTester, err := r2.Resume(g.ctx, &testerLoc, tester)
+	newTester, err := g.resumeReplacing(r2, &testerLoc, tester)
 	if err != nil {
 		t.Fatalf("Resume the tester: %v", err)
 	}
@@ -196,7 +196,7 @@ func TestAStopFirstRelaunchOfARoleOnAMovedStreamIsRefusedItsStopAndReplacesThePo
 	}
 
 	tester.Generation, tester.BootToken, tester.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
-	newTester, err := r2.Resume(g.ctx, &testerLoc, tester)
+	newTester, err := g.resumeReplacing(r2, &testerLoc, tester)
 	if err != nil {
 		t.Fatalf("Resume the tester after its refused stop: %v", err)
 	}
@@ -310,8 +310,8 @@ func TestEnrollingWithTheSecretsBrokerDriftsAnIssuePodMadeWithoutIt(t *testing.T
 	if !mounted {
 		t.Errorf("the replaced pod's launcher does not mount the broker's token at %s", AgentSecretsTokenDir)
 	}
-	if start := lastStart(t, g, workerToken); start.Generation != 3 || !slices.Contains(start.Argv, AgentSecretsTokenDir+"/"+AgentSecretsTokenFile) {
-		t.Errorf("the tester started generation %d with %q, want generation 3 pointed at the pod's token file", start.Generation, start.Argv)
+	if start := lastStart(t, g, workerToken); start.Generation != 3 || !startEnrolls(start, r2) {
+		t.Errorf("the tester started generation %d and tells %v, want generation 3 told of the secrets broker", start.Generation, startEnv(start))
 	}
 
 	reviewer.Generation, reviewer.BootToken, reviewer.ResumeSessionFile = 2, "boot-reviewer-g2", resumeSession
@@ -1015,7 +1015,7 @@ func TestEvaluateReadsAPodStaleExactlyWhenRelaunchReplacesIt(t *testing.T) {
 			fromPod := len(heldInPod(r2, g.pod(testerLoc.Sandbox.Name), claim.Roles)) > 0
 
 			tester.Generation, tester.BootToken, tester.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
-			newLoc, err := r2.Resume(g.ctx, &testerLoc, tester)
+			newLoc, err := g.resumeReplacing(r2, &testerLoc, tester)
 			if err != nil {
 				t.Fatalf("Resume: %v", err)
 			}

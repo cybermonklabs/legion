@@ -8,12 +8,12 @@ import (
 func TestVirtualProbeRequiresOneCompleteResult(t *testing.T) {
 	t.Parallel()
 
-	const old = "probe-image: OK (/opt/omp/bin/omp) session-storage=skipped extensions=discovered agent-models=resolved capabilities=checked model-fallback=off omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=taken daemon-api-version=3"
-	const marked = "probe-image: OK (/opt/omp/bin/omp) session-storage=skipped extensions=discovered agent-models=resolved capabilities=checked model-fallback=off omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=taken vwsd=runnable daemon-api-version=3"
-	const incomplete = "probe-image: OK (unrelated) session-storage=skipped omp-resume-in-cwd=taken vwsd=runnable daemon-api-version=3"
-	const pathFields = "probe-image: OK (/opt/omp/bin/omp extensions=discovered agent-models=resolved capabilities=checked wrapper) session-storage=skipped omp-resume-in-cwd=taken vwsd=runnable daemon-api-version=3"
-	const suffix = ") session-storage=skipped extensions=discovered agent-models=resolved capabilities=checked model-fallback=off omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=taken daemon-api-version=3"
-	conflict := strings.Replace(marked, "daemon-api-version=3", "daemon-api-version=4", 1)
+	const old = "probe-image: OK (/opt/omp/bin/omp) session-storage=skipped agent-models=resolved capabilities=checked model-fallback=off omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=taken"
+	const marked = "probe-image: OK (/opt/omp/bin/omp) session-storage=skipped agent-models=resolved capabilities=checked model-fallback=off omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=taken vwsd=runnable"
+	const incomplete = "probe-image: OK (unrelated) session-storage=skipped omp-resume-in-cwd=taken vwsd=runnable"
+	const pathFields = "probe-image: OK (/opt/omp/bin/omp agent-models=resolved capabilities=checked wrapper) session-storage=skipped omp-resume-in-cwd=taken vwsd=runnable"
+	const suffix = ") session-storage=skipped agent-models=resolved capabilities=checked model-fallback=off omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=taken"
+	conflict := strings.Replace(marked, "model-fallback=off", "model-fallback=on", 1)
 	for _, tc := range []struct {
 		name, log string
 		wantPass  bool
@@ -28,9 +28,8 @@ func TestVirtualProbeRequiresOneCompleteResult(t *testing.T) {
 		{name: "identical results", log: marked + "\n" + marked},
 		{name: "conflicting result after the correct one", log: marked + "\n" + conflict},
 		{name: "conflicting result before the correct one", log: conflict + "\n" + marked},
-		{name: "missing contract beside a valid result", log: marked + "\nprobe-image: OK"},
-		{name: "malformed contract beside a valid result", log: strings.Replace(marked, "daemon-api-version=3", "daemon-api-version=no", 1) + "\n" + marked},
-		{name: "overflowing contract beside a valid result", log: marked + "\n" + strings.Replace(marked, "daemon-api-version=3", "daemon-api-version=999999999999999999999999", 1)},
+		{name: "bare label beside a valid result", log: marked + "\nprobe-image: OK"},
+		{name: "a result of an earlier release beside a valid result", log: lineBeforeTheResumeMark + "\n" + marked},
 		{name: "missing model fallback", log: strings.Replace(marked, " model-fallback=off", "", 1)},
 		{name: "reordered observations", log: strings.Replace(marked, "agent-models=resolved capabilities=checked", "capabilities=checked agent-models=resolved", 1)},
 		{name: "leading whitespace", log: " " + marked},

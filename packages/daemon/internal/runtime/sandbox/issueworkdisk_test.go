@@ -356,13 +356,13 @@ func TestProbeImageChecksTheBlockWorkWorkerImageAgainstTheDaemonContract(t *test
 		g.with(func() {
 			g.held = func(name string) bool {
 				if name == blockName {
-					g.log = okLine() + "\n"
+					g.log = lineBeforeTheResumeMark + "\n"
 				}
 				return false
 			}
 		})
 		wantContains(t, g.probe(probeOptions(t)), "runtime.kubernetes.sandbox.microvm.block_work.worker_image",
-			"sha256:"+blockHex, "confirmed daemon API contract 2, this daemon requires 3")
+			"sha256:"+blockHex, "malformed probe-image: OK record")
 	})
 
 	t.Run("no Block work", func(t *testing.T) {

@@ -130,8 +130,8 @@ func TestASessionDatabaseIsWhereEveryRoleKeepsItsSession(t *testing.T) {
 							t.Errorf("%s is held by %+v, want the role's writable private volume: its launcher writes the URL there", held, mount)
 						}
 					}
-					if !slices.Contains(worker.Command, "--provider-env-dir") && tc.store.Kind == ompsessions.StorePostgres {
-						t.Errorf("the shim is not told the providers directory: %q", worker.Command)
+					if told := launcherCommand(launchOf(t, r, spec), r).Agent.ProviderEnvDir; told != ProvidersDir && tc.store.Kind == ompsessions.StorePostgres {
+						t.Errorf("the order names the providers directory %q, want %s", told, ProvidersDir)
 					}
 				})
 			}
@@ -342,19 +342,19 @@ func TestTheProvidersDirectoryIsToldWhereThePodMountsIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			l := launchOf(t, r, workerSpec(t))
-			argv := launcherCommand(l, r).Argv
+			order := launcherCommand(l, r).Agent
 			probe := r.probeManifest(probeSandboxName, ImageProbe{RoleReferences: testRoleReferences}, time.Time{}).Spec.PodTemplate.Spec
 			for _, site := range []struct {
-				name    string
-				pod     corev1.PodSpec
-				command []string
+				name string
+				pod  corev1.PodSpec
+				told bool
 			}{
-				{"a role's shim", r.podTemplate(l).Spec, argv[:slices.Index(argv, "--")]},
-				{"the image probe", probe, containerNamed(t, probe, probeContainer).Command},
+				{"a role's order", r.podTemplate(l).Spec, order.ProviderEnvDir == ProvidersDir},
+				{"the image probe", probe, containsSequence(containerNamed(t, probe, probeContainer).Command, []string{"--provider-env-dir", ProvidersDir})},
 			} {
 				t.Run(site.name, func(t *testing.T) {
-					if got := containsSequence(site.command, []string{"--provider-env-dir", ProvidersDir}); got != tc.mounted {
-						t.Errorf("told --provider-env-dir %s: %t (%q), want %t", ProvidersDir, got, site.command, tc.mounted)
+					if site.told != tc.mounted {
+						t.Errorf("told of the providers directory %s: %t, want %t", ProvidersDir, site.told, tc.mounted)
 					}
 					volume := slices.ContainsFunc(site.pod.Volumes, func(v corev1.Volume) bool { return v.Name == providersVolume })
 					var mounting []string
@@ -421,11 +421,9 @@ func TestAClaudeStartCommandNamesTheSessionItsLauncherKeeps(t *testing.T) {
 				return env, l
 			}
 			fresh, l := startEnv(claudeWorkerSpec(t))
-			argv := l.agentArgv(r.agent)
-			at := slices.Index(argv, "--session-id")
-			if at < 0 || at+1 == len(argv) || fresh[claudelaunch.SessionVariable] != argv[at+1] {
-				t.Errorf("a fresh Claude start command names %s=%q, want the session its agent command starts in %q",
-					claudelaunch.SessionVariable, fresh[claudelaunch.SessionVariable], argv)
+			if named := fresh[claudelaunch.SessionVariable]; named == "" || named != l.claude.session || launcherCommand(l, r).Agent.Conversation != "" {
+				t.Errorf("a fresh Claude start command names %s=%q and goes on with %q, want the launch's own session %q and a new conversation",
+					claudelaunch.SessionVariable, named, launcherCommand(l, r).Agent.Conversation, l.claude.session)
 			}
 			resumeSpec := claudeResumeSpec(t)
 			resumed, _ := startEnv(resumeSpec)

@@ -200,7 +200,7 @@ func TestSpawnOverAnExistingSandbox(t *testing.T) {
 			podObject(name, "uid-pod-old", "uid-sandbox-kept", labels, runningStatus()),
 		})
 		g.suspendDelay.Store(int64(50 * time.Millisecond))
-		loc := g.spawn(workerSpec(t))
+		loc := g.spawnReplacing(workerSpec(t))
 		expectSteps(t, steps(t, g.writes(), name), "suspend", "create secret", "write template", "run", "record addresses")
 		if loc.Sandbox.PodUID == "uid-pod-old" || loc.Sandbox.PodUID != string(g.pod(name).UID) {
 			t.Fatalf("returned %s; the old pod was uid-pod-old, the pod now is %s", loc.Sandbox.PodUID, g.pod(name).UID)
@@ -344,7 +344,7 @@ func TestAnOrphanRootKeepsTheSandboxItsOldTreeLeft(t *testing.T) {
 		g.store.running["LEGION-209"] = runningClaim{tree: "LEGION-209", claim: "legion-legion-legion-209-planner:launching"}
 		g.eventually("the old tree's pod", func() bool { return g.pod(name) != nil })
 		old := g.pod(name).UID
-		loc := g.spawn(orphanSpec(t))
+		loc := g.spawnReplacing(orphanSpec(t))
 		s := g.sandbox(name)
 		if s == nil || s.UID != "uid-sandbox-old-tree" || s.Labels[labelTree] != labelValue("LEGION-209") || s.mode() != modeRunning {
 			t.Fatalf("the orphan root's Sandbox = %+v, want the old tree's Sandbox kept, relabelled for LEGION-209 and running its launch", s)
@@ -424,6 +424,13 @@ func TestRetryWaitsForThePreviousTreesSandboxWithoutCharging(t *testing.T) {
 	g.store.mu.Lock()
 	delete(g.store.running, issue)
 	g.store.mu.Unlock()
+	clock.fire()
+	if held := machine.Claim(); held.Budgets.LaunchFailures != 0 || held.Locator != nil || !strings.Contains(held.LastStartFailure, "holds unsent reports") {
+		t.Fatalf("the retry once the old role ended: launch failures = %d, locator = %v, last start failure = %q; want an uncharged wait for the reports of the pod it replaces",
+			held.Budgets.LaunchFailures, held.Locator, held.LastStartFailure)
+	}
+	later := g.now.Load().Add(runtime.UnknownReportsBound)
+	g.now.Store(&later)
 	clock.fire()
 	after := machine.Claim()
 	if s := g.sandbox(name); s == nil || s.Labels[labelTree] != labelValue(issue) ||
@@ -941,7 +948,7 @@ func TestAReplacementWhoseCreateFailsKeepsTheReplacedPodsRolesDisplaced(t *testi
 		}
 		return true, nil, apierrors.NewForbidden(sandboxGVR.GroupResource(), name, errors.New("exceeded quota"))
 	})
-	g.launcher(workerToken)
+	g.waitOutReports(workerSpec(t))
 	if err := failedLaunch(t, g, workerSpec(t)); !errors.Is(err, runtime.ErrNoProcessStarted) || !strings.Contains(err.Error(), "create sandbox") {
 		t.Fatalf("a launch whose replacement's Create is refused = %v, want its create's refusal with proof that no process started", err)
 	}
@@ -1044,8 +1051,8 @@ func TestResumeAfterAFailedPod(t *testing.T) {
 		}
 	}
 	if start.Generation != 2 || start.Files[bootTokenKey] != "boot-g2" ||
-		!slices.Contains(start.Argv, "--resume="+resumeSession) {
-		t.Fatalf("the relaunched role's start is generation %d with argv %q, want generation 2", start.Generation, start.Argv)
+		start.Agent.Conversation != "0198" {
+		t.Fatalf("the relaunched role's start is generation %d and goes on with %q, want generation 2 and the session of %s", start.Generation, start.Agent.Conversation, resumeSession)
 	}
 }
 
@@ -1701,7 +1708,7 @@ func TestOnlyAPodsUnboundLaunchersReplaceItNotAFailedRead(t *testing.T) {
 					t.Fatalf("the tester after its sibling's failed start: %s (%v), want alive", obs.Kind, err)
 				}
 			}
-			reviewerLoc := g.spawn(reviewer)
+			reviewerLoc := g.spawnReplacing(reviewer)
 			if replaced := reviewerLoc.Sandbox.PodUID != testerLoc.Sandbox.PodUID; replaced != tc.replaced {
 				t.Fatalf("the reviewer's start replaced the pod: %t, want %t", replaced, tc.replaced)
 			}

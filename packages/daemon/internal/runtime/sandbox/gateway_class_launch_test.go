@@ -203,6 +203,7 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 		for path, tc := range map[string]struct {
 			objects []k8sruntime.Object
 			before  func(t *testing.T, l *markLaunch)
+			waits   bool
 		}{
 			"a Sandbox the launch creates": {},
 			"a Suspended Sandbox":          {objects: issueSeed(t, "", "")},
@@ -214,7 +215,7 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 					return pod != nil && pod.Status.Phase == corev1.PodFailed
 				})
 			}},
-			"a Running Sandbox whose live pod the launch replaces": {before: func(t *testing.T, l *markLaunch) {
+			"a Running Sandbox whose live pod the launch replaces": {waits: true, before: func(t *testing.T, l *markLaunch) {
 				l.run(t)
 				l.g.update(l.g.pod(name), toEarlierLayout)
 				l.g.eventually("the pod store to see the earlier layout", func() bool {
@@ -236,6 +237,9 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 				if tc.before != nil {
 					tc.before(t, l)
 					l.spec = nextGeneration(l.spec, 2)
+				}
+				if tc.waits {
+					l.g.waitOutReports(l.spec)
 				}
 				l.afterTemplate.arm()
 				l.beforeRunning.arm()

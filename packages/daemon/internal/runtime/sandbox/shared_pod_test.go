@@ -134,7 +134,7 @@ func TestARoleWhosePodTheDaemonReplacedIsResumedUncharged(t *testing.T) {
 	if err := g.kube.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("secrets"), testNamespace, reviewerSecret); err != nil {
 		t.Fatal(err)
 	}
-	reviewerLoc := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
+	reviewerLoc := g.spawnReplacing(testSpec(t, otherToken, claim.RoleReviewer, testTree))
 	if reviewerLoc.Sandbox.PodUID == first.Sandbox.PodUID {
 		t.Fatalf("the reviewer's launch kept pod %s, whose reviewer Secret is gone", first.Sandbox.PodUID)
 	}
@@ -246,7 +246,7 @@ func TestADisplacementIsConfirmedPastALaggingSandboxStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
-	g.launcher(reviewer.Claim)
+	g.waitOutReports(reviewer)
 	close(hold)
 	spawned := make(chan error, 1)
 	go func() {
@@ -282,7 +282,7 @@ func TestARefusedReplacementNamesNoPod(t *testing.T) {
 		return false, nil, nil
 	})
 	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
-	g.launcher(reviewer.Claim)
+	g.waitOutReports(reviewer)
 	if err := failedLaunch(t, g, reviewer); err == nil || !strings.Contains(err.Error(), "suspend its sandbox") {
 		t.Fatalf("Spawn the reviewer = %v, want the refused suspension", err)
 	}

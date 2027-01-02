@@ -25,11 +25,11 @@ func TestAPromptOver131072BytesLaunchesInAPodAsAPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name, flag string
-		spec       runtime.SpawnSpec
+		name string
+		spec runtime.SpawnSpec
 	}{
-		{"an Oh My Pi role", "--append-system-prompt", workerSpec(t)},
-		{"a Claude Code role", "--append-system-prompt-file", claudeWorkerSpec(t)},
+		{"an Oh My Pi role", workerSpec(t)},
+		{"a Claude Code role", claudeWorkerSpec(t)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := tc.spec
@@ -44,19 +44,15 @@ func TestAPromptOver131072BytesLaunchesInAPodAsAPath(t *testing.T) {
 					t.Errorf("word %d of the start command's argv is %d bytes, want none over 4096: %.80q", i, len(arg), arg)
 				}
 			}
-			at := slices.Index(start.Argv, tc.flag)
-			if at < 0 || at+1 == len(start.Argv) {
-				t.Fatalf("the start command's argv names no %s value: %q", tc.flag, start.Argv)
-			}
-			path := start.Argv[at+1]
+			path := start.Agent.RoleTextFile
 			if dir := generationDir(spec.Generation); !filepath.IsAbs(path) || filepath.Dir(path) != dir {
-				t.Errorf("%s names %q, want an absolute path of the generation's own directory %s", tc.flag, path, dir)
+				t.Errorf("the order names the role text %q, want an absolute path of the generation's own directory %s", path, dir)
 			}
 			carried, ok := start.Files[filepath.Base(path)]
 			switch {
 			case !ok:
-				t.Errorf("the start command carries the files %v, want %s among them, the file %s names",
-					slices.Sorted(maps.Keys(start.Files)), filepath.Base(path), tc.flag)
+				t.Errorf("the start command carries the files %v, want %s among them, the role text of its order",
+					slices.Sorted(maps.Keys(start.Files)), filepath.Base(path))
 			case carried != text:
 				t.Errorf("the start command carries %s as %d bytes, want the whole %d-byte prompt, byte for byte",
 					filepath.Base(path), len(carried), len(text))
