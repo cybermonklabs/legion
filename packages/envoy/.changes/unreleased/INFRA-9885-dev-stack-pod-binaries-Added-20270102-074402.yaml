@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `scripts/dev-stack-pod.sh up <name> --binaries <dir>` copies the stack's binaries from `<dir>`,
+  as `dev-stack.sh --build-only <dir>` writes them, and builds only the web app. A machine that
+  cannot run `go build`, such as an agent pod, starts a stack with binaries that a build Job built.
+  With `--binaries`, `up` needs no `go`. `--minutes` and `--binaries` come in either order.
+time: 2027-01-02T07:44:02Z
+custom:
+  Issue: INFRA-9885

@@ -9,7 +9,7 @@ POD_FILES=(packages/envoy/scripts scripts/e2e/lib packages/dispatch/e2e/acceptan
 
 usage() {
   cat <<'EOF'
-Usage: dev-stack-pod.sh up <name> [--minutes <n>]
+Usage: dev-stack-pod.sh up <name> [--minutes <n>] [--binaries <dir>]
        dev-stack-pod.sh down <name>
        dev-stack-pod.sh list
 
@@ -19,6 +19,13 @@ checkout, uncommitted changes included, and runs them with an empty Postgres in 
 the addresses and tokens. The addresses are on 127.0.0.1 of this machine, through a kubectl
 port-forward that runs until the stack ends. For a stack that already runs, up only connects again:
 to run a new build, run down first.
+
+With --binaries, up builds only the web app, and copies the other programs into the pod from <dir>,
+whole and following symbolic links. <dir> must hold them as dev-stack.sh --build-only <dir> writes
+them. So a machine that cannot run go build, such as an agent pod, can start a stack: build the
+programs for Linux on the pod's CPU architecture, such as in a build Job, at this checkout's commit.
+The stack then runs what that build made. To start a new stack, <dir> must hold an executable
+dispatch. The pod's dev-stack.sh names each other program that <dir> lacks.
 
 The stack is one Job, dev-<name>. A name has at most 50 lower-case letters, digits and hyphens.
 Kubernetes stops and deletes the stack <n> minutes after its start (240 unless given), also when
@@ -30,7 +37,8 @@ DEV_STACK_OWNER if that is set. Whoever may read pod logs in the namespace can r
 tokens, so put nothing private into a stack.
 
 DEV_STACK_NAMESPACE is the namespace of the Jobs. DEV_STACK_CONTEXT, if set, is the kubectl context
-of their cluster. The commands need kubectl, and also bun, go and curl (up) or jq (list).
+of their cluster. The commands need kubectl. up also needs bun and curl, and go unless --binaries
+is given. list also needs jq.
 EOF
 }
 
@@ -148,11 +156,15 @@ build_and_copy() {
   local web failed=""
   build_web &
   web=$!
-  GOFLAGS=-ldflags=-w bash "$SCRIPT_DIR/dev-stack.sh" --build-only "$BUILD_DIR/bin" || failed=1
+  if [ -n "$BINARIES" ]; then
+    ln -s "$BINARIES" "$BUILD_DIR/bin"
+  else
+    GOFLAGS=-ldflags=-w bash "$SCRIPT_DIR/dev-stack.sh" --build-only "$BUILD_DIR/bin" || failed=1
+  fi
   wait "$web" || failed=1
   [ -z "$failed" ] || refuse "the build failed"
   kube wait --for=condition=Ready "$POD" --timeout=10m >&2
-  tar -c -C "$REPO_ROOT" "${POD_FILES[@]}" -C "$BUILD_DIR" bin | gzip -1 | kube exec -i "$POD" -- tar -xz -C /work
+  tar -ch -C "$REPO_ROOT" "${POD_FILES[@]}" -C "$BUILD_DIR" bin | gzip -1 | kube exec -i "$POD" -- tar -xz -C /work
   kube exec "$POD" -- touch /work/copied
 }
 
@@ -165,6 +177,11 @@ up() {
   local log phase exports ports forward
   find_own
   if [ -z "$JOB_UID" ]; then
+    if [ -n "$BINARIES" ]; then
+      [ -f "$BINARIES/dispatch" ] && [ -x "$BINARIES/dispatch" ] ||
+        refuse "--binaries needs an executable dispatch in '$BINARIES'"
+      BINARIES="$(CDPATH='' cd -- "$BINARIES" && pwd)"
+    fi
     JOB_UID="$(create)"
     trap remove EXIT
     await_pod
@@ -219,7 +236,8 @@ case "$COMMAND" in
 esac
 [ -n "${DEV_STACK_NAMESPACE:-}" ] || refuse "set DEV_STACK_NAMESPACE to the namespace of the stacks"
 KUBE=(kubectl ${DEV_STACK_CONTEXT:+--context="$DEV_STACK_CONTEXT"} -n "$DEV_STACK_NAMESPACE")
-MINUTES=240
+MINUTES=""
+BINARIES=""
 if [ "$COMMAND" != list ]; then
   LC_ALL=C
   [[ "${1:-}" =~ ^[a-z0-9]([-a-z0-9]{0,48}[a-z0-9])?$ ]] ||
@@ -230,12 +248,25 @@ if [ "$COMMAND" != list ]; then
   JOB="dev-$1"
   shift
 fi
-if [ "$COMMAND" = up ] && [ "${1:-}" = --minutes ]; then
-  MINUTES="${2:-}"
-  [[ "$MINUTES" =~ ^[1-9][0-9]{0,4}$ ]] || refuse "--minutes needs a whole number from 1 to 99999, not '$MINUTES'"
+while [ "$COMMAND" = up ] && [ "$#" -gt 0 ]; do
+  case "$1" in
+    --minutes)
+      [ -z "$MINUTES" ] || refuse "--minutes is given twice"
+      MINUTES="${2:-}"
+      [[ "$MINUTES" =~ ^[1-9][0-9]{0,4}$ ]] || refuse "--minutes needs a whole number from 1 to 99999, not '$MINUTES'"
+      ;;
+    --binaries)
+      [ -z "$BINARIES" ] || refuse "--binaries is given twice"
+      BINARIES="${2:-}"
+      [[ -n "$BINARIES" && "$BINARIES" != --* ]] ||
+        refuse "--binaries needs a directory path (use ./ before a name beginning with --)"
+      ;;
+    *) break ;;
+  esac
   shift 2
-fi
+done
 [ "$#" -eq 0 ] || refuse "unexpected argument $1"
+MINUTES="${MINUTES:-240}"
 
 case "$COMMAND" in
   up) up ;;
