@@ -91,7 +91,7 @@ func TestAChangeIsCutAtWordsThatStandOnce(t *testing.T) {
 
 func TestACutHoldsTheNodesOfItsText(t *testing.T) {
 	t.Parallel()
-	words := strings.Fields("plain words in a row, 12 apples and 7 pears zwölf 😀 *slanted* **bold** `code` [a link](https://example.com/x) a\\_b \\[x] \\* 1\\. www end. (see) more, less")
+	words := strings.Fields("plain words in a row, 12 apples and 7 pears zwölf 😀 *slanted* **bold** `code` [link](https://example.com/x) a\\_b \\[x] \\* 1\\. www end. (see) more, less")
 	without := 0
 	for seed := range uint64(400) {
 		g := rand.New(rand.NewPCG(seed, 3))
