@@ -176,7 +176,7 @@ def read_corpus(args):
                     problems.append("read %d of %r stayed degraded (%s) over %d tries"
                                     % (number, question["words"], answer["degraded"], SEARCH_TRIES))
                     continue
-                reads.append({"read_at": read_at, "answer": frozen_answer(answer, question["project"])})
+                reads.append({"read_at": read_at, "answer": answer})
                 wanted += [(hit.get("kind"), hit.get("id")) for hit in answer.get("items", [])]
             for item in where_items(question["where"]):
                 wanted.append(item[:2])

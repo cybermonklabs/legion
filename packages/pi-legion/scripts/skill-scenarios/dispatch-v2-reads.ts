@@ -747,7 +747,11 @@ function schemaRead(read: Read): Json {
     lens_kinds: rows(blocks.lens_kinds),
     limits: { ...limits, ...FILE_LIMITS },
   };
-  return read.declared.whole(body) ? body : { ...body, lens_kinds: [] };
+  const members = ["id", "ref", "words", "sources"];
+  const whole = body.lens_kinds.every((kind) =>
+    members.every((member) => kind[member] !== undefined)
+  );
+  return whole ? body : { ...body, lens_kinds: [] };
 }
 
 function issueRow(read: Read, issue: Json): Json {

@@ -244,7 +244,7 @@ func (a *AgentListener) answerRead(ctx context.Context, caller core.ResolvedCall
 
 func limitsOfSchema(answer agentwire.CallAnswer) (agentwire.CallAnswer, error) {
 	if answer.Status != http.StatusOK {
-		return withinCallBody(answer), nil
+		return answer, nil
 	}
 	var schema struct {
 		Limits json.RawMessage `json:"limits"`
@@ -253,7 +253,7 @@ func limitsOfSchema(answer agentwire.CallAnswer) (agentwire.CallAnswer, error) {
 		return agentwire.CallAnswer{}, fmt.Errorf("read the limits of %d bytes of the schema: %w", len(answer.Body), err)
 	}
 	answer.Body, answer.ETag = schema.Limits, ""
-	return withinCallBody(answer), nil
+	return answer, nil
 }
 
 func withinCallBody(answer agentwire.CallAnswer) agentwire.CallAnswer {
