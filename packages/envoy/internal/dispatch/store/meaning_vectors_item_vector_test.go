@@ -3,9 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -141,6 +139,13 @@ func blocksOfVectors(t *testing.T, ctx context.Context, db *Store, column string
 	return plans[0].Plan.Hit + plans[0].Plan.Read
 }
 
+// giveOlderEmbeddings lets the fixtures that write to embeddings_given run on a schema whose embeddings hold
+// the vectors themselves.
+func giveOlderEmbeddings(t *testing.T, ctx context.Context, db *Store) {
+	t.Helper()
+	execFixture(t, ctx, db, "name embeddings as the fixtures do", `create view embeddings_given as select * from embeddings`)
+}
+
 func kindsFilled(t *testing.T, ctx context.Context, db *Store) string {
 	t.Helper()
 	var filled string
@@ -194,6 +199,7 @@ func TestTheItemVectorMigrationChangesEachTableOfAProject(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	db := openMigratedTestStore(t, meaningVectorsItemVectorVersion-1)
+	giveOlderEmbeddings(t, ctx, db)
 	execFixture(t, ctx, db, "end the fill", `update meaning_vectors_fill set done = true, paused = false`)
 	attached := seedPartitionedProject(t, db, "MVATTACHED", 3)
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
@@ -230,51 +236,6 @@ func TestTheItemVectorMigrationChangesEachTableOfAProject(t *testing.T) {
 	apart.requireVectors(t, "after the attach that comes next", apart.partition, "", "")
 }
 
-// TestABatchThatWaitsForTheItemVectorMigrationMovesNoFill: a batch that waits for the migration's lock goes on with
-// the function of the release before. At the end of the asks that function takes the comments next, and the
-// issues and messages would then count as copied. The test holds the migration's lock itself and runs the
-// migration under it, so no time limit of the migration decides whether the batch waits.
-func TestABatchThatWaitsForTheItemVectorMigrationMovesNoFill(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	db := openMigratedTestStore(t, meaningVectorsItemVectorVersion-1)
-	execFixture(t, ctx, db, "set the fill to the end of the asks", `update meaning_vectors_fill set kind = 'ask_part', id = 'zzzz', done = false, paused = false`)
-	migration, err := migrationFiles.ReadFile("migrations/20270101053000_meaning_vectors_item_vector.up.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	migrator, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer migrator.Close(ctx)
-	migrating, err := migrator.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer migrating.Rollback(ctx)
-	readerSQL(t, migrating, `lock table meaning_vectors_fill in access exclusive mode`)
-	filler, batch := singleConnection(t, db)
-	batched := make(chan error, 1)
-	go func() {
-		_, err := filler.FillMeaningVectorsBatch(ctx)
-		batched <- err
-	}()
-	if err, early := awaitBlockedBy(t, db, migrator.PgConn().PID(), batch, batched); early {
-		t.Fatalf("the batch ended with %v before it waited for the migration's lock", err)
-	}
-	readerSQL(t, migrating, string(migration))
-	if err := migrating.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := testwait.Receive(t, "the batch", batched); !errors.Is(err, ErrMeaningVectorsFillPaused) {
-		t.Errorf("the batch that waited ended with %v, want %v", err, ErrMeaningVectorsFillPaused)
-	}
-	if filled := kindsFilled(t, ctx, db); filled != "none" && filled != "ask_part" {
-		t.Errorf("after the batch %s count as copied, want the asks at most", filled)
-	}
-}
-
 // TestTheItemVectorMigrationLosesNoSaveAndNoRepeat: a fill that has never run writes every copy, so the
 // migration empties the table. A save that is open while the migration waits loses its copy with the
 // others, and the fill makes it. The repeat queue names owners and no copy, so its rows stay, and the
@@ -284,6 +245,7 @@ func TestTheItemVectorMigrationLosesNoSaveAndNoRepeat(t *testing.T) {
 	ctx := testwait.Context(t)
 	db := openMigratedTestStore(t, meaningVectorsItemVectorVersion-1)
 	facts.LoadHandWrittenRows(t, db.Pool)
+	giveOlderEmbeddings(t, ctx, db)
 	seedTextRepeats(t, seedLabelProject(t, db))
 	execFixture(t, ctx, db, "set the fill to its start", `update meaning_vectors_fill set kind = '', id = '', done = false, paused = false`)
 	queued := repeatQueue(t, ctx, db)
@@ -324,13 +286,13 @@ func TestTheItemVectorMigrationLosesNoSaveAndNoRepeat(t *testing.T) {
 		t.Errorf("after the migration the repeat queue holds %q, want the %q from before", got, queued)
 	}
 	for done := false; !done; {
-		batch, err := db.FillMeaningVectorsBatch(ctx)
-		if errors.Is(err, ErrMeaningVectorsFillPaused) {
-			execFixture(t, ctx, db, "resume the fill", `update meaning_vectors_fill set paused = false`)
-		} else if err != nil {
+		var paused bool
+		if err := db.Pool.QueryRow(ctx, `select done, paused from meaning_vectors_fill_batch(200)`).Scan(&done, &paused); err != nil {
 			t.Fatalf("fill: %v", err)
 		}
-		done = batch.Done
+		if paused && !done {
+			execFixture(t, ctx, db, "resume the fill", `update meaning_vectors_fill set paused = false`)
+		}
 	}
 	if got := copies(); got != "9 of 9" {
 		t.Errorf("after the fill %s vectors have their copy, want 9 of 9", got)
@@ -346,87 +308,6 @@ func TestTheItemVectorMigrationLosesNoSaveAndNoRepeat(t *testing.T) {
 	}
 }
 
-// TestAKindCountsAsCopiedFromTheBatchThatLeavesIt: the fill copies the three kinds of item_vector first and goes
-// on to the comments and documents by itself. While somebody has it paused a save still writes its copy and
-// no graph is built.
-func TestAKindCountsAsCopiedFromTheBatchThatLeavesIt(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	db := openLabelTestStore(t)
-	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
-		t.Fatal(err)
-	}
-	owners := seedAVectorOfEachKind(t, ctx, db)
-	execFixture(t, ctx, db, "empty the copies", `truncate meaning_vectors`)
-	execFixture(t, ctx, db, "start the fill", `update meaning_vectors_fill set kind = '', id = '', done = false, paused = false`)
-	var steps []string
-	fill := func(until string) error {
-		t.Helper()
-		for range 20 {
-			batch, err := db.FillMeaningVectorsBatch(ctx)
-			now := kindsFilled(t, ctx, db)
-			if len(steps) == 0 || steps[len(steps)-1] != now {
-				steps = append(steps, now)
-			}
-			if err != nil || batch.Done || now == until {
-				return err
-			}
-		}
-		return errors.New("the fill did not end in 20 batches")
-	}
-	copied := func() string {
-		t.Helper()
-		var kinds string
-		if err := db.Pool.QueryRow(ctx, `select coalesce(string_agg(kind, ' ' order by array_position(meaning_vectors_fill_order(), kind)), 'none') from meaning_vectors`).Scan(&kinds); err != nil {
-			t.Fatal(err)
-		}
-		return kinds
-	}
-	if err := fill("ask_part issue message_block"); err != nil {
-		t.Fatalf("the fill to the comments: %v", err)
-	}
-	execFixture(t, ctx, db, "pause the fill", `update meaning_vectors_fill set paused = true`)
-	if got, want := copied(), "ask_part issue message_block"; got != want {
-		t.Fatalf("at the pause the copies are of %s, want %s", got, want)
-	}
-	if got, want := strings.Join(steps, ", "), "none, ask_part, ask_part issue, ask_part issue message_block"; got != want {
-		t.Errorf("the kinds that count as copied went: %s; want %s", got, want)
-	}
-	if built, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); err != nil || len(built) != 0 {
-		t.Errorf("at the pause the graph pass built %v, error %v; want none", built, err)
-	}
-	execFixture(t, ctx, db, "save the message and the comment again", `update embeddings set embedded_hash = content_hash, embedding = ('[' || array_to_string(array_fill(-0.01::real, array[1536]), ',') || ']')::vector where kind in ('message_block', 'comment_block')`)
-	saved := map[string]string{}
-	rows, err := db.Pool.Query(ctx, `select v.kind, v.owner_id from meaning_vectors v join embeddings e using (kind, id)
-		where v.embedding = e.embedding::halfvec(1536) and v.kind in ('message_block', 'comment_block')`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rows.Next() {
-		var kind, owner string
-		if err := rows.Scan(&kind, &owner); err != nil {
-			t.Fatal(err)
-		}
-		saved[kind] = owner
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if want := map[string]string{"message_block": owners["message_block"], "comment_block": owners["comment_block"]}; !maps.Equal(saved, want) {
-		t.Errorf("a save at the pause wrote the copies %v, want %v", saved, want)
-	}
-	if _, err := db.FillMeaningVectorsBatch(ctx); !errors.Is(err, ErrMeaningVectorsFillPaused) {
-		t.Errorf("a batch before the resume: %v, want the pause", err)
-	}
-	execFixture(t, ctx, db, "resume the fill", `update meaning_vectors_fill set paused = false`)
-	if err := fill(""); err != nil {
-		t.Fatalf("after the resume: %v", err)
-	}
-	if got, want := fmt.Sprint(copied(), "; ", kindsFilled(t, ctx, db)), "ask_part issue message_block comment_block document_block; ask_part issue message_block comment_block document_block"; got != want {
-		t.Errorf("at the end the copies and the kinds that count as copied are %s; want %s", got, want)
-	}
-}
-
 // TestASearchByTheCopiesAsARequestReadsNoTextThatEmbeddingsHides calls search_texts_copied as dispatch_app, the role
 // of a request. It answers the texts of the open project by their copies, nearest first, and no text of the hidden
 // project, though dispatch_app may read every copy. Texts 3 and 4 have no copy, so it leaves them out. One rule takes the
@@ -436,13 +317,15 @@ func TestASearchByTheCopiesAsARequestReadsNoTextThatEmbeddingsHides(t *testing.T
 	t.Parallel()
 	db := openLabelTestStore(t)
 	changeRow(t, db, `insert into projects (key, name, default_assignee) values ('HIDDEN', 'Hidden', 'alice')`)
-	changeRow(t, db, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
+	changeRow(t, db, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at, covers, project_key)
 		select 'message_block', 'message/00000000-0000-4000-8000-' || lpad(n::text, 12, '0') || '#b1', 'text ' || n, 'h', 'h', 'm',
-		       ('[' || s || ',' || sqrt(1 - s * s) || repeat(',0', 1534) || ']')::vector, now() - interval '1 hour', '{b1}', case n % 2 when 0 then 'HIDDEN' else 'LABL' end
-		  from (select n, 1 - 0.1 * n as s from generate_series(1, 8) n) texts`)
+		       now() - interval '1 hour', '{b1}', case n % 2 when 0 then 'HIDDEN' else 'LABL' end
+		  from generate_series(1, 8) n`)
 	changeRow(t, db, `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
-		select project_key, kind, id, split_part(split_part(id, '#', 1), '/', 2), 'user', model, embedding::halfvec(1536)
-		  from embeddings where model = 'm' and text_snapshot not in ('text 3', 'text 4')`)
+		select project_key, kind, id, split_part(split_part(id, '#', 1), '/', 2), 'user', model,
+		       ('[' || s || ',' || sqrt(1 - s * s) || repeat(',0', 1534) || ']')::halfvec(1536)
+		  from embeddings cross join lateral (select 1 - 0.1 * right(text_snapshot, 1)::int as s) near
+		 where model = 'm' and text_snapshot not in ('text 3', 'text 4')`)
 	const near = `select coalesce(array_agg((right(split_part(n.id, '#', 1), 1))::int order by n.distance, n.id), '{}') from `
 	const arguments = `('message_block', 'm', now(), null, ('[1' || repeat(',0', 1535) || ']')::vector, 100)`
 	var function string
@@ -507,7 +390,9 @@ func TestASearchByTheCopiesReadsNoCopyOfAPartitionThatItsSnapshotDoesNotShow(t *
 	db := openLabelTestStore(t)
 	ctx := testwait.Context(t)
 	p := seedPartitionedProject(t, db, "MVSNAP", 5)
-	const turned = `update embeddings set embedded_at = now(), embedding = ('[' || $2::float8 || ',' || sqrt(1 - $2::float8 * $2::float8) || repeat(',0', 1534) || ']')::vector where kind = 'issue' and id = $1`
+	execFixture(t, ctx, db, "queue the texts", `insert into embedding_queue (kind, id, text_snapshot, content_hash, project_key)
+		select kind, id, text_snapshot, content_hash, project_key from embeddings where project_key = $1 on conflict do nothing`, p.key)
+	const turned = `select from embeddings_store(array['issue'], array[$1::text], array['[' || $2::float8 || ',' || sqrt(1 - $2::float8 * $2::float8) || repeat(',0', 1534) || ']'], 'test')`
 	for n := 1; n <= 5; n++ {
 		execFixture(t, ctx, db, "turn a text from the query", turned, fmt.Sprintf("MVSNAP-%d", n), 0.1*float64(n))
 	}

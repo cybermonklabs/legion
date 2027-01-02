@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -21,7 +22,7 @@ func TestMeaningVectorDocumentRewriteHoldsOneKey(t *testing.T) {
 	}
 	exec(`insert into artifacts (id, project_key, slug, name, kind, created_by)
 		values ($1::uuid, 'LABL', 'doc', 'Document', 'doc', '{"kind":"user","id":"alice"}')`, document)
-	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+	exec(`insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 		select 'document_block', $1 || '#old' || g, 'old ' || g, 'old' || g, 'old' || g,
 		       ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now()
 		  from generate_series(1, $2::int) g`, document, windows)
@@ -43,10 +44,11 @@ func TestMeaningVectorDocumentRewriteHoldsOneKey(t *testing.T) {
 			from generate_series(1, $2::int) g`, document, windows); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := tx.Exec(ctx, `update embeddings set embedded_hash = content_hash, embedding = ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, model = 'test'
-			where kind = 'document_block' and id like $1 || '#new%'`, document); err != nil {
-			t.Fatal(err)
+		var rewritten []string
+		for g := range windows {
+			rewritten = append(rewritten, fmt.Sprintf("%s#new%d", document, g+1))
 		}
+		readerSQL(t, tx, storedVectors("document_block", "0.01", "test", rewritten...))
 		var oldCopies, newCopies, locks int
 		if err := tx.QueryRow(ctx, `select
 			(select count(*) from meaning_vectors where kind = 'document_block' and owner_id = $1 and id like $1 || '#old%'),
@@ -63,20 +65,20 @@ func TestMeaningVectorDocumentRewriteHoldsOneKey(t *testing.T) {
 		t.Fatalf("rewriting a document of %d windows held %d advisory locks, want one, its owner's", windows, locks)
 	}
 
-	var definition string
-	if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef('public.meaning_vectors_sync(text, text, text)'::regprocedure)`).Scan(&definition); err != nil {
-		t.Fatal(err)
+	for function, owner := range map[string]string{
+		`public.embeddings_store(text[], text[], text[], text)`: `split_part(v.id, '#', 1) as owner`,
+		`public.meaning_vectors_embedding_delete_stmt()`:        `split_part(d.id, '#', 1) as owner`,
+	} {
+		var definition string
+		if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef($1::text::regprocedure)`, function).Scan(&definition); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(definition, owner) != 1 {
+			t.Fatalf("%s does not name the key's owner once as %q:\n%s", function, owner, definition)
+		}
+		window := strings.NewReplacer("split_part(", "", ", '#', 1)", "").Replace(owner)
+		exec(strings.Replace(definition, owner, window, 1))
 	}
-	if !strings.Contains(definition, syncKeyLock) {
-		t.Fatalf("meaning_vectors_sync does not take the key as syncKeyLock says:\n%s", definition)
-	}
-	exec(strings.Replace(definition, syncKeyLock, `perform pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || p_kind || '/' || p_id, 0));`, 1))
-	exec(`create or replace function public.meaning_vectors_embedding_delete_per_window() returns trigger
-		language plpgsql as $f$ begin perform public.meaning_vectors_sync(old.kind, old.id, old.project_key); return old; end; $f$`)
-	exec(`drop trigger meaning_vectors_delete on public.embeddings`)
-	exec(`create trigger meaning_vectors_delete after delete on public.embeddings
-		for each row when (old.embedding is not null and old.kind in ('issue','document_block','comment_block','message_block','ask_part'))
-		execute function public.meaning_vectors_embedding_delete_per_window()`)
 	if locks := rewrite(); locks != 2*windows {
 		t.Fatalf("control: with the key by window, the rewrite held %d advisory locks, want %d", locks, 2*windows)
 	}

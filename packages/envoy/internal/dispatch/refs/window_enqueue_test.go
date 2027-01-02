@@ -173,10 +173,10 @@ func seedWindow(t *testing.T, tx pgx.Tx, owner string, dropped bool, w seededWin
 	if text == "" {
 		return
 	}
-	columns := `kind, id, text_snapshot, content_hash, covers, project_key, embedded_hash, model, embedding, pending_since`
+	columns := `kind, id, text_snapshot, content_hash, covers, project_key, embedded_hash, model, embedded_at, pending_since`
 	values := `$1, $2, $3::text, ` + windowHash("$3::text") + `, array[$4::text], 'SETW',
 		case when $5::text <> '' then ` + windowHash("$5::text") + ` end, case when $5::text <> '' then 'test-model' end,
-		case when $5::text <> '' then ` + storedVector + ` end, $6`
+		case when $5::text <> '' then now() end, $6`
 	args := []any{DocumentWindowKind, id, text, w.suffix, w.stored, seededSince}
 	if !dropped {
 		columns += `, attempt_count, confirmed_failures, next_attempt_at, dead, dead_model`
@@ -190,10 +190,10 @@ const windowClasses = `
 	select kind, case when matched then coalesce(model, '') else '' end as model, matched, dead, count(*) as items
 	from (
 		select kind,
-		       coalesce(e.embedding is not null and e.embedded_hash = coalesce(q.content_hash, e.content_hash), false) as matched,
+		       coalesce(e.embedded_hash = coalesce(q.content_hash, e.content_hash), false) as matched,
 		       e.model, coalesce(q.dead, false) as dead,
 		       coalesce(q.text_snapshot, e.text_snapshot) ~ '[^[:space:]]' as has_text
-		from (select kind, id, text_snapshot, content_hash, embedded_hash, embedding, model
+		from (select kind, id, text_snapshot, content_hash, embedded_hash, model
 		      from embeddings where kind in ` + WindowKinds + `) e
 		full join (select kind, id, text_snapshot, content_hash, dead
 		           from embedding_queue where kind in ` + WindowKinds + `) q using (kind, id)
@@ -262,7 +262,7 @@ func TestTheSetWindowWriteMatchesTheWriteOfEachWindow(t *testing.T) {
 				t.Fatalf("the write of each window left queue rows %v, want %v: the fixture does not reach the states it names", got, want)
 			}
 			stored := `id, text_snapshot, content_hash, covers, project_key, embedded_hash, model,
-				embedding is not null as has_vector, pending_since > $2 as pending_moved`
+				embedded_hash is not null as has_vector, pending_since > $2 as pending_moved`
 			if !schema.dropped {
 				stored += `, attempt_count, confirmed_failures, dead, dead_model, next_attempt_at > $2 as due_moved`
 			}
@@ -335,9 +335,9 @@ func TestTheWindowWriteWritesOnlyTheChangedWindows(t *testing.T) {
 			inTransaction(t, database, "store an older vector of each window", func(tx pgx.Tx) error {
 				owner = createWindowOwners(t, tx, "ONLY", "twenty-windows")[0]
 				_, err := tx.Exec(ctx, `
-					insert into embeddings (kind, id, text_snapshot, content_hash, covers, embedded_hash, model, embedding)
+					insert into embeddings (kind, id, text_snapshot, content_hash, covers, embedded_hash, model, embedded_at)
 					select $1::text, $2::text || '#' || s, 'An older text of ' || s, `+windowHash("'An older text of ' || s")+`,
-					       array[s], `+windowHash("'An older text of ' || s")+`, 'test-model', `+storedVector+`
+					       array[s], `+windowHash("'An older text of ' || s")+`, 'test-model', now()
 					from unnest($3::text[]) s`, DocumentWindowKind, owner, suffixes)
 				return err
 			})
@@ -429,9 +429,9 @@ func TestTheBlockStatesAreOfTheCurrentTextOfEachWindow(t *testing.T) {
 					id := owner + "#" + w.suffix
 					if w.stored != "" {
 						execFixture(t, tx, "store the window "+w.suffix, `
-							insert into embeddings (kind, id, text_snapshot, content_hash, covers, embedded_hash, model, embedding)
+							insert into embeddings (kind, id, text_snapshot, content_hash, covers, embedded_hash, model, embedded_at)
 							select $1, $2, $3::text, `+windowHash("$3::text")+`, $4, case when v.has then `+windowHash("$5::text")+` end,
-							       case when v.has then 'test-model' end, case when v.has then `+storedVector+` end
+							       case when v.has then 'test-model' end, case when v.has then now() end
 							  from (select $5::text <> '' as has) v`,
 							DocumentWindowKind, id, w.stored, w.covers, w.vector)
 					}

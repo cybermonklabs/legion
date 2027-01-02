@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -29,6 +31,20 @@ func repairRun(t *testing.T, db *Store, limit, want int) {
 	if err != nil || n != want {
 		t.Fatalf("repair limit %d: got %d, %v; want %d", limit, n, err, want)
 	}
+}
+
+// storedVectors stores one vector for each of the ids as a server does: it holds their rows of embeddings, and then
+// the key of each owner, until its transaction ends.
+func storedVectors(kind, value, model string, ids ...string) string {
+	return fmt.Sprintf(`select from public.embeddings where kind = '%[1]s' and id = any(%[2]s) order by id for update;
+		insert into public.embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key)
+			select '%[1]s', item.id, coalesce(e.text_snapshot, 'test'), coalesce(e.content_hash, 'v1'), e.covers, e.project_key
+			from unnest(%[2]s) item(id) left join public.embeddings e on e.kind = '%[1]s' and e.id = item.id
+			on conflict (kind, id) do nothing;
+		select from public.embeddings_store(array_fill('%[1]s'::text, array[%[5]d]), %[2]s,
+			array_fill(array_fill(%[3]s::real, array[1536])::vector::text, array[%[5]d]), '%[4]s');
+		delete from public.embedding_queue where kind = '%[1]s' and id = any(%[2]s)`,
+		kind, "array['"+strings.Join(ids, "','")+"']::text[]", value, model, len(ids))
 }
 
 func TestMeaningVectorOwnerRepairObservesAfterEnqueueCommit(t *testing.T) {
@@ -339,7 +355,7 @@ func TestMeaningVectorRepairSkipsLockedSourceAndRetries(t *testing.T) {
 	db := openProjectMoveTestStore(t)
 	ctx := context.Background()
 	execFixture(t, ctx, db, "create destination", `insert into projects(key,name,default_assignee) values ('MVTO','Destination','alice@example.test')`)
-	execFixture(t, ctx, db, "seed source", `insert into embeddings(kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
+	execFixture(t, ctx, db, "seed source", `insert into embeddings_given (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
 		values ('issue','LABL-1','test','v1','v1',('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'first',now())`)
 	execFixture(t, ctx, db, "clear bootstrap repairs", `delete from meaning_vectors_owner_repairs`)
 	execFixture(t, ctx, db, "move owner", `update issues set project_key='MVTO' where key='LABL-1'`)
@@ -355,7 +371,7 @@ func TestMeaningVectorRepairSkipsLockedSourceAndRetries(t *testing.T) {
 	if err := writer.QueryRow(ctx, `select pg_backend_pid()`).Scan(&writerPID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writer.Exec(ctx, `update embeddings set model='second' where kind='issue' and id='LABL-1'`); err != nil {
+	if _, err := writer.Exec(ctx, storedVectors("issue", "0.5", "second", "LABL-1")); err != nil {
 		t.Fatal(err)
 	}
 	var eligible bool
@@ -379,11 +395,8 @@ func TestMeaningVectorRepairSkipsLockedSourceAndRetries(t *testing.T) {
 	if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil || n != 1 {
 		t.Fatalf("unlocked source: processed=%d error=%v; want one repair", n, err)
 	}
-	var matches bool
-	if err := db.Pool.QueryRow(ctx, `select v.model=e.model and v.embedding=e.embedding::halfvec(1536)
-		from meaning_vectors v join embeddings e on e.kind=v.kind and e.id=v.id
-		where v.kind='issue' and v.id='LABL-1' and v.project_key='MVTO'`).Scan(&matches); err != nil || !matches {
-		t.Fatalf("repaired vector matches source=%t error=%v", matches, err)
+	if held, want := vectorsOfAMovedIssue(t, db), "MVTO LABL-1 0.5"; held != want {
+		t.Fatalf("after the repair the vectors are %s, want the writer's alone: %s", held, want)
 	}
 }
 
@@ -404,5 +417,112 @@ func TestMeaningVectorRepairRemovesMissingSource(t *testing.T) {
 	}
 	if n := repairCount(t, db, `select count(*) from meaning_vectors where kind='issue' and id='LABL-1'`); n != 0 {
 		t.Fatalf("repair left %d rows without a source", n)
+	}
+}
+
+func vectorsOfAMovedIssue(t *testing.T, db *Store) string {
+	t.Helper()
+	var held string
+	if err := db.Pool.QueryRow(t.Context(), `select coalesce(string_agg(concat_ws(' ', project_key, id, (embedding::real[])[1]), ', ' order by id collate "C", project_key), 'none')
+		from meaning_vectors`).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	return held
+}
+
+// Nothing but the copy of a move holds a vector while the vector goes from one project to the other, so each case
+// counts every vector, and every text that is embedded again.
+func TestAMovedIssueKeepsItsVectorsAndEmbedsAgainOnlyATextWithoutOne(t *testing.T) {
+	t.Parallel()
+	const item = repairedDocument
+	const moved = "comment/" + item + "#b2"
+	for _, text := range []struct {
+		name       string
+		gone, held bool
+	}{
+		{name: "with every vector"},
+		{name: "with every vector, while another transaction holds the row of a text", held: true},
+		{name: "with the vector of a text gone", gone: true},
+		{name: "with the vector of a text gone, while another transaction holds its row", gone: true, held: true},
+	} {
+		t.Run(text.name, func(t *testing.T) {
+			t.Parallel()
+			db := openLabelTestStore(t)
+			ctx := testwait.Context(t)
+			execFixture(t, ctx, db, "create the other project", `insert into projects (key, name, default_assignee) values ('MVTO', 'Destination', 'alice@example.test')`)
+			execFixture(t, ctx, db, "write a comment", `insert into comments (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Comment')`, item)
+			execFixture(t, ctx, db, "write a message", `insert into messages (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Message')`, item)
+			execFixture(t, ctx, db, "write an ask", `insert into asks (id, issue_key, author, question) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Question?')`, item)
+			var before, after []string
+			for _, each := range []struct{ kind, id, value string }{
+				{"issue", "LABL-1", "0.5"},
+				{"ask_part", "ask/" + item + "#b1", "0.25"},
+				{"comment_block", "comment/" + item + "#b1", "0.125"},
+				{"comment_block", moved, "0.0625"},
+				{"message_block", "message/" + item + "#b1", "0.03125"},
+			} {
+				execFixture(t, ctx, db, "embed "+each.id, storedVectors(each.kind, each.value, "test", each.id))
+				if each.id != moved || !text.gone {
+					before, after = append(before, "LABL "+each.id+" "+each.value), append(after, "MVTO "+each.id+" "+each.value)
+				}
+			}
+			finishRepairs(t, ctx, db)
+			execFixture(t, ctx, db, "leave no text to embed", `delete from embedding_queue`)
+			if text.gone {
+				execFixture(t, ctx, db, "lose the vector of a text", `delete from meaning_vectors where id = $1`, moved)
+			}
+			if held, want := vectorsOfAMovedIssue(t, db), strings.Join(before, ", "); held != want {
+				t.Fatalf("control: before the move the vectors are %s, want %s", held, want)
+			}
+			require := func(when, state string, vectors []string) {
+				t.Helper()
+				var texts string
+				if err := db.Pool.QueryRow(ctx, `select concat_ws(', ',
+						(select string_agg(id || ' has no hash', ', ') from embeddings where num_nulls(embedded_hash, model, embedded_at) = 3),
+						(select string_agg(id || ' is queued', ', ') from embedding_queue))`).Scan(&texts); err != nil {
+					t.Fatal(err)
+				}
+				if texts != state {
+					t.Errorf("%s the texts to embed are %q, want %q", when, texts, state)
+				}
+				if held, want := vectorsOfAMovedIssue(t, db), strings.Join(vectors, ", "); held != want {
+					t.Errorf("%s the vectors are %s, want %s", when, held, want)
+				}
+			}
+			execFixture(t, ctx, db, "move the issue", `update issues set project_key = 'MVTO' where key = 'LABL-1'`)
+			observeRepairs(t, ctx, db)
+			if text.held {
+				holder, err := db.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = holder.Rollback(context.WithoutCancel(ctx)) }()
+				readerSQL(t, holder, `select id from embeddings where id = '`+moved+`' for update`)
+				if text.gone {
+					if _, err := (meaningVectorOwnerRepairs{pool: db.Pool, clock: clock.Real(), hold: 150 * time.Millisecond, turn: 100 * time.Millisecond, pass: 2 * time.Second}).run(ctx, 10); err != nil {
+						t.Fatal(err)
+					}
+					if queued := queuedOwners(t, ctx, db); !slices.Equal(queued, []string{"comment/" + item}) {
+						t.Errorf("while the row is held the owners %q are queued, want the comment alone", queued)
+					}
+					var whole bool
+					if err := db.Pool.QueryRow(ctx, `select embedded_hash is not null and not exists (select from embedding_queue) from embeddings where id = $1`, moved).Scan(&whole); err != nil || !whole {
+						t.Errorf("while the row is held its text stays as it was = %t, %v; want true", whole, err)
+					}
+				} else {
+					repairRun(t, db, 10, 4)
+					require("while another transaction holds the row", "", after)
+				}
+				if err := holder.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			finishRepairs(t, ctx, db)
+			if text.gone {
+				require("after the move", moved+" has no hash, "+moved+" is queued", after)
+			} else {
+				require("after the move", "", after)
+			}
+		})
 	}
 }

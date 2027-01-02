@@ -19,8 +19,8 @@ import (
 const (
 	removeDocument = `delete from artifacts where id = '` + repairedDocument + `'`
 	moveDocument   = `update artifacts set project_key = 'MVTO' where id = '` + repairedDocument + `'`
-	clearSource    = `update embeddings set embedded_hash = null, embedding = null, model = null where id = '` + repairedDocument + `#b1'`
-	writeSource    = `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+	clearSource    = `update embeddings set embedded_hash = null, model = null, embedded_at = null where id = '` + repairedDocument + `#b1'`
+	writeSource    = `insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 		values ('document_block', '` + repairedDocument + `#b1', 'test', 'v1', 'v1', array_fill(0.5::real, array[1536])::vector, 'first', now())`
 )
 
@@ -30,7 +30,7 @@ func makeDocument(project, author string) string {
 }
 
 func setSource(model string) string {
-	return `update embeddings set embedded_hash = content_hash, embedding = array_fill(0.5::real, array[1536])::vector, model = '` + model + `' where id = '` + repairedDocument + `#b1'`
+	return storedVectors("document_block", "0.5", model, repairedDocument+"#b1")
 }
 
 func heldCopies(t *testing.T, db *Store) string {
@@ -41,6 +41,23 @@ func heldCopies(t *testing.T, db *Store) string {
 		t.Fatal(err)
 	}
 	return held
+}
+
+const queuedForANewVector = "no hash, queued"
+
+func stateOfTheText(t *testing.T, db *Store, id string) string {
+	t.Helper()
+	var state string
+	if err := db.Pool.QueryRow(context.Background(), `select case when e.embedded_hash is null then 'no hash' else 'a hash' end || case when q.id is null then '' else ', queued' end
+		from embeddings e left join embedding_queue q on q.kind = e.kind and q.id = e.id where e.id = $1`, id).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func queueTheDocument(t *testing.T, ctx context.Context, db *Store) {
+	t.Helper()
+	execFixture(t, ctx, db, "queue the document", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('document_block', $1)`, repairedDocument)
 }
 
 func queuedEntries(t *testing.T, db *Store) []int64 {
@@ -67,7 +84,7 @@ func leaveItsCopies(t *testing.T, ctx context.Context, db *Store, statements ...
 		execFixture(t, ctx, db, "change the document before the read", statement)
 	}
 	execFixture(t, ctx, db, "let a delete take the copies again", `alter table artifacts enable trigger meaning_vectors_artifact_hidden_delete`)
-	execFixture(t, ctx, db, "queue its owner", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('document_block', $1)`, repairedDocument)
+	queueTheDocument(t, ctx, db)
 }
 
 func observeRepairs(t *testing.T, ctx context.Context, db *Store) {
@@ -92,7 +109,7 @@ func TestAClaimLeavesTheEntriesSeenAfterATransactionBegan(t *testing.T) {
 				db := openLabelTestStore(t)
 				ctx := testwait.Context(t)
 				if older {
-					execFixture(t, ctx, db, "queue the document", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('document_block', $1)`, repairedDocument)
+					queueTheDocument(t, ctx, db)
 					observeRepairs(t, ctx, db)
 				}
 				claimable := queuedEntries(t, db)
@@ -104,6 +121,7 @@ func TestAClaimLeavesTheEntriesSeenAfterATransactionBegan(t *testing.T) {
 					}
 					readerSQL(t, creator, makeDocument("LABL", "user"))
 					execFixture(t, ctx, db, "write the source of the document that nobody sees yet", writeSource)
+					queueTheDocument(t, ctx, db)
 					observeRepairs(t, ctx, db)
 				}
 				pool := tracedPool(t, db, func(sql string) {
@@ -142,8 +160,8 @@ func TestAClaimLeavesTheEntriesSeenAfterATransactionBegan(t *testing.T) {
 					t.Fatal(err)
 				}
 				finishRepairs(t, ctx, db)
-				if held, want := heldCopies(t, db), "b1 LABL "+repairedDocument+" user first 0.5"; held != want {
-					t.Errorf("once the queue is empty the copies are %s, want %s", held, want)
+				if held, state := heldCopies(t, db), stateOfTheText(t, db, repairedDocument+"#b1"); held != "none" || state != queuedForANewVector {
+					t.Errorf("once the queue is empty the copies are %s and the text has %s, want none and %s: its vector came before its document", held, state, queuedForANewVector)
 				}
 			})
 		}
@@ -250,18 +268,19 @@ func TestASourceRestoredAfterTheReadGetsACopyOfItsOwner(t *testing.T) {
 		at, change    string
 		writes, left  int
 		want          string
+		queued        bool
 	}{
 		{
 			name: "made again by another author", before: []string{removeDocument, clearSource, makeDocument("LABL", "session")},
-			after: []string{setSource("first")}, writes: 1, want: "b1 LABL " + repairedDocument + " session first 0.5",
+			after: []string{setSource("first")}, want: "b1 LABL " + repairedDocument + " session first 0.5",
 		},
 		{
 			name: "away at the read", before: []string{removeDocument, clearSource},
-			after: []string{makeDocument("LABL", "session"), setSource("first")}, writes: 1, want: "b1 LABL " + repairedDocument + " session first 0.5",
+			after: []string{makeDocument("LABL", "session"), setSource("first")}, want: "b1 LABL " + repairedDocument + " session first 0.5",
 		},
 		{
 			name: "with a copy in each of two projects", before: []string{moveDocument, setSource("second"), removeDocument, clearSource, makeDocument("MVTO", "session")},
-			after: []string{setSource("second")}, writes: 1, want: "b1 MVTO " + repairedDocument + " session second 0.5",
+			after: []string{setSource("second")}, want: "b1 MVTO " + repairedDocument + " session second 0.5",
 		},
 		{
 			name: "moved, with its copy on both lists", before: []string{moveDocument},
@@ -269,12 +288,12 @@ func TestASourceRestoredAfterTheReadGetsACopyOfItsOwner(t *testing.T) {
 		},
 		{name: "gone, with its source left", before: []string{removeDocument}, want: "none"},
 		{
-			name: "still away when its source is back, which queues it again", before: []string{removeDocument, clearSource},
-			after: []string{setSource("first")}, left: 1, want: "none",
+			name: "still away when its source is back", before: []string{removeDocument, clearSource},
+			after: []string{setSource("first")}, want: "none",
 		},
 		{
 			name: "back just before the batch asks for it", before: []string{removeDocument},
-			at: questionForSources, change: makeDocument("LABL", "session"), writes: 1, left: 1, want: "b1 LABL " + repairedDocument + " session first 0.5",
+			at: questionForSources, change: makeDocument("LABL", "session"), writes: 1, left: 1, want: "none", queued: true,
 		},
 	} {
 		t.Run(owner.name, func(t *testing.T) {
@@ -282,8 +301,9 @@ func TestASourceRestoredAfterTheReadGetsACopyOfItsOwner(t *testing.T) {
 			db := openLabelTestStore(t)
 			ctx := testwait.Context(t)
 			execFixture(t, ctx, db, "create the other project", `insert into projects (key, name, default_assignee) values ('MVTO', 'Destination', 'alice@example.test')`)
-			execFixture(t, ctx, db, "write the source before its document, so that it names no project", writeSource)
 			execFixture(t, ctx, db, "make the document", makeDocument("LABL", "user"))
+			execFixture(t, ctx, db, "write its source", writeSource)
+			execFixture(t, ctx, db, "let the source name no project", `update embeddings set project_key = null where id = $1`, repairedDocument+"#b1")
 			finishRepairs(t, ctx, db)
 			if held, want := heldCopies(t, db), "b1 LABL "+repairedDocument+" user first 0.5"; held != want {
 				t.Fatalf("control: at first the copies are %s, want %s", held, want)
@@ -316,6 +336,9 @@ func TestASourceRestoredAfterTheReadGetsACopyOfItsOwner(t *testing.T) {
 			finishRepairs(t, ctx, db)
 			if held := heldCopies(t, db); held != owner.want {
 				t.Errorf("once the queue is empty the copies are %s, want %s", held, owner.want)
+			}
+			if state := stateOfTheText(t, db, repairedDocument+"#b1"); (state == queuedForANewVector) != owner.queued {
+				t.Errorf("once the queue is empty the text has %s, want it queued for a new vector = %t", state, owner.queued)
 			}
 		})
 	}
@@ -352,14 +375,14 @@ func TestAnOwnerThatIsBackAfterTheBatchAskedForItIsRepairedByItsOwnEntry(t *test
 		t.Errorf("after the turn the entries %d and the copies %s are left, want one entry that is none of %d, and no copy", left, heldCopies(t, db), repair.entries)
 	}
 	finishRepairs(t, ctx, db)
-	if held, want := heldCopies(t, db), "b1 LABL "+repairedDocument+" session first 0.5"; held != want {
-		t.Errorf("once the queue is empty the copies are %s, want %s", held, want)
+	if held, state := heldCopies(t, db), stateOfTheText(t, db, repairedDocument+"#b1"); held != "none" || state != queuedForANewVector {
+		t.Errorf("once the queue is empty the copies are %s and the text has %s, want none and %s", held, state, queuedForANewVector)
 	}
 }
 
 func commitOnceTheBatchHasWritten(t *testing.T, ctx context.Context, db *Store, repair *meaningVectorOwnerRepair, remover pgx.Tx) {
 	t.Helper()
-	missing, writes := len(repair.differ), 0
+	wrong, writes := len(repair.differ), 0
 	removerPID := BackendPID(remover)
 	readerSQL(t, remover, `set local lock_timeout = '0'`)
 	var repairPID uint32
@@ -384,8 +407,8 @@ func commitOnceTheBatchHasWritten(t *testing.T, ctx context.Context, db *Store, 
 	if done, err := repairs.takeTurn(ctx, repair, time.Now().Add(time.Minute)); err != nil || !done {
 		t.Fatalf("the turn ends with done = %t, %v; want it done", done, err)
 	}
-	if writes != missing {
-		t.Fatalf("control: the batch wrote %d copies before the removal committed, want all %d", writes, missing)
+	if writes != wrong {
+		t.Fatalf("control: the batch wrote %d copies before the removal committed, want all %d", writes, wrong)
 	}
 	if err := testwait.Receive(t, "the removal beside the batch", removed); err != nil {
 		t.Fatal(err)
@@ -418,14 +441,14 @@ func TestAnOwnerDeletedAfterTheReadGetsNoCopyBack(t *testing.T) {
 					windows = []string{owner.key}
 				}
 				execFixture(t, ctx, db, "forget the kind's other sources", `delete from embeddings where kind = $1`, owner.kind)
-				execFixture(t, ctx, db, "write its sources", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+				execFixture(t, ctx, db, "write its sources", `insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 					select $1, id, 'test', 'v1', 'v1', array_fill(0.01::real, array[1536])::vector, 'first', now() from unnest($2::text[]) id`, owner.kind, windows)
 				finishRepairs(t, ctx, db)
-				execFixture(t, ctx, db, "lose its copies", `delete from meaning_vectors where kind = $1`, owner.kind)
+				execFixture(t, ctx, db, "make its copies wrong", `update meaning_vectors set author_kind = 'session' where kind = $1`, owner.kind)
 				execFixture(t, ctx, db, "queue it", `insert into meaning_vectors_owner_repairs (kind, owner_id, seen_at) values ($1, $2, clock_timestamp())`, owner.kind, owner.key)
 				repair := foundRepair(t, ctx, db)
 				if len(repair.differ) != len(windows) {
-					t.Fatalf("the read found %d missing copies, want %d", len(repair.differ), len(windows))
+					t.Fatalf("the read found %d wrong copies, want %d", len(repair.differ), len(windows))
 				}
 				remover, err := db.Pool.Begin(ctx)
 				if err != nil {
@@ -465,7 +488,9 @@ func TestAnOwnerDeletedAfterTheReadGetsNoCopyBack(t *testing.T) {
 	}
 }
 
-func TestARepairWhoseWriteAnAttachRefusesTriesAgain(t *testing.T) {
+// The attach takes the rows of the default partition away under the write. PostgreSQL then refuses the write, and the
+// repair tries again, or the write finds no vector and queues the text. A hash without a vector would lose the text.
+func TestARepairWhoseWriteMeetsAnAttachLeavesNoHashWithoutAVector(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
 	ctx := testwait.Context(t)
@@ -513,10 +538,11 @@ func TestARepairWhoseWriteAnAttachRefusesTriesAgain(t *testing.T) {
 	if pass := testwait.Receive(t, "the pass beside the attach", ended); pass.err != nil || pass.repaired != 1 {
 		t.Errorf("the pass beside the attach ends with %d owners repaired, %v; want 1 and no error", pass.repaired, pass.err)
 	}
-	if !slices.Equal(refusals, []string{pgerrcode.CheckViolation}) {
-		t.Errorf("control: PostgreSQL refused statements of the pass with %q, want the write alone, by the default partition's constraint", refusals)
+	if slices.ContainsFunc(refusals, func(code string) bool { return code != pgerrcode.CheckViolation }) {
+		t.Errorf("PostgreSQL refused statements of the pass with %q, want no refusal but by the default partition's constraint", refusals)
 	}
-	if copies := repairCount(t, db, `select count(*) from public.meaning_vectors_p_labl where owner_id = $1 and model = 'second'`, repairedDocument); copies != 1 {
-		t.Errorf("after the pass the new partition holds %d repaired copies, want 1", copies)
+	copies, state := repairCount(t, db, `select count(*) from public.meaning_vectors_p_labl where owner_id = $1 and model = 'second' and author_kind = 'user'`, repairedDocument), stateOfTheText(t, db, repairedDocument+"#b01")
+	if t.Logf("the refusals are %q, and after the pass the new partition holds %d right copies and the text has %s", refusals, copies, state); !(copies == 1 && state == "a hash" || copies == 0 && state == queuedForANewVector) {
+		t.Errorf("after the pass the new partition holds %d right copies and the text has %s, want a copy and a hash, or neither and the text queued", copies, state)
 	}
 }

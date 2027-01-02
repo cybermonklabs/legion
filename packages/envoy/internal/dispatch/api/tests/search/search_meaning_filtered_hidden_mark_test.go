@@ -63,7 +63,7 @@ func (w *filteredWorld) addCopiedStatusComments(t *testing.T, hamming int) {
 	comments := w.addStatusComments(t, hamming)
 	w.settle(t)
 	for _, comment := range comments {
-		plantStatusCopy(t, w.database, comment)
+		plantStatusCopy(t, w.database, filteredEmbedder{}, comment)
 	}
 }
 

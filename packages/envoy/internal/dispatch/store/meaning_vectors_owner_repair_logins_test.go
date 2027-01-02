@@ -84,6 +84,7 @@ func TestARepairWaitsForEachLoginThatWorksAsTheTablesOwner(t *testing.T) {
 			defer func() { _ = creator.Rollback(context.WithoutCancel(ctx)) }()
 			readerSQL(t, creator, makeDocument("LABL", "user"))
 			execFixture(t, ctx, db, "write the source of the document that nobody sees yet", writeSource)
+			queueTheDocument(t, ctx, db)
 			observeRepairs(t, ctx, db)
 			queued := queuedEntries(t, db)
 			if repaired, err := RepairMeaningVectorOwners(ctx, repairer, 10); err != nil || repaired != 0 {
@@ -98,8 +99,8 @@ func TestARepairWaitsForEachLoginThatWorksAsTheTablesOwner(t *testing.T) {
 			if repaired, err := RepairMeaningVectorOwners(ctx, repairer, 10); err != nil || repaired != 1 {
 				t.Errorf("once the other login has committed the pass repaired %d owners, %v; want 1", repaired, err)
 			}
-			if held, want := heldCopies(t, db), "b1 LABL "+repairedDocument+" user first 0.5"; held != want {
-				t.Errorf("after both passes the copies are %s, want %s", held, want)
+			if held, state := heldCopies(t, db), stateOfTheText(t, db, repairedDocument+"#b1"); held != "none" || state != queuedForANewVector {
+				t.Errorf("after both passes the copies are %s and the text has %s, want none and %s: its vector came before its document", held, state, queuedForANewVector)
 			}
 		})
 	}

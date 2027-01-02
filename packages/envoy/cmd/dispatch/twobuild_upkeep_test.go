@@ -76,7 +76,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	db := openColdStartFixture(t, dropped)
 	var kind, window, first, second string
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select kind,id from embedding_queue where kind='document_block' order by id limit 1`).Scan(&kind, &window))
-	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select min(id),max(id) from embeddings where kind='issue' and embedding is not null`).Scan(&first, &second))
+	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select min(id),max(id) from embeddings where kind='issue' and embedded_hash is not null`).Scan(&first, &second))
 	if first == second || upkeepSQLBool(t, db, `select exists(select from embeddings where kind=$1 and id=$2 and text_snapshot <> '')`, kind, window) == dropped {
 		t.Fatal("the seed did not leave two embedded issues and a window in the expected old shape")
 	}
@@ -133,7 +133,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	env, _ := upkeepModel(t, "")
 	p = startDispatchProcessWith(t, storetest.CoverageClockDSN(t, db), dispatchOptions{Env: env})
 	p.waitHealthy(t)
-	upkeepWaitFor(t, db, "the first vector for the seeded window", `select exists(select from embeddings where kind=$1 and id=$2 and embedding is not null)
+	upkeepWaitFor(t, db, "the first vector for the seeded window", `select exists(select from embeddings where kind=$1 and id=$2 and embedded_hash is not null)
 		and not exists(select from embedding_queue where kind=$1 and id=$2)`, kind, window)
 	waitForUpkeepCount(t, db, p, "the model to finish the seed's other waiting items", func(pending int) bool { return pending == 0 },
 		`select count(*) from embedding_queue where not dead`)
@@ -220,19 +220,16 @@ type upkeepItemState struct {
 }
 
 var upkeepShapeItems = map[upkeepShape]string{
-	releaseBeforeShape: `select e.kind, e.id,
-			case when e.embedded_hash is distinct from e.content_hash or coalesce(e.dead, false)
-				or (e.embedding is not null and e.embedded_hash = e.content_hash) then coalesce(e.content_hash, '') else '' end,
-			coalesce(e.project_key, ''),
-			coalesce(e.embedding is not null and e.embedded_hash = e.content_hash, false), coalesce(e.dead, false),
+	releaseBeforeShape: `select e.kind, e.id, coalesce(e.content_hash, ''), coalesce(e.project_key, ''),
+			coalesce(e.embedded_hash = e.content_hash, false), coalesce(e.dead, false),
 			e.content_hash = encode(sha256(convert_to(e.text_snapshot, 'UTF8')), 'hex')
 		from embeddings e where e.kind = 'issue' or e.text_snapshot ~ '[^[:space:]]'`,
 	headShape: `select kind, id, coalesce(hash, ''), project, stored, dead,
 			hash = encode(sha256(convert_to(text, 'UTF8')), 'hex')
 		from (select coalesce(e.kind, q.kind) as kind, coalesce(e.id, q.id) as id,
-			case when q.id is not null then q.content_hash when e.embedding is not null then e.embedded_hash end as hash,
+			case when q.id is not null then q.content_hash when e.embedded_hash is not null then e.embedded_hash end as hash,
 			coalesce(case when q.id is not null then q.project_key else e.project_key end, '') as project,
-			q.id is null and e.embedding is not null as stored, coalesce(q.dead, false) as dead,
+			q.id is null and e.embedded_hash is not null as stored, coalesce(q.dead, false) as dead,
 			case when q.id is not null then q.text_snapshot else e.text_snapshot end as text
 			from embeddings e full join embedding_queue q using (kind, id)) i
 		where kind = 'issue' or text ~ '[^[:space:]]'`,
@@ -472,7 +469,7 @@ func seededUpkeepSnapshot(t *testing.T, db *store.Store, edited ...string) map[s
 		select coalesce(e.kind,q.kind) as kind, coalesce(e.id,q.id) as id,
 			coalesce(q.content_hash,e.content_hash) as hash, coalesce(q.project_key,e.project_key) as project,
 			q.id is not null as queued,
-			coalesce(e.embedding is not null and e.embedded_hash=coalesce(q.content_hash,e.content_hash),false) as stored
+			coalesce(e.embedded_hash = coalesce(q.content_hash,e.content_hash),false) as stored
 		from embeddings e full join embedding_queue q using(kind,id)
 		where coalesce(e.kind,q.kind)<>'issue' or not (coalesce(e.id,q.id)=any($1))
 	) i`, edited).Scan(&result))

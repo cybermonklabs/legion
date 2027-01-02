@@ -262,8 +262,9 @@ func seedRequire(t *testing.T, err error) {
 func seededRows(t *testing.T, db *store.Store) map[seededEmbeddingKey]seededEmbedding {
 	t.Helper()
 	rows, err := db.Pool.Query(t.Context(), `select 'embeddings', kind, id, text_snapshot, content_hash,
-		coalesce(project_key, ''), embedding is not null, coalesce(embedded_hash, ''), coalesce(model, ''), false
-		from embeddings union all select 'embedding_queue', kind, id, text_snapshot, content_hash,
+		coalesce(project_key, ''), exists (select from meaning_vectors v where (v.kind, v.id, v.model) = (e.kind, e.id, e.model)),
+		coalesce(embedded_hash, ''), coalesce(model, ''), false
+		from embeddings e union all select 'embedding_queue', kind, id, text_snapshot, content_hash,
 		coalesce(project_key, ''), false, '', '', dead from embedding_queue`)
 	seedRequire(t, err)
 	defer rows.Close()
@@ -273,7 +274,7 @@ func seededRows(t *testing.T, db *store.Store) map[seededEmbeddingKey]seededEmbe
 		var dead bool
 		var item seededEmbedding
 		seedRequire(t, rows.Scan(&table, &item.kind, &item.id, &body, &item.hash, &item.project, &item.stored, &embedded, &model, &dead))
-		if item.hash != seedHash(body) || dead || item.stored && (embedded != item.hash || model != embeddingModel) {
+		if item.hash != seedHash(body) || dead || item.stored && (embedded != item.hash || model != embeddingModel) || !item.stored && embedded != "" {
 			t.Fatalf("%s %s/%s: invalid text hash, vector hash/model, or dead flag", table, item.kind, item.id)
 		}
 		got[seededEmbeddingKey{table, item.kind, item.id}] = item

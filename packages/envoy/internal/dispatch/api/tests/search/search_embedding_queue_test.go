@@ -199,7 +199,7 @@ func windowEditWhileOlderTextEmbeds(t *testing.T, schema string) {
 		t.Helper()
 		var hash string
 		if err := db.Pool.QueryRow(ctx, `select coalesce((select embedded_hash from embeddings
-			where kind = 'document_block' and id = $1 and embedding is not null), '')`, id).Scan(&hash); err != nil {
+			where kind = 'document_block' and id = $1), '')`, id).Scan(&hash); err != nil {
 			t.Fatal(err)
 		}
 		return hash
@@ -247,7 +247,7 @@ func storedIssueHash(t *testing.T, db *store.Store, key string) string {
 	t.Helper()
 	var hash string
 	if err := db.Pool.QueryRow(t.Context(), `select coalesce((select embedded_hash from embeddings
-		where kind = 'issue' and id = $1 and embedding is not null), '')`, key).Scan(&hash); err != nil {
+		where kind = 'issue' and id = $1), '')`, key).Scan(&hash); err != nil {
 		t.Fatal(err)
 	}
 	return hash

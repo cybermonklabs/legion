@@ -499,7 +499,7 @@ func TestInstallsThatRaceEndWithTheThreeTriggersAndOneTime(t *testing.T) {
 
 // TestWritesBehindAHolderOfEmbeddingsAreCounted: with the triggers in
 // place and embeddings held (holdEmbeddings), as a vacuum to prevent wraparound holds it, an insert,
-// an update that replaces a vector and a delete by a session that knows nothing of the counts, as a
+// a store over a vector and a delete by a session that knows nothing of the counts, as a
 // process of the build rolled back to writes, commit within two seconds and are counted: the
 // triggers and the table stay whatever build serves.
 func TestWritesBehindAHolderOfEmbeddingsAreCounted(t *testing.T) {
@@ -519,7 +519,7 @@ func TestWritesBehindAHolderOfEmbeddingsAreCounted(t *testing.T) {
 	started := transactionStart(t, tx)
 	for _, statement := range []string{
 		`insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment', 'wc-held', 'a row', 'h')`,
-		`update embeddings set embedding = ` + writeCountsVector("0.03") + ` where kind = 'comment' and id = 'wc-vector'`,
+		storeOfAVector("wc-vector"),
 		`delete from embeddings where kind = 'comment' and id = 'wc-delete'`,
 	} {
 		if _, err := tx.Exec(writeCtx, statement); err != nil {

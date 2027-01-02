@@ -84,37 +84,32 @@ var caseFuncs = map[string]func(context.Context, *caseRun) error{
 	"g":        caseG,
 }
 
-// vector is the SQL of a vector(1536) whose every element is x.
-func vector(x string) string {
-	return `('[' || array_to_string(array_fill(` + x + `::real, array[1536]), ',') || ']')::vector`
-}
-
 // upsert stores wc-upsert-new and wc-upsert-old in one statement, as the queue stores texts with
-// nothing to embed (embedqueue's storeQueuedVector): it inserts the first and updates the second,
-// sets embedded_at and leaves both vectors null. The queue's own call of that statement is
+// nothing to embed (the function embeddings_store): it inserts the first and updates the second, and
+// gives neither a hash, model or time of an embedding. The queue's own call of that function is
 // embedqueue's TestTheWriteCountsCountTheEnqueueAndTheQueueThroughTheirOwnCode; this server runs no
 // queue, which needs an embedder.
-const upsert = `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
-	values ('comment', 'wc-upsert-new', '   ', 'upsert-new', 'upsert-new', 'wc-model', null, now()),
-	  ('comment', 'wc-upsert-old', '   ', 'upsert-changed', 'upsert-changed', 'wc-model', null, now())
+const upsert = `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at)
+	values ('comment', 'wc-upsert-new', '   ', 'upsert-new', null, null, null),
+	  ('comment', 'wc-upsert-old', '   ', 'upsert-changed', null, null, null)
 	on conflict (kind, id) do update
 	set text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash, embedded_hash = excluded.embedded_hash,
-	    model = excluded.model, embedding = excluded.embedding, embedded_at = excluded.embedded_at`
+	    model = excluded.model, embedded_at = excluded.embedded_at`
 
 // seed inserts, in one committed statement, the rows the cases' writes change: comments' rows,
-// a kind no meaning-vector trigger copies.
+// a kind whose vectors meaning_vectors never holds.
 func seed(ctx context.Context, c *caseRun) error {
 	_, err := countedTx(ctx, c.pool, `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at)
 		values
-		  ('comment', 'wc-vector', 'a vector', 'h1', 'h1', 'wc-model', `+vector("0.01")+`, now()),
-		  ('comment', 'wc-keep', 'a vector kept', 'h2', 'h2', 'wc-model', `+vector("0.01")+`, now()),
-		  ('comment', 'wc-delete', 'a vector deleted', 'h3', 'h3', 'wc-model', `+vector("0.01")+`, now()),
-		  ('comment', 'wc-upsert-old', 'an old text', 'upsert-old', null, null, null, null),
-		  ('comment', 'wc-other', 'another vector', 'h5', 'h5', 'wc-model', `+vector("0.02")+`, now()),
-		  ('comment', 'wc-hour', 'a vector across an hour', 'h6', 'h6', 'wc-model', `+vector("0.01")+`, now()),
-		  ('comment', 'wc-embed', 'a first vector', 'h7', null, null, null, null),
-		  ('comment', 'wc-null', 'a vector removed', 'h8', 'h8', 'wc-model', `+vector("0.01")+`, now())`)
+		  ('comment', 'wc-vector', 'a vector', 'h1', 'h1', 'wc-model', now()),
+		  ('comment', 'wc-keep', 'a vector kept', 'h2', 'h2', 'wc-model', now()),
+		  ('comment', 'wc-delete', 'a vector deleted', 'h3', 'h3', 'wc-model', now()),
+		  ('comment', 'wc-upsert-old', 'an old text', 'upsert-old', null, null, null),
+		  ('comment', 'wc-other', 'another vector', 'h5', 'h5', 'wc-model', now()),
+		  ('comment', 'wc-hour', 'a vector across an hour', 'h6', 'h6', 'wc-model', now()),
+		  ('comment', 'wc-embed', 'a first vector', 'h7', null, null, null),
+		  ('comment', 'wc-null', 'a vector removed', 'h8', 'h8', 'wc-model', now())`)
 	return err
 }
 
@@ -347,11 +342,11 @@ type write struct {
 var classWrites = []write{
 	{"a/insert", `insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment', 'wc-new', 'a new row', 'new')`,
 		map[string]int64{"insert": 1}},
-	{"a/update_vector", `update embeddings set embedding = ` + vector("0.03") + `, embedded_at = now() where kind = 'comment' and id = 'wc-vector'`,
+	{"a/update_vector", `update embeddings set embedded_at = now() where kind = 'comment' and id = 'wc-vector'`,
 		map[string]int64{"update_vector": 1}},
-	{"a/update_embed", `update embeddings set embedding = ` + vector("0.03") + `, embedded_at = now() where kind = 'comment' and id = 'wc-embed'`,
+	{"a/update_embed", `update embeddings set embedded_hash = content_hash, model = 'wc-model', embedded_at = now() where kind = 'comment' and id = 'wc-embed'`,
 		map[string]int64{"update_embed": 1}},
-	{"a/update_vector_null", `update embeddings set embedding = null where kind = 'comment' and id = 'wc-null'`,
+	{"a/update_vector_null", `update embeddings set embedded_hash = null, model = null, embedded_at = null where kind = 'comment' and id = 'wc-null'`,
 		map[string]int64{"update_vector": 1}},
 	{"a/update_keep", `update embeddings set model = 'wc-other-model' where kind = 'comment' and id = 'wc-keep'`,
 		map[string]int64{"update_keep": 1}},
@@ -550,7 +545,7 @@ func caseC(ctx context.Context, c *caseRun) error {
 	if err := waitForClock(ctx, c.pool, boundary.Add(time.Second)); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `update embeddings set embedding = `+vector("0.03")+` where kind = 'comment' and id = 'wc-hour'`); err != nil {
+	if _, err := tx.Exec(ctx, `update embeddings set embedded_at = now() where kind = 'comment' and id = 'wc-hour'`); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -564,7 +559,7 @@ func caseC(ctx context.Context, c *caseRun) error {
 		return err
 	}
 	firstAdded := addedRows(before, afterFirst)
-	second, secondAdded, err := countedStatement(ctx, c.pool, `update embeddings set embedding = `+vector("0.04")+` where kind = 'comment' and id = 'wc-hour'`)
+	second, secondAdded, err := countedStatement(ctx, c.pool, `update embeddings set embedded_at = now() where kind = 'comment' and id = 'wc-hour'`)
 	if err != nil {
 		return err
 	}
@@ -636,7 +631,7 @@ func caseE(ctx context.Context, c *caseRun) error {
 			return err
 		}
 		starts = append(starts, started)
-		if _, err := tx.Exec(ctx, `update embeddings set embedding = `+vector("0.05")+` where kind = 'comment' and id = $1`, id); err != nil {
+		if _, err := tx.Exec(ctx, `update embeddings set embedded_at = now() where kind = 'comment' and id = $1`, id); err != nil {
 			return err
 		}
 	}

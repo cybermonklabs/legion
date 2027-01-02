@@ -58,8 +58,9 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 		from asks a cross join ask_event e cross join lateral (select a.question || ' ' || ask_search_suffix(a.options, a.answer) as body) text
 		where a.id = $2::uuid`, comment, ask)
 	const identity = "owner-rule"
+	giveEmbeddings(t, database)
 	apitest.SeedExec(t, database, "the window of the conversation file's ask", `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+		insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 		values ('ask_part', $1, 'the spare key', md5($1), md5($1), $2, $3::vector, now(), array['b1'])`,
 		refs.ItemAsk.WindowOwnerKey(ask)+"#c1", identity, embed.Literal(apitest.QueryVector()))
 	apitest.AccessWrite(t, database, "make HOME private", func(tx pgx.Tx) error {

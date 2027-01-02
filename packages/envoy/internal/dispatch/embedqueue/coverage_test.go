@@ -215,9 +215,10 @@ func snapshotRows(t *testing.T, database *store.Store) map[string]rowState {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
 		select kind || '/' || id, text_snapshot, content_hash, coalesce(embedded_hash, ''), coalesce(model, ''),
-		       coalesce(dead_model, ''), coalesce(embedding::text, ''), attempt_count, confirmed_failures, dead,
+		       coalesce(dead_model, ''), coalesce((select string_agg(v.embedding::text, ' ' order by v.project_key)
+		         from meaning_vectors v where v.kind = e.kind and v.id = e.id), ''), attempt_count, confirmed_failures, dead,
 		       next_attempt_at::text, pending_since::text, coalesce(embedded_at::text, ''), xmin::text
-		from embeddings`)
+		from embeddings e`)
 	if err != nil {
 		t.Fatalf("snapshot embeddings: %v", err)
 	}
@@ -580,7 +581,7 @@ func TestTheCoverageLoopRepairsAnIssueItSkippedOnceItsOwnerLockIsLetGo(t *testin
 	embedded := func() (string, bool) {
 		var text string
 		var current bool
-		if err := database.Pool.QueryRow(ctx, `select text_snapshot, embedding is not null and embedded_hash = content_hash
+		if err := database.Pool.QueryRow(ctx, `select text_snapshot, embedded_hash = content_hash
 			from embeddings where kind = 'issue' and id = 'SKPD-1'`).Scan(&text, &current); err != nil {
 			t.Fatalf("read SKPD-1's row: %v", err)
 		}
@@ -774,7 +775,7 @@ func TestCoverLeavesARowDeadUnderBedrockDeadUntilAnotherIdentity(t *testing.T) {
 	}
 	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(embed.BedrockModel)})
 	mustExec(t, database.Pool, `
-		update embeddings set embedding = null, model = null, embedded_hash = null, embedded_at = null,
+		update embeddings set model = null, embedded_hash = null, embedded_at = null,
 		       dead = true, confirmed_failures = 10, attempt_count = 12, dead_model = $1
 		where kind = 'issue' and id = 'BDRK-1'`, embed.BedrockModel)
 	read := func() (dead bool, deadModel *string, confirmed, attempts int) {
@@ -807,7 +808,7 @@ func seedForeignRows(t *testing.T, database *store.Store, project string) {
 	seedIssue(t, database, project, project+"-2", "Died elsewhere")
 	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(foreignIdentity)})
 	mustExec(t, database.Pool, `
-		update embeddings set embedding = null, model = null, embedded_hash = null, embedded_at = null,
+		update embeddings set model = null, embedded_hash = null, embedded_at = null,
 		       dead = true, confirmed_failures = 10, attempt_count = 12, dead_model = $1
 		where kind = 'issue' and id = $2`, foreignIdentity, project+"-2")
 	enqueueLegacyFixtures(t, database)
@@ -939,8 +940,8 @@ func seedCoverageWork(t *testing.T, database *store.Store) {
 		mustExec(t, q, `update issues set title = title || ', restored' where number between 1201 and 1210`)
 	})
 	mustExec(t, database.Pool, `
-		update embeddings set embedding = $1::vector, model = $2, embedded_hash = content_hash, embedded_at = now()
-		where id in (select key from issues where number between 1211 and 1220)`, embed.Literal(oneVector()), foreignIdentity)
+		update embeddings set model = $1, embedded_hash = content_hash, embedded_at = now()
+		where id in (select key from issues where number between 1211 and 1220)`, foreignIdentity)
 	mustExec(t, database.Pool, `
 		update embeddings set dead = true, confirmed_failures = 10, dead_model = $1
 		where id in (select key from issues where number between 1221 and 1230)`, foreignIdentity)
@@ -969,7 +970,7 @@ func modelOf(t *testing.T, database *store.Store, id string) string {
 	t.Helper()
 	var model string
 	if err := database.Pool.QueryRow(context.Background(), `
-		select case when embedding is null then '' else coalesce(model, '') end from embeddings where kind = 'issue' and id = $1`, id).Scan(&model); err != nil {
+		select case when embedded_hash is null then '' else coalesce(model, '') end from embeddings where kind = 'issue' and id = $1`, id).Scan(&model); err != nil {
 		t.Fatalf("read %s's model: %v", id, err)
 	}
 	return model
@@ -978,8 +979,8 @@ func modelOf(t *testing.T, database *store.Store, id string) string {
 func commitForeignVector(t *testing.T, database *store.Store, id string) {
 	t.Helper()
 	mustExec(t, database.Pool, `
-		update embeddings set embedding = $1::vector, model = $2, embedded_hash = content_hash, embedded_at = now()
-		where kind = 'issue' and id = $3`, embed.Literal(oneVector()), foreignIdentity, id)
+		update embeddings set model = $1, embedded_hash = content_hash, embedded_at = now()
+		where kind = 'issue' and id = $2`, foreignIdentity, id)
 }
 
 func TestTheIdentityRecheckDropsAVectorTheOldConfigurationCommitsAfterTheBootPass(t *testing.T) {
@@ -988,7 +989,7 @@ func TestTheIdentityRecheckDropsAVectorTheOldConfigurationCommitsAfterTheBootPas
 	seedIssue(t, database, "ROLL", "ROLL-1", "Rolling title")
 	seedIssue(t, database, "ROLL", "ROLL-2", "Embedded before the roll")
 	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(foreignIdentity)})
-	mustExec(t, database.Pool, `update embeddings set embedding = null, model = null, embedded_hash = null where id = 'ROLL-1'`)
+	mustExec(t, database.Pool, `update embeddings set model = null, embedded_hash = null, embedded_at = null where id = 'ROLL-1'`)
 	enqueueLegacyFixtures(t, database)
 	forceEligible(t, database, "issue", "ROLL-1")
 	fake := newQueueClock(t, database)
@@ -1043,7 +1044,7 @@ func TestTheIdentityStepsRunOnceTheQueueFirstEmbeds(t *testing.T) {
 	seedIssue(t, database, "ANSR", "ANSR-1", "Pending here")
 	seedIssue(t, database, "ANSR", "ANSR-2", "Embedded elsewhere")
 	drain(t, Deps{Store: database, Embedder: newPlaceEmbedder(foreignIdentity)})
-	mustExec(t, database.Pool, `update embeddings set embedding = null, model = null, embedded_hash = null where id = 'ANSR-1'`)
+	mustExec(t, database.Pool, `update embeddings set model = null, embedded_hash = null, embedded_at = null where id = 'ANSR-1'`)
 	enqueueLegacyFixtures(t, database)
 	forceEligible(t, database, "issue", "ANSR-1")
 	embedder := newSyncEmbedder(configuredIdentity)
@@ -1152,8 +1153,8 @@ func TestCoverageCountsEveryStateAnItemCanBeIn(t *testing.T) {
 		mustExec(t, q, `update issues set title = 'Stale, restored' where key = 'CVRG-3'`)
 	})
 	mustExec(t, database.Pool, `update embeddings set model = $1 where id = 'CVRG-4'`, foreignIdentity)
-	mustExec(t, database.Pool, `update embeddings set embedding = null, embedded_hash = null, model = null where id = 'CVRG-5'`)
-	mustExec(t, database.Pool, `update embeddings set embedding = null, embedded_hash = null, dead = true, dead_model = $1 where id = 'CVRG-6'`, configuredIdentity)
+	mustExec(t, database.Pool, `update embeddings set embedded_hash = null, model = null, embedded_at = null where id = 'CVRG-5'`)
+	mustExec(t, database.Pool, `update embeddings set embedded_hash = null, model = null, embedded_at = null, dead = true, dead_model = $1 where id = 'CVRG-6'`, configuredIdentity)
 	mustExec(t, database.Pool, `update embeddings set pending_since = now() - interval '5 hours' where id = 'CVRG-4'`)
 	mustExec(t, database.Pool, `update issues set created_at = now() - interval '3 hours' where key in ('CVRG-4', 'CVRG-5')`)
 	mustExec(t, database.Pool, `update embeddings set pending_since = now() - interval '30 minutes' where id = 'CVRG-5'`)
