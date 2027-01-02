@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -246,6 +247,18 @@ func TestTaskSnapshotLeavesAReasonedCloseToItsOutbox(t *testing.T) {
 					t.Fatalf("fixture: record the document check = HTTP %d %s", status, body)
 				}
 			}
+			dispatchDB, err := pgx.Connect(ctx, board.database)
+			if err != nil {
+				t.Fatalf("fixture: open Dispatch's database: %v", err)
+			}
+			defer dispatchDB.Close(context.Background())
+			testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "Dispatch to settle the check states of "+issue, func() bool {
+				var owed bool
+				if err := dispatchDB.QueryRow(ctx, `select exists(select from check_states_owed where issue_key = $1)`, issue).Scan(&owed); err != nil {
+					t.Fatalf("fixture: read the check states Dispatch owes %s: %v", issue, err)
+				}
+				return !owed
+			})
 			snapshot := read()
 			if !snapshot.Open || !snapshot.Labeled || snapshot.Status != "in_progress" || snapshot.Plan == nil ||
 				len(snapshot.Plan.Tasks) != 1 || len(snapshot.Tasks) != 1 || len(snapshot.PullRequests) != 0 {
