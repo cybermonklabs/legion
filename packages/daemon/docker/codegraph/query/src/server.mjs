@@ -729,8 +729,9 @@ export function createService(settings, deps = {}) {
   const boundMs = (id) => 2 * fullBuildTime(id).ms;
 
   // A request's cutoff for the default branch: the head sightings and the bound as they stand when the request arrives
-  // (before its access check), and the request's start time. The request decides its ancestor by this alone, so a build
-  // recorded or time passed while it is authorized, fetches the head and searches the ancestors changes nothing for it.
+  // (before its body is read and before its access check), and the request's start time. The request decides its
+  // ancestor by this alone, so a build recorded or time passed while its body arrives, while it is authorized, fetches
+  // the head and searches the ancestors changes nothing for it.
   function cutoffAt(id, startedAt) {
     return { heads: store.defaultHeads(id), boundMs: boundMs(id), at: startedAt };
   }
@@ -758,6 +759,11 @@ export function createService(settings, deps = {}) {
 
   async function handleQuery(req, res) {
     const started = now();
+    // Each served repository's default-branch cutoff, fixed at arrival for the whole request (R35): the body, which
+    // names the repository, may take a while to arrive. Used only if the ref is the repository's default branch.
+    const arrivals = new Map(
+      [...repos.values()].map((i) => [i.repositoryId, cutoffAt(i.repositoryId, started)])
+    );
     let id; // the repository's ID, once the body names a served repository
     let authMs = 0; // the access check's time, 0 until it has run
     // Every refusal (400, 401, 403, 404, and the access check's 502) is one log row of exactly its status, a reason word,
@@ -789,8 +795,6 @@ export function createService(settings, deps = {}) {
     const argv = validateArgv(body.argv);
     if (!argv.ok) return refuse(400, "bad-argv", { state: "error", reason: argv.reason });
     const ref = body.ref ?? "";
-    // The default branch's cutoff, fixed at arrival for the whole request (R35); used only if the ref is the default.
-    const arrival = cutoffAt(id, started);
     const checked = await access.check({ repo: info.repo, token, ref });
     authMs = now() - started;
     if (!checked.ok) {
@@ -799,7 +803,7 @@ export function createService(settings, deps = {}) {
     }
     const requested = checked.commit;
     if (checked.refKind === "default") noteDefault(id, requested);
-    const cutoff = checked.refKind === "default" ? arrival : null;
+    const cutoff = checked.refKind === "default" ? arrivals.get(id) : null;
     const resolveStarted = now();
     let reason; // why the request has no answer yet beyond the head's preparation, for the log
     // A tree whose base generation is withdrawn before or after its run answers nothing: it is removed and the request

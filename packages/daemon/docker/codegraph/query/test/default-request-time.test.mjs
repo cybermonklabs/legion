@@ -1,12 +1,13 @@
 // Spec v45 R35's cutoff for the default branch is decided at the request: from the head sightings and the longest full
 // build as they stand when the request arrives, and the request's start time. A build recorded, or time that passes,
-// while the request is authorized, fetches the head and searches its ancestors changes nothing for that request; the
-// next request decides by the new state (review findings H09 and F01).
+// while the request's body arrives, while it is authorized, fetches the head and searches its ancestors changes nothing
+// for that request; the next request decides by the new state (review findings H09, F01 and F01-body).
 import assert from "node:assert/strict";
+import diagnostics from "node:diagnostics_channel";
 import fs from "node:fs";
 import http from "node:http";
 import { after, before, test } from "node:test";
-import { ID, quickService, sharedGitHub, waitFor } from "./quick-service.mjs";
+import { ID, LEGION, quickService, sharedGitHub, TOKEN, waitFor } from "./quick-service.mjs";
 
 let shared; // one upstream and fake GitHub for the file's services
 before(async () => {
@@ -66,6 +67,52 @@ async function askDuringAccess(q, proxy, act) {
   proxy.gate.held();
   proxy.gate.held = null;
   return pending;
+}
+
+// Asks for the default branch with its body sent in two parts, and runs act once the server has the request and
+// before the body's second part is sent; the request's reply.
+async function askDuringBody(q, act) {
+  const body = Buffer.from(JSON.stringify({ repo: LEGION, ref: "", argv: ["files"] }));
+  let arrived = false;
+  const onStart = ({ request }) => {
+    if (request.method === "POST" && request.url === "/v1/query") arrived = true;
+  };
+  diagnostics.subscribe("http.server.request.start", onStart);
+  try {
+    let req;
+    const reply = new Promise((resolve, reject) => {
+      req = http.request(
+        `${q.base}/v1/query`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": String(body.length),
+            Authorization: `Bearer ${TOKEN}`,
+          },
+        },
+        (res) => {
+          const chunks = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () =>
+            resolve({
+              status: res.statusCode,
+              body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
+            })
+          );
+        }
+      );
+      req.on("error", reject);
+    });
+    const half = Math.floor(body.length / 2);
+    req.write(body.subarray(0, half));
+    await waitFor("the request at the server", () => arrived, 30_000);
+    act();
+    req.end(body.subarray(half));
+    return await reply;
+  } finally {
+    diagnostics.unsubscribe("http.server.request.start", onStart);
+  }
 }
 
 // c2 is the ready default head, then main moves to c3, which is not ready; the clock then moves on by advanceMs.
@@ -130,6 +177,26 @@ test("a longer build recorded during the access check does not let an ancestor o
   // 1,900 s after c2's last sight: outside 2 x 900 s (the initial build time) when the request arrives.
   q.clock.offset += 1_900_000;
   const r = await askDuringAccess(q, proxy, () =>
+    q.service.store.noteBuild(ID, { commit: c3, ms: 2_000_000 })
+  );
+  assert.deepEqual(
+    [r.status, r.body.state, r.body.requestedCommit],
+    [202, "preparing", c3],
+    JSON.stringify(r.body)
+  );
+  // The control: the next request arrives after the longer build, so c2 is within 2 x 2,000 s for it.
+  const next = await q.ask("");
+  assert.deepEqual(
+    [next.status, next.body.commit, next.body.requestedCommit],
+    [200, c2, c3],
+    JSON.stringify(next.body)
+  );
+});
+
+test("a longer build recorded while the request's body arrives does not let an ancestor outside the bound at the request answer", async (t) => {
+  // 1,900 s after c2's last sight: outside 2 x 900 s (the initial build time) when the request arrives.
+  const { q, c2, c3 } = await movedHead(t, 1_900_000);
+  const r = await askDuringBody(q, () =>
     q.service.store.noteBuild(ID, { commit: c3, ms: 2_000_000 })
   );
   assert.deepEqual(
