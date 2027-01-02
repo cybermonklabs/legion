@@ -11,7 +11,11 @@ function pagesOf(notice: Buffer) {
   if (!text.startsWith("duration: ") || plan === undefined) return undefined;
   const root = JSON.parse(plan);
   return {
-    pages: root.Plan["Shared Hit Blocks"] + root.Plan["Shared Read Blocks"],
+    pages:
+      root.Plan["Shared Hit Blocks"] +
+      root.Plan["Shared Read Blocks"] +
+      root.Plan["Temp Read Blocks"] +
+      root.Plan["Temp Written Blocks"],
     id: Bun.hash(root["Query Text"]).toString(36),
     query: root["Query Text"].replace(/\s+/g, " ").slice(0, 200),
   };

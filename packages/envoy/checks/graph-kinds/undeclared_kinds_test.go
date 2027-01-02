@@ -39,6 +39,27 @@ var (
 
 func TestEachCallerThatNamesAnUndeclaredKindIsListed(t *testing.T) {
 	makers := map[string]int{}
+	eachServerFile(t, func(name string, source []byte) {
+		for _, maker := range kindMakers(t, name, source) {
+			makers[maker]++
+		}
+	})
+	for _, maker := range slices.Sorted(maps.Keys(makers)) {
+		if listedKindMakers[maker] == "" {
+			t.Errorf("graphstore.%s: use what graphstore declares, or list this line with the source of its text", maker)
+		} else if makers[maker] > 1 {
+			t.Errorf("graphstore.%s: the function has %d of these, and its line in listedKindMakers covers one", maker, makers[maker])
+		}
+	}
+	for _, maker := range slices.Sorted(maps.Keys(listedKindMakers)) {
+		if makers[maker] == 0 {
+			t.Errorf("graphstore.%s: no such line, so take it out of listedKindMakers", maker)
+		}
+	}
+}
+
+func eachServerFile(t *testing.T, read func(name string, source []byte)) {
+	t.Helper()
 	for root, below := range map[string]string{"../..": "", "../../../../dispatch/internal": "internal/dispatch"} {
 		err := filepath.WalkDir(root, func(file string, entry fs.DirEntry, err error) error {
 			if err != nil {
@@ -59,25 +80,11 @@ func TestEachCallerThatNamesAnUndeclaredKindIsListed(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			for _, maker := range kindMakers(t, name, source) {
-				makers[maker]++
-			}
+			read(name, source)
 			return nil
 		})
 		if err != nil {
 			t.Fatalf("read the Go files of %s: %v", root, err)
-		}
-	}
-	for _, maker := range slices.Sorted(maps.Keys(makers)) {
-		if listedKindMakers[maker] == "" {
-			t.Errorf("graphstore.%s: use what graphstore declares, or list this line with the source of its text", maker)
-		} else if makers[maker] > 1 {
-			t.Errorf("graphstore.%s: the function has %d of these, and its line in listedKindMakers covers one", maker, makers[maker])
-		}
-	}
-	for _, maker := range slices.Sorted(maps.Keys(listedKindMakers)) {
-		if makers[maker] == 0 {
-			t.Errorf("graphstore.%s: no such line, so take it out of listedKindMakers", maker)
 		}
 	}
 }

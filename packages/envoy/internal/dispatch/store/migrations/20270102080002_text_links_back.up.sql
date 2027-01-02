@@ -8,8 +8,10 @@
 -- the same in a text of any size. It leaves no text open in table_copy_open: the job would then build text_links
 -- from the old tables and undo the save.
 --
--- A link of a document that names a node gets its fact once it has a position, which is at its insert or at the stamp
--- behind it. The fact has the author of the version and the event of the link. A link that goes away takes its fact
+-- A row of block_refs names its node once its link has a position, which is at its insert or at the stamp behind it,
+-- and gets its fact with it. Until then the release before reads the row itself. A document that records no event, as
+-- one of a session, leaves its links so. A node that a row has stays, because the delete needs it to end the fact.
+-- The fact has the author of the version and the event of the link. A link that goes away takes its fact
 -- back at the time of the newest version. Such a retraction names no event, because the statement does not know that
 -- of its save. A link whose node is too long for an index, or does not stand yet, names no node and has no fact.
 --
@@ -154,8 +156,8 @@ begin
     with named as materialized (
       select s.from_id, s.block_id, s.kind, l.to_kind, l.to_id, l.created_at, s.created_version, l.source_seq, l.source_event, v.author,
         a.ref_key || '#' || s.block_id as from_node,
-        case when octet_length(l.to_id) <= most_bytes then n.kind end as node_kind,
-        case when octet_length(l.to_id) <= most_bytes then n.id end as node_address
+        case when octet_length(l.to_id) <= most_bytes and l.source_seq is not null then n.kind end as node_kind,
+        case when octet_length(l.to_id) <= most_bytes and l.source_seq is not null then n.id end as node_address
       from (
         select f.from_id, f.block_id, f.kind, f.created_version, array_agg(public.text_link_old_kind(f.to_kind, f.to_id)) as to_kinds, array_agg(f.to_id) as to_ids,
           array_agg(f.created_at) as created_ats, array_agg(f.source_seq) as source_seqs, array_agg(f.source_event) as source_events
@@ -193,14 +195,15 @@ begin
       select n.from_id, n.block_id, n.from_node, n.node_kind, n.node_address, n.to_kind, n.to_id, n.kind, n.created_version, n.created_at, n.source_seq
       from named n
       on conflict (artifact_id, block_id, to_kind, to_id, kind) do update set
-        node_kind = excluded.node_kind, node_address = excluded.node_address, created_at = excluded.created_at, source_seq = excluded.source_seq
-      where (held.node_kind, held.node_address, held.created_at, held.source_seq)
-        is distinct from (excluded.node_kind, excluded.node_address, excluded.created_at, excluded.source_seq)
+        node_kind = coalesce(excluded.node_kind, held.node_kind), node_address = coalesce(excluded.node_address, held.node_address),
+        created_at = excluded.created_at, source_seq = excluded.source_seq
+      where (held.node_kind, held.node_address, held.created_at, held.source_seq) is distinct from
+        (coalesce(excluded.node_kind, held.node_kind), coalesce(excluded.node_address, held.node_address), excluded.created_at, excluded.source_seq)
     )
     insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq)
     select n.node_kind, n.node_address, n.kind, n.to_kind, n.to_id, n.created_at, n.author, coalesce(n.source_event, 0), n.source_seq
     from named n
-    where n.node_kind is not null and n.source_seq is not null
+    where n.node_kind is not null
     on conflict do nothing;
 
     foreach of_kind in array array['comment', 'ask'] loop

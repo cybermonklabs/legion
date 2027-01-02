@@ -1234,6 +1234,8 @@ The six share one module, which pins their dependency versions, and one image; t
 - The tables `refs`, `block_refs`, `comment_block_refs` and `ask_block_refs`, and the facts of `graph_tuples` that repeat a link (`repeats_text_link`), hold links of texts that nothing reads.
   Each place refuses a new link (the triggers `old_links_closed` and `link_facts_closed`), so a writer that names one of them fails at its first test.
   Only the delete of a text takes rows away there.
+  The server names none of the four tables, since the release that drops them would break any other reader.
+  `TestNoStatementNamesAnOldLinkTable` (`checks/graph-kinds`) reads the server's code for that, and `TestOnlyTheBridgeOfTheMessagesNamesAnOldTableOfLinks` (`internal/dispatch/store`) the functions, views and policies of the database.
 
 - `text_links` and the API call each part of a text and each finding of a lens a `block`, and its address says what it is a part of.
   The four old tables, the facts and the view `graph_ties` keep the kinds `ask_block`, `comment_block` and `lens_block`.

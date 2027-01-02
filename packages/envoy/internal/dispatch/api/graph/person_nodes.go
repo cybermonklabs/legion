@@ -207,7 +207,7 @@ func personNodesPageTexts(body string) string {
 	`
 }
 
-const personNodesPageOrder = `order by page.created_at desc, page.kind, page.id desc`
+const personNodesPageOrder = `order by page.created_at desc, page.stored_kind, page.id desc`
 
 var personNodesHidingQuery = personNodeTies("$7") + `, unlike as (
 		` + refs.UnlikeComments("$2") + `
@@ -258,7 +258,7 @@ var personNodesHidingQuery = personNodeTies("$7") + `, unlike as (
 			union all
 			select kind, id, relations, created_at, stored_kind, stored_state, stored_visibility, issue_key from others
 		) listed
-		order by created_at desc, kind, id desc
+		order by created_at desc, stored_kind, id desc
 		limit $3 offset $4
 	), related as materialized (
 		select from_id, array_agg(distinct relation order by relation) as relations
