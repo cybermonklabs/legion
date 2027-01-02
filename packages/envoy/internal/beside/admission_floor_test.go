@@ -1,7 +1,10 @@
 package beside
 
 import (
+	"bytes"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,23 +39,32 @@ func TestEnvoysProgramConfirmsNothingWhileAdmissionIsClosed(t *testing.T) {
 	require.NoError(t, err)
 	name, ok := bus.SessionConsumerName(hubSession)
 	require.True(t, ok)
-	var info *nats.ConsumerInfo
-	testwait.Eventually(t, "the session consumer to deliver the message to the program", func() bool {
-		info, err = js.ConsumerInfo(bus.Stream, name)
-		return err == nil && info.Delivered.Stream > 0
+	// The message's own sequence is that of its copy on a subject of the session consumer's filter:
+	// other messages on that filter, such as a notice to the session, take sequences too, and the
+	// program confirms those at once.
+	message := testwait.Until(t, "the message's copy on a subject of the agent's session consumer", func() (uint64, bool) {
+		info, err := js.ConsumerInfo(bus.Stream, name)
+		if err != nil {
+			return 0, false
+		}
+		return sequenceOf(js, info.Config, p.sent[0])
 	})
-	message := info.Delivered.Stream
+	testwait.Eventually(t, "the session consumer to deliver the message to the program", func() bool {
+		info, err := js.ConsumerInfo(bus.Stream, name)
+		return err == nil && info.Delivered.Stream >= message
+	})
 	testwait.Eventually(t, "the program to offer the message to the closed launcher", func() bool {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		return p.asked >= 1
 	})
+	var info *nats.ConsumerInfo
 	for until := time.Now().Add(2*closedWait + time.Second); time.Now().Before(until); time.Sleep(50 * time.Millisecond) {
 		info, err = js.ConsumerInfo(bus.Stream, name)
 		require.NoError(t, err)
 		if info.AckFloor.Stream >= message {
-			t.Fatalf("while admission is closed the session consumer's acknowledgement floor is %d, at or past the message's sequence %d: Envoy's program confirmed the message",
-				info.AckFloor.Stream, message)
+			t.Fatalf("while admission is closed the session consumer's acknowledgement floor is %d, at or past the message's sequence %d: Envoy's program confirmed the message\n%s",
+				info.AckFloor.Stream, message, consumerState(js, info))
 		}
 	}
 	p.mu.Lock()
@@ -74,4 +86,74 @@ func TestEnvoysProgramConfirmsNothingWhileAdmissionIsClosed(t *testing.T) {
 	require.GreaterOrEqual(t, info.AckFloor.Stream, message, "after the open and the save the floor is still below the message")
 	saved, _ = p.texts()
 	require.Equal(t, p.sent, saved)
+}
+
+// sequenceOf is the stream sequence of the copy of the message text on a subject that the consumer's
+// filter takes.
+func sequenceOf(js nats.JetStreamContext, config nats.ConsumerConfig, text string) (uint64, bool) {
+	stream, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		return 0, false
+	}
+	for seq := stream.State.FirstSeq; seq <= stream.State.LastSeq; seq++ {
+		msg, err := js.GetMsg(bus.Stream, seq)
+		if err == nil && subjectIn(msg.Subject, filtersOf(config)) && bytes.Contains(msg.Data, []byte(text)) {
+			return seq, true
+		}
+	}
+	return 0, false
+}
+
+func filtersOf(config nats.ConsumerConfig) []string {
+	if len(config.FilterSubjects) > 0 {
+		return config.FilterSubjects
+	}
+	return []string{config.FilterSubject}
+}
+
+func subjectIn(subject string, filters []string) bool {
+	for _, filter := range filters {
+		s, f := strings.Split(subject, "."), strings.Split(filter, ".")
+		matches := len(s) == len(f)
+		for at, token := range f {
+			if token == ">" {
+				matches = len(s) > at
+				break
+			}
+			if at >= len(s) || token != "*" && token != s[at] {
+				matches = false
+				break
+			}
+		}
+		if matches {
+			return true
+		}
+	}
+	return false
+}
+
+// consumerState says what a failed check needs: the consumer's position and the stream's messages.
+func consumerState(js nats.JetStreamContext, info *nats.ConsumerInfo) string {
+	var out strings.Builder
+	fmt.Fprintf(&out, "consumer %s created %s filters %q: delivered %d, ack floor %d, ack pending %d, pending %d, redelivered %d\n",
+		info.Name, info.Created.Format(time.RFC3339Nano), filtersOf(info.Config), info.Delivered.Stream, info.AckFloor.Stream,
+		info.NumAckPending, info.NumPending, info.NumRedelivered)
+	stream, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		fmt.Fprintf(&out, "the stream: %v\n", err)
+		return out.String()
+	}
+	for seq := stream.State.FirstSeq; seq <= stream.State.LastSeq; seq++ {
+		msg, err := js.GetMsg(bus.Stream, seq)
+		if err != nil {
+			fmt.Fprintf(&out, "%d: %v\n", seq, err)
+			continue
+		}
+		data := msg.Data
+		if len(data) > 240 {
+			data = data[:240]
+		}
+		fmt.Fprintf(&out, "%d %s: %s\n", seq, msg.Subject, data)
+	}
+	return out.String()
 }
