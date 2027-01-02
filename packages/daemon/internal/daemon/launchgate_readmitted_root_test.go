@@ -122,6 +122,7 @@ func TestAReadmittedRootWithAParentStartsWhereItsLogShowsNothingLater(t *testing
 	for _, tc := range []struct {
 		name   string
 		log    []json.RawMessage
+		row    int64
 		task   *dispatch.WorkflowTaskReference
 		err    error
 		starts bool
@@ -131,6 +132,7 @@ func TestAReadmittedRootWithAParentStartsWhereItsLogShowsNothingLater(t *testing
 		{name: "it got the parent after its todo", log: []json.RawMessage{todo, linked(21)}},
 		{name: "a person parks it and a session sets it to todo", log: []json.RawMessage{todo,
 			nativeStatusMove(root, 21, person, "backlog", nil), nativeStatusMove(root, 22, session, "todo", nil)}},
+		{name: "a person parks it between the two reads", log: []json.RawMessage{todo, nativeStatusMove(root, 21, person, "backlog", nil)}, row: readmittedAt},
 		{name: "its parent is parked after its todo", log: []json.RawMessage{todo,
 			issueEvent(root, 21, intake.StopReachedEventType, person, map[string]any{"by": parent, "by_seq": 9, "cause": "backlog"})}},
 		{name: "a task of the parent binds it", log: []json.RawMessage{todo}, task: &dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "default/child"}},
@@ -147,9 +149,13 @@ func TestAReadmittedRootWithAParentStartsWhereItsLogShowsNothingLater(t *testing
 				}
 				board.events[event.ID], board.row.LastSeq = raw, event.Seq
 			}
+			shown := board.row.LastSeq
+			if tc.row != 0 {
+				board.row.LastSeq = tc.row
+			}
 			w := &workflowRuntime{pool: pool, records: readmittedRootRecords{Store: record.NewStore(), issue: recorded},
 				dispatch: board, dispatchProject: "LEGION", taskIssues: &taskIssueQueue{client: linkedRootSnapshot{err: tc.err,
-					answer: dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Status: "todo", Open: true, Labeled: true, Parent: tc.task, Revision: board.row.LastSeq}}}}
+					answer: dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Status: "todo", Open: true, Labeled: true, Parent: tc.task, Revision: shown}}}}
 			err := w.checkArchitectProcessStart(t.Context(), supervise.Claim{
 				Token: mustClaimToken(t, root, claim.RoleArchitect), Project: "legion",
 				Tree: root, Issue: root, Role: claim.RoleArchitect,
