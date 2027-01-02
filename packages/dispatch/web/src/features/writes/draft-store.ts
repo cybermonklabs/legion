@@ -17,6 +17,7 @@ export interface DraftStore<D = string> {
   reload(): void;
   reset(): void;
   set(key: string, next: SetStateAction<D>): void;
+  setIfKept(key: string, update: (draft: D) => D): boolean;
   updateKept(login: string, key: string, update: (draft: D) => D): void;
   signedIn(login: string | undefined): void;
   signedOut(login: string): void;
@@ -173,22 +174,24 @@ export function draftStore<D>(
     keptTotal -= units;
   };
 
-  const keep = (key: string, draft: D): void => {
-    if (owner === undefined) return;
+  const keep = (key: string, draft: D, preserveOnFailure = false): boolean => {
+    if (owner === undefined) return false;
     const before = keptUnits.get(key) ?? 0;
     const empty = kind.isEmpty(draft);
     const reason = empty ? undefined : write(key, draft, kind.kept(draft));
-    if (empty || reason !== undefined) unkeep(key);
+    if (preserveOnFailure && reason !== undefined) return false;
+    if (empty) unkeep(key);
     noteNotKept(`${prefix}${key}`, reason);
     if (reason === "store full" || reason === "refused") waiting.add(key);
     else waiting.delete(key);
-    if ((keptUnits.get(key) ?? 0) >= before) return;
+    if ((keptUnits.get(key) ?? 0) >= before) return reason === undefined;
     for (const other of [...waiting]) {
       const waited = read(other);
       if (other === key || write(other, waited, kind.kept(waited)) !== undefined) continue;
       waiting.delete(other);
       noteNotKept(`${prefix}${other}`, undefined);
     }
+    return reason === undefined;
   };
 
   const set = (key: string, next: SetStateAction<D>): void => {
@@ -201,6 +204,16 @@ export function draftStore<D>(
     else drafts.set(key, draft);
     keep(key, draft);
     tell(key);
+  };
+
+  const setIfKept = (key: string, update: (draft: D) => D): boolean => {
+    if (ended || owner === undefined) return false;
+    const draft = update(read(key));
+    if (!keep(key, draft, true)) return false;
+    if (kind.isEmpty(draft)) drafts.delete(key);
+    else drafts.set(key, draft);
+    tell(key);
+    return true;
   };
 
   const load = (login: string): void => {
@@ -271,6 +284,7 @@ export function draftStore<D>(
     },
     reset,
     set,
+    setIfKept,
     updateKept: (login, key, update) => {
       if (owner === login) {
         set(key, update);

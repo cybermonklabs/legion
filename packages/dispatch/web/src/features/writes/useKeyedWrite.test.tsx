@@ -11,12 +11,13 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
-import { onFakeClock, realClock, settle, tick } from "../../__tests__/fake-clock";
+import { onFakeClock, onRealTurns, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keptTab } from "../../__tests__/kept-sends-harness";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { renderOnQueue } from "../../__tests__/query-provider";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
+import { installRefusingCloses } from "../../__tests__/refusing-closes-storage";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskAnswers } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -34,10 +35,16 @@ import type { Ask } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { endedWithoutVerdict, SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
-import { type KeyedWriteResult, useKeyedWrite } from "./useKeyedWrite";
+import {
+  EarlierTryKeptError,
+  endedWithoutVerdict,
+  SEND_DEADLINE_MS,
+  SendStoppedError,
+} from "./keyed-write";
+import { type KeyedWriteResult, keptNote, useKeyedWrite } from "./useKeyedWrite";
 import { KEPT_SEND_RESUME_MS } from "./write-storage";
 import { defineWriteKind, plainWrite, type Writes, writesOf } from "./write-store";
+import { EARLIER_TRY_KEPT_TEXT } from "./write-words";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -1307,7 +1314,7 @@ test("a surface is told of a kept write of its subject that a reload made again 
     );
 
     try {
-      await tick(0);
+      await onRealTurns(() => answerAsk.mock.calls.length >= 2, "the reload's own resend");
       expect(answerAsk).toHaveBeenCalledTimes(2);
       expect(answerAsk.mock.calls[1]?.[2].key).toBe(key);
       await act(async () => {
@@ -1887,6 +1894,109 @@ test("keptPending holds while a kept write the surface made again is out, and no
   }
 });
 
+test("a kept write's Retry that cannot retire the earlier try says so on its surface and sends nothing, and the write goes once that try is retired", async () => {
+  jest.useFakeTimers();
+  const answerAsk = answerAskAnswers().mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  let restore = () => {};
+  try {
+    const { client, writes } = await reloadedAnswers(["ask-1"]);
+    const hook = renderHook(() => useKeyedWrite({ ...ANSWER_OF_ASK_1 }), {
+      wrapper: providerOf(client),
+    });
+    try {
+      await waitFor(() => expect(hook.result.current.kept).toBeDefined());
+      answerAsk.mockImplementationOnce(() => Promise.reject(verdict));
+      act(() => hook.result.current.kept?.retry?.());
+      await tick(0);
+      await waitFor(() => expect(hook.result.current.kept?.refusal).toBe(verdict));
+      restore = installRefusingCloses();
+      act(() => hook.result.current.kept?.retry?.());
+      await tick(0);
+      const kept = hook.result.current.kept;
+      expect({
+        calls: answerAsk.mock.calls.length,
+        note: kept === undefined ? undefined : keptNote(kept, "send your answer", "saved"),
+        typed: kept?.refusal instanceof EarlierTryKeptError,
+      }).toEqual({
+        calls: 2,
+        note: EARLIER_TRY_KEPT_TEXT,
+        typed: true,
+      });
+      restore();
+      restore = () => {};
+      act(() => hook.result.current.kept?.retry?.());
+      await tick(0);
+      expect({
+        calls: answerAsk.mock.calls.length,
+        typed: hook.result.current.kept?.refusal instanceof EarlierTryKeptError,
+      }).toEqual({ calls: 3, typed: false });
+    } finally {
+      hook.unmount();
+      writes.clear();
+    }
+  } finally {
+    restore();
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+test("a kept write's words that its Retry kept the earlier try give way once a Retry from Pending changes goes and is stopped", async () => {
+  jest.useFakeTimers();
+  const answerAsk = answerAskAnswers().mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  let restore = () => {};
+  try {
+    const { client, writes } = await reloadedAnswers(["ask-1"]);
+    const hook = renderHook(() => useKeyedWrite({ ...ANSWER_OF_ASK_1 }), {
+      wrapper: providerOf(client),
+    });
+    try {
+      await waitFor(() => expect(hook.result.current.kept).toBeDefined());
+      answerAsk.mockImplementationOnce(() => Promise.reject(verdict));
+      act(() => hook.result.current.kept?.retry?.());
+      await tick(0);
+      await waitFor(() => expect(hook.result.current.kept?.refusal).toBe(verdict));
+      restore = installRefusingCloses();
+      act(() => hook.result.current.kept?.retry?.());
+      await tick(0);
+      expect(hook.result.current.kept?.refusal).toBeInstanceOf(EarlierTryKeptError);
+      restore();
+      restore = () => {};
+      const id = hook.result.current.kept?.id ?? 0;
+      const out = Promise.withResolvers<never>();
+      answerAsk.mockImplementationOnce(() => out.promise);
+      act(() => {
+        writes.retry(id);
+      });
+      await tick(0);
+      await tick(SEND_DEADLINE_MS);
+      act(() => {
+        writes.stop(id);
+      });
+      await act(async () => {
+        out.reject(new NetworkError("/api/v1/asks/ask-1/answer", new TypeError("Failed to fetch")));
+      });
+      await tick(0);
+      const kept = hook.result.current.kept;
+      expect({
+        refusal: kept?.refusal instanceof SendStoppedError,
+        shown: kept?.id,
+      }).toEqual({ refusal: true, shown: id });
+    } finally {
+      hook.unmount();
+      writes.clear();
+    }
+  } finally {
+    restore();
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
 test("of two surfaces drawn for one subject after a reload, both show the kept write with alert false, and only the surface whose Retry stopped again gets alert true", async () => {
   jest.useFakeTimers();
   const answerAsk = answerAskAnswers().mockImplementation(
@@ -2082,7 +2192,7 @@ test("a write a reload resumed goes late on every surface drawn for its subject 
     const page = render(answerSurfaces(client, drawn, ["turn", "margin"]));
     const pending = () => [drawn.get("turn")?.keptPending, drawn.get("margin")?.keptPending];
     try {
-      await tick(0);
+      await onRealTurns(() => answerAsk.mock.calls.length >= 2, "the reload's own resend");
       expect(answerAsk).toHaveBeenCalledTimes(2);
       const id = writes.rows()[0]?.id ?? 0;
       expect(writes.rows()).toMatchObject([{ id, resumed: true }]);

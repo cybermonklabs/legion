@@ -28,7 +28,7 @@ export interface BarScope {
   readonly context: { path: string; project: string; issue: string; block: string };
 }
 
-export function useBarScope(query: string, openedAt: Opening): BarScope {
+export function useBarScope(openedAt: Opening): BarScope {
   const { pathname } = usePageAddress();
   const { address: opened, block: cursor, selectedIssues } = openedAt;
   const { unknownToShell } = useThreadsHere(opened.pathname, opened.search);
@@ -67,7 +67,7 @@ export function useBarScope(query: string, openedAt: Opening): BarScope {
         setScopeLevel("block");
         return true;
       }
-      if (event.key === "Backspace" && query === "" && canWiden) {
+      if (event.key === "Backspace" && event.currentTarget.value === "" && canWiden) {
         setScopeLevel("project");
         return true;
       }

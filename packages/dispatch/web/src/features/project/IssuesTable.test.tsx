@@ -14,6 +14,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
 import { lateEndings } from "../../__tests__/late-endings";
 import { optionNames, pickNamed } from "../../__tests__/list-picks";
+import { installRefusingCloses } from "../../__tests__/refusing-closes-storage";
 import { statesOf } from "../../__tests__/registry-states";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -40,6 +41,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { plainWrite, writesOf } from "../writes/write-store";
+import { EARLIER_TRY_KEPT_TEXT } from "../writes/write-words";
 import { IssuesTable } from "./IssuesTable";
 import { issuePageOf, pageRequests, readsWhole } from "./issue-page-fixture";
 import { issueTableLayout } from "./issues-table-columns";
@@ -1577,6 +1579,28 @@ test.each([
     );
   }
 );
+
+test("Finish of a refused action whose earlier key's close storage refuses says the earlier try is kept, ends, and sends nothing more", async () => {
+  const user = userEvent.setup();
+  const rows = [
+    issue("CORE-2", { labels: ["legion"], rank: "b" }),
+    issue("CORE-3", { labels: ["legion"], rank: "a" }),
+  ];
+  const patches = answerIssuePatches().mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: "refused" })
+  );
+  table(rows);
+  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
+  await user.click(
+    within(screen.getByRole("toolbar")).getByRole("button", { name: /^Start next$/ })
+  );
+  await screen.findByRole("alert");
+  const sent = patches.mock.calls.length;
+  restores.push(installRefusingCloses());
+  await pressFinish(user);
+  expect(await screen.findByText(EARLIER_TRY_KEPT_TEXT)).toBeInTheDocument();
+  expect(patches.mock.calls.length).toBe(sent);
+});
 
 // If this test fails because it is brittle, delete it.
 test("resizing a column on a phone leaves the saved key and title widths alone", async () => {

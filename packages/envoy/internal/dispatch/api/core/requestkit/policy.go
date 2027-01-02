@@ -12,6 +12,7 @@ var operationOnlyFields = []string{
 	"DeploysScope", "Judge", "PublisherReads",
 	"ApproveOnly", "ApproveStates", "ApproveApprovalAsks", "NoRequestKey", "RequiresRequestKey", "NoWriteRecipients",
 	"Delegation", "DelegationState", "DelegationRead", "TargetsPathIssue", "SendsOnLaterPost", "OutsideTeam", "HidesRow",
+	"AllowRetiredComposer",
 }
 
 func DefaultRefusals(module string, defaults routing.Policy) []string {

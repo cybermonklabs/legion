@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { actionWriteBegins, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
+import { EarlierTryKeptError } from "../writes/keyed-write";
 import { useWrites } from "../writes/write-store";
 import { readTableAction, type TableAction, writeTableAction } from "./issues-table-action-storage";
 
@@ -120,7 +121,10 @@ export function useTableRecovery(project: string, report: (text: string) => void
         });
         if (row.status === "refused") {
           actionWriteBegins(press);
-          writes.retry(id);
+          if (!writes.retry(id)) {
+            void landed.catch(() => undefined);
+            throw new EarlierTryKeptError();
+          }
         }
         await landed;
       }

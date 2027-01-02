@@ -132,6 +132,7 @@ type RouteRow struct {
 	TargetsPathIssue        bool
 	SendsOnLaterPost        bool
 	OutsideTeam             routing.OutsideTeam
+	AllowRetiredComposer    bool
 
 	CLI        []routing.CLIBinding
 	NoCommand  string
