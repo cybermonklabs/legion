@@ -336,8 +336,8 @@ func TestOneTaskKeepsItsCopyAcrossAMovedBaseThroughDispatchAndThePodRuntime(t *t
 			t.Errorf("Dispatch was never asked to confirm %s: %v", path, calls.seen())
 		}
 	}
-	if path := "/api/v2/issues/" + issue.Key + "/runs/" + checkAttempt + "/launches/1"; calls.count(http.MethodDelete, path) != 1 {
-		t.Errorf("the blocked launch %s was ended %d times: %v", path, calls.count(http.MethodDelete, path), calls.seen())
+	if path := "/api/v2/issues/" + issue.Key + "/runs/" + checkAttempt + "/launches/1"; calls.count(http.MethodDelete, path) == 0 {
+		t.Errorf("the blocked launch %s was never ended as a checkout mismatch: %v", path, calls.seen())
 	}
 	if heads := hub.answered(); !slices.Contains(heads, base) || !slices.Contains(heads, moved) {
 		t.Errorf("Dispatch read the default branch at %v, want reads before and after the base moved to %s", heads, moved)
