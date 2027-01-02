@@ -67,16 +67,19 @@ const writesNothing = (node: SpacedNode): boolean =>
 const inlineLeaves = (node: SpacedNode): SpacedNode[] =>
   node.children === undefined ? [node] : node.children.flatMap(inlineLeaves);
 
-function holdsBreak(node: SpacedNode): boolean {
+function spansLines(node: SpacedNode): boolean {
   const leaves = inlineLeaves(node);
   const first = leaves.findIndex((leaf) => leaf.type === "break");
-  return first >= 0 && leaves.slice(first).some((leaf) => leaf.type !== "break");
+  return (
+    (first >= 0 && leaves.slice(first).some((leaf) => leaf.type !== "break")) ||
+    leaves.some((leaf) => leaf.type === "html" && leaf.value?.includes("\n") === true)
+  );
 }
 
 function blockOf(node: SpacedNode): Block {
   const kind = KINDS.get(node.type) ?? "paragraph";
   if (kind === "paragraph" && writesNothing(node)) return { ...EMPTY, node };
-  if (!HOLDS_BLOCKS.has(kind)) return { kind, node, children: [], breaks: holdsBreak(node) };
+  if (!HOLDS_BLOCKS.has(kind)) return { kind, node, children: [], breaks: spansLines(node) };
   const nodes = (node.children ?? []).filter((child) => child.data?.directiveLabel !== true);
   const children = nodes.map(blockOf);
   if (typeof node.checked === "boolean") children[0] = WORDS;
@@ -145,7 +148,9 @@ function opensAfterParagraph(block: Block): boolean {
   if (block.kind === "heading") return !block.breaks;
   if (block.kind !== "list") return OPENS_AFTER_A_PARAGRAPH.has(block.kind);
   if (block.node.ordered === true && startOf(block) !== 1) return false;
-  return block.children[0] !== undefined && !isEmpty(block.children[0]);
+  const item = block.children[0] ?? EMPTY;
+  const opening = item.children[0] ?? EMPTY;
+  return opening.kind === "list" ? opensAfterParagraph(opening) : !isEmpty(item);
 }
 
 function opensAfter(previous: Block, block: Block): boolean {
@@ -371,6 +376,17 @@ function writeItemBlocks(
   return text;
 }
 
+function nestsEmptyBullets(item: Block): boolean {
+  let inner = item;
+  let levels = 0;
+  for (let list = item.children[0]; list?.kind === "list" && list.node.ordered !== true; ) {
+    inner = list.children[0] ?? EMPTY;
+    list = inner.children[0];
+    levels += 1;
+  }
+  return levels > 1 && isEmpty(inner);
+}
+
 function writeList(list: Block, prefix: string, scope: Scope | undefined, other: boolean): string {
   let text = "";
   for (const [index, item] of list.children.entries()) {
@@ -385,8 +401,15 @@ function writeList(list: Block, prefix: string, scope: Scope | undefined, other:
     const bullet = other ? "* " : "- ";
     const marker = list.node.ordered === true ? `${number}${other ? ")" : "."} ` : bullet;
     const indent = prefix + " ".repeat(marker.length);
-    text +=
-      marker + writeItemBlocks(item.children, isSpread(item), prefix, indent, entered(item, scope));
+    const ownLine = marker === "- " && nestsEmptyBullets(item) ? `\n${indent}` : "";
+    const body = writeItemBlocks(
+      item.children,
+      isSpread(item),
+      prefix,
+      indent,
+      entered(item, scope)
+    );
+    text += marker + ownLine + body;
   }
   return text;
 }
