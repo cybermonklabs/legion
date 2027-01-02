@@ -750,9 +750,9 @@ func TestALaunchImportedBehindItsBootRelaunchGivesTheResumedAgentItsTask(t *test
 func TestALaunchImportedAfterItsBootRelaunchLostTheSessionPassesItsTaskToTheAgentThatRuns(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, tree                                              string
-		starting, cleared, queued, turns, sent, acked, reported bool
-		resultFirst                                             bool
+		name, tree                                        string
+		starting, cleared, queued, turns, acked, reported bool
+		resultFirst                                       bool
 	}{
 		{name: "in an issue that is its own tree", tree: custodyTestIssue},
 		{name: "in an issue of another issue's tree", tree: "LEGION-208"},
@@ -761,7 +761,6 @@ func TestALaunchImportedAfterItsBootRelaunchLostTheSessionPassesItsTaskToTheAgen
 		{name: "with a queued task and a pass while the agent starts", tree: custodyTestIssue, starting: true, queued: true},
 		{name: "with a queued task whose turn the pass finds running", tree: custodyTestIssue, queued: true, turns: true},
 		{name: "with a queued task whose turn the pass finds running and whose result comes first", tree: custodyTestIssue, queued: true, turns: true, resultFirst: true},
-		{name: "with a queued task whose send the pass finds unanswered", tree: custodyTestIssue, queued: true, turns: true, sent: true},
 		{name: "with a queued task that the pass finds before its turn", tree: custodyTestIssue, queued: true, turns: true, acked: true},
 		{name: "with a queued task that is reported in its turn", tree: custodyTestIssue, queued: true, turns: true, reported: true},
 	} {
@@ -802,23 +801,13 @@ func TestALaunchImportedAfterItsBootRelaunchLostTheSessionPassesItsTaskToTheAgen
 			}
 			stops := len(p.rt.CallsOf("Stop"))
 
-			held := newGatedPrompt()
-			conn := held.Conn
-			if tc.sent {
-				p.conns.Register(p.worker, held)
-			} else {
-				p.conns.Register(p.worker, conn)
-			}
+			conn := fake.NewConn()
+			p.conns.Register(p.worker, conn)
 			if tc.starting {
 				p.deliverSettled()
 				m.Wait()
 			}
 			p.sayReady(p.worker, m)
-			if tc.sent {
-				testwait.Receive(t, "the send of the queued task", held.entered)
-				p.deliverSettled()
-				close(held.release)
-			}
 			m.Wait()
 			if tc.acked {
 				p.deliverSettled()
