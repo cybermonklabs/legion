@@ -61,7 +61,7 @@ func (w *Writer) publish(ctx context.Context, lease *pgxpool.Conn, repo string, 
 		}
 		for _, pr := range prs {
 			w.log().Info("dispatch: verification: posted the check run", "repository", repo, "pr", pr, "head", post.Head,
-				"check_run_id", run.id, "conclusion", run.conclusion, "revision", run.revision)
+				"conclusion", run.conclusion, "revision", run.revision)
 		}
 	}
 	return out, publishErr
