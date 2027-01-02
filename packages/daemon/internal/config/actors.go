@@ -47,7 +47,8 @@ const (
 // HTTPS origins of the actor-token routes, one for each audience, which the gateway inspects, and
 // Egress names the other hosts an actor reaches. Env is the operator's plain variables that every
 // role of an actor is told, the model route's PI_CONFIG_FILES among them, as runtime.kubernetes.pod.env
-// is a pod's.
+// is a pod's. Workloads, when set, lets each issue actor run its test workloads in the cluster
+// that runs the actors; nil gives an actor no access to that cluster.
 type Actors struct {
 	APIAddress         string
 	APIAudience        string
@@ -62,6 +63,7 @@ type Actors struct {
 	Env                map[string]string
 	// Operators sets up the operator route beside the worker stream; nil serves no route.
 	Operators *ActorOperators
+	Workloads *ActorWorkloads
 }
 
 // ActorOperators is the `runtime: actors: operators:` block: the cluster whose Roles in
@@ -215,13 +217,18 @@ func readActors(value *yaml.Node) (*Actors, error) {
 	if block.Egress, err = readActorEgress(fields["egress"]); err != nil {
 		return nil, err
 	}
-	if err := block.checkHosts(); err != nil {
-		return nil, err
-	}
 	if fields["operators"] != nil {
 		if block.Operators, err = readActorOperators(fields["operators"]); err != nil {
 			return nil, err
 		}
+	}
+	if fields["workloads"] != nil {
+		if block.Workloads, err = readActorWorkloads(fields["workloads"]); err != nil {
+			return nil, err
+		}
+	}
+	if err := block.checkHosts(); err != nil {
+		return nil, err
 	}
 	return block, nil
 }
@@ -434,6 +441,13 @@ func (a *Actors) checkHosts() error {
 	} {
 		u, _ := url.Parse(route.origin)
 		inspect(u.Hostname(), actorsRoutesKey+"."+route.name)
+	}
+	if a.Workloads != nil {
+		host := a.Workloads.APIEndpoint.Host
+		if route, named := inspected[host]; named {
+			return fmt.Errorf("%s.api_endpoint names %s, which %s names too: an actor reaches the cluster's control plane with a token of its own", actorsWorkloadsKey, host, route)
+		}
+		inspect(host, actorsWorkloadsKey+".api_endpoint")
 	}
 	for _, endpoint := range a.Egress.Inspected() {
 		inspect(endpoint.Host, actorsEgressKey)

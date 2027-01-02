@@ -174,7 +174,7 @@ func TestEachCallThroughAtefake(t *testing.T) {
 	}
 }
 
-func TestOnlyCreateActorSendsThePreviewHeader(t *testing.T) {
+func TestThePreviewHeaderGoesOnlyOnACreateAndOnAPolicyWriteWithATCPRule(t *testing.T) {
 	t.Parallel()
 	type rpc struct {
 		method string
@@ -217,7 +217,7 @@ func TestOnlyCreateActorSendsThePreviewHeader(t *testing.T) {
 		clientMethod[runtime.FuncForPC(m.Func.Pointer()).Name()] = m.Name
 	}
 	ctx := t.Context()
-	var ref Ref
+	var ref, second Ref
 	var version string
 	// needs names the Control calls that show that a step reaches its case; the header check
 	// covers every call that arrives, and the check after the loop covers every Client method.
@@ -225,40 +225,52 @@ func TestOnlyCreateActorSendsThePreviewHeader(t *testing.T) {
 		what  string
 		call  func() error
 		needs []string
+		tcp   bool
 	}{
 		{"a create", func() error {
 			a, err := c.CreateActor(ctx, space, "infra-30-abcdefgh", issue)
 			ref = a.Ref
 			return err
-		}, []string{ateapi.Control_CreateActor_FullMethodName}},
-		{"a read", func() error { _, err := c.GetActor(ctx, ref); return err }, nil},
-		{"a list", func() error { _, err := c.ListActors(ctx, space); return err }, nil},
+		}, []string{ateapi.Control_CreateActor_FullMethodName}, false},
+		{"a read", func() error { _, err := c.GetActor(ctx, ref); return err }, nil, false},
+		{"a list", func() error { _, err := c.ListActors(ctx, space); return err }, nil, false},
 		{"a resume", func() error {
 			a, err := c.ResumeActor(ctx, ref)
 			if err == nil && len(a.Volumes) != 1 {
 				err = fmt.Errorf("an actor from a template with an external volume resumed with volumes %q, want one", a.Volumes)
 			}
 			return err
-		}, nil},
+		}, nil, false},
 		{"a policy write with no policy held", func() error { return c.PutEgressPolicy(ctx, ref, []Rule{exchangeRule()}) },
-			[]string{ateapi.Control_CreateActorEgressPolicy_FullMethodName}},
+			[]string{ateapi.Control_CreateActorEgressPolicy_FullMethodName}, false},
 		{"a policy write over the held policy", func() error { return c.PutEgressPolicy(ctx, ref, nil) },
-			[]string{ateapi.Control_UpdateActorEgressPolicy_FullMethodName}},
-		{"a policy read", func() error { _, _, err := c.EgressPolicy(ctx, ref); return err }, nil},
-		{"a suspend", func() error { _, err := c.SuspendActor(ctx, ref); return err }, nil},
+			[]string{ateapi.Control_UpdateActorEgressPolicy_FullMethodName}, false},
+		{"a policy write with a tcp rule over the held policy", func() error { return c.PutEgressPolicy(ctx, ref, []Rule{exchangeRule(), tcpRule()}) },
+			[]string{ateapi.Control_CreateActorEgressPolicy_FullMethodName, ateapi.Control_UpdateActorEgressPolicy_FullMethodName}, true},
+		{"a policy write with no tcp rule over a policy that holds one", func() error { return c.PutEgressPolicy(ctx, ref, []Rule{exchangeRule()}) },
+			[]string{ateapi.Control_CreateActorEgressPolicy_FullMethodName, ateapi.Control_UpdateActorEgressPolicy_FullMethodName}, false},
+		{"a second create", func() error {
+			a, err := c.CreateActor(ctx, space, "infra-31-abcdefgh", issue)
+			second = a.Ref
+			return err
+		}, []string{ateapi.Control_CreateActor_FullMethodName}, false},
+		{"a policy write with a tcp rule and no policy held", func() error { return c.PutEgressPolicy(ctx, second, []Rule{tcpRule()}) },
+			[]string{ateapi.Control_CreateActorEgressPolicy_FullMethodName}, true},
+		{"a policy read", func() error { _, _, err := c.EgressPolicy(ctx, ref); return err }, nil, false},
+		{"a suspend", func() error { _, err := c.SuspendActor(ctx, ref); return err }, nil, false},
 		{"a revert", func() error {
 			a, err := c.RevertActor(ctx, ref)
 			version = a.Version
 			return err
-		}, nil},
-		{"an update", func() error { _, err := c.UpdateActor(ctx, ref, version, next); return err }, nil},
-		{"a delete", func() error { return c.DeleteActor(ctx, ref) }, nil},
+		}, nil, false},
+		{"an update", func() error { _, err := c.UpdateActor(ctx, ref, version, next); return err }, nil, false},
+		{"a delete", func() error { return c.DeleteActor(ctx, ref) }, nil, false},
 		{"a suspend of the deleted actor", func() error {
 			if _, err := c.SuspendActor(ctx, ref); !errors.Is(err, ErrGone) {
 				return fmt.Errorf("SuspendActor of the deleted actor = %v, want ErrGone after the client reads the actor again", err)
 			}
 			return nil
-		}, []string{ateapi.Control_GetActor_FullMethodName}},
+		}, []string{ateapi.Control_GetActor_FullMethodName}, false},
 	}
 	for _, step := range steps {
 		mu.Lock()
@@ -270,8 +282,13 @@ func TestOnlyCreateActorSendsThePreviewHeader(t *testing.T) {
 		mu.Unlock()
 		for _, call := range got {
 			want := []string(nil)
-			if call.method == ateapi.Control_CreateActor_FullMethodName {
+			switch call.method {
+			case ateapi.Control_CreateActor_FullMethodName:
 				want = []string{"true"}
+			case ateapi.Control_CreateActorEgressPolicy_FullMethodName, ateapi.Control_UpdateActorEgressPolicy_FullMethodName:
+				if step.tcp {
+					want = []string{"true"}
+				}
 			}
 			if !slices.Equal(call.header, want) {
 				t.Errorf("%s sent %s %q in %s, want %q", call.method, previewHeader, call.header, step.what, want)
@@ -626,6 +643,10 @@ func exchangeRule() Rule {
 	}}}
 }
 
+func tcpRule() Rule {
+	return Rule{Kind: RuleTCP, Hostnames: []string{"legion-208-db-x7k2p.builds.svc.cluster.local"}, Ports: []int32{5432, 8080}}
+}
+
 func TestEgressPolicyReadsBackWhatWasPut(t *testing.T) {
 	t.Parallel()
 	c := fake(t).c
@@ -642,6 +663,7 @@ func TestEgressPolicyReadsBackWhatWasPut(t *testing.T) {
 		}}},
 		{Kind: RuleHTTP, Hostnames: []string{"plain.legion.internal"}, Ports: []int32{8080}},
 		exchangeRule(),
+		tcpRule(),
 	}
 	second := []Rule{{Kind: RuleTLSPassthrough, Hostnames: []string{"stream.legion.internal"}, Ports: []int32{443, 8443}}}
 	noPorts := []Rule{
@@ -810,6 +832,9 @@ func TestPolicyARuleCannotHoldIsRefused(t *testing.T) {
 		"upstream TLS effects": {Https: &ateapi.HttpsRule{Hostnames: hosts, TlsEffects: &ateapi.HttpsUpstreamTlsEffects{}}},
 		"no protocol":          {},
 		"two protocols":        {Http: &ateapi.HttpRule{Hostnames: hosts}, Https: &ateapi.HttpsRule{Hostnames: hosts}},
+		"tcp beside TLS passthrough": {Tcp: &ateapi.TcpRule{Hostnames: hosts, Ports: &ateapi.Ports{Numbers: []int32{443}}},
+			TlsPassthrough: &ateapi.TlsPassthroughRule{Hostnames: hosts, Ports: &ateapi.Ports{Numbers: []int32{443}}}},
+		"tcp on every port": {Tcp: &ateapi.TcpRule{Hostnames: hosts, Ports: &ateapi.Ports{All: &ateapi.AllPorts{}}}},
 	} {
 		t.Run("read "+name, func(t *testing.T) {
 			if rules, err := fromPolicy(&ateapi.EgressPolicy{Rules: []*ateapi.EgressRule{rule}}); err == nil {
@@ -822,8 +847,10 @@ func TestPolicyARuleCannotHoldIsRefused(t *testing.T) {
 		"headers on cleartext HTTP":  {Kind: RuleHTTP, Hostnames: hosts, Headers: headers},
 		"headers on TLS passthrough": {Kind: RuleTLSPassthrough, Hostnames: hosts, Ports: []int32{443}, Headers: headers},
 		"no kind":                    {Hostnames: hosts},
-		"an unknown kind":            {Kind: RuleTLSPassthrough + 1, Hostnames: hosts},
+		"an unknown kind":            {Kind: RuleTCP + 1, Hostnames: hosts, Ports: []int32{443}},
 		"TLS passthrough on no port": {Kind: RuleTLSPassthrough, Hostnames: hosts},
+		"TCP on no port":             {Kind: RuleTCP, Hostnames: hosts},
+		"headers on TCP":             {Kind: RuleTCP, Hostnames: hosts, Ports: []int32{443}, Headers: headers},
 	} {
 		t.Run("write "+name, func(t *testing.T) {
 			if p, err := toPolicy(space, []Rule{rule}); err == nil {

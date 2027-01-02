@@ -25,7 +25,7 @@ The command receives the paths `ATEFAKE_SHARE`, `ATEFAKE_VOLUME` and `ATEFAKE_ME
 The last path stands in for the guest's SystemInfo mount, with `actor-name`, `atespace`, `actor-uid` and `activation-uid` files.
 
 Set `"external_volume": true` on a template to give its actors an external volume, as Legion's templates have.
-The fake acts as a server with the ExternalVolumes preview gate on, so a create from that template needs the `Ate-Preview-Allowed: true` header, which `ctl create --preview` sends.
+The fake acts as a server with the ExternalVolumes and EgressTCPHostnameRules preview gates on, so a create from that template needs the `Ate-Preview-Allowed: true` header, which `ctl create --preview` sends.
 The actor's `status.external_volumes` names the volume `volume` at create, and gets its `ExternalVolume` at the first resume, also one that finds no worker.
 
 On Linux the server uses a delegated cgroup v2 directory when available; set `cgroup_root` in the configuration to require one.
@@ -35,6 +35,7 @@ A freeze or thaw that takes longer than `serve --process-timeout` (default one m
 A warm resume keeps memory while that local process is alive.
 Once the process dies, the fake can start a new process with the same volume, but it cannot restore a dead process's memory.
 Egress policies are recorded, not enforced.
+A policy write with a `tcp` rule also needs the `Ate-Preview-Allowed: true` header.
 
 `ctl drain --worker NAME` stops new placement on that worker without signaling its actors.
 Use `ctl terminate --worker NAME` to simulate worker shutdown.

@@ -11,8 +11,8 @@ import (
 )
 
 func TestControlDescriptorMatchesForkCut(t *testing.T) {
-	const cut = "ef10c1dfc02726707717165ac44d2518a459a705"
-	const want = "ac0b23d9155f4c54fcaacd637806cf1b832a47b5fc0e712481adcf349ea3b3e3"
+	const cut = "e25999d9378a3ea22b66ef61b6bc9bb90c92c818"
+	const want = "3825b0bad28d1651fc0b8534f8993cf6df616e52603f56e9ec03de21b53182f5"
 	bytes, err := proto.MarshalOptions{Deterministic: true}.Marshal(protodesc.ToFileDescriptorProto(ateapi.File_api_ateapi_v1_ateapi_proto))
 	if err != nil {
 		t.Fatal(err)

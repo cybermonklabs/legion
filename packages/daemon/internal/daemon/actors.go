@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 
+	"k8s.io/client-go/kubernetes"
+
 	"github.com/sjawhar/legion/daemon/internal/actortoken"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -24,13 +26,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 )
 
+const actorWorkloadsKey = "runtime.actors.workloads"
+
 // actorReads are what the actor runtime reads at boot, before the store opens: the verifier of
-// each launcher's actor token and what every role's start is told.
+// each launcher's actor token, what every role's start is told, and the client of the workloads
+// cluster when runtime.actors.workloads names one.
 type actorReads struct {
 	block     *config.Actors
 	verifier  *actortoken.Verifier
 	start     actorstart.Input
 	operators *actorOperators // the operator route's admission and a rescue's; nil when the block names none
+	workloads kubernetes.Interface
 }
 
 // readActors reads the `runtime: actors:` block into what the runtime needs at its build.
@@ -51,7 +57,17 @@ func readActors(cfg config.Config) (actorReads, error) {
 	if err != nil {
 		return actorReads{}, err
 	}
-	return actorReads{block: block, verifier: verifier, start: actorStartInput(cfg, block), operators: operators}, nil
+	reads := actorReads{block: block, verifier: verifier, start: actorStartInput(cfg, block), operators: operators}
+	if block.Workloads != nil {
+		rc, _, err := restConfigOf(block.Workloads.Kubeconfig, block.Workloads.Context, actorWorkloadsKey)
+		if err != nil {
+			return actorReads{}, err
+		}
+		if reads.workloads, err = kubernetes.NewForConfig(rc); err != nil {
+			return actorReads{}, fmt.Errorf("%s: the client of its cluster: %w", actorWorkloadsKey, err)
+		}
+	}
+	return reads, nil
 }
 
 // actorStartInput is what every role's start in an actor is told, from the daemon's config; the
@@ -142,6 +158,11 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 	if err != nil {
 		return nil, err
 	}
+	go func() {
+		if err := rt.RunWorkloads(ctx); err != nil && ctx.Err() == nil {
+			f.log.Error("actor runtime: the watch of the workloads cluster stopped", "error", err)
+		}
+	}()
 	listener.SetLauncherResolver(rt.LauncherResolver())
 	return rt, nil
 }
@@ -168,6 +189,7 @@ func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts 
 		Alerts:        alerts,
 		ProbeInterval: f.cfg.ProbeInterval,
 		Log:           f.log,
+		Workloads:     f.reads.workloads,
 	}
 	if f.agentRuns != nil {
 		opts.AgentRuns = f.agentRuns

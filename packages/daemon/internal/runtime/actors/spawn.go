@@ -120,7 +120,7 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 		}
 	}
 	in := r.start
-	in.Spec, in.Project, in.StopGrace, in.ActorUID = spec, r.projectToken, r.stopGrace, owner.UID
+	in.Spec, in.Project, in.StopGrace, in.ActorUID, in.Operator = spec, r.projectToken, r.stopGrace, owner.UID, r.roleEnv(kind)
 	in.Workspace, err = r.workspaceOf(kind, spec)
 	if err != nil {
 		return fail("name its workspace", err)
@@ -225,13 +225,17 @@ func (r *Runtime) ensureActor(ctx context.Context, kind OwnerKind, key string) (
 }
 
 // ensureRunning returns the actor's launcher link: the one it has open, or the one its launcher
-// opens after the daemon writes its egress policy and resumes it.
+// opens after the daemon writes its egress policy and resumes it. An issue actor's RoleBinding in
+// the workloads cluster is written first, on each call.
 func (r *Runtime) ensureRunning(ctx context.Context, owner Owner) (*launcherconn.Link, error) {
+	if err := r.bindActor(ctx, owner); err != nil {
+		return nil, fmt.Errorf("write the RoleBinding of actor %s in the workloads cluster: %w", owner.Name, err)
+	}
 	if link := r.links.Link(owner.UID, owner.UID); link != nil && !link.Closed() {
 		return link, nil
 	}
 	ref := substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}
-	if err := r.substrate.PutEgressPolicy(ctx, ref, r.rules); err != nil {
+	if err := r.writePolicy(ctx, owner, false); err != nil {
 		return nil, fmt.Errorf("write the egress policy of actor %s: %w", owner.Name, err)
 	}
 	wait := ctx

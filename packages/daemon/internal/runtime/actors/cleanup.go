@@ -116,6 +116,9 @@ func (r *Runtime) deleteIssueActor(ctx context.Context, owner Owner, reason Dele
 		if err := r.awaitGone(ctx, ref); err != nil {
 			return err
 		}
+		if err := r.unbindActor(ctx, owner); err != nil {
+			return err
+		}
 		if link := r.links.Link(owner.UID, owner.UID); link != nil {
 			link.Close()
 		}

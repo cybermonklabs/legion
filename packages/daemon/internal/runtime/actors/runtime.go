@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"k8s.io/client-go/kubernetes"
+
 	"github.com/sjawhar/legion/daemon/internal/actortoken"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -44,7 +46,8 @@ type AlertSender interface {
 	Deliver(ctx context.Context, alert alertline.Alert) error
 }
 
-// Options configure a Runtime.
+// Options configure a Runtime. Workloads is the client of the cluster that runtime.actors.workloads
+// names, required when Actors sets that block.
 type Options struct {
 	// Project is the project key, in uppercase; its actors live in Atespace(Project).
 	Project string
@@ -84,6 +87,7 @@ type Options struct {
 	ProvisionBound time.Duration
 	Log            *slog.Logger
 	Now            func() time.Time
+	Workloads      kubernetes.Interface
 }
 
 // Runtime runs each issue's roles, and its project's controller, in Agent Substrate actors. See the
@@ -96,6 +100,7 @@ type Runtime struct {
 	verifier  Verifier
 	actors    *config.Actors
 	rules     []substrate.Rule
+	workloads *workloads
 	start     actorstart.Input
 	stopGrace time.Duration
 
@@ -151,6 +156,8 @@ func New(opts Options) (*Runtime, error) {
 		return nil, errors.New("actor runtime: no runtime.actors block")
 	case opts.StopGrace <= 0:
 		return nil, fmt.Errorf("actor runtime: stop grace %s is not positive: it is config worker_stop_timeout_seconds", opts.StopGrace)
+	case (opts.Actors.Workloads == nil) != (opts.Workloads == nil):
+		return nil, errors.New("actor runtime: runtime.actors.workloads and the client of its cluster come together")
 	}
 	rules, err := egressRules(opts.Actors)
 	if err != nil {
@@ -165,6 +172,11 @@ func New(opts Options) (*Runtime, error) {
 		links: launcherconn.NewLinks(),
 		watch: map[claim.Token]runtime.Locator{}, repos: map[string]ghrepo.Repository{}, sessions: map[claim.Token]launchedSession{},
 		orphans: map[claim.Token]time.Time{}, known: map[string]Owner{},
+	}
+	if opts.Workloads != nil {
+		if r.workloads, err = newWorkloads(opts.Actors.Workloads, opts.Workloads, opts.Project); err != nil {
+			return nil, err
+		}
 	}
 	if len(r.issueRoles) == 0 {
 		r.issueRoles = slices.Clone(claim.Roles)

@@ -22,10 +22,20 @@ const (
 	tlsPort      = 443
 )
 
+const (
+	stsTokenURL        = "https://sts.googleapis.com/v1/token"
+	cloudPlatformScope = "https://www.googleapis.com/auth/cloud-platform"
+	accessTokenType    = "urn:ietf:params:oauth:token-type:access_token"
+)
+
 // egressRules is the egress policy of each actor of the configuration: TLS passthrough to the
 // project's worker stream and to each host the roles reach without inspection, an inspected HTTPS
-// rule for each token route that puts the actor token of the route's audience into the request, and
-// an inspected HTTPS rule for each Google API and build and grade endpoint.
+// rule for each token route that puts the actor token of the route's audience into the request,
+// with runtime.actors.workloads an inspected HTTPS rule for the workloads cluster's control plane
+// that puts a Google access token of the actor, exchanged from its actor token, into the request,
+// and an inspected HTTPS rule for each Google API and build and grade endpoint that no earlier
+// rule names. The exchanged token lives as long as the actor token, 600 seconds, as the token
+// routes' tokens do.
 func egressRules(cfg *config.Actors) ([]substrate.Rule, error) {
 	var rules []substrate.Rule
 	seen := map[string]bool{}
@@ -57,6 +67,13 @@ func egressRules(cfg *config.Actors) ([]substrate.Rule, error) {
 		add(substrate.Rule{Kind: substrate.RuleHTTPS, Hostnames: []string{host}, Ports: []int32{int32(port)},
 			Headers: []substrate.CredentialHeader{{Header: tokenHeader, Prefix: tokenPrefix,
 				ActorJWTAudiences: []string{route.audience}, ActorJWTSeconds: tokenSeconds}}})
+	}
+	if w := cfg.Workloads; w != nil {
+		add(substrate.Rule{Kind: substrate.RuleHTTPS, Hostnames: []string{w.APIEndpoint.Host}, Ports: []int32{int32(w.APIEndpoint.Port)},
+			Headers: []substrate.CredentialHeader{{Header: tokenHeader, Prefix: tokenPrefix,
+				ActorJWTAudiences: []string{w.ActorJWTAudience()}, ActorJWTSeconds: tokenSeconds,
+				TokenExchange: &substrate.TokenExchange{URL: stsTokenURL, Audiences: []string{w.STSAudience()},
+					Scopes: []string{cloudPlatformScope}, RequestedTokenType: accessTokenType}}}})
 	}
 	for _, endpoint := range cfg.Egress.Inspected() {
 		add(substrate.Rule{Kind: substrate.RuleHTTPS, Hostnames: []string{endpoint.Host}, Ports: []int32{int32(endpoint.Port)}})
