@@ -37,13 +37,38 @@ const PartNear = 0.2
 // the part is asked under.
 const PartOf = "#"
 
+// MaxParts is the most parts that the long choices of one decision take together. Batch asks
+// nothing of a decision whose choices take more, and returns TooManyParts. The state and the
+// instructions go in each part, so a long state leaves little room in a part for options. With
+// 3,000 options of about 90 bytes, a state of 1,000 bytes takes 12 parts, one of 20,000 bytes 28,
+// one of 29,000 bytes 300 and one of 30,000 bytes 3,000, one option each. So 32 takes those 3,000
+// options with a state of up to 21,501 bytes, about 94 options a part, and 8,128 options with a
+// short state.
+const MaxParts = 32
+
+// PartsAtOnce is the most requests of one decision that Parts asks at once, the one in the caller's
+// place among them. So one decision holds at most 4 places, a quarter of the server's 16 call
+// slots.
+const PartsAtOnce = 4
+
+// TooManyParts is Batch's error for a decision whose long choices take more than MaxParts parts,
+// Parts of them. Batch asks none of its questions.
+type TooManyParts struct {
+	Parts int
+}
+
+func (e TooManyParts) Error() string {
+	return fmt.Sprintf("agentloop: the long choices of this decision take %d parts, more than the %d of one decision", e.Parts, MaxParts)
+}
+
 // Parts asks the questions of one decision. A choice that names its None option and offers more
 // options than one question takes, MaxChoices or QuestionBytes, is asked in parts: each part
 // offers the choice's Kept options, None among them, and as many of the rest, in the order of
 // their keys, as one question takes. Its parts go in requests of at most RequestBytes, beside one
-// request with the other questions, all at the same time. A request that fails or passes its
-// time is asked again alone, up to Tries times, Pause apart, and the others keep their answers;
-// one that still fails fails the decision with its fault and no answer.
+// request with the other questions, PartsAtOnce of them at a time. A decision whose long choices
+// take more than MaxParts parts together is asked nothing: Batch returns TooManyParts. A request
+// that fails or passes its time is asked again alone, up to Tries times, Pause apart, and the
+// others keep their answers; one that still fails fails the decision with its fault and no answer.
 //
 // The answer to a choice asked in parts follows from the parts' own answers. Where one option
 // beside None is chosen, by one part or more, it is that option, with the surest part's answer,
@@ -54,8 +79,9 @@ const PartOf = "#"
 // options and the Kept ones gives the answer; Another is called before it, and an error from it is
 // Batch's error.
 //
-// Ask asks one request. The first request is asked in the caller's place; every other waits for
-// a place from Place, and stops waiting once no request is left.
+// Ask asks one request. The first request is asked in the caller's place; up to PartsAtOnce-1
+// others wait each for a place from Place and ask the requests left in it, and stop waiting once
+// no request is left.
 type Parts struct {
 	Ask     func(ctx context.Context, questions map[string]Question) (DecideResult, error)
 	Place   func(ctx context.Context) (release func(), err error)
@@ -75,6 +101,13 @@ func (p Parts) Batch(ctx context.Context, questions map[string]Question) (Decide
 		} else {
 			whole[id] = question
 		}
+	}
+	count := 0
+	for _, parts := range parted {
+		count += len(parts)
+	}
+	if count > MaxParts {
+		return DecideResult{}, TooManyParts{Parts: count}
 	}
 	if len(parted) == 0 {
 		return p.Ask(ctx, questions)
@@ -180,7 +213,7 @@ func (p Parts) all(ctx context.Context, requests []map[string]Question) (DecideR
 			guard.Unlock()
 		}
 	}
-	for range len(requests) - 1 {
+	for range min(len(requests), PartsAtOnce) - 1 {
 		workers.Go(func() {
 			if p.Place != nil {
 				release, err := p.Place(waiting)

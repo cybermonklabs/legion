@@ -20,7 +20,7 @@ func TestAnEndNamesOnlyACodeTheServerHasWordsFor(t *testing.T) {
 	t.Parallel()
 	codes := []string{
 		"MODEL_CALL_TIME", "MODEL_REFUSED", "MODEL_CONTENT_FILTER", "MODEL_FAILED", "AGENT_KILLED",
-		"CALL_FAILED", "CALL_REFUSED", "CALL_BUDGET", "OUTPUT_TOKEN_BUDGET", "GRANT_ENDED", "WRITE_NOT_APPROVED", "TOO_LARGE",
+		"CALL_FAILED", "CALL_REFUSED", "CALL_BUDGET", "OUTPUT_TOKEN_BUDGET", "GRANT_ENDED", "WRITE_NOT_APPROVED", "TOO_LARGE", "DECISION_TOO_LARGE",
 		"SESSION_ENDED", "SIGN_IN_EXPIRED", "TOKEN_REVOKED", "TOKEN_EXPIRED", "MEMBERSHIP_ENDED", "SOURCE_LOST",
 		"SCOPE_MISSING", "SCOPE_MISSING:person", "SCOPE_MISSING:approve", "SCOPE_MISSING:p0", "SCOPE_MISSING:settings", "SCOPE_MISSING:issue-create",
 	}
@@ -55,6 +55,7 @@ func TestAnEndNamesOnlyACodeTheServerHasWordsFor(t *testing.T) {
 		{"a panic", refused(apicode.AgentCallPanicked.FrameName(), ""), agentwire.StateFailed, "AGENT_KILLED"},
 		{"a write no longer approved", refused(apicode.AgentWriteNotApproved.FrameName(), ""), agentwire.StateFailed, "WRITE_NOT_APPROVED"},
 		{"a call too large for the wire", refused(apicode.AgentTooLarge.FrameName(), ""), agentwire.StateFailed, "TOO_LARGE"},
+		{"a decision whose choices take too many parts", refused(apicode.AgentDecisionTooLarge.FrameName(), ""), agentwire.StateFailed, "DECISION_TOO_LARGE"},
 		{"a wrapped refusal", fmt.Errorf("change 2: %w", refused(apicode.AgentCallRefused.FrameName(), "")), agentwire.StateFailed, "CALL_REFUSED"},
 		{"an unknown route", refused(apicode.AgentUnknownTool.FrameName(), ""), agentwire.StateFailed, "CALL_FAILED"},
 		{"a stale lease", refused(apicode.AgentStaleLease.FrameName(), ""), agentwire.StateFailed, "CALL_FAILED"},

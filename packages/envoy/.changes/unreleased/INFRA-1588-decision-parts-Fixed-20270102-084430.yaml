@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  One command-bar decision asks at most 32 parts of its long choices, in at most 4 of the planner's
+  16 call slots at once. A decision whose state is too long for its options to fit in 32 parts is
+  sent nothing: the run ends with `DECISION_TOO_LARGE`, and the bar offers Start over.
+time: 2027-01-02T08:44:30Z
+custom:
+  Issue: INFRA-1588
