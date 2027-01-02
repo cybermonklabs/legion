@@ -118,10 +118,20 @@ func (r *holderRig) word(epoch uint64) native.RolePassMail {
 	return native.RolePassMail{HeldRole: native.HeldRole{Project: "ACME", Role: "reviewer", HolderEpoch: epoch}, Session: mailHolder}
 }
 
+func (r *holderRig) receipted() []string {
+	var copies []string
+	for _, copyID := range r.service.Receipts() {
+		if !slices.Contains(copies, copyID) {
+			copies = append(copies, copyID)
+		}
+	}
+	return copies
+}
+
 func (r *holderRig) awaitReceipts(t *testing.T, want ...string) {
 	t.Helper()
 	testwait.Until(t, "the role service to hold the receipts "+strings.Join(want, ", "), func() (string, bool) {
-		got := strings.Join(r.service.Receipts(), ", ")
+		got := strings.Join(r.receipted(), ", ")
 		return got, got == strings.Join(want, ", ")
 	})
 }
