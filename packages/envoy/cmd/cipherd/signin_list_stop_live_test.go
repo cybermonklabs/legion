@@ -114,6 +114,10 @@ func TestAListInDoubtHasEachSessionThatRestsOnItCutAndNoOther(t *testing.T) {
 
 	began := time.Now()
 	service.End("token", beforeRecord)
+	const ends = `select count(*) from signin_list_ends where record = $1`
+	testwait.WithinPolling(t, soon, 5*time.Millisecond, "the end before the contradiction to be applied", func() bool {
+		return valueOf[int](t, s.cutStand, ends, beforeRecord) == 1
+	})
 	contradict(service, afterRecord)
 	for _, session := range sessions {
 		requireCutInTime(t, session.conn, began, session.name)
@@ -129,7 +133,10 @@ func TestAListInDoubtHasEachSessionThatRestsOnItCutAndNoOther(t *testing.T) {
 	}
 	stay()
 	sessions[2].requireRefusedAs(t, sessions[2].token, notCurrent, "while the list is in doubt")
-	if rows := valueOf[int](t, s.cutStand, `select count(*) from signin_list_ends where record = $1`, afterRecord); rows != 0 {
+	if rows := valueOf[int](t, s.cutStand, `select count(*) from nats_cuts where kind = 'token' and record = $1`, beforeRecord); rows != 1 {
+		t.Errorf("%d rows have the connection of %s cut for its own end, want 1", rows, before.name)
+	}
+	if rows := valueOf[int](t, s.cutStand, ends, afterRecord); rows != 0 {
 		t.Errorf("%d rows hold an end that a list in doubt named, want none", rows)
 	}
 

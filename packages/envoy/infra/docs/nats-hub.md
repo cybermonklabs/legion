@@ -953,6 +953,9 @@ They are set together or not at all, and only with `BROKER_NATS_SERVER_NAMES`:
   An end of a `service` can name any account, also that of the operator or of the cut itself, and that account is then refused for ever.
   Only without the three settings does it get in again.
 
+- **No service on the list may be called `clickhouse`.**
+  Its connections carry the same label as that of the ClickHouse reader, so an end of it also cuts the reader, which then connects again.
+
 #### When the list does not count
 
 `broker_nats_callout_decisions_total` then counts each refused session as `signin_list_not_current`.
@@ -964,7 +967,7 @@ It counts a session or a service of which the list has ended a record as `signin
 | The list `cannot be read or applied`, since the service or the database gives no answer, or none of the named keys has signed the answer | Stay until ten minutes after the last confirmation | By itself, with the next confirmation |
 | The list `waits for the cut of connections`, which reaches no server of the hub. The log says so after five seconds | The same | By itself, once the cut reaches a server |
 | The service has ended `records of a kind that this release does not know`. The broker applies the other ends of that reply | The same, also those whose end is of that kind | With a release that knows the kind |
-| The list `does not go on from where it was applied`: the service says that it cannot send each change since then | Cut within 10 seconds | By itself: a broker reads the whole list, and the confirmation after that lets sessions in |
+| The list `does not go on from where it was applied`: the service says that it cannot send each change since then | Cut within 10 seconds | By itself: a broker reads the whole list, and the confirmation after that lets sessions in. Where the list also has an end of a kind that this release does not know, only with a release that knows the kind |
 | The list `has gone back, contradicts itself or has begun another history` | Cut within 10 seconds | [Only by a command](#when-the-list-is-in-doubt) |
 
 The words in code style stand in the ERROR line of that case.
@@ -1464,7 +1467,8 @@ under the change that it made before.
 
 **The connections' labels.** Each connection of a session, a service or the ClickHouse reader carries
 labels in its user's tags, `envoy-<kind>:<32 hex digits>`, one for each record behind its right:
-`token`, `credential`, `signin`, `registration`, `binding`, `person`, `service`, `pod`, `path` and
+`token`, `credential`, `signin`, `registration`, `binding`, `person`, `service`, `pod`, `path`,
+`signin_list`, the sign-in service whose list of ends let the session in, where one did, and
 `list`, the list of projects that the session's connections on the new path hold. A
 `registration` is one session's own, also where several sessions share a pod or a machine. The digits
 are a keyed hash of the record's id, for a `person` the address in lower case. The key belongs to

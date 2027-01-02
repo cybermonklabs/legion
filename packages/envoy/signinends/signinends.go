@@ -112,7 +112,7 @@ func (r Reader) Read(ctx context.Context, start Start, apply func(context.Contex
 	if start.Doubted {
 		return 0, fmt.Errorf("signinends: %w: it is in doubt until somebody has looked at the service", ErrBroken)
 	}
-	t := turn{client: r.Client, start: start, apply: apply, highest: start.Position, seen: slices.Clone(start.Seen)}
+	t := turn{client: r.Client, start: start, apply: apply, highest: start.Position, seen: slices.Clone(start.Seen), ids: entryIDs{}}
 	for _, seen := range t.seen {
 		if seen.Number >= t.highest.Number {
 			t.highest = seen
@@ -156,6 +156,7 @@ type turn struct {
 	highest Position
 	seen    []Position
 	found   []Position
+	ids     entryIDs
 }
 
 type flaw struct {
@@ -270,11 +271,11 @@ func (t *turn) changes(ctx context.Context, after Position, applies bool) (Chang
 	case errors.Is(err, ErrMalformed):
 		return Changes{}, doubt("%v", err), nil
 	case errors.As(err, &unsupported):
-		return Changes{Wait: unsupported.Wait}, nil, t.unknown(ctx, nil, entryIDs{}, unsupported)
+		return Changes{Wait: unsupported.Wait}, nil, t.unknown(ctx, nil, unsupported)
 	case err != nil:
 		return Changes{}, nil, fmt.Errorf("signinends: ask for the changes of the list: %w", err)
 	}
-	fault := t.changed(after.History, changes.Entries)
+	fault := cmp.Or(t.changed(after.History, changes.Entries), t.ids.repeated(changes.Entries))
 	if fault == nil && !applies {
 		fault, err = t.see(ctx, changes.Position)
 	}
@@ -289,9 +290,9 @@ func (t *turn) refused(ctx context.Context, restart *RestartError) (*flaw, error
 	return cmp.Or(fault, &flaw{why: restart.Error()}), err
 }
 
-func (t *turn) unknown(ctx context.Context, before []Entry, ids entryIDs, unsupported *UnsupportedKindError) error {
+func (t *turn) unknown(ctx context.Context, before []Entry, unsupported *UnsupportedKindError) error {
 	history := unsupported.Latest.History
-	fault := cmp.Or(t.changed(history, unsupported.Known), ids.repeated(unsupported.Known))
+	fault := cmp.Or(t.changed(history, unsupported.Known), t.ids.repeated(unsupported.Known))
 	if fault == nil {
 		seen, err := t.see(ctx, unsupported.Latest)
 		if err != nil {
@@ -349,7 +350,8 @@ func (ids entryIDs) repeated(entries []Entry) *flaw {
 func (t *turn) whole(ctx context.Context) (Position, error) {
 	var ends []Entry
 	var at Position
-	ids, highest := entryIDs{}, t.highest
+	t.ids = entryIDs{}
+	highest := t.highest
 	for from, more := (Cursor{}), true; more; {
 		page, err := t.client.Snapshot(ctx, from, highest)
 		var restart *RestartError
@@ -362,13 +364,13 @@ func (t *turn) whole(ctx context.Context) (Position, error) {
 			}
 			return Position{}, t.fail(ctx, fault)
 		case errors.As(err, &unsupported):
-			return Position{}, t.unknown(ctx, ends, ids, unsupported)
+			return Position{}, t.unknown(ctx, ends, unsupported)
 		case errors.Is(err, ErrMalformed):
 			return Position{}, t.fail(ctx, doubt("%v", err))
 		case err != nil:
 			return Position{}, fmt.Errorf("signinends: ask for the whole list: %w", err)
 		}
-		fault := cmp.Or(t.changed(page.Position.History, page.Entries), ids.repeated(page.Entries))
+		fault := cmp.Or(t.changed(page.Position.History, page.Entries), t.ids.repeated(page.Entries))
 		if fault == nil && from == (Cursor{}) {
 			at = page.Position
 			if fault, err = t.see(ctx, at); err != nil {

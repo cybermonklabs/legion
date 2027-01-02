@@ -927,7 +927,7 @@ func TestTheListCountsForTenMinutesFromTheRequest(t *testing.T) {
 		counts bool
 	}{
 		"nine minutes":               {"-9 minutes", true},
-		"ten minutes":                {"-9 minutes -58 seconds", false},
+		"ten minutes":                {"-9 minutes -56 seconds", false},
 		"a day":                      {"-1 day", false},
 		"a time that is yet to come": {"1 minute", false},
 	} {

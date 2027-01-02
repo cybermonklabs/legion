@@ -6217,6 +6217,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A gap is a stop that ends by itself: the service says that it cannot go on from the position that was applied last.
   It ends once one process has read every page of the whole list at one signed position, then the changes up to the latest, and a further reply has confirmed that.
   A read that fails on the way opens nothing.
+  Where the list has an end of an unknown kind, no process can confirm it, so nobody gets in until a release that knows the kind runs.
 
 - A doubt is a stop that only an operator ends, who has looked at the service and runs `envoy-broker clear-signin-doubt`.
   The list is in doubt once it has gone back, has another entry at a stored position, has begun another history, or sends a signed reply that breaks the rules of the list, such as one with a missing number that the service does not name as a gap.

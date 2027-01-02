@@ -680,6 +680,31 @@ func TestAnEntryIDThatStandsOnTwoPagesGivesNoEnd(t *testing.T) {
 	}
 }
 
+func TestAnEntryAfterTheLastPageWithTheIDOfAnEarlierOneIsADoubt(t *testing.T) {
+	t.Parallel()
+	after := entries(3, 4)
+	after[0].ID = "e1"
+	for name, row := range map[string]struct {
+		client scripted
+		want   []string
+	}{
+		"beside known kinds": {scripted{changes: signinends.Changes{Position: at(4), Entries: after}}, []string{"whole [1 2] at 0", "doubted [] at 0"}},
+		"beside an unknown kind": {
+			scripted{unknown: &signinends.UnsupportedKindError{Count: 1, Known: after, Latest: at(5)}}, []string{"whole [1 2] at 0", "doubted [] at 0", "unknown [] at 0"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			row.client.pages = []signinends.Page{{Position: at(2), Entries: entries(1, 2), Last: true}}
+			c := &consumer{stored: signinends.Start{Asked: asked}}
+			steps, err := c.read(t, &row.client)
+			require.ErrorIs(t, err, signinends.ErrBroken)
+			require.ErrorContains(t, err, "entry 3 has the ID of another entry")
+			require.Equal(t, row.want, steps)
+		})
+	}
+}
+
 func TestAContradictionGivesNoEndAlsoWhereNobodyCanStoreTheOtherID(t *testing.T) {
 	t.Parallel()
 	after := entries(3, 4, 5)
