@@ -611,6 +611,7 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 			if finishErr := r.finishRefused(ctx, row, err); finishErr != nil {
 				r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", finishErr, "cause", kept)
 			}
+			r.readAfterDefaultPlanOffer(row)
 			return
 		}
 		r.freeUndeliveredTaskFinishedClose(ctx, row, err)
@@ -628,6 +629,7 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	if err := r.finish(ctx, row, nil); err != nil {
 		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 	}
+	r.readAfterDefaultPlanOffer(row)
 }
 
 func (r *outbox) logWait(ctx context.Context, level slog.Level, row record.OutboxRow, text string) {
@@ -3090,7 +3092,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err := store.KeepPublishedNoticeKey(ctx, r.pool, first.DedupeKey); err != nil {
 		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
 	}
-	taken, published := r.sendPublication(ctx, row, topic, first, sent, false, nil)
+	taken, published := r.publishDefaultPlanOffer(ctx, row, payload, func() (notify.Published, error) {
+		return r.sendPublication(ctx, row, topic, first, sent, false, nil)
+	})
 	if published == nil && payload.OwnerStep != nil {
 		if err := r.ownerStepTold(ctx, row, *payload.OwnerStep, told, architect, taken); err != nil {
 			return err
