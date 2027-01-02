@@ -151,6 +151,7 @@ jobs:
           kill "$poller" 2>/dev/null
           wait "$poller" 2>/dev/null
           rm -f "$receipt.part"
+          printf 'listed_after_run=%s\n' "$("$real" ps -a -q --no-trunc --filter "name=^/?$name\$" 2>&1 | paste -sd ' ')" >"${receipt%.json}.after"
           [ -s "$receipt" ] || printf '%s no receipt: the container ended before an inspect read it\n' "$name" >>"$dir/missed.log"
           if [ -n "$owned" ]; then
             printf 'docker_exit=%s\nafter_foreign=%s\nafter_directory=%s\n' "$status" \
@@ -198,9 +199,75 @@ jobs:
             done
           }
           limited() { awk -F'\t' -v c="$1" -v m="$2" '$4 == c && $5 == m && $10 == "fresh"' | wc -l; }
+          receipt_findings() {
+            awk -F'\t' -v c="$2" -v m="$3" '{
+              if ($4 != c) printf "start receipt of %s (%s %s): NanoCpus=%s, not %s\n", $2, $7, $8, $4, c
+              if ($5 != m) printf "start receipt of %s (%s %s): Memory=%s, not %s\n", $2, $7, $8, $5, m
+            }' "$1"
+          }
+          left_after_runs() { cat "$1"/receipts/*.after 2>/dev/null | grep -c '^listed_after_run=.'; }
+          after_runs() { cat "$1"/receipts/*.after 2>/dev/null | grep -c '^listed_after_run='; }
+          first_expect() { sed -n 's/^Expect: //p' "$1" | head -n 1; }
           hexof() { od -An -tx1 -v | tr -d ' \n'; }
           audit_text() { sudo sh -c 'cat /var/log/audit/audit.log*'; }
           LIB
+
+      - name: Write the job's own fault patches
+        run: |
+          set -euo pipefail
+          F=$RUNNER_TEMP/faults
+          mkdir -p "$F" "$E/faults"
+          printf 'F=%s\n' "$F" >> "$GITHUB_ENV"
+          printf 'check_sha256\trunner\ttarget\ttest\tsubtests\trole\tfault_id\tpatch\n' >"$F/controls.tsv"
+          fault() {
+            local id=$1 file=$2 want=$3 expression=$4 fault=$5 live=$6 stand_in=$7 target=$8 test=$9 subtests=${10} got
+            sed -i -e "$expression" "$file"
+            got=$(git diff --numstat | awk '{printf "%s%s %s %s", sep, $1, $2, $3; sep="; "}')
+            { printf 'Fault: %s\nExpect: %s\nExpect: %s\n' "$fault" "$live" "$stand_in"; git diff -- "$file"; } >"$F/$id.patch"
+            git checkout -q -- "$file"
+            git diff --quiet
+            if [ "$got" != "$want $file" ]; then
+              echo "fault $id changed '$got', want '$want $file'" >&2
+              exit 1
+            fi
+            git apply --check "$F/$id.patch"
+            printf '%s\tbazel\t%s\t%s\t%s\tcontrol\t%s\t%s\n' - "$target" "$test" "$subtests" "$id" "$F/$id.patch" >>"$F/controls.tsv"
+            cp "$F/$id.patch" "$E/faults/"
+            sed -n '1,3p' "$F/$id.patch"
+          }
+          reads=scripts/e2e/host-records-pod-kind.sh
+          cleanup=scripts/e2e/first-message-pod-kind.sh
+          both='both:_every_read_is_limited,_bounded_and_by_image_ID'
+          full='full_run:_one_chown_container_gave_the_work_directory_back,_with_1_CPU,_512_MiB,_no_network_and_a_deadline_of_600s'
+          fault 1.3 "$reads" '1 1' 's/--name "$reader" --cpus 1 --memory 512m /--name "$reader" --memory 512m /' \
+            'the six image reads of the preflight run with no CPU limit; their 512 MiB memory limit stays' \
+            'NanoCpus=0, not 1000000000' 'FAIL: both: every read is limited, bounded and by image ID' \
+            //scripts:host_records_pod_kind_test_part_11 preflight-both "$both"
+          fault 1.4 "$reads" '1 1' 's/--name "$reader" --cpus 1 --memory 512m /--name "$reader" --cpus 1 /' \
+            'the six image reads of the preflight run with no memory limit; their 1-CPU limit stays' \
+            'Memory=0, not 536870912' 'FAIL: both: every read is limited, bounded and by image ID' \
+            //scripts:host_records_pod_kind_test_part_11 preflight-both "$both"
+          fault 1.5 "$cleanup" '1 1' 's/--name "$pg-cleanup" --cpus 1 --memory 512m /--name "$pg-cleanup" --memory 512m /' \
+            'the bounded cleanup container that gives the work directory back runs with no CPU limit; its 512 MiB memory limit stays' \
+            'NanoCpus=0, not 1000000000' 'FAIL: full run: one chown container gave the work directory back, with 1 CPU, 512 MiB' \
+            //scripts:first_message_pod_kind_test_part_1 full "$full"
+          fault 1.6 "$cleanup" '1 1' 's/--name "$pg-cleanup" --cpus 1 --memory 512m /--name "$pg-cleanup" --cpus 1 /' \
+            'the bounded cleanup container that gives the work directory back runs with no memory limit; its 1-CPU limit stays' \
+            'Memory=0, not 536870912' 'FAIL: full run: one chown container gave the work directory back, with 1 CPU, 512 MiB' \
+            //scripts:first_message_pod_kind_test_part_1 full "$full"
+          fault 2.6 packages/envoy/internal/skewpostgres/start.go '1 1' \
+            's|^\thost.Mounts = \[\]mount.Mount{{Type: mount.TypeTmpfs, Target: "/var/lib/postgresql"}}$|\thost.Mounts = []mount.Mount{}|' \
+            'the skew Postgres start sends Docker a request with no tmpfs mount for its data directory' \
+            'Docker records the mounts (null|\[\]), not \[\{"Type":"tmpfs","Target":"/var/lib/postgresql"\}\]' \
+            'Docker records the mounts (null|\[\]), not \[\{"Type":"tmpfs","Target":"/var/lib/postgresql"\}\]' \
+            //packages/envoy/internal/skewpostgres:skewpostgres_test TestAValidStartPassesEveryCheckAndTheRemovalTakesTheFinalEvidence -
+          fault 2.7 scripts/e2e/daemon-dispatch-skew.sh '1 1' 's/ -c max_connections=1039 / /' \
+            'the skew driver starts its Postgres with no max_connections setting, so the server keeps its default' \
+            'Postgres allows [0-9]+ connections, not 1039' \
+            'FAIL: [^\n]*: gives its Postgres the six server settings, 1039 connections among them' \
+            //scripts:daemon_dispatch_skew_test daemon-dispatch-skew.test.sh \
+            'historical_ref_owns_group_membership_and_exact_anchored_selection:_gives_its_Postgres_the_six_server_settings,_1039_connections_among_them'
+          cp "$F/controls.tsv" "$E/faults/"
 
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
@@ -345,6 +412,18 @@ jobs:
               test "$(grep -cE " run --rm --name host-records-read-[0-9]+ --cpus 1 --memory 512m --entrypoint [^ ]+ $image_id( |\$)" "$dir/docker/argv.log")" = 6
             need "treatment: the preflight stopped before pod creation (Docker saw only pull, image inspect and run)" \
               test "$(awk '{print $3}' "$dir/docker/argv.log" | sort -u | paste -sd ' ')" = 'image pull run'
+            docker ps -a --no-trunc --format '{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}' >"$dir/containers-after-sixth-read.txt"
+            printf 'containers Docker lists after the sixth read (%s): %s\n' "$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)" "$(wc -l <"$dir/containers-after-sixth-read.txt")" | tee "$dir/containers-after-sixth-read.summary"
+            sed 's/^/  listed | /' "$dir/containers-after-sixth-read.txt"
+            need "treatment: after the sixth read, one listing of every container shows no read container" \
+              test "$(awk -F'\t' '$2 ~ /^host-records-read-/' "$dir/containers-after-sixth-read.txt" | wc -l)" = 0
+            jq -r '.Id' "$dir"/docker/receipts/*.json >"$dir/read-container-ids.txt" 2>/dev/null
+            sed 's/^/  receipt container ID | /' "$dir/read-container-ids.txt"
+            need "treatment: the six read receipts name six different container IDs" test "$(sort -u "$dir/read-container-ids.txt" | grep -c '^[0-9a-f]\{64\}$')" = 6
+            need "treatment: none of the six receipt container IDs is in the listing after the sixth read" \
+              test "$(grep -cFf "$dir/read-container-ids.txt" "$dir/containers-after-sixth-read.txt")" = 0
+            need "treatment: as each of the six reads returned, Docker listed no container under its name" \
+              test "$(after_runs "$dir/docker"):$(left_after_runs "$dir/docker")" = 6:0
             values=$(
               printf 'version.txt: %s\n' "$(head -n 1 "$dir/preflight/images/version.txt")"
               printf 'claude-code-package.json: @anthropic-ai/claude-code %s\n' "$(jq -r '.dependencies["@anthropic-ai/claude-code"]' "$dir/preflight/images/claude-code-package.json")"
@@ -388,14 +467,35 @@ jobs:
             fi
             docker image rm -f "$OTHER_COMMIT_IMAGE" >/dev/null 2>&1
 
-            finish_part 5-image-preflight "conformance preflight of claude,pi on image ID $image_id at $head stopped before pod creation; six reads each compared: $(paste -sd ';' <<<"$values")"
+            limit_fault() {
+              local id=$1 name=$2 patch=$F/$1.patch expect run=$out/$2 applied=no reverted=no rows found
+              expect=$(first_expect "$patch")
+              if git apply "$patch"; then
+                applied=yes
+                preflight "$name"
+                git apply -R "$patch" && git diff --quiet && reverted=yes
+              fi
+              receipt_findings "$run/receipts.tsv" 1000000000 536870912 >"$run/findings.txt" 2>/dev/null
+              sed 's/^/  finding | /' "$run/findings.txt"
+              rows=$(grep -c . "$run/receipts.tsv" 2>/dev/null)
+              found=$(grep -Em1 -- "$expect" "$run/findings.txt" 2>/dev/null)
+              if [ "$applied:$reverted" = yes:yes ] && [ "$rows" = 6 ] && [ "$(limited 1000000000 536870912 <"$run/receipts.tsv")" = 0 ] && [ -n "$found" ]; then
+                record CAUGHT "live-$id" "fault $id ($(sed -n 's/^Fault: //p' "$patch")): caught by the start receipts of part 6 in the actual preflight of part 5 (preflight exit $(cat "$run/exit")); each of the 6 read containers fails, e.g. $found"
+              else
+                record MISSED "live-$id" "applied $applied, reverted $reverted, $rows receipts, Expect '$expect' found '$found'; see p5-preflight/$name"
+              fi
+            }
+            limit_fault 1.3 fault-1.3-read-cpu
+            limit_fault 1.4 fault-1.4-read-memory
+
+            finish_part 5-image-preflight "conformance preflight of claude,pi on image ID $image_id at $head stopped before pod creation; six reads each compared: $(paste -sd ';' <<<"$values"); $(cat "$out/treatment/containers-after-sixth-read.summary"), none of them one of the six read containers (by receipt container ID and by name), and as each read returned Docker listed no container under its name"
           }
           main 2>&1 | tee -a "$E/logs/p5-preflight.log"
           exit "${PIPESTATUS[0]}"
 
       - name: Part 4, the first message in the issue pod on kind, and a deliberate failure
         if: ${{ !cancelled() }}
-        timeout-minutes: 150
+        timeout-minutes: 240
         run: |
           set +e
           . "$RUNNER_TEMP/lib.sh"
@@ -435,6 +535,7 @@ jobs:
               need "$1: no container of the run remains" grep -Fxq 'containers=' "$run/leftovers.txt"
               need "$1: no kind node remains" grep -Fxq 'kind_nodes=' "$run/leftovers.txt"
               need "$1: no scratch capture file remains" grep -Fxq 'capture_files=' "$run/leftovers.txt"
+              need "$1: as the cleanup container returned, Docker listed no container under its name" test "$(after_runs "$run/docker"):$(left_after_runs "$run/docker")" = 1:0
             }
 
             fm_run success
@@ -463,6 +564,27 @@ jobs:
             else
               record MISSED live-c-deliberate-failure "planted '$planted', exit $status; see p4-first-message/failure"
             fi
+
+            cleanup_fault() {
+              local id=$1 name=$2 patch=$F/$1.patch expect run=$out/$2 applied=no reverted=no rows found
+              expect=$(first_expect "$patch")
+              if git apply "$patch"; then
+                applied=yes
+                fm_run "$name"
+                git apply -R "$patch" && git diff --quiet && reverted=yes
+              fi
+              receipt_findings "$run/receipts.tsv" 1000000000 536870912 >"$run/findings.txt" 2>/dev/null
+              sed 's/^/  finding | /' "$run/findings.txt"
+              rows=$(awk -F'\t' '$2 ~ /^\/first-message-pod-pg-[0-9]+-cleanup$/ && $7 == "chown"' "$run/receipts.tsv" 2>/dev/null | wc -l)
+              found=$(grep -Em1 -- "$expect" "$run/findings.txt" 2>/dev/null)
+              if [ "$applied:$reverted" = yes:yes ] && [ "$rows" = 1 ] && [ "$(limited 1000000000 536870912 <"$run/receipts.tsv")" = 0 ] && [ -n "$found" ]; then
+                record CAUGHT "live-$id" "fault $id ($(sed -n 's/^Fault: //p' "$patch")): caught by the start receipt of part 6 on the actual first-message run of part 4 on kind (driver exit $(cat "$run/exit")): $found"
+              else
+                record MISSED "live-$id" "applied $applied, reverted $reverted, $rows cleanup receipts, Expect '$expect' found '$found'; see p4-first-message/$name"
+              fi
+            }
+            cleanup_fault 1.5 fault-1.5-cleanup-cpu
+            cleanup_fault 1.6 fault-1.6-cleanup-memory
 
             finish_part 4-first-message "TestFirstMessageInIssuePod passed on kind with image $LEGION_E2E_IMAGE, broker registrations $(grep -Eo 'the broker wrote [0-9]+' "$out/success/output.log" | grep -Eo '[0-9]+$'); after success and after the deliberate failure the bounded cleanup container (1 CPU, 512 MiB, no network) restored ownership (foreign entries before/after: success $(sed -n 's/^before_foreign=//p' "$out"/success/docker/receipts/*.ownership)/$(sed -n 's/^after_foreign=//p' "$out"/success/docker/receipts/*.ownership), failure $(sed -n 's/^before_foreign=//p' <<<"$own")/$(sed -n 's/^after_foreign=//p' <<<"$own")) and the work directory, containers, kind node and scratch were gone"
           }
@@ -628,6 +750,19 @@ jobs:
           skew_run b-empty-selection '^TestNoTestHasThisName$' 2>&1 | tee -a "$E/logs/p2-skew.log"
           live_fault 3 fault-3-password-argument 2>&1 | tee -a "$E/logs/p2-skew.log"
           live_fault 6 fault-6-kept-credential-file 2>&1 | tee -a "$E/logs/p2-skew.log"
+          job_fault() {
+            local id=$1 name=$2 patch=$F/$1.patch run=$out/$2
+            mkdir -p "$run"
+            if git apply "$patch"; then
+              git diff --numstat >"$run/patch.txt"
+              skew_run "$name" "^${SKEW_TEST}\$"
+              git apply -R "$patch" && git diff --quiet && echo 'reverted=yes' >>"$run/patch.txt"
+            else
+              echo "patch $id did not apply" >"$run/patch.txt"
+            fi
+          }
+          job_fault 2.6 fault-2.6-no-tmpfs-request 2>&1 | tee -a "$E/logs/p2-skew.log"
+          job_fault 2.7 fault-2.7-no-max-connections 2>&1 | tee -a "$E/logs/p2-skew.log"
           audit_stop 2>&1 | tee -a "$E/logs/p2-skew.log"
 
           part2() {
@@ -690,6 +825,20 @@ jobs:
           part3 2>&1 | tee -a "$E/logs/p2-skew.log"
           s3=${PIPESTATUS[0]}
           fault6 2>&1 | tee -a "$E/logs/p2-skew.log"
+          skew_fault() {
+            local id=$1 name=$2 patch=$F/$1.patch run=$out/$2 expect found status
+            expect=$(first_expect "$patch")
+            status=$(cat "$run/exit" 2>/dev/null)
+            found=$(grep -Em1 -- "$expect" "$run/driver.log" 2>/dev/null)
+            if grep -Fxq 'reverted=yes' "$run/patch.txt" 2>/dev/null && [ -n "$status" ] && [ "$status" != 0 ] && [ -n "$found" ] &&
+              ! grep -Fxq 'SKEW PASS' "$run/driver.log"; then
+              record CAUGHT "live-$id" "fault $id ($(sed -n 's/^Fault: //p' "$patch")): caught by the actual skew run of part 2 against real Docker, with the named test selected; the driver exited $status before any test ran: $found; leftovers: $(paste -sd ' ' "$run/leftovers.txt")"
+            else
+              record MISSED "live-$id" "exit '$status', Expect '$expect' found '$found', patch: $(paste -sd ' ' "$run/patch.txt" 2>/dev/null); see p2-skew/$name"
+            fi
+          }
+          skew_fault 2.6 fault-2.6-no-tmpfs-request 2>&1 | tee -a "$E/logs/p2-skew.log"
+          skew_fault 2.7 fault-2.7-no-max-connections 2>&1 | tee -a "$E/logs/p2-skew.log"
           [ "$s2" = 0 ] && [ "$s3" = 0 ]
 
       - name: Start isolated test Docker
@@ -739,6 +888,9 @@ jobs:
 
           with (census / "v-proof-container-limits.tsv").open() as stream:
               rows = [row for row in csv.DictReader(stream, delimiter="\t", quoting=csv.QUOTE_NONE) if row["runner"] == "bazel"]
+          map_rows = len(rows)
+          with (Path(os.environ["F"]) / "controls.tsv").open() as stream:
+              rows += [dict(row, job="yes") for row in csv.DictReader(stream, delimiter="\t", quoting=csv.QUOTE_NONE)]
           testlogs = Path((bep_dir / "testlogs-path").read_text().strip())
 
 
@@ -895,7 +1047,7 @@ jobs:
                   continue
               label, test, fault = row["target"], row["test"], row["fault_id"]
               patch = root / row["patch"]
-              expect = next(line[len("Expect: "):] for line in patch.read_text().splitlines() if line.startswith("Expect: "))
+              expect = [line[len("Expect: "):] for line in patch.read_text().splitlines() if line.startswith("Expect: ")][-1]
               applied = git("apply", str(patch))
               changed = tracked_changes()
               code, found, _ = bazel_test([label], f"fault-{fault}")
@@ -911,14 +1063,15 @@ jobs:
               read_log(label, f"clean-{fault}.log")
               caught = (applied.returncode == 0 and changed != "" and code == 3 and found.get(label) == "FAILED" and match is not None
                         and named and reverted.returncode == 0 and clean and code2 == 0 and found2.get(label) == "PASSED")
-              detail = (f"{label} with {row['patch'].rsplit('/', 1)[-1]} applied: bazel exit {code}, {found.get(label)}, "
+              origin = "the job's own fault, caught by part 8's stand-in: " if row.get("job") else ""
+              detail = (f"{origin}{label} with {row['patch'].rsplit('/', 1)[-1]} applied: bazel exit {code}, {found.get(label)}, "
                         f"Expect '{expect}' matched '{match.group(0).strip() if match else None}', named case failed {named}; "
                         f"reverted {reverted.returncode == 0 and clean}, clean again: bazel exit {code2}, {found2.get(label)}")
               record("CAUGHT" if caught else "MISSED", f"bazel-{fault}", detail)
 
           if tracked_changes():
               problems.append("the checkout has tracked changes after the controls")
-          text = (f"{len(labels)} targets of the map's {len(rows)} Bazel rows passed at {head} with --config=ci --nocache_test_results "
+          text = (f"{len(labels)} targets of the map's {map_rows} Bazel rows passed at {head} with --config=ci --nocache_test_results "
                   f"and no remote or disk cache (test-target.py run and collect); " + "; ".join(notes))
           if problems:
               record("FAIL", "8-bazel-rows", "; ".join(problems))
@@ -967,7 +1120,12 @@ jobs:
             need "six image reads, each inspected live with NanoCpus 1000000000 and Memory 536870912" test "$(limited 1000000000 536870912 <<<"$reads")" = 6
             need "the cleanup container of the passing run and of the failing run, each inspected live with NanoCpus 1000000000 and Memory 536870912" test "$(limited 1000000000 536870912 <<<"$cleanups")" = 2
             need "the cleanup receipts are of the chown container" test "$(awk -F'\t' '$2 ~ /^\/first-message-pod-pg-[0-9]+-cleanup$/ && $7 == "chown"' <<<"$cleanups" | wc -l)" = 2
-            finish_part 6-start-receipts "docker inspect (GET /containers/<name>/json) of each container at its start: $(paste -sd ';' <<<"$table")"
+            need "as each of the six reads returned, Docker listed no container under its name" test "$(after_runs "$E/p5-preflight/treatment/docker"):$(left_after_runs "$E/p5-preflight/treatment/docker")" = 6:0
+            need "after the sixth read, the one listing of every container shows no read container" \
+              test "$(awk -F'\t' '$2 ~ /^host-records-read-/' "$E/p5-preflight/treatment/containers-after-sixth-read.txt" 2>/dev/null | wc -l):$(test -f "$E/p5-preflight/treatment/containers-after-sixth-read.txt" && echo listed)" = 0:listed
+            need "as each cleanup container returned, Docker listed no container under its name" \
+              test "$(after_runs "$E/p4-first-message/success/docker"):$(left_after_runs "$E/p4-first-message/success/docker"):$(after_runs "$E/p4-first-message/failure/docker"):$(left_after_runs "$E/p4-first-message/failure/docker")" = 1:0:1:0
+            finish_part 6-start-receipts "docker inspect (GET /containers/<name>/json) of each container at its start: $(paste -sd ';' <<<"$table"); as each returned, Docker listed no container under its name, and the one listing after the sixth read held no read container"
           }
           main 2>&1 | tee -a "$E/logs/p6-receipts.log"
           exit "${PIPESTATUS[0]}"
@@ -986,7 +1144,18 @@ jobs:
               printf 's/%s/[redacted]/g\n' "$pw" >"$P/redact-$name.sed"
               printf 's/%s/[redacted-hex]/g\n' "$(printf '%s' "$pw" | hexof)" "$(printf '%s' "$pw" | hexof | tr a-f A-F)" >>"$P/redact-$name.sed"
             done
-            need "the four runs generated four different passwords" test "$(cat "$P"/password-* | sort -u | wc -l)" = 4
+            local extra=() captured
+            for name in fault-2.6-no-tmpfs-request fault-2.7-no-max-connections; do
+              pw=$(cat "$P/password-$name" 2>/dev/null)
+              if [[ $pw =~ ^[0-9a-f]{32}$ ]]; then
+                { printf '%s\n' "$pw"; printf '%s' "$pw" | hexof; printf '\n'; printf '%s' "$pw" | hexof | tr a-f A-F; printf '\n'; } >"$P/patterns-$name"
+                extra+=("$name")
+              else
+                printf '%s: the run ended before the watcher read its password, so its scan is skipped\n' "$name" | tee -a "$audit/scan.txt"
+              fi
+            done
+            captured=$(find "$P" -maxdepth 1 -name 'password-*' | wc -l)
+            need "each run generated a different password" test "$(cat "$P"/password-* | sort -u | wc -l)" = "$captured"
             cat "$P"/patterns-* >"$P/patterns-all"
             marker=$(cat "$audit/marker.txt")
             need "the exec audit recorded a plain marker argument" grep -Eq '^plain marker recorded: [1-9]' "$audit/marker-check.txt"
@@ -995,7 +1164,7 @@ jobs:
             lost_before=$(awk '$1 == "lost" {print $2}' "$audit/status-before.txt")
             lost_after=$(awk '$1 == "lost" {print $2}' "$audit/status-after.txt")
             need "the kernel lost no audit record during the skew runs" test -n "$lost_before" -a "$lost_before" = "$lost_after"
-            for name in a-named-test b-empty-selection fault-6-kept-credential-file; do
+            for name in a-named-test b-empty-selection fault-6-kept-credential-file "${extra[@]}"; do
               hits=$(audit_text | grep -cF -f "$P/patterns-$name")
               printf '%s: %s audit lines hold its password\n' "$name" "$hits" | tee -a "$audit/scan.txt"
               need "no recorded command line of the $name run holds its password" test "$hits" = 0
@@ -1017,7 +1186,7 @@ jobs:
             found=$(grep -rlF -f "$P/patterns-all" "$E")
             printf 'evidence files that hold a generated password: %s\n' "${found:-none}" | tee -a "$audit/scan.txt"
             need "no recorded output under the evidence holds any generated password" test -z "$found"
-            finish_part 7-no-password "captured the 4 passwords the skew runs generated (each in a mode 0600 env file); $(sed -n 1p "$audit/window.txt"), lost records $lost_before -> $lost_after; the audit holds none of ${treated[*]}'s passwords, in plain or hex form; $(find "$E" -type f | wc -l) evidence files, the step logs among them, hold none of the 4"
+            finish_part 7-no-password "captured $captured passwords that the skew runs generated (each in a mode 0600 env file); $(sed -n 1p "$audit/window.txt"), lost records $lost_before -> $lost_after; the audit holds none of ${treated[*]}'s passwords, in plain or hex form; $(find "$E" -type f | wc -l) evidence files, the step logs among them, hold none of the $captured"
           }
           main 2>&1 | tee -a "$E/logs/p7-password.log"
           exit "${PIPESTATUS[0]}"
@@ -1027,7 +1196,8 @@ jobs:
         run: |
           set +e
           parts=(1-image 2-skew-named-test 3-skew-empty-selection 4-first-message 5-image-preflight 6-start-receipts 7-no-password 8-bazel-rows)
-          faults=(live-c-deliberate-failure live-d-omitted-read live-d-wrong-image live-3-password-argument live-6-kept-credential-file)
+          faults=(live-c-deliberate-failure live-d-omitted-read live-d-wrong-image live-3-password-argument live-6-kept-credential-file
+            live-1.3 live-1.4 live-1.5 live-1.6 live-2.6 live-2.7 bazel-1.3 bazel-1.4 bazel-1.5 bazel-1.6 bazel-2.6 bazel-2.7)
           mapfile -t -O "${#faults[@]}" faults < <(awk -F'\t' 'NR > 1 && $2 == "bazel" && ($6 == "control" || $6 == "control_case") {print "bazel-" $7}' "$CENSUS/v-proof-container-limits.tsv" | sort -u)
           summary=${E:-$RUNNER_TEMP/evidence}/summary.txt
           touch "$summary"
