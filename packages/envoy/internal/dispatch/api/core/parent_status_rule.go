@@ -135,7 +135,7 @@ type IssueWriteRow struct {
 	Parent                      *string `json:"-" dispatch:"private"`
 	LastSeq                     int     `json:"-" dispatch:"private"`
 	Private, ProvenSessions     bool    `json:"-" dispatch:"private"`
-	Closed                      bool    `json:"-" dispatch:"private"`
+	Closed, Deleted             bool    `json:"-" dispatch:"private"`
 }
 
 func (call *IssueWriteCall) UnlinkFrom(parent string) {
@@ -203,10 +203,12 @@ func (conflict *ParentStatusConflict) Body(name string) ParentStatusConflictBody
 	}
 }
 
+// AncestorsToReopen gives the done ancestors of a chain that the rule reopens. It ends at an issue of a deleted project, which takes no write.
 func (rule ParentStatusRule) AncestorsToReopen(chain []string, rows map[string]IssueWriteRow) iter.Seq[IssueWriteRow] {
 	return func(yield func(IssueWriteRow) bool) {
 		for _, key := range chain {
-			if row, found := rows[key]; found && row.Status == "done" && rule.Holds(row.Project) && !yield(row) {
+			row, found := rows[key]
+			if row.Deleted || found && row.Status == "done" && rule.Holds(row.Project) && !yield(row) {
 				return
 			}
 		}

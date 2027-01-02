@@ -53,7 +53,7 @@ func readParentStatusRepairs(ctx context.Context, q core.Queryer, rule core.Pare
 		select distinct on (i.key) i.key, up.open_key, up.distance
 		from up join issues i on i.key = up.key
 		join issues o on o.key = up.open_key
-		where i.status = 'done' and i.project_key = any($2)
+		where i.status = 'done' and i.project_key = any($2) and `+access.NotDeletedSQL("i.project_key")+`
 		order by i.key, up.distance, o.project_key, o.number
 	`, refs.IssueDepthCap, rule.Projects)
 	if err != nil {
