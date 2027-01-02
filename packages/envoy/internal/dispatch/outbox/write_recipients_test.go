@@ -91,7 +91,7 @@ func TestWriteRecipientSelectionListsADispatchFormDestinationAsRouted(t *testing
 // exactly where the pass may have deleted a row of the event.
 func TestARepeatedWriteKnowsWhomItToldWhileThePassKeepsEveryRow(t *testing.T) {
 	t.Parallel()
-	agent, person := model.Actor{Kind: "session", ID: "writer"}, model.Actor{Kind: "user", ID: "alice"}
+	agent, person, follower := model.Actor{Kind: "session", ID: "writer"}, model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "session", ID: "recipient"}
 	for _, row := range []struct {
 		name           string
 		actor          model.Actor
@@ -110,11 +110,12 @@ func TestARepeatedWriteKnowsWhomItToldWhileThePassKeepsEveryRow(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			database := storetest.Open(t)
-			seedIssue(t, database, "T-1", new("session:recipient"))
+			seedIssue(t, database, "T-1", nil)
+			ask := seedAsk(t, database, "T-1", follower, "Ship it?")
 			written := model.Event{IssueKey: new("T-1"), Type: "ask.answered", Actor: row.actor,
-				Payload: answeredPayload(model.Ask{ID: seedAsk(t, database, "T-1", person, "Ship it?")}, "role:reviewer")}
+				Payload: answeredPayload(model.Ask{ID: ask}, "role:reviewer")}
 			if row.comment {
-				written.Type, written.Payload = "comment.created", model.CommentEventPayload{Comment: model.Comment{ID: uuid.NewString()}}
+				written.Type, written.Payload = "comment.created", model.CommentEventPayload{Comment: model.Comment{ID: uuid.NewString(), AskID: &ask}}
 			}
 			event := appendEvent(t, database, events.NewBroker(), written)
 			answer := func() ([]recipientKey, error) {
@@ -130,8 +131,8 @@ func TestARepeatedWriteKnowsWhomItToldWhileThePassKeepsEveryRow(t *testing.T) {
 				return named, err
 			}
 			first, err := answer()
-			if err != nil || !slices.Contains(first, recipientKey{model.RecipientKindSession, "recipient"}) {
-				t.Fatalf("the first answer names %v (%v), want the route's session among them", first, err)
+			if err != nil || !slices.Contains(first, recipientKey{model.RecipientKindSession, follower.ID}) {
+				t.Fatalf("the first answer names %v (%v), want the follower of the ask among them", first, err)
 			}
 
 			created := time.Now().Add(-row.age)
