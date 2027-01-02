@@ -23,12 +23,13 @@ func runtimeStopBody(stopped bool, reason string) string {
 }
 
 type runtimeStopAct struct {
-	mu      sync.Mutex
-	posted  bool
-	at      time.Time
-	request backgroundRequest
-	err     error
-	done    chan struct{}
+	mu       sync.Mutex
+	posted   bool
+	at       time.Time
+	answered chan httpAnswer
+	failed   chan error
+	err      error
+	done     chan struct{}
 }
 
 func (a *runtimeStopAct) beforeAnswer(h *mergeBotRuntime, r *http.Request, body []byte, status int) {
@@ -67,8 +68,28 @@ func (a *runtimeStopAct) beforeAnswer(h *mergeBotRuntime, r *http.Request, body 
 		a.err = err
 		return
 	}
-	a.request = h.process.requestInBackground(http.MethodPatch, "/api/v2/settings", runtimeStopBody(true, "a bad change landed"), asKeyed("alice", uuid.NewString()))
+	go func() {
+		answer, err := h.process.trySend(http.MethodPatch, "/api/v2/settings", runtimeStopBody(true, "a bad change landed"), asKeyed("alice", uuid.NewString()))
+		if err != nil {
+			a.failed <- err
+			return
+		}
+		a.answered <- answer
+	}()
 	_, a.err = conn.Conn().WaitForNotification(ctx)
+}
+
+func (a *runtimeStopAct) answer(t *testing.T, h *mergeBotRuntime) httpAnswer {
+	t.Helper()
+	select {
+	case answer := <-a.answered:
+		return answer
+	case err := <-a.failed:
+		t.Fatalf("the stop through PATCH /api/v2/settings: %v", err)
+	case <-testwait.Context(t).Done():
+		t.Fatalf("gave up waiting for the answer of the stop through PATCH /api/v2/settings:\n%s", h.process.Output.String())
+	}
+	return httpAnswer{}
 }
 
 func (h *mergeBotRuntime) checkPostedAfter(head, conclusion string, after time.Time) (runtimeHTTP, bool) {
@@ -100,7 +121,7 @@ func (h *mergeBotRuntime) mergeCalls(number int) []runtimeHTTP {
 // lands #2 and #3. The test logs the time from the act to the refusal, and from the resume to the
 // merge of #2.
 func runtimeLandStop(t *testing.T) {
-	act := &runtimeStopAct{done: make(chan struct{})}
+	act := &runtimeStopAct{done: make(chan struct{}), answered: make(chan httpAnswer, 1), failed: make(chan error, 1)}
 	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "stop", BuildService: true, BeforeAnswer: act.beforeAnswer})
 	h.releaseWholeGroup()
 	staging := h.acceptBuildPassForLanding()
@@ -122,7 +143,7 @@ func runtimeLandStop(t *testing.T) {
 		return readWith(fmt.Sprintf("%+v", h.mergeCalls(2)), h.process.Output), found
 	})
 	t.Logf("the serving process refused the merge of #2 %s after the operator's act", refusal.At.Sub(act.at))
-	answer := act.request.await(t, "the stop through PATCH /api/v2/settings", h.process)
+	answer := act.answer(t, h)
 	h.assert("stop-answers-200", "c-stop", nil, answer.status == http.StatusOK, map[string]any{"status": answer.status, "body": string(answer.body)})
 	h.assert("no-merge-of-2-after-the-stop", "c-stop", nil, len(h.mergeCalls(2)) == 0 && strings.Contains(refusal.Body, "an operator stopped"),
 		map[string]any{"merges": h.mergeCalls(2), "refusal": refusal.Body})
