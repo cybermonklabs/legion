@@ -1118,14 +1118,13 @@ func TestTheGateProbesWithTheProviderKeysAPaneGets(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.ProviderKeys = []config.ProviderKey{{Env: "GEMINI_API_KEY", Secret: "GEMINI_API_KEY_TESTS"}}
 	stub := t.TempDir()
-	secrets := `#!/bin/sh
-case "$2:$3" in
-  GEMINI_API_KEY_TESTS:--no-request) echo '{"key":"GEMINI_API_KEY_TESTS","tier":"agent"}' ;;
-  GEMINI_API_KEY_TESTS:--value) printf 'the-provider-key\n' ;;
+	agentSecrets := `#!/bin/sh
+case "$*" in
+  "--reason=legion-daemon-provider-key GEMINI_API_KEY_TESTS -- printenv GEMINI_API_KEY_TESTS") printf 'the-provider-key\n' ;;
   *) exit 99 ;;
 esac
 `
-	if err := execfile.Write(filepath.Join(stub, "secrets"), []byte(secrets), 0o755); err != nil {
+	if err := execfile.Write(filepath.Join(stub, "agent-secrets"), []byte(agentSecrets), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	home := t.TempDir()

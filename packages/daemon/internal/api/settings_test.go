@@ -67,7 +67,7 @@ var settingsFixturePlanted = []string{
 }
 
 var settingsForbiddenKeys = []string{
-	"postgres_dsn", "private_key", "private_key_command", "private_key_secret", "token_command",
+	"postgres_dsn", "private_key", "private_key_command", "token_command",
 	"kubeconfig", "context", "session_dsn_secret", "session_database", "pod", "env", "volumes", "volume_mounts", "service_account", "controller_service_account",
 	"prompt",
 }
@@ -442,7 +442,7 @@ func TestSettingsShowTheLaunchPrefixWithoutItsArguments(t *testing.T) {
 	t.Parallel()
 	const token = "madeUpLaunchToken0123456789"
 	cfg := minimalSettingsConfig(t)
-	cfg.OmpLaunchPrefix = []string{"/usr/bin/env", "OMP_TOKEN=" + token, "secrets"}
+	cfg.OmpLaunchPrefix = []string{"/usr/bin/env", "OMP_TOKEN=" + token, "agent-secrets"}
 	encoded, err := json.Marshal(SettingsOf(cfg))
 	if err != nil {
 		t.Fatalf("marshal: %v", err)

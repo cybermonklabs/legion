@@ -20,7 +20,7 @@ the daemon, and with it every pane, which inherits the daemon's own environment,
 `make_omp_home` and the four scripts that link a home of their own (`clean-session-stop-tmux.sh`, `dispatch-session-settings.sh`, `envoy-session-delivery.sh` and `envoy-session-states.sh`) all link to what it prints.
 A second call on the same `DIR` replaces the link rather than writing one inside the cache through it (`ln -sfT`), and a real directory at `DIR/.omp/natives` fails the call.
 It first exports `MISE_DATA_DIR` and `XDG_CONFIG_HOME` as the operator's own, the paths each already resolves to, so what the daemon itself runs under `DIR` finds what it did under the operator's `HOME`:
-`mise` the same pinned Oh My Pi, `secrets` its secretsd config (the daemon resolves `provider_keys` with it), gh and jj their config.
+`mise` the same pinned Oh My Pi, gh and jj their config.
 A pane inherits both, with the rest of the daemon's environment: the runtime moves no XDG base directory, so a deployment that wants an agent's configuration, cache, data and state under its state directory names the four in `runtime.tmux.pane_env`, as the stage proofs do.
 
 jj reads a leading `~/` in a config value against `HOME`, which is `DIR` once the daemon runs.

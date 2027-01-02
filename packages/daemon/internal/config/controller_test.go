@@ -37,7 +37,7 @@ dispatch_url: https://d.test/
 dispatch_token_file: ~/dispatch-token
 instructions: ./instructions.md
 omp_invocation: mise x github:sjawhar/oh-my-pi@1 -- omp
-omp_launch_prefix: [secrets, ANTHROPIC_API_KEY, --]
+omp_launch_prefix: [agent-secrets, ANTHROPIC_API_KEY, --reason=legion-controller, --]
 state_dir: ./state
 `)
 	dir := filepath.Dir(path)
@@ -59,7 +59,7 @@ state_dir: ./state
 		DispatchTokenFile: filepath.Join(dir, "~", "dispatch-token"),
 		InstructionsPath:  filepath.Join(dir, "instructions.md"),
 		OmpInvocation:     "mise x github:sjawhar/oh-my-pi@1 -- omp",
-		OmpLaunchPrefix:   []string{"secrets", "ANTHROPIC_API_KEY", "--"},
+		OmpLaunchPrefix:   []string{"agent-secrets", "ANTHROPIC_API_KEY", "--reason=legion-controller", "--"},
 		StateDir:          filepath.Join(dir, "state"),
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -149,7 +149,7 @@ func TestLoadControllerRefuses(t *testing.T) {
 		{"the Dispatch MCP endpoint", requiredControllerKeys + "dispatch_url: https://d.test/mcp/\ndispatch_token_file: ./t\n",
 			"dispatch_url must be the dispatch service base URL, not the /mcp endpoint"},
 		{"a blank omp_invocation", requiredControllerKeys + "omp_invocation: \"\"\n", "omp_invocation must not be empty"},
-		{"an omp_launch_prefix that is not argv", requiredControllerKeys + "omp_launch_prefix: secrets\n", "omp_launch_prefix must be an array of non-empty strings"},
+		{"an omp_launch_prefix that is not argv", requiredControllerKeys + "omp_launch_prefix: agent-secrets\n", "omp_launch_prefix must be an array of non-empty strings"},
 		{"a blank path key", requiredControllerKeys + "envoy_token_file: \"\"\n", "envoy_token_file must not be empty"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

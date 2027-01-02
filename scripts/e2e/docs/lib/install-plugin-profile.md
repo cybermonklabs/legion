@@ -70,7 +70,7 @@ Then:
 
 Steps 2 and 3 run the binary `--omp-path` names, else the Oh My Pi `--omp` names, else the one the daemon pins (`.omp-pin`), under `HOME=<home>`, from `<dir>`, as the daemon runs it:
 the binary by its real path, or the build's own `bin/omp` by its absolute path (`mise where <pin>`) under `mise x <pin> --`, never an `omp` looked up on the caller's `PATH`.
-An operator's wrapper there (the devbox's `~/.dotfiles/shims/omp`) reads its own files from `HOME`, which is the run's, and its own setup could rewrite the profile.
+An operator's wrapper there (an `omp` shim earlier on the operator's `PATH`) reads its own files from `HOME`, which is the run's, and its own setup could rewrite the profile.
 
 Each step cites its source by what it runs, never by line number: the lines move with every edit above them.
 

@@ -2049,25 +2049,24 @@ func TestRealTmuxProviderKeysReachOMPAndNothingElse(t *testing.T) {
 	r := newRig(t)
 	ctx := testwait.Context(t)
 	bin := t.TempDir()
-	stub := "#!/bin/sh\ncase \"$2:$3\" in\n" +
-		"  LEGION_TEST_PROVIDER_SECRET:--no-request) echo '{\"key\":\"LEGION_TEST_PROVIDER_SECRET\",\"tier\":\"agent\"}' ;;\n" +
-		"  LEGION_TEST_PROVIDER_SECRET:--value) echo 'stub-provider-value' ;;\n" +
+	stub := "#!/bin/sh\ncase \"$*\" in\n" +
+		"  '--reason=legion-daemon-provider-key LEGION_TEST_PROVIDER_SECRET -- printenv LEGION_TEST_PROVIDER_SECRET') echo 'stub-provider-value' ;;\n" +
 		"  *) exit 9 ;;\nesac\n"
-	if err := testexec.WriteFile(filepath.Join(bin, "secrets"), []byte(stub), 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(bin, "agent-secrets"), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	ageIdentity := filepath.Join(t.TempDir(), "keys.txt")
 	daemonEnviron := append(slices.Clone(r.environ),
 		"PATH="+bin+":"+os.Getenv("PATH"),
 		"SOPS_AGE_KEY_FILE="+ageIdentity,
-		"SECRETSD_CONFIG=/home/legion/.config/secretsd/config.toml",
+		"OPERATOR_TOOL_CONFIG=/home/legion/.config/operator-tool/config.toml",
 	)
 	dir, err := config.MaterializeProviderKeys([]config.ProviderKey{{Env: "LEGION_TEST_PROVIDER_ENV", Secret: "LEGION_TEST_PROVIDER_SECRET"}}, r.stateDir, daemonEnviron,
 		paneuser.Modes{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatalf("MaterializeProviderKeys: %v", err)
 	}
-	r.environ = append(r.environ, "SOPS_AGE_KEY_FILE="+ageIdentity, "SECRETSD_CONFIG=/home/legion/.config/secretsd/config.toml")
+	r.environ = append(r.environ, "SOPS_AGE_KEY_FILE="+ageIdentity, "OPERATOR_TOOL_CONFIG=/home/legion/.config/operator-tool/config.toml")
 	rt := r.newRuntime(func(o *Options) { o.ProviderEnvDir = dir })
 	spec := r.spec("LEGION-8", "LEGION-8", claim.RoleArchitect)
 
@@ -2084,7 +2083,7 @@ func TestRealTmuxProviderKeysReachOMPAndNothingElse(t *testing.T) {
 		t.Errorf("OMP's LEGION_TEST_PROVIDER_ENV has %d bytes, want the resolved value", len(ompEnv["LEGION_TEST_PROVIDER_ENV"]))
 	}
 	if _, ok := ompEnv["LEGION_TEST_PROVIDER_SECRET"]; ok {
-		t.Errorf("OMP's environment carries the secretsd key's name; it must carry the variable OMP reads")
+		t.Errorf("OMP's environment carries the broker secret's name; it must carry the variable OMP reads")
 	}
 	if _, ok := shimEnv["LEGION_TEST_PROVIDER_ENV"]; ok {
 		t.Errorf("the shim's own environment carries the provider key; only OMP's may")
@@ -2101,8 +2100,8 @@ func TestRealTmuxProviderKeysReachOMPAndNothingElse(t *testing.T) {
 			}
 		}
 	}
-	if _, carried := ompEnv["SECRETSD_CONFIG"]; !carried {
-		t.Errorf("OMP's environment carries no SECRETSD_CONFIG, which it inherits from the daemon as any variable of the operator's own")
+	if _, carried := ompEnv["OPERATOR_TOOL_CONFIG"]; !carried {
+		t.Errorf("OMP's environment carries no OPERATOR_TOOL_CONFIG, which it inherits from the daemon as any variable of the operator's own")
 	}
 	providerNeedle := "--provider-env-dir " + shellprefix.Word(dir) + " --"
 	flagged := false

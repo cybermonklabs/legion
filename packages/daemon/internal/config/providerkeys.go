@@ -2,7 +2,6 @@ package config
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -37,19 +36,13 @@ func MaterializeProviderKeys(keys []ProviderKey, stateDir string, environ []stri
 				providerEntryNamed(key.Env, i+1))
 		}
 	}
-	env := make([]string, 0, len(environ))
-	for _, entry := range environ {
-		if !strings.HasPrefix(entry, "SECRETSD_SESSION_TOKEN_FILE=") {
-			env = append(env, entry)
-		}
-	}
 	values := make(map[string]string, len(keys)+len(airlock))
 	for i, key := range keys {
 		resolve := resolveProviderKey
 		if key.File != "" {
 			resolve = readProviderKeyFile
 		}
-		value, err := resolve(key, providerEntryNamed(key.Env, i+1), env, log)
+		value, err := resolve(key, providerEntryNamed(key.Env, i+1), environ, log)
 		if err != nil {
 			return "", err
 		}
@@ -83,11 +76,6 @@ func MaterializeProviderKeys(keys []ProviderKey, stateDir string, environ []stri
 		}
 	}
 	return dir, nil
-}
-
-type secretsStatus struct {
-	Key  string `json:"key"`
-	Tier string `json:"tier"`
 }
 
 func readProviderKeyFile(key ProviderKey, entry string, _ []string, _ *slog.Logger) (string, error) {
@@ -124,56 +112,40 @@ func nameWithheld(err error, name string) error {
 
 const keyNameShown = "[the key name]"
 
-func shownCommand(flag string) string { return "secrets get " + keyNameShown + " " + flag }
+const providerKeyReason = "legion-daemon-provider-key"
+
+func shownCommand() string {
+	return "agent-secrets --reason=" + providerKeyReason + " " + keyNameShown + " -- printenv " + keyNameShown
+}
 
 func resolveProviderKey(key ProviderKey, entry string, env []string, log *slog.Logger) (string, error) {
-	statusText, err := runSecretsGet(key, "--no-request", env)
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", entry, err)
-	}
-	unparsable := fmt.Errorf(`%s: %s printed an unparsable status (expected {"key","tier"})`, entry, shownCommand("--no-request"))
-	var status secretsStatus
-	if err := json.Unmarshal(bytes.TrimSpace(statusText), &status); err != nil || status.Key == "" || status.Tier == "" {
-		return "", unparsable
-	}
-	if status.Key != key.Secret {
-		return "", unparsable
-	}
-	switch status.Tier {
-	case "agent":
-	case "human":
-		log.Warn(fmt.Sprintf("requesting the secretsd key %s names (human tier; a YubiKey tap may be needed)", entry))
-	default:
-		return "", fmt.Errorf("%s: %s reported tier %q, which is neither agent nor human", entry, shownCommand("--no-request"), status.Tier)
-	}
-	value, err := runSecretsGet(key, "--value", env)
+	log.Info(fmt.Sprintf("reading the broker secret %s names with agent-secrets; a request that needs approval waits for it", entry))
+	value, err := runAgentSecrets(key, env)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", entry, err)
 	}
 	trimmed := strings.TrimSpace(string(value))
 	if trimmed == "" {
-		return "", fmt.Errorf("%s: %s printed no value", entry, shownCommand("--value"))
+		return "", fmt.Errorf("%s: %s printed no value", entry, shownCommand())
 	}
 	return trimmed, nil
 }
 
-func runSecretsGet(key ProviderKey, flag string, env []string) ([]byte, error) {
-	args := []string{"get", key.Secret, flag}
-	binary, ok := lookpath.On(pathValue(env), "secrets")
+func runAgentSecrets(key ProviderKey, env []string) ([]byte, error) {
+	binary, ok := lookpath.On(pathValue(env), "agent-secrets")
 	if !ok {
-		return nil, errors.New("the secrets command is not on PATH, so the secretsd key it names cannot be read")
+		return nil, errors.New("the agent-secrets command is not on PATH, so the broker secret it names cannot be read")
 	}
-	cmd := exec.Command(binary, args...)
+	cmd := exec.Command(binary, "--reason="+providerKeyReason, key.Secret, "--", "printenv", key.Secret)
 	cmd.Env = runtime.WithoutNATSSeeds(env)
-	cmd.Stdin = os.Stdin
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		end := procgroup.Ended(err)
 		if !end.Ran() {
-			return nil, fmt.Errorf("could not run %s: %w", shownCommand(flag), err)
+			return nil, fmt.Errorf("could not run %s: %w", shownCommand(), err)
 		}
-		return nil, fmt.Errorf("%s failed (%s)%s", shownCommand(flag), end, stderrShown(stderr.String(), key.Secret))
+		return nil, fmt.Errorf("%s failed (%s)%s", shownCommand(), end, stderrShown(stderr.String(), key.Secret))
 	}
 	return stdout.Bytes(), nil
 }

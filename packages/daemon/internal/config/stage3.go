@@ -3,8 +3,6 @@ package config
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -21,7 +19,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -97,7 +94,6 @@ type GitHubApp struct {
 	AppID                  string
 	PrivateKey             string
 	PrivateKeyCommand      string
-	PrivateKeySecret       string
 	TokenCommand           string
 	AppOperationsURL       string
 	AppOperationsTokenFile string
@@ -393,7 +389,7 @@ func readGitHubApps(value *yaml.Node, key string) (*GitHubApps, error) {
 			key, key, reviewID, key, implementID)
 	}
 	if review.PrivateKey != implement.PrivateKey || review.PrivateKeyCommand != implement.PrivateKeyCommand ||
-		review.PrivateKeySecret != implement.PrivateKeySecret || review.TokenCommand != implement.TokenCommand ||
+		review.TokenCommand != implement.TokenCommand ||
 		!maps.Equal(review.Installations, implement.Installations) {
 		return nil, fmt.Errorf("%s.one_app_for_both_roles is true, but %s.review names a credential or installations %s.implement does not: the setting runs one App in both roles by the implement App's credential, so leave %s.review out",
 			key, key, key, key)
@@ -419,15 +415,11 @@ func readGitHubApp(value *yaml.Node, key string) (GitHubApp, error) {
 		target *string
 	}{
 		{"app_id", &app.AppID}, {"private_key", &app.PrivateKey},
-		{"private_key_command", &app.PrivateKeyCommand}, {"private_key_secret", &app.PrivateKeySecret},
-		{"token_command", &app.TokenCommand},
+		{"private_key_command", &app.PrivateKeyCommand}, {"token_command", &app.TokenCommand},
 	} {
 		if *field.target, err = stringOf(fields[field.name], key+"."+field.name); err != nil {
 			return GitHubApp{}, err
 		}
-	}
-	if strings.ContainsAny(app.PrivateKeySecret, " \t\n\r") {
-		return GitHubApp{}, fmt.Errorf("%s.private_key_secret must be a single secretsd key name (no whitespace)", key)
 	}
 	if fields["installations"] != nil {
 		if app.Installations, err = readInstallations(fields["installations"], key+".installations"); err != nil {
@@ -438,7 +430,7 @@ func readGitHubApp(value *yaml.Node, key string) (GitHubApp, error) {
 		return GitHubApp{}, fmt.Errorf("%s is missing required fields: app_id", key)
 	}
 	sources := 0
-	for _, source := range []string{app.PrivateKey, app.PrivateKeyCommand, app.PrivateKeySecret, app.TokenCommand} {
+	for _, source := range []string{app.PrivateKey, app.PrivateKeyCommand, app.TokenCommand} {
 		if source != "" {
 			sources++
 		}
@@ -483,7 +475,7 @@ func readGitHubApp(value *yaml.Node, key string) (GitHubApp, error) {
 	return app, nil
 }
 
-const appSources = "private_key, private_key_command, private_key_secret, or token_command"
+const appSources = "private_key, private_key_command, or token_command"
 
 func readInstallations(value *yaml.Node, key string) (map[string]string, error) {
 	if value.Tag == "!!null" || value.Kind != yaml.MappingNode {
@@ -539,13 +531,6 @@ func resolveGitHubApp(app GitHubApp, field string) (GitHubApp, error) {
 		return app, nil
 	case app.PrivateKeyCommand != "":
 		key, err := runKeyCommand(context.Background(), app.PrivateKeyCommand, field+".private_key_command")
-		if err != nil {
-			return GitHubApp{}, err
-		}
-		app.PrivateKey = key
-		return app, nil
-	case app.PrivateKeySecret != "":
-		key, err := resolvePrivateKeySecret(app.PrivateKeySecret, field+".private_key_secret")
 		if err != nil {
 			return GitHubApp{}, err
 		}
@@ -664,104 +649,6 @@ func (l *keyCommandLines) line(text string) {
 		return
 	}
 	fmt.Fprintf(l.out, "%s: a line of its stderr (%d bytes) holds part of the command or a private key, so it is not printed\n", l.field, len(text))
-}
-
-func resolvePrivateKeySecret(name, field string) (string, error) {
-	statusText, err := runAppSecretsGet(name, "--no-request", field)
-	if err != nil {
-		return "", err
-	}
-	var status struct {
-		Key  string `json:"key"`
-		Tier string `json:"tier"`
-	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(statusText)), &status); err != nil || status.Key != name || status.Tier == "" {
-		return "", fmt.Errorf(`%s: %s printed an unparsable status (expected {"key","tier"})`, field, shownCommand("--no-request"))
-	}
-	if status.Tier != "human" {
-		return "", fmt.Errorf("%s: the App private key it names is readable by agent-tier callers; move it to a daemon-only store", field)
-	}
-	encoded, err := runAppSecretsGet(name, "--value", field)
-	if err != nil {
-		return "", err
-	}
-	key, err := DecodePrivateKey(encoded)
-	if err != nil {
-		return "", fmt.Errorf("%s: the secretsd key it names did not decode to a PEM private key (expected base64 of a -----BEGIN block)", field)
-	}
-	return key, nil
-}
-
-func DecodePrivateKey(encoded string) (string, error) {
-	decoded, err := decodeBase64LikeNode(encoded)
-	if err != nil {
-		return "", err
-	}
-	key := strings.TrimSpace(string(decoded))
-	if !strings.HasPrefix(key, "-----BEGIN") {
-		return "", errors.New("does not decode to a PEM block (-----BEGIN …)")
-	}
-	return key, nil
-}
-
-func decodeBase64LikeNode(encoded string) ([]byte, error) {
-	var raw strings.Builder
-	for _, character := range encoded {
-		switch {
-		case character >= 'A' && character <= 'Z', character >= 'a' && character <= 'z', character >= '0' && character <= '9', character == '+', character == '/':
-			raw.WriteRune(character)
-		case character == '-':
-			raw.WriteByte('+')
-		case character == '_':
-			raw.WriteByte('/')
-		case character == '=', character == ' ', character == '\t', character == '\n', character == '\r':
-		default:
-			return nil, fmt.Errorf("not base64")
-		}
-	}
-	value := raw.String()
-	if len(value)%4 == 1 {
-		value = value[:len(value)-1]
-	}
-	value += strings.Repeat("=", (4-len(value)%4)%4)
-	return base64.StdEncoding.DecodeString(value)
-}
-
-func runAppSecretsGet(name, flag, field string) (string, error) {
-	args := []string{"get", name, flag}
-	environment := daemonEnvironment()
-	binary, ok := lookpath.On(pathValue(environment), "secrets")
-	if !ok {
-		return "", fmt.Errorf("%s: the secrets command is not on PATH, so the secretsd key it names cannot be read", field)
-	}
-	command := exec.Command(binary, args...)
-	command.Env = environment
-	command.Stdin = os.Stdin
-	output, err := command.Output()
-	if err != nil {
-		end := procgroup.Ended(err)
-		if !end.Ran() {
-			return "", fmt.Errorf("%s: could not run %s: %w", field, shownCommand(flag), err)
-		}
-		var exit *exec.ExitError
-		stderr := ""
-		if errors.As(err, &exit) {
-			stderr = string(exit.Stderr)
-		}
-		return "", fmt.Errorf("%s: %s failed (%s)%s", field, shownCommand(flag), end, stderrShown(stderr, name))
-	}
-	return string(output), nil
-}
-
-func daemonEnvironment() []string {
-	environment := runtime.WithoutNATSSeeds(os.Environ())
-	filtered := make([]string, 0, len(environment))
-	for _, entry := range environment {
-		if !strings.HasPrefix(entry, "SECRETSD_SESSION_TOKEN_FILE=") {
-			filtered = append(filtered, entry)
-		}
-	}
-	return filtered
 }
 
 func commandError(field string, err error) error {

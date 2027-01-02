@@ -14,43 +14,43 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
-const stubSecrets = `#!/bin/sh
+const stubAgentSecrets = `#!/bin/sh
 echo "$*" >> "$STUB_DIR/calls"
-readlink "/proc/$$/fd/0" > "$STUB_DIR/stdin"
-if [ -n "${SECRETSD_SESSION_TOKEN_FILE+set}" ]; then echo set; else echo unset; fi > "$STUB_DIR/session"
-echo "${SECRETSD_SOCK-}" > "$STUB_DIR/sock"
-case "$2:$3" in
-  AGENT_KEY:--no-request) echo '{"key":"AGENT_KEY","tier":"agent"}' ;;
-  AGENT_KEY:--value) printf 'agent-value\n' ;;
-  HUMAN_KEY:--no-request) echo '{"key":"HUMAN_KEY","tier":"human"}' ;;
-  HUMAN_KEY:--value) printf 'human-value\n' ;;
-  MISSING_KEY:*) echo "AGENT NOTICE: secret 'MISSING_KEY' not found" >&2; exit 3 ;;
-  GARBLED_KEY:--no-request) echo 'not json' ;;
-  OTHER_KEY:--no-request) echo '{"key":"SOMETHING_ELSE","tier":"agent"}' ;;
-  ODD_TIER_KEY:--no-request) echo '{"key":"ODD_TIER_KEY","tier":"admin"}' ;;
-  EMPTY_KEY:--no-request) echo '{"key":"EMPTY_KEY","tier":"agent"}' ;;
-  EMPTY_KEY:--value) printf '\n' ;;
-  FAILING_VALUE_KEY:--no-request) echo '{"key":"FAILING_VALUE_KEY","tier":"human"}' ;;
-  FAILING_VALUE_KEY:--value) echo 'AGENT NOTICE: TIMEOUT' >&2; exit 4 ;;
-  KILLED_VALUE_KEY:--no-request) echo '{"key":"KILLED_VALUE_KEY","tier":"human"}' ;;
-  KILLED_VALUE_KEY:--value) echo 'AGENT NOTICE: waiting for a grant' >&2; kill -KILL $$ ;;
-  FOLDED_NAME_KEY_0123:--no-request) echo "secretsd: no key $(printf %s "$2" | tr A-Z a-z)" >&2; exit 5 ;;
-  *) echo "stub: unexpected $*" >&2; exit 99 ;;
+echo "${AGENT_SECRETS_URL-}" > "$STUB_DIR/url"
+if [ "$1" != "--reason=legion-daemon-provider-key" ] || [ "$3" != "--" ]; then
+  echo "stub: unexpected arguments" >&2
+  exit 98
+fi
+name=$2
+shift 3
+case "$name" in
+  AGENT_KEY) AGENT_KEY=agent-value; export AGENT_KEY ;;
+  SECOND_KEY) SECOND_KEY=second-value; export SECOND_KEY ;;
+  EMPTY_KEY) EMPTY_KEY=; export EMPTY_KEY ;;
+  MISSING_KEY) echo "agent-secrets: no secret named 'MISSING_KEY'" >&2; exit 1 ;;
+  PENDING_KEY) echo 'agent-secrets: request r-1 is still waiting for approval; nothing was run' >&2; exit 75 ;;
+  KILLED_KEY) echo 'agent-secrets: waiting for a grant' >&2; kill -KILL $$ ;;
+  FOLDED_NAME_KEY_0123) echo "agent-secrets: no secret $(printf %s "$name" | tr A-Z a-z)" >&2; exit 5 ;;
+  *) echo "stub: unexpected $name" >&2; exit 99 ;;
 esac
+exec "$@"
 `
 
-func secretsStub(t *testing.T) (environ []string, stubDir string) {
+const brokerURL = "https://broker.example"
+
+const shownRead = "agent-secrets --reason=legion-daemon-provider-key [the key name] -- printenv [the key name]"
+
+func agentSecretsStub(t *testing.T) (environ []string, stubDir string) {
 	t.Helper()
 	stubDir = t.TempDir()
-	if err := testexec.WriteFile(filepath.Join(stubDir, "secrets"), []byte(stubSecrets), 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(stubDir, "agent-secrets"), []byte(stubAgentSecrets), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return []string{
 		"PATH=" + stubDir + ":/usr/bin:/bin",
 		"STUB_DIR=" + stubDir,
 		"HOME=" + t.TempDir(),
-		"SECRETSD_SESSION_TOKEN_FILE=/run/user/1000/secretsd/session.token",
-		"SECRETSD_SOCK=/run/user/1000/secretsd.sock",
+		"AGENT_SECRETS_URL=" + brokerURL,
 	}, stubDir
 }
 
@@ -64,21 +64,14 @@ func readStub(t *testing.T, stubDir, name string) string {
 }
 
 func TestMaterializeProviderKeysWritesEachValueAsADaemonHeldFile(t *testing.T) {
-	environ, stubDir := secretsStub(t)
+	environ, stubDir := agentSecretsStub(t)
 	stateDir := filepath.Join(t.TempDir(), "state")
-	stdin, err := os.CreateTemp(t.TempDir(), "stdin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	previous := os.Stdin
-	os.Stdin = stdin
-	t.Cleanup(func() { os.Stdin = previous })
 	logged := &strings.Builder{}
 	log := slog.New(slog.NewTextHandler(logged, nil))
 
 	dir, err := MaterializeProviderKeys([]ProviderKey{
 		{Env: "AGENT_ENV", Secret: "AGENT_KEY"},
-		{Env: "HUMAN_ENV", Secret: "HUMAN_KEY"},
+		{Env: "SECOND_ENV", Secret: "SECOND_KEY"},
 	}, stateDir, environ, paneuser.Modes{}, log)
 	if err != nil {
 		t.Fatalf("MaterializeProviderKeys: %v", err)
@@ -92,7 +85,7 @@ func TestMaterializeProviderKeysWritesEachValueAsADaemonHeldFile(t *testing.T) {
 	} else if info.Mode().Perm() != 0o700 {
 		t.Errorf("provider-env directory mode %v, want 0700", info.Mode().Perm())
 	}
-	for name, want := range map[string]string{"AGENT_ENV": "agent-value", "HUMAN_ENV": "human-value"} {
+	for name, want := range map[string]string{"AGENT_ENV": "agent-value", "SECOND_ENV": "second-value"} {
 		path := filepath.Join(dir, name)
 		if info, err := os.Stat(path); err != nil {
 			t.Errorf("%s: %v", path, err)
@@ -105,29 +98,17 @@ func TestMaterializeProviderKeysWritesEachValueAsADaemonHeldFile(t *testing.T) {
 		}
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
-		t.Errorf("provider-env holds %d entries, want exactly the two variables (no temporary files, nothing named for a secretsd key)", len(entries))
+		t.Errorf("provider-env holds %d entries, want exactly the two variables (no temporary files, nothing named for a broker secret)", len(entries))
 	}
 
-	if calls := readStub(t, stubDir, "calls"); calls != "get AGENT_KEY --no-request\nget AGENT_KEY --value\nget HUMAN_KEY --no-request\nget HUMAN_KEY --value" {
-		t.Errorf("secrets was run as:\n%s", calls)
+	if calls := readStub(t, stubDir, "calls"); calls != "--reason=legion-daemon-provider-key AGENT_KEY -- printenv AGENT_KEY\n--reason=legion-daemon-provider-key SECOND_KEY -- printenv SECOND_KEY" {
+		t.Errorf("agent-secrets was run as:\n%s", calls)
 	}
-	if got := readStub(t, stubDir, "session"); got != "unset" {
-		t.Errorf("secrets ran with SECRETSD_SESSION_TOKEN_FILE %s; the daemon's request must not land on a session it was started from", got)
+	if got := readStub(t, stubDir, "url"); got != brokerURL {
+		t.Errorf("agent-secrets ran with AGENT_SECRETS_URL %q, want the daemon's own %q", got, brokerURL)
 	}
-	if got := readStub(t, stubDir, "sock"); got != "/run/user/1000/secretsd.sock" {
-		t.Errorf("secrets ran with SECRETSD_SOCK %q, want the daemon's own", got)
-	}
-	if got := readStub(t, stubDir, "stdin"); got != stdin.Name() {
-		t.Errorf("secrets ran with stdin %q, want the daemon's own %q", got, stdin.Name())
-	}
-	if !strings.Contains(logged.String(), "requesting the secretsd key provider_keys.HUMAN_ENV names (human tier; a YubiKey tap may be needed)") {
-		t.Errorf("no human-tier announcement for HUMAN_ENV in:\n%s", logged)
-	}
-	if strings.Contains(logged.String(), "provider_keys.AGENT_ENV") {
-		t.Errorf("an agent-tier key was announced as needing a tap:\n%s", logged)
-	}
-	if strings.Contains(logged.String(), "HUMAN_KEY") {
-		t.Errorf("a secretsd key's name reached the log:\n%s", logged)
+	if strings.Contains(logged.String(), "SECOND_KEY") {
+		t.Errorf("a broker secret's name reached the log:\n%s", logged)
 	}
 	if strings.Contains(logged.String(), "-value") {
 		t.Errorf("a value reached the log:\n%s", logged)
@@ -135,19 +116,19 @@ func TestMaterializeProviderKeysWritesEachValueAsADaemonHeldFile(t *testing.T) {
 }
 
 func TestMaterializeProviderKeysKeepsExactlyTheConfiguredKeys(t *testing.T) {
-	environ, _ := secretsStub(t)
+	environ, _ := agentSecretsStub(t)
 	stateDir := filepath.Join(t.TempDir(), "state")
 	log := slog.New(slog.NewTextHandler(&strings.Builder{}, nil))
 
 	agent := ProviderKey{Env: "AGENT_ENV", Secret: "AGENT_KEY"}
-	dir, err := MaterializeProviderKeys([]ProviderKey{agent, {Env: "HUMAN_ENV", Secret: "HUMAN_KEY"}}, stateDir, environ, paneuser.Modes{}, log)
+	dir, err := MaterializeProviderKeys([]ProviderKey{agent, {Env: "SECOND_ENV", Secret: "SECOND_KEY"}}, stateDir, environ, paneuser.Modes{}, log)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := MaterializeProviderKeys([]ProviderKey{agent}, stateDir, environ, paneuser.Modes{}, log); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "HUMAN_ENV")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, "SECOND_ENV")); !os.IsNotExist(err) {
 		t.Errorf("a key dropped from provider_keys is still on disk (stat: %v)", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "AGENT_ENV")); err != nil {
@@ -170,19 +151,16 @@ func TestMaterializeProviderKeysRefuses(t *testing.T) {
 		path           bool
 		want           string
 	}{
-		{"the status fails", "ENV_MISSING_KEY", "MISSING_KEY", true, "provider_keys.ENV_MISSING_KEY: secrets get [the key name] --no-request failed (exit 3): AGENT NOTICE: secret '[the key name]' not found"},
-		{"the status is not a status", "ENV_GARBLED_KEY", "GARBLED_KEY", true, `provider_keys.ENV_GARBLED_KEY: secrets get [the key name] --no-request printed an unparsable status (expected {"key","tier"})`},
-		{"the status is another key's", "ENV_OTHER_KEY", "OTHER_KEY", true, `provider_keys.ENV_OTHER_KEY: secrets get [the key name] --no-request printed an unparsable status (expected {"key","tier"})`},
-		{"the tier is neither", "ENV_ODD_TIER_KEY", "ODD_TIER_KEY", true, `provider_keys.ENV_ODD_TIER_KEY: secrets get [the key name] --no-request reported tier "admin", which is neither agent nor human`},
-		{"the value is empty", "ENV_EMPTY_KEY", "EMPTY_KEY", true, "provider_keys.ENV_EMPTY_KEY: secrets get [the key name] --value printed no value"},
-		{"the value fails", "ENV_FAILING_VALUE_KEY", "FAILING_VALUE_KEY", true, "provider_keys.ENV_FAILING_VALUE_KEY: secrets get [the key name] --value failed (exit 4): AGENT NOTICE: TIMEOUT"},
-		{"the value's run is killed", "ENV_KILLED_VALUE_KEY", "KILLED_VALUE_KEY", true, "provider_keys.ENV_KILLED_VALUE_KEY: secrets get [the key name] --value failed (signal: killed): AGENT NOTICE: waiting for a grant"},
-		{"no secrets command", "ENV_AGENT_KEY", "AGENT_KEY", false, "provider_keys.AGENT_ENV: the secrets command is not on PATH, so the secretsd key it names cannot be read"},
-		{"a provider's key pasted where its name goes", "GEMINI_API_KEY", pasted, true, "provider_keys.GEMINI_API_KEY: secrets get [the key name] --no-request failed (exit 99): stub: unexpected get [the key name] --no-request"},
-		{"a stderr quoting the key name case-folded", "ENV_FOLDED_NAME_KEY", "FOLDED_NAME_KEY_0123", true, "provider_keys.ENV_FOLDED_NAME_KEY: secrets get [the key name] --no-request failed (exit 5): its stderr (37 bytes) holds part of the key name, so it is not printed"},
+		{"the broker refuses", "ENV_MISSING_KEY", "MISSING_KEY", true, "provider_keys.ENV_MISSING_KEY: " + shownRead + " failed (exit 1): agent-secrets: no secret named '[the key name]'"},
+		{"the request still waits for approval", "ENV_PENDING_KEY", "PENDING_KEY", true, "provider_keys.ENV_PENDING_KEY: " + shownRead + " failed (exit 75): agent-secrets: request r-1 is still waiting for approval; nothing was run"},
+		{"the value is empty", "ENV_EMPTY_KEY", "EMPTY_KEY", true, "provider_keys.ENV_EMPTY_KEY: " + shownRead + " printed no value"},
+		{"the read is killed", "ENV_KILLED_KEY", "KILLED_KEY", true, "provider_keys.ENV_KILLED_KEY: " + shownRead + " failed (signal: killed): agent-secrets: waiting for a grant"},
+		{"no agent-secrets command", "ENV_AGENT_KEY", "AGENT_KEY", false, "provider_keys.AGENT_ENV: the agent-secrets command is not on PATH, so the broker secret it names cannot be read"},
+		{"a provider's key pasted where its name goes", "GEMINI_API_KEY", pasted, true, "provider_keys.GEMINI_API_KEY: " + shownRead + " failed (exit 99): stub: unexpected [the key name]"},
+		{"a stderr quoting the key name case-folded", "ENV_FOLDED_NAME_KEY", "FOLDED_NAME_KEY_0123", true, "provider_keys.ENV_FOLDED_NAME_KEY: " + shownRead + " failed (exit 5): its stderr (45 bytes) holds part of the key name, so it is not printed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			environ, _ := secretsStub(t)
+			environ, _ := agentSecretsStub(t)
 			if !tc.path {
 				environ[0] = "PATH=" + t.TempDir()
 			}
@@ -238,14 +216,14 @@ func TestProviderKeysMayNotNameAGhVariableEveryPaneSets(t *testing.T) {
 
 func TestATmuxProviderKeyIsRefusedForAVariablePaneEnvMayNotSet(t *testing.T) {
 	for _, tc := range []struct{ name, how, value string }{
-		{runtime.RoleIdentitiesVariable, "a secretsd key", runtime.RoleIdentitiesVariable + "_TESTS"},
+		{runtime.RoleIdentitiesVariable, "a broker secret", runtime.RoleIdentitiesVariable + "_TESTS"},
 		{runtime.RoleIdentitiesVariable, "a file", "file:/etc/legion/providers/" + runtime.RoleIdentitiesVariable},
-		{runtime.RoleProfileVariable, "a secretsd key", runtime.RoleProfileVariable + "_TESTS"},
+		{runtime.RoleProfileVariable, "a broker secret", runtime.RoleProfileVariable + "_TESTS"},
 		{runtime.RoleProfileVariable, "a file", "file:/etc/legion/providers/" + runtime.RoleProfileVariable},
-		{runtime.RoleTypeVariable, "a secretsd key", runtime.RoleTypeVariable + "_TESTS"},
+		{runtime.RoleTypeVariable, "a broker secret", runtime.RoleTypeVariable + "_TESTS"},
 		{runtime.RoleTypeVariable, "a file", "file:/etc/legion/providers/" + runtime.RoleTypeVariable},
-		{runtime.SessionExclusiveVariable, "a secretsd key", runtime.SessionExclusiveVariable + "_TESTS"},
-		{"ENVOY_TOKEN_FILE", "a secretsd key", "ENVOY_TOKEN_FILE_TESTS"},
+		{runtime.SessionExclusiveVariable, "a broker secret", runtime.SessionExclusiveVariable + "_TESTS"},
+		{"ENVOY_TOKEN_FILE", "a broker secret", "ENVOY_TOKEN_FILE_TESTS"},
 	} {
 		t.Run(tc.name+" as "+tc.how, func(t *testing.T) {
 			why := runtime.PaneVariableRefusal(tc.name, "")
@@ -277,7 +255,7 @@ func TestAProviderKeyMayNameAFileUnderTmux(t *testing.T) {
 }
 
 func TestMaterializeProviderKeysReadsAFileKey(t *testing.T) {
-	environ, stubDir := secretsStub(t)
+	environ, stubDir := agentSecretsStub(t)
 	keyFile := filepath.Join(t.TempDir(), "anthropic")
 	if err := os.WriteFile(keyFile, []byte("  file-value\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -302,8 +280,8 @@ func TestMaterializeProviderKeysReadsAFileKey(t *testing.T) {
 			t.Errorf("%s holds the wrong bytes", name)
 		}
 	}
-	if calls := readStub(t, stubDir, "calls"); calls != "get AGENT_KEY --no-request\nget AGENT_KEY --value" {
-		t.Errorf("secrets was run as:\n%s\nwant only the secretsd key's two reads", calls)
+	if calls := readStub(t, stubDir, "calls"); calls != "--reason=legion-daemon-provider-key AGENT_KEY -- printenv AGENT_KEY" {
+		t.Errorf("agent-secrets was run as:\n%s\nwant only the broker secret's one read", calls)
 	}
 }
 
@@ -376,7 +354,7 @@ func TestMaterializeProviderKeysRefusesAFileKeyItCannotUse(t *testing.T) {
 		{"a directory", dir, "provider_keys.ANTHROPIC_API_KEY names " + dir + ", which is not a regular file"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			environ, _ := secretsStub(t)
+			environ, _ := agentSecretsStub(t)
 			stateDir := filepath.Join(t.TempDir(), "state")
 			log := slog.New(slog.NewTextHandler(&strings.Builder{}, nil))
 			_, err := MaterializeProviderKeys([]ProviderKey{{Env: "AGENT_ENV", Secret: "AGENT_KEY"}, {Env: "ANTHROPIC_API_KEY", File: tc.file}}, stateDir, environ, paneuser.Modes{}, log)
@@ -397,34 +375,30 @@ func TestMaterializeProviderKeysNamesATokenShapedVariableByItsEntry(t *testing.T
 		name        string
 		entry       func(t *testing.T, env string, environ []string, providerDir string) ProviderKey
 		want, holds string
-		logged      bool
 	}{
-		{"the status fails", secretEntry("MISSING_KEY"), "{entry}: secrets get [the key name] --no-request failed (exit 3): AGENT NOTICE: secret '[the key name]' not found", "", false},
-		{"the status is not a status", secretEntry("GARBLED_KEY"), `{entry}: secrets get [the key name] --no-request printed an unparsable status (expected {"key","tier"})`, "", false},
-		{"the tier is neither", secretEntry("ODD_TIER_KEY"), `{entry}: secrets get [the key name] --no-request reported tier "admin", which is neither agent nor human`, "", false},
-		{"the value is empty", secretEntry("EMPTY_KEY"), "{entry}: secrets get [the key name] --value printed no value", "", false},
-		{"a human-tier key is announced", secretEntry("HUMAN_KEY"), "requesting the secretsd key {entry} names (human tier; a YubiKey tap may be needed)", "", true},
-		{"no secrets command", func(t *testing.T, env string, environ []string, _ string) ProviderKey {
+		{"the broker refuses", secretEntry("MISSING_KEY"), "{entry}: " + shownRead + " failed (exit 1): agent-secrets: no secret named '[the key name]'", ""},
+		{"the value is empty", secretEntry("EMPTY_KEY"), "{entry}: " + shownRead + " printed no value", ""},
+		{"no agent-secrets command", func(t *testing.T, env string, environ []string, _ string) ProviderKey {
 			environ[0] = "PATH=" + t.TempDir()
 			return ProviderKey{Env: env, Secret: "AGENT_KEY"}
-		}, "{entry}: the secrets command is not on PATH, so the secretsd key it names cannot be read", "", false},
-		{"a secrets command that cannot start", func(t *testing.T, env string, environ []string, _ string) ProviderKey {
+		}, "{entry}: the agent-secrets command is not on PATH, so the broker secret it names cannot be read", ""},
+		{"an agent-secrets command that cannot start", func(t *testing.T, env string, environ []string, _ string) ProviderKey {
 			bin := t.TempDir()
-			if err := testexec.WriteFile(filepath.Join(bin, "secrets"), []byte("#!/no/such/interpreter\n"), 0o755); err != nil {
+			if err := testexec.WriteFile(filepath.Join(bin, "agent-secrets"), []byte("#!/no/such/interpreter\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			environ[0] = "PATH=" + bin
 			return ProviderKey{Env: env, Secret: "AGENT_KEY"}
-		}, "{entry}: could not run secrets get [the key name] --no-request: ", "", false},
+		}, "{entry}: could not run " + shownRead + ": ", ""},
 		{"a file key that cannot be read", func(t *testing.T, env string, _ []string, _ string) ProviderKey {
 			return ProviderKey{Env: env, File: filepath.Join(t.TempDir(), "missing")}
-		}, "{entry} names a file that could not be read: it does not exist", "", false},
+		}, "{entry} names a file that could not be read: it does not exist", ""},
 		{"its file cannot be written", func(t *testing.T, env string, _ []string, providerDir string) ProviderKey {
 			if err := os.MkdirAll(filepath.Join(providerDir, env), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			return ProviderKey{Env: env, Secret: "AGENT_KEY"}
-		}, "{entry}: write its file: rename ", "provider-env/{name}: ", false},
+		}, "{entry}: write its file: rename ", "provider-env/{name}: "},
 		{"a stale file cannot be removed", func(t *testing.T, env string, _ []string, providerDir string) ProviderKey {
 			if os.Geteuid() == 0 {
 				t.Skip("root removes a file from a directory it may not write")
@@ -441,7 +415,7 @@ func TestMaterializeProviderKeysNamesATokenShapedVariableByItsEntry(t *testing.T
 			}
 			t.Cleanup(func() { os.Chmod(locked, 0o700) })
 			return ProviderKey{Env: "AGENT_ENV", Secret: "AGENT_KEY"}
-		}, "provider_keys: remove {name}, which no configured variable names: ", "provider-env/{name}/locked", false},
+		}, "provider_keys: remove {name}, which no configured variable names: ", "provider-env/{name}/locked"},
 	} {
 		for _, run := range []struct{ label, env, entry, name string }{
 			{"a token", pasted, "provider_keys entry 2", "[the variable name]"},
@@ -449,7 +423,7 @@ func TestMaterializeProviderKeysNamesATokenShapedVariableByItsEntry(t *testing.T
 			{"an ordinary name", ordinary, "provider_keys." + ordinary, ordinary},
 		} {
 			t.Run(tc.name+" as "+run.label, func(t *testing.T) {
-				environ, _ := secretsStub(t)
+				environ, _ := agentSecretsStub(t)
 				keyFile := filepath.Join(t.TempDir(), "key")
 				if err := os.WriteFile(keyFile, []byte("file-value\n"), 0o600); err != nil {
 					t.Fatal(err)
@@ -463,19 +437,10 @@ func TestMaterializeProviderKeysNamesATokenShapedVariableByItsEntry(t *testing.T
 				shown := strings.NewReplacer("{entry}", run.entry, "{name}", run.name)
 				want, holds := shown.Replace(tc.want), shown.Replace(tc.holds)
 				printed := logged.String()
-				if tc.logged {
-					if err != nil {
-						t.Fatalf("MaterializeProviderKeys: %v", err)
-					}
-					if !strings.Contains(printed, want) {
-						t.Errorf("the log holds no %q:\n%s", want, printed)
-					}
-				} else {
-					if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), holds) {
-						t.Fatalf("err = %v, want one that starts %q and holds %q", err, want, holds)
-					}
-					printed += err.Error()
+				if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), holds) {
+					t.Fatalf("err = %v, want one that starts %q and holds %q", err, want, holds)
 				}
+				printed += err.Error()
 				if run.env != ordinary && strings.Contains(strings.ToLower(printed), strings.ToLower(run.env)) {
 					t.Errorf("the variable pasted from a token is printed:\n%s", printed)
 				}
