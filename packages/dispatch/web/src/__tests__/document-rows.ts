@@ -1,12 +1,11 @@
 import type {
+  Artifact,
   IssueReferenceSummary,
   IssueReferenceSummaryDocument,
   Version,
 } from "@legion/contracts";
-import type { ArtifactReadV2 } from "@legion/contracts/dispatch-api-v2";
+import type { ArtifactReadV2, ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { http, type RequestHandler } from "msw";
-
-import type { Artifact, ArtifactV2 } from "../api/types";
 
 export function documentRow({ versions, ...record }: Artifact): ArtifactV2 {
   const newest = [...(versions ?? [])].sort((left, right) => left.number - right.number).at(-1);
