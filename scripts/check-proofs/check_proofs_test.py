@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from xml.etree import ElementTree
 
-from check_proofs import expect_match, expected_cases, read_attempts
+from check_proofs import Refusal, Row, expect_match, expected_cases, read_attempts, validate_included_results
 
 RUNNER = Path(__file__).with_name("check_proofs.py")
 HEADER = "check_sha256 runner target test subtests role fault_id patch".split()
@@ -944,5 +944,158 @@ class BunAssertionTest(ParserFixture):
         self.verify("CONTROL_CRASH")
 
 
+class IncludedProceduresTest(unittest.TestCase):
+    def collection(self):
+        head = "1" * 40
+        digest = "2" * 64
+        names = ("TestFirstMerge", "TestSecondMerge", "TestTwoMerges")
+        mapped = {
+            "production": [Row(DIGEST, "bazel", "//graph:graph_test", "TestProof", "", "treatment", "", ""),
+                           Row(DIGEST, "bazel", "//graph:graph_test", "TestProof", "", "control", "fault-1", "fault.patch")],
+            "records": [Row(digest, "bazel", "//graph:graph_test", name, "", "treatment", "", "") for name in names],
+        }
+        observations = {
+            "production": {
+                "head": head, "sha256": DIGEST, "rows": 2,
+                "cases": [self.case("TestProof"), self.case("TestProof", fault=True)],
+                "faults": [{"kind": "control", "id": "fault-1", "patch": "fault.patch", "applied": True,
+                            "first_failing_line": "graph_test.go:23: rejected fixture"}],
+            },
+            "records": {"head": head, "sha256": digest, "rows": 3, "cases": [self.case(name) for name in names], "faults": []},
+        }
+        return head, mapped, observations
+
+    def case(self, name, *, fault=False):
+        return {"role": "control" if fault else "treatment", "fault_id": "fault-1" if fault else "",
+                "target": "//graph:graph_test", "phase": "fault" if fault else "baseline",
+                "case": name, "end": "fail" if fault else "pass"}
+
+    def assert_rejected(self, head, mapped, observations, check):
+        with self.assertRaises(Refusal) as failure:
+            validate_included_results(mapped, observations, head)
+        self.assertIn(check, str(failure.exception))
+
+    def test_rejects_an_omitted_procedure(self):
+        head, mapped, observations = self.collection()
+        del observations["production"]
+        self.assert_rejected(head, mapped, observations, "production")
+
+    def assert_missing_row_rejected(self, name):
+        head, mapped, observations = self.collection()
+        cases = observations["records"]["cases"]
+        cases.remove(self.case(name))
+        self.assert_rejected(head, mapped, observations, "records")
+
+    def test_rejects_a_missing_row_in_the_first_merge_order(self):
+        self.assert_missing_row_rejected("TestFirstMerge")
+
+    def test_rejects_a_missing_row_in_the_second_merge_order(self):
+        self.assert_missing_row_rejected("TestSecondMerge")
+
+    def test_rejects_a_missing_row_when_two_merges_are_requested(self):
+        self.assert_missing_row_rejected("TestTwoMerges")
+
+    def test_rejects_a_procedure_result_from_another_revision(self):
+        head, mapped, observations = self.collection()
+        observations["production"]["head"] = "3" * 40
+        self.assert_rejected(head, mapped, observations, "production")
+
+    def test_rejects_a_procedure_result_from_another_definition(self):
+        head, mapped, observations = self.collection()
+        observations["records"]["sha256"] = "4" * 64
+        self.assert_rejected(head, mapped, observations, "records")
+
+    def test_accepts_the_complete_procedure_collection(self):
+        head, mapped, observations = self.collection()
+        validate_included_results(mapped, observations, head)
+
+
+class IncludedProceduresDriverTest(ProofFixture):
+    def test_proof_runs_and_records_the_included_procedure(self):
+        self.proof()
+        self.map(self.row(), self.row("control"), check="production", complete=True)
+        (self.maps / "includes.tsv").write_text("example\tproduction\n")
+        receipt = self.verify()
+        included = receipt["included_checks"]["production"]
+        self.assertEqual((included["rows"], included["head"], included["sha256"]), (2, self.head, DIGEST))
+        self.assertEqual([case["end"] for case in included["cases"]], ["pass", "fail"])
+        self.assertTrue(included["faults"][0]["applied"])
+        self.assertEqual(len(receipt["commands"]), 4)
+
+    def test_plan_and_proof_refuse_an_incomplete_included_map(self):
+        self.proof()
+        self.map(self.row(), self.row("control"), check="production")
+        (self.maps / "includes.tsv").write_text("example\tproduction\n")
+        plan = self.invoke("plan", "--event", "workflow_dispatch", "--checks", "example")
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+        self.assertEqual(json.loads(plan.stdout), {"include": []})
+        self.assertIn("production", plan.stderr)
+        receipt = self.verify("UNMAPPED", "absent")
+        self.assertFalse(receipt["commands"])
+
+
+class IncludedProceduresMapFixture(ProofFixture):
+    checks = ("v-merge", "v-merge-ordinary")
+    procedures = ("v-production", "v-done-tasks", "v-defect-beside-run", "v-records-combined")
+
+    def setUp(self):
+        super().setUp()
+        for check in (*self.checks, *self.procedures):
+            self.map(self.row(), self.row("control"), check=check, complete=True)
+
+    def plan_merges(self):
+        plan = self.invoke("plan", "--event", "workflow_dispatch", "--checks", ",".join(self.checks))
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+        return plan
+
+    def assert_refused(self):
+        plan = self.plan_merges()
+        self.assertEqual(json.loads(plan.stdout), {"include": []})
+        for check in self.checks:
+            self.assertIn(check, plan.stderr)
+            out = self.root / "out"
+            result = self.invoke("run", check, "--out", str(out))
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            receipt = json.loads((out / f"{check}.json").read_text())
+            self.assertEqual(receipt["reason"], "UNMAPPED")
+            self.assertFalse(receipt["commands"])
+
+
+class MissingInclusionsFileTest(IncludedProceduresMapFixture):
+    def test_merge_jobs_refuse_a_missing_inclusions_file(self):
+        self.assert_refused()
+
+
+class MissingInclusionsEntryTest(IncludedProceduresMapFixture):
+    def test_merge_jobs_refuse_missing_inclusions_entries(self):
+        (self.maps / "includes.tsv").write_text("example\tv-production\n")
+        self.assert_refused()
+
+
+class ShortenedInclusionsTest(IncludedProceduresMapFixture):
+    def test_merge_jobs_require_all_four_procedures_in_the_map(self):
+        path = self.maps / "includes.tsv"
+        path.write_text("".join(f"{check}\tv-production\n" for check in self.checks))
+        self.assert_refused()
+        path.write_text("".join(f"{check}\t{','.join(self.procedures)}\n" for check in self.checks))
+        self.assertEqual([job["name"] for job in json.loads(self.plan_merges().stdout)["include"]],
+                         [f"infra-3570/{check}" for check in self.checks])
+
+
+class IncludedProceduresResult(unittest.TextTestResult):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.xml = ElementTree.Element("testsuite", name=IncludedProceduresTest.__name__)
+
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        ElementTree.SubElement(self.xml, "testcase", name=test.id().rsplit(".", 1)[1])
+
+
 if __name__ == "__main__":
+    if output := os.environ.get("XML_OUTPUT_FILE"):
+        runner = unittest.TextTestRunner(verbosity=2, resultclass=IncludedProceduresResult)
+        result = unittest.main(testRunner=runner, exit=False).result
+        ElementTree.ElementTree(result.xml).write(output, encoding="utf-8")
+        sys.exit(not result.wasSuccessful())
     unittest.main()

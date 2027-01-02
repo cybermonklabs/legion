@@ -1,5 +1,5 @@
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import csv
 from dataclasses import dataclass, field, replace
 import json
@@ -37,6 +37,8 @@ BUN_STACK = re.compile(r"(?m)^[ \t]+at[ \t]+\S")
 ABSENCE = {"UNMAPPED", "ABSENT", "AMBIGUOUS_CASE", "SKIPPED", "CACHED_RESULT", "CONTROL_NOT_APPLIED",
            "NOT_RUNNABLE_HERE", "CONTROLS_MISSING"}
 CASE_NAME_LIMIT = 300
+INCLUDES = "includes.tsv"
+MERGE_PROCEDURES = {"v-production", "v-done-tasks", "v-defect-beside-run", "v-records-combined"}
 
 
 class Refusal(ValueError):
@@ -123,6 +125,43 @@ def read_map(directory, check):
         if row.role == "control" and (not row.fault_id or not row.patch):
             raise Refusal("CONTROL_NOT_APPLIED", f"Control has no fault id or patch in {path.name}")
     return rows
+
+
+def read_inclusions(directory):
+    path = directory / INCLUDES
+    if not path.is_file():
+        return {}
+    included = {}
+    with path.open(newline="", encoding="utf-8") as stream:
+        for check, children in csv.reader(stream, delimiter="\t", strict=True):
+            names = [check_name(child) for child in split_list(children)]
+            if check_name(check) in included or not names or len(set(names)) != len(names):
+                raise Refusal("UNMAPPED", f"Invalid included checks for {check}")
+            included[check] = names
+    for check, names in included.items():
+        if any(name in included for name in names):
+            raise Refusal("UNMAPPED", f"{check} must include checks with their own complete procedures")
+    return included
+
+
+def read_included_maps(directory, check, inclusions):
+    names = inclusions.get(check, [])
+    if check in {"v-merge", "v-merge-ordinary"} and set(names) != MERGE_PROCEDURES:
+        raise Refusal("UNMAPPED", f"{check} needs {', '.join(sorted(MERGE_PROCEDURES))} in {INCLUDES}")
+    maps = {}
+    for name in names:
+        if proof_marker(directory, name) != "complete":
+            raise Refusal("UNMAPPED", f"Included check {name} needs a complete map")
+        try:
+            rows = read_map(directory, name)
+        except Refusal as error:
+            raise Refusal(error.reason, f"Included check {name}: {error}") from error
+        if (any(row.runner != "bazel" for row in rows)
+                or not any(row.role == "treatment" for row in rows)
+                or not any(row.role != "treatment" for row in rows)):
+            raise Refusal("UNMAPPED", f"Included check {name} needs runnable treatment and controls")
+        maps[name] = rows
+    return maps
 
 
 def git(*args, input_text=None, check=True):
@@ -605,6 +644,29 @@ def case_plan(rows):
             yield row, "fault", row.control_names
 
 
+def validate_included_results(maps, results, head):
+    if maps.keys() != results.keys():
+        different = ", ".join(sorted(maps.keys() ^ results.keys()))
+        raise Refusal("INCOMPLETE_PROCEDURE", f"Missing or unexpected included procedure: {different}")
+    for check, rows in maps.items():
+        result = results[check]
+        if result["head"] != head or result["sha256"] != rows[0].check_sha256:
+            raise Refusal("MIXED_PROCEDURE", f"Included check {check} has a different head or definition")
+        expected = Counter((row.role, row.fault_id, row.target, phase, name, "fail" if phase == "fault" else "pass")
+                           for row, phase, names in case_plan(rows) for name in names)
+        actual = Counter(tuple(case[key] for key in ("role", "fault_id", "target", "phase", "case", "end"))
+                         for case in result["cases"])
+        if result["rows"] != len(rows) or actual != expected:
+            raise Refusal("INCOMPLETE_PROCEDURE", f"Included check {check} has missing or unexpected case results")
+        expected_faults = {(row.role, row.fault_id, row.patch or None) for row in rows if row.role != "treatment"}
+        faults = result["faults"]
+        if (len(faults) != len(expected_faults)
+                or {(fault["kind"], fault["id"], fault["patch"]) for fault in faults} != expected_faults
+                or any(not fault["applied"] or (fault["kind"] == "control" and not fault["first_failing_line"])
+                       for fault in faults)):
+            raise Refusal("INCOMPLETE_PROCEDURE", f"Included check {check} has missing or incomplete fault results")
+
+
 def run_rows(rows, report, patch_root, temporary, probe, issues):
     treatments = [row for row in rows if row.role == "treatment"]
     controls = [row for row in rows if row.role != "treatment"]
@@ -743,6 +805,9 @@ def save_report(args, report, *, rows_only):
     lines.extend(["", f"{len(report['cases'])} case results across {len(report['commands'])} Bazel calls."])
     if any(command.get("baseline_scope") == "whole_target" for command in report["commands"]):
         lines.extend(["", "Ran the whole target for each baseline whose guard rejected the name filter."])
+    for check, result in report.get("included_checks", {}).items():
+        lines.extend(["", f"Included `{check}` at `{result['head']}` with {result['rows']} mapped rows "
+                      f"and definition `{result['sha256']}`."])
     moved = sorted({(case["mapped_target"], case["used_target"]) for case in report["cases"]
                     if case["mapped_target"] != case["used_target"]})
     for mapped, used in moved:
@@ -786,11 +851,28 @@ def run(args):
         if args.out.is_relative_to(root):
             raise Refusal("CONTROL_NOT_APPLIED", "The evidence directory must be outside the tested checkout")
         rows = read_map(directory, args.check)
+        included = {}
+        if not args.treatment_only:
+            included = read_included_maps(directory, args.check, read_inclusions(directory))
         report["sha256"] = rows[0].check_sha256
         report["bazel_version"] = tool_version("bazel")
         report["go_version"] = tool_version("go")
         with tempfile.TemporaryDirectory(prefix="check-proofs-") as work:
             run_rows(rows, report, patch_root, Path(work), args.treatment_only, issues)
+            if included:
+                results = report["included_checks"] = {}
+                for check, procedure in included.items():
+                    child = {"head": git("rev-parse", "HEAD").stdout.strip(), "sha256": procedure[0].check_sha256,
+                             "rows": len(procedure), "commands": report["commands"], "cases": [], "faults": []}
+                    child_issues = []
+                    try:
+                        run_rows(procedure, child, patch_root, Path(work), False, child_issues)
+                    finally:
+                        child.pop("commands")
+                        results[check] = child
+                    issues.extend((reason, f"{check}: {detail}") for reason, detail in child_issues)
+                if not issues:
+                    validate_included_results(included, results, report["head"])
         assert_clean(report["head"])
     except Refusal as error:
         issues.append((error.reason, str(error)))
@@ -887,7 +969,8 @@ def proof_marker(directory, check):
 
 def plan(args):
     files = sorted(path for path in args.map.glob("*") if path.is_file())
-    inventory = [file.stem for file in files if file.suffix == ".tsv" and file.name != "branches.tsv"]
+    inventory = [file.stem for file in files if file.suffix == ".tsv" and file.name not in {"branches.tsv", INCLUDES}]
+    included = read_inclusions(args.map)
     markers = {name: proof_marker(args.map, name) for name in inventory}
     for file in files:
         if file.suffix == ".tsv":
@@ -912,6 +995,7 @@ def plan(args):
             continue
         try:
             rows = read_map(args.map, check)
+            read_included_maps(args.map, check, included)
             if not any(row.role == "treatment" for row in rows):
                 notes.append((check, "no treatment"))
             elif any(row.runner != "bazel" for row in rows):
