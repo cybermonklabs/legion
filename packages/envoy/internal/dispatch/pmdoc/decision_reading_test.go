@@ -14,14 +14,18 @@ func TestAnAskAttributeNamesOneAskOfAnIssue(t *testing.T) {
 		t.Fatalf("an ask of an issue %q is refused: %v", ask, err)
 	}
 	for value, reason := range map[string]string{
-		ask + "#b-q1":                       "is a part of an ask",
-		ask + "#b-q1@v2":                    "is a part of an ask",
-		"dispatch://CORE-1/spec#b-x":        "is not an ask of an issue",
-		"dispatch://CORE-1":                 "is not an ask of an issue",
-		"dispatch://CORE/artifact/h/ask/a1": "is not an ask of an issue",
-		ask + ".":                           "is not an ask of an issue",
-		"see " + ask:                        "is not an ask of an issue",
-		"":                                  "is not an ask of an issue",
+		ask + "#b-q1":                            "is a part of an ask",
+		ask + "#b-q1@v2":                         "is a part of an ask",
+		ask + "#b-q1 5% more":                    "is a part of an ask",
+		"dispatch://CORE/artifact/h/ask/a1#b-q1": "is a part of an ask",
+		ask + "#b-q1 dispatch://CORE-1":          "is not an ask of an issue",
+		ask + "#b-":                              "is not an ask of an issue",
+		"dispatch://CORE-1/spec#b-x":             "is not an ask of an issue",
+		"dispatch://CORE-1":                      "is not an ask of an issue",
+		"dispatch://CORE/artifact/h/ask/a1":      "is not an ask of an issue",
+		ask + ".":                                "is not an ask of an issue",
+		"see " + ask:                             "is not an ask of an issue",
+		"":                                       "is not an ask of an issue",
 	} {
 		err := validateAttributeValue("decision", "from_ask", attr, value)
 		if err == nil || !strings.Contains(err.Error(), reason) {

@@ -421,6 +421,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
      `@legion/proof-editor/table-rows` exports those DOM-only helpers, the page size and the first page's attribute directly from `src/table-rows.ts`, without loading the editor modules.
      `src/dispatch-action-bar.ts` reads `frozenTableSelection` from `./table-frame-protection` before drawing or acting on a table selection, and refreshes its controls when a table freezes or thaws.
 
+106. `src/block-schema.ts`'s `typedBlockSpec` puts the type's own schema on the spec it gives (`typedBlock`), so that legion's own `./edit-rules` reads a typed block's rules from a node's type, and the case in `src/tests/block-schema.test.ts` for an ask attribute gains four values that name a part of an ask or no ask.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

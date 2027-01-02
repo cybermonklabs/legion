@@ -49,6 +49,10 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   The answer holds the step that each change makes, then each changed block with its Markdown, or the refusal of the first change that is refused.
   What needs the database or belongs to Dispatch alone stays in the server's Go code: the guards of an edit, the anchors of comments and the rules of an open question.
   `src/edit-rules/messages.ts` holds the shapes that cross.
+  A place in them counts from before the block that its path names, in UTF-16 units: 0 is the place before the block, and 1 is the start of its content.
+  `words` in a request are quotes that the server has looked for: with the white space made alike, no block that the request leaves out holds one of them.
+  `same` in an answer says whether a changed block's Markdown gives that block back.
+  Where it does not, the server reads the whole text that it would store and decides whether to take the edit.
 
 - The undo history of a native text box (`./textarea-history`), which the web app's textareas keep in place of the browser's: prosemirror-history over a state that mirrors the box's text, and the key rule by which both a box and the editor read Undo and Redo.
   It loads neither prosemirror-view nor Milkdown nor Yjs, which `.` loads, so a textarea takes it with no editor and no collaboration library.
