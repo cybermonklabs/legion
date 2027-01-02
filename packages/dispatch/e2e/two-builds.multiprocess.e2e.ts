@@ -21,7 +21,6 @@ import {
   createComment,
   createIssue,
   createIssueArtifact,
-  createMessage,
   createPriority,
   createProject,
   createProjectDocument,
@@ -195,6 +194,7 @@ interface Seeded {
   readonly issue: string;
   readonly issueArtifact: string;
   readonly issueFile: string;
+  readonly longComment: string;
   readonly issueTone: string;
   readonly priority: string;
   readonly treeIssue: string;
@@ -275,7 +275,7 @@ async function seedEveryRoute(answerAgent: AnswerAgentStream): Promise<Seeded> {
     messageAuthor
   );
   await createComment(issue.key, { body: shown.comment });
-  await createMessage(
+  const longComment = await createComment(
     issue.key,
     {
       body: [
@@ -388,6 +388,7 @@ async function seedEveryRoute(answerAgent: AnswerAgentStream): Promise<Seeded> {
     issue: issue.key,
     issueArtifact: issueArtifact.artifact.slug,
     issueFile: issueFile.artifact.slug,
+    longComment: longComment.id,
     issueTone: issueTone.artifact.slug,
     priority: priority.id,
     ...(await seedTree()),
@@ -766,6 +767,10 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
         await field.clear();
       },
       loads: ["code-highlighting", "mermaid"],
+      press: (page) =>
+        page
+          .locator(`[data-turn="comment:${seed.longComment}"]`)
+          .getByRole("button", { exact: true, name: "Expand thread" }),
       route: "/issues/:key/*",
       shows: (page) => [
         page.locator("#issue-conversation-panel").getByText(shown.comment),

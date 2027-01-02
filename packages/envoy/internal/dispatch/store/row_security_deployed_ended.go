@@ -14,17 +14,19 @@ const deployedEndedHead = "-- " + deployedEndedMigration + `.up.sql: the stamp o
 -- as they are.
 `
 
-const deployedEndedDownHead = `-- Puts back events_row_security_stamp as ` + milestoneEventsMigration + `.up.sql made it, which judges issue.deployed.
+const deployedEndedDownHead = `-- Puts back events_row_security_stamp as 20270102002800_comment_act_tables.up.sql made it, which judges issue.deployed.
 `
 
-// judgedWithDeployed is judgedEventTypes as the migrations before deployedEndedMigration render it.
-func judgedWithDeployed() []string {
-	types := slices.Clone(judgedEventTypes)
-	return slices.Insert(types, slices.Index(types, "issue.eligibility_changed"), "issue.deployed")
+func beforeDeployedEnded(source RowSecurityList) RowSecurityList {
+	classes := cloneRowSecurityClasses(source)
+	events := classes["events"]
+	events.EveryProjectWhen = eventsOfEveryProject(judgedWithDeployed(), slices.Concat(ownerlessEventTypes, directPostEventTypes, commentActTypes))
+	classes["events"] = events
+	return classes
 }
 
-func beforeDeployedEnded(source RowSecurityList) RowSecurityList {
-	return beforeEventTypes(cloneRowSecurityClasses(source))
+func contentBeforeDeployedEnded() RowSecurityList {
+	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeDeployedEnded(RowSecurityClasses))))
 }
 
 // RowSecurityDeployedEndedSQL replaces the stamp of events by one that does not judge issue.deployed.

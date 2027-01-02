@@ -384,11 +384,11 @@ func TestTheListSeedWritesTheSizesItIsAsked(t *testing.T) {
 	for index, person := range sizes.People {
 		login := listseed.Login(index)
 		checks = append(checks,
-			seedCount{login + "'s threads", count("threads", `select count(*) from messages where author->>'id' = $1 and in_reply_to is null`, login), person.Threads},
+			seedCount{login + "'s threads", count("threads", `select count(*) from comments where author->>'id' = $1 and direct_session_id is not null and reply_to is null`, login), person.Threads},
 			seedCount{login + "'s issue marks", count("issue marks", `select count(*) from user_issue_state where login = $1`, login), person.IssueMarks},
 			seedCount{login + "'s document marks", count("document marks", `select count(*) from user_document_reads where login = $1`, login), person.DocumentMarks},
 			seedCount{login + "'s thread marks", count("thread marks", `select count(*) from user_threads where login = $1 and kind = 'comment'`, login), person.ThreadMarks},
-			seedCount{login + "'s message marks", count("message marks", `select count(*) from user_agent_thread_dismissed where login = $1`, login), person.MessageMarks},
+			seedCount{login + "'s message marks", count("message marks", `select count(*) from user_agent_comment_thread_dismissed where login = $1`, login), person.MessageMarks},
 			seedCount{login + "'s ask marks", count("ask marks", `select count(*) from user_ask_snooze where login = $1`, login), person.AskMarks},
 		)
 	}

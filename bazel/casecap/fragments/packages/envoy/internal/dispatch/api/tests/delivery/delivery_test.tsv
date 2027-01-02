@@ -43,8 +43,8 @@
 ["TestAReplyToAThreadInARetiredDocumentIsTakenAndWritesTheDocumentNothing"]	300
 ["TestAResetEventLogIsCaughtAndEveryViewRecomputed"]	300
 ["TestARetiredDocumentsAddressResolvesToItsIssue"]	300
-["TestARetryCarriesTheUrgencyOfTheAttemptItResumesAndNoneOnANewAttempt"]	300
 ["TestARetryOfARefusedSwitchIsRefusedAgainAndQueuesNothing"]	300
+["TestARetryOfAnUrgentAttemptCarriesNoUrgency"]	300
 ["TestARewordOfABlockAskInARetiredDocumentIsRefusedAsAnEditOfItIs"]	300
 ["TestARollbackRecordsADistinctDeploy"]	300
 ["TestASessionAcceptsAQueuedAttemptAsItsTurn"]	300
