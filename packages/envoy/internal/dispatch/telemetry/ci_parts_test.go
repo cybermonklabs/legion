@@ -80,11 +80,17 @@ func newCIParts(t *testing.T, views ...string) *ciParts {
 			c.due = statement
 		}
 	}
+	budgets := map[string][]string{}
 	for what, statement := range map[string]string{"the CI refresh's query": c.main, "the parts refresh's query": c.parts,
 		"the CI due refresh's query": c.due} {
-		if n := len(ciRunBudget.FindAllString(statement, -1)); n != 1 {
-			t.Fatalf("control: %s in %s names its budget %d times, want once", what, ciPartsMigration, n)
+		found := ciRunBudget.FindAllString(statement, -1)
+		if len(found) != 1 {
+			t.Fatalf("control: %s in %s names its budget %d times, want once", what, ciPartsMigration, len(found))
 		}
+		budgets[found[0]] = append(budgets[found[0]], what)
+	}
+	if len(budgets) != 1 {
+		t.Fatalf("control: the three refreshes of %s name %d budgets, want one: %v", ciPartsMigration, len(budgets), budgets)
 	}
 	if n := len(ciPublishCeiling.FindAllString(c.stateView, -1)); n != 1 {
 		t.Fatalf("control: events.issue_ci_parts_state in %s names its ceiling %d times, want once", ciPartsMigration, n)
@@ -966,7 +972,7 @@ func TestAPartPastItsDueIsComputedAgainBeforeItsIssueIsPublished(t *testing.T) {
 	c.openJob("CID", 1, 0, 77, 900000077, true)
 	c.credit("CID", 701, "CID-1", 9101)
 	c.mark("CID-1")
-	c.budget(8, ciRefresh, ciPartsRefresh)
+	c.budget(8, ciRefresh, ciPartsRefresh, ciDue)
 	c.computeParts("CID-1", 2)
 	if got := count(t, c.store, "SELECT countIf(due IS NOT NULL) FROM events.issue_ci_parts_done WHERE issue_key = 'CID-1'"); got != 1 {
 		t.Fatalf("control: %d parts of CID-1 have a due, want 1", got)

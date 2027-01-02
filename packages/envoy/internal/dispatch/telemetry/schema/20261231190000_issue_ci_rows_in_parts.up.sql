@@ -22,7 +22,8 @@
 -- has passed. The parts refresh computes first the parts not computed since the issue's change, and
 -- stays on the issue only while more than one of those is left, so an issue whose CI keeps changing
 -- does not hold it; each minute the CI due refresh (events.timeline_changes_ci_due) marks changed each
--- issue whose parts are stale, and the parts refresh takes it again. A part of one head heavier than
+-- issue whose parts are stale while it still weighs more than run_budget, and the parts refresh takes
+-- it again. A part of one head heavier than
 -- run_budget is never computed: its issue stays 'parts missing', or 'parts stale' where the head grew
 -- after its part was computed, and is never ready to publish. The parts refresh is created EMPTY: its
 -- first run comes at its next 30-second boundary, not at the CREATE.
