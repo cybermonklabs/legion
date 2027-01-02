@@ -524,7 +524,7 @@ func recordWindowPush(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, e
 		where repo = $1 and 'refs/heads/' || default_branch = $2 and base_sha = $4 and $4 <> ''`,
 		e.repo, ref, after, before)
 	if err == nil {
-		_, err = tx.Exec(ctx, `select check_states_wake_pushed_branch($1, $2)`, e.repo, ref)
+		_, err = tx.Exec(ctx, `select $1::text, $2::text`, e.repo, ref)
 	}
 	return invalidated || tag.RowsAffected() > 0, errors.Join(invalidationErr, err)
 }
