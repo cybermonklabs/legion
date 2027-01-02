@@ -10,26 +10,26 @@ var (
 
 	// GroupSetterRequired refuses PUT /api/internal/groups to every caller but a verified
 	// service-account token that the role front gave the role group-set.
-	GroupSetterRequired = v2Only("GROUP_SETTER_REQUIRED", http.StatusForbidden, "Only a verified service-account token that the role front gave the role group-set, under DISPATCH_ROLE_FRONT=enforce, sends the group set.")
+	GroupSetterRequired = internalOnly("GROUP_SETTER_REQUIRED", http.StatusForbidden, "Only a verified service-account token that the role front gave the role group-set, under DISPATCH_ROLE_FRONT=enforce, sends the group set.")
 
 	// GroupsBody refuses a group set that is not one JSON object giving as_of and groups once each.
-	GroupsBody = v2Only("GROUPS_BODY", http.StatusBadRequest, `The body is not one JSON object that gives each of its two keys once: {"as_of": the RFC 3339 time Google Workspace was read, "groups": {"<group address>": ["<member address>", ...], ...}}.`)
+	GroupsBody = internalOnly("GROUPS_BODY", http.StatusBadRequest, `The body is not one JSON object that gives each of its two keys once: {"as_of": the RFC 3339 time Google Workspace was read, "groups": {"<group address>": ["<member address>", ...], ...}}.`)
 
 	// GroupAddressInvalid refuses a group set that names a group of another domain than
 	// DISPATCH_ROLE_GROUP's, a group whose local part makes no group name, or a member by no email.
-	GroupAddressInvalid = v2Only("GROUP_ADDRESS_INVALID", http.StatusBadRequest, "A group of the set is not an address of DISPATCH_ROLE_GROUP's domain whose local part makes a group name, or a member is no email.")
+	GroupAddressInvalid = internalOnly("GROUP_ADDRESS_INVALID", http.StatusBadRequest, "A group of the set is not an address of DISPATCH_ROLE_GROUP's domain whose local part makes a group name, or a member is no email.")
 
 	// GroupNamedTwice refuses a group set that names one group twice, in one spelling or in two.
-	GroupNamedTwice = v2Only("GROUP_NAMED_TWICE", http.StatusBadRequest, "The set names one group twice.")
+	GroupNamedTwice = internalOnly("GROUP_NAMED_TWICE", http.StatusBadRequest, "The set names one group twice.")
 
 	// GroupMembersNull refuses a group set that gives a group's members as null.
-	GroupMembersNull = v2Only("GROUP_MEMBERS_NULL", http.StatusBadRequest, "The set gives a group's members as null; a group with no member is [].")
+	GroupMembersNull = internalOnly("GROUP_MEMBERS_NULL", http.StatusBadRequest, "The set gives a group's members as null; a group with no member is [].")
 
 	// GroupsAsOfAhead refuses a group set read more than a minute past Dispatch's clock.
-	GroupsAsOfAhead = v2Only("GROUPS_AS_OF_AHEAD", http.StatusBadRequest, "The set's as_of is more than a minute past Dispatch's clock; a set is read before it is sent.")
+	GroupsAsOfAhead = internalOnly("GROUPS_AS_OF_AHEAD", http.StatusBadRequest, "The set's as_of is more than a minute past Dispatch's clock; a set is read before it is sent.")
 
 	// GroupsOutdated refuses a group set whose as_of is not after that of the set Dispatch holds.
-	GroupsOutdated = v2Only("GROUPS_OUTDATED", http.StatusConflict, "Dispatch holds a set that Google Workspace was read for at or after this set's as_of, which held_as_of gives; nothing was written.")
+	GroupsOutdated = internalOnly("GROUPS_OUTDATED", http.StatusConflict, "Dispatch holds a set that Google Workspace was read for at or after this set's as_of, which held_as_of gives; nothing was written.")
 )
 
 var (

@@ -21,4 +21,7 @@ var _ = callerWriteRows.Add("callerWriteRows", map[string]CallerWrite{
 		return CallerSend{Target: "/api/v2/session-moves/consume", Body: map[string]any{"session_id": apitest.TourSession,
 			"sandbox_uid": callerSessionMoveSandbox, "person": "alice"}}
 	},
+	"PUT /api/internal/groups": func(_ *testing.T, _ *testserver.RouteTour) CallerSend {
+		return CallerSend{Target: "/api/internal/groups", Body: map[string]any{"as_of": "2027-01-01T00:00:00Z", "groups": map[string][]string{}}}
+	},
 })
