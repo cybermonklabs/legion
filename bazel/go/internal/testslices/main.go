@@ -15,6 +15,10 @@
 // testbuild.EnvoyBinary, that send a test which reaches one of them there. The first family takes the
 // other tests. A test that starts another by its name (-test.run=^TestX$) stands in one slice with it.
 // Another -seed gives the files other slices.
+//
+// Without -slices, it writes the files for one binary of chosen tests: each test that an -only names,
+// and with -tagged, which is a build tag of that binary too, each test of a file that compiles only
+// with that tag. An -only that names a test of a file which another build tag holds back adds nothing.
 package main
 
 import (
@@ -64,6 +68,11 @@ func runFile(name string, stderr io.Writer) error {
 		want.tags = append(want.tags, tag)
 		return nil
 	})
+	flags.StringVar(&want.tagged, "tagged", "", "a build tag of the test binary, whose own tests it holds")
+	flags.Func("only", "a test that the binary holds", func(test string) error {
+		want.only = append(want.only, test)
+		return nil
+	})
 	flags.Func("skip", "a test that another target runs", func(test string) error {
 		want.skip = append(want.skip, test)
 		return nil
@@ -88,8 +97,9 @@ func runFile(name string, stderr io.Writer) error {
 	for _, family := range want.families {
 		total += family.slices
 	}
-	if *out == "" || *tests == "" || want.slice < 0 || want.slice >= total {
-		return errors.New("give -out, -tests, a -slices for each family, and a -slice below their sum")
+	chosen := len(want.only) > 0 || want.tagged != ""
+	if *out == "" || *tests == "" || chosen == (total > 0) || want.slice < 0 || want.slice >= max(total, 1) {
+		return errors.New("give -out, -tests, and either a -slices for each family with a -slice below their sum, or -only and -tagged")
 	}
 	var sources []source
 	for _, path := range flags.Args() {

@@ -942,10 +942,7 @@ filegroup(
         ["**"],
         exclude = _GENERATED,
     ),
-    visibility = [
-        "//packages/daemon/internal/daemon:__pkg__",
-        "//packages/envoy-client:__pkg__",
-    ],
+    visibility = ["//packages/envoy-client:__pkg__"],
 )
 
 # keep
@@ -991,6 +988,13 @@ filegroup(
 
 # keep
 filegroup(
+    name = "files_fixtures_daemon_notice_any",
+    srcs = glob(["fixtures/daemon-notice/*"]),
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+)
+
+# keep
+filegroup(
     name = "files_fixtures_decision_blocks_any",
     srcs = glob(["fixtures/decision-blocks/*"]),
     visibility = [
@@ -1024,6 +1028,7 @@ filegroup(
     srcs = glob(["fixtures/dispatch-version-blocks/*"]),
     visibility = [
         "//packages/daemon/internal/api:__pkg__",
+        "//packages/daemon/internal/daemon:__pkg__",
         "//packages/daemon/internal/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
@@ -1078,6 +1083,13 @@ filegroup(
     visibility = [
         "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
+)
+
+# keep
+filegroup(
+    name = "files_schemas_dispatch_openapi_v2_components_schemas_any",
+    srcs = glob(["schemas/dispatch-openapi-v2/components/schemas/*"]),
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
 )
 
 # keep

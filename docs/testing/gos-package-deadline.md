@@ -177,7 +177,8 @@ When long tests share a shard and it comes near its deadline, another `seed` of 
 A helper that the cut leaves out of a slice by mistake fails that slice's compile, and `daemon_test_slices_test` checks that each test is in one slice.
 [Find the shard for a daemon case in an unfiltered run's test outputs](running-tests-with-bazel.md#case-time-caps).
 Each shard has its own PostgreSQL and NATS servers.
-`daemon_project_move_test` runs the serial cross-cluster move on its own, from the binary `daemon_test_inner`, which holds every test of the package.
+`daemon_project_move_test` runs the serial cross-cluster move on its own, from the binary `daemon_test_inner`, which holds the tests that the parts of `daemon_test` run.
+The e2e build, `rig_binary`, holds the tests of the files with the tag `e2e` and the plain tests in `RIG_TESTS` (`packages/daemon/internal/daemon/test_parts.bzl`): add a plain test there before a rig runs it from that binary.
 On a busy machine it takes longer still (908 s under `-race` on a shared devbox), so a command that runs the whole package, alone or in a pattern that includes it, passes `-timeout 30m`.
 Outside Bazel its NATS tests have no `nats_jetstream_pool` service to give them servers (`internal/testnats`), so such a command also names a running nats-server with JetStream, 2.15.3 or later, in both `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`;
 without them each of those tests fails naming the services and the variables:

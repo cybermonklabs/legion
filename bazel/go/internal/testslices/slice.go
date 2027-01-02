@@ -28,6 +28,8 @@ type request struct {
 	families []family
 	slice    int
 	seed     string
+	only     []string
+	tagged   string
 }
 
 type family struct {
@@ -55,6 +57,7 @@ type parsedFile struct {
 	syntax   *ast.File
 	tokens   *token.File
 	compiled bool
+	tagged   bool
 	decls    []*declaration
 }
 
@@ -65,28 +68,27 @@ type testPackage struct {
 	methods  map[string][]*declaration
 	selected map[string][]*declaration
 	tests    map[string]*declaration
+	left     map[string]bool
 }
 
 var startedTest = regexp.MustCompile(`\^((?:Test|Fuzz|Example)\w*)\$`)
 
 func sliceSources(sources []source, want request) ([]source, error) {
-	pkg, err := parsePackage(sources, want.tags)
+	pkg, err := parsePackage(sources, want)
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range want.skip {
-		delete(pkg.tests, name)
+	held, err := pkg.held(want)
+	if err != nil {
+		return nil, err
 	}
-	place := pkg.place(want.families, want.seed)
 	roots := pkg.always()
-	for _, test := range pkg.tests {
-		if place[test.test] == want.slice {
-			roots = append(roots, test)
-		}
+	for name := range held {
+		roots = append(roots, pkg.tests[name])
 	}
 	kept := pkg.closure(roots)
 	for decl := range kept {
-		if at, placed := place[decl.test]; decl.test != "" && (!placed || at != want.slice) {
+		if len(want.families) > 0 && decl.test != "" && !held[decl.test] {
 			return nil, fmt.Errorf("%s: slice %d needs the test %s, which another target runs", decl.file.name, want.slice, decl.test)
 		}
 	}
@@ -101,16 +103,46 @@ func sliceSources(sources []source, want request) ([]source, error) {
 	return out, nil
 }
 
-func parsePackage(sources []source, tags []string) (*testPackage, error) {
+func (p *testPackage) held(want request) (map[string]bool, error) {
+	held := map[string]bool{}
+	if len(want.families) > 0 {
+		for _, name := range want.skip {
+			delete(p.tests, name)
+		}
+		for name, slice := range p.place(want.families, want.seed) {
+			if slice == want.slice {
+				held[name] = true
+			}
+		}
+		return held, nil
+	}
+	for name, test := range p.tests {
+		if want.tagged != "" && test.file.tagged {
+			held[name] = true
+		}
+	}
+	for _, name := range want.only {
+		switch {
+		case p.tests[name] != nil:
+			held[name] = true
+		case !p.left[name]:
+			return nil, fmt.Errorf("no test file declares %s", name)
+		}
+	}
+	return held, nil
+}
+
+func parsePackage(sources []source, want request) (*testPackage, error) {
 	pkg := &testPackage{
 		byName:   map[string][]*declaration{},
 		methods:  map[string][]*declaration{},
 		selected: map[string][]*declaration{},
 		tests:    map[string]*declaration{},
+		left:     map[string]bool{},
 	}
 	types := map[string]bool{}
 	for _, src := range slices.SortedFunc(slices.Values(sources), func(a, b source) int { return strings.Compare(a.name, b.name) }) {
-		file, err := parseFile(src, tags)
+		file, err := parseFile(src, want)
 		if err != nil {
 			return nil, err
 		}
@@ -119,6 +151,9 @@ func parsePackage(sources []source, tags []string) (*testPackage, error) {
 			return nil, fmt.Errorf("%s is of package %s, and %s of package %s: slices take the tests of one package", pkg.files[0].name, name, src.name, file.syntax.Name.Name)
 		}
 		if !file.compiled {
+			for _, decl := range file.decls {
+				pkg.left[decl.test] = true
+			}
 			continue
 		}
 		for _, decl := range file.decls {
@@ -150,16 +185,23 @@ func parsePackage(sources []source, tags []string) (*testPackage, error) {
 	return pkg, nil
 }
 
-func parseFile(src source, tags []string) (*parsedFile, error) {
+func parseFile(src source, want request) (*parsedFile, error) {
 	fset := token.NewFileSet()
 	syntax, err := parser.ParseFile(fset, src.name, src.text, parser.ParseComments)
 	if err != nil {
 		return nil, err
 	}
 	file := &parsedFile{source: src, syntax: syntax, tokens: fset.File(syntax.FileStart)}
-	file.compiled, err = mayCompile(syntax, tags)
+	plain, err := mayCompile(syntax, want.tags)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", src.name, err)
+	}
+	file.compiled = plain
+	if want.tagged != "" {
+		if file.compiled, err = mayCompile(syntax, append(slices.Clone(want.tags), want.tagged)); err != nil {
+			return nil, fmt.Errorf("%s: %w", src.name, err)
+		}
+		file.tagged = file.compiled && !plain
 	}
 	outer := map[*ast.Ident]bool{}
 	for _, ident := range syntax.Unresolved {

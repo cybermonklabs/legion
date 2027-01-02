@@ -385,6 +385,44 @@ func TestAnImportIsKeptUnderThePackageNameTheFileUses(t *testing.T) {
 	}
 }
 
+func TestABinaryOfChosenTestsHoldsThemAndWhatTheyReach(t *testing.T) {
+	t.Parallel()
+	sources := shop(
+		source{"live_test.go", []byte("//go:build e2e\n\npackage shop\n\nimport \"testing\"\n\nfunc TestLive(t *testing.T) { startRig() }\n")},
+		source{"other_test.go", []byte("//go:build other\n\npackage shop\n\nimport \"testing\"\n\nfunc TestOther(t *testing.T) {}\n")},
+		source{"call_test.go", []byte("package shop\n\nimport \"testing\"\n\nfunc TestCall(t *testing.T) { TestPrice(t) }\n")})
+	for _, test := range []struct {
+		name string
+		want request
+		held []string
+	}{
+		{"named", request{only: []string{"TestOrder", "TestTax"}}, []string{"TestOrder", "TestTax"}},
+		{"named under a tag that is not given", request{only: []string{"TestTax", "TestLive"}}, []string{"TestTax"}},
+		{"with the test that it calls", request{only: []string{"TestCall"}}, []string{"TestCall", "TestPrice"}},
+		{"tagged", request{tagged: "e2e"}, []string{"TestLive"}},
+		{"tagged and named", request{tagged: "e2e", only: []string{"TestTax"}}, []string{"TestLive", "TestTax"}},
+	} {
+		cut, err := sliceSources(sources, test.want)
+		if err != nil {
+			t.Errorf("%s: %v", test.name, err)
+			continue
+		}
+		files := map[string]string{}
+		for _, file := range cut {
+			files[file.name] = string(file.text)
+		}
+		if got := testsOf(files); !slices.Equal(got, test.held) {
+			t.Errorf("%s: the binary holds %v, want %v", test.name, got, test.held)
+		}
+		if got, want := strings.Contains(files["rig_test.go"], "func startRig()"), slices.Contains(test.held, "TestOrder") || slices.Contains(test.held, "TestLive"); got != want {
+			t.Errorf("%s: it holds startRig: %v, want %v", test.name, got, want)
+		}
+	}
+	if _, err := sliceSources(sources, request{only: []string{"TestGone"}}); err == nil || !strings.Contains(err.Error(), "no test file declares TestGone") {
+		t.Errorf("a name that no test has gave %v", err)
+	}
+}
+
 func TestWhatTheCutCannotReadIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, text, want string }{
@@ -433,6 +471,13 @@ func TestTheCommandWritesEachFileAndTheTestsOfItsSlice(t *testing.T) {
 	}
 	if strings.Contains(string(server), "testbuild") {
 		t.Errorf("slice 0 holds the import of the other family:\n%s", server)
+	}
+	stderr.Reset()
+	if err := os.WriteFile(arguments, []byte(strings.Join([]string{"-out", out, "-tests", filepath.Join(out, "tests.txt")}, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := run([]string{arguments}, &stderr); code != 1 || !strings.Contains(stderr.String(), "either a -slices for each family") {
+		t.Errorf("the command without a choice of tests ended with %d: %s", code, stderr.String())
 	}
 	stderr.Reset()
 	if code := run(nil, &stderr); code != 2 {

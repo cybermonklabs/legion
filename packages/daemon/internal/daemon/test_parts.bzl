@@ -22,6 +22,14 @@ _PLUGIN_PACK = [
     "TestTheRealPluginsOnTheRealOhMyPi",
 ]
 
+RIG_TESTS = _PLUGIN_PACK + [
+    "TestBootRetriesTheCatchUpAttemptsOwnBoundWithoutRepeatingFinishedRoots",
+    "TestRealBootProbeThroughTheSudoRule",
+    "TestRigLaunch",
+    "TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatch",
+    "TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds",
+]
+
 _NATS_GRANT_SERVERS = [
     "TestDaemonPermissionsOnRealServers",
 ]
