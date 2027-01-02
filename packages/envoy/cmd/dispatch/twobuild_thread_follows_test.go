@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -44,6 +45,22 @@ type threadFollowLoad struct {
 func TestEachFollowAndLeaveOfAThreadHasItsLinkWhileTwoBuildsServe(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuildsOnThePreviousSchema(t)
+	control, err := pgx.Connect(context.Background(), builds.databaseURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := control.Exec(context.Background(), `do $$ declare was text; changed text; begin
+		was := pg_get_functiondef('public.comment_thread_follows_link()'::regprocedure);
+		changed := regexp_replace(was, 'perform public\.link_comment_thread_follow\([^;]*;', '', 'g');
+		if changed = was then raise exception 'the function calls no writer of a link'; end if;
+		execute changed;
+	end $$`); err != nil {
+		t.Fatalf("the control: empty the trigger's function: %v", err)
+	}
+	if err := control.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Log("the control: the trigger on comment_thread_follows writes no link from here on")
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
 	world := newThreadFollowWorld(t, builds, previous)
