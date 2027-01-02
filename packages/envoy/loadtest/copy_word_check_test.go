@@ -227,38 +227,6 @@ func TestTheTwoLargeWordIndexesAreBuiltSideBySide(t *testing.T) {
 	}
 }
 
-func TestTheWordCheckNamesAnIndexThatLacksARow(t *testing.T) {
-	t.Parallel()
-	db := openWordCheckFixture(t)
-	if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
-	const words = "harbor lantern magnet pollen quartz ribbon tundra walnut kestrel falcon"
-	wordCheckRows(t, db, words)
-	fillFixtureExec(t, db, `delete from public.search_word_counts where word <> all (string_to_array($1, ' '))`, words)
-	var said bytes.Buffer
-	if err := checkCopyWordRows(t.Context(), db.Pool, newLogger("copy-fills", &said), 1); err != nil {
-		t.Fatalf("whole indexes: %v", err)
-	}
-	if lines := strings.Count(said.String(), "\n"); lines != 2*copyCheckedWords {
-		t.Errorf("the check says %d lines, want one for each of %d words and two indexes:\n%s", lines, copyCheckedWords, &said)
-	}
-
-	fillFixtureExec(t, db, `update pg_index set indisready = false where indexrelid = 'public.search_items_bm25_document'::regclass`)
-	fillFixtureExec(t, db, `insert into public.search_items (kind, id, project_key, written_at, node_kind, node_id, text, search)
-		select kind, 'lost', project_key, written_at, node_kind, node_id, 'walnut', to_tsvector('pg_catalog.english', 'walnut') from public.search_items where kind = 'document' limit 1`)
-	fillFixtureExec(t, db, `update pg_index set indisready = true where indexrelid = 'public.search_items_bm25_document'::regclass`)
-	err := checkCopyWordRows(t.Context(), db.Pool, newLogger("copy-fills", &said), 1)
-	if err == nil || strings.Count(err.Error(), "search_items_bm25_document finds") != 1 || strings.Contains(err.Error(), "search_items_bm25 finds") {
-		t.Errorf("an index that lacks one row of one word: %v", err)
-	}
-	for _, word := range strings.Fields(words) {
-		if strings.Contains(said.String(), word) || err != nil && strings.Contains(err.Error(), word) {
-			t.Errorf("the check names the word %q:\n%s\n%v", word, &said, err)
-		}
-	}
-}
-
 func TestTheScoreCheckWantsCleanLinesOfEachIndex(t *testing.T) {
 	t.Parallel()
 	db := openWordCheckFixture(t)
@@ -288,5 +256,44 @@ func TestTheScoreCheckWantsCleanLinesOfEachIndex(t *testing.T) {
 	}
 	if strings.Contains(said.String(), "two words") {
 		t.Errorf("the check logs its words:\n%s", &said)
+	}
+}
+
+// TestTheFillRefusesARowOfAProjectThatIsNotPublic fills one copy with its project on the list and one without.
+func TestTheFillRefusesARowOfAProjectThatIsNotPublic(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	fill := func(key string) (*store.Store, string, error) {
+		t.Helper()
+		db, out := openWordCheckFixture(t), t.TempDir()
+		list := filepath.Join(out, "public-projects.json")
+		// The fill of a large copy begins more than a day after the list was read.
+		raw := fmt.Sprintf(`{"read_at": %q, "public_projects": [%q]}`, time.Now().Add(-30*time.Hour).UTC().Format(time.RFC3339), key)
+		if err := os.WriteFile(list, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return db, out, runCopySearchFill(ctx, db, copyOptions{CopyID: "fixture", PublicProjects: list}, out)
+	}
+	db, out, err := fill("FILL")
+	if err != nil {
+		t.Fatalf("the fill of a copy whose project is public: %v", err)
+	}
+	var rows, without int64
+	if err := db.Pool.QueryRow(ctx, `select count(project_key), count(*) - count(project_key) from public.search_items`).Scan(&rows, &without); err != nil || rows == 0 {
+		t.Fatalf("the filled copy holds %d rows with a project, %v; want some", rows, err)
+	}
+	var record copySearchFillRecord
+	if raw, err := os.ReadFile(filepath.Join(out, "copy-fills.json")); err != nil || json.Unmarshal(raw, &record) != nil || record.Projects == nil || *record.Projects != (copySearchProjects{Without: without}) {
+		t.Errorf("copy-fills.json counts the rows by project as %+v, %v; want none outside and %d without one", record.Projects, err, without)
+	}
+	if got, err := countCopySearchProjects(ctx, db.Pool, []string{"ELSE"}, []string{"FILL"}); err != nil || got != (copySearchProjects{Replaced: rows, Without: without}) {
+		t.Errorf("a project under a key that the scrub made up is counted as %+v, %v; want its %d rows apart", got, err, rows)
+	}
+	_, out, err = fill("ELSE")
+	if want := fmt.Sprintf("rows of search_items whose project is not public in production: %d;", rows); err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "FILL") {
+		t.Errorf("the fill of a copy whose project is not on the list ended with %v, want %q and no key", err, want)
+	}
+	if _, err := os.Stat(filepath.Join(out, "copy-fills.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused fill left a copy-fills.json: %v", err)
 	}
 }

@@ -495,6 +495,9 @@ The command compares all five counts from live source tables with the recorded s
 Only equal counts produce the `search-fill` success step and remove the cursor schema.
 The fill takes the kinds in turns: each batch comes from the kind that is furthest behind its share, so that documents and files with long texts are spread over the whole table. pg_textsearch gives each worker of a parallel index build one unbroken piece of the table, and with the files at the end one worker had over half of the work.
 `copy-fills.json` records these counts, start and end times, and measured rows per second overall and by kind, uploaded files apart from documents as `file`.
+With `-public-projects`, which the cluster scripts give it, the fill also counts the rows by project before it builds the indexes, and writes the numbers alone as `projects`.
+A row of a project that is not public in production ends the fill. Rows of projects that the scrub put under a key of its own making are counted apart, since no list holds such a key, and so are rows with no project.
+`cluster.sh prepare` prints these counts and the rows of each kind, and writes them into *prepare.json* as `search_items_filled`, for the copy and for its clone.
 Before any server starts on the database, run the same guarded command with `-mark-serving` instead of `-copy-id ID -out DIR`; the cluster scripts do this for each start path.
 The mark follows the database's newest image-copy census, requires that copy's successful fill, and survives cloning. Before a census exists, it does nothing.
 The serving mark checks the target guard, the newest image-copy census and its matching success record, but does not recheck the older build's migration ledger.

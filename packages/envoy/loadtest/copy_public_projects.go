@@ -40,9 +40,22 @@ type publicProjects struct {
 	CreatedAt map[string]time.Time `json:"created_at,omitempty"`
 }
 
-// readPublicProjects refuses a file that cannot vouch for a copy at now. Its errors quote nothing of
-// the file: one made with another query could hold a private project's key.
+// readPublicProjects refuses a file that cannot vouch for a copy at now.
 func readPublicProjects(path string, now time.Time) (publicProjects, error) {
+	r, err := parsePublicProjects(path)
+	if err != nil {
+		return publicProjects{}, err
+	}
+	if age := now.Sub(r.ReadAt); age < 0 || age > publicProjectsLife {
+		return publicProjects{}, fmt.Errorf("-public-projects %s was read at %s, which is not within the 24 hours before %s; %s",
+			path, stampUTC(r.ReadAt), stampUTC(now), publicProjectsRemedy)
+	}
+	return r, nil
+}
+
+// parsePublicProjects takes a list of any age. Its errors quote nothing of the file: one made with another
+// query could hold a private project's key.
+func parsePublicProjects(path string) (publicProjects, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return publicProjects{}, fmt.Errorf("-public-projects: %w; %s", err, publicProjectsRemedy)
@@ -64,10 +77,6 @@ func readPublicProjects(path string, now time.Time) (publicProjects, error) {
 	if r.CreatedAt != nil && (!slices.Equal(slices.Sorted(maps.Keys(r.CreatedAt)), slices.Sorted(slices.Values(r.Keys))) ||
 		slices.ContainsFunc(r.Keys, func(key string) bool { return r.CreatedAt[key].IsZero() || r.CreatedAt[key].After(r.ReadAt) })) {
 		return publicProjects{}, fmt.Errorf("-public-projects %s does not give each project of its list, and no other, a created_at up to its read_at; %s", path, publicProjectsRemedy)
-	}
-	if age := now.Sub(r.ReadAt); age < 0 || age > publicProjectsLife {
-		return publicProjects{}, fmt.Errorf("-public-projects %s was read at %s, which is not within the 24 hours before %s; %s",
-			path, stampUTC(r.ReadAt), stampUTC(now), publicProjectsRemedy)
 	}
 	return r, nil
 }

@@ -27,8 +27,8 @@ type copyIndexSet struct {
 	memoryGiB, workers       int
 	// serverWorkers is the session's max_parallel_workers, the most that the whole server may run while this
 	// session starts its own; 0 leaves the server's.
-	serverWorkers int
-	workerPause   time.Duration
+	serverWorkers          int
+	workerPause, phasePoll time.Duration
 }
 
 func copyIndexSets(opts copyOptions) (tuples, vectors copyIndexSet) {

@@ -1147,7 +1147,9 @@
 #       search_items by kind, the live items that ought to have one and those still queued
 #       (prepare.json's search_items_before_multiply, which says so where the server is older than
 #       the table). Counts that differ stop nothing, since the copy's search_items is written anew;
-#       prepare stops only where search_items holds a kind that the copy does not fill. Then
+#       prepare stops only where search_items holds a kind that the copy does not fill. After the
+#       fill, prepare.json's search_items_filled gives the copy's and the clone's rows by kind and by
+#       whether their project is public in production. Then
 #       every meaning graph its pass built, each HNSW index
 #       on a partition of meaning_vectors, is dropped, the list, its query and each
 #       drop in prepare.json's meaning_graphs_dropped (drop-meaning-graphs); the tool's clone of the
@@ -6112,10 +6114,13 @@ copy_multiply_script() {
   copy_script "$1" dispatch "" "${tail% }"
 }
 
+# What a fill's record says of its rows, in numbers alone.
+COPY_FILL_COUNTS='{rows: .actual, projects: .projects}'
+
 # copy_fills_script MARKER OUT [FLAGS]
 copy_fills_script() {
   local script
-  script=$(copy_script "$1" dispatch "" "-copy-id $COPY_ID -out $2${3:-}")
+  script=$(copy_script "$1" dispatch "" "$PUBLIC_PROJECTS_FLAG-copy-id $COPY_ID -out $2${3:-}")
   printf '%s\n' "${script/\/work\/loadgen copy //work/loadgen copy-fills }"
 }
 
@@ -6145,7 +6150,7 @@ copy_fill_counts_check() {
     die "copy: copy-fills.json does not prove matching counts for copy $COPY_ID: $differences; no server was started"
   printf '%s\n' "$record" >"$RUN_DIR/copy-fills.json" ||
     die "copy: writing the explicit search_items fill counts failed"
-  note "copy: the explicit search_items fill counts match for all five kinds: $(jq -c .actual <<<"$record")"
+  note "copy: the explicit search_items fill counts match for all five kinds: $(jq -c "$COPY_FILL_COUNTS" <<<"$record")"
 }
 
 COPY_SETS_LATE_HOURS=30 COPY_SETS_POLL_SECONDS=300
@@ -6323,7 +6328,7 @@ copy_step() {
 }
 
 copy_run() {
-  local private=$3 resume=$4 snapshot=$5 build_start=$6 rc=0 bound script write_targets="" source_flags="" started delete_words sets
+  local private=$3 resume=$4 snapshot=$5 build_start=$6 rc=0 bound script write_targets="" source_flags="" started delete_words sets line
   COPY_MULTIPLE=$1 COPY_BASELINES=$2
   if state_is '.restore.scrubbed_dump != null' && [ -z "$COPY_SOURCE_RANKING" ]; then
     die "$CMD: run $RUN's database holds the dump of a scrubbed copy, which cluster.sh prepare alone goes on with: no server may start on it before its multiply, and this copy ranks the source through one"
@@ -6399,6 +6404,7 @@ copy_run() {
     prepare_part fill
     repair_wait "$bound" "rows updated in place, on the large copy" copy_fills copy-fills "the explicit search_items copy fill (loadgen copy-fills)"
     copy_fill_counts_check
+    while IFS= read -r line; do note "copy: $line"; done < <(sed -n 's/^.*\(the build of the index .* ended "loading tuples" at .*\)$/\1/p' "$RUN_DIR/logs/copy-fills.log")
     if [ -n "$COPY_DEFER_READY" ]; then
       repair_wait "$bound" "row-reach.sql, on the large copy" prepare_row_reach row-reach
       copy_fills copy-word-scores "the check of the keyword indexes' words (loadgen copy-fills -check-word-scores)" " -check-word-scores"

@@ -64,6 +64,25 @@ func copySearchExpectedCounts(ctx context.Context, pool *store.Pool, files bool)
 	return counts, nil
 }
 
+// copySearchProjects counts the rows of search_items by their project, and names none. The scrub leaves a
+// private project in the copy under a key that it made up, which no list of public projects holds.
+type copySearchProjects struct {
+	Outside  int64 `json:"outside_public_projects"`
+	Replaced int64 `json:"of_replaced_projects"`
+	Without  int64 `json:"without_project"`
+}
+
+// countCopySearchProjects takes the keys that are public in production and those that the harness made up.
+func countCopySearchProjects(ctx context.Context, pool *store.Pool, public, made []string) (copySearchProjects, error) {
+	var out copySearchProjects
+	if err := pool.QueryRow(ctx, `select count(*) filter (where project_key <> all(coalesce($1::text[],'{}')) and project_key <> all(coalesce($2::text[],'{}'))),
+	 count(*) filter (where project_key = any($2::text[])), count(*) filter (where project_key is null)
+	 from public.search_items`, public, made).Scan(&out.Outside, &out.Replaced, &out.Without); err != nil {
+		return out, fmt.Errorf("count the rows of search_items by their project: %w", err)
+	}
+	return out, nil
+}
+
 // copySearchBefore is what search_items holds before the multiply, by kind, beside the items that
 // ought to have a row and those whose writes are still queued. Rows that lag
 // their items refuse nothing, since the copy's search_items is written anew from the items.

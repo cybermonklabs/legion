@@ -1534,6 +1534,9 @@ prepare_m1_multiply() {
   repair_wait "$end" "rows updated in place, on the 1x clone" \
     prepare_m1_job prepare-m1-fills 86400 "search_items fill (loadgen copy-fills)" "its search_items were still filled" \
     "$2"$'\n'"$(copy_fills_script prepare-m1-fills "$PREPARE_M1_COPY_DIR")"
+  runner_exec cat "$PREPARE_M1_COPY_DIR/copy-fills.json" >"$RUN_DIR/copy-fills-m1.json" ||
+    die "prepare: the search_items fill on the 1x clone $PREPARE_M1 left no readable copy-fills.json"
+  note "prepare: search_items on the 1x clone is filled: $(jq -c "$COPY_FILL_COUNTS" "$RUN_DIR/copy-fills-m1.json")"
   repair_wait "$end" "row-reach.sql, on the 1x clone" \
     prepare_row_reach row-reach-m1 "DSN_INSTANCE=$PREPARE_M1" "DSN_HOST=$PREPARE_M1_ADDRESS" "DSN_LOGIN_SECRET=$PREPARE_M1_SECRET"
   prepare_m1_job prepare-m1-word-scores 86400 "check of the keyword indexes' words (loadgen copy-fills -check-word-scores)" "the words of its keyword indexes were still checked" \
@@ -2434,8 +2437,10 @@ prepare_ship() {
     --slurpfile mark <(printf '%s\n' "$PREPARE_MARK") --arg gs "$(sha256sum <"${OPT[guard-sql]}" | cut -d' ' -f1)" \
     --arg gb "$PREPARE_GUARD_BEFORE" --arg ga "$PREPARE_GUARD_AFTER" --arg sn "$PREPARE_SEARCH_NEXT" --arg so "$PREPARE_SEARCH_OLD" \
     --arg m1 "$PREPARE_M1_DELETE_AFTER" --slurpfile sb <(printf '%s\n' "$PREPARE_SEARCH_BUILD") \
+    --slurpfile filled <(cat -- "$RUN_DIR/copy-fills.json" 2>/dev/null) --slurpfile filled1 <(cat -- "$RUN_DIR/copy-fills-m1.json" 2>/dev/null) \
     --slurpfile sib <(printf '%s\n' "$PREPARE_SEARCH_ITEMS") --argjson fc "$PREPARE_FIRST_COUNT" --argjson cc "$PREPARE_COPY_CHECK" --argjson gr "$PREPARE_GRAPH_READS" --argjson mig "$PREPARE_MIGRATED" --argjson sq "$PREPARE_SCOPE_QUESTIONS" --argjson ko "$PREPARE_KEYWORD_OPTION" '
     def one($name): if length == 1 then .[0] else error($name + " must contain one JSON document") end;
+    def counts: if length == 0 then null else .[0] | '"$COPY_FILL_COUNTS"' end;
     ($i | one("instance.json")) as $i | ($state | one("state.json")) as $state
     | ($steps | one("SCRATCH_STEPS")) as $steps | ($fx | one("PREPARE_SEED_FIXTURE")) as $fx
     | ($g | one("PREPARE_GRAPH_DROP")) as $g | ($disk | one("PREPARE_DISK")) as $disk
@@ -2451,7 +2456,7 @@ prepare_ship() {
       build_started_at: ($state.restore.build_started_at | tostring), graph_build_timeout: $t, m1_delete_after: $m1,
       disk: $disk, before_multiply: $before, settings: $settings, track_io_flag: $tio, largest_graph: $lg, largest_graph_note: (if $lgn == "" then null else $lgn end),
       databases_before_neighbours: $dbs, search_items_search: (if $si == "" then null else $si end),
-      search_items_search_next: ($sn == "t"), search_items_search_old: ($so == "t"), search_index_build: $sb, search_items_before_multiply: $sib, search_upkeep_count: $fc, copy_check: $cc, graph_reads: $gr, migrations_after_scrub: $mig, scope_questions: $sq, keyword_index_option: $ko}' >"$RUN_DIR/prepare.json" ||
+      search_items_search_next: ($sn == "t"), search_items_search_old: ($so == "t"), search_index_build: $sb, search_items_before_multiply: $sib, search_items_filled: {copy: ($filled | counts), clone: ($filled1 | counts)}, search_upkeep_count: $fc, copy_check: $cc, graph_reads: $gr, migrations_after_scrub: $mig, scope_questions: $sq, keyword_index_option: $ko}' >"$RUN_DIR/prepare.json" ||
     die "prepare: writing $RUN_DIR/prepare.json failed"
   runner_put "$RUN_DIR/instance.json" "$COPY_DIR/instance.json"
   runner_put "$RUN_DIR/prepare.json" "$COPY_DIR/prepare.json"

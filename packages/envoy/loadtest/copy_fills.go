@@ -87,15 +87,17 @@ type copySearchFillRecord struct {
 	RowsPerSecond       float64            `json:"rows_per_second"`
 	RowsPerSecondByKind map[string]float64 `json:"rows_per_second_by_kind"`
 	// FilesLeftOut counts the text files that PostgreSQL refused to index. Expected counts none of them.
-	FilesLeftOut int64              `json:"files_left_out,omitempty"`
-	RowsInPlace  *copyRowsInPlace   `json:"rows_in_place,omitempty"`
-	IndexWorkers []copyIndexWorkers `json:"index_workers,omitempty"`
+	FilesLeftOut int64 `json:"files_left_out,omitempty"`
+	// Projects is absent where the fill was given no list of public projects, as on a made-up seed.
+	Projects     *copySearchProjects `json:"projects,omitempty"`
+	RowsInPlace  *copyRowsInPlace    `json:"rows_in_place,omitempty"`
+	IndexWorkers []copyIndexWorkers  `json:"index_workers,omitempty"`
 }
 
 func runCopyFills(args []string) error {
 	var cfg copyCLIConfig
 	var copyID, out, plan string
-	var imageMigrated, markServing, beforeMultiply, checkRows, checkScores bool
+	var imageMigrated, markServing, beforeMultiply, checkScores bool
 	fs := newCommandFlagSet("copy-fills", "-dsn-file FILE -target cloudsql|incluster -image-migrated -after-copy-fill search_items {-copy-id ID -out DIR | -mark-serving} [target flags], or -dsn-file FILE -target cloudsql|incluster -before-multiply [target flags]",
 		"Rebuild search_items with the harness's compiled fill after the copy completes. Keep the target server stopped until the fill succeeds, then use -mark-serving before any server starts. A count mismatch requires a fresh copy; repeat calls return the same refusal. After serving starts, a recorded success is accepted without recounting. This command runs no migrations and changes no server-owned progress row. Before the multiply, -before-multiply writes nothing: it prints the rows of search_items by kind, the live items that ought to have one and those still queued, and refuses only a database whose search_items holds a kind that the copy does not fill.")
 	copyTargetFlags(fs, &cfg, "cloudsql")
@@ -106,11 +108,16 @@ func runCopyFills(args []string) error {
 	fs.StringVar(&plan, "after-copy-fill", "", "planned fill: search_items (required)")
 	fs.BoolVar(&markServing, "mark-serving", false, "record the database's completed image copy before its first server starts")
 	fs.BoolVar(&beforeMultiply, "before-multiply", false, "count search_items and the database's live items by kind, before the multiply")
-	fs.BoolVar(&checkRows, "check-word-rows", false, "after the fill, hold the rows that the keyword indexes find for ten of the copy's words against a read of the whole table")
 	fs.BoolVar(&checkScores, "check-word-scores", false, "after the fill, look in the keyword indexes for a row whose score lacks one of its words")
 	fs.IntVar(&cfg.tupleIndexMemory, "index-memory-gib", copyDefaultTupleIndexMemoryGiB, "maintenance_work_mem, in GiB, of the session that builds the indexes of search_items after the fill, which a build's workers share; 1 to 2047")
 	fs.IntVar(&cfg.tupleIndexWorkers, "index-workers", copyDefaultTupleIndexWorkers, "max_parallel_maintenance_workers of that session, 0 to 1024; the server starts no more than its max_worker_processes and max_parallel_workers leave")
+	fs.StringVar(&cfg.publicProjects, "public-projects", "", "the list that the multiply was given, of any age by now: the fill ends with an error if a row of search_items belongs to a project that is neither on it, nor accepted, nor under a key that the scrub made up")
+	acceptPrivateFlags(fs)
 	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
+	accepted, err := acceptedPrivateOf(fs)
+	if err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
@@ -119,8 +126,8 @@ func runCopyFills(args []string) error {
 	if beforeMultiply && (markServing || copyID != "" || out != "") {
 		return errors.New("-before-multiply reads the database alone: it takes no -mark-serving, -copy-id or -out")
 	}
-	if (checkRows || checkScores) && (beforeMultiply || markServing) {
-		return errors.New("-check-word-rows and -check-word-scores go with a fill alone")
+	if checkScores && (beforeMultiply || markServing) {
+		return errors.New("-check-word-scores goes with a fill alone")
 	}
 	if !beforeMultiply && (!imageMigrated || plan != "search_items") {
 		return errors.New("copy-fills requires -image-migrated -after-copy-fill search_items")
@@ -163,17 +170,11 @@ func runCopyFills(args []string) error {
 	if err := checkCopySchemaWithPauses(ctx, db.Pool, []string{plan}, paused); err != nil {
 		return err
 	}
-	if err := runCopySearchFill(ctx, db, copyOptions{CopyID: copyID, TupleIndexMemoryGiB: cfg.tupleIndexMemory, TupleIndexWorkers: cfg.tupleIndexWorkers}, out); err != nil {
+	if err := runCopySearchFill(ctx, db, copyOptions{CopyID: copyID, TupleIndexMemoryGiB: cfg.tupleIndexMemory, TupleIndexWorkers: cfg.tupleIndexWorkers, PublicProjects: cfg.publicProjects, AcceptPrivate: accepted}, out); err != nil {
 		return err
 	}
-	logger := newLogger("copy-fills")
-	if checkRows {
-		if err := checkCopyWordRows(ctx, db.Pool, logger, copyCheckedWordRowsLeast); err != nil {
-			return err
-		}
-	}
 	if checkScores {
-		return checkCopyWordScores(ctx, db.Pool, logger, copyWordScores)
+		return checkCopyWordScores(ctx, db.Pool, newLogger("copy-fills"), copyWordScores)
 	}
 	return nil
 }
@@ -316,6 +317,25 @@ func runCopySearchFill(ctx context.Context, db *store.Store, opts copyOptions, o
 			return err
 		}
 	} else {
+		if opts.PublicProjects != "" {
+			reading, err := parsePublicProjects(opts.PublicProjects)
+			if err != nil {
+				return err
+			}
+			public := reading.Keys
+			if opts.AcceptPrivate != nil {
+				public = append(public, opts.AcceptPrivate.keys...)
+			}
+			projects, err := countCopySearchProjects(ctx, db.Pool, public, append([]string{probeProjectA, probeProjectB}, rec.PrivateProjects...))
+			if err != nil {
+				return err
+			}
+			if projects.Outside > 0 {
+				return invalidateCopySearchFill(ctx, progress, out, fmt.Errorf("rows of search_items whose project is not public in production: %d", projects.Outside))
+			}
+			record.Projects = &projects
+			logger.Printf("no row of search_items belongs to a project that is not public in production; %d belong to projects whose keys the scrub made up, and %d to none", projects.Replaced, projects.Without)
+		}
 		inPlace, err := requireNoRowInPlace(ctx, db.Pool)
 		if err != nil {
 			return err

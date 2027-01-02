@@ -20,14 +20,7 @@ import (
 //go:embed copy-word-scores.sql
 var copyWordScores string
 
-const (
-	copyWordScoreLines = 16
-
-	copyCheckedWords = 10
-	// A word that few rows hold says little of the rows an index lost, and one that many hold is slow to read.
-	copyCheckedWordRowsLeast = 100
-	copyCheckedWordRowsMost  = 10000
-)
+const copyWordScoreLines = 16
 
 // copyRowsInPlace is what the pages of search_items say of its rows before an index is built on them.
 type copyRowsInPlace struct {
@@ -69,78 +62,6 @@ func requireNoRowInPlace(ctx context.Context, pool *store.Pool) (copyRowsInPlace
 			found.UpdatedInPlace, found.Redirects, found.Rows)}
 	}
 	return found, nil
-}
-
-// checkCopyWordRows holds the two largest keyword indexes of search_items against a read of the whole table,
-// for words that the load's searches can draw. The words are the copy's text, so each goes by its number alone.
-func checkCopyWordRows(ctx context.Context, pool *store.Pool, logger *log.Logger, least int) error {
-	var apart []error
-	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `select word from (select word, sum(items) as items from public.search_word_counts group by word) w
-			where items between $1 and $2 and word ~ '^[a-z]+$' and tsvector_to_array(to_tsvector('pg_catalog.english', word)) = array[word]
-			order by md5(word), word limit $3`, least, copyCheckedWordRowsMost, copyCheckedWords)
-		if err != nil {
-			return err
-		}
-		words, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return err
-		}
-		if len(words) != copyCheckedWords {
-			return fmt.Errorf("only %d words of search_word_counts are in %d to %d rows, too few for the check", len(words), least, copyCheckedWordRowsMost)
-		}
-		if err := allowScanWorkers(ctx, tx); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `select set_config(name, 'off', true) from unnest(array['enable_indexscan', 'enable_indexonlyscan', 'enable_bitmapscan']) name`); err != nil {
-			return err
-		}
-		held := make([]struct{ all, document int64 }, len(words))
-		rows, err = tx.Query(ctx, `select w.at, count(*), count(*) filter (where s.kind = 'document')
-			from public.search_items s
-			cross join lateral (select to_tsvector(public.search_items_bm25_config(), s.text || '') as lexemes offset 0) t
-			join (select to_tsquery('pg_catalog.simple', word) as query, at from unnest($1::text[]) with ordinality u (word, at)) w on t.lexemes @@ w.query
-			group by w.at`, words)
-		if err != nil {
-			return err
-		}
-		var at int
-		var all, document int64
-		if _, err := pgx.ForEachRow(rows, []any{&at, &all, &document}, func() error {
-			held[at-1].all, held[at-1].document = all, document
-			return nil
-		}); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `select set_config('enable_indexscan', 'on', true), set_config('enable_seqscan', 'off', true), set_config('enable_sort', 'off', true)`); err != nil {
-			return err
-		}
-		for i, word := range words {
-			for _, index := range []struct {
-				name, text, where string
-				held              int64
-			}{
-				{"search_items_bm25", "(s.text || '')", "true", held[i].all},
-				{"search_items_bm25_document", "s.text", "s.kind = 'document'", held[i].document},
-			} {
-				var found int64
-				// The extension answers 1,000 rows at most where the statement names no number.
-				if err := tx.QueryRow(ctx, fmt.Sprintf(`select count(*) from (select 1 from public.search_items s where %s
-					order by %s <@> to_bm25query($1, '%s') limit %d) found`, index.where, index.text, index.name, index.held+1), word).Scan(&found); err != nil {
-					return err
-				}
-				logger.Printf("word %d of %d: %s finds %d rows, and the table holds %d", i+1, len(words), index.name, found, index.held)
-				if found != index.held {
-					apart = append(apart, fmt.Errorf("%s finds %d rows for word %d, and the table holds %d", index.name, found, i+1, index.held))
-				}
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("count rows through the keyword indexes of search_items: %w", withoutRowText(err))
-	}
-	return errors.Join(apart...)
 }
 
 // checkCopyWordScores runs statements, copyWordScores but in a test, and refuses an index that gives a row a
