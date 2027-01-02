@@ -66,7 +66,7 @@ func (s *Server) createAgentRewind(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sessionID, ok := agentSessionUUID(w, r)
+	sessionID, ok := agentSessionUUIDAs(w, r, apicode.InvalidInput)
 	if !ok {
 		return
 	}

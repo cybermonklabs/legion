@@ -7897,10 +7897,7 @@ test("after Cancel a request that found no room is not sent again", async () => 
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument(), {
     timeout: 4 * FIRST_BACKOFF_MS,
   });
-  expect(asked.map(([, { cursor }]) => cursor)).toEqual([
-    "before:4",
-    "before:7",
-  ]);
+  expect(asked.map(([, { cursor }]) => cursor)).toEqual(["before:4", "before:7"]);
 });
 
 function reloadedClient(before: QueryClient): QueryClient {

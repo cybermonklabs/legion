@@ -20,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"agent first stops the turn that runs, also when the outcome is refused later. Dispatch sends the request in " +
 			"the caller's name and waits up to " + core.CountInWords(core.WholeDurationUnits(takeBackWait, time.Second), "second") +
 			" for the answer, even if the client disconnects. Outcome taken_back means that the message is out of the " +
-			"conversation, and the live view starts again without it. Outcome refused includes the reason. An empty cursor, " +
+			"conversation, and the live view starts again without it. Outcome refused includes the reason. A session_id that is not a session's UUID, an empty cursor, " +
 			"a seq below 1 and a member the route does not take are 400 INVALID_INPUT, and a cursor longer than its bound is " +
 			"400 CAP_EXCEEDED; nothing is sent. A session that nobody serves this way, or that the caller may not see, " +
 			"answers 409 AGENT_NO_ANSWER with cause no_responder. With no answer in time it is 409 AGENT_NO_ANSWER with " +
@@ -38,7 +38,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeSession, SessionPath: "session_id",
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.ValueInvalidRefusal, core.ValuePastBoundRefusal,
-			{Condition: apicode.InterruptSessionNotUUID, Code: apicode.SessionIDInput},
 			{Condition: apicode.InterruptUnanswered, Code: apicode.AgentNoAnswer},
 			{Condition: apicode.InterruptUnavailable, Code: apicode.StreamUnavailable},
 		},

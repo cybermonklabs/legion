@@ -258,12 +258,17 @@ func (s *Server) showsAgent(w http.ResponseWriter, r *http.Request, sessionID, u
 }
 
 func agentSessionUUID(w http.ResponseWriter, r *http.Request) (string, bool) {
+	return agentSessionUUIDAs(w, r, apicode.SessionIDInput)
+}
+
+// agentSessionUUIDAs reads the path's session_id, and refuses one that is no session's UUID with code.
+func agentSessionUUIDAs(w http.ResponseWriter, r *http.Request, code apicode.Code) (string, bool) {
 	sessionID, problem := core.AgentStreamSessionID(r.PathValue("session_id"))
 	if problem == "" && len(sessionID) != 36 {
 		problem = "session_id must be a session uuid"
 	}
 	if problem != "" {
-		core.WriteError(w, r, apicode.SessionIDInput, problem)
+		core.WriteError(w, r, code, problem)
 		return "", false
 	}
 	return sessionID, true

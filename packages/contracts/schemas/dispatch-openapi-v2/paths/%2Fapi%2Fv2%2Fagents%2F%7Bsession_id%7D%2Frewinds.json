@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Ask an agent to take back a message, under the same caller rules as sending the session a message. The message and everything after it leave the agent's conversation. What the agent changed or sent stays. The route serves the messages that carry takeBackCursor in the live view, and cursor is that value. seq is the highest seq that the caller's view has: when somebody else wrote after it, nothing is taken back. The agent first stops the turn that runs, also when the outcome is refused later. Dispatch sends the request in the caller's name and waits up to 25 seconds for the answer, even if the client disconnects. Outcome taken_back means that the message is out of the conversation, and the live view starts again without it. Outcome refused includes the reason. An empty cursor, a seq below 1 and a member the route does not take are 400 INVALID_INPUT, and a cursor longer than its bound is 400 CAP_EXCEEDED; nothing is sent. A session that nobody serves this way, or that the caller may not see, answers 409 AGENT_NO_ANSWER with cause no_responder. With no answer in time it is 409 AGENT_NO_ANSWER with cause timeout, and the message may still be taken back. An unconfigured or failed relay is 503 STREAM_UNAVAILABLE. Dispatch marks the messages that left the conversation as withdrawn, and with taken_back a reason says that it could not.",
+    "description": "Ask an agent to take back a message, under the same caller rules as sending the session a message. The message and everything after it leave the agent's conversation. What the agent changed or sent stays. The route serves the messages that carry takeBackCursor in the live view, and cursor is that value. seq is the highest seq that the caller's view has: when somebody else wrote after it, nothing is taken back. The agent first stops the turn that runs, also when the outcome is refused later. Dispatch sends the request in the caller's name and waits up to 25 seconds for the answer, even if the client disconnects. Outcome taken_back means that the message is out of the conversation, and the live view starts again without it. Outcome refused includes the reason. A session_id that is not a session's UUID, an empty cursor, a seq below 1 and a member the route does not take are 400 INVALID_INPUT, and a cursor longer than its bound is 400 CAP_EXCEEDED; nothing is sent. A session that nobody serves this way, or that the caller may not see, answers 409 AGENT_NO_ANSWER with cause no_responder. With no answer in time it is 409 AGENT_NO_ANSWER with cause timeout, and the message may still be taken back. An unconfigured or failed relay is 503 STREAM_UNAVAILABLE. Dispatch marks the messages that left the conversation as withdrawn, and with taken_back a reason says that it could not.",
     "operationId": "postApiV2AgentsBySessionIdRewinds",
     "parameters": [
       {
@@ -203,7 +203,6 @@
       "REQUEST_TOO_LARGE": 413,
       "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
-      "SESSION_ID_INPUT": 400,
       "SESSION_SCOPE": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,

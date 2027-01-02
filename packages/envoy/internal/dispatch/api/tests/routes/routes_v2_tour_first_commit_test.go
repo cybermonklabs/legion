@@ -64,6 +64,9 @@ var firstCommitDifferences = map[string]firstCommitDifference{
 	"POST /api/v2/agents/{session_id}/interrupts: a stop that withdraws a message": {
 		Tables: []string{"comment_deliveries", "events", "event_delivery_state", "event_recipients_written"}, Reason: stopsAnAgent,
 	},
+	"POST /api/v2/agents/{session_id}/rewinds: a take back that withdraws a message": {
+		Tables: []string{"comment_deliveries", "events", "event_delivery_state", "event_recipients_written"}, Reason: takesBack,
+	},
 	"PUT /api/v2/going-runs/{id}/reversal": {
 		Reason: "The reversal writes through a PATCH of the issue, which has attempts of its own.",
 		WritesByPath: func(t *testing.T, tour *testserver.RouteTour) string {

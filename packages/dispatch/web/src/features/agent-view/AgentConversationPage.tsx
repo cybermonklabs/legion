@@ -85,7 +85,7 @@ import {
 } from "./use-keyboard-overlay";
 import type { LineHold } from "./use-live-follow";
 import { type SwitchRequest, switchMessageInput, useSessionSwitch } from "./use-session-switch";
-import { useTakeBack } from "./use-take-back";
+import { TakeBackDialog, useTakeBack } from "./use-take-back";
 import { type AgentStreamStatus, useAgentStream } from "./useAgentStream";
 
 type Presence = AgentStreamStatus | "not-listed" | "silent";
@@ -216,6 +216,7 @@ export function AgentConversationPage({
   sessionId,
 }: {
   front: boolean;
+  // biome-ignore lint/plugin/free-element-prop: the pane's own controls, which MountedLiveViews draws for this page's header from its workspace
   paneControls?: ReactNode;
   sessionId: string;
 }): ReactNode {
@@ -777,7 +778,7 @@ export function AgentConversationPage({
           ) : null}
         </div>
       </SubagentOpener.Provider>
-      {front ? takeBackDialog : null}
+      {front && takeBackDialog !== null ? <TakeBackDialog dialog={takeBackDialog} /> : null}
       <LiveAnnouncer {...announcement} />
     </div>
   );

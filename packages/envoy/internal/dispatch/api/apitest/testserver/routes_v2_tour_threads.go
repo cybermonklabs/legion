@@ -363,6 +363,19 @@ func threadsTourSteps() []TourStep {
 			},
 		},
 		{
+			Method: http.MethodPost, Pattern: "/agents/{session_id}/rewinds", Name: "a take back that withdraws a message", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				message := SendWithdrawalMessage(t, tour.Handler, "", apitest.TourRecipient)
+				apitest.SeedExec(t, tour.Database, "the session the message reached", `update comment_deliveries set session_id = $2 where comment_id = $1::uuid`,
+					message.ID, apitest.OtherInterruptTestSession)
+				tour.AgentStream.SetTakeBack(apitest.OtherInterruptTestSession, []string{message.ID}, nil)
+				return TourRequest{
+					Path: map[string]string{"session_id": apitest.OtherInterruptTestSession},
+					Body: map[string]any{"cursor": "before:1", "seq": 1}, As: alice,
+				}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/broadcasts", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				tour.broadcast(t)

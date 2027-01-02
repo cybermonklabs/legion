@@ -19,4 +19,5 @@ var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []stri
 	"POST /api/v2/agents/{session_id}/interrupts",
 	"POST /api/v2/agents/{session_id}/interrupts: a stop that withdraws a message",
 	"POST /api/v2/agents/{session_id}/rewinds",
+	"POST /api/v2/agents/{session_id}/rewinds: a take back that withdraws a message",
 })
