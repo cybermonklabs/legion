@@ -40,6 +40,8 @@ type update struct {
 	ConfigOptions     []configOption  `json:"configOptions"`
 	AvailableCommands []command       `json:"availableCommands"`
 	SessionID         string          `json:"sessionId"`
+	Cursor            string          `json:"cursorId"`
+	Capabilities      *capabilities   `json:"capabilities"`
 	Description       string          `json:"description"`
 	State             json.RawMessage `json:"state"`
 	Prompt            []block         `json:"prompt"`
@@ -51,11 +53,7 @@ type update struct {
 	Recipient         string          `json:"recipientSessionId"`
 	Turn              string          `json:"turn"`
 	StopReason        string          `json:"stopReason"`
-	Cursor            string          `json:"cursorId"`
-	Capabilities      *struct {
-		Rewind json.RawMessage `json:"rewind"`
-	} `json:"capabilities"`
-	Command string `json:"command"`
+	Command           string          `json:"command"`
 	legionacp.ShellResult
 	Meta updateMeta `json:"_meta"`
 }
@@ -79,6 +77,10 @@ type updateMeta struct {
 	Exit *struct {
 		Code *int `json:"exit_code"`
 	} `json:"terminal_exit"`
+}
+
+type capabilities struct {
+	Rewind json.RawMessage `json:"rewind"`
 }
 
 type planEntry struct {
