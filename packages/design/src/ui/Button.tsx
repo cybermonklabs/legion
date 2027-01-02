@@ -275,11 +275,7 @@ export function Button(props: ButtonProps | InlineButtonProps) {
   return (
     <PressButton {...press} square={false}>
       {icon === undefined ? null : <Icon name={icon} />}
-      {count === undefined ? (
-        children
-      ) : (
-        <CountWords count={count} label={children} />
-      )}
+      {count === undefined ? children : <CountWords count={count} label={children} />}
     </PressButton>
   );
 }
