@@ -1304,12 +1304,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     `INSERT INTO stage_experiment_label_ties (${tableColumns.experiment_label_ties})
       VALUES (?, ?, ?, ?, ?, ?, ?)`
   );
-  // A member that only the span view names never joins a session that another rule names. A read
-  // of what changed reads its newest spans only, so it widens the member's kept row.
+  // A member that only the span view names never joins a session that another rule names, except a
+  // project's label: a label is its own experiment, whose rows name the same session as a pod's,
+  // so the order the two are staged in does not decide whether the span member is kept.
   const putSpanExperiment = db.query(`INSERT INTO stage_experiment_memberships
     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE NOT EXISTS (
       SELECT 1 FROM stage_experiment_memberships
-      WHERE host = ?2 AND session_id = ?3 AND evidence <> ?8)
+      WHERE host = ?2 AND session_id = ?3 AND evidence NOT IN (?8, '["issue_label"]'))
     ON CONFLICT (experiment_id, host, session_id) DO UPDATE SET
       started_at = min(started_at, excluded.started_at),
       ended_at = max(ended_at, excluded.ended_at)`);
