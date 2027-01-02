@@ -452,28 +452,57 @@ func TestTwoDismissalsAtOnceCountOnce(t *testing.T) {
 	}
 }
 
-// TestTheListOfMarksAsksOnceForEachAgent: the list of marks asks one question of all the agents that the conversations are with,
-// and judges each other agent that answered in them by itself, once.
+// TestTheListOfMarksAsksOnceForEachAgent: the list of marks asks one question of all the agents of the dismissed conversations, those
+// that answered later among them, however many conversations and answers there are. Only where the agent that a conversation is with
+// has not answered in it does the list judge another agent by itself, and then once for all of that agent's answers.
 func TestTheListOfMarksAsksOnceForEachAgent(t *testing.T) {
 	t.Parallel()
 	d := newAnsweredDismissals(t)
-	const dismissed, others = 3, 1
-	for range dismissed {
-		root := d.ask(t, apitest.SightOutsider, "Is it out?")
-		d.dismiss(t, d.outsider, "v2", root, d.answer(t, root, dismissalAgent))
-		d.answer(t, root, d.HiddenSession)
-	}
+	const conversations, answers = 3, 6
 	reader := access.VisibilityArgument(model.Viewer{Person: apitest.SightOutsider, Open: true, AnyPrivate: true, Sees: []string{apitest.SightSeen}})
-	plans := explaintest.ExplainEach(t, t.Context(), d.Rig.Database.Pool, []explaintest.Statement{
-		{SQL: inbox.SeenMessageMarksQueryForTest, Args: []any{apitest.SightOutsider, 50, 0, reader}},
-	}, "force_custom_plan")
-	nodes, asked := explaintest.Nodes(t, plans[0]), 0.0
-	for _, node := range nodes {
-		if node.Type == "Function Scan" && strings.HasPrefix(node.Alias, "party") {
-			asked += node.Loops
+	wantAsked := func(when string, want float64) {
+		t.Helper()
+		plans := explaintest.ExplainEach(t, t.Context(), d.Rig.Database.Pool, []explaintest.Statement{
+			{SQL: inbox.SeenMessageMarksQueryForTest, Args: []any{apitest.SightOutsider, 50, 0, reader}},
+		}, "force_custom_plan")
+		nodes, asked := explaintest.Nodes(t, plans[0]), 0.0
+		for _, node := range nodes {
+			if node.Type == "Function Scan" && strings.HasPrefix(node.Alias, "party") {
+				asked += node.Loops
+			}
+		}
+		if listed := nodes[0].Rows; asked != want || listed != conversations {
+			t.Errorf("%s, the list of marks holds %v conversations and judges agents by themselves %v times, want %d and %v", when, listed, asked, conversations, want)
 		}
 	}
-	if listed := nodes[0].Rows; asked != others || listed != dismissed {
-		t.Errorf("the list of marks holds %v conversations in which %d other agent answered and judges such agents by themselves %v times, want %d and once for each", listed, others, asked, dismissed)
+	answer := func(root model.Message, writer string) {
+		t.Helper()
+		apitest.SeedExec(t, d.Rig.Database, "answers of "+writer, `
+			insert into comments (direct_session_id, reply_to, answers, author, body)
+			select id.target, id.root, id.root, jsonb_build_object('kind', 'session', 'id', $3::text), 'Answer ' || n
+			from (select $1::uuid as root, $2::text as target) id, generate_series(1, $4) n`, root.ID, dismissalAgent, writer, answers)
 	}
+	dismissed := func(root model.Message, leftOut string) {
+		t.Helper()
+		apitest.SeedExec(t, d.Rig.Database, "a dismissal", `
+			insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at, uncovered)
+			select $1, $2::uuid, now(), (select array_agg(id) from comments where reply_to = $2::uuid and author->>'id' = $3)`, apitest.SightOutsider, root.ID, leftOut)
+	}
+
+	for range conversations {
+		root := d.ask(t, apitest.SightOutsider, "Is it out?")
+		d.dismiss(t, d.outsider, "v2", root, d.answer(t, root, dismissalAgent))
+		answer(root, d.HiddenSession)
+	}
+	wantAsked("with answers beside each dismissal", 0)
+	for range conversations {
+		root := d.ask(t, apitest.SightOutsider, "Is it out?")
+		answer(root, otherDismissalAgent)
+		dismissed(root, otherDismissalAgent)
+	}
+	wantAsked("with as many dismissals that have ended", 0)
+	root := d.ask(t, apitest.SightOutsider, "Is it out?")
+	answer(root, d.HiddenSession)
+	dismissed(root, d.HiddenSession)
+	wantAsked("with a conversation in which only another agent has answered", 1)
 }

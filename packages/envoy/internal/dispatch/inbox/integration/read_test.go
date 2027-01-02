@@ -317,9 +317,9 @@ func TestTheCountsAreTheListsCounts(t *testing.T) {
 // reader's conversations with an agent whose sessions they read and none with one of the private
 // project, and each statement asks the rule once for each agent, however many conversations the
 // reader has with it. A conversation that the reader has read stays in the Inbox and is not unread.
-// While no project is private, no statement asks it. Of the dismissals that leave answers out, a
-// statement asks it once for each agent that wrote one, and then of each dismissal until one answer may
-// be read, however many there are.
+// While no project is private, no statement asks it. Of the agents in the dismissals that leave answers
+// out, a statement asks one question of all of them (access.AskedSessions), and so it asks the rule of none
+// by itself, however many there are.
 func TestReadAsksOfAnAgentOnce(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -397,7 +397,7 @@ func TestReadAsksOfAnAgentOnce(t *testing.T) {
 		ofCore, conversations, times := seen+1, seen+1+2*each, 0.0
 		if private {
 			exec(t, s.db, `update projects set visibility = 'private', owner = $1 where key = 'SECRET'`, bob)
-			ofCore, conversations, times = seen, seen, agents+1
+			ofCore, conversations, times = seen, seen, agents
 		}
 		for _, state := range []string{inbox.StateInbox, inbox.StateUnread} {
 			for _, countsOnly := range []bool{false, true} {
@@ -447,8 +447,8 @@ func TestReadAsksOfAnAgentOnce(t *testing.T) {
 	}
 	for _, answers := range []int{1, 6} {
 		dismissedBeside("s1", answers)
-		if got := asked(`select comment_id from `+inboxsql.AgentDismissals("$2")+` d`, []any{alice, access.VisibilityArgument(viewer)}); got != 2 {
-			t.Errorf("of a dismissal that leaves out %d answers of one agent, the rule is asked %v times, want once for that agent and once for the first answer", answers, got)
+		if got := asked(`select comment_id from `+inboxsql.AgentDismissals("$2")+` d`, []any{alice, access.VisibilityArgument(viewer)}); got != 0 {
+			t.Errorf("of a dismissal that leaves out %d answers of one agent, the rule is asked %v times by itself, want never", answers, got)
 		}
 	}
 }
@@ -460,7 +460,9 @@ func TestReadAsksOfAnAgentOnce(t *testing.T) {
 // one that this build stored. The first groups the conversations by their parties, the
 // second judges one conversation and the third one post. A dismissal that leaves out an answer of any
 // agent ends for exactly the readers that inboxsql.ReplyRead passes, so the question that
-// inboxsql.AgentDismissals asks once for each writer refuses no answer that its reader may read.
+// inboxsql.AgentDismissals asks once for each writer refuses no answer that its reader may read. And
+// inboxsql.MyAgentRootAnswered, which judges one answer of each writer, passes a conversation for
+// exactly the readers that inboxsql.ReplyRead passes for one of its answers.
 func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -595,11 +597,11 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 		t.Errorf("%d first posts are read by a reader who does not read an answer, want the two that core wrote to secret", beganAlone)
 	}
 
-	writers := []string{"core", "core-2", "secret", "both", "unknown"}
+	writers := []string{"core", "core-2", "secret", "both", "unknown", "core for secret"}
 	exec(t, s.db, `insert into comments (direct_session_id, reply_to, answers, author, body)
-		select root.direct_session_id, root.id, root.id, jsonb_build_object('kind', 'session', 'id', writer), 'Ask ' || writer
+		select root.direct_session_id, root.id, root.id, jsonb_build_object('kind', 'session', 'id', split_part(writer, ' for ', 1), 'act', jsonb_build_object('session', split_part(writer, ' for ', 2))), 'Ask ' || writer
 		from comments root cross join unnest($2::text[]) writer where root.id = any($1::uuid[])`, slices.Collect(maps.Keys(names)), writers)
-	for _, listed := range [][]string{{"core"}, {"core-2"}, {"secret"}, {"both"}, {"unknown"}, {"unknown", "secret"}, {"secret", "core-2"}, writers} {
+	for _, listed := range [][]string{{"core"}, {"core-2"}, {"secret"}, {"both"}, {"unknown"}, {"unknown", "secret"}, {"secret", "core-2"}, {"core for secret"}, writers} {
 		exec(t, s.db, `insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at, uncovered)
 			select root.author->>'id', root.id, now(), array_agg(answer.id) from comments root join comments answer on answer.reply_to = root.id
 			where root.id = any($1::uuid[]) and answer.body = any(array(select 'Ask ' || writer from unnest($2::text[]) writer)) group by root.id
@@ -613,6 +615,32 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 			if !slices.Equal(ended, readable) {
 				t.Errorf("for %s the dismissals of %q have ended beside answers of %s, want those of %q, where they may read one", reader, named(ended), listed, named(readable))
 			}
+		}
+	}
+
+	exec(t, s.db, `delete from user_agent_comment_thread_dismissed`)
+	exec(t, s.db, `insert into comments (direct_session_id, reply_to, answers, author, body)
+		select direct_session_id, reply_to, answers, author, body from comments where body like 'Ask %'`)
+	for _, gone := range []string{"", answered, "Ask core", "Ask core-2", "Ask both", "Ask secret", "Ask unknown"} {
+		exec(t, s.db, `delete from comments where reply_to is not null and body = $1`, gone)
+		told := map[int]bool{}
+		for reader, of := range viewers {
+			rootsWhere := func(passes string) []string {
+				t.Helper()
+				return seenOf(inboxsql.MyAgentMarks+`
+					roots as (select id from comments where reply_to is null and direct_session_id is not null and lower(author->>'id') = $1 and $3::text is null)
+					select root.id from roots r join comments root on root.id = r.id where `+passes, of.person, of.viewer)
+			}
+			one := rootsWhere(inboxsql.MyAgentRootAnswered("root", "$4"))
+			each := rootsWhere(`exists (select 1 from comments answer where answer.reply_to = root.id and answer.author->>'kind' = 'session' and ` +
+				inboxsql.ReplyRead("answer", "root.direct_session_id", "$4") + `)`)
+			told[len(each)] = true
+			if !slices.Equal(one, each) {
+				t.Errorf("without the answers %q, %s may read an answer in %q by one of each writer and in %q by every answer", gone, reader, named(one), named(each))
+			}
+		}
+		if len(told) < 2 {
+			t.Errorf("without the answers %q, every reader may read an answer in as many conversations (%v), want a difference", gone, told)
 		}
 	}
 }

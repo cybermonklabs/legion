@@ -132,6 +132,10 @@ func AgentDismissals(viewer string) string {
 		)`
 }
 
+// endedAgentDismissals selects the dismissals of the person $1 that leave out a reply which viewer may read (ReplyRead). Whether an
+// open viewer may read one depends on agents alone: the one that wrote it, and those of the conversation. So one question is asked
+// of all the writers (access.AskedSessions), and then one of the agents of the conversations where a writer passed. Any other viewer
+// is also held to the project that the reply stands in, and is asked about one reply of each kind.
 func endedAgentDismissals(viewer string) string {
 	if viewer == EveryRow {
 		return `
@@ -139,32 +143,42 @@ func endedAgentDismissals(viewer string) string {
 				join comments answer on answer.id = any(partial.uncovered)
 				where partial.login = $1 and partial.uncovered is not null`
 	}
+	open := access.ViewerFlag(viewer, "open")
+	itself := `(author = addressed or coalesce(` + viewer + `::jsonb->>'session' in (addressed, writer), false))`
 	return `
-				with left_out as materialized (
-					select partial.comment_id, answer.id, answer.author->>'id' as author, root.direct_session_id as addressed,
-					       'session:' || ` + access.WritingSession("answer.author") + ` as writer
-					from user_agent_comment_thread_dismissed partial
-					join comments root on root.id = partial.comment_id
-					join comments answer on answer.id = any(partial.uncovered)
-					where partial.login = $1 and partial.uncovered is not null
-				), writers as materialized (
-					-- Few agents wrote the answers that are left out, so each is judged once before its answers are.
-					select w.writer from (select distinct writer from left_out) w
-					where ` + access.EveryRowSeen(viewer) + ` or ` + access.PartyClause("array['person:' || $1, w.writer]", viewer) + `
-				), candidates as materialized (
-					-- The asked agent's own answers come first: of them, ReplyRead asks the rule about no agent.
-					select comment_id, addressed, array_agg(id order by author is distinct from addressed) as answers
-					from left_out
-					where addressed in (author, ` + viewer + `::jsonb->>'session') or writer in (select writers.writer from writers)
-					group by comment_id, addressed
-				)
-				select comment_id from candidates
-				-- One answer that viewer may read ends a dismissal. offset 0 makes this a question of each dismissal, which stops
-				-- at that answer, since ReplyRead reads several tables for each answer it is asked about.
-				where exists (
-					select from unnest(candidates.answers) as left_out(id) join comments answer on answer.id = left_out.id
-					where ` + ReplyRead("answer", "candidates.addressed", viewer) + `
-					offset 0)`
+				with listing as materialized (
+					select comment_id, uncovered from user_agent_comment_thread_dismissed where login = $1 and uncovered is not null
+				), begun as materialized (
+					` + access.FirstPostsSQL(`select comment_id from listing`) + `
+				), left_out as materialized (
+					select begun.id as root_id, begun.direct_session_id as addressed, answer.id, answer.author, answer.writer, answer.project_key
+					from listing join begun on begun.id = listing.comment_id cross join lateral (
+						select c.id, c.author->>'id' as author, ` + access.WritingSession("c.author") + ` as writer, c.project_key
+						from comments c where c.id = any(listing.uncovered)
+					) answer
+				), heard as materialized (
+					with ` + access.AskedSessions(`select writer from left_out`, viewer) + `
+					select root_id, bool_or(` + itself + `) as itself from left_out
+					where ` + open + ` and (` + itself + ` or writer is null or writer in (select id from visible_session))
+					group by root_id
+				), heard_begun as materialized (
+					select begun.* from begun where id in (select root_id from heard where not itself)
+				), ` + access.AskedSessions(access.FirstPostSessions("heard_begun"), viewer) + `
+				select root_id from heard where itself
+				union all
+				select id from heard_begun where ` + access.ConversationClauseAmongAsked("heard_begun", viewer) + `
+				union all
+				select root_id from left_out where ` + access.EveryRowSeen(viewer) + `
+				union all
+				select unnest(alike.root_ids) from (
+					select (array_agg(left_out.id))[1] as id, left_out.addressed, array_agg(left_out.root_id) as root_ids
+					from left_out join begun on begun.id = left_out.root_id
+					where not ` + open + ` and not ` + access.EveryRowSeen(viewer) + `
+					group by left_out.addressed, begun.author, left_out.author, left_out.writer, left_out.project_key
+					offset 0
+				) alike join comments answer on answer.id = alike.id
+				where ` + ReplyRead("answer", "alike.addressed", viewer) + `
+				`
 }
 
 // UncoveredReplies is the ids of the unread replies under the root r that viewer may not read, which a dismissal by viewer
@@ -201,11 +215,24 @@ func MyAgentDismissedRoot(root string) string {
 // MyAgentRootAnswered passes the root of the row root where viewer may read a reply under it
 // (ReplyRead), which is a root that MyAgentRowFacts has a row for. A read that cuts a page of roots
 // asks it before the cut, so that a page short of its limit is the last one.
+//
+// Under one root, ReplyRead answers the same for every reply of one author, written by one session, in one project. So it is asked
+// of one reply of each, and first of one by the agent that the conversation is with, which most roots have.
 func MyAgentRootAnswered(root, viewer string) string {
-	return `exists (` + agentThreadCTE(root+".id") + `
-			select 1 from thread t
-			where t.author->>'kind' = 'session'` + AndReplyRead("t", root+".direct_session_id", viewer) + `
-		  )`
+	addressed := root + ".direct_session_id"
+	replies := `from comments written where written.reply_to = ` + root + `.id and written.author->>'kind' = 'session'`
+	if viewer == EveryRow {
+		return `exists (select ` + replies + `)`
+	}
+	return `(exists (
+			select from (select written.id, written.author ` + replies + ` and written.author->>'id' = ` + addressed + ` limit 1) own
+			where ` + ReplyRead("own", addressed, viewer) + `
+		) or exists (
+			select from (
+				select distinct on (written.author->>'id', ` + access.WritingSession("written.author") + `, written.project_key) written.id, written.author ` + replies + `
+			) alike
+			where ` + ReplyRead("alike", addressed, viewer) + `
+		))`
 }
 
 // MyAgentRowFacts is what one root's own thread says about its row, read in one walk of it: the

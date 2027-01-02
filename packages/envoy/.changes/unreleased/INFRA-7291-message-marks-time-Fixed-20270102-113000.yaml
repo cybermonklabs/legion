@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  While a project is private, the page of a person's message marks (`GET /api/v2/me/marks?kind=message`) and their Inbox ask one question of all the agents of the dismissed conversations, so a person with thousands of them waits less.
+time: 2027-01-02T11:30:00Z
+custom:
+  Issue: INFRA-7291
