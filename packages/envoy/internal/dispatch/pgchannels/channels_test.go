@@ -99,7 +99,7 @@ var entries = map[string]entry{
 		why: "the number of a new legion_reads row, from one counter for all projects; nothing for a changed setting",
 	},
 	"dispatch_session_access_changed": {
-		sends: []string{"left(encode(sha256(convert_to($1::text, 'UTF8')), 'hex'), 4)", "left(encode(sha256(convert_to(new.id, 'UTF8')), 'hex'), 4)"}, form: `[0-9a-f]{4}`,
+		sends: []string{"left(encode(sha256(convert_to({session}, 'UTF8')), 'hex'), 4)", "left(encode(sha256(convert_to(new.id, 'UTF8')), 'hex'), 4)"}, form: `[0-9a-f]{4}`,
 		why: "one of 65,536 groups of sessions: it is no session's id, which can hold the key of a hidden project, and a guessed id is confirmed by any other session of its group too",
 	},
 	"dispatch_workflow_runs": {
