@@ -152,7 +152,7 @@ export function useInboxHandOff<Row extends ListRow>({
       : inboxRef.current;
   };
 
-  const rowsBeside = (place: ItemPlace): HTMLElement[] =>
+  const rowsBeside = (place: ItemPlace): readonly HTMLElement[] =>
     place.kind === "row" ? rows().filter((row) => row !== place.container) : rows();
 
   const replacementOf = (place: ItemPlace): HTMLElement | null => {
