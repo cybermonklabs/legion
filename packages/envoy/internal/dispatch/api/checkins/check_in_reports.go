@@ -210,30 +210,19 @@ func (s *Server) reportTasks(r *http.Request, issueKey string) (tasks, hidden []
 	return tasks, hidden, nil
 }
 
-// issueAudience is the narrowest reader of the issue: one who sees the public projects where the
-// issue's project is public, and that project alone where it is private.
+// issueAudience is the narrowest reader of the issue: a restricted member who sees the issue's project
+// alone. Such a member may see a public issue and no other public project.
 func (s *Server) issueAudience(ctx context.Context, issueKey string) (model.Viewer, error) {
-	var audience model.Viewer
+	var project string
 	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-		project, _, err := core.IssueProject(ctx, tx, issueKey)
-		if err != nil {
-			return err
-		}
-		public, err := access.RecordedViewer(ctx, tx, model.Actor{})
-		if err != nil {
-			return err
-		}
-		if slices.Contains(public.Sees, project) {
-			audience = public
-		} else {
-			audience = model.Viewer{Restricted: true, AnyPrivate: true, Sees: []string{project}}
-		}
-		return nil
+		var err error
+		project, _, err = core.IssueProject(ctx, tx, issueKey)
+		return err
 	})
 	if err != nil {
-		return model.Viewer{}, fmt.Errorf("read who reads %s: %w", issueKey, err)
+		return model.Viewer{}, fmt.Errorf("read the project of %s: %w", issueKey, err)
 	}
-	return audience, nil
+	return model.Viewer{Restricted: true, AnyPrivate: true, Sees: []string{project}}, nil
 }
 
 func (s *Server) tasksSeen(r *http.Request, issueKey string) ([]reportTask, error) {

@@ -297,68 +297,86 @@ func TestOnlyTheCheckInsSessionReportsOnAnOpenIssue(t *testing.T) {
 		http.StatusCreated, "")
 }
 
-// A run of a private project's agent on a public issue is hidden from a reader who does not see that
-// project, as the steps route hides it. The report neither asks for the task's line nor takes one.
+// A run that another project's agent made on an issue is hidden from a reader who does not see that
+// project, as the steps route hides it: from a full member where that project is private, and from a
+// restricted member of the issue's project alone where it is public. The report neither asks for the
+// task's line nor takes one.
 func TestAReportNamesNoTaskThatAReaderOfTheIssueMayNotSee(t *testing.T) {
 	t.Parallel()
-	f := newCheckInFixture(t)
-	requireStatus(t, "alice creates a project", f.send(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PRIV", "name": "Private"}, "alice"), http.StatusCreated, "")
-	testserver.MakeProjectPrivate(t, f.Database, f.Deps, "PRIV")
-	testserver.SeedMember(t, f.Database, f.Deps, "mallory", "full", "")
-	const hidden = "private-task"
-	run := uuid.NewString()
-	apitest.PutStepOK(t, f.Handler, f.Issue, run, map[string]any{
-		"actor": apitest.DaemonSessionOf("ANS"), "task": hidden, "step": 2, "kind": "step", "role": "implementer", "type": "implementation",
-		"generation": 1, "agent": "legion-implementer", "started_at": checkInStart,
-	})
-	apitest.SeedExec(t, f.Database, "a private project's agent made the run", `
-		update workflow_nodes set made_by = jsonb_build_object('kind', 'session', 'id', 'private-agent', 'project', 'PRIV')
-		where kind = 'step' and id = $1`, run)
-	stepsHold := func(who string) bool {
-		t.Helper()
-		response := f.send(t, http.MethodGet, "/api/v2/issues/"+f.Issue+"/steps", nil, who)
-		requireStatus(t, who+" reads the issue's steps", response, http.StatusOK, "")
-		return strings.Contains(response.Body.String(), hidden)
-	}
-	if !stepsHold("alice") || stepsHold("mallory") {
-		t.Fatalf("the steps route shows the task %s to alice: %t, to mallory: %t; want alice alone", hidden, stepsHold("alice"), stepsHold("mallory"))
-	}
-	view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
-	wide := personTokenListing(t, f, "alice", "ANS", "PRIV")
-	report := func(fields checkinreport.Report) *httptest.ResponseRecorder {
-		t.Helper()
-		return f.bearer(t, wide, http.MethodPost, checkInReportsTarget(f.Issue),
-			map[string]any{"check_in_id": view.ID, "fields": fields, "actor": apitest.AnswersActor(apitest.AnswersSession)}, "")
-	}
-
-	refusal := "Not every reader of this issue may see task " + hidden + ". Leave its line out."
-	line := reportFields("On time.")
-	line.Doing = []string{"The private work."}
-	line.Tasks = []checkinreport.TaskLine{{Task: hidden, Line: "Half done."}}
-	blocked := reportFields("On time.")
-	blocked.Blocked = []checkinreport.Blocked{{What: hidden, Cause: "It waits for a review."}}
-	for name, fields := range map[string]checkinreport.Report{"a line": line, "a blocked item": blocked} {
-		response := report(fields)
-		requireStatus(t, "the session names the hidden task in "+name, response, http.StatusBadRequest, "INVALID_INPUT")
-		if !strings.Contains(response.Body.String(), refusal) {
-			t.Errorf("the refusal of %s is %s, want it to say %q", name, response.Body, refusal)
-		}
-	}
-	plain := report(reportFields("On time."))
-	requireStatus(t, "the session reports with no line of the hidden task", plain, http.StatusCreated, "")
-	written := apitest.DecodeBody[reportAnswer](t, plain)
-	cut := url.QueryEscape(apitest.DatabaseClock(t, f.Database).UTC().Format(time.RFC3339Nano))
-	for what, target := range map[string]string{
-		"the comment":               "/api/v2/comments/" + written.ID,
-		"the comment at a cut":      "/api/v1/comments/" + written.ID + "?as_of=" + cut,
-		"the events of the issue":   "/api/v1/issues/" + f.Issue + "/events",
-		"the report's comment list": "/api/v2/issues/" + f.Issue + "/comments",
+	for _, agents := range []struct {
+		name, project, kind, reader string
+		private                     bool
+	}{
+		{name: "a private project's agent", project: "PRIV", kind: "full", reader: "mallory", private: true},
+		{name: "another public project's agent", project: "PUB", kind: "restricted", reader: "mallory@example.com"},
 	} {
-		response := f.send(t, http.MethodGet, target, nil, "mallory")
-		requireStatus(t, "mallory reads "+what, response, http.StatusOK, "")
-		if strings.Contains(response.Body.String(), hidden) {
-			t.Errorf("mallory reads the hidden task %s in %s: %s", hidden, what, response.Body)
-		}
+		t.Run(agents.name, func(t *testing.T) {
+			t.Parallel()
+			f := newCheckInFixture(t)
+			requireStatus(t, "alice creates a project", f.send(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": agents.project, "name": "Other"}, "alice"),
+				http.StatusCreated, "")
+			if agents.private {
+				testserver.MakeProjectPrivate(t, f.Database, f.Deps, agents.project)
+				testserver.SeedMember(t, f.Database, f.Deps, agents.reader, agents.kind, "")
+			} else {
+				testserver.SeedMember(t, f.Database, f.Deps, agents.reader, agents.kind, "ANS")
+			}
+			const hidden = "other-task"
+			run := uuid.NewString()
+			apitest.PutStepOK(t, f.Handler, f.Issue, run, map[string]any{
+				"actor": apitest.DaemonSessionOf("ANS"), "task": hidden, "step": 2, "kind": "step", "role": "implementer", "type": "implementation",
+				"generation": 1, "agent": "legion-implementer", "started_at": checkInStart,
+			})
+			apitest.SeedExec(t, f.Database, "another project's agent made the run", `
+				update workflow_nodes set made_by = jsonb_build_object('kind', 'session', 'id', 'other-agent', 'project', $2::text)
+				where kind = 'step' and id = $1`, run, agents.project)
+			stepsHold := func(who string) bool {
+				t.Helper()
+				response := f.send(t, http.MethodGet, "/api/v2/issues/"+f.Issue+"/steps", nil, who)
+				requireStatus(t, who+" reads the issue's steps", response, http.StatusOK, "")
+				return strings.Contains(response.Body.String(), hidden)
+			}
+			if !stepsHold("alice") || stepsHold(agents.reader) {
+				t.Fatalf("the steps route shows the task %s to alice: %t, to %s: %t; want alice alone", hidden, stepsHold("alice"), agents.reader, stepsHold(agents.reader))
+			}
+			view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
+			wide := personTokenListing(t, f, "alice", "ANS", agents.project)
+			report := func(fields checkinreport.Report) *httptest.ResponseRecorder {
+				t.Helper()
+				return f.bearer(t, wide, http.MethodPost, checkInReportsTarget(f.Issue),
+					map[string]any{"check_in_id": view.ID, "fields": fields, "actor": apitest.AnswersActor(apitest.AnswersSession)}, "")
+			}
+
+			refusal := "Not every reader of this issue may see task " + hidden + ". Leave its line out."
+			line := reportFields("On time.")
+			line.Doing = []string{"The other project's work."}
+			line.Tasks = []checkinreport.TaskLine{{Task: hidden, Line: "Half done."}}
+			blocked := reportFields("On time.")
+			blocked.Blocked = []checkinreport.Blocked{{What: hidden, Cause: "It waits for a review."}}
+			for name, fields := range map[string]checkinreport.Report{"a line": line, "a blocked item": blocked} {
+				response := report(fields)
+				requireStatus(t, "the session names the hidden task in "+name, response, http.StatusBadRequest, "INVALID_INPUT")
+				if !strings.Contains(response.Body.String(), refusal) {
+					t.Errorf("the refusal of %s is %s, want it to say %q", name, response.Body, refusal)
+				}
+			}
+			plain := report(reportFields("On time."))
+			requireStatus(t, "the session reports with no line of the hidden task", plain, http.StatusCreated, "")
+			written := apitest.DecodeBody[reportAnswer](t, plain)
+			cut := url.QueryEscape(apitest.DatabaseClock(t, f.Database).UTC().Format(time.RFC3339Nano))
+			for what, target := range map[string]string{
+				"the comment":               "/api/v2/comments/" + written.ID,
+				"the comment at a cut":      "/api/v1/comments/" + written.ID + "?as_of=" + cut,
+				"the events of the issue":   "/api/v1/issues/" + f.Issue + "/events",
+				"the report's comment list": "/api/v2/issues/" + f.Issue + "/comments",
+			} {
+				response := f.send(t, http.MethodGet, target, nil, agents.reader)
+				requireStatus(t, agents.reader+" reads "+what, response, http.StatusOK, "")
+				if strings.Contains(response.Body.String(), hidden) {
+					t.Errorf("%s reads the hidden task %s in %s: %s", agents.reader, hidden, what, response.Body)
+				}
+			}
+		})
 	}
 }
 
