@@ -246,6 +246,7 @@ type Service struct {
 	catchUps            *roomCatchUps
 	awarenessRelay      *awarenessRelay
 	roomAnswerWait      func() time.Duration
+	lastAnswerWait      func() time.Duration
 	roomBus             *roombus.Bus
 	roomSeal            envoybus.RoomSeal
 	unsealed            sync.Once
@@ -448,6 +449,7 @@ func New(deps Deps) *Service {
 	service.awarenessRelay = newAwarenessRelay(service)
 	pg.openElsewhere = service.awarenessRelay.hearsRemote
 	service.roomAnswerWait = func() time.Duration { return roomQueryWait }
+	service.lastAnswerWait = func() time.Duration { return roomLastQueryWait }
 	service.roomReread = newRoomReread(service)
 	if end := deps.RoomQueryDeadline; !end.IsZero() {
 		service.roomAnswerWait = func() time.Duration {
@@ -457,6 +459,7 @@ func New(deps Deps) *Service {
 			}
 			return span
 		}
+		service.lastAnswerWait = service.roomAnswerWait
 	}
 	switch hostname, err := os.Hostname(); {
 	case err != nil:

@@ -286,8 +286,7 @@ func TestRoomQueryOverflowKeepsRebuildsAndLossVerdictsSafe(t *testing.T) {
 			go func() {
 				defer close(done)
 				if row.lostWrite {
-					_, err := asker.NamedVersion(edit.ctx, room, "the agent's version", lostEditAgent)
-					result <- err
+					result <- edit.judgeLoss()
 					return
 				}
 				_, err := attemptRebuild(asker, room, capRebuildUpload, func() {})

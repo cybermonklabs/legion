@@ -175,6 +175,9 @@ func MissingPreconditionText(missing *docs.ErrPreconditionMissing) string {
 func UnreadableDocumentWords(err error) string {
 	var newer *docs.NewerContentError
 	var outside *docs.OutsideSchemaError
+	if changing, ok := errors.AsType[*docs.ErrBlockChanging](err); ok {
+		return changing.Error()
+	}
 	switch code, _ := docs.RefusalCode(err); {
 	case code == apicode.DocNewerContent && errors.As(err, &newer):
 		return newer.Error()

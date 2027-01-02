@@ -19,14 +19,14 @@ import (
 type Edit struct{ rec *recorder }
 
 type editFacts struct {
-	runs                                            int
-	queueWait, lockWait, lockHeld, load, serverWait *time.Duration
-	locked                                          *time.Time
-	documentOpen                                    *bool
-	historyBytes                                    *int64
-	operations, documentBytes                       *int
-	again                                           EditCase
-	loadsUnderLock                                  int
+	runs                                                    int
+	queueWait, lockWait, lockHeld, load, serverWait, commit *time.Duration
+	locked                                                  *time.Time
+	documentOpen                                            *bool
+	historyBytes                                            *int64
+	operations, documentBytes                               *int
+	again                                                   EditCase
+	loadsUnderLock                                          int
 }
 
 // EditCase names why an edit had to do under its lock what it does before it: load or copy its
@@ -53,9 +53,9 @@ const (
 )
 
 // StartEdit says that a run of the document edit of ctx's request starts, and gives the run its hand on
-// the line. An edit whose transaction PostgreSQL ended for another write runs again from here, as
-// edit_runs. The layers below the route reach the same hand with EditOf. A context that carries no line, or one
-// Detached masks, gets the zero Edit.
+// the line. An edit whose transaction PostgreSQL ended for another write, or that met a change of a
+// block that it changes too, runs again from here, as edit_runs. The layers below the route reach the
+// same hand with EditOf. A context that carries no line, or one Detached masks, gets the zero Edit.
 func StartEdit(ctx context.Context) Edit {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -63,7 +63,7 @@ func StartEdit(ctx context.Context) Edit {
 	}
 	rec.mu.Lock()
 	rec.edit.runs++
-	rec.edit.again, rec.edit.loadsUnderLock, rec.edit.documentBytes = "", 0, nil
+	rec.edit.again, rec.edit.loadsUnderLock, rec.edit.documentBytes, rec.edit.commit = "", 0, nil, nil
 	rec.mu.Unlock()
 	return Edit{rec: rec}
 }
@@ -138,10 +138,16 @@ func (e Edit) Load() (loaded func()) {
 }
 
 // AskServers records that the edit asks the other servers about its document now, for
-// edit_servers_wait_ms. The caller calls answered once the server that owns the document answered or
-// the edit goes on without it. A second question adds to the first.
+// edit_servers_wait_ms. The caller calls answered once each server that it asked has answered or the
+// edit goes on without it. A second question adds to the first.
 func (e Edit) AskServers() (answered func()) {
 	return e.timed(func(facts *editFacts) **time.Duration { return &facts.serverWait })
+}
+
+// Commit records that the edit passed its last check and the database commits it now, for edit_commit_ms. The caller
+// calls committed once the database has answered, also with an error.
+func (e Edit) Commit() (committed func()) {
+	return e.timed(func(facts *editFacts) **time.Duration { return &facts.commit })
 }
 
 func (e Edit) timed(part func(*editFacts) **time.Duration) (done func()) {
@@ -243,6 +249,7 @@ func (facts editFacts) attrs(attrs []slog.Attr) []slog.Attr {
 		{fieldEditLockHeldMS, facts.lockHeld},
 		{fieldEditLoadMS, facts.load},
 		{fieldEditServersWaitMS, facts.serverWait},
+		{fieldEditCommitMS, facts.commit},
 	} {
 		if part.spent != nil {
 			attrs = append(attrs, slog.Int64(part.field, part.spent.Milliseconds()))
