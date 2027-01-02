@@ -671,6 +671,7 @@ The check of an open document runs as the owner, so its statement holds the whol
 Two functions give a rule a fact about a row that the reader may not see: `dispatch_conversation_first`, which post began a direct conversation, and `dispatch_session_of_another`, whether a session belongs to another person than the named one.
 A rule that read those tables itself would take a hidden post for the end of the conversation, and a hidden person for none.
 `access.ConversationFirstSQL` and `access.SessionOfAnotherPersonSQL` call them, and each later route that judges a conversation asks there.
+
 `dispatch_session_closed_to` does the same for a request and for the record of a use: it says whether a token that only names an agent may name this one (`access.SessionClosedTo`), and an agent that the reader may not see must not read as one that nobody used.
 
 The two pools divide the shared pool (`DISPATCH_POOL_SIZE_SHARED`, less `IndexBuildConnections` where the roles include `worker`), so the request pool adds no connection to a process.
