@@ -1,1 +1,1 @@
- If a requirement is unmet, name the unmerged task that needs repair.
+ If a requirement is unmet, name the unmerged task that needs repair and the requirement it missed.

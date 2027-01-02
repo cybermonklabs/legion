@@ -1,7 +1,12 @@
 # ctl-accept-return (W9): remove instructions for returning work from accepting.
+# In roles/architect.md: the sentence that sends short work back ("Send work that falls short ...",
+# the old "A shortfall goes back to the work"), the acceptance sentence that names the task to repair
+# for an unmet requirement, the "Parent acceptance" sentences on missing evidence (the old steps 2
+# and 3 of the last round), the "Failing acceptance" bullet and the return for an approved change.
 drop packages/daemon/internal/prompts/roles/architect.md controls/drops/forward-accept-goal-return.txt
 drop packages/daemon/internal/prompts/roles/architect.md controls/drops/forward-accept-shortfall.txt
 drop packages/daemon/internal/prompts/roles/architect.md controls/drops/forward-accept-last-round.txt
+drop packages/daemon/internal/prompts/roles/architect.md controls/drops/forward-accept-owner-rule.txt
 drop packages/daemon/internal/prompts/roles/architect.md controls/drops/forward-accept-news-prompt.txt
 drop packages/daemon/internal/workflow/catch_up.go controls/drops/forward-accept-catch-up-notice.txt
 drop packages/daemon/internal/workflow/design_news.go controls/drops/forward-accept-news-task.txt
