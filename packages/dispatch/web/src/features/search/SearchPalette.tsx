@@ -120,6 +120,7 @@ const MORE_ACTIONS_GROUP_ID = "search-group-more-actions";
 const PROJECTS_GROUP_ID = "search-group-projects";
 const CONTINUE_GROUP_ID = "search-group-continue";
 const RECENT_GROUP_ID = "search-group-recent";
+const RECENTS_SHOWN = 5;
 const RESULTS_ID = "search-results";
 const ALL_HITS_ID = "search-option-all-hits";
 function boxPlaceholder(asks: boolean, changes: boolean): string {
@@ -700,7 +701,7 @@ function PaletteDialog({
   const [filters, setFilters] = useState<SearchBarFilters>({});
   const scope = useBarScope(openedAt);
   const whoAmI = useQuery(whoAmIQuery());
-  const [recents] = useState(() => readRecents(whoAmI.data?.login));
+  const [recents] = useState(() => readRecents(whoAmI.data?.login).slice(0, RECENTS_SHOWN));
   const { actions } = openedAt;
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open: true });
   const runView = useRunView();

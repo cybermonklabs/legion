@@ -21,11 +21,15 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { plannerAgent, RELAY_OWNER, searchResponse } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
+import { whoAmIQuery } from "../../api/queries";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import * as readersPlace from "../doc/readers-place";
 import * as readersScroll from "../doc/readers-scroll";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import { recordRecent } from "../search/recents";
 import fixtures from "./__fixtures__/display-trees.json";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { buildProjectPath } from "./page-routes";
 import { RefPickerList } from "./RefPickerList";
 import {
   applyInsertion,
@@ -1918,4 +1922,36 @@ test("of the tree's own rows the list draws as many as of the search results, ra
   await waitFor(() => expect(rules()[0]).toBe("Requirements: Requirement 12 of the tree"));
   await user.keyboard("{Backspace>17}7999");
   await waitFor(() => expect(rules()).toEqual(["Requirements: Requirement 7999 of the tree"]));
+});
+
+test("with nothing typed after #, the picker offers an issue read before five documents", async () => {
+  const stored = userPreferenceStorageKey("alice", "search.recents");
+  window.localStorage.removeItem(stored);
+  recordRecent("alice", { label: "CORE-9 Kept issue", path: "/issues/CORE-9" });
+  for (const slug of ["one", "two", "three", "four", "five"]) {
+    recordRecent("alice", {
+      label: `Document ${slug}`,
+      path: buildProjectPath({ kind: "document", project: "CORE", slug }),
+    });
+  }
+  const user = userOnFakeClock();
+  const page = renderHost();
+  act(() => {
+    page.client.setQueryData(whoAmIQuery().queryKey, {
+      event_head: "0",
+      kind: "user",
+      login: "alice",
+    });
+  });
+  try {
+    const comment = await field();
+    await user.click(comment);
+    await user.keyboard("#");
+    await screen.findByRole("listbox", { name: "References" });
+    await waitFor(() =>
+      expect(drawnRows().some((row) => row.endsWith("CORE-9 Kept issue"))).toBe(true)
+    );
+  } finally {
+    window.localStorage.removeItem(stored);
+  }
 });
