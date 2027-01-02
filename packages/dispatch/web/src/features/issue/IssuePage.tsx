@@ -99,6 +99,7 @@ import {
   queriedItem,
   useItemLanding,
 } from "./useItemLanding";
+import { useVerificationLanding } from "./verification-landing";
 
 const ActivityTab = React.lazy(() =>
   import("../activity/ActivityTab").then((module) => ({ default: module.ActivityTab }))
@@ -505,6 +506,9 @@ function IssueDetail({
   const keepScroll = () => {
     panelScroll.current[activeTab] = whereTheReaderIs(theBoxThatScrollsIt());
   };
+  const verifyAt = useVerificationLanding(issue.data?.key ?? route.key, panelScroll, () =>
+    whereTheReaderIs(theBoxThatScrollsIt())
+  );
   const showTab = (tab: IssueTab) =>
     navigate({
       pathname: buildIssuePath({ key: issue.data?.key ?? route.key, kind: tab }),
@@ -726,7 +730,10 @@ function IssueDetail({
             navigate(treeRowHref(rowId));
           }}
           onDrawn={onDrawn}
+          onVerify={view === "spec" ? verifyAt.onVerify : undefined}
           plan={plan}
+          target={view === "verification" ? verifyAt.target : undefined}
+          verifyHrefOf={view === "spec" ? verifyAt.verifyHrefOf : undefined}
           view={view}
           visible={activeTab === view}
         />
