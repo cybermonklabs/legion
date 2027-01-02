@@ -300,7 +300,8 @@ func (w *workflowRuntime) readSharedModelTotals(ctx context.Context, clock super
 		flight := current.(*modelTotalsFlight)
 		if !joined {
 			flight.requestedAt = clock.Now()
-			totals, err := conn.ModelTotals(ctx)
+			sent, cancel := context.WithCancel(ctx)
+			totals, err := conn.ModelTotals(context.WithValue(sent, shimwire.ModelTotals{}, cancel))
 			flight.modelTotalsObservation = modelTotalsObservation{totals: totals, err: err, at: clock.Now()}
 			flight.canceled = err != nil && (errors.Is(err, context.Cause(ctx)) || errors.Is(err, ctx.Err()))
 			w.modelTotalsStreams.Delete(stream)
