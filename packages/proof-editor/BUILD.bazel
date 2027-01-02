@@ -345,6 +345,15 @@ with_tools_test(
 )
 
 filegroup(
+    name = "reads_doctexttest",
+    srcs = [
+        "scripts/edit-peer.ts",
+        "scripts/markdown-texts.ts",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch:__subpackages__"],
+)
+
+filegroup(
     name = "reads_pmdoc_gen",
     srcs = [
         "tests/block-schema-fixture.ts",

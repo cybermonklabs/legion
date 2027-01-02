@@ -1,24 +1,34 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
 
-go_library(
-    name = "doctexttest",
-    srcs = ["codec.go"],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest",
-    visibility = ["//packages/envoy:__subpackages__"],
-    deps = [
+
+        "//packages/envoy/hosttool",
+        "//packages/envoy/internal/dispatch/doctext",
         "//packages/envoy/internal/dispatch/doctext",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/testcheckout",
+        ":doctexttest",
+        "bun",
+        "source_tree",
     ],
-)
-
-go_test(
+    ],
+    ],  # keep
+    data = ["//packages/proof-editor:reads_doctexttest"],  # keep
+    deps = [
+    deps = [
+    deps = [":doctexttest"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest",
+    name = "doctexttest",
     name = "doctexttest_test",
     size = "small",
-    timeout = "short",
+    srcs = ["codec.go"],
     srcs = ["codec_test.go"],
-    deps = [
-        ":doctexttest",
-        "//packages/envoy/internal/dispatch/doctext",
-        "//packages/envoy/internal/dispatch/pmdoc",
-    ],
+    srcs = ["peer.go"],
+    srcs = ["peer_test.go"],
+    timeout = "short",
+    tools = [
+    visibility = ["//packages/envoy:__subpackages__"],
 )
+)
+go_library(
+go_test(
+load("//bazel/go:defs.bzl", "go_library", "go_test")
