@@ -6031,9 +6031,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A new question about either has to go through `logindb.Ask`, or one that hangs keeps a place for the whole decision.
 
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects, the key of the connections' labels and the ended records) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
-  Three more tables stand with them.
+  Five more tables stand with them.
   `login_database` holds an id that tells one database from another.
-  `login_contacts` is for the addresses at which a copy of the login has asked the broker, and the row of `old_path` is for the time at which the old mail path ends for every session: nothing uses these two yet.
+  `login_contacts` is for the addresses at which a copy of the login has asked the broker, and the row of `old_path` is for the time at which the old mail path ends for every session.
+  `signin_list_positions` is for how far the login has applied the list of ends that a sign-in service signs, and `signin_list_ends` is for each record that such a list has ended.
+  Nothing uses these four yet.
   All of them leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
   The broker hands out secrets and tokens while that database is away; a login that needs it is refused, and never decided without it.
   A login that runs outside the broker asks about a token at a route of its own, `POST /v1/nats/login/introspect`, with the account of `BROKER_NATS_LOGIN_ACCOUNT` (`ciphertoken.LoginReader`).
