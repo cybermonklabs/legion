@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "Document": {
+      "type": "string"
+    },
+    "Named": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "Named",
+    "Document"
+  ],
+  "type": "object"
+}
