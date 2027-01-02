@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -145,6 +146,17 @@ func (probeLookup) threadLeaves(string) ([]string, error) { return nil, nil }
 
 func (probeLookup) intentsOfEvent(int64) []eventIntent { return nil }
 
+func (probeLookup) withdrawnAnswer(int64) withdrawnAnswer {
+	return withdrawnAnswer{
+		reached: []eventRecipient{
+			{Kind: model.RecipientKindSession, Addressee: "probe-answer-route", Reason: model.RecipientReasonRoute},
+			{Kind: model.RecipientKindSession, Addressee: "probe-answer-claimant", Reason: model.RecipientReasonClaimant},
+			{Kind: model.RecipientKindSession, Addressee: "probe-answer-follower", Reason: model.RecipientReasonFollower},
+		},
+		parties: []string{"session:probe-answer-party", "role:probe-answer-role"},
+	}
+}
+
 type namedPayload struct {
 	name    string
 	payload any
@@ -196,6 +208,7 @@ func pairPayloads(t *testing.T, eventType string) []namedPayload {
 		{"quiet", with("quiet", true)},
 		{"under", with("under", "dispatch://T-1")},
 		{"under and asked_of", map[string]any{"id": id, "under": "dispatch://T-1", "asked_of": "bob"}},
+		{"withdrawn_answer", with("withdrawn_answer", map[string]any{"user": "alice", "selected": []any{}, "text": nil, "at": "2027-01-02T03:04:05Z"})},
 		{"nodes a person changed", map[string]any{
 			"by_person": true,
 			"nodes":     []any{map[string]any{"author": map[string]any{"kind": "session", "id": "probe-node-author"}}},
@@ -390,6 +403,25 @@ const (
 	worldRole        = "r"
 )
 
+// worldAnsweredAt is when a person answered each world issue's ask (answerWorldAsks), the time by
+// which the ask's take-back in the walk names that answer.
+var worldAnsweredAt = time.Date(2027, time.January, 2, 3, 4, 5, 0, time.UTC)
+
+// answerWorldAsks writes a person's answer of each world issue's ask, naming worldParty and
+// worldRole, with recipients recorded at its commit, so that the walk's take-back of it has whom
+// the answer reached to go to.
+func answerWorldAsks(t *testing.T, database *store.Store, broker *events.Broker, world []worldIssue) {
+	t.Helper()
+	for _, w := range world {
+		answer := model.AskAnswer{User: "alice", Selected: []string{}, At: worldAnsweredAt}
+		appendWorldEvent(t, database, broker, "the answer of the ask on "+w.key, model.Event{
+			IssueKey: new(w.key), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
+			Payload: answeredPayload(model.Ask{ID: w.ask, IssueKey: new(w.key), State: "answered", Answer: &answer},
+				"session:"+worldParty, "role:"+worldRole),
+		})
+	}
+}
+
 // Separate spec and notes credits keep the primary-spec arm from masking
 // the thread's document-credit arm.
 type worldIssue struct {
@@ -485,10 +517,13 @@ func worldPayloads(eventType string, w worldIssue) []namedPayload {
 		underIssue.Under = "dispatch://" + w.key
 		askedOfPerson := underIssue
 		askedOfPerson.AskedOf = new("bob")
+		takenBack := opened
+		takenBack.WithdrawnAnswer = &model.AskAnswer{User: "alice", Selected: []string{}, At: worldAnsweredAt}
 		return []namedPayload{
 			{"the ask", opened},
 			{"the ask under the issue", underIssue},
 			{"the ask of a person under the issue", askedOfPerson},
+			{"the ask, its answer taken back", takenBack},
 		}
 	case model.NodeChangedEventType:
 		var nodes []model.ChangedNode
@@ -568,6 +603,7 @@ func walkTheWholeSet(t *testing.T) {
 	database := storetest.Open(t)
 	world := seedStaticWorld(t, database)
 	broker := events.NewBroker().RecordRecipients()
+	answerWorldAsks(t, database, broker, world)
 	type written struct {
 		event  model.Event
 		walked string

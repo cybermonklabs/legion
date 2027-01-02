@@ -361,6 +361,8 @@ func (distinctLookup) threadLeaves(string) ([]string, error) { return nil, nil }
 
 func (distinctLookup) intentsOfEvent(int64) []eventIntent { return nil }
 
+func (distinctLookup) withdrawnAnswer(int64) withdrawnAnswer { return probeLookup{}.withdrawnAnswer(0) }
+
 type walkedPayload struct {
 	name    string
 	payload map[string]any

@@ -412,6 +412,7 @@ func atCommitDrivers() map[string]func(t *testing.T) testserver.AtCommitCase {
 	} {
 		drivers["ask follower "+eventType] = atCommitAskFollower(eventType)
 	}
+	maps.Copy(drivers, takeBackDrivers())
 	return drivers
 }
 

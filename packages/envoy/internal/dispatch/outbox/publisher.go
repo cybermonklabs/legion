@@ -1971,6 +1971,9 @@ func (d *destinations) addSessions(sessionIDs []string, label, reason string) {
 // notifies and is not a targeted message - its owner's route, its claimant route, its primary
 // document's sessions and its author routes, then its follower routes, the agents and roles an
 // answer's text names, the previous claimant's notice and the sessions of a check-in change.
+// A take-back (model.WithdrawnAnswerOf) goes wherever the answer it takes back went too
+// (lookup.withdrawnAnswer): after the route, the claimant and the followers it reaches now, each
+// route, claimant and follower the answer's rows record, and the parties its text named.
 // For a marked event those recipients are the rows recorded for it, in their places, with no
 // lookup of any of them (addRecipients), also when this build does not decode its payload.
 // An unmarked event that it does not decode goes to its owner's topic alone, and one that
@@ -2037,7 +2040,11 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 		if err := addRoute(d, routing.route); err != nil {
 			return d, err
 		}
+		d.addRecipients(event, answerTakenBack(event, look).of(model.RecipientReasonRoute))
 		addClaimantRoute(event, routing.claimant, d)
+		if recipients.TellsClaimant(ruledEvent(event)) {
+			d.addRecipients(event, answerTakenBack(event, look).of(model.RecipientReasonClaimant))
+		}
 		// From here a copy to a follower of the comment's thread says so, whether the spec's
 		// credit or the thread added it: leaving the thread stops it either way, where it would
 		// stop neither the route's copy nor the claimant's, added above.
@@ -2058,7 +2065,7 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	if err := addFollowerRoutes(event, look, d); err != nil {
 		return d, err
 	}
-	addAnswerParties(event, d)
+	addAnswerParties(event, look, d)
 	addPreviousClaimant(event, d)
 	addCheckInSessions(event, d)
 	return d, nil
@@ -2141,7 +2148,8 @@ func addCheckInSessions(event model.Event, d *destinations) {
 	}
 }
 
-// addFollowerRoutes delivers an ask's answer, edit, hand-back, resolution, and every reply on it
+// addFollowerRoutes delivers an ask's answer, edit, hand-back, resolution, the take-back of its
+// answer, and every reply on it
 // to each session following the ask (the asker, every session that replied, and any session a
 // human added), on the session's own topic, in the order they followed it. Unlike the route and
 // author routes this ignores Notify: an agent's reply on an ask must still reach the other
@@ -2159,7 +2167,9 @@ func addCheckInSessions(event model.Event, d *destinations) {
 // follower whose own mention of a new comment delivers it is left to that mention
 // (decidePostIntentCopy); a follower whose mention failed gets this copy instead. Only the reply's
 // creation is left to the mention; its edit, delete, resolution and reopening reach every follower.
-// A topic the route already reaches is not added twice.
+// A topic the route already reaches is not added twice. A take-back goes after them to each
+// follower the answer it takes back reached (lookup.withdrawnAnswer), whether or not it follows the
+// ask now, the actor again left out.
 func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 	var askID string
 	switch event.Type {
@@ -2191,7 +2201,23 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 		sessionIDs = append(sessionIDs, follower)
 	}
 	d.addSessions(sessionIDs, "publish follower route to", model.RecipientReasonFollower)
+	var reached []eventRecipient
+	for _, row := range answerTakenBack(event, look).of(model.RecipientReasonFollower) {
+		if row.Kind == model.RecipientKindSession && !event.Actor.SameAs(model.Actor{Kind: "session", ID: row.Addressee}) {
+			reached = append(reached, row)
+		}
+	}
+	d.addRecipients(event, reached)
 	return nil
+}
+
+// answerTakenBack is whom the answer that event takes back reached (lookup.withdrawnAnswer), and
+// nobody for an event that takes back no answer.
+func answerTakenBack(event model.Event, look lookup) withdrawnAnswer {
+	if model.WithdrawnAnswerOf(event) == nil {
+		return withdrawnAnswer{}
+	}
+	return look.withdrawnAnswer(event.ID)
 }
 
 // addAnswerParties delivers an answer to each agent and each role its text names, as the answer
@@ -2203,13 +2229,20 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 // event's published_destinations record each copy, and a copy that is not sent is sent again
 // with the outbox's back-off, as every destination is.
 //
+// A take-back (model.WithdrawnAnswerOf) goes to each party that the text of the answer it takes
+// back named, as that answer's ask.answered event recorded them (lookup.withdrawnAnswer).
+//
 // The text is not read again here, so an event that records no party - an answer written before
 // the field, an approve-only token's answer, the review route's answer of an approval request, a
 // settlement's restored answer and a carried approval - goes where it went before. A route that
 // does not parse names nobody, as it would have named nobody in the text: the answer route records
 // none such.
-func addAnswerParties(event model.Event, d *destinations) {
-	for _, target := range namedTargets(event) {
+func addAnswerParties(event model.Event, look lookup, d *destinations) {
+	targets := namedTargets(event)
+	if model.WithdrawnAnswerOf(event) != nil {
+		targets = answerTakenBack(event, look).parties
+	}
+	for _, target := range targets {
 		route, err := model.ParseRoute(target)
 		if err != nil {
 			continue

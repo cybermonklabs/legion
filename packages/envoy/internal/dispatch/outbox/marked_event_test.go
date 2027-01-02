@@ -312,6 +312,11 @@ func (l markedEventLookups) threadLeaves(commentID string) ([]string, error) {
 
 func (markedEventLookups) intentsOfEvent(int64) []eventIntent { return nil }
 
+func (l markedEventLookups) withdrawnAnswer(eventID int64) withdrawnAnswer {
+	_ = l.asked("withdrawnAnswer", fmt.Sprint(eventID))
+	return withdrawnAnswer{}
+}
+
 func TestAMarkedEventWhosePayloadDoesNotDecodeGoesToItsRecordedRecipients(t *testing.T) {
 	t.Parallel()
 	event := model.Event{ID: 42, Type: "issue.updated", IssueKey: new("TEST-1"), Project: "TEST", Notify: true,

@@ -194,9 +194,12 @@ type Arm struct {
 // notifies and is not a targeted message, and arms 5 to 7, 9 and 10 to any, as eventDestinations
 // (internal/dispatch/outbox) applies them. The route, claimant and unrouted gates are SQL over
 // owner, so they read the routing at the commit, as arm 8 reads the event's project there, and
-// the leave, claim and mention rules are SQL inside each Select. A payload id that an arm reads as
-// a uuid and that is no uuid adds no arm, so no stored value can fail the statement; a session id
-// is no uuid and is read as text. It refuses rules that leave a rule out.
+// the leave, claim and mention rules are SQL inside each Select. A take-back, an ask.opened that
+// withdraws an answer, reaches in arms 1, 2, 5 and 6 everyone the answer it takes back reached
+// there too, read from that answer's event (WithdrawnAnswers, AnswerReached) at the commit, after
+// whom each arm names now. A payload id that an arm reads as a uuid and that is no uuid adds no
+// arm, so no stored value can fail the statement; a session id is no uuid and is read as text. It
+// refuses rules that leave a rule out.
 func Arms(event Event, rules Rules, bind func(value any) string) ([]Arm, error) {
 	if err := rules.complete(); err != nil {
 		return nil, err
@@ -287,12 +290,45 @@ const (
 	claimantOrder = 2
 )
 
+// route is arm 1: the issue's route at the commit, at rank 0, and for a take-back every route the
+// answer it takes back was recorded reaching (answerReached), after it in that answer's order.
 func (a *armBuilder) route() {
 	a.add(routeOrder, "1", `
 	select 'route' as reason, routed.kind, routed.addressee, 0 as rank
 	from owner
 	cross join lateral `+a.parsed("owner.route")+` as routed (kind, addressee)
-	where routed.addressee is not null`)
+	where routed.addressee is not null`+a.answerReached("route", nil))
+}
+
+// takesBack reports whether the event is a take-back: an ask.opened that withdraws an answer.
+func (a *armBuilder) takesBack() bool {
+	return a.event.Type == "ask.opened" && a.event.Payload.WithdrawsAnswer
+}
+
+// withdrawnAnswer is the select of the row of the answer the take-back takes back
+// (WithdrawnAnswers), as withdrawn (take_back, answered, named_targets).
+func withdrawnAnswer() string {
+	return `(` + WithdrawnAnswers("array[(select id from e)]") + `) as withdrawn (take_back, answered, named_targets)`
+}
+
+// answerRows is the select of the rows of reason that the answer the take-back takes back was
+// recorded reaching (AnswerReached), as (reason, kind, addressee, place), held to conditions. A
+// take-back goes wherever its answer went, whoever routes, claims or follows now.
+func answerRows(reason string, conditions []string) string {
+	return `
+	select reached.reason, reached.kind, reached.addressee, reached.place
+	from ` + withdrawnAnswer() + `
+	cross join lateral (` + AnswerReached("withdrawn.answered") + `) as reached (kind, addressee, reason, place)` +
+		where(append([]string{"reached.reason = '" + reason + "'"}, conditions...))
+}
+
+// answerReached is, for a take-back, a union all of its answer's rows of reason (answerRows), each
+// ranked by its place there, after an arm's own rows at rank 0; for any other event it is "".
+func (a *armBuilder) answerReached(reason string, conditions []string) string {
+	if !a.takesBack() {
+		return ""
+	}
+	return "\n\tunion all" + answerRows(reason, conditions)
 }
 
 func (a *armBuilder) parsed(expr string) string {
@@ -332,6 +368,8 @@ func (a *armBuilder) claims() bool {
 	return TellsClaimant(a.event)
 }
 
+// claimant is arm 2: the session that claims the issue at the commit, at rank 0, and for a
+// take-back every claimant the answer it takes back was recorded reaching (answerReached).
 func (a *armBuilder) claimant() {
 	if !a.claims() {
 		return
@@ -339,7 +377,7 @@ func (a *armBuilder) claimant() {
 	a.add(claimantOrder, "2", `
 	select 'claimant' as reason, 'session' as kind, owner.claimant as addressee, 0 as rank
 	from owner
-	where owner.claimant <> ''`)
+	where owner.claimant <> ''`+a.answerReached("claimant", []string{"reached.kind = 'session'"}))
 }
 
 // TellsSpecCredits reports whether event reaches the sessions its issue's primary document credits,
@@ -547,6 +585,10 @@ func (a *armBuilder) checkInSessions() {
 	where named.session_id <> ''`)
 }
 
+// followers is arm 5: the ask's followers at the commit, in the order they followed it, and after
+// them, for a take-back, every follower the answer it takes back was recorded reaching
+// (answerReached), in that answer's order, whether or not it follows the ask now. The event's own
+// actor is left out of both.
 func (a *armBuilder) followers() {
 	p := a.event.Payload
 	var ask string
@@ -572,13 +614,38 @@ func (a *armBuilder) followers() {
 		return
 	}
 	const follower = "followed.session_id"
-	a.add(12, "5", `
+	followed := numbered(Followers(a.rules.AskFollowers, "array["+id+"]"), "ask_id, session_id")
+	if !a.takesBack() {
+		a.add(12, "5", `
 	select 'follower' as reason, 'session' as kind, `+follower+` as addressee, followed.rank
-	from `+numbered(Followers(a.rules.AskFollowers, "array["+id+"]"), "ask_id, session_id")+` as followed`+
+	from `+followed+` as followed`+
+			where(a.notActor(nil, follower)))
+		return
+	}
+	a.add(12, "5", `
+	select 'follower' as reason, 'session' as kind, `+follower+` as addressee,
+	       row_number() over (order by followed.part, followed.rank) as rank
+	from (
+		select 0, held.rank, held.session_id from `+followed+` as held
+		union all
+		select 1, reached.place, reached.addressee from (`+answerRows("follower", []string{"reached.kind = 'session'"})+`
+		) as reached (reason, kind, addressee, place)
+	) as followed (part, rank, session_id)`+
 		where(a.notActor(nil, follower)))
 }
 
+// answerParties is arm 6: each agent and role that an answer's text names (its named_targets), and
+// for a take-back, each that the text of the answer it takes back named (WithdrawnAnswers).
 func (a *armBuilder) answerParties() {
+	if a.takesBack() {
+		a.add(13, "6", `
+	select 'answer-party' as reason, party.kind, party.addressee, named.rank
+	from `+withdrawnAnswer()+`
+	cross join unnest(withdrawn.named_targets) with ordinality as named (target, rank)
+	cross join lateral `+a.parsed("named.target")+` as party (kind, addressee)
+	where party.addressee is not null`)
+		return
+	}
 	if a.event.Type != "ask.answered" || len(a.event.Payload.NamedTargets) == 0 {
 		return
 	}

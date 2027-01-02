@@ -263,6 +263,55 @@ func Followers(rows, asks string) string {
 	`
 }
 
+// WithdrawnAnswers reads, for each take-back of takeBacks (a bigint[] expression of event ids), the
+// ask.answered event that gave the answer it takes back. A take-back is an ask.opened whose
+// withdrawn_answer is an object, and the event that gave its answer is the ask's latest
+// ask.answered before it whose answer has the same user and the same at, compared as times, so
+// that two spellings of one time match; an at that is no time matches nothing. Each row is the
+// take-back's id, the id of the answer's event, and the targets the answer's text named
+// (named_targets), its strings in their order. A take-back that no ask.answered event gave has no
+// row.
+func WithdrawnAnswers(takeBacks string) string {
+	return `
+		select t.id, answered.id, array(
+			select named.value #>> '{}'
+			from jsonb_array_elements(case when jsonb_typeof(answered.payload->'named_targets') = 'array'
+			                               then answered.payload->'named_targets' else '[]'::jsonb end)
+			     with ordinality as named (value, rank)
+			where jsonb_typeof(named.value) = 'string'
+			order by named.rank)
+		from events t
+		cross join lateral (
+			select a.id, a.payload from events a
+			where a.type = 'ask.answered' and a.payload->>'id' = t.payload->>'id' and a.id < t.id
+			  and a.payload->'answer'->>'user' = t.payload->'withdrawn_answer'->>'user'
+			  and ` + timeOf("a.payload->'answer'->>'at'") + ` = ` + timeOf("t.payload->'withdrawn_answer'->>'at'") + `
+			order by a.id desc
+			limit 1
+		) as answered
+		where t.id = any(` + takeBacks + `) and t.type = 'ask.opened'
+		  and jsonb_typeof(t.payload->'withdrawn_answer') = 'object'
+	`
+}
+
+// timeOf reads text as a timestamptz, or null where it is no time, so that no stored value can
+// fail the statement that reads it.
+func timeOf(text string) string {
+	return `(case when pg_input_is_valid(` + text + `, 'timestamptz') then (` + text + `)::timestamptz end)`
+}
+
+// AnswerReached reads whom the ask.answered event answered (a bigint expression) was recorded
+// reaching by the issue's route, its claimant and the ask's followers: each row is one of its
+// event_recipients rows of those reasons, its kind, addressee, reason and place. A row at a
+// negative place, a copy that a mention decided, says nothing of those three, and neither does a
+// row that the catch-up pass wrote (published); both are left out.
+func AnswerReached(answered string) string {
+	return `
+		select addressee_kind, addressee, reason, place from event_recipients
+		where event_id = ` + answered + ` and reason in ('route', 'claimant', 'follower') and place > 0
+	`
+}
+
 // RootCommentAuthors reads, for each comment of comments (a uuid[] expression), its thread root's
 // author: the walk up its reply_to chain to the comment humans reply under, to MaxDepth.
 // Each row is the comment's id and the root's author JSON. comments.reply_to has no acyclicity

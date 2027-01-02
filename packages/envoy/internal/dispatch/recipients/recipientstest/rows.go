@@ -69,6 +69,7 @@ var Rows = []Row{
 	{Case: "ask follower ask.resolved", Route: "5", Reason: "follower", Type: "ask.resolved"},
 	{Case: "ask follower ask.answered", Route: "5", Reason: "follower", Type: "ask.answered"},
 	{Case: "ask follower ask.handed_back", Route: "5", Reason: "follower", Type: "ask.handed_back"},
+	{Case: "ask follower ask.opened", Route: "5", Reason: "follower", Type: "ask.opened"},
 	{Case: "ask follower comment.created", Route: "5", Reason: "follower", Type: "comment.created"},
 	{Case: "ask follower comment.edited", Route: "5", Reason: "follower", Type: "comment.edited"},
 	{Case: "ask follower comment.deleted", Route: "5", Reason: "follower", Type: "comment.deleted"},
@@ -76,6 +77,7 @@ var Rows = []Row{
 	{Case: "ask follower comment.reopened", Route: "5", Reason: "follower", Type: "comment.reopened"},
 
 	{Case: "answer party ask.answered", Route: "6", Reason: "answer-party", Type: "ask.answered"},
+	{Case: "answer party ask.opened", Route: "6", Reason: "answer-party", Type: "ask.opened"},
 
 	{Case: "previous claimant issue.claimed", Route: "7", Reason: "previous-claimant", Type: "issue.claimed"},
 	{Case: "previous claimant issue.released", Route: "7", Reason: "previous-claimant", Type: "issue.released"},

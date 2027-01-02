@@ -23,7 +23,8 @@ import (
 // joined, a comment's thread root's author, a message's author, the sessions a document credits,
 // the sessions a person's reply under a comment reaches and where the read found each
 // (loadCommentRecipients, threadRecipient), the sessions an issue's primary document credits
-// (loadPrimaryDocumentAuthors), and how a comment's mentions ended (mentionOutcomes).
+// (loadPrimaryDocumentAuthors), how a comment's mentions ended (mentionOutcomes), and whom the
+// answer that a take-back takes back reached (withdrawnAnswer).
 // A comment or message that does not exist answers no author, found false.
 type lookup interface {
 	followers(askID string) ([]string, error)
@@ -43,6 +44,9 @@ type lookup interface {
 	// intentsOfEvent answers the delivery_intents rows whose event_id is eventID, loaded once
 	// per batch (loadEventIntents).
 	intentsOfEvent(eventID int64) []eventIntent
+	// withdrawnAnswer answers whom the answer that the take-back eventID takes back reached
+	// (loadWithdrawnAnswers), and nothing where no ask.answered event gave that answer.
+	withdrawnAnswer(eventID int64) withdrawnAnswer
 }
 
 // wanted is the lookup a batch's first pass over its events runs: it answers nothing and records
@@ -51,7 +55,7 @@ type lookup interface {
 // exactly these.
 type wanted struct {
 	asks, comments, messages, documents, threads, issues, mentions, leaves map[string]struct{}
-	events                                                                 map[int64]struct{}
+	events, takeBacks                                                      map[int64]struct{}
 }
 
 func newWanted() *wanted {
@@ -60,7 +64,7 @@ func newWanted() *wanted {
 		messages: map[string]struct{}{}, documents: map[string]struct{}{},
 		threads: map[string]struct{}{}, issues: map[string]struct{}{},
 		mentions: map[string]struct{}{}, leaves: map[string]struct{}{},
-		events: map[int64]struct{}{},
+		events: map[int64]struct{}{}, takeBacks: map[int64]struct{}{},
 	}
 }
 
@@ -109,6 +113,31 @@ func (w *wanted) intentsOfEvent(eventID int64) []eventIntent {
 	return nil
 }
 
+func (w *wanted) withdrawnAnswer(eventID int64) withdrawnAnswer {
+	w.takeBacks[eventID] = struct{}{}
+	return withdrawnAnswer{}
+}
+
+// withdrawnAnswer is whom an answer that a take-back takes back reached: reached, the rows its
+// ask.answered event recorded of the issue's route, its claimant and the ask's followers, in their
+// places (recipients.AnswerReached), and parties, the targets its text named
+// (model.AskAnsweredEventPayload.NamedTargets).
+type withdrawnAnswer struct {
+	reached []eventRecipient
+	parties []string
+}
+
+// of is the rows of reached of reason.
+func (w withdrawnAnswer) of(reason string) []eventRecipient {
+	var rows []eventRecipient
+	for _, row := range w.reached {
+		if row.Reason == reason {
+			rows = append(rows, row)
+		}
+	}
+	return rows
+}
+
 // unansweredRecipients is a recipient read - the sessions a reply under a comment reaches, the
 // sessions an issue's primary document credits, the sessions a document credits - that an event's
 // destinations needed and whose read of its id failed (loadRecipients). The event's list ends
@@ -137,6 +166,7 @@ type lookups struct {
 	mentions     map[string]mentionOutcomes
 	leaves       map[string][]string
 	eventIntents map[int64][]eventIntent
+	withdrawals  map[int64]withdrawnAnswer
 	failed       map[string]error
 }
 
@@ -215,6 +245,10 @@ func (l *lookups) intentsOfEvent(eventID int64) []eventIntent {
 	return l.eventIntents[eventID]
 }
 
+func (l *lookups) withdrawnAnswer(eventID int64) withdrawnAnswer {
+	return l.withdrawals[eventID]
+}
+
 func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 	var author model.Actor
 	if err := json.Unmarshal(raw, &author); err != nil {
@@ -224,19 +258,21 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 }
 
 // loadLookups reads what want asks for, one statement per kind that asks anything, so a batch costs
-// at most nine reads however many events it holds: ask followers, thread root authors, message
+// at most ten reads however many events it holds: ask followers, thread root authors, message
 // authors, document credits (loadDocumentSessionAuthors), the outcomes of an edited comment's mentions
 // (loadMentionOutcomes), comment recipients (loadCommentRecipients), primary document authors
 // (loadPrimaryDocumentAuthors), the leaves of the batch's threads (loadThreadLeaves) and the
-// delivery intents of the batch's events (loadEventIntents, dispatch://INFRA-7343). Each read is
+// delivery intents of the batch's events (loadEventIntents, dispatch://INFRA-7343), and the
+// answers the batch's take-backs take back (loadWithdrawnAnswers). Each read is
 // the per-id read the outbox made before, over a set of ids: the same rows, in the same order for
 // each id. Every kind but the issues' is a uuid, read and answered in its canonical form (validIDs,
 // canonicalID); an id that is no uuid is never sent to Postgres, which would refuse the whole
 // statement over it, and is recorded failed, as the per-id read failed on it before - but a reply's
 // reply_to, which then names no thread, has no recipients and fails nothing.
 //
-// A read of ask followers, thread root authors, message authors, mention outcomes or the
-// delivery intents of the batch's events (loadEventIntents, dispatch://INFRA-7343) that fails
+// A read of ask followers, thread root authors, message authors, mention outcomes, the
+// delivery intents of the batch's events (loadEventIntents, dispatch://INFRA-7343) or the answers
+// the batch's take-backs take back that fails
 // fails the batch, which is then left unrecorded and read again. A recipient read - document
 // credits, comment recipients, primary document authors or thread leaves - that Postgres refuses
 // is run again
@@ -256,6 +292,7 @@ func loadLookups(ctx context.Context, db store.Queryer, relaying *relayingIntent
 		threads: map[string][]threadRecipient{}, primaries: map[string][]string{},
 		leaves:       map[string][]string{},
 		eventIntents: map[int64][]eventIntent{},
+		withdrawals:  map[int64]withdrawnAnswer{},
 		failed:       map[string]error{},
 	}
 	asks := validIDs(want.asks, "ask", "load followers of ask %q", found.failed)
@@ -284,6 +321,9 @@ func loadLookups(ctx context.Context, db store.Queryer, relaying *relayingIntent
 	_ = loadRecipients(ctx, db, loadCommentRecipients, threads, "thread", found.threads, found.failed)
 	_ = loadRecipients(ctx, db, loadPrimaryDocumentAuthors, issues, "issue", found.primaries, found.failed)
 	if err := loadEventIntents(ctx, db, relaying, slices.Sorted(maps.Keys(want.events)), found); err != nil {
+		return nil, err
+	}
+	if err := loadWithdrawnAnswers(ctx, db, slices.Sorted(maps.Keys(want.takeBacks)), found); err != nil {
 		return nil, err
 	}
 	return found, nil
@@ -389,6 +429,11 @@ var (
 	threadLeavesQuery           = recipients.Leaves("$1::uuid[]")
 	messageAuthorsQuery         = recipients.MessageAuthors("$1::uuid[]")
 	documentSessionAuthorsQuery = recipients.DocumentSessionAuthors("$1::uuid[]")
+	withdrawnAnswersQuery       = `
+		select withdrawn.take_back, withdrawn.named_targets, reached.kind, reached.addressee, reached.reason
+		from (` + recipients.WithdrawnAnswers("$1::bigint[]") + `) as withdrawn (take_back, answered, named_targets)
+		left join lateral (` + recipients.AnswerReached("withdrawn.answered") + `) as reached (kind, addressee, reason, place) on true
+		order by withdrawn.take_back, reached.place, reached.kind, reached.addressee`
 )
 
 func loadFollowers(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
@@ -406,6 +451,36 @@ func loadFollowers(ctx context.Context, db store.Queryer, ids []string, found *l
 	})
 	if err != nil {
 		return fmt.Errorf("load the batch's ask followers: %w", err)
+	}
+	return nil
+}
+
+// loadWithdrawnAnswers reads, for each take-back of ids (event ids), whom the answer it takes back
+// reached (recipients.WithdrawnAnswers, recipients.AnswerReached): the answer event's rows of the
+// route, the claimant and the ask's followers in their places, and the targets its text named. A
+// take-back that no ask.answered event gave has no entry, and so reaches only whom it reaches now.
+func loadWithdrawnAnswers(ctx context.Context, db store.Queryer, ids []int64, found *lookups) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := db.Query(ctx, withdrawnAnswersQuery, ids)
+	if err != nil {
+		return fmt.Errorf("load the answers the batch's take-backs take back: %w", err)
+	}
+	var takeBack int64
+	var parties []string
+	var kind, addressee, reason *string
+	_, err = pgx.ForEachRow(rows, []any{&takeBack, &parties, &kind, &addressee, &reason}, func() error {
+		answer := found.withdrawals[takeBack]
+		answer.parties = slices.Clone(parties)
+		if kind != nil && addressee != nil && reason != nil {
+			answer.reached = append(answer.reached, eventRecipient{Kind: *kind, Addressee: *addressee, Reason: *reason})
+		}
+		found.withdrawals[takeBack] = answer
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("load the answers the batch's take-backs take back: %w", err)
 	}
 	return nil
 }

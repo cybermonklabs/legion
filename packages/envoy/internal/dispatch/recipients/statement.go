@@ -39,9 +39,11 @@ import (
 // id, its issue ("" for an event of none), the reason, the addressee's length in bytes, and the
 // route. A session past the bound is one, with the reason of the first arm that names it and the
 // route "". An issue's route that does not parse is the other, with the reason route, the length 0
-// and the route itself: the API refuses to store one, and only a write in SQL can. Every event's
-// statement has this one shape, since its insert is a data-modifying CTE, which runs whether or
-// not the outer select reads it. It refuses rules that leave a rule out, as Arms does.
+// and the route itself: the API refuses to store one, and only a write in SQL can. The route's arm
+// names the issue's route at rank 0 and a take-back's answer's routes after it, which do not stand
+// for the issue's own, so only a row at rank 0 says the route parsed. Every event's statement has
+// this one shape, since its insert is a data-modifying CTE, which runs whether or not the outer
+// select reads it. It refuses rules that leave a rule out, as Arms does.
 func Statement(event Event, rules Rules, latestEventID string, bind func(value any) string) (sql string, ok bool, err error) {
 	arms, err := Arms(event, rules, bind)
 	if err != nil || len(arms) == 0 {
@@ -119,7 +121,7 @@ func Statement(event Event, rules Rules, latestEventID string, bind func(value a
 	union all
 	select e.id, owner.issue, 'route', 0, owner.route
 	from e, owner
-	where ` + strconv.FormatBool(routed) + ` and owner.route <> '' and not exists (select 1 from arms where arm = ` + strconv.Itoa(routeOrder) + `)
+	where ` + strconv.FormatBool(routed) + ` and owner.route <> '' and not exists (select 1 from arms where arm = ` + strconv.Itoa(routeOrder) + ` and rank = 0)
 `)
 	return statement.String(), true, nil
 }
