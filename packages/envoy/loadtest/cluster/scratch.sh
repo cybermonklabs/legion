@@ -2791,7 +2791,8 @@ derive_run() {
   scratch_step clone "$started"
   if ((${#SHAPE_ARGS[@]} > 0)); then
     started=$(utc_ms)
-    scratch_sql_run set "$name" "${SHAPE_ARGS[@]}"
+    # A move that fails costs the clone and the hours of the runs that wait for it.
+    SCRATCH_SET_TRIES=12 SCRATCH_TRY_SECONDS=3600 scratch_set "$name" "${SHAPE_ARGS[@]}"
     scratch_step set "$started"
   fi
   scratch_log_flags "$name"
