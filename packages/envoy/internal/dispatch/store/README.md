@@ -431,7 +431,8 @@ The migration does not delete the row, because an older server adds a missing on
 Both migrations may run while the fill runs, except while it is inside the table's own step: there it can miss the table once, and it passes over the step at the next try, a second later.
 If its server ends within that second, the fill stays paused with a stop that names SQLSTATE 42P01.
 No row is lost, and `envoy-dispatch key-fill clear-stop` and then `paused = false` in `key_fill_control` let it go on.
-So right before the merge, read the table's row in production: it may not have a `started_at` without a `done_at`.
+So right before the merge, and again right before the deploy, read the table's row in production: the row has both `started_at` and `done_at`, or the fill is paused.
+A row with neither time, and no row at all, are not safe: the fill can begin the step between that read and the drop, and its server can end in the second after the miss.
 
 **A table that takes keys from another one leaves the key fill a release before the one that drops it.**
 Its entry in `RowSecurityClasses` names that release's migration in `Leaving`, and the key fill and the propagations then pass it by.
