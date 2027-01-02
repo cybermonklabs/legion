@@ -52,10 +52,10 @@ select s.kind, s.id,
          when 'issue' then (select array[i.key, i.title, coalesce(` + spec + `, '')]
                               from public.issues i where i.key = s.id)
          when 'document' then (select array[a.name, a.slug, ` + body + `]
-                                 from public.artifacts a where a.id = ` + store.CanonicalUUID("s.id") + `)
+                                 from ` + store.RowByKey("public.artifacts", "a", "id", store.CanonicalUUID("s.id")) + `)
          when 'comment' then (select array[` + refs.StatusCommentBodySQL("c.body", "c.author", "$2") + `]
-                                from public.comments c where c.id = ` + store.CanonicalUUID("s.id") + `)
-         when 'ask' then (select k.found_pieces from ` + askrows.Now(askrows.Judged(askrows.ID, askrows.FoundPieces)) + ` k where k.id = ` + store.CanonicalUUID("s.id") + `)
+                                from ` + store.RowByKey("public.comments", "c", "id", store.CanonicalUUID("s.id")) + `)
+         when 'ask' then (select k.found_pieces from ` + store.RowByKey(askrows.Now(askrows.Judged(askrows.ID, askrows.FoundPieces)), "k", "id", store.CanonicalUUID("s.id")) + `)
        end as fields
   from selected c join public.search_items s on s.kind = c.kind and s.id = c.id
  where s.search @@ phraseto_tsquery('english', $1)`
