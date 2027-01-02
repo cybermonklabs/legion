@@ -135,10 +135,8 @@ func projectReadAll[T any](ctx context.Context, x dispatchcli.Exec, step string,
 		}
 		rows = append(rows, row)
 	}
-	body, err := json.Marshal(struct {
-		Items []json.RawMessage `json:"items"`
-		Total int               `json:"total"`
-	}{raw, len(raw)})
+	total := len(raw)
+	body, err := json.Marshal(dispatchwire.CountedPage[json.RawMessage]{Items: raw, Total: &total})
 	if err != nil {
 		return nil, nil, err
 	}
