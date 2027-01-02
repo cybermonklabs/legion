@@ -145,6 +145,11 @@ _LIFECYCLE_TESTS = [
     "src/skills-guard.test.ts",
 ]
 
+_HARNESS_TESTS = [
+    "extensions/harness-explore.test.ts",
+    "extensions/harness-rows.test.ts",
+]
+
 _REGISTRATION_TESTS = [
     "extensions/consumer-delivery-outage.test.ts",
     "extensions/heartbeat-registration.test.ts",
@@ -164,6 +169,17 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_harness",
+    size = "small",
+    srcs = _HARNESS_TESTS,
+    bun_args = ["--parallel=2"] + _TIMEOUT,
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
     name = "bun_test_registration",
     size = "small",
     srcs = _REGISTRATION_TESTS,
@@ -178,7 +194,7 @@ bun_test(
     size = "small",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _OMP + _LIFECYCLE_TESTS + _REGISTRATION_TESTS + _SCHEMAS_AT_IMPORT_TESTS + [
+        exclude = _OMP + _HARNESS_TESTS + _LIFECYCLE_TESTS + _REGISTRATION_TESTS + _SCHEMAS_AT_IMPORT_TESTS + [
             "src/host-records-%s.test.ts" % part
             for part in _HOST_RECORDS
         ] + [
