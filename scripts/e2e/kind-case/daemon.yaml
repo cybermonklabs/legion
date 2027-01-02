@@ -89,10 +89,16 @@ spec:
       initContainers:
         - name: state-owner
           image: ${LEGION_E2E_IMAGE}
-          command: [install, -d, -o, "1000", -g, "1000", /legion, /legion/home, /legion/state]
+          command:
+            - sh
+            - -ec
+            - |
+              install -d -o 1000 -g 1000 /legion /legion/home /legion/state
+              install -m 0600 -o 1000 -g 1000 /etc/legion/operator-token /legion/operator-token
           securityContext: {runAsNonRoot: false, runAsUser: 0}
           volumeMounts:
             - {name: state, mountPath: /legion}
+            - {name: files, mountPath: /etc/legion, readOnly: true}
       containers:
         - name: legion
           image: ${LEGION_E2E_IMAGE}
