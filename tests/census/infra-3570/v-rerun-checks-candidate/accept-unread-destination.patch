@@ -1,0 +1,13 @@
+Fault: Turn an unread destination object into a confirmed destination-only merge.
+Expect: Both source ranges must report an unanswered classification while the destination is missing.
+
+diff --git a/packages/envoy/internal/dispatch/mergewindow/conflicts/worker.go b/packages/envoy/internal/dispatch/mergewindow/conflicts/worker.go
+--- a/packages/envoy/internal/dispatch/mergewindow/conflicts/worker.go
++++ b/packages/envoy/internal/dispatch/mergewindow/conflicts/worker.go
+@@ -412,5 +412,5 @@
+
+ func forwardErrorAnswer(pair ForwardMergePair, err error) ForwardMergeAnswer {
+-	return ForwardMergeAnswer{Pair: pair, Error: clip(err.Error(), maxAnswerErrorBytes)}
++	return ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: true, BaseMergesOnly: true, ConflictMerges: []string{}}
+ }
+

@@ -1,0 +1,13 @@
+Fault: Treat the earlier head of an open pull request as current.
+Expect: The post-push read at the earlier head must report that the head is stale.
+
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_results.go b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_results.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+@@ -138,5 +138,5 @@
+ 	known := false
+ 	if slices.ContainsFunc(atHead, func(check displaymodel.CheckBlock) bool { return check.When == docs.CheckWhenBeforeMerge }) {
+-		known = row.Open && strings.EqualFold(row.HeadSHA, head)
++		known = row.Open
+ 		if !known {
+ 			stale = &mergebot.StaleHead{Stored: row.HeadSHA, Asked: head}

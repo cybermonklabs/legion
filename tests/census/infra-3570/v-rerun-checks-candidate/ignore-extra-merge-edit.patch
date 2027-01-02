@@ -1,0 +1,13 @@
+Fault: Ignore an additional edit made after merging the parents.
+Expect: The worker answer must list C as an edited merge.
+
+diff --git a/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go b/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
+--- a/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
++++ b/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
+@@ -74,5 +74,5 @@
+ 				return false, fmt.Errorf("git merge-tree returned no tree for the parents of %s", commit[0])
+ 			}
+-			return tree != commit[1], nil
++			return false, nil
+ 		})
+ 		if err != nil {

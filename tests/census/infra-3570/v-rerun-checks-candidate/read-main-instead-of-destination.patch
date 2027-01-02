@@ -1,0 +1,13 @@
+Fault: Classify a release pull request against main.
+Expect: A confirmed merge of release must retain the current planned evidence from B.
+
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go b/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_task_ordinary_head.go
+@@ -140,5 +140,5 @@
+ 		return false, false, err
+ 	}
+-	tip, err := g.S.Deps.GitHub.Branch(ctx, token, owner, name, branch)
++	tip, err := g.S.Deps.GitHub.Branch(ctx, token, owner, name, "main")
+ 	if err != nil {
+ 		return false, false, err

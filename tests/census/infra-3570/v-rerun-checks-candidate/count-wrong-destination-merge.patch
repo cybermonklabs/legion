@@ -1,0 +1,13 @@
+Fault: Give the worker the pull head as the destination instead of the release tip.
+Expect: The gate must name the refused delivery head after main was merged into a release pull request.
+
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_task_workflow.go b/packages/envoy/internal/dispatch/api/delivery/gate_task_workflow.go
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_task_workflow.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_task_workflow.go
+@@ -75,5 +75,5 @@
+
+ func (r taskMergeReads) Carries(ctx context.Context, from, head string) (bool, error) {
+-	return r.g.acceptanceCarries(ctx, r.issue, r.repo, r.base, []conflicts.ForwardMergePair{{From: from, To: head}})
++	return r.g.acceptanceCarries(ctx, r.issue, r.repo, head, []conflicts.ForwardMergePair{{From: from, To: head}})
+ }
+

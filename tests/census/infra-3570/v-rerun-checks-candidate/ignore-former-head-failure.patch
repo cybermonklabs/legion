@@ -1,0 +1,13 @@
+Fault: Omit the pull request’s former heads from the results that can prevent a waiver.
+Expect: The row rejects readiness after the check failed at the same pull request’s former head.
+
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_results.go b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_results.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+@@ -233,5 +233,5 @@
+ 	heads := map[string]bool{strings.ToLower(row.HeadSHA): true}
+ 	for _, sha := range former {
+-		heads[strings.ToLower(sha)] = true
++		heads[strings.ToLower(sha)] = false
+ 	}
+ 	return heads, nil

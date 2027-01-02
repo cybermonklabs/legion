@@ -1,0 +1,13 @@
+Fault: Let a protected merge bypass the independent proof that it delivered the reported work.
+Expect: Close must refuse with delivery missing even though the final-head manual result passes.
+
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -201,5 +201,5 @@
+ 	var deliveryBlock *closeBlock
+ 	switch {
+-	case len(missing) > 0:
++	case len(missing) > 0 && !protected:
+ 		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing, keys: missing,
+ 			reason: fmt.Sprintf("%s stays open: %s", before.Key, strings.Join(deliveryReasons, " "))}

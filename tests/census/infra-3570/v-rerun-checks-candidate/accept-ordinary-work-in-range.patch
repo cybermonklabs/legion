@@ -1,0 +1,13 @@
+Fault: Treat an ordinary one-parent commit in the range as eligible.
+Expect: The worker answer for A through C must refuse carry across the ordinary B commit.
+
+diff --git a/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go b/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
+--- a/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
++++ b/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
+@@ -30,5 +30,5 @@
+ 		}
+ 		if len(commit) != 4 {
+-			baseOnly = false
++			baseOnly = true
+ 		}
+ 		if len(commit) < 4 {

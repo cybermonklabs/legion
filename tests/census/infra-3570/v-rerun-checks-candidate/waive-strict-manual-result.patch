@@ -1,0 +1,13 @@
+Fault: Leave the missing manual result on the waiver list with the setting on.
+Expect: The strict read reports readiness even though the case requires ready=false.
+
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_results.go b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_results.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+@@ -160,5 +160,5 @@
+ 	}
+ 	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent, repo)
+-	if manualResults {
++	if manualResults && len(results.NoBranchNoResult) == 0 {
+ 		results.NoBranchNoResult = withoutManualChecks(atHead, results.NoBranchNoResult)
+ 	}

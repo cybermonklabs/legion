@@ -1,0 +1,13 @@
+Fault: Drop the imported binding’s verified repository and pull request IDs from the placement.
+Expect: The assigned launch must preserve both recorded GitHub IDs.
+
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_launch_placement.go b/packages/envoy/internal/dispatch/api/issues/task_launch_placement.go
+--- a/packages/envoy/internal/dispatch/api/issues/task_launch_placement.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_launch_placement.go
+@@ -383,5 +383,5 @@
+ 		}
+ 		place.Repository, place.PullRequest, place.Revision = placementRepository, assigned.Number, currentHead
+-		place.RepositoryID, place.PullID = assigned.RepositoryID, assigned.PullID
++		place.RepositoryID, place.PullID = 0, 0
+ 	} else if reviewInputs {
+ 		pull := workflow.ReviewInputPull(a, place)

@@ -1,0 +1,13 @@
+Fault: Let an applicable failure on another pull request cancel this pull request’s waiver.
+Expect: The row requires the older reader with the setting off to report ready=true.
+
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_results.go b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_results.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+@@ -547,5 +547,5 @@
+ 	for i := range check.Results {
+ 		result := &check.Results[i]
+-		if result.Retracted != nil || result.NotCounted != "" || !pullHeads[strings.ToLower(result.CommitSHA)] {
++		if result.Retracted != nil || result.NotCounted != "" {
+ 			continue
+ 		}

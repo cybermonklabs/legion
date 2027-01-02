@@ -1,0 +1,13 @@
+Fault: Assume the source is an ancestor of the rewritten pull head.
+Expect: The worker must refuse the new history that omits A before a fresh report can release it.
+
+diff --git a/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go b/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
+--- a/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
++++ b/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
+@@ -14,5 +14,5 @@
+ 	defer r.objects.RUnlock()
+ 	g := gitRunner{repo: r, dir: r.dir, via: via, shared: true}
+-	baseOnly, err := g.isAncestor(ctx, pair.From, pair.To)
++	baseOnly, err := true, error(nil)
+ 	if err != nil {
+ 		return ForwardMergeAnswer{}, err

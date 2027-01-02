@@ -1,0 +1,13 @@
+Fault: Leave the earlier joined approval live when strict readiness is waiting for a new result.
+Expect: The strict read must withdraw the earlier approval while retaining the original receipt.
+
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_task_workflow.go b/packages/envoy/internal/dispatch/api/delivery/gate_task_workflow.go
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_task_workflow.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_task_workflow.go
+@@ -482,5 +482,5 @@
+ 	}
+ 	kept := false
+-	if evidence.awaiting {
++	if false {
+ 		if kept, err = withdrawJoinedApprovalKeepingCarry(ctx, tx, issue, repo, number, decided.Pull.Base, base, head, evidence.sourceReceipt); err != nil {
+ 			return err

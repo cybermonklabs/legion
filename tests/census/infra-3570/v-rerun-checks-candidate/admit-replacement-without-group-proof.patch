@@ -1,0 +1,13 @@
+Fault: Let the replacement group land before its own report exists.
+Expect: The test observes no protected write until the replacement group proves the new member head.
+
+diff --git a/packages/envoy/internal/dispatch/mergebot/landing_target_reports.go b/packages/envoy/internal/dispatch/mergebot/landing_target_reports.go
+--- a/packages/envoy/internal/dispatch/mergebot/landing_target_reports.go
++++ b/packages/envoy/internal/dispatch/mergebot/landing_target_reports.go
+@@ -64,5 +64,5 @@
+ 	evidence, err := l.b.GroupTargets(ctx, l.s, push)
+ 	if err != nil || evidence == nil {
+-		return false, err
++		return err == nil, err
+ 	}
+ 	var departures []StagingLeft

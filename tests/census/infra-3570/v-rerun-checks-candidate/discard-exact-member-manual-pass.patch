@@ -1,0 +1,13 @@
+Fault: Fail a manual check even when its result stands at the group member’s head.
+Expect: Only the group-proved check remains due after the exact member-head manual pass.
+
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_results.go b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_results.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+@@ -497,5 +497,5 @@
+ 			results.RecordUndecided = append(results.RecordUndecided, check.BlockID)
+ 		}
+-		if answer != model.PassStandsYes {
++		if answer != model.PassStandsYes || check.CICheck == "" {
+ 			results.Failing = append(results.Failing, check.BlockID)
+ 			if answer == model.PassStandsNo && reason == model.PassStandsReasonNoResult && check.CI != nil && check.CI.Case == delivery.CICaseNotCompleted {

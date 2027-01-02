@@ -1,0 +1,13 @@
+Fault: Return the accepted receipt without identifying the response as an exact replay.
+Expect: The exact report retry must carry the replay header and return the original receipt.
+
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_report_answers.go b/packages/envoy/internal/dispatch/api/issues/workflow_report_answers.go
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_report_answers.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_report_answers.go
+@@ -224,5 +224,5 @@
+ 		sent.Echo(w)
+ 	}
+-	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
++	w.Header().Set(contracts.IdempotencyReplayedHeader, "?0")
+ 	if receipt != "" {
+ 		s.replayRunReport(w, r, core.RunReportRecovery{Receipt: receipt}, originalReply)

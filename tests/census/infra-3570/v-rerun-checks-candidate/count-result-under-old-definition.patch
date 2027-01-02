@@ -1,0 +1,13 @@
+Fault: Count the earlier passing result after the approved check words changed.
+Expect: The changed check must await a result under its current definition after exact replay.
+
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_pass_stands.go
+@@ -12,5 +12,5 @@
+
+ func StandingCommit(result displaymodel.CheckResult) string {
+-	if result.Retracted != nil || result.NotCounted != "" || result.CheckWordsMoved == nil || *result.CheckWordsMoved || result.CommitStands == nil {
++	if result.Retracted != nil || result.NotCounted != "" || result.CheckWordsMoved == nil || result.CommitStands == nil {
+ 		return ""
+ 	}

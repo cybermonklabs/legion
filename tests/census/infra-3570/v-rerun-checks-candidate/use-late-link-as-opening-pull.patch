@@ -1,0 +1,13 @@
+Fault: Use links added after issue creation as the immutable opening reference.
+Expect: An observed but unassigned linked pull request must not become the unrelated plan’s subject.
+
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_opening_reference.go b/packages/envoy/internal/dispatch/workflowstore/task_opening_reference.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_opening_reference.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_opening_reference.go
+@@ -43,5 +43,5 @@
+ 	reference := opened.OpeningGitHubReference
+ 	if reference == nil {
+-		reference = nativeGitHubOpening(opened.ExternalLinks)
++		var links []model.ExternalLink; _ = q.QueryRow(ctx, "select coalesce(jsonb_agg(jsonb_build_object('url', url, 'kind', kind)), '[]'::jsonb) from issue_external_links where issue_key = $1", issue).Scan(&links); reference = nativeGitHubOpening(links)
+ 	}
+ 	inIssueRepository := reference != nil && (repository != nil && strings.EqualFold(*repository, reference.Repository) ||

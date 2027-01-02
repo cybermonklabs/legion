@@ -1,0 +1,13 @@
+Fault: Treat a conflict resolved in the destination merge as a clean merge.
+Expect: The answer must retain the conflict merge and require a fresh result.
+
+diff --git a/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go b/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
+--- a/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
++++ b/packages/envoy/internal/dispatch/mergewindow/conflicts/forward_merges.go
+@@ -65,5 +65,5 @@
+ 			out, err := g.run(ctx, nil, "merge-tree", "--write-tree", "--", commit[2], commit[3])
+ 			if ExitedOne(err) {
+-				return true, nil
++				return false, nil
+ 			}
+ 			if err != nil {

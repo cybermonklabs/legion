@@ -1,0 +1,13 @@
+Fault: Save the source commit but discard the checker’s reason.
+Expect: The check of the stored source and distinct reason must fail.
+
+diff --git a/packages/envoy/internal/dispatch/api/issues/results/results_carry.go b/packages/envoy/internal/dispatch/api/issues/results/results_carry.go
+--- a/packages/envoy/internal/dispatch/api/issues/results/results_carry.go
++++ b/packages/envoy/internal/dispatch/api/issues/results/results_carry.go
+@@ -152,5 +152,5 @@
+ 	}
+ 	input.Run, input.Surface, input.NegativeControl = source.Run, source.Surface, source.NegativeControl
+-	input.Observed = "carried from " + from + ": " + input.Reason
++	input.Observed = "carried from " + from
+ 	ownRepo, err := refs.IssueRepository(ctx, q, check.IssueKey)
+ 	if err != nil {

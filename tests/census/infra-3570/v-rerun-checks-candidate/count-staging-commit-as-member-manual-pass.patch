@@ -1,0 +1,13 @@
+Fault: Allow a manual pass from any commit, including the merge group’s staging commit.
+Expect: A group-commit-only result must leave c-agent failing and prevent the protected write.
+
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_results.go b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_results.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+@@ -497,5 +497,5 @@
+ 			results.RecordUndecided = append(results.RecordUndecided, check.BlockID)
+ 		}
+-		if answer != model.PassStandsYes {
++		if answer != model.PassStandsYes && !(check.CICheck == "" && slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool { return result.Verdict == "pass" })) {
+ 			results.Failing = append(results.Failing, check.BlockID)
+ 			if answer == model.PassStandsNo && reason == model.PassStandsReasonNoResult && check.CI != nil && check.CI.Case == delivery.CICaseNotCompleted {

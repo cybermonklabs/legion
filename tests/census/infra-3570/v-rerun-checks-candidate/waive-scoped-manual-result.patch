@@ -1,0 +1,13 @@
+Fault: Allow waivers even when Verification explicitly names the current branch.
+Expect: The row rejects readiness and a waiver when k1 explicitly names the current branch.
+
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_results.go b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_results.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+@@ -466,5 +466,5 @@
+ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool, ciOKAbsent map[string]bool, repo string) (mergebot.IssueResults, []GateUnread) {
+ 	results := mergebot.IssueResults{Read: true}
+-	interim := !slices.ContainsFunc(atHead, namesBranches)
++	interim := true
+ 	var unread []GateUnread
+ 	for _, check := range atHead {

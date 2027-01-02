@@ -1,0 +1,13 @@
+Fault: Read a manual result at the protected squash instead of the PR’s final head.
+Expect: Close must refuse with the manual check pending despite the squash’s passing result.
+
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_head_bases.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_head_bases.go
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_head_bases.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_head_bases.go
+@@ -172,5 +172,5 @@
+ func headBasis(head delivery.AttributedHead, issueRepo *string) model.CheckBasis {
+ 	number := head.Number
+-	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Commit: head.HeadSHA, PullRequest: &number, Merged: !head.Open}
++	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Commit: head.MergeCommitSHA, PullRequest: &number, Merged: !head.Open}
+ 	switch {
+ 	case head.LinkedRepo != "":

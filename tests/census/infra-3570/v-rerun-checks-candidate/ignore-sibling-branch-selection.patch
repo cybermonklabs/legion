@@ -1,0 +1,13 @@
+Fault: Look for branch selectors only among checks applicable to the open pull request.
+Expect: The sibling-scoped row rejects a waiver of k1 with the setting off.
+
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_results.go b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_results.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+@@ -466,5 +466,5 @@
+ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool, ciOKAbsent map[string]bool, repo string) (mergebot.IssueResults, []GateUnread) {
+ 	results := mergebot.IssueResults{Read: true}
+-	interim := !slices.ContainsFunc(atHead, namesBranches)
++	interim := !slices.ContainsFunc(atHead, func(check displaymodel.CheckBlock) bool { return namesBranches(check) && slices.Contains(applicable, check.BlockID) })
+ 	var unread []GateUnread
+ 	for _, check := range atHead {
