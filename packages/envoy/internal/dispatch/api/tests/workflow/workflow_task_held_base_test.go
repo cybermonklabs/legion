@@ -95,7 +95,8 @@ func TestAHeldReturnReadsGitHubNoMoreThanMain(t *testing.T) {
 //   - same_base_after_revert: GitHub's head of main goes back to the recorded base with no event,
 //     and the window reconcile then writes that same base, a write that owes the issue nothing
 //     (check_states_owe_merge_basis). The write alone (the trigger check_states_base_moved) makes the
-//     settler read again by main's backoff step and send join's delivery back.
+//     settler read again at its chain's next step after the write, 7m30s against main's 3m30s, and
+//     send join's delivery back.
 //   - owed_then_same_base_after_revert: while the return waits, the issue is owed again for
 //     another reason at two minutes, and at sixteen minutes GitHub's head of main goes back to the
 //     recorded base and the window reconcile writes that same base, which owes nothing. Main's
