@@ -128,7 +128,10 @@ type taskCustodyRefusals struct {
 	now      func() time.Time
 }
 
-type refusalSpan struct{ since, last time.Time }
+type refusalSpan struct {
+	since, last         time.Time
+	reviewChecksPending bool
+}
 
 const refusalGap = 15 * time.Minute
 
@@ -139,18 +142,21 @@ func (r *taskCustodyRefusals) refused(ctx context.Context, role claim.Token, lau
 	if !errors.As(refusal, &answer) {
 		return nil
 	}
-	if answer.Status == http.StatusConflict && answer.Code == launchReviewChecksPending {
-		r.mu.Lock()
-		delete(r.refusing, launch.TaskLaunch)
-		r.mu.Unlock()
-		return nil
-	}
+	reviewChecksPending := answer.Status == http.StatusConflict && answer.Code == launchReviewChecksPending
 	outage := answer.Status/100 != 4 || answer.Status == http.StatusUnauthorized || httpoutage.Is(answer.Status)
 	if outage && answer.Code != launchPullIdentityUnavailable {
 		return nil
 	}
-	if answer.Status != http.StatusForbidden && !r.lasts(launch.TaskLaunch) {
+	if answer.Status != http.StatusForbidden && !r.lasts(launch.TaskLaunch, reviewChecksPending) {
 		return nil
+	}
+	if reviewChecksPending {
+		detail := storetext.FarSideError(answer.Message)
+		if detail == "" {
+			detail = "Dispatch is waiting for the selected pull request's checks."
+		}
+		return r.tellArchitect(ctx, role, launch.BindingID+"/review-checks",
+			fmt.Sprintf("Review task %s of %s is still waiting to start. %s", launch.Task, launch.Issue, detail))
 	}
 	slot, _ := role.Slot()
 	issue, _ := role.IssueKey()
@@ -165,7 +171,7 @@ func (r *taskCustodyRefusals) refused(ctx context.Context, role claim.Token, lau
 		slot, issue, launch.Task, launch.Issue, launch.Attempt, launch.Launch, answer.Status, storetext.FarSideError(answer.Error())))
 }
 
-func (r *taskCustodyRefusals) lasts(launch claim.TaskLaunch) bool {
+func (r *taskCustodyRefusals) lasts(launch claim.TaskLaunch, reviewChecksPending bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.held[launch] {
@@ -176,8 +182,8 @@ func (r *taskCustodyRefusals) lasts(launch claim.TaskLaunch) bool {
 	if r.now != nil {
 		at = r.now()
 	}
-	if at.Sub(span.last) > refusalGap {
-		span.since = at
+	if span.reviewChecksPending != reviewChecksPending || at.Sub(span.last) > refusalGap {
+		span = refusalSpan{since: at, reviewChecksPending: reviewChecksPending}
 	}
 	span.last = at
 	if r.refusing == nil {
@@ -330,6 +336,7 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 		state.Session, state.Conversation, state.Turn = child.Agent.Session, child.Agent.Conversation, child.Agent.Turn
 		state.EndsUnsent = child.Agent.EndsUnsent
 		state.Compacting, state.Unasked, state.LastUnasked = child.Agent.Compacting, child.Agent.Unasked, child.Agent.LastUnasked
+		state.Stopped = child.Agent.Stopped
 	}
 	if child.AgentSecrets != nil {
 		state.Thumbprint, state.PodToken = child.AgentSecrets.Thumbprint, child.AgentSecrets.PodToken
@@ -524,6 +531,9 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 		if asks && !ended.End.Unasked && !ended.End.Compaction {
 			t.works(token)
 		}
+	}
+	if _, _, post := t.held(); post != nil && ended.End.Settles() {
+		post(token, supervise.StreamTurnEnd{Claim: token, Generation: ended.Generation, Saved: ended.End.Turn})
 	}
 	if !ordered {
 		t.toldEndAfterExit(token, podUID)
@@ -911,6 +921,13 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	notices := newTaskwayNotices(registry, st, authority, w.taskWorkHold, w.declaredWaitStands, send,
 		w.dispatchProject, time.Now, w.log)
 	notices.refusals = &w.custodyRefusals
+	if launcher, ok := sup.deps.Runtime.(taskWaitsLauncher); ok {
+		notices.launcher = func(ctx context.Context, token claim.Token, run taskway.Run, session string, launch shimwire.LauncherTaskLaunch) error {
+			ctx, cancel := context.WithTimeout(ctx, taskNoticePace)
+			defer cancel()
+			return launcher.AgentTaskWaits(ctx, token, run.PodUID, run.Generation, session, launch)
+		}
+	}
 	unsaved := w.unsavedConversations(st)
 	p.agentRuns.tellsUnsaved(unsaved.tell, unsaved.recovered)
 	p.agentRuns.tellsCancelledCalls(w.cancelledCalls(st))

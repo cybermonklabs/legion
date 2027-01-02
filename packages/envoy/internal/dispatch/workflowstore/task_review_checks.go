@@ -128,15 +128,24 @@ type ReviewCIEvidence struct {
 
 type ReviewCIEvidenceReader func(context.Context, store.Queryer, string, string) (ReviewCIEvidence, error)
 
-func reviewChecksHold(reads []ReviewCheckReadiness) bool {
-	return slices.ContainsFunc(reads, func(read ReviewCheckReadiness) bool {
-		return read.Reason == "checks_pending" || read.Reason == "checks_unread" || read.Reason == "pull_not_current"
-	})
+func (w *TaskWorkflow) ReviewChecksPending(ctx context.Context, q store.Queryer, a *TaskAttempt, placement *report.Placement, head string, joined JoinedLaunchBasis, evidence ReviewCIEvidenceReader) (bool, error) {
+	pending, err := w.PendingReviewCheckReadiness(ctx, q, a, placement, head, joined, evidence)
+	return pending != nil, err
 }
 
-func (w *TaskWorkflow) ReviewChecksPending(ctx context.Context, q store.Queryer, a *TaskAttempt, placement *report.Placement, head string, joined JoinedLaunchBasis, evidence ReviewCIEvidenceReader) (bool, error) {
+// PendingReviewCheckReadiness returns the first pull whose checks still hold the review.
+func (w *TaskWorkflow) PendingReviewCheckReadiness(ctx context.Context, q store.Queryer, a *TaskAttempt, placement *report.Placement, head string, joined JoinedLaunchBasis, evidence ReviewCIEvidenceReader) (*ReviewCheckReadiness, error) {
 	reads, err := w.readReviewChecksForBasis(ctx, q, a, placement, head, joined, evidence)
-	return reviewChecksHold(reads), err
+	if err != nil {
+		return nil, err
+	}
+	for _, read := range reads {
+		switch read.Reason {
+		case "checks_pending", "checks_unread", "pull_not_current":
+			return &read, nil
+		}
+	}
+	return nil, nil
 }
 
 // reviewPassAtALeftHead reports whether a is a review whose reported pass waits for CI at a head

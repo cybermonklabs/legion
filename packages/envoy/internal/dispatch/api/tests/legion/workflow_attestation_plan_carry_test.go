@@ -17,6 +17,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+func TestTaskPlanAcceptsAttestationsOfProducersWithoutRepositories(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	id := uuid.NewString()
+	tasks := []map[string]any{
+		{"id": "build-a", "role": "implementer"},
+		{"id": "build-b", "role": "implementer"},
+		{"id": "check", "role": "tester", "attests": []string{"build-a", "build-b"}},
+	}
+	apitest.WantStatus(t, "select a plan that checks two producers without repositories",
+		rig.Call(t, http.MethodPut, "/plans/"+id, rig.Daemon, map[string]any{
+			"source": "default", "generation": 1, "tasks": tasks,
+		}), http.StatusOK)
+	if selected := testserver.ReadDependencyWorkflow(t, rig).Plan; selected == nil || selected.ID != id {
+		t.Fatalf("selected plan = %+v, want plan %s", selected, id)
+	}
+}
+
 func TestTaskPlanRequiresAJoinedRevisionForSameRepositoryAttestations(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	const repo, pull = "acme/widgets", 73

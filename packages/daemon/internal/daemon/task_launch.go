@@ -394,11 +394,13 @@ func (w *workflowRuntime) settleRefusedLaunch(ctx context.Context, client dispat
 	}
 	w.deferTaskLaunch(refused, revision, cause, errors.Join(refusal, err))
 	custodyErr := w.custodyRefusals.refused(ctx, launch.Claim, waiting, refusal)
-	if missing, ok := refusal.(taskPullRevisionMissing); ok && err == nil && !moved && missing.stillUnread(snapshot) {
-		key := fmt.Sprintf("%s/%s#%d", launch.Attempt, strings.ToLower(missing.source.Repository), missing.source.Number)
-		return errors.Join(custodyErr, w.noticeTaskLaunchOnce(ctx, missing.architectIssue, "task-pull-revision-missing", key,
-			record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
-				"Task %s is waiting because %s. Restore the pull request's repository proof or edit the plan.", launch.Task, missing)}))
+	if missing, ok := refusal.(taskPullRevisionMissing); ok && err == nil && !moved {
+		if pull := missing.unreadPull(snapshot); pull != nil {
+			key := taskPullRevisionNoticeKey(launch, pull.RepositoryID, pull.PullID)
+			return errors.Join(custodyErr, w.noticeTaskLaunchOnce(ctx, missing.architectIssue, taskPullRevisionNoticeSource, key,
+				record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
+					"Task %s is waiting because %s. Restore the pull request's repository proof or edit the plan.", launch.Task, missing)}))
+		}
 	}
 	return custodyErr
 }
@@ -1305,13 +1307,22 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 		return "", roleType, nil
 	}
 	model := cmp.Or(answeredModel, worker.SessionRun.WorkerModel)
-	if model == requestedModel {
+	if sameModel(requestedModel, model) {
 		return "", roleType, nil
 	}
 	if model == "" || model == runtime.OhMyPiDefaultModel {
 		return fmt.Sprintf("the task requires model %s and the previous session has no matching model recorded", requestedModel), "", nil
 	}
 	return fmt.Sprintf("the task requires model %s and the previous session used %s", requestedModel, model), "", nil
+}
+
+func sameModel(a, b string) bool {
+	full, bare := a, b
+	if !strings.Contains(full, "/") {
+		full, bare = b, a
+	}
+	_, id, _ := strings.Cut(full, "/")
+	return a == b || id == bare && !strings.Contains(bare, "/")
 }
 
 func taskBindingRoleType(task dispatch.WorkflowTask, roleType string) string {
@@ -2336,6 +2347,12 @@ func (w *workflowRuntime) endFormerTaskAgents(ctx context.Context, snapshot disp
 		}
 		if err := w.endReleasedTaskLaunch(ctx, former); err != nil {
 			return false, w.formerAgentStays(ctx, former, former.TaskLaunch, err)
+		}
+	}
+	left := func(launch store.SavedTaskLaunch) bool { return launch.Task == task && launch.Claim != worker }
+	if slices.ContainsFunc(launches, left) {
+		if err := w.dropTurnsOf(ctx, snapshot, []string{task}, left); err != nil {
+			return false, err
 		}
 	}
 	// Read again: an end can have found the process of a launch that named none.

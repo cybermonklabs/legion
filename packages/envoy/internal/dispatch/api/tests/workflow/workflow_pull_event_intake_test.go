@@ -308,6 +308,26 @@ func TestPlannedCheckerFollowsItsRenamedPullAfterNameReuse(t *testing.T) {
 	confirm(binding)
 	binding.Repository, binding.Revision = renamed, head
 	binding.Session = rig.Worker(t, "session-renamed-check").Token
+	readAt := at.Add(3 * time.Second)
+	if err := delivery.UpsertPullRequestHead(t.Context(), rig.Database.Pool, nil, delivery.PullRequestHead{
+		Repo: renamed, Number: number, State: "open", HeadSHA: head, HeadRef: "legion/work", BaseRef: "main", BaseSHA: signedPullBase,
+		PullRepositoryID: repositoryID, PullRequestID: pullID, VerifiedHeadRepository: renamed,
+		EventAt: &readAt, CheckedAt: &readAt, AttributionComplete: true, AttributionSource: "none",
+	}); err != nil {
+		t.Fatalf("record a complete read that attributes the renamed pull to nobody: %v", err)
+	}
+	checkSignedPullHead(t, rig, renamed, number, repositoryID, pullID, "open", "", true, false)
+	view = (testserver.TaskSettlementFixture{TaskWorkflowRig: rig}).Workflow(t)
+	unattributed := want
+	unattributed.Repository = ""
+	if bound := apitest.TaskAttemptIn(t, view, attempt).BoundPull; bound == nil || *bound != unattributed {
+		t.Fatalf("planned check's bound pull without attribution = %+v, want %+v", bound, unattributed)
+	}
+	response := rig.Call(t, http.MethodPut, path, rig.Daemon, binding)
+	apitest.RequireRefused(t, response, http.StatusConflict, "RUN_REPORT_CONFLICT")
+
+	observe(renamed, number, repositoryID, pullID, at.Add(4*time.Second), "edited", body)
+	checkSignedPullHead(t, rig, renamed, number, repositoryID, pullID, "open", rig.Issue.Key, true, false)
 	confirm(binding)
 }
 

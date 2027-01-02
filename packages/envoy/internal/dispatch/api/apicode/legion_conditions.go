@@ -6,7 +6,7 @@ var (
 	RunReportCallerWrong    = Condition{"caller is not the issue daemon or the launch's worker as required"}
 	RunReportAbsent         = shared("run, launch binding, or report receipt missing", RunReportMissing)
 	RunReportDoesNotStand   = Condition{"launch is stale or the receipt state does not permit this write"}
-	ReviewChecksNotEnded    = Condition{"the joined pull request's checks are pending or unread"}
+	ReviewChecksNotEnded    = shared("the joined pull request's checks are pending or unread", RunReportReviewChecksPending)
 	RunReportPullUnproved   = Condition{"Dispatch lacks the required pull request observation or evidence establishing the repository ID"}
 	NoTaskIsReady           = Condition{"the session has no open launch that is ready"}
 	NewestLaunchTaken       = Condition{"the session's newest launch was taken from it"}

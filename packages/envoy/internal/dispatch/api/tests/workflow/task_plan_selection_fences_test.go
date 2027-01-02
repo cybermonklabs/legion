@@ -307,11 +307,12 @@ func TestArchitectPlanSelectionAndRelayRefuseUncheckedWrites(t *testing.T) {
 			requireUnchecked(t, "work", selectVersion(t, 4, mergeBuild, contextOnly, more, newReviewer))
 			requirePlanRefusalWorkflowKept(t, rig, corrected)
 
-			sharedReview := apitest.WithFields(newReviewer, map[string]any{"attests": []string{"work", "follow"}})
+			joined := map[string]any{"id": "join", "role": "joiner", "needs": []string{"work", "follow"}, "merges": false}
+			sharedReview := apitest.WithFields(newReviewer, map[string]any{"attests": []string{"work", "follow", "join"}})
 			eventsBefore := len(apitest.PlanEventsOf(t, rig.Database, rig.Issue.Key))
-			apitest.WantStatus(t, "add the missing target to the existing reviewer", selectVersion(t, 4, mergeBuild, contextOnly, more, sharedReview), http.StatusOK)
+			apitest.WantStatus(t, "add the missing target and its joined revision to the existing reviewer", selectVersion(t, 4, mergeBuild, contextOnly, more, joined, sharedReview), http.StatusOK)
 			restored := requireVersion(4)
-			if reviewer := restored.PlanTask("second-review"); reviewer == nil || !slices.Equal(reviewer.Attests, []string{"work", "follow"}) {
+			if reviewer := restored.PlanTask("second-review"); reviewer == nil || !slices.Equal(reviewer.Attests, []string{"work", "follow", "join"}) {
 				t.Fatalf("the corrected assignments were not selected: %+v", restored.Plan)
 			}
 			for _, run := range restored.Attempts {
@@ -319,7 +320,7 @@ func TestArchitectPlanSelectionAndRelayRefuseUncheckedWrites(t *testing.T) {
 					t.Fatalf("the architect needed no report to select the corrected version, got %+v", run.Report)
 				}
 			}
-			apitest.WantStatus(t, "retry the identical corrected version", selectVersion(t, 4, mergeBuild, contextOnly, more, sharedReview), http.StatusOK)
+			apitest.WantStatus(t, "retry the identical corrected version", selectVersion(t, 4, mergeBuild, contextOnly, more, joined, sharedReview), http.StatusOK)
 			requirePlanRefusalWorkflowKept(t, rig, restored)
 			if events := len(apitest.PlanEventsOf(t, rig.Database, rig.Issue.Key)); events != eventsBefore+1 {
 				t.Fatalf("correction and retry wrote %d plan records, want 1", events-eventsBefore)

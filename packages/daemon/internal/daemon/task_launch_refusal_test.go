@@ -447,36 +447,62 @@ func TestAJoinedReviewWaitsForChecksWithoutATaskCustodyNotice(t *testing.T) {
 			Definition: dispatch.WorkflowTask{ID: "join", Role: "implementer"},
 			Report:     &report.Receipt{Status: report.Applied, Commit: pacedLaunchHead}})
 	})
-	now := func() time.Time {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		return p.now
+	recordOutboxWrites(t, p.st.Pool())
+	p.tellsTheArchitect()
+	now := p.w.custodyRefusals.now
+	notices := func() []record.Notice {
+		return writtenNotices(t, p.st.Pool(), custodyTestIssue, record.MessageRefusedNotice)
 	}
-	var notices atomic.Int32
-	p.w.custodyRefusals.now = now
-	p.w.custodyRefusals.tell = func(context.Context, string, string, string) error {
-		notices.Add(1)
-		return nil
-	}
-	pending := &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_REVIEW_CHECKS_PENDING"}
-	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return pending } })
-	start := now()
+	pending := &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_REVIEW_CHECKS_PENDING",
+		Message: "Pull request acme/widgets#41 is waiting for checks ci-ok, smoke."}
+	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return staleLaunch } })
+	genericStart := now()
 	p.deliverSettled()
-	p.waiting(1, pending.Code)
-	for asked := 1; now().Sub(start) <= refusalLastsAfter; asked++ {
+	p.waiting(1, staleLaunch.Code)
+	asked := 1
+	for now().Sub(genericStart) < refusalLastsAfter/2 {
 		p.nextPacedRead(asked)
-		p.waiting(asked+1, pending.Code)
+		asked++
+		p.waiting(asked, staleLaunch.Code)
 	}
-	if got := notices.Load(); got != 0 {
-		t.Errorf("a joined review waiting for checks produced %d task custody notices, want zero", got)
+
+	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return pending } })
+	p.nextPacedRead(asked)
+	asked++
+	p.waiting(asked, pending.Code)
+	start := now()
+	for now().Sub(start) < refusalLastsAfter {
+		if got := notices(); len(got) != 0 {
+			t.Fatalf("review waiting for %s sent notices before the threshold: %+v", now().Sub(start), got)
+		}
+		p.nextPacedRead(asked)
+		asked++
+		p.waiting(asked, pending.Code)
+	}
+	got := notices()
+	if len(got) != 1 {
+		t.Errorf("review waiting past the threshold sent %d notices, want one", len(got))
+	} else if reason := got[0].Reason; !strings.Contains(reason, "acme/widgets#41") ||
+		!strings.Contains(reason, "ci-ok") || !strings.Contains(reason, "smoke") ||
+		strings.Contains(reason, "Dispatch refuses") {
+		t.Errorf("notice = %q, want the pull and its pending checks without custody wording", reason)
+	}
+	asked = p.dispatch.asked()
+	p.nextPacedRead(asked)
+	p.waiting(asked+1, pending.Code)
+	if got := notices(); len(got) != 1 {
+		t.Errorf("review retry left %d notices, want one", len(got))
 	}
 	held := p.launch()
-	asked := p.dispatch.asked()
+	asked = p.dispatch.asked()
 	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return nil } })
 	p.nextPacedRead(asked)
 	p.started(pacedLaunchHead)
 	if after := p.launch(); after.TaskLaunchProof != held.TaskLaunchProof {
 		t.Fatalf("review started with launch binding %+v, want the waiting binding %+v", after.TaskLaunchProof, held.TaskLaunchProof)
+	}
+	if got := notices(); len(got) != 1 {
+		t.Errorf("starting the review left %d notices, want one", len(got))
 	}
 }
 
@@ -561,8 +587,9 @@ func TestAnUnreadPullNoticeUsesTheAssignedPullIdentity(t *testing.T) {
 			readable := dispatch.WorkflowPull{Repository: c.repository, Number: number, RepositoryID: c.repoID,
 				PullID: c.pullID, Head: pacedLaunchHead}
 			snapshot := dispatch.WorkflowSnapshot{PullRequests: []dispatch.WorkflowPull{unread, readable}}
-			if got := missing.stillUnread(snapshot); got != c.want {
-				t.Fatalf("unread notice for %s#%d with readable pull %+v: got %t, want %t", repository, number, readable, got, c.want)
+			got := missing.unreadPull(snapshot)
+			if (got != nil) != c.want || (got != nil && *got != unread) {
+				t.Fatalf("unread notice for %s#%d with readable pull %+v: got %+v, want assigned pull = %t", repository, number, readable, got, c.want)
 			}
 		})
 	}
@@ -570,10 +597,80 @@ func TestAnUnreadPullNoticeUsesTheAssignedPullIdentity(t *testing.T) {
 		held := missing
 		held.source.RepositoryID, held.source.PullID = repositoryID, pullID
 		replacement := dispatch.WorkflowPull{Repository: repository, Number: number, RepositoryID: 82, PullID: 82070}
-		if held.stillUnread(dispatch.WorkflowSnapshot{PullRequests: []dispatch.WorkflowPull{replacement}}) {
+		if held.unreadPull(dispatch.WorkflowSnapshot{PullRequests: []dispatch.WorkflowPull{replacement}}) != nil {
 			t.Fatal("an unread replacement produced a notice for the assigned pull")
 		}
 	})
+	t.Run("the renamed pull is unread", func(t *testing.T) {
+		held := missing
+		held.source.RepositoryID, held.source.PullID = repositoryID, pullID
+		renamed := unread
+		renamed.Repository = "acme/renamed"
+		replacement := dispatch.WorkflowPull{Repository: repository, Number: number, RepositoryID: 82, PullID: 82070, Head: pacedLaunchHead}
+		if got := held.unreadPull(dispatch.WorkflowSnapshot{PullRequests: []dispatch.WorkflowPull{replacement, renamed}}); got == nil || *got != renamed {
+			t.Fatal("the unread renamed pull did not produce a notice for the assigned pull")
+		}
+	})
+	t.Run("a rename needs both provider IDs", func(t *testing.T) {
+		renamed := unread
+		renamed.Repository = "acme/renamed"
+		snapshot := dispatch.WorkflowSnapshot{PullRequests: []dispatch.WorkflowPull{renamed}}
+		for _, ids := range [][2]int64{{0, 0}, {repositoryID, 0}, {0, pullID}} {
+			held := missing
+			held.source.RepositoryID, held.source.PullID = ids[0], ids[1]
+			if held.unreadPull(snapshot) != nil {
+				t.Errorf("provider IDs %v matched the unread renamed pull", ids)
+			}
+		}
+	})
+}
+
+func TestAnotherUnreadEpisodeOfTheAssignedPullGetsItsOwnNotice(t *testing.T) {
+	t.Parallel()
+	unread := dispatch.WorkflowPull{Repository: pacedLaunchRepo, Number: pacedLaunchPull, State: "open", RepositoryID: 102, PullID: 785}
+	p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "check", Role: "tester", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull},
+		func(s *dispatch.WorkflowSnapshot) {
+			grantOwnTeamPlan(s)
+			s.PullRequests = []dispatch.WorkflowPull{unread}
+		})
+	recordOutboxWrites(t, p.st.Pool())
+	wantNotices := func(want int) {
+		t.Helper()
+		if got := writtenNotices(t, p.st.Pool(), custodyTestIssue, "pull-request-missing"); len(got) != want {
+			t.Fatalf("outbox has %d unread-pull notices, want %d", len(got), want)
+		}
+	}
+	p.deliverSettled()
+	p.waiting(1, "names no commit of acme/widgets#41")
+	wantNotices(1)
+	p.nextPacedRead(0)
+	p.waiting(2, "names no commit of acme/widgets#41")
+	wantNotices(1)
+
+	p.dispatch.change(func() { p.dispatch.snapshot.Tasks[0].ReadinessRevision++ })
+	p.nextPacedRead(0)
+	p.waiting(3, "names no commit of acme/widgets#41")
+	wantNotices(1)
+
+	p.dispatch.change(func() {
+		readable := unread
+		readable.Head = pacedLaunchHead
+		p.dispatch.snapshot.PullRequests = []dispatch.WorkflowPull{readable}
+		p.dispatch.refuse = func(report.Binding) error { return staleLaunch }
+	})
+	p.nextPacedRead(0)
+	p.waiting(4, staleLaunch.Code)
+	wantNotices(1)
+
+	p.dispatch.change(func() {
+		p.dispatch.snapshot.PullRequests = []dispatch.WorkflowPull{unread}
+	})
+	p.nextPacedRead(1)
+	p.waiting(5, "names no commit of acme/widgets#41")
+	wantNotices(2)
+	p.nextPacedRead(1)
+	p.waiting(6, "names no commit of acme/widgets#41")
+	wantNotices(2)
 }
 
 func TestALaunchWithoutAReadableHeadWhoseReadinessMovesUnseenIsReadAgain(t *testing.T) {

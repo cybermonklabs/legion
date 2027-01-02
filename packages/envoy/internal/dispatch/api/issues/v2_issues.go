@@ -83,8 +83,8 @@ const planInputText = "The id must be a UUID: plan validation refuses any other 
 	"does not decode, such as one with a string in generation, is 400 INVALID_JSON. A null decodes as an absent " +
 	"value, so plan validation refuses a null source with 400 PLAN_INPUT. "
 
-const planJoinedAttestationsText = "A new or structurally changed task plan that assigns one tester or reviewer to several producers in the same repository " +
-	"must name a task that joins those inputs in needs or attests, or assign the pull request that holds the joined revision. " +
+const planJoinedAttestationsText = "When a new or structurally changed task plan includes a tester, reviewer or other task that attests several producers " +
+	"in the same repository, the attesting task must name a join of those inputs in needs or attests, or name the pull request that holds their joined revision. " +
 	"Dispatch returns 400 PLAN_INPUT when the plan supplies neither. "
 
 var (
@@ -285,7 +285,7 @@ type issueStepTasksV2Query struct {
 }
 
 func (s *Server) createIssueV2(w http.ResponseWriter, r *http.Request) {
-	issuekit.Of(s.Server).CreateIssueFrom(w, r, core.V2Body[issuekit.CreateIssueInput](r), nil)
+	issuekit.Of(s.Server).AnswerIssueCreate(w, r, core.V2Body[issuekit.CreateIssueInput](r))
 }
 
 func (s *Server) patchIssueV2(statusChange, fields core.RecoveryRoute) (http.HandlerFunc, func(*http.Request) (core.KeyedRoute, bool)) {
@@ -628,7 +628,11 @@ func (s *Server) putIssuePlanV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	body := core.V2Body[core.PlanRecordInput](r)
+	body, err := s.readDocumentTasks(r.Context(), r.PathValue("key"), core.V2Body[core.PlanRecordInput](r))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	s.putIssuePlanFrom(w, r, body, func(stored workflowstore.Plan) bool {
 		if stored.Document != nil && stored.TaskForm() && slices.ContainsFunc(stored.Tasks, func(task workflowstore.PlanTask) bool {
 			return task.Text == ""

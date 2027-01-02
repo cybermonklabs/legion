@@ -1,5 +1,7 @@
 kind: Fixed
-body: An idle checker keeps its running session when Dispatch replaces its component checkout with the recorded joined checkout.
+body: |-
+  An idle checker keeps its running session when Dispatch replaces its component checkout with the recorded joined checkout.
+  When checks have blocked a joined review from starting for 30 minutes, Legion tells the architect which pull request and known checks the review is waiting for.
 time: 2027-01-02T05:01:14Z
 custom:
   Issue: INFRA-3570

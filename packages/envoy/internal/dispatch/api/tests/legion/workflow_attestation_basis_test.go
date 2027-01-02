@@ -251,25 +251,60 @@ func checkReviewOnJoiningPull(t *testing.T, partialMerge bool) {
 }
 
 func TestLegacyBoundCheckTakesItsJoinedPullAfterOrdinaryRetirement(t *testing.T) {
+	t.Parallel()
 	const pull = 70
-	t.Run("recorded join", func(t *testing.T) { testLegacyBoundCheckSucceedsAtJoin(t, pull, "", false, "") })
+	t.Run("recorded join", func(t *testing.T) {
+		t.Parallel()
+		testLegacyBoundCheckSucceedsAtJoin(t, pull, "", false, "")
+	})
+	t.Run("explicit joined pull number", func(t *testing.T) {
+		t.Parallel()
+		testLegacyBoundCheckSucceedsAtJoin(t, pull, "", false, "explicit joined pull number")
+	})
+	t.Run("report after successor binding", func(t *testing.T) {
+		t.Parallel()
+		testLegacyBoundCheckSucceedsAtJoin(t, pull, "", false, "report after successor binding")
+	})
 	for _, invalid := range []string{"moved", "closed", "unproven"} {
-		t.Run(invalid+" joining pull", func(t *testing.T) { testLegacyBoundCheckSucceedsAtJoin(t, pull, invalid, false, "") })
-		t.Run("report before "+invalid+" joining pull", func(t *testing.T) { testLegacyBoundCheckSucceedsAtJoin(t, pull, invalid, true, "") })
+		t.Run(invalid+" joining pull", func(t *testing.T) {
+			t.Parallel()
+			testLegacyBoundCheckSucceedsAtJoin(t, pull, invalid, false, "")
+		})
+		t.Run("report before "+invalid+" joining pull", func(t *testing.T) {
+			t.Parallel()
+			testLegacyBoundCheckSucceedsAtJoin(t, pull, invalid, true, "")
+		})
 		t.Run("prepared before "+invalid+" joining pull", func(t *testing.T) {
+			t.Parallel()
 			testLegacyBoundCheckSucceedsAtJoin(t, pull, "", false, "prepared "+invalid)
 		})
 	}
-	t.Run("report before retirement", func(t *testing.T) { testLegacyBoundCheckSucceedsAtJoin(t, pull, "", true, "") })
+	t.Run("report before retirement", func(t *testing.T) {
+		t.Parallel()
+		testLegacyBoundCheckSucceedsAtJoin(t, pull, "", true, "")
+	})
 	t.Run("earlier daemon after retirement", func(t *testing.T) {
+		t.Parallel()
 		testLegacyBoundCheckSucceedsAtJoin(t, pull, "", false, "earlier daemon")
 	})
 	for _, fence := range []string{"failure round", "released team", "applied waiting receipt"} {
-		t.Run(fence, func(t *testing.T) { testLegacyBoundCheckSucceedsAtJoin(t, pull, "", true, fence) })
+		t.Run(fence, func(t *testing.T) {
+			t.Parallel()
+			testLegacyBoundCheckSucceedsAtJoin(t, pull, "", true, fence)
+		})
 	}
-	t.Run("join without a pull", func(t *testing.T) { testLegacyBoundCheckSucceedsAtJoin(t, 0, "", false, "") })
-	t.Run("report before retirement without a pull", func(t *testing.T) { testLegacyBoundCheckSucceedsAtJoin(t, 0, "", true, "") })
-	t.Run("unstarted launch", func(t *testing.T) { testLegacyBoundCheckSucceedsAtJoin(t, pull, "", false, "unstarted launch") })
+	t.Run("join without a pull", func(t *testing.T) {
+		t.Parallel()
+		testLegacyBoundCheckSucceedsAtJoin(t, 0, "", false, "")
+	})
+	t.Run("report before retirement without a pull", func(t *testing.T) {
+		t.Parallel()
+		testLegacyBoundCheckSucceedsAtJoin(t, 0, "", true, "")
+	})
+	t.Run("unstarted launch", func(t *testing.T) {
+		t.Parallel()
+		testLegacyBoundCheckSucceedsAtJoin(t, pull, "", false, "unstarted launch")
+	})
 }
 
 func testLegacyBoundCheckSucceedsAtJoin(t *testing.T, pull int, invalidPull string, reportFirst bool, fence string) {
@@ -411,6 +446,9 @@ func testLegacyBoundCheckSucceedsAtJoin(t *testing.T, pull int, invalidPull stri
 	apitest.RequireRefused(t, r.Serve(mismatch), http.StatusConflict, "RUN_REPORT_CONFLICT")
 	second := report.Binding{TeamRun: r.Team, BindingID: uuid.NewString(),
 		Repository: mergewindowtest.Repo, Revision: joined, ReadinessRevision: r.LaunchRevision(t, attempt)}
+	if fence == "explicit joined pull number" {
+		second.PullRequest = pull
+	}
 	next := path + "2" + apitest.DurableReportBind
 	apitest.RequireRefused(t, r.Call(t, http.MethodPut, next, r.Daemon, second), http.StatusConflict, "RUN_REPORT_CONFLICT")
 	legacyRow := func() (fields string, retired bool) {
@@ -435,6 +473,14 @@ func testLegacyBoundCheckSucceedsAtJoin(t *testing.T, pull int, invalidPull stri
 			r.Serve(r.ReportRequest(t, attempt, worker, oldReport, oldKey)), http.StatusOK))
 	}
 	var oldReceipt report.Receipt
+	submitHistorical := func() {
+		t.Helper()
+		oldReceipt = submitOld()
+		if oldReceipt.ID == "" || oldReceipt.Status != report.Historical ||
+			!oldReceipt.ForLaunch(r.Issue.Key, attempt, 1, worker.Token) || !oldReceipt.Facts.SameAs(facts) {
+			t.Fatalf("the retired worker's report lost its original launch or did not enter history: %+v", oldReceipt)
+		}
+	}
 	readOld := func() report.Receipt {
 		t.Helper()
 		return apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "read the original component receipt",
@@ -592,11 +638,8 @@ func testLegacyBoundCheckSucceedsAtJoin(t *testing.T, pull int, invalidPull stri
 	wrongPull := second
 	wrongPull.PullRequest = otherPull
 	apitest.RequireRefused(t, r.Call(t, http.MethodPut, next, r.Daemon, wrongPull), http.StatusConflict, "RUN_REPORT_CONFLICT")
-	if !reportFirst {
-		oldReceipt = submitOld()
-		if oldReceipt.Status != report.Historical || !oldReceipt.ForLaunch(r.Issue.Key, attempt, 1, worker.Token) {
-			t.Fatalf("the retired worker's report did not enter history: %+v", oldReceipt)
-		}
+	if !reportFirst && fence != "report after successor binding" {
+		submitHistorical()
 	}
 	if invalidPull != "" {
 		invalidatePull()
@@ -658,11 +701,20 @@ func testLegacyBoundCheckSucceedsAtJoin(t *testing.T, pull int, invalidPull stri
 		apitest.RequireRefused(t, response, http.StatusConflict, "RUN_REPORT_CONFLICT")
 		return
 	}
+	if fence == "report after successor binding" {
+		if total := apitest.CountRows(t, r.Database, `select count(*) from workflow_run_reports where issue_key = $1 and run_id = $2`,
+			r.Issue.Key, attempt); total != 0 {
+			t.Fatalf("the legacy attempt already holds %d reports before the successor binds", total)
+		}
+	}
 	second.ReadinessRevision = r.LaunchRevision(t, attempt)
 	bound := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "bind the replacement worker on the prepared join",
 		r.Call(t, http.MethodPut, next, r.Daemon, second), http.StatusOK))
 	if !reflect.DeepEqual(bound.Placement, confirmed.Placement) {
 		t.Fatalf("binding the replacement changed its prepared joined placement: %+v", bound.Placement)
+	}
+	if fence == "report after successor binding" {
+		submitHistorical()
 	}
 	requireOwnLaunchBindingsOmitted("read the successor after the worker attaches", 2)
 	var basisAttempt, basisRepository string

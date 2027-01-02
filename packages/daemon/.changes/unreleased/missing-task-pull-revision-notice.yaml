@@ -1,3 +1,6 @@
 kind: Fixed
-body: A check that waits for the head of its assigned pull request tells the architect which task and pull need attention.
+body: |-
+  A check that waits for the head of its assigned pull request tells the architect which task and pull need attention, including when the repository was renamed.
+  The check queues one notice while the head stays unreadable, including across a daemon restart.
+  If the head becomes unreadable again after recovery, the architect gets a new notice.
 time: 2027-01-02T08:15:49Z

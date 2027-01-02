@@ -1,0 +1,33 @@
+-- 20270101235000_search_items_autovacuum.up.sql
+--
+-- Autovacuum vacuums search_items once its dead rows pass 50 plus 2 % of its rows. The default is 20 %.
+-- New rows alone start no vacuum of it.
+--
+-- Why. Each change of an indexed text replaces its row and the row's entries in every index of the table.
+-- Their space is free for new entries only after a vacuum. A store of 1.46 million rows gets about 30,000
+-- dead ones a day. With the default a vacuum comes after about ten days, and until then the table and its
+-- indexes grow. With 2 % it comes about once a day.
+--
+-- The limit is a share of the table, because every vacuum of this table reads its indexes whole, and they
+-- grow with the table.
+--
+-- vacuum_index_cleanup = on makes each of these vacuums clean the indexes too. By default a vacuum skips
+-- them where dead rows stand on fewer than 2 % of the table's pages, and their space stays taken. A whole
+-- day's dead rows stood on about 4 % in a copy of a large store, so the setting is a margin, for days on
+-- which the same few documents are saved again and again.
+--
+-- autovacuum_vacuum_insert_threshold = -1 leaves the start of a vacuum to the dead rows. By default new
+-- rows start one too, once they pass 1,000 plus 20 % of the rows times the share of the pages that are not
+-- frozen. Each vacuum can freeze more pages, so that limit falls towards 1,000. The new rows of one day
+-- could then start several vacuums, each over every index, and new rows leave no dead entries to clean.
+--
+-- The table's TOAST table, which holds its long texts, has no settings of its own. So autovacuum takes
+-- both limits for it too, counts its rows apart, and can vacuum it at another time than the table.
+--
+-- Locks. Setting these parameters takes SHARE UPDATE EXCLUSIVE on the table. No read and no write of its
+-- rows waits for that lock. The lock waits for a VACUUM, an ANALYZE, an index build or other DDL on the
+-- table. The statement also locks the table's TOAST table, which the runner does not lock first. So this
+-- file sets no shorter limit than the runner's (pgmigrate.LockTimeout): after deadlock_timeout PostgreSQL
+-- ends a routine autovacuum that is in the way, there too.
+alter table public.search_items
+  set (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_insert_threshold = -1, vacuum_index_cleanup = on);

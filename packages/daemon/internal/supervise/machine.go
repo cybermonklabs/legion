@@ -1406,7 +1406,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 		next.ProcessEnded, next.WorkingRepository = EndedProcess{}, nil
 		next.SessionLost = m.lostCause
 		if role != "" && next.Role != role {
-			next.Role, next.AnsweredModel = role, ""
+			next.takeRole(role)
 		}
 		spec, err := m.deps.Specs.SpawnSpec(githubrate.WithCaller(starting, LaunchCaller), next)
 		if err != nil {
@@ -1438,7 +1438,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 	}
 	if role != "" && m.claim.Role != role {
 		if m.claim.Session == "" {
-			m.claim.Role, m.claim.AnsweredModel = role, ""
+			m.claim.takeRole(role)
 		} else {
 			epoch, err := m.mayForget(starting, replaceTaskSession)
 			if err != nil {
@@ -1546,7 +1546,7 @@ func (m *Machine) StopTaskProcess(ctx context.Context, generation uint64) error 
 	if err := m.withheld(); err != nil {
 		return err
 	}
-	return m.stopTaskProcess(ctx, generation)
+	return m.stopTaskProcess(ctx, generation, true)
 }
 
 // WithIdleTaskProcess runs replace while the exact settled task process cannot take another delivery.
@@ -1589,10 +1589,10 @@ func (m *Machine) StopReadyTaskProcess(ctx context.Context, expected Claim) erro
 	if c.ProcessEndedAt().IsZero() && (c.State != StateReady && c.State != StateIdle || m.send != nil || m.awaitsResult()) {
 		return errors.New("the task process received work before it could restart")
 	}
-	return m.stopTaskProcess(ctx, expected.Generation)
+	return m.stopTaskProcess(ctx, expected.Generation, false)
 }
 
-func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64) error {
+func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64, endsWork bool) error {
 	if m.claim.Generation != generation {
 		return errors.New("the claim changed before its task process ended")
 	}
@@ -1601,7 +1601,7 @@ func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64) error 
 		return errors.New("the task process has no recorded locator for this claim")
 	}
 	if !m.claim.ProcessEndedAt().IsZero() && RunsNothingState(m.claim.State) {
-		if m.owedWrite != nil {
+		if endsWork && m.dropTurn() || m.owedWrite != nil {
 			return m.persist(ctx)
 		}
 		return nil
@@ -1613,6 +1613,9 @@ func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64) error 
 		}
 		m.markObservedProcessEnd(observed)
 		m.recordEndCause(*daemonAsked("end", "the daemon stopped the task's process"))
+	}
+	if endsWork {
+		m.dropTurn()
 	}
 	m.finishTaskProcessEnd()
 	if IsGone(m.claim.State) {
@@ -2480,6 +2483,9 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 		if ev.Again && m.claim.State != StateReady {
+			if m.claim.State == StateWorking && m.noteTurn(ev) {
+				return false, m.persist(ctx)
+			}
 			return false, nil
 		}
 		if ev.DeliveryID != "" && (pending == nil || pending.ID != ev.DeliveryID || m.replaced == ev.DeliveryID) {
@@ -2487,6 +2493,12 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case StreamTurnEnd:
+		if ev.Saved != "" {
+			if m.savedEndSettles(ev) && m.dropTurn() {
+				return false, m.persist(ctx)
+			}
+			return false, nil
+		}
 		sentBy := m.turnEndGeneration(ev)
 		if m.turnEndTaken.took(sentBy, ev.Number) {
 			m.log.Info("supervise: the shim sent again a turn end this claim's machine has taken; it ends no later turn",
@@ -2735,11 +2747,12 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 			// A task's start request makes an exact claim's launches. An architect whose exit left its issue
 			// nothing open has no task to start it, so its run of unproductive exits launches it again.
 			unproductive := c.Role == claim.RoleArchitect && c.ArchitectExitStep == ArchitectExitRelaunch
-			asked := requested && c.Role == claim.RoleArchitect && c.Start.Generation != 0 && !c.ProcessEndedAt().IsZero()
+			waited := m.launchRecordsNoProcess()
+			asked := c.Role == claim.RoleArchitect && c.Start.Generation != 0 && (waited || !c.ProcessEndedAt().IsZero())
 			if !unproductive && !asked || c.Pending != nil && c.Pending.TaskLaunch != nil {
 				return nil
 			}
-			if c.Start.Generation != 0 {
+			if c.Start.Generation != 0 && !waited {
 				if err := m.startHolds(ctx, c.Start); err != nil {
 					return err
 				}
@@ -3674,6 +3687,7 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool, pre
 	}
 	spec.Claim, spec.Project, spec.Tree, spec.Issue, spec.Role = m.claim.Token, m.claim.Project, m.claim.Tree, m.claim.Issue, m.claim.Role
 	spec.Generation, spec.BootToken = m.claim.Generation, token
+	spec.CutTurn = m.claim.SessionRun.OwesTurn()
 	spec.ResumeSessionFile, spec.ResumeSessionID = "", ""
 	spec.ResumeSession, spec.ResumeByAgent = "", false
 	if runtime.Of(spec.Backend) == runtime.BackendCodex {
@@ -4136,6 +4150,13 @@ func (m *Machine) forgetMemory(abandoned AbandonedSession) {
 	}
 	m.heldNames = nil
 	m.admitted.Store(nil)
+}
+
+func (c *Claim) takeRole(role claim.Role) {
+	if c.Role != role {
+		c.SessionRun.RoleType, c.SessionRun.ServesAs = "", ""
+	}
+	c.Role, c.AnsweredModel = role, ""
 }
 
 func forgetStored(c *Claim, abandoned AbandonedSession) {
@@ -4897,7 +4918,7 @@ func (m *Machine) stored() Claim {
 		forgetStored(&c, leaving.abandoned)
 		c.ClearedAtEpoch = leaving.epoch
 		if task := leaving.task; task != nil {
-			c.Role, c.AnsweredModel = task.role, ""
+			c.takeRole(task.role)
 		}
 	}
 	if m.deps.WakePace.Pacer != nil {

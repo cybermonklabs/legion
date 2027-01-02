@@ -46,6 +46,10 @@ _PROJECT_MOVE = [
     "TestAProjectMovesToAnotherClusterAndBack",
 ]
 
+_PROJECT_RELEASE_RESTART = [
+    "TestAProjectReleaseAndRestartOnTheSameConfiguration",
+]
+
 _REAL_TASK_PROCESS = [
     "TestABootAdoptsTheRealProcessACrashedLaunchStartedAndRecordsNoneForOneItDidNotStart",
 ]
@@ -83,6 +87,10 @@ _STOPPED_HELPER_BOUND = [
 
 _NEXT_CHANGE_DOORS = [
     "TestEachDoorOfARequestOnMergedWorkStartsOneNextChange",
+]
+
+_HIDDEN_STOP_ORDERS = [
+    "TestAStopNoticeWithoutASourceEndsWhereTheNamedOneDoes",
 ]
 
 _HELD_SHUTDOWN = [
@@ -161,58 +169,66 @@ _STOPPED_WAITS = {
 }
 
 PART_TESTS = (
-    _PLUGIN_PACK
-    + _KEPT_PROPERTY
-    + _NATS_GRANT_SERVERS
-    + _PROJECT_MOVE
-    + _WORKER_STREAM_TLS
-    + _STATE_EVENT_WIRE
-    + _TASK_LAUNCH_ROLES
-    + _HELD_CHILD_START
-    + _STOPPED_HELPER_BOUND
-    + _NEXT_CHANGE_DOORS
-    + _HELD_SHUTDOWN
-    + _TREE_STOP
-    + _SESSION_PARK_STOP
-    + _REAL_TASK_PROCESS
-    + _ACCEPTANCE_BRIEF
-    + _RETURNED_IMPLEMENTER
-    + _RETRO_WAIT
-    + _TASK_AGENTS
-    + _ADMISSION_GRANT
-    + _POD_UPDATE_ORDERS
-    + _DELIVERED_END_TIMEOUT
-    + _MARK_LAUNCH
-    + sorted(_ATTESTATION.values())
-    + sorted(_STOPPED_WAITS.values())
-    + sorted(_MSGID_CLOSURE.values())
+    _PLUGIN_PACK +
+    _KEPT_PROPERTY +
+    _NATS_GRANT_SERVERS +
+    _PROJECT_MOVE +
+    _PROJECT_RELEASE_RESTART +
+    _WORKER_STREAM_TLS +
+    _STATE_EVENT_WIRE +
+    _TASK_LAUNCH_ROLES +
+    _HELD_CHILD_START +
+    _STOPPED_HELPER_BOUND +
+    _NEXT_CHANGE_DOORS +
+    _HIDDEN_STOP_ORDERS +
+    _HELD_SHUTDOWN +
+    _TREE_STOP +
+    _SESSION_PARK_STOP +
+    _REAL_TASK_PROCESS +
+    _ACCEPTANCE_BRIEF +
+    _RETURNED_IMPLEMENTER +
+    _RETRO_WAIT +
+    _TASK_AGENTS +
+    _ADMISSION_GRANT +
+    _POD_UPDATE_ORDERS +
+    _DELIVERED_END_TIMEOUT +
+    _MARK_LAUNCH +
+    sorted(_ATTESTATION.values()) +
+    sorted(_STOPPED_WAITS.values()) +
+    sorted(_MSGID_CLOSURE.values())
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
     installed = joined_checker_upgrade_writers("joined_checker_upgrade")
     postgres = "//bazel/images:ci_pgvector_textsearch"
     worker = "//bazel/images:joined_checker_worker"
+    cipher = "//packages/envoy/cmd/cipher:cipher"
+    listener = "//packages/envoy/cmd/listener:listener_test_plain"
+    fixturebuckets = "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain"
     go_test_part(
         name = "joined_checker_upgrade_live_test",
         size = "large",
-        of = "step_records_writer_live_test",
+        of = "daemon_test",
         args = [
             "-test.run",
             anchored(["TestInstalledJoinedCheckerUpgrade"]),
             "-test.v",
         ],
-        data = installed.data + ["//packages/envoy/cmd/cipher:cipher"],
+        data = installed.data + [cipher, listener, fixturebuckets],
         deadline = 900,
         env = dict(
-            daemon_test_env,
-            LEGION_TEST_JOINED_AGENT_SECRETS = "$(rlocationpath //packages/envoy/cmd/cipher:cipher)",
+            LEGION_TEST_BUILD_BAZEL = daemon_test_env["LEGION_TEST_BUILD_BAZEL"],
+            LEGION_TEST_BUILD_FIXTUREBUCKETS = "$(rlocationpath %s)" % fixturebuckets,
+            LEGION_TEST_BUILD_LISTENER = "$(rlocationpath %s)" % listener,
+            LEGION_TEST_JOINED_AGENT_SECRETS = "$(rlocationpath %s)" % cipher,
             LEGION_TEST_JOINED_POSTGRES_IMAGE = IMAGE_TAGS[postgres],
             LEGION_TEST_JOINED_WORKER_IMAGE = IMAGE_TAGS[worker],
             **installed.env
         ),
+        gotags = ["e2e"],
         images = [postgres, worker],
+        race = "off",
         services = [],
-        shared = True,
         tags = [
             "manual",
             "requires-docker",
@@ -314,6 +330,22 @@ def daemon_test_parts(daemon_test_env):
         args = [
             "-test.run",
             anchored(_PROJECT_MOVE),
+        ],
+        deadline = 120,
+        shared = True,
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_project_release_restart_test",
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_PROJECT_RELEASE_RESTART),
         ],
         deadline = 120,
         shared = True,
@@ -488,6 +520,27 @@ def daemon_test_parts(daemon_test_env):
         tags = ["x86_64"],
         tools = ["jj"],
     )
+
+    for name, args in [
+        ("root", ["-test.run", anchored(_HIDDEN_STOP_ORDERS) + "/^root,"]),
+        ("children", ["-test.run", anchored(_HIDDEN_STOP_ORDERS), "-test.skip", anchored(_HIDDEN_STOP_ORDERS) + "/^root,"]),
+    ]:
+        go_test_part(
+            name = "daemon_hidden_stop_orders_" + name + "_test",
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = args,
+            deadline = 60,
+            images = [],
+            services = ["postgres"],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = ["jj"],
+        )
 
     go_test_part(
         name = "daemon_tree_stop_test",

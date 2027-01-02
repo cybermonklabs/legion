@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -303,11 +305,13 @@ func startWorkerState(state supervise.ClaimState) taskgraph.WorkerState {
 	return taskgraph.WorkerStarting
 }
 
-// needsNewProcess says that only the start of a process checks out the commit that the task works on.
+// needsNewProcess says that only the start of a process gives the agent the commits that the task works on.
+// A review task always needs one: the start fetches the head and base that Dispatch recorded for this round
+// and sets the LEGION_REVIEW_* variables that review-read reads.
 func (s *taskStart) needsNewProcess() bool {
 	d := s.attempt.Definition
 	producer := len(d.Attests) != 0 && report.IsProducerTask(d.Role, cmp.Or(s.reuseRoleType, s.c.SessionRun.RoleType, d.Type), nil)
-	return s.binding.PullRequest > 0 && (taskUsesReviewRange(d) || s.renamePossible) || s.binding.Revision != "" && producer
+	return taskUsesReviewRange(d) || s.binding.PullRequest > 0 && s.renamePossible || s.binding.Revision != "" && producer
 }
 
 func (s *taskStart) readPlace(ctx context.Context) error {
@@ -325,7 +329,7 @@ func (s *taskStart) readPlace(ctx context.Context) error {
 		}
 		switch {
 		case s.expected.Workspace != "worktree":
-			matches = live == ""
+			matches = s.issuePlaceMatches(live)
 		case s.sandboxWorktree != nil:
 			matches = live == *s.sandboxWorktree
 		default:
@@ -347,6 +351,12 @@ func (s *taskStart) readPlace(ctx context.Context) error {
 		s.facts.Place = taskgraph.PlaceMatches
 	}
 	return nil
+}
+
+func (s *taskStart) issuePlaceMatches(live string) bool {
+	agent := taskLaunchSpec{Definition: taskLaunchDefinition(s.snapshot, s.attempt), Placement: s.expected,
+		Outside: s.issue != s.snapshot.Issue, Worker: s.c.Token}
+	return live == "" || agent.mergeCopyAgent() && live == agent.mergeCopy(s.issue)
 }
 
 func (s *taskStart) readSandboxWorktree(ctx context.Context) (err error) {
@@ -560,6 +570,12 @@ func (s *taskStart) refusePlacement(ctx context.Context) error {
 	return s.w.noticeTaskPlacementRefused(ctx, s.c.Role, s.launch, s.bindingErr)
 }
 
+const taskPullRevisionNoticeSource = "task-pull-revision-missing"
+
+func taskPullRevisionNoticeKey(launch store.SavedTaskLaunch, repositoryID, pullID int64) string {
+	return fmt.Sprintf("%s/%d/%d/%d", launch.Attempt, launch.Launch, repositoryID, pullID)
+}
+
 type taskPullRevisionMissing struct {
 	source         report.ResultPullRequest
 	architectIssue string
@@ -569,17 +585,21 @@ func (missing taskPullRevisionMissing) Error() string {
 	return fmt.Sprintf("the workflow names no commit of %s#%d to start at", missing.source.Repository, missing.source.Number)
 }
 
-func (missing taskPullRevisionMissing) stillUnread(snapshot dispatch.WorkflowSnapshot) bool {
+func (missing taskPullRevisionMissing) unreadPull(snapshot dispatch.WorkflowSnapshot) *dispatch.WorkflowPull {
 	if missing.architectIssue == "" {
-		return false
+		return nil
 	}
 	source := missing.source
-	pull := taskLaunchPull(snapshot, source.Repository, source.Number, &source, false)
+	followRename := source.RepositoryID > 0 && source.PullID > 0
+	pull := taskLaunchPull(snapshot, source.Repository, source.Number, &source, followRename)
 	if pull == nil || pull.Head != "" || pull.RepositoryID <= 0 || pull.PullID <= 0 {
-		return false
+		return nil
 	}
 	source.RepositoryID, source.PullID = pull.RepositoryID, pull.PullID
-	return !identifiedPullHead(snapshot, source)
+	if identifiedPullHead(snapshot, source) {
+		return nil
+	}
+	return pull
 }
 
 func (s *taskStart) refuseRevision(ctx context.Context) error {
@@ -591,11 +611,29 @@ func (s *taskStart) refuseRevision(ctx context.Context) error {
 	return s.w.settleRefusedLaunch(ctx, s.client, s.issue, s.snapshot.Revision, s.slot, s.launch, missing)
 }
 
+func (s *taskStart) clearPullRevisionNotice(ctx context.Context) error {
+	if !s.plannedCheck {
+		return nil
+	}
+	pull := s.plannedPullSource()
+	if pull.RepositoryID <= 0 || pull.PullID <= 0 || !identifiedPullHead(s.snapshot, pull) {
+		return nil
+	}
+	return store.Transact(ctx, s.w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `delete from processed_events where source = $1 and event_id = $2`,
+			taskPullRevisionNoticeSource, taskPullRevisionNoticeKey(s.launch, pull.RepositoryID, pull.PullID))
+		return err
+	})
+}
+
 // confirm asks Dispatch to confirm the launch with the binding of the step's way, and checks that the answer
 // is for that binding.
 func (s *taskStart) confirm(ctx context.Context, step taskgraph.StartStep) (over bool, err error) {
 	// A start needs it, and a read that fails after the confirmation would leave a confirmed launch behind.
 	if err := s.readSandboxWorktree(ctx); err != nil {
+		return true, err
+	}
+	if err := s.clearPullRevisionNotice(ctx); err != nil {
 		return true, err
 	}
 	d := s.attempt.Definition
@@ -948,7 +986,7 @@ func (s *taskStart) launchSpec(ctx context.Context, step taskgraph.StartStep) (t
 		return spec, err
 	}
 	spec.ConfirmedReviewBase, spec.ReviewComparison = &s.confirmed.ReviewBase, s.confirmed.ReviewComparison
-	spec.SandboxWorktree = s.sandboxWorktree
+	spec.SandboxWorktree, spec.Worker = s.sandboxWorktree, s.c.Token
 	if (s.tmux != nil || s.podWorktrees) && spec.usesTaskWorktree() && spec.Placement.Revision == "" && spec.ImportedWorktree == "" {
 		return spec, fmt.Errorf("task %s has no recorded worktree revision or matching imported workspace", s.slot.Key)
 	}
