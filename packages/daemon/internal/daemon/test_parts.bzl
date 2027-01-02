@@ -126,6 +126,11 @@ _POD_UPDATE_ORDERS = [
     "TestPodUpdateEndsTheRoundForEachPodAndMemberOrder",
 ]
 
+_ATTESTATION = {
+    "daemon_dependency_swap_test": "TestImplementationDependencySwapKeepsIndependentAttestationTargets",
+    "daemon_joined_checks_test": "TestIndependentReviewsAndJoinedChecksAttestTheirNamedInputs",
+}
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -147,6 +152,7 @@ PART_TESTS = (
     + _TASK_AGENTS
     + _ADMISSION_GRANT
     + _POD_UPDATE_ORDERS
+    + sorted(_ATTESTATION.values())
     + sorted(_MSGID_CLOSURE.values())
 )
 
@@ -548,6 +554,30 @@ def daemon_test_parts(daemon_test_env):
         tags = ["x86_64"],
         tools = ["jj"],
     )
+
+    for name, test in _ATTESTATION.items():
+        go_test_part(
+            name = name,
+            size = "medium",
+            of = "daemon_test",
+            args = [
+                "-test.run",
+                anchored([test]),
+            ],
+            deadline = 120,
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres_dispatch",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "resources:memory:1536",
+                "x86_64",
+            ],
+            tools = ["jj"],
+        )
 
     go_test_part(
         name = "daemon_nats_grant_servers_test",

@@ -1364,7 +1364,6 @@ func TestImplementationDependencySwapKeepsIndependentAttestationTargets(t *testi
 				}
 				return published.Sequence
 			}
-			// A busy issue returns the event to the stream with a growing delay, so only the replay waits for both.
 			deliver()
 			late := firstAssignment(row.onM, protected, merging)
 			if !attestationAttempt(t, view(), merging.Run).Delivered {
@@ -1390,7 +1389,7 @@ func TestImplementationDependencySwapKeepsIndependentAttestationTargets(t *testi
 				confirmed.Placement == nil || confirmed.Placement.Revision != protected {
 				t.Fatalf("confirm %s with current readiness: %+v, %v", row.onM, confirmed, err)
 			}
-			dispatchHandled(t, r.js, r.cfg.Project, deliver())
+			dispatchAcknowledged(t, r.js, r.cfg.Project, deliver)
 			finishTwin(row.onM, protected, late)
 			attempts := taskAttempts(view(), row.onM)
 			if len(attempts) != 1 || attempts[0].ID != late.start.Run || len(attempts[0].Launches) != 1 {
