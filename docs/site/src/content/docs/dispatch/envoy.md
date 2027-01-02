@@ -1384,10 +1384,10 @@ notification topic.
   at `PUT /api/v2/comments/{id}/deliveries/{attempt}/state` with `state: accepted`, under the same
   checks as a direct message's accept, and answers it at `POST /comments/{id}/direct-replies` (both
   API versions), with `?follow_up=true` for more text under its first reply and `command_outcome` for
-  a command post it took. A Stop withdraws the latest attempt of each direct post and appends
-  `comment.withdrawn`. A take of an attempt a Stop withdrew,
-  which no other check refuses, is refused `409 ACCEPT_WITHDRAWN`, at the message take routes too,
-  and the session shows that post neither as its turn nor as a card.
+  a command post it took.
+  A Stop withdraws attempts only of the posts that the session names as stopped: of each, the newest attempt to that session that stood when Stop was pressed.
+  It appends one `comment.withdrawn` for each, and none for an attempt that was withdrawn before.
+  A take of an attempt a Stop withdrew, which no other check refuses, is refused `409 ACCEPT_WITHDRAWN`, at the message take routes too, and the session shows that post neither as its turn nor as a card.
 
 ## The session list
 

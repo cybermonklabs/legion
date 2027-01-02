@@ -45,8 +45,9 @@ Every other table leaves a row without second projects until its source has keys
 In the tables of the command bar (`ClosedUnplaced`) the source of some rows never comes, so such a row takes the closed mark when it is written: the source of an issue that an agent holds while its request names no agent (`unnamedHolder`), what a run stored before runs noted their sources (`GoingRunShapeWithSources`), and each row that copies a closed one (`closedCopies`).
 A source that names an agent has to be written before the one of the issue, and a source that is finished stays finished when an agent takes the issue later.
 
-**The event of a reply holds the first words of the message that it answers (`reply_body`), so it takes that message's keys beside those of the reply.**
+**The event of a reply that the build before release 1 writes holds the first words of the message that it answers (`reply_body`), so it takes that message's keys beside those of the reply.**
 The step `messages_reply_previews` of the key fill adds them to the events from before, because the step of `events` passes over an event that has keys.
+Release 1 writes a reply as `comment.created`, which has no such field.
 
 **A message reaches the agent that it is addressed to, also where its writer may not see that agent.**
 A message that names no project takes the project of the agent only where its writer may see the agent.
@@ -297,6 +298,7 @@ In the release of that code, do not drop or rename a table or column, change a c
 - Drop an index the release before reads no earlier than the release after the one that stops reading it, in the store, in a process whose roles include `worker` once it serves, rather than in a migration ([Retired indexes](#retired-indexes)).
 
 - Keep `embeddings_cosine_issue` and `embeddings_cosine_ask_part` valid and maintained while a search can walk them: this release does while `DISPATCH_MEANING_VECTOR_ARMS` is off or the `meaning_vectors` fill is not done, and so does the release before it, which also walks `embeddings_cosine_message_block`.
+  No statement of this release reads `embeddings_cosine_message_block`.
   Retire the three no earlier than the release after the one that drops that way of searching ([Retired indexes](#retired-indexes)).
 
 - Nothing reads or writes `route_roster_session_projects`, and the function `record_project_made_private` with its trigger `projects_made_private_reached` on `projects` does nothing.
@@ -328,13 +330,13 @@ In CI, `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts an o
 It takes the newest published release that is at least a day older than the tested commit, or the one that `PREVIOUS_RELEASE_COMMIT` in `packages/envoy/scripts/dispatch-build-pins.txt` names where that one is newer.
 So a removal whose waiver names a younger release pins that release, and merges once production runs it.
 For a same-name view replacement, the waiver names a shipped release whose reads the view preserves.
+
 **A copy of rows the build before still writes runs in committed batches, never in a migration.**
 A migration commits as one transaction, so a migration that reads rows `for share` or writes them holds each row's lock until it commits, and the build before, which serves through the roll, waits that long to write any of those rows.
 Such a copy is a release pass (`releasePasses` in `packages/envoy/cmd/dispatch/release_passes.go`) that commits each batch, under a `lock_timeout` below `deadlock_timeout`, with its cursor moved in the batch's own transaction, and with each batch sized to hold its rows for about half a second, a batch after a slower one being half its size.
-Release 1's copy of the moved posts is one ("Every stored message is a comment with the same id", below).
+Release 1's copy of the moved posts is one ([Every stored message is a comment with the same id](#every-stored-message-is-a-comment-with-the-same-id)).
 
 No shadow of a table at a cut reads a message table: a moved post at a cut is its comment, whose shadow reads that post's `message.*` events beside its `comment.*` events (`commentStates` and `commentReceipts`, `asof/shadows_posts.go`), since a build before release 1 appends them under the same id.
-
 
 **A migration that adds or drops a table changes that table's line in `table_statements.txt`.**
 Each line says in one sentence what its table holds, and no two tables hold the same thing.
@@ -988,10 +990,13 @@ An older server can name a hidden project in an event and keeps copies in the co
 Turning it on or off and a write that limits a person wait for each other at the switch's row, so none of them passes another that has not committed.
 The write shares the row until it commits (`store.RequireRowSecurity`), and turning it on or off changes the row before it asks whether it may; where it may not, it rolls that back.
 
-**Every stored message is a comment with the same id, and a bridge carries what the build before release 1 writes to a message.**
+## Every stored message is a comment with the same id
+
+A bridge carries what the build before release 1 writes to a message.
 The build before release 1 writes messages, beside release 1 during a rollout and after a rollback.
 Release 1 reads and writes comments alone.
-The keys that a comment's sends go under come from its mention and the attempt's number alone (`model.CommentMentionIdempotencyKey`), whether the comment was a message or not.
+The keys that the sends of this build's attempts go under come from the mention and the attempt's number alone (`model.CommentMentionIdempotencyKey`), whether the comment was a message or not.
+An attempt that the build before release 1 opened for a message goes under the message's key (`model.MessageIdempotencyKey`): its intent holds that key, and where it has no intent yet, the outbox writes one with that key (`owedAttempt.intent` in `outbox/intents_adoption.go`).
 Migration `20261230200104_message_bridge` holds every function and trigger that knows both.
 It first counts the messages that have no issue and name no session, which no build writes and no comment can be made of, and stops where one stands, having changed nothing.
 `message_comments_make` makes the comment of a message, whole and with its thread, under the message's id, and marks it `comments.moved`.
@@ -1004,7 +1009,9 @@ The live `user_threads_message` trigger uses the same unlimited root lookup (`me
 The comment made by the historical copy records no second reply, so it changes neither that conversation's version nor its dismissal.
 
 After that a trigger carries the act, and only what the statement changed.
-An edit puts the comment's own text in its history and takes the message's new text, and a delete leaves no text of the comment.
+An edit puts the comment's own text in its history and takes the message's new text.
+A delete empties the comment, its blocks and their texts.
+The texts that the post had stay in `post_body_history`, and the history of a deleted post answers each of them empty (`postHistory` in `api/conversations/post_history.go`).
 What release 1 knows and the build before did not see stays:
 
 - An attempt of the comment keeps the first answer that it got, and with an answer it keeps its state and its error, so an error report of the build before does not fail it.
@@ -1016,7 +1023,9 @@ A session's reply brings back a direct conversation that a person dismissed.
 The blocks, references, search and windows of a comment come from its own text, so no later index of the message reaches it.
 A row that names a message and is written once names the comment too: a person named in the text, the key of a send, the source of a side question and the question of a rewrite.
 
-A person's reply on an issue goes to the recipient of its thread and to each agent that it names, and only release 1 finds that recipient for a reply below a comment (`addressReply` in `api/core`).
+A person's reply on an issue goes to each agent that it names, and to the recipient of its thread where the request has no `mentions` (`addressReply` in `api/core/conversationkit`).
+An empty list, or one that names another agent, leaves the recipient out.
+Only release 1 finds that recipient for a reply below a comment.
 A line of the issue's tree (`under`) goes only to the agents that it names.
 So `name_recipient_of_older_reply` (`20261230200106_older_reply_recipient`) writes the mention, its attempt, the attempt's intent and one more of the event's `mentions` for such a reply of the build before, as its `comment.created` is stored, and leaves a line of the tree as it is.
 It leaves out a recipient that the reply names itself, and it cannot tell why a reply names somebody else or nobody, so a recipient that the writer took out gets the reply too.
@@ -1033,6 +1042,8 @@ Where both builds open an attempt under one number at one moment, the unique key
 The bridge sets the transaction-local setting `dispatch.mirroring` to `on` while it makes a comment, so the comment's triggers owe nothing the message did not owe (`20261230200021`) and count no reply twice (`20261230200022`), and while it writes an attempt, so the other side's trigger writes nothing back.
 Each function names every table, function and type by its schema, since a data-only restore runs the triggers of the rows it writes with an empty `search_path`.
 
+### The copy of the moved posts
+
 The copy of the moved posts (`store.CopyMovedPosts`, `moved_posts_copy.go`) is the release pass `moved-posts-copy`, the first that `envoy-dispatch migrate` or a step-off boot runs after every migration.
 It makes the comment of each message in id order, then has each shared record that names a message name its comment: the posts of a going request, the question of a rewrite and the answer of a word question.
 It locks no message.
@@ -1044,7 +1055,8 @@ Its one write statement, with the waits for all its locks, has 500 ms in all (`s
 `comments_search` files each comment as it is written (`fastupdate = off`, `20261231192801`), so no batch files the pending entries of the batches before it while it holds its rows.
 A batch that meets one of these rolls back and runs again from the last commit, for a minute (`movedPostsPatience`), with half the rows after each time the 500 ms passed, and, where one row alone took longer than that, under the `lock_timeout` alone; any other error fails the pass, so the release fails and the build before serves on.
 The bound is a time and no count of tries, since under a load of writes many short holds of different transactions can meet one batch in turn.
-A post still held after that minute stays pending with the cursor unchanged; the error names the post and its issue or session, and the next migrate run retries it.
+A post still held after that minute stays pending with the cursor unchanged, and the next migrate run retries it.
+The error names the post and its issue or session only where the batch held one row of the step that copies the posts.
 A step's first batch and largest batch is its size in `movedPostsCopySteps`: 200 messages, which took about 3 ms each on 2 CPUs.
 A later batch is half the one before after a hold past 500 ms (`movedPostsCopyHold`), never below a sixteenth of the step's size, and up to double after a hold under 250 ms (`nextMovedPostsCopyBatch`); each step logs its batch count, its smallest and largest batch and its longest hold.
 Once every step has ended, the pass records the block texts the copy queued (below), gives the messages' rows of `search_items` to their comments (`store.FileMovedPosts`), and marks the copy done (`store.MarkMovedPostsCopyDone`), which refuses while a message has no comment or has a row of `search_items`.
@@ -1058,12 +1070,17 @@ This build's Go code reads and writes no message table and no column that names 
 Each build records that in its fleet announcement (`server_build_announcements.reads_no_message_table`), which the release that drops the message tables reads.
 "Before you drop the message tables" below says what else that release asks.
 
+### The comment pass
+
 **The graph census's comment pass states the nodes the bridge leaves.**
 A trigger writes no graph node, since every graph write goes on a write phase's batch (`graphstore/write.go`), so the bridge makes each comment with no node and no facts.
-The block-index tick's object pass (`graphcensus.WriteOwedObjectNodes`) runs a comment pass on every tick (`writeCommentPass`), which reads rows, not events, and writes at most four batches of 200 comments a run, so a first deploy's backlog spreads over ticks.
+The object pass (`graphcensus.WriteOwedObjectNodes`) runs a comment pass (`writeCommentPass`), which reads rows, not events, and writes at most four batches of 200 comments a run, so a first deploy's backlog spreads over runs.
+It runs under a lease of its own, `object-nodes`: while another build serves, once a debt is recorded, while no pass of this build has ended, and ten minutes after the last one ended (`docs.Service.ReconcileObjectNodes`).
 It states the node, the facts and the author of each comment that names no node.
 It also gives the node of a direct post that a build before this one stated with no parties the parties of its conversation (`graphstore.ThreadParties`), walking the direct posts from a cursor of its own (`comment_parties_cursor`).
 Until the pass states a post's node, the post resolves by its owner row's read rule and lacks its node's facts: its author, its state and its project or parties.
+
+### The windows and block texts of a moved post
 
 **A moved post's windows are its comment's own.**
 A comment made from a message written during the rollout owes its windows at once, as a new comment does, and one the copy makes owes none.
@@ -1143,7 +1160,6 @@ Their absence does not prove that the pod lacks access. A process can obtain cre
 Keep unresolved cases in scope. Unknown or contradictory state stops the release.
 
 Retire `embeddings_cosine` only after the release that stops its readers has replaced every earlier process.
-No statement of this release reads `embeddings_cosine_message_block`, which the message arm of a build before release 1 walks.
 
 The release that drops it deploys in this order:
 
@@ -1455,7 +1471,7 @@ With a plain lookup of the `id`, an empty queue and no statistics on `embeddings
 Keep these tests beside the hiding triggers, because a changed text keeps its old copy until its new vector replaces it, and a write can run with the triggers disabled.
 Keep `meaningVectorTestNeutral` around a test that compares two columns and around the test of a document's deleted mark: the planner takes the bare test to pass few rows, and then reads and sorts every window in place of the walk, which took 798 ms of a document arm's 1,328 ms.
 
-The default partition can hold multiple projects, a private project's vectors among them, and has no HNSW graph, so no arm walks it: a project's issue, ask and message copies there are read exactly at any number (in a filtered search, after a list of the filter's items that passed its bound; within the bound the list replaces that read), and its comment or document copies up to their kind's exact bound (`MeaningGraphKind.ExactBound`).
+The default partition can hold multiple projects, a private project's vectors among them, and has no HNSW graph, so no arm walks it: a project's issue and ask copies there are read exactly at any number (in a filtered search, after a list of the filter's items that passed its bound; within the bound the list replaces that read), and its comment or document copies up to their kind's exact bound (`MeaningGraphKind.ExactBound`).
 Above that bound a search leaves the project's copies of the kind out and is marked `meaning_partial`, except a filtered search whose complete count is small enough to read the passing windows by their ids.
 After a move to another project an owner's vectors stay in the old partition at least until the owner repair, or until a write of their source copies them, so until then an indexed search of the new project does not find them.
 
@@ -1796,16 +1812,15 @@ The count lists each project's items by an index that starts with the project, a
 The count runs with `enable_bitmapscan` off, because a bitmap scan reads every index entry that matches before it returns a row, so the row limit could not stop it: on 31 December 2026, in a test project of 413,492 comments, it read all 83,210 entries of one author for a limit of 32,408.
 Only a complete count shows that a short walk missed nothing, and only by the windows' ids, because equal counts prove no equal rows.
 
-In a filtered search of issues, asks or messages, a vector read by its item costs as much as 2.0 to 3.8 vectors that a walk tests, measured on 30 December 2026 in projects of 10,396 and 103,960 issues, 21,454 and 214,537 asks, and 53,000 and 525,642 messages.
+In a filtered search of issues or asks, a vector read by its item costs as much as 2.0 to 3.8 vectors that a walk tests, measured on 30 December 2026 in projects of 10,396 and 103,960 issues, 21,454 and 214,537 asks, and 53,000 and 525,642 messages.
 `meaningKeptVectorWalkRows` holds that cost as 3, so measure it again when the vectors' width, their storage or the statement that reads them changes.
 Issues filtered by dates alone cost more than that, because no index holds an issue's last change and the list reads every issue of the project.
-A list of asks or messages by a status that most items have is given up late, because it looks them up issue by issue: with nothing cached, 95 of 100 such lists ended within about 0.15 s for asks and 0.45 s for messages in the smaller of these projects and within 0.6 s and 2.8 s in the larger, and with cached pages within 0.05 s.
-A deleted message keeps its item, and a list counts that item for its bound before the read of the rows drops it, so among many deleted messages the search passes to the walk a little earlier.
+A list of asks by a status that most asks have is given up late, because it looks them up issue by issue: with nothing cached, 95 of 100 such lists ended within about 0.15 s in the smaller of these projects and within 0.6 s in the larger, and with cached pages within 0.05 s.
 
 Read a project's items by author or date with a range over the index's columns (`MeaningItemsOfAuthor`, `meaningItemsWritten`), not with one test for the project and one for the kind.
 The primary key of `search_items` starts with the kind, and PostgreSQL chose it for two separate tests where one author wrote most items: it read the items of every project and then dropped the others.
 PostgreSQL estimates such a range by its first column alone, so it cannot tell which of an author's items, the items of some dates and the issues in a status are the fewest.
-`keptItems` therefore fixes the order of a filter that tests items and their issues: it starts from the author's items if they are no more than the list may hold, otherwise from the asks or messages of the dates if they are, and otherwise from the issues.
+`keptItems` therefore fixes the order of a filter that tests items and their issues: it starts from the author's items if they are no more than the list may hold, otherwise from the asks of the dates if they are, and otherwise from the issues.
 While a move takes a project's vectors apart (`MeaningReachMoving`), a list finds only the vectors that are in `meaning_vectors`, as does the exact read after a list that passes its bound, and the search is marked before either runs.
 
 A search reads the fill's record and marks its helpers' connections before its transaction opens, because `poolguard` refuses a second connection to a caller that holds one.

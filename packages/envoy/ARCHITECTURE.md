@@ -2647,14 +2647,17 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - A post is a comment whose owner is an issue, a document or one session (`comments_one_owner_or_session`); a post owned by a session is a direct post of that session's conversation (`comments.direct_session_id`).
   Every stored message is the comment of the same id, and the message routes are adapters over comments, so an older caller loses no write.
-  A post sent as a message is has that stored on its attempts (`comment_deliveries.queues_unknown_session`): every post of a message route, and a person's comment on an issue, with no ask and no anchor, whose request gave one recipient in `mentions` and a `delivery`.
-  The mark decides three things: the attempt waits for a session that the listener does not know yet, the message lists hold the post, and a reply that names nobody goes to its recipient (`addressed_to`), but not one written under it in the issue's tree.
+  A post that is sent as a message has a mark on its attempts (`comment_deliveries.queues_unknown_session`).
+  The attempts of these posts have it: a post of a message route to a recipient, a stored message, a notice of Dispatch to a task's session, a person's comment on an issue, with no ask and no anchor, whose request gave one recipient in `mentions` and a `delivery`, and a person's reply that Dispatch sends to the recipient of its thread.
+  The mark decides four things: the attempt waits for a session that the listener does not know yet, the reply that the post expects is optional, the message lists hold the thread that the post starts, and a person's reply in that thread whose request leaves the recipient open goes to the recipient (`addressed_to`).
+  A comment leaves it open with no `mentions`, and a message with no `target`.
+  A reply written under the post in the issue's tree does not go to the recipient.
   The request decides it, not the text, since the text of a post to one agent can name another.
   While the build before this one, which writes messages, may still serve on the database, triggers carry each act of it from a message to the comment.
   Only a delete and an attempt at the message's own target go from the comment to the message.
   An attempt has one number, whichever build opened it.
   The copy of the moved posts (`store.CopyMovedPosts`) is the first release pass after the migrations: it makes the comment of every message in batches that each commit, and this build serves only once it is done.
-  No Go code of this build reads or writes a message table, but that copy, the release pass `moved-post-writers-copy` and the key fill; the store's README, "Every stored message is a comment with the same id", has the bridge's rules and the copy's.
+  No Go code of this build reads or writes a message table, but that copy, the release pass `moved-post-writers-copy` and the key fill; the store's README, [Every stored message is a comment with the same id](internal/dispatch/store/README.md#every-stored-message-is-a-comment-with-the-same-id), has the bridge's rules and the copy's.
   The store's README, "Before you drop the message tables", says when those tables can go.
   An attempt can hold a message-kind intent and a comment-kind intent while the two builds serve; only the first-committed intent sends, under its own key, and the other settles with its outcome.
   Both the event batch and the intent pass use the outbox's one relay guard, including a relay that reaches the first intent through its twin, rather than relying on the listener's duplicate response, which carries no stored envelope.
@@ -5360,7 +5363,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Each Dispatch process runs the filtered meaning work of one search at a time (`filtered` in the API's `meaningSlots`), because such a search spends up to 1 s on documents and 4 s on comments while it holds a meaning slot and its helpers' connections, so a few of them at once would hold every slot.
   A search tries once to take the place, without waiting, and one that is refused walks its slices within their share of its time left, marked `filter_budget`.
-  The lists of issues, asks and messages that a filter keeps take no place, because the walk and the full read that they stand before take none: a list within its bound replaces both, and one past its bound adds only the list, which reads no vector if its items pass the bound, and stops one vector past it if only their vectors do.
+  The lists of issues and asks that a filter keeps take no place, because the walk and the full read that they stand before take none: a list within its bound replaces both, and one past its bound adds only the list, which reads no vector if its items pass the bound, and stops one vector past it if only their vectors do.
   It gives the place back only once every helper has given back its connection, so the place bounds the search's work in the process and not in the database, where a cancelled helper's backend can run its statement until PostgreSQL finds the closed socket.
 
 - Lock the rows of `embeddings` in the order of `kind` and `id` before a statement writes several of them, as `lockVectors` in [`internal/dispatch/embedqueue/store.go`](internal/dispatch/embedqueue/store.go) does.
