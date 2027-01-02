@@ -57,7 +57,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 	}
 	if p.newRuntime == nil {
 		if omp, ok := reads.launches[runtime.BackendOmp]; ok {
-			if err := p.gateOhMyPi(cfg, log, providerEnvDir, omp.invocation, reads.pane); err != nil {
+			if err := p.gateOhMyPi(cfg, log, providerEnvDir, omp.invocation, reads.pane, reads.sessionDSN); err != nil {
 				return err
 			}
 		}
@@ -101,7 +101,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 	return nil
 }
 
-func (p *plan) gateOhMyPi(cfg config.Config, log *slog.Logger, providerEnvDir, invocation string, pane *paneuser.Deployment) error {
+func (p *plan) gateOhMyPi(cfg config.Config, log *slog.Logger, providerEnvDir, invocation string, pane *paneuser.Deployment, sessionDSN string) error {
 	env, err := gateEnvironment(os.Environ(), providerEnvDir, cfg.Runtime.Tmux, pane.Account())
 	if err != nil {
 		return err
@@ -120,6 +120,8 @@ func (p *plan) gateOhMyPi(cfg config.Config, log *slog.Logger, providerEnvDir, i
 		contract:       api.DaemonAPIVersion(),
 		roleReferences: p.roleReferences,
 		pane:           pane,
+		sessionDSN:     sessionDSN,
+		sessionStorage: sessionDSN != "",
 		log:            log,
 	}
 	image := capabilities.Image{Launch: omplaunch.WithPrefix(cfg.OmpLaunchPrefix, invocation), Shown: omplaunch.WithPrefixShown(cfg.OmpLaunchPrefix, invocation),
@@ -134,6 +136,11 @@ func (p *plan) gateOhMyPi(cfg config.Config, log *slog.Logger, providerEnvDir, i
 		}
 		if err := verify(ctx); err != nil {
 			return err
+		}
+		if gate.sessionDSN != "" {
+			if err := gate.verifySessionTable(ctx); err != nil {
+				return err
+			}
 		}
 		return checkPaneResumeInCWD(ctx, image)
 	}
@@ -266,6 +273,7 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		ProbeInterval:           cfg.ProbeInterval,
 		ProviderEnvDir:          providerEnvDir,
 		RoleConfigFiles:         cfg.RoleConfigFiles,
+		SessionDSNFile:          cfg.Runtime.Tmux.SessionDSN(),
 		LeakCheckManifestSHA256: cfg.LeakCheck.ManifestSHA256,
 		PaneUser:                reads.pane,
 		TmuxPath:                reads.tmuxPath,

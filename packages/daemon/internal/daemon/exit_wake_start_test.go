@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -54,15 +55,23 @@ func TestAStartForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.T
 			if tc.task {
 				start = taskStart
 			}
-			run(start)
+			row := run(start)
 			launches := launchesSince(rt, token, called)
 			if len(launches) != 1 || launches[0].Method != "Resume" ||
 				(launches[0].Spec.ResumeSessionFile != "/tmp/root.jsonl" && launches[0].Spec.ResumeSession != "ses-root") {
 				t.Fatalf("the start launched %+v, want one resume of the session the exit kept, ses-root (/tmp/root.jsonl)", launches)
 			}
-			if held := machine.Claim(); held.Session != "ses-root" || held.Pending == nil || held.Pending.Task != start.Task {
+			held := machine.Claim()
+			if held.Session != "ses-root" || held.Pending == nil || held.Pending.Task != start.Task {
 				t.Fatalf("the started architect records session %q and task %+v; want its kept session ses-root and the start's task %q",
 					held.Session, held.Pending, start.Task)
+			}
+			if tc.task {
+				want := fmt.Sprintf("outbox:%d", row.ID)
+				if held.LastStartRow != row.ID || held.Pending.ID != want {
+					t.Fatalf("the architect started from row %d with delivery %q; want task row %d and delivery %q",
+						held.LastStartRow, held.Pending.ID, row.ID, want)
+				}
 			}
 		})
 	}

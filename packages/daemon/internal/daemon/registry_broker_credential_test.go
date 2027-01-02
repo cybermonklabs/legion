@@ -297,7 +297,7 @@ func runRegistryCredentialMirror(t *testing.T, cfg config.Config, credential lis
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		recorder.Mirror.Run(ctx)
+		recorder.Mirror.Run(ctx, nil)
 	}()
 	t.Cleanup(func() {
 		cancel()

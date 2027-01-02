@@ -64,8 +64,9 @@ func (s *Store) ReceiveQuestion(ctx context.Context, q AnswerQuestion) (AnswerQu
 	var inserted bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `insert into answer_questions (id, project, identity, session, token, issue, role, kind,
-				may_ask_nothing, handoff, wake, holds_decision, decision_relayed, state, received_at, last_seen_at, updated_at)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'received', $14, $14, $14)
+				may_ask_nothing, handoff, wake, holds_decision, decision_relayed, state, received_at, last_seen_at, updated_at,
+				writer_evidence_enrolled)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'received', $14, $14, $14, true)
 			on conflict (project, identity, token) do update set deliveries = answer_questions.deliveries + 1,
 				last_seen_at = excluded.last_seen_at
 			returning `+questionColumns+`, xmax = 0`,
@@ -160,7 +161,7 @@ func (s *Store) updateQuestion(ctx context.Context, q AnswerQuestion, told func(
 		}
 		tag, err := tx.Exec(ctx, `update answer_questions set state = $2, reply_kind = $3, reply_text = $4, pass_reason = $5,
 				forward_delivered = $6, wake = $7, updated_at = $8
-			where id = $1 and state = any($9)`,
+			where id = $1 and state = any($9) and writer_terminal_subject is null`,
 			q.ID, string(q.State), q.ReplyKind, q.ReplyText, q.PassReason, q.ForwardDelivered, q.Wake, q.UpdatedAt, states)
 		if err != nil {
 			return err
@@ -352,4 +353,171 @@ func scanQuestions(rows pgx.Rows, inserted *bool) ([]AnswerQuestion, error) {
 		return nil, err
 	}
 	return found, nil
+}
+
+// BeginRunnerWrite records that the sidecar may write a claim's session. It must commit before
+// the relay starts. A previous invocation with no exit evidence keeps its reservation.
+func (s *Store) BeginRunnerWrite(ctx context.Context, token claim.Token) (bool, error) {
+	var inserted bool
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `INSERT INTO answer_runner_writes (claim_token) VALUES ($1) ON CONFLICT DO NOTHING`, token)
+		inserted = tag.RowsAffected() == 1
+		return err
+	})
+	return inserted && err == nil, err
+}
+
+func (s *Store) RunnerWritePending(ctx context.Context, token claim.Token) (bool, error) {
+	return ReadOnly(ctx, s.pool, "read the answer runner's claim", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var pending bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM answer_runner_writes WHERE claim_token = $1)`, token).Scan(&pending)
+		return pending, err
+	})
+}
+
+func (s *Store) FinishRunnerWrite(ctx context.Context, token claim.Token) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `DELETE FROM answer_runner_writes WHERE claim_token = $1`, token)
+		return err
+	})
+}
+
+type AnswerRunnerExit struct {
+	PID        int    `json:"pid"`
+	StartTicks uint64 `json:"start_ticks"`
+	Invocation string `json:"invocation"`
+	Status     int    `json:"status"`
+}
+
+type AnswerWriterEvidence struct {
+	Session                  string
+	Invocations              int
+	ConfirmedExits           int
+	CallbackAdmissions       int
+	CallbackAcknowledgements int
+	ExitedWithoutRequest     bool
+}
+
+func (s *Store) BeginAnswerInvocation(ctx context.Context, question string) (int64, error) {
+	var id int64
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `insert into answer_invocation_evidence (question_id)
+			select id from answer_questions where id=$1 and state='generating' and writer_terminal_subject is null for update
+			returning id`, question).Scan(&id)
+	})
+	return id, err
+}
+
+func (s *Store) RecordAnswerRunnerExit(ctx context.Context, invocation int64, receipt AnswerRunnerExit) error {
+	if receipt.PID < 1 || receipt.StartTicks == 0 || receipt.Invocation == "" {
+		return errors.New("an answer runner receipt lacks the reaped child's identity")
+	}
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		result, err := tx.Exec(ctx, `update answer_invocation_evidence set exit_receipt=$2
+			where id=$1 and (exit_receipt is null or exit_receipt=$2)`, invocation, receipt)
+		if err == nil && result.RowsAffected() != 1 {
+			return errors.New("an answer runner exit has no matching invocation")
+		}
+		return err
+	})
+}
+
+func (s *Store) AdmitAnswerCallback(ctx context.Context, question string, attempt int, keyed bool) (int64, error) {
+	var id int64
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `insert into answer_callback_admissions(question_id,attempt,keyed)
+			select id,$2,$3 from answer_questions where id=$1 and state='appended' and writer_terminal_subject is null for update
+			returning id`, question, attempt, keyed).Scan(&id)
+	})
+	return id, err
+}
+
+func (s *Store) AcknowledgeAnswerCallback(ctx context.Context, admission int64) error {
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		result, err := tx.Exec(ctx, `update answer_callback_admissions set acknowledged=true where id=$1`, admission)
+		if err == nil && result.RowsAffected() != 1 {
+			return errors.New("an answer callback acknowledgement has no matching admission")
+		}
+		return err
+	})
+}
+
+func (s *Store) ReadAnswerWriterEvidence(ctx context.Context, question string) (AnswerWriterEvidence, error) {
+	return ReadOnly(ctx, s.pool, "read answer writer evidence", func(ctx context.Context, tx pgx.Tx) (AnswerWriterEvidence, error) {
+		var evidence AnswerWriterEvidence
+		var sealed bool
+		err := tx.QueryRow(ctx, `select q.session, q.writer_terminal_subject is not null,
+				(select count(*) from answer_invocation_evidence where question_id=q.id),
+				(select count(exit_receipt) from answer_invocation_evidence where question_id=q.id),
+				(select count(*) from answer_callback_admissions where question_id=q.id),
+				(select count(*) from answer_callback_admissions where question_id=q.id and acknowledged)
+			from answer_questions q where q.id=$1`, question).Scan(&evidence.Session, &sealed,
+			&evidence.Invocations, &evidence.ConfirmedExits, &evidence.CallbackAdmissions, &evidence.CallbackAcknowledgements)
+		if err != nil {
+			return AnswerWriterEvidence{}, err
+		}
+		evidence.ExitedWithoutRequest = sealed && evidence.Invocations > 0 && evidence.Invocations == evidence.ConfirmedExits &&
+			evidence.CallbackAdmissions == 0
+		return evidence, nil
+	})
+}
+
+var ErrAnswerTerminalUnavailable = errors.New("the recorded question cannot establish a terminal writer without a callback")
+
+// SealAnswerWithoutCallback commits the fence before returning terminal evidence. Admission
+// takes the same question row lock. The receipt check uses a fresh statement after that lock.
+func (s *Store) SealAnswerWithoutCallback(ctx context.Context, question, subject string, check func(AnswerQuestion) error) error {
+	if question == "" || subject == "" || check == nil || pg.CommitScoped(ctx) {
+		return ErrAnswerTerminalUnavailable
+	}
+	return TransactWith(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(ctx context.Context, tx pgx.Tx) error {
+		q := AnswerQuestion{ID: question}
+		var enrolled bool
+		var previous *string
+		err := tx.QueryRow(ctx, `select project,identity,session,token,handoff,state,writer_evidence_enrolled,writer_terminal_subject
+			from answer_questions where id=$1 for update`, question).
+			Scan(&q.Project, &q.Identity, &q.Session, &q.Token, &q.Handoff, &q.State, &enrolled, &previous)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrAnswerTerminalUnavailable
+		}
+		if err != nil {
+			return err
+		}
+		if !enrolled || q.State != QuestionDropped && q.State != QuestionPassedOn {
+			return ErrAnswerTerminalUnavailable
+		}
+		if err := check(q); err != nil {
+			return err
+		}
+		if previous != nil {
+			if *previous != subject {
+				return ErrAnswerTerminalUnavailable
+			}
+			return nil
+		}
+		var complete bool
+		if err := tx.QueryRow(ctx, `select exists(select 1 from answer_invocation_evidence where question_id=$1)
+			and not exists(select 1 from answer_invocation_evidence where question_id=$1 and exit_receipt is null)
+			and not exists(select 1 from answer_callback_admissions where question_id=$1)`, question).Scan(&complete); err != nil {
+			return err
+		}
+		if !complete {
+			return ErrAnswerTerminalUnavailable
+		}
+		_, err = tx.Exec(ctx, `update answer_questions set writer_terminal_subject=$2 where id=$1`, question, subject)
+		return err
+	})
+}
+
+func (s *Store) CheckAnswerTerminalSeal(ctx context.Context, question, subject string) error {
+	sealed, err := ReadOnly(ctx, s.pool, "check the terminal answer seal", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var present bool
+		err := tx.QueryRow(ctx, `select exists(select 1 from answer_questions
+			where id=$1 and writer_terminal_subject=$2)`, question, subject).Scan(&present)
+		return present, err
+	})
+	if err == nil && !sealed {
+		return ErrAnswerTerminalUnavailable
+	}
+	return err
 }

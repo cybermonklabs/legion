@@ -74,6 +74,9 @@ func (p *projectPause) Resumed(ctx context.Context, ended store.Pause, owed []st
 	}
 	p.launchOwedWithNoStartRow(ended, owed)
 	p.applyResumePass(ctx, ended, fmt.Sprintf("project-resumed:%s:%d", p.project, ended.ID))
+	if a := p.workflow.answers; a != nil && a.loop != nil {
+		a.loop.Poke()
+	}
 	if r := p.workflow.outboxWake.Load(); r != nil {
 		r.wakeUnfinished(ctx)
 	}

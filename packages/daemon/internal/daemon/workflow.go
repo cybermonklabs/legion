@@ -95,6 +95,8 @@ type workflowRuntime struct {
 	podRounds                                               sync.Map
 	stateDir                                                string
 	log                                                     *slog.Logger
+	answers                                                 *answering
+	roleApps                                                appauth.RoleApps
 	acts                                                    paneActs
 	conn                                                    atomic.Pointer[nats.Conn]
 	consumers                                               *intake.Consumers

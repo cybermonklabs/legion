@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_inner", "go_test")
 
 go_library(
     name = "answer",
@@ -15,6 +15,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/answer",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/answerrunner",
         "//packages/daemon/internal/bootprobe",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
@@ -87,4 +88,13 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# keep
+go_tagged_inner(
+    name = "answer_proof_engine_binary",
+    of = "answer_test",
+    standalone = True,
+    tag = "e2e",
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
 )

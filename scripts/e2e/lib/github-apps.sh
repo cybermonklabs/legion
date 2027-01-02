@@ -120,10 +120,10 @@ app_proxy_reason() {
 }
 
 app_proxy_token_command() {
-  local owner=${1%%/*}
+  local owner=${1%%/*} repository=${1,,}
   # shellcheck disable=SC2016 # the expansions are the token command's own, run by its sh
-  printf 'owner=$(printf %%s "$LEGION_GITHUB_OWNER" | tr "[:upper:]" "[:lower:]"); case $owner in "" | %s) ;; *) echo '\''{"installations":{}}'\''; exit 0 ;; esac; P=%s; [ -z "$LEGION_GITHUB_READ_ONLY" ] || P=%s; half=$(($(date +%%s) / 1800)); ttl=$((3540 + half %% 4)); exec agent-secrets "$P" --target '\''%s'\'' --ttl "${ttl}s" --reason '\''%s'\'' -- jq -cn --arg owner '\''%s'\'' --arg p "$P" --argjson end "$((half * 1800 + ttl - 60))" '\''{installations: {($owner): {installation_id: 1, token: ($ENV[$p] // error("agent-secrets set no " + $p)), expires_at: ($end | todate)}}}'\''\n' \
-    "${owner,,}" "$app_proxy_write_profile" "$app_proxy_read_profile" "$1" "$(app_proxy_reason "$1")" "$owner"
+  printf 'target=$(printf %%s "$LEGION_GITHUB_OWNER" | tr "[:upper:]" "[:lower:]"); case "$target" in "" | %s | %s) ;; *) printf "%%s\\n" '\''{"installations":{}}'\''; exit 0 ;; esac; P=%s; [ -z "$LEGION_GITHUB_READ_ONLY" ] || P=%s; half=$(($(date +%%s) / 1800)); ttl=$((3540 + half %% 4)); exec agent-secrets "$P" --target '\''%s'\'' --ttl "${ttl}s" --reason '\''%s'\'' -- jq -cn --arg owner '\''%s'\'' --arg p "$P" --argjson end "$((half * 1800 + ttl - 60))" '\''{installations: {($owner): {installation_id: 1, token: ($ENV[$p] // error("agent-secrets set no " + $p)), expires_at: ($end | todate)}}}'\''\n' \
+    "${owner,,}" "$repository" "$app_proxy_write_profile" "$app_proxy_read_profile" "$1" "$(app_proxy_reason "$1")" "$owner"
 }
 
 app_token_dir_ok() {

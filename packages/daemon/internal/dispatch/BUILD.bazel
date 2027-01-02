@@ -49,6 +49,7 @@ go_library(
         "//packages/envoy/dispatchwire/projects",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/httpoutage",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/tlsalert",
     ],
 )

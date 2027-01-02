@@ -753,6 +753,9 @@ func takeCheckedFrame(frame copyrules.StoredFrame, role, previous string, handov
 	case frame.Role() != "" && (frame.Role() == role || handover):
 		return frame, takenRoleCopy
 	case frame.Role() == "" && handover && messageToSession(frame, previous):
+		if legionSessionWake(frame.Envelope(), previous) {
+			return copyrules.StoredFrame{}, takenNone
+		}
 		return frame, takenDirectCopy
 	}
 	return copyrules.StoredFrame{}, takenNone

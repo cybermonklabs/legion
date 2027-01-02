@@ -141,17 +141,34 @@ func (m *Mirror) wakeRun() {
 	}
 }
 
-func (m *Mirror) Run(ctx context.Context) {
-	for {
+// Run mirrors known rows while history is being restored. It advertises configured
+// answering once the mirror has published the restored snapshot. A nil restored
+// channel starts with the history available.
+func (m *Mirror) Run(ctx context.Context, restored <-chan struct{}) {
+	answering := false
+	if restored != nil && ctx.Err() == nil {
+		m.beat(ctx, m.cfg.Clock.Now(), false)
+	}
+	for ctx.Err() == nil {
 		now := m.cfg.Clock.Now()
-		if !now.Before(m.heartbeat.next) {
-			m.beat(ctx, now)
+		select {
+		case <-restored:
+			restored = nil
+			m.booted = false
+			m.writes.next = time.Time{}
+		default:
 		}
 		if !now.Before(m.writes.next) && m.pendingWrites() {
-			m.write(ctx, now)
+			if result := m.write(ctx, now); result == registrywrite.Sent && restored == nil && m.cfg.Answering && !answering {
+				answering = true
+				m.heartbeat.next = time.Time{}
+			}
 		}
 		if ctx.Err() != nil {
 			return
+		}
+		if now := m.cfg.Clock.Now(); !now.Before(m.heartbeat.next) {
+			m.beat(ctx, now, answering)
 		}
 		next := m.heartbeat.next
 		if m.pendingWrites() && m.writes.next.Before(next) {
@@ -162,6 +179,7 @@ func (m *Mirror) Run(ctx context.Context) {
 			return
 		case <-m.cfg.Clock.After(max(next.Sub(m.cfg.Clock.Now()), 0)):
 		case <-m.wake:
+		case <-restored:
 		}
 	}
 }
@@ -175,16 +193,16 @@ func (m *Mirror) pendingWrites() bool {
 	return !m.booted || len(m.batches) > 0 || len(m.puts) > 0
 }
 
-func (m *Mirror) beat(ctx context.Context, now time.Time) {
-	answering := m.cfg.Answering
+func (m *Mirror) beat(ctx context.Context, now time.Time, answering bool) {
 	body := listenerwire.LegionProjectRequest{Answering: &answering, UpdatedAt: now.UTC().Format(registryTime)}
 	result := m.writer.Answering(ctx, m.cfg.Project, body)
 	m.heartbeat.schedule(now, result, heartbeatEvery)
 }
 
-func (m *Mirror) write(ctx context.Context, now time.Time) {
+func (m *Mirror) write(ctx context.Context, now time.Time) registrywrite.Outcome {
 	result := m.writeAll(ctx)
 	m.writes.schedule(now, result, 0)
+	return result
 }
 
 func (m *Mirror) writeAll(ctx context.Context) registrywrite.Outcome {

@@ -893,6 +893,56 @@ func TestANoticeForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.
 	}
 }
 
+func TestANoticeDoesNotStartARootArchitectThatWasStopped(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		end    nativeStopEnd
+		starts bool
+	}{
+		{name: "no hold", end: nativeStopDaemonEnd, starts: true},
+		{name: "operator hold", end: nativeStopBy(supervise.AskedByOperator)},
+		{name: "controller hold", end: nativeStopBy(supervise.AskedByController)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, machine, ended := nativeStopFencedRootArchitect(t, tc.end)
+			if ended.StopHolds() == tc.starts {
+				t.Fatalf("initial stop holds = %t for %s", ended.StopHolds(), tc.name)
+			}
+			publisher := &holderPublisher{}
+			publisher.setAbsent(architectTopic(t, ended.Issue))
+			r.runner.notices = publisher
+			notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
+			enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, ended.Issue, notice, r.clock.Now()))
+			if err := r.runner.RunOnce(t.Context()); err != nil {
+				t.Fatalf("run the notice: %v", err)
+			}
+			if attempts, delivered := publisher.snapshot(); attempts != 1 || len(delivered) != 0 {
+				t.Fatalf("the notice had %d attempts and %d deliveries, want one attempt and no holder", attempts, len(delivered))
+			}
+			launched := nativeStopLaunchesOf(r, ended.Token)
+			nativeStopWantStarts(t, r, machine, ended, tc.starts, "a notice")
+			if tc.starts {
+				var retained int64
+				if err := r.pool.QueryRow(t.Context(), `select id from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = $2`,
+					ended.Issue, notice.Kind).Scan(&retained); err != nil {
+					t.Fatalf("read the retained notice: %v", err)
+				}
+				starts := nativeStopArchitectStarts(t, r, ended.Issue)
+				if n := nativeStopLaunchesOf(r, ended.Token) - launched; n != 1 || len(starts) != 1 || machine.Claim().LastStartRow != starts[0].ID {
+					t.Fatalf("the architect launched %d times and records start %d, want its only wake start from %v",
+						n, machine.Claim().LastStartRow, nativeStopRowIDs(starts))
+				}
+				requireWakeDeliveryID(t, starts[0].Payload, fmt.Sprintf("legion-outbox:%d", retained))
+			}
+			if !tc.starts && !machine.Claim().StopHolds() {
+				t.Fatal("the notice cleared the stop hold")
+			}
+		})
+	}
+}
+
 func TestAHeldChildCloseHoldsTheArchitectsLaterNotices(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

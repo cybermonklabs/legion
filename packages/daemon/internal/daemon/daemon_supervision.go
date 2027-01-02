@@ -43,13 +43,15 @@ type supervision struct {
 	supervisor              *supervisor
 	tokens                  *api.BootTokens
 	claims                  []supervise.Claim
+	answerGate *answerGate
+
 	releaseStopped          *releaseStoppedClaims
 	alerts                  *fleetalert.Writer
 	refreshGate             supervise.RefreshAdmitter
 	planRole                planRoleReader
 	agentRuns               *taskway.Registry
 	recorder                agenthistory.Recorder
-	restoreRegistry         func(context.Context)
+	restoreRegistry         func(context.Context) error
 	afterRefreshAdmit       func(claim.Token, *supervise.RefreshCredit)
 	pauses                  *projectPause
 	imageReport             bootprobe.ImageReport
@@ -220,10 +222,21 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	}
 	gated := gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch)
 	gated.codexIssues, gated.podTries = p.codexIssues, p.podTriesStopped
+	gate := newAnswerGate(gated, func(token claim.Token) (supervise.ClaimView, bool) {
+		// CheckLaunch reads the view while holding the machine's decision lock.
+		m, ok := sup.supervisedMachine(token)
+		if !ok {
+			return supervise.ClaimView{}, false
+		}
+		return m.View(), true
+	})
+	// Refuse a previous unconfirmed runner exit even if this boot has answers disabled.
+	gate.exits = st
+	gate.remoteAnswers = cfg.Answers != nil && cfg.Answers.RunnerSocket != ""
 	sup.deps = supervise.Deps{
 		Runtime:           rt,
 		Conns:             conns,
-		Store:             pruning(gated, runtime.SecretsDir(cfg.StateDir), log),
+		Store:             pruning(gate, runtime.SecretsDir(cfg.StateDir), log),
 		CheckProcessStart: p.checkProcessStart,
 		OrderProcessStart: p.orderProcessStart,
 		Specs:             specs,
@@ -271,6 +284,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		TreeClosable:            p.treeClosable,
 		ClaimActivity:           st.ClaimActivity,
 		LaunchStarted:           p.launchStarted,
+		ClearRunnerExitFence:    gate.clearRunnerExitFence,
 		SessionLost:             p.sessionLost,
 		SessionStoreFault:       p.sessionStoreFault,
 		ProviderErrorRunReached: p.providerErrorRunReached,
@@ -316,14 +330,19 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	if p.agentRuns != nil {
 		sup.deps.TaskWorkerKeyReady = p.agentRuns.readsIssuesOf
 	}
+	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports)
 	recorder := registryRecorder(cfg, p, st, log)
-	restoreRegistry := func(ctx context.Context) {
+	restoreRegistry := func(ctx context.Context) error {
 		// A session registered while the restore runs starts after this read, so no session the
 		// restore dates at the read can rank above it.
-		read := recorder
+		read := supervisionOf.recorder
 		readAt := read.Now()
 		read.Now = func() time.Time { return readAt }
-		read.Restore(ctx, p.project, append(everyClaimOf(ctx, st, p.project, log), controllerOfRecord(ctx, st, p.project, log)...))
+		claims, err := recordedClaims(ctx, st, p.project)
+		if err != nil {
+			return err
+		}
+		return read.Restore(ctx, p.project, claims)
 	}
 	sup.deps.Registered = recorder.Registered
 	if runs := p.agentRuns; runs != nil {
@@ -338,11 +357,11 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		pauses.supervisor = sup
 	}
 	stopping, beginStop := context.WithCancel(background)
-	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports)
 	supervisionOf.stream, supervisionOf.tokens, supervisionOf.reportStore, supervisionOf.pauses = listener, tokens, st, pauses
 	supervisionOf.agentRuns = agentRuns
 	supervisionOf.alerts = alerts
 	supervisionOf.refreshGate = refreshGate
+	supervisionOf.answerGate = gate
 	supervisionOf.releaseStopped = releaseStopped
 	if releaseStopped != nil {
 		releaseStopped.deliveryNow = p.releaseTiming.deliveryNow
@@ -501,16 +520,7 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		}
 	}
 	close(s.supervisor.restored)
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
-		if s.restoreRegistry != nil {
-			s.restoreRegistry(s.supervisor.ctx)
-		}
-		if mirror := s.recorder.Mirror; mirror != nil {
-			mirror.Run(s.supervisor.ctx)
-		}
-	}()
+	s.startRegistry()
 
 	observations, err := s.runtime.Observe(s.supervisor.ctx)
 	if err != nil {
