@@ -41,8 +41,6 @@ func newestReaderItems(forms []CheckInForm, origins text.Origins) (checkinreport
 		} else {
 			ordinary++
 		}
-		// Once either class reaches its limit, its unseen candidates may precede
-		// the remaining candidates of the other class.
 		if recorded == inboxsql.CheckInCandidateLimit || ordinary == inboxsql.CheckInCandidateLimit {
 			return nil, form.ID
 		}

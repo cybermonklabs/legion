@@ -216,6 +216,8 @@ const reportPartHeading = `(?:^|[\r\n])(?:` +
 	`(?:[[:blank:]]*:|(?:[[:blank:]]+#+)?[[:blank:]]*(?:[\r\n]|$)))`
 
 // CheckInCandidateLimit is the capacity of each candidate class in a batch.
+// Once a class reaches the limit, its unseen candidates may precede the remaining
+// candidates of the other class.
 const CheckInCandidateLimit = 8
 
 func checkInCandidates(thread, viewer, credential, before string) string {
