@@ -822,6 +822,12 @@ func (r *dependencyResultsReader) verifiedClose(ctx context.Context, issue strin
 	if err != nil || !visible {
 		return nil, err
 	}
+	var passed string
+	if r.q.QueryRow(ctx, `select id::text from check_results where issue_key = $1 and verdict = 'pass'
+		and not exists (select from workflow_task_slots s where s.issue_key = $1 and s.merges and not s.cancelled)
+		order by created_at limit 1`, issue).Scan(&passed) == nil {
+		return &TaskDependencyResult{Issue: issue, Evidence: passed}, nil
+	}
 	rows, err := r.q.Query(ctx, `
 		select recorded.id::text, recorded.payload->>'closed_at', i.closed_at
 		from issues i join events recorded on recorded.issue_key = i.key
