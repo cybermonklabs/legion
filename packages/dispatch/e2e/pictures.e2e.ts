@@ -1,5 +1,5 @@
 /** @stack real pastes and uploads, with the live editor and stored markdown read back */
-import type { ArtifactUploadResponse } from "../web/src/api/types";
+import type { ArtifactUploadResponse } from "@legion/contracts";
 import {
   REF_PREVIEW_CLOSE_DELAY_MS,
   REF_PREVIEW_OPEN_DELAY_MS,
@@ -19,6 +19,7 @@ import {
 } from "./api";
 import { documentEditor, openSpec, pickVersion, typeAtEnd } from "./editor";
 import { versionPath } from "./file-kinds";
+import { serveNextBuild, updateBanner } from "./foot-floats";
 import { gotoIssue } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { viewPanel } from "./issue-views";
@@ -175,7 +176,7 @@ test("a picture pasted into a direct message on the Agents page shows inline and
     const syntax = `![shot.png](dispatch://agent/${planner.session_id}/artifact/shot-png@v1)`;
     await expect(field).toHaveValue(syntax);
 
-    const sent = posted(page, `/api/v1/agents/${planner.session_id}/messages`);
+    const sent = posted(page, `/api/v2/agents/${planner.session_id}/comments`);
     await field.press("Control+Enter");
     expect((await expectSucceeded(sent)).request().postDataJSON()).toMatchObject({ body: syntax });
 
@@ -547,9 +548,19 @@ async function commentWithPicture() {
   });
   const comment = await createComment(issue.key, {
     body: `![shot.png](dispatch://${issue.key}/artifact/${artifact.slug}@v1)`,
+    under: `dispatch://${issue.key}`,
   });
   const src = versionPath(artifact);
   return { comment, issue, src };
+}
+
+async function pictureInTheTree(page: Page) {
+  const { comment, issue, src } = await commentWithPicture();
+  await page.goto(`/issues/${issue.key}/conversation?conversation=tree`);
+  const row = page.locator(`[data-tree-row="comment/${comment.id}"]`);
+  const shot = row.getByRole("img", { name: "shot.png" });
+  await expectDrawn(shot, src);
+  return { row, shot, src };
 }
 
 // SLOW(>=2s): a picture is uploaded, and its comment's row is opened with the page's list of keys after it.
@@ -617,4 +628,62 @@ test("Escape closes a picture that is open over a thread of the issue page, and 
   } finally {
     await alice.close();
   }
+});
+
+// SLOW(>=2s): a picture is uploaded, and its comment's row is opened in the conversation tree.
+test("a picture in the conversation tree opens at full size, and Escape gives the focus back to its link", async ({
+  page,
+}) => {
+  const { shot, src } = await pictureInTheTree(page);
+
+  await shot.click();
+  const lightbox = await expectFullSize(page, "shot.png", src);
+  await expect(lightbox).toHaveAttribute("aria-modal", "true");
+  await page.keyboard.press("Escape");
+  await expect(lightbox).toHaveCount(0);
+  await expect(shot.locator("xpath=ancestor::a[1]")).toBeFocused();
+});
+
+// SLOW(>=2s): a picture is uploaded, and its comment's row is opened in the conversation tree.
+test("a picture that cannot be drawn at full size says so above the page, which stands still, and opens at the next press", async ({
+  page,
+}) => {
+  const { row, shot, src } = await pictureInTheTree(page);
+  const link = shot.locator("xpath=ancestor::a[1]");
+  const before = await row.boundingBox();
+  await page.evaluate(() => {
+    const make = document.createElement;
+    document.createElement = (name: string, options?: ElementCreationOptions) => {
+      if (name === "img") throw new Error("this window draws no picture");
+      return make.call(document, name, options);
+    };
+  });
+
+  await shot.click();
+  const message = page
+    .getByRole("alert")
+    .filter({ hasText: "Something went wrong in the picture." });
+  await expect(message).toBeInViewport({ ratio: 1 });
+  await expect(link).toBeFocused();
+  expect(await row.boundingBox()).toEqual(before);
+
+  await serveNextBuild(page);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(updateBanner(page)).toBeVisible();
+  await expect
+    .poll(async () => {
+      const [above, below] = await Promise.all(
+        [message, updateBanner(page)].map((part) => part.boundingBox())
+      );
+      return (below?.y ?? 0) - ((above?.y ?? 0) + (above?.height ?? 0));
+    }, "the message stands over the notice of a new version, with a gap")
+    .toBeGreaterThan(0);
+
+  await page.evaluate(() => Reflect.deleteProperty(document, "createElement"));
+  await shot.click();
+  const lightbox = await expectFullSize(page, "shot.png", src);
+  await expect(message).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(lightbox).toHaveCount(0);
+  await expect(link).toBeFocused();
 });

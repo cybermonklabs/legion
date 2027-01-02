@@ -33,13 +33,17 @@ func IsGitHubAuthorityKind(kind string) bool {
 // examples list none) names only its installation. EveryRepository is true where the list was
 // past one envelope field, and then the event names every repository of the installation.
 type GitHubAuthorityEvent struct {
-	Kind            string
-	Action          string
-	Delivery        string
-	RepositoryIDs   []int64
-	EveryRepository bool
-	InstallationID  int64
-	GitHubUserID    int64
+	Kind               string
+	Action             string
+	Delivery           string
+	Repository         string
+	PreviousRepository string
+	RepositoryIDs      []int64
+	AddedRepositories  []string
+	EveryRepository    bool
+	InstallationID     int64
+	Account            string
+	GitHubUserID       int64
 }
 
 // Grants reports whether the event gives the App authority rather than ending or changing it: an
@@ -64,6 +68,23 @@ func githubAuthorityPayload(event, repo string, body map[string]any) map[string]
 		}
 		data["repo"] = repo
 		data["repository_id"] = id
+		owner, name, complete := strings.Cut(repo, "/")
+		if complete && owner != "" && name != "" {
+			switch action {
+			case "renamed":
+				if previous := nestedString(body, "changes", "repository", "name", "from"); previous != "" {
+					data["previous_repo"] = owner + "/" + previous
+				}
+			case "transferred":
+				previous := nestedString(body, "changes", "owner", "from", "user", "login")
+				if previous == "" {
+					previous = nestedString(body, "changes", "owner", "from", "organization", "login")
+				}
+				if previous != "" {
+					data["previous_repo"] = previous + "/" + name
+				}
+			}
+		}
 	case GitHubAuthorityKindInstallation, GitHubAuthorityKindInstallationRepositories:
 		if data["installation_id"] == "" {
 			return nil
@@ -101,6 +122,9 @@ func githubAuthorityPayload(event, repo string, body map[string]any) map[string]
 		if data["repositories_truncated"] == "" {
 			data["repository_ids"] = ids.String()
 		}
+		if event == GitHubAuthorityKindInstallationRepositories && action == "added" {
+			data["added_repositories"] = githubAddedRepositories(body, data["installation_id"])
+		}
 	case GitHubAuthorityKindAuthorization:
 		id := githubAuthorityID(nested(body, "sender", "id"))
 		if id == "" {
@@ -110,6 +134,30 @@ func githubAuthorityPayload(event, repo string, body map[string]any) map[string]
 		data["sender"] = nestedString(body, "sender", "login")
 	}
 	return data
+}
+
+func githubAddedRepositories(body map[string]any, installationID string) string {
+	var names strings.Builder
+	for _, repository := range sliceValue(body["repositories_added"]) {
+		name := nestedString(mapValue(repository), "full_name")
+		owner, repo, found := strings.Cut(name, "/")
+		if !found || owner == "" || repo == "" || strings.ContainsAny(repo, "/") || strings.ContainsAny(name, ", \t\r\n") {
+			continue
+		}
+		size := names.Len() + len(name)
+		if names.Len() > 0 {
+			size++
+		}
+		if size > maxEnvelopeBodyRunes {
+			log.Printf("github installation_repositories added exceeded the named repository field bound installation_id=%s", installationID)
+			break
+		}
+		if names.Len() > 0 {
+			names.WriteByte(',')
+		}
+		names.WriteString(name)
+	}
+	return names.String()
 }
 
 func githubAuthorityID(value any) string {
@@ -184,7 +232,25 @@ func DecodeGitHubAuthorityEvent(item Envelope) (GitHubAuthorityEvent, bool, erro
 			return GitHubAuthorityEvent{}, false, err
 		}
 		event.RepositoryIDs = []int64{repository}
+		if event.Repository, err = read("repo"); err != nil {
+			return GitHubAuthorityEvent{}, false, err
+		}
+		if event.PreviousRepository, err = read("previous_repo"); err != nil {
+			return GitHubAuthorityEvent{}, false, err
+		}
 	case GitHubAuthorityKindInstallation, GitHubAuthorityKindInstallationRepositories:
+		if event.Account, err = read("account"); err != nil {
+			return GitHubAuthorityEvent{}, false, err
+		}
+		if kind == GitHubAuthorityKindInstallationRepositories && event.Action == "added" {
+			listed, err := read("added_repositories")
+			if err != nil {
+				return GitHubAuthorityEvent{}, false, err
+			}
+			if listed != "" {
+				event.AddedRepositories = strings.Split(listed, ",")
+			}
+		}
 		truncated, err := read("repositories_truncated")
 		if err != nil {
 			return GitHubAuthorityEvent{}, false, err

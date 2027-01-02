@@ -37,6 +37,18 @@ func asksTourSteps() []TourStep {
 			Setup: onAsk(nil, body), Missing: askMissing,
 		}
 	}
+	dryRun := func(pattern string, path func(*testing.T, *RouteTour) map[string]string, missing []TourMissing) TourStep {
+		return TourStep{
+			Method: http.MethodPost, Pattern: pattern, Name: "dry run", Status: http.StatusOK, NeverKept: true,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Path: path(t, tour), Query: url.Values{"dry_run": {"true"}}, As: TourBearer("agent-token"), Body: map[string]any{
+					"comparison": uuid.NewString(), "question": "Does the tour compare questions?",
+					"actor": map[string]any{"kind": "session", "id": apitest.TourSession},
+				}}
+			},
+			Missing: missing,
+		}
+	}
 	decision := func(name string, body map[string]any) TourStep {
 		return TourStep{
 			Method: http.MethodPut, Pattern: "/asks/{id}/state", Name: name, Status: http.StatusOK, Missing: askMissing,
@@ -57,6 +69,12 @@ func asksTourSteps() []TourStep {
 		}
 	}
 	return []TourStep{
+		dryRun("/issues/{key}/asks", func(t *testing.T, tour *RouteTour) map[string]string {
+			return map[string]string{"key": tour.Issue(t).Key}
+		}, issueMissing),
+		dryRun("/artifacts/{id}/asks", func(t *testing.T, tour *RouteTour) map[string]string {
+			return map[string]string{"id": tour.Document(t)}
+		}, []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.ArtifactNotFound}}),
 		{
 			Method: http.MethodGet, Pattern: "/asks", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {

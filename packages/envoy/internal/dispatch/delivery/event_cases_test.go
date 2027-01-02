@@ -150,6 +150,9 @@ func seedCreditedPullRequest(t *testing.T, pool *store.Pool, number int) {
 		deliveryRepo, number, issue, sourceTitleBody); err != nil {
 		t.Fatalf("credit #%d to %s: %v", number, issue, err)
 	}
+	if err := (&store.Store{Pool: pool}).SettleItemClaimMarks(t.Context(), ""); err != nil {
+		t.Fatalf("settle the claims of #%d: %v", number, err)
+	}
 	clearMarksOf(t, pool, issue)
 }
 
@@ -256,4 +259,8 @@ type branchPushes struct{}
 func (branchPushes) Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (func(), error) {
 	_, err := tx.Exec(ctx, `insert into pushed_branches_test (repo, branch) values ($1, $2) on conflict do nothing`, repo, branch)
 	return nil, err
+}
+
+func (branchPushes) MarkGranted(context.Context, pgx.Tx, int64, string, []string) error {
+	return nil
 }

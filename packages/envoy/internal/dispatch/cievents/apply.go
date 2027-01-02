@@ -76,15 +76,8 @@ func (r *Refusal) Error() string { return "cievents: refused (" + r.Reason + "):
 
 func (r *Refusal) Unwrap() error { return r.Err }
 
-func ciCopyKind(kind string) bool {
-	switch kind {
-	case contracts.GithubCheckRun, contracts.GithubCheckSuite, contracts.GithubWorkflowRun,
-		contracts.GithubWorkflowJob, contracts.GithubStatusKind:
-		return true
-	default:
-		return false
-	}
-}
+// errNotRecorded is Decode's answer for a copy of an event the CI record does not apply. The intake acknowledges it.
+var errNotRecorded = errors.New("cievents: the CI record does not apply this event")
 
 func subjectKind(raw Raw) string {
 	if raw.Stream == cievidence.ReceiptsStream {
@@ -96,8 +89,10 @@ func subjectKind(raw Raw) string {
 	if raw.Stream == cievidence.CopiesStream {
 		if rest, ok := strings.CutPrefix(raw.Subject, cievidence.CopiesSubjectPrefix); ok {
 			tokens := strings.Split(rest, ".")
-			if len(tokens) == 4 && tokens[0] != "" && tokens[1] != "" && ciCopyKind(tokens[2]) && tokens[3] != "" {
-				return tokens[2]
+			if len(tokens) == 4 && tokens[0] != "" && tokens[1] != "" {
+				if _, copied := contracts.GitHubCICopyRecorded(tokens[2], tokens[3]); copied {
+					return tokens[2]
+				}
 			}
 		}
 		return ""
@@ -112,8 +107,10 @@ func subjectKind(raw Raw) string {
 			raw.Stream == bus.Stream && tokens[5] == contracts.GitHubCIReceiptKind) {
 			return tokens[5]
 		}
-		if len(tokens) == 7 && tokens[6] != "" && ciCopyKind(tokens[5]) {
-			return tokens[5]
+		if len(tokens) == 7 {
+			if recorded, _ := contracts.GitHubCICopyRecorded(tokens[5], tokens[6]); recorded {
+				return tokens[5]
+			}
 		}
 	}
 	return ""
@@ -182,6 +179,9 @@ func Decode(raw Raw) (Message, error) {
 	}
 	if msg.Kind == "" {
 		return msg, &Refusal{Reason: RefusedSubject, Err: fmt.Errorf("the subject %q on %q is not a CI copy, receipt or repair subject", raw.Subject, raw.Stream)}
+	}
+	if raw.Stream == cievidence.CopiesStream && !contracts.CILaneKind(msg.Kind) {
+		return msg, errNotRecorded
 	}
 	if err := json.Unmarshal(raw.Data, &msg.Envelope); err != nil {
 		return msg, fmt.Errorf("cievents: decode the envelope: %w", err)
@@ -269,7 +269,10 @@ func payloadKind(payload string) string {
 	return named.Kind
 }
 
-// ApplyBatch applies batch in stream order in tx, each message under its own savepoint (D6): its
+// ApplyBatch applies batch in stream order in tx. Before its first CI row it locks for key share
+// the pull request heads at the commits of the rows it writes, in the order that the rows' stamps
+// lock them: a head's write takes the head before those rows, and a batch that took them after a
+// row would deadlock with it. Each message then runs under its own savepoint (D6): its
 // claim of (its id, each handler's effect) in applied_deliveries, then each handler's Apply. An
 // undecodable message is parked undecodable; a kind with no handler parks its message no_handler
 // with its whole envelope; a handler's ErrPoison, or a write Postgres refused with a data or
@@ -329,6 +332,9 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	if errors.As(err, &refusal) {
 		return Result{Kind: msg.Kind, Refused: refusal.Reason, Err: refusal}, nil
 	}
+	if errors.Is(err, errNotRecorded) {
+		return Result{Kind: msg.Kind}, nil
+	}
 	if err != nil {
 		result := Result{Kind: msg.Kind, Parked: ParkedUndecodable, Err: err}
 		return parkOn(ctx, tx, msg, raw.Data, result)
@@ -358,7 +364,14 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	if err != nil {
 		return result, err
 	}
-	applied, applyErr := applyHandlers(ctx, savepoint, handlers, msg)
+	var applied []Applied
+	var applyErr error
+	if parkAny {
+		applyErr = lockHeads(ctx, savepoint, registry, []decoded{d})
+	}
+	if applyErr == nil {
+		applied, applyErr = applyHandlers(ctx, savepoint, handlers, msg)
+	}
 	switch {
 	case applyErr == nil:
 		if err := finishReceipt(ctx, savepoint, msg, applied); err != nil {

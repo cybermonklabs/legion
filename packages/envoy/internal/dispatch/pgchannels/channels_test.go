@@ -48,6 +48,7 @@ var entries = map[string]entry{
 	"dispatch_embeddings":             {},
 	"dispatch_excerpts_owed":          {},
 	"dispatch_github_authority":       {},
+	"dispatch_item_claim_marks":       {},
 	"dispatch_legion_settings":        {},
 	"dispatch_merge_group_cancel":     {},
 	"dispatch_merge_window":           {},
@@ -173,7 +174,7 @@ func serverSources(t *testing.T) map[string][]byte {
 	t.Helper()
 	const root = "../../../../.."
 	files := map[string][]byte{}
-	if err := filepath.WalkDir(root+"/packages/envoy", func(at string, found fs.DirEntry, err error) error {
+	visit := func(at string, found fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -193,8 +194,11 @@ func serverSources(t *testing.T) map[string][]byte {
 		}
 		files[name], err = os.ReadFile(at)
 		return err
-	}); err != nil {
-		t.Fatalf("read the server's sources: %v", err)
+	}
+	for _, tree := range []string{"/packages/envoy", "/dispatch"} {
+		if err := filepath.WalkDir(root+tree, visit); err != nil {
+			t.Fatalf("read the server's sources: %v", err)
+		}
 	}
 	return withoutTestPackages(files)
 }

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -530,11 +531,13 @@ func TestListIssuesIncludesEventUpdatedIssuesSinceWatermark(t *testing.T) {
 			t.Fatalf("set %s updated_at: %v", key, err)
 		}
 	}
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+updatedByEvent.Key+"/messages", map[string]string{
+	written := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+updatedByEvent.Key+"/messages", map[string]string{
 		"body": "Advance this issue after the watermark.",
-	}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create message: status=%d body=%s", response.Code, response.Body.String())
+	}, "alice")
+	if written.Code != http.StatusCreated {
+		t.Fatalf("create message: status=%d body=%s", written.Code, written.Body.String())
 	}
+	message := apitest.DecodeBody[model.Message](t, written)
 
 	listed := apitest.DispatchRequest(t, handler, http.MethodGet,
 		"/api/v1/issues?project=TEST&updated_since="+url.QueryEscape(watermark.Format(time.RFC3339Nano)), nil, "alice")
@@ -550,21 +553,7 @@ func TestListIssuesIncludesEventUpdatedIssuesSinceWatermark(t *testing.T) {
 		t.Fatalf("issues at or after watermark = %#v, want %s and %s", summaries, updatedByEvent.Key, atWatermark.Key)
 	}
 
-	eventsResponse := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+updatedByEvent.Key+"/events", nil, "alice")
-	if eventsResponse.Code != http.StatusOK {
-		t.Fatalf("read issue events: status=%d body=%s", eventsResponse.Code, eventsResponse.Body.String())
-	}
-	events := apitest.DecodeBody[[]model.Event](t, eventsResponse)
-	var messageEvent *model.Event
-	for index := range events {
-		if events[index].Type == "message.created" {
-			messageEvent = &events[index]
-			break
-		}
-	}
-	if messageEvent == nil {
-		t.Fatalf("message event not found in %#v", events)
-	}
+	messageEvent := apitest.CommentCreatedEventOf(t, handler, updatedByEvent.Key, message.ID)
 	if got := byKey[updatedByEvent.Key].UpdatedAt; !got.Equal(messageEvent.CreatedAt) {
 		t.Fatalf("event-updated issue timestamp = %s, want event timestamp %s", got, messageEvent.CreatedAt)
 	}
@@ -626,16 +615,20 @@ func TestAPatchThatWaitedNeverMovesUpdatedAtBackward(t *testing.T) {
 		}
 		keys = append(keys, apitest.DecodeBody[model.Issue](t, created).Key)
 	}
-	neighbour, key := keys[0], keys[1]
-
 	ctx := context.Background()
+	if err := database.Pool.QueryRow(ctx, `select array_agg(key order by hashtext('issue:' || key)) from unnest($1::text[]) as key`, keys).Scan(&keys); err != nil {
+		t.Fatalf("order the issues by owner lock: %v", err)
+	}
+	neighbour, key := keys[0], keys[1]
+	apitest.RequireOwnerLockOrder(t, database, neighbour, key)
+
 	gate, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the rank gate: %v", err)
+		t.Fatalf("begin the neighbour's gate: %v", err)
 	}
 	defer func() { _ = gate.Rollback(ctx) }()
-	if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock(hashtext('issue-rank:' || 'TEST'))`); err != nil {
-		t.Fatalf("hold the project's rank lock: %v", err)
+	if err := store.LockOwner(ctx, gate, store.IssueOwner(neighbour)); err != nil {
+		t.Fatalf("hold the neighbour's owner lock: %v", err)
 	}
 	responses := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -645,7 +638,7 @@ func TestAPatchThatWaitedNeverMovesUpdatedAtBackward(t *testing.T) {
 	}()
 	apitest.WaitForDatabaseLocks(t, gate, 1)
 
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/messages", map[string]string{
+	if response := apitest.DispatchRequest(t, testserver.AnotherProcess(t, database), http.MethodPost, "/api/v1/issues/"+key+"/messages", map[string]string{
 		"body": "Lands while the PATCH waits.",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("message during the wait: status=%d body=%s", response.Code, response.Body.String())
@@ -655,7 +648,7 @@ func TestAPatchThatWaitedNeverMovesUpdatedAtBackward(t *testing.T) {
 		t.Fatalf("read the bumped updated_at: %v", err)
 	}
 	if err := gate.Commit(ctx); err != nil {
-		t.Fatalf("release the rank gate: %v", err)
+		t.Fatalf("release the neighbour's gate: %v", err)
 	}
 
 	patched := apitest.AwaitResponse(t, responses)
@@ -1338,20 +1331,23 @@ type linkInsertEnd struct {
 	ended func()
 }
 
-type linkInsertKey struct{}
-
-func (l *linkInsertEnd) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if l.armed.Load() && strings.Contains(data.SQL, "insert into issue_external_links") {
-		return context.WithValue(ctx, linkInsertKey{}, true)
-	}
+func (*linkInsertEnd) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
 	return ctx
 }
 
-func (l *linkInsertEnd) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
-	if ended, _ := ctx.Value(linkInsertKey{}).(bool); ended && l.armed.CompareAndSwap(true, false) {
+func (*linkInsertEnd) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (*linkInsertEnd) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (l *linkInsertEnd) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if strings.Contains(data.SQL, "insert into issue_external_links") && l.armed.CompareAndSwap(true, false) {
 		l.ended()
 	}
 }
+
+func (*linkInsertEnd) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // A URL another issue takes while a patch waits on it refuses the patch 409 EXTERNAL_LINK_TAKEN
 // naming that URL alone, and the patch writes no link. The refusal names the URL the patch's own
@@ -1994,38 +1990,24 @@ func TestIssueChildrenSubtreeRollup(t *testing.T) {
 
 func TestAParentCreatedAfterAPatchReadItIsRefusedAndLeftUnlinked(t *testing.T) {
 	t.Parallel()
-	var (
-		hookMu sync.Mutex
-		onLoad func(key string)
-	)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		AfterIssueLoad: func(_ context.Context, key string) {
-			hookMu.Lock()
-			load := onLoad
-			hookMu.Unlock()
-			if load != nil {
-				load(key)
-			}
-		},
-	})
+	reads := &apitest.StatementHook{Request: "the reparent", SQL: "as named(key, position)"}
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: reads})
 	key := testserver.CreateTestIssue(t, handler, "LATE", "Child")
 	unborn := apitest.NextIssueKey(t, database, "LATE")
 	var created string
-	hookMu.Lock()
-	onLoad = func(loaded string) {
-		if loaded != key || created != "" {
+	reads.After = func() {
+		if created != "" {
 			return
 		}
 		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "LATE", "title": "Late parent"}, "alice")
 		if response.Code != http.StatusCreated {
-			t.Fatalf("create LATE's next issue while the PATCH of %s holds its locks: status=%d body=%s", key, response.Code, response.Body.String())
+			t.Fatalf("create LATE's next issue once the PATCH of %s has read that it is absent: status=%d body=%s", key, response.Code, response.Body.String())
 		}
 		created = apitest.DecodeBody[model.Issue](t, response).Key
 	}
-	hookMu.Unlock()
-	response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"parent": unborn}, "alice")
+	response := apitest.DispatchRequest(t, reads.On(handler), http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"parent": unborn}, "alice")
 	if created != unborn {
-		t.Fatalf("the issue created while the PATCH of %s held its locks is %q, want %s", key, created, unborn)
+		t.Fatalf("the issue created once the PATCH of %s had read its parent is %q, want %s", key, created, unborn)
 	}
 	apitest.RequireRefused(t, response, http.StatusBadRequest, "PARENT_INPUT")
 	var parent *string

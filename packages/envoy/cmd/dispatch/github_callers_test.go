@@ -471,13 +471,11 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			stopIntakeCtx()
 			stopIntakes()
 		}},
-		{"architecture_import", "the architecture import's leased pass", "architecture_import", func(t *testing.T) {
+		{"architecture_import", "the read the architecture import's start mark wakes (architecture.Run)", "architecture_import", func(t *testing.T) {
 			importer := appCtx.Architecture()
-			architectureLeases := leases(t, "architecture import")
 			leasedPass(t, "the architecture import", func(ctx context.Context, record githubreads.Recorder) {
 				importer.GitHubReads = record
-				architecture.RunFirstPass(ctx, importer, architectureLeases, 0)
-				architecture.Run(ctx, importer, architectureLeases, 0)
+				architecture.Run(ctx, importer)
 			})
 		}},
 		{"architecture_push", "the architecture import a push of the source's branch starts (architecture.Importer.Pushed)", "architecture_import", func(t *testing.T) {
@@ -523,6 +521,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if _, err := coverageDatabase.Pool.Exec(t.Context(), `
 				insert into projects (key, name, default_assignee, default_repo) values ('APP', 'APP', 'alice', 'acme/web')`); err != nil {
 				t.Fatalf("seed the project whose default repository the check looks for: %v", err)
+			}
+			if err := delivery.RecordReconcileProgress(t.Context(), coverageDatabase.Pool, "repository-identities", "~", time.Now()); err != nil {
+				t.Fatalf("leave the pass no repository name to ask GitHub for: %v", err)
 			}
 			coverageCallers, err := coverageDatabase.Pool.Leases()
 			if err != nil {

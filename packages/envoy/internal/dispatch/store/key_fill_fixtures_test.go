@@ -127,6 +127,8 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 	case "artifact_deletions", "artifact_retirements", "artifact_version_counts", "file_text", "doc_checkpoints", "doc_closed_edit_sources", "doc_room_state",
 		"document_block_versions", "document_edit_notices", "document_search", "reference_excerpt_freshness", "reference_excerpt_owed":
 		fixture.row = map[string]string{"artifact_id": keyFillSource("artifacts", "n")}
+	case "agreements":
+		fixture.row = map[string]string{"login": `'fill-' || n`}
 	case "document_indexed_versions":
 		fixture.row = map[string]string{"artifact_id": keyFillSource("artifacts", "n"), "version": `1`}
 	case "artifact_version_forms":
@@ -190,7 +192,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"block_id": `'fill-' || n`, "node_id": `'ask/' || (original.value ->> 'ask_id') || '#fill-' || n`}
 	case "asks":
 		fixture.row = map[string]string{"question": keyFillWords}
-	case "comment_block_state":
+	case "comment_acceptances", "comment_block_state", "comment_send_request_keys":
 		fixture.row = map[string]string{"comment_id": keyFillSource("comments", "n")}
 	case "comment_list_marks":
 		fixture.row = map[string]string{"comment_id": keyFillSource("comments", "n"), "issue_key": `'KEYCASE-1'`, "artifact_id": `null`}

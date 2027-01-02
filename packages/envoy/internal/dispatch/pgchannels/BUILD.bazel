@@ -10,6 +10,7 @@ go_test(
         "calls_test.go",
         "channels_test.go",
         "outsider_test.go",
+        "value_lock_saves_test.go",
     ],
     data = [":envoy_go_files"],  # keep
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
@@ -34,7 +35,10 @@ go_test(
 # keep
 tree_files(
     name = "envoy_go_files",
-    srcs = ["//packages/envoy:go_tree"],
+    srcs = [
+        "//dispatch/internal:go_tree",
+        "//packages/envoy:go_tree",
+    ],
     exclude_name_suffixes = ["_test.go"],
     name_suffixes = [".go"],
 )

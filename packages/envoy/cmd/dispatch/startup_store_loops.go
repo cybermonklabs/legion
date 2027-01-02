@@ -75,6 +75,7 @@ func (startup *startupState) startStoreLoops() {
 		search.RunKeyFill(ctx, database, leases.jobs[jobKeyFill], boot.LeaseInterval)
 	})
 	runner.startJob(jobSessionTuples, func() { usecases.RunSessionTuples(ctx, database) })
+	runner.startJob(jobItemClaimMarks, func() { usecases.RunItemClaimMarks(ctx, database, wakes.itemClaimMarks) })
 	runner.startJob(jobMeaningVectorsFill, func() {
 		search.RunMeaningVectorsFill(ctx, database, leases.jobs[jobMeaningVectorsFill], boot.MeaningVectorsFillPacing, boot.LeaseInterval)
 	})
@@ -112,6 +113,7 @@ func (startup *startupState) startStoreLoops() {
 	if boot.SearchOneKeywordList {
 		runner.startJob(jobSearchPagesWarm, func() { search.RunSearchPagesWarm(ctx, database, boot.SearchPagesWarmBytes) })
 	}
+	runner.startJob(jobSearchIndexReport, func() { search.RunSearchIndexReport(ctx, database, upkeep, startup.log) })
 	runner.startJob(jobMergeWindowJournalPrune, func() { mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default()) })
 	runner.startJob(jobSettlementResumption, func() {
 		documentService.RunSettlementResumption(ctx, leases.jobs[jobSettlementResumption], boot.LeaseInterval)
@@ -144,6 +146,7 @@ func (startup *startupState) startStoreLoops() {
 		}
 	}
 	startup.startVersionPass()
+	startup.startGraphCopy()
 	runner.startJob(jobVersionWords, func() { search.RunVersionWords(ctx, database, wakes.versionWords) })
 	runner.startJob(jobHNSWFreeze, func() {
 		(&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,

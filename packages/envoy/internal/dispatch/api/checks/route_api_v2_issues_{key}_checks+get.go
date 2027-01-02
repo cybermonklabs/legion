@@ -8,7 +8,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var (
@@ -18,7 +20,8 @@ var (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		OwnerRules: []ownerrule.Rule{store.OwnerAttributesPullRequests, store.OwnerJudgesChecks, store.OwnerStoresPullRequestHeads},
+		Method:     http.MethodGet, Pattern: "/issues/{key}/checks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Read:  core.ReadNoHistoryNoted(checkkit.IssueResultsWriteNote),
 		Description: "The checks of the issue's Verification document in document order, each with its attributes " +
@@ -202,9 +205,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).listIssueChecksV2,
 		Resource: "checks", Kind: routing.KindCollection,
-		Query:       issueChecksV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: issueChecksV2{}},
-		Refusals:    core.DocumentRefusals(core.SelectedPlanRefusals(core.ListRefusals(documentkit.IssueMissingRefusal, issueChecksAtRefusal, issueChecksFormsRefusal)...)...),
-		RefusalForm: routing.RefusalProblem,
+		Query:    issueChecksV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: issueChecksV2{}},
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.ListRefusals(documentkit.IssueMissingRefusal, issueChecksAtRefusal, issueChecksFormsRefusal)...)...),
 	}
 })

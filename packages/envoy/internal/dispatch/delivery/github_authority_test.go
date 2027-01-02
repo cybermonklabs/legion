@@ -3,17 +3,21 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
@@ -143,8 +147,8 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 	if _, err := pool.Exec(ctx, `drop trigger refuse_invalidation on events; drop function refuse_invalidation()`); err != nil {
 		t.Fatalf("remove the commit's refusal: %v", err)
 	}
-	if _, err := in.route(ctx, nil, authorityTestEnvelope(t, "late", "publicized")); err != nil {
-		t.Fatal(err)
+	if _, failures := in.route(ctx, nil, authorityTestEnvelope(t, "late", "publicized")); len(failures) != 0 {
+		t.Fatal(failures)
 	}
 	if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 2 || effects != 2 || notices != 2 {
 		t.Fatalf("late event: generation=%d effects=%d browser events=%d, want 2, 2 and 2", generation, effects, notices)
@@ -288,6 +292,323 @@ func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testin
 		if row.every {
 			payloadcases.RequireNewest(t, pool, "../model/testdata/event_payloads/github_repository.invalidated-writer-every-repository.json", nil)
 		}
+	}
+}
+
+func authorityIdentityEnvelope(t *testing.T, guid, action, current, previous string, issued time.Time) *contracts.Envelope {
+	t.Helper()
+	changes := map[string]any{"repository": map[string]any{"name": map[string]any{"from": previous}}}
+	if action == "transferred" {
+		changes = map[string]any{"owner": map[string]any{"from": map[string]any{"user": map[string]any{"login": previous}}}}
+	}
+	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
+		Event: "repository", Delivery: guid, EventID: "event-" + guid, TraceID: "trace-" + guid,
+		Body: map[string]any{
+			"action": action, "repository": map[string]any{"id": int64(3130), "full_name": current},
+			"changes": changes,
+		},
+	}, "@legion")
+	if len(items) != 1 {
+		t.Fatalf("published %d identity envelopes, want one", len(items))
+	}
+	items[0].IssuedAt = issued.UnixMilli()
+	return &items[0]
+}
+
+func identityGenerationRows(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `insert into github_repository_generations (repository,repository_id)
+		values ('canonicalorg/new-name',7001),('canonicalorg/old-name',7002),('requested/alias',7003)`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func requireIdentityGenerations(t *testing.T, ctx context.Context, pool *store.Pool, current, previous, alias int64) {
+	t.Helper()
+	got, err := github.GenerationsForNobody(ctx, pool, []string{
+		"canonicalorg/new-name", "canonicalorg/old-name", "requested/alias",
+	})
+	want := map[string]int64{"canonicalorg/new-name": current, "canonicalorg/old-name": previous, "requested/alias": alias}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("identity generations = %v, %v; want %v", got, err, want)
+	}
+}
+
+func TestGitHubAuthorityEventConsumerUsesBothTypedRepositoryNames(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	identityGenerationRows(t, ctx, pool)
+	in := &Intake{pool: pool, events: events.NewBroker(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	envelope := authorityIdentityEnvelope(t, "rename-3130", "renamed", "CanonicalOrg/New-Name", "Old-Name", time.Unix(1_800_000_000, 0))
+	if err := in.applyGitHubAuthority(withDeliveryID(ctx, envelope.SourceEventID), envelope); err != nil {
+		t.Fatal(err)
+	}
+	requireIdentityGenerations(t, ctx, pool, 1, 1, 0)
+}
+
+func TestGitHubAuthorityEventStoresItsObservedNamesWithItsEffect(t *testing.T) {
+	t.Parallel()
+	for _, fault := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failed write %t", fault), func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			identityGenerationRows(t, ctx, pool)
+			in := &Intake{pool: pool, events: events.NewBroker(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+			issued := time.Unix(1_800_000_000, 0).UTC()
+			envelope := authorityIdentityEnvelope(t, "rename-3130", "renamed", "CanonicalOrg/New-Name", "Old-Name", issued)
+			if fault {
+				if _, err := pool.Exec(ctx, `create function refuse_identity_generation() returns trigger language plpgsql as
+					$$ begin raise exception 'identity generation fault'; end $$;
+					create trigger refuse_identity_generation before update on github_repository_generations
+					for each row execute function refuse_identity_generation()`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := in.route(ctx, nil, envelope); err == nil {
+					t.Fatal("generation failure committed the authority delivery")
+				}
+				var observations, effects, notices int
+				if err := pool.QueryRow(ctx, `select
+					(select count(*) from github_repository_observations),
+					(select count(*) from applied_deliveries where effect = 'github_authority'),
+					(select count(*) from events where type = $1)`, wireevents.GitHubRepositoryInvalidatedEvent).
+					Scan(&observations, &effects, &notices); err != nil {
+					t.Fatal(err)
+				}
+				if observations != 0 || effects != 0 || notices != 0 {
+					t.Fatalf("rolled-back authority left observations=%d effects=%d notices=%d", observations, effects, notices)
+				}
+				requireIdentityGenerations(t, ctx, pool, 0, 0, 0)
+				if _, err := pool.Exec(ctx, `drop trigger refuse_identity_generation on github_repository_generations;
+					drop function refuse_identity_generation()`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for index := range 2 {
+				envelope.EventID = fmt.Sprintf("listener-replay-%d", index)
+				if handled, err := in.route(ctx, nil, envelope); handled || err != nil {
+					t.Fatalf("route: handled=%t error=%v", handled, err)
+				}
+			}
+			var id int64
+			var current, previous, queried, action, visibility string
+			var observed, last time.Time
+			if err := pool.QueryRow(ctx, `select repository_id,repository,previous_repository,queried_repository,
+				action,visibility,observed_at,last_observed_at from github_repository_observations
+				where source = 'github_delivery' and source_key = 'rename-3130'`).
+				Scan(&id, &current, &previous, &queried, &action, &visibility, &observed, &last); err != nil {
+				t.Fatal(err)
+			}
+			if id != 3130 || current != "CanonicalOrg/New-Name" || previous != "CanonicalOrg/Old-Name" ||
+				queried != "" || action != "renamed" || visibility != "" || !observed.Equal(issued) || !last.Equal(issued) {
+				t.Fatalf("stored observation = %d %q %q %q %q %q %s %s", id, current, previous, queried, action, visibility, observed, last)
+			}
+			var observations, effects int
+			if err := pool.QueryRow(ctx, `select (select count(*) from github_repository_observations),
+				(select count(*) from applied_deliveries where effect = 'github_authority')`).
+				Scan(&observations, &effects); err != nil {
+				t.Fatal(err)
+			}
+			if observations != 1 || effects != 1 {
+				t.Fatalf("duplicate: observations=%d effects=%d, want one each", observations, effects)
+			}
+			requireIdentityGenerations(t, ctx, pool, 1, 1, 0)
+			notices := invalidatedEvents(t, ctx, pool)
+			if len(notices) != 1 {
+				t.Fatalf("browser notices = %d, want one", len(notices))
+			}
+			requireInvalidatedEvent(t, "rename", notices[0], false, "3130")
+		})
+	}
+}
+
+func TestGitHubAuthorityEventKeepsLateAndPredecessorEvidenceWithoutRestoringAuthority(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	identityGenerationRows(t, ctx, pool)
+	in := &Intake{pool: pool, events: events.NewBroker(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	issued := time.Unix(1_800_000_000, 0).UTC()
+	newer := authorityIdentityEnvelope(t, "newer", "renamed", "CanonicalOrg/New-Name", "Middle-Name", issued)
+	if _, err := in.route(ctx, nil, newer); err != nil {
+		t.Fatal(err)
+	}
+	var before string
+	if err := pool.QueryRow(ctx, `select row_to_json(o)::text from github_repository_observations o
+		where source = 'github_delivery' and source_key = 'newer'`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	older := authorityIdentityEnvelope(t, "predecessor", "transferred", "CanonicalOrg/Middle-Name", "PreviousOrg", issued.Add(-time.Hour))
+	if _, err := pool.Exec(ctx, `insert into applied_deliveries (delivery_id,effect) values ('predecessor','github_authority')`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := in.route(ctx, nil, older); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var after string
+	var oldID int64
+	var oldCurrent, oldPrevious string
+	var oldTime time.Time
+	if err := pool.QueryRow(ctx, `select row_to_json(o)::text from github_repository_observations o
+		where source = 'github_delivery' and source_key = 'newer'`).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `select repository_id,repository,previous_repository,observed_at
+		from github_repository_observations where source = 'github_delivery' and source_key = 'predecessor'`).
+		Scan(&oldID, &oldCurrent, &oldPrevious, &oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if before != after || oldID != 3130 || oldCurrent != "CanonicalOrg/Middle-Name" ||
+		oldPrevious != "PreviousOrg/Middle-Name" || !oldTime.Equal(issued.Add(-time.Hour)) {
+		t.Fatalf("late observation changed newer=%t; older=%d %q %q %s", before != after, oldID, oldCurrent, oldPrevious, oldTime)
+	}
+	requireIdentityGenerations(t, ctx, pool, 1, 0, 0)
+	if notices := invalidatedEvents(t, ctx, pool); len(notices) != 1 {
+		t.Fatalf("predecessor replay repeated %d notices, want the original one only", len(notices))
+	}
+	legacy := authorityTestEnvelope(t, "legacy-without-prior", "renamed")
+	if _, err := in.route(ctx, nil, legacy); err != nil {
+		t.Fatal(err)
+	}
+	var fabricated int
+	if err := pool.QueryRow(ctx, `select count(*) from github_repository_observations
+		where source_key = 'legacy-without-prior'`).Scan(&fabricated); err != nil || fabricated != 0 {
+		t.Fatalf("legacy delivery fabricated %d observations: %v", fabricated, err)
+	}
+}
+
+func TestGitHubAuthorityEventGrantsEndNothing(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	githubtest.SeedGeneration(t, pool, deliveryRepo, 3130)
+	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	installation := map[string]any{"id": float64(2), "account": map[string]any{"login": "acme"}}
+	widgets := []any{map[string]any{"id": float64(3130), "name": "widgets", "full_name": "acme/widgets"}}
+	for _, row := range []struct {
+		name, event string
+		body        map[string]any
+	}{
+		{"an installation", "installation", map[string]any{"action": "created", "installation": installation, "repositories": widgets}},
+		{"an unsuspension", "installation", map[string]any{"action": "unsuspend", "installation": installation, "repositories": widgets}},
+		{"an acceptance of new permissions", "installation", map[string]any{"action": "new_permissions_accepted", "installation": installation}},
+		{"added repositories", "installation_repositories", map[string]any{"action": "added", "installation": installation,
+			"repositories_added": widgets, "repositories_removed": []any{}}},
+	} {
+		items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: row.event, Delivery: row.name,
+			EventID: "event-" + row.name, TraceID: "trace-" + row.name, Body: row.body}, "@legion")
+		if len(items) != 1 {
+			t.Fatalf("%s: normalizer published %d authority envelopes, want one", row.name, len(items))
+		}
+		if handled, err := in.route(ctx, nil, &items[0]); handled || err != nil {
+			t.Fatalf("%s: route: handled=%t error=%v", row.name, handled, err)
+		}
+		if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 0 || effects != 0 || notices != 0 {
+			t.Fatalf("%s: generation=%d effects=%d browser events=%d, want 0, 0 and 0: a grant ends no authority", row.name, generation, effects, notices)
+		}
+	}
+}
+
+func TestGitHubAuthorityEventsMarkTheReachedArchitectureSources(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	githubtest.SeedGeneration(t, pool, deliveryRepo, 3130)
+	installation := map[string]any{"id": float64(2), "account": map[string]any{"login": "acme"}}
+	widgets := []any{map[string]any{"id": float64(3130), "name": "widgets", "full_name": "acme/widgets"}}
+	envelope := func(t *testing.T, name, event string, body map[string]any) *contracts.Envelope {
+		t.Helper()
+		items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: event, Delivery: name,
+			EventID: "event-" + name, TraceID: "trace-" + name, Body: body}, "@legion")
+		if len(items) != 1 {
+			t.Fatalf("%s: normalizer published %d authority envelopes, want one", name, len(items))
+		}
+		return &items[0]
+	}
+	for _, row := range []struct {
+		name, event string
+		body        map[string]any
+		reach       recordedReach
+	}{
+		{"an installation", "installation", map[string]any{"action": "created", "installation": installation, "repositories": widgets},
+			recordedReach{installationID: 2, account: "acme"}},
+		{"an unsuspension", "installation", map[string]any{"action": "unsuspend", "installation": installation, "repositories": widgets},
+			recordedReach{installationID: 2, account: "acme"}},
+		{"an acceptance of new permissions", "installation", map[string]any{"action": "new_permissions_accepted", "installation": installation},
+			recordedReach{installationID: 2, account: "acme"}},
+		{"added repositories", "installation_repositories", map[string]any{"action": "added", "installation": installation,
+			"repositories_added": widgets, "repositories_removed": []any{}}, recordedReach{installationID: 2, account: "acme", repo: "acme/widgets"}},
+		{"an old added event with no names", "installation_repositories", map[string]any{"action": "added", "installation": installation}, recordedReach{}},
+		{"a suspension", "installation", map[string]any{"action": "suspend", "installation": installation, "repositories": widgets},
+			recordedReach{}},
+		{"removed repositories", "installation_repositories", map[string]any{"action": "removed", "installation": installation,
+			"repositories_added": []any{}, "repositories_removed": widgets}, recordedReach{}},
+		{"a repository made private", "repository", map[string]any{"action": "privatized", "installation": map[string]any{"id": float64(2)},
+			"repository": map[string]any{"id": float64(3130), "name": "widgets", "full_name": "acme/widgets", "owner": map[string]any{"login": "acme"}}},
+			recordedReach{}},
+	} {
+		imports := &recordingPushes{}
+		in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: imports, heldDurable: heldDurable{tuning: tuningFor(t)}}
+		if _, failures := in.route(ctx, nil, envelope(t, row.name, row.event, row.body)); len(failures) != 0 {
+			t.Fatalf("%s: route: %v", row.name, failures)
+		}
+		var want []recordedReach
+		if row.reach != (recordedReach{}) {
+			want = []recordedReach{row.reach}
+		}
+		if got := imports.recordedReaches(); !slices.Equal(got, want) {
+			t.Fatalf("%s: marked %+v, want %+v", row.name, got, want)
+		}
+		if _, failures := in.route(ctx, nil, envelope(t, row.name, row.event, row.body)); len(failures) != 0 {
+			t.Fatalf("%s: route again: %v", row.name, failures)
+		}
+		if got := imports.recordedReaches(); !slices.Equal(got, want) {
+			t.Fatalf("%s: duplicate delivery left marks %+v, want %+v", row.name, got, want)
+		}
+	}
+
+	imports := &recordingPushes{markError: fmt.Errorf("the test refuses the mark")}
+	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: imports, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	_, failures := in.route(ctx, nil, envelope(t, "a refused grant", "installation",
+		map[string]any{"action": "created", "installation": installation, "repositories": widgets}))
+	if len(failures) != 1 || failures[0].part != partAuthority || !errors.Is(failures[0].err, errGrantNotMarked) {
+		t.Fatalf("a grant whose mark the importer refused routed to %v; want one authority failure wrapping errGrantNotMarked", failures)
+	}
+}
+
+// A grant whose marks of the architecture sources it reaches fail on every delivery is handed back
+// to NATS until the head write's delivery bound is spent, then acknowledged: a grant the importer
+// never marks holds no in-flight slot past that bound.
+func TestAGrantWhoseMarkFailsIsHandedBackUntilTheDeliveryBoundThenAcknowledged(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	redeliverHeadWritesSoon(t)
+	ackWaitPastTheRun(t)
+	tuning := tuningFor(t)
+	tuning.headWriteMaxDeliveries = 3
+	natsClient := intakeTestClient(t)
+	imports := &recordingPushes{markError: fmt.Errorf("the test refuses the mark")}
+	intake := newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(),
+		loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake.pushes = imports
+	startIntake(t, intake)
+	awaitBoundDurable(t, natsClient)
+
+	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "installation", Delivery: "grant-capped",
+		EventID: "event-grant-capped", TraceID: "trace-grant-capped", Body: map[string]any{
+			"action": "created", "installation": map[string]any{"id": float64(2), "account": map[string]any{"login": "acme"}},
+			"repositories": []any{map[string]any{"id": float64(3130), "name": "widgets", "full_name": "acme/widgets"}},
+		}}, "@legion")
+	if len(items) != 1 {
+		t.Fatalf("the normalizer published %d grant envelopes, want one", len(items))
+	}
+	if err := natsClient.Publish(items[0]); err != nil {
+		t.Fatalf("publish %s: %v", items[0].Topic, err)
+	}
+	awaitAcknowledged(t, natsClient)
+	if got := imports.markAttempts(); got != 3 {
+		t.Fatalf("the grant's mark was tried %d times before the envelope was acknowledged; want 3, one for each delivery the bound allows", got)
+	}
+	if got := imports.recordedReaches(); len(got) != 0 {
+		t.Fatalf("a grant whose every mark failed recorded %+v, want none", got)
 	}
 }
 

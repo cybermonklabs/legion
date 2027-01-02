@@ -45,8 +45,11 @@ func withUnknownFields(t *testing.T, body map[string]any) map[string]any {
 
 func TestGitHubSnippetEventCompatibility(t *testing.T) {
 	t.Parallel()
-	repository := func(action string, id int64, installation int64) GitHubAuthorityEvent {
-		return GitHubAuthorityEvent{Action: action, InstallationID: installation, Kind: "repository", RepositoryIDs: []int64{id}}
+	repository := func(action, name, previous string, id, installation int64) GitHubAuthorityEvent {
+		return GitHubAuthorityEvent{
+			Action: action, InstallationID: installation, Kind: "repository", RepositoryIDs: []int64{id},
+			Repository: name, PreviousRepository: previous,
+		}
 	}
 	cases := []struct {
 		file  string
@@ -54,49 +57,50 @@ func TestGitHubSnippetEventCompatibility(t *testing.T) {
 		topic string
 		want  GitHubAuthorityEvent
 	}{
-		{"repository.privatized.provider-example.json", "repository", GithubSubject("Codertocat", "Hello-World", "repository"), repository("privatized", 186853002, 0)},
-		{"repository.privatized.with-organization.provider-example.json", "repository", GithubSubject("Codertocat", "Hello-World", "repository"), repository("privatized", 186853002, 0)},
-		{"repository.publicized.provider-example.json", "repository", GithubSubject("Codertocat", "Hello-World", "repository"), repository("publicized", 186853002, 0)},
-		{"repository.publicized.with-organization.provider-example.json", "repository", GithubSubject("Codertocat", "Hello-World", "repository"), repository("publicized", 186853002, 0)},
-		{"repository.deleted.mutated.json", "repository", GithubSubject("Codertocat", "Hello-World", "repository"), repository("deleted", 186853002, 0)},
-		{"repository.renamed.provider-example.json", "repository", GithubSubject("Octocoders", "Hello-World", "repository"), repository("renamed", 186853261, 1)},
-		{"repository.transferred.provider-example.json", "repository", GithubSubject("Octocoders", "Hello-World", "repository"), repository("transferred", 186853261, 0)},
-		{"repository.transferred.with-installation.provider-example.json", "repository", GithubSubject("Octocoders", "Hello-World", "repository"), repository("transferred", 186853261, 1)},
-		{"repository.transferred.with-organization.provider-example.json", "repository", GithubSubject("Octocoders", "Hello-World", "repository"), repository("transferred", 186853261, 0)},
+		{"repository.privatized.provider-example.json", "repository", GithubSubject("Codertocat", "Hello-World", "repository"), repository("privatized", "Codertocat/Hello-World", "", 186853002, 0)},
+		{"repository.privatized.with-organization.provider-example.json", "repository", GithubSubject("Codertocat", "Hello-World", "repository"), repository("privatized", "Codertocat/Hello-World", "", 186853002, 0)},
+		{"repository.publicized.provider-example.json", "repository", GithubSubject("Codertocat", "Hello-World", "repository"), repository("publicized", "Codertocat/Hello-World", "", 186853002, 0)},
+		{"repository.publicized.with-organization.provider-example.json", "repository", GithubSubject("Codertocat", "Hello-World", "repository"), repository("publicized", "Codertocat/Hello-World", "", 186853002, 0)},
+		{"repository.deleted.mutated.json", "repository", GithubSubject("Codertocat", "Hello-World", "repository"), repository("deleted", "Codertocat/Hello-World", "", 186853002, 0)},
+		{"repository.renamed.provider-example.json", "repository", GithubSubject("Octocoders", "Hello-World", "repository"), repository("renamed", "Octocoders/Hello-World", "Octocoders/Hello-World", 186853261, 1)},
+		{"repository.transferred.provider-example.json", "repository", GithubSubject("Octocoders", "Hello-World", "repository"), repository("transferred", "Octocoders/Hello-World", "octocat/Hello-World", 186853261, 0)},
+		{"repository.transferred.with-installation.provider-example.json", "repository", GithubSubject("Octocoders", "Hello-World", "repository"), repository("transferred", "Octocoders/Hello-World", "octocat/Hello-World", 186853261, 1)},
+		{"repository.transferred.with-organization.provider-example.json", "repository", GithubSubject("Octocoders", "Hello-World", "repository"), repository("transferred", "Octocoders/Hello-World", "octocat/Hello-World", 186853261, 0)},
 		{
 			file:  "installation_repositories.removed.provider-example.json",
 			event: "installation_repositories",
-			want:  GitHubAuthorityEvent{Action: "removed", InstallationID: 2, Kind: "installation_repositories", RepositoryIDs: []int64{1296269}},
+			want:  GitHubAuthorityEvent{Action: "removed", InstallationID: 2, Account: "octocat", Kind: "installation_repositories", RepositoryIDs: []int64{1296269}},
 		},
 		{
 			file:  "installation.deleted.provider-example.json",
 			event: "installation",
-			want:  GitHubAuthorityEvent{Action: "deleted", InstallationID: 2, Kind: "installation", RepositoryIDs: []int64{1296269}},
+			want:  GitHubAuthorityEvent{Action: "deleted", InstallationID: 2, Account: "octocat", Kind: "installation", RepositoryIDs: []int64{1296269}},
 		},
 		{
 			file:  "installation.suspend.provider-example.json",
 			event: "installation",
-			want:  GitHubAuthorityEvent{Action: "suspend", InstallationID: 16598467, Kind: "installation"},
+			want:  GitHubAuthorityEvent{Action: "suspend", InstallationID: 16598467, Account: "Codertocat", Kind: "installation"},
 		},
 		{
 			file:  "installation.created.provider-example.json",
 			event: "installation",
-			want:  GitHubAuthorityEvent{Action: "created", InstallationID: 957387, Kind: "installation", RepositoryIDs: []int64{186853002}},
+			want:  GitHubAuthorityEvent{Action: "created", InstallationID: 957387, Account: "Codertocat", Kind: "installation", RepositoryIDs: []int64{186853002}},
 		},
 		{
 			file:  "installation.new_permissions_accepted.provider-example.json",
 			event: "installation",
-			want:  GitHubAuthorityEvent{Action: "new_permissions_accepted", InstallationID: 957387, Kind: "installation", RepositoryIDs: []int64{186853002}},
+			want:  GitHubAuthorityEvent{Action: "new_permissions_accepted", InstallationID: 957387, Account: "Codertocat", Kind: "installation", RepositoryIDs: []int64{186853002}},
 		},
 		{
 			file:  "installation.unsuspend.provider-example.json",
 			event: "installation",
-			want:  GitHubAuthorityEvent{Action: "unsuspend", InstallationID: 16598467, Kind: "installation"},
+			want:  GitHubAuthorityEvent{Action: "unsuspend", InstallationID: 16598467, Account: "Codertocat", Kind: "installation"},
 		},
 		{
 			file:  "installation_repositories.added.provider-example.json",
 			event: "installation_repositories",
-			want:  GitHubAuthorityEvent{Action: "added", InstallationID: 957387, Kind: "installation_repositories", RepositoryIDs: []int64{186853007}},
+			want: GitHubAuthorityEvent{Action: "added", InstallationID: 957387, Account: "Codertocat", Kind: "installation_repositories",
+				RepositoryIDs: []int64{186853007}, AddedRepositories: []string{"Codertocat/Space"}},
 		},
 		{
 			file:  "github_app_authorization.revoked.provider-example.json",

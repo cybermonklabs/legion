@@ -104,7 +104,7 @@ type OutageCreate struct {
 	After   func(b *store.WriteBatch, key, assignee string) error
 }
 
-// createIssueFrom is the create both versions of POST issues make of the body each has read, with
+// CreateIssueFrom is the create both versions of POST issues make of the body each has read, with
 // outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
 func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input CreateIssueInput, outage *OutageCreate) {
 	r, ok := documentkit.Of(s.Server).WithDocumentWriter(w, r)
@@ -388,11 +388,9 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	)
 
 	// The write phase: the statements from here on run back to back.
-	if moved := rankOrdersBefore.projects; len(moved) > 0 {
-		if err := lockProjectRows(r.Context(), tx, append(slices.Clone(moved), input.Project)); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
+	if err := rankOrdersBefore.feedBeside(input.Project).LockProjects(r.Context(), tx); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	var written int
 	var projectDefaultAssignee string
@@ -432,9 +430,8 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	// the issue.created event below (graphstore.QueueCaused). It is one of the create's inline
 	// writes, before the ledger's: the spec's version and block index run at Commit, and the
 	// index's projection rows name the spec's node. The node write and the issue's row go to the
-	// server as one batch (store.WriteBatch), the node write first, as createStoredMessage writes
-	// a message's node and row: the node write adds no round trip while the create holds its
-	// transaction id, which the xid window tests count.
+	// server as one batch (store.WriteBatch), the node write first: the node write adds no round
+	// trip while the create holds its transaction id, which the xid window tests count.
 	// Both nodes are ones this write creates (graphstore.Created).
 	issueNodes := graphstore.PlanUncaused([]graphstore.Node{
 		graphstore.Created(graphstore.IssueNode(key, input.Project, actor, createdAt)),
@@ -442,19 +439,20 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	}, nil)
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, issueNodes)
+		b.Queue("", store.LimitSaveLocks)
 		b.Queue("", `
 			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, due_date)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		`, key, input.Project, number, input.Title, parentRef, actorJSON, labels, priority, issueRank, assignee, repo, dueDate)
 		return nil
 	}); err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, valueLockRefusal(err))
 		return
 	}
 	if trees != nil {
 		trees.Created(key)
 	}
-	if err := writeBlockedBy(r.Context(), tx, trees, key, input.Project, callerProject, waits, nil); err != nil {
+	if err := writeBlockedBy(r.Context(), tx, trees, key, input.Project, callerProject, waits, waits.Targets, nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -476,7 +474,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 			insert into issue_external_links (issue_key, url, kind) values ($1, $2, $3)
 		`, key, external.link.URL, external.link.Kind); err != nil {
 			if !IsUniqueViolation(err) {
-				s.WriteHandlerError(w, r, err)
+				s.WriteHandlerError(w, r, valueLockRefusal(err))
 				return
 			}
 			if err := tx.Rollback(r.Context()); err != nil {
@@ -643,7 +641,7 @@ func (s *Server) openIssueCreate(
 			return opened, err
 		}
 		repo, number, _ := strings.Cut(reference, "#")
-		if err := lockGitHubIssueLink(ctx, tx, githubIssueLockKey(repo, number)); err != nil {
+		if err := lockGitHubIssueLinks(ctx, tx, []string{githubIssueLockKey(repo, number)}); err != nil {
 			return opened, err
 		}
 		_, err := externalIssueForImport(ctx, tx, input.External, input.Project, repo, number)
@@ -683,7 +681,7 @@ func (s *Server) openIssueCreate(
 		return opened, err
 	}
 	store.ClaimNewOwner(tx, store.IssueOwner(fmt.Sprintf("%s-%d", input.Project, opened.number)))
-	return opened, boardrank.LockLast(ctx, tx, input.Project)
+	return opened, boardrank.Lock(ctx, tx, input.Project)
 }
 
 // readCreateParent reads, under a create's locks, the parent that the create names: the project
