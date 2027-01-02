@@ -1,3 +1,4 @@
+import type { BlockSchema } from "@legion/contracts";
 import type {
   AnchoredBlock,
   AskStateOf,
@@ -6,8 +7,6 @@ import type {
   ProofEditorHandle,
   YDoc,
 } from "@legion/proof-editor";
-
-import type { BlockSchema } from "../../api/types";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { requestCodeHighlighting } from "../refs/code-highlighting";
 import { fileAtVersion } from "../refs/file-address";

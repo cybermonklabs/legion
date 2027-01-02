@@ -12,7 +12,7 @@ import {
   writeCheckIn,
 } from "./check-ins";
 import { control, controlRow } from "./filters";
-import { backToList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { backToList, inboxPane, inboxRow, openCardMore, selectRow } from "./inbox-pane";
 import {
   holdReadMarks,
   OTHER_SESSION,
@@ -27,13 +27,6 @@ import { expect, test } from "./test";
 import { asUser } from "./users";
 
 const question = "Which package is ready to ship, and what still needs review?";
-
-async function openMore(pane: Locator): Promise<Locator> {
-  await pane.locator("[data-ask-more]").first().click();
-  const menu = pane.locator("[data-ask-more-menu]").first();
-  await expect(menu).toBeVisible();
-  return menu;
-}
 
 async function openSettings(page: Page, foot: Locator): Promise<Locator> {
   await foot.getByRole("button").click();
@@ -172,7 +165,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         const pane = inboxPane(page);
         const foot = pane.locator("[data-check-in-foot-line]");
         await expect(foot).toHaveCount(0);
-        const more = await openMore(pane);
+        const more = await openCardMore(pane);
         const offer = more.getByRole("group", {
           exact: true,
           name: "Get a check-in from Release bot",
@@ -264,7 +257,7 @@ for (const colorScheme of ["light", "dark"] as const) {
           status: 409,
         });
         await selectRow(page, replyRowId(destination));
-        const moving = await openMore(inboxPane(page));
+        const moving = await openCardMore(inboxPane(page));
         await moving.getByRole("menuitem", { name: "Move it here", exact: true }).click();
         await expect(foot).toContainText("Check-in paused, every 4 hours");
         const moved = (await issueCheckIn(issue.key)).check_in;
@@ -504,11 +497,19 @@ test("an ordinary thread reads check-in settings only when its More menu opens",
     await expect(pane.getByText("All calendar fields.", { exact: true })).toBeVisible();
     expect(reads).toEqual([]);
 
-    const more = await openMore(pane);
-    await more.getByRole("menuitem", { name: "Get a check-in…" }).click();
+    const choose = async () =>
+      (await openCardMore(pane)).getByRole("menuitem", { name: "Get a check-in…" }).click();
+    await choose();
     const dialog = page.getByRole("dialog", { name: "The agent for this check-in" });
     await expect(dialog).toBeVisible();
     expect(reads).toEqual([`/api/v2/issues/${issue.key}?include=check_in&exclude=artifacts`]);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(
+      pane.locator("[data-ask-more]").first(),
+      "the shut dialog gives More the focus"
+    ).toBeFocused();
+    await choose();
     await dialog.getByRole("button", { name: "Get a check-in", exact: true }).click();
     await expect(pane.locator("[data-check-in-foot-line]")).toBeVisible();
   } finally {
