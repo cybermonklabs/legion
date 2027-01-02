@@ -21,9 +21,8 @@ The daemon's store keeps one row for each pause (`project_pauses`): when it bega
 Who is the controller, with the session it acted from, or the operator.
 A project has at most one open pause, and either caller may end a pause that the other made.
 The record is in the store, so a pause holds across a daemon restart, and only a resume ends it.
-When the operator pauses or resumes the project, the daemon tells the controller, where one is registered: a `project-paused` notice says who paused, when and why, and a `project-resumed` notice says who resumed and when.
-An operator's pause stops the controller too, so its `project-paused` notice reaches the controller when the resume starts it again.
-The controller's own pause or resume sends it no notice.
+The daemon sends no notice of a pause or a resume to any role, the controller included.
+The caller learns of it from the daemon's answer, and everyone else from the state and the log, as **What the state and the log show** below says: `GET /legion/v1/state` carries the pause while it stands and the last pause once it has ended, `legion state` and the controller's `read_state` print it, and the daemon logs each pause and each resume.
 
 **What the pause holds.**
 Four gates hold the project's work:
@@ -42,7 +41,7 @@ Four gates hold the project's work:
 **What still runs.**
 A person stops the controller by pausing its project: an operator's pause stops the controller as it stops every other role (`store.Pause.HoldsController`).
 Its stop waits for the end of the turn the controller is in, since a pause cuts no running turn, and the pause holds the controller's launches and tasks until the resume.
-The controller's own pause never stops the controller, and holds none of its tasks, notices or ticks:
+The controller's own pause never stops the controller, and holds none of its tasks or notices:
 the controller is the session that resumes that pause and answers people meanwhile (`supervise.Deps.PausedController`).
 Under `controller: operator` the daemon holds no controller claim, so nothing of this changes there.
 Every outbox row outside the list above runs as before:
@@ -168,12 +167,14 @@ The daemon logs four messages, each with the claim it is about where it has one:
   While a project release holds every start as well ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)), each of them answers 409 `PROJECT_RELEASED` instead, because each route asks the release's refusal before the pause's (`releaseRefused` and `refusedWhilePaused`, `internal/api/server_refusals.go`).
 
 - While a project release runs ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)), a pause answers 409 `PROJECT_RELEASING`, at both doors, and writes nothing and stops no role; its sentence names the release, when it started and its bound.
-  The release reads each pod's unpushed work through a running role and asks those roles to push it, so a pause that stopped them would have the release read their pods only through their launchers, with a narrower count, and delete them with nobody asked.
+  The release waits for active issue roles to become quiet or for the bound to arrive.
   A release runs from its record until it has finished its acts, or until a boot ended it: its record has no `finishedAt` and no `endedAt` (`ProjectRelease.Runs`, `internal/store/project_release.go`).
   The pause's transaction reads the release's record under the same lock as the release's own transaction, so of a pause and a release asked at the same moment one is refused.
-  A pause once the release has finished is taken, although the release's mark still holds every start until the daemon's next boot: a finished release reads, asks, stops and deletes nothing more, and every claim it stopped is stored queued over the session it kept, with `claims.release_stopped` set, so the pause stops no role then, and the next boot comes up paused, holding the start of each claim the release stopped as a held `start` row until the resume (the controller gets no boot start and no pause hold).
+  A pause once the release has finished is taken, although the release's mark still holds every start until the daemon's next boot.
+  Every claim the release stopped is stored queued over the session it kept, with `claims.release_stopped` set.
+  The pause stops no role then, and the next boot comes up paused, holding each issue claim's start as a `start` row until resume.
 
-Against a daemon process that has run no release, `legion project release` ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)) answers 409 `PROJECT_PAUSED` while the project is paused, its dry run included, and records, stops and deletes nothing: the pause stopped each role's session, and a release reads a pod in which no role process runs only through its launcher, whose count is narrower than its read through a role, asks nobody of it and deletes it, so the work its roles did not push could go with the pod uncounted.
+Against a daemon process that has run no release, `legion project release` ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)) answers 409 `PROJECT_PAUSED` while the project is paused, including for a dry run.
 The refusal names the pause that stands.
 Resume the project first, and run the release again.
 
