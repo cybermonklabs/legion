@@ -92,7 +92,7 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
   ],
   "project Board": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger],
   "Agents page": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.displayMenu],
-  "search bar": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.chip],
+  "search bar": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger],
   "Artifacts tab": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.barAction, CONTROL.moreMenu],
   "priorities page": [
     CONTROL.controlRow,
@@ -871,7 +871,7 @@ async function openSearchBar(page: Page, phone: boolean, term: string): Promise<
       await openFilterPanel(page, root);
       await page
         .getByRole("dialog", { name: "Filter" })
-        .getByRole("button", { name: "Status" })
+        .getByRole("button", { name: "Filter by status" })
         .click();
       await page
         .getByRole("listbox", { name: "Status options" })

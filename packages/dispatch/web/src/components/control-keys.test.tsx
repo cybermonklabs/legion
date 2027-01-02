@@ -77,21 +77,24 @@ function KeyedRow({
             }
           : undefined
       }
-      keyScope={keyScope}
-      narrowDisplayInMore={narrowDisplayInMore}
-      search={{ label: "Search", onChange: () => undefined, value: "" }}
-      trigger={{
-        children: () => (
-          <>
-            <button type="button">Project</button>
-            <button type="button">Priority</button>
-          </>
-        ),
+      filter={{
+        count: 0,
+        fields: () =>
+          ["Project", "Priority"].map((label) => ({
+            id: label.toLowerCase(),
+            kind: "one" as const,
+            label,
+            onChange: () => undefined,
+            options: [{ label: "Any", value: "" }],
+            value: "",
+          })),
         focusOnOpen: !standsOpen,
         onOpenChange: setFilterOpen,
         open: filterOpen,
-        stacked: true,
       }}
+      keyScope={keyScope}
+      narrowDisplayInMore={narrowDisplayInMore}
+      search={{ label: "Search", onChange: () => undefined, value: "" }}
     />
   );
 }

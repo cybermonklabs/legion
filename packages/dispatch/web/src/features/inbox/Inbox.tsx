@@ -54,7 +54,7 @@ import { ROW_OWNER_SELECTOR } from "../../components/list-pane/row-pane-keys";
 import { BAR_STEPS_LIST_WIDTH } from "../../components/list-pane/useInboxLayout";
 import { PHONE_READING_STRIP } from "../../components/list-pane/useListFocus";
 import type { ListMarks } from "../../components/MultiSelect";
-import { PeopleReads } from "../../components/people-read";
+import { PeopleReads, usePeopleRead } from "../../components/people-read";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
 import type { SegmentedControlProps } from "../../components/SegmentedControl";
@@ -210,7 +210,6 @@ import {
 } from "./sections";
 import { isSnoozed } from "./snooze";
 import { askReplyWritten, threadReplyWritten, threadSendRefused } from "./ThreadBody";
-import { usePeopleRead } from "./use-people-read";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 import { AskSnoozeContext, AskSnoozeWritesProvider } from "./useAskSnooze";
 import { useInboxAsks, useInboxReads } from "./useInboxAsks";

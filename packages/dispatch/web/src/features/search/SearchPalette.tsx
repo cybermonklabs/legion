@@ -8,16 +8,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import {
-  Badge,
-  Field,
-  Input,
-  Kbd,
-  Listbox,
-  ListboxGroup,
-  ListboxRow,
-  useListboxRows,
-} from "@legion/design/ui";
+import { Badge, Kbd, Listbox, ListboxGroup, ListboxRow, useListboxRows } from "@legion/design/ui";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Fragment,
@@ -35,12 +26,10 @@ import {
 import { useNavigate } from "react-router-dom";
 import { goingCapabilityQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import { signedInLogin } from "../../api/query-client";
-import { ControlRow, type FilterTriggerProps } from "../../components/list/ControlRow";
+import { ControlRow, type FilterFields } from "../../components/list/ControlRow";
 import { StatusBadge } from "../../components/list/status";
-import { MultiSelect } from "../../components/MultiSelect";
-import { PeoplePicker } from "../../components/PeoplePicker";
+import { PeopleReads, usePeopleRead } from "../../components/people-read";
 import { QueryError } from "../../components/QueryError";
-import { useNestedPanels } from "../../components/useNestedPanels";
 import { issueStatuses, statusText } from "../../lib/issue-status";
 import {
   searchHitBg,
@@ -80,12 +69,7 @@ import type { Opening } from "./opening";
 import { type RecentItem, readRecents } from "./recents";
 import { SearchOperators } from "./SearchOperators";
 import { SEND_TO_AGENT_GROUP_ID, SendToAgentSaid, useSendToAgentOffer } from "./SendToAgentOffer";
-import {
-  type SearchBarFilters,
-  type SearchFilterName,
-  searchFilterChips,
-  searchRequest,
-} from "./search-filters";
+import { dayText, type SearchBarFilters, searchFilterCount, searchRequest } from "./search-filters";
 import {
   groupResults,
   kindLabel,
@@ -334,16 +318,7 @@ function CommandGroup({
   );
 }
 
-const FILTER_REMOVALS: Record<SearchFilterName, SearchBarFilters> = {
-  author: { author: undefined },
-  project: { project: undefined },
-  status: { status: undefined },
-  updatedSince: { updatedSince: undefined },
-};
-
-type FilterListName = "author" | "project" | "status";
-
-function useSearchNarrowing({
+function useSearchFilter({
   filters,
   onFilters,
   projects,
@@ -351,71 +326,68 @@ function useSearchNarrowing({
   filters: SearchBarFilters;
   onFilters: (filters: SearchBarFilters) => void;
   projects: UseQueryResult<Project[]>;
-}): FilterTriggerProps {
+}): FilterFields {
   const projectList = projects.data ?? emptyProjects;
   const [open, setOpen] = useState(false);
-  const filterList = useNestedPanels<FilterListName>(open);
   const set = (patch: SearchBarFilters) => onFilters({ ...filters, ...patch });
   return {
+    count: searchFilterCount(filters),
+    fields: () => [
+      {
+        emptyMessage:
+          projects.isError || projectList.length > 0
+            ? "No project matches that."
+            : "No projects yet",
+        error: projects.isError ? "Could not load projects." : null,
+        id: "project",
+        kind: "many",
+        label: "Project",
+        loadingMessage: projects.isPending ? "Loading projects…" : undefined,
+        name: "Filter by project",
+        onChange: (next) => set({ project: next.length === 0 ? undefined : next }),
+        options: projectList.map((project) => project.key),
+        searchLabel: "Search projects",
+        selected: filters.project ?? [],
+      },
+      {
+        emptyMessage: "No status matches that.",
+        id: "status",
+        kind: "many",
+        label: "Status",
+        name: "Filter by status",
+        onChange: ([status]) => set({ status }),
+        optionLabel: statusText,
+        options: issueStatuses,
+        searchLabel: "Search statuses",
+        selected: filters.status === undefined ? [] : [filters.status],
+        single: true,
+      },
+      {
+        emptyMessage: "Nobody matches that.",
+        id: "author",
+        kind: "many",
+        label: "Author",
+        name: "Filter by author",
+        onChange: ([author]) => set({ author }),
+        options: [],
+        people: (logins) => logins,
+        searchLabel: "Search people",
+        selected: filters.author === undefined ? [] : [filters.author],
+        single: true,
+        typed: (words) => `Use ${words}`,
+      },
+      {
+        day: filters.updatedSince ?? "",
+        id: "updated-since",
+        kind: "day",
+        label: "Updated since",
+        name: "Filter by updated since",
+        onChange: (day) => set({ updatedSince: day === "" ? undefined : day }),
+        value: filters.updatedSince === undefined ? undefined : dayText(filters.updatedSince),
+      },
+    ],
     onOpenChange: setOpen,
     open,
-    stacked: true,
-    children: () => (
-      <>
-        {filters.project === undefined ? (
-          <MultiSelect
-            {...filterList("project")}
-            emptyMessage={
-              projects.isPending
-                ? "Loading projects…"
-                : projects.isError || projectList.length > 0
-                  ? "No project matches that."
-                  : "No projects yet"
-            }
-            error={projects.isError ? "Could not load projects." : null}
-            label="Project"
-            mode="single"
-            onPick={(project) => set({ project })}
-            options={projectList.map((project) => project.key)}
-            searchLabel="Search projects"
-          />
-        ) : null}
-        {filters.status === undefined ? (
-          <MultiSelect
-            {...filterList("status")}
-            emptyMessage="No status matches that."
-            label="Status"
-            mode="single"
-            onPick={(status) => set({ status })}
-            optionLabel={statusText}
-            options={issueStatuses}
-            searchLabel="Search statuses"
-          />
-        ) : null}
-        {filters.author === undefined ? (
-          <PeoplePicker
-            {...filterList("author")}
-            label="Author"
-            mode="single"
-            onPick={(author) => set({ author })}
-            typed={{ accepts: "text", label: (text) => `Use ${text}` }}
-          />
-        ) : null}
-        {filters.updatedSince === undefined ? (
-          <Field label="Updated since">
-            <Input
-              onChange={(event) => {
-                const { value } = event.target;
-                if (Number(value.slice(0, 4)) >= 1000) {
-                  set({ updatedSince: value });
-                }
-              }}
-              type="date"
-            />
-          </Field>
-        ) : null}
-      </>
-    ),
   };
 }
 
@@ -497,7 +469,6 @@ function PaletteContents({
   const queryEnabled = !tooShort && !tooLong;
 
   const narrowed = searchRequest(filters, scope.targets.project);
-  const narrowings = searchFilterChips(filters);
   const {
     asked,
     pausedAt,
@@ -505,7 +476,7 @@ function PaletteContents({
     waiting: waitingForQuery,
   } = useTieredSearch({ enabled: queryEnabled, request: narrowed, words: searchText });
   const projects = useQuery(projectsQuery());
-  const narrowing = useSearchNarrowing({ filters, onFilters: setFilters, projects });
+  const filter = useSearchFilter({ filters, onFilters: setFilters, projects });
   const results = search.data?.items ?? emptyResults;
   const broadened = search.data?.query?.broadened === true;
   const wordsLeftOut = search.data?.query?.words_left_out ?? 0;
@@ -520,7 +491,7 @@ function PaletteContents({
     .configured;
   const answerAllowed = answerCard && queryEnabled && !keyOrTitle;
   const login = whoAmI.data?.login;
-  const project = filters.project ?? "";
+  const project = filters.project?.length === 1 ? (filters.project[0] ?? "") : "";
   const [cardInput] = useState(() => ({ current: { context: scope.context, words: searchText } }));
   cardInput.current.context = scope.context;
   cardInput.current.words = searchText;
@@ -718,32 +689,30 @@ function PaletteContents({
       <div
         className={`shrink-0 border-b p-3 in-data-dialog-foot:sticky in-data-dialog-foot:top-0 in-data-dialog-foot:z-(--layer-page-bar) ${surfaceBg} ${borderDefault}`}
       >
-        <ControlRow
-          chips={narrowings.map(({ label, name }) => ({
-            key: name,
-            label,
-            remove: () => setFilters({ ...filters, ...FILTER_REMOVALS[name] }),
-          }))}
-          search={{
-            combobox: {
-              activeId: activeRow?.id,
-              controls: "search-results",
-              expanded: rows.length > 0,
-            },
-            label: "Search",
-            maxLength: null,
-            onChange: (value) => {
-              setQuery(value);
-              setMarkedIn("");
-              list.setActive(undefined);
-            },
-            onKeyDown: handleKeyDown,
-            placeholder: "Search Dispatch",
-            ref: takeCaret,
-            value: query,
-          }}
-          trigger={{ ...narrowing, count: narrowings.length }}
-        />
+        <PeopleReads.Provider value={usePeopleRead}>
+          <ControlRow
+            clear={filter.count === 0 ? undefined : () => setFilters({})}
+            filter={filter}
+            search={{
+              combobox: {
+                activeId: activeRow?.id,
+                controls: "search-results",
+                expanded: rows.length > 0,
+              },
+              label: "Search",
+              maxLength: null,
+              onChange: (value) => {
+                setQuery(value);
+                setMarkedIn("");
+                list.setActive(undefined);
+              },
+              onKeyDown: handleKeyDown,
+              placeholder: "Search Dispatch",
+              ref: takeCaret,
+              value: query,
+            }}
+          />
+        </PeopleReads.Provider>
       </div>
       <div className={`shrink-0 border-b ${borderDefault}`}>
         <SearchOperators inUse={operators} />

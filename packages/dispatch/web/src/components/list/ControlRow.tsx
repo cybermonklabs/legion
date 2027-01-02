@@ -45,8 +45,6 @@ import { useWrapWhenFull } from "./wrap-when-full";
 
 const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2 ${XL_CLEARANCE_FOR_32}`;
 
-export type FilterTriggerProps = Omit<ViewPanelOptions, "label"> & { readonly count?: number };
-
 export interface FilterFields {
   readonly actionName?: string;
   readonly count: number;
@@ -219,31 +217,6 @@ function triggerOf(root: Element): HTMLElement | null {
   return controlIn(root, CONTROL.panelTrigger) ?? controlIn(root, CONTROL.searchBox);
 }
 
-function PanelChips({
-  chips,
-  size,
-}: {
-  chips: readonly FilterChip[];
-  size: ControlSize;
-}): ReactNode {
-  const list = useRef<HTMLDivElement>(null);
-  const noteFocus = useFocusPlace(
-    () => list.current,
-    () => null
-  );
-  return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which chip of the list took the focus, for the hand-off when a commit takes that chip away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the list (`armOnPress`), so the list needs no role of its own.
-    <div
-      className={`flex w-full flex-col items-start gap-2 ${XL_CLEARANCE_FOR_32}`}
-      {...ARM_ON_PRESS}
-      onFocus={noteFocus}
-      ref={list}
-    >
-      {filterChips(chips, size)}
-    </div>
-  );
-}
-
 function keptInMore(action: BarActionProps): boolean {
   return action.more === true || action.checked !== undefined;
 }
@@ -323,7 +296,6 @@ export interface ControlRowProps<TData = unknown> {
   readonly searchGivesWay?: boolean;
   readonly size?: ControlSize;
   readonly switch?: SegmentedControlProps;
-  readonly trigger?: FilterTriggerProps;
   readonly wrap?: boolean;
 }
 
@@ -346,7 +318,6 @@ export function ControlRow<TData = unknown>({
   searchGivesWay = false,
   size = "comfortable",
   switch: segments,
-  trigger,
   wrap = false,
 }: ControlRowProps<TData>): ReactNode {
   const rowRef = useRef<HTMLDivElement>(null);
@@ -372,10 +343,7 @@ export function ControlRow<TData = unknown>({
     `${narrowBar} ${filter?.count ?? ""} ${clear === undefined} ${segments?.value ?? ""}`
   );
 
-  const all =
-    chips === undefined || inPhone || (narrowBar && trigger !== undefined)
-      ? []
-      : filterChips(chips, size);
+  const all = chips === undefined || inPhone ? [] : filterChips(chips, size);
   const keys = all.map((chip) => String(chip.key));
   const shown = narrowBar ? 0 : layout === null ? all.length : chipsThatFit(keys, layout, !open);
   const inLine = all.slice(0, shown);
@@ -399,9 +367,7 @@ export function ControlRow<TData = unknown>({
   const clearInMore = narrowClearInMore && (narrowBar || inPhone);
   const fieldSheet = inPhone && (filter !== undefined || display?.layout === "fields");
   const moreActions =
-    clearInMore &&
-    clear !== undefined &&
-    (trigger !== undefined || (filter !== undefined && !fieldSheet))
+    clearInMore && clear !== undefined && filter !== undefined && !fieldSheet
       ? [...inMore, { label: "Clear filters", onPress: clear }]
       : inMore;
   const inBar = narrowControls ? NO_ACTIONS : actions.filter((action) => !goesInMore(action));
@@ -635,7 +601,7 @@ export function ControlRow<TData = unknown>({
         clear();
       }}
       size={size}
-      tone={(trigger?.count ?? filter?.count ?? 0) > 0 ? "tint" : "quiet"}
+      tone={(filter?.count ?? 0) > 0 ? "tint" : "quiet"}
     />
   ) : null;
   const filterLook = {
@@ -653,26 +619,8 @@ export function ControlRow<TData = unknown>({
             id: "filter",
           },
         ];
-  let triggerSlot: ReactNode = null;
-  if (trigger !== undefined) {
-    const fields = trigger.children;
-    triggerSlot = (
-      <div className="flex shrink-0 items-stretch" data-row-slot="">
-        <PanelTrigger {...trigger} appearance={filterLook} label={FILTER_WORD} size={size}>
-          {(close) => (
-            <>
-              {chips === undefined || chips.length === 0 ? null : (
-                <PanelChips chips={chips} size={size} />
-              )}
-              {fields(close)}
-            </>
-          )}
-        </PanelTrigger>
-        {clearButton}
-      </div>
-    );
-  } else if (filter !== undefined && !fieldSheet) {
-    triggerSlot = (
+  const triggerSlot =
+    filter === undefined || fieldSheet ? null : (
       <div className="flex shrink-0 items-stretch" data-row-slot="">
         <PanelTrigger
           actionName={filter.actionName}
@@ -700,7 +648,6 @@ export function ControlRow<TData = unknown>({
         {clearButton}
       </div>
     );
-  }
 
   const end: ReactNode[] = [];
   if (inBar.length > 0) {

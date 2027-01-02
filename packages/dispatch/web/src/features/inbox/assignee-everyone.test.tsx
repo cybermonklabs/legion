@@ -6,9 +6,8 @@ import { type ReactNode, useState } from "react";
 
 import { api } from "../../api/client";
 import { FieldChoices } from "../../components/FieldChoices";
-import { PeopleReads } from "../../components/people-read";
+import { PeopleReads, usePeopleRead } from "../../components/people-read";
 import { inboxFilterFields } from "./inbox-filter-fields";
-import { usePeopleRead } from "./use-people-read";
 
 afterEach(cleanup);
 

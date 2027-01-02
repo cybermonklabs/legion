@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The search bar's Filter opens the Filter panel the Inbox, the Board, the List and the Agents
+  page use: Project, Status, Author and Updated since are rows that show their value or Any, and
+  Clear filters takes them all off. A narrowing stays in its row instead of leaving the panel as a
+  chip, and the chips beside the search box and at the top of the panel are gone; Filter counts
+  what is set. Project can now hold several projects, and the search narrows to any of them; the
+  answer card narrows to a project only while one is picked. Author still takes a typed name that
+  is not in the people list. Status and Author each hold one value, picked again or cleared from
+  the foot of their list. Updated since opens a date box in its row.
+time: 2027-01-02T05:06:41Z
+custom:
+    Issue: INFRA-9221

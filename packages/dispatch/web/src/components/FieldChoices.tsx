@@ -101,11 +101,21 @@ export function FieldChoices({
 }): ReactNode {
   const listed = useListed(field);
   const many = field.kind === "many";
+  const single = field.kind === "one" || field.single === true;
   const searchable = many && field.searchLabel !== undefined;
-  const labelOf = (value: string): string =>
+  const optionLabel = (value: string): string =>
     field.kind === "one"
       ? (field.options.find((option) => option.value === value)?.label ?? value)
       : (field.optionLabel?.(value) ?? value);
+  const typedRow = (words: string): string | undefined => {
+    if (field.kind !== "many" || field.typed === undefined || words === "") return undefined;
+    const typed = listed.normalize(words);
+    const listedAlready = listed.options.some(
+      (option) =>
+        listed.normalize(option) === typed || listed.normalize(optionLabel(option)) === typed
+    );
+    return listedAlready ? undefined : words;
+  };
   const chosen = (value: string): boolean =>
     field.kind === "one"
       ? field.value === value
@@ -117,13 +127,15 @@ export function FieldChoices({
   const list = useRef<HTMLDivElement>(null);
   const {
     active,
+    extra,
     keys: walk,
     query,
+    rows,
     search,
     setActive,
-    visible,
   } = useListbox({
-    labelOf,
+    extraRow: typedRow,
+    labelOf: optionLabel,
     normalize: listed.normalize,
     onMark: (value) => showRow(optionId(value), list.current, head.current),
     onPick: (value) => pick(value),
@@ -131,6 +143,10 @@ export function FieldChoices({
     startOn: startQuery === undefined ? listed.options.find(chosen) : undefined,
     startQuery,
   });
+  const labelOf = (value: string): string =>
+    value === extra && field.kind === "many" && field.typed !== undefined
+      ? field.typed(value)
+      : optionLabel(value);
   const heldRow = useRef<Element | null>(null);
   const shown = useRef<string | undefined>(undefined);
   shown.current = active === undefined ? undefined : optionId(active);
@@ -173,6 +189,11 @@ export function FieldChoices({
       close();
       return;
     }
+    if (single) {
+      field.onChange(chosen(value) ? [] : [value]);
+      close();
+      return;
+    }
     field.onChange(
       chosen(value)
         ? field.selected.filter((picked) => listed.normalize(picked) !== listed.normalize(value))
@@ -197,7 +218,7 @@ export function FieldChoices({
     listed.error !== null
       ? undefined
       : (listed.loading ??
-        (visible.length === 0 && field.kind === "many" ? field.emptyMessage : undefined));
+        (rows.length === 0 && field.kind === "many" ? field.emptyMessage : undefined));
   const errorId = `${listId}-error`;
   return (
     <div className="pb-1" id={listId}>
@@ -230,20 +251,20 @@ export function FieldChoices({
           "aria-label": `${field.label} options`,
           className: "outline-none",
           id: `${listId}-options`,
-          multiple: many,
+          multiple: !single,
           onFocus: noteFocus,
           onKeyDown: searchable ? undefined : keys,
           ref: list,
           tabIndex: searchable ? undefined : 0,
         }}
-        mark={many ? "box" : "check"}
+        mark={single ? "check" : "box"}
         note={note}
         onChoose={pick}
         optionId={optionId}
         optionTabIndex={-1}
         picked={chosen}
         spokenDetailOf={field.kind === "many" ? field.optionDetailLabel : undefined}
-        values={visible}
+        values={rows}
         whole={field.kind === "many" && field.people !== undefined}
       />
       {listed.error === null ? null : (

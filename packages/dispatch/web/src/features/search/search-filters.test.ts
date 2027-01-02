@@ -1,27 +1,26 @@
 import { expect, test } from "bun:test";
 
-import { dayText, searchFilterChips, searchRequest } from "./search-filters";
+import { dayText, searchFilterCount, searchRequest } from "./search-filters";
 
-test("a chip reads back the filter in the words the person chose", () => {
-  const chips = searchFilterChips({
-    author: "alice",
-    project: "INFRA",
-    status: "in_progress",
-    updatedSince: "2026-11-01",
-  });
-
-  expect(chips.map(({ name }) => name)).toEqual(["project", "status", "author", "updatedSince"]);
-  expect(chips[0]?.label).toBe("Project INFRA");
-  expect(chips[1]?.label).toBe("Status In progress");
-  expect(chips[2]?.label).toBe("Author alice");
-  expect(chips[3]?.label).toStartWith("Updated since ");
-  expect(chips[3]?.label).toContain("November");
-  expect(chips[3]?.label).toContain("1");
-  expect(chips[3]?.label).not.toContain("2026-11-01");
+test("Filter counts each chosen project and each other narrowing once", () => {
+  expect(
+    searchFilterCount({
+      author: "alice",
+      project: ["INFRA", "OPS"],
+      status: "in_progress",
+      updatedSince: "2026-11-01",
+    })
+  ).toBe(5);
+  expect(searchFilterCount({ project: [] })).toBe(0);
+  expect(searchFilterCount({})).toBe(0);
 });
 
-test("nothing chosen is no chip at all", () => {
-  expect(searchFilterChips({})).toEqual([]);
+test("a chosen day reads in words, not as the date control writes it", () => {
+  const words = dayText("2026-11-01", new Date(2026, 10, 6));
+
+  expect(words).toContain("November");
+  expect(words).toContain("1");
+  expect(words).not.toContain("2026-11-01");
 });
 
 test("a day of another year carries that year, and one of this year does not", () => {
@@ -37,13 +36,14 @@ test("a value the date control cannot have written reads as it stands", () => {
 
 test("the request carries each chosen filter under the route's own name", () => {
   expect(
-    searchRequest({ author: "alice", project: "INFRA", status: "needs_review" })
+    searchRequest({ author: "alice", project: ["INFRA", "OPS"], status: "needs_review" })
   ).toMatchObject({
     author: "alice",
-    project: ["INFRA"],
+    project: ["INFRA", "OPS"],
     status: "needs_review",
   });
   expect(searchRequest({})).toEqual({});
+  expect(searchRequest({ project: [] })).toEqual({});
 });
 
 test("the day is sent as the instant its midnight began where the reader is", () => {
@@ -59,7 +59,7 @@ test("the day is sent as the instant its midnight began where the reader is", ()
 test("the page's project rides as context and narrows nothing", () => {
   expect(searchRequest({}, "INFRA")).toEqual({ number_project: "INFRA" });
   expect(searchRequest({}, undefined)).toEqual({});
-  expect(searchRequest({ project: "LINUX" }, "INFRA")).toEqual({
+  expect(searchRequest({ project: ["LINUX"] }, "INFRA")).toEqual({
     number_project: "INFRA",
     project: ["LINUX"],
   });

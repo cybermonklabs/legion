@@ -393,3 +393,77 @@ test.each(readerMoves)(
     }
   }
 );
+
+function Author(): ReactNode {
+  const [client] = useState(() => new QueryClient());
+  const [selected, setSelected] = useState<readonly string[]>([]);
+  const [open, setOpen] = useState(true);
+  return (
+    <QueryClientProvider client={client}>
+      <output aria-label="Picked">{selected.join()}</output>
+      <button onClick={() => setOpen(true)} type="button">
+        Open
+      </button>
+      {open ? (
+        <FieldChoices
+          close={() => setOpen(false)}
+          field={{
+            emptyMessage: "Nobody matches that.",
+            id: "author",
+            kind: "many",
+            label: "Author",
+            onChange: setSelected,
+            options: ["alice", "bob"],
+            searchLabel: "Search people",
+            selected,
+            single: true,
+            typed: (words) => `Use ${words}`,
+          }}
+          listId="author"
+        />
+      ) : null}
+    </QueryClientProvider>
+  );
+}
+
+test("a list that holds one value ticks its pick alone, replaces it with the next, takes it off on a second press, and closes on each", async () => {
+  const user = userEvent.setup();
+  render(<Author />);
+  const reopen = () => user.click(screen.getByRole("button", { name: "Open" }));
+  expect(screen.getByRole("listbox", { name: "Author options" })).not.toHaveAttribute(
+    "aria-multiselectable"
+  );
+  await user.keyboard("{Enter}");
+  expect(picked()).toBe("alice");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  await reopen();
+  expect(marked()).toEqual(["alice"]);
+  expect(screen.getByRole("option", { name: "alice" })).toHaveAttribute("aria-selected", "true");
+  await user.keyboard("{ArrowDown}{Enter}");
+  expect(picked()).toBe("bob");
+  await reopen();
+  expect(marked()).toEqual(["bob"]);
+  await user.keyboard("{Enter}");
+  expect(picked()).toBe("");
+  expect(screen.queryByRole("listbox")).toBeNull();
+});
+
+test("words that name no option are a row of their own, which picks the words as they were typed", async () => {
+  const user = userEvent.setup();
+  render(<Author />);
+  await user.keyboard("alice");
+  expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["alice"]);
+  await user.clear(screen.getByRole("combobox", { name: "Search people" }));
+  await user.keyboard("Session-01A");
+  expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+    "Use Session-01A",
+  ]);
+  await user.keyboard("{Enter}");
+  expect(picked()).toBe("Session-01A");
+  await user.click(screen.getByRole("button", { name: "Open" }));
+  expect(screen.getByRole("option", { name: "Session-01A" })).toHaveAttribute(
+    "aria-selected",
+    "true"
+  );
+  expect(screen.queryByRole("option", { name: "Use Session-01A" })).toBeNull();
+});
