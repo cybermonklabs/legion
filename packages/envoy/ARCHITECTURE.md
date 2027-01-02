@@ -2422,12 +2422,12 @@ The six share one module, which pins their dependency versions, and one image; t
   `issue_list_times`, each issue's `updated_at` and `closed_at`, is written by two row triggers on `issues` in the writing transaction, and its migration fills it in one transaction with them; they are not `ENABLE ALWAYS`, so a write that fires no trigger must write its rows here too.
 
 - `person_answers` holds one narrow row for each answer and each reply of a person, and `GET /api/v1/me/answers` and `GET /api/v2/me/answers` count and page a person's list from it alone; they read `events`, `comments` and `asks` for the items of the page only.
-  With a `root` filter, the read collects all the person's rows in that tree first and takes the count and the page from those.
-  PostgreSQL cannot estimate how many of the rows a tree holds: a page cut straight from the list is planned as if half of them match, and compares each row it passes with every issue of the tree.
+  With a `root` filter, or the `label=` filter of v2, the read collects all the person's rows in that tree, or on an issue that carries every picked label, first and takes the count and the page from those.
+  PostgreSQL cannot estimate how many of the rows a tree or a label holds: a page cut straight from the list is planned as if half of them match, and compares each row it passes with every issue of the tree.
   Only two functions make its rows, `person_answers_keep_events` and `person_answers_keep_replies`, which the triggers on `events` and `comments` call in the writing transaction.
   The read may trust it because a server of the release before fires the triggers too, and an answer that two events carry is held by its lowest event id in whatever order the two are met.
   Triggers on `asks` and `artifacts` move an item's owners with the ask or its document, and a deleted ask takes its rows by the foreign key.
-  A row holds what the list is ordered and filtered by, and never what can change with no write of the item, the ask or its document: the reader's access to the item's project (`access.ProjectClause`) is tested when the list is read, in the count and in the page, and the root that an item names is walked for the page.
+  A row holds what the list is ordered and filtered by, and never what can change with no write of the item, the ask or its document: the reader's access to the item's project (`access.ProjectClause`) is tested when the list is read, in the count and in the page, the labels of the item's issue are read from `issues` then too, and the root that an item names is walked for the page.
 
 - `person_nodes` holds one narrow row for each node that a person wrote or received (`GET /api/v1/people/{login}/nodes`, `GET /api/v2/nodes?person=`), and `person_node_hours` counts its comments by project and UTC hour.
   They are the source of nothing: each value is computed from `graph_tuples`, `comments`, `issues` and `artifacts`, and can be made again.
