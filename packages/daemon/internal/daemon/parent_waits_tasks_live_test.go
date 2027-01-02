@@ -191,10 +191,8 @@ func (f *taskFront) serve(w http.ResponseWriter, req *http.Request) bool {
 		return false
 	}
 	path, v2, internal := req.URL.Path, "/api/v2/issues/"+key, "/api/internal/issues/"+key
-	tasks, isTask := strings.CutPrefix(path, v2+"/tasks/")
-	taken, isTaken := strings.CutPrefix(path, internal+"/tasks/")
-	launch, _ := calledLaunchPath(req)
-	_, launchOfRun, _ := strings.Cut(path, "/runs/")
+	tasks, isTask := strings.CutPrefix(path, internal+"/tasks/")
+	launch, isRun := strings.CutPrefix(path, internal+"/runs/")
 	switch {
 	case req.Method == http.MethodGet && path == internal+"/workflow":
 		f.mu.Lock()
@@ -202,14 +200,12 @@ func (f *taskFront) serve(w http.ResponseWriter, req *http.Request) bool {
 		f.reads[key]++
 		f.mu.Unlock()
 		f.answer(w, req, snapshot)
-	case req.Method == http.MethodPost && isTaken && strings.HasSuffix(taken, "/take"):
-		f.take(w, req, key, strings.TrimSuffix(taken, "/take"))
-	case req.Method == http.MethodPost && isTask && strings.HasSuffix(tasks, "/release/close"):
-		f.release(w, req, key, strings.TrimSuffix(tasks, "/release/close"))
-	case req.Method == http.MethodPost && isTask && strings.HasSuffix(tasks, "/release/open"):
-		f.reopen(w, req, key, strings.TrimSuffix(tasks, "/release/open"))
-	case strings.HasPrefix(launch, v2+"/runs/") && strings.Contains(launch, "/launches/"):
-		f.launch(w, req, key, launchOfRun)
+	case req.Method == http.MethodPost && isTask && strings.HasSuffix(tasks, "/take"):
+		f.take(w, req, key, strings.TrimSuffix(tasks, "/take"))
+	case req.Method == http.MethodPost && isTask && strings.HasSuffix(tasks, "/release"):
+		f.release(w, req, key, strings.TrimSuffix(tasks, "/release"))
+	case isRun && strings.Contains(launch, "/launches/"):
+		f.launch(w, req, key, launch)
 	case req.Method == http.MethodPost && path == v2+"/close":
 		f.close(w, req, key)
 	case req.Method == http.MethodPatch && path == "/api/v1/issues/"+key:
@@ -343,9 +339,13 @@ func (f *taskFront) take(w http.ResponseWriter, req *http.Request, key, id strin
 }
 
 func (f *taskFront) release(w http.ResponseWriter, req *http.Request, key, id string) {
-	var input dispatch.TaskReleaseClose
-	if err := json.NewDecoder(req.Body).Decode(&input); err != nil {
-		answerRefusal(w, http.StatusBadRequest, "TASK_RELEASE_INPUT", err.Error())
+	var input report.TaskReleaseInput
+	if err := json.NewDecoder(req.Body).Decode(&input); err != nil || input.State != report.TaskClosed && input.State != report.TaskOpened {
+		answerRefusal(w, http.StatusBadRequest, "TASK_RELEASE_INPUT", fmt.Sprintf("the release %+v closes or opens no task: %v", input, err))
+		return
+	}
+	if input.State == report.TaskOpened {
+		f.reopen(w, req, key, id, input)
 		return
 	}
 	f.mu.Lock()
@@ -364,12 +364,7 @@ func (f *taskFront) release(w http.ResponseWriter, req *http.Request, key, id st
 	f.answer(w, req, released)
 }
 
-func (f *taskFront) reopen(w http.ResponseWriter, req *http.Request, key, id string) {
-	var input dispatch.TaskReleaseOpen
-	if err := json.NewDecoder(req.Body).Decode(&input); err != nil {
-		answerRefusal(w, http.StatusBadRequest, "TASK_RELEASE_INPUT", err.Error())
-		return
-	}
+func (f *taskFront) reopen(w http.ResponseWriter, req *http.Request, key, id string, input report.TaskReleaseInput) {
 	f.mu.Lock()
 	task := f.issues[key].task(id)
 	if task == nil || task.release == "" || task.release != input.ReleaseID {

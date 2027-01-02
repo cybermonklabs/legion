@@ -23,10 +23,8 @@ func TestRegisterTaskPlanRelaysTheRedeemedArchitectSession(t *testing.T) {
 	const attempt = "86e7a510-52ae-4016-aef3-9779bbbf02b6"
 	const blockID = "54471dd0-900d-47c9-8d1b-ce4b9233a9cc"
 	type write struct {
-		ArchitectSession string                  `json:"architect_session"`
-		PlanAttempt      string                  `json:"plan_attempt"`
-		Actor            struct{ ID string }     `json:"actor"`
-		Tasks            []dispatch.WorkflowTask `json:"tasks"`
+		report.PlanSelection
+		Actor json.RawMessage `json:"actor"`
 	}
 	writes := make(chan write, 1)
 	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -44,7 +42,7 @@ func TestRegisterTaskPlanRelaysTheRedeemedArchitectSession(t *testing.T) {
 				Attempts: []dispatch.WorkflowAttempt{{ID: attempt, Task: "@plan", TaskKey: "@plan", Current: true, TeamIssue: issue}},
 			})
 		case http.MethodPut:
-			if r.URL.Path != "/api/v2/issues/"+issue+"/plans/authored" {
+			if r.URL.Path != "/api/internal/issues/"+issue+"/plan" {
 				t.Errorf("unexpected plan path %s", r.URL.Path)
 				http.NotFound(w, r)
 				return
@@ -57,7 +55,7 @@ func TestRegisterTaskPlanRelaysTheRedeemedArchitectSession(t *testing.T) {
 			}
 			writes <- got
 			id, version := planDoc, 1
-			_ = json.NewEncoder(w).Encode(dispatch.WorkflowPlan{ID: "authored", Generation: 1, ArtifactID: &id, Version: &version})
+			_ = json.NewEncoder(w).Encode(dispatch.WorkflowPlan{ID: got.ID, Generation: 1, ArtifactID: &id, Version: &version})
 		default:
 			http.NotFound(w, r)
 		}
@@ -81,8 +79,8 @@ func TestRegisterTaskPlanRelaysTheRedeemedArchitectSession(t *testing.T) {
 	}
 	select {
 	case got := <-writes:
-		if got.ArchitectSession != architect.session || got.PlanAttempt != attempt || got.Actor.ID != dispatch.DaemonSession(issue) {
-			t.Fatalf("Dispatch received session %q, attempt %q and actor %q, want redeemed session %q, attempt %s and daemon actor", got.ArchitectSession, got.PlanAttempt, got.Actor.ID, architect.session, attempt)
+		if got.ID != "authored" || got.ArchitectSession != architect.session || got.PlanAttempt != attempt || got.Actor != nil {
+			t.Fatalf("Dispatch received plan %q with session %q, attempt %q and actor %s, want the selected plan, redeemed session %q, attempt %s and no actor", got.ID, got.ArchitectSession, got.PlanAttempt, got.Actor, architect.session, attempt)
 		}
 		if len(got.Tasks) != 1 || got.Tasks[0].ID != "work" || got.Tasks[0].BlockID != blockID {
 			t.Fatalf("Dispatch received tasks %+v, want work at selected document block %s", got.Tasks, blockID)
@@ -144,8 +142,8 @@ func TestRegisterTaskPlanRelaysDocumentReferences(t *testing.T) {
 				t.Fatalf("Dispatch got %+v, want prepare and work", got.Tasks)
 			}
 			task := got.Tasks[1]
-			if !slices.Equal(task.Needs, tc.needs) || task.ChildIssue != tc.child {
-				t.Fatalf("Dispatch got needs %q and child %q, want needs %q and child %q", task.Needs, task.ChildIssue, tc.needs, tc.child)
+			if task.Needs == nil || !slices.Equal(*task.Needs, tc.needs) || task.ChildIssue != tc.child {
+				t.Fatalf("Dispatch got task %s, want needs %q and child %q", got.body, tc.needs, tc.child)
 			}
 		})
 	}
@@ -259,18 +257,17 @@ func TestRegisterTaskPlanOnOriginalIssueRequiresHeldOutsidePlan(t *testing.T) {
 				return
 			}
 			got := requireTaskPlanWrite(t, writes)
-			if path := "/api/v2/issues/" + tc.issue + "/plans/" + tc.planID; got.path != path {
-				t.Errorf("Dispatch got path %q, want %q", got.path, path)
+			if got.issue != tc.issue || got.ID != tc.planID {
+				t.Errorf("Dispatch got plan %q of %q, want plan %q of %q", got.ID, got.issue, tc.planID, tc.issue)
 			}
-			if got.Generation != tc.generation || got.Group != tc.group || got.Source != "owner" ||
-				got.PlanDocument == nil || got.ArtifactID != planDoc || got.Version != 1 {
+			if *got.Generation != int64(tc.generation) || got.PlanGroup != tc.group || *got.Source != "owner" || !got.names(planDoc, 1) {
 				t.Error("Dispatch did not get the source plan's generation, group and document version")
 			}
 			if got.PlanAttempt != attempt || got.ArchitectSession != architect.session {
 				t.Error("Dispatch did not get the original issue's plan attempt and the current team's redeemed session")
 			}
-			if got.Actor.ID != "legion-daemon:LEGION" {
-				t.Error("Dispatch did not get the executing project's daemon as the relay actor")
+			if got.Actor != nil {
+				t.Errorf("the plan names the writer %s, which Dispatch reads from the credential alone", got.Actor)
 			}
 			if tc.project == "LEGION" {
 				response := h.request(http.MethodPost, "/legion/v1/tasks/stop", TaskStopRequest{
@@ -365,9 +362,9 @@ func TestAnArchitectChangesNoTaskOfAnIssueThatRunsItsOwnArchitect(t *testing.T) 
 			if attempts[tc.issue] != "" {
 				session = architect.session
 			}
-			if got.path != "/api/v2/issues/"+tc.issue+"/plans/"+selected || got.PlanAttempt != attempts[tc.issue] || got.ArchitectSession != session {
-				t.Fatalf("Dispatch got %s with plan attempt %q and session %q, want the issue's own plan attempt %q and session %q",
-					got.path, got.PlanAttempt, got.ArchitectSession, attempts[tc.issue], session)
+			if got.issue != tc.issue || got.ID != selected || got.PlanAttempt != attempts[tc.issue] || got.ArchitectSession != session {
+				t.Fatalf("Dispatch got plan %s of %s with plan attempt %q and session %q, want the issue's own plan attempt %q and session %q",
+					got.ID, got.issue, got.PlanAttempt, got.ArchitectSession, attempts[tc.issue], session)
 			}
 		})
 	}
@@ -415,9 +412,8 @@ func TestRegisterPlanRelaysDispositionOnlyForTaskForm(t *testing.T) {
 				t.Fatalf("register task-form disposition: HTTP %d %s", answer.Code, answer.Body)
 			}
 			got := requireTaskPlanWrite(t, writes)
-			if got.path != "/api/v2/issues/"+issue+"/plans/"+selected ||
-				got.PlanDocument == nil || got.ArtifactID != planDoc || got.Version != 2 || got.Generation != 1 {
-				t.Fatalf("Dispatch got the wrong selected plan or document version: %s %s", got.path, got.body)
+			if got.issue != issue || got.ID != selected || !got.names(planDoc, 2) || *got.Generation != 1 {
+				t.Fatalf("Dispatch got the wrong selected plan or document version: %s %s", got.issue, got.body)
 			}
 			var wire map[string]json.RawMessage
 			if err := json.Unmarshal(got.body, &wire); err != nil {
@@ -491,9 +487,9 @@ func TestRegisterPlanRelaysCancellationOfItsLastTask(t *testing.T) {
 		t.Fatalf("register explicit cancellation of the only task: HTTP %d %s", reply.Code, reply.Body)
 	}
 	got := requireTaskPlanWrite(t, writes)
-	if got.path != "/api/v2/issues/"+issue+"/plans/"+selected || got.ArtifactID != planDoc || got.Version != 2 ||
+	if got.issue != issue || got.ID != selected || !got.names(planDoc, 2) ||
 		got.Tasks == nil || len(got.Tasks) != 0 || !reflect.DeepEqual(got.Cancellations, cancellations) {
-		t.Fatalf("Dispatch received %s %s, want empty version 2 of the selected plan and its cancellation", got.path, got.body)
+		t.Fatalf("Dispatch received %s %s, want empty version 2 of the selected plan and its cancellation", got.issue, got.body)
 	}
 }
 
@@ -521,9 +517,9 @@ func TestRegisterPlanRelaysLastCancellationReplayAfterAnotherSelection(t *testin
 		t.Fatalf("relay the earlier exact cancellation to the saved-answer reader: HTTP %d %s", response.Code, response.Body)
 	}
 	got := requireTaskPlanWrite(t, writes)
-	if got.path != "/api/v2/issues/"+issue+"/plans/"+selected || got.ArtifactID != planDoc || got.Version != 2 ||
+	if got.issue != issue || got.ID != selected || !got.names(planDoc, 2) ||
 		got.Tasks == nil || len(got.Tasks) != 0 || !reflect.DeepEqual(got.Cancellations, cancellations) {
-		t.Fatalf("Dispatch received %s %s, want the original empty cancellation request", got.path, got.body)
+		t.Fatalf("Dispatch received %s %s, want the original empty cancellation request", got.issue, got.body)
 	}
 }
 
@@ -566,10 +562,14 @@ func TestRegisterPlanRefusesCancellationWithoutASelectedAuthoredTask(t *testing.
 }
 
 type taskPlanWireWrite struct {
-	dispatch.TaskPlanWrite
-	Actor struct{ ID string } `json:"actor"`
-	path  string
+	report.PlanSelection
+	Actor json.RawMessage `json:"actor"`
+	issue string
 	body  json.RawMessage
+}
+
+func (w taskPlanWireWrite) names(artifact string, version int) bool {
+	return w.ArtifactID != nil && *w.ArtifactID == artifact && w.Version != nil && *w.Version == version
 }
 
 func newPlanWireHarness(t *testing.T, snapshots map[string]dispatch.WorkflowSnapshot, rejectIssue string) (*harness, *statusRecorder, <-chan taskPlanWireWrite) {
@@ -615,17 +615,17 @@ func newPlanWireHarnessFailing(t *testing.T, snapshots map[string]dispatch.Workf
 		version, path, _ := strings.Cut(called, "/issues/")
 		issue, tail, _ := strings.Cut(path, "/")
 		snapshot, found := snapshots[issue]
-		id, planPath := strings.CutPrefix(tail, "plans/")
-		reads := r.Method == http.MethodGet && version == "internal" && tail == "workflow"
+		found = found && version == "internal"
+		reads := r.Method == http.MethodGet && tail == "workflow"
 		switch {
 		case found && reads && faults.take(issue):
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_ = json.NewEncoder(w).Encode(Failure{Code: "DISPATCH_UNAVAILABLE", Error: "Dispatch is unavailable"})
 		case found && reads:
 			_ = json.NewEncoder(w).Encode(snapshot)
-		case found && r.Method == http.MethodPut && version == "v2" && planPath:
+		case found && r.Method == http.MethodPut && tail == "plan":
 			var got taskPlanWireWrite
-			got.path = r.URL.Path
+			got.issue = issue
 			if err := json.NewDecoder(r.Body).Decode(&got.body); err != nil {
 				t.Errorf("read the plan relay: %v", err)
 				w.WriteHeader(http.StatusBadRequest)
@@ -646,13 +646,12 @@ func newPlanWireHarnessFailing(t *testing.T, snapshots map[string]dispatch.Workf
 				_ = json.NewEncoder(w).Encode(Failure{Code: "RUN_REPORT_CONFLICT", Error: "the run or launch is not current"})
 				return
 			}
-			if got.PlanDocument == nil {
+			if got.ArtifactID == nil || got.Version == nil {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(dispatch.WorkflowPlan{
-				ID: id, Generation: int64(got.Generation), Group: got.Group, ArtifactID: &got.ArtifactID, Version: &got.Version, Tasks: got.Tasks,
-			})
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": got.ID, "generation": got.Generation, "plan_group": got.PlanGroup,
+				"artifact_id": got.ArtifactID, "version": got.Version, "tasks": got.Tasks})
 		default:
 			t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
@@ -697,7 +696,7 @@ func requireNoTaskPlanWrite(t *testing.T, writes <-chan taskPlanWireWrite) {
 	t.Helper()
 	select {
 	case got := <-writes:
-		t.Errorf("the refused registration wrote a plan to %s", got.path)
+		t.Errorf("the refused registration wrote a plan of %s", got.issue)
 	default:
 	}
 }
