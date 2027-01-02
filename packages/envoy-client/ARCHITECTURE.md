@@ -201,6 +201,7 @@ This package has no `AGENTS.md`.
   because the second is to replace the first at the same address and an installed command has to outlive that.
 
 - Credentials: `@legion/cipher-client` exchanges a machine's identity or presents a token written by the session runtime.
+  The broker gives a token a past time only to a trade that names one, so a read command asks `GET /api/v1/whoami` for the past time of its token only where it did not trade that token itself or named one.
   In token-file mode, each HTTP request and each new NATS connection takes its own snapshot of the file; no client-side renewal runs on a live connection.
   Every Dispatch and listener HTTP attempt, including the local proxy's upstream request, disables connection reuse: Bun can replay an idempotent request after a kept connection breaks, but its one-use proof is already spent.
   Only an explicit retry in the client or proxy can send another attempt, with a fresh proof and the original idempotency key where the write has one.
@@ -219,6 +220,16 @@ This package has no `AGENTS.md`.
 It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host package.
 
 ## Invariants
+
+- The shell runner accepts one command at a time for each session.
+Each host supplies the session identity, working directory and shell environment.
+  Hosts check the sender before invoking the runner.
+  The runner checks for a managed worker, shutdown and a session change before execution.
+  The command releases its place when it exits.
+  A slow handover to the agent cannot hold the reply or block the next command.
+  If the session closed before the report was ready, the reply says that the agent did not receive the output.
+  A timeout or host shutdown stops the command's process group.
+  Stopping a model turn does not.
 
 - Every inbound envelope renders through `renderInbound`, which never throws on a frame: a throw would fail every delivery of it.
   On the native path a card writes its sender's role with that role's project, which it reads from the sender's claim: the message's own project is the one it was sent to.
