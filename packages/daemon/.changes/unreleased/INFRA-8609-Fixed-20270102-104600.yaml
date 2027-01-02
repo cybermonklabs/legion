@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    A reviewer's second review round now reads the commits of that round. Before, when a live agent
+    took another review task that names no pull request, its process kept the head, base and
+    comparison of its first round, so `legion review-read` showed the old head and the reviewer could
+    approve the old change. The daemon now starts the agent's process again for each review task, in
+    the same conversation and after the current turn ends. This also happens for a round at the same
+    head, and for reviewers with and without `acp_roles`.
+time: 2027-01-02T10:46:00Z
+custom:
+    Issue: INFRA-8609

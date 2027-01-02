@@ -3,7 +3,7 @@
 # must fail: TestThePublisherCoverageRowsNameTheStatedWriters
 --- a/packages/envoy/natslayout/reviewed/families.json
 +++ b/packages/envoy/natslayout/reviewed/families.json
-@@ -124,13 +124,7 @@
+@@ -164,13 +164,7 @@
    },
    {
      "pattern": "notifications.envoy.kept.role.>",
