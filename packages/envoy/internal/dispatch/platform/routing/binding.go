@@ -348,10 +348,7 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 	registered := facts
 	registered.Huma.RequestBody = nil
 	if facts.Reader == ReadByHuma {
-		// The chain holds the body to the policy's limit and the server's deadlines, before Huma has it.
 		registered.Huma.MaxBodyBytes = -1
-		// passedOver names the keys that the operation declares, which Huma's own refusal does not. Huma's stays
-		// behind it, so that no key passes if the two ever read the input otherwise.
 		registered.Huma.RejectUnknownQueryParameters = true
 		registered.Huma.Middlewares = append(huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
 			if err := binding.shape.passedOver(ctx, !facts.Policy.NoSession); err != nil {
@@ -482,14 +479,17 @@ type RawOrJSON[T any] struct {
 	Body               any
 }
 
-// JSONOf names the type of an answer's JSON where the output's Body is an any. An output embeds it.
+// JSONOf names the type of an answer's JSON where the output's Body does not. An output embeds it.
 type JSONOf[T any] struct{}
 
 func (JSONOf[T]) jsonType() reflect.Type { return reflect.TypeFor[T]() }
 
-// answerType is the type that output answers as JSON, or nil where it answers bytes, a stream or
+// answerType is the type that output answers as JSON, or nil where it answers only bytes or a stream, or
 // nothing.
 func answerType(output reflect.Type) (typ reflect.Type, err error) {
+	if named, ok := reflect.Zero(output).Interface().(interface{ jsonType() reflect.Type }); ok {
+		return named.jsonType(), nil
+	}
 	body, has := output.FieldByName("Body")
 	if !has || body.Type.Kind() == reflect.Func || body.Type == reflect.TypeFor[[]byte]() {
 		return nil, nil
@@ -497,11 +497,7 @@ func answerType(output reflect.Type) (typ reflect.Type, err error) {
 	if body.Type.Kind() != reflect.Interface {
 		return body.Type, nil
 	}
-	named, ok := reflect.Zero(output).Interface().(interface{ jsonType() reflect.Type })
-	if !ok {
-		return nil, fmt.Errorf("the Body of its output %s is an %s, and the output embeds no routing.JSONOf that names its JSON", output, body.Type)
-	}
-	return named.jsonType(), nil
+	return nil, fmt.Errorf("the Body of its output %s is an %s, and the output embeds no routing.JSONOf that names its JSON", output, body.Type)
 }
 
 // Stream is an answer whose body function sets its headers and status, then writes and flushes
@@ -510,8 +506,9 @@ type Stream = huma.StreamResponse
 
 // Answer is one decoded answer of an operation: its status and headers, and its output, whose
 // body is the JSON answer decoded into the output type's Body, or a raw answer's bytes; for a
-// stream, its frames. WriteRecipients is the write_recipients member that the server adds to a
-// write's answer, as its JSON, which no output type states; it is nil where the answer holds none.
+// stream, its frames. A JSONOrEvents is one of the two: its Value, or the frames. WriteRecipients is
+// the write_recipients member that the server adds to a write's answer, as its JSON, which no output
+// type states; it is nil where the answer holds none.
 type Answer[O any] struct {
 	Status          int
 	Header          http.Header
@@ -561,14 +558,19 @@ func (op Operation[I, O]) decode(status int, header http.Header, body []byte, st
 		}
 		return nil
 	}
+	media, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
+	either, both := any(output).(jsonOrEvents)
 	switch {
 	case !bodyField.IsValid(), status == http.StatusNoContent, status == http.StatusNotModified:
+	case both && media != EventStreamType:
+		if err := decodeInto(either.json()); err != nil {
+			return answer, err
+		}
 	case bodyField.Kind() == reflect.Func:
 		answer.Frames = splitFrames(body)
 	case bodyField.Type() == reflect.TypeFor[[]byte]():
 		bodyField.SetBytes(body)
 	case bodyField.Kind() == reflect.Interface:
-		media, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
 		typ, err := answerType(value.Type())
 		if err != nil {
 			return answer, err
