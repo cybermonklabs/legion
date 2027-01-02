@@ -348,6 +348,40 @@ describe("a message whose person was told of a Stop does not come back", () => {
     ])
   })
 
+  test.each([
+    ["the bridge of a pod", "took it and lost its row"],
+    ["a terminal", "wrote it as a step began"],
+  ] as const)(
+    "on %s, a Stop that takes a Retry back while Claude Code has the attempt before it says so of each",
+    async (host, harness) => {
+      const machine = await new Machine().create()
+      const process = await claudeProcess(host, machine)
+      const isBridge = host === "the bridge of a pod"
+      const reads = Promise.withResolvers<void>()
+      const [first, retry] = [personMail(), personMail({ attempt: 2, mode: "aside" })]
+      process.harness(harness)
+      machine.dispatch.stores(first)
+      process.relay(first)
+      await until("Claude Code to have the first attempt", () =>
+        isBridge ? process.link.copies() === 1 : process.holds(),
+      )
+      machine.dispatch.readsWaitFor = reads.promise
+      process.harness("has not written it")
+      machine.dispatch.stores(retry)
+      process.relay(retry, 2)
+      await until("the Retry to wait", () =>
+        isBridge ? process.link.copies() === 2 : machine.dispatch.reads.length > 0,
+      )
+      expect(await process.stop()).toEqual([])
+      reads.resolve()
+      await until("both attempts to be told of", () => process.dispatch.replies.length === 2)
+      expect(toldOf(process)).toEqual([
+        [1, CLAUDE_STOP_NOT_KNOWN],
+        [2, STOP_WITHDREW],
+      ])
+    },
+  )
+
   test("on the bridge of a pod, a Stop that takes a message back tells of that attempt, and the answer to it as a side question stays", async () => {
     const machine = await new Machine().create()
     const process = await claudeProcess("the bridge of a pod", machine)

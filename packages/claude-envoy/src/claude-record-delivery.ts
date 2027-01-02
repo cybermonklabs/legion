@@ -1026,24 +1026,23 @@ export function createClaudeRecordDelivery(
     const ends = view.completions.filter(({ identity: { person } }) => {
       return person?.id === id && !isSinceStop(person)
     })
-    const isTakenBack = (attempt: number): boolean =>
-      ends.some(({ identity, outcome }) => {
-        return identity.person?.attempt === attempt && outcome.kind === "withdrawn"
-      })
+    const hasEnded = (attempt: number): boolean =>
+      ends.some(({ identity }) => identity.person?.attempt === attempt)
     const begun = [
       ...Array.from(view.attempts.values(), ({ payload }) => payload.identity),
       ...Array.from(active, ({ identity }) => identity),
     ]
     return (
       ends.every(({ identity, outcome }) => {
-        return outcome.kind === "withdrawn" || (identity.person?.attempt ?? 0) < withdrawn
+        const isEarlier = (identity.person?.attempt ?? 0) < withdrawn
+        return outcome.kind === "withdrawn" || (isEarlier && outcome.kind !== "stop-not-known")
       }) &&
       begun.every(({ person }) => {
         return (
           person?.id !== id ||
-          person.attempt <= withdrawn ||
+          person.attempt === withdrawn ||
           isSinceStop(person) ||
-          isTakenBack(person.attempt)
+          hasEnded(person.attempt)
         )
       })
     )
