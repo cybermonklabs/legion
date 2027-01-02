@@ -235,11 +235,13 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	dismissed := 0
 	var events []model.Event
 	for _, pass := range passes {
-		changed, newlyDismissed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor, pass.plan, pass.read, credential)
+		changed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor, pass.plan, pass.read, credential)
 		if err != nil {
 			return 0, nil, time.Time{}, err
 		}
-		dismissed += newlyDismissed
+		if !pass.plan.restore {
+			dismissed += changed
+		}
 		updated += changed
 		events = append(events, announced...)
 	}

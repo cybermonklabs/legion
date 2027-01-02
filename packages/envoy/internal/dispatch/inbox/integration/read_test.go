@@ -252,7 +252,9 @@ func TestTheCountsAreTheListsCounts(t *testing.T) {
 // reader's conversations with an agent whose sessions they read and none with one of the private
 // project, and each statement asks the rule once for each agent, however many conversations the
 // reader has with it. A conversation that the reader has read stays in the Inbox and is not unread.
-// While no project is private, no statement asks it.
+// While no project is private, no statement asks it. Of the dismissals that leave answers out, a
+// statement asks it once for each agent that wrote one, and then of each dismissal until one answer may
+// be read, however many there are.
 func TestReadAsksOfAnAgentOnce(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -282,6 +284,21 @@ func TestReadAsksOfAnAgentOnce(t *testing.T) {
 		)
 		insert into user_agent_reply_read (login, session_id, reply_id) select $2, substr(target, 9), id from replied`,
 		map[string]string{"kind": "user", "id": alice}, alice)
+	var dismissed string
+	if err := s.db.Pool.QueryRow(t.Context(), `insert into messages (target, author, body) values ('session:core', $1::jsonb, 'Which port is it?') returning id::text`,
+		map[string]string{"kind": "user", "id": alice}).Scan(&dismissed); err != nil {
+		t.Fatal(err)
+	}
+	dismissedBeside := func(writer string, answers int) {
+		t.Helper()
+		body := fmt.Sprintf("Port %d.", answers)
+		exec(t, s.db, `insert into comments (direct_session_id, reply_to, answers, author, body)
+			select 'core', $1::uuid, $1::uuid, jsonb_build_object('kind', 'session', 'id', $2::text), $3 from generate_series(1, $4)`, dismissed, writer, body, answers)
+		exec(t, s.db, `insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at, uncovered)
+			select $1, $2::uuid, now(), array_agg(id) from comments where reply_to = $2::uuid and author->>'id' = $3 and body = $4
+			on conflict (comment_id, login) do update set uncovered = excluded.uncovered`, alice, dismissed, writer, body)
+	}
+	dismissedBeside("secret-1", 1)
 	sessions := map[string]string{}
 	rows, err := s.db.Pool.Query(t.Context(), `select id::text, substr(target, 9) from messages where in_reply_to is null and target like 'session:%'`)
 	if err != nil {
@@ -312,10 +329,10 @@ func TestReadAsksOfAnAgentOnce(t *testing.T) {
 		return times
 	}
 	for _, private := range []bool{false, true} {
-		conversations, times := seen+2*each, 0.0
+		ofCore, conversations, times := seen+1, seen+1+2*each, 0.0
 		if private {
 			exec(t, s.db, `update projects set visibility = 'private', owner = $1 where key = 'SECRET'`, bob)
-			conversations, times = seen, agents
+			ofCore, conversations, times = seen, seen, agents+1
 		}
 		for _, state := range []string{inbox.StateInbox, inbox.StateUnread} {
 			for _, countsOnly := range []bool{false, true} {
@@ -331,7 +348,7 @@ func TestReadAsksOfAnAgentOnce(t *testing.T) {
 				for _, row := range page.Agents {
 					listed[sessions[row.RootID]]++
 				}
-				wanted, hidden := seen, conversations-seen
+				wanted, hidden := ofCore, conversations-ofCore
 				if state == inbox.StateInbox {
 					wanted++
 					if !private {
@@ -356,6 +373,17 @@ func TestReadAsksOfAnAgentOnce(t *testing.T) {
 					t.Errorf("SECRET private %t, state %s, counts only %t: no statement reads the conversations", private, state, countsOnly)
 				}
 			}
+		}
+	}
+
+	viewer, err := access.Resolve(t.Context(), s.db.Pool, modeltest.BrowserActor(alice))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, answers := range []int{1, 6} {
+		dismissedBeside("s1", answers)
+		if got := asked(`select comment_id from `+inboxsql.AgentDismissals("$2")+` d`, []any{alice, access.VisibilityArgument(viewer)}); got != 2 {
+			t.Errorf("of a dismissal that leaves out %d answers of one agent, the rule is asked %v times, want once for that agent and once for the first answer", answers, got)
 		}
 	}
 }
@@ -490,21 +518,23 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 		t.Errorf("%d first posts are read by a reader who does not read an answer, want the two that core wrote to secret", beganAlone)
 	}
 
-	for _, writer := range []string{"core", "core-2", "secret", "both", "unknown"} {
-		exec(t, s.db, `insert into comments (direct_session_id, reply_to, answers, author, body)
-			select direct_session_id, id, id, jsonb_build_object('kind', 'session', 'id', $2::text), 'Ask ' || $2 from comments where id = any($1::uuid[])`,
-			slices.Collect(maps.Keys(names)), writer)
+	writers := []string{"core", "core-2", "secret", "both", "unknown"}
+	exec(t, s.db, `insert into comments (direct_session_id, reply_to, answers, author, body)
+		select root.direct_session_id, root.id, root.id, jsonb_build_object('kind', 'session', 'id', writer), 'Ask ' || writer
+		from comments root cross join unnest($2::text[]) writer where root.id = any($1::uuid[])`, slices.Collect(maps.Keys(names)), writers)
+	for _, listed := range [][]string{{"core"}, {"core-2"}, {"secret"}, {"both"}, {"unknown"}, {"unknown", "secret"}, {"secret", "core-2"}, writers} {
 		exec(t, s.db, `insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at, uncovered)
-			select $1, reply_to, now(), array[id] from comments where reply_to = any($2::uuid[]) and body = 'Ask ' || $3
-			on conflict (comment_id, login) do update set uncovered = excluded.uncovered`, alice, slices.Collect(maps.Keys(names)), writer)
+			select $1, reply_to, now(), array_agg(id) from comments
+			where reply_to = any($2::uuid[]) and body = any(array(select 'Ask ' || writer from unnest($3::text[]) writer)) group by reply_to
+			on conflict (comment_id, login) do update set uncovered = excluded.uncovered`, alice, slices.Collect(maps.Keys(names)), listed)
 		for reader, viewer := range viewers {
 			ended := seenOf(inboxsql.MyAgentInboxRoots("$4")+` select root_id from roots`, viewer)
 			readable := seenOf(inboxsql.MyAgentMarks+`
 				roots as (select comment_id as root_id, uncovered from user_agent_comment_thread_dismissed where login = $1 and $3::text is null)
-				select r.root_id from roots r join comments root on root.id = r.root_id join comments answer on answer.id = any(r.uncovered)
+				select distinct r.root_id from roots r join comments root on root.id = r.root_id join comments answer on answer.id = any(r.uncovered)
 				where `+inboxsql.ReplyRead("answer", "root.direct_session_id", "$4"), viewer)
 			if !slices.Equal(ended, readable) {
-				t.Errorf("for %s the dismissals of %q have ended beside an answer of %s, want those of %q, where they may read it", reader, named(ended), writer, named(readable))
+				t.Errorf("for %s the dismissals of %q have ended beside answers of %s, want those of %q, where they may read one", reader, named(ended), listed, named(readable))
 			}
 		}
 	}

@@ -316,17 +316,17 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		select coalesce((select a.type from ` + askTypes + ` a where u.kind = 'ask' and a.id = u.thread_id), 'thread') as type
 		` + bindFragment(inboxsql.MyRepliesUnread, login, `''`, `null`) + `
 		  and ` + inboxsql.ThreadVisible("u.project_key", viewer) + `
-	),
-	` + inboxsql.SeenConversations(bindFragment(inboxsql.MyAgentInboxRoots(viewer), login, rawID(), `null`), viewer) + `,
+	),` + bindFragment(inboxsql.MyAgentDismissedRootSet(viewer), login) + `,
+	` + inboxsql.SeenConversations(bindFragment(inboxsql.MyAgentMarks+inboxsql.MyAgentInboxRootSet, login, rawID(), `null`), viewer) + `,
 	unread_agents as materialized (
-		` + bindFragment(inboxsql.MyAgentUnreadRoots(viewer), login, rawID(), `null`) + `
+		` + bindFragment(inboxsql.MyAgentMarks+inboxsql.MyAgentUnreadRootSet(viewer), login, rawID(), `null`) + `
 		select r.root_id from roots r where ` + inboxsql.ConversationSeen("r.root_id", viewer) + `
 	)`
 		if !st.counting {
 			threadRows := inboxsql.MyRepliesInbox
-			agentRoots := inboxsql.MyAgentInboxRoots(viewer)
+			agentRoots := inboxsql.MyAgentInboxRootSet
 			if sh.unread {
-				threadRows, agentRoots = inboxsql.MyRepliesUnread, inboxsql.MyAgentUnreadRoots(viewer)
+				threadRows, agentRoots = inboxsql.MyRepliesUnread, inboxsql.MyAgentUnreadRootSet(viewer)
 			}
 			if sh.checkIns {
 				ctes += `,
@@ -355,7 +355,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 			if !sh.narrowed && !sh.checkIns {
 				ctes += `,
 	agent_rows as materialized (
-		` + bindFragment(agentRoots+inboxsql.MyAgentRowsSelect(viewer), login, rawID(), `null`) + `
+		` + bindFragment(inboxsql.MyAgentMarks+agentRoots+inboxsql.MyAgentRowsSelect(viewer), login, rawID(), `null`) + `
 		where ` + inboxsql.ConversationSeen("r.root_id", viewer) + `
 	),
 	agent_entries as (

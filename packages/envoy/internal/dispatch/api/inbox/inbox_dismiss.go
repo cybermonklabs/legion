@@ -240,7 +240,7 @@ func (s *Server) dismissInboxThreads(
 			return 0, nil, time.Time{}, err
 		}
 	}
-	changed, dismissed, events, err := s.dismissInboxThreadsIn(ctx, tx, actor, plan, read, scope.credential)
+	changed, events, err := s.dismissInboxThreadsIn(ctx, tx, actor, plan, read, scope.credential)
 	if err != nil {
 		return 0, nil, time.Time{}, err
 	}
@@ -248,32 +248,33 @@ func (s *Server) dismissInboxThreads(
 	if err != nil {
 		return 0, nil, time.Time{}, err
 	}
+	dismissed := changed
+	if plan.restore {
+		dismissed = 0
+	}
 	accesslog.NoteInboxDismissed(ctx, dismissed)
 	return answered, appended, committed, nil
 }
 
 func (s *Server) dismissInboxThreadsIn(
 	ctx context.Context, tx pgx.Tx, actor model.Actor, plan inboxDismissPlan, read inboxReadThreads, credential []byte,
-) (int, int, []model.Event, error) {
+) (int, []model.Event, error) {
 	login := model.CanonicalLogin(actor.ID)
 	if !plan.restore && len(read.agentRoots) > 0 {
 		if err := checkInboxDismissAgentRoots(ctx, tx, actor, &read, credential); err != nil {
-			return 0, 0, nil, err
+			return 0, nil, err
 		}
 	}
 
 	events := []model.Event{}
-	changed, dismissed := 0, 0
+	changed := 0
 	if len(read.threads) > 0 {
 		moved, err := writeInboxThreadMarks(
 			ctx, tx, login, read, plan.markThreads, plan.writeMark(), plan.seenReplies(read)...)
 		if err != nil {
-			return 0, 0, nil, fmt.Errorf("dismiss the inbox's threads: %w", err)
+			return 0, nil, fmt.Errorf("dismiss the inbox's threads: %w", err)
 		}
 		changed += moved.marked
-		if !plan.restore {
-			dismissed += moved.marked
-		}
 		for _, project := range moved.keys {
 			events = append(events, model.UserThreadStateUpdated.New(
 				model.Event{ProjectKey: &project}, actor, model.UserThreadStateEventPayload{Login: login},
@@ -283,17 +284,14 @@ func (s *Server) dismissInboxThreadsIn(
 	if len(read.agentRoots) > 0 {
 		sessions, roots, err := s.dismissInboxAgentThreads(ctx, tx, login, plan, read)
 		if err != nil {
-			return 0, 0, nil, err
+			return 0, nil, err
 		}
 		changed += roots
-		if !plan.restore {
-			dismissed += roots
-		}
 		for _, session := range sessions {
 			events = append(events, userAgentStateEvent(actor, session))
 		}
 	}
-	return changed, dismissed, events, nil
+	return changed, events, nil
 }
 
 func readInboxDismissThreads(
