@@ -8,6 +8,7 @@ import type {
   IssueDetails,
   RequirementCoverage,
 } from "../../api/types";
+import { issueStatuses } from "../../lib/issue-status";
 import {
   blockNodeId,
   checkStanding,
@@ -16,7 +17,6 @@ import {
   stateAtCommit,
   statementState,
 } from "../issue-page/statement-rules";
-import { issueStatuses } from "../project/board-model";
 import { readersTurn } from "./useWaitingItems";
 
 export interface Tile<Entry> {
