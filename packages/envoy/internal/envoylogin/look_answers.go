@@ -174,7 +174,7 @@ func brokerTrade(public, inner, file string) func(context.Context) (signIn, erro
 			return signIn{}, err
 		}
 		client, err := cipherclient.New(cipherclient.Config{
-			BrokerURL: cipheraddr.New(public), Key: key, Subject: cipherclient.NewProjectedToken(file), Session: lookSession,
+			BrokerURL: cipheraddr.New(inner), Key: key, Subject: cipherclient.NewProjectedToken(file), Session: lookSession,
 			Paths: []string{string(sessionpath.Legacy), string(sessionpath.Native)}, HTTP: &http.Client{Transport: innerAddress{address}},
 		})
 		if err != nil {
