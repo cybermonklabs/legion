@@ -19,17 +19,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestATesterFailureReturnsOnlyTheNamedInputAtItsBoundCommitAgainstScratchDispatch runs one joined
-// tester story per named input: the daemon launches the tester on its pull request, the pull moves
-// on, and the report that names the launch commit and one input returns only that input.
-func TestATesterFailureReturnsOnlyTheNamedInputAtItsBoundCommitAgainstScratchDispatch(t *testing.T) {
+// TestATesterFailureNamingInputAReturnsOnlyItAtItsBoundCommitAgainstScratchDispatch runs the joined
+// tester story that names the first input: the daemon launches the tester on its pull request, the
+// pull moves on, and the report that names the launch commit and input a returns only that input.
+func TestATesterFailureNamingInputAReturnsOnlyItAtItsBoundCommitAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
-	for _, named := range []string{"a", "b"} {
-		t.Run("names_"+named, func(t *testing.T) {
-			t.Parallel()
-			testerNamesOneInput(t, named)
-		})
-	}
+	testerNamesOneInput(t, "a")
+}
+
+// TestATesterFailureNamingInputBReturnsOnlyItAtItsBoundCommitAgainstScratchDispatch runs the same
+// story from the same evidence and input order, but the report names input b, so only b returns.
+func TestATesterFailureNamingInputBReturnsOnlyItAtItsBoundCommitAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	testerNamesOneInput(t, "b")
 }
 
 func testerNamesOneInput(t *testing.T, named string) {
