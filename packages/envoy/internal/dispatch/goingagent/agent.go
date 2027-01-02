@@ -33,7 +33,7 @@ const (
 	endTime     = 10 * time.Second
 	retryPause  = 500 * time.Millisecond
 	tries       = 3
-	stuckGrace  = 10 * time.Second
+	stuckGrace  = endTime + time.Second
 	stuckLimit  = 3
 	claimMemory = 70
 
