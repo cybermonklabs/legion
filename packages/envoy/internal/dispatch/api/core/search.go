@@ -517,6 +517,7 @@ type searchStatements struct {
 	bm25CountUntil        string
 	bm25CountSeveralUntil string
 	bound                 *searchMeaningForms
+	boundMessagesApart    *searchMeaningForms
 	exactNumber           *searchStatements
 }
 
@@ -657,8 +658,9 @@ func (pair *searchStatements) buildPages(k SearchKinds, exclude string, missing 
 		return searchBM25MeaningPage(form.projects, form.window, k, meaningKinds, exclude, p, missing)
 	}
 	writeSearchMeaningForms(&pair.searchMeaningForms, k, page)
-	pair.bound = &searchMeaningForms{}
-	writeSearchMeaningBoundForms(pair.bound, k, missing, page)
+	pair.bound, pair.boundMessagesApart = &searchMeaningForms{}, &searchMeaningForms{}
+	writeSearchMeaningBoundForms(pair.bound, k, missing, page, false)
+	writeSearchMeaningBoundForms(pair.boundMessagesApart, k, missing, page, true)
 }
 
 func (form searchMeaningForm) opening() (seen int, p searchBM25Params, opener string) {
@@ -677,12 +679,19 @@ func writeSearchMeaningForms(texts *searchMeaningForms, k SearchKinds, page sear
 	}
 }
 
-func writeSearchMeaningBoundForms(texts *searchMeaningForms, k SearchKinds, missing store.SearchIndexSet, page searchMeaningPage) {
+func writeSearchMeaningBoundForms(texts *searchMeaningForms, k SearchKinds, missing store.SearchIndexSet, page searchMeaningPage, messagesApart bool) {
+	arms := slices.Clone(meaningVectorArmKinds)
+	if messagesApart {
+		arms[slices.Index(arms, meaningVectorMessageArm)] = nil
+	}
 	for _, form := range texts.forms() {
-		_, p, opener := form.opening()
+		seen, p, opener := form.opening()
 		p = p.withVectors(missing)
 		vectors := meaningVectorParams{first: p.vectors}
-		bound := opener + meaningArmsBoundSQL(vectors, vectors.next(), meaningVectorArmKinds)
+		bound := opener + meaningArmsBoundSQL(vectors, vectors.next(), arms)
+		if messagesApart && meaningVectorMessageArm.rankedIn(k) {
+			bound += searchMeaningMessageArm(form.scope, form.window, seen)
+		}
 		body := page(form, k, p)
 		*form.text = bound + body
 		if unread := searchParamsUnread(*form.text, vectors.next()+len(meaningVectorArmKinds)); len(unread) > 0 {
@@ -1693,7 +1702,7 @@ func answersByKeywords(ctx context.Context, err error) bool {
 }
 
 func (s *Server) runMeaningSearchWithFallback(ctx context.Context, parameters SearchParameters, embedding *queryEmbedding) (displaymodel.SearchResponse, error) {
-	if _, atCut := asof.CutFrom(ctx); !atCut && s.Deps.SearchHedgeAfter > 0 && !parameters.VectorArms {
+	if _, atCut := asof.CutFrom(ctx); !atCut && s.Deps.SearchHedgeAfter > 0 && parameters.VectorArms == MeaningVectorArmsOff {
 		return s.runHedgedMeaningSearch(ctx, parameters, embedding)
 	}
 	started := time.Now()
@@ -1933,7 +1942,10 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	deadline := boundClock.Now().Add(bound)
 	fills := searchReads{pool: s.Deps.Store.Pool, deadline: deadline, clock: boundClock}.within(fillRecordReadBound)
 	fill := s.meaningVectorArmsFill(ctx, fills, parameters.VectorArms)
-	queueArms := meaningQueueArms(parameters, fill != fillNotDone)
+	var queueArms []*meaningVectorArmKind
+	if fill != fillNotDone {
+		queueArms = meaningQueueArms(parameters, s.meaningVectorArms(parameters.VectorArms))
+	}
 	var marks []context.Context
 	if len(queueArms) > 0 {
 		marks = s.meaningHelperMarks(ctx, parameters)
@@ -1971,6 +1983,9 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		statements := &set.searchMeaningForms
 		if len(queueArms) > 0 {
 			statements = set.bound
+			if s.meaningVectorArms(parameters.VectorArms) == MeaningVectorArmsOn {
+				statements = set.boundMessagesApart
+			}
 			queue = s.newMeaningQueue(parameters, queueArms, meaningVectorReadProjects(parameters), deadline, identity, nil)
 		}
 		several := parameters.projectScope() == searchSeveralProjects

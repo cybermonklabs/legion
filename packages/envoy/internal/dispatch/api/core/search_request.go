@@ -25,23 +25,23 @@ import (
 )
 
 type SearchParameters struct {
-	Text           string      `json:"-" dispatch:"private"`
-	Project        string      `json:"-" dispatch:"private"`
-	Projects       []string    `json:"-" dispatch:"private"`
-	NumberProject  string      `json:"-" dispatch:"private"`
-	Status         string      `json:"-" dispatch:"private"`
-	Author         string      `json:"-" dispatch:"private"`
-	Since          *time.Time  `json:"-" dispatch:"private"`
-	Until          *time.Time  `json:"-" dispatch:"private"`
-	Kinds          SearchKinds `json:"-" dispatch:"private"`
-	KindsNamed     bool        `json:"-" dispatch:"private"`
-	Limit          int         `json:"-" dispatch:"private"`
-	Offset         int         `json:"-" dispatch:"private"`
-	KeywordsOnly   bool        `json:"-" dispatch:"private"`
-	WaitForMeaning bool        `json:"-" dispatch:"private"`
-	Trees          bool        `json:"-" dispatch:"private"`
-	VectorArms     bool        `json:"-" dispatch:"private"`
-	Display        bool        `json:"-" dispatch:"private"`
+	Text           string            `json:"-" dispatch:"private"`
+	Project        string            `json:"-" dispatch:"private"`
+	Projects       []string          `json:"-" dispatch:"private"`
+	NumberProject  string            `json:"-" dispatch:"private"`
+	Status         string            `json:"-" dispatch:"private"`
+	Author         string            `json:"-" dispatch:"private"`
+	Since          *time.Time        `json:"-" dispatch:"private"`
+	Until          *time.Time        `json:"-" dispatch:"private"`
+	Kinds          SearchKinds       `json:"-" dispatch:"private"`
+	KindsNamed     bool              `json:"-" dispatch:"private"`
+	Limit          int               `json:"-" dispatch:"private"`
+	Offset         int               `json:"-" dispatch:"private"`
+	KeywordsOnly   bool              `json:"-" dispatch:"private"`
+	WaitForMeaning bool              `json:"-" dispatch:"private"`
+	Trees          bool              `json:"-" dispatch:"private"`
+	VectorArms     MeaningVectorArms `json:"-" dispatch:"private"`
+	Display        bool              `json:"-" dispatch:"private"`
 	ownKeys        []string
 	stopWordsOnly  bool
 	Reading        *searchReading      `json:"-" dispatch:"private"`

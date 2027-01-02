@@ -299,7 +299,9 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SessionMoveConsumers = boot.SessionMoveConsumers
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
-	built.MeaningVectorArms = boot.MeaningVectorArms
+	if boot.MeaningVectorArms {
+		built.MeaningVectorArms = core.MeaningVectorArmsOn
+	}
 	built.MeaningSlots = boot.MeaningSlots
 	built.IssueStreamBound = boot.IssueStreamBound
 	built.SearchAddedIssues = boot.SearchAddedIssues
