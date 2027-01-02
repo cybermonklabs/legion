@@ -17,6 +17,7 @@ import (
 type API interface {
 	hookAPI
 	Codec() doctext.Codec
+	Texts() *doctext.Texts
 	SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (Stored, error)
 	ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (Stored, error)
 	IndexDocumentReferences(ctx context.Context, artifactID string, version int, markdown string) (model.ReferenceChanges, graphstore.Uncaused, error)
