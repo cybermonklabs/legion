@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { artifactListAnswer } from "../../test/artifact-list";
 import { textReadOf } from "../../test/document-reads";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
@@ -68,6 +69,7 @@ const listed = (id: string, slug: string, name: string, kind: "doc" | "file") =>
   slug,
   name,
   kind,
+  issue_key: "DSP-42",
   versions: [{ number: 1 }],
 });
 
@@ -130,38 +132,18 @@ function dispatch(
       case "GET /api/v1/issues/DSP-42/comments":
       case "GET /api/v1/issues/DSP-42/asks":
         return json([]);
-      case "GET /api/v1/issues/DSP-42/artifacts":
-        return json([
+      case "GET /api/v2/issues/DSP-42/artifacts":
+      case "GET /api/v2/projects/CORE/artifacts":
+        return artifactListAnswer(target, [
           listed("doc-spec", "spec", "spec.md", "doc"),
           listed("doc-plan", "plan-md", "plan.md", "doc"),
           listed("file-verification", "verification-md", "verification.md", "file"),
+          {
+            ...listed("doc-guide", "guide-md", "guide.md", "doc"),
+            issue_key: null,
+            project: "CORE",
+          },
         ]);
-      case "GET /api/v2/projects/CORE/artifacts":
-        return json({
-          items: [
-            {
-              id: "doc-guide",
-              slug: "guide-md",
-              name: "guide.md",
-              kind: "doc",
-              issue_key: null,
-              project: "CORE",
-              session_id: null,
-              ref_key: "CORE/guide-md",
-              primary: false,
-              created_by: { kind: "user", id: "alice" },
-              created_at: "2026-09-27T00:00:00Z",
-              latest_version: 1,
-              latest_version_at: "2026-09-27T00:00:00Z",
-              latest_version_size: 8,
-              version_count: 1,
-              unsettled: null,
-            },
-          ],
-          limit: 200,
-          offset: 0,
-          total: 1,
-        });
       case "POST /api/v2/markdown-round-trips": {
         const { file, markdown } = JSON.parse(String(init.body)) as {
           file?: string;
@@ -255,7 +237,7 @@ const WRITES: ContentWrite[] = [
     command: "artifact --force over an issue's document",
     tool: "dispatch_artifact",
     args: { issue: "DSP-42", name: "plan.md", content: "# Plan\n", force: true },
-    before: ["POST /api/v2/markdown-round-trips", "GET /api/v1/issues/DSP-42/artifacts"],
+    before: ["POST /api/v2/markdown-round-trips", "GET /api/v2/issues/DSP-42/artifacts"],
     read: "GET /api/v2/artifacts/doc-plan",
     write: "POST /api/v2/issues/DSP-42/artifacts",
   },
@@ -311,7 +293,7 @@ describe("a command that writes a document's content names the count of deletes 
 
     expect(sent.map((one) => one.request)).toEqual([
       "POST /api/v2/markdown-round-trips",
-      "GET /api/v1/issues/DSP-42/artifacts",
+      "GET /api/v2/issues/DSP-42/artifacts",
       "GET /api/v2/artifacts/doc-plan",
       "POST /api/v2/issues/DSP-42/artifacts",
     ]);
@@ -333,7 +315,7 @@ describe("a command that writes a document's content names the count of deletes 
 
     expect(sent.map((one) => one.request)).toEqual([
       "POST /api/v2/markdown-round-trips",
-      "GET /api/v1/issues/DSP-42/artifacts",
+      "GET /api/v2/issues/DSP-42/artifacts",
       "POST /api/v2/issues/DSP-42/artifacts",
     ]);
     expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
@@ -350,7 +332,7 @@ describe("a command that writes a document's content names the count of deletes 
 
     expect(sent.map((one) => one.request)).toEqual([
       "POST /api/v2/markdown-round-trips",
-      "GET /api/v1/issues/DSP-42/artifacts",
+      "GET /api/v2/issues/DSP-42/artifacts",
       "POST /api/v2/issues/DSP-42/artifacts",
     ]);
     expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
@@ -440,7 +422,7 @@ describe("a command that writes a document's content names the count of deletes 
 
     expect(sent.map((one) => one.request)).toEqual([
       "POST /api/v2/markdown-round-trips",
-      "GET /api/v1/issues/DSP-42/artifacts",
+      "GET /api/v2/issues/DSP-42/artifacts",
       "POST /api/v2/issues/DSP-42/artifacts",
     ]);
     expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");

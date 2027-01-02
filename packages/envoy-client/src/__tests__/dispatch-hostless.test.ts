@@ -7,6 +7,7 @@ import {
 } from "@legion/cipher-client/test/device-logins";
 import { TEXT_REFUSAL_HEADER } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { artifactListAnswer, artifactRow } from "../../test/artifact-list";
 import { withoutVersions } from "../../test/issue-answers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { leastAnswerFor, routeAnswer } from "../../test/route-answers";
@@ -79,11 +80,21 @@ const SPEC = documentOf("doc-spec", "spec.md", "spec-md");
 const NOTES = documentOf("doc-notes", "notes.md", "notes-md");
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+const SHOT = {
+  id: "pic-1",
+  issue_key: null,
+  project: "",
+  session_id: "ses-pic",
+  slug: "shot-png",
+  name: "shot.png",
+  kind: "image",
+  versions: [{ number: 1, mime: "image/png", size: PNG.length }],
+};
 const PICTURED = "11111111-1111-4111-8111-111111111111";
 
 const UPLOAD = "POST /api/v2/issues/{key}/artifacts";
 
-const ANSWERS: Readonly<Record<string, (body: string) => Response>> = {
+const ANSWERS: Readonly<Record<string, (body: string, url: URL) => Response>> = {
   "GET /api/v1/whoami": () => Response.json(WHOAMI_NO_CUT),
   "GET /api/v2/issues/DSP-1": () =>
     Response.json(
@@ -100,7 +111,7 @@ const ANSWERS: Readonly<Record<string, (body: string) => Response>> = {
         })),
       })
     ),
-  "GET /api/v1/issues/DSP-1/artifacts": () => Response.json([SPEC, NOTES]),
+  "GET /api/v2/issues/DSP-1/artifacts": (_body, url) => artifactListAnswer(url, [SPEC, NOTES]),
   "POST /api/v2/markdown-round-trips": (body) =>
     Response.json({ markdown: stringMember(body, "markdown") }),
   "POST /api/v2/issues/DSP-1/artifacts": (body) => {
@@ -128,17 +139,9 @@ const ANSWERS: Readonly<Record<string, (body: string) => Response>> = {
       },
       replies: [],
     }),
-  "GET /api/v1/agents/ses-pic/artifacts/shot-png": () =>
-    Response.json({
-      id: "pic-1",
-      issue_key: null,
-      project: "",
-      session_id: "ses-pic",
-      slug: "shot-png",
-      name: "shot.png",
-      kind: "image",
-      versions: [{ number: 1, mime: "image/png", size: PNG.length }],
-    }),
+  "GET /api/v2/agents/ses-pic/artifacts": (_body, url) => artifactListAnswer(url, [SHOT]),
+  "GET /api/v2/artifacts/pic-1": () =>
+    Response.json({ ...artifactRow(SHOT), selected_version: SHOT.versions[0] }),
   "GET /api/v2/artifacts/pic-1/versions/1": () =>
     new Response(PNG, { headers: { "Content-Type": "image/png" } }),
 };
@@ -150,7 +153,7 @@ interface Sent {
   readonly body: string;
 }
 
-function stubDispatch(answers: Readonly<Record<string, (body: string) => Response>>): {
+function stubDispatch(answers: Readonly<Record<string, (body: string, url: URL) => Response>>): {
   readonly url: string;
   readonly sent: Sent[];
 } {
@@ -159,7 +162,8 @@ function stubDispatch(answers: Readonly<Record<string, (body: string) => Respons
     port: 0,
     hostname: "127.0.0.1",
     fetch: keyedLayer(async (request: Request) => {
-      const { pathname } = new URL(request.url);
+      const url = new URL(request.url);
+      const { pathname } = url;
       const body = await request.text();
       sent.push({
         method: request.method,
@@ -169,7 +173,7 @@ function stubDispatch(answers: Readonly<Record<string, (body: string) => Respons
       });
       const route = `${request.method} ${pathname}`;
       const answer = answers[route] ?? ANSWERS[route];
-      if (answer !== undefined) return answer(body);
+      if (answer !== undefined) return answer(body, url);
       const least = leastAnswerFor(request.method, pathname);
       if (least === undefined) {
         return Response.json(
@@ -197,7 +201,7 @@ interface Ran {
 async function run(
   argv: readonly string[],
   extra: Readonly<Record<string, string | undefined>> = {},
-  answers: Readonly<Record<string, (body: string) => Response>> = {}
+  answers: Readonly<Record<string, (body: string, url: URL) => Response>> = {}
 ): Promise<Ran> {
   forgetBrokerClients();
   resetAdviceMemory();
@@ -325,7 +329,7 @@ describe("with no host, on a device sign-in", () => {
     expect(hostless.stdout).toContain("- issue DSP-1 already holds notes.md ");
     expect(hostless.stdout).toBe(hosted.stdout);
     expect(hostless.sent.map(({ method, path }) => `${method} ${path}`)).toContain(
-      "GET /api/v1/issues/DSP-1/artifacts"
+      "GET /api/v2/issues/DSP-1/artifacts"
     );
     expect(hostless.sent.filter(({ method }) => method === "POST").map(({ path }) => path)).toEqual(
       ["/api/v2/markdown-round-trips"]
