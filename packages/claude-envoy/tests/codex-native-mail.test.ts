@@ -168,6 +168,7 @@ test("messages that another session handled show once each after a restart", asy
   await run.kill()
 
   await run.start(journal)
+  await run.native.call("listStored", THREAD)
   journal.append(turnStarted)
   const texts: string[] = []
   const shown = (name: string): number => texts.join("\n").split(wordsOf(name)).length - 1

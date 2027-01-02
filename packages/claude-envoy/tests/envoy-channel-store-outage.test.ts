@@ -163,7 +163,9 @@ async function inSessionOfRefusingStore(
       () => (Date.now() - startedAt) % HEARTBEAT_MS === HEARTBEAT_MS / 2,
     )
   const pathOf = (sessionId: string): StandInLibrary | undefined =>
-    envoy.libraries.findLast((library) => library.options.session === sessionId && !library.isClosed)
+    envoy.libraries.findLast(
+      (library) => library.options.session === sessionId && !library.isClosed,
+    )
   const hasPath = (sessionId: string): boolean => pathOf(sessionId) !== undefined
   const openPathOf = (sessionId: string, each = pass): Promise<void> =>
     turnsUntil(`the path of ${sessionId}`, () => hasPath(sessionId), {
@@ -229,6 +231,31 @@ test("a save that the store of a left session still refuses is no outage of the 
       expect(left.refusals).toBeGreaterThan(refusedBefore)
       expect(word()).toBeUndefined()
       expect(told("unavailable")).toEqual([])
+    },
+  )
+}, 30_000)
+
+test("a session whose store refuses its saves while a message waits is told so once, and told when the store answers again", async () => {
+  useRowGuard(30_000)
+  await inSessionOfRefusingStore(
+    { nextAnswers: true },
+    async ({ next, goTo, openPathOf, messageWaits, told, passes, until }) => {
+      await goTo(NEXT)
+      await openPathOf(NEXT)
+      next.answers = false
+      const word = await messageWaits(NEXT)
+      await until("a refused save", () => next.refusals > 0)
+      expect(told("unavailable")).toEqual([])
+      await passes(62)
+      expect(told("unavailable")).toHaveLength(1)
+      expect(told("unavailable")[0]).toContain(`the store of ${NEXT} is full`)
+      expect(word()).toBeUndefined()
+
+      next.answers = true
+      await until("the store's answers told", () => told("restored").length > 0)
+      await passes(62)
+      expect(told("restored")).toHaveLength(1)
+      expect(told("unavailable")).toHaveLength(1)
     },
   )
 }, 30_000)

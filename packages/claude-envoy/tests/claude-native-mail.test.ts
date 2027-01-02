@@ -445,12 +445,10 @@ test.each(
     if (when === "in an idle session") await process.endTurn()
     process.harness("answers its write late")
     let isAnswered = false
-    const first = run.envoy.library
-      .give("m-1", raw)
-      .then((word) => {
-        isAnswered = true
-        return word
-      })
+    const first = run.envoy.library.give("m-1", raw).then((word) => {
+      isAnswered = true
+      return word
+    })
     await until("Claude Code to get it", process.holds)
     process.harness("writes its row")
     const later = run.envoy.library.give("m-2", agentMail("card-later"))
@@ -580,7 +578,7 @@ test("a person's message that a Stop ended before its line came does not come ba
 test("a command that Claude Code did not answer in time runs once, and its person hears that the outcome is not known", async () => {
   const machine = await new Machine().create()
   const run = await startNative({
-      machine,
+    machine,
     command: () => Promise.reject(new ModRequestLateError("the mod did not answer in time")),
   })
   const raw = personMail({ body: "/cost" })
@@ -1381,6 +1379,7 @@ test("a saved card that another session handled shows after a restart, once, and
   const { envoy } = await startNative({ machine })
   envoy.library.listStored()
   expect(await envoy.library.give("quiet-4", agentMail("quiet-4"))).toMatch(/^handled/)
+  await until("the saved card's record", async () => (await machine.completions()).length > 0)
   expect(await machine.completions()).toHaveLength(1)
   expect(await machine.owed()).toEqual([])
   const texts = await machine.texts()
@@ -1634,9 +1633,7 @@ test("a message that waits is not named by a Stop once its Retry was answered, a
   machine.dispatch.stores(retry)
   void envoy.library.give("m-2", retry)
   const told = () =>
-    process.dispatch.replies.flatMap((reply) =>
-      reply.path.includes(MESSAGE) ? [reply.body] : [],
-    )
+    process.dispatch.replies.flatMap((reply) => (reply.path.includes(MESSAGE) ? [reply.body] : []))
   await until("the answer to the Retry", () => told().length === 1)
   expect(await process.stop()).toEqual([])
   await until("the person to be told of the first attempt", () => told().length === 2)

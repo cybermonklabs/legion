@@ -115,6 +115,9 @@ const calls = {
   },
   give: (session: string, id: string, raw: string, item?: GivenItem): Promise<HostWord> =>
     libraryOf(session).give(id, raw, item),
+  async listStored(session: string): Promise<void> {
+    libraryOf(session).listStored()
+  },
   wholeList: async (session: string) => await libraryOf(session).options.host.wholeList(),
   async tell(session: string, notice: MailNotice): Promise<void> {
     libraryOf(session).options.host.tellSession(notice)
