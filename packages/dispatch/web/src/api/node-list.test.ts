@@ -111,22 +111,6 @@ const cited: readonly (readonly [string, Partial<ListedNode>, object])[] = [
   ],
 ];
 
-test.each([
-  ["dispatch://CORE-1/artifact/old-plan", "issue", "artifact"],
-  [SPEC, "issue", "artifact"],
-  ["dispatch://CORE-1", "issue", "issue"],
-  [`${SPEC}#b-store`, "ask", "ask"],
-  ["dispatch://CORE-1/comment/c-1", "comment", "comment"],
-])("%s, answered by a node of the kind %s, is a target of the kind %s", (ref, kind, named) => {
-  const node = listedNode({ address: "dispatch://CORE-1", kind, ref, title: "Ship it" });
-  expect(given(referenceTargetOf(node))).toEqual({
-    gone: false,
-    kind: named,
-    name: "Ship it",
-    ref,
-  });
-});
-
 test.each(cited)("a cited node reads as the page's target: %s", (_name, fields, target) => {
   const ref = "dispatch://CORE-1/written-short";
   const node = listedNode({ address: "dispatch://CORE-1/whole", ref, ...fields });

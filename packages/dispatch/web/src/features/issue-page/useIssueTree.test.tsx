@@ -1347,6 +1347,41 @@ test("another issue's spec a comment cites alone is read with its issue and publ
   }
 });
 
+test("the address of a document that an issue answers, since the document moved into it, is named by the issue's title and called a document", async () => {
+  const cited = "dispatch://CORE-9/artifact/old-plan";
+  const title = "Other issue title";
+  const stubs = stubTreeReads(
+    async (refs) => ({
+      targets: namedTargets(refs).targets.map((target) =>
+        target.ref === cited ? { ...target, kind: "issue", name: title } : target
+      ),
+    }),
+    { comments: [{ ...comment, body: `See ${cited}.` }] }
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>
+      <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
+    </QueryClientProvider>
+  );
+  try {
+    const view = renderHook(
+      () => {
+        useIssueTree(issue);
+        const known = useKnownReferences();
+        return { line: known.lines.get(cited), name: known.names.get(cited) };
+      },
+      { wrapper }
+    );
+    await waitFor(() =>
+      expect(view.result.current).toEqual({ line: NODE_TYPE_NAMES.document, name: title })
+    );
+    view.unmount();
+  } finally {
+    for (const stub of stubs) stub.mockRestore();
+  }
+});
+
 const DECLINED = {
   anchor: null,
   answer: null,

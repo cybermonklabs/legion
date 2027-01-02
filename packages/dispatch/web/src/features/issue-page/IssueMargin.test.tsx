@@ -34,7 +34,9 @@ import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lateEndings } from "../../__tests__/late-endings";
 import { pickNamed } from "../../__tests__/list-picks";
+import { citedNodesHandler } from "../../__tests__/listed-nodes";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRequests } from "../../__tests__/network";
 import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -1382,6 +1384,32 @@ test("Details' Blocks keeps the titles it drew while the names read of a changed
   } finally {
     unmount();
     titles.mockRestore();
+    getReferences.mockRestore();
+    restore();
+  }
+});
+
+test("Blocked by draws every line of an issue's title, as the list of nodes answers it", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({ ...issue, blocked_by: ["CORE-3"], needs: ["CORE-3"] });
+  const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+    edges: [],
+    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
+  });
+  spyOn(api, "getReferenceTargets").mockRestore();
+  answerRequests(
+    citedNodesHandler(() => ({ kind: "issue", title: "Fix the build\nand its cache" }))
+  );
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER);
+  try {
+    await waitFor(() =>
+      expect(detailsRow(PROPERTY_LABELS.blocked_by)).toHaveTextContent(
+        "Fix the build and its cache"
+      )
+    );
+  } finally {
+    unmount();
     getReferences.mockRestore();
     restore();
   }

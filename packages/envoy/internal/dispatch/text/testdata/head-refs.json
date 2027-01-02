@@ -56,6 +56,41 @@
     "head": "Read"
   },
   {
+    "name": "the store address of a risk crossing the cut",
+    "text": "Read dispatch://risk/2b6d9f13-8e45-4a71-9c02-5f3e8b1d6a27 first",
+    "limit": 30,
+    "ellipsis": "",
+    "head": "Read"
+  },
+  {
+    "name": "the store address of an interaction crossing the cut",
+    "text": "Read dispatch://interaction/2b6d9f13-8e45-4a71-9c02-5f3e8b1d6a27 first",
+    "limit": 30,
+    "ellipsis": "",
+    "head": "Read"
+  },
+  {
+    "name": "the store address of a lens crossing the cut",
+    "text": "Read dispatch://lens/2b6d9f13-8e45-4a71-9c02-5f3e8b1d6a27 first",
+    "limit": 30,
+    "ellipsis": "",
+    "head": "Read"
+  },
+  {
+    "name": "the store address of a constraint crossing the cut",
+    "text": "Read dispatch://constraint/2b6d9f13-8e45-4a71-9c02-5f3e8b1d6a27 first",
+    "limit": 30,
+    "ellipsis": "",
+    "head": "Read"
+  },
+  {
+    "name": "the store address of a result crossing the cut",
+    "text": "Read dispatch://result/2b6d9f13-8e45-4a71-9c02-5f3e8b1d6a27 first",
+    "limit": 30,
+    "ellipsis": "",
+    "head": "Read"
+  },
+  {
     "name": "a bare key crossing the cut",
     "text": "Ship CORE-1234 today",
     "limit": 12,

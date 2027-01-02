@@ -36,10 +36,10 @@ export function citedNodesHandler(
   });
 }
 
-export function issueDecisionsHandler(items: ListedNode[] = []): RequestHandler {
+export function issueDecisionsHandler(): RequestHandler {
   return http.get("/api/v2/nodes", ({ request }) =>
     new URL(request.url).searchParams.get("kind") === "decision"
-      ? Response.json(pageOfNodes(items))
+      ? Response.json(pageOfNodes([]))
       : undefined
   );
 }

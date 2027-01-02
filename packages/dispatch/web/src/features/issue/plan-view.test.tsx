@@ -7,10 +7,11 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { commentThreadPage } from "../../__tests__/comment-fixture";
+import { displayTree } from "../../__tests__/display-trees";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
-import { citedNodesHandler } from "../../__tests__/listed-nodes";
+import { citedNodesHandler, listedNode, pageOfNodes } from "../../__tests__/listed-nodes";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import { artifactBlocksQuery } from "../../api/queries";
@@ -41,6 +42,8 @@ const STEP_WORDS: Record<string, string> = {
 };
 
 const SPEC_BLOCK = `dispatch://${KEY}/spec#b-r1`;
+
+const PLAN_ADDRESS = `dispatch://${KEY}/artifact/plan-md`;
 
 const requirement = (id: string): string => `dispatch://requirement/${id}`;
 
@@ -330,6 +333,40 @@ test("where a step serves a requirement of the tree, the tree's requirements sta
   await afterFrameAndTasks();
   expect([...panel().children]).toEqual([alone]);
   expect(shape(alone), "the written plan is drawn otherwise beside the tree").toBe(whole);
+});
+
+test("a step links the address that stands in its first 480 characters, and draws one after them as plain words", async () => {
+  blocks = [planStep("t1", [requirement(VIEW_IDS.r1)])];
+  const text = stepBlock("t1", `dispatch://CORE-76 ${"word ".repeat(110)}dispatch://CORE-77`, [
+    requirement(VIEW_IDS.r1),
+  ]);
+  names = async () =>
+    Response.json(
+      pageOfNodes([
+        listedNode({
+          address: `${PLAN_ADDRESS}#b-t1`,
+          block: { text, text_tree: displayTree(text) },
+          kind: "block",
+          ref: `${PLAN_ADDRESS}#b-t1`,
+        }),
+      ])
+    );
+  const summaries: string[] = [];
+  answerRequests(
+    http.get("/api/v1/issues/:key/summary", ({ params }) => {
+      summaries.push(String(params.key));
+      return Response.json({ key: params.key, status: "todo", title: "Cited" });
+    })
+  );
+  await planWords(openPlan());
+  const step = await waitFor(() => {
+    const drawn = part()?.querySelector<HTMLElement>('[data-view-step="t1"]');
+    expect(drawn?.querySelector('a[href="/issues/CORE-76"]')).toBeTruthy();
+    return drawn as HTMLElement;
+  });
+  expect(step.textContent).toContain("dispatch://CORE-77");
+  expect(step.querySelector('a[href="/issues/CORE-77"]')).toBeNull();
+  expect(summaries).toEqual(["CORE-76"]);
 });
 
 test("where no step serves a requirement that stands in the tree, the view is the written plan alone, and only a plan that names such a requirement reads the tree", async () => {

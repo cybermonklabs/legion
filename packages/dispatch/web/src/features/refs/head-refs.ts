@@ -21,6 +21,12 @@ const BACKTICK_RUN = /`+/gu;
 
 const LONGEST_WHOLE_REFERENCE = 1024;
 
+const BLOCK_EXCERPT_CHARACTERS = 480;
+
+export function blockExcerpt(text: string): string {
+  return headRefs(text, BLOCK_EXCERPT_CHARACTERS, "");
+}
+
 export function headRefs(
   text: string,
   limit: number,
@@ -204,6 +210,9 @@ function referenceExtents(text: string, origins: readonly string[]): Extent[] {
       add(reference.start, reference.end, `dispatch://${reference.text}`);
     }
     if (reference.form === "question") add(reference.start, reference.end, reference.text);
+    if (reference.form === "address" && reference.route === undefined) {
+      add(reference.start, reference.end, reference.text);
+    }
   }
   return extents;
 }

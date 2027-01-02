@@ -102,11 +102,10 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
           : route.kind === "spec"
             ? spec
             : artifactAtAddress(artifacts, route.slug);
-      const answered = target?.kind === "artifact" ? target : undefined;
       return documentReading(
         reads.issue,
         own,
-        issueOrDocumentTitle(route, titledIssue(route.key), own ?? answered)
+        issueOrDocumentTitle(route, titledIssue(route.key), own ?? target)
       );
     }
     if (target === undefined) return undefined;

@@ -30,8 +30,6 @@ export const decisionsOf = (issue: string, view: "spec-marks" | undefined) => ({
   view,
 });
 
-const DOCUMENT_ADDRESS = /^dispatch:\/\/[^/#]+\/(?:spec|artifact\/[^/#]+)$/u;
-
 export interface ReferenceTargetsAnswer {
   readonly targets: readonly ReferenceTarget[];
 }
@@ -51,7 +49,7 @@ export function referenceTargetOf(node: ListedNode): ReferenceTarget {
     edited_at: node.edited_at,
     gone,
     index_owed: block?.index_owed,
-    kind: isBlock ? "block" : DOCUMENT_ADDRESS.test(ref) ? "artifact" : node.kind,
+    kind: isBlock ? "block" : node.kind,
     name: isBlock
       ? finding?.text || block?.text || (gone ? "" : block?.pin?.text) || ""
       : node.title,
