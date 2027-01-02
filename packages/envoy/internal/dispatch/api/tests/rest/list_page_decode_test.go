@@ -25,6 +25,7 @@ import (
 type pagedWidgetQuery struct {
 	core.PageQueryForTest
 	Project   []string       `query:"project"`
+	Include   []string       `query:"include,comma"`
 	Sort      core.QuerySort `query:"sort" enum:"name,made" default:"name"`
 	PageToken *string        `query:"page_token"`
 }
@@ -79,6 +80,13 @@ func TestTheV2DecoderOpensThePageOfAListThatDeclaresItsOrders(t *testing.T) {
 	}
 	if second := widgetPage(t, route, next); !slices.Equal(second.After, name) || second.Limit != 2 {
 		t.Errorf("%s opens %+v, want limit 2 behind %+v", next, second, name)
+	}
+	_, token, _ := strings.Cut(nextWidgetPage(t, route, "/api/v2/widgets?include=size,colour&limit=2", name), "page_token=")
+	token, _, _ = strings.Cut(token, "&")
+	for _, include := range []string{"include=size,colour", "include=size&include=colour"} {
+		if second := widgetPage(t, route, "/api/v2/widgets?"+include+"&limit=2&page_token="+token); !slices.Equal(second.After, name) {
+			t.Errorf("%s with the page_token of include=size,colour opens %+v, want the page behind %+v", include, second, name)
+		}
 	}
 	made := keyset.Place{keyset.IntegerValue(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC).UnixMicro()), keyset.TextValue("W-1")}
 	byMade := nextWidgetPage(t, route, "/api/v2/widgets?sort=-made&limit=2", made)
