@@ -30,7 +30,7 @@ import {
   patchIssue,
 } from "./api";
 import { holdFirstRequest } from "./editor";
-import { serveNextBuild, updateBanner } from "./foot-floats";
+import { offerReload, serveNextBuild, updateBanner } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
 import { afterPress, holdEnter } from "./held-press";
@@ -97,6 +97,7 @@ import {
 import { daemonOf, focusedNodeFacts, historyItem, historyPanel, rowFacts } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { loadThreads, recordEntry } from "./issue-page-threads";
+import { pressChord } from "./keyboard";
 import { runClockUntil, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
 import { expectClearPresses } from "./press-areas";
@@ -1099,8 +1100,7 @@ test("the box at the foot is one line at rest, and says where a reply goes @phon
         Math.round((foot?.y ?? 0) + (foot?.height ?? 0)),
         `the box does not stand at the foot of the screen at ${at}`
       ).toBe(size.height);
-      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await expect(updateBanner(page), `the update banner does not show at ${at}`).toBeVisible();
+      await offerReload(page);
       const wrapper = await composer(page).locator("..").boundingBox();
       const reach = size.height - (wrapper?.y ?? size.height);
       await expect
@@ -1534,8 +1534,7 @@ test("the box at the foot is never drawn in Threads, and under Threads Details d
         })
         .toBe(seeded.own.id);
       if (size === PHONE) {
-        await page.keyboard.press("t");
-        await page.keyboard.press("t");
+        await pressChord(page, "t", "t");
       } else {
         await pickPreset(page, THREADS);
       }
@@ -2131,11 +2130,7 @@ test("today's docked composer lifts nothing at the foot of a short wide window",
     await serveNextBuild(page);
     await page.setViewportSize(DESKTOP);
     await page.goto(`/issues/${key}/conversation`);
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(
-      updateBanner(page),
-      "today's Conversation tab shows no update banner"
-    ).toBeVisible();
+    await offerReload(page);
     const docked = page.getByRole("form", { name: "Comment composer" });
     await expect(docked, "today's Conversation tab draws no docked composer").toBeVisible();
     const bottomOf = async () => {
