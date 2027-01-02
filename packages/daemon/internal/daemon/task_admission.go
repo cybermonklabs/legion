@@ -22,21 +22,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func (w *workflowRuntime) reconcileTaskAdmissionAtBoot(ctx context.Context) error {
+func (w *workflowRuntime) admitBootListing(ctx context.Context) ([]dispatch.IssueSummary, error) {
 	listed, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
 	if err != nil {
-		return fmt.Errorf("list Dispatch issues for admission: %w", err)
+		return nil, fmt.Errorf("list Dispatch issues for admission: %w", err)
 	}
 	if _, err := w.catchUpListedOwnWrites(ctx, listed); err != nil {
-		return err
+		return nil, err
 	}
 	if err := w.reconcileReadTaskAdmission(ctx, listed, nil, true, nil); err != nil {
-		return err
+		return nil, err
 	}
-	if err := w.noteListedLinksOwed(ctx, listed); err != nil {
-		return err
-	}
-	return w.readRankOrder(ctx)
+	return listed, w.readRankOrder(ctx)
 }
 
 func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary,

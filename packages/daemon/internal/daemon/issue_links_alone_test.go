@@ -752,6 +752,80 @@ func TestABootRefillKeepsAnIssueWhoseLinkReadFails(t *testing.T) {
 	linked(t, rig, key, "the link read's retry after boot admission", linkedPull{Repo: "acme/widgets", Number: 8})
 }
 
+func (w *workflowRuntime) reconcileTaskAdmissionAtBoot(ctx context.Context) error {
+	listed, err := w.admitBootListing(ctx)
+	if err != nil {
+		return err
+	}
+	return w.noteListedLinksOwed(ctx, listed)
+}
+
+type bootLinkDebtDispatch struct {
+	dispatch.Client
+	readOrder orderReader
+}
+
+func (d bootLinkDebtDispatch) RankOrder(ctx context.Context, project string) (dispatch.RankOrder, error) {
+	return d.readOrder(ctx, project)
+}
+
+func TestBootRetriesTheCommittedListingsLinkDebt(t *testing.T) {
+	t.Parallel()
+	rig := newIssueReconcileRig(t)
+	rig.useTaskIssueWorker(t)
+	w, ctx := rig.w, t.Context()
+	unrecordedRoot(t, rig)
+	const key = reconcileUnrecorded
+	rig.client.move(t, key, "status", func(issue *dispatch.IssueSummary) { issue.Status = "todo" })
+	event := rig.client.linkPullRequest(t, key, aloneLinkURL)
+	if _, err := w.pool.Exec(ctx, `
+		create sequence link_debt_tries;
+		create function fail_the_first_boot_link_note() returns trigger language plpgsql as $$
+		begin
+			if nextval('link_debt_tries') = 1 then
+				raise exception using errcode = '55P03', message = 'the planted failure of the first boot link note';
+			end if;
+			return new;
+		end;
+		$$;
+		create trigger fail_the_first_boot_link_note before update of links_owed_seq on issues
+		for each row when (old.links_owed_seq < new.links_owed_seq)
+		execute function fail_the_first_boot_link_note()
+	`); err != nil {
+		t.Fatal(err)
+	}
+	orderReads := 0
+	w.dispatch = bootLinkDebtDispatch{Client: w.dispatch, readOrder: func(ctx context.Context, project string) (dispatch.RankOrder, error) {
+		orderReads++
+		var attempted bool
+		if err := w.pool.QueryRow(ctx, `select is_called from link_debt_tries`).Scan(&attempted); err != nil {
+			t.Fatal(err)
+		}
+		if attempted {
+			t.Error("boot attempted to record link debt before reading the committed rank order")
+		}
+		if got := readIssue(t, w.pool, key); got == nil || got.LastDispatchSeq != event.Seq || got.Status != "todo" {
+			t.Fatalf("boot read the order before admitting %s at the listed todo revision %d: %+v", key, event.Seq, got)
+		}
+		return dispatch.RankOrder{Project: project, Revision: 1, Keys: []string{key}}, nil
+	}}
+	if err := w.admitAtBoot(ctx, w.log, admissionReconcileBound); err != nil {
+		t.Fatalf("boot returned the transient link note failure instead of retrying it: %v", err)
+	}
+	if listings, _, _ := rig.client.reads(); listings != 1 || orderReads != 1 {
+		t.Fatalf("boot read %d listings and %d rank orders, want one of each before retrying the note", listings, orderReads)
+	}
+	var tries int
+	if err := w.pool.QueryRow(ctx, `select last_value from link_debt_tries`).Scan(&tries); err != nil || tries != 4 {
+		t.Fatalf("the note trigger ran %d times (%v), want one failed write and three committed writes", tries, err)
+	}
+	assertLinkDebt(t, rig, reconcileRunning, 0, 1)
+	assertLinkDebt(t, rig, reconcileWaiting, 0, 1)
+	assertLinkDebt(t, rig, key, 0, event.Seq)
+	w.payLinkDebt(ctx, true)
+	linked(t, rig, key, "the retried boot census", linkedPull{Repo: "acme/widgets", Number: 8})
+}
+
 type afterIssueRecords struct {
 	record.Store
 	after func([]record.Issue)
