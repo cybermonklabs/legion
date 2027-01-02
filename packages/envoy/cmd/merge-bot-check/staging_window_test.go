@@ -166,7 +166,7 @@ func TestStagingWindowFromFile(t *testing.T) {
 			setSteps(windowRunOf(t, w, 9002), "failure", map[string]string{"Run actions/checkout": "success", "Run ./.github/actions/setup-bazel": "success", "Build and test": ""})
 		}, 0, "PASS: staging"},
 		// A job cancelled, or whose runner died, before "Build and test" started lists the other
-		// steps and not that one (review 6584002954, 2). A lost run and a last run that no verdict
+		// steps and not that one. A lost run and a last run that no verdict
 		// rests on show their loss; a run that a verdict rests on, a failed step and a passing run
 		// still need the step.
 		{"lost-run-cancelled-before-build-and-test", func(t *testing.T, w *stagingWindowRecord) {
@@ -377,6 +377,40 @@ func TestStagingWindowFromFile(t *testing.T) {
 			if findings := strings.Count(text, "FAIL: ") + strings.Count(text, "UNKNOWN: "); tc.code != 0 && findings != 1 && !slices.Contains(severalFindings, tc.name) {
 				t.Errorf("%s gives %d findings, want its one fault alone: %s", tc.name, findings, text)
 			}
+		})
+	}
+}
+
+func TestStagingWindowReplaySelectors(t *testing.T) {
+	const since = "2026-12-20T00:00:00Z"
+	const until = "2026-12-20T12:00:00Z"
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+		want string
+	}{
+		{"another prefix", []string{"--ref-prefix", "another/prefix/"}, 3, `--ref-prefix "another/prefix/" differs from the recorded ref-prefix "automation/merge-bot/"`},
+		{"another start", []string{"--since", until}, 3, `--since "` + until + `" differs from the recorded since "` + since + `"`},
+		{"another end", []string{"--until", since}, 3, `--until "` + since + `" differs from the recorded until "` + until + `"`},
+		{"invalid start", []string{"--since", "yesterday"}, 2, "--since must use RFC 3339"},
+		{"a window has no selected run", []string{"--run", "9001"}, 3, `--run "9001" differs from the window record, which has no recorded run`},
+		{"a window has no expected SHA", []string{"--sha", windowSHA}, 3, `--sha "` + windowSHA + `" differs from the window record, which has no recorded sha`},
+		{"a window has no forbidden job", []string{"--forbid-job", "ci"}, 3, `--forbid-job "ci" differs from the window record, which has no recorded forbid-job`},
+		{"empty prefix", []string{"--ref-prefix="}, 2, "--ref-prefix must end in /"},
+		{"empty start", []string{"--since="}, 2, "--since must use RFC 3339"},
+		{"empty end", []string{"--until="}, 2, "--until must use RFC 3339"},
+		{"empty work step", []string{"--build-step="}, 2, "--build-step must name a work step"},
+		{"empty bot login", []string{"--bot-login="}, 2, "--bot-login must name"},
+		{"zero bot user ID", []string{"--bot-user-id=0"}, 2, "--bot-user-id must be"},
+		{"matching selectors", []string{"--ref-prefix", "automation/merge-bot/", "--since", since, "--until", until}, 0, "PASS: staging"},
+		{"same instants with offsets", []string{"--since", "2026-12-19T19:00:00-05:00", "--until", "2026-12-20T13:00:00+01:00"}, 0, "PASS: staging"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", "testdata/staging/window-pass.json"}
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), append(args, tc.args...), &stdout, &stderr)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
 		})
 	}
 }

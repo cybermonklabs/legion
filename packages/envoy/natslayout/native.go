@@ -102,7 +102,7 @@ var nativeAbsent = []string{
 	natsgrant.KindDaemon, natsgrant.KindClickHouse, natsgrant.KindIntakeReceiver, natsgrant.KindBrokerWake, natsgrant.KindCatchupCensus,
 	natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers,
 	natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl, natsgrant.KindProbe, natsgrant.KindConsumerAge, natsgrant.KindConsumerDrill,
-	natsgrant.KindCaptureRead, natsgrant.KindSessionMove, natsgrant.KindSessionWatch,
+	natsgrant.KindCaptureRead, natsgrant.KindSessionMove, natsgrant.KindSessionWatch, natsgrant.KindWakeAdvisories,
 }
 
 func declareNative() (Layout, error) {
@@ -214,10 +214,19 @@ type nativeBuilder struct {
 	todays []string
 }
 
-// OperatorAtNative is the right of the operator's login `service` on the servers of StepNative: the reads
-// that it has outside a stop. A store of the role service is deleted there by the operator's user of the
-// account that holds it.
-func OperatorAtNative() natsgrant.Permissions { return natsgrant.Operator("") }
+// OperatorAtNative is the right of the operator's login `service` on the servers of StepNative: what it has
+// outside a stop, without moving a lead, and its calls to the read service, which stands in the same account. A
+// lead moves there by the login of StepDownAccount alone: in ClientsAccount another program could have a server's
+// answer delivered to a call that crosses by its exact name. A store of the role service is deleted there by the
+// operator's user of the account that holds it.
+func OperatorAtNative() natsgrant.Permissions {
+	grant := natsgrant.Operator(natsgrant.OperatorPhaseReleased)
+	moves := natsgrant.StepDown().Publish
+	grant.Publish = slices.DeleteFunc(grant.Publish, func(call string) bool {
+		return slices.Contains(moves, call) || strings.HasPrefix(call, "$JS.API.STREAM.DELETE.")
+	})
+	return grant
+}
 
 func (n *nativeBuilder) right(to string, publish []string) {
 	takesInfo := false
@@ -228,6 +237,8 @@ func (n *nativeBuilder) right(to string, publish []string) {
 			takesInfo = true
 		case !strings.HasPrefix(entry, jsSubjects):
 			n.publish(to, entry)
+		case stream == topology.LeftoverStream:
+			// It stands only on today's servers, and no table of theirs names it.
 		case n.account(stream) != "":
 			response, err := nativeResponse(entry)
 			if err != nil {
@@ -280,7 +291,7 @@ const infoOfTheRemovedPrivacyAnswer = jsAPI + "STREAM.INFO.KV_envoy_privacy_answ
 
 const liveMailOfTheRoleServicesStoreLogin = native.SessionLivePrefix + "*.*"
 
-var subjectsWithoutAStore = []string{liveMailOfTheRoleServicesStoreLogin, natsgrant.LoginSubject}
+var subjectsWithoutAStore = append(natsgrant.CatchupOperatorCalls(), liveMailOfTheRoleServicesStoreLogin, natsgrant.LoginSubject)
 
 func todaysSubjects(stores []nativeStore) []string {
 	subjects := []string{native.SessionListPrefix + ">", native.DeadLetterPrefix + ">", bus.PrivateLegionWakeSubjects(), native.RoleMailboxPrefix + "*.*.*"}

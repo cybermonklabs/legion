@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
-var coveragePaths = []string{"/api/v1/search/coverage", "/api/v2/search-coverage"}
+const coveragePath = "/api/v2/search-coverage"
 
 func openCoverageFixture(t *testing.T, dropped bool) *fixture {
 	t.Helper()
@@ -108,14 +108,12 @@ func requireCoverageRoutes(t *testing.T, f *fixture, identity string) {
 		if !gate.On {
 			t.Fatal("the source oracle requires the upkeep coverage path to remain active")
 		}
-		for _, path := range coveragePaths {
-			var report model.SearchCoverage
-			must(t, json.Unmarshal(f.request(t, http.MethodGet, path, nil, http.StatusOK), &report))
-			if identity == "" && report.Identity != nil || identity != "" && (report.Identity == nil || *report.Identity != identity) {
-				t.Fatalf("%s named identity %v, want %q", path, report.Identity, identity)
-			}
-			compareCoverage(t, path, report, sourceCoverage(t, f, identity))
+		var report model.SearchCoverage
+		must(t, json.Unmarshal(f.request(t, http.MethodGet, coveragePath, nil, http.StatusOK), &report))
+		if identity == "" && report.Identity != nil || identity != "" && (report.Identity == nil || *report.Identity != identity) {
+			t.Fatalf("%s named identity %v, want %q", coveragePath, report.Identity, identity)
 		}
+		compareCoverage(t, coveragePath, report, sourceCoverage(t, f, identity))
 	})
 }
 
@@ -178,7 +176,7 @@ func TestAPlainSQLWriteOfAVectorRowIsCountedOnce(t *testing.T) {
 	requireCoverageRoutes(t, f, dev.Identity())
 }
 
-func TestAKeywordBacklogLeavesBothRoutesAnswering(t *testing.T) {
+func TestAKeywordBacklogLeavesTheCoverageRouteAnswering(t *testing.T) {
 	f := openCoverageFixture(t, true)
 	f.api(t)
 	w, _ := f.worker(t)

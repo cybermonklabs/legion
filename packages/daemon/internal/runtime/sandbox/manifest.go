@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -472,7 +473,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if !spec.PhaseCommits.Known {
 		return launch{}, refuse("the spec does not say whether %s commits in its phase (PhaseCommits), so the runtime cannot tell whether it is a review role", spec.Role)
 	}
-	if spec.AgentProgram != "" && !claim.ByCommand(spec.Role) {
+	if spec.AgentProgram != "" && !claim.ByCommand(cmp.Or(spec.ServesAs, spec.Role)) {
 		return launch{}, refuse("the %s reads no task of its own from Dispatch, and the launcher runs only the program of these roles: %s. Order the %s without an agent program",
 			spec.Role, runtime.JoinRoles(claim.RolesByCommand), spec.Role)
 	}
@@ -511,8 +512,8 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		l.codexArms = rolestart.StartOverlays(spec, r.roleConfigFiles)
 	}
 	if l.runsClaude() {
-		if spec.ResumeSession != "" && spec.AgentProgram == "" {
-			return launch{}, refuse("a Claude Code claim resumes its session from its recorded transcript, never by the session id %s alone", spec.ResumeSession)
+		if spec.ResumeByAgent && spec.AgentProgram == "" {
+			return launch{}, refuse("a Claude Code claim resumes its session from its transcript, whose path the daemon works out, never by the agent's own lookup of the session id %s", spec.ResumeSession)
 		}
 		mcp, err := claudelaunch.MCPConfig(claudeBun, claudePluginDir, rolestart.ClaudeConfigDir(slot))
 		if err != nil {

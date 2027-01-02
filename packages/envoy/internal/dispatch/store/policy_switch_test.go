@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -38,18 +40,103 @@ func switchTimes(t *testing.T, database *Store) (held string) {
 	return held
 }
 
-func requireLimiting(t *testing.T, pool *Pool, when, want string) {
+// requireLimiting checks a write that limits a person on pool: it goes on where want is empty, and is refused with want
+// in the refusal otherwise. Beside a refusal that it did not expect, its report names the sessions of the database
+// (activityAfterRefusal).
+func requireLimiting(t testing.TB, pool *Pool, when, want string) {
 	t.Helper()
 	ctx := WithViewer(t.Context(), Viewer{Person: "carol", Open: true})
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return RequireRowSecurity(ctx, tx) })
 	if want == "" {
 		if err != nil {
-			t.Errorf("%s a write that limits a person is refused: %v, want it to go on", when, err)
+			t.Errorf("%s a write that limits a person is refused: %v, want it to go on; %s", when, err, activityAfterRefusal(t.Context(), pool))
 		}
 		return
 	}
 	if !errors.Is(err, ErrRowSecurityNotReady) || !strings.Contains(err.Error(), want) {
-		t.Errorf("%s a write that limits a person is answered %v, want a refusal that says %q", when, err, want)
+		sessions := ""
+		if err != nil {
+			sessions = "; " + activityAfterRefusal(t.Context(), pool)
+		}
+		t.Errorf("%s a write that limits a person is answered %v, want a refusal that says %q%s", when, err, want, sessions)
+	}
+}
+
+// activityAfterRefusal names each other session of pool's database as the system pool reads it right after a refusal
+// that the test did not expect: its process, kind, login, application and client, when its connection, its transaction
+// and its statement began, its state and its statement. The session that the refusal names may have ended by then. One
+// whose connection began before the test came from outside it.
+func activityAfterRefusal(ctx context.Context, pool *Pool) string {
+	system := pool
+	if pool.request != nil {
+		system = pool.request.system
+	}
+	var sessions string
+	if err := system.QueryRow(ctx, activityAfterRefusalSQL).Scan(&sessions); err != nil {
+		return "the sessions of the database right after the refusal cannot be read: " + err.Error()
+	}
+	return sessions
+}
+
+const activityAfterRefusalSQL = `select 'the sessions of the database right after the refusal: ' || coalesce(string_agg(format(
+	'[process %s, %s, login %s, application %s, client %s, connection from %s, transaction from %s, statement from %s, %s: %s]',
+	a.pid, a.backend_type, a.usename, a.application_name, a.client_addr, t.connection, t.transaction, t.statement, a.state,
+	left(regexp_replace(a.query, '\s+', ' ', 'g'), 200)), ' ' order by a.pid), 'none')
+from pg_stat_activity a
+cross join lateral (select
+	to_char(a.backend_start at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as connection,
+	to_char(a.xact_start at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as transaction,
+	to_char(a.query_start at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as statement) t
+where a.datname = current_database() and a.pid <> pg_backend_pid()`
+
+// errorfRecorder keeps what a check reports through Errorf, so that a test can read the report of a check it makes fail.
+type errorfRecorder struct {
+	testing.TB
+	reports []string
+}
+
+func (r *errorfRecorder) Helper() {}
+
+func (r *errorfRecorder) Errorf(format string, args ...any) {
+	r.reports = append(r.reports, fmt.Sprintf(format, args...))
+}
+
+// TestAnUnexpectedRefusalNamesTheSessionsOfTheDatabase: a transaction open from before the switch was seen refuses a
+// write that the check expects to go on. The report names that session, with the start of its transaction, beside the
+// refusal, and the refusal itself names the session alone. The control is the same check with nothing open, which
+// reports nothing.
+func TestAnUnexpectedRefusalNamesTheSessionsOfTheDatabase(t *testing.T) {
+	t.Parallel()
+	database, request := openSwitchStore(t)
+	turnRowSecurityOnForTest(t, database)
+	quiet := &errorfRecorder{TB: t}
+	requireLimiting(quiet, request, "with nothing open", "")
+	if len(quiet.reports) > 0 {
+		t.Fatalf("with nothing open, the check reports %q, want nothing", quiet.reports)
+	}
+	open, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = open.Rollback(context.Background()) }()
+	if _, err := open.Exec(t.Context(), `select 1`); err != nil {
+		t.Fatal(err)
+	}
+	changeRow(t, database, `update row_security_switch set seen_at = clock_timestamp()`)
+	named := fmt.Sprintf("process %d of", BackendPID(open))
+	ctx := WithViewer(t.Context(), Viewer{Person: "carol", Open: true})
+	refusal := pgx.BeginFunc(ctx, request, func(tx pgx.Tx) error { return RequireRowSecurity(ctx, tx) })
+	if !errors.Is(refusal, ErrRowSecurityNotReady) || !strings.Contains(refusal.Error(), named) || strings.Contains(refusal.Error(), "the sessions of the database") {
+		t.Fatalf("the write beside the open transaction is answered %v, want a refusal that names %q and no session list", refusal, named)
+	}
+	planted := &errorfRecorder{TB: t}
+	requireLimiting(planted, request, "with a transaction open from before", "")
+	report := strings.Join(planted.reports, "\n")
+	session := fmt.Sprintf("[process %d, client backend, login ", BackendPID(open))
+	_, after, found := strings.Cut(report, session)
+	entry, _, _ := strings.Cut(after, "]")
+	if len(planted.reports) != 1 || !strings.Contains(report, named) || !found || !strings.Contains(entry, "transaction from 20") {
+		t.Errorf("the check beside the open transaction reports %q, want one report that holds the refusal of %q and the session %q with the start of its transaction", planted.reports, named, session)
 	}
 }
 
@@ -306,7 +393,7 @@ func TestNoWriteLimitsAPersonFromAFixedSnapshot(t *testing.T) {
 		{pgx.ReadCommitted, "row security is off"},
 	} {
 		turnRowSecurityOnForTest(t, database)
-		requireLimiting(t, request, "while it is on", "")
+		requireLimiting(t, request, "while it is on (before the "+string(level.isolation)+" write)", "")
 		tx, err := database.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: level.isolation})
 		if err != nil {
 			t.Fatal(err)
@@ -388,26 +475,89 @@ func TestRowSecurityGoesOnAndOffBesideAPrivateProject(t *testing.T) {
 	}
 }
 
+func connectAsNewLogin(t *testing.T, database *Store, prefix string) (login string, conn *pgx.Conn) {
+	t.Helper()
+	login, password := prefix+randomDatabaseSuffix(t), randomDatabaseSuffix(t)
+	changeRow(t, database, `create role `+login+` login nosuperuser password '`+password+`'`)
+	t.Cleanup(func() { dropRoleAfterTestDatabase(t, database, login) })
+	config, err := pgx.ParseConfig(database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.User, config.Password = login, password
+	if conn, err = pgx.ConnectConfig(t.Context(), config); err != nil {
+		t.Fatalf("connect as %s: %v", login, err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	return login, conn
+}
+
+// TestALoginIsToldWhichRolesOfRequestsItMayNotTake: with the right to take both of them it is told of none.
+func TestALoginIsToldWhichRolesOfRequestsItMayNotTake(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	login, conn := connectAsNewLogin(t, database, "no_request_role_")
+	for _, row := range []struct {
+		given   string
+		refused []string
+	}{
+		{"", []string{RequestRole, OpenRole}},
+		{RequestRole, []string{OpenRole}},
+		{OpenRole, nil},
+	} {
+		if row.given != "" {
+			changeRow(t, database, `grant `+row.given+` to `+login+` with set true, inherit false`)
+		}
+		unusable, err := requestRolesUnusable(t.Context(), conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(unusable) != len(row.refused) {
+			t.Errorf("once given %q, %s is told %q, want one sentence for each of %q", row.given, login, unusable, row.refused)
+			continue
+		}
+		for index, role := range row.refused {
+			if want := "may not work as the role " + role + ","; !strings.Contains(unusable[index], want) {
+				t.Errorf("once given %q, %s is told %q, want %q in it", row.given, login, unusable[index], want)
+			}
+		}
+	}
+}
+
+// TestRowSecurityStaysOffWhileARoleOfRequestsCannotHoldThem: while the switch is off, a server that gets this refusal of its
+// request store works as the tables' owner, so the switch waits for the repair. The control is the same call once the role
+// owns nothing.
+func TestRowSecurityStaysOffWhileARoleOfRequestsCannotHoldThem(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	conditions := []rowSecurityCondition{requestRolesUnusable}
+	const want = "owns 1 relations of schema public"
+	changeRow(t, database, `create table public.owned_by_requests (id int)`)
+	changeRow(t, database, `alter table public.owned_by_requests owner to `+RequestRole)
+	if _, err := OpenRequestStore(t.Context(), database); !errors.Is(err, ErrRequestRolesUnusable) || !strings.Contains(err.Error(), want) {
+		t.Errorf("open the request store where %s owns a table: %v, want ErrRequestRolesUnusable that says %q", RequestRole, err, want)
+	}
+	since, missing, err := database.turnRowSecurityOn(t.Context(), conditions)
+	if err != nil || !since.IsZero() || len(missing) != 1 || !strings.Contains(missing[0], want) {
+		t.Errorf("turning row security on where %s owns a table = since %v, lacking %q (%v); want no time, and one sentence that says %q", RequestRole, since, missing, err, want)
+	}
+	requireSwitch(t, database, "while the role of requests owns a table", "off")
+
+	changeRow(t, database, `drop table public.owned_by_requests`)
+	if since, missing, err := database.turnRowSecurityOn(t.Context(), conditions); err != nil || since.IsZero() || len(missing) > 0 {
+		t.Errorf("turning row security on where %s owns nothing = since %v, lacking %q (%v); want a time and nothing missing", RequestRole, since, missing, err)
+	}
+	requireSwitch(t, database, "once the role of requests owns nothing", "on")
+}
+
 // TestNobodyIsLimitedWhileARequestOfTheOpenRoleIsOpenFromBeforeTheSwitch: the login may take OpenRole and nothing else.
 // The write takes OpenRole out of RequestRole in its own transaction, so the login counts by OpenRole alone and no other
 // test on the server sees the change. The control is the same write once the request has ended.
 func TestNobodyIsLimitedWhileARequestOfTheOpenRoleIsOpenFromBeforeTheSwitch(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	login, password := "open_role_"+randomDatabaseSuffix(t), randomDatabaseSuffix(t)
-	changeRow(t, database, `create role `+login+` login nosuperuser password '`+password+`'`)
-	t.Cleanup(func() { dropRoleAfterTestDatabase(t, database, login) })
+	login, conn := connectAsNewLogin(t, database, "open_role_")
 	changeRow(t, database, `grant `+OpenRole+` to `+login+` with set true, inherit false`)
-	config, err := pgx.ParseConfig(database.Pool.Config().ConnString())
-	if err != nil {
-		t.Fatal(err)
-	}
-	config.User, config.Password = login, password
-	conn, err := pgx.ConnectConfig(t.Context(), config)
-	if err != nil {
-		t.Fatalf("connect as %s: %v", login, err)
-	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	request, err := conn.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)

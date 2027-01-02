@@ -143,6 +143,12 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 	}()
 }
 
+func (m *sessionDelivery) deleteReaped(d *listenerDeps, term termFence) func(context.Context, string) {
+	return func(ctx context.Context, sessionID string) {
+		m.deleteConsumer(ctx, d, sessionID, nil, term)
+	}
+}
+
 // deleteConsumer removes sessionID's consumer once the session's registration is gone, so the
 // consumer holds a slot of the stream's consumer cap no longer rather than waiting out the
 // server's inactivity threshold (inactiveThresholdFor, main.go). listed is the consumer's info
@@ -235,6 +241,23 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 // (relockAfterReconnect), so a registration or a relay restart of the session is not held behind
 // the outage.
 //
+// term is the fence of the relays' receive term (sessionRelays.termContext) that holds a delete
+// made by a loop that runs on the pod holding the machine's lease alone (holderLoops,
+// holder_loops.go): the sweep's pass, the session reaper's and the retry by name's. The
+// deregistration's is nil, since every pod answers one and no term elects it, and so is the edge
+// listener's retry by name (retryFailedDeletes). Just before the delete the term is checked, as a
+// relay's restart checks it just before its RestartAtFloor, and the delete is sent on a context
+// held to the term (termContext's doc has the rule). The lease ends a term a moment before the
+// receive loop hears it and cancels the context those loops run under, and a delete sent in that
+// moment, or once another pod may hold the lease, races that pod's own calls for the session's
+// consumer: a create its registration made before writing the session's entry, which this
+// delete's read of the bucket cannot see, and its relay's restart and pull. A term that is over
+// deletes nothing and leaves the consumer to the sweep of the pod holding the lease next. A call
+// already sent when the context ends can still land, which termContext's doc bounds. The repair
+// after a delete that went through runs on the delete's own budget and not the term's: it is the
+// registration's act (confirmRegistered), which every pod makes, and it creates a consumer only
+// for a session the bucket holds a record of.
+//
 // A listener whose NATS user may not manage session consumers deletes nothing while its refusal
 // episode stands (grantRefused): the delete would be refused, and the episode's one warning has
 // been logged already. Such a delete, and one the server refuses, keeps no name (failedDeletes).
@@ -292,9 +315,9 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 			return consumerNotTried
 		}
 		deleted, answered, err := m.consumers.DeleteAnswered(deleteCtx, sessionID, listed)
+		m.looks.look(sessionID, consumerLook{by: lookDelete, steps: deleted.Steps})
 		cutOff := cutByTerm(err, deleteCtx, ctx)
 		stopTerm()
-		m.looks.look(sessionID, consumerLook{by: lookDelete, steps: deleted.Steps})
 		m.settleLateAnswers(locked, sessionID, evidence)
 		switch {
 		case deleted.Deleted:

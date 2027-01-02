@@ -1,4 +1,4 @@
-import type { DispatchEvent } from "@legion/contracts";
+import type { AuthenticatedUser, DispatchEvent } from "@legion/contracts";
 import {
   IDEMPOTENCY_KEY_TTL_MS,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
@@ -479,8 +479,7 @@ function noteRead(event: QueryCacheNotifyEvent): void {
   failedReads.set(query, { error, gone, nextPage });
 }
 
-function failedRead(client: QueryClient, queryKey: QueryKey): FailedRead | undefined {
-  const query = client.getQueryCache().find({ exact: true, queryKey });
+export function failedRead(query: Query | undefined): FailedRead | undefined {
   return query === undefined ? undefined : failedReads.get(query);
 }
 
@@ -494,7 +493,9 @@ export function useFailedRead(queryKey: QueryKey): FailedRead | undefined {
       }),
     [client, queryHash]
   );
-  return useSyncExternalStore(subscribe, () => failedRead(client, queryKey));
+  return useSyncExternalStore(subscribe, () =>
+    failedRead(client.getQueryCache().find({ exact: true, queryKey }))
+  );
 }
 
 const waitingForPaused = new WeakSet<QueryClient>();
@@ -573,6 +574,10 @@ export async function readAfresh(client: QueryClient, queryKey: QueryKey): Promi
 
 export function invalidateWaitingForPaused(client: QueryClient, queryKey: QueryKey): Promise<void> {
   return waitingForPausedReads(client, () => client.invalidateQueries({ queryKey }));
+}
+
+export function signedInLogin(client: QueryClient): string | undefined {
+  return client.getQueryData<AuthenticatedUser>(["whoami"])?.login;
 }
 
 export async function askSignInAgain(client: QueryClient): Promise<void> {

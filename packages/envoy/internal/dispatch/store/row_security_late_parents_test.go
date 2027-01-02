@@ -27,6 +27,11 @@ var judgedEdges = []judgedEdge{
 		why:      "the comment that the row belongs to names the same document or issue by a foreign key",
 	},
 	{
+		children: []string{"comments"},
+		parents:  []string{"comments"},
+		why:      "a direct post names the post that it answers in one of two columns, and each has a foreign key",
+	},
+	{
 		children: []string{"event_write_ids"},
 		parents:  []string{"issues"},
 		why:      "the event that the row names holds the same issue by a foreign key",

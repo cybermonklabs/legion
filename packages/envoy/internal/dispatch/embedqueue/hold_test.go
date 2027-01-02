@@ -211,7 +211,7 @@ type failingReads struct {
 	gates, identities, passed atomic.Int32
 	broken                    atomic.Bool
 	failed                    atomic.Int32
-	hangs                     atomic.Bool
+	hangs, identityHangs      atomic.Bool
 	hung                      atomic.Int32
 }
 
@@ -238,14 +238,19 @@ func (r *failingReads) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.
 	return r.Leases.BeginTx(ctx, options)
 }
 
-type failedRow struct{}
+type failedRow struct{ err error }
 
-func (failedRow) Scan(...any) error { return errTestRead }
+func (r failedRow) Scan(...any) error { return r.err }
 
 func (r *failingReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if strings.Contains(sql, "from embedder_active") {
+		if r.identityHangs.Load() {
+			r.hung.Add(1)
+			<-ctx.Done()
+			return failedRow{ctx.Err()}
+		}
 		if failOnce(&r.identities) {
-			return failedRow{}
+			return failedRow{errTestRead}
 		}
 		r.passed.Add(1)
 	}
@@ -383,12 +388,12 @@ func TestAFirstQuestionThatHangsDoesNotKeepTheQueueFromItsHold(t *testing.T) {
 	db := storetest.Open(t)
 	activateTestQueue(t, db)
 	reads, c := &failingReads{Leases: storetest.RawLeases(t, db.Pool)}, newQueueClock(t, db)
-	reads.hangs.Store(true)
+	reads.identityHangs.Store(true)
 	started := c.Now()
 	runQueue(t, Deps{Store: db, Embedder: newPlaceEmbedder(configuredIdentity), Leases: reads, Clock: c})
 	testwait.Eventually(t, "the first question to hang", func() bool { return reads.hung.Load() != 0 })
 	c.AwaitArmedAt(t, "the first question to end", started.Add(holdTTL))
-	reads.hangs.Store(false)
+	reads.identityHangs.Store(false)
 	c.Advance(holdTTL)
 	c.AwaitArmedAt(t, "the next question", started.Add(holdTTL+gateInterval))
 	c.Advance(gateInterval)
@@ -688,12 +693,17 @@ func TestAFailureIsNotChargedToATextQueuedAgainDuringItsCall(t *testing.T) {
 	}
 }
 
-func TestAKeptFailureOfADeletedItemIsForgotten(t *testing.T) {
+func TestAKeptFailureOfADeletedOrDeadItemIsForgotten(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	activateTestQueue(t, db)
 	deps, _ := takeTestQueue(t, Deps{Store: db, Embedder: newPlaceEmbedder(configuredIdentity), Clock: newQueueClock(t, db)})
-	deps.unrecorded.keep([]pendingRow{{kind: "document_block", id: "gone#1", contentHash: "gone"}}, true)
+	mustExec(t, db.Pool, `insert into embedding_queue (kind, id, text_snapshot, content_hash, dead, dead_model)
+		values ('document_block', 'dead#1', 'A dead text', 'dead', true, $1)`, configuredIdentity)
+	deps.unrecorded.keep([]pendingRow{
+		{kind: "document_block", id: "gone#1", contentHash: "gone"},
+		{kind: "document_block", id: "dead#1", contentHash: "dead"},
+	}, true)
 	if _, _, _, _, err := ProcessBatch(t.Context(), deps); err != nil {
 		t.Fatal(err)
 	}
