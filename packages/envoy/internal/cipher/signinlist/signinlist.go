@@ -112,8 +112,8 @@ func (s Store) doubted() string {
 	return `(` + s.contradicted() + ` or exists (select from ` + s.positions() + ` where source = $1 and starts_with(stopped_why, '` + inDoubt + `')))`
 }
 
-// signed is the condition of a row of signin_list_seen that the service has signed.
-const signed = `history <> '` + doubtHistory + `'`
+// signedRow is the condition of a row of signin_list_seen that the service has signed.
+const signedRow = `history <> '` + doubtHistory + `'`
 
 // Start answers where the next read of the list begins, with the database's time, and when the request of the
 // last confirmation was sent. That is the zero time where the list does not count as read.
@@ -125,7 +125,7 @@ func (s Store) Start(ctx context.Context) (start signinends.Start, confirmed tim
 	if err := s.Pool.QueryRow(ctx, `select clock_timestamp(), held.history, held.number, held.entry,
 			held.stopped_why, case when held.stopped_at is null then held.sent_at end,
 			(select coalesce(jsonb_agg(jsonb_build_object('history', history, 'number', number, 'entry_id', entry) order by number, entry), '[]')
-				from `+s.seen()+` where source = $1 and `+signed+`), `+s.contradicted()+`
+				from `+s.seen()+` where source = $1 and `+signedRow+`), `+s.contradicted()+`
 		from (values (1)) as one left join `+s.positions()+` held on held.source = $1`, s.Source).
 		Scan(&start.Asked, &history, &number, &entry, &stopped, &sent, &start.Seen, &contradicted); err != nil {
 		return signinends.Start{}, time.Time{}, fmt.Errorf("signinlist: read how far the list is applied: %w", err)
@@ -384,9 +384,9 @@ func (s Store) ClearDoubt(ctx context.Context) (Doubt, error) {
 		), forgotten as (
 			delete from `+s.seen()+` where source = $1 and (select stands from doubt) returning history, number, entry
 		)
-		select stands, cleared.*, (select min(entry) from forgotten where not (`+signed+`) and entry <> '`+doubtEntry+`'),
+		select stands, cleared.*, (select min(entry) from forgotten where not (`+signedRow+`) and entry <> '`+doubtEntry+`'),
 			(select coalesce(jsonb_agg(jsonb_build_object('history', history, 'number', number, 'entry_id', entry) order by number, entry), '[]')
-				from forgotten where `+signed+`)
+				from forgotten where `+signedRow+`)
 		from doubt left join cleared on true`, s.Source).
 		Scan(&stands, &history, &number, &entry, &since, &why, &before, &cleared.Seen)
 	switch {
