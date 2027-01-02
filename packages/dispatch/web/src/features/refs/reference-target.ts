@@ -403,11 +403,10 @@ export function useReferenceData(
       ? undefined
       : {
           ...referenceTargetsQuery([absentAddress]),
-          ...singleRead("/api/v1/reference-targets", {}, { ref: absentAddress }),
           ...EVENT_FRESH,
         }
   );
-  const namedDocument = names?.data?.targets[0];
+  const namedDocument = names?.data?.targets.find(({ ref }) => ref === absentAddress);
   const documentDeletion =
     namedDocument?.kind === "artifact" && !namedDocument.gone ? postDeletion(namedDocument) : null;
   const text = useReferenceQuery(

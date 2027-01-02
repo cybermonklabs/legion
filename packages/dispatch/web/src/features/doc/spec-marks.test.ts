@@ -1,11 +1,6 @@
+import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { expect, test } from "bun:test";
-import type {
-  ArtifactBlock,
-  DecisionEntry,
-  DecisionLink,
-  GraphReferences,
-  IssueDecisions,
-} from "@legion/contracts";
+import type { ArtifactBlock, DecisionLink, GraphReferences } from "@legion/contracts";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
 import {
@@ -83,8 +78,6 @@ function entry(blockId: string, shaped: DecisionLink[], replaced = false): Decis
 }
 
 const decisions: IssueDecisions = {
-  decisions: [],
-  document: null,
   entries: [
     entry("d-1", [link("p-plan", true), link("p-scope", false)]),
     entry(
@@ -93,7 +86,6 @@ const decisions: IssueDecisions = {
       true
     ),
   ],
-  open_questions: [],
 };
 
 test("every spec block a stale link names is stale, each once, in the order the read names them", () => {

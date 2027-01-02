@@ -1,12 +1,5 @@
-import type {
-  Artifact,
-  CreateCommentInput,
-  DecisionEntry,
-  DecisionKeep,
-  DisplayTree,
-  IssueDecisions,
-  IssueDetails,
-} from "@legion/contracts";
+import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
+import type { Artifact, CreateCommentInput, DecisionKeep, DisplayTree, IssueDetails } from "@legion/contracts";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { api, createCommentRequest } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";

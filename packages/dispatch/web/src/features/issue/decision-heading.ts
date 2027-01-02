@@ -1,4 +1,5 @@
-import type { DecisionEntry, DisplayTree } from "@legion/contracts";
+import type { DecisionEntry } from "../../api/node-list";
+import type { DisplayTree } from "@legion/contracts";
 import { type ReactNode, useMemo } from "react";
 import { plainHeadlineText } from "../refs/markdown-engine";
 import {

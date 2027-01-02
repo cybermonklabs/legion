@@ -1939,7 +1939,7 @@ test("IssuePage opens the Activity tab with the t v chord", async () => {
   }
 });
 
-const NO_DECISIONS = { decisions: [], document: null, entries: [], open_questions: [] };
+const NO_DECISIONS = { entries: [], };
 
 const writtenIssue = {
   ...issue,

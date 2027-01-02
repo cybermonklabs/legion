@@ -1,14 +1,5 @@
-import type {
-  AskApprovalDocument,
-  Comment,
-  DecisionEntry,
-  IssueAskRow,
-  IssueCoverage,
-  IssueDecisions,
-  IssueDetails,
-  MyRepliesResponse,
-  MyReplyRow,
-} from "@legion/contracts";
+import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
+import type { AskApprovalDocument, Comment, IssueAskRow, IssueCoverage, IssueDetails, MyRepliesResponse, MyReplyRow } from "@legion/contracts";
 import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { api } from "../../api/client";

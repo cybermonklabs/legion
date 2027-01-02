@@ -1,11 +1,6 @@
+import type { NodePage } from "../api/node-list";
 import { afterEach, beforeEach, expect, spyOn } from "bun:test";
-import type {
-  Artifact,
-  ArtifactText,
-  DocumentRead,
-  IssueAskRow,
-  IssueDecisions,
-} from "@legion/contracts";
+import type { Artifact, ArtifactText, DocumentRead, IssueAskRow } from "@legion/contracts";
 import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
@@ -51,13 +46,8 @@ export function createQueryClient(): QueryClient {
 
 export function decisionsAndReadMarkHandlers(): RequestHandler[] {
   return [
-    http.get("/api/v1/issues/:key/decisions", () =>
-      Response.json({
-        decisions: [],
-        document: null,
-        entries: [],
-        open_questions: [],
-      } satisfies IssueDecisions)
+    http.get("/api/v2/nodes", () =>
+      Response.json({ items: [], next: null, total: 0 } satisfies NodePage)
     ),
     http.get("/api/v1/me/documents/:id/read", ({ params }) =>
       Response.json({

@@ -184,7 +184,7 @@ function stubTreeReads(
     }),
     spyOn(api, "getIssueDecisions").mockImplementation(async () => {
       await answered("decisions");
-      return { decisions: [], document: null, entries: [], open_questions: [] };
+      return { entries: [], };
     }),
     spyOn(api, "getIssueResults").mockImplementation(async () => {
       await answered("results");

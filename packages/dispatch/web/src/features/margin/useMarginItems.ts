@@ -1,14 +1,5 @@
-import type {
-  Actor,
-  Anchor,
-  Artifact,
-  Ask,
-  Comment,
-  CommentWithTrees,
-  DecisionEntry,
-  DispatchEvent,
-  DisplayTree,
-} from "@legion/contracts";
+import type { DecisionEntry } from "../../api/node-list";
+import type { Actor, Anchor, Artifact, Ask, Comment, CommentWithTrees, DispatchEvent, DisplayTree } from "@legion/contracts";
 import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 import { type QueryKey, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";

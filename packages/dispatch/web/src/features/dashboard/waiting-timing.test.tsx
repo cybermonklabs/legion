@@ -1,15 +1,6 @@
+import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type {
-  Comment,
-  DecisionEntry,
-  HandoffSummary,
-  IssueAskRow,
-  IssueCoverage,
-  IssueDecisions,
-  IssueDetails,
-  LegionIssueResponse,
-  MyRepliesResponse,
-} from "@legion/contracts";
+import type { Comment, HandoffSummary, IssueAskRow, IssueCoverage, IssueDetails, LegionIssueResponse, MyRepliesResponse } from "@legion/contracts";
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";

@@ -1,4 +1,5 @@
-import type { DecisionEntry } from "@legion/contracts";
+
+import type { DecisionEntry } from "../../api/node-list";
 import type { QueryClient } from "@tanstack/react-query";
 import { type RefCallback, type RefObject, useCallback, useRef, useState } from "react";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";

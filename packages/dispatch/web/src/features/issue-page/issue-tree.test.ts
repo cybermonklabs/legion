@@ -1,27 +1,6 @@
+import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { beforeAll, expect, test } from "bun:test";
-import type {
-  Artifact,
-  ArtifactBlock,
-  Ask,
-  AskResolution,
-  BlockAttributeValue,
-  CheckBlock,
-  CheckResult,
-  Comment,
-  Decision,
-  DecisionEntry,
-  DecisionLink,
-  DisplayTree,
-  IssueCheckResults,
-  IssueChild,
-  IssueCoverage,
-  IssueDecisions,
-  IssueDetails,
-  Message,
-  MessageRead,
-  ReferenceTarget,
-  RequirementCoverage,
-} from "@legion/contracts";
+import type { Artifact, ArtifactBlock, Ask, AskResolution, BlockAttributeValue, CheckBlock, CheckResult, Comment, Decision, DecisionLink, DisplayTree, IssueCheckResults, IssueChild, IssueCoverage, IssueDetails, Message, MessageRead, ReferenceTarget, RequirementCoverage } from "@legion/contracts";
 import { render, renderHook, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { storedReading } from "../decision-card/stored-reading";
@@ -342,10 +321,7 @@ function entryOf(
 
 function decisions(made: readonly Decision[]): IssueDecisions {
   return {
-    decisions: [],
-    document: null,
     entries: made.map((one) => entryOf(one)),
-    open_questions: [],
   };
 }
 
@@ -1857,10 +1833,7 @@ test("a person's decision is the answered ask's own node, which carries what it 
       requirement("r1", "The requirement the question in the spec raised."),
     ]),
     decisions: {
-      decisions: [],
-      document: null,
       entries: [...entries, entryOf(settling)],
-      open_questions: [],
     },
     documents: [
       {
@@ -1946,8 +1919,6 @@ test("a reading sits under the ask or the decision it reads", () => {
   };
   const decided = decision("d1", "Read it once.", []);
   const read: IssueDecisions = {
-    decisions: [],
-    document: null,
     entries: [
       {
         ...entryOf(personal),
@@ -1973,7 +1944,6 @@ test("a reading sits under the ask or the decision it reads", () => {
       },
       { ...entryOf(decided), readings: [reading("d1-reading")] },
     ],
-    open_questions: [],
   };
   const parentsOf = (root: TreeNode, id: string): string[] =>
     placementsOf(root, blockNodeId(SPEC, id)).map((one) => one.parent);

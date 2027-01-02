@@ -1,15 +1,6 @@
+import type { IssueDecisions } from "../../api/node-list";
 import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
-import {
-  type Artifact,
-  type Comment,
-  type Decision,
-  type DisplayTree,
-  ID_AMBIGUOUS,
-  type IDCandidate,
-  type IssueDecisions,
-  type IssueDetails,
-  type MessageRead,
-} from "@legion/contracts";
+import { type Artifact, type Comment, type Decision, type DisplayTree, ID_AMBIGUOUS, type IDCandidate, type IssueDetails, type MessageRead } from "@legion/contracts";
 import { armListTabExit } from "@legion/proof-editor/list-tab-exit";
 import { bindRemoteMarks } from "@legion/proof-editor/roots";
 import {

@@ -1,10 +1,5 @@
-import type {
-  Actor,
-  CommentWithTrees,
-  DisplayTree,
-  IssueDecisions,
-  DecisionEntry as ReadEntry,
-} from "@legion/contracts";
+import type { IssueDecisions, DecisionEntry as ReadEntry } from "../../../api/node-list";
+import type { Actor, CommentWithTrees, DisplayTree } from "@legion/contracts";
 import { compareTimestamps, isTimestamp } from "../../../lib/timestamps";
 import { isDecisionEntry, personDecisionAsk } from "../../issue/decision-entries";
 import { blockFragment } from "../../refs/block-reference";

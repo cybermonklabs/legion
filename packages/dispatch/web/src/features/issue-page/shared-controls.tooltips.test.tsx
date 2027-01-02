@@ -238,10 +238,7 @@ function answerDefaults(stalledSeen?: number): void {
     version: null,
   }));
   stubs.getIssueDecisions.mockResolvedValue({
-    decisions: [],
-    document: null,
     entries: [],
-    open_questions: [],
   });
   stubs.getIssueSubscribers.mockResolvedValue({ rows: [] });
   stubs.getProjectLabels.mockResolvedValue({ labels: [] });

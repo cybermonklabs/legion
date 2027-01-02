@@ -1,16 +1,6 @@
+import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type {
-  AcceptSuggestionResponse,
-  Artifact,
-  AskWithTrees,
-  Comment,
-  CommentWithTrees,
-  DecisionEntry,
-  DecisionLink,
-  DispatchEvent,
-  IssueAskRow,
-  IssueDecisions,
-} from "@legion/contracts";
+import type { AcceptSuggestionResponse, Artifact, AskWithTrees, Comment, CommentWithTrees, DecisionLink, DispatchEvent, IssueAskRow } from "@legion/contracts";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -1380,8 +1370,6 @@ function decisionOf(
 }
 
 const issueDecisions: IssueDecisions = {
-  decisions: [],
-  document: null,
   entries: [
     decisionOf("d-1", [
       decisionLink("d-1", "p-a"),
@@ -1393,7 +1381,6 @@ const issueDecisions: IssueDecisions = {
     decisionOf("d-3", [decisionLink("d-3", "p-a")], { replaced: true }),
     decisionOf("d-4", [decisionLink("d-4", "p-c")]),
   ],
-  open_questions: [],
 };
 
 function askOf(id: string, state: string, to: string, declined = false): DecisionEntry {

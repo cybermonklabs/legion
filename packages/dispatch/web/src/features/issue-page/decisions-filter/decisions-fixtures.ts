@@ -1,13 +1,5 @@
-import type {
-  Actor,
-  Artifact,
-  AskResolutionWithTrees,
-  Decision,
-  DecisionEntry,
-  DecisionLink,
-  IssueDecisions,
-  IssueDetails,
-} from "@legion/contracts";
+import type { DecisionEntry, IssueDecisions } from "../../../api/node-list";
+import type { Actor, Artifact, AskResolutionWithTrees, Decision, DecisionLink, IssueDetails } from "@legion/contracts";
 import { decision, KEY, type MadeDecision } from "../../decision-card/decision-fixture";
 import type { TreeNode } from "../issue-tree";
 import type { NodeType } from "../page-words";
@@ -231,9 +223,7 @@ export function entryOf(row: MadeDecision, spec: SpecDocument = SPEC_DOCUMENT): 
       ? null
       : {
           artifact_id: spec.id,
-          block,
           block_id: row.block_id,
-          ref: `dispatch://${KEY}/${spec.slug}`,
         },
     from_ask: person ? [] : (row.asks ?? []),
     kept: row.kept,
@@ -267,9 +257,6 @@ export function decisionsRead(
   spec: SpecDocument = SPEC_DOCUMENT
 ): IssueDecisions {
   return {
-    decisions: [],
-    document: null,
     entries: made.map((row) => entryOf(row, spec)),
-    open_questions: [],
   };
 }

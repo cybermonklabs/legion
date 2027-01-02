@@ -1,12 +1,6 @@
+import type { IssueDecisions } from "../../../api/node-list";
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type {
-  Actor,
-  ArtifactText,
-  Comment,
-  Decision,
-  DecisionKeep,
-  IssueDecisions,
-} from "@legion/contracts";
+import type { Actor, ArtifactText, Comment, Decision, DecisionKeep } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";

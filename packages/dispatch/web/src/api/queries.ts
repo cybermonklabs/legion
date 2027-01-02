@@ -8,7 +8,6 @@ import type {
   MyAgreementRow,
   MyAgreementsResponse,
   MyRepliesResponse,
-  ReferenceTarget,
 } from "@legion/contracts";
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import type {
@@ -39,7 +38,6 @@ import {
   isFinalGitHubProxyError,
   isReadRefusal,
   type MyInboxRead,
-  REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
 import { noteDispatchTime } from "./dispatch-clock";
@@ -53,6 +51,8 @@ import {
 import { everyIssue, ISSUE_PAGE_ROWS } from "./issue-pages";
 import { ASK_THREAD_KEY } from "./item-refusals";
 import { liveSocketFor } from "./live-socket";
+import { BY_ADDRESS, NODE_ADDRESSES_MAX, type ReferenceTargetsAnswer } from "./node-list";
+import { pathWithQuery } from "./paths";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { APP_QUERY_DEFAULTS, queryRetry } from "./query-client";
 import { type ReadContext, readContext, readingAs, sameRead, sharedRead } from "./read-purpose";
@@ -462,27 +462,23 @@ export const artifactReviewsQuery = (id: string) =>
 
 function referenceTargetBatches(named: readonly string[]): string[][] {
   const batches: string[][] = [];
+  const beside = pathWithQuery("", BY_ADDRESS).length;
   let batch: string[] = [];
-  let written = 0;
+  let written = beside;
   for (const ref of named) {
-    const length = new URLSearchParams({ ref }).toString().length;
+    const added = 1 + new URLSearchParams({ ref }).toString().length;
     const full =
-      batch.length === REFERENCE_TARGETS_MAX ||
-      written + 1 + length > REFERENCE_TARGETS_MAX_QUERY_CHARS;
+      batch.length === NODE_ADDRESSES_MAX || written + added > REFERENCE_TARGETS_MAX_QUERY_CHARS;
     if (full && batch.length > 0) {
       batches.push(batch);
       batch = [];
-      written = 0;
+      written = beside;
     }
-    written += (batch.length > 0 ? 1 : 0) + length;
+    written += added;
     batch.push(ref);
   }
   if (batch.length > 0) batches.push(batch);
   return batches;
-}
-
-export interface ReferenceTargetsAnswer {
-  readonly targets: readonly ReferenceTarget[];
 }
 
 export const referenceTargetsQuery = (refs: readonly string[]) => {
@@ -494,7 +490,7 @@ export const referenceTargetsQuery = (refs: readonly string[]) => {
       const answers = await Promise.all(
         referenceTargetBatches(named).map((batch) => api.getReferenceTargets(batch))
       );
-      return { targets: answers.flatMap((answer) => answer.targets ?? []) };
+      return { targets: answers.flatMap((answer) => answer.targets) };
     },
   });
 };

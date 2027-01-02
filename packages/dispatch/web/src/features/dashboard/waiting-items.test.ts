@@ -1,14 +1,7 @@
+import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { describe, expect, test } from "bun:test";
 
-import type {
-  Comment,
-  DecisionEntry,
-  IssueAskRow,
-  IssueCoverage,
-  IssueDecisions,
-  MyRepliesResponse,
-  MyReplyRow,
-} from "@legion/contracts";
+import type { Comment, IssueAskRow, IssueCoverage, MyRepliesResponse, MyReplyRow } from "@legion/contracts";
 import { compareTimestamps } from "../../lib/timestamps";
 import { decisionHeading } from "../issue/decision-heading";
 import asksOpenBody from "./fixtures/asks-open.json";

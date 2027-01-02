@@ -1,16 +1,6 @@
+import type { DecisionEntry, IssueDecisions } from "../../api/node-list";
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type {
-  ArtifactText,
-  AskRead,
-  Comment,
-  DecisionEntry,
-  DecisionKeep,
-  DecisionLink,
-  IssueDecisions,
-  IssueDetails,
-  ReferenceTarget,
-  ReferenceTargets,
-} from "@legion/contracts";
+import type { ArtifactText, AskRead, Comment, DecisionKeep, DecisionLink, IssueDetails, ReferenceTarget, ReferenceTargets } from "@legion/contracts";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render as renderPlain, screen, waitFor, within } from "@testing-library/react";
@@ -377,10 +367,7 @@ test("Keep on one copy settles the other", async () => {
     key: "CORE-1",
   } as unknown as IssueDetails);
   client.setQueryData<IssueDecisions>(["decisions", "CORE-1"], {
-    decisions: [],
-    document: null,
     entries: [item({}).decision],
-    open_questions: [],
   });
   const keep = spyOn(api, "keepDecision").mockResolvedValue({
     artifact_id: DOCUMENT_ID,
@@ -436,10 +423,7 @@ for (const action of [
       key: "CORE-1",
     } as unknown as IssueDetails);
     const initial: IssueDecisions = {
-      decisions: [],
-      document: null,
       entries: [item({}).decision],
-      open_questions: [],
     };
     const kept: DecisionKeep = {
       artifact_id: DOCUMENT_ID,
@@ -559,10 +543,7 @@ function marginDecisions(reread: Promise<IssueDecisions>) {
     key: "CORE-1",
   } as unknown as IssueDetails);
   client.setQueryData<IssueDecisions>(["decisions", "CORE-1"], {
-    decisions: [],
-    document: null,
     entries: [item({}).decision],
-    open_questions: [],
   });
   const reads = spyOn(api, "getIssueDecisions").mockReturnValue(reread);
   const text = spyOn(api, "getArtifactText").mockResolvedValue({
@@ -605,10 +586,7 @@ function keptDecisions(): IssueDecisions {
     kept_by: "alice",
   };
   return {
-    decisions: [],
-    document: null,
     entries: [item({ kept, waiting_review: false }).decision],
-    open_questions: [],
   };
 }
 
@@ -674,10 +652,7 @@ test("offline, a Keep that lands with no answer stays held until the decisions r
     key: "CORE-1",
   } as unknown as IssueDetails);
   const initial: IssueDecisions = {
-    decisions: [],
-    document: null,
     entries: [item({}).decision],
-    open_questions: [],
   };
   const kept: DecisionKeep = {
     artifact_id: DOCUMENT_ID,

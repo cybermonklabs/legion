@@ -1,14 +1,6 @@
+import type { IssueDecisions } from "../../../api/node-list";
 import { beforeAll, expect, type Mock, mock, spyOn, test } from "bun:test";
-import type {
-  Actor,
-  CheckBlock,
-  Decision,
-  DecisionLink,
-  IssueCheckResults,
-  IssueCoverage,
-  IssueDecisions,
-  IssueDetails,
-} from "@legion/contracts";
+import type { Actor, CheckBlock, Decision, DecisionLink, IssueCheckResults, IssueCoverage, IssueDetails } from "@legion/contracts";
 import { shortDay } from "@legion/design/forms";
 import { EditorState, EditorView, Schema } from "@legion/proof-editor/testing";
 import {

@@ -1,5 +1,6 @@
+import type { IssueDecisions } from "../../../api/node-list";
 import { expect, spyOn, test } from "bun:test";
-import type { Actor, ArtifactBlock, Comment, Decision, IssueDecisions } from "@legion/contracts";
+import type { Actor, ArtifactBlock, Comment, Decision } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -207,30 +208,20 @@ test("the seam gives four parts from today's reads and makes no request", async 
   }
 });
 
-test("an empty decisions member gives the questions alone and no error", async () => {
+test("a read that holds no decision gives the questions alone and no error", async () => {
   const children = [statement("s1"), openAsk("q-open")];
-  const { decisions: none, document, open_questions } = decisionsRead([]);
-  const missing = { decisions: none, document, open_questions } as unknown as IssueDecisions;
-  for (const [read, decisions] of [
-    ["an empty member", decisionsRead([])],
-    ["no member", missing],
-  ] as const) {
-    const drawn = entriesOf(children, decisions);
-    await expect(drawn).resolves.toBeDefined();
-    const entries = await drawn;
-    expect({ parts: idsOf(entries.parts), read, readsHeld: entries.readsHeld }).toEqual({
-      parts: {
-        agents: [],
-        named: [],
-        open_questions: ["q-open"],
-        others: [],
-        review: [],
-        yours: [],
-      },
-      read,
-      readsHeld: true,
-    });
-  }
+  const entries = await entriesOf(children, decisionsRead([]));
+  expect({ parts: idsOf(entries.parts), readsHeld: entries.readsHeld }).toEqual({
+    parts: {
+      agents: [],
+      named: [],
+      open_questions: ["q-open"],
+      others: [],
+      review: [],
+      yours: [],
+    },
+    readsHeld: true,
+  });
 
   const noDecision = decisionsRead([]);
   const oneDecision = decisionsRead([decision("minor")]);

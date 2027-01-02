@@ -1,13 +1,5 @@
-import type {
-  Actor,
-  Artifact,
-  Decision,
-  DecisionEntry,
-  DecisionLink,
-  IssueCoverage,
-  IssueDecisions,
-  IssueDetails,
-} from "@legion/contracts";
+import type { DecisionEntry, IssueDecisions } from "../../../api/node-list";
+import type { Actor, Artifact, Decision, DecisionLink, IssueCoverage, IssueDetails } from "@legion/contracts";
 import { KEY } from "../../decision-card/decision-fixture";
 import {
   askRef,
@@ -70,10 +62,7 @@ export function decision(
 
 export function decisionsRead(made: readonly Decision[]): IssueDecisions {
   return {
-    decisions: [],
-    document: null,
     entries: made.map((row): DecisionEntry => entryOf(row, SPEC_DOCUMENT)),
-    open_questions: [],
   };
 }
 

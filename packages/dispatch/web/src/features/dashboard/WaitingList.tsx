@@ -1,4 +1,5 @@
-import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "@legion/contracts";
+import type { DecisionEntry } from "../../api/node-list";
+import type { DisplayTree, IssueAskRow, IssueDetails } from "@legion/contracts";
 import { XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import {
   type FocusEvent,

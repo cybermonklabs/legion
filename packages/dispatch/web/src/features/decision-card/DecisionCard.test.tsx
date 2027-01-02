@@ -1,5 +1,6 @@
+import type { DecisionEntry } from "../../api/node-list";
 import { expect, mock, test } from "bun:test";
-import type { DecisionEntry } from "@legion/contracts";
+
 import { act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";

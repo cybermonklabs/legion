@@ -1,4 +1,5 @@
-import type { Artifact, DecisionEntry, DisplayTree } from "@legion/contracts";
+import type { DecisionEntry } from "../../api/node-list";
+import type { Artifact, DisplayTree } from "@legion/contracts";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {

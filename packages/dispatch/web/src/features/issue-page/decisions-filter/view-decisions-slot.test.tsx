@@ -1,5 +1,6 @@
+import type { IssueDecisions } from "../../../api/node-list";
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import type { ArtifactBlock, Comment, IssueAskRow, IssueDecisions } from "@legion/contracts";
+import type { ArtifactBlock, Comment, IssueAskRow } from "@legion/contracts";
 import { act, cleanup, type RenderResult, render, waitFor } from "@testing-library/react";
 import { api } from "../../../api/client";
 import { decision, KEY } from "../../decision-card/decision-fixture";

@@ -1,11 +1,5 @@
-import type {
-  Actor,
-  ArtifactBlock,
-  Ask,
-  DecisionEntry,
-  DisplayTree,
-  IssueChild,
-} from "@legion/contracts";
+import type { DecisionEntry } from "../../api/node-list";
+import type { Actor, ArtifactBlock, Ask, DisplayTree, IssueChild } from "@legion/contracts";
 import { referenceSpans } from "@legion/contracts/reference-spans";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import { compareTimestamps } from "../../lib/timestamps";

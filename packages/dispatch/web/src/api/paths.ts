@@ -94,7 +94,7 @@ function queryString(values: object): string {
   return query.toString();
 }
 
-function pathWithQuery(path: string, values: object): string {
+export function pathWithQuery(path: string, values: object): string {
   const search = queryString(values);
   return search ? `${path}?${search}` : path;
 }

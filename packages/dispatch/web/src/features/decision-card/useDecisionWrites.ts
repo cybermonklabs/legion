@@ -1,4 +1,5 @@
-import type { DecisionEntry } from "@legion/contracts";
+
+import type { DecisionEntry } from "../../api/node-list";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { api } from "../../api/client";
