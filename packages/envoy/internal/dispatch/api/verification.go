@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -70,7 +71,7 @@ func (s *server) getVerification(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[verificationQuery](r)
-	owner, name, err := core.ParseSourceRepo(query.Repo)
+	owner, name, err := checkkit.ParseSourceRepo(query.Repo)
 	if err != nil {
 		core.WriteError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, query.Repo))
 		return
