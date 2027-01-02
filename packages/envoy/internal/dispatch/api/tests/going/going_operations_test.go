@@ -4,8 +4,8 @@ package going_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -81,29 +81,49 @@ func counted[I any](address huma.Operation, policy routing.Policy, ran *int) rou
 	})
 }
 
-// TestTheGoingCatalogueIsTheSameWhereAModuleServesItsRoutes: the catalogue names a route by its
-// method and its path, so a route that it names moves to a module with no change of the going table.
+// TestTheGoingCatalogueIsTheSameWhereAModuleServesItsRoutes: the server builds the command bar's
+// catalogue from the routes it serves, a module's operations among them, and an operation brings
+// the Going declaration of its policy. So a route that moves to a module keeps what the bar may do
+// with it, and a route that the bar leaves out stays out. Each route that moves is named before
+// the move, and at least one moves, so the comparison cannot pass on nothing.
 func TestTheGoingCatalogueIsTheSameWhereAModuleServesItsRoutes(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOperationRig(t)
-	catalogue := func(modules []app.Module) string {
-		mux := http.NewServeMux()
-		testcleanup.Add(t, app.Build(modules, rig.Deps()).Mount(mux, t.Context()).Wait)
-		response := httptest.NewRecorder()
-		mux.ServeHTTP(response, rig.Request(t, http.MethodGet, "/api/v2/going-actions", nil))
-		if response.Code != http.StatusOK {
-			t.Fatalf("the catalogue answered %d %s, want 200", response.Code, response.Body)
+	catalogue := func(modules []app.Module) map[string]string {
+		background := app.Build(modules, rig.Deps()).Mount(http.NewServeMux(), t.Context())
+		testcleanup.Add(t, background.Wait)
+		declared := map[string]string{}
+		for _, operation := range background.Server.GoingAPI.Operations() {
+			declared[operation.Name] = fmt.Sprintf("the row %q with the words %v", operation.Row, operation.Words)
 		}
-		return response.Body.String()
+		for _, left := range background.Server.GoingAPI.LeftOut() {
+			declared[left.Name] = "left out: " + left.Reason
+		}
+		return declared
 	}
 	served := catalogue(app.Modules())
 	bindings, rows := testserver.MovedGoingRoutes()
+	moving := 0
 	for _, row := range rows {
-		if pattern, atV2 := strings.CutPrefix(row, http.MethodPost+" /api/v2"); atV2 && !strings.Contains(served, pattern+`"`) {
-			t.Fatalf("the catalogue does not name %s, so its move proves nothing", row)
+		if pattern, atV2 := strings.CutPrefix(row, http.MethodPost+" /api/v2"); atV2 {
+			moving++
+			if served[http.MethodPost+" "+pattern] == "" && served[row] == "" {
+				t.Fatalf("the catalogue does not name %s, so its move proves nothing", row)
+			}
 		}
 	}
-	if moved := catalogue(apptest.Replacing(bindings, rows...)); moved != served {
-		t.Errorf("with the routes of a module the catalogue is\n%s\nwant\n%s", moved, served)
+	if moving == 0 {
+		t.Fatal("no route of the catalogue moves to the module, so the comparison proves nothing")
+	}
+	moved := catalogue(apptest.Replacing(bindings, rows...))
+	for name, want := range served {
+		if got := moved[name]; got != want {
+			t.Errorf("with the routes of a module the catalogue declares %s as %q, want %q", name, got, want)
+		}
+	}
+	for name, got := range moved {
+		if _, named := served[name]; !named {
+			t.Errorf("with the routes of a module the catalogue declares %s as %q, which it does not name without them", name, got)
+		}
 	}
 }

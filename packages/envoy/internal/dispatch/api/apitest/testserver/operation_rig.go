@@ -169,19 +169,25 @@ func PaintOperationOf[I any](change func(*routing.Operation[I, PaintOutput])) ro
 }
 
 // MovedGoingRoutes are operations of module scratch that serve two routes which the going table
-// names, and the rows of package api that they replace.
+// names, each with the Going declaration of the row of package api that it replaces, and those rows.
 func MovedGoingRoutes() (bindings []routing.Binding, rows []string) {
 	hooks := routing.Hooks{
 		Project: func(context.Context, routing.PathValues) (string, bool, error) { return "SEEN", false, nil },
 	}
 	const carries, restores = "/issues/{key}/result-carries", "/artifacts/{id}/restores"
+	rowsAt := map[string]core.ApiRoute{}
+	for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
+		rowsAt[route.Method+" "+route.Pattern] = route
+	}
 	bindings = []routing.Binding{
 		routing.Bind(PaintOperation(func(operation *routing.Operation[PaintInput, PaintOutput]) {
 			operation.Huma.Path, operation.Policy.ProjectOf = carries, routing.ProjectPathIssue
+			operation.Policy.Going = rowsAt[http.MethodPost+" /api/v2"+carries].Going
 		}), Paints, hooks),
 		routing.Bind(PaintOperationOf(func(operation *routing.Operation[PaintByID, PaintOutput]) {
 			operation.Huma.Path, operation.Policy.ProjectOf = restores, routing.ProjectPathArtifact
 			operation.Policy.IDs = &routing.IDRoute{Reason: "a document id"}
+			operation.Policy.Going = rowsAt[http.MethodPost+" /api/v2"+restores].Going
 		}), Paints, hooks),
 	}
 	for _, path := range []string{carries, restores} {
