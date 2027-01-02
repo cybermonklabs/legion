@@ -66,6 +66,12 @@ func TestACapturedClaimAnswersAtALaterGenerationOnlyWhileItStillWorksTheSession(
 		{"control: a later launch of the captured session that the claim once gave up", CapturedClaimOf(supervise.Claim{
 			Session: session, Generation: 4, State: supervise.StateLaunching,
 			Abandoned: supervise.AbandonedSession{Session: session}}), CapturedProcessHeld},
+		{"a claim at the captured generation that forgot the captured session when it gave it up", CapturedClaimOf(
+			supervise.Claim{Generation: 3, State: supervise.StateQueued, Abandoned: supervise.AbandonedSession{Session: session}}),
+			CapturedProcessHeld},
+		{"a later launch of the captured session with a release's mark, after the claim gave that session up",
+			CapturedClaimOf(supervise.Claim{Session: session, Generation: 4, State: supervise.StateLaunching,
+				ProjectReleaseStopped: true, Abandoned: supervise.AbandonedSession{Session: session}}), CapturedProcessHeld},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -265,10 +271,13 @@ func owedReleaseRestartRow(ended Pause, owed PauseLaunch) (PauseRow, error) {
 }
 
 // TestAContinuationHoldsTheCapturedLaunchOfASessionItsClaimGaveUp continues an imported attempt whose captured process
-// ran a session its claim later gave up for a replacement. The continuation writes the row the first import writes for
-// such a launch: open, with no process, so the roster can end it as a lost session and bind the next launch to the
-// replacement. It never binds the captured session's launch to the replacement's process, even at the captured
-// generation. The control runs the captured session at the captured generation, whose launch keeps its process.
+// ran a session its claim later gave up. The continuation writes the row the first import writes for such a launch:
+// open, with no process, so the roster can end it as a lost session and bind the next launch to the claim's next
+// process. It never binds the captured session's launch to a process of the claim, even at the captured generation. A
+// claim that gives a session up forgets it (supervise's forgetStored) and records the next one only at a later
+// generation, so at the captured generation it records no session; the replacement at the captured generation covers a
+// claim that the store holds in another shape. The control runs the captured session at the captured generation, whose
+// launch keeps its process.
 func TestAContinuationHoldsTheCapturedLaunchOfASessionItsClaimGaveUp(t *testing.T) {
 	t.Parallel()
 	const captured = "ses-captured"
@@ -281,6 +290,7 @@ func TestAContinuationHoldsTheCapturedLaunchOfASessionItsClaimGaveUp(t *testing.
 	}{
 		{name: "a replacement at a later generation", session: "ses-replacement", generation: 4, gaveUp: true},
 		{name: "a replacement at the captured generation", session: "ses-replacement", generation: 3, gaveUp: true},
+		{name: "a claim that forgot the given-up session at the captured generation", session: "", generation: 3, gaveUp: true},
 		{name: "control: the captured session at the captured generation", session: captured, generation: 3, bound: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
