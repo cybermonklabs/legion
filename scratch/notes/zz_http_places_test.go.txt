@@ -31,9 +31,11 @@ func TestZZHTTPPlaces(t *testing.T) {
 	for _, comments := range []int{0, 1, 96} {
 		handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, TestHooks: true, DocumentTestHooks: true, BrowserPeers: true})
 		documents := deps.Docs.(*docs.Service)
+		issueKey := ""
 		commented := func() string {
 			project++
 			issue := apitest.CreateInteractionIssue(t, handler, "T"+string(rune('A'+project)), "A large table", table.String())
+			issueKey = issue.Key
 			for comment := range comments {
 				row := rowOf(comment)
 				if comments == 1 {
@@ -99,9 +101,9 @@ func TestZZHTTPPlaces(t *testing.T) {
 					page.Close()
 				}
 				orphans := 0
-				listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/comments", nil, "alice")
+				listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/comments", nil, "alice")
 				orphans = strings.Count(strings.ReplaceAll(listed.Body.String(), " ", ""), `"orphaned":true`)
-				fmt.Printf("HTTPLEFT %s comments=%d changes=%d open=%t orphans=%d (list %d)\n", side, comments, changes, open, orphans, listed.Code)
+				fmt.Printf("HTTPLEFT %s comments=%d changes=%d open=%t orphans=%d of %d (list %d)\n", side, comments, changes, open, orphans, strings.Count(strings.ReplaceAll(listed.Body.String(), " ", ""), `"mark_id"`), listed.Code)
 			}
 		}
 	}

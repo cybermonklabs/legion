@@ -27,7 +27,7 @@ FAULTS = {
     "a row beside without an id does not count": [(KEPT, "narrow = !unnamed", "narrow = true || unnamed")],
     "a mark that goes back loses what was read": [("internal/dispatch/docs/accept.go", "if backs == nil {\n\t\treturn next", "if backs == nil || next != tree {\n\t\treturn next")],
     "a new block is read before it has its id": [
-        ("internal/dispatch/docs/edits.go", "\tcarryReplacedBlockIDs(valid, blocks, at, r, fragment)\n\tvalid.NodeReads().Forget(blocks)\n", "\tvalid.NodeReads().Forget(blocks)\n\tcarryReplacedBlockIDs(valid, blocks, at, r, fragment)\n"),
+        ("internal/dispatch/docs/edits.go", "\tcarryReplacedBlockIDs(valid, next, blocks, at, r, fragment)\n\tvalid.NodeReads().Forget(blocks)\n", "\tvalid.NodeReads().Forget(blocks)\n\tcarryReplacedBlockIDs(valid, next, blocks, at, r, fragment)\n"),
         ("internal/dispatch/pmdoc/node_reads.go", "\t\tif kept, held := r.nodes[node]; held {\n\t\t\tr.weight -= kept.weight\n\t\t\tdelete(r.nodes, node)\n\t\t}\n", "\t\tr.idsIn(node)\n"),
     ],
     "an ask goes into a code block": [(KEPT, "!MarkAllowedInTextblock(markType, places[0].block.Node.Type)", "markType == \"\"")],
