@@ -902,6 +902,17 @@ test("a saved Steps link opens a historical task instead of the newest run @phon
   ).toHaveCount(0);
 });
 
+async function slowTap(page: Page, fold: Locator) {
+  await fold.scrollIntoViewIfNeeded();
+  const box = await fold.boundingBox();
+  const at = { x: (box?.x ?? 0) + 20, y: (box?.y ?? 0) + (box?.height ?? 0) / 2 };
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
+  await page.waitForTimeout(150);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await cdp.detach();
+}
+
 for (const order of ["down", "up"] as const)
   for (const [width, height] of [
     [1280, 28],
@@ -965,7 +976,7 @@ for (const order of ["down", "up"] as const)
             await expectClearPresses(folds, `on ${path} at ${width} px, turned ${turn}`);
             if (turn === "none") {
               const all = await folds.all();
-              for (const fold of order === "down" ? all : all.reverse()) await fold.tap();
+              for (const fold of order === "down" ? all : all.reverse()) await slowTap(page, fold);
             }
           }
         }
@@ -986,7 +997,7 @@ for (const order of ["down", "up"] as const)
   }
 
 for (const moves of [false, true]) {
-  test(`PROBE press, rows arrive ${moves ? "before" : "after"} the release`, async ({
+  test(`OFF press, rows arrive ${moves ? "before" : "after"} the release`, async ({
     browser,
   }) => {
     const { issue } = await historicalTask();
