@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 func departureIssue(member Member, head string, rank mergewindow.DeliveryRank) string {
@@ -45,7 +46,7 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		return nil, false, false, false
 	}
 	bases := mergewindow.BaseHeads(seen.snapshot)
-	wait := false
+	wait, unanswered := false, false
 	for _, member := range s.Members {
 		var pr mergewindow.PullRequest
 		leaves := func(fact string, named []int) {
@@ -76,6 +77,8 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		switch {
 		case err == errPeerReadPending:
 			wait = true
+		case err == errOwnMergeUnanswered:
+			unanswered = true
 		case err == errNoWindowAdmission:
 			leaves(err.Error(), []int{})
 		case err != nil:
@@ -86,7 +89,8 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 			leaves(fact, named)
 		}
 	}
-	return notReady, !wait && len(notReady) == 0, !wait || len(notReady) > 0, wait && len(notReady) == 0
+	decided := !wait && !unanswered
+	return notReady, decided && len(notReady) == 0, decided || len(notReady) > 0, wait && len(notReady) == 0
 }
 
 func readinessFact(r Readiness) (fact string, named []int) {
@@ -123,6 +127,11 @@ func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewi
 
 var errNoWindowAdmission = errors.New("no merge window admission at this head")
 
+// errOwnMergeUnanswered is a staged member whose conflict result the bot's own merge could not
+// check, as where the worker or its token did not answer (ownConflictResult): the member neither
+// leaves nor lands for that result, and a later step merges again.
+var errOwnMergeUnanswered = errors.New("the bot's own merge of the head on its base did not answer")
+
 func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evaluated, pr mergewindow.PullRequest, member Member, base string) (Readiness, []GroupTargetCheck, error) {
 	admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
 	peerPending := (!found || admission.Kind == mergewindow.NotJudged) && windowReadPending(seen.evaluation, member, b.now)
@@ -132,7 +141,13 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 	}
 	s := &seen.snapshot
 	if r := readyBeforeIssue(pr, gate, s.DefaultBranch, base, s.Producer.DispatchApp); !r.Ready {
-		return r, nil, nil
+		if !keptOutByConflictResult(r) || pr.GitHubReadiness == nil {
+			return r, nil, nil
+		}
+		own, err := b.ownConflictResult(ctx, staging.Repo, pr, member, gate, s, base)
+		if err != nil || !own.Ready {
+			return own, nil, err
+		}
 	}
 	if !found && !peerPending {
 		return Readiness{}, nil, errNoWindowAdmission
@@ -146,6 +161,58 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 		return Readiness{}, nil, errPeerReadPending
 	}
 	return r, results.GroupTargets, nil
+}
+
+// keptOutByConflictResult is whether r keeps a staged member out for GitHub's conflict result
+// alone: GitHub answers CONFLICTING at the base (LeftOutNotMergeable), or has not answered its
+// result there (LeftOutFactMergeable).
+func keptOutByConflictResult(r Readiness) bool {
+	return r.Reason == LeftOutNotMergeable || r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactMergeable
+}
+
+// ownConflictResult judges a staged member that GitHub's conflict result keeps out
+// (keptOutByConflictResult) by the bot's own merge instead, since GitHub can answer for a base that
+// the branch has left: Dispatch's worker merges member's head on base, as a staging merges its
+// members, and pushes nothing. A conflict makes the member not_mergeable. A clean merge stands for
+// GitHub's MERGEABLE, and the member's other facts decide, with the checks at its head in place of
+// those of the test merge that GitHub did not answer, as View.WouldTake takes them. A merge that
+// does not answer is errOwnMergeUnanswered.
+func (b *Bot) ownConflictResult(ctx context.Context, repo string, pr mergewindow.PullRequest, member Member,
+	gate *mergewindow.Admission, s *mergewindow.Snapshot, base string) (Readiness, error) {
+	conflicted, err := b.ownMergeConflicts(ctx, repo, member, base)
+	if err != nil {
+		b.log().Warn("dispatch: merge bot: own merge of a staged member on its base did not answer",
+			"repo", repo, "number", member.Number, "head", member.Head, "base", base, "error", err)
+		return Readiness{}, errOwnMergeUnanswered
+	}
+	if conflicted {
+		return Readiness{Reason: LeftOutNotMergeable}, nil
+	}
+	answered := *pr.GitHubReadiness
+	answered.Conflict, answered.MergeabilityPending = mergewindow.MergeableYes, false
+	if answered.MergeChecks == nil {
+		answered.MergeChecks = &mergewindow.GitHubReadinessChecks{Commit: "unanswered", Contexts: []mergewindow.GitHubCheckEvidence{}}
+	}
+	pr.GitHubReadiness = &answered
+	return readyBeforeIssue(pr, gate, s.DefaultBranch, base, s.Producer.DispatchApp), nil
+}
+
+// ownMergeConflicts is whether Dispatch's worker finds a conflict where it merges member's head on
+// base. The request pushes nothing, so the token needs no workflow access.
+func (b *Bot) ownMergeConflicts(ctx context.Context, repo string, member Member, base string) (bool, error) {
+	if b.Builder == nil || b.Tokens == nil {
+		return false, errors.New("the bot has no worker to merge with")
+	}
+	access, err := b.Tokens.StagingAccess(ctx, repo, false)
+	if err != nil {
+		return false, fmt.Errorf("the worker's token: %w", err)
+	}
+	answer, err := b.Builder.Stage(ctx, conflicts.StageRequest{Repo: repo, Token: access.Token, Proxy: access.Proxy, Base: base,
+		Members: []conflicts.StageMember{{Number: member.Number, Head: member.Head}}})
+	if err != nil {
+		return false, err
+	}
+	return answer.Conflict != nil, nil
 }
 
 func windowReadPending(e mergewindow.Evaluation, member Member, now func() time.Time) bool {
