@@ -46,6 +46,18 @@ func TestBazelBuiltSkipsOutsideBazelAndFailsAtOnceUnderBazelWithoutAUsableValue(
 	if err := os.WriteFile(filepath.Join(entry, "cli.js"), []byte("built\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	sibling := filepath.Join(filepath.Dir(entry), "sibling.js")
+	if err := os.WriteFile(sibling, []byte("outside the bundle\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	artifact := filepath.Join(t.TempDir(), "artifact.js")
+	if err := os.WriteFile(artifact, []byte("built\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(entry, "linked.js")
+	if err := os.Symlink(artifact, link); err != nil {
+		t.Fatal(err)
+	}
 	for _, row := range []struct {
 		name, srcdir, value, rel string
 		kind, path              string
@@ -56,10 +68,16 @@ func TestBazelBuiltSkipsOutsideBazelAndFailsAtOnceUnderBazelWithoutAUsableValue(
 		{name: "under Bazel with the variable unset", srcdir: runfiles, rel: "cli.js", kind: "fatal", reason: []string{variable + " is unset under Bazel"}},
 		{name: "under Bazel with a path that leaves the runfiles", srcdir: runfiles, value: "../outside", rel: "cli.js", kind: "fatal", reason: []string{variable, "names no path inside TEST_SRCDIR"}},
 		{name: "under Bazel with an absolute path", srcdir: runfiles, value: entry, rel: "cli.js", kind: "fatal", reason: []string{variable, "names no path inside TEST_SRCDIR"}},
+		{name: "under Bazel with an entry at the runfiles root", srcdir: runfiles, value: ".", rel: "_main/pkg/bundle/cli.js", kind: "fatal", reason: []string{variable, "names no path inside TEST_SRCDIR"}},
+		{name: "under Bazel with an absolute child path", srcdir: runfiles, value: "_main/pkg/bundle", rel: "/cli.js", kind: "fatal", reason: []string{variable, "relative to the runfiles entry"}},
+		{name: "under Bazel with a child path outside its entry", srcdir: runfiles, value: "_main/pkg/bundle", rel: "../sibling.js", kind: "fatal", reason: []string{variable, "relative to the runfiles entry"}},
 		{name: "under Bazel with an entry the runfiles lack", srcdir: runfiles, value: "_main/pkg/missing", rel: "cli.js", kind: "fatal", reason: []string{variable, "no such file or directory"}},
 		{name: "under Bazel with an entry that lacks the file", srcdir: runfiles, value: "_main/pkg/bundle", rel: "other.js", kind: "fatal", reason: []string{variable, "other.js", "no such file or directory"}},
 		{name: "under Bazel with the file in the entry", srcdir: runfiles, value: "_main/pkg/bundle", rel: "cli.js", path: filepath.Join(entry, "cli.js")},
-		{name: "under Bazel with the entry itself", srcdir: runfiles, value: "_main/pkg/bundle", path: entry},
+		{name: "under Bazel with the entry itself a file", srcdir: runfiles, value: "_main/pkg/bundle/cli.js", path: filepath.Join(entry, "cli.js")},
+		{name: "under Bazel with a runfiles symlink to a file", srcdir: runfiles, value: "_main/pkg/bundle", rel: "linked.js", path: link},
+		{name: "under Bazel with the entry itself a directory", srcdir: runfiles, value: "_main/pkg/bundle", kind: "fatal", reason: []string{variable, "is not a regular file"}},
+		{name: "under Bazel with the child a directory", srcdir: runfiles, value: "_main/pkg", rel: "bundle", kind: "fatal", reason: []string{variable, "is not a regular file"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Setenv("TEST_SRCDIR", row.srcdir)
