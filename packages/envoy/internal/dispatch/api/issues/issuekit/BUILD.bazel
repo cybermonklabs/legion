@@ -23,6 +23,7 @@ go_library(
         "dependency_lock_series.go",
         "dependency_locks.go",
         "going_mutation.go",
+        "going_stop_cause.go",
         "issue_advances.go",
         "issue_as_of.go",
         "issue_ask_lifecycle.go",

@@ -60,10 +60,10 @@ var stopFanoutWalkStatement = `
 	)
 	select key from reached where is_open order by key`
 
-// StopCauseOf names the stop a write makes of its issue, if it makes one: a status move into the
+// stopCauseOf names the stop a write makes of its issue, if it makes one: a status move into the
 // backlog, a close as cancelled, or a removal of the legion label from a labelled issue. A write
 // that does none of those stops nothing and notifies nobody.
-func StopCauseOf(before, after model.Issue, cancelled bool) (string, bool) {
+func stopCauseOf(before, after model.Issue, cancelled bool) (string, bool) {
 	switch {
 	case cancelled && before.Status != after.Status && after.Status == "done":
 		return contracts.DispatchStopCauseCancelled, true

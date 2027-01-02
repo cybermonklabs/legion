@@ -101,7 +101,7 @@ var ScanIssueRowForTest = ScanIssueRow
 
 const StatusChangeRuleSentenceForTest = StatusChangeRuleSentence
 
-var StopCauseOfForTest = StopCauseOf
+var StopCauseOfForTest = stopCauseOf
 
 var WriteIssueComponentsForTest = writeIssueComponents
 

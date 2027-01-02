@@ -464,7 +464,7 @@ func TestStopCauseOfNamesTheOriginatingStopAndNothingElse(t *testing.T) {
 			t.Parallel()
 			cause, stops := issuekit.StopCauseOfForTest(tc.before, tc.after, tc.cancelled)
 			if stops != tc.stops || cause != tc.cause {
-				t.Fatalf("StopCauseOf(%+v, %+v, cancelled=%t) = %q, %t; want %q, %t",
+				t.Fatalf("stopCauseOf(%+v, %+v, cancelled=%t) = %q, %t; want %q, %t",
 					tc.before, tc.after, tc.cancelled, cause, stops, tc.cause, tc.stops)
 			}
 		})

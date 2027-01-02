@@ -22,9 +22,9 @@ import (
 
 // TestAParkIsPlannedAsAStopOnlyFromAStatusThatIsNotParked is the review of 6d5fd2c4: a status write
 // planned every move into a parked status as a stop, backlog to icebox among them, so it took the
-// dependency locks and locked the issue's open descendants for a stop StopCauseOf never makes: a
+// dependency locks and locked the issue's open descendants for a stop stopCauseOf never makes: a
 // move between two parked statuses is no stop. The plan reads the status the issue stands in before
-// any lock. For each pair of statuses it plans a stop exactly when StopCauseOf, reading the issue
+// any lock. For each pair of statuses it plans a stop exactly when stopCauseOf, reading the issue
 // under the locks, stops the issue on that move; a stop the plan misses is refused 409
 // PARENT_CONTENDED there (TestAParkPlannedFromAParkedStatusIsRefusedWhenItsIssueLeftTheParkedStatuses).
 // A status the plan could not read is planned as a stop wherever the write parks.
@@ -34,7 +34,7 @@ func TestAParkIsPlannedAsAStopOnlyFromAStatusThatIsNotParked(t *testing.T) {
 		for _, status := range model.IssueStatuses {
 			_, stops := issuekit.StopCauseOfForTest(model.Issue{Status: prior}, model.Issue{Status: status}, false)
 			if got := issuekit.ParkPlansStopForTest(prior, status); got != stops {
-				t.Errorf("a status write from %s to %s plans a stop, and so takes the dependency locks: %t; StopCauseOf stops it: %t",
+				t.Errorf("a status write from %s to %s plans a stop, and so takes the dependency locks: %t; stopCauseOf stops it: %t",
 					prior, status, got, stops)
 			}
 		}

@@ -65,7 +65,7 @@ func serveBesideTheDependencyLock(t *testing.T, deps core.Deps, gate pgx.Tx, req
 // planned stop (a park into the backlog or the icebox from a status that is not parked) and an
 // acceptance write take the dependency locks; a move between two open statuses, or between two
 // parked ones, takes none. Such a move changes no blocker (issue_unmet_blockers meets a blocker by
-// its done status), no stop's open descendants (stopFanoutOpenSQL) and stops nothing (StopCauseOf).
+// its done status), no stop's open descendants (stopFanoutOpenSQL) and stops nothing (stopCauseOf).
 // Each write runs on a connection of its own beside a transaction that holds the deployment's
 // dependency lock.
 func TestAStatusWriteTakesTheDependencyLockOnlyWhenItCanOpenOrCloseAnIssue(t *testing.T) {
