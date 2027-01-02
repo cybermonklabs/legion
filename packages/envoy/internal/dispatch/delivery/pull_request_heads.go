@@ -1125,9 +1125,7 @@ var insertHeadForAttribution = `
 // it, so either that writer's read and write come before the move or the move comes before its
 // read.
 func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	lock := store.AdvisoryLock{Key: `hashtextextended('pull-request-link-read:' || $1, 0)`,
-		Arg: strings.ToLower(repo) + "#" + strconv.Itoa(number)}
-	if err := store.LockAdvisory(ctx, tx, lock); err != nil {
+	if err := lockHeadLinkReadOf(ctx, tx, repo, number); err != nil {
 		return fmt.Errorf("lock the head of %s#%d: %w", repo, number, err)
 	}
 	return nil
