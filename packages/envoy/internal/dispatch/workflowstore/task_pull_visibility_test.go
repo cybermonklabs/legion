@@ -80,6 +80,7 @@ func TestWorkflowPullCutHidesAPullRequestThatNobodyAskedAbout(t *testing.T) {
 			{ID: "asked", Report: &report.Receipt{Facts: report.Facts{Commit: "asked-head", PullRequest: result(asked)}}},
 			{ID: "forgotten", Report: &report.Receipt{Facts: report.Facts{Commit: "head-of-no-known-pull", PullRequest: result(forgotten)}}},
 		},
+		OpeningGitHubReference: &report.OpeningGitHubReference{Repository: forgotten.Repository, Number: forgotten.Number, Kind: "issue"},
 	}, nil)
 	if len(got.PullRequests) != 1 || got.PullRequests[0].Number != asked.Number {
 		t.Errorf("the answer names the pull requests %+v, want only the one that was asked about", got.PullRequests)
@@ -89,6 +90,9 @@ func TestWorkflowPullCutHidesAPullRequestThatNobodyAskedAbout(t *testing.T) {
 	}
 	if left := got.Attempts[1].Report; left.PullRequest != nil || left.Commit != "head-of-no-known-pull" {
 		t.Errorf("the other report holds %+v at %q, want no pull request, and the commit that no known pull request holds", left.PullRequest, left.Commit)
+	}
+	if got.OpeningGitHubReference.Number != forgotten.Number {
+		t.Errorf("the GitHub issue that opened this one is no pull request, and the answer lost it: %+v", got.OpeningGitHubReference)
 	}
 	if everything := (PullCut{}).ResultPull(result(forgotten), false); everything == nil {
 		t.Error("who sees every row must read every pull request")
