@@ -91,6 +91,24 @@ func (s *Server) recordIssueAttestation(w http.ResponseWriter, r *http.Request, 
 	}
 	defer tx.Rollback(r.Context())
 	write.Project = project
+	if !named {
+		prior, err := workflowstore.IssueAttestations(r.Context(), tx, key)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		for _, row := range prior {
+			if row.Step == write.Step && row.Place == write.Place && row.Verdict == write.Verdict {
+				duplicate := write
+				duplicate.Place++
+				if _, err := workflowstore.PutAttestation(r.Context(), tx, duplicate, actor, time.Now()); err != nil {
+					s.WriteHandlerError(w, r, err)
+					return
+				}
+				break
+			}
+		}
+	}
 	written, err := workflowstore.PutAttestation(r.Context(), tx, write, actor, time.Now())
 	switch {
 	case errors.Is(err, workflowstore.ErrAttestationInput):
