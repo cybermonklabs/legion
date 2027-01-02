@@ -1,0 +1,22 @@
+{
+  "name": "s35-broker-no-url",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_TOKEN_BROKER": "1",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "note": "S35: DISPATCH_TOKEN_BROKER=1 and no AGENT_SECRETS_URL.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: DISPATCH_TOKEN_BROKER is set, so this session's Dispatch credential is traded at the secrets broker (the person signed in on this machine, else the machine's own identity), and AGENT_SECRETS_URL names no secrets broker to trade it at: Dispatch is off rather than written with whatever bearer this box holds\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

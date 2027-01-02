@@ -1,0 +1,69 @@
+{
+  "name": "s37-broker-token-file",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "AGENT_SECRETS_KEY_DIR": "${ROOT}/keys",
+    "AGENT_SECRETS_MACHINE_IDENTITY": "token-file",
+    "AGENT_SECRETS_SESSION": "s-1",
+    "CIPHER_TOKEN_FILE": "${ROOT}/cipher/token.json",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "files": [
+    {
+      "path": "cipher/token.json",
+      "text": "{\"access_token\": \"file-access-token-0001\", \"token_type\": \"DPoP\", \"expires_at\": \"2099-01-01T00:00:00Z\", \"session\": \"s-1\"}",
+      "mode": "600"
+    },
+    {
+      "path": "keys/key.pem",
+      "text": "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgtu17c0LT/9YkcKMY\nuq2F6jJE86P+hmE2QMcgrGWF8X6hRANCAARejNgMMf7dJUE1M44dMJIcuAaDE8Ea\n0bpo1YpziRyDOnwy4ydbsWWlJJDsoiiYx+cSIyx3gkQdLcF4GY2SO/eM\n-----END PRIVATE KEY-----\n",
+      "mode": "600"
+    }
+  ],
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s-1",
+      "status": 200,
+      "body": {
+        "count": 0,
+        "asks": []
+      }
+    }
+  ],
+  "requestHeaders": [
+    "DPoP"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+",
+      "replace": "<dpop-proof>"
+    }
+  ],
+  "note": "S37: the token-file identity reads CIPHER_TOKEN_FILE and the role key.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary:\nThere are no unanswered asks for this session.\nScope: active open asks you authored on open issues and project documents.\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s-1",
+        "headers": {
+          "Authorization": "DPoP file-access-token-0001",
+          "Dpop": "<dpop-proof>"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

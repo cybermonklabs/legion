@@ -1,0 +1,23 @@
+{
+  "name": "s36-identity-device-login-http",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "AGENT_SECRETS_MACHINE_IDENTITY": "device-login",
+    "AGENT_SECRETS_URL": "http://broker.example",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "note": "S36: device-login with an http broker off loopback.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: AGENT_SECRETS_URL is an http URL of a host off this machine's loopback: a device login sends its refresh token and access tokens to the broker, so it takes https, or http to 127.0.0.1, ::1 or localhost\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

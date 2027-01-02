@@ -124,7 +124,7 @@ func dispatchSettings(ctx context.Context, env Env, config envoyConfig, options 
 	var credential dispatchhttp.Credential
 	switch target.source.kind {
 	case "broker":
-		made, err := brokerCredential(env, session, target.source.read)
+		made, err := brokerCredential(env, session, target.source.read, options.Held, options.Stderr)
 		if err != nil {
 			return offWithError(options.messageFor(err))
 		}

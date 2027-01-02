@@ -1,0 +1,22 @@
+{
+  "name": "s35-broker-flag-not-one",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_TOKEN_BROKER": "yes",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "note": "S35: DISPATCH_TOKEN_BROKER takes 1.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: DISPATCH_TOKEN_BROKER takes 1: set it to 1 where this session's Dispatch credential is traded at the secrets broker (the person signed in on this machine, else the machine's own identity), and leave it unset where a bearer is read as usual\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}
