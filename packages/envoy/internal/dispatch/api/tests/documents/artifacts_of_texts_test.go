@@ -194,7 +194,6 @@ func (rig textsRig) questions(t *testing.T, login string, named ...string) docum
 	return apitest.DecodeBody[documentsOfTexts](t, rig.get(t, login, "include=questions&"+textsNamed(named...)))
 }
 
-// unseen requires that login gets for text what an id of nothing gets, and returns the answer.
 func (rig textsRig) unseen(t *testing.T, login, text string, named ...string) string {
 	t.Helper()
 	_, id, _ := strings.Cut(text, ":")
@@ -206,8 +205,6 @@ func (rig textsRig) unseen(t *testing.T, login, text string, named ...string) st
 	return answer
 }
 
-// mixed makes a document of the project own. The ask of its block q2 is of an issue of the project other,
-// and so is the ask that the block of the document copied was copied from.
 func (rig textsRig) mixed(t *testing.T, own, other string) (spec, copied, source string, named []string) {
 	t.Helper()
 	issue, spec, _ := rig.document(t, own, "q1", "q2")
@@ -218,7 +215,6 @@ func (rig textsRig) mixed(t *testing.T, own, other string) (spec, copied, source
 	return spec, copied, asks[0], []string{"artifact:" + spec, "artifact:" + copied, "message:" + rig.message(t, issue)}
 }
 
-// requireQuestions names each question of the two documents of mixed that should be there or should not.
 func (answer documentsOfTexts) requireQuestions(t *testing.T, who, spec, copied string, ofSpec, ofCopied []string) {
 	t.Helper()
 	if got := answer.blocks(t, spec); !slices.Equal(got, ofSpec) {
@@ -627,19 +623,26 @@ func TestADocumentThatTheCallerDoesNotSeeIsOneThatIsNotThere(t *testing.T) {
 	}
 }
 
-// TestATextOfNoDocumentIsOneThatIsNotThere asks for texts of an issue that has no spec.
+// TestATextOfNoDocumentIsOneThatIsNotThere asks for texts of an issue that has no spec, which no operation
+// makes, and for a message that alice sent to an agent.
 func TestATextOfNoDocumentIsOneThatIsNotThere(t *testing.T) {
 	t.Parallel()
 	rig := newTextsRig(t)
 	_, open, _ := rig.document(t, "BARE", "q1")
-	issue := apitest.CreatedIssue(t, "an issue with no spec", apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": "BARE", "title": "An issue with no spec", "force": true}, "alice")).Key
+	issue, spec, _ := rig.document(t, "BARE")
+	apitest.SeedExec(t, rig.database, "take the spec of "+issue+" away", `update artifacts set is_primary = false where id = $1::uuid`, spec)
 	ask := uuid.NewString()
 	apitest.SeedExec(t, rig.database, "an ask of "+issue,
 		`insert into asks (id, issue_key, author, question) values ($1::uuid, $2, $3::jsonb, 'Which?')`, ask, issue, apitest.IdPrefixAuthor)
-	for _, text := range []string{"ask:" + ask, "message:" + rig.message(t, issue), "comment:" + rig.comment(t, issue)} {
-		rig.unseen(t, "bob", text, text, "artifact:"+open)
-		if seen := rig.questions(t, "bob", text, "artifact:"+open); !slices.Equal(seen.places(), []string{noDocument, open}) || seen.Total != 1 {
+	sent := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/agents/s1/messages", map[string]any{"body": "Which one?", "delivery": "btw"}, "alice")
+	apitest.RequireTaken(t, "a message to an agent", sent, http.StatusCreated)
+	direct := apitest.DecodeBody[struct {
+		ID string `json:"id"`
+	}](t, sent).ID
+	apitest.RequireTaken(t, "a read of that message", apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/messages/"+direct, nil, "alice"), http.StatusOK)
+	for _, text := range []string{"ask:" + ask, "message:" + rig.message(t, issue), "comment:" + rig.comment(t, issue), "message:" + direct} {
+		rig.unseen(t, "alice", text, text, "artifact:"+open)
+		if seen := rig.questions(t, "alice", text, "artifact:"+open); !slices.Equal(seen.places(), []string{noDocument, open}) || seen.Total != 1 {
 			t.Errorf("%s: %+v, want %s for it, and the document of the other text", text, seen, noDocument)
 		}
 	}
