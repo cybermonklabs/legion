@@ -37,10 +37,11 @@ export interface NativeRegistryOptions {
 }
 
 export interface NativeRegistry extends SessionRegistry {
-  sync(view?: RecordView, knownTopics?: readonly string[]): Promise<void>;
+  sync(view?: RecordView, knownTopics?: readonly string[]): Promise<ReadonlySet<string>>;
   follow(
     topics: readonly string[],
-    view?: RecordView
+    view?: RecordView,
+    knownAtPick?: ReadonlySet<string>
   ): Promise<RegistrationAnswer & { readonly isCut: boolean }>;
   roleAnswered(role: RoleName, isHeld: boolean): void;
   roles(): readonly RoleName[];
@@ -117,11 +118,12 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
       const began = [...saved].filter((topic) => !before.has(topic));
       if (ended.length > 0) options.ended(ended);
       if (began.length > 0) options.began(began);
+      return saved;
     },
-    async follow(topics, given) {
+    async follow(topics, given, knownAtPick = known) {
       const view = given ?? (await options.view());
       const atEnvoy = new Set(followsIn(view));
-      const saved = new Set([...atEnvoy, ...(known ?? [])]);
+      const saved = new Set([...atEnvoy, ...(knownAtPick ?? [])]);
       for (const topic of lackedByEnvoy(view)) atEnvoy.delete(topic);
       const wanted = topics.filter((topic) => !atEnvoy.has(topic) && isFollow(topic));
       let isCut = false;
@@ -131,8 +133,11 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
           wanted.map((topic) => ({ topic, kind: "follow", wasSaved: wasSaved(topic) })),
           "unless-asked"
         );
-        isCut = made.isCut === true;
-        for (const topic of wanted) known?.add(topic);
+        const leftOut = new Set(made.takenOff);
+        isCut = leftOut.size > 0;
+        const hasEnded = (topic: string) =>
+          leftOut.has(topic) && knownAtPick?.has(topic) === true && known?.has(topic) !== true;
+        for (const topic of wanted) if (!hasEnded(topic)) known?.add(topic);
       }
       return { ...interest(topics), subagentDirect: true, isCut };
     },

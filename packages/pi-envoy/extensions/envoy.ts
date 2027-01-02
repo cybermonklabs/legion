@@ -9159,7 +9159,7 @@ function installRegistration(
   ): Promise<RegistrationAnswer> => {
     const registeringFor = vars.sessionID;
     const visit = registrations.visit();
-    await registry.sync();
+    const known = await registry.sync();
     if (vars.shuttingDown || !sessionOpen(registeringFor)) throw new RegistrationStoppingError();
     sent.check();
     const role = registrationState.heldRole();
@@ -9175,7 +9175,7 @@ function installRegistration(
       { sessionID: registeringFor, topics },
       async () => {
         await ledgerFollowedChanged();
-        const { isCut, ...made } = await registry.follow(topics);
+        const { isCut, ...made } = await registry.follow(topics, undefined, known);
         if (isCut) await registry.sync();
         return made;
       }
@@ -11576,6 +11576,7 @@ function installRoleClaimBridge(
       }
     }
     await registrationState.roleMoves.settled();
+    await nativeOf(vars)?.registry.sync();
     refuseClaimWhileStopping(whileHolding);
     if (!registrationState.holdsRoleTopic(ROLE_TOPIC_PREFIX + whileHolding)) {
       throw new RoleNotHeldError(targetSessionID, whileHolding);

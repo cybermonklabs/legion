@@ -5,6 +5,7 @@ import { type FollowPayload, hostRecord } from "@legion/envoy-client/host/record
 import { savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { systemClock } from "@legion/envoy-client/native/clock";
 import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
+import { subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
@@ -40,6 +41,7 @@ const FORMS = [ISSUE, TOPIC];
 const OTHER_ISSUE = "notifications.dispatch.issue.ACME.ACME-7";
 const OTHER_TOPIC = `${OTHER_ISSUE}.>`;
 const TEAM = "notifications.team.alpha";
+const OTHER_TEAM = "notifications.team.beta";
 const EVENT = "dispatch-7";
 const OWN_ROW = `/v1/interests/${RECORDED_SESSION}`;
 const REGISTER = "/v1/interests/subscribe";
@@ -1006,6 +1008,70 @@ describe("a person's unsubscribe on the native path", () => {
         isRefused: JSON.stringify(answer).includes("no longer holds it"),
       }).toEqual({ asks: [], saved: [], isListed: false, isRefused: true });
     })
+  );
+
+  const listsTopics = (host: Host) => host.callTool("envoy_list", {});
+  test.each([
+    {
+      outcome: "stays away where the agent lists its topics before the save",
+      use: listsTopics,
+      asks: [],
+    },
+    {
+      outcome: "is asked for where the agent asks for it again before the save",
+      use: async (host: Host) => {
+        await listsTopics(host);
+        await host.follow(TEAM);
+      },
+      asks: [`follow ${TEAM}`],
+    },
+    {
+      outcome: "is asked for where Legion asks for it for a role before the save",
+      use: () => subscribeLegionNotice(RECORDED_SESSION, TEAM, undefined, "deployer"),
+      asks: [`follow ${TEAM}`],
+    },
+  ])("a topic that Envoy takes off after a registration picked it $outcome", (row) =>
+    inRow(async () => {
+      const { host, envoy } = await start(`picked-${row.outcome.length}`);
+      const { library } = envoy;
+      await host.takeRole("deployer");
+      await host.follow(TEAM);
+      const answered = library.changes.splice(0).map(({ id }) => id);
+      const listOf = (topics: readonly string[], listSeq: bigint) => ({
+        list: { topics, leavesOut: [], at: { ...AT, listSeq, write: `write-${listSeq}` } },
+      });
+      await library.save({ answered, ...listOf([TEAM], 1n) });
+      const journal = host.journal();
+      const holdLists = (...writes: readonly string[]) =>
+        journal.hold((row) => writes.some((write) => JSON.stringify(row).includes(write)));
+      holdLists("write-2", "write-3");
+      const saves = [
+        library.save(listOf([TEAM], 2n)),
+        library.save({ takenOff: [{ topic: TEAM, reason: "person" }] }),
+        library.save(listOf([], 3n)),
+      ];
+      await settle();
+      const registering = host.follow(OTHER_TEAM);
+      await settle();
+      holdLists("write-3");
+      await settle();
+      const used = row.use(host);
+      await settle();
+      expect(library.changes).toEqual([]);
+      journal.release();
+      await Promise.all([registering, used, ...saves]);
+      await settle();
+      const isAsked = row.asks.length > 0;
+      expect({
+        asks: library.changes.map(({ kind, topic }) => `${kind} ${topic}`),
+        isSaved: followsIn(journal.rows)?.topics.includes(TEAM),
+        isListed: JSON.stringify(await listsTopics(host)).includes(TEAM),
+      }).toEqual({
+        asks: [`follow ${OTHER_TEAM}`, ...row.asks],
+        isSaved: isAsked,
+        isListed: isAsked,
+      });
+    })()
   );
 
   test(

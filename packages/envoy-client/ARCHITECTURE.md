@@ -631,8 +631,12 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - An ask for a topic that Envoy takes off while the ask is under way is not saved, and it does not go to Envoy (`takenOffIn` in `src/host/session-mail-news.ts`).
   A registration picks its topics from a list that it has read before, and by the save the agent can have read that the session does not follow the topic.
-  The rule rests on what the process last knew, and not only on the list at the pick, since the removal can be saved between the two.
-  In Claude Code an ask of the agent can wait for an earlier registration, so its time decides: one from before the removal ends with it, and a later one is a new wish.
+  The rule rests on what the process knew at the pick (`sync` gives it back), and not on the list at the save, since the removal can be saved between the two, and a tool of the agent can read the list again there.
+  Where such a read has ended the topic before the save, the registration does not make it known again, so an ask from after that read is a new wish.
+  In Oh My Pi, Legion's ask for a topic of a role therefore reads the list first, as an ask of the agent does.
+  In Claude Code an ask of the agent can wait for an earlier registration or for the stop, so its time decides: one from before the removal ends with it, and a later one is a new wish.
+  An ask from before the native path ends with the removal where the session's records had it already (`savedHere`).
+  At a stop nothing looks again between the read and the append, so a removal that is saved between them loses to an ask that waits.
   The session's own unfollow does not count, so an ask that follows it is saved.
   A topic that only Envoy's list lacks still stands in the saved one, so its ask is saved too.
   The append looks again, since another process of the session can save the removal after the first look.

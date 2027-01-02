@@ -157,6 +157,11 @@ const appendLines = async (
 const agrees = (followed: readonly string[], { topic, kind }: FollowChange): boolean =>
   followed.includes(topic) === (kind === "follow")
 
+const endedIn = (view: RecordView): ((change: FollowChange) => boolean) => {
+  const isTakenOff = takenOffIn(view)
+  return ({ topic, kind, askedAt }) => kind === "follow" && isTakenOff(topic, askedAt)
+}
+
 export interface NativeChannel {
   settled(session: string): Promise<void>
   isOpen(session: string): boolean
@@ -240,13 +245,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       unsent,
       [...unsent.values()].filter((change) => savedHere.has(change) && !agrees(followed, change)),
     )
-    const isTakenOff = takenOffIn(view)
-    settle(
-      unsaved,
-      [...unsaved.values()].filter(
-        ({ topic, kind, askedAt }) => kind === "follow" && isTakenOff(topic, askedAt),
-      ),
-    )
+    settle(unsaved, [...unsaved.values()].filter(endedIn(view)))
     await current.registry.sync(view, host.knownTopics())
     host.asks(savedFollows(view).asked)
     return view
@@ -431,7 +430,8 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       if (unsent.size > 0) {
         if ((await takeSaved(current)) === undefined) return
         const changes = [...unsent.values()]
-        if (changes.length > 0) await current.session.change(changes, "unless-asked")
+        const wishes = changes.map((change) => ({ ...change, wasSaved: savedHere.has(change) }))
+        if (wishes.length > 0) await current.session.change(wishes, "unless-asked")
         settle(unsent, changes)
       }
       const marked = [...unsaved.values()]
@@ -464,7 +464,10 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         await runtime.savesSettled()
         const view = await runtime.read()
         const followed = followedIn(view)
-        const wishes = [...unsaved.values()].filter((change) => !agrees(followed, change))
+        const hasEnded = endedIn(view)
+        const wishes = [...unsaved.values()].filter(
+          (change) => !agrees(followed, change) && !hasEnded(change),
+        )
         if (wishes.length > 0) {
           await appendLines(runtime, linesOfWishes(view, wishes, randomUUID, asks).lines)
         }

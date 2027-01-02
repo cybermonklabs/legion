@@ -5807,6 +5807,66 @@ describe("what a start gives back", () => {
     expect(isAskedFor).toBe(row.stays);
   });
 
+  const removedSincePick = async () => {
+    const world = new World(follows("alerts", "deploys"));
+    const { mail } = await world.start();
+    await mail.host.save(news({ list: list("alerts", "deploys") }));
+    const ended: string[] = [];
+    const registry = registryOf(world, mail, world.handed, ended);
+    const atPick = await registry.sync();
+    await mail.host.save(news({ takenOff: [byPerson("deploys")] }));
+    return { world, registry, atPick, ended };
+  };
+
+  test("a topic that Envoy took off after a registration picked it is not asked for where the host read the list in between, and a later ask for it is", async () => {
+    const { world, registry, atPick, ended } = await removedSincePick();
+    await registry.sync();
+    await registry.follow(["alerts", "deploys"], undefined, atPick);
+    expect({ asked: handedTo(world), ended }).toEqual({ asked: [], ended: ["deploys"] });
+    await registry.follow(["alerts", "deploys"]);
+    await registry.sync();
+    expect({ asked: handedTo(world), ended }).toEqual({
+      asked: ["follow deploys"],
+      ended: ["deploys"],
+    });
+  });
+
+  test("a topic that Envoy took off, and that the host ended while a registration saved its other asks, does not end again after them", async () => {
+    const { world, registry, ended } = await removedSincePick();
+    const holds = holdAsksOf(world, "builds");
+    const registered = registry.follow(["alerts", "deploys", "builds"]);
+    await world.settle();
+    expect(holds).toHaveLength(1);
+    await registry.sync();
+    for (const hold of holds) hold.resolve();
+    const { isCut } = await registered;
+    await registry.sync();
+    expect({ isCut, ended }).toEqual({ isCut: true, ended: ["deploys"] });
+    await registry.follow(["alerts", "deploys", "builds"]);
+    expect(handedTo(world)).toEqual(["follow builds", "follow deploys"]);
+  });
+
+  test("a topic that another process saved after the pick, and that Envoy takes off before the save, ends in the process that asks for it", async () => {
+    const world = new World(
+      follows("alerts"),
+      native({ list: { topics: ["alerts"], leavesOut: [], at: SAVED_AT } })
+    );
+    const { mail } = await world.start();
+    const ended: string[] = [];
+    const registry = registryOf(world, mail, world.handed, ended);
+    await registry.sync();
+    world.seed(follows("alerts", "deploys"));
+    const held = holdFirst(world, () => true);
+    const saved = mail.host.save(news({ takenOff: [byPerson("deploys")] }));
+    await world.settle();
+    const registered = registry.follow(["alerts", "deploys"]);
+    await world.settle();
+    held.resolve();
+    await Promise.all([saved, registered]);
+    await registry.sync();
+    expect({ asked: handedTo(world), ended }).toEqual({ asked: [], ended: ["deploys"] });
+  });
+
   test("a topic that Envoy took off for a person, and that the session follows again, is asked for where Envoy's list lacks it", async () => {
     const world = new World(
       follows("alerts", "deploys"),
