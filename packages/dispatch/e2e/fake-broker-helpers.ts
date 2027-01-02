@@ -99,7 +99,7 @@ export async function setGatedSteps(
   project: string,
   steps: GatedStep[]
 ): Promise<{ project: string; steps: GatedStep[] }> {
-  test.skip(!usesFakeBroker, "this run's server reads no fake broker (e2e/harness-broker.ts)");
+  if (!usesFakeBroker) throw new Error("gated steps would be skipped");
   const url = new URL(
     `/api/v1/projects/${encodeURIComponent(project)}/gated-steps`,
     baseUrlOf()
