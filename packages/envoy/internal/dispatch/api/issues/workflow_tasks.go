@@ -34,7 +34,7 @@ func (s *Server) getTaskLaunch(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
-	number, err := runReportLaunchNumber(r)
+	number, err := runReportLaunchNumber(r.PathValue("number"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -127,8 +127,7 @@ type taskLaunchHead struct {
 
 type defaultHeadOf struct{ repository string }
 
-func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
-	input := core.V2Body[report.Binding](write.request)
+func (s *Server) prepareTaskLaunchHead(write *runReportWrite, input submittedLaunch) error {
 	if input.TeamRun == "" || input.Revision != "" || input.PullRequest != 0 {
 		return nil
 	}
@@ -139,11 +138,11 @@ func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
 	if _, err := core.RunReportUUID("binding_id", input.BindingID); err != nil {
 		return err
 	}
-	number, err := runReportLaunchNumber(write.request)
+	number, err := runReportLaunchNumber(input.named)
 	if err != nil {
 		return err
 	}
-	ctx := legionkit.TaskDependencyContext(write.request.Context(), write.writer.CallerProject)
+	ctx := legionkit.TaskDependencyContext(write.ctx, write.writer.CallerProject)
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return err
@@ -204,8 +203,7 @@ func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
 	return err
 }
 
-func (s *Server) prepareTaskReviewBase(write *runReportWrite) {
-	input := core.V2Body[report.Binding](write.request)
+func (s *Server) prepareTaskReviewBase(write *runReportWrite, input submittedLaunch) {
 	if input.TeamRun == "" || s.Deps.GitHub == nil {
 		return
 	}
@@ -216,11 +214,11 @@ func (s *Server) prepareTaskReviewBase(write *runReportWrite) {
 	if _, err := core.RunReportUUID("binding_id", input.BindingID); err != nil {
 		return
 	}
-	number, err := runReportLaunchNumber(write.request)
+	number, err := runReportLaunchNumber(input.named)
 	if err != nil {
 		return
 	}
-	ctx := legionkit.TaskDependencyContext(write.request.Context(), write.writer.CallerProject)
+	ctx := legionkit.TaskDependencyContext(write.ctx, write.writer.CallerProject)
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return
