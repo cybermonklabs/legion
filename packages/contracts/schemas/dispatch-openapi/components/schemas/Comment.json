@@ -40,6 +40,12 @@
     "body": {
       "type": "string"
     },
+    "broadcast_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "check_in_report": {
       "$ref": "#/components/schemas/CheckInReportMark"
     },
@@ -71,6 +77,12 @@
       "type": [
         "array",
         "null"
+      ]
+    },
+    "direct_session_id": {
+      "type": [
+        "null",
+        "string"
       ]
     },
     "edited_at": {
@@ -156,6 +168,8 @@
     "id",
     "issue_key",
     "artifact_id",
+    "direct_session_id",
+    "broadcast_id",
     "author",
     "body",
     "anchor",

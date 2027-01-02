@@ -12,16 +12,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Server) deleteComment(w http.ResponseWriter, r *http.Request) {
+	if s.RefusedDirectPostWrite(w, r) {
+		return
+	}
 	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
@@ -44,9 +45,18 @@ func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	if !ok {
 		return
 	}
-	tx, comment, ok := s.beginCommentCorrection(w, r, actor, "delete")
-	if !ok {
+	answer, err := s.deleteCommentAttempt(r, actor)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
+	}
+	conversationkit.AnswerPost(w, r, http.StatusOK, answer)
+}
+
+func (s *Server) deleteCommentAttempt(r *http.Request, actor model.Actor) (model.Comment, error) {
+	tx, comment, err := s.beginCommentCorrection(r.Context(), r.PathValue("id"), actor, "delete")
+	if err != nil {
+		return model.Comment{}, err
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
@@ -54,16 +64,14 @@ func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	documentCtx = docs.WithCommentMarks(documentCtx)
 	artifactName, err := conversationkit.Of(s.Server).CommentArtifactName(r.Context(), tx, comment)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Comment{}, err
 	}
 	quoteIsBody := false
 	rejectedInsert := false
 	if comment.Suggestion != nil && comment.Anchor != nil && (comment.Suggestion.Accepted == nil || !*comment.Suggestion.Accepted) {
 		storedKind, err := loadStoredSuggestion(r.Context(), tx, comment.ID)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return model.Comment{}, err
 		}
 		var kind string
 		markGone := comment.Suggestion.Accepted != nil
@@ -74,12 +82,10 @@ func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 				retired = true
 			} else if err != nil {
 				if !errors.Is(err, docs.ErrAnchorOrphaned) {
-					s.WriteHandlerError(w, r, err)
-					return
+					return model.Comment{}, err
 				}
 				if err := recordOrphanedCommentAnchor(ledger, &comment); err != nil {
-					s.WriteHandlerError(w, r, err)
-					return
+					return model.Comment{}, err
 				}
 				markGone = true
 			}
@@ -91,8 +97,7 @@ func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 				err = documentkit.Of(s.Server).RequirePlanDocumentWrite(r, tx, artifact, actor)
 			}
 			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
+				return model.Comment{}, err
 			}
 		}
 		quoteIsBody = rejectedInsert || storedKind == "insert" ||
@@ -102,26 +107,22 @@ func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	if comment.Suggestion != nil && comment.Suggestion.Accepted != nil && *comment.Suggestion.Accepted && comment.Anchor != nil {
 		renamed, err := renameAcceptedVersion(r.Context(), tx, ledger, comment)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return model.Comment{}, err
 		}
 		renamedVersion = renamed
 	}
 	deletedAt, err := ledger.Now(r.Context())
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Comment{}, err
 	}
 	deletedAt = deletedAt.UTC()
 	referenceChanges, clear, err := s.clearDeletedPostBody(
 		ledger.ReadContext(r.Context()), tx, refs.ItemComment, comment.ID, comment.Body, quoteIsBody, comment.Author, actor, deletedAt)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Comment{}, err
 	}
 	if err := ledger.Queue(clear); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Comment{}, err
 	}
 	comment.Body = ""
 	comment.Suggestion = nil
@@ -131,15 +132,13 @@ func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	comment.DeletedAt = &deletedAt
 	comment.DeletedBy = &actor
 	if err := s.projectThreadMark(documentCtx, tx, ledger, comment, actor); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Comment{}, err
 	}
 	var settled *docs.VersionResult
 	if rejectedInsert {
 		written, err := s.Deps.Docs.SettleVersion(documentCtx, comment.Anchor.ArtifactID, actor)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return model.Comment{}, err
 		}
 		if written.Wrote {
 			settled = &written
@@ -147,31 +146,23 @@ func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	}
 	commentNode, err := planCommentChangedForRun(r.Context(), tx, comment, deletedAt, actor)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Comment{}, err
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, commentNode)
 		return nil
 	}); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Comment{}, err
 	}
 	answer, err := s.hydrateWrittenComment(r.Context(), tx, ledger, actor, comment)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	laterRelease, err := CommentPostAttempts.laterReleasePending(r.Context(), tx, comment.ID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Comment{}, err
 	}
 	var pending []model.CommentDelivery
 	var receipts []model.Event
 	for index := range answer.Deliveries {
 		attempt := &answer.Deliveries[index]
-		if attempt.State != model.DeliveryStatePending || laterRelease(*attempt) {
+		if attempt.State != model.DeliveryStatePending {
 			continue
 		}
 		pending = append(pending, *attempt)
@@ -179,46 +170,40 @@ func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		receipts = append(receipts, commentDeliveryReceipt(comment, comment.Author, *attempt))
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		queueDeletedPostSettlement(b, comment.ID, CommentPostAttempts.Read(pending))
+		queueDeletedPostSettlement(b, comment.ID, commentAttemptsRead(pending))
 		return nil
 	}); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Comment{}, err
 	}
 	events := make([]*model.Event, 0, len(receipts)+1)
 	for _, receipt := range receipts {
 		appended, err := s.QueueEvent(ledger, receipt)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return model.Comment{}, err
 		}
 		events = append(events, appended)
 	}
 	payload, logins, err := s.commentCorrectionPayload(r.Context(), tx, ledger, &comment, artifactName, referenceChanges)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Comment{}, err
 	}
 	payload.RenamedVersion = renamedVersion
 	event, err := s.QueueLoggedEvent(ledger, model.CommentDeleted.New(
 		core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event(actor), actor, payload,
 	), logins, "comment", comment.ID)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Comment{}, err
 	}
 	events = append(events, event)
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, commentNode, graphstore.LatestEvent)
 		return nil
 	}); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Comment{}, err
 	}
 	removed, err := s.RemoveDeletedThreadCheckIn(r.Context(), tx, ledger, comment, actor)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Comment{}, err
 	}
 	if removed != nil {
 		events = append(events, removed)
@@ -226,17 +211,15 @@ func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	if settled != nil {
 		versionEvent, err := documentkit.Of(s.Server).CommitArtifactVersionEvent(ledger, core.OwnerOf(comment.IssueKey, comment.ArtifactID), actor, comment.Anchor.ArtifactID, artifactName, *settled, nil)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return model.Comment{}, err
 		}
 		events = append(events, versionEvent)
 	}
 	s.PublishFirst(r.Context(), ledger, events...)
 	if err := ledger.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return model.Comment{}, err
 	}
-	routing.WriteJSON(w, http.StatusOK, displaymodel.DeletedComment{Comment: answer, CheckInReport: answer.CheckInReportRead()})
+	return answer, nil
 }
 
 func renameAcceptedVersion(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment model.Comment) (*model.RenamedVersion, error) {

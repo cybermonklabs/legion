@@ -101,15 +101,16 @@ var callerValueChecks = []callerValueCheck{
 		ruleAfter: true,
 		vary: func(t *testing.T, v callerVary) callerfixture.CallerReply {
 			built := v.fresh(t)
-			if strings.HasSuffix(v.mount.Pattern, "/reply") || strings.HasSuffix(v.mount.Pattern, "/replies") || callerMountAcceptsAttempt(v.mount) {
+			if callerMountAnswersAttempt(v.mount) || callerMountAcceptsAttempt(v.mount) {
 				v.answersAttempt(t, built)
 			}
 			return v.Send(t, callerBodyEdited(t, built.Send, func(body map[string]any) { delete(body, "actor") }), built.Target)
 		},
 		unvaried: func(t *testing.T, v callerVary) string {
 			session := v.credentialActor(t, v.built).ID
-			if _, err := model.ParseRoute("session:" + session); callerMountAcceptsAttempt(v.mount) && err != nil {
-				return "no message is sent to a session whose id no route reads, a Legion daemon's, so none is its own to accept"
+			direct := callerMountAcceptsAttempt(v.mount) || strings.HasSuffix(v.mount.Pattern, "/direct-replies")
+			if _, err := model.ParseRoute("session:" + session); direct && err != nil {
+				return "no message is sent to a session whose id no route reads, a Legion daemon's, so none is its own to accept or to answer"
 			}
 			return ""
 		}},
@@ -118,7 +119,7 @@ var callerValueChecks = []callerValueCheck{
 		witness: callerMounted{mount: "PATCH /api/v1/comments/{id}"},
 		vary: func(t *testing.T, v callerVary) callerfixture.CallerReply {
 			built := v.fresh(t)
-			table := map[string]string{"asks": "asks", "comments": "comments", "messages": "messages"}[callerMountSegmentBefore(v.mount, "{id}")]
+			table := map[string]string{"asks": "asks", "comments": "comments", "messages": "comments"}[callerMountSegmentBefore(v.mount, "{id}")]
 			facts.ExecItems(t, v.w.Database.Pool, `update `+table+` set author = $2::jsonb where id = $1::uuid`,
 				v.mount.PathValue(built.Send.Target, "{id}"), v.Recorded(t, built))
 			return v.Send(t, built.Send, built.Target)
@@ -579,11 +580,19 @@ func (v callerVary) answersAttempt(t *testing.T, built callerfixture.CallerBuilt
 		t.Fatalf("read the caller's recorded actor: %v", err)
 	}
 	id := v.mount.PathValue(built.Send.Target, "{id}")
-	deliveries := map[string][2]string{"comments": {"comment_deliveries", "comment_id"}, "messages": {"message_deliveries", "message_id"}}[callerMountSegmentBefore(v.mount, "{id}")]
-	v.Exec(t, `update `+deliveries[0]+` set session_id = $2 where `+deliveries[1]+` = $1::uuid and attempt = 1`, id, session.ID)
+	v.Exec(t, `update comment_deliveries set session_id = $2 where comment_id = $1::uuid and attempt = 1`, id, session.ID)
+	v.Exec(t, `update comments set direct_session_id = case when issue_key is null and artifact_id is null then $2 end where id = $1::uuid`,
+		id, session.ID)
 	if callerMountAcceptsAttempt(v.mount) {
-		v.Exec(t, `update messages set target = 'session:' || $2 where id = $1::uuid and in_reply_to is null`, id, session.ID)
+		v.Exec(t, `update comment_mentions set target = 'session:' || $2::text where comment_id = $1::uuid`, id, session.ID)
+		v.Exec(t, `update comment_deliveries set target = 'session:' || $2::text where comment_id = $1::uuid and attempt = 1`, id, session.ID)
 	}
+}
+
+func callerMountAnswersAttempt(mount callerfixture.CallerMount) bool {
+	return slices.ContainsFunc([]string{"/reply", "/replies", "/direct-replies"}, func(suffix string) bool {
+		return strings.HasSuffix(mount.Pattern, suffix)
+	})
 }
 
 func callerMountAcceptsAttempt(mount callerfixture.CallerMount) bool {

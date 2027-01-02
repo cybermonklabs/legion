@@ -4,6 +4,8 @@
     "id": "77777777-7777-4777-8777-777777777777",
     "issue_key": "ACME-1",
     "artifact_id": null,
+    "direct_session_id": null,
+    "broadcast_id": null,
     "author": {
       "kind": "session",
       "id": "session-example",
@@ -35,9 +37,7 @@
     "mentions": [],
     "deliveries": [],
     "reply_block": null,
-    "thread_logins": [
-      "alice@example.com"
-    ],
+    "thread_logins": ["alice@example.com"],
     "check_in_report": {
       "check_in_id": "33333333-3333-4333-8333-333333333333",
       "due_at": "2026-12-01T09:00:00Z"
