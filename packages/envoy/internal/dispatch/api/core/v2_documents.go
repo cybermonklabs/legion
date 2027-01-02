@@ -31,4 +31,23 @@ func UnreadDocument(artifactID string, err error) error {
 	return err
 }
 
+// DocumentReadError is a failure to read the stored text of one document, which it names. It reads as its
+// cause, so a route that does not ask for the document answers what it answers for the cause.
+type DocumentReadError struct {
+	ArtifactID string `json:"-" dispatch:"private"`
+	Cause      error  `json:"-" dispatch:"private"`
+}
+
+func (e *DocumentReadError) Error() string { return e.Cause.Error() }
+
+func (e *DocumentReadError) Unwrap() error { return e.Cause }
+
+// ReadOfDocument is err, a failure to read the document artifactID, as a DocumentReadError, and nil for nil.
+func ReadOfDocument(artifactID string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return &DocumentReadError{ArtifactID: artifactID, Cause: err}
+}
+
 const StandingArtifact = "not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)"

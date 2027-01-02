@@ -224,8 +224,11 @@ func (r *Reader) head(ctx context.Context, owner, repo, number, sha string) (Sta
 	if err := json.Unmarshal(entry.Value(), &state); err != nil {
 		return State{}, false, fmt.Errorf("decode the CI record of %s/%s#%s at %s: %w", owner, repo, number, sha, err)
 	}
-	if state.Owner != owner || state.Repo != repo || state.Number != number || state.SHA != sha || state.Overflowed {
-		return State{}, false, fmt.Errorf("the CI record of %s/%s#%s at %s names another head or overflowed", owner, repo, number, sha)
+	if state.Owner != owner || state.Repo != repo || state.Number != number || state.SHA != sha {
+		return State{}, false, fmt.Errorf("the CI record of %s/%s#%s at %s names another head", owner, repo, number, sha)
+	}
+	if state.Overflowed {
+		return State{}, false, fmt.Errorf("read the head %s of %s/%s#%s: %w", sha, owner, repo, number, ErrRecordOverflowed)
 	}
 	return state, true, nil
 }

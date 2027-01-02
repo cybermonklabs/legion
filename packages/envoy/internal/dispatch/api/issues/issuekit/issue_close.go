@@ -489,7 +489,7 @@ func (s *Server) compareChecksAsClose(ctx context.Context, issueKey string, atDe
 		checks, err = checkkit.ProjectedCheckBlocks(ctx, pool, projection, nil)
 	}
 	if err != nil || len(checks) == 0 {
-		return read, err
+		return read, core.ReadOfDocument(artifact.ID, err)
 	}
 	checkkit.AddressChecks(checks, artifact)
 	results, err := checkkit.LoadCheckResults(ctx, pool, artifact.ID)
